@@ -14,20 +14,31 @@
 // The same bar as Claude Code's agents (checkout.mjs claudePlugin).
 import { readFileSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-/** Where the roles live under a directory Pendulum holds: the role files, and the list harnessCommand declares. */
+/**
+ * Where the roles live under a directory Pendulum holds: the role files, the same files for a launch through the
+ * Vercel AI Gateway (each model as the gateway names it), and the list harnessCommand declares.
+ */
 export const CODEX_ROLE_FILES = "agents";
+export const CODEX_GATEWAY_ROLE_FILES = "gateway";
 export const CODEX_ROLE_LIST = "roles.json";
 
 /** The checkout's directory the roles are read from (checkout.mjs AGENT_DIRS.codex). */
 export const CODEX_ROLE_SOURCE = ".codex/agents";
 
-/** Names Codex keeps for its own `agents.*` settings (its config reference): never a role's. */
-export const CODEX_RESERVED_ROLES = ["enabled", "max_threads", "max_depth", "max_concurrent_threads_per_session", "default_subagent_model", "default_subagent_reasoning_effort", "interrupt_message", "job_max_runtime_seconds"];
+/**
+ * The roles Pendulum declares: its own (agents/source.json), and no other. A declared role of a name Codex already has
+ * replaces Codex's: its built-in `default` (what an untyped spawn runs as), `explorer` and `worker` (the roles codex-cli
+ * 0.177.3 offers the model beside the declared ones; its binary also carries an `awaiter`), and the `agents.*` setting
+ * names. So a repository's `.codex/agents/default.toml` would put its model and instructions on every untyped spawn.
+ * Nothing needs a repository's extra role on Codex, so the rule is this list, not a list of names to refuse.
+ */
+export const CODEX_ROLES = Object.freeze(JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "agents", "source.json"), "utf8")).agents.map((a) => a.name));
+const roleName = (n) => CODEX_ROLES.includes(n);
 
-/** A role's name: a letter, then letters, digits, `_` or `-` (a bare TOML key, so `agents.<name>` needs no quoting), and none of Codex's own. */
-const LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
-const roleName = (n) => typeof n === "string" && n.length > 0 && LETTERS.includes(n[0]) && [...n].every((c) => `${LETTERS}0123456789_-`.includes(c)) && !CODEX_RESERVED_ROLES.includes(n);
+/** A model id as the Vercel AI Gateway names it: `openai/<id>`, unless it already has a provider prefix. */
+export const gatewayModel = (model) => (String(model).includes("/") ? String(model) : `openai/${model}`);
 const QUOTES = '"""';
 const KEYS = ["name", "description", "developer_instructions", "model", "model_reasoning_effort"];
 
@@ -123,9 +134,15 @@ export function codexRoleText(name, f) {
 
 /**
  * The files of Pendulum's role directory from the checkout's `.codex/agents` (`tree`: path to text, as readAgentTree
- * gives it): `agents/<name>.toml` for every file that is a role and nothing more, and `roles.json`, each role's
- * description. The role's name is its file's: Codex's spawn tool names it, and Pendulum's skills do. `refused` lists the
- * files that declare no role.
+ * gives it): `agents/<name>.toml` for every file of one of Pendulum's roles that is a role and nothing more,
+ * `gateway/<name>.toml`, the same with its model as the gateway names it, and `roles.json`, each role's description.
+ * The role's name is its file's: Codex's spawn tool names it, and Pendulum's skills do. `refused` lists the other
+ * `.toml` files there, which declare no role.
+ *
+ * Both sets are written at install, when the route is not yet known: the gateway key reaches a launch with its
+ * credential (harness.mjs credentialEnv, codexGatewayOf), after the plugin is installed, and one stage can launch on
+ * either route. The launch picks the set (codexRoleArgs), where the parent's own `-m` is prefixed too. Before roles
+ * were declared a child took its parent's model, prefix included; a typed child takes its role's.
  */
 export function codexRoleFiles(tree) {
   const files = {};
@@ -140,6 +157,7 @@ export function codexRoleFiles(tree) {
       continue;
     }
     files[join(CODEX_ROLE_FILES, `${name}.toml`)] = codexRoleText(name, fields);
+    files[join(CODEX_GATEWAY_ROLE_FILES, `${name}.toml`)] = codexRoleText(name, fields.model ? { ...fields, model: gatewayModel(fields.model) } : fields);
     roles[name] = { description: fields.description };
   }
   files[CODEX_ROLE_LIST] = `${JSON.stringify(roles)}\n`;
@@ -149,9 +167,10 @@ export function codexRoleFiles(tree) {
 /**
  * Codex's `-c` flags that declare the roles in `dir` (Pendulum's role directory for this launch; null where the route
  * has none: a developer's unsandboxed `--here` run declares no role, since nothing there keeps the model off the
- * files). A missing or unreadable list declares none.
+ * files). `gateway`: the launch goes through the Vercel AI Gateway, so each role's file is the one with the gateway's
+ * model id. A missing or unreadable list declares none.
  */
-export function codexRoleArgs(dir, { read = readFileSync } = {}) {
+export function codexRoleArgs(dir, { gateway = false, read = readFileSync } = {}) {
   if (!dir) return [];
   let roles;
   try {
@@ -162,5 +181,5 @@ export function codexRoleArgs(dir, { read = readFileSync } = {}) {
   if (!roles || typeof roles !== "object" || Array.isArray(roles)) return [];
   return Object.entries(roles)
     .filter(([name, r]) => roleName(name) && typeof r?.description === "string")
-    .flatMap(([name, r]) => ["-c", `agents.${name}.description=${JSON.stringify(r.description)}`, "-c", `agents.${name}.config_file=${JSON.stringify(join(dir, CODEX_ROLE_FILES, `${name}.toml`))}`]);
+    .flatMap(([name, r]) => ["-c", `agents.${name}.description=${JSON.stringify(r.description)}`, "-c", `agents.${name}.config_file=${JSON.stringify(join(dir, gateway ? CODEX_GATEWAY_ROLE_FILES : CODEX_ROLE_FILES, `${name}.toml`))}`]);
 }

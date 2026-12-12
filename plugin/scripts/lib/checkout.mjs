@@ -18,7 +18,7 @@ import { NetworkDown, OUTAGE, downFor, githubOrigin, machineDown, machineKey, mi
 import { isSandboxHost } from "./local.mjs";
 import { prepareClaudeHome, preparePendulumHome, runnerLayout } from "./claude-runner.mjs";
 import { CODEX_RUNNER_HOME, codexRunnerRoles } from "./codex-runner.mjs";
-import { CODEX_ROLE_SOURCE, codexRoleFiles } from "./codex-roles.mjs";
+import { CODEX_ROLES, CODEX_ROLE_SOURCE, codexRoleFiles } from "./codex-roles.mjs";
 import { copilotRunnerLayout, prepareCopilotHome } from "./copilot-runner.mjs";
 
 /** The plugin root: these scripts live in it (plugin/scripts/lib), beside skills/, agents/ and templates/; PENDULUM_PLUGIN_ROOT overrides. */
@@ -149,14 +149,14 @@ export async function claudePlugin(checkout, dir, env = process.env, { shared = 
 
 /**
  * A sandboxed Codex run's agent roles (lib/codex-roles.mjs): the clone's .codex/agents as installPlugin left them
- * (Pendulum's, with the job's models, and the repository's own), read in the git sandbox and written into `dir` as role
- * files that hold a role's five fields and nothing else. `dir` is a place no agent can write: the stage's usage
+ * (Pendulum's three, with the job's models, or the repository's own file for one of them), read in the git sandbox and
+ * written into `dir` as role files that hold a role's five fields and nothing else. `dir` is a place no agent can write: the stage's usage
  * directory locally, Pendulum's HOME for Codex on a runner. Codex is told of them from there (harness.mjs) and never
- * reads the clone's. A file that is more than a role is left out, and logged.
+ * reads the clone's. A file that is more than a role, or of any other name, is left out and logged.
  */
 export async function codexRoles(checkout, dir, env = process.env, { shared = false } = {}) {
   const { files, refused } = codexRoleFiles(await readAgentTree(checkout, [CODEX_ROLE_SOURCE], env));
-  for (const f of refused) log(`${f} declares no Codex agent role: a role file holds only name, description, developer_instructions, model and model_reasoning_effort`);
+  for (const f of refused) log(`${f} declares no Codex agent role: only Pendulum's roles (${CODEX_ROLES.join(", ")}) are declared, each from a file that holds only name, description, developer_instructions, model and model_reasoning_effort`);
   rmSync(dir, { recursive: true, force: true });
   for (const [rel, text] of Object.entries(files)) {
     mkdirSync(dirname(join(dir, rel)), { recursive: true });
