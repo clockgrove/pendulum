@@ -14,7 +14,7 @@ How to write an Objective, follow it while it runs, and act when it comes back B
 - **Local loop:** `pendulum serve` in your clone, running Objectives labelled `pendulum:local` (all with `--all`) on your machine ([LOCAL.md](LOCAL.md)).
 - **Task card:** the worker's brief: the issue, budget, skills in order, validation commands and protected paths.
 - **Decider:** a model Pendulum asks one structured question, such as whether a red check is flaky. `decision_route` picks it: the Vercel AI Gateway, the stage's own harness, or none ([ADAPTERS.md](ADAPTERS.md), Decision model).
-- **Blocked:** Pendulum could not finish. The issue gets a comment with the reason and `pendulum:blocked`; any PR becomes a draft.
+- **Blocked:** Pendulum could not finish. The issue gets a comment with the reason and `pendulum:blocked`.
 - **Question:** the work needs a decision that should be yours. The issue gets `pendulum:question`.
 - **Hand-over:** a change to a protected path, which Pendulum posts on the issue for you to apply.
 - **Walk-away:** an Objective that merged with no human input after its first activation ([bench/README.md](../bench/README.md)).
@@ -28,7 +28,7 @@ An Objective is a feature or an epic, delivered as one or more PRs. A quick fix 
 - **Order it after another Objective** with a GitHub issue dependency (blocked by), added before you remove Draft. Only that dependency orders it, never a `Blocked by #N` body line. Where Pendulum cannot read GitHub's issue dependencies, nothing starts; doctor's `issue dependencies` row names the fix.
 - **Say what you have decided.** Otherwise the worker takes the simplest reading that meets every entry and records it as an assumption.
 - **File it as someone who can push.** Its author, last editor and latest title renamer must each be able to push, or be maintainers the workflow names. Otherwise the run Blocks before any model reads the text. The author is checked on every run, so another person's issue needs refiling.
-- **Keep it to one repository** ([One repository per Objective](#one-repository-per-objective)).
+- **Keep it to one repository** ([Questions before any code](#questions-before-any-code)).
 - **To run it locally,** label it `pendulum:local`. With no active `pendulum.yml` workflow, `pendulum serve` takes every Objective and labels it so ([LOCAL.md](LOCAL.md), Routing).
 
 ```markdown
@@ -58,8 +58,8 @@ The plan comment ends with the plan ledger: each checklist item with an id, the 
 - **Merged with nothing open:** the PR says `Closes #N`, and the Objective is Done.
 - **Review:** the reviewer judges the items the PR claims. An acceptance entry that only later items serve is deferred, not "not met".
 - **Revisions:** a later part may add items or drop open ones with a reason; booked items never change. The ledger lists each revision.
-- **Blocks at the exit:** a plan that is malformed, an item that serves no entry, an entry no item serves, or a claim that is empty or names an unknown or booked item.
-- **No ledger** (a plan comment written before the ledger, or one deleted): the Objective Blocks. Restart it (`pendulum:restart`) to plan it again; the new plan marks work its merged PRs already delivered as done, and Pendulum checks each such PR.
+- **Blocks at the exit:** a plan that is malformed, an item that serves no entry, an entry no item serves or no proof states, or a claim that is empty or names an unknown or booked item.
+- **No ledger** (none on its plan comment): the Objective Blocks. Restart it (`pendulum:restart`) to plan it again; the new plan marks work its merged PRs already delivered as done, and Pendulum checks each such PR.
 - **A blocked part you merge by hand** books what its exit claimed; whatever is left goes to the next part.
 
 ## Choose the harness and models
@@ -130,7 +130,7 @@ Silence alone kills no harness. Every 30 minutes Pendulum checks each running ha
 - **a command is open** and no process the harness started used CPU or I/O. A long silent build runs on until the wall clock. Work outside its processes (Docker containers, a remote build) counts as no progress.
 - **no command is open** on Claude Code or Copilot, whose model output streams as it arrives. Codex ends a stalled stream itself, so its silence decides nothing.
 
-The state labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, `pendulum:question`) and the board show you the state. Pendulum reads it from the issue, PR and its records; only the Action counts a `pendulum:local` Objective's label toward `max_concurrent`. The plan comment is the harness's checklist, ticked as it goes, and ends with the plan ledger.
+The state labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, `pendulum:question`) and the board show you the state. Pendulum reads it from the issue, PR and its records; only the Action counts a `pendulum:local` Objective's label toward `max_concurrent`. The plan comment is the harness's checklist, ticked as it goes.
 
 ## An Objective's lifecycle
 
@@ -139,7 +139,7 @@ The state labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, 
 - **Draft.** File with both labels, even to start at once. While Draft is on, no route runs it. "Let's keep working on Pendulum Objective #12" loads the draft to refine.
 - **Start.** Remove `pendulum:draft`, keeping `pendulum:objective`; applying `pendulum:objective` to an issue without Draft also starts it. The dispatcher starts it at its next tick with capacity. "Start Pendulum Objective #12" checks readiness, then removes Draft on your yes.
 - **Edit.** Free until the first work stage reads the issue; after the plan, see [Edit an Objective](#edit-an-objective).
-- **Restart.** Apply `pendulum:restart` to start over from the issue's current text, in any state (the pendulum-restart skill). Only someone who can push, or a named maintainer, can restart. A running stage stops first. The dispatcher then writes a restart record naming what it discards, deletes `pendulum/<issue>`, closes the earlier PR, and queues the Objective from the default branch. `git push origin <sha>:refs/heads/pendulum/<issue>` restores the branch from the commit the record names. Earlier comments do not feed the new run. When a ruleset prevents deleting the branch, it Blocks instead and discards nothing. On a held Objective, the restart waits for Draft's removal.
+- **Restart.** Apply `pendulum:restart` to start over from the issue's current text, in any state (the pendulum-restart skill). A running stage stops first. The dispatcher then writes a restart record naming what it discards, deletes `pendulum/<issue>`, closes the earlier PR, and queues the Objective from the default branch. `git push origin <sha>:refs/heads/pendulum/<issue>` restores the branch from the commit the record names. Earlier comments do not feed the new run. When a ruleset prevents deleting the branch, it Blocks instead and discards nothing. On a held Objective, the restart waits for Draft's removal.
 - **Stop.** Add `pendulum:draft`, or close the issue (the pendulum-stop skill). Your other Objectives keep running.
   - **Running:** the stage reads its issue once a minute, records its spend and exits, normally within two minutes, with `exit: stopped`. Its PR becomes a draft without `pendulum:review`, and its card returns to Queued. If the stage died first, the dispatcher tidies it ten minutes after the stop.
   - **In review, no stage running:** at the next tick the dispatcher takes the PR out of the merge queue and makes it a draft.
@@ -162,58 +162,57 @@ The first work stage plans from the title, body, and harness, model and host lab
 
 ## Blocked and Question
 
-When Pendulum needs you, it does what it can, then hands the Objective back in one of two states. Neither holds up the queue.
+When Pendulum needs you, it hands the Objective back in one of two states. Neither holds up the queue.
 
-- **Blocked:** Pendulum could not finish. The issue comment gives the reason, the fix, and whether to resume or restart. The card moves to Blocked and any PR becomes a draft.
-- **Question:** the work depends on a decision that would change or remove an existing public contract, contradict a recorded decision, or grant new access. The worker takes the simplest reading, finishes the rest, and asks in the draft PR's body. A Question about another repository comes on the issue, with no PR.
+- **Blocked:** the issue comment gives the reason, the fix, and whether to resume or restart. The card moves to Blocked and any PR becomes a draft.
+- **Question:** the work depends on a decision that would change or remove an existing public contract, contradict a recorded decision, or grant new access. The worker takes the simplest reading, finishes the rest, and asks in the draft PR's body. Plan-time Questions come on the issue ([below](#questions-before-any-code)).
 
-"Why is Pendulum Objective 12 Blocked?" (the pendulum-status skill) reads the notice and offers the next step.
-
-- **Blocked:** fix what the comment names, then resume through Draft. Restart only when the work must be redone: it discards the PR, its review and the branch's commits. For red CI, the quoted output lists the red required checks first.
+- **Blocked:** fix what the comment names, then resume through Draft. Restart only when the work must be redone: it discards the PR, its review and the branch's commits. For red CI, the quoted output lists red required checks first.
 - **A work pass blocked with no cause** (no commit, question, host or note) gets one fresh session first.
-- **Red checks a fix pass could not change:** Pendulum tries one fresh worker session with the failing output, once per head, when `max_usd` and time allow. A Block naming both passes means that failed too: fix the cause on the branch, then resume.
-- **Lost to the network:** on Actions and the cloud sandbox, a stage whose runner lost its network, could not install the sandbox tools or vanished is relaunched, at most twice per start, then Blocks. Each relaunch spends within `max_usd`, so one start can spend three times `max_usd`. A stage cancelled on Actions Blocks without relaunch. A work job that failed before Pendulum's first step is relaunched once, then Blocks with cause `setup`. Local mode pauses and resumes instead ([LOCAL.md](LOCAL.md)).
+- **Red checks a fix pass could not change:** Pendulum tries one fresh worker session with the failing output, once per head, when `max_usd` and time allow. A Block naming both passes means both failed: fix the branch, then resume.
+- **A red the default branch shares** waits for it, with no Block (commands: until it moves; not the Objective's change or goal, nor Git LFS).
+- **Lost to the network:** a pass cut off from its provider reruns, at most twice. Still cut off, green validation on an open PR delivers the branch's work; with nothing carrying the stage, it Blocks (`outage`). On Actions and the cloud sandbox, a stage whose runner lost its network, could not install the sandbox tools or vanished is relaunched, at most twice per start, then Blocks. Each relaunch spends within `max_usd`, so one start can spend three times `max_usd`. A stage cancelled on Actions Blocks without relaunch. A work job that failed before Pendulum's first step is relaunched once, then Blocks with cause `setup`. Local mode pauses and resumes instead ([LOCAL.md](LOCAL.md)).
 - **Question on the PR:** comment the decision on the issue or the PR, then mark the PR ready. The review job applies it. With no answer since the question, the PR goes back to a Question.
-- **Question on the issue** (no PR yet): a comment on the issue is enough. The next tick requeues the Objective with your answer.
+- **Question on the issue:** comment there. The next tick requeues the Objective with your answer.
 - **The answer check:** a decider reads whether your comments decide the Question. "I'll look tomorrow" leaves it open, and Pendulum says so once. With no decider, any comment resumes it. A trusted Draft removal resumes it unjudged.
 
 A comment counts only when its author has write access or is a maintainer the workflow names (`notify`, `maintainers`).
 
-`pendulum wait` prints one JSON line per Objective that Blocked, asked a Question, went In review, merged or closed, within 30 seconds, on every route ([LOCAL.md](LOCAL.md#run-it)). Use it to supervise the queue from an agent.
+`pendulum wait` prints one JSON line per Objective that Blocked, asked a Question, went In review, merged or closed, within 30 seconds, on every route ([LOCAL.md](LOCAL.md#run-it)), for an agent supervising the queue.
 
 ## Pendulum merges on its own
 
 Code lands with no human read. The gate is your CI's checks on the reviewed head and the integrated commit, the comment-only reviewer pass, and the merge queue's re-run where you have one. Set `PENDULUM_AUTO_MERGE: false` to leave ready PRs for a person to merge.
 
-- **The reviewer runs beside the first CI run;** the answer pass starts when the review is posted. A red found by then is fixed by the answer pass; a later one gets a fix pass.
+- **The reviewer runs beside the first CI run;** the answer pass starts when the review is posted. A red found by then is the answer pass's; a later one gets a fix pass.
 - **A red merge-queue run caused by the PR** gets a fix pass before any Block, and more while each makes progress. So your CI can run the full suite only in the queue. Without a decider, a queue failure that is neither GitHub's side nor the default branch's gets the fix pass too.
 - **A flaky or unreadable queue red** is enqueued again once. The same failure after its fix pass Blocks, naming the job and its first failing line.
 
 ### Review policy
 
-`PENDULUM_REVIEW_POLICY: all` (the default): every finding holds the merge until it is settled, within two more answer rounds. The review stage runs each round itself while the last round's time and dollars remain. Settled means fixed, answered by an acceptance entry, rule, maintainer's decision or open later plan item (as the reviewer's re-check reads it), or resolved by a person.
+`PENDULUM_REVIEW_POLICY: all` (the default): every finding holds the merge until it is settled, within two more answer rounds, each run by the review stage itself while the last round's time and dollars remain. Settled means fixed, answered by an acceptance entry, rule, maintainer's decision or open later plan item (as the reviewer's re-check reads it), or resolved by a person. A decider then reads the answer's commits with each finding's re-check verdict; only files it doubts (beyond the findings, or under its confidence floor) get a second review.
 
 `PENDULUM_REVIEW_POLICY: safety-only` gives one review round and one answer round. Set it in the workflow's `env:` block or as `review_policy` under `with:`, never as a repository variable, because it gates a merge.
 
-- **Classes:** the reviewer classes each finding `blocking` (an authorization gap, data loss, a duplicate effect, a broken invariant on stored state) or `follow-up`. The comment opens with `**Class: blocking.** <reason>` or `**Class: follow-up.** <reason>`; a follow-up asking only for a test adds `· asks: test`. Pendulum reads the class from a hidden record, not this line.
+- **Classes:** the reviewer classes each finding `blocking` (an authorization gap, data loss, a duplicate effect, a broken invariant on stored state) or `follow-up`, shown as the comment's opening `**Class: <class>.** <reason>` (a test-only follow-up adds `· asks: test`). Pendulum reads the class from a hidden record.
 - **A finding of Pendulum's reviewer with no class,** an unmet acceptance entry, a code scanning alert and your own line comment are `blocking`. A third-party reviewer's finding is `follow-up`.
 - **After the answer round,** an open `blocking` finding Blocks. Each open `follow-up` gets a reply, its thread is resolved, and the PR merges. One comment on the Objective lists them.
 - **The answer pass's commits get no second review** unless they touch a file a `blocking` finding was raised on.
 
 ## The finish card
 
-When a run ends, Pendulum posts one text-only comment on the issue summing it up:
+When a run ends, Pendulum posts one text-only summary comment on the issue:
 
 - **Headline:** how it ended (✅ merged, ⛔ Blocked, ❓ Question, ⏹️ closed without merging), how long it worked and waited, and its cost. The next lines give the PRs, what the dollars are, runs of unknown cost, and time waited per cause (another issue, a usage limit, an outage, you).
 - **A Blocked card** adds what to do; **a Question card** adds the question and how to answer.
 - **Body:** who did what, a Mermaid timeline, the stage table, where the money went, and Run details.
 - **A hidden summary line** under its marker, which `pendulum report` reads ([REPORT.md](REPORT.md#the-finish-cards-summary)).
 
-On Actions and the cloud sandbox, the merged PR's body gets the card's headline. A local loop leaves the PR body alone.
+On Actions and the cloud sandbox, the merged PR's body gets the card's headline; a local loop leaves it alone.
 
-**One card per Objective,** rewritten in place each time the run ends again. A merged card is final. For a closed Objective, the Done pass writes the card on one route only: `pendulum serve` for a `pendulum:local` Objective, the Action otherwise. A closed Objective with no stage and no PR gets no card.
+**One card per Objective,** rewritten whenever the run ends again. A merged card is final. For a closed Objective, the Done pass writes the card on one route only: `pendulum serve` for a `pendulum:local` Objective, the Action otherwise. A closed Objective with no stage and no PR gets no card.
 
-**Every figure comes from a record, never an estimate.** The card trusts markers only on Pendulum's own comments: its login on this route, or its App matched by id (`app_id`, or `PENDULUM_LOCAL_APP_ID`). A stage comment by anyone else who can push, or through another App, is a run of unknown cost, and the total says "+ unknown". Anyone else's comments count for nothing.
+**Every figure comes from a record, never an estimate.** The card trusts markers only on Pendulum's own comments: its login on this route, or its App matched by id (`app_id`, or `PENDULUM_LOCAL_APP_ID`). A stage comment by anyone else who can push, or through another App, is a run of unknown cost, and the total says "+ unknown".
 
 - **Clock:** from the first activation (usually the removal of `pendulum:draft`) to the merge, Block, Question or close.
 - **Waits:** from a Blocked or Question notice to the next stage; a stage paused on a usage limit or outage, to the next stage; and another issue's blocked-by relation before the first stage, to its close or removal. No time counts in two waits; a gap with no record is never a wait.
@@ -223,7 +222,7 @@ On Actions and the cloud sandbox, the merged PR's body gets the card's headline.
 - **Where the money went:** shown for a split Objective, any overhead, or any answer or fix pass. One table is what the issue asked for (work, review, answering, fixing CI, AI judge calls); the other is overhead Pendulum caused (rebases after other merges, catch-up passes, reruns after a Block, review stages that only judged answers).
 - **The change:** commits, lines and files from the merged PRs. **CI checks:** each check's latest completed run on the commit that gated the merge.
 
-The card counts no human actions (the scorecard needs the whole history for that) and no tests added.
+The card counts no human actions and no tests added.
 
 ## Siblings that touch the same files
 
@@ -239,9 +238,12 @@ An Objective's known files are its open PR's changed files and the `Files:` line
 
 Set `sibling_hold: off` to enqueue such a PR anyway; the queue then takes it out on conflict. Each rebase stage's progress comment gives its cost and the Objective's rebase total. When two fresh Objectives share an area, add a GitHub issue dependency between them, or set `max_concurrent: 1`.
 
-## One repository per Objective
+## Questions before any code
 
-An Objective that needs a change in another repository stops with a Question on the issue before any code: after its plan, or at once when the issue has a `Pendulum-Repository:` line. Split it into one Objective per repository and resume through Draft. For a plan-time Question, you can instead comment how to do the work in this repository alone.
+- **Another repository:** the plan needs a change there, or the issue has a `Pendulum-Repository:` line. Split the Objective and resume through Draft, or, for a plan's need, comment how to work here alone.
+- **An unprovable entry:** its planned proof runs only after the merge, needs a hand-over, or is a command or check not run here. Rewrite it and resume through Draft, or comment where its proof is accepted.
+
+Accepted answers ([answer check](#blocked-and-question)) are recorded, never asked again.
 
 ## Changes to protected paths
 
@@ -279,7 +281,7 @@ Pendulum's skills ([Agent Skills](https://agentskills.io), under [`plugin/skills
 
 The worker follows [`pendulum-objective-plan`](../plugin/skills/pendulum-objective-plan/SKILL.md), [`pendulum-implement-split`](../plugin/skills/pendulum-implement-split/SKILL.md), [`pendulum-prove-acceptance`](../plugin/skills/pendulum-prove-acceptance/SKILL.md) and [`pendulum-deliver-pr`](../plugin/skills/pendulum-deliver-pr/SKILL.md), in that order. The reviewer follows [`pendulum-review-pr`](../plugin/skills/pendulum-review-pr/SKILL.md).
 
-Install Pendulum as a plugin ([Quick start](../README.md#quick-start)). Skill-only installers such as `npx skills add` and `gh skill install` copy the skills but not the plugin's scripts. Installed that way, no skill that uses those scripts works.
+Install Pendulum as a plugin ([Quick start](../README.md#quick-start)). Skill-only installers such as `npx skills add` and `gh skill install` copy the skills but not the plugin's scripts, so no skill using them works.
 
 `/pendulum:pendulum-run --here` and `/pendulum:pendulum-review-here` run inside your own session, unsandboxed, as you. Pendulum's spending caps do not limit them.
 

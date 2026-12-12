@@ -27,7 +27,7 @@ const open = (more = {}) => ({ number: 40, state: "open", draft: false, head: "a
 const merged = (number = 40) => ({ ...open({ number }), state: "merged" });
 const lease = (more = {}) => ({ holder: "actions:1", route: "actions", action: "work", since: at(-5), renewed: NOW - 60_000, expires: NOW - 60_000 + LEASE_MS, live: true, ...more });
 /** A plan ledger (lib/ledger.mjs) of items `ids`, those in `booked` delivered by the PR it names. */
-const ledger = (ids, booked = {}) => ({ items: ids.map((id) => ({ id, text: `item ${id}`, acceptance: ["1"], ...(booked[id] ? { pr: booked[id] } : {}) })), revisions: [] });
+const ledger = (ids, booked = {}) => ({ items: ids.map((id) => ({ id, text: `item ${id}`, acceptance: ["1"], ...(booked[id] ? { pr: booked[id] } : {}) })), revisions: [], proofs: [{ entry: "1", by: "diff" }] });
 /** Facts as a pass assembles them: an open Objective with nothing else (a plan ledger with nothing open), plus what the case says. */
 const facts = (more = {}) => ({ now: NOW, issue: { number: 7, open: true, objective: true, draft: false, restart: false, local: false }, lease: null, exits: [], ledger: ledger([]), pr: null, holder: "actions:9", go: null, answered: null, merge: null, rebase: null, queue: false, wait: null, lost: null, resume: false, autoMerge: true, maxParts: 6, pauseMs: 24 * 3600_000, ...more });
 const decided = (more) => {

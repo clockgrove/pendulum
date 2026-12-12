@@ -8,11 +8,17 @@
 // once every recorded job passes there it refreshes the PR's own red (GitHub's update-branch when the default branch
 // moved, else a rerun of those jobs on the PR's head) and puts the review label back, which starts the review stage again
 // as it always does. A person can still resume or restart it meanwhile.
+// A red of the local validation commands that the default branch's head shares (#1103, reds.mjs commandsDetail) waits
+// the same way, its record marked `commands`. No check on GitHub says when a local command passes on the default
+// branch, so that wait is over when the default branch's head is no longer the commit the commands failed on: the PR's
+// branch is updated with it and the review label goes back, and the stage that starts runs the commands again (and
+// reads them against the new head when they are still red).
 import { project } from "./reconcile.mjs";
-import { addLabels, checkRuns, listComments, markReady, objectiveLabeledAt, rest, updatePrBranch } from "./github.mjs";
+import { addLabels, checkRuns, listComments, markReady, objectiveLabeledAt, rest, transientError, updatePrBranch } from "./github.mjs";
 import { log } from "./inputs.mjs";
 import { REVIEW_LABEL, isSelf, trustedAuthor } from "./logic.mjs";
 import { BASE_LOOKBACK } from "./reds.mjs";
+import { outageMet } from "./network.mjs";
 import { waitEnd } from "./third-party-review.mjs";
 
 const MARK = (issue) => `<!-- pendulum:${Number(issue)}:base-wait `;
@@ -22,15 +28,25 @@ const PASSED = ["success", "neutral"];
 const newestFirst = (a, b) => String(b.completed_at).localeCompare(String(a.completed_at)) || (b.id ?? 0) - (a.id ?? 0);
 const SHA = /^[0-9a-f]{40,64}$/;
 
-/** The wait's record: the PR's head, the default branch and the sha its jobs failed on, the jobs, then a line for people. */
-export function baseWaitBody(issue, { head, branch, sha, jobs }) {
-  const data = JSON.stringify({ head, branch, sha, jobs: jobs.slice(0, JOBS_MAX) }).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
-  return `${MARK(issue)}${data} -->\nPendulum: ${jobs.join(", ")} ${jobs.length > 1 ? "fail" : "fails"} the same way on \`${branch}\` (${String(sha).slice(0, 7)}), so the red on ${String(head).slice(0, 7)} is not this change's. Waiting for ${jobs.length > 1 ? "them" : "it"} to pass on \`${branch}\`'s head; the review goes on by itself then.`;
+/**
+ * The wait's record: the PR's head, the default branch and the sha its jobs failed on, the jobs (`commands`: they are
+ * local validation commands, #1103), then a line for people.
+ */
+export function baseWaitBody(issue, { head, branch, sha, jobs, commands = false }) {
+  const data = JSON.stringify({ head, branch, sha, jobs: jobs.slice(0, JOBS_MAX), ...(commands ? { commands: true } : {}) }).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
+  const until = commands ? `Waiting for \`${branch}\`'s head to move from that commit; the review goes on by itself then, and runs ${jobs.length > 1 ? "them" : "it"} again.` : `Waiting for ${jobs.length > 1 ? "them" : "it"} to pass on \`${branch}\`'s head; the review goes on by itself then.`;
+  return `${MARK(issue)}${data} -->\nPendulum: ${jobs.join(", ")} ${jobs.length > 1 ? "fail" : "fails"} the same way on \`${branch}\` (${String(sha).slice(0, 7)}), so the red on ${String(head).slice(0, 7)} is not this change's. ${until}`;
 }
 
 /**
+ * What a base wait waits for, as a stage's end and its progress say it: the jobs to pass on the default branch's head,
+ * or, for local validation commands (`commands`, #1103), that head to move from the commit they fail on.
+ */
+export const baseWaitFor = (wait) => (wait.commands ? `${wait.branch}'s head to move from ${String(wait.sha).slice(0, 7)}, where ${wait.jobs.join(", ")} ${wait.jobs.length > 1 ? "fail" : "fails"}` : `${wait.jobs.join(", ")} to pass on ${wait.branch}'s head`);
+
+/**
  * The PR's newest base-wait record, by Pendulum itself or someone who can push (a local loop writes as its developer):
- * {id, head, branch, sha, jobs, updatedAt, own}, or null.
+ * {id, head, branch, sha, jobs, commands, updatedAt, own}, or null.
  */
 export function baseWaitRecord(comments, issue) {
   const mark = MARK(issue);
@@ -46,7 +62,7 @@ export function baseWaitRecord(comments, issue) {
     }
     const jobs = Array.isArray(d?.jobs) ? d.jobs.filter((j) => typeof j === "string" && j).slice(0, JOBS_MAX) : [];
     if (!d || !SHA.test(d.head || "") || !SHA.test(d.sha || "") || typeof d.branch !== "string" || !d.branch || !jobs.length) continue;
-    return { id: c.id, head: d.head, branch: d.branch, sha: d.sha, jobs, updatedAt: Date.parse(c.updated_at || c.created_at), own: isSelf(c) };
+    return { id: c.id, head: d.head, branch: d.branch, sha: d.sha, jobs, commands: d.commands === true, updatedAt: Date.parse(c.updated_at || c.created_at), own: isSelf(c) };
   }
   return null;
 }
@@ -55,7 +71,8 @@ export function baseWaitRecord(comments, issue) {
  * A stage's end on a base failure (decideExit `waiting`, its `baseWait`: reds.mjs baseWaitOf): the record on the PR (this
  * process's own record rewritten, else a new one), the review label off and the Objective In review (third-party-review.mjs
  * waitEnd; `labels`, the issue's as the stage read them), the PR marked ready and the card moved when the work stage
- * ends so (`work`). {ok} when the stage may end waiting; else {ok: false, why}, and the stage Blocks as before.
+ * ends so (`work`). {ok} when the stage may end waiting; else {ok: false, why, outage}, `outage` the outage the failed
+ * step met, if any (network.mjs outageMet), and the stage Blocks (baseWaitBlock).
  */
 export async function baseWaitEnd({ repo, issue, pr, head, wait, labels = [], work = false, token }) {
   const opts = { token };
@@ -65,13 +82,13 @@ export async function baseWaitEnd({ repo, issue, pr, head, wait, labels = [], wo
     if (mine?.own) await rest(`repos/${repo.full}/issues/comments/${mine.id}`, { ...opts, method: "PATCH", body: { body } });
     else await rest(`repos/${repo.full}/issues/${pr.number}/comments`, { ...opts, method: "POST", body: { body } });
   } catch (e) {
-    return { ok: false, why: `the wait could not be recorded on PR #${pr.number} (${String(e?.message || e).slice(0, 80)})` };
+    return { ok: false, why: `the wait could not be recorded on PR #${pr.number} (${String(e?.message || e).slice(0, 80)})`, outage: outageMet(e) };
   }
   if (work) {
     try {
       await markReady(repo, pr, opts);
     } catch (e) {
-      return { ok: false, why: `PR #${pr.number} could not be marked ready (${String(e?.message || e).slice(0, 80)})` };
+      return { ok: false, why: `PR #${pr.number} could not be marked ready (${String(e?.message || e).slice(0, 80)})`, outage: outageMet(e) };
     }
   }
   const end = await waitEnd({ repo, issue, prNumber: pr.number, labels, token });
@@ -81,6 +98,22 @@ export async function baseWaitEnd({ repo, issue, pr, head, wait, labels = [], wo
 }
 
 /**
+ * The Block of a stage whose base wait could not be put in place (`end`, baseWaitEnd's {ok: false}), set on its exit
+ * decision `d` (logic.mjs decideExit `waiting`). The red is the default branch's, so the Block is never the work's
+ * (#1103): the outage's when the failed step met one (`d.outage`, for session.mjs outageFirst where the stage ends on
+ * it), else Pendulum's, which could not record the wait. The reason names which.
+ */
+export const baseWaitBlock = (d, end) =>
+  Object.assign(d, { exit: "blocked", cause: end.outage ? "outage" : "pendulum", reason: `${d.reason}; ${end.outage ? "an outage's" : "Pendulum's"} Block, not the work's: ${end.why}`, ...(end.outage ? { outage: end.outage } : {}) });
+
+/**
+ * A wait for local validation commands (#1103), read against the default branch's newest commit `tip`: over
+ * ({resume: "moved", tip}) once that is no longer the commit the commands failed on (`wait.sha`), since no check on
+ * GitHub says whether they pass there and the next stage runs them; else {waiting, why}.
+ */
+export const commandsWaitState = (wait, tip) => (tip === wait.sha ? { waiting: true, why: `${wait.branch}'s head is still ${wait.sha.slice(0, 7)}, where ${wait.jobs.join(", ")} ${wait.jobs.length > 1 ? "fail" : "fails"}` } : { resume: "moved", tip });
+
+/**
  * The dispatcher's read of an unlabelled In-review PR's base wait (`wait`, baseWaitRecord over the comments it already
  * read). Null when there is none, or the PR is closed. Otherwise:
  *  - {stale}: the review label went on since the record was last written, so a stage has taken the wait up;
@@ -88,6 +121,8 @@ export async function baseWaitEnd({ repo, issue, pr, head, wait, labels = [], wo
  *  - {resume: "green", tip}: each recorded job passed on its newest evidence on the default branch: its newest completed
  *    run that was not skipped, on the newest of the branch's last BASE_LOOKBACK commits that has one (a head a path filter
  *    or `[skip ci]` gave no run, or whose run still goes, is passed over), `tip` the branch's newest commit;
+ *  - {resume: "moved", tip}: a wait for local validation commands (`commands`, #1103) whose default branch's head (`tip`)
+ *    is no longer the commit they failed on: no check says whether they pass there, and the next stage runs them;
  *  - {waiting, why}: not yet (or a read failed, `unread`): the PR is left as it is (no merge pass, no update, no send-back).
  * The default branch's commits and their check runs are read through `opts.cache` (rest's ETag cache: an unchanged page
  * answers 304, outside the rate limit), and once a tick per branch and commit (`reads`, the tick's Map).
@@ -105,6 +140,7 @@ export async function baseWaitState({ repo, pr, wait, opts, reads = new Map() })
   const once = (key, make) => (reads.has(key) || reads.set(key, make()), reads.get(key));
   const commits = await once(`base-wait:${wait.branch}`, () => rest(`repos/${repo.full}/commits?sha=${encodeURIComponent(wait.branch)}&per_page=${BASE_LOOKBACK}`, opts).then((c) => (Array.isArray(c) && c.length ? c.map((x) => x.sha) : null), () => null));
   if (!commits) return { waiting: true, unread: true, why: `${wait.branch}'s newest commits could not be read` };
+  if (wait.commands) return commandsWaitState(wait, commits[0]);
   const runsOf = (sha) => once(`base-wait-runs:${sha}`, () => checkRuns(repo, sha, opts, { all: true }).catch(() => null));
   const open = [];
   for (const job of wait.jobs) {
@@ -133,8 +169,26 @@ export async function baseWaitState({ repo, pr, wait, opts, reads = new Map() })
  * the branch not updated: the stale reds would be read again, so the label stays off, the record stays and the result is
  * {resumed: false, why} (a person, or a later tick, takes it). Otherwise the review label goes back on, the record is
  * removed and the result is {resumed: true}. Throws when the label cannot be put back (the next tick tries again).
+ * For `moved` (local validation commands, #1103): GitHub's update-branch first, so the stage that starts runs the
+ * commands on the default branch's new head with the change. One GitHub refuses (422 for a branch that conflicts or is
+ * up to date) resumes all the same: a conflict is the dispatcher's send-back's to rebase, and the next stage reads a
+ * red against the default branch's head as it is then, so nothing waits on the old commit again. A call that only
+ * failed for now (github.mjs transientError: a server error, the rate limit, the network) leaves the wait for the next
+ * tick ({resumed: false, why}).
  */
 export async function resumeBaseWait({ repo, pr, wait, state, opts, actionsToken = opts.token }) {
+  if (state.resume === "moved") {
+    const updated = await updatePrBranch(repo, pr.number, opts).then(
+      () => ({ ok: true }),
+      (e) => ({ ok: false, status: e?.status ?? null, later: transientError(e) }),
+    );
+    if (updated.later) {
+      const why = `${wait.branch}'s head moved to ${state.tip.slice(0, 7)}, but PR #${pr.number} could not be updated with it (${updated.status || "error"}); the next tick tries again`;
+      log(`PR #${pr.number}: ${why}`);
+      return { resumed: false, why };
+    }
+    log(`PR #${pr.number}: ${wait.branch}'s head moved from ${wait.sha.slice(0, 7)} to ${state.tip.slice(0, 7)}; ${updated.ok ? `PR #${pr.number} updated with it` : `GitHub refused to update the PR's branch (${updated.status})`}`);
+  }
   if (state.resume === "green") {
     let refreshed = "";
     if (state.tip !== wait.sha) {

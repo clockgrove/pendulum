@@ -96,6 +96,13 @@ export function lfsWords(e) {
 const firstClause = (s) => String(s ?? "").split(/[;:(]/)[0].trim();
 
 /**
+ * A base failure's wait on its step (#727, session.mjs baseWaitStep): the jobs it waits for to pass on the default
+ * branch and the sha they failed on; `waitCommands` when they are local validation commands (#1103), whose wait is for
+ * the default branch's head to move.
+ */
+const baseWaitFields = (s) => (Array.isArray(s.waitJobs) ? { waitJobs: s.waitJobs.map((j) => clean(j, 100)).filter(Boolean).slice(0, 10), base: text(s.base, 100), baseSha: sha7(s.baseSha), waitCommands: s.waitCommands === true } : {});
+
+/**
  * A line's step as the card reads it, at `t` (the line's time): its kind (ROW_OF; none or an unknown step is a `note`
  * with `line` as its words) and its fields, each checked as its kind. Its span: `start` (else `t`) to `end`, when set.
  */
@@ -132,13 +139,13 @@ export function stepOf(step, t, line = "") {
       break;
     case "ci":
       Object.assign(e, { wait: s.wait === true, counts: s.wait === true, outcome: code(s.outcome), red: code(s.red), check: text(s.check, 200), clause: text(s.clause, 300), minutes: count(s.minutes), result: text(s.result, 300), late: s.late === true });
-      // A base failure's wait (#727): the jobs it waits for to pass on the default branch, and the sha they failed on.
-      if (Array.isArray(s.waitJobs)) Object.assign(e, { waitJobs: s.waitJobs.map((j) => clean(j, 100)).filter(Boolean).slice(0, 10), base: text(s.base, 100), baseSha: sha7(s.baseSha) });
+      Object.assign(e, baseWaitFields(s));
       // A line that begins a CI round is no wait of its own: its row's Took is the waits'.
       if (s.begin === true) e.end = e.start;
       break;
     case "commands":
-      Object.assign(e, { commands: count(s.commands), counts: true });
+      // `red`: a red of the commands that is the default branch's, or could not be judged (#1103); it is no run of them.
+      Object.assign(e, { commands: count(s.commands), red: code(s.red), counts: !s.red, ...baseWaitFields(s) });
       break;
     case "triage":
       Object.assign(e, { outcome: code(s.outcome), jobs: Array.isArray(s.jobs) ? s.jobs.map((j) => clean(j, 100)).filter(Boolean).slice(0, 10) : [], counts: true });
@@ -327,6 +334,10 @@ export function progressData({ stage, subject = null, issue, started, now, lines
   };
 }
 
+/** A red the default branch shares (#727; a local command's, #1103), as its row says it: `e` its step. */
+const BASE_RED = (e) => (e.waitJobs?.length ? `fails the same way on the default branch; not this change: waiting for ${e.waitCommands ? "that branch's head to move" : "it to pass there"}` : "fails the same way on the default branch; not this change");
+const UNJUDGED_RED = "could not tell whether the default branch fails the same way";
+
 /** What a row's events say, in one clause (at most `max` characters), the stage's own words cut, never rewritten. */
 function rowDetail(r, { at, max, data }) {
   const ev = r.events;
@@ -363,7 +374,7 @@ function rowDetail(r, { at, max, data }) {
         // A held red the stage's next pass fixed: with the review's comments when that pass answered them, else alone.
         const following = (kind) => Math.min(...eventsOf(data, kind).filter((a) => a.pass && a.t >= e.t).map((a) => a.t), data.current?.kind === kind && data.current.t >= e.t ? data.current.t : Infinity);
         const answered = following("answer") < following("fix");
-        const words = { "late-start": `CI had not started; waited up to ${e.minutes} min`, "held-answer": `failed: ${codeSpan(e.check)}; ${answered ? "fixed while answering the review" : "fixed in the next step"}`, "held-next": `failed: ${codeSpan(e.check)}; fixed in the next step`, stuck: `CI did not finish: ${firstClause(e.clause)}`, "not-started": "CI did not start (GitHub's side)", base: e.waitJobs?.length ? "fails the same way on the default branch; not this change: waiting for it to pass there" : "fails the same way on the default branch; not this change", unjudged: "could not tell whether the default branch fails the same way", setting: `setting problem: ${e.clause}` }[e.red];
+        const words = { "late-start": `CI had not started; waited up to ${e.minutes} min`, "held-answer": `failed: ${codeSpan(e.check)}; ${answered ? "fixed while answering the review" : "fixed in the next step"}`, "held-next": `failed: ${codeSpan(e.check)}; fixed in the next step`, stuck: `CI did not finish: ${firstClause(e.clause)}`, "not-started": "CI did not start (GitHub's side)", base: BASE_RED(e), unjudged: UNJUDGED_RED, setting: `setting problem: ${e.clause}` }[e.red];
         if (words) w.push(words);
       } else if (result && r.kind !== "ci") w.push(result);
       else {
@@ -381,6 +392,10 @@ function rowDetail(r, { at, max, data }) {
     case "commands": {
       const n = last((e) => e.commands)?.commands;
       if (n) w.push(many(n, "command"));
+      // The red's end when the default branch shares it (#1103), in the CI row's words.
+      const red = last((e) => e.red);
+      if (red?.red === "base") w.push(BASE_RED(red));
+      else if (red?.red === "unjudged") w.push(UNJUDGED_RED);
       break;
     }
     case "flake": {
@@ -667,7 +682,9 @@ function actionLines(d, atZ) {
   }
   if (d.exit === "paused") return [`> **What to do:** nothing; Pendulum goes on when the usage limit resets${s?.resetAt ? ` at ${atZ(s.resetAt)}` : ""}.`];
   if (d.exit === "waiting") {
-    const b = eventsOf(d, "ci").findLast((e) => e.red === "base" && e.waitJobs?.length);
+    const b = [...eventsOf(d, "ci"), ...eventsOf(d, "commands")].findLast((e) => e.red === "base" && e.waitJobs?.length);
+    // Local validation commands (#1103): no check says when they pass on the default branch, so its head moving ends the wait.
+    if (b?.waitCommands) return [`> **What to do:** nothing here; ${b.waitJobs.map((j) => codeSpan(j)).join(", ")} ${b.waitJobs.length > 1 ? "fail" : "fails"} the same way on ${b.base ? codeSpan(b.base) : "the default branch"} (at ${b.baseSha ? codeSpan(b.baseSha) : "its head"}), so not this change's: fix ${b.waitJobs.length > 1 ? "them" : "it"} there. Pendulum goes on by itself when that branch's head moves.`];
     if (b) return [`> **What to do:** nothing; waiting for ${b.waitJobs.map((j) => codeSpan(j)).join(", ")} to pass on ${b.base ? codeSpan(b.base) : "the default branch"}'s head (failing there at ${b.baseSha ? codeSpan(b.baseSha) : "its last run"}, so not this change's). Pendulum goes on by itself then.`];
     const o = eventsOf(d, "outside").findLast((e) => e.waiting?.length);
     return [`> **What to do:** nothing; waiting for ${o ? `${o.waiting.join(", ")} until ${o.until ? atZ(o.until) : "its bound"}` : "an outside review"}.`];

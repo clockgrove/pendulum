@@ -11,6 +11,7 @@ import { test } from "node:test";
 import { RETRY, answerError, createAgain, transportError, withRetry } from "../scripts/lib/github.mjs";
 import { NetworkDown, OUTAGE, RATE_LIMIT_SPENT, causeCode, networkBack, proxyFailureCode, quotaKey, resetNetwork, stopWaiting, tunnelCode, unreachable, unreachableCode, waitOutages } from "../scripts/lib/network.mjs";
 import { outageExit, crashed, runnerToolsEnd } from "../scripts/lib/session.mjs";
+import { decideExit } from "../scripts/lib/logic.mjs";
 import { parseUsage } from "../scripts/lib/usage.mjs";
 import { LOST_PASS_PROMPT, runHarness } from "../scripts/lib/harness.mjs";
 
@@ -264,6 +265,44 @@ test("runHarness: a pass that fails on its own after each outage runs again at m
   } finally {
     process.env.PATH = saved;
   }
+});
+
+// A Codex run that gave up on a request it was retrying (usage.mjs codexGaveUp): its last events as recorded.
+const GAVE_UP_RUN = [
+  { type: "thread.started", thread_id: "00000000-0000-0000-0000-0000000000a1" },
+  { type: "turn.started" },
+  { type: "error", message: "Reconnecting... 5/5 (stream disconnected before completion: Request blocked.)" },
+  { type: "error", message: "stream disconnected before completion: Request blocked." },
+  { type: "turn.failed", error: { message: "stream disconnected before completion: Request blocked." } },
+].map((e) => `${JSON.stringify(e)}\n`).join("");
+
+test("#1108: a Codex pass that gave up retrying its request runs again from its session though its provider answers; still cut off, it Blocks as an outage", async () => {
+  const run = async (fail) => {
+    const { bin, calls } = fakeCodex({ fail, lost: GAVE_UP_RUN });
+    const saved = process.env.PATH;
+    process.env.PATH = `${bin}:${saved}`;
+    try {
+      // The provider answers every probe: nothing this process can see is down.
+      return await offline(
+        () => null,
+        async () => {
+          waitOutages({ until: (since) => since + OUTAGE.stageWaitMs });
+          const rec = await runHarness({ harness: "codex", model: "gpt-6.1-sol", prompt: "the task", maxUsd: 0, cwd: bin, env: { HOME: process.env.HOME, PATH: process.env.PATH }, timeoutMs: 60_000, label: "work-1" });
+          return { rec, calls: calls() };
+        },
+      );
+    } finally {
+      process.env.PATH = saved;
+    }
+  };
+  const once = await run(1);
+  assert.deepEqual([once.calls.length, once.rec.ok, once.rec.lostToOutage], [2, true, 1]);
+  assert.ok(once.calls[1].args.includes("resume") && once.calls[1].args.includes("00000000-0000-0000-0000-0000000000a1"), once.calls[1].args.join(" "));
+  assert.equal(once.calls[1].prompt.trim(), LOST_PASS_PROMPT);
+  const every = await run(Infinity);
+  assert.deepEqual([every.calls.length, every.rec.ok, every.rec.lostToOutage], [1 + OUTAGE.passReruns, false, OUTAGE.passReruns]);
+  const stop = decideExit({ harness: every.rec, pr: { exists: true, draft: false, body: "" }, commits: 1 });
+  assert.deepEqual([stop.exit, stop.cause], ["blocked", "outage"]);
 });
 
 test("runHarness: a cut-off run that leaves no budget for another counts its spend once", async () => {

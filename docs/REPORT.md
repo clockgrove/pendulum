@@ -30,7 +30,7 @@ pendulum report --compare-label wave-6 --compare-label wave-7   # any two labels
 
 - **Arms.** Each arm is every issue with its label, read whole; `--since` and `--until` are refused. An issue in both arms is in neither (`comparison.inBoth`).
 - **Who applied the label.** The label counts only when its last applier, by the issue's timeline, can push or is a named maintainer. A label applied by anyone else, a bot or an App is `untrusted` (`label-untrusted`); one whose applier's permission cannot be read is `unverifiable` (`label-unverifiable`).
-- **Per arm:** n and outcomes; then, over merged Objectives, the median and p25..p75 of dollars per billing kind, model minutes, wall clock, review rounds and fix passes; and runs of unknown cost with reasons. Medians interpolate between the closest ranks, as the bench's baseline line does.
+- **Per arm:** n and outcomes; then, over merged Objectives, the median and p25..p75 of dollars per billing kind, model minutes, wall clock, review rounds and fix passes; and runs of unknown cost with reasons. Medians interpolate between the closest ranks.
 - **Left out** (`leftOut`): a merged Objective with a run of unknown cost from every dollar measure; one missing a measure from that one; one with `legacyStages` from all, listed in `legacy`. A kind's median counts an Objective billed at another kind as $0.
 - **No claims:** no difference between arms, no significance test, no total across kinds. Every measure carries its n. `totals`, `breakdowns`, `objectives` and `hotSpots` cover both arms together.
 
@@ -49,7 +49,7 @@ pendulum report --compare-label wave-6 --compare-label wave-7   # any two labels
 - **Totals stay split by billing kind** and are never added together: `api` (billed per use on a key), `subscription` (API-equivalent, on a subscription), `credits` (Copilot AI credits, billed to the seat), `unknown` (billing not recorded) and `sandbox` (the cloud sandbox vendor).
 - **Unreported spend** is a count of runs of unknown cost with reasons, never $0.
 - **Runs still in flight** read `running` while the Objective carries `pendulum:running` and the spend line is on its newest stage comment; afterwards, `unreported`.
-- **Hot spots** are ranked by exact counts and their ratios; nothing is flagged against a threshold.
+- **Hot spots** and **faults** are ranked by exact counts and their ratios; nothing is flagged against a threshold.
 - **Privacy:** no reason, Block text, task card, transcript or credential is in the report, nor any account without `--by account`.
 
 ## Schema
@@ -72,6 +72,7 @@ The JSON's `schema` is `pendulum-report/2`. Renaming, removing or retyping a fie
 | `findings` | `outcomes` (the outcome codes, in order), `totals`, `byReviewer`, `byStage` ([Review findings](#review-findings)) |
 | `objectives` | One row per Objective, below |
 | `hotSpots` | Each `{rankBy, items}`, largest first: `reviewLoops` (`issue`, `reviews`, `reviewerPasses`), `answerAndFixPasses` (`unrecorded`: Objectives with no ledger), `cacheWriteShare` (per pass label), `costPerModelMinute` (`model`, `billing`, `usd`, `pricedMinutes`, `pricedPasses`, `usdPerModelMinute`), `blockedOrUnmergedSpend` (Objectives that ended Blocked or closed unmerged, with `stages` and `cost`), `blockedStages` (stages whose spend line records `exit` `blocked`: `stages`, `keys`, `cost`; `unrecorded`: Objectives with a stage that does not say) |
+| `faults` | Each `{rankBy, items}`: [Faults](#faults) |
 | `comparison` | Null without `--compare` or `--compare-label`. Else `inBoth` and two `arms`: `label`, `experiment`, `n`, `outcomes`, `merged`; `usdPerMerged` (per kind), `modelMinutes`, `wallMinutes`, `reviewRounds`, `fixPasses`, each `{median, p25, p75, n, leftOut}`; `findings`, `unknown`, `untrusted`, `unverifiable`, `unchecked`, `legacy`, and per-Objective `objectives` |
 | `rates` | Null without `--rates`. Else `words`, `usable` (false when no ratio could be weighed), `candidates`, `basis`, `tables` (`{vendor, file, date}`), `items` (`{model, rateOf, candidate, candidateRateOf, vendor, mix, long, ratio}`) and `skipped` (`{model, candidate, why, text}`) |
 | `source` | `complete`, `stoppedAt`, `maxCalls`, `calls` (`planned`, `plannedAtLeast`, `made`, `byKind`), `trusted` (`logins`, `refused`, `app`, `appFrom`, `appWhy`), `read` (counts of comments, issues, PRs, artifacts, local records and `summaries`), `missing` (below) |
@@ -186,7 +187,7 @@ Each stage's usage record (`result.json`, in the Actions artifact `pendulum-usag
 
 Every stage on every route also writes its ledger into its progress comment, on the line after the spend line: `<!-- pendulum:ledger {...} -->`. It holds numbers and labels only, under short keys: `v` (release), `m` (model), `b` (billing), and `p`, one entry per pass with the usage ledger's figures.
 
-- **Models:** a model is written only when the harness line already names it, so an id the harness resolved itself (such as a Bedrock ARN, which names an AWS account) never reaches the comment. A stage whose harness line names no model (Copilot at its default) writes its model from its usage record.
+- **Models:** a model is written only when the harness line already names it, so an id the harness resolved itself (a Bedrock ARN names an AWS account) never reaches the comment. A stage whose harness line names no model (Copilot at its default) writes its model from its usage record.
 - **Size:** a line over 6,000 characters, or one that would take the comment past 60,000, is replaced by `{"cut": N}`. The usage record stays that stage's ledger.
 - **Use:** the report reads the line for passes, tokens, model and release; never for dollars, which always come from the spend line.
 
@@ -222,12 +223,21 @@ The report reads findings lines only from Pendulum's own review progress comment
 - `byReviewer`: `{key, outside, findings, outcomes, reviewStages, cost}`. `key` is the reviewer model, or an outside reviewer's login (`outside` true; its `reviewStages` and `cost` null).
 - `byStage`: `{issue, stage, model, findings, outcomes, cost}` per review stage in the period.
 
+## Faults
+
+At its end a stage records its faults in its usage record (`faults`) and progress comment (`<!-- pendulum:faults {...} -->`): `kinds` (`sandbox-start`: the sandbox failed to start a command), `unjudged`, `failed` (a count) and `reds`. No harness reports a failed sandbox start as structure: the decision model judges failed commands once, at triage's floor; no answer is `unjudged`. A red is its command, or its check, failed step and annotated tests (`path`, `title`), never its text.
+
+- `repeated`: per kind, `stages`, `objectives`, `first`, `last`, `unjudged`; `unrecorded`: stages with no faults line.
+- `reds`: in more than one Objective.
+- `pendulumBlocks`: Blocks in the period with exit cause `pendulum`; `uncaused`: with none.
+- `rebases`: Objectives rebased more than once.
+
 ## The context report
 
 ```sh
 pendulum report --context [--since DATE] [--until DATE] [--issue N[,N...]] [--artifacts] [--json]
 ```
 
-`--context` reads the sessions saved beside usage records, one model call at a time: this clone's own (`.pendulum/<n>/usage-*`) with no GitHub call, and with `--artifacts` the Action's usage artifacts too, each downloaded once, within `--max-calls`. Per harness and model it gives the calls and their context; the bill by component (the context read again from the cache, content read for the first time, a session's first call, a context read again uncached, output, the long-context premium) and by what each call was for (reading, waiting, edits, runs, sub-agent messages, git writes); and the size of tool outputs. The same counts come by stage, thread (a stage's own session, or a sub-agent's) and model, with each row's kinds; and for sub-agents: the spawns, the children by agent type, by copied context and by model, and their share of each stage kind's dollars. A call counts once, by its own time.
+`--context` reads the sessions saved beside usage records, one model call at a time: this clone's own (`.pendulum/<n>/usage-*`) with no GitHub call, and with `--artifacts` the Action's usage artifacts too, each downloaded once, within `--max-calls`. Per harness and model it gives the calls and their context, the bill by component (cache reads, first reads, first calls, uncached rereads, output, long-context premium) and by what each call was for, and the size of tool outputs. The same counts come by stage, thread and model, and for sub-agents by agent type, copied context and model, with their share of each stage kind's dollars. A call counts once, by its own time.
 
 Every figure is in tokens. Dollars are beside them for Codex alone, each call at its own model's rates in `codex-prices.json`. Claude Code reports dollars per run, not per call, and Pendulum holds no Claude price table, so its calls have none; `source.reported` gives what Claude Code reported for the records read. Sealed sessions (a public repository's artifacts) are counted and never opened; Copilot's saved sessions are not read yet. The JSON's fields (schema `pendulum-context/1`): [context.md](../plugin/skills/pendulum-report/context.md).
