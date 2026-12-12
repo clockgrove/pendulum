@@ -85,22 +85,16 @@ export async function baseRunsOf({ sha, commands, memo = new Map(), file = null,
  * default branch's name, and `of({commands, env, timeoutMs, onRun})`, baseRunsOf on the default branch's head as Pendulum's
  * mirror has it now (`head()`: outbox.mjs box.base), with the stage's install (`install`, `tools`: checkout.mjs
  * installCommand, installTools) and the machine's record (`file`, null where no stage shares a disk: each stage runs the
- * base itself). Null from `of` when the mirror names no commit. A head that routes any path through Git LFS
- * (`routed(sha)`: outbox.mjs box.routed) is not run, and nothing is said of it (`skipped`): its scratch tree holds
- * pointers where the branch's checkout holds the media, so a red there need not be the default branch's.
- * `unread()`: that reason, or null, before anything is asked or run for a red (validationLoop commandsBase).
+ * base itself). Null from `of` when the mirror names no commit. A head whose Git LFS media the checkout's store lacks
+ * is not run (checkout.mjs scratchRun `skipped`), and nothing is said of it.
  */
-export function openBaseRuns({ checkout, branch, head, install = null, tools = [], file = null, routed = null, run = scratchRun }) {
+export function openBaseRuns({ checkout, branch, head, install = null, tools = [], file = null, run = scratchRun }) {
   const memo = new Map();
-  const unread = async (sha = head()) => (sha && routed && (await routed(sha)) ? `${branch}@${sha.slice(0, 7)} routes files through Git LFS, which a scratch tree of it holds as pointers` : null);
   return {
     branch,
-    unread,
     of: async ({ commands, env, timeoutMs, onRun = null }) => {
       const sha = head();
       if (!sha) return null;
-      const skipped = await unread(sha);
-      if (skipped) return { sha, runs: new Map(), ran: [], skipped };
       return baseRunsOf({ sha, commands, memo, file, onRun, run: (missing) => run(checkout, { sha, commands: missing, install, tools, env, timeoutMs }) });
     },
   };

@@ -2284,9 +2284,6 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     const same = triage?.off ? null : (triage?.same ?? null);
     if (!same) return none("no same-failure check to ask (triage is off)");
     if (v.failures.some((f) => f.timedOut)) return none("the stage's time ran out on the command");
-    // A default branch that will not be run (Git LFS): said before triage is asked anything about the red.
-    const unread = await baseRuns.unread?.();
-    if (unread) return none(unread);
     const own = triage.commandOwn ? await Promise.resolve().then(() => triage.commandOwn(names)).catch(() => []) : [];
     if (own.length) return none(`triage read ${own.join(", ")} as the change's own on this pull request`);
     const touched = triage.commandBase ? ((await outbox?.touched?.().catch(() => null))?.paths ?? []) : [];
@@ -2604,14 +2601,14 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
  * One run of hand-over `h`'s validation (handoff.mjs handoverChecker `toValidate`) with `commands`, in a scratch clone
  * of `checkout`'s head with it laid over (checkout.mjs scratchRun, `install` and `tools` the stage's install), its
  * outcome recorded on `leg` (`record`): {} when it passed, when its red is not its own (the commands that failed fail
- * the same in a scratch clone of the head without it), or when the head routes files through Git LFS (a scratch tree
- * holds pointers; the record says so); {red} (runValidation's shape, `handover: true`) for a red of its own; {problem}
- * when the scratch clone could not be made ready (no command ran). `timeoutMs` bounds both runs.
+ * the same in a scratch clone of the head without it), or when the head's Git LFS media could not be laid (the record
+ * says why); {red} (runValidation's shape, `handover: true`) for a red of its own; {problem} when the scratch clone
+ * could not be made ready otherwise (no command ran). `timeoutMs` bounds both runs.
  */
 export async function validateHandover(checkout, commands, h, leg, { env, timeoutMs, keepDir = null, install = null, tools = [], label = "hand-over validation" }) {
   const started = Date.now();
   const r = await scratchRun(checkout, { commands, handover: h, install, tools, env, timeoutMs, keepDir: keepDir ? join(keepDir, "with-handover") : null, quiet: false });
-  if (r.routed) {
+  if (r.media) {
     leg.record(h.text, { skipped: r.skipped }, h.patch);
     return {};
   }
