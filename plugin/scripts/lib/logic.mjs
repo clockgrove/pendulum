@@ -3330,12 +3330,12 @@ export function decisionsShown(decisions, cap = 12_000) {
  * its key, which an acceptance judgment names when that decision assigns the entry elsewhere (handoff.mjs reviewPost),
  * and the cut note tells it to read the rest before it judges.
  */
-export function decisionsSection(decisions, cap = 12_000, { reviewer = false, keyed = reviewer } = {}) {
+export function decisionsSection(decisions, cap = 12_000, { reviewer = false } = {}) {
   if (!decisions?.length) return "";
   const shown = decisionsShown(decisions, cap);
   const cut = decisions.length - shown.length;
   const note = cut ? `${cut} earlier decision(s) are not shown here for length; read them all in \`$PENDULUM_IN/decisions.md\` before you ${reviewer ? "judge" : "change anything"}.\n\n` : "";
-  return `## Decisions recorded by maintainers (comments on the issue and PR, oldest first)\n\nWhere one answers a question or differs from the issue body, it wins: it is the owner's later word.\n\n${note}${shown.map((d) => decisionText(d, keyed)).join("\n\n")}`;
+  return `## Decisions recorded by maintainers (comments on the issue and PR, oldest first)\n\nWhere one answers a question or differs from the issue body, it wins: it is the owner's later word.\n\n${note}${shown.map((d) => decisionText(d, reviewer)).join("\n\n")}`;
 }
 
 /**

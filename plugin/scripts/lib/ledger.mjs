@@ -25,29 +25,20 @@ const TEXT_MAX = 300;
 export const ITEMS_MAX = 60;
 export const REVISIONS_MAX = 20;
 const line = (s) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, TEXT_MAX);
-/** The most `args` of a command proof, and `paths` of a hand-over proof, the ledger keeps: the plan comment's room, as ITEMS_MAX. */
-const PROOF_LIST_MAX = 20;
-
 /**
  * One proof of plan.json's `proofs` (proofs.mjs PROOF_BY), checked for shape: `{entry, by}` and the field its `by`
- * needs (`command` with any `args`, `check`, `decision`, `paths`), else `{error}`.
+ * needs (`command`, `check`, `decision`, `paths`), else `{error}`.
  */
 function proofOf(p) {
   if (!p || typeof p !== "object" || Array.isArray(p)) return { error: "plan.json has a proof that is not an object" };
   const entry = typeof p.entry === "string" || Number.isInteger(p.entry) ? line(p.entry) : "";
   if (!entry) return { error: "plan.json has a proof that names no `entry`" };
   if (!PROOF_BY.includes(p.by)) return { error: `the proof of entry ${entry} has no \`by\` of ${PROOF_BY.join(", ")}` };
-  const list = (v) => (Array.isArray(v) && v.length <= PROOF_LIST_MAX && v.every((x) => typeof x === "string" && line(x)) ? v.map(line) : null);
   const need = { command: "command", check: "check", decision: "decision" }[p.by];
   if (need && (typeof p[need] !== "string" || !line(p[need]))) return { error: `the proof of entry ${entry} is by ${p.by} and names no \`${need}\`` };
-  if (p.by === "command") {
-    const args = p.args === undefined ? [] : list(p.args);
-    if (!args) return { error: `the proof of entry ${entry} has \`args\` that are not up to ${PROOF_LIST_MAX} strings` };
-    return { entry, by: p.by, command: line(p.command), ...(args.length ? { args } : {}) };
-  }
   if (p.by === "handover") {
-    const paths = list(p.paths);
-    if (!paths?.length) return { error: `the proof of entry ${entry} is by handover and names no \`paths\` (up to ${PROOF_LIST_MAX})` };
+    const paths = Array.isArray(p.paths) && p.paths.every((x) => typeof x === "string" && line(x)) ? p.paths.map(line) : [];
+    if (!paths.length) return { error: `the proof of entry ${entry} is by handover and names no \`paths\`` };
     return { entry, by: p.by, paths };
   }
   return { entry, by: p.by, ...(need ? { [need]: line(p[need]) } : {}) };
@@ -97,8 +88,14 @@ export function parsePlan(text) {
   return { items, drop, proofs };
 }
 
-/** The proofs a plan.json text states (parsePlan), as the plan-time check reads them while it is written: [] when it does not read. */
-export const proofsIn = (text) => parsePlan(text).proofs ?? [];
+/**
+ * The items and proofs a plan.json text states (parsePlan), as the plan-time check (proofs.mjs unprovable) reads them
+ * while it is written: none of either when it does not read.
+ */
+export const planProofsIn = (text) => {
+  const plan = parsePlan(text);
+  return { items: plan.items ?? [], proofs: plan.proofs ?? [] };
+};
 
 /** The entries an item names, as one comparable value: each by its key (logic.mjs entryKey), as a set. */
 const names = (list) => [...new Set(list.map(entryKey))].sort().join("\u0000");

@@ -100,7 +100,7 @@ export async function judgedAnswers(asked, decisions, { source, label = "pendulu
     const since = Date.parse(at);
     const comments = (decisions || []).filter((d) => Date.parse(d?.seen ?? d?.at) > since);
     if (!comments.length) continue;
-    const entry = (entries || []).find((e) => askKey(e.id) === key);
+    const entry = (entries || []).find((e) => askKey(e) === key);
     const [subject, question] = entry ? [`The acceptance entry: ${entry.id}`, entryQuestion(entry)] : [`The other repository: ${key}`, planNeeds(`${NEED_KEY}: ${key}`, { source, label }).reason];
     const verdict = question && check ? await check.judge(planAnswerInput({ subject, question, comments }), { issue, repo: source?.full ?? null }) : null;
     if (verdict === true) out.set(key.toLowerCase(), comments.at(-1).key);

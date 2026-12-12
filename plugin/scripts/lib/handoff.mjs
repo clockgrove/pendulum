@@ -687,8 +687,7 @@ export const checkFile = (i, name) => `checks/${i + 1}-${String(name).replace(/[
 
 /**
  * The files of $PENDULUM_IN: the issue, its acceptance entries by the ids the plan ledger names them by (acceptance.json,
- * ledger.mjs entriesIn), the maintainers' decisions (all of them, uncut, each under its key, which a plan's
- * `decision` proof names: proofs.mjs), the plan comment and the PR as
+ * ledger.mjs entriesIn), the maintainers' decisions (all of them, uncut), the plan comment and the PR as
  * they stand (Pendulum's hand-over line left out), the plan ledger as plan.json (ledger.mjs planIn), the hand-over Pendulum published (handover.patch) and why it could not be laid in $PENDULUM_HANDOVER (handover-conflict.md), the review comments to answer, the failed checks' whole
  * logs, the diff since the last green head, the merged parts of a split Objective, and the default branch's commit
  * Pendulum fetched.
@@ -697,7 +696,7 @@ export function inFiles({ issue, issueTitle, issueBody, decisions = [], plan = n
   const files = {
     "issue.md": `# #${issue}: ${issueTitle || ""}\n\n${issueBody || "(no body)"}\n`,
     [ENTRIES_FILE]: entriesIn(acceptanceEntries(issueBody)),
-    "decisions.md": decisions.length ? `${decisionsSection(decisions, Infinity, { keyed: true })}\n` : "No maintainer decisions recorded.\n",
+    "decisions.md": decisions.length ? `${decisionsSection(decisions, Infinity)}\n` : "No maintainer decisions recorded.\n",
     "review-comments.json": `${JSON.stringify(reviewComments.map((c) => ({ id: c.id, path: c.path, line: c.line ?? c.original_line ?? null, body: c.body, ...(c.from ? { from: c.from } : {}), ...(c.writer ? { writer: c.writer } : {}), ...(c.earlier ? { earlier: c.earlier } : {}) })), null, 2)}\n`,
     "base.txt": `${base}\n`,
   };

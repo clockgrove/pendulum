@@ -44,8 +44,8 @@ import { beginStage, endLease, keepLease } from "./lib/act.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
 import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { donePrs, exitFromOut, sanitize, handoverChecker, handoverOnIssue, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger } from "./lib/handoff.mjs";
-import { PLAN_FILE, claimOf, leftAfter, parsePlan, planExit, proofsIn } from "./lib/ledger.mjs";
-import { askKey, decidedEntries, proofFacts, proofQuestion, unprovable } from "./lib/proofs.mjs";
+import { PLAN_FILE, claimOf, leftAfter, parsePlan, planExit, planProofsIn } from "./lib/ledger.mjs";
+import { askKey, decidedEntries, proofFacts, proofQuestion, reaskedUnprovable, unprovable } from "./lib/proofs.mjs";
 import { plannedHandovers } from "./lib/handover.mjs";
 import { openTriage, triageKey } from "./lib/triage.mjs";
 import { missingSecretsFix, openWorkerSecrets, packShellSecrets } from "./lib/worker-secrets.mjs";
@@ -1111,9 +1111,11 @@ async function main() {
   const askedAt = rebaseMode ? {} : planAskedOf(ownComments, { issue, self: await progress.self() });
   const planCheck = openPlanAnswerCheck({ inputs, stage: decisionStage });
   const proofEntries = acceptanceEntries(issueData.body);
-  const answered = await judgedAnswers(askedAt, decisions, { source: repo, label: inputs.objectiveLabel, check: planCheck, entries: proofEntries, decided: planDecidedOf(ownComments, { issue, self: await progress.self() }) });
+  const recorded = planDecidedOf(ownComments, { issue, self: await progress.self() });
+  const answered = await judgedAnswers(askedAt, decisions, { source: repo, label: inputs.objectiveLabel, check: planCheck, entries: proofEntries, decided: recorded });
   if (answered.size) log(`plan-time Question answered since it was asked: ${[...answered.keys()].join(", ")}`);
-  await progress.planDecided(answered);
+  // Only what this run judged is recorded: a recorded answer is already on a progress comment.
+  await progress.planDecided(new Map([...answered].filter(([k, d]) => recorded[k] !== d)));
   // The mid-run stop counts any maintainer decision since the ask: until the harness has re-planned with the answer, its
   // plan.md (a copy of the plan comment, a first draft) may still carry the line, and stopping there would ask again
   // what the owner just answered. The end of the run decides with `answered` alone. With the check off no reply can
@@ -1125,8 +1127,8 @@ async function main() {
   // that is not required, a decision no maintainer made), unless a maintainer decision answered it. A rebase send-back
   // changes no plan.
   const decided = decidedEntries(answered, proofEntries);
-  const facts = proofFacts({ validation: inputs.validation, ciChecks: inputs.ciChecks, withChecks: backend().gate.commandsWithChecks, decisions, protectedList, decided, off: planCheck.off });
-  const unprovedOf = (planJson) => (rebaseMode || typeof planJson !== "string" ? [] : unprovable(proofsIn(planJson), proofEntries, facts));
+  const facts = proofFacts({ validation: inputs.validation, ciChecks: inputs.ciChecks, withChecks: backend().gate.commandsWithChecks, protectedList, decided, off: planCheck.off });
+  const unprovedOf = (planJson) => (rebaseMode || typeof planJson !== "string" ? [] : unprovable(planProofsIn(planJson), proofEntries, facts));
   const proofsOf = (planJson) => proofQuestion(unprovedOf(planJson), facts);
   const prompt = buildPrompt({
     templatePath: TASK_CARD_TEMPLATE(PLUGIN_ROOT),
@@ -1607,6 +1609,7 @@ async function main() {
   // ends the stage as a stop, and what it throws (a usage limit, an outage) ends the stage on that. A pass that changed
   // the checkout Blocks, and nothing of it is pushed.
   let planEnd = null;
+  let lateUnproved = [];
   if (pr && !(rebaseMode && !rebaseConflict) && !planNeeds) {
     const read = await exitStep(decision, PLAN_LEDGER_FAILED, async () => {
       const comments = await listComments(repo, issue, token);
@@ -1641,11 +1644,18 @@ async function main() {
         return true;
       };
       const end = await planCheckAtExit(decision, check, entries, asker ? reask : null);
+      // A plan the re-ask made stand states proofs the plan-time check never saw: one no stage here can run is that
+      // Question still, asked on the issue with the PR left a draft, never a delivery (proofs.mjs reaskedUnprovable).
+      lateUnproved = changed || rebaseMode ? [] : reaskedUnprovable({ reasked, end, plan: planProofsIn(io.files()[PLAN_FILE]), entries: proofEntries, facts });
       if (changed) {
         log(changed);
         Object.assign(decision, { exit: "blocked", reason: changed, cause: "work" });
       } else if (end?.fault && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", reason: end.fault, cause: end.fix ? "pendulum" : "work", ...(end.fix ? { fix: end.fix, next: "replan" } : {}) });
-      if (end && !changed) planEnd = { ...end, exits };
+      else if (lateUnproved.length && decision.exit !== "blocked") {
+        log("plan-time Question: the plan the re-ask fixed states an acceptance entry's proof no stage here can run");
+        Object.assign(decision, { exit: "question", reason: proofQuestion(lateUnproved, facts) });
+      }
+      if (end && !changed && !lateUnproved.length) planEnd = { ...end, exits };
     }
   }
   // Stopped meanwhile (the watch's last read, or the issue read once more now): nothing of this exit is applied (no ready
@@ -1742,9 +1752,9 @@ async function main() {
     decision.reason = stageBlockReason(decision.reason, relay.totals());
     decision.cause = stageBlockCause(decision.cause, relay.totals());
   }
-  const askedAtPlan = decision.exit === "question" && !!planNeeds;
+  const askedAtPlan = decision.exit === "question" && (!!planNeeds || lateUnproved.length > 0);
   // Recorded with the ask, so the rerun knows which answer is to it (plan-answer.mjs judgedAnswers).
-  const askedKeys = [...(needs.repos ?? []), ...unprovedList.map((u) => askKey(u.entry))];
+  const askedKeys = [...(needs.repos ?? []), ...[...unprovedList, ...lateUnproved].map((u) => askKey(u))];
   if (askedAtPlan && askedKeys.length) await progress.planAsked(askedKeys);
   // Hosts the worker's sandbox denied: the backend names the operator's fix (local mode: PENDULUM_LOCAL_DOMAINS). Variables
   // its shell lacked: the opt-in (worker_secrets) and where the value goes on this route.

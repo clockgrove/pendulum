@@ -53,7 +53,7 @@ test("a plan that cannot stand Blocks the exit: malformed, an item that serves n
 
 test("#1107: every acceptance entry has one proof in plan.json, by its id; none, a second, one the issue lacks or one missing its field cannot stand; the ledger keeps them", () => {
   const proofs = (list) => exitOf({ planText: JSON.stringify({ items: PLAN.items, proofs: list }) });
-  const all = [{ entry: "b", by: "command", command: "npm test", args: ["test/b.test.mjs"] }, { entry: "1", by: "diff" }, { entry: "2", by: "check", check: "quality" }];
+  const all = [{ entry: "b", by: "command", command: "npm test" }, { entry: "1", by: "diff" }, { entry: "2", by: "check", check: "quality" }];
   const ok = proofs(all);
   assert.equal(ok.fault, "");
   assert.deepEqual(ok.ledger.proofs.map((p) => [p.entry, p.by]), [["1", "diff"], ["2", "check"], ["B", "command"]]);
