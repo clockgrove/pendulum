@@ -431,58 +431,6 @@ if (op === "write") {
   if (!out.gone) walk("");
   out.files = files;
   out.odd = odd;
-} else if (op === "copy") {
-  // A copy of the checkout (dir) to validate a hand-over on (#1105): a new directory under this sandbox's temp
-  // directory, its directories, regular files and links as they are (a link copied as a link, never followed; anything
-  // else left out), each file cloned where the file system can. Its .git must be a directory of its own, so nothing
-  // done in the copy reaches the checkout's. Prints its path.
-  // A copy that failed part way is removed here and named nowhere; its .git must hold its own refs and objects too (no
-  // commondir file sharing another's). A file the agent cannot read is no copy: the problem says which.
-  const dest = fs.mkdtempSync(path.join(require("os").tmpdir(), "pendulum-handover-"));
-  const keep = (src) => { const st = fs.lstatSync(src); return st.isDirectory() || st.isFile() || st.isSymbolicLink(); };
-  try {
-    fs.cpSync(dir, dest, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true, mode: C.COPYFILE_FICLONE, filter: keep });
-    if (!isDir(path.join(dest, ".git"))) out.problem = "the checkout's .git is no directory of its own";
-    else if (fs.lstatSync(path.join(dest, ".git", "commondir"), { throwIfNoEntry: false })) out.problem = "the checkout's .git shares another repository's (a commondir file)";
-  } catch (e) {
-    out.problem = "the checkout could not be copied: " + String(e && e.code || e && e.message || e);
-  }
-  if (out.problem) { fs.rmSync(dest, { recursive: true, force: true }); } else out.dir = dest;
-} else if (op === "over") {
-  // A hand-over's files onto a copy (dir): each {b64, x} written at its path, each null removed; never through a link:
-  // each directory on the way must be a real one (made when missing), and what is at the path (a file, or a link,
-  // never its target) is removed first.
-  const files = JSON.parse(fs.readFileSync(0, "utf8"));
-  for (const [rel, f] of Object.entries(files)) {
-    const parts = rel.split("/");
-    if (parts.some((p) => !p || p === "." || p === "..")) throw new Error("not a relative path: " + rel);
-    let at = dir, gone = false;
-    for (const p of parts.slice(0, -1)) {
-      at = path.join(at, p);
-      const st = fs.lstatSync(at, { throwIfNoEntry: false });
-      if (!st && !f) { gone = true; break; }
-      if (!st) fs.mkdirSync(at);
-      else if (!st.isDirectory()) throw new Error(rel + ": a directory on its way is no directory");
-    }
-    if (gone) continue;
-    const file = path.join(dir, rel);
-    const st = fs.lstatSync(file, { throwIfNoEntry: false });
-    if (st && st.isDirectory()) throw new Error(rel + " is a directory");
-    if (st) fs.unlinkSync(file);
-    if (!f) continue;
-    const fd = fs.openSync(file, C.O_WRONLY | C.O_CREAT | C.O_EXCL | C.O_NOFOLLOW, f.x ? 0o755 : 0o644);
-    try { fs.writeSync(fd, Buffer.from(f.b64, "base64")); fs.fchmodSync(fd, f.x ? 0o755 : 0o644); } finally { fs.closeSync(fd); }
-  }
-} else if (op === "drop") {
-  // A copy "copy" made, removed: only a directory of that name directly under this sandbox's temp directory.
-  // A directory a command left read-only is made writable first (never through a link), so it goes too.
-  if (path.resolve(path.dirname(dir)) === path.resolve(require("os").tmpdir()) && path.basename(dir).startsWith("pendulum-handover-")) {
-    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {
-      const open = (d) => { fs.chmodSync(d, 0o700); for (const e of fs.readdirSync(d, { withFileTypes: true })) if (e.isDirectory()) open(path.join(d, e.name)); };
-      open(dir);
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  }
 } else if (op === "mkdir") {
   if (!isDir(dir)) fs.mkdirSync(dir, { mode: 0o700 });
 } else if (op === "take" && isDir(dir)) {
@@ -557,22 +505,12 @@ process.stdout.write(JSON.stringify(out));
 `;
 
 /**
- * A copy of the checkout to validate a hand-over on (#1105), made as the agent, in its sandbox's temp directory: {dir},
- * with `problem` when it is no copy to use (dropCopy removes it either way).
- */
-export const copyCheckout = (checkout, env, timeoutMs = 120_000) => agentIo("copy", checkout, [], env, "", "command", 16 * 1024 * 1024, timeoutMs);
-/** A hand-over's files (outbox.mjs checkHandover `kept`: {path: {mode, bytes} | null}) written onto a copy, as the agent. */
-export const overlayCopy = (dir, kept, env) => agentIo("over", dir, [], env, JSON.stringify(Object.fromEntries(Object.entries(kept).map(([f, e]) => [f, e ? { b64: e.bytes.toString("base64"), x: e.mode === "100755" } : null]))));
-/** A copy copyCheckout made, removed, as the agent. */
-export const dropCopy = (dir, env) => agentIo("drop", dir, [], env);
-
-/**
  * Run one AGENT_IO operation in the agent's sandbox. `env` is the stage's child env (the sandbox settings ride in it);
  * `profile` "git" is the sandbox Pendulum's own work on the checkout runs in (backend.mjs sandbox.git).
  */
-async function agentIo(op, dir, names, env, input, profile = "command", maxBytes = 16 * 1024 * 1024, timeoutMs = 120_000) {
+async function agentIo(op, dir, names, env, input, profile = "command", maxBytes = 16 * 1024 * 1024) {
   const [cmd, args] = backend(env).sandbox[profile]([process.execPath, "-e", AGENT_IO, op, dir, ...names], env);
-  const r = await exec(cmd, args, { env, input, timeoutMs, maxBytes });
+  const r = await exec(cmd, args, { env, input, timeoutMs: 120_000, maxBytes });
   // The folder in the log alone: it is a path on this machine, which a Block never carries (commandFailed).
   if (r.code !== 0) {
     log(`the hand-off's ${op} in ${dir} failed`);

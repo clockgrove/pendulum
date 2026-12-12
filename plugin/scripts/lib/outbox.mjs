@@ -15,7 +15,7 @@ import { restoreCwd, restoreToHead } from "./local.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { stageChanges } from "./checkout.mjs";
 import { LOCK_STALL_MS, lfsStoreDir, openLfsStore } from "./lfs-store.mjs";
-import { LEGACY_POINTER_HEAD, LFS_FETCH_WARN_BYTES, LFS_REQUEST_CEILING, fetchDeclaration, fetchListed, lfsBatch, lfsEndpoint, lfsPinArgs, lfsPinConfig, lfsRefusal, lfsVersion, localMediaCapMb, noReplace, noSmudge, plainLfsBlobs, POINTER_HEAD } from "./lfs.mjs";
+import { LEGACY_POINTER_HEAD, LFS_FETCH_WARN_BYTES, lfsRoutedGrep, LFS_REQUEST_CEILING, fetchDeclaration, fetchListed, lfsBatch, lfsEndpoint, lfsPinArgs, lfsPinConfig, lfsRefusal, lfsVersion, localMediaCapMb, noReplace, noSmudge, plainLfsBlobs, POINTER_HEAD } from "./lfs.mjs";
 import { WORKFLOWS_DIR, WORKSPACE_FILES, fenceDecidable, fixScopeReason, fixScopeRefused, membershipOnly, protectedReason, protectedTouched, pushRefusal, guardCovers, guardLinks, scriptsChanged, settingsFile, setupGuard, setupGuardReason, workflowScopeReason, workflowScopeRefused, workspaceDeclarations, workspaceLockDirs } from "./logic.mjs";
 import { agentUser, exec, runnerCommand, sudoEnv } from "./proc.mjs";
 import { RETRY } from "./github.mjs";
@@ -1395,7 +1395,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   };
 
   /** Whether a .gitattributes in `rev`'s tree routes any path through Git LFS (comment lines aside). */
-  const routedAt = async (rev) => !!rev && (await git(["grep", "-q", "-I", "-E", "-e", "^[[:space:]]*[^#[:space:]].*filter=lfs", rev, "--", ":(glob)**/.gitattributes"])).code === 0;
+  const routedAt = async (rev) => !!rev && (await git(lfsRoutedGrep(rev))).code === 0;
   /** routedAt for a stage's reading of the default branch (base-runs.mjs openBaseRuns `routed`). */
   box.routed = routedAt;
 

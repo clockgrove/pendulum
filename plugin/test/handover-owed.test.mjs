@@ -5,7 +5,7 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -246,7 +246,7 @@ test("#1102: the merged card of an Objective whose hand-over is owed names it as
   assert.deepEqual([none.steps.some((s) => s.owed), written(none.steps).split("@dana").length - 1], [false, 0]);
 });
 
-test("#1105: a hand-over is validated with its change applied in a copy of the checkout; its red goes to a fix pass in the same stage, and the checkout never holds it", async () => {
+test("#1105: a hand-over is validated with its change applied in a scratch clone of the head, removed after; its red goes to a fix pass in the same stage, and the checkout never holds it", async () => {
   const root = mkdtempSync(join(tmpdir(), "handover-leg-"));
   const work = join(root, "work");
   const skill = ".agents/skills/tutor/SKILL.md";
@@ -294,7 +294,7 @@ console.log(JSON.stringify({ type: "result", sessionId: "s1", exitCode: 0, usage
   assert.deepEqual([asked.length, asked[0].includes(HANDOVER_RED)], [1, true]);
   assert.deepEqual(recorded, [["one two\n", { head, passed: [budget] }]]);
   // The checkout as it was: its HEAD, its files, nothing staged or changed, no protected path touched.
-  assert.deepEqual([sh(work, "rev-parse", "HEAD"), readFileSync(join(work, skill), "utf8"), sh(work, "status", "--porcelain")], [head, "one two three\n", ""]);
+  assert.deepEqual([sh(work, "rev-parse", "HEAD"), readFileSync(join(work, skill), "utf8"), sh(work, "status", "--porcelain"), readdirSync(stageEnv.TMPDIR).filter((n) => n !== "pendulum-state")], [head, "one two three\n", "", []]);
 });
 
 test("#1105: a hand-over held back unvalidated Blocks only a stage whose validation ran and passed; one that ran none leaves the posted one standing", async () => {

@@ -1,6 +1,6 @@
 // Whether a local validation command's red is the default branch's (#1103). A test that fails on the default branch
 // fails in every Objective's stage that runs it: each spent a fix pass on a red no change of its own could fix, and often
-// Blocked as the work's. So a failing command is run once on the default branch's head (checkout.mjs runOnBase), and
+// Blocked as the work's. So a failing command is run once on the default branch's head (checkout.mjs scratchRun), and
 // how it ended there is kept by that head: in the stage (every red the stage sees on that head reads it) and, in local
 // mode, in one file beside the Objectives' directories (PENDULUM_LOCAL_BASE_RUNS, which `pendulum serve` hands every
 // stage on the machine), so another Objective's stage that meets the red reads the record and runs nothing on the base.
@@ -9,7 +9,7 @@
 // failure is reds.mjs commandsDetail's decision; nothing here reads a command's output.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { runOnBase } from "./checkout.mjs";
+import { scratchRun } from "./checkout.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
 import { commandRun } from "./reds.mjs";
 
@@ -90,7 +90,7 @@ export async function baseRunsOf({ sha, commands, memo = new Map(), file = null,
  * pointers where the branch's checkout holds the media, so a red there need not be the default branch's.
  * `unread()`: that reason, or null, before anything is asked or run for a red (validationLoop commandsBase).
  */
-export function openBaseRuns({ checkout, branch, head, install = null, tools = [], file = null, routed = null, run = runOnBase }) {
+export function openBaseRuns({ checkout, branch, head, install = null, tools = [], file = null, routed = null, run = scratchRun }) {
   const memo = new Map();
   const unread = async (sha = head()) => (sha && routed && (await routed(sha)) ? `${branch}@${sha.slice(0, 7)} routes files through Git LFS, which a scratch tree of it holds as pointers` : null);
   return {

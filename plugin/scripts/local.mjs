@@ -5645,8 +5645,8 @@ async function deliver(issue, flags) {
       return typeof t === "string" && t ? t : null;
     });
     // A new hand-over goes out only once validated with its change applied, as on every route (#1105): the
-    // repository's validation commands on a copy of this clone with it laid over. A red of its own is the session's to
-    // fix, as a plan fault is: nothing else is delivered.
+    // repository's validation commands in a scratch clone of this clone's HEAD with it laid over (checkout.mjs
+    // scratchRun). A red of its own is the session's to fix, as a plan fault is: nothing else is delivered.
     handover = await checker.now({ hold: true });
     if (checker.refused()) throw new Error(`the branch is pushed, nothing else was delivered: ${checker.refused()}; fix it and run deliver again`);
     const h = checker.held() ? await checker.toValidate() : null;
@@ -5658,8 +5658,8 @@ async function deliver(issue, flags) {
       if (!commands.length) checker.record(h.text, { skipped: "the repository declares no validation commands" }, h.patch);
       else if (!here) checker.record(h.text, { skipped: HERE_UNSANDBOXED }, h.patch);
       else {
-        log(`#${issue}: validating the hand-over (${h.files.join(", ")}) with ${commands.length} command(s), in a copy of this clone`);
-        const v = await validateHandover(dir, commands, h, checker, { env: process.env, timeoutMs: remainingMs(stageDeadline(Date.now(), inputs.timeoutMinutes)) });
+        log(`#${issue}: validating the hand-over (${h.files.join(", ")}) with ${commands.length} command(s), in a scratch clone of this clone's HEAD`);
+        const v = await validateHandover(dir, commands, h, checker, { env: process.env, timeoutMs: remainingMs(stageDeadline(Date.now(), inputs.timeoutMinutes)), install: installCommand(dir, inputs.install), tools: installTools(dir, inputs.install) });
         if (v.problem) throw new Error(`the branch is pushed, nothing else was delivered: the hand-over could not be validated with it applied: ${v.problem}; run deliver again`);
         if (v.red) throw new Error(`the branch is pushed, nothing else was delivered: with the hand-over applied, ${v.red.failures.map((f) => `\`${f.plain}\``).join(", ")} failed, though not without it; fix the hand-over under ${sessionHandoverDir(dir)} and run deliver again`);
       }

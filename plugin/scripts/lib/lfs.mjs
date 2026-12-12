@@ -14,9 +14,12 @@ export const POINTER_HEAD = "version https://git-lfs.github.com/spec/v1";
 /** The first line of a pointer in git-lfs's earliest spec, which it still reads. */
 export const LEGACY_POINTER_HEAD = "version https://hawser.github.com/spec/v1";
 
-/** True when a .gitattributes file in the tree at `rev` routes any path through the LFS filter (comment lines aside). */
+/** git's arguments that exit 0 when a .gitattributes file in the tree at `rev` routes any path through the LFS filter (comment lines aside). */
+export const lfsRoutedGrep = (rev) => ["grep", "-q", "-I", "-E", "-e", "^[[:space:]]*[^#[:space:]].*filter=lfs", rev, "--", ":(glob)**/.gitattributes"];
+
+/** True when a .gitattributes file in the tree at `rev` routes any path through the LFS filter (lfsRoutedGrep). */
 export async function usesLfs(checkout, rev = "HEAD") {
-  const r = await exec("git", ["grep", "-q", "-I", "-E", "-e", "^[[:space:]]*[^#[:space:]].*filter=lfs", rev, "--", ":(glob)**/.gitattributes"], { cwd: checkout });
+  const r = await exec("git", lfsRoutedGrep(rev), { cwd: checkout });
   return r.code === 0;
 }
 

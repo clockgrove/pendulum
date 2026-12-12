@@ -1571,7 +1571,7 @@ async function main() {
       // (green checks are what outweigh its error).
       handOff: !!rec.ok && !rebaseMode && !!pr,
       // The hand-over, validated with its change applied (#1105): a red of its own goes to a fix pass like any other.
-      handoverLeg: handover,
+      handoverLeg: handover, scratch: { install, tools: installTools(installTree, inputs.install) },
     }, cross);
     records.push(...validation.usage);
     passes += validation.passes;
@@ -1592,7 +1592,7 @@ async function main() {
     // The checkout's HEAD and tracked files (committed or not): a fix pass may change neither, since nothing else goes out.
     const headOf = async () => `${(await outbox.agentGit(["rev-parse", "--verify", "HEAD^{commit}"]).catch(() => null))?.stdout?.trim() ?? ""} ${await worktreeTree(checkout, harnessEnv, { tracked: true })}`;
     const before = await headOf();
-    const v = await validationLoop({ usageDir, onPhase: progress, progress, outbox, checkout, commands: inputs.validationRun, checks: null, harness: inputs.harness, effort: inputs.effort, model: inputs.model, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard: prompt, env: harnessEnv, deadlineAt, eventsFile, io, drift, progressCheck: openProgressCheck({ inputs, stage: decisionStage }), label: "hand-over validation", handoverLeg: handover, handoverOnly: true });
+    const v = await validationLoop({ usageDir, onPhase: progress, progress, outbox, checkout, commands: inputs.validationRun, checks: null, harness: inputs.harness, effort: inputs.effort, model: inputs.model, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard: prompt, env: harnessEnv, deadlineAt, eventsFile, io, drift, progressCheck: openProgressCheck({ inputs, stage: decisionStage }), label: "hand-over validation", handoverLeg: handover, scratch: { install, tools: installTools(installTree, inputs.install) }, handoverOnly: true });
     records.push(...v.usage);
     passes += v.passes;
     if (v.died) death(v.harness);
