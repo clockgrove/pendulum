@@ -441,7 +441,7 @@ Any other `PENDULUM_*` name is dropped from every stage and logged, and doctor w
 - Commands run together, each in its own sandbox. Prefix a command with `serial:` to run it alone, in its place in the order.
   Quote the whole value in YAML (`PENDULUM_VALIDATION: 'pnpm build, serial: pnpm test'`): an unquoted `: ` breaks the workflow.
 - A failed command's whole output goes to the usage directory's `validation-<command>.log`, named in stage.log and the Block; its failure lines are logged and lead each tail.
-- A red command is run once on the default branch's head (`.pendulum/base-runs.json`), after one fix pass when read as the change's; one failing the same way there waits until that head moves.
+- A red command runs once on the default branch's head (`.pendulum/base-runs.json`); the same failure there waits until that head moves. It skips Git LFS repositories and reds in the Objective's change or goal.
 
 ## Accounts
 

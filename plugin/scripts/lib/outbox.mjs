@@ -1396,6 +1396,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
 
   /** Whether a .gitattributes in `rev`'s tree routes any path through Git LFS (comment lines aside). */
   const routedAt = async (rev) => !!rev && (await git(["grep", "-q", "-I", "-E", "-e", "^[[:space:]]*[^#[:space:]].*filter=lfs", rev, "--", ":(glob)**/.gitattributes"])).code === 0;
+  /** routedAt for a stage's reading of the default branch (base-runs.mjs openBaseRuns `routed`). */
+  box.routed = routedAt;
 
   /**
    * The commits whose Git LFS media a git in the checkout can check out this stage: `head`, the default branch as the

@@ -1710,6 +1710,8 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
   progress.triage = (rec) => {
     triage = mergeTriage(triage, rec);
   };
+  /** What this run's triage recorded so far (progress.triage), for another triage of the same stage. */
+  progress.triaged = () => triage;
   /**
    * A review stage's findings record (#546; logic.mjs mergeFindings `update`): the reviews its reviewer posted, the
    * findings it listed and each outcome the finding check found. Written with the next write, or now with `write`.
@@ -2194,11 +2196,13 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   // probe is (reds.mjs BASE_PROBE_MS) and by half of what is left of the stage, so a red that proves the change's keeps
   // at least as long for its fix pass; it is not started when that bound is under what the commands took on the head
   // (reds.mjs probeTarget's rule). An outage it meets ends the stage as any does.
-  // Triage orders the run as it orders a failing job's probe (probeDeferral, #862), never skips it: a command whose
-  // failure it reads as caused by the change, or as in a file the PR changes (triage.mjs commandBase), on a red no fix
-  // pass of the stage was handed with that command failing, gets that fix pass first, so an Objective that is fixing
-  // the default branch's red does not wait on the branch it is fixing. A command in any red the stage saw before is
-  // run there now.
+  // Triage is asked first, as for a failing job's probe (probeDeferral, #862). A command whose failure it reads as in
+  // a file the PR changes, or as one the Objective sets out to fix (triage.mjs commandBase), is the change's own from
+  // then on, for this stage and every later one of the pull request (triage's record, commandOwn), and no red of it is
+  // read against the default branch again: its reds go to the fix passes and their progress check, so an Objective that
+  // is fixing the default branch's red never waits on the branch it is fixing, and one whose fix stalls Blocks. A
+  // command it reads only as caused by the change gets its fix pass first. A command not the change's own, in a red
+  // the stage saw before, is run there with no question asked again.
   const commandsBase = async (v) => {
     if (!baseRuns || !v.ofCommands || !v.failures?.length) return null;
     const names = v.failures.map((f) => f.command);
@@ -2209,11 +2213,13 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     const same = triage?.off ? null : (triage?.same ?? null);
     if (!same) return none("no same-failure check to ask (triage is off)");
     if (v.failures.some((f) => f.timedOut)) return none("the stage's time ran out on the command");
+    const own = triage.commandOwn ? await Promise.resolve().then(() => triage.commandOwn(names)).catch(() => []) : [];
+    if (own.length) return none(`triage read ${own.join(", ")} as the change's own on this pull request`);
     const touched = triage.commandBase ? ((await outbox?.touched?.().catch(() => null))?.paths ?? []) : [];
     for (const f of v.failures) {
       const ask = triage.commandBase ? () => triage.commandBase({ sha: v.sha || v.head || "", command: f.command, touched, window: commandWindow(f), lines: commandNames(f) }) : null;
-      const later = await probeDeferral({ run: { name: f.command }, seen: [handed, ...seen], ask });
-      if (later) return none(`its run there waits past one fix pass: ${later}`);
+      const mine = await probeDeferral({ run: { name: f.command }, seen: [handed, ...seen], ask });
+      if (mine) return none(mine);
     }
     const boundMs = Math.min(BASE_PROBE_MS, remainingMs(deadlineAt) / 2);
     if (boundMs < v.tookMs) return none(`${Math.round(boundMs / 60_000)} min is what its run there may take of the stage, under the ${Math.round(v.tookMs / 60_000)} min the commands took on the branch`);
@@ -4600,8 +4606,9 @@ export async function baseJudge(triage, { sha, failedRuns, handed = false }) {
  * failure GitHub annotates on a file the PR changes (`ask`: triage.mjs probeBase, {ok, why}), on a red no fix pass of the
  * stage was handed with that job failing, is probed after that pass. A job in any red the stage saw before (`seen`, red
  * shapes: validationLoop redShape, the one the last fix pass was handed among them) is probed now, whatever triage
- * reads. No triage, or a read that fails, defers nothing. A failing validation command's run on the default branch
- * (#1103, validationLoop commandsBase) is ordered the same way, `run` naming the command and `ask` triage.mjs commandBase.
+ * reads. No triage, or a read that fails, defers nothing. A failing validation command (#1103, validationLoop
+ * commandsBase) is asked about the same way, `run` naming the command and `ask` triage.mjs commandBase; a command
+ * that reads as the change's own (triage.mjs commandOwn) never comes here again.
  */
 export async function probeDeferral({ run, seen = [], ask = null }) {
   if (!ask || seen.some((red) => red?.jobs?.some((j) => j.name === run.name))) return null;

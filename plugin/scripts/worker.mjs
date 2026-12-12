@@ -47,7 +47,7 @@ import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, sett
 import { donePrs, exitFromOut, sanitize, handoverChecker, handoverOnIssue, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger } from "./lib/handoff.mjs";
 import { PLAN_FILE, claimOf, leftAfter, parsePlan, planExit } from "./lib/ledger.mjs";
 import { plannedHandovers } from "./lib/handover.mjs";
-import { openTriage, triageKey } from "./lib/triage.mjs";
+import { openTriage, triageKey, triageGoal } from "./lib/triage.mjs";
 import { missingSecretsFix, openWorkerSecrets, packShellSecrets } from "./lib/worker-secrets.mjs";
 import { openLfsRequests } from "./lib/lfs-request.mjs";
 import { closeWorkerRelay, openWorkerRelay } from "./lib/worker-relay.mjs";
@@ -1521,13 +1521,13 @@ async function main() {
       io,
       // Red-check triage (lib/triage.mjs), asked through the stage's decider. Jobs are read and rerun with the job token on
       // Actions (actions: write), the repository token locally.
-      triage: pr ? openTriage({ inputs, repo, issue, prNumber: pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress, stage: decisionStage }) : null,
+      triage: pr ? openTriage({ inputs, repo, issue, prNumber: pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress, stage: decisionStage, goal: triageGoal(issueData) }) : null,
       drift,
       // Whether a fix pass moved the red closer to green, where the exact checks cannot tell (lib/fix-progress.mjs).
       progressCheck: openProgressCheck({ inputs, stage: decisionStage }),
       // A red of the commands read against the default branch's head before any fix pass (#1103, lib/base-runs.mjs): one
       // that head shares is the default branch's, and its wait is recorded on the PR, so only with a PR.
-      baseRuns: pr ? openBaseRuns({ checkout, branch: defaultBranch, head: () => outbox.base, install, tools: installTools(installTree, inputs.install), file: process.env.PENDULUM_LOCAL_BASE_RUNS || null }) : null,
+      baseRuns: pr ? openBaseRuns({ checkout, branch: defaultBranch, head: () => outbox.base, routed: (sha) => outbox.routed(sha), install, tools: installTools(installTree, inputs.install), file: process.env.PENDULUM_LOCAL_BASE_RUNS || null }) : null,
       // A work pass that ended well hands its pushed head to the review stage without waiting for the required checks:
       // the review waits for them beside its reviewer, and its answer pass fixes a red with the review's comments. A
       // send-back's rebase waits here as before (a reviewed head merges on it), as does a pass whose harness erred

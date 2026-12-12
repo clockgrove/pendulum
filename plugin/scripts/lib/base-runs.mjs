@@ -85,15 +85,18 @@ export async function baseRunsOf({ sha, commands, memo = new Map(), file = null,
  * default branch's name, and `of({commands, env, timeoutMs, onRun})`, baseRunsOf on the default branch's head as Pendulum's
  * mirror has it now (`head()`: outbox.mjs box.base), with the stage's install (`install`, `tools`: checkout.mjs
  * installCommand, installTools) and the machine's record (`file`, null where no stage shares a disk: each stage runs the
- * base itself). Null from `of` when the mirror names no commit.
+ * base itself). Null from `of` when the mirror names no commit. A head that routes any path through Git LFS
+ * (`routed(sha)`: outbox.mjs box.routed) is not run, and nothing is said of it (`skipped`): its scratch tree holds
+ * pointers where the branch's checkout holds the media, so a red there need not be the default branch's.
  */
-export function openBaseRuns({ checkout, branch, head, install = null, tools = [], file = null, run = runOnBase }) {
+export function openBaseRuns({ checkout, branch, head, install = null, tools = [], file = null, routed = null, run = runOnBase }) {
   const memo = new Map();
   return {
     branch,
     of: async ({ commands, env, timeoutMs, onRun = null }) => {
       const sha = head();
       if (!sha) return null;
+      if (routed && (await routed(sha))) return { sha, runs: new Map(), ran: [], skipped: `${branch}@${sha.slice(0, 7)} routes files through Git LFS, which a scratch tree of it holds as pointers` };
       return baseRunsOf({ sha, commands, memo, file, onRun, run: (missing) => run(checkout, { sha, commands: missing, install, tools, env, timeoutMs }) });
     },
   };

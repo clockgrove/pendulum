@@ -396,7 +396,10 @@ export async function runValidation(checkout, commands, opts = {}) {
  * --shared`: no object copied; Git LFS files left as pointers), under the commands' own temp directory, and the clone is
  * made, installed (`install` with `tools`, as installDeps runs the stage's own) and removed in the commands' own
  * sandbox: Pendulum runs no git on the host in the agent's checkout, and the checkout's working tree is never moved (a
- * reviewer may be reading it). The repository's `setup` is not run again there. The commands run together, as one
+ * reviewer may be reading it). The repository's `setup` is not run again there: it prepares the machine (its
+ * toolchain), and on Actions never runs in the tree the commands run in, so the scratch tree, on the same machine in
+ * the same stage, has what the checkout has of it. A commit that routes files through Git LFS is never given here
+ * (base-runs.mjs openBaseRuns). The commands run together, as one
  * group, as the failures of one group did on the head. Resolves {results} (runValidation's, one per command), or
  * {skipped} with why nothing can be said of the commit: no clone of it, or an install that failed there. `timeoutMs`
  * bounds all of it.

@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { baseRunsOf } from "../scripts/lib/base-runs.mjs";
+import { baseRunsOf, openBaseRuns } from "../scripts/lib/base-runs.mjs";
 import { commandsWaitState } from "../scripts/lib/base-wait.mjs";
 
 // #1103: a local validation command's run on the default branch's head is made once per head and kept where every
@@ -38,4 +38,13 @@ test("#1103: a new default-branch head has no record, so the command runs there,
   const wait = { branch: "main", sha: A, jobs: ["npm test"], commands: true };
   assert.equal(commandsWaitState(wait, A).waiting, true);
   assert.deepEqual(commandsWaitState(wait, B), { resume: "moved", tip: B });
+});
+
+test("#1103: a default-branch head that routes files through Git LFS is not run for a red: its scratch tree would hold pointers where the branch has media, so nothing is said of it", async () => {
+  const ran = [];
+  const reading = (routed) => openBaseRuns({ checkout: null, branch: "main", head: () => A, routed: async () => routed, run: async (_, { commands }) => (ran.push(commands), { results: commands.map(failed) }) });
+  const lfs = await reading(true).of({ commands: ["npm test"], env: {}, timeoutMs: 1000 });
+  assert.deepEqual([typeof lfs.skipped, lfs.runs.size, ran.length], ["string", 0, 0]);
+  const plain = await reading(false).of({ commands: ["npm test"], env: {}, timeoutMs: 1000 });
+  assert.deepEqual([plain.skipped, plain.ran, ran.length], [null, ["npm test"], 1]);
 });
