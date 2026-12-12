@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { jsonLines, parseUsage, providerRefusal } from "../scripts/lib/usage.mjs";
 import { REASON_MAX, causelessAgain, causelessBlock, continueBrief, decideExit, parseExitRecord, unfinishedBlock, withFirstNote } from "../scripts/lib/logic.mjs";
-import { crashed } from "../scripts/lib/session.mjs";
+import { answerFreshAfter, crashed, diedRetry } from "../scripts/lib/session.mjs";
 
 const fixtures = join(import.meta.dirname, "fixtures");
 const fixture = (f) => readFileSync(join(fixtures, f), "utf8");
@@ -119,6 +119,27 @@ test("providerError and providerOutage: a failed run's provider error is read fr
   // Claude's API error with no status and a type other than server_error (`unknown`): no outage by itself, and no refusal.
   const unknown = failed("claude", fixture("claude-2.1.325-connection-refused.jsonl").replace('"error":"server_error"', '"error":"unknown"').replaceAll('"api_error":"connection_failed"', '"api_error":null'));
   assert.deepEqual([fields(unknown.providerError), unknown.providerOutage, unknown.refusal], [{ status: null, type: "unknown", code: null }, undefined, undefined]);
+});
+
+test("#1108: a Codex turn that failed while Codex was retrying its request is a provider outage; one the provider answered is not", () => {
+  // The recorded run's last events: the `error` Codex printed for each retry, then the turn's own, then the failed turn.
+  const gaveUp = (last) => [
+    { type: "thread.started", thread_id: "00000000-0000-0000-0000-0000000000a1" },
+    { type: "turn.started" },
+    { type: "error", message: "Reconnecting... 4/5 (stream disconnected before completion: Request blocked.)" },
+    { type: "error", message: "Reconnecting... 5/5 (stream disconnected before completion: Request blocked.)" },
+    { type: "error", message: last },
+    { type: "turn.failed", error: { message: last } },
+  ].map((e) => JSON.stringify(e)).join("\n");
+  const rec = failed("codex", gaveUp("stream disconnected before completion: Request blocked."));
+  assert.deepEqual([rec.providerOutage?.type, rec.providerOutage?.status, rec.refusal, rec.busy], ["retries_exhausted", null, undefined, undefined]);
+  // runHarness runs such a pass again (outage.test.mjs: a cut-off pass); still cut off after that, it is a death its
+  // stage does not run a further time, where a death with no such report is run once more.
+  assert.deepEqual([crashed(rec), diedRetry(rec), answerFreshAfter("a-session", rec)], [true, false, false]);
+  assert.deepEqual([diedRetry(failed("codex", "")), answerFreshAfter("a-session", failed("codex", ""))], [true, true]);
+  // The same retries ending on the provider's own 400: its refusal, which no rerun passes.
+  const refused = failed("codex", gaveUp(JSON.stringify({ type: "error", status: 400, error: { type: "invalid_request_error", code: null, message: "m" } })));
+  assert.deepEqual([refused.refusal?.status, refused.providerOutage], [400, undefined]);
 });
 
 test("#926 causelessBlock: a work pass that stops blocked with no commit, question, host or note gets a fresh pass", () => {

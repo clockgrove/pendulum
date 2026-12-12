@@ -268,8 +268,8 @@ A stage that resumes a killed stage's session counts only what the session added
 
 A lost network, a GitHub 5xx or a busy model provider (408, 425, 429 or 5xx) pauses a stage rather than crashing it.
 A GitHub 5xx, past the client's own retries, ends the stage `paused` at once.
-A busy provider is waited out in place on the same doubling, and the pass reruns from its session.
-A lost network is waited out in place, and a cut-off harness pass reruns from its session, at most twice.
+A busy provider is waited out in place on the same doubling; the pass reruns from its session.
+A lost network is waited out in place; a pass cut off from its provider reruns from its session, at most twice.
 After `PENDULUM_LOCAL_WAIT_MINUTES` (15), or the stage's wall clock if less, the stage ends `paused`, keeping its lease.
 
 `serve` resumes a network pause once the host answers a probe, with no lapse counted.
@@ -281,7 +281,7 @@ An Objective paused on one outage for `PENDULUM_LOCAL_OUTAGE_HOURS` (12) is Bloc
 That count lives in one `serve`'s memory; another `serve` starts it afresh.
 
 `run --wait` and `review --wait` wait in place by the same rules and renew the lease every five minutes.
-Past the twelve hours they exit 75 instead of Blocking.
+Past twelve hours they exit 75 instead of Blocking.
 `run` and `review` exit 75 whenever the Objective ends paused, and the last line names the resume command.
 
 ### GitHub's rate limit
