@@ -1711,6 +1711,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           }
           if (how === "waiting") {
             log(`  #${issue.number}: PR #${open.number}: its review waits until one account label is left`);
+            // A wait on a person: Pendulum no longer drives the PR, so no sibling waits for it in the merge order.
+            await endDrive(repo, issue.number, opts, { memo, log });
             continue;
           }
           // Stale: removed, and the PR is handled as any In-review PR below.

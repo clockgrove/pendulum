@@ -10,9 +10,10 @@
 // Pendulum already has: an open PR's changed files (GitHub's list) and the plan comment's `Files:` lines
 // (pendulum-objective-plan). An Objective with neither (a first run before its plan) has unknown files: it overlaps
 // nothing at its start.
-import { getIssue, githubNow, listComments, listReviews, rest } from "./github.mjs";
+import { getCommit, getIssue, githubNow, listComments, listReviews, onDefaultBranch, rest } from "./github.mjs";
+import { backend } from "./backend.mjs";
 import { planOf } from "./handoff.mjs";
-import { REVIEW_LABEL, STATE_LABELS, isPendulumAppBot, learnPendulumApp, marker, selfLogin, trustedAuthor } from "./logic.mjs";
+import { REVIEW_LABEL, STATE_LABELS, isPendulumAppBot, learnPendulumApp, marker, selfLogin, trustedAuthor, updateBranchHead } from "./logic.mjs";
 import { exitsOf, leaseOf, recordAuthor } from "./reconcile.mjs";
 import { DRAFT_LABEL } from "./activation.mjs";
 import { RESTART_LABEL } from "./stop.mjs";
@@ -399,26 +400,56 @@ export function moving({ pr, issue }, objectiveLabel = "pendulum:objective") {
 /** Whether `last` (the Objective's newest exit record) ended what Pendulum drove at or after `since` (ms): a stage that ended paused, waiting, blocked or the like. */
 const endedSince = (last, since) => !!last && !GOING_EXITS.has(last.kind) && !(Date.parse(last.at) < since);
 
+/** Whether this process's route tends Objective `issue` (backend.mjs `trigger.routes`): its own ticks keep that Objective's note and review label current. */
+export const tendedHere = (issue) => backend().trigger.routes(issue);
+
 /**
  * Whether Pendulum drives sibling Objective `issue`'s open PR `pr` now, on positive, current evidence only. It must be
  * able to move (moving), and one of these must hold, from the issue's `comments` (null: unread) at `now` (GitHub's clock):
- * - a stage runs on it: the Objective's live lease (reconcile.mjs leaseOf);
- * - Pendulum's order note (overlapOf) of a DRIVE_KINDS kind names the PR's current head, and no stage ended otherwise
- *   than delivered since it was written (endedSince);
- * - the review label is on the PR (a review owed or running), and the Objective's newest stage did not end otherwise.
+ * - a stage runs on it: the Objective's live lease (reconcile.mjs leaseOf), on any route;
+ * - on an Objective this route tends (`tends`, tendedHere: its own ticks end what stops being true), Pendulum's order
+ *   note (overlapOf) of a DRIVE_KINDS kind names the PR's current head, or the head `updatedFrom` is GitHub's
+ *   update-branch merge of (orderSteps reads that), and no stage ended otherwise than delivered since it was written
+ *   (endedSince);
+ * - on an Objective this route tends, the review label is on the PR (a review owed or running), and the Objective's
+ *   newest stage did not end otherwise.
  * Anything else is no evidence: unread, stale, a stage paused or waiting (on the default branch, an account, a usage
- * limit, a third-party reviewer), a merge waiting on a person. Such a sibling holds nothing.
+ * limit, a third-party reviewer), a merge waiting on a person, a note or label another route wrote and may have left
+ * behind. Such a sibling holds nothing.
  */
-export function driving({ pr, issue, comments, now = githubNow(), objectiveLabel = "pendulum:objective" }) {
+export function driving({ pr, issue, comments, now = githubNow(), objectiveLabel = "pendulum:objective", tends = tendedHere, updatedFrom = null }) {
   if (!comments || !moving({ pr, issue }, objectiveLabel)) return false;
   const n = issue.number;
   if (leaseOf(comments, n, now)?.live) return true;
+  if (!tends(issue)) return false;
   const exits = exitsOf(comments, n);
   if (exits.unread) return false;
   const last = exits.records.at(-1) ?? null;
-  const note = overlapOf(comments, n);
-  if (DRIVE_KINDS.includes(note?.kind) && !!note.head && note.head === pr.head?.sha && !endedSince(last, note.since)) return true;
+  const note = driveNote(comments, n);
+  if (note && (note.head === pr.head?.sha || note.head === updatedFrom) && !endedSince(last, note.since)) return true;
   return labelNames(pr).includes(REVIEW_LABEL) && !endedSince(last, -Infinity);
+}
+
+/** Issue `n`'s order note among `comments` when it is one that says Pendulum drives its PR (DRIVE_KINDS) at a head it names, else null. */
+const driveNote = (comments, n) => {
+  const note = overlapOf(comments, n);
+  return DRIVE_KINDS.includes(note?.kind) && !!note.head ? note : null;
+};
+
+/**
+ * Whether `head` is GitHub's update-branch merge of `from` (logic.mjs updateBranchHead: first parent `from`, second on
+ * the default branch, made and signed by GitHub), as steps: `{read: "sibling-commit", sha}` and `{read:
+ * "sibling-on-default", sha}`. A read that fails is no: the sibling then holds nothing.
+ */
+function* updateOfSteps(head, from) {
+  try {
+    const commit = yield { read: "sibling-commit", sha: head };
+    const second = commit?.parents?.[1]?.sha;
+    if (commit?.parents?.[0]?.sha !== from || !second) return false;
+    return updateBranchHead(commit, from, yield { read: "sibling-on-default", sha: second });
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -427,13 +458,14 @@ export function driving({ pr, issue, comments, now = githubNow(), objectiveLabel
  * issue, pr}` (readyAt of that PR's reviews; its own unless `ready` is given). The siblings ahead of it (ahead) are taken
  * earliest first: without `turns`, `{read: "trial", head, other}` first (siblingTrials' `{conflict, files}`, cached by
  * the pair of heads), and only for one that conflicts, `{read: "sibling", n}` (issue n as GitHub has it) and `{read:
- * "sibling-comments", n, issue}` (its comments). The first that conflicts with `head`, or under `turns` any, and that
- * Pendulum drives (driving) holds it: `{on, pr, why, files}`, `why` "conflict" or "turn". Null: nothing ahead holds it. A
+ * "sibling-comments", n, issue}` (its comments; with a drive note on an older head, updateOfSteps' reads of whether its
+ * head is GitHub's update of that one). The first that conflicts with `head`, or under `turns` any, and that
+ * Pendulum drives (driving, on this route's Objectives `tends`) holds it: `{on, pr, why, files}`, `why` "conflict" or "turn". Null: nothing ahead holds it. A
  * read that fails (a trial merge that cannot be computed, an issue or its comments unread) is no evidence: that sibling
  * holds nothing, and so does one whose ready time cannot be read; only this PR's own reads ("open-prs", its "ready")
  * throw, for the caller to wait on. A sibling that is a draft or has no review yet is ahead of nothing.
  */
-export function* orderSteps({ issue, prNumber, head, ready = undefined, turns = false, objectiveLabel = "pendulum:objective", now = undefined }) {
+export function* orderSteps({ issue, prNumber, head, ready = undefined, turns = false, objectiveLabel = "pendulum:objective", now = undefined, tends = tendedHere }) {
   const others = (yield { read: "open-prs" }).filter((s) => s.issue !== issue && s.pr?.state === "open" && s.pr.draft !== true && !!s.pr.head?.sha);
   if (!others.length) return null;
   const me = { issue, ready: ready === undefined ? yield { read: "ready", issue, pr: prNumber } : ready };
@@ -468,7 +500,10 @@ export function* orderSteps({ issue, prNumber, head, ready = undefined, turns = 
     } catch {
       continue;
     }
-    if (driving({ pr: s.pr, issue: i, comments, now, objectiveLabel })) return hold;
+    if (driving({ pr: s.pr, issue: i, comments, now, objectiveLabel, tends })) return hold;
+    // Pendulum's note names the head before GitHub's update of the branch (act.mjs, a base wait's resume): still driven.
+    const note = driveNote(comments, s.issue);
+    if (note && note.head !== s.pr.head.sha && (yield* updateOfSteps(s.pr.head.sha, note.head)) && driving({ pr: s.pr, issue: i, comments, now, objectiveLabel, tends, updatedFrom: note.head })) return hold;
   }
   return null;
 }
@@ -605,6 +640,10 @@ export function orderIO(repo, opts, { trials, memo = {}, log = () => {} }) {
         return (await memo.issue?.(s.n)) ?? getIssue(repo, s.n, opts);
       case "trial":
         return trials().conflicts(s.head, s.other);
+      case "sibling-commit":
+        return getCommit(repo, s.sha, opts);
+      case "sibling-on-default":
+        return onDefaultBranch(repo, s.sha, opts);
       case "sibling-comments":
       case "order-comments":
         return commentsOf_(s.n ?? s.issue);
@@ -634,14 +673,21 @@ export async function orderGate(repo, { trials: shared = null, memo = {}, write 
 
 /**
  * End issue `issue`'s note that says Pendulum drives its PR (endNote), where Pendulum decides it no longer does with no
- * merge pass to say so (the dispatcher holding a rebase for two account labels). A failed read or write decides nothing.
+ * merge pass to say so (a review or a rebase waiting on two account labels), as steps: `{read: "order-comments",
+ * issue}`, then the write. A failed read or write decides nothing.
  */
-export async function endDrive(repo, issue, opts, { memo = {}, log = () => {} } = {}) {
-  const io = orderIO(repo, opts, { trials: () => null, memo, log });
-  const comments = await io({ read: "order-comments", issue }).catch(() => null);
-  const note = comments && endNote(issue, overlapOf(comments, issue));
-  if (note) await io({ write: "overlap", issue, ...note }).catch((e) => log(`#${issue}: its merge-order note could not be ended (${String(e?.message || e).slice(0, 120)})`));
+export function* endDriveSteps(issue, log = () => {}) {
+  let comments;
+  try {
+    comments = yield { read: "order-comments", issue };
+  } catch {
+    return;
+  }
+  yield* writeNote(issue, endNote(issue, overlapOf(comments, issue)), log);
 }
+
+/** endDriveSteps on GitHub; `memo` as orderIO's. */
+export const endDrive = (repo, issue, opts, { memo = {}, log = () => {} } = {}) => drive(endDriveSteps(issue, log), orderIO(repo, opts, { trials: () => null, memo, log }));
 
 /**
  * The notes of the Objectives this tick starts (`started`, the dispatcher's final picks, after every later hold):

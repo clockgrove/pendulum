@@ -5626,6 +5626,8 @@ export async function mergeReadyOne(repo, ctx, opts) {
       case "open-prs":
       case "sibling":
       case "sibling-comments":
+      case "sibling-commit":
+      case "sibling-on-default":
       case "order-comments":
       case "overlap":
         return order(s);

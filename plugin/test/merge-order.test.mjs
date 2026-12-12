@@ -8,7 +8,7 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { marker, setPendulumApp, setSelf, setWriters } from "../scripts/lib/logic.mjs";
-import { gateSteps, orderNote, orderSteps, overlapMarker, overlapOf, readyAt } from "../scripts/lib/overlap.mjs";
+import { endDriveSteps, gateSteps, orderNote, orderSteps, overlapMarker, overlapOf, readyAt } from "../scripts/lib/overlap.mjs";
 import { exitsBody, leaseBody } from "../scripts/lib/reconcile.mjs";
 import { baseRefresh, resumeBaseWait } from "../scripts/lib/base-wait.mjs";
 import { TrialUnread } from "../scripts/lib/outbox.mjs";
@@ -227,4 +227,48 @@ test("#1101: a base wait's resume asks the merge order before GitHub's update-br
   // Held: no call to GitHub at all (no repository to call), and not resumed.
   const r = await resumeBaseWait({ repo: null, pr: prFor(70), wait, state: moved, opts: {}, ordered: async () => ({ action: "wait", retry: "merge order" }) });
   assert.equal(r.resumed, false);
+});
+
+test("#1101: the turn-holder still holds after GitHub's update of its branch: Pendulum's note names the head that update merged, never a head someone pushed", async () => {
+  await asSelf(async () => {
+    // Objective 2's merge pass (PR #12) finds it behind with nothing ahead: its note says Pendulum merges it at HEAD, and act updates its branch.
+    const behind = await mergeOf({ queue: false }, { pr: prOf({ mergeable_state: "behind" }), strict: true });
+    const w = behind.asked.find((s) => s.write === "overlap");
+    assert.deepEqual([behind.value, w.kind.split("-")[0]], ["behind", "merging"]);
+    const note = { id: 3, user: ME, created_at: "2026-12-12T10:00:00Z", body: `${overlapMarker(2, w.kind)}\n${w.text}` };
+    // GitHub's update made H2: a merge of HEAD and main's head, by web-flow, signed.
+    const H2 = sha("e");
+    const update = { sha: H2, parents: [{ sha: HEAD }, { sha: sha("f") }], committer: { login: "web-flow" }, commit: { verification: { verified: true } } };
+    const two = { issue: 2, pr: { number: 12, state: "open", draft: false, labels: [], head: { sha: H2 } } };
+    const later = (commit) => (s) => {
+      if (s.read === "open-prs") return [two, { issue: 50, pr: prFor(50) }];
+      if (s.read === "ready") return s.pr === 12 ? T("2026-01-01T00:00:00Z") : T(SIBLINGS[50].ready);
+      if (s.read === "sibling") return issueFor(2);
+      if (s.read === "sibling-comments") return [note];
+      if (s.read === "sibling-commit") return commit;
+      if (s.read === "sibling-on-default") return true;
+      throw new Error(JSON.stringify(s));
+    };
+    const turn = (commit) => stepsOf(orderSteps({ issue: 50, prNumber: 51, head: SIBLINGS[50].head, turns: true, now: NOW }), later(commit));
+    assert.deepEqual(holder((await turn(update)).value), [2, "turn"]);
+    // Someone pushed H2 instead: the note is stale, and 2 holds nothing until a pass decides its new head.
+    assert.equal((await turn({ ...update, committer: { login: "kirk" } })).value, null);
+  });
+});
+
+test("#1101: another route's note or review label holds nothing, since only its own ticks end them; its running stage (a live lease) still holds", async () => {
+  await asSelf(async () => {
+    // On Actions, 40 is a local loop's Objective: its note and review label may outlive the loop that wrote them.
+    const local = { 40: issueFor(40, { labels: ["pendulum:local"] }) };
+    assert.equal(await order(50, { open: [40, 50], issues: local }), null, "a merging note a stopped serve left");
+    assert.equal(await order(50, { open: [{ n: 40, pr: prFor(40, { labels: [{ name: "pendulum:review" }] }) }, 50], issues: local, comments: { 40: [] } }), null, "a lost local review's label");
+    assert.deepEqual(holder(await order(50, { open: [40, 50], issues: local, comments: { 40: [leaseOf_(40, "2026-12-12T14:58:00Z")] } })), [40, "conflict"]);
+  });
+});
+
+test("#1101: a review waiting on two account labels ends Pendulum's note that it drives the PR", async () => {
+  await asSelf(async () => {
+    const ended = await stepsOf(endDriveSteps(40), (s) => (s.read === "order-comments" ? [noteOf(40)] : null));
+    assert.deepEqual(ended.asked.filter((s) => s.write).map((s) => s.kind), ["cleared-40"]);
+  });
 });
