@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { FOUND, RECHECK_LABEL, answerFedSteps, checkAnswers, checkSteps, followUpSteps, handledDue, findingInput, judgeAnswers, listedFindings, namedTestRunner, openFindingCheck, parseRecheck, recheckPrompt, redOnHead, recheckResults, TEST_ONLY_NOTE, testFactLines } from "../scripts/lib/finding-check.mjs";
+import { FOUND, RECHECK_LABEL, answerFedSteps, checkAnswers, checkSteps, followUpSteps, handledDue, findingInput, judgeAnswers, listedFindings, namedTestRunner, openFindingCheck, parseRecheck, recheckPrompt, redOnHead, recheckResults, splitItems, TEST_ONLY_NOTE, testFactLines } from "../scripts/lib/finding-check.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { resolveSteps, threadsOf } from "../scripts/lib/github.mjs";
 import { parseReplies, replyOf, reviewPost } from "../scripts/lib/handoff.mjs";
@@ -1365,4 +1365,11 @@ test("#1092: on a split part that is not the last, the re-check is shown every c
   const prompt = (split) => recheckPrompt({ repo: REPO.full, prNumber: 1096, items: [], split }, "t");
   assert.ok(prompt({ claimed, open }).length > prompt(null).length);
   assert.deepEqual(parseRecheck('{"findings": [{"id": "5", "verdict": "deferred", "items": ["i5", 3], "reason": "r"}]}', ["5"]).get("5"), { verdict: "deferred", reason: "r", items: ["i5"] });
+});
+
+test("#1092: a part that claims no plan item is no split part, so nothing can be deferred on it", () => {
+  const item = { id: "i5", text: "the rest", acceptance: [3] };
+  assert.equal(splitItems({ last: false, claimed: [], open: [item] }), null);
+  assert.equal(splitItems({ last: true, claimed: [item], open: [] }), null);
+  assert.deepEqual(splitItems({ last: false, claimed: [{ id: "i4", text: "x", acceptance: [5] }], open: [item] })?.open, [item]);
 });
