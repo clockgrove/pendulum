@@ -51,7 +51,7 @@ export const DEFAULTS = {
   reviewer_harness: "", // empty: REVIEWER_HARNESS_DEFAULT where it can run, else the work harness (choice.mjs reviewerHarnessOf, #1050)
   model: "", // empty: MODEL_DEFAULTS for the harness
   effort: "", // empty: MODEL_DEFAULTS for the harness (the worker's effort)
-  compaction_window: "", // empty: the CLI default (Claude and Codex; Copilot has no such setting)
+  compaction_window: "", // empty: the CLI default, but for a wide Codex model (lib/context.mjs); Copilot has no such setting
   resume_policy: "fresh", // fresh | fix-passes: which re-entries resume the worker's saved session
   publish_transcripts: "false", // true: a public repository's usage artifacts carry the transcript and the event stream readable (lib/seal.mjs); else sealed
   prompt_cache_ttl: "off", // off | auto | 1h | 5m: Claude's main-conversation cache TTL (harness.mjs promptCacheTtl)

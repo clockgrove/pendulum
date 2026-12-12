@@ -27,6 +27,7 @@ import { RELAY_PROXY_URL, bridged } from "./sandbox-proxy.mjs";
 import { parked, stageStopSignal, stageStopped, stopping } from "./stop.mjs";
 import { harnessActivity } from "./logic.mjs";
 import { logTime, whenText } from "./clock.mjs";
+import { contextSettings, promptWithRules } from "./context.mjs";
 import { AGENT_SHELL_TELEMETRY_OFF, GitRefusal, HARNESS_GIT_ENV, claudeLocalSettings, claudeRunnerSettings, clearHarnessConfig, codexLocalConfig, codexShellExclude, copilotCacheHome, copilotHomeFiles, copilotTmpdir, harnessGitEnv, isLocal, openedStageHosts, pinnedInode, runnerDomains, sandboxedVersion, srtConfined, SRT_FLOOR, srtAtFloor, srtVersion, stageTemp } from "./local.mjs";
 
 export const CLI = {
@@ -419,9 +420,11 @@ export function copilotRunner({ harness, agent, clone, env = process.env, copilo
  * agent definition to run as (Claude --agent, Copilot --agent; Codex has no flag,
  * so the prompt names the file). `usageFile` is where Copilot writes its final usage.
  */
-export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, usageFile, effort, compaction = null, local = null, runner = null, cacheTtl = null, creditUsd = COPILOT_CREDIT_USD, shellSecrets = [], gateway = null, proxyPort = null }) {
+export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, usageFile, effort, compaction = null, local = null, runner = null, cacheTtl = null, cacheMs = null, creditUsd = COPILOT_CREDIT_USD, shellSecrets = [], gateway = null, proxyPort = null }) {
   // The credentials kept from the model's commands: every one, less the worker secrets opted in to its shell.
   const hidden = hiddenFromShell(shellSecrets);
+  // Fewer and smaller model calls (lib/context.mjs): the harness's rules, and the settings that go with them.
+  const context = contextSettings(harness, { model, compaction, cacheMs });
   // Local mode (a developer's box): each harness runs its model's commands in its own sandbox, configured by
   // lib/local.mjs to one bar. On a runner and in a cloud sandbox VM (`runner`: the agent uid's checkout, home and temp
   // directory), every harness runs its commands in its own sandbox to the same bar (claudeRunnerSettings,
@@ -450,13 +453,13 @@ export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, 
       // --include-partial-messages: the model's answer shows on stdout as it arrives (`stream_event` lines), so a silent
       // pass with no command open is one whose model stream stalled (proc.mjs hangVerdict). Those lines are kept out
       // of the events file and the parsed output (HARNESS_DELTAS).
-      const args = ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", ...perms, "--exclude-dynamic-system-prompt-sections"];
+      const args = ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", ...perms, "--exclude-dynamic-system-prompt-sections", ...context.args];
       if (model) args.push("--model", model);
       if (effort) args.push("--effort", effort);
       if (agent) args.push("--agent", agent);
       if (maxUsd > 0) args.push("--max-budget-usd", String(maxUsd));
       if (resume) args.push("--resume", resume);
-      return { cmd: "claude", args, stdin: prompt, canResume: true, env: { ...AGENT_SHELL_TELEMETRY_OFF, ...VENDOR_TELEMETRY_OFF.claude.env, ...(compaction ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(compaction) } : {}), ...(cacheTtl ? { CLAUDE_CODE_PROMPT_CACHE_TTL: cacheTtl } : {}), ...(own ? { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: "1", ...HARNESS_GIT_ENV } : {}), ...(runner ? runnerEnv(runner) : {}), ...(local?.claudeEnv ? { CLAUDE_ENV_FILE: local.claudeEnv } : {}) } };
+      return { cmd: "claude", args, stdin: prompt, canResume: true, env: { ...AGENT_SHELL_TELEMETRY_OFF, ...VENDOR_TELEMETRY_OFF.claude.env, ...context.env, ...(compaction ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(compaction) } : {}), ...(cacheTtl ? { CLAUDE_CODE_PROMPT_CACHE_TTL: cacheTtl } : {}), ...(own ? { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: "1", ...HARNESS_GIT_ENV } : {}), ...(runner ? runnerEnv(runner) : {}), ...(local?.claudeEnv ? { CLAUDE_ENV_FILE: local.claudeEnv } : {}) } };
     }
     case "codex": {
       // `codex exec resume <id>` continues a thread; the prompt comes on stdin (`-`) either way.
@@ -474,6 +477,7 @@ export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, 
       if (model && (!resume || gateway)) args.push("-m", gateway ? gatewayModel(model) : model);
       if (effort) args.push("-c", `model_reasoning_effort=${JSON.stringify(effort)}`);
       if (compaction) args.push("-c", `model_auto_compact_token_limit=${Number(compaction)}`);
+      args.push(...context.args);
       // The session id travels as an extra variable, so a runner's agent uid gets it with the key (runHarness agentExtra).
       const gw = gateway?.session ? { PENDULUM_GATEWAY_SESSION: gateway.session } : {};
       return { cmd: "codex", args: [...args, "-"], stdin: prompt, canResume: true, env: { ...AGENT_SHELL_TELEMETRY_OFF, ...(local ? { ...HARNESS_GIT_ENV, ...gw } : runner ? { ...HARNESS_GIT_ENV, ...codexRunnerEnv(runner), ...gw } : gw) } };
@@ -1558,7 +1562,7 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   // NODE_USE_ENV_PROXY).
   const proxied = harness === "claude" && relay?.proxy && (localSandbox || runner) ? relay : null;
   if (proxied) proxied.proxy.allow((localSandbox || runner).domains || []);
-  const built = harnessCommand({ harness, model, prompt, maxUsd, resume, agent, usageFile, effort, compaction, cacheTtl, creditUsd, local: localSandbox, runner, shellSecrets, gateway: codexGatewayOf(harness, env), proxyPort: proxied?.proxyPort ?? null });
+  const built = harnessCommand({ harness, model, prompt: resume ? prompt : promptWithRules(harness, prompt), maxUsd, resume, agent, usageFile, effort, compaction, cacheTtl, cacheMs: cacheLifetimeMs(harness, env), creditUsd, local: localSandbox, runner, shellSecrets, gateway: codexGatewayOf(harness, env), proxyPort: proxied?.proxyPort ?? null });
   const { stdin, env: extraEnv } = built;
   const [cmd, args] = [built.cmd, built.args];
   if (cleared?.submodules?.length) Object.assign(extraEnv, harnessGitEnv(cleared.submodules));
