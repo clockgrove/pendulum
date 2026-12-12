@@ -60,7 +60,7 @@ inputs:
     description: The reviewer's model for its one comment-only pass; `model` when empty. The repository's default, which an Objective's `pendulum:reviewer-model:<id>` label overrides for that Objective.
     required: false
   reviewer_harness:
-    description: The harness the reviewer's calls run on (the review pass, the foundation pass, its rerun and its finding check), `claude`, `codex` or `copilot`; the fix and answer passes stay on `harness`. Empty is Pendulum's default, `codex` where a Codex credential reaches the review job, else `harness`. The repository's default, which an Objective's `pendulum:reviewer-harness:<name>` label overrides for that Objective.
+    description: The harness the reviewer's calls run on (the review pass, the foundation pass, its rerun and its finding check), `claude`, `codex` or `copilot`; the fix and answer passes stay on `harness`. Empty is Pendulum's default, `codex` where a Codex subscription login reaches the review (never on Actions, which runs Codex on API keys alone), else `harness`. The repository's default, which an Objective's `pendulum:reviewer-harness:<name>` label overrides for that Objective.
     required: false
   reviewer_effort:
     description: The reviewer's effort level for its one pass (Claude `--effort`, Codex `model_reasoning_effort`, Copilot `--reasoning-effort`). Empty is the harness's reviewer default, passed on every reviewer call - Codex `high` (its reviewer agent file), Claude and Copilot their CLI default (nothing passed) - since no harness applies its agent file's effort to that call.
@@ -400,8 +400,11 @@ runs:
       # repository's PENDULUM_HARNESS variable, else the workflow's PENDULUM_HARNESS env block (visible to composite steps at
       # runtime), else claude: the same precedence as lib/choice.mjs chosenInputs over lib/inputs.mjs. Its version:
       # lib/choice.mjs resolveHarnessVersion. A review job installs its reviewer's harness too when that is another
-      # (#1050, objective-harness.mjs --reviewer): Pendulum's default reviewer harness only where a credential for it
-      # reached the job (PENDULUM_STAGE_CREDENTIALS: whether each input is set, never its value) and its version resolves.
+      # (#1050, objective-harness.mjs --reviewer): Pendulum's default reviewer harness only where a subscription login for
+      # it reached the job (PENDULUM_STAGE_SUBSCRIPTIONS: booleans from which inputs are set, never their values), so the
+      # default never moves spend onto an API key, and its version resolves. Actions never runs a Codex ChatGPT login
+      # (harness.mjs CODEX_LOGIN_REFUSED), so the default Codex reviewer is never installed here; Claude's is its plan token.
+      # A reviewer harness a label or the repository names is installed on any credential.
       env:
         PENDULUM_CHOSEN_HARNESS: ${{ steps.choice.outputs.harness }}
         PENDULUM_CHOSEN_REVIEWER_HARNESS: ${{ steps.choice.outputs.reviewer_harness }}
@@ -410,7 +413,7 @@ runs:
         PENDULUM_INPUT_REVIEWER_HARNESS: ${{ inputs.reviewer_harness }}
         PENDULUM_VARIABLE_HARNESS: ${{ fromJSON(inputs.vars || '{}').PENDULUM_HARNESS }}
         PENDULUM_VARIABLE_REVIEWER_HARNESS: ${{ fromJSON(inputs.vars || '{}').PENDULUM_REVIEWER_HARNESS }}
-        PENDULUM_STAGE_CREDENTIALS: ${{ format('claude={0},codex={1},copilot={2}', inputs.anthropic_api_key != '' || inputs.claude_code_oauth_token != '' || inputs.anthropic_oidc_exchange_url != '', inputs.codex_api_key != '' || inputs.codex_vercel_gateway_key != '', inputs.copilot_github_token != '') }}
+        PENDULUM_STAGE_SUBSCRIPTIONS: ${{ format('claude={0},codex=false,copilot=false', inputs.credential == 'plan' && inputs.claude_code_oauth_token != '') }}
         PENDULUM_INPUT_HARNESS_VERSION: ${{ inputs.harness_version }}
         PENDULUM_INPUT_HARNESS_MIN_AGE_DAYS: ${{ inputs.harness_min_age_days }}
       run: |

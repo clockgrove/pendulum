@@ -138,7 +138,8 @@ export const REVIEWER_HARNESS_DEFAULT = "codex";
  * finding check. The fix, answer and validation passes and the decision calls stay on the work harness. The label's
  * (`label`, choiceOf's reviewer_harness), else the repository's reviewer_harness (`setting`), else
  * REVIEWER_HARNESS_DEFAULT; the default alone gives way to the work harness (`workHarness`) where it cannot run (`ready`
- * false: no credential or CLI for it on this route), and `note` says so for the stage's log. {harness, from, note}:
+ * false: no subscription login or no CLI for it on this route; the default never moves spend onto an API key, while a
+ * label's or setting's harness takes any credential), and `note` says so for the stage's log. {harness, from, note}:
  * `from` is "label", "setting", "default" or "work" (the default gave way).
  */
 export function reviewerHarnessOf({ label = "", setting = "", workHarness, ready = () => true }) {
@@ -146,7 +147,7 @@ export function reviewerHarnessOf({ label = "", setting = "", workHarness, ready
   if (setting) return { harness: setting, from: "setting", note: "" };
   const d = REVIEWER_HARNESS_DEFAULT;
   if (d === workHarness || ready(d)) return { harness: d, from: "default", note: "" };
-  return { harness: workHarness, from: "work", note: `review: ${d}, Pendulum's default reviewer harness, cannot run here (no credential or CLI for it), so the reviewer runs on ${workHarness}, the work's harness` };
+  return { harness: workHarness, from: "work", note: `review: ${d}, Pendulum's default reviewer harness, does not run here (no subscription login for it, or no CLI: the default never moves spend onto an API key), so the reviewer runs on ${workHarness}, the work's harness` };
 }
 
 /**

@@ -19,7 +19,7 @@ import { homedir } from "node:os";
 import { dropOwned, privateTmp } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
 import { AGENT_DIRS, PLUGIN_ROOT, branchIdentity, installCommand, installDeps, installPlugin, installTools, openRegeneration, runnerFileEnv, runSetup } from "./lib/checkout.mjs";
-import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, setStageBilling, srtBack, stageLimits, startFloorUsd } from "./lib/harness.mjs";
+import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, setStageBilling, srtBack, stageLimits, startFloorUsd, subscriptionCredential } from "./lib/harness.mjs";
 import { ReadCache, keepStageReads, mirrorComments, addLabels, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, removeLabel, repoOf, resolvePendulumThreads, rest, transientError } from "./lib/github.mjs";
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
@@ -1608,13 +1608,19 @@ async function main() {
     return;
   }
   // The reviewer on its own harness (#1050): its credential checked too, as its calls read it (local mode's reviewer
-  // setup laid over this stage's env: choice.mjs reviewerStageEnv). Pendulum's default reviewer harness with none usable
-  // gives way to the work harness, said in the log; one a label or the repository named Blocks, as the work's does.
+  // setup laid over this stage's env: choice.mjs reviewerStageEnv). Pendulum's default reviewer harness runs only on a
+  // subscription login (harness.mjs subscriptionCredential), never moving spend onto an API key: with none, it gives way
+  // to the work harness, said in the log. One a label or the repository named takes any credential, and Blocks without.
   const reviewerBaseEnv = reviewerStageEnv(process.env);
   if (inputs.reviewerHarness !== inputs.harness) {
     const fails = (await credentialChecks({ inputs: { ...inputs, harness: inputs.reviewerHarness }, env: reviewerBaseEnv })).filter((c) => c.status === "FAIL");
-    if (fails.length && inputs.reviewerFrom === "default") {
-      log(`review: ${inputs.reviewerHarness}, Pendulum's default reviewer harness, has no credential this stage can use (${doctorBlock(fails).reason}); the reviewer runs on ${inputs.harness}, the work's harness`);
+    const notSubscription = async () => {
+      const c = await credentialEnv({ harness: inputs.reviewerHarness, credential: inputs.credential, inputs, env: reviewerBaseEnv });
+      return subscriptionCredential(inputs.reviewerHarness, { ...scrubbedEnv(reviewerBaseEnv), ...c.env }) ? null : `its credential here is no subscription login (${c.basis}), and Pendulum's default reviewer never moves spend onto an API key`;
+    };
+    const giveWay = inputs.reviewerFrom !== "default" ? null : fails.length ? `it has no credential this stage can use (${doctorBlock(fails).reason})` : await notSubscription().catch((e) => String(e?.message || e));
+    if (giveWay) {
+      log(`review: ${inputs.reviewerHarness}, Pendulum's default reviewer harness, does not run here: ${giveWay}; the reviewer runs on ${inputs.harness}, the work's harness`);
       const back = chosenInputs({ args, env: process.env, choice: chosen.choice, ready: () => false });
       if (back.ok) Object.assign(inputs, back.inputs);
     } else if (fails.length) {

@@ -15,7 +15,7 @@ import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { appPermissionsText, mintInstallationToken, noticeAppExtra } from "./lib/app-token.mjs";
 import { PLUGIN_ROOT, installChoice, installCommand } from "./lib/checkout.mjs";
 import { cloneManager, fillManager, layManager } from "./lib/pm-cache.mjs";
-import { CLI, VERCEL_GATEWAY_CODEX_URL, MODEL_SECRET_KEYS, claudeLocalCheck, codexGatewayOf, codexRunner, copilotRunner, copilotSandboxCheck, credentialEnv, harnessCommand, hasApiCredential, scrubbedEnv } from "./lib/harness.mjs";
+import { CLI, VERCEL_GATEWAY_CODEX_URL, MODEL_SECRET_KEYS, claudeLocalCheck, codexGatewayOf, codexRunner, copilotRunner, copilotSandboxCheck, credentialEnv, harnessCommand, hasApiCredential, scrubbedEnv, subscriptionCredential } from "./lib/harness.mjs";
 import { TOOLCHAIN_RULE, claudeEnvText, localPackageManager, localToolchain, localTools, packageManagerOf, pinnedVersion, prepareCopilotHome, repositoryTools, stageCommands } from "./lib/copilot-runner.mjs";
 import { tarAsAgent, untarAsAgent } from "./lib/untar.mjs";
 import { preparePendulumHome, realRoots, runnerLaunch } from "./lib/claude-runner.mjs";
@@ -181,7 +181,11 @@ export async function reviewerCredentialChecks({ inputs, probe = false, local, e
   if (rh === inputs.harness) return [];
   const rows = (await credentialChecks({ inputs: { ...inputs, harness: rh }, env, probe, ...(local === undefined ? {} : { local }) })).map((c) => ({ ...c, name: `reviewer ${c.name}` }));
   if (inputs.reviewerHarness) return rows;
-  return rows.map((c) => (c.status === "FAIL" ? WARN(c.name, `${c.detail}: Pendulum's default reviewer harness (${rh}) cannot run, so reviews run on ${inputs.harness}`, c.fix) : c));
+  // Pendulum's default reviewer harness runs only on a subscription login: none (no credential, or only an API or
+  // gateway key) is no fault, only where reviews run.
+  const subscription = rows.every((c) => c.status !== "FAIL") && (await credentialEnv({ harness: rh, credential: inputs.credential, inputs, env }).then((c) => subscriptionCredential(rh, { ...scrubbedEnv(env), ...c.env }), () => false));
+  if (subscription) return rows;
+  return [PASS("reviewer harness", `Pendulum's default reviewer harness (${rh}) runs only on a ${rh} subscription login, and none is here (an API key never carries the default review), so reviews stay on ${inputs.harness}; set PENDULUM_REVIEWER_HARNESS to ${rh} to review there on any credential`)];
 }
 
 /**
@@ -190,11 +194,10 @@ export async function reviewerCredentialChecks({ inputs, probe = false, local, e
  */
 export function defaultsCheck(inputs) {
   const m = (v) => v || `${inputs.harness}'s own default`;
-  // The reviewer's harness (#1050): the repository's reviewer_harness, else Pendulum's default where its credential reaches
-  // the review stage; on another harness than the work's, the reviewer's model is that harness's own default unless the
-  // repository's reviewer_harness chose it (its reviewer_model then goes with it).
+  // The reviewer's harness (#1050): the repository's reviewer_harness, else Pendulum's default where a subscription login
+  // for it reaches the review stage; on another harness than the work's, the reviewer's model is that harness's own default.
   const rh = inputs.reviewerHarness || REVIEWER_HARNESS_DEFAULT;
-  const reviewer = rh === inputs.harness ? `reviewer ${m(inputs.reviewerModel)}` : `reviewer on ${rh}${inputs.reviewerHarness ? "" : ` (Pendulum's default; on ${inputs.harness} where no ${rh} credential reaches the review)`} with ${inputs.reviewerHarness && inputs.reviewerModel ? inputs.reviewerModel : `${rh}'s own default`}, its fix and answer passes on ${inputs.harness}`;
+  const reviewer = rh === inputs.harness ? `reviewer ${m(inputs.reviewerModel)}` : `reviewer on ${rh}${inputs.reviewerHarness ? "" : ` (Pendulum's default; on ${inputs.harness} where no ${rh} subscription login reaches the review)`} with ${rh}'s own default, its fix and answer passes on ${inputs.harness}`;
   return PASS("defaults", `harness ${inputs.harness}, worker ${m(inputs.model)}, sub-agents ${m(inputs.subagentModel)}, ${reviewer}: the repository's defaults; an Objective overrides any of them for itself with a ${Object.values(CHOICE_PREFIXES).map((p) => `${p}<${p === CHOICE_PREFIXES.harness ? "name" : "id"}>`).join(", ")} label (docs/USAGE.md); one on another harness needs that harness's credential too, and Blocks naming it when it is missing`);
 }
 

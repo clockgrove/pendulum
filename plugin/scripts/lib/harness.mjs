@@ -195,6 +195,23 @@ export function childBilling(harness, env = {}) {
   return "unknown";
 }
 
+/**
+ * Whether a harness child's credential is a subscription login (#1050), from the environment it starts with (`env`: the
+ * scrubbed parent's plus its credential, credentialEnv): a positive signal only (childBilling's `subscription`), and for
+ * Codex with no key (the CLI's own stored login) its login file's auth mode (codexKeyBilling over `$CODEX_HOME/auth.json`,
+ * else ~/.codex's). An API key, a gateway key, Copilot's credits or anything unknown is no subscription: Pendulum's
+ * default reviewer harness runs only on one, so it never moves spend onto an API key.
+ */
+export function subscriptionCredential(harness, env = {}, home = homedir()) {
+  const billing = childBilling(harness, env);
+  if (billing !== "unknown" || harness !== "codex" || env[CODEX_VERCEL_GATEWAY_ENV] || env.CODEX_API_KEY || env.OPENAI_API_KEY) return billing === "subscription";
+  try {
+    return codexKeyBilling(readFileSync(join(env.CODEX_HOME || join(home, ".codex"), "auth.json"), "utf8")) === "subscription";
+  } catch {
+    return false;
+  }
+}
+
 /** credentialEnv with `billing`: what the child's dollars are, from the environment it gets (childBilling). */
 export async function credentialEnv(args) {
   const c = await credentialOf(args);

@@ -5,7 +5,12 @@ import { test } from "node:test";
 import { REVIEWER_HARNESS_DEFAULT, REVIEWER_STAGE_ENV, chosenInputs, choiceOf, preparedHarnesses, ranWith, reviewerHarnessOf, reviewerOverlay, reviewerStageEnv, routeProblem } from "../scripts/lib/choice.mjs";
 import { choiceGate } from "../scripts/lib/objective-trust.mjs";
 import { installReviewer } from "../scripts/objective-harness.mjs";
-import { meterPass, scrubbedEnv, setStageBilling } from "../scripts/lib/harness.mjs";
+import { meterPass, scrubbedEnv, setStageBilling, subscriptionCredential } from "../scripts/lib/harness.mjs";
+import { reviewerCredentialChecks } from "../scripts/doctor.mjs";
+import { resolveInputs } from "../scripts/lib/inputs.mjs";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { harnessCell } from "../../bench/lib/objective.mjs";
 import { stageModels } from "../scripts/local.mjs";
 
@@ -82,8 +87,8 @@ test("#1050 choiceGate: the default reviewer harness only where the route prepar
   assert.equal(work.ok, true);
 });
 
-test("#1050 the Action installs the reviewer's harness from the label, the setting, or Codex where its credential reached the job", () => {
-  const creds = (codex) => ({ PENDULUM_STAGE_CREDENTIALS: `claude=true,codex=${codex},copilot=false` });
+test("#1050 the Action installs the reviewer's harness from the label, the setting, or Codex where a subscription login reached the job", () => {
+  const creds = (codex) => ({ PENDULUM_STAGE_SUBSCRIPTIONS: `claude=true,codex=${codex},copilot=false` });
   assert.deepEqual([installReviewer({ work: "claude", env: creds(true) })].map((r) => [r.harness, r.from]), [["codex", "default"]]);
   assert.deepEqual([installReviewer({ work: "claude", env: creds(false) })].map((r) => [r.harness, r.from]), [["claude", "work"]]);
   assert.deepEqual([installReviewer({ work: "claude", label: "Copilot", env: creds(false) })].map((r) => [r.harness, r.from]), [["copilot", "label"]]);
@@ -127,4 +132,34 @@ test("#1050 what ran names the reviewer's harness where it is not the work's", (
   const cell = (reviewerHarness) => harnessCell({ harness: "claude", models: { worker: "claude-opus-5-5", reviewer: "gpt-6.3-astra", reviewerHarness } });
   assert.notEqual(cell("codex"), cell(null));
   assert.equal(cell("claude"), cell(null), "the work's own harness is not named twice");
+});
+
+test("#1050 Pendulum's default reviewer runs only on a subscription login, never moving spend onto an API key; a named one on any", async () => {
+  const home = mkdtempSync(join(tmpdir(), "codex-home-"));
+  const login = (mode) => {
+    const dir = mkdtempSync(join(home, "c-"));
+    writeFileSync(join(dir, "auth.json"), JSON.stringify({ auth_mode: mode, tokens: { access_token: "x" } }));
+    return dir;
+  };
+  // Codex: its ChatGPT login is a subscription; an API key, a gateway key, an API-key login or no login is not.
+  assert.equal(subscriptionCredential("codex", { CODEX_HOME: login("chatgpt") }, home), true);
+  assert.equal(subscriptionCredential("codex", { CODEX_HOME: login("apikey") }, home), false);
+  assert.equal(subscriptionCredential("codex", { CODEX_HOME: login("chatgpt"), CODEX_API_KEY: "sk-test" }, home), false, "a key in the env is what the CLI runs on");
+  assert.equal(subscriptionCredential("codex", { PENDULUM_CODEX_VERCEL_GATEWAY_KEY: "vck-test" }, home), false);
+  assert.equal(subscriptionCredential("codex", {}, home), false);
+  // Claude: its plan token is a subscription; an API key is not. Copilot's credits are not.
+  assert.equal(subscriptionCredential("claude", { CLAUDE_CODE_OAUTH_TOKEN: "t" }), true);
+  assert.equal(subscriptionCredential("claude", { ANTHROPIC_API_KEY: "k" }), false);
+  assert.equal(subscriptionCredential("copilot", { COPILOT_GITHUB_TOKEN: "t" }), false);
+  // Actions: no Codex subscription login reaches a job, so the default stays on the work harness; a label still moves it.
+  const actions = { PENDULUM_STAGE_SUBSCRIPTIONS: "claude=true,codex=false,copilot=false", PENDULUM_INPUT_CODEX_API_KEY: "sk-test" };
+  assert.deepEqual([installReviewer({ work: "claude", env: actions })].map((r) => [r.harness, r.from]), [["claude", "work"]]);
+  assert.equal(installReviewer({ work: "claude", label: "codex", env: actions }).harness, "codex");
+  assert.equal(installReviewer({ work: "claude", env: { ...actions, PENDULUM_REVIEWER_HARNESS: "codex" } }).harness, "codex");
+  // Doctor: an API key alone for the default reviewer is no fault, only where reviews run.
+  const env = { GITHUB_ACTIONS: "true", PENDULUM_HARNESS: "claude", CODEX_API_KEY: "sk-test", ANTHROPIC_API_KEY: "k" };
+  const rows = await reviewerCredentialChecks({ inputs: resolveInputs({ env }), env, local: false });
+  assert.deepEqual(rows.map((r) => r.status), ["PASS"]);
+  const named = await reviewerCredentialChecks({ inputs: resolveInputs({ env: { ...env, PENDULUM_REVIEWER_HARNESS: "codex" } }), env, local: false });
+  assert.ok(named.length > 0 && named.every((r) => r.name.startsWith("reviewer ")), "a named reviewer harness gets its credential's own rows");
 });

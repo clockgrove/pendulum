@@ -16,8 +16,9 @@
 // The harness a review job's reviewer calls run on (#1050, choice.mjs reviewerHarnessOf), printed with where it came
 // from (`codex default`) on stdout: the Objective's reviewer harness label's (`--label`, the choice step's output), else
 // the repository's reviewer_harness (`with:`, the repository variable, the workflow's env block), else Pendulum's default
-// where a credential for it reached the job (PENDULUM_STAGE_CREDENTIALS: `claude=true,codex=false,...`, which the action
-// fills from its inputs, never their values), else the work harness's.
+// where a subscription login for it reached the job (PENDULUM_STAGE_SUBSCRIPTIONS: `claude=true,codex=false,...`, which
+// the action fills from which inputs are set, never their values), else the work harness's: the default never moves
+// spend onto an API key.
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { HARNESSES, choiceOf, resolveHarnessVersion, reviewerHarnessOf } from "./lib/choice.mjs";
@@ -50,12 +51,12 @@ const harnessName = (v) => {
 /**
  * The harness a review job's reviewer calls run on (#1050): reviewerHarnessOf over the label (`label`), the repository's
  * reviewer_harness (`with:` PENDULUM_INPUT_REVIEWER_HARNESS, the repository variable PENDULUM_VARIABLE_REVIEWER_HARNESS,
- * the env block's PENDULUM_REVIEWER_HARNESS, in that order, as lib/inputs.mjs reads them) and which harnesses a credential
- * reached the job for (`PENDULUM_STAGE_CREDENTIALS`). {harness, from, note}.
+ * the env block's PENDULUM_REVIEWER_HARNESS, in that order, as lib/inputs.mjs reads them) and which harnesses a
+ * subscription login reached the job for (`PENDULUM_STAGE_SUBSCRIPTIONS`). {harness, from, note}.
  */
 export function installReviewer({ work, label = "", env = process.env }) {
   const setting = harnessName(env.PENDULUM_INPUT_REVIEWER_HARNESS) || harnessName(env.PENDULUM_VARIABLE_REVIEWER_HARNESS) || harnessName(env.PENDULUM_REVIEWER_HARNESS);
-  const held = new Set(String(env.PENDULUM_STAGE_CREDENTIALS ?? "").split(",").map((e) => e.trim().split("=")).filter(([, v]) => v === "true").map(([h]) => h));
+  const held = new Set(String(env.PENDULUM_STAGE_SUBSCRIPTIONS ?? "").split(",").map((e) => e.trim().split("=")).filter(([, v]) => v === "true").map(([h]) => h));
   return reviewerHarnessOf({ label: harnessName(label), setting, workHarness: work, ready: (h) => held.has(h) });
 }
 

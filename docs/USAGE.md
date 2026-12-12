@@ -72,7 +72,7 @@ The workflow's settings below are the repository's defaults; doctor lists them. 
 | `pendulum:model:<id>` | `PENDULUM_MODEL`: the worker and its fix and answer passes. |
 | `pendulum:subagent-model:<id>` | `PENDULUM_SUBAGENT_MODEL`: the implementer sub-agents. |
 | `pendulum:reviewer-model:<id>` | `PENDULUM_REVIEWER_MODEL`: the reviewer. |
-| `pendulum:reviewer-harness:<name>` | `PENDULUM_REVIEWER_HARNESS`: the reviewer's calls, on that harness's models. Default: Codex where its credential reaches the review, else the work harness. |
+| `pendulum:reviewer-harness:<name>` | `PENDULUM_REVIEWER_HARNESS`: the reviewer, on that harness's models. Default: Codex on a ChatGPT login (never an API key), else the work's. |
 
 - **Apply them when you file,** beside `pendulum:draft`. Create a missing label with `gh label create <name>` first.
 - **Who applied a label counts.** Pendulum acts on a label only when its last applier can push or is a maintainer the workflow names (anyone with triage access can apply labels); otherwise the Objective Blocks before any spend. The same rule covers removing Draft and applying `pendulum:restart`; bots and Apps can do neither.

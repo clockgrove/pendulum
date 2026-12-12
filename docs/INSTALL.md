@@ -141,7 +141,7 @@ These figures cover the controller's shared GitHub client. App token minting, ex
 
 A repository variable may set every input in this section except those marked "File" ([Settings in layers](#settings-in-layers)).
 
-`harness`, `model`, `subagent_model`, `reviewer_model` and `reviewer_harness` are the repository's defaults. An Objective overrides each with a label: `pendulum:harness:<name>`, `pendulum:model:<id>`, `pendulum:subagent-model:<id>`, `pendulum:reviewer-model:<id>`, `pendulum:reviewer-harness:<name>` ([USAGE.md](USAGE.md), Choose the harness and models). Unset, `reviewer_harness` is Codex where its credential reaches the review job, else `harness`; another harness uses its own defaults.
+`harness`, `model`, `subagent_model`, `reviewer_model` and `reviewer_harness` are the repository's defaults. An Objective overrides each with a label: `pendulum:harness:<name>`, `pendulum:model:<id>`, `pendulum:subagent-model:<id>`, `pendulum:reviewer-model:<id>`, `pendulum:reviewer-harness:<name>` ([USAGE.md](USAGE.md), Choose the harness and models). Unset: Codex on a ChatGPT login (local mode; never an API key), else `harness`; another harness uses its defaults.
 
 | Cap | Default | What it caps |
 | --- | --- | --- |

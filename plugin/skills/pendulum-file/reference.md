@@ -60,7 +60,7 @@ When GitHub says `pendulum:draft` does not exist, create it, then run the draft'
 
 ## Harness and models
 
-When the user wants another harness or model than the workflow's for this Objective, offer one label per kind: `pendulum:harness:claude`, `codex` or `copilot`; `pendulum:model:<id>` (worker); `pendulum:subagent-model:<id>`; `pendulum:reviewer-model:<id>`; `pendulum:reviewer-harness:claude`, `codex` or `copilot` (the reviewer's calls only; by default Codex where its credential reaches the review). A cheaper worker suits a small, bounded change, the strongest one trust, money or concurrency. Claude Code runs `claude-` models, Codex those in `<plugin root>/scripts/lib/codex-prices.json`; no provider prefix. Label names have length limits (Label limits).
+When the user wants another harness or model than the workflow's for this Objective, offer one label per kind: `pendulum:harness:claude`, `codex` or `copilot`; `pendulum:model:<id>` (worker); `pendulum:subagent-model:<id>`; `pendulum:reviewer-model:<id>`; `pendulum:reviewer-harness:claude`, `codex` or `copilot` (the reviewer's calls only; by default Codex on a ChatGPT login, never an API key). A cheaper worker suits a small, bounded change, the strongest one trust, money or concurrency. Claude Code runs `claude-` models, Codex those in `<plugin root>/scripts/lib/codex-prices.json`; no provider prefix. Label names have length limits (Label limits).
 
 ## Refine a draft
 

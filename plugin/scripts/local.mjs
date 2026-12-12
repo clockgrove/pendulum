@@ -69,7 +69,7 @@ import { HANDOVER_LABEL, HANDOVER_RISK, handoverBranch, handoverMarker, handover
 import { appendOwn, dropOwned, privateTmp } from "./lib/fsafe.mjs";
 import { git as gitIn } from "./lib/proc.mjs";
 import { BACKENDS } from "./lib/backend.mjs";
-import { childBilling, runDecision, scrubbedEnv } from "./lib/harness.mjs";
+import { childBilling, runDecision, scrubbedEnv, subscriptionCredential } from "./lib/harness.mjs";
 import { modelFamily, passBilling, refusalCause, refusalFields, unknownOf, windowFamily } from "./lib/usage.mjs";
 import { REVIEWER_STAGE_ENV, choiceOf, reviewerOverlay } from "./lib/choice.mjs";
 import { bwrapShim, claudeEnvText, localTools, stageCommands } from "./lib/copilot-runner.mjs";
@@ -1566,7 +1566,8 @@ export class Local {
     // The reviewer's account, read once for whichever reviewer harness the choice asks about (reviewerAccount).
     const seen = new Map();
     const reviewerOn = (h) => (seen.has(h) ? seen.get(h) : seen.set(h, this.reviewerAccount(h)).get(h));
-    const chosen = await objectiveInputs({ repo: this.repo, issue, args, env, opts: this.opts, gh: read, ...(stage === "review" ? { ready: (h) => !!reviewerOn(h).account && !reviewerOn(h).held } : {}) });
+    // Pendulum's default reviewer harness only on an account that is ready, not held and a subscription login (#1050).
+    const chosen = await objectiveInputs({ repo: this.repo, issue, args, env, opts: this.opts, gh: read, ...(stage === "review" ? { ready: (h) => !!reviewerOn(h).account && !reviewerOn(h).held && reviewerOn(h).subscription } : {}) });
     if (!chosen.ok) return chosen;
     const harness = chosen.inputs.harness;
     let reviewer = null;
@@ -1623,8 +1624,9 @@ export class Local {
   /**
    * The account a review stage's reviewer runs on when its harness is another than the work's (#1050): with automatic
    * account choice on, the one autoAccount picks for it, else its harness's default (accountFor), checked as a stage's
-   * own (harnessReady). No account label pins it: those name the work harness's accounts. {account, held} (`held`: its
-   * usage-limit hold's end, else null) or {problem}, a line for this machine's log alone.
+   * own (harnessReady). No account label pins it: those name the work harness's accounts. {account, held, subscription}
+   * (`held`: its usage-limit hold's end, else null; `subscription`: its credential is a subscription login,
+   * harness.mjs subscriptionCredential) or {problem}, a line for this machine's log alone.
    */
   reviewerAccount(harness) {
     try {
@@ -1636,7 +1638,7 @@ export class Local {
       }
       const problems = this.harnessReady(harness, account);
       if (problems.length) return { problem: problems.join("; ") };
-      return { account, held: this.limitUntil(this.holdOf(account), { guess: !!this.auto }) };
+      return { account, held: this.limitUntil(this.holdOf(account), { guess: !!this.auto }), subscription: subscriptionCredential(harness, accountEnv(process.env, account)) };
     } catch (e) {
       if (e?.code !== "account" || typeof e.reason !== "string") throw e;
       return { problem: e.message };
