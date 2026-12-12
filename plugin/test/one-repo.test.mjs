@@ -63,7 +63,7 @@ test("#963: a comment naming the repository answers no plan-time Question by its
   const comment = { author: "owner", at: "2026-11-09T10:05:00Z", body: "What about acme/deploy?", key: "comment:1" };
   const check = (verdict) => ({ judge: async () => verdict });
   assert.deepEqual([...(await judgedAnswers(asked, [comment], { source, check: check(null) }))], [], "no verdict keeps it open");
-  assert.deepEqual([...(await judgedAnswers(asked, [comment], { source, check: check(true) }))], ["acme/deploy"]);
+  assert.deepEqual([...(await judgedAnswers(asked, [comment], { source, check: check(true) }))], [["acme/deploy", "comment:1"]]);
 });
 
 test("#970: with the plan-answer check off no reply counts toward the mid-run stop, and the Question is the no-decider one", () => {

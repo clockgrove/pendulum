@@ -16,7 +16,7 @@ Write the one PR to `$PENDULUM_OUT/pr.md`: its first line is the title, `#<issue
 
 These sections, in this order, each under exactly this `##` heading (the reviewer and fix passes find them by name; do not number or rename them):
 
-- `## Acceptance`: one row per acceptance entry: the entry, the change that satisfies it (files), and the proving test (file and name). An entry split into a later PR says so.
+- `## Acceptance`: one row per acceptance entry: the entry, the change that satisfies it (files), its proof as plan.json states it, and the proving test (file and name). An entry split into a later PR says so.
 - `## Validation`: each command you ran, exactly as run, each with its result and, for a failure, whether it fails identically on the base commit.
 - `## Fake-only proofs`: each entry proved only against a fake or in-memory stand-in, and why the real path could not run here. Write `none` when there are none.
 - `## Design checklist`: when the repository has one, each question answered with `file:line` evidence, or `n/a` with the reason.

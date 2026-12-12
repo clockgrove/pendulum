@@ -26,6 +26,7 @@ const OWNERS = {
   posted: ["lib/logic.mjs", "lib/session.mjs"],
   placeholder: ["lib/logic.mjs"],
   "plan-asked": ["lib/logic.mjs"],
+  "plan-decided": ["lib/logic.mjs"],
   "plan-ledger": ["lib/ledger.mjs"],
   "plan-text": ["lib/handoff.mjs"],
   question: ["lib/session.mjs", "lib/status.mjs"],
