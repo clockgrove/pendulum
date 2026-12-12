@@ -14,7 +14,7 @@ How to write an Objective, follow it while it runs, and act when it comes back B
 - **Local loop:** `pendulum serve` in your clone, running Objectives labelled `pendulum:local` (all with `--all`) on your machine ([LOCAL.md](LOCAL.md)).
 - **Task card:** the worker's brief: the issue, budget, skills in order, validation commands and protected paths.
 - **Decider:** a model Pendulum asks one structured question, such as whether a red check is flaky. `decision_route` picks it: the Vercel AI Gateway, the stage's own harness, or none ([ADAPTERS.md](ADAPTERS.md), Decision model).
-- **Blocked:** Pendulum could not finish. The issue gets a comment with the reason and `pendulum:blocked`; any PR becomes a draft.
+- **Blocked:** Pendulum could not finish. The issue gets a comment with the reason and `pendulum:blocked`.
 - **Question:** the work needs a decision that should be yours. The issue gets `pendulum:question`.
 - **Hand-over:** a change to a protected path, which Pendulum posts on the issue for you to apply.
 - **Walk-away:** an Objective that merged with no human input after its first activation ([bench/README.md](../bench/README.md)).
@@ -164,22 +164,22 @@ The first work stage plans from the title, body, and harness, model and host lab
 
 When Pendulum needs you, it does what it can, then hands the Objective back in one of two states. Neither holds up the queue.
 
-- **Blocked:** Pendulum could not finish. The issue comment gives the reason, the fix, and whether to resume or restart. The card moves to Blocked and any PR becomes a draft.
-- **Question:** the work depends on a decision that would change or remove an existing public contract, contradict a recorded decision, or grant new access. The worker takes the simplest reading, finishes the rest, and asks in the draft PR's body. A Question about another repository comes on the issue, with no PR.
+- **Blocked:** the issue comment gives the reason, the fix, and whether to resume or restart. The card moves to Blocked and any PR becomes a draft.
+- **Question:** the work depends on a decision that would change or remove an existing public contract, contradict a recorded decision, or grant new access. The worker takes the simplest reading, finishes the rest, and asks in the draft PR's body.
 
 "Why is Pendulum Objective 12 Blocked?" (the pendulum-status skill) reads the notice and offers the next step.
 
-- **Blocked:** fix what the comment names, then resume through Draft. Restart only when the work must be redone: it discards the PR, its review and the branch's commits. For red CI, the quoted output lists the red required checks first.
+- **Blocked:** fix what the comment names, then resume through Draft. Restart only when the work must be redone: it discards the PR, its review and the branch's commits. For red CI, the quoted output lists red required checks first.
 - **A work pass blocked with no cause** (no commit, question, host or note) gets one fresh session first.
-- **Red checks a fix pass could not change:** Pendulum tries one fresh worker session with the failing output, once per head, when `max_usd` and time allow. A Block naming both passes means that failed too: fix the cause on the branch, then resume.
-- **Lost to the network:** on Actions and the cloud sandbox, a stage whose runner lost its network, could not install the sandbox tools or vanished is relaunched, at most twice per start, then Blocks. Each relaunch spends within `max_usd`, so one start can spend three times `max_usd`. A stage cancelled on Actions Blocks without relaunch. A work job that failed before Pendulum's first step is relaunched once, then Blocks with cause `setup`. Local mode pauses and resumes instead ([LOCAL.md](LOCAL.md)).
+- **Red checks a fix pass could not change:** Pendulum tries one fresh worker session with the failing output, once per head, when `max_usd` and time allow. A Block naming both passes means that failed too: fix the branch, then resume.
+- **Lost to the network:** a pass cut off from its provider reruns, at most twice. Still cut off, green validation on an open PR delivers the branch's work; with nothing carrying the stage, it Blocks (`outage`). On Actions and the cloud sandbox, a stage whose runner lost its network, could not install the sandbox tools or vanished is relaunched, at most twice per start, then Blocks. Each relaunch spends within `max_usd`, so one start can spend three times `max_usd`. A stage cancelled on Actions Blocks without relaunch. A work job that failed before Pendulum's first step is relaunched once, then Blocks with cause `setup`. Local mode pauses and resumes instead ([LOCAL.md](LOCAL.md)).
 - **Question on the PR:** comment the decision on the issue or the PR, then mark the PR ready. The review job applies it. With no answer since the question, the PR goes back to a Question.
-- **Question on the issue** (no PR yet): a comment on the issue is enough. The next tick requeues the Objective with your answer.
+- **Question on the issue** (no PR yet): a comment there is enough. The next tick requeues the Objective with your answer.
 - **The answer check:** a decider reads whether your comments decide the Question. "I'll look tomorrow" leaves it open, and Pendulum says so once. With no decider, any comment resumes it. A trusted Draft removal resumes it unjudged.
 
 A comment counts only when its author has write access or is a maintainer the workflow names (`notify`, `maintainers`).
 
-`pendulum wait` prints one JSON line per Objective that Blocked, asked a Question, went In review, merged or closed, within 30 seconds, on every route ([LOCAL.md](LOCAL.md#run-it)). Use it to supervise the queue from an agent.
+`pendulum wait` prints one JSON line per Objective that Blocked, asked a Question, went In review, merged or closed, within 30 seconds, on every route ([LOCAL.md](LOCAL.md#run-it)), for an agent supervising the queue.
 
 ## Pendulum merges on its own
 
@@ -209,7 +209,7 @@ When a run ends, Pendulum posts one text-only comment on the issue summing it up
 - **Body:** who did what, a Mermaid timeline, the stage table, where the money went, and Run details.
 - **A hidden summary line** under its marker, which `pendulum report` reads ([REPORT.md](REPORT.md#the-finish-cards-summary)).
 
-On Actions and the cloud sandbox, the merged PR's body gets the card's headline. A local loop leaves the PR body alone.
+On Actions and the cloud sandbox, the merged PR's body gets the card's headline; a local loop leaves it alone.
 
 **One card per Objective,** rewritten in place each time the run ends again. A merged card is final. For a closed Objective, the Done pass writes the card on one route only: `pendulum serve` for a `pendulum:local` Objective, the Action otherwise. A closed Objective with no stage and no PR gets no card.
 
