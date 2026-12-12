@@ -82,7 +82,6 @@ The workflow's settings below are the repository's defaults; doctor lists them. 
 - **A manual run's `harness` input** (`gh workflow run pendulum.yml -f issue=<number> -f harness=codex`) overrides the default; a harness label wins over it.
 - **After the plan,** adding, removing or changing one is an edit: the next stage Blocks ([Edit an Objective](#edit-an-objective)). Before it, removing one restores the default.
 - **What ran:** the progress comment's harness line, the usage record's `ran` and the scorecard's Harness column.
-- **Every session carries Pendulum's context rules.** A session costs its number of model calls times its size, so each harness is told, in its own terms, to wait for a running command in long blocks rather than poll it, to batch the reads it already knows it needs, and to read lines rather than whole files. Codex gets them as developer instructions, Claude Code appended to its system prompt, Copilot at the head of its prompt; sub-agents carry them too.
 - **`pendulum:account:<name>`** moves an Objective to another account of its harness, one the machine ([LOCAL.md](LOCAL.md), Accounts) or the workflow ([INSTALL.md](INSTALL.md#several-accounts)) declares. It is trusted like the labels above but is not an edit.
 
 ## Ask for a foundation review
