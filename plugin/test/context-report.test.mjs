@@ -5,7 +5,9 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { claudeSessions, codexSession, contextArtifactReads, contextReport, emptySource, readUsageDir, renderContext, toolKind } from "../scripts/lib/context-report.mjs";
+import { execFileSync } from "node:child_process";
+import { claudeSessions, codexSession, contextArtifactReads, contextReport, emptySource, hasLocalRecords, readUsageDir, renderContext, toolKind } from "../scripts/lib/context-report.mjs";
+import { reportCommand } from "../scripts/local.mjs";
 import { reportCheck } from "../scripts/lib/report.mjs";
 
 const line = (o) => JSON.stringify(o);
@@ -175,4 +177,14 @@ test("context report: --context takes a period or --issue, none of the cost repo
   const doc = readFileSync(join(import.meta.dirname, "..", "skills", "pendulum-report", "context.md"), "utf8");
   const h = r.harnesses[0];
   for (const k of [...Object.keys(r), ...Object.keys(r.models[0]), ...Object.keys(h), ...Object.keys(h.misses), ...Object.keys(h.kinds[0]), ...Object.keys(h.toolOutputs), ...Object.keys(r.source), ...h.bill.map((b) => b.part), ...h.kinds.map((x) => x.kind), ...Object.keys(r.threads[0]), ...Object.keys(r.threads[0].kinds[0]), ...Object.keys(r.subAgents[0]), ...Object.keys(r.subAgents[0].copied), ...Object.keys(r.stages[0])]) assert.ok(doc.includes(`\`${k}\``), `the skill's context.md names ${k}`);
+});
+
+test("context report: a clone holding no stage records is refused, not reported as empty; one that holds any is read (#1082)", async () => {
+  const clone = mkdtempSync(join(tmpdir(), "context-clone-"));
+  execFileSync("git", ["init", "-q", clone]);
+  const run = () => reportCommand({ context: true, checkout: clone, repo: "o/r", _: ["report"] }, { out: () => {}, err: () => {}, token: "unused", now: Date.parse("2026-12-12T00:00:00Z") });
+  await assert.rejects(run);
+  mkdirSync(join(clone, ".pendulum", "7", "usage-work-2026-12-11T10-00-00-000Z"), { recursive: true });
+  assert.equal(hasLocalRecords(clone), true);
+  assert.equal(await run(), 0);
 });

@@ -44,7 +44,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { triageKey } from "./lib/triage.mjs";
 import { PROBE_OWNER, branchLockfiles, commandStatus, gapFixes, secretPresence, staleProbeDirs, holdsStarts, missingWorkerSecrets, probeHold, probeInputs, PROBE_STOP_KEY, probeStopReason, readProbe, resumeGap, violationGaps, writeProbe } from "./lib/probe.mjs";
 import { STATUS_MAX_CALLS, readStatus, renderStatus } from "./lib/status.mjs";
-import { CONTEXT_SCHEMA, contextReport, readContext, renderContext } from "./lib/context-report.mjs";
+import { CONTEXT_SCHEMA, contextReport, hasLocalRecords, readContext, renderContext } from "./lib/context-report.mjs";
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
 import { ReadCache, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
@@ -6117,6 +6117,8 @@ async function waitForQueue(flags) {
  * artifact reads.
  */
 async function contextCommand(flags, { repoFull, checkout, out, err, token, download, now }) {
+  // A clone with no stage records, read without --artifacts, would report nothing as if nothing ran (#1082).
+  if (!flags.artifacts && !hasLocalRecords(checkout)) throw new Error(`pendulum report --context: ${checkout ? `${join(checkout, ".pendulum")} holds no stage records` : "no clone to read stage records from"}; local mode keeps them in the clone its serve runs in (pendulum serve --checkout): run the report there or name it with --checkout, or read the Action's with --artifacts`);
   const scope = reportScope(flags, now);
   const read = await readContext(repoOf(repoFull), scope, { checkout, artifacts: !!flags.artifacts, token: token || null, maxCalls: flags["max-calls"] ?? DEFAULT_MAX_CALLS, log: (line) => err(`${line}\n`), ...(download ? { download } : {}) });
   const report = contextReport(read.sessions, { scope, source: read.source, repository: repoFull, now: new Date(now).toISOString() });

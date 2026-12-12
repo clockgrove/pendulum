@@ -649,6 +649,24 @@ export function readLocalContext(checkout, scope, into) {
   return into;
 }
 
+/**
+ * Whether the clone `checkout` holds any of local mode's usage records (`<checkout>/.pendulum/<n>/usage-*`), whatever
+ * the scope: a clone that holds none is not the one a serve runs in (#1082).
+ */
+export function hasLocalRecords(checkout) {
+  if (!checkout) return false;
+  const base = join(checkout, ".pendulum");
+  try {
+    for (const e of readdirSync(base, { withFileTypes: true })) {
+      if (!e.isDirectory() || !(Number(e.name) > 0)) continue;
+      try {
+        if (readdirSync(join(base, e.name), { withFileTypes: true }).some((d) => d.isDirectory() && d.name.startsWith(USAGE_PREFIX))) return true;
+      } catch {}
+    }
+  } catch {}
+  return false;
+}
+
 /** A usage artifact's name: the work stage's (`pendulum-usage-<n>`) or the review stage's (`-review`), as `{issue, stage}`. */
 export function usageArtifact(name) {
   const [a, b, n, stage, ...rest] = String(name ?? "").split("-");
