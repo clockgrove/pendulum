@@ -1222,9 +1222,11 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
   let triage = null;
   let asked = null;
   let rebase = null;
-  // The stage is a send-back's rebase (progress.rebaseStage), known before its rebase line: the card names it so from
-  // its next write (the card posted at the stage's start, #1072, is a Work stage's until the mirror says).
+  // The stage is a send-back's rebase (progress.rebaseStage), known before its rebase line: the card names it so.
   let rebasing = false;
+  // A work stage that has a PR does not know whether it only rebases until its mirror says (progress.kindPending): its
+  // card, posted before that (#1072), names no kind meanwhile.
+  let kindPending = false;
   // A review stage's findings record (#546): the reviews it posted and how each finding it handled ended.
   let findings = null;
   // The decision calls' spend this comment carries (progress.decisionSpend): text at its end, "" for none.
@@ -1325,7 +1327,7 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     // The AI runs that ended: the ledger line's once the stage has written it, else this process's passes so far.
     const passes = (own && ledgerOfComment(own)?.ledger) || (passesOf ? passesOf() : []);
     const commit = commitNow();
-    const cardOf = (opts) => progressCard({ stage, subject, issue, started, now, lines, status, exit: ended, live, spend: interim.spend ?? null, parts: interim.spendParts ?? null, passes, snap: liveNow, rebase: rebasing || rebase !== null, commit, held, ran, harness, runId, runUrl, where: runWhere, zone: timeZone(env).zone, ...opts });
+    const cardOf = (opts) => progressCard({ stage, subject, issue, started, now, lines, status, exit: ended, live, spend: interim.spend ?? null, parts: interim.spendParts ?? null, passes, snap: liveNow, rebase: rebasing || rebase !== null, pending: kindPending, commit, held, ran, harness, runId, runUrl, where: runWhere, zone: timeZone(env).zone, ...opts });
     const size = (b) => key.length + 1 + b.length;
     // Near GitHub's limit (past PROGRESS_LEDGER_ROOM), in order: no timeline chart, shorter Step cells, no explanatory
     // sentences, then the ledger line's cut form (logic.mjs ledgerCut: the final spend line is never lost to it), and
@@ -1624,6 +1626,15 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
    */
   progress.rebaseStage = () => {
     rebasing = true;
+    kindPending = false;
+  };
+  /**
+   * Whether the stage's kind is still open (#1072): a work stage whose Objective has a PR may be a send-back's rebase,
+   * and its card is posted before its mirror says. While open the card's headline names no kind; `false` once the stage
+   * knows it is no rebase (a rebase says so itself, progress.rebaseStage). Goes out with the next write.
+   */
+  progress.kindPending = (open = true) => {
+    kindPending = open === true;
   };
   /** Whether the rebase line is set (progress.rebase). */
   progress.rebased = () => rebase !== null;

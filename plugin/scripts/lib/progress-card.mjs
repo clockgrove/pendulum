@@ -195,7 +195,7 @@ function unionMs(spans) {
 
 /**
  * The card's data (pure): `{stage, name, subject, issue, started, now, crosses, zone, exit, live, rows, current, snap,
- * snapNow, spend, parts, unknown}`. `current` is the Now row's step, with `since`, the time its row shows: its own, or
+ * snapNow, spend, parts, unknown}`. `name` is null while a work stage's kind is `pending`. `current` is the Now row's step, with `since`, the time its row shows: its own, or
  * that of the first line that began it. `lines`: [t, text, step] as the stage wrote them (a `logOnly` step only appears
  * in the full log); `passes`: the
  * stage's ended AI runs (harness.mjs stagePasses' records, else the ledger line's entries), each with its label, its
@@ -203,7 +203,7 @@ function unionMs(spans) {
  * and its model, for the Now row. A row: {kind, t, events, passes, count, took (ms, null when nothing recorded an end),
  * spans, usd (null: no AI ran), unknown, cents}.
  */
-export function progressData({ stage, subject = null, issue, started, now, lines = [], exit = null, live = true, spend = null, parts = null, passes = [], snap = null, rebase = false, commit = null, held = [], zone = timeZone().zone }) {
+export function progressData({ stage, subject = null, issue, started, now, lines = [], exit = null, live = true, spend = null, parts = null, passes = [], snap = null, rebase = false, pending = false, commit = null, held = [], zone = timeZone().zone }) {
   const events = lines.filter(([, , step]) => step?.logOnly !== true).map(([t, line, step]) => ({ ...stepOf(step, t, line), step }));
   const end = events.find((e) => e.step?.step === "exit");
   const steps = events.filter((e) => e.step?.step !== "exit");
@@ -293,7 +293,9 @@ export function progressData({ stage, subject = null, issue, started, now, lines
   const rebaseStage = stage === "work" && stageRebase;
   return {
     stage,
-    name: rebaseStage ? "Rebase" : (STAGE_NAMES[stage] ?? stage),
+    // `pending` (#1072): a running work stage that does not know yet whether it only rebases has no name, so no write
+    // of its card names it wrongly (#617); one that ends before it knows is a Work stage.
+    name: rebaseStage ? "Rebase" : pending && live && !exit ? null : (STAGE_NAMES[stage] ?? stage),
     subject,
     issue,
     started,
@@ -583,7 +585,7 @@ export function progressCard({ status = "", ran = null, harness = null, runId = 
   const usd = d.spend;
   const byBilling = d.parts?.usdByBilling;
   // Line 1: badge and state, where, how long, the cost.
-  const state = d.live ? `${stateBadge(d.exit)} ${d.name} ${stateWords(d.exit)}` : `✅ ${d.name}`;
+  const state = !d.live ? `✅ ${d.name}` : d.name === null ? `${stateBadge(d.exit)} Starting` : `${stateBadge(d.exit)} ${d.name} ${stateWords(d.exit)}`;
   const target = d.subject ? d.subject.label : `issue #${d.issue}`;
   const wall = d.now - d.started;
   const cost = usd === null ? "" : running ? ` · **${moneyText(usd)}** so far` : ` · **${cellCost(usd, u.runs)}**`;

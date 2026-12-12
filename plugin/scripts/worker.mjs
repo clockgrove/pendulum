@@ -797,6 +797,9 @@ async function main() {
   // command there runs in the agent's sandbox (backend.mjs sandbox.git).
   // The progress card, on the issue before the checkout is prepared (#1072, session.mjs checkoutStep): the mirror, the
   // branch and a Git LFS download can take many minutes, and an Objective marked Running showed nothing meanwhile.
+  // A stage whose Objective has a PR may be a send-back's rebase, which only the mirror says: its card names no kind
+  // until then (progress.kindPending), so none of its writes says Work before Rebase (#617).
+  if (prNow) progress.kindPending();
   const preparing = await checkoutStep(progress);
   const repoData = await getRepo(repo, token);
   const defaultBranch = repoData.default_branch || "main";
@@ -938,8 +941,7 @@ async function main() {
       rebasedTo = await outbox.rebase(botWho);
       rebaseConflict = !rebasedTo;
       rebaseStage = { conflict: rebaseConflict };
-      // Its card is a Rebase's from its next write on: posted at the stage's start (#1072), it read Work while the
-      // checkout was prepared, since only the mirror says whether the branch is behind.
+      // Its card is a Rebase's from its next write on; posted at the stage's start (#1072), it named no kind before.
       progress.rebaseStage();
       // Validation runs on it.
       if (rebasedTo) await takeRebase(rebasedTo);
@@ -956,6 +958,8 @@ async function main() {
       }
     }
   }
+  // The mirror has said: a stage that is no send-back's rebase is a Work stage from its next write (#1072).
+  if (!rebaseMode) progress.kindPending(false);
   // A work pass on a branch whose base the default branch has moved past, changing a path the agent's sandbox keeps
   // read-only (#928, local.mjs protectedRebase): the agent's own rebase (pendulum-deliver-pr) could not write it, so
   // Pendulum rebases in its mirror first, and the pass starts on the rebased branch. A conflict outside the protected

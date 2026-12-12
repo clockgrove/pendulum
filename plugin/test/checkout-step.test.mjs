@@ -119,3 +119,25 @@ test("#1072: the checkout step's words, with and without a download", () => {
     ["993 MB", "430 of 993 MB", "1,200 of 1,286 MB", "1 of 1 MB", null, null],
   );
 });
+
+test("#1072, #617: a work stage that may be a send-back's rebase names no kind on its card until its mirror says", async (t) => {
+  const head = (c) => /^\*\*(?:\S+) ([^*]+)\*\*/.exec(c.body.split("\n")[0])?.[1] ?? null;
+  // A send-back's rebase: posted before the checkout is prepared, then a Rebase from the write after it knows.
+  const rebase = stage(t);
+  rebase.p.kindPending();
+  const preparing = await checkoutStep(rebase.p);
+  await settle();
+  t.mock.timers.tick(LIVE_EVERY_MS);
+  await settle();
+  preparing.end();
+  rebase.p.rebaseStage();
+  await rebase.p("re-entry: fresh (resume policy is fresh)", { step: "setup", session: "fresh (resume policy is fresh)" });
+  await settle();
+  assert.deepEqual(rebase.calls.map(head), ["Starting", "Starting", "Rebase running"]);
+  t.mock.timers.reset();
+
+  // The same stage when its branch is not behind is a Work stage from the write after; one that ends first is too.
+  const kind = (pending, exit = null) => progressData({ stage: "work", issue: 1013, started: START, now: START + 60_000, lines: [[START, "setup: preparing the checkout", { step: "setup", span: true, checkout: true }]], pending, exit, zone: "UTC" }).name;
+  assert.deepEqual([kind(true), kind(false), kind(true, "blocked")], [null, "Work", "Work"]);
+  assert.equal(progressData({ stage: "review", issue: 1013, started: START, now: START, lines: [], zone: "UTC" }).name, "Review");
+});
