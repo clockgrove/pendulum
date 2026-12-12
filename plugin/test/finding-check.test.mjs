@@ -130,7 +130,7 @@ test("#368: only the finding check's yes resolves a finding's thread; a no keeps
     const fake = reviewer({ "FINDING-A": "fixed", "FINDING-B": "unresolved", "FINDING-C": null });
     const progress = [];
     const r = await checked(answered, { findings: toAnswer, repliesText: replies, check: fake.check, diffOf, since: RAISED, issueBody: "Intro.\n\n## Acceptance\n1. null input is refused\n2. errors are typed", rules: "AGENTS.md:\nrule 3: every branch has a test", progress: async (l) => progress.push(l) });
-    assert.deepEqual(r.result, { resolved: [100], open: [200, 300], unjudged: [{ id: 300, error: "no_answer" }], found: [{ id: 200, kind: "not-fixed", note: `judged not resolved by ${WHO}: Read at the head.` }], outcomes: [{ id: 100, outcome: "fixed-verdict" }, { id: 200, outcome: "not-fixed" }, { id: 300, outcome: "not-checkable" }] });
+    assert.deepEqual(r.result, { resolved: [100], open: [200, 300], unjudged: [{ id: 300, error: "no_answer" }], found: [{ id: 200, kind: "not-fixed", note: `judged not resolved by ${WHO}: Read at the head.` }], outcomes: [{ id: 100, outcome: "fixed-verdict" }, { id: 200, outcome: "not-fixed" }, { id: 300, outcome: "not-checkable" }], verdicts: [{ id: 100, verdict: "fixed", reason: "Read at the head." }, { id: 200, verdict: "unresolved", reason: "Read at the head." }] });
     assert.deepEqual(r.names, ["threads", "reply", "resolve"], "only the yes is resolved, its verdict in its thread first");
     assert.deepEqual(resolvedBy(r.steps), ["T100"]);
     assert.equal(evidenceOf(r.steps).get(100), `<!-- pendulum:7:resolved:100 -->\nPendulum: ${WHO} judged this answer fixed: Read at the head. The finding is resolved.`);
@@ -621,7 +621,7 @@ test("#474: a recorded owner decision settles a finding re-raised past the answe
   // finding with the time it was raised, so the reviewer can weigh one against the other.
   assert.match(partOf(input) ?? "", /^owner-kim, 2026-11-16 18:57Z, on the issue:\nOwner: the merge queue's red is main's own[\s\S]*\n\nowner-kim, 2026-11-16 22:37Z, on the issue:\nOwner decision \(2026-11-16\)/);
   assert.match(input, /^You raised it, at docs\/review\.md:88, 2026-11-16 21:57Z, on commit aaaaaaa\.$/m);
-  assert.deepEqual(out, { resolved: [100], open: [], unjudged: [], found: [], outcomes: [{ id: 100, outcome: "answered" }] });
+  assert.deepEqual(out, { resolved: [100], open: [], unjudged: [], found: [], outcomes: [{ id: 100, outcome: "answered" }], verdicts: [{ id: 100, verdict: "answered", reason: "Read at the head." }] });
   assert.deepEqual(resolvedBy(steps), ["T100"]);
   assert.deepEqual(open, []);
   assert.equal(exit.exit, "delivered");
@@ -649,7 +649,7 @@ test("#474: the same decision text from a commenter without write access settles
   assert.match(part ?? "", /^owner-kim, 2026-11-16 18:57Z, on the issue:\nOwner: the merge queue's red is main's own/);
   assert.doesNotMatch(part, /done by the owner after merge/);
   assert.match(replyPart(input), /done by the owner after merge/);
-  assert.deepEqual(out, { resolved: [], open: [100], unjudged: [], found: [{ id: 100, kind: "not-fixed", note: `judged not resolved by ${WHO}: Read at the head.` }], outcomes: [{ id: 100, outcome: "not-fixed" }] });
+  assert.deepEqual(out, { resolved: [], open: [100], unjudged: [], found: [{ id: 100, kind: "not-fixed", note: `judged not resolved by ${WHO}: Read at the head.` }], outcomes: [{ id: 100, outcome: "not-fixed" }], verdicts: [{ id: 100, verdict: "unresolved", reason: "Read at the head." }] });
   assert.deepEqual(steps, [], "nothing read or written on GitHub");
   assert.deepEqual(open.map((c) => c.id), [100]);
   assert.equal(exit.exit, "blocked");
@@ -771,7 +771,7 @@ test("#516: a named test that fails without the fix and passes with it resolves 
     const progress = [];
     const runTest = namedTestRunner({ checkout: repo.dir, commands: repo.commands, env: repo.env, head: repo.head, knownGreen: greenAt(repo.before) });
     const r = await checked(w, { findings: toAnswer, repliesText: replies, check: fake.check, runTest, diffOf, since: RAISED, progress: async (l) => progress.push(l) });
-    assert.deepEqual(r.result, { resolved: [100], open: [], unjudged: [], found: [], outcomes: [{ id: 100, outcome: "fixed-test" }] });
+    assert.deepEqual(r.result, { resolved: [100], open: [], unjudged: [], found: [], outcomes: [{ id: 100, outcome: "fixed-test" }], verdicts: [{ id: 100, verdict: "fixed", reason: "the test the answer names fails without the fix and passes with it: node scripts/test.mjs 'test/guard.test.mjs'" }] });
     assert.equal(fake.prompts.length, 0, "no re-check");
     assert.deepEqual(r.names, ["threads", "reply", "resolve"], "the evidence goes up before the thread is resolved");
     assert.deepEqual(resolvedBy(r.steps), ["T100"]);
@@ -803,7 +803,7 @@ test("#516: a named test that fails on the head keeps the finding open with no r
     const runTest = namedTestRunner({ checkout: repo.dir, commands: repo.commands, env: repo.env, head: repo.head, knownGreen: greenAt(repo.before) });
     const r = await checked(w, { findings: await list(w), repliesText: replies, check: fake.check, runTest, diffOf });
     const note = `test failed: \`${testLine("test/store.test.mjs")}\` exited 1 on ${repo.head.slice(0, 7)}`;
-    assert.deepEqual({ ...r.result, found: r.result.found.map(({ test: _test, ...x }) => x) }, { resolved: [], open: [200], unjudged: [], found: [{ id: 200, kind: "test-failed", note }], outcomes: [{ id: 200, outcome: "not-fixed" }] });
+    assert.deepEqual({ ...r.result, found: r.result.found.map(({ test: _test, ...x }) => x) }, { resolved: [], open: [200], unjudged: [], found: [{ id: 200, kind: "test-failed", note }], outcomes: [{ id: 200, outcome: "not-fixed" }], verdicts: [] });
     assert.equal(fake.prompts.length, 0, "the re-check does not overrule a failed test");
     assert.deepEqual(r.steps, [], "no evidence");
     atHeadClean(repo);
@@ -915,7 +915,7 @@ test("#516: a command that ignores its arguments fails on a before that was red 
     // Not validated (or the stage's held red): no evidence.
     const runTest = namedTestRunner({ checkout: dir, commands: repo.commands, env: repo.env, head, knownGreen: greenAt() });
     const r = await checked(w, { findings: await list(w), repliesText: replies, check: fake.check, runTest, diffOf });
-    assert.deepEqual(r.result, { resolved: [], open: [100], unjudged: [], found: [{ id: 100, kind: "not-fixed", note: `not checkable: ${before.slice(0, 7)}, where the finding was raised, is not known green, so a failure there would not be the finding's; judged not fixed by ${WHO}: Read at the head.` }], outcomes: [{ id: 100, outcome: "not-fixed" }] });
+    assert.deepEqual(r.result, { resolved: [], open: [100], unjudged: [], found: [{ id: 100, kind: "not-fixed", note: `not checkable: ${before.slice(0, 7)}, where the finding was raised, is not known green, so a failure there would not be the finding's; judged not fixed by ${WHO}: Read at the head.` }], outcomes: [{ id: 100, outcome: "not-fixed" }], verdicts: [{ id: 100, verdict: "unresolved", reason: "Read at the head." }] });
     assert.equal(fake.asked.length, 1);
     assert.deepEqual(r.steps, [], "no evidence");
     atHeadClean(repo);

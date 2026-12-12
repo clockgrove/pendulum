@@ -776,10 +776,12 @@ export const FOUND = Object.freeze({ testFailed: "test-failed", notFixed: "not-f
  * finding as settled by, only as session.mjs objectiveDecisions returns them (authors with write access). `part`: the
  * split part the PR is (ledger.mjs partBrief, as its reviewer is told; null for an Objective one PR delivers): on one
  * that is not the last, the re-check is shown its claimed and open plan items (splitItems, #1092).
- * Returns {resolved, judged?, open, unjudged, found, outcomes}: ids (`judged`, only when there are any: the person's
+ * Returns {resolved, judged?, open, unjudged, found, verdicts, outcomes}: ids (`judged`, only when there are any: the person's
  * threads settled and left open); `unjudged`, the ones the re-check held (no verdict), each {id, error}; `found`, what the check found on each finding it left open, each {id, kind (FOUND), note}, and
  * on a `test-failed` one `test` ({run, code, output}: the output's tail, failedTail), which the next answer pass reads
- * (session.mjs openFindingsExit, #677); `outcomes`, how
+ * (session.mjs openFindingsExit, #677); `verdicts`, the check's verdict on each answer it judged (#1120), each {id,
+ * verdict (RECHECK_VERDICTS: `fixed` for a named test that failed without the fix and passed with it), reason}, which
+ * the answer gate reads (review.mjs answerInput); `outcomes`, how
  * each answered finding ended (#546), each {id, outcome} (logic.mjs FINDING_OUTCOMES), from the branch the check took
  * and whether it ended settled (its evidence posted and its thread resolved, or judged for a person's thread, or a
  * thread already resolved, which gets no evidence post), never from a note. The stage's progress reporter, when it keeps a findings record
@@ -791,12 +793,13 @@ export async function checkAnswers({ repo, issue, prNumber, findings = [], repli
 
 /**
  * checkAnswers as steps (steps.mjs): `{await}` the judging (judgeAnswers, with checkAnswers' options), then, with an
- * answer to settle, settleSteps' reads and writes (the findings record only when `progress` keeps one).
+ * answer to settle, settleSteps' reads and writes (the findings record only when `progress` keeps one), and the
+ * judging's `verdicts`.
  */
 export function* checkSteps({ issue, prNumber, repoFull, decisions = [], head = null, progress = null, ...judging }) {
   const judged = yield { await: judgeAnswers({ repoFull, prNumber, decisions, head, progress, ...judging }) };
-  if (!judged.answered.length) return { resolved: [], open: [], unjudged: [], found: [], outcomes: [] };
-  return yield* settleSteps({ issue, prNumber, repoFull, ...judged, decisions, head, record: typeof progress?.findings === "function" });
+  if (!judged.answered.length) return { resolved: [], open: [], unjudged: [], found: [], verdicts: [], outcomes: [] };
+  return { ...(yield* settleSteps({ issue, prNumber, repoFull, ...judged, decisions, head, record: typeof progress?.findings === "function" })), verdicts: judged.verdicts };
 }
 
 /**
@@ -804,18 +807,20 @@ export function* checkSteps({ issue, prNumber, repoFull, decisions = [], head = 
  * finding of `findings` that has an answer in `repliesText` is judged by its named test (`runTest`) or the reviewer's
  * re-check (`check`), as checkAnswers says, `repoFull` the repository the re-check names. Returns {answered (the findings
  * with an answer), yes (the resolved ones' evidence by id), how (each resolved one's
- * outcome by id), unjudged, found}, which settleSteps puts up.
+ * outcome by id), unjudged, found, verdicts}, which settleSteps puts up.
  */
 export async function judgeAnswers({ repoFull, prNumber, findings = [], repliesText, check, runTest = null, diffOf = async () => null, bodyDiffOf = null, fileAt = null, movesOf = null, head = null, since = null, handover = null, issueBody = "", rules = "", decisions = [], part = null, progress = null }) {
   const replies = new Map(parseReplies(repliesText, findings.map((f) => f.id)).map((r) => [String(r.id), r]));
   const answered = findings.filter((f) => replies.has(String(f.id)));
-  if (!answered.length) return { answered, yes: new Map(), how: new Map(), unjudged: [], found: [] };
+  if (!answered.length) return { answered, yes: new Map(), how: new Map(), unjudged: [], found: [], verdicts: [] };
   // Each finding resolved, by id, with the evidence posted in its thread.
   const yes = new Map();
   // How each finding the check resolves ended (logic.mjs FINDING_OUTCOMES), by id, as the branch that resolves it says.
   const how = new Map();
   const unjudged = [];
   const found = [];
+  // The verdict on each answer judged (#1120): the named test's, or the reviewer's with its reason.
+  const judgedAs = [];
   // Each part of the check's span, for the progress comment's Took (progress-card.mjs): from its start to its line.
   let from = Date.now();
   const say = async (line, step) => {
@@ -836,6 +841,7 @@ export async function judgeAnswers({ repoFull, prNumber, findings = [], repliesT
     const r = runTest ? await Promise.resolve(runTest(test, { before: f.raisedOn || since, asks: findingAsks(f) })).catch((e) => ({ unchecked: `the test could not be run (${String(e?.message || e).slice(0, 120)})` })) : { unchecked: "no test can be run where this check runs" };
     const id = String(f.id);
     if (r.fixed) how.set(id, "fixed-test");
+    if (r.fixed) judgedAs.push({ id: f.id, verdict: "fixed", reason: `the test the answer names fails without the fix and passes with it: ${r.run}` });
     if (r.fixed) yes.set(id, `the test this answer names fails without the fix and passes with it: \`${r.run}\`, by the repository's validation command \`${test.command}\`, failed on the tree of ${short(r.before)} (where the finding was raised, the test's own files as the head has them) and passed on ${short(r.head)}.`);
     else if (r.failed) found.push({ id: f.id, kind: FOUND.testFailed, note: `test failed: \`${r.run}\` exited ${r.code} on ${short(r.head)}`, test: { run: r.run, code: r.code, output: failedTail(r.output) } });
     else pre.set(id, r.passes ? `not evidence: \`${r.run}\` passes without the fix too, on the tree of ${short(r.before)}` : `not checkable: ${r.unchecked}`);
@@ -892,6 +898,7 @@ export async function judgeAnswers({ repoFull, prNumber, findings = [], repliesT
       const said = v?.verdict ? sanitize(redactSecrets(String(v.reason ?? "").trim()), { max: REASON_MAX }).replace(/\s+/g, " ") : "";
       const reason = !said ? "no reason given." : /[.!?]$/.test(said) ? said : `${said}.`;
       log(`finding check, ${who}: ${findingPlace(it)} (comment ${it.id}): ${v?.verdict ? `${v.verdict}: ${reason}` : `no verdict (${v?.error || "no_answer"}); held, judged again next stage`}`);
+      if (v?.verdict) judgedAs.push({ id: it.id, verdict: v.verdict, reason: said });
       // Code scanning's alert is settled by a fix only: `answered` or `deferred` leaves it open, as no decision settles it.
       const fixOnly = codeScanning(it) && (v?.verdict === "answered" || v?.verdict === "deferred");
       // A `deferred` verdict takes the finding only to plan items open for later parts (#1092); any other id defers nothing.
@@ -916,7 +923,7 @@ export async function judgeAnswers({ repoFull, prNumber, findings = [], repliesT
     }
     await say(`finding check, ${who}: ${items.length - left.length} of ${items.length} answer(s) resolve their findings${left.length ? `; still open: ${left.slice(0, 5).map(findingPlace).join(", ")}${left.length > 5 ? ` and ${left.length - 5} more` : ""}` : ""}${unjudged.length ? `; no verdict on ${unjudged.length} (${[...new Set(unjudged.map((u) => u.error))].join(", ")})` : ""}`, { step: "check", judged: { resolved: items.length - left.length, of: items.length, unjudged: unjudged.length }, open: left.map(findingPlace), verdicts: items.map((it) => ({ place: findingPlace(it), verdict: byId.get(String(it.id))?.verdict ?? null })) });
   }
-  return { answered, yes, how, unjudged, found };
+  return { answered, yes, how, unjudged, found, verdicts: judgedAs };
 }
 
 /**

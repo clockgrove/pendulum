@@ -13,7 +13,7 @@ import { PLACEHOLDER_MARKER, setSelf } from "../scripts/lib/logic.mjs";
 import { openOutbox } from "../scripts/lib/outbox.mjs";
 import { findingsOf, runSteps } from "./fixtures/review-steps.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
-import { coveredHead, mirrorDiff, reviewScope } from "../scripts/lib/session.mjs";
+import { coveredHead, coveredTail, mirrorDiff, reviewScope } from "../scripts/lib/session.mjs";
 import { protectedRebase } from "../scripts/lib/local.mjs";
 import { ANSWER_INPUT_BYTES, ANSWER_QUESTION, answerCovered, answerDecider, answerGate, answerGateLine, answerInput, answerList, answerRebase, coverAfter, coverExit, headMovedSteps, reviewRead, roundHere } from "../scripts/review.mjs";
 
@@ -157,9 +157,9 @@ test("#350: the head covered is the later of Pendulum's last review and its own 
     // A pasted record (a writer's or anyone's) is no record of Pendulum's.
     const pasted = [{ ...comments[0], user: { login: "kirk", type: "User" }, author_association: "OWNER" }];
     assert.equal((await scopeNow(r, { reviews, comments: pasted })).covered, false);
-    assert.deepEqual(coveredHead({ reviews, comments: [{ ...comments[0], body: comments[0].body.replace("pendulum:7", "pendulum:8") }], issue: 7 }), { sha: r.reviewed, at: "2026-11-15T10:00:00Z", answer: false }, "another issue's record");
+    assert.deepEqual(coveredHead({ reviews, comments: [{ ...comments[0], body: comments[0].body.replace("pendulum:7", "pendulum:8") }], issue: 7 }), { sha: r.reviewed, at: "2026-11-15T10:00:00Z", answer: false, doubted: null }, "another issue's record");
     // A later review (a pass on the commits since) is what covers from then on.
-    assert.deepEqual(coveredHead({ reviews: [...reviews, review(answered, "2026-11-15T11:00:00Z")], comments: [record(r.reviewed, "2026-11-15T10:30:00Z")], issue: 7 }), { sha: answered, at: "2026-11-15T11:00:00Z", answer: false });
+    assert.deepEqual(coveredHead({ reviews: [...reviews, review(answered, "2026-11-15T11:00:00Z")], comments: [record(r.reviewed, "2026-11-15T10:30:00Z")], issue: 7 }), { sha: answered, at: "2026-11-15T11:00:00Z", answer: false, doubted: null });
     assert.equal(coveredHead({ reviews, comments: [record(r.reviewed, "2026-11-15T10:30:00Z", true)], issue: 7 }).answer, true, "the answer-bound record");
     // No Pendulum review at all: the first pass.
     assert.deepEqual(await scopeNow(r, { reviews: [] }), { head: answered, first: true, covered: false, since: null, diff: null, answer: false });
@@ -321,7 +321,7 @@ test("#709: a file the default branch declares generated is named as regenerated
     assert.match(asked[0].input, /^\+two reviewed and fixed$/m);
     assert.match(asked[0].input, /^- "worlds\/fixture\/reference\/goldens\/perception\.json": \+1 -0 lines, \d+ bytes of diff$/m);
     assert.doesNotMatch(asked[0].input, /seen 0/);
-    // Declared paths that cannot be read, or an undeclared file over the cap: held as today, the model not asked.
+    // Declared paths that cannot be read, or an undeclared file over the cap: that file held, the model not asked about it.
     ({ ask, asked } = fakeAsk(yes));
     g = await gate(head, ask, async () => {
       throw new Error("check-attr");
@@ -330,8 +330,8 @@ test("#709: a file the default branch declares generated is named as regenerated
     r.put("data/perception.json", golden("unseen"));
     r.run("commit", "-q", "-m", "an undeclared file");
     g = await gate(r.push(), ask);
-    assert.deepEqual([g.review, g.notJudged], [true, ["data/perception.json hunk 1 of 1 (@@ -0,0 +1 @@)"]]);
-    assert.equal(asked.length, 0);
+    assert.deepEqual([g.review, g.notJudged, g.doubted], [true, ["data/perception.json hunk 1 of 1 (@@ -0,0 +1 @@)"], ["data/perception.json"]]);
+    assert.equal(asked.length, 2, "app.txt alone asked about, once per gate");
   } finally {
     setSelf(null);
     rmSync(r.root, { recursive: true, force: true });
@@ -348,13 +348,13 @@ const manyFiles = (n) =>
 /** Which file a question was about. */
 const fileOf = (input) => /^\+\+\+ b\/(\S+)$/m.exec(input)[1];
 
-test("#515: one part that errors, throws or is covered under the floor holds the whole answer, naming that part", async () => {
+test("#515: one part that errors, throws or is covered under the floor holds that part alone for review, naming it", async () => {
   const diff = manyFiles(6);
   const comments = [{ id: 11, path: "f1.txt", line: 1, body: "acceptance A: list the rows" }];
   for (const [answer, re] of [
     [{ verdict: null, confidence: null, error: "unavailable" }, /^the decision model \(test\/decider\) gave no answer on part 3 of 6 of what the answer and fix passes wrote \(f3\.txt\) \(unavailable\)$/],
     ["throw", /^the decision model \(test\/decider\) gave no answer on part 3 of 6 of what the answer and fix passes wrote \(f3\.txt\) \(vendor\)$/],
-    [{ verdict: "only_asked", confidence: 0.5 }, /^the decision model \(test\/decider\) read part 3 of 6 of what the answer and fix passes wrote \(f3\.txt\) as only what was asked, at confidence 0\.50, under the /],
+    [{ verdict: "only_asked", confidence: 0.5 }, /^the decision model \(test\/decider\) left part 3 of 6 of what the answer and fix passes wrote \(f3\.txt\) undecided: only what was asked, at confidence 0\.50, under the /],
   ]) {
     const { ask, asked } = fakeAsk((input) => {
       if (fileOf(input) !== "f3.txt") return yes;
@@ -365,7 +365,7 @@ test("#515: one part that errors, throws or is covered under the floor holds the
     assert.equal(g.review, true, JSON.stringify(answer));
     assert.match(g.why, re);
     assert.equal(g.parts, 6);
-    assert.ok(asked.some((a) => fileOf(a.input) === "f3.txt"));
+    assert.deepEqual([g.doubted, asked.length], [["f3.txt"], 6], "every part asked; only the held one goes to review");
   }
 });
 
@@ -397,6 +397,46 @@ test("#515: the stage's max_usd spent, or its wall clock run out, before a part 
   g = await answerGate({ diff, ask, deadlineAt: 10, now: () => (asked.length >= 3 ? 10 : 0) });
   assert.deepEqual([g.review, asked.length], [true, 3]);
   assert.deepEqual(g.notJudged, ["part 4 of 6 (f4.txt)", "part 5 of 6 (f5.txt)", "part 6 of 6 (f6.txt)"]);
+});
+
+test("#1120: with every answer re-checked fixed and one part undecided under the floor, only that part's files get a review pass, and nothing written after it is left out", async () => {
+  const r = repos();
+  setSelf(SELF);
+  // The answer and fix passes' commit: three test files (one part) and two source files over a question each.
+  const rows = (name, n) => Array.from({ length: n }, (_, i) => `row ${i} of ${name}, as the finding asked`).join("\n") + "\n";
+  const tests = ["app/test/a.test.ts", "app/test/b.test.ts", "app/test/c.test.ts"];
+  try {
+    for (const t of tests) r.put(t, rows(t, 150));
+    for (const f of ["lib/d.ts", "lib/e.ts"]) r.put(f, rows(f, 450));
+    r.run("commit", "-q", "-m", "answer the five findings");
+    const head = r.push();
+    const comments = [1, 2, 3, 4, 5].map((id) => ({ id, path: id < 4 ? "lib/d.ts" : "lib/e.ts", line: id, body: `acceptance ${id}: finding ${id}` }));
+    // The reviewer's re-check judged all five answers fixed, each with its reason: the gate reads them with every part.
+    const verdicts = comments.map((c) => ({ id: c.id, verdict: "fixed", reason: `regression ${c.id} covers it` }));
+    const { ask, asked } = fakeAsk((input) => (fileOf(input) === tests[0] ? { verdict: "only_asked", confidence: 0.63 } : yes));
+    const g = await inMirror(r, (box) => answerCovered(box.git, { base: box.base, from: r.reviewed, head, comments, verdicts, ask }));
+    assert.deepEqual([g.review, g.parts, g.tally, g.doubted], [true, 3, { covered: 2, undecided: 1, more: 0, unjudged: 0 }, tests]);
+    assert.ok(asked.every((a) => verdicts.every((v) => a.input.includes(JSON.stringify(v.reason)))), "each question carries every re-check verdict");
+    // The stage records the doubt; the next stage's reviewer reads those three files' changes alone, as their review.
+    const cover = coverAfter({ answerQuestion: false, answerFrom: r.reviewed, answerTo: head, head, reviewedAt: r.reviewed, gate: g });
+    assert.deepEqual([cover.review, cover.record, cover.doubted], [true, r.reviewed, { to: head, paths: tests }]);
+    const recorded = { ...record(r.reviewed, "2026-11-15T10:30:00Z"), body: `<!-- pendulum:7:covered:${coveredTail(cover.record, cover)}\nPendulum: covered.` };
+    const reviews = [review(r.reviewed)];
+    const readNow = () => inMirror(r, async (box) => {
+      const rescope = (h) => reviewScope(box.git, { reviews, comments: [recorded], issue: 7, base: box.base, head: h });
+      const read = await reviewRead({ scope: await rescope(box.expected()), head: box.expected(), rescope, wholeDiff: (h) => mirrorDiff(box.git, box.base, h, { mergeBase: true }) });
+      return [read.since, read.doubted, files(read.reviewDiff)];
+    });
+    assert.deepEqual(await readNow(), [r.reviewed, tests, tests]);
+    // A push after the gate's head: what it did not judge is new, so the pass reads all that is new again.
+    r.put("lib/f.ts", "a maintainer's change\n");
+    r.run("commit", "-q", "-m", "a maintainer's push");
+    r.push();
+    assert.deepEqual(await readNow(), [r.reviewed, null, [...tests, "lib/d.ts", "lib/e.ts", "lib/f.ts"].sort()]);
+  } finally {
+    setSelf(null);
+    rmSync(r.root, { recursive: true, force: true });
+  }
 });
 
 test("#367: the answer gate's input fences the diff and the checks so their text cannot end its section, and holds no secret", () => {
@@ -441,7 +481,7 @@ test("#350: the worker's rebase keeps the review only for a rebase of the covere
   // #367: the gate asks triage's decision model about what the stage wrote since the head its review read.
   assert.match(src, /const answerAsk = answerDecider\(\{ inputs, stage: decisionStage \}\);/);
   assert.match(src, /const said = answerGateLine\(gate, answerAsk\);\n\s+if \(said\) log\(said\);/);
-  assert.match(src, /await answerSettle\(outbox\.git, \{ base: outbox\.base, reviewedAt, head, answerQuestion, answerFrom, answerTo, answering, comments: answered, checks: \[\.\.\.fixTexts, \.\.\.\(heldRed \? \[heldRed\.tail\] : \[\]\)\], generated: \(paths\) => outbox\.generated\(paths\), ask: answerAsk, spent: answerSpent, deadlineAt, policy: inputs\.reviewPolicy, thirdParty: thirdPartyNames \}\)/);
+  assert.match(src, /await answerSettle\(outbox\.git, \{ base: outbox\.base, reviewedAt, head, answerQuestion, answerFrom, answerTo, answering, comments: answered, checks: \[\.\.\.fixTexts, \.\.\.\(heldRed \? \[heldRed\.tail\] : \[\]\)\], verdicts: checkVerdicts, generated: \(paths\) => outbox\.generated\(paths\), ask: answerAsk, spent: answerSpent, deadlineAt, policy: inputs\.reviewPolicy, thirdParty: thirdPartyNames \}\)/);
   assert.match(src, /const answerSpent = \(\) => \(over\(\) \? `known \$\$\{sumSpend\(records\)\.usd\.toFixed\(2\)\} of \$\$\{Number\(passCap\(\)\)\.toFixed\(2\)\}` : ""\);/, "the stage's own cap, in known dollars");
   assert.match(src, /const covering = conflict \? null : coverExit\(decision, cover, \{ reviewedAt, answerFrom, prNumber: pr\.number \}\);/);
   assert.match(src, /fixTexts\.push\(\.\.\.\(pre\.given \?\? \[\]\), pre\.lastOutput\)/);
