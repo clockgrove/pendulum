@@ -475,7 +475,9 @@ export const routeCredentialSecrets = (input, declared) => {
  * stage's step gets its own account's value alone: every other account's, and every harness but the stage's, is empty.
  */
 export function routeCredentialRef(input, declared) {
-  const terms = routeCredentialSecrets(input, declared).map(({ account, secret }) => `(steps.account.outputs.account == '${account}' && secrets.${secret})`);
+  // The account step's pick for the stage, or for a review's reviewer on another harness (#1077): an account belongs to
+  // one harness alone (routeAccounts), so each input matches its own harness's pick.
+  const terms = routeCredentialSecrets(input, declared).map(({ account, secret }) => `((steps.account.outputs.account == '${account}' || steps.account.outputs.reviewer_account == '${account}') && secrets.${secret})`);
   return `\${{ ${[...terms, "''"].join(" || ")} }}`;
 }
 

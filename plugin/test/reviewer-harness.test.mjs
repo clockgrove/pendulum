@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { REVIEWER_HARNESS_DEFAULT, REVIEWER_STAGE_ENV, chosenInputs, choiceOf, preparedHarnesses, ranWith, reviewerHarnessOf, reviewerOverlay, reviewerStageEnv, routeProblem } from "../scripts/lib/choice.mjs";
 import { choiceGate } from "../scripts/lib/objective-trust.mjs";
 import { installReviewer } from "../scripts/objective-harness.mjs";
-import { LIMIT, limitMoves, meterPass, scrubbedEnv, setStageBilling, subscriptionCredential } from "../scripts/lib/harness.mjs";
+import { meterPass, scrubbedEnv, setStageBilling, subscriptionCredential } from "../scripts/lib/harness.mjs";
 import { routeLimits } from "../scripts/lib/route-holds.mjs";
 import { reviewerCredentialChecks } from "../scripts/doctor.mjs";
 import { resolveInputs } from "../scripts/lib/inputs.mjs";
@@ -200,7 +200,7 @@ test("#1050 the work harness's reviewer model is never a model label written for
   assert.deepEqual(stageModels(review, "review"), ["claude-fable-5-2", "claude-opus-5-5"]);
 });
 
-test("#1050 a usage limit the reviewer meets on its own harness neither holds nor moves the work harness's account", async () => {
+test("#1050 the work harness's route limits pass a refusal of the reviewer's harness over", async () => {
   const limits = routeLimits({ repo, issue: 8, stage: "review", pr: 9, harness: "claude", account: "claude", env: { PENDULUM_ACCOUNTS: JSON.stringify({ claude: ["claude", "claude-2"] }), PENDULUM_AUTO_ACCOUNT: "1" }, opts: {} });
   const refusal = { harness: "codex", resetAt: Date.now() + 3_600_000, limitType: "primary" };
   // Decided before any read or write of the holds issue (`opts` holds no token to make one with).
@@ -208,14 +208,4 @@ test("#1050 a usage limit the reviewer meets on its own harness neither holds no
   assert.deepEqual(await limits.limit({ refusal, resetAt: refusal.resetAt }), {});
   assert.equal(await limits.hold(refusal), undefined);
   assert.equal(await limits.spent({ harness: "codex" }), undefined);
-  // A limit with no reset ends the stage at once only for the account's own harness.
-  const before = { moves: LIMIT.moves, only: LIMIT.only };
-  try {
-    Object.assign(LIMIT, { moves: true, only: "claude" });
-    assert.deepEqual([limitMoves({ harness: "codex" }), limitMoves({ harness: "claude" })], [false, true]);
-    Object.assign(LIMIT, { only: null });
-    assert.equal(limitMoves({ harness: "codex" }), true, "local mode: the reviewer's own account is held and the Objective moves");
-  } finally {
-    Object.assign(LIMIT, before);
-  }
 });

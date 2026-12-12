@@ -23,6 +23,9 @@ inputs:
   account:
     description: '(work, review, launch) The account the stage runs on, the `account` output of the job''s account step (empty when the repository declares no accounts or the workflow was rendered for other ones, `-` when the step picked none): its credential is the only one the workflow passes, and the stage records the name and Blocks when its labels pick another. Never a secret.'
     required: false
+  reviewer_account:
+    description: '(review) The account a reviewer on another harness than the work''s runs on (#1077), the `reviewer_account` output of the review job''s account step: its harness''s credential inputs pass that account''s secrets alone. Empty when the reviewer runs on the work''s harness or no accounts are declared.'
+    required: false
   rendered_accounts:
     description: '(account) The accounts setup rendered the workflow''s credential inputs for (PENDULUM_ACCOUNTS as one line of JSON, empty for none). With other accounts declared in the env block now, the step picks none, since the jobs name only these accounts'' secrets, and the stage Blocks asking for a re-render.'
     required: false
@@ -356,6 +359,9 @@ outputs:
   account:
     description: "(account) The account the job's stage runs on, for the next step's `account` input and its credential inputs, which name each declared account's secret and pass this one's alone; `-` when none can be picked, empty when the workflow was rendered for other accounts (the stage then holds no credential, and Blocks or waits with why)."
     value: ${{ steps.run.outputs.account }}
+  reviewer_account:
+    description: "(account, with `pr`) The account a review's reviewer runs on when a label or reviewer_harness puts it on another harness than the work's (#1077), for the review step's `reviewer_account` input; empty otherwise."
+    value: ${{ steps.run.outputs.reviewer_account }}
   usage_dir:
     description: (work, review) The directory to upload as `pendulum-usage-<issue>`, the usage record `result.json` with the event stream and saved sessions sealed in `transcript.sealed` (or readable, on a private repository or with `publish_transcripts`); (launch) an ended sandbox stage's, named by `usage_name`.
     value: ${{ steps.run.outputs.usage_dir }}
@@ -623,6 +629,8 @@ runs:
         PENDULUM_STAGE_VERSION_PROBLEM: ${{ steps.install.outputs.version_problem }}
         # The account the job's account step picked (#267), whose credential alone the workflow passed: a stage whose labels pick another Blocks.
         PENDULUM_STAGE_ACCOUNT: ${{ inputs.account }}
+        # The account the review job's account step picked for a reviewer on its own harness (#1077): its credential inputs.
+        PENDULUM_STAGE_REVIEWER_ACCOUNT: ${{ inputs.reviewer_account }}
         # The accounts setup rendered the credential inputs for (account mode): another declaration picks no account.
         PENDULUM_RENDERED_ACCOUNTS: ${{ inputs.rendered_accounts }}
         PENDULUM_USAGE_DIR: ${{ runner.temp }}/pendulum-usage
@@ -649,7 +657,7 @@ runs:
           image)    node "$PENDULUM_PLUGIN_ROOT/scripts/image.mjs"    --repo "$GITHUB_REPOSITORY" --checkout "$GITHUB_WORKSPACE" ;;
           sweep)    node "$PENDULUM_PLUGIN_ROOT/scripts/sweep.mjs"    --repo "$GITHUB_REPOSITORY" ;;
           watch)    node "$PENDULUM_PLUGIN_ROOT/scripts/dispatch.mjs" --repo "$GITHUB_REPOSITORY" --watch "${PENDULUM_INPUT_PR:-[]}" ;;
-          account)  node "$PENDULUM_PLUGIN_ROOT/scripts/objective-account.mjs" --repo "$GITHUB_REPOSITORY" --issue "${PENDULUM_INPUT_ISSUE:-0}" --branch "${GITHUB_HEAD_REF:-none}" ;;
+          account)  node "$PENDULUM_PLUGIN_ROOT/scripts/objective-account.mjs" --repo "$GITHUB_REPOSITORY" --issue "${PENDULUM_INPUT_ISSUE:-0}" --branch "${GITHUB_HEAD_REF:-none}" --pr "${PENDULUM_INPUT_PR:-0}" ;;
           *) echo "mode must be dispatch, work, review, gate, launch, image, sweep, watch or account" >&2; exit 1 ;;
         esac
 

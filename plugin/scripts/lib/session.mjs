@@ -242,20 +242,22 @@ export function sessionFiles(harness, root, id) {
  * `<usageDir>/transcript/`. Returns `{harness, id, files, checkout}` for the lineage (`id` null when it saved none) plus
  * `others: [{id, files}]` when any other session was saved, or null when nothing was. A session is only valid in the
  * same checkout path, which the record's `checkout` lets the restore check; only `id` and `files` are ever restored.
+ * `reviewer` ({harness, env, also}, #1077): a review's reviewer on its own harness, its sessions read from that harness's
+ * root as its calls ran (`env`: their login folder) and saved beside the others, each named with its `harness`.
  */
-export function saveTranscript({ harness, sessionId, also = [], usageDir, checkout, secrets = [] }) {
+export function saveTranscript({ harness, sessionId, also = [], usageDir, checkout, secrets = [], reviewer = null }) {
   const root = sessionRoot(harness);
-  const saved = stageSessions(sessionId, also)
-    .map((id) => ({ id, files: sessionFiles(harness, root, id) }))
-    .filter((s) => s.files.length);
+  const saved = [...stageSessions(sessionId, also).map((id) => ({ id, root, files: sessionFiles(harness, root, id) })), ...reviewerSessions(reviewer)].filter((s) => s.files.length);
   if (!saved.length) return null;
   const dest = join(usageDir, "transcript");
   // Locally the usage directory is writable from the sandbox: start from an empty copy, so nothing the model left
   // there (a symlink out of the sandbox) is written through or restored later. rmSync does not follow links.
   rmSync(dest, { recursive: true, force: true });
-  for (const rel of saved.flatMap((s) => s.files)) {
-    mkdirSync(join(dest, rel, ".."), { recursive: true });
-    cpSync(join(root, rel), join(dest, rel), { recursive: true });
+  for (const s of saved) {
+    for (const rel of s.files) {
+      mkdirSync(join(dest, rel, ".."), { recursive: true });
+      cpSync(join(s.root, rel), join(dest, rel), { recursive: true });
+    }
   }
   const mask = (p) => {
     for (const name of readdirSync(p, { withFileTypes: true })) {
@@ -274,6 +276,19 @@ export function saveTranscript({ harness, sessionId, also = [], usageDir, checko
  */
 export const stageThreads = (records) => (records || []).flatMap((r) => [r?.sessionId, ...(r?.subAgents || []).map((t) => t.id)]);
 
+/** A review's reviewer sessions on its own harness (saveTranscript `reviewer`), each with its harness and root. */
+function reviewerSessions(reviewer) {
+  if (!reviewer?.harness) return [];
+  const root = sessionRoot(reviewer.harness, reviewer.env ?? process.env);
+  return stageSessions(null, reviewer.also).map((id) => ({ id, harness: reviewer.harness, root, files: sessionFiles(reviewer.harness, root, id) }));
+}
+
+/**
+ * The run records of each harness a stage ran (#1077): `harness`'s own and those naming no harness under `harness`, the
+ * reviewer harness's apart, so each is saved from its own root and its reading kept for its own account.
+ */
+export const recordsOf = (records, harness) => (records || []).filter((r) => r && (r.harness ?? harness) === harness);
+
 /** The stage's session ids, the lineage's first, each once; only plain names (they are matched as file names). */
 function stageSessions(sessionId, also) {
   return [...new Set([sessionId, ...(also || [])])].filter((id) => /^[A-Za-z0-9._-]+$/.test(String(id || "")));
@@ -281,8 +296,8 @@ function stageSessions(sessionId, also) {
 
 /** The usage record's `session`: the lineage's id and files (what a later stage restores), the stage's other sessions beside it. */
 function savedRecord({ harness, sessionId, saved, checkout }) {
-  const lineage = saved.find((s) => s.id === sessionId);
-  const others = saved.filter((s) => s !== lineage);
+  const lineage = saved.find((s) => s.id === sessionId && (s.harness ?? harness) === harness);
+  const others = saved.filter((s) => s !== lineage).map((s) => ({ id: s.id, files: s.files, ...(s.harness && s.harness !== harness ? { harness: s.harness } : {}) }));
   return { harness, id: lineage ? sessionId : null, files: lineage ? lineage.files : [], checkout, ...(others.length ? { others } : {}) };
 }
 
@@ -316,20 +331,21 @@ const HELD = new Set(["claude", "codex", "copilot"]);
  * saveTranscript for the agent uid (Actions): each session's files are listed and archived by the agent, the archive
  * read through a pipe and unpacked by Pendulum into an empty directory (no owners, no symlinks kept), then masked.
  */
-export async function saveAgentTranscript({ harness, sessionId, also = [], usageDir, checkout, secrets = [] }) {
+export async function saveAgentTranscript({ harness, sessionId, also = [], usageDir, checkout, secrets = [], reviewer = null }) {
   const agent = agentUser();
-  const root = AGENT_SESSION_ROOT[harness];
-  const ids = stageSessions(sessionId, also);
-  if (!agent || !root || !ids.length) return null;
+  // Each session with its harness: the stage's, then a review's reviewer's on its own harness (#1077).
+  const ids = [...stageSessions(sessionId, also).map((id) => ({ id, h: harness })), ...(reviewer?.harness ? stageSessions(null, reviewer.also).map((id) => ({ id, h: reviewer.harness })) : [])].filter((x) => AGENT_SESSION_ROOT[x.h]);
+  if (!agent || !ids.length) return null;
   const dest = join(usageDir, "transcript");
   rmSync(dest, { recursive: true, force: true });
   let work = null;
   const saved = [];
-  for (const id of ids) {
+  for (const { id, h } of ids) {
+    const root = AGENT_SESSION_ROOT[h];
     // Listed and archived by the agent, names NUL-separated; Pendulum keeps only plain relative names.
     // The session as Pendulum captured it right after its run (claude-runner.mjs captureSession), never what the agent's
     // home holds by now.
-    const held = HELD.has(harness) ? capturedSession(id) : null;
+    const held = HELD.has(h) ? capturedSession(id) : null;
     let files = held?.files || [];
     let tar = held ? { code: 0, stdout: held.tar } : null;
     if (!held) {
@@ -346,7 +362,7 @@ export async function saveAgentTranscript({ harness, sessionId, also = [], usage
     await exec("tar", ["-xf", archive, "-C", dest, "--no-same-owner", "--no-same-permissions"]);
     // Links out after each archive: the next one is never unpacked through a link an earlier one left.
     await exec("find", [dest, "-type", "l", "-delete"]);
-    saved.push({ id, files });
+    saved.push({ id, files, ...(h !== harness ? { harness: h } : {}) });
   }
   if (!saved.length) return null;
   const mask = (p) => {
@@ -368,19 +384,19 @@ export async function saveAgentTranscript({ harness, sessionId, also = [], usage
  * moved in as `transcript` only once whole: a copy that fails, or a process killed during it, leaves no session in the
  * usage directory, never one unmasked. Returns what saveTranscript returns.
  */
-export function savedSessionNow({ harness, sessionId, also = [], usageDir, checkout, secrets = [] }) {
+export function savedSessionNow({ harness, sessionId, also = [], usageDir, checkout, secrets = [], reviewer = null }) {
   const agent = !!agentUser();
   if (agent && !HELD.has(harness)) return null;
   const held = agent
-    ? stageSessions(sessionId, also)
-        .map((id) => ({ id, archive: capturedSession(id) }))
+    ? [...stageSessions(sessionId, also).map((id) => ({ id, h: harness })), ...(reviewer?.harness && HELD.has(reviewer.harness) ? stageSessions(null, reviewer.also).map((id) => ({ id, h: reviewer.harness })) : [])]
+        .map(({ id, h }) => ({ id, h, archive: capturedSession(id) }))
         .filter((s) => s.archive?.tar?.length && s.archive.files?.length)
     : null;
   if (agent && !held.length) return null;
   const stage = mkdtempSync(join(dirname(usageDir), ".pendulum-transcript-"));
   try {
     let saved;
-    if (!agent) saved = saveTranscript({ harness, sessionId, also, usageDir: stage, checkout, secrets });
+    if (!agent) saved = saveTranscript({ harness, sessionId, also, usageDir: stage, checkout, secrets, reviewer });
     else {
       const dest = join(stage, "transcript");
       mkdirSync(dest);
@@ -399,7 +415,7 @@ export function savedSessionNow({ harness, sessionId, also = [], usageDir, check
         }
       };
       mask(dest);
-      saved = savedRecord({ harness, sessionId, saved: held.map((s) => ({ id: s.id, files: s.archive.files })), checkout });
+      saved = savedRecord({ harness, sessionId, saved: held.map((s) => ({ id: s.id, files: s.archive.files, ...(s.h !== harness ? { harness: s.h } : {}) })), checkout });
     }
     if (!saved) return null;
     rmSync(join(usageDir, "transcript"), { recursive: true, force: true });
@@ -2852,25 +2868,43 @@ export function cacheWarmUntil(records = []) {
  * output is no pass, and Pendulum reads no quota from one), no usage limit or refusal ending it, and no quota reading
  * reported: the account's harness or credential reports none (holds.mjs silent).
  */
-export const servedSilent = (r) => !!r && !r.quota && !r.usageLimit && !r.limitRefused && Number(r.servedPasses) > 0;
+export const servedSilent = (r) => !!r && !r.quota && !r.usageLimit && !r.limitRefused && Number(r.servedPasses) - (Number(r.reviewer?.servedPasses) || 0) > 0;
+
+/**
+ * servedSilent for a review's reviewer on its own harness (#1077, the record's `reviewer`): its passes were served and
+ * reported no reading, and no usage limit of its harness ended or Blocked the stage.
+ */
+export const reviewerSilent = (r) => !!r?.reviewer && !r.reviewer.quota && Number(r.reviewer.servedPasses) > 0 && r.usageLimit?.harness !== r.reviewer.harness && r.limitRefused?.harness !== r.reviewer.harness;
 
 /** Whether a harness pass's record shows its provider served it: output, AI credits or premium requests. */
 const served = (r) => [r?.tokens?.output, r?.aiu, r?.premiumRequests].some((v) => Number(v) > 0);
 
 /**
  * The stage's quota reading (its decision records left out): each window as the last pass that reported it read it (usage.mjs quotaReading, harness.mjs
- * runHarness `quota`), {harness, windows}; null when no pass reported one.
+ * runHarness `quota`), {harness, windows}; null when no pass reported one. With `only`, that harness's readings alone
+ * (#1077: a review's reviewer on its own harness reads another account's quota).
  */
-export function stageQuota(records = []) {
+export function stageQuota(records = [], only = null) {
   const windows = {};
   let harness = null;
   for (const r of records || []) {
     // A decision record (harness.mjs runDecision) carries no reading Pendulum reads: only the stage's harness passes.
-    if (!r?.quota?.windows || r.decision) continue;
+    if (!r?.quota?.windows || r.decision || (only && r.quota.harness !== only)) continue;
     harness = r.quota.harness;
     Object.assign(windows, r.quota.windows);
   }
   return harness ? { harness, windows } : null;
+}
+
+/**
+ * The usage record's `reviewer` (#1077): a review's reviewer on another harness than the stage's, from `r` ({harness,
+ * account, harnessVersion, billing}) and the stage's run records: its account by name only, the reading its passes
+ * reported (stageQuota of its harness) and how many of its passes the provider served.
+ */
+export function reviewerRecord(r, records = []) {
+  const own = (records || []).filter((x) => x && !x.decision && x.harness === r.harness);
+  const quota = stageQuota(own, r.harness);
+  return { harness: r.harness, account: stageAccountName(r.account ?? null), harnessVersion: r.harnessVersion ?? null, billing: r.billing ?? null, ...(quota ? { quota } : {}), servedPasses: own.filter(served).length };
 }
 
 /** Write usage/result.json and return the merged record. */
@@ -2906,7 +2940,7 @@ export function gatewayDecisionFields(records) {
   return { gatewayDecisionUsd: priced.length ? Math.round(priced.reduce((s, r) => s + Math.max(0, r.usd), 0) * 1e6) / 1e6 : null, gatewayDecisionCalls: recs.reduce((s, r) => s + (Number(r.calls) || 0), 0) };
 }
 
-export function writeUsage(usageDir, { harness, model, records, passes, exit, reason, credentialBasis, billing = null, harnessVersion = null, session = null, reentry = null, spendInProgress: inProgress = false, workerKey = null, ran = null, outage = null, usageLimit = null, progressRun = null, account = null, standIn = false, rerun = null, judgeOnly = false, time = null, env = process.env }) {
+export function writeUsage(usageDir, { harness, model, records, passes, exit, reason, credentialBasis, billing = null, harnessVersion = null, session = null, reentry = null, spendInProgress: inProgress = false, workerKey = null, ran = null, outage = null, usageLimit = null, progressRun = null, account = null, standIn = false, rerun = null, judgeOnly = false, time = null, reviewer = null, env = process.env }) {
   mkdirSync(usageDir, { recursive: true });
   // Each pass's dollars to the millionth, as its ledger entry has them: every figure below is summed from these (#617).
   records = passMillionths(records);
@@ -2915,7 +2949,8 @@ export function writeUsage(usageDir, { harness, model, records, passes, exit, re
   // choice passes that account over for a while.
   const spent = exit === "blocked" && !usageLimit ? (records || []).map((r) => r?.refusal).find(noResetLimit) : null;
   const runs = (records || []).filter((r) => r && !r.decision);
-  const quota = stageQuota(records);
+  // Each harness's reading for its own account (#1077): the stage's, and a review's reviewer's on its own harness apart.
+  const quota = stageQuota(records, reviewer?.harness ? harness : null);
   const warm = cacheWarmUntil(records);
   // No record: no run, a known $0.
   const merged = mergeUsage(records) || { harness, model, usd: 0, tokens: { input: null, output: null, cached: null, written: null }, basis: "no run", started: null, ended: null };
@@ -2936,6 +2971,9 @@ export function writeUsage(usageDir, { harness, model, records, passes, exit, re
     // The account the stage ran on, by name only: a local account (accounts.mjs), or on GitHub Actions and the cloud
     // sandbox the account step's pick (PENDULUM_STAGE_ACCOUNT) when the workflow declares accounts; none otherwise.
     ...((stageAccountName(account) ?? stageAccountName(ran?.account ?? null)) ? { account: stageAccountName(account) ?? ran.account } : {}),
+    // A review's reviewer on its own harness (#1077, reviewerRecord): its harness, account, CLI version and billing, its
+    // quota reading and served passes, so each is kept for its own account.
+    ...(reviewer?.harness ? { reviewer: reviewerRecord(reviewer, records) } : {}),
     // A pass through a bring-your-own-key provider (usage.mjs parseCopilot `byok`): its model ids are the provider's own
     // (an ARN can name an account), so no comment or card publishes the stage's model (logic.mjs stageSpendLine).
     ...(runs.some((r) => r.byok === true) ? { byok: true } : {}),

@@ -1163,14 +1163,13 @@ async function runLimited(opts) {
  * or Block naming every account's hold (local.mjs spentPaused, route-holds.mjs routeLimits `limit`). `hold`: null, or,
  * set beside `elsewhere`, an async write of the stage's account's hold until a refusal's `resetAt` (route-holds.mjs
  * routeLimits `hold`), for a busy provider's time the stage waits out in place past `movePastMs` (runBusy), so no other
- * Objective starts on that account meanwhile. `only`: null, or the one harness whose refusals `moves` is for (a route
- * account's own harness, where a review's reviewer may run on another, #1050): a no-reset limit of any other harness
- * ends its pass as on a stage with no accounts declared, never the stage (limitMoves).
+ * Objective starts on that account meanwhile. A review whose reviewer runs on its own harness (#1077) sets `moves` to
+ * a function of the refusal, so each harness's limit follows its own account (route-holds.mjs harnessLimits).
  */
-export const LIMIT = { slackMs: 60_000, waits: 2, minRunMs: 5 * 60_000, elsewhere: null, hold: null, movePastMs: 60 * 60_000, moves: false, only: null };
+export const LIMIT = { slackMs: 60_000, waits: 2, minRunMs: 5 * 60_000, elsewhere: null, hold: null, movePastMs: 60 * 60_000, moves: false };
 
-/** Whether a no-reset usage limit (`r`, a refusal) ends the stage at once for its route to move the Objective (LIMIT.moves, LIMIT.only). */
-export const limitMoves = (r) => !!LIMIT.moves && (!LIMIT.only || !r?.harness || r.harness === LIMIT.only);
+/** Whether a no-reset usage limit (`r`, a refusal) ends the stage at once for its route to move the Objective (LIMIT.moves). */
+export const limitMoves = (r) => (typeof LIMIT.moves === "function" ? !!LIMIT.moves(r) : !!LIMIT.moves);
 
 /**
  * A stage's waits from the repository's settings (inputs.mjs resolveInputs), set once when the stage starts: LIMIT.waits

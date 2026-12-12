@@ -156,6 +156,8 @@ export function reviewerHarnessOf({ label = "", setting = "", workHarness, ready
  * as {set, unset}. A control variable (inputs.mjs PENDULUM_CONTROL_KEYS): no child ever gets it.
  */
 export const REVIEWER_STAGE_ENV = "PENDULUM_REVIEWER_STAGE_ENV";
+/** The account the review job's account step picked for a reviewer on its own harness (#1077, action.yml). */
+export const REVIEWER_ACCOUNT_ENV = "PENDULUM_STAGE_REVIEWER_ACCOUNT";
 const OVERLAY_KEEP = new Set([REVIEWER_STAGE_ENV, "PENDULUM_STAGE_HARNESS"]);
 
 /** What `reviewer` (the reviewer harness's stage env) changes from `stage` (the stage's own): {set, unset}. */
@@ -174,8 +176,12 @@ export function reviewerOverlay(stage, reviewer) {
 export function reviewerStageEnv(base, from = base) {
   const out = { ...base };
   delete out[REVIEWER_STAGE_ENV];
+  delete out[REVIEWER_ACCOUNT_ENV];
   const raw = from[REVIEWER_STAGE_ENV];
-  if (!raw) return out;
+  // On GitHub Actions the review job's account step's pick for the reviewer (#1077): its calls' account, so its
+  // credential is that account's step input alone (accounts.mjs routeStageAccount, routeInputs).
+  const account = stageAccountName(from[REVIEWER_ACCOUNT_ENV] ?? null);
+  if (!raw) return account ? { ...out, PENDULUM_STAGE_ACCOUNT: account } : out;
   const { set = {}, unset = [] } = JSON.parse(raw);
   for (const k of unset) delete out[k];
   return { ...out, ...set };

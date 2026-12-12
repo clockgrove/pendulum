@@ -64,7 +64,7 @@ import { LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, mar
 import { JOB_TOKEN_LOGIN, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, parseReview, unprovenBlocked, planAskedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp } from "./lib/logic.mjs";
 import { HANDOVER_GONE, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, planExit, planIn, planRefusal } from "./lib/ledger.mjs";
-import { applyExit, latestCommit, deadline as stageDeadline, remainingMs, noticePost, servedSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
+import { applyExit, latestCommit, deadline as stageDeadline, remainingMs, noticePost, servedSilent, reviewerSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
 import { checkHandover, handoverBuild, handoverLay, openOutbox, scratchHistory } from "./lib/outbox.mjs";
 import { HANDOVER_LABEL, HANDOVER_RISK, handoverBranch, handoverMarker, handoverOf, shellQuote } from "./lib/handover.mjs";
 import { appendOwn, dropOwned, privateTmp } from "./lib/fsafe.mjs";
@@ -1647,6 +1647,26 @@ export class Local {
   }
 
   /**
+   * What a finished review stage's reviewer on its own harness (#1077, the usage record's `reviewer`) leaves with the
+   * machine's holds for its account (`reviewer`: {harness, account}, `hold` its holds' key): a served pass ends its
+   * back-off streak, its quota reading or a served silence is kept for automatic choice, and a Block on its usage limit
+   * with no reset reported is a guess there, never on the work account.
+   */
+  reviewerHolds(issue, reviewer, hold, result, started) {
+    const now = (this.clock ?? Date.now)();
+    const r = result.reviewer;
+    const store = this.holdStore(hold);
+    const own = { harness: reviewer.harness, account: hold.key };
+    if (Number(r.servedPasses) > 0 && result.usageLimit?.harness !== reviewer.harness && result.limitRefused?.harness !== reviewer.harness) store.served({ ...own, now, started });
+    if (r.quota?.windows && r.quota.harness === reviewer.harness) store.reading({ ...own, now, windows: r.quota.windows });
+    else if (reviewerSilent(result)) store.silent({ ...own, now });
+    if (this.auto && result.exit === "blocked" && result.limitRefused?.harness === reviewer.harness) {
+      const end = store.spent({ ...own, now, window: result.limitRefused.limitType ?? null, steps: this.guessSteps() });
+      log(`#${issue}: ${limitName(reviewer.harness, reviewer.account.name)} reached its usage limit with no reset reported; automatic account choice passes it over until ${logTime(end)}`);
+    }
+  }
+
+  /**
    * The account a `harness` stage runs on (lib/accounts.mjs): its default, from this machine's declaration read and
    * checked afresh. Throws (code `account`, `reason` the Blocked reason naming the accounts alone) when any declared
    * account cannot be used; the why, which names no path either, goes to this machine's log.
@@ -2321,6 +2341,9 @@ export class Local {
       // stage is prepared for both harnesses (PENDULUM_STAGE_HARNESS, choiceGate).
       if (runs.reviewer) {
         const reviewerEnv = this.stageEnv(issue, usageDir, clone, stageTmp, null, runs.reviewer.harness, runs.hosts || [], runs.reviewer.account, "reviewer");
+        // Automatic choice picked the reviewer's account (reviewerAccount, whenever it is on): a no-reset limit there ends
+        // the stage for this loop to move the Objective, as the work account's does (#1077).
+        if (this.auto) reviewerEnv[STAGE_AUTO_ENV] = "1";
         env[REVIEWER_STAGE_ENV] = JSON.stringify(reviewerOverlay(env, reviewerEnv));
         env.PENDULUM_STAGE_HARNESS = `${runs.harness},${runs.reviewer.harness}`;
       }
@@ -2429,10 +2452,13 @@ export class Local {
           // Blocked on its usage limit with no reset reported (session.mjs writeUsage `limitRefused`): automatic account
           // choice, in this serve and any other here that has it on, passes the account over for a while (holds.mjs spent);
           // nothing else holds on it, and a serve with it off writes no guess.
-          if (this.auto && runs.account && result?.exit === "blocked" && result.limitRefused) {
+          if (this.auto && runs.account && result?.exit === "blocked" && result.limitRefused && result.limitRefused.harness !== runs.reviewer?.harness) {
             const end = this.holdStore(hold).spent({ harness: runs.harness, account: hold.key, now: (this.clock ?? Date.now)(), window: result.limitRefused.limitType ?? null, steps: this.guessSteps() });
             log(`#${issue}: ${limitName(runs.harness, account)} reached its usage limit with no reset reported; automatic account choice passes it over until ${logTime(end)}`);
           }
+          // The reviewer on its own harness (#1077): its served passes, quota reading and no-reset limit are its own
+          // account's, kept with the machine's holds as the work account's are.
+          if (runs.reviewer && result?.reviewer?.harness === runs.reviewer.harness) this.reviewerHolds(issue, runs.reviewer, reviewerHold, result, started);
           // `served`: a harness pass the provider served in this stage (writeUsage's servedPasses, which leaves the stage's
           // decision calls out), the progress outagePaused reads between pauses.
           // A usage limit the reviewer met on its own harness (#1050) holds the reviewer's account, not the work's.

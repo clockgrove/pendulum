@@ -564,6 +564,22 @@ function agentType(file) {
   }
 }
 
+/**
+ * Which of a record's harnesses (`harnesses`: the stage's, and a reviewer's on its own, #1077) wrote a saved `.jsonl`:
+ * Codex where its first line is a rollout's `session_meta`, else Claude Code where the record ran it; null for neither.
+ */
+function fileHarness(text, harnesses) {
+  if (harnesses.includes("codex")) {
+    const nl = text.indexOf("\n");
+    try {
+      if (JSON.parse(nl < 0 ? text : text.slice(0, nl))?.type === "session_meta") return "codex";
+    } catch {
+      // not a rollout's first line
+    }
+  }
+  return harnesses.includes("claude") ? "claude" : null;
+}
+
 /** An empty `source`: the usage records in scope, and what became of each one's saved session. */
 export const emptySource = () => ({ records: 0, noRun: 0, read: 0, files: 0, sessions: 0, noTranscript: [], sealed: [], notRead: [], unreadable: [], reported: { claudeUsd: null, claudeRecords: 0 }, actions: null });
 
@@ -592,7 +608,9 @@ export function readUsageDir(dir, name, scope, into, { stage = null } = {}) {
   src.records += 1;
   const root = [join(dir, "transcript"), join(dir, "usage", "transcript")].find(isDir);
   if ([join(dir, SEALED_FILE), join(dir, "usage", SEALED_FILE)].some(isFile)) return void src.sealed.push(name);
-  if (rec?.harness === "copilot") return void src.notRead.push({ record: name, why: "copilot" });
+  // A review's reviewer on its own harness (#1077, the record's `reviewer`): its sessions are saved beside the stage's.
+  const harnesses = [rec?.harness, rec?.reviewer?.harness].filter((h) => h === "claude" || h === "codex");
+  if (!harnesses.length && rec?.harness === "copilot") return void src.notRead.push({ record: name, why: "copilot" });
   const files = root ? sessionFiles(root) : [];
   if (!files.length) return void src.noTranscript.push(name);
   let found = 0;
@@ -603,9 +621,10 @@ export function readUsageDir(dir, name, scope, into, { stage = null } = {}) {
     } catch {
       text = null;
     }
-    const sessions = text === null ? [] : rec?.harness === "claude" ? claudeSessions(text) : [codexSession(text)].filter(Boolean);
+    const h = text === null ? null : fileHarness(text, harnesses);
+    const sessions = h === "claude" ? claudeSessions(text) : h === "codex" ? [codexSession(text)].filter(Boolean) : [];
     // A Claude Code sub-agent's agent type: in the `.meta.json` beside its transcript.
-    const type = rec?.harness === "claude" ? agentType(join(root, `${rel.slice(0, -extname(rel).length)}.meta.json`)) : null;
+    const type = h === "claude" ? agentType(join(root, `${rel.slice(0, -extname(rel).length)}.meta.json`)) : null;
     for (const x of sessions) Object.assign(x, { stage, record: name }, type && x.sub ? { role: type } : {});
     if (text === null) src.unreadable.push(`${name}/${rel}`);
     src.files += text === null ? 0 : 1;
