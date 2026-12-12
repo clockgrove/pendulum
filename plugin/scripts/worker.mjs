@@ -60,7 +60,7 @@ import { openKeptCheck } from "./lib/kept.mjs";
 import { answerAtStart, openAnswerCheck, reopenQuestion } from "./lib/answer-check.mjs";
 import { declaredQuestion, planNeeds as planNeedsOf, plannedRepos, repliedRepos } from "./lib/one-repo.mjs";
 import { judgedAnswers, openPlanAnswerCheck } from "./lib/plan-answer.mjs";
-import { CLEAN_REFUSED, checkoutHolds, continuePrompt, decisionsFed, enterStage, installEnd, interruptedSource, furtherOf, keptPrompt, loginOf, pauseRecord, recordSourceAttempt, restoreWorkSource } from "./lib/continue.mjs";
+import { CLEAN_REFUSED, checkoutHolds, continuePrompt, decisionsFed, enterStage, installEnd, interruptedSource, furtherOf, keptPassStart, keptPrompt, loginOf, pauseRecord, recordSourceAttempt, restoreWorkSource } from "./lib/continue.mjs";
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { deciderKind, settleDecisionCosts } from "./lib/decider.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -1191,14 +1191,23 @@ async function main() {
   // the passes before claimed; `doneCommits`: their commits; `lastWhy`: the last one's reason; `brief`: the note below
   // the next pass's task card. A stage continuing a pause that met a further pass starts with what that stage's record
   // kept (continue.mjs furtherOf, #1078): the kept checkout holds those passes' commits, so the PR still claims their items.
+  // `dropped`: the items a plan of theirs dropped, which no claim may deliver once the plan.json that dropped them is
+  // gone with the paused stage's hand-off folders; `passStart`: the head the running pass began on, which the pause
+  // records so the continued pass's progress counts the commits it made before the pause.
   const kept = continued ? furtherOf(continued.pause?.further) : null;
   let granted = 0;
   let carried = kept?.carried ?? [];
+  let dropped = kept?.dropped ?? [];
   let doneCommits = kept?.commits ?? 0;
   let lastWhy = kept?.why ?? "";
-  let brief = kept ? continueBrief({ why: lastWhy, carried, commits: doneCommits, planText: io.files()[PLAN_FILE], parse: parsePlan, paused: true }).text : "";
-  if (kept) log(`the paused stage's earlier passes left ${doneCommits} commit(s)${carried.length ? ` and claimed items ${carried.join(", ")}` : ""}: this stage's claim keeps them`);
-  if (local && !rebaseMode) pauseNow = async () => pauseRecord({ branch: outbox.expected(), ...(await runGuards()), text: planText, harness: inputs.harness, further: { carried, commits: doneCommits, why: lastWhy } });
+  let passStart = null;
+  const droppedNow = () => [...new Set([...dropped, ...(parsePlan(io.files()[PLAN_FILE]).drop || []).map((x) => x.id)])];
+  // The paused stage's earlier passes' brief: its plan.json is not read here ($PENDULUM_OUT is new and empty).
+  let brief = kept && (carried.length || doneCommits) ? continueBrief({ why: lastWhy, carried, commits: doneCommits, paused: true }).text : "";
+  if (kept && (carried.length || doneCommits)) log(`the paused stage's earlier passes left ${doneCommits} commit(s)${carried.length ? ` and claimed items ${carried.join(", ")}` : ""}: this stage's claim keeps them`);
+  // The pause's own head, when the kept checkout still builds on it: the commits the stopped pass made count as this pass's.
+  const keptStart = await keptPassStart((args) => outbox.agentGit(args), kept);
+  if (local && !rebaseMode) pauseNow = async () => pauseRecord({ branch: outbox.expected(), ...(await runGuards()), text: planText, harness: inputs.harness, further: { carried, dropped: droppedNow(), commits: doneCommits, why: lastWhy, passStart } });
   if (rebaseMode && !rebaseConflict) rec = { ok: true, noRun: true, timedOut: false, budgetExceeded: false, error: null, finalText: "", usd: null, tokens: { input: null, output: null, cached: null }, basis: "no harness run: clean rebase", harness: inputs.harness, model: inputs.model };
   // A pass that stopped blocked with nothing done (logic.mjs causelessBlock) gets one more pass (#926, #1031). `firstWhy`:
   // that first pass's reason, which the second's Block quotes when it stops the same way; `firstNote`: its note.md, which
@@ -1208,7 +1217,8 @@ async function main() {
   let firstWhy = null;
   let firstNote = "";
   for (let attempt = 1; attempt <= 2 + granted && !(rebaseMode && !rebaseConflict); attempt += 1) {
-    const startHead = (await outbox.agentGit(["rev-parse", "--verify", "HEAD^{commit}"]).catch(() => null))?.stdout?.trim() || null;
+    const startHead = (attempt === 1 && keptStart) || (await outbox.agentGit(["rev-parse", "--verify", "HEAD^{commit}"]).catch(() => null))?.stdout?.trim() || null;
+    passStart = startHead;
     log(`harness ${inputs.harness}${inputs.model ? ` (${inputs.model})` : ""}, attempt ${attempt}, wall clock ${Math.round(remainingMs(deadlineAt) / 60000)} min, budget ${passCap()}`);
     await progress(`harness ${inputs.harness}${inputs.model ? ` (${inputs.model})` : ""} attempt ${attempt}`, { step: "work", harness: inputs.harness, model: inputs.model || null, attempt, rebase: rebaseMode });
     await io.render();
@@ -1295,6 +1305,7 @@ async function main() {
         firstWhy = null;
         firstNote = "";
         carried = [...new Set([...carried, ...(record.delivers || [])])];
+        dropped = droppedNow();
         doneCommits += Math.max(0, commits || 0);
         const why = sanitize(record.reason || "", { max: 400 });
         lastWhy = why;
@@ -1325,11 +1336,12 @@ async function main() {
   // The plan items the PR delivers include those a pass before a further one claimed (#1047), whatever the last pass's
   // exit record names: the branch still holds their commits. Only those the plan still lists as open: a later pass may
   // have dropped, renamed or split one (ledger.mjs claimFault would refuse the claim). `d` absent stays absent.
+  // An item a plan of an earlier pass dropped stays out even when no plan.json is left to say so (a pause, #1078).
   const claimWith = (d) => {
     if (!carried.length || !Array.isArray(d)) return d;
     const plan = parsePlan(io.files()[PLAN_FILE]);
-    const dropped = new Set((plan.drop || []).map((x) => x.id));
-    const live = plan.items ? carried.filter((id) => plan.items.some((i) => i.id === id && !i.done) && !dropped.has(id)) : carried;
+    const gone = new Set(droppedNow());
+    const live = plan.items ? carried.filter((id) => plan.items.some((i) => i.id === id && !i.done) && !gone.has(id)) : carried.filter((id) => !gone.has(id));
     return [...new Set([...live, ...d])];
   };
 

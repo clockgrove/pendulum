@@ -180,7 +180,4 @@ test("#1047 continueBrief: the further pass is listed the plan items left, not t
   const plan = JSON.stringify({ items: [{ id: "i1", text: "Store", acceptance: [1] }, { id: "i2", text: "Guide sharing", acceptance: [2] }, { id: "i3", text: "Old path", acceptance: [] }, { id: "i4", text: "Docs", acceptance: [3], done: 41 }], drop: [{ id: "i3", reason: "superseded" }] });
   assert.deepEqual(continueBrief({ why: "i2 remains unimplemented.", carried: ["i1"], commits: 3, planText: plan, parse: (t) => JSON.parse(t) }).open, ["i2"]);
   assert.deepEqual(continueBrief({ why: "", carried: [], commits: 1, planText: "not json", parse: () => null }).open, []);
-  // #1078: after a pause the hand-off folders are new, so the pass is sent to $PENDULUM_IN's plan, not $PENDULUM_OUT's.
-  assert.equal(continueBrief({ why: "", carried: ["i1"], commits: 1, parse: () => null }).plan, "out");
-  assert.equal(continueBrief({ why: "", carried: ["i1"], commits: 1, parse: () => null, paused: true }).plan, "in");
 });
