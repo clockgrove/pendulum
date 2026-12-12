@@ -779,9 +779,10 @@ export const FOUND = Object.freeze({ testFailed: "test-failed", notFixed: "not-f
  * Returns {resolved, judged?, open, unjudged, found, verdicts, outcomes}: ids (`judged`, only when there are any: the person's
  * threads settled and left open); `unjudged`, the ones the re-check held (no verdict), each {id, error}; `found`, what the check found on each finding it left open, each {id, kind (FOUND), note}, and
  * on a `test-failed` one `test` ({run, code, output}: the output's tail, failedTail), which the next answer pass reads
- * (session.mjs openFindingsExit, #677); `verdicts`, the check's verdict on each answer it judged (#1120), each {id,
- * verdict (RECHECK_VERDICTS: `fixed` for a named test that failed without the fix and passed with it), reason}, which
- * the answer gate reads (review.mjs answerInput); `outcomes`, how
+ * (session.mjs openFindingsExit, #677); `verdicts`, the check's typed verdict on each answer it judged (#1120), each
+ * {id, verdict (RECHECK_VERDICTS), test?}: `test`, the named test's run when it failed without the fix and passed with
+ * it (verdict `fixed`). No reason rides along: the re-check's text is a model's, written after reading the agent's
+ * replies, and the answer gate that reads these (review.mjs answerInput) judges that agent's work; `outcomes`, how
  * each answered finding ended (#546), each {id, outcome} (logic.mjs FINDING_OUTCOMES), from the branch the check took
  * and whether it ended settled (its evidence posted and its thread resolved, or judged for a person's thread, or a
  * thread already resolved, which gets no evidence post), never from a note. The stage's progress reporter, when it keeps a findings record
@@ -819,7 +820,7 @@ export async function judgeAnswers({ repoFull, prNumber, findings = [], repliesT
   const how = new Map();
   const unjudged = [];
   const found = [];
-  // The verdict on each answer judged (#1120): the named test's, or the reviewer's with its reason.
+  // The typed verdict on each answer judged (#1120): the named test's, or the reviewer's, never its reason.
   const judgedAs = [];
   // Each part of the check's span, for the progress comment's Took (progress-card.mjs): from its start to its line.
   let from = Date.now();
@@ -841,7 +842,7 @@ export async function judgeAnswers({ repoFull, prNumber, findings = [], repliesT
     const r = runTest ? await Promise.resolve(runTest(test, { before: f.raisedOn || since, asks: findingAsks(f) })).catch((e) => ({ unchecked: `the test could not be run (${String(e?.message || e).slice(0, 120)})` })) : { unchecked: "no test can be run where this check runs" };
     const id = String(f.id);
     if (r.fixed) how.set(id, "fixed-test");
-    if (r.fixed) judgedAs.push({ id: f.id, verdict: "fixed", reason: `the test the answer names fails without the fix and passes with it: ${r.run}` });
+    if (r.fixed) judgedAs.push({ id: f.id, verdict: "fixed", test: r.run });
     if (r.fixed) yes.set(id, `the test this answer names fails without the fix and passes with it: \`${r.run}\`, by the repository's validation command \`${test.command}\`, failed on the tree of ${short(r.before)} (where the finding was raised, the test's own files as the head has them) and passed on ${short(r.head)}.`);
     else if (r.failed) found.push({ id: f.id, kind: FOUND.testFailed, note: `test failed: \`${r.run}\` exited ${r.code} on ${short(r.head)}`, test: { run: r.run, code: r.code, output: failedTail(r.output) } });
     else pre.set(id, r.passes ? `not evidence: \`${r.run}\` passes without the fix too, on the tree of ${short(r.before)}` : `not checkable: ${r.unchecked}`);
@@ -898,7 +899,7 @@ export async function judgeAnswers({ repoFull, prNumber, findings = [], repliesT
       const said = v?.verdict ? sanitize(redactSecrets(String(v.reason ?? "").trim()), { max: REASON_MAX }).replace(/\s+/g, " ") : "";
       const reason = !said ? "no reason given." : /[.!?]$/.test(said) ? said : `${said}.`;
       log(`finding check, ${who}: ${findingPlace(it)} (comment ${it.id}): ${v?.verdict ? `${v.verdict}: ${reason}` : `no verdict (${v?.error || "no_answer"}); held, judged again next stage`}`);
-      if (v?.verdict) judgedAs.push({ id: it.id, verdict: v.verdict, reason: said });
+      if (v?.verdict) judgedAs.push({ id: it.id, verdict: v.verdict });
       // Code scanning's alert is settled by a fix only: `answered` or `deferred` leaves it open, as no decision settles it.
       const fixOnly = codeScanning(it) && (v?.verdict === "answered" || v?.verdict === "deferred");
       // A `deferred` verdict takes the finding only to plan items open for later parts (#1092); any other id defers nothing.

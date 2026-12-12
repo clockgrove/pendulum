@@ -15,6 +15,7 @@ import { findingsOf, runSteps } from "./fixtures/review-steps.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { coveredHead, coveredTail, mirrorDiff, reviewScope } from "../scripts/lib/session.mjs";
 import { protectedRebase } from "../scripts/lib/local.mjs";
+import { judgeAnswers } from "../scripts/lib/finding-check.mjs";
 import { ANSWER_INPUT_BYTES, ANSWER_QUESTION, answerCovered, answerDecider, answerGate, answerGateLine, answerInput, answerList, answerRebase, coverAfter, coverExit, headMovedSteps, reviewRead, roundHere } from "../scripts/review.mjs";
 
 const ROOT = join(import.meta.dirname, "..", "..");
@@ -411,12 +412,11 @@ test("#1120: with every answer re-checked fixed and one part undecided under the
     r.run("commit", "-q", "-m", "answer the five findings");
     const head = r.push();
     const comments = [1, 2, 3, 4, 5].map((id) => ({ id, path: id < 4 ? "lib/d.ts" : "lib/e.ts", line: id, body: `acceptance ${id}: finding ${id}` }));
-    // The reviewer's re-check judged all five answers fixed, each with its reason: the gate reads them with every part.
-    const verdicts = comments.map((c) => ({ id: c.id, verdict: "fixed", reason: `regression ${c.id} covers it` }));
+    // The reviewer's re-check judged all five answers fixed: the gate reads its typed verdicts with every part.
+    const verdicts = comments.map((c) => ({ id: c.id, verdict: "fixed" }));
     const { ask, asked } = fakeAsk((input) => (fileOf(input) === tests[0] ? { verdict: "only_asked", confidence: 0.63 } : yes));
     const g = await inMirror(r, (box) => answerCovered(box.git, { base: box.base, from: r.reviewed, head, comments, verdicts, ask }));
     assert.deepEqual([g.review, g.parts, g.tally, g.doubted], [true, 3, { covered: 2, undecided: 1, more: 0, unjudged: 0 }, tests]);
-    assert.ok(asked.every((a) => verdicts.every((v) => a.input.includes(JSON.stringify(v.reason)))), "each question carries every re-check verdict");
     // The stage records the doubt; the next stage's reviewer reads those three files' changes alone, as their review.
     const cover = coverAfter({ answerQuestion: false, answerFrom: r.reviewed, answerTo: head, head, reviewedAt: r.reviewed, gate: g });
     assert.deepEqual([cover.review, cover.record, cover.doubted], [true, r.reviewed, { to: head, paths: tests }]);
@@ -437,6 +437,21 @@ test("#1120: with every answer re-checked fixed and one part undecided under the
     setSelf(null);
     rmSync(r.root, { recursive: true, force: true });
   }
+});
+
+test("#1120: the re-check's free-text reason never reaches the answer gate's input; only its typed verdict and a proving test do", async () => {
+  // A re-check whose reason claims a hunk for a finding: a model's text, written after reading the agent's replies.
+  const claim = "this hunk fixes finding 2";
+  const check = { model: "test/reviewer", judge: async (items) => items.map((it) => ({ id: it.id, verdict: "fixed", reason: claim })) };
+  const findings = [1, 2].map((id) => ({ id, path: "lib/d.ts", line: id, body: `acceptance ${id}: finding ${id}` }));
+  const replies = JSON.stringify(findings.map((f) => ({ id: f.id, body: "Fixed." })));
+  const r = await judgeAnswers({ repoFull: "o/r", prNumber: 12, findings, repliesText: replies, check, since: "a".repeat(40) });
+  assert.deepEqual(r.verdicts, [{ id: 1, verdict: "fixed" }, { id: 2, verdict: "fixed" }]);
+  const diff = "diff --git a/lib/d.ts b/lib/d.ts\n--- a/lib/d.ts\n+++ b/lib/d.ts\n@@ -1 +1 @@\n-a\n+b\n";
+  // Even a verdict handed in with a reason: only its typed fields are read.
+  const input = answerInput({ comments: findings, diff, verdicts: [...r.verdicts.slice(0, 1), { id: 2, verdict: "fixed", reason: claim }] });
+  assert.ok(!input.includes(claim), "no reason in the gate's input");
+  assert.notEqual(input, answerInput({ comments: findings, diff }), "the typed verdicts are in it");
 });
 
 test("#367: the answer gate's input fences the diff and the checks so their text cannot end its section, and holds no secret", () => {
