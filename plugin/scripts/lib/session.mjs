@@ -83,7 +83,7 @@ import { DIFF_FILE, checkFile, prFooter, putFiles, sanitize } from "./handoff.mj
 import { closesWith, exitsOf, ledgerOf, partCap, settle as settleState, writeExit } from "./reconcile.mjs";
 import { CODE_SCANNING, answeredReviewers, namedReviewer, thirdPartyComment, waitOf, writerComment } from "./third-party-review.mjs";
 import { accountWaitOf } from "./account-wait.mjs";
-import { TrialCap, gateSteps, orderIO, orderWaitReason, plannedFiles, readyAt, siblingTrials } from "./overlap.mjs";
+import { TrialCap, gateSteps, orderIO, orderWaitReason, personNoteSteps, plannedFiles, readyAt, siblingTrials } from "./overlap.mjs";
 import { EDITED_REASON, editedSincePlan } from "./objective-trust.mjs";
 import { versionKey } from "./answer-check.mjs";
 import { listFollowUps } from "./finding-check.mjs";
@@ -5625,6 +5625,7 @@ export async function mergeReadyOne(repo, ctx, opts) {
       case "ready":
       case "open-prs":
       case "sibling":
+      case "sibling-note":
       case "overlap":
         return order(s);
       case "queue-conflict":
@@ -5954,6 +5955,8 @@ export function* mergeSteps({ issue, prNumber, queue, strict = undefined, checkN
     if (retry.last?.code === HUNG_CODE) lastHung = removals.find((r) => r.at === retry.last.at)?.hung ?? null;
     if (retry.hold) {
       log(`#${issue}: a person took PR #${prNumber} out of the merge queue at ${logTime(retry.hold.at)} (${retry.hold.code}); it stays out until it is enqueued again, reviewed again, gets a new head or re-enters`);
+      // A wait on a person: recorded on the issue, so the merge order holds no sibling behind it (overlap.mjs personWaiting).
+      yield* personNoteSteps({ issue, pr, reason: `a person took it out of the merge queue at ${logTime(retry.hold.at)}`, log });
       return "held";
     }
     // The queue took it out for a conflict with a PR ahead of it (the PR does not conflict with the default branch, or
@@ -6018,6 +6021,8 @@ export function* mergeSteps({ issue, prNumber, queue, strict = undefined, checkN
   // refusal: a thread the answer pass takes goes to it, any other Blocks naming it (conversationSteps).
   const conversations = { issue, prNumber, base: pr.base?.ref || "main", thirdParty, objectiveLabel, policy: reviewPolicy };
   const held = yield* conversationSteps(conversations, report);
+  // A thread a person started holds the merge: that wait on a person is recorded on the issue (overlap.mjs personWaiting).
+  if (held === "person-threads") yield* personNoteSteps({ issue, pr, reason: report.reason, log });
   if (held) return held;
   // The merge order (overlap.mjs orderSteps, #1101): a sibling's PR ready before this one that still moves and that this
   // head conflicts with holds the merge, and the enqueue, until it merges or stops; where the default branch requires
@@ -6091,6 +6096,7 @@ export function* mergeSteps({ issue, prNumber, queue, strict = undefined, checkN
     // A conversation opened since the read above: named as one, never a bare refusal.
     let late = null;
     if (now?.state === "open") late = yield* conversationSteps(conversations, report);
+    if (late === "person-threads") yield* personNoteSteps({ issue, pr, reason: report.reason, log });
     if (late) return late;
     // That read failing for now leaves the refusal unexplained: its own transient error is thrown, so the review job
     // leaves the PR to the dispatcher's next tick instead of Blocking a PR another pass may have queued.

@@ -28,12 +28,12 @@ import { waitOf, waitState } from "./lib/third-party-review.mjs";
 import { baseWaitState, resumeBaseWait } from "./lib/base-wait.mjs";
 import { applyExit, checkHungMs, hangsOn, hungChecks, objectiveDecisions, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers } from "./lib/session.mjs";
 import { backend } from "./lib/backend.mjs";
-import { announceStarts, objectiveOfPr, orderGate, orderSiblings, prFinder, siblingTrials } from "./lib/overlap.mjs";
+import { announceStarts, notePersonWait, objectiveOfPr, orderGate, orderSiblings, prFinder, siblingTrials } from "./lib/overlap.mjs";
 import { accountPin, routeAccounts, routeTwoLine } from "./lib/accounts.mjs";
 import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
 import { latestDraftEvent, RESUME_OBJECTIVE } from "./lib/activation.mjs";
-import { act } from "./lib/act.mjs";
+import { act, ordered } from "./lib/act.mjs";
 import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, checksWaitOf, checksWaitResume, exitsOf, holderRun, keptGiven, keptStamp, lazyLease, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
 import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, refusedMarker, requeuedIn, restartObjective, stopCause } from "./lib/stop.mjs";
 import { RATE_LIMIT_SPENT, githubOrigin, quotaKey, spentUntil } from "./lib/network.mjs";
@@ -1590,6 +1590,9 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         // A human recovery (re-applying pendulum:objective) starts the count over (session.mjs rebaseMarkers).
         const marks = got?.marks ?? (await rebaseMarkers(repo, { issue: issue.number, pr, objectiveLabel: inputs.objectiveLabel }, opts));
         const { recent, already, since, record, stuck, unread, wait, accountWait, baseWait } = marks;
+        // This PR's trial merges, in the tick's mirror: its own bound (overlap.mjs TrialCap), never shared with the others.
+        let trialScope = null;
+        const trialsOfPr = () => (trialScope ??= trialsOf().scope());
         const reviewing = (pr?.labels || []).some((l) => (typeof l === "string" ? l : l.name) === REVIEW_LABEL);
         // A review stage that ended only waiting for the required checks on its head (#908: a slot is held only by a stage
         // doing work): its PR is left as it is until those checks end, its head moves or the stage's deadline passes
@@ -1664,7 +1667,9 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         if (baseWaiting?.resume) {
           if (dryRun) continue;
           try {
-            const back = await resumeBaseWait({ repo, pr, wait: baseWait, state: baseWaiting, opts, actionsToken: inputs.githubToken || token });
+            // Its update-branch goes through the merge order, as every branch update does (act.mjs ordered).
+            const order = () => ordered(repo, issue.number, { pr: prFact(pr), autoMerge: !!inputs.autoMerge, queue }, { prData: pr, merge: { queue, strict, trials: trialsOfPr, objectiveLabel: inputs.objectiveLabel } }, "merge", opts);
+            const back = await resumeBaseWait({ repo, pr, wait: baseWait, state: baseWaiting, opts, actionsToken: inputs.githubToken || token, ordered: order });
             if (!back.resumed) {
               log(`  #${issue.number}: PR #${open.number}: still waiting: ${back.why}`);
               continue;
@@ -1701,6 +1706,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           }
           if (how === "waiting") {
             log(`  #${issue.number}: PR #${open.number}: its review waits until one account label is left`);
+            // A wait on a person: recorded on the issue, so the merge order holds no sibling behind it.
+            await notePersonWait(repo, { issue, pr, reason: `its review waits: ${routeTwoLine(accountPin(issue.labels).two)}` }, opts, { log });
             continue;
           }
           // Stale: removed, and the PR is handled as any In-review PR below.
@@ -1766,6 +1773,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         const sendHeld = sendBackStep({ decision, unread, twoAccounts: twoAccounts(issue) });
         if (sendHeld === "accounts") {
           log(`  #${issue.number}: PR #${open.number} needs a rebase, but ${routeTwoLine(accountPin(issue.labels).two)}`);
+          if (!dryRun) await notePersonWait(repo, { issue, pr, reason: `its rebase waits: ${routeTwoLine(accountPin(issue.labels).two)}` }, opts, { log });
           continue;
         }
         if (sendHeld === "retry") {
@@ -1773,9 +1781,6 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           continue;
         }
         const n = issue.number;
-        // This PR's trial merges, in the tick's mirror: its own bound (overlap.mjs TrialCap), never shared with the others.
-        let trialScope = null;
-        const trialsOfPr = () => (trialScope ??= trialsOf().scope());
         if (dryRun) {
           // The merge order as the act would read it (act.mjs ordered), with no note written: a held PR is neither
           // updated nor sent back.

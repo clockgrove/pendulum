@@ -6,7 +6,8 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { marker, setSelf } from "../scripts/lib/logic.mjs";
-import { gateSteps, orderNote, orderSteps, overlapMarker, overlapOf, readyAt } from "../scripts/lib/overlap.mjs";
+import { gateSteps, orderNote, orderSteps, overlapMarker, overlapOf, personWaitNote, readyAt } from "../scripts/lib/overlap.mjs";
+import { baseRefresh } from "../scripts/lib/base-wait.mjs";
 import { TrialUnread } from "../scripts/lib/outbox.mjs";
 import { stepsOf } from "./fixtures/steps.mjs";
 import { HEAD, SELF, mergeOf, prOf } from "./fixtures/merge-steps.mjs";
@@ -29,15 +30,17 @@ const SIBLINGS = {
 const CONFLICTS = [[sha("4"), sha("5"), ["src/store.mjs"]], [sha("4"), sha("6"), ["src/store.mjs"]]];
 
 /** Objective n's PR as GitHub's REST list gives it, with `more`. */
-const prFor = (n, more = {}) => ({ number: SIBLINGS[n].pr, state: "open", draft: false, head: { sha: SIBLINGS[n].head, ref: `pendulum/${n}` }, ...more });
+const prFor = (n, more = {}) => ({ number: SIBLINGS[n].pr, state: "open", draft: false, head: { sha: SIBLINGS[n].head, ref: `pendulum/${n}` }, updated_at: "2026-12-12T14:00:00Z", ...more });
 /** Objective n's issue as GitHub has it: open, with its Objective label, and `labels` more. */
 const issueFor = (n, { state = "open", labels = [] } = {}) => ({ number: n, state, labels: ["pendulum:objective", ...labels].map((name) => ({ name })) });
 
 /**
  * The answers to orderSteps' reads: `open` the open PRs (Objective numbers, or `{n, pr}` for a PR as given), `issues`
- * Objectives' issues by number, `ready` ready times by PR number (ISO), `trial` the pairs that conflict, or an Error.
+ * Objectives' issues by number, `ready` ready times by PR number (ISO), `trial` the pairs that conflict, or an Error,
+ * `notes` the overlap notes by Objective (overlapOf; none by default).
  */
-const world = ({ open = [40, 50, 60, 70], issues = {}, ready = {}, trial = CONFLICTS } = {}) => (s) => {
+const world = ({ open = [40, 50, 60, 70], issues = {}, ready = {}, trial = CONFLICTS, notes = {} } = {}) => (s) => {
+  if (s.read === "sibling-note") return notes[s.n] ?? null;
   if (s.read === "open-prs") return open.map((x) => (typeof x === "number" ? { issue: x, pr: prFor(x) } : { issue: x.n, pr: x.pr }));
   if (s.read === "ready") {
     const iso = ready[s.pr] !== undefined ? ready[s.pr] : Object.values(SIBLINGS).find((x) => x.pr === s.pr)?.ready;
@@ -92,7 +95,7 @@ test("#1101: the same order with and without a merge queue: the merge pass holds
   const answers = { "open-prs": [[ahead]], ready: () => T("2025-12-31T00:00:00Z"), sibling: issueFor(40), trial: { conflict: true, files: ["src/store.mjs"] }, overlap: null };
   await asSelf(async () => {
     for (const queue of [true, false]) {
-      const held = await mergeOf({ queue }, answers);
+      const held = await mergeOf({ queue }, { ...answers, "sibling-note": null });
       assert.deepEqual([held.value, held.names.includes("merge"), held.asked.find((s) => s.write === "overlap")?.kind.split("-")[0]], ["order-wait", false, "mergewait"], `queue ${queue}`);
       // The sibling was reviewed after it: PR #12 goes first.
       const first = await mergeOf({ queue }, { ...answers, ready: () => T("2026-01-02T00:00:00Z") });
@@ -158,4 +161,42 @@ test("#1101: the merge pass reads its own ready time from the reviews it already
     assert.deepEqual(r.names.filter((x) => ["open-prs", "ready", "sibling", "trial"].includes(x)), ["open-prs"]);
     assert.equal(r.asked.find((s) => s.write === "merge").sha, HEAD);
   });
+});
+
+/** Objective n's person-wait note (personWaitNote) for its PR as `pr`, read back as overlapOf reads it. */
+const personNote = (n, pr) => {
+  const note = personWaitNote({ issue: n, pr, reason: "a person took it out of the merge queue" });
+  return overlapOf([{ id: 7, user: { login: SELF, type: "Bot" }, body: `${overlapMarker(n, note.kind)}\n${note.text}` }], n);
+};
+
+test("#1101: a sibling whose merge waits on a person holds nothing, by the note Pendulum wrote where it decided that wait; once its PR changes, the note is stale and it holds again", async () => {
+  await asSelf(async () => {
+    const waiting = personNote(40, prFor(40));
+    // A person took 40 out of the queue, or a thread a person started holds its merge, or two account labels hold its
+    // review or rebase: 50 conflicts with it, and does not wait; under turns, the turn passes to the next that moves.
+    assert.equal(await order(50, { notes: { 40: waiting } }), null);
+    assert.deepEqual(holder(await order(70, { notes: { 40: waiting } }, { turns: true })), [50, "turn"]);
+    assert.equal(await order(50, { notes: { 40: waiting } }, { turns: true }), null);
+    // 40's PR changed after the note (a push, a label, a return to the queue): it moves again until its wait is decided again.
+    assert.deepEqual(holder(await order(50, { notes: { 40: waiting }, open: [{ n: 40, pr: prFor(40, { updated_at: "2026-12-12T15:00:00Z" }) }, 50] })), [40, "conflict"]);
+    // Another PR's note, or a merge-order wait, is no wait on a person.
+    assert.deepEqual(holder(await order(50, { notes: { 40: { ...waiting, pr: 99 } } })), [40, "conflict"]);
+  });
+});
+
+test("#1101: a person taking the PR out of the merge queue is recorded on its issue as a wait on a person, at the PR as the merge pass read it", async () => {
+  await asSelf(async () => {
+    const removals = [{ at: "2026-01-02T00:00:00Z", actor: "kirk", person: true, reason: "dequeued" }];
+    const r = await mergeOf({ queue: true }, { removals: [removals], epoch: null, commit: { commit: { committer: { date: "2026-01-01T00:00:00Z" } } } });
+    assert.equal(r.value, "held");
+    assert.equal(r.asked.at(-1).kind, `personwait-2-${T("2026-01-01T00:00:00Z") / 1000}-12`);
+  });
+});
+
+test("#1101: a base wait's resume asks the merge order before GitHub's update-branch: under turns, a PR whose turn it is not is not updated, and its failed jobs rerun instead", async () => {
+  const wait = { sha: sha("b"), branch: "main" };
+  const moved = { resume: "green", tip: sha("c") };
+  const hold = await order(70, {}, { turns: true });
+  assert.deepEqual([baseRefresh({ state: moved, wait, held: hold }), baseRefresh({ state: moved, wait, held: await order(40, {}, { turns: true }) })], ["held", "update"]);
+  assert.equal(baseRefresh({ state: { resume: "green", tip: sha("b") }, wait, held: null }), "rerun", "the default branch did not move: nothing to update");
 });

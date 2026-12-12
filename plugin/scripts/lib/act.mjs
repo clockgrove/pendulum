@@ -214,8 +214,9 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
  * branch requires up-to-date branches with no merge queue, any sibling ahead: its turn) or a send-back's rebase ("rebase":
  * only a sibling ahead that conflicts), on every route by the steps the merge pass takes (overlap.mjs orderGate), when
  * Pendulum merges (`facts.autoMerge`). Null: nothing holds it. Else what act answers: a wait naming the hold, or a retry when a read failed (the next pass decides).
+ * Every update-branch Pendulum makes asks it first: act's own, and a base wait's resume (base-wait.mjs resumeBaseWait).
  */
-async function ordered(repo, issue, facts, ctx, kind, opts) {
+export async function ordered(repo, issue, facts, ctx, kind, opts) {
   const head = ctx.prData?.head?.sha ?? facts.pr.head ?? null;
   // Without auto_merge a person merges, in the order they choose: nothing Pendulum does waits on a sibling's merge.
   if (!head || !facts.autoMerge) return null;

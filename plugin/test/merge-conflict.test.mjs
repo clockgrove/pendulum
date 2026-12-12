@@ -392,17 +392,19 @@ test("#752: a writer's thread whose answer was judged fixed holds the merge as a
     const report = {};
     const wait = await threadPass([owner], null, {}, { report });
     assert.deepEqual([wait.value, mergeBlockReason("person-threads", report)], ["person-threads", null]);
-    assert.deepEqual([wait.names.slice(-2), wait.names.includes("rule")], [["comments", "progress"], false], "no merge, label or Block; the wait said on the issue");
+    assert.deepEqual([wait.names.slice(-4), wait.names.includes("rule")], [["comments", "progress", "comments", "overlap"], false], "no merge, label or Block; the wait said on the issue");
+    // #1101: and recorded as a wait on a person, at the PR as this pass read it, so the merge order holds no sibling behind it.
+    assert.equal(wait.asked.at(-1).kind, `personwait-2-${Date.parse("2026-01-01T00:00:00Z") / 1000}-12`);
     assert.match(report.reason, /^the merge waits for 1 review thread\(s\) a person started: kirk on apps\/runtime\/test\/journal-parity\.ts:40 \(Pendulum's answer judged settled\)\./);
-    const said = wait.asked.at(-1);
+    const said = wait.asked.find((s) => s.write === "progress");
     assert.deepEqual([said.runId, said.line], [personWaitKey(2, [{ rootId: 4777203589 }]).runId, report.reason]);
     // Said already (Pendulum's progress comment with that key): not again. A writer's pasted one is not Pendulum's.
     const key = personWaitKey(2, [{ rootId: 4777203589 }]).key;
     assert.equal(key, marker(2, "progress", "merge:threads-4777203589"));
     const again = await threadPass([owner], null, { comments: [[own(`${key}\nsaid`)]] });
-    assert.deepEqual([again.value, again.names.at(-1)], ["person-threads", "comments"]);
+    assert.deepEqual([again.value, again.names.slice(-3)], ["person-threads", ["comments", "comments", "overlap"]]);
     const pasted = await threadPass([owner], null, { comments: [[{ ...own(`${key}\nsaid`), user: { login: "dana", type: "User" } }]] });
-    assert.equal(pasted.names.at(-1), "progress");
+    assert.equal(pasted.names.at(-3), "progress");
     // The issue unreadable: the wait holds, unsaid.
     assert.equal((await threadPass([owner], null, { comments: refusal(502) })).value, "person-threads");
     // Under a rule too: its answer judged settled, no answer round takes it again; only a person resolves it.

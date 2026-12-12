@@ -125,6 +125,13 @@ export async function baseWaitState({ repo, pr, wait, opts, reads = new Map() })
 }
 
 /**
+ * How a base wait's resume refreshes the PR's red (pure): "update" (GitHub's update-branch: the default branch moved
+ * since the wait, `state.tip` is not `wait.sha`, and the merge order holds nothing, `held` null), "held" (it moved, but
+ * the merge order holds the update: its jobs are rerun instead) or "rerun" (it did not move).
+ */
+export const baseRefresh = ({ state, wait, held = null }) => (state.tip === wait.sha ? "rerun" : held ? "held" : "update");
+
+/**
  * The dispatcher's resume of a base wait (baseWaitState `resume`): for `green`, the PR's red refreshed first, as the red
  * check runs on the PR's head are still the old ones: GitHub's update-branch when the default branch moved since the wait
  * (`tip` is not the sha the jobs failed on; a new head, new checks), else, or when GitHub refuses it, the failed jobs of
@@ -133,11 +140,15 @@ export async function baseWaitState({ repo, pr, wait, opts, reads = new Map() })
  * the branch not updated: the stale reds would be read again, so the label stays off, the record stays and the result is
  * {resumed: false, why} (a person, or a later tick, takes it). Otherwise the review label goes back on, the record is
  * removed and the result is {resumed: true}. Throws when the label cannot be put back (the next tick tries again).
+ * The update goes through the merge order first (`ordered`: act.mjs ordered, null when nothing holds it): a PR it holds
+ * (a sibling ahead conflicts, or it is not its turn) is not updated, and its failed jobs are rerun instead (baseRefresh).
  */
-export async function resumeBaseWait({ repo, pr, wait, state, opts, actionsToken = opts.token }) {
+export async function resumeBaseWait({ repo, pr, wait, state, opts, actionsToken = opts.token, ordered = async () => null }) {
   if (state.resume === "green") {
     let refreshed = "";
-    if (state.tip !== wait.sha) {
+    const how = baseRefresh({ state, wait, held: state.tip !== wait.sha ? await ordered() : null });
+    if (how === "held") log(`PR #${pr.number}: the merge order holds its update-branch; rerunning its failed jobs instead`);
+    if (how === "update") {
       refreshed = await updatePrBranch(repo, pr.number, opts).then(
         () => `PR #${pr.number} updated with ${wait.branch}`,
         (e) => (log(`PR #${pr.number}: update-branch refused (${e?.status || "error"}); rerunning its failed jobs instead`), ""),

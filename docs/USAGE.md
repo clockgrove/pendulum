@@ -236,14 +236,14 @@ An Objective's known files are its open PR's changed files and its plan's `Files
 
 ### The merge order
 
-With `auto_merge`, Pendulum's PRs merge in the order of their first review by Pendulum, queue or not. A PR waits only for a sibling ahead that still moves: a stage runs on it, or it waits to merge.
+With `auto_merge`, Pendulum's PRs merge in the order of their first review by Pendulum. A PR waits only for a sibling ahead that moves: a stage runs on it, or Pendulum merges it with nothing waiting on a person.
 
-- **A conflict:** a PR that conflicts with a sibling ahead waits to merge, and to rebase. Once the sibling merges, it rebases once.
-- **Turns:** if the default branch requires up-to-date branches and has no merge queue, Pendulum's PRs merge one at a time. The one whose turn it is gets update-branch whenever it falls behind, and keeps its turn.
-- **A wait ends** when the sibling merges, Blocks, asks a Question, goes to Draft or closes; never on a timer.
+- **A conflict:** a PR conflicting with a sibling ahead waits to merge and to rebase, then rebases once.
+- **Turns:** if the default branch requires up-to-date branches and has no merge queue, Pendulum's PRs merge one at a time; the turn-holder gets update-branch whenever it falls behind.
+- **A wait ends** when the sibling merges, Blocks, asks a Question, goes to Draft or closes, or waits on a person: taken out of the queue, a thread a person started, or two account labels. Never on a timer.
 - **A PR that conflicts with no sibling** waits for none, except its turn. PRs Pendulum did not open are outside the order.
 
-The waiting issue names the sibling and its PR; `pendulum status` shows the wait. Each rebase's progress comment gives its cost and the rebase total. When two fresh Objectives share an area, add an issue dependency between them, or set `max_concurrent: 1`.
+The waiting issue names the sibling; `pendulum status` shows the wait. Each rebase's progress comment gives its cost. For two fresh Objectives sharing an area, add an issue dependency, or set `max_concurrent: 1`.
 
 ## One repository per Objective
 
