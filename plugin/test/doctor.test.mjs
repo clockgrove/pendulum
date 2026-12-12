@@ -1,11 +1,15 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { credentialChecks, dependenciesVerdict, doctorArgs, expressionShape, jobTokenCheck, linuxRunner, nodeCheck, ownedTickCheck, reviewGuardCheck, srtCheck, srtVersion, workflowJobDiffs, workflowText } from "../scripts/doctor.mjs";
 import { parseYaml } from "../scripts/lib/yaml.mjs";
+import { POINTER_HEAD, defaultFetch, lfsVersion } from "../scripts/lib/lfs.mjs";
+import { LFS_FETCH_WARN_BYTES, lfsFetchCheck } from "../scripts/doctor.mjs";
 import { log, logTo } from "../scripts/lib/inputs.mjs";
 import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
 
@@ -242,4 +246,45 @@ test("#970: the issue dependencies row FAILs on a refused blocked_by read, unava
   assert.equal(dependenciesVerdict({ error: { status: 403, rateLimited: true } }).status, "WARN", "a rate limit is no refusal");
   assert.equal(dependenciesVerdict({ error: { status: 502 } }).status, "WARN");
   assert.equal(dependenciesVerdict({ none: true }).status, "WARN");
+});
+
+test("#1074 doctor: the default Git LFS fetch is sized from the tree, as the commit's .lfsconfig declares it", async (t) => {
+  if (!(await lfsVersion())) return t.skip("git-lfs is not installed");
+  const root = mkdtempSync(join(tmpdir(), "doctor-lfs-"));
+  const git = (...a) => execFileSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.hooksPath=/dev/null", ...a], { encoding: "utf8" }).trim();
+  const pointer = (name, size) => `${POINTER_HEAD}\noid sha256:${createHash("sha256").update(name).digest("hex")}\nsize ${size}\n`;
+  const put = (path, text) => {
+    mkdirSync(join(root, path, ".."), { recursive: true });
+    writeFileSync(join(root, path), text);
+  };
+  git("init", "-q", "-b", "main");
+  put("bench/a.bin", pointer("a", 3000));
+  put("art/b.bin", pointer("b", 2000));
+  // The same object at a second path: two files, downloaded once.
+  put("art/copy.bin", pointer("b", 2000));
+  put("notes.txt", "plain\n");
+  git("add", "-A");
+  git("commit", "-q", "-m", "media");
+  const whole = { files: 3, bytes: 5000 };
+  assert.deepEqual(await defaultFetch(root, "HEAD"), { ...whole, include: "", exclude: "", all: whole });
+  // A declaration in the working tree alone is not the commit's.
+  put(".lfsconfig", "[lfs]\n\tfetchexclude = bench/**\n");
+  assert.deepEqual(await defaultFetch(root, "HEAD"), { ...whole, include: "", exclude: "", all: whole });
+  git("add", "-A");
+  git("commit", "-q", "-m", "declare");
+  assert.deepEqual(await defaultFetch(root, "HEAD"), { files: 2, bytes: 2000, include: "", exclude: "bench/**", all: whole });
+  assert.deepEqual(await defaultFetch(root, "HEAD~1"), { ...whole, include: "", exclude: "", all: whole }, "read at the commit asked for");
+  put(".lfsconfig", "[lfs]\n\tfetchinclude = bench/**\n");
+  git("commit", "-q", "-am", "include only");
+  assert.deepEqual(await defaultFetch(root, "HEAD"), { files: 1, bytes: 3000, include: "bench/**", exclude: "", all: whole });
+});
+
+test("#1074 doctor: the git lfs fetch row warns past the threshold, by what the declaration keeps", () => {
+  const all = { files: 9, bytes: 5 * LFS_FETCH_WARN_BYTES };
+  const status = (f) => lfsFetchCheck(f).status;
+  assert.equal(status({ ...all, include: "", exclude: "", all }), "WARN");
+  assert.equal(status({ files: 2, bytes: LFS_FETCH_WARN_BYTES, include: "", exclude: "bench/**", all }), "PASS");
+  assert.equal(status({ files: 3, bytes: LFS_FETCH_WARN_BYTES + 1, include: "", exclude: "bench/**", all }), "WARN");
+  assert.equal(status(null), "WARN", "git-lfs could not list the files");
+  assert.ok(lfsFetchCheck({ ...all, include: "", exclude: "", all }).fix, "a warning names its fix");
 });

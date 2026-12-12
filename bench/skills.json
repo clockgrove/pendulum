@@ -19,9 +19,9 @@
       }
     },
     "pendulum-doctor": {
-      "sha256": "88dc0510a8db1ad666f09b4ef997b77861da851e141e56e7d103c8bbe9cfdb99",
+      "sha256": "3f154d83039f02eed1325039daff8454826aab1a7a34dca50f7262e55357f3ff",
       "lines": 43,
-      "words": 696,
+      "words": 699,
       "files": {
         "reference.md": {
           "sha256": "ee53047df33432d22566da1279d666b28796fbb06b46a843d8b64bbd40a368eb",

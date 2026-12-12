@@ -26,6 +26,44 @@ export async function lfsVersion(env = process.env) {
   return r.code === 0 ? String(r.stdout).trim().split("\n")[0] : null;
 }
 
+/**
+ * The Git LFS files a default fetch of `rev` brings (#1074): the pointers in its tree that the `.lfsconfig` at that
+ * commit includes (`lfs.fetchinclude`, `lfs.fetchexclude`; neither set: all of them). Read from the tree alone, with
+ * nothing downloaded: the declaration by git (`git config --blob`, so a working tree's own copy never counts), the
+ * paths and sizes by git-lfs with its own matcher (`git lfs ls-files --json --include --exclude`, git-lfs 3.2 or later;
+ * it applies no fetch setting by itself). {files, bytes, include, exclude, all: {files, bytes}}: `files` paths, `bytes`
+ * over distinct objects (a fetch downloads each once), `all` the tree's whole set (the same numbers when nothing is
+ * declared). null when git-lfs could not list them.
+ */
+export async function defaultFetch(checkout, rev = "HEAD", { env = process.env } = {}) {
+  const git = (args) => exec("git", ["-C", checkout, ...args], { env, maxBytes: 256 * 1024 * 1024 }).catch(() => ({ code: 1, stdout: "" }));
+  const declared = async (key) => {
+    const r = await git(["config", "--blob", `${rev}:.lfsconfig`, "--get", key]);
+    return r.code === 0 ? String(r.stdout).trim() : "";
+  };
+  const listed = async (filters) => {
+    const r = await git(["lfs", "ls-files", "--json", ...filters, rev]);
+    if (r.code !== 0 || r.truncated) return null;
+    let files;
+    try {
+      files = JSON.parse(r.stdout).files || [];
+    } catch {
+      return null;
+    }
+    const sizes = new Map();
+    for (const f of files) sizes.set(f.oid, Number(f.size) || 0);
+    let bytes = 0;
+    for (const n of sizes.values()) bytes += n;
+    return { files: files.length, bytes };
+  };
+  const [include, exclude] = [await declared("lfs.fetchinclude"), await declared("lfs.fetchexclude")];
+  const all = await listed([]);
+  if (!all) return null;
+  if (!include && !exclude) return { ...all, include, exclude, all };
+  const kept = await listed([...(include ? [`--include=${include}`] : []), ...(exclude ? [`--exclude=${exclude}`] : [])]);
+  return kept ? { ...kept, include, exclude, all } : null;
+}
+
 /** The LFS endpoint git-lfs derives from a remote URL (GitHub's: <repo>.git/info/lfs). */
 export function lfsEndpoint(remoteUrl) {
   const u = String(remoteUrl || "").trim().replace(/\/+$/, "");

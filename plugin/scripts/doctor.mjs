@@ -30,7 +30,7 @@ import { RELAYED_LABEL, RELAYED_NAMES } from "./lib/gateway-relay.mjs";
 import { crossOs, workflowProblem } from "./lib/cross-os.mjs";
 import { unrelayedGatewayKeys } from "./lib/worker-relay.mjs";
 import { backend } from "./lib/backend.mjs";
-import { lfsVersion, usesLfs } from "./lib/lfs.mjs";
+import { defaultFetch, lfsVersion, usesLfs } from "./lib/lfs.mjs";
 import { ROUTE_CREDENTIAL_INPUTS, ROUTE_SECRETS, accountEnv, accountSecretText, accountToken, chatgptLogin, defaultAccount, jobLevelCredentials, loadAccounts, routeAccounts, routeAccountsText, routeAutoSetting, routeCredentialEnv, routeCredentialSecrets, routeInputs, routeSecretSuffix, routeStageAccount, sandboxRoots } from "./lib/accounts.mjs";
 import { LOCAL_DOMAINS, PREVIOUS_NAME, SRT_FIX, SRT_FLOOR, TOKEN_LINK_FIX, pendulumKeyDir, previousKeyDirProblem, cloneRepo, codexLocalConfig, tokenLinkDetail, codexWrapper, credentialPaths, committedWorkflowEnv, droppedDomains, gitGuardScript, harnessInstall, harnessLogins, harnessOuterSettings, localBaseEnv, localToken, loginsExposedBy, ownLogin, ownLoginProblems, outerProbe, sandboxDroppedHosts, readWorkflowEnv, srtAtFloor, srtVersion, stageTemp, stageTmpBase, workflowEnv } from "./lib/local.mjs";
 import { parseYaml, workflowEvents, writeGrants } from "./lib/yaml.mjs";
@@ -1940,8 +1940,37 @@ export async function repositoryChecks({ inputs, checkout, env = process.env, ru
   if (await usesLfs(checkout)) {
     const v = await lfsVersion(env);
     out.push(v ? PASS("git lfs", v) : FAIL("git lfs", ".gitattributes uses Git LFS and git-lfs is not installed", "install git-lfs on the runner or machine (apt-get install git-lfs; GitHub-hosted runners ship it)"));
+    // What a default fetch of the default branch brings (lfsFetchCheck), read from its tree with nothing downloaded.
+    if (v) {
+      const gitEnv = scrubbedEnv(env);
+      const at = await exec("git", ["-C", checkout, "rev-parse", "-q", "--verify", "refs/remotes/origin/HEAD^{commit}"], { env: gitEnv }).catch(() => ({ code: 1 }));
+      out.push(lfsFetchCheck(await defaultFetch(checkout, at.code === 0 ? String(at.stdout).trim() : "HEAD", { env: gitEnv })));
+    }
   }
   return out;
+}
+
+/**
+ * The size past which the default Git LFS fetch is a WARN: about a minute of download at 25 Mbit/s, where a stage's
+ * start is visibly slow, and every stage on a machine that keeps nothing pays it again.
+ */
+export const LFS_FETCH_WARN_BYTES = 200e6;
+
+const count = (n) => n.toLocaleString("en-US");
+const megabytes = (bytes) => (bytes < 5e5 ? "under 1 MB" : `${count(Math.round(bytes / 1e6))} MB`);
+
+/**
+ * The `git lfs fetch` row (#1074), from lfs.mjs defaultFetch (null: git-lfs could not list the files): the files and
+ * megabytes a default Git LFS fetch of the default branch's commit brings, as its `.lfsconfig` declares it, beside
+ * what the declaration leaves out. Over LFS_FETCH_WARN_BYTES it is a WARN naming the declaration as the fix.
+ */
+export function lfsFetchCheck(fetch) {
+  if (!fetch) return WARN("git lfs fetch", "the size of the default Git LFS fetch could not be read (git lfs ls-files --json)", "update git-lfs to 3.2 or later");
+  const size = `${count(fetch.files)} file(s), ${megabytes(fetch.bytes)}`;
+  const out = fetch.all.files - fetch.files;
+  const left = fetch.include || fetch.exclude ? `; .lfsconfig leaves out ${count(out)} file(s), ${megabytes(fetch.all.bytes - fetch.bytes)}` : "";
+  if (fetch.bytes <= LFS_FETCH_WARN_BYTES) return PASS("git lfs fetch", `the default fetch brings ${size}${left}`);
+  return WARN("git lfs fetch", `the default fetch brings ${size}, downloaded before a stage starts${left}`, "declare what a default fetch brings in .lfsconfig on the default branch: lfs.fetchexclude names the folders few tasks read, which then stay pointer files");
 }
 
 /**
