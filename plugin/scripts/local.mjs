@@ -62,9 +62,9 @@ import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
 import { LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, previousKeyDirProblem, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, workflowEnv, writeBwrapTun, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
 import { JOB_TOKEN_LOGIN, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, parseReview, unprovenBlocked, planAskedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp } from "./lib/logic.mjs";
-import { HANDOVER_GONE, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
+import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, planExit, planIn, planRefusal } from "./lib/ledger.mjs";
-import { applyExit, latestCommit, deadline as stageDeadline, remainingMs, noticePost, servedSilent, reviewerSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
+import { applyExit, validateHandover, latestCommit, deadline as stageDeadline, remainingMs, noticePost, servedSilent, reviewerSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
 import { checkHandover, handoverBuild, handoverLay, openOutbox, scratchHistory } from "./lib/outbox.mjs";
 import { HANDOVER_LABEL, HANDOVER_RISK, handoverBranch, handoverMarker, handoverOf, shellQuote } from "./lib/handover.mjs";
 import { handoverOrder } from "./lib/owed.mjs";
@@ -5580,9 +5580,29 @@ async function deliver(issue, flags) {
     outbox.author = commitAuthor(await gitIdentity(null, opts.token));
     if (!(await outbox.push())) throw new Error(`nothing was delivered: ${outbox.error}`);
     const protectedList = protectedPaths(inputs.protectedAdditions);
-    const checker = handoverChecker(() => sessionHandover(dir, issue, { protectedList, scratch: tmp.pendulum }), outbox);
-    handover = await checker.now();
+    const read = () => sessionHandover(dir, issue, { protectedList, scratch: tmp.pendulum });
+    const checker = handoverChecker(read, outbox, () => null, async () => {
+      const t = await read();
+      return typeof t === "string" && t ? t : null;
+    });
+    // A new hand-over goes out only once validated with its change applied, as on every route (#1105): the
+    // repository's validation commands on a copy of this clone with it laid over. A red of its own is the session's to
+    // fix, as a plan fault is: nothing else is delivered.
+    handover = await checker.now({ hold: true });
     if (checker.refused()) throw new Error(`the branch is pushed, nothing else was delivered: ${checker.refused()}; fix it and run deliver again`);
+    const h = checker.held() ? await checker.toValidate() : null;
+    if (h) {
+      const commands = inputs.validationRun;
+      if (!commands.length) checker.record(h.text, { skipped: "the repository declares no validation commands" }, h.patch);
+      else {
+        log(`#${issue}: validating the hand-over (${h.files.join(", ")}) with ${commands.length} command(s), in a copy of this clone`);
+        const v = await validateHandover(dir, commands, h, checker, { env: process.env, timeoutMs: remainingMs(stageDeadline(Date.now(), inputs.timeoutMinutes)) });
+        if (v.problem) throw new Error(`the branch is pushed, nothing else was delivered: the hand-over could not be validated with it applied: ${v.problem}; run deliver again`);
+        if (v.red) throw new Error(`the branch is pushed, nothing else was delivered: with the hand-over applied, ${v.red.failures.map((f) => `\`${f.plain}\``).join(", ")} failed, though not without it; fix the hand-over under ${sessionHandoverDir(dir)} and run deliver again`);
+      }
+      handover = await checker.now({ hold: true });
+    }
+    if (checker.held()) throw new Error(`the branch is pushed, nothing else was delivered: ${HANDOVER_HELD}; run deliver again`);
     ahead = (await outbox.delta()).count;
   } finally {
     dropOwned(tmp.pendulum);

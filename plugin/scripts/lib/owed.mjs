@@ -64,18 +64,19 @@ export function handoverOrder(pulls, n, at = null) {
  * `pulls` (the PRs from `pendulum/<n>`), `handoverPulls` (those from `pendulum-handover/<n>`) and `standing`
  * (outbox.mjs handoverStanding's answer on the default branch's head, or {kind: "unknown", why}). Null when nothing is
  * owed: a hand-over PR merged after the hand-over's last write, or the head holds every change (`applied`). Otherwise
- * {number, title, url, state, files, comment, command, pr (the PR carrying it), waitsFor (that PR while unmerged: the
+ * {number, title, url, state, posted (Pendulum's comment carries the patch), files, comment, command, pr (the PR carrying it), waitsFor (that PR while unmerged: the
  * hand-over applies after it), since (its merge, or the comment's last write when the hand-over is the whole change;
  * null while it waits), standing}.
  */
 export function owedOf({ issue, comment, pulls = [], handoverPulls = [], standing = null }) {
   const n = issue.number;
   const base = { number: n, title: issue.title ?? "", url: issue.html_url ?? null, state: issue.state ?? null, command: `pendulum handover ${n}` };
-  if (!comment?.patch) return { ...base, files: [], comment: comment?.url ?? null, pr: null, waitsFor: null, since: null, standing: standing ?? { kind: "unknown", why: comment ? "Pendulum's hand-over comment carries no patch" : "no hand-over comment of Pendulum's own on the issue" } };
+  if (!comment?.patch) return { ...base, posted: false, files: [], comment: comment?.url ?? null, pr: null, waitsFor: null, since: null, standing: standing ?? { kind: "unknown", why: comment ? "Pendulum's hand-over comment carries no patch" : "no hand-over comment of Pendulum's own on the issue" } };
   if (appliedBy(handoverPulls, comment.at) || standing?.kind === "applied") return null;
   const carrier = carrierOf(pulls, n, comment.at);
   return {
     ...base,
+    posted: true,
     files: patchFiles(comment.patch),
     comment: comment.url,
     pr: carrier?.number ?? null,
@@ -126,7 +127,9 @@ export function standingObjects(data, q) {
   const r = data?.repository ?? {};
   const listing = new Map(q.dirs.map((d, j) => [d, r[`d${j}`]?.entries ?? []]));
   // A directory on a file's way that the head has as something else (a file, a submodule): nothing can be laid there.
-  const noTree = new Set(q.dirs.filter((d, j) => r[`d${j}`] && r[`d${j}`].__typename !== "Tree"));
+  // GitHub reads a submodule's path, and any path under it, as nothing; only its parent's listing names it (a commit).
+  const listed = (p) => listing.get(parentOf(p))?.find((x) => x.name === posix.basename(p))?.type ?? null;
+  const noTree = new Set(q.dirs.filter((d, j) => (r[`d${j}`] && r[`d${j}`].__typename !== "Tree") || (d && listed(d) && listed(d) !== "tree")));
   const out = { entries: [], blobs: {}, blocked: [], why: null };
   const take = (o) => {
     if (!o?.oid) return;
@@ -136,7 +139,7 @@ export function standingObjects(data, q) {
   };
   q.pre.forEach((p, i) => {
     const o = r[`f${i}`];
-    if (ancestorsOf(p.path).some((d) => noTree.has(d))) return void out.blocked.push(p.path);
+    if (ancestorsOf(p.path).some((d) => noTree.has(d)) || (listed(p.path) && listed(p.path) !== "blob")) return void out.blocked.push(p.path);
     if (!o) return;
     if (o.__typename !== "Blob") return void out.blocked.push(p.path);
     const e = listing.get(parentOf(p.path)).find((x) => x.name === posix.basename(p.path));

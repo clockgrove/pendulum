@@ -1941,30 +1941,18 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     });
     if (!h) return null;
     if (!commands.length) {
-      handoverLeg.record(h.text, { skipped: "the repository's validation is its required checks alone, which never run on a hand-over: Pendulum never pushes one" }, h.patch);
+      // No command to run it on: the repository's validation is its required checks (never run on a hand-over, which
+      // Pendulum never pushes), its regeneration check (which reads the branch's own generated files), or both.
+      const why = byChecks ? "the repository's validation is its required checks alone, which never run on a hand-over: Pendulum never pushes one" : "the repository declares no validation commands; its regeneration check reads only the branch's generated files";
+      handoverLeg.record(h.text, { skipped: why }, h.patch);
       return null;
     }
     const said = `${label} pass ${passes}: ${commands.length} command(s) with the hand-over applied (${h.files.join(", ")}), in a copy of the checkout`;
     log(said);
     if (onPhase) await onPhase(said, { step: "commands", commands: commands.length });
-    const r = await runHandoverLeg(checkout, commands, h, { env, timeoutMs: Math.max(1000, remainingMs(deadlineAt)), keepDir: usageDir });
+    const r = await validateHandover(checkout, commands, h, handoverLeg, { env, timeoutMs: Math.max(1000, remainingMs(deadlineAt)), keepDir: usageDir, plainPassed, label: `${label} pass ${passes}` });
     if (r.problem) return { green: false, stuck: { reason: `the hand-over could not be validated with it applied: ${r.problem}`, cause: "pendulum", step: "commands" }, command: "hand-over validation", sha: null };
-    if (r.green) {
-      handoverLeg.record(h.text, { head: r.base, passed: commands }, h.patch);
-      return null;
-    }
-    let failures = r.failures;
-    if (!plainPassed) {
-      const plain = await runValidation(checkout, failures.map((f) => f.plain), { timeoutMs: Math.max(1000, remainingMs(deadlineAt)), env, keepDir: usageDir });
-      const redThere = new Set(plain.failures.map((f) => f.command));
-      failures = failures.filter((f) => !redThere.has(f.plain));
-      if (!failures.length) {
-        log(`${label} pass ${passes}: ${[...redThere].join("; ")} fail(s) on the checkout without the hand-over too: the branch's own red, not the hand-over's`);
-        handoverLeg.record(h.text, { skipped: `${[...redThere].map((c) => `\`${c}\``).join(", ")} failed on the branch without it too, so they say nothing of it` }, h.patch);
-        return null;
-      }
-    }
-    return { green: false, results: r.results, failed: failures[0], failures, head: r.base, handover: true };
+    return r.red ?? null;
   };
   const validate = async () => {
     // The CI wait's step (progress-card.mjs): its end and its outcome are set on it as the wait returns.
@@ -2517,6 +2505,33 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     if (returnAfterFix && (await moved(v.sha))) return { green: false, fixed: true, passes, lastOutput: "", command: failed.command, usage, handed };
   }
   return { green: false, passes, lastOutput: leadDetail(lastLead, last?.failed?.output || "", last?.failed?.lines), command: last?.failed?.command, usage, ...(stalled ? { stalled, stalledCause } : {}), ...(last?.refusal ? { triageRefused: refusedRerunText(last.refusal) } : {}), ...(freshHeads.size ? { freshPass: [...freshHeads.keys()].at(-1) } : {}) };
+}
+
+/**
+ * One run of hand-over `h`'s validation (handoff.mjs handoverChecker `toValidate`) with `commands` (checkout.mjs
+ * runHandoverLeg), its outcome recorded on `leg` (`record`): {} when it passed, or its red is the branch's own (the
+ * same commands red on `checkout` without it; run there unless `plainPassed` says they passed there already); {red}
+ * (runValidation's shape, `handover: true`) for a red of its own; {problem} when no command could run.
+ */
+export async function validateHandover(checkout, commands, h, leg, { env, timeoutMs, keepDir = null, plainPassed = false, label = "hand-over validation" }) {
+  const r = await runHandoverLeg(checkout, commands, h, { env, timeoutMs, keepDir });
+  if (r.problem) return { problem: r.problem };
+  if (r.green) {
+    leg.record(h.text, { head: r.base, passed: commands }, h.patch);
+    return {};
+  }
+  let failures = r.failures;
+  if (!plainPassed) {
+    const plain = await runValidation(checkout, failures.map((f) => f.plain), { timeoutMs, env, keepDir });
+    const redThere = new Set(plain.failures.map((f) => f.command));
+    failures = failures.filter((f) => !redThere.has(f.plain));
+    if (!failures.length) {
+      log(`${label}: ${[...redThere].join("; ")} fail(s) on the checkout without the hand-over too: the branch's own red, not the hand-over's`);
+      leg.record(h.text, { skipped: `${[...redThere].map((c) => `\`${c}\``).join(", ")} failed on the branch without it too, so they say nothing of it` }, h.patch);
+      return {};
+    }
+  }
+  return { red: { green: false, results: r.results, failed: failures[0], failures, head: r.base, handover: true } };
 }
 
 /** HANDOVER_RED when the whole change is the hand-over (no commit, no PR): it is fixed there alone. */

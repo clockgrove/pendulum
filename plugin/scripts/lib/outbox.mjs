@@ -3019,7 +3019,8 @@ async function sectionOutcome(scratch, x, { treeId, against }) {
     if (written.code !== 0) return { problem: `could not be checked: git could not write ${f}` };
     blob = written.stdout.trim();
   }
-  return { set: `${mode} ${blob}` };
+  // A result `tree` has already (the change landed, and the file changed again elsewhere since) is no change to make.
+  return `${mode} ${blob}` === T ? { landed: true } : { set: `${mode} ${blob}` };
 }
 
 /**

@@ -154,11 +154,11 @@ export function closedAs(prs) {
 }
 
 /**
- * The line a hand-over owed (owed.mjs owedOf: `o`) tells, at event `e`; null when it is not owed or still waits for its
- * Objective's PR to merge (told then, at the merge).
+ * The line a hand-over owed (owed.mjs owedOf: `o`) tells, at event `e`; null when it is not owed, Pendulum's comment
+ * carries no patch yet (`posted` false), or it still waits for its Objective's PR to merge (told then, at the merge).
  */
 export function handoverLine(o, e) {
-  if (!o || o.waitsFor) return null;
+  if (!o || !o.posted || o.waitsFor) return null;
   const s = o.standing ?? { kind: "unknown" };
   return { event: "handover", issue: o.number, title: e.issue.title, url: e.issue.html_url, at: e.created_at, pr: o.pr, files: o.files, command: o.command, since: o.since, comment: o.comment, standing: s.kind, ...(s.kind === "stale" ? { conflicts: s.conflicts } : {}), ...(s.kind === "unknown" ? { why: s.why ?? null } : {}) };
 }

@@ -1277,6 +1277,12 @@ export function handoverChecker(read, outbox, keeper = () => null, built = async
 
 /** A stage whose validation passed with a hand-over it never validated (handoverChecker `held`): it never went out. */
 export const HANDOVER_HELD = handoverRefusedReason("could not be validated with its change applied (its files could not be read as they would go out)");
+/**
+ * The Block a held-back hand-over (handoverChecker `handover`) makes: HANDOVER_HELD only when this stage's validation
+ * ran and passed (`validated`) and the hand-over still has no record; else "". A stage that ran none (a Question, a
+ * review that runs again) leaves the posted one standing, and the next stage's validation sends the new one.
+ */
+export const heldRefusal = (handover, { validated }) => (validated && handover.held() ? HANDOVER_HELD : "");
 
 /**
  * Before any code, the issue's hand-over notice when the plan's Needs-Handover lines name protected paths (handover.mjs
@@ -1315,7 +1321,7 @@ export async function handoverOnIssue(repo, { issue, handover, defaultBranch }, 
     if (posted?.patch) await syncHandover(repo, { issue, posted, text: handoverWithdrawnText(issue), label: false }, opts);
     return;
   }
-  await syncHandover(repo, { issue, posted, text: handoverText({ issue, patch: handover.patch, files: handover.files, defaultBranch }), label: true }, opts);
+  await syncHandover(repo, { issue, posted, text: handoverText({ issue, patch: handover.patch, files: handover.files, defaultBranch, validation: handover.validation ?? null }), label: true }, opts);
 }
 
 /** The hand-over comment once a stage with no PR has withdrawn it: no patch, nothing to apply. */

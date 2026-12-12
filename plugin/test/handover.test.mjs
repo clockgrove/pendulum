@@ -638,7 +638,7 @@ test("hand-over: every route's work stage says the plan's need as it is written,
   assert.match(worker, /io\.tick\(\(plan\) => \{\n\s+planHandover\(plan\);/, "the plan's Needs-Handover lines as the harness writes them");
   assert.match(worker, /const handover = handoverChecker\(io\.handover, outbox, io\.handoverKept, io\.handoverBuilt\);\n\s+const handoverNow = \(\) => handover\.now\(\{ hold: true \}\);/, "nothing unvalidated goes out (#1105)");
   assert.match(worker, /publishPr\(repo, \{[^\n]*handover: await handoverNow\(\), written: handover\.written\(\) \}, token\)/, "S moves when the comment is written (#875)");
-  assert.match(worker, /handoverRefused: handover\.refused\(\) \|\| handoverRed \|\| \(validation\?\.green && handover\.held\(\) \? HANDOVER_HELD : ""\),\n\s+handoverOnly: !pr && !delta\.count && !!handoverLeft,/);
+  assert.match(worker, /handoverRefused: handover\.refused\(\) \|\| handoverRed \|\| heldRefusal\(handover, \{ validated: !!validation\?\.green \}\),\n\s+handoverOnly: !pr && !delta\.count && !!handoverLeft,/);
   assert.match(worker, /if \(decision\.handoverOnly \|\| handoverLeft === ""\) await handoverOnIssue\(/, "on the issue for the hand-over-only Block, and its withdrawal with no PR (#875 finding 8)");
   const review = src("review.mjs");
   assert.match(review, /const handover = handoverChecker\(io\.handover, outbox, io\.handoverKept, io\.handoverBuilt\);\n\s+const publish = async \(current\) => publishPr\(repo, \{[^\n]*handover: await handover\.now\(\{ hold: true \}\), written: handover\.written\(\) \}, token\)/);
@@ -646,11 +646,11 @@ test("hand-over: every route's work stage says the plan's need as it is written,
   const handoff = src("lib/handoff.mjs");
   assert.match(handoff, /return upsertComment\(repo, issue, handoverMarker\(issue\), text, opts\)\.then\(\(c\) => \{\n\s+onWritten\(\);/);
   assert.equal((handoff.match(/label, onWritten: wrote \}/g) || []).length, 3, "every hand-over write in publishPr reports");
-  assert.match(review, /handoverRefused: handover\.refused\(\) \|\| \(validation\?\.green && handover\.held\(\) \? HANDOVER_HELD : ""\),/);
+  assert.match(review, /handoverRefused: handover\.refused\(\) \|\| heldRefusal\(handover, \{ validated: validating && validation\.green \}\),/);
   assert.equal((review.match(/reviewerPrompt\(\{[^\n]*handover: handoverPatch, policy: inputs\.reviewPolicy, generated \}\)/g) || []).length, 2, "the reviewer gets the published patch");
   const local = src("local.mjs");
   const deliver = local.slice(local.indexOf("async function deliver("));
-  assert.match(deliver, /const checker = handoverChecker\(\(\) => sessionHandover\(dir, issue, \{ protectedList, scratch: tmp\.pendulum \}\), outbox\);/);
+  assert.match(deliver, /const read = \(\) => sessionHandover\(dir, issue, \{ protectedList, scratch: tmp\.pendulum \}\);\n\s+const checker = handoverChecker\(read, outbox, /);
   assert.match(deliver, /if \(!ahead && !openNow && handover === ""\) await handoverOnIssue\(/, "a session's withdrawal with no PR, on the issue (#875 finding 8)");
   assert.match(deliver, /publishPr\(repo, \{[^\n]*pr: open, handover, written: \(v\) => \{ held = v; \} \}, opts\)/);
   assert.match(deliver, /if \(handover === undefined \|\| held === handover\) dropSessionHandover\(dir, issue\);/, "the session's directory goes only once the comment holds it (#875)");

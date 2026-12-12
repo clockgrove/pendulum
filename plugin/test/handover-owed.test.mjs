@@ -14,7 +14,8 @@ import { checkHandover } from "../scripts/lib/outbox.mjs";
 import { handoverLine, handoverMarker, handoverText } from "../scripts/lib/handover.mjs";
 import { handoverOrder, owedOf, standingObjects, standingQuery, standingRun } from "../scripts/lib/owed.mjs";
 import { statusReads } from "../scripts/lib/status.mjs";
-import { waitSteps } from "../scripts/lib/wait.mjs";
+import { handoverLine as waitLine, waitSteps } from "../scripts/lib/wait.mjs";
+import { HANDOVER_HELD, handoverChecker, heldRefusal } from "../scripts/lib/handoff.mjs";
 import { HANDOVER_RED, validationLoop } from "../scripts/lib/session.mjs";
 import { setSelf } from "../scripts/lib/logic.mjs";
 import { driveWith } from "./fixtures/report-read.mjs";
@@ -135,6 +136,29 @@ test("#1102: where an owed hand-over stands on the default branch's head is an e
   // A blob text that does not hash to its id is not checked: unknown.
   const lied = await standingAt(h.dir, h.patch, h.base, (d) => (d.repository.f0.text = "name: a\non: pull_request\n", d));
   assert.equal(lied.kind, "unknown");
+  // A submodule on the way, as GitHub reads one: nothing at its path or under it, a commit in its parent's listing.
+  const q = standingQuery(REPO, h.base, created.patch);
+  const sub = { repository: Object.fromEntries(q.dirs.map((d, j) => [`d${j}`, d === ".github" ? { __typename: "Tree", entries: [{ name: "workflows", mode: 0o160000, type: "commit", oid: "b".repeat(40) }] } : null])) };
+  assert.deepEqual(await standingRun({ patch: created.patch, ...standingObjects(sub, q) }), { kind: "stale", landed: [], pending: [], conflicts: [C] });
+});
+
+test("#1102: a hand-over landed by hand stays applied when the default branch changes that file again elsewhere", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "owed-landed-"));
+  execFileSync("git", ["init", "-q", "-b", "main", dir], { env });
+  mkdirSync(join(dir, ".github", "workflows"), { recursive: true });
+  const put = (lines) => writeFileSync(join(dir, A), `${lines.join("\n")}\n`);
+  const commit = () => (sh(dir, "add", "-A"), sh(dir, "commit", "-q", "-m", "c"), sh(dir, "rev-parse", "HEAD"));
+  const lines = Array.from({ length: 20 }, (_, i) => `l${i}: x`);
+  put(lines);
+  const base = commit();
+  const changed = ["l0: changed", ...lines.slice(1)];
+  put(changed);
+  const raw = execFileSync("git", ["-C", dir, "diff", "--full-index", "HEAD"], { encoding: "utf8", env });
+  const git = (args, o = {}) => exec("git", ["-C", dir, ...args], { env, ...o });
+  const checked = await checkHandover(git, { patch: raw, tree: base, index: join(dir, ".git", "c.index"), against: "main", protectedList: [".github/"] });
+  // Landed, then another line of the file edited on the default branch.
+  put([...changed.slice(0, 19), "l19: other"]);
+  assert.deepEqual(await standingAt(dir, checked.patch, commit()), { kind: "applied", landed: [A], pending: [], conflicts: [] });
 });
 
 test("#1102: a closed Objective whose hand-over is still owed stays in `pendulum status`, with its files, command, since and standing; a hand-over PR merged after it takes it off", async () => {
@@ -186,6 +210,8 @@ test("#1102: `pendulum wait` tells a hand-over once, when it starts waiting: not
       events.push({ id: 102, event: "closed", created_at: merged, issue: { ...issue([{ name: "pendulum:objective" }, label]), state: "closed" } });
     },
   });
+  // Pendulum's comment without a patch yet (the plan's notice): nothing to apply, so no line.
+  assert.equal(waitLine(owedOf({ issue: { number: 5 }, comment: { url: "u", at: "2026-12-12T11:00:00Z", patch: null } }), events[0]), null);
   const answer = (step) => (step.read === "events" ? [...events].sort((a, b) => b.id - a.id) : step.read === "pulls" ? prs() : step.read === "handover" ? owed() : null);
   const { value, error } = await stepsOf(run, answer);
   assert.equal(error, undefined, error?.stack);
@@ -268,4 +294,13 @@ console.log(JSON.stringify({ type: "result", sessionId: "s1", exitCode: 0, usage
   assert.deepEqual(recorded, [["one two\n", { head, passed: [budget] }]]);
   // The checkout as it was: its HEAD, its files, nothing staged or changed, no protected path touched.
   assert.deepEqual([sh(work, "rev-parse", "HEAD"), readFileSync(join(work, skill), "utf8"), sh(work, "status", "--porcelain")], [head, "one two three\n", ""]);
+});
+
+test("#1105: a hand-over held back unvalidated Blocks only a stage whose validation ran and passed; one that ran none leaves the posted one standing", async () => {
+  const text = `diff --git a/${A} b/${A}\n`;
+  const h = handoverChecker(async () => text, { handover: async () => ({ ok: true, patch: text, files: [A] }) }, () => null, async () => text);
+  assert.equal(await h.now({ hold: true }), undefined);
+  assert.deepEqual([heldRefusal(h, { validated: false }), heldRefusal(h, { validated: true })], ["", HANDOVER_HELD]);
+  h.record(text, { head: "abc1234", passed: ["npm test"] }, text);
+  assert.equal(heldRefusal(h, { validated: true }), "");
 });
