@@ -44,6 +44,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { triageKey } from "./lib/triage.mjs";
 import { PROBE_OWNER, branchLockfiles, commandStatus, gapFixes, secretPresence, staleProbeDirs, holdsStarts, missingWorkerSecrets, probeHold, probeInputs, PROBE_STOP_KEY, probeStopReason, readProbe, resumeGap, violationGaps, writeProbe } from "./lib/probe.mjs";
 import { STATUS_MAX_CALLS, readStatus, renderStatus } from "./lib/status.mjs";
+import { CONTEXT_SCHEMA, contextReport, readContext, renderContext } from "./lib/context-report.mjs";
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
 import { ReadCache, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
@@ -641,9 +642,9 @@ export const COMMANDS = {
   "file-plan": { args: ["plan"], flags: { ...WHERE, release: "bool" }, about: "file a plan of many Objectives as Drafts (a JSON file: {plan: SLUG, objectives: [{key: SLUG, title, goal, acceptance: [...], context?, files?: [PATH], priority: P0|P1|P2, type: an issue type of the owner's, labels?, blockedBy?: [KEY], parent?: KEY}, or a tracking issue {key, title, objective: false, body, priority, type}]}; docs/LOCAL.md, Filing a plan), with their blockers as issue dependencies and their parents as sub-issues; a rerun files nothing twice (--release: take Draft off every Objective of the plan, once all of it is filed and linked)" },
   report: {
     args: [],
-    flags: { ...WHERE, since: { value: "DATE" }, until: { value: "DATE" }, issue: { value: "N[,N...]", many: true }, label: { value: "NAME" }, parent: { value: "N", number: true }, compare: { value: "NAME[,NAME]", many: true }, "compare-label": { value: "LABEL", many: true }, json: "bool", "max-calls": { value: "N", number: true }, by: { value: "account" }, rates: { value: "MODEL[,MODEL...]", many: true }, app: { value: "ID", number: true }, self: { value: "LOGIN", many: true } },
+    flags: { ...WHERE, since: { value: "DATE" }, until: { value: "DATE" }, issue: { value: "N[,N...]", many: true }, label: { value: "NAME" }, parent: { value: "N", number: true }, compare: { value: "NAME[,NAME]", many: true }, "compare-label": { value: "LABEL", many: true }, json: "bool", "max-calls": { value: "N", number: true }, by: { value: "account" }, rates: { value: "MODEL[,MODEL...]", many: true }, app: { value: "ID", number: true }, self: { value: "LOGIN", many: true }, context: "bool", artifacts: "bool" },
     check: reportCheck,
-    about: `cost and token use of a period (--since, --until; the ${DEFAULT_DAYS} days before --until or now, from UTC midnight, by default) or a set of Objectives (--issue, --label, --parent), or two experiment arms side by side (--compare A,B: the pendulum:experiment:<name> labels; --compare-label for any two labels), every figure precomputed (--rates: the ratio of each named model's published rates to each recorded model's of one vendor, on its recorded token mix, no dollar unit): --json for the documented schema (${REPORT_SCHEMA}), else Markdown; prints its planned GitHub calls first and stops at --max-calls (${DEFAULT_MAX_CALLS}), exiting ${STOPPED_EXIT} with what it read`,
+    about: `cost and token use of a period (--since, --until; the ${DEFAULT_DAYS} days before --until or now, from UTC midnight, by default) or a set of Objectives (--issue, --label, --parent), or two experiment arms side by side (--compare A,B: the pendulum:experiment:<name> labels; --compare-label for any two labels), every figure precomputed (--rates: the ratio of each named model's published rates to each recorded model's of one vendor, on its recorded token mix, no dollar unit): --json for the documented schema (${REPORT_SCHEMA}), else Markdown; prints its planned GitHub calls first and stops at --max-calls (${DEFAULT_MAX_CALLS}), exiting ${STOPPED_EXIT} with what it read; --context: the context report instead (schema ${CONTEXT_SCHEMA}), from the sessions saved beside the usage records of a period or of --issue: per harness and model the model calls and their context, the bill by component and by what each call was for, and the size of tool outputs; this machine's own records with no GitHub call, and with --artifacts the Action's usage artifacts too, each downloaded once`,
   },
   status: {
     args: [],
@@ -6111,6 +6112,20 @@ async function waitForQueue(flags) {
 }
 
 /**
+ * `pendulum report --context`: the context report (context-report.mjs) of the sessions saved beside the usage records in
+ * scope: this machine's own in the clone, and with --artifacts the Action's usage artifacts too (read with `token`). As JSON with --json, else Markdown. Returns 0, or STOPPED_EXIT when the call budget stopped the
+ * artifact reads.
+ */
+async function contextCommand(flags, { repoFull, checkout, out, err, token, download, now }) {
+  const scope = reportScope(flags, now);
+  const read = await readContext(repoOf(repoFull), scope, { checkout, artifacts: !!flags.artifacts, token: token || null, maxCalls: flags["max-calls"] ?? DEFAULT_MAX_CALLS, log: (line) => err(`${line}\n`), ...(download ? { download } : {}) });
+  const report = contextReport(read.sessions, { scope, source: read.source, repository: repoFull, now: new Date(now).toISOString() });
+  out(flags.json ? `${JSON.stringify(report, null, 2)}\n` : renderContext(report));
+  if (read.source.actions?.stopped) err(`pendulum report --context: ${read.source.actions.stopped}\n`);
+  return read.source.actions?.stopped ? STOPPED_EXIT : 0;
+}
+
+/**
  * `pendulum report`: the cost and token report of the repository (--repo, else the clone's origin; with --repo it runs
  * outside a clone too) for the scope its flags name (report.mjs), read with the local token, else the gh login. The
  * planned calls go to stderr first; the report to stdout, as JSON with --json, else Markdown. Returns 0, or STOPPED_EXIT
@@ -6125,6 +6140,7 @@ export async function reportCommand(flags, { out = (t) => process.stdout.write(t
     if (!flags.repo) throw e;
   }
   const repoFull = cloneRepo(checkout ?? here, flags.repo);
+  if (flags.context) return contextCommand(flags, { repoFull, checkout, out, err, token: token || localToken(repoFull) || ghLoginToken(), download, now });
   // Pendulum's App: --app, else the repository variable PENDULUM_APP_ID (readReport; on a 403, read again with the gh
   // login's token), else its local copy beside the local token (lib/app-id.mjs), else local mode's notice App.
   const envAppId = /^\d+$/.test(String(env.PENDULUM_LOCAL_APP_ID ?? "").trim()) ? Number(env.PENDULUM_LOCAL_APP_ID) : null;

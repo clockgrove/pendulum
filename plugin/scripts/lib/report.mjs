@@ -124,6 +124,9 @@ export function reportModels(values = []) {
   return out.length && out.every((m) => MODEL.test(m)) ? [...new Set(out)] : null;
 }
 
+/** The cost report's flags `--context` (context-report.mjs) does not take. */
+const CONTEXT_REFUSES = Object.freeze(["label", "parent", "compare", "compare-label", "by", "rates", "app", "self"]);
+
 /** Why `pendulum report`'s flags do not make a report (a line for the usage message), or null. */
 export function reportCheck(f) {
   if (f.since !== undefined && !reportTime(f.since)) return `--since takes a date (2026-11-01) or a time with its zone, not ${JSON.stringify(f.since)}`;
@@ -144,6 +147,9 @@ export function reportCheck(f) {
   if (f.app !== undefined && !Number.isSafeInteger(f.app)) return "--app takes the Pendulum App's numeric id";
   if (f.rates !== undefined && !reportModels(f.rates)) return `--rates takes model ids (gpt-6.1-terra, or several joined by commas), not ${JSON.stringify(f.rates.join(" "))}`;
   if (f.self !== undefined && f.self.some((l) => !LOGIN.test(l))) return `--self takes a GitHub login, not ${JSON.stringify(f.self.find((l) => !LOGIN.test(l)))}`;
+  // The context report reads saved sessions, for a period or named issues; the cost report's other views are not its own.
+  if (f.context && CONTEXT_REFUSES.some((k) => f[k] !== undefined)) return `--context takes a period (--since, --until) or --issue, with --json and --max-calls; not ${CONTEXT_REFUSES.filter((k) => f[k] !== undefined).map((k) => `--${k}`).join(", ")}`;
+  if (f.artifacts && !f.context) return "--artifacts goes with --context: the Action's usage artifacts, downloaded for their saved sessions";
   return null;
 }
 
