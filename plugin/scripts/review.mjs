@@ -133,7 +133,8 @@ import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { claimExit, commitExit, confirmRunning, holdIfStopped, draftActivationHold, labelTrust, objectiveReader, parked, reopenExit, stopCause, stopText, watchObjective, stageStopSignal, stageStopped } from "./lib/stop.mjs";
 import { timelineOf } from "./lib/relaunch.mjs";
 import { CODE_SCANNING, answeredReviewers, clearWait, exitUnaddressed, thirdPartyStep, waitEnd } from "./lib/third-party-review.mjs";
-import { baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
+import { baseCheckRun, baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
+import { BASE_PROBE_MS } from "./lib/reds.mjs";
 import { openBaseRuns } from "./lib/base-runs.mjs";
 import { stageSpendLine, usdText } from "./lib/logic.mjs";
 import { plannedFiles, stageTends } from "./lib/overlap.mjs";
@@ -2220,6 +2221,21 @@ async function main() {
   // its answer pass starts as a reviewer would, beside the checks (#700). Its commits are validated after it, or, when
   // they apply the decisions, by the review stage that reviews them.
   const answerBeside = alreadyReviewed && !foundationDue && (newDecisions.length > 0 || afterPush.length > 0);
+  // A check of the default branch's head the dispatcher gave this PR's stage for every Objective waiting on a red of the
+  // commands there (#1124, base-wait.mjs baseCheckRun): run first, bounded as a red's run there is, so they read it while
+  // this stage goes on; this stage's own red reads the same run later.
+  await baseCheckRun({
+    repo,
+    issue,
+    pr,
+    comments: marks.comments,
+    baseRuns,
+    commands: inputs.validationRun,
+    env: passEnv,
+    timeoutMs: Math.max(1000, Math.min(BASE_PROBE_MS, remainingMs(deadlineAt) / 2)),
+    onRun: (missing, sha) => progress(`base check: running ${missing.join(", ")} on ${defaultBranch}@${sha.slice(0, 7)} for every Objective waiting on its red`, { step: "setup" }),
+    token: token.token,
+  });
   if (!marks.validated) {
     await installed();
     log(`head ${pr.head.sha.slice(0, 7)} has no validation marker${marks.handedOff ? " (handed off with its required checks running)" : ""}; running Pendulum's validation ${inputs.ciChecks.length && (!alreadyReviewed || answerBeside) ? `beside the ${answerBeside ? "answer pass" : "review"}` : "before the review"}`);

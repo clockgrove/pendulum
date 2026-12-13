@@ -25,7 +25,7 @@ import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
 import { FINISH_RETRY_MS, lateThreadCard, lateThreadPrs, objectiveRecords, ownCard, pendulumOwn, postFinishCard } from "./lib/finish-card.mjs";
 import { drive } from "./lib/steps.mjs";
 import { waitOf, waitState } from "./lib/third-party-review.mjs";
-import { baseWaitState, orderWaitOf, resumeBaseWait } from "./lib/base-wait.mjs";
+import { adoptBaseWait, baseChecks, baseWaitState, orderWaitOf, resumeBaseWait } from "./lib/base-wait.mjs";
 import { endUpdates } from "./lib/updates.mjs";
 import { applyExit, checkHungMs, hangsOn, hungChecks, objectiveDecisions, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers } from "./lib/session.mjs";
 import { backend } from "./lib/backend.mjs";
@@ -1522,6 +1522,9 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const accountResumed = [];
   // The default branch's head and check runs a base wait reads (base-wait.mjs), once a tick per branch.
   const baseReads = new Map();
+  // What the Objectives waiting on a red of the commands know of the default branch's heads, and the checks of them
+  // going (base-wait.mjs baseChecks, #1124): one stage per head checks it for all of them.
+  const baseChecked = baseChecks();
   // Each In-review Objective's open PR (null for none) as this pass read it.
   const prsSeen = {};
   const queue = await hasMergeQueue(repo, reads)
@@ -1571,6 +1574,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         // Read again in the loop, where a failure is said.
       }
     });
+    const reviewLabelled = (pr) => (pr?.labels || []).some((l) => (typeof l === "string" ? l : l.name) === REVIEW_LABEL);
+    for (const [n, got] of pre) if (got.marks) baseChecked.note({ issue: n, wait: got.marks.baseWait, check: got.marks.baseCheck, reviewing: reviewLabelled(got.pr) });
     for (const issue of issues) {
       // One Objective whose read or decision throws is said and read again next tick; the rest of the tick goes on.
       try {
@@ -1597,11 +1602,11 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         // worker job never ran, or died), so it is no rebase toward the bound; the issue is sent again.
         // A human recovery (re-applying pendulum:objective) starts the count over (session.mjs rebaseMarkers).
         const marks = got?.marks ?? (await rebaseMarkers(repo, { issue: issue.number, pr, objectiveLabel: inputs.objectiveLabel }, opts));
-        const { recent, already, since, record, stuck, unread, wait, accountWait, baseWait } = marks;
+        const { recent, already, since, record, stuck, unread, wait, accountWait, baseWait, baseCheck } = marks;
         // This PR's trial merges, in the tick's mirror: its own bound (overlap.mjs TrialCap), never shared with the others.
         let trialScope = null;
         const trialsOfPr = () => (trialScope ??= trialsOf().scope());
-        const reviewing = (pr?.labels || []).some((l) => (typeof l === "string" ? l : l.name) === REVIEW_LABEL);
+        const reviewing = reviewLabelled(pr);
         // A review stage that ended only waiting for the required checks on its head (#908: a slot is held only by a stage
         // doing work): its PR is left as it is until those checks end, its head moves or the stage's deadline passes
         // (checksWaitResume); then the review label goes back on and a review stage takes it up, which merges on green
@@ -1671,14 +1676,27 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         // A stage that ended waiting for the default branch (base-wait.mjs, #727: every failing job failed the same way
         // there): its PR is left as it is (no merge pass, no update, no send-back) until those jobs pass on the default
         // branch's head, read conditionally each tick; then its red is refreshed and the review label goes back on.
-        // One for local validation commands (#1103) is over when the default branch's head has moved (`moved`).
-        const baseWaiting = !reviewing && baseWait && pr ? await baseWaitState({ repo, pr, wait: baseWait, opts, reads: baseReads }) : null;
+        // One for local validation commands (#1103) is read against the default branch's head once it has moved: one
+        // waiting Objective's stage checks that head for all of them, and the rest wait on while it fails them the same
+        // way (`adopt`) or go on at once when it does not (#1124, baseChecks).
+        if (pr) baseChecked.note({ issue: issue.number, wait: baseWait, check: baseCheck, reviewing });
+        const baseWaiting = !reviewing && baseWait && pr ? await baseWaitState({ repo, pr, wait: baseWait, opts, reads: baseReads, checks: baseChecked }) : null;
+        const checking = () => baseChecked.started({ issue: issue.number, branch: baseWait.branch, sha: baseWaiting.tip, jobs: baseWaiting.check.jobs });
+        if (baseWaiting?.adopt) {
+          log(`  #${issue.number}: PR #${open.number}: waiting for ${baseWait.branch}: ${baseWaiting.why}; its wait moves to ${baseWaiting.adopt.slice(0, 7)}, with no stage`);
+          if (!dryRun) await adoptBaseWait({ repo, issue: issue.number, pr, wait: baseWait, tip: baseWaiting.adopt, opts }).catch((e) => (log(`  #${issue.number}: its wait could not be moved to ${baseWaiting.adopt.slice(0, 7)} (${String(e?.message || e).slice(0, 120)}); the next tick tries again`), retry(`PR #${open.number}'s wait for ${baseWait.branch}`)));
+          continue;
+        }
         if (baseWaiting?.resume) {
-          if (dryRun) continue;
+          if (dryRun) {
+            if (baseWaiting.check) checking();
+            continue;
+          }
           try {
             // Its update-branch goes through the merge order, as every branch update does (act.mjs ordered).
             const order = () => ordered(repo, issue.number, { pr: prFact(pr), autoMerge: !!inputs.autoMerge, queue }, { prData: pr, merge: { queue, strict, trials: trialsOfPr, memo, tends: tendedHere, objectiveLabel: inputs.objectiveLabel } }, "merge", opts);
-            const back = await resumeBaseWait({ repo, issue: issue.number, pr, wait: baseWait, state: baseWaiting, opts, actionsToken: inputs.githubToken || token, ordered: order, notify: inputs.notify });
+            const back = await resumeBaseWait({ repo, issue: issue.number, pr, wait: baseWait, state: baseWaiting, opts, actionsToken: inputs.githubToken || token, ordered: order, notify: inputs.notify, check: baseCheck });
+            if (back.resumed && baseWaiting.check) checking();
             if (!back.resumed) {
               log(`  #${issue.number}: PR #${open.number}: still waiting: ${back.why}`);
               // Held by the merge order: a holder that stops later this tick wakes it (orderReleases); unread, a retry.
@@ -1687,7 +1705,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
               if (why === "retry") retry(`#${issue.number}'s merge order`);
               continue;
             }
-            log(`  #${issue.number}: PR #${open.number}: ${baseWaiting.resume === "head" ? `its head moved from ${baseWait.head.slice(0, 7)} during the wait for ${baseWait.branch}` : baseWaiting.resume === "moved" ? `${baseWait.branch}'s head moved from ${baseWait.sha.slice(0, 7)}, where ${baseWait.jobs.join(", ")} failed` : `${baseWait.jobs.join(", ")} pass on ${baseWait.branch}'s head again`}; the review goes on`);
+            log(`  #${issue.number}: PR #${open.number}: ${baseWaiting.resume === "head" ? `its head moved from ${baseWait.head.slice(0, 7)} during the wait for ${baseWait.branch}` : baseWaiting.resume === "moved" ? `${baseWait.branch}'s head moved from ${baseWait.sha.slice(0, 7)}, where ${baseWait.jobs.join(", ")} failed${baseWaiting.why ? ` (${baseWaiting.why})` : ""}` : `${baseWait.jobs.join(", ")} pass on ${baseWait.branch}'s head again`}; the review goes on`);
           } catch (e) {
             log(`  #${issue.number}: the review label could not be put back after the wait for ${baseWait.branch} (${String(e.message).slice(0, 120)}); the next tick tries again`);
             retry(`#${issue.number}'s review label`);

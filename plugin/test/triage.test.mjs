@@ -1089,7 +1089,7 @@ test("#1103: a local command's red that the default branch's head fails the same
   assert.equal(allOnBase(detail), true);
   assert.equal(decider.asked.length, 1, "the same exit on both: the same-failure check judges, once");
   const wait = baseWaitOf(detail);
-  assert.deepEqual(wait, { branch: "main", sha: C, jobs: ["npm test"], commands: true });
+  assert.deepEqual(wait, { branch: "main", sha: C, jobs: ["npm test"], codes: { "npm test": 1 }, commands: true });
   const exit = exitOf({ baseFailure: baseFailureReason(detail), baseWait: wait }, false);
   assert.deepEqual([exit.exit, exit.baseWait], ["waiting", wait]);
 });

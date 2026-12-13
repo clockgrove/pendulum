@@ -13,30 +13,41 @@
 // branch, so that wait is over when the default branch's head is no longer the commit the commands failed on: the PR's
 // branch is updated with it and the review label goes back, and the stage that starts runs the commands again (and
 // reads them against the new head when they are still red).
+// Several Objectives waiting on one such red (#1124) start one stage between them per move, not one each: the first the
+// dispatcher's tick takes up checks the new head for all of them (baseChecks `check`: a base-check record on its PR names
+// the commands, and its stage runs them there first, baseCheckRun); the others read how each command ended there, and
+// wait on (baseChecks `adopt`: their record moves to that head) while every one of theirs fails with the exit it had, or
+// go on at once when one passes, times out, exits otherwise or could not be run.
 import { project } from "./reconcile.mjs";
 import { addLabels, checkRuns, listComments, markReady, objectiveLabeledAt, rest, transientError, updatePrBranch } from "./github.mjs";
 import { log } from "./inputs.mjs";
-import { REVIEW_LABEL, isSelf, trustedAuthor } from "./logic.mjs";
+import { REVIEW_LABEL, isSelf, trustedAuthor, validationGroups } from "./logic.mjs";
 import { BASE_LOOKBACK } from "./reds.mjs";
 import { outageMet } from "./network.mjs";
 import { waitEnd } from "./third-party-review.mjs";
 import { branchUpdated } from "./updates.mjs";
 
 const MARK = (issue) => `<!-- pendulum:${Number(issue)}:base-wait `;
+const CHECK_MARK = (issue) => `<!-- pendulum:${Number(issue)}:base-check `;
 const JOBS_MAX = 10;
 // A run that passed; a skipped one is no evidence either way, and the wake looks further back past it.
 const PASSED = ["success", "neutral"];
 const newestFirst = (a, b) => String(b.completed_at).localeCompare(String(a.completed_at)) || (b.id ?? 0) - (a.id ?? 0);
 const SHA = /^[0-9a-f]{40,64}$/;
 
+/** A record's JSON as a comment's marker holds it: no `<` or `>`, so nothing in it ends the HTML comment. */
+const recordJson = (data) => JSON.stringify(data).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
+
 /**
  * The wait's record: the PR's head, the default branch and the sha its jobs failed on, the jobs (`commands`: they are
- * local validation commands, #1103), then a line for people.
+ * local validation commands, #1103, with `codes`, each one's exit on `sha`), then a line for people (`adopted`: the
+ * wait moved to `sha` on another Objective's check of it, #1124, so the PR's head was not run against it).
  */
-export function baseWaitBody(issue, { head, branch, sha, jobs, commands = false }) {
-  const data = JSON.stringify({ head, branch, sha, jobs: jobs.slice(0, JOBS_MAX), ...(commands ? { commands: true } : {}) }).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
+export function baseWaitBody(issue, { head, branch, sha, jobs, codes = null, commands = false, adopted = false }) {
+  const data = recordJson({ head, branch, sha, jobs: jobs.slice(0, JOBS_MAX), ...(commands ? { codes: codes ?? {}, commands: true } : {}) });
   const until = commands ? `Waiting for \`${branch}\`'s head to move from that commit; the review goes on by itself then, and runs ${jobs.length > 1 ? "them" : "it"} again.` : `Waiting for ${jobs.length > 1 ? "them" : "it"} to pass on \`${branch}\`'s head; the review goes on by itself then.`;
-  return `${MARK(issue)}${data} -->\nPendulum: ${jobs.join(", ")} ${jobs.length > 1 ? "fail" : "fails"} the same way on \`${branch}\` (${String(sha).slice(0, 7)}), so the red on ${String(head).slice(0, 7)} is not this change's. ${until}`;
+  const how = adopted ? `still ${jobs.length > 1 ? "fail" : "fails"} with the same exit on \`${branch}\` (${String(sha).slice(0, 7)}), as Pendulum's one run there for every Objective waiting on this red found, so the red on ${String(head).slice(0, 7)} is still not this change's` : `${jobs.length > 1 ? "fail" : "fails"} the same way on \`${branch}\` (${String(sha).slice(0, 7)}), so the red on ${String(head).slice(0, 7)} is not this change's`;
+  return `${MARK(issue)}${data} -->\nPendulum: ${jobs.join(", ")} ${how}. ${until}`;
 }
 
 /**
@@ -50,7 +61,21 @@ export const baseWaitFor = (wait) => (wait.commands ? `${wait.branch}'s head to 
  * {id, head, branch, sha, jobs, commands, updatedAt, own}, or null.
  */
 export function baseWaitRecord(comments, issue) {
-  const mark = MARK(issue);
+  return newestRecord(comments, MARK(issue), (d, jobs, c) => {
+    if (!isSha(d.head)) return null;
+    const commands = d.commands === true;
+    return { id: c.id, head: d.head, branch: d.branch, sha: d.sha, jobs, ...(commands ? { codes: codesOf(d.codes, jobs) } : {}), commands, updatedAt: Date.parse(c.updated_at || c.created_at), own: isSelf(c) };
+  });
+}
+
+const isSha = (s) => SHA.test(s || "");
+
+/**
+ * The newest comment of `comments` by Pendulum itself or someone who can push that starts with `mark` and holds a
+ * record (JSON) naming a branch, a commit (`sha`) and at least one job: what `read(data, jobs, comment)` makes of it,
+ * or, when that is null, the next one's. Null when none.
+ */
+function newestRecord(comments, mark, read) {
   for (const c of [...(comments || [])].reverse()) {
     const body = String(c?.body || "");
     if (!trustedAuthor(c) || !body.startsWith(mark)) continue;
@@ -62,10 +87,148 @@ export function baseWaitRecord(comments, issue) {
       d = null;
     }
     const jobs = Array.isArray(d?.jobs) ? d.jobs.filter((j) => typeof j === "string" && j).slice(0, JOBS_MAX) : [];
-    if (!d || !SHA.test(d.head || "") || !SHA.test(d.sha || "") || typeof d.branch !== "string" || !d.branch || !jobs.length) continue;
-    return { id: c.id, head: d.head, branch: d.branch, sha: d.sha, jobs, commands: d.commands === true, updatedAt: Date.parse(c.updated_at || c.created_at), own: isSelf(c) };
+    if (!d || !isSha(d.sha) || typeof d.branch !== "string" || !d.branch || !jobs.length) continue;
+    const r = read(d, jobs, c);
+    if (r) return r;
   }
   return null;
+}
+
+/** A record's exits by command, for `jobs` alone: an integer, or null for a command a signal ended; anything else is left out. */
+const codesOf = (codes, jobs) => Object.fromEntries(jobs.filter((j) => codes && typeof codes === "object" && Object.hasOwn(codes, j) && (codes[j] === null || Number.isInteger(codes[j]))).map((j) => [j, codes[j]]));
+
+/** One command's run on a commit as a base check keeps it (reds.mjs commandRun's): passed, its exit, its bound ended. */
+const checkRun = (r) => ({ ok: r?.ok === true, code: Number.isInteger(r?.code) ? r.code : null, timedOut: r?.timedOut === true });
+
+/**
+ * The record of a check of the default branch's head for the Objectives waiting on a red of the local commands
+ * (#1124), on the PR whose stage runs it: the branch, the head `sha` and the commands (`jobs`); once the stage has
+ * run them there, `runs` (by command, checkRun's) or `skipped` (why none ran); then a line for people.
+ */
+export function baseCheckBody(issue, { branch, sha, jobs, runs = null, skipped = null }) {
+  const data = recordJson({ branch, sha, jobs: jobs.slice(0, JOBS_MAX), ...(runs ? { runs: Object.fromEntries([...runs].map(([c, r]) => [c, checkRun(r)])) } : {}), ...(skipped ? { skipped: String(skipped).slice(0, 300) } : {}) });
+  const at = `\`${branch}\` (${String(sha).slice(0, 7)})`;
+  const ended = (c, r) => `${c} ${r.ok ? "passes" : r.timedOut ? "timed out" : `exits ${r.code ?? "on a signal"}`}`;
+  const said = runs ? `ran on ${at}: ${[...runs].map(([c, r]) => ended(c, r)).join(", ")}` : skipped ? `could not run ${jobs.join(", ")} on ${at}: ${skipped}` : `runs ${jobs.join(", ")} on ${at} first in this PR's stage`;
+  return `${CHECK_MARK(issue)}${data} -->\nPendulum ${said}, for every Objective waiting on that red, which reads this rather than start a stage of its own.`;
+}
+
+/**
+ * The PR's newest base-check record (baseCheckBody), by Pendulum itself or someone who can push: {id, branch, sha,
+ * jobs, runs (a Map by command, or null), skipped (or null), own}, or null.
+ */
+export function baseCheckRecord(comments, issue) {
+  return newestRecord(comments, CHECK_MARK(issue), (d, jobs, c) => {
+    const ran = d.runs && typeof d.runs === "object" ? jobs.filter((j) => Object.hasOwn(d.runs, j) && typeof d.runs[j]?.ok === "boolean").map((j) => [j, checkRun(d.runs[j])]) : null;
+    const skipped = !ran && typeof d.skipped === "string" && d.skipped ? d.skipped : null;
+    return { id: c.id, branch: d.branch, sha: d.sha, jobs, runs: ran ? new Map(ran) : null, skipped, own: isSelf(c) };
+  });
+}
+
+/** Write a base-check record on PR `prNumber`: over `existing` (baseCheckRecord) when it is Pendulum's own, else a new comment. */
+async function putBaseCheck({ repo, prNumber, existing, body, opts }) {
+  if (existing?.own) await rest(`repos/${repo.full}/issues/comments/${existing.id}`, { ...opts, method: "PATCH", body: { body } });
+  else await rest(`repos/${repo.full}/issues/${prNumber}/comments`, { ...opts, method: "POST", body: { body } });
+}
+
+/**
+ * A stage's part in a base check (#1124), run before its own validation: when its PR carries one with nothing run yet
+ * (baseCheckRecord over `comments`), its commands that are among the stage's validation commands (`commands`: a record
+ * runs nothing else) run on the default branch's head through `baseRuns` (base-runs.mjs openBaseRuns: the stage's memo
+ * and the machine's record, so a red of the stage's own read against that head later runs nothing there again; `env`,
+ * `timeoutMs`, `onRun` as its `of` takes them), and the record is rewritten with how each ended there, or why none ran.
+ * Returns what was written ({sha, runs} or {sha, skipped}), or null when nothing was owed or the write failed (logged:
+ * the Objectives waiting on it then go on when this stage ends, each with a stage of its own). `put` is for tests.
+ */
+export async function baseCheckRun({ repo, issue, pr, comments, baseRuns, commands, env, timeoutMs, onRun = null, token, put = putBaseCheck }) {
+  const check = baseCheckRecord(comments, issue);
+  if (!check || check.runs || check.skipped || !baseRuns) return null;
+  const known = new Set(validationGroups(commands).flat());
+  const jobs = check.jobs.filter((j) => known.has(j));
+  const base = jobs.length ? await baseRuns.of({ commands: jobs, env, timeoutMs, onRun }) : null;
+  const sha = base?.sha ?? check.sha;
+  const done = !jobs.length ? { skipped: `none of ${check.jobs.join(", ")} is a validation command of this stage` } : !base ? { skipped: "Pendulum's mirror names no commit of it" } : base.skipped ? { skipped: base.skipped } : { runs: new Map(jobs.filter((j) => base.runs.has(j)).map((j) => [j, checkRun(base.runs.get(j))])) };
+  try {
+    await put({ repo, prNumber: pr.number, existing: check, body: baseCheckBody(issue, { branch: check.branch, sha, jobs: check.jobs, ...done }), opts: { token } });
+  } catch (e) {
+    log(`base check of ${check.branch}@${sha.slice(0, 7)}: its record could not be written on PR #${pr.number} (${String(e?.message || e).slice(0, 120)})`);
+    return null;
+  }
+  log(`base check of ${check.branch}@${sha.slice(0, 7)} for the Objectives waiting on its red: ${done.runs ? [...done.runs].map(([c, r]) => `${c} ${r.ok ? "passes" : r.timedOut ? "timed out" : `exits ${r.code}`}`).join(", ") : `nothing ran (${done.skipped})`}`);
+  return { sha, ...done };
+}
+
+/**
+ * A tick's reading of the default branch for the Objectives waiting on a red of the local commands (#1124), from what
+ * their PRs say (`note`, once per Objective: its base-wait record `wait`, its base-check record `check`, and whether
+ * its review label is on, `reviewing`), keyed by branch and commit:
+ *  - how each command ended on a commit: a check's runs there, and a wait's own (its jobs failed on its `sha` with its
+ *    `codes`); a check that could not run there;
+ *  - the checks still going: a check with nothing run yet on a PR whose stage runs (its label on), and those started
+ *    this tick (`started`).
+ * `state(wait, tip)`, for a wait not taken up and `tip` the default branch's newest commit:
+ *  - {waiting, why}: `tip` is still the commit the commands failed on, or a check going on `tip` covers every command
+ *    of the wait;
+ *  - {adopt: tip, why}: every command of the wait failed on `tip` with the exit it has in the wait: the wait moves to
+ *    `tip` (adoptBaseWait) and no stage starts;
+ *  - {resume: "moved", tip, why}: a command of the wait passed on `tip`, timed out, exited otherwise, or the check
+ *    could not run there: the review goes on (resumeBaseWait);
+ *  - {resume: "moved", tip, check: {jobs}}: nothing says yet how `tip` runs them: this Objective's review goes on and
+ *    its stage checks `tip` first, for the commands of every Objective waiting on that branch (`jobs`).
+ * Nothing here is a timer: each answer is read again on the dispatcher's next tick.
+ */
+export function baseChecks() {
+  const key = (branch, sha) => `${branch}\n${sha}`;
+  const runs = new Map();
+  const skips = new Map();
+  const going = new Map();
+  const waiting = new Map();
+  const at = (map, k, make) => map.get(k) ?? (map.set(k, make()), map.get(k));
+  const go = (k, issue, jobs) => at(going, k, () => new Map()).set(issue, jobs);
+  return {
+    note({ issue, wait = null, check = null, reviewing = false }) {
+      if (check?.runs) for (const [c, r] of check.runs) at(runs, key(check.branch, check.sha), () => new Map()).set(c, r);
+      else if (check?.skipped) skips.set(key(check.branch, check.sha), check.skipped);
+      else if (check && reviewing) go(key(check.branch, check.sha), issue, check.jobs);
+      if (!wait?.commands) return;
+      const codes = wait.codes ?? {};
+      const there = at(runs, key(wait.branch, wait.sha), () => new Map());
+      for (const j of wait.jobs) if (Object.hasOwn(codes, j) && !there.has(j)) there.set(j, { ok: false, code: codes[j], timedOut: false });
+      if (!reviewing) at(waiting, wait.branch, () => new Map()).set(issue, wait.jobs);
+    },
+    started({ issue, branch, sha, jobs }) {
+      go(key(branch, sha), issue, jobs);
+    },
+    state(wait, tip) {
+      const on = `${wait.branch}@${tip.slice(0, 7)}`;
+      const names = wait.jobs.join(", ");
+      if (tip === wait.sha) return { waiting: true, why: `${wait.branch}'s head is still ${wait.sha.slice(0, 7)}, where ${names} ${wait.jobs.length > 1 ? "fail" : "fails"}` };
+      const k = key(wait.branch, tip);
+      const there = runs.get(k);
+      if (there && wait.jobs.every((j) => there.has(j))) {
+        const codes = wait.codes ?? {};
+        const ended = (j, r) => (r.ok ? `${j} passes there` : r.timedOut ? `${j} timed out there` : !Object.hasOwn(codes, j) || r.code !== codes[j] ? `${j} exits ${r.code ?? "on a signal"} there, not ${codes[j] ?? "as it did"}` : null);
+        const differ = wait.jobs.map((j) => ended(j, there.get(j))).filter(Boolean);
+        return differ.length ? { resume: "moved", tip, why: `${on}: ${differ.join(", ")}` } : { adopt: tip, why: `${names} still ${wait.jobs.length > 1 ? "fail" : "fails"} on ${on} with the same exit` };
+      }
+      if (skips.has(k)) return { resume: "moved", tip, why: `the check of ${on} ran nothing (${skips.get(k)})` };
+      const by = [...(going.get(k) ?? [])].find(([, jobs]) => wait.jobs.every((j) => jobs.includes(j)));
+      if (by) return { waiting: true, why: `#${by[0]}'s stage checks ${names} on ${on} for every Objective waiting on that red` };
+      const jobs = [...new Set([...wait.jobs, ...[...(waiting.get(wait.branch)?.values() ?? [])].flat()])];
+      return { resume: "moved", tip, check: { jobs } };
+    },
+  };
+}
+
+/**
+ * A wait that moves to the default branch's newer head `tip` (baseChecks `adopt`, #1124): its record rewritten (this
+ * process's own; else a new one) with `tip` as the commit its commands fail on, the PR left as it is. Throws when it
+ * cannot be written (the next tick reads it again).
+ */
+export async function adoptBaseWait({ repo, issue, pr, wait, tip, opts }) {
+  const body = baseWaitBody(issue, { head: wait.head, branch: wait.branch, sha: tip, jobs: wait.jobs, codes: wait.codes, commands: true, adopted: true });
+  if (wait.own) await rest(`repos/${repo.full}/issues/comments/${wait.id}`, { ...opts, method: "PATCH", body: { body } });
+  else await rest(`repos/${repo.full}/issues/${pr.number}/comments`, { ...opts, method: "POST", body: { body } });
 }
 
 /**
@@ -108,13 +271,6 @@ export const baseWaitBlock = (d, end) =>
   Object.assign(d, { exit: "blocked", cause: end.outage ? "outage" : "pendulum", reason: `${d.reason}; ${end.outage ? "an outage's" : "Pendulum's"} Block, not the work's: ${end.why}`, ...(end.outage ? { outage: end.outage } : {}) });
 
 /**
- * A wait for local validation commands (#1103), read against the default branch's newest commit `tip`: over
- * ({resume: "moved", tip}) once that is no longer the commit the commands failed on (`wait.sha`), since no check on
- * GitHub says whether they pass there and the next stage runs them; else {waiting, why}.
- */
-export const commandsWaitState = (wait, tip) => (tip === wait.sha ? { waiting: true, why: `${wait.branch}'s head is still ${wait.sha.slice(0, 7)}, where ${wait.jobs.join(", ")} ${wait.jobs.length > 1 ? "fail" : "fails"}` } : { resume: "moved", tip });
-
-/**
  * The dispatcher's read of an unlabelled In-review PR's base wait (`wait`, baseWaitRecord over the comments it already
  * read). Null when there is none, or the PR is closed. Otherwise:
  *  - {stale}: the review label went on since the record was last written, so a stage has taken the wait up;
@@ -122,13 +278,13 @@ export const commandsWaitState = (wait, tip) => (tip === wait.sha ? { waiting: t
  *  - {resume: "green", tip}: each recorded job passed on its newest evidence on the default branch: its newest completed
  *    run that was not skipped, on the newest of the branch's last BASE_LOOKBACK commits that has one (a head a path filter
  *    or `[skip ci]` gave no run, or whose run still goes, is passed over), `tip` the branch's newest commit;
- *  - {resume: "moved", tip}: a wait for local validation commands (`commands`, #1103) whose default branch's head (`tip`)
- *    is no longer the commit they failed on: no check says whether they pass there, and the next stage runs them;
+ *  - for a wait for local validation commands (`commands`, #1103), what `checks` (baseChecks, the tick's: #1124) says
+ *    of it against the default branch's head: {resume: "moved", tip, check?}, {adopt: tip} or {waiting};
  *  - {waiting, why}: not yet (or a read failed, `unread`): the PR is left as it is (no merge pass, no update, no send-back).
  * The default branch's commits and their check runs are read through `opts.cache` (rest's ETag cache: an unchanged page
  * answers 304, outside the rate limit), and once a tick per branch and commit (`reads`, the tick's Map).
  */
-export async function baseWaitState({ repo, pr, wait, opts, reads = new Map() }) {
+export async function baseWaitState({ repo, pr, wait, opts, reads = new Map(), checks = baseChecks() }) {
   if (!wait || !pr || pr.state === "closed") return null;
   let labelled;
   try {
@@ -141,7 +297,7 @@ export async function baseWaitState({ repo, pr, wait, opts, reads = new Map() })
   const once = (key, make) => (reads.has(key) || reads.set(key, make()), reads.get(key));
   const commits = await once(`base-wait:${wait.branch}`, () => rest(`repos/${repo.full}/commits?sha=${encodeURIComponent(wait.branch)}&per_page=${BASE_LOOKBACK}`, opts).then((c) => (Array.isArray(c) && c.length ? c.map((x) => x.sha) : null), () => null));
   if (!commits) return { waiting: true, unread: true, why: `${wait.branch}'s newest commits could not be read` };
-  if (wait.commands) return commandsWaitState(wait, commits[0]);
+  if (wait.commands) return checks.state(wait, commits[0]);
   const runsOf = (sha) => once(`base-wait-runs:${sha}`, () => checkRuns(repo, sha, opts, { all: true }).catch(() => null));
   const open = [];
   for (const job of wait.jobs) {
@@ -186,6 +342,9 @@ export const baseRefresh = ({ state, wait, held = null }) => (state.tip === wait
  * red against the default branch's head as it is then, so nothing waits on the old commit again. A call that only
  * failed for now (github.mjs transientError: a server error, the rate limit, the network) leaves the wait for the next
  * tick ({resumed: false, why}).
+ * A `moved` that checks the new head for every Objective waiting on that red (`state.check`, #1124) writes the
+ * base-check record on the PR (over `check`, its last one, baseCheckRecord) before the label goes back, so the stage
+ * runs it first (baseCheckRun); one that cannot be written leaves the wait for the next tick ({resumed: false, why}).
  * Every update goes through the merge order first (`ordered`: act.mjs ordered, null when nothing holds it): a PR it
  * holds (a sibling ahead conflicts, or it is not its turn), or whose order could not be read, is neither updated nor
  * rerun, and the result is {resumed: false, why, order} (`order` that answer: orderWaitOf): the wait and its record
@@ -193,7 +352,7 @@ export const baseRefresh = ({ state, wait, held = null }) => (state.tip === wait
  * Each update it makes is recorded and counted with Pendulum's other moves of Objective `issue`'s PR (updates.mjs
  * branchUpdated; `notify`, the mention the issue's line on them carries when first posted).
  */
-export async function resumeBaseWait({ repo, issue, pr, wait, state, opts, actionsToken = opts.token, ordered = async () => null, notify = "" }) {
+export async function resumeBaseWait({ repo, issue, pr, wait, state, opts, actionsToken = opts.token, ordered = async () => null, notify = "", check = null }) {
   const counted = () => branchUpdated(repo, issue, { prNumber: pr.number, branch: wait.branch, on: "base", from: pr.head?.sha ?? null }, opts, { log, notify });
   if (state.resume === "moved") {
     const order = await ordered();
@@ -209,6 +368,18 @@ export async function resumeBaseWait({ repo, issue, pr, wait, state, opts, actio
     }
     log(`PR #${pr.number}: ${wait.branch}'s head moved from ${wait.sha.slice(0, 7)} to ${state.tip.slice(0, 7)}; ${updated.ok ? `PR #${pr.number} updated with it` : `GitHub refused to update the PR's branch (${updated.status})`}`);
     if (updated.ok) await counted();
+    if (state.check) {
+      const body = baseCheckBody(issue, { branch: wait.branch, sha: state.tip, jobs: state.check.jobs });
+      const why = await putBaseCheck({ repo, prNumber: pr.number, existing: check, body, opts }).then(
+        () => null,
+        (e) => `the check of ${wait.branch}@${state.tip.slice(0, 7)} could not be recorded on PR #${pr.number} (${String(e?.message || e).slice(0, 80)}); the next tick tries again`,
+      );
+      if (why) {
+        log(`PR #${pr.number}: ${why}`);
+        return { resumed: false, why };
+      }
+      log(`PR #${pr.number}: its stage runs ${state.check.jobs.join(", ")} on ${wait.branch}@${state.tip.slice(0, 7)} first, for every Objective waiting on that red`);
+    }
   }
   if (state.resume === "green") {
     let refreshed = "";

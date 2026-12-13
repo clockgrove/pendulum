@@ -445,7 +445,7 @@ export async function commandsDetail({ failures, base, branch, same = null }) {
     else if (!same) job.there = `fails on ${at} too, with no same-failure check to say whether the same way`;
     else {
       const match = await baseMatch(commandSide(f.command, head, "on the branch's head"), [{ run: { conclusion: "failure" }, side: commandSide(f.command, there, `on ${at}`) }], same, 1);
-      if (match.base) job.base = { sha: base.sha, said: match.said, exact: match.exact, fresh: there.recorded ? "recorded" : "run" };
+      if (match.base) job.base = { sha: base.sha, said: match.said, exact: match.exact, fresh: there.recorded ? "recorded" : "run", code: there.code };
       else {
         job.baseUndecided = undecidedOf(match);
         job.there = `fails on ${at} too: ${match.said}`;
@@ -581,12 +581,15 @@ export const baseFailureReason = (detail) => {
 /**
  * What a red that is all base failures (allOnBase) waits for (#727): the default branch, its sha the base failure was
  * read on, and the jobs that fail there (an aggregate that only gathers them goes with them, so it is not named). For a
- * red of the local validation commands (commandsDetail, #1103) `jobs` are those commands and `commands` is true: no
- * check on GitHub says when they pass there, so the wait is for the default branch's head to move from `sha`.
+ * red of the local validation commands (commandsDetail, #1103) `jobs` are those commands, `codes` each one's exit there
+ * and `commands` is true: no check on GitHub says when they pass there, so the wait is for the default branch's head to
+ * move from `sha`, and the exits are what a later head's run is compared with (base-wait.mjs baseChecks, #1124).
  */
 export const baseWaitOf = (detail) => {
   const based = (detail?.jobs || []).filter((j) => j.base && !j.aggregate);
-  return based.length ? { branch: detail.branch, sha: based[0].base.sha, jobs: [...new Set(based.map((j) => j.name))], ...(detail.commands ? { commands: true } : {}) } : null;
+  if (!based.length) return null;
+  const wait = { branch: detail.branch, sha: based[0].base.sha, jobs: [...new Set(based.map((j) => j.name))] };
+  return detail.commands ? { ...wait, codes: Object.fromEntries(based.map((j) => [j.name, j.base.code ?? null])), commands: true } : wait;
 };
 
 /**
