@@ -31,7 +31,7 @@ An Objective works in one repository; for a change in another, do not work aroun
 
 Pendulum never pushes a protected path: for each file there the plan changes, add the line `Needs-Handover: <path>` and why, and hand the change over (pendulum-deliver-pr); the hand-over proves what it shows.
 
-Proofs name only the task card's commands and checks. A change in another repository, or an entry none of them proves (a handed-over workflow's run), is a plan-time Question: state it so, write a `question` exit record and stop before code.
+Proofs name the task card's commands and checks, or a command you run here (`stage`). Another repository's change, or a proof you cannot run (`unrun`), is a plan-time Question: state it so, write a `question` exit record and stop before code.
 
 ## Mechanism the base lacks
 
