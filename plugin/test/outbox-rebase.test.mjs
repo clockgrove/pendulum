@@ -587,6 +587,30 @@ test("#830: prose both sides edited merges at sentence grain; a conflict pass's 
   assert.deepEqual(lost, ["docs/b.md 2/2"]);
 });
 
+test("#1166: a rebase check question with no readable answer goes back to the worker, as an unsure verdict does, before any Block", async () => {
+  // The branch removes b from a one-line list, main removes a; the conflict pass's ["c"] is right, and git's merge of the
+  // hunk conflicts with it, so the model is asked. Its first answer and the one re-ask (decider.mjs askedAgain) are
+  // unreadable; after the corrective pass it answers kept.
+  const file = "data/pending.json";
+  const t = await sentBack({ base: { [file]: '["a","b","c"]\n' }, commits: [{ [file]: '["a","c"]\n' }], main: { [file]: '["b","c"]\n' } });
+  assert.throws(() => t.go("rebase", "-q", "origin/main"));
+  writeFileSync(join(t.r.work, file), '["c"]\n');
+  t.go("add", file);
+  t.go("-c", "core.editor=true", "rebase", "--continue");
+  const none = { verdict: null, confidence: null, error: "no_answer" };
+  const answers = [none, none, { verdict: "kept", confidence: 0.9 }];
+  const decider = { name: "fake", model: "fake/model", decide: async () => answers.shift() };
+  const told = [];
+  const correct = async (hunks) => {
+    told.push(...hunks.map((h) => `${h.path} ${h.at}/${h.of}`));
+    return true;
+  };
+  const { sendBackGuard } = await import("../scripts/worker.mjs");
+  assert.equal(await sendBackGuard({ outbox: t.box, onto: { from: t.from, base: t.onto, files: [file] }, defaultBranch: "main", judge: openKeptCheck({ inputs: { triageModel: "fake/model" }, decider }).judge, correct }), "");
+  assert.deepEqual(told, [`${file} 1/1`]);
+  assert.equal(answers.length, 0);
+});
+
 test("#830 review: the sentence merge never merges edits on two adjacent lines, which git's line merge refuses", async () => {
   const dir = mkdtempSync(join(tmpdir(), "merge-"));
   assert.equal(await sentenceMerge({ ours: "Alpha one.\nBeta two. Gamma 3.\n", base: "Alpha one.\nBeta two. Gamma three.\n", theirs: "Alpha 1.\nBeta two. Gamma three.\n", dir }), null);

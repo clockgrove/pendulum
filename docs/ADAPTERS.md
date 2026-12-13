@@ -71,7 +71,7 @@ Triage and drift have their own gateway model settings; every other call uses tr
 To add a decision call: define the question (`type: "choice"`, `name`, `instructions`, `choices`), open a decider with the stage's shared `stage` object (as worker.mjs builds it), call `decide`, and act only on a verdict at the confidence floor.
 
 - **The floor** is `triage_min_confidence` while the gateway's triage model answers, else 0.7 (`triage.mjs` `confidenceFloor`). The fence check never goes under 0.7.
-- **No answer equals no decider** for triage, drift and the answer, edit and comment checks. The answer gate reads it as undecided. The rebase check reads it as a change not shown kept, so the send-back Blocks naming the file. The fix-progress check reads no answer, and a verdict under the floor, as `off`; only `not_closer` at the floor Blocks as the work's.
+- **No answer equals no decider** for triage, drift and the answer, edit and comment checks. The answer gate reads it as undecided. The rebase check gives `no_answer` the corrective pass; other codes Block naming the file. The fix-progress check reads no answer, and a verdict under the floor, as `off`; only `not_closer` at the floor Blocks as the work's.
 - **Outside a stage** (dispatcher, launcher, `serve`) only the gateway answers. With no key the answer check waits for the work stage, and the lapse is resumed once (LOCAL.md, The lease and deadlines).
 - **One stage, one harness adapter:** deciders with the same `stage` share its concurrency cap, usage-limit stop and usage record.
 - **On `auto`, a gateway that refuses the key or credits** (`auth`, `billing`) hands the rest of the stage to the harness, logged once.
@@ -95,16 +95,18 @@ One short call per question on the stage's harness, model and login (`harness.mj
 
 | Harness | Command | Effort |
 | --- | --- | --- |
-| Claude Code | `-p`, stream JSON, `--tools ""`, no setting sources, CLAUDE.md or session, `--max-turns 2` | `--effort low` |
-| Codex | `exec --json`, shell and sub-agents off, read-only sandbox, no web search, user config or AGENTS.md | `model_reasoning_effort="low"` |
+| Claude Code | `-p`, stream JSON, `--tools ""`, `--json-schema`, no setting sources, CLAUDE.md or session, `--max-turns 2` | `--effort low` |
+| Codex | `exec --json`, `--output-schema`, shell and sub-agents off, read-only sandbox, no web search, user config or AGENTS.md | `model_reasoning_effort="low"` |
 | Copilot | `--output-format json`, every built-in tool excluded, shell, write and URL denied, `COPILOT_ALLOW_ALL` and `GITHUB_COPILOT_PROMPT_MODE_*` removed | default |
 
 - **A model that refuses low effort** (Codex: HTTP 400 on `reasoning.effort`) is asked again at its own.
-- **Bounds** (`DECISION_RUN`): $0.30 and two minutes per call; at most three calls at once per stage (`HARNESS_CALLS`).
-- **The prompt** holds the question and a strict JSON Schema (`choice`, `confidence` 0 to 1). The input sits between lines with a random marker, marked untrusted. Only exactly that JSON object, in at most one code fence, is a verdict.
+- **Bounds** (`DECISION_RUN`): $0.30 and two minutes per call, three at once per stage (`HARNESS_CALLS`).
+- **The prompt** holds the question and a strict JSON Schema (`choice`, `confidence` 0 to 1). The input sits between random-marker lines, marked untrusted.
+- **The CLI holds the answer to it** (Claude Code's `structured_output`, Codex's last message). Copilot's text must be that object alone, one code fence at most.
+- **Turns:** each Claude Code reply the schema refuses uses one; running out (`error_max_turns`, `error_max_structured_output_retries`) is `no_answer`.
 - **Confidence is the model's own word,** not calibrated. Callers keep the default floor, 0.7.
-- **The login.** Locally, the stage's account in the harness's outer sandbox. On Actions and in a cloud sandbox, the agent user with the stage's credential, in its own home under the unit's private `/tmp`. No worker secret reaches it.
-- **Codex rollouts.** Off a runner a ChatGPT plan's usage limit is only in the rollout, so the call reads it there (`usage.mjs` `codexLimit`), then deletes the rollout.
+- **The login.** Locally, the stage's account in its outer sandbox. On a runner, the agent user with the stage's credential, in its own home under the unit's private `/tmp`. No worker secret reaches it.
+- **Codex rollouts.** Off a runner the call reads a ChatGPT plan's usage limit from its rollout (`usage.mjs` `codexLimit`), then deletes it.
 - **Usage.** A stage's calls fold into one usage record labelled `decision`, counted in the stage's spend and `max_usd`. It is no pass: run counts and phase costs leave it out.
 - **A usage limit or refused credential** ends that stage's calls. The rebase check (`worker.mjs` `sendBackGuard`) and the fence check (`session.mjs` `holdScope`) then end the stage as a limited pass does, with nothing pushed (`session.mjs` `usageLimitExit`).
 - **On a runner the call shares the agent's uid and PID namespace.** The reap after a pass kills it (lost as `vendor`, so the red goes to a fix pass), and a leftover worker process could kill it or fake a verdict. The most that buys is one CI rerun or one drift line; no secret is exposed.

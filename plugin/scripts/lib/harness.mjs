@@ -2025,10 +2025,21 @@ export function finalText(harness, stdout) {
 
 /**
  * A decision call's bounds (adapters/decider-harness.mjs): its wall clock, its dollar cap (Claude Code's
- * --max-budget-usd, Copilot's AI credits at their 30-credit minimum) and Claude Code's turns. Codex has no cap flag: with
- * no tool it answers in one turn, and the wall clock bounds it.
+ * --max-budget-usd, Copilot's AI credits at their 30-credit minimum) and Claude Code's turns. On Claude Code 2.1.346 each
+ * model reply is a turn: an answer its schema check takes (--json-schema) ends the run in the first (at --max-turns 1 too,
+ * reported as num_turns 2), and a reply it refuses, or one with no StructuredOutput call, uses one; 2 lets the model
+ * correct one such reply. Codex has no cap flag: with no tool it answers in one turn, and the wall clock bounds it.
  */
 export const DECISION_RUN = { timeoutMs: 120_000, maxUsd: 0.3, maxTurns: 2 };
+
+/** Claude Code's result subtypes for a structured call that ended with no answer its schema check took (runDecision). */
+const SCHEMA_UNMET = new Set(["error_max_turns", "error_max_structured_output_retries"]);
+
+/**
+ * The file Codex reads a decision's answer schema from (`--output-schema` takes a path only), in the call's own working
+ * directory: written there before the call locally (runDecision), and by DECISION_SH from PENDULUM_DECISION_SCHEMA on a runner.
+ */
+export const DECISION_SCHEMA_FILE = "answer-schema.json";
 
 /**
  * Copilot's built-in tools, all excluded from a decision call beside `--available-tools=` (an empty list): its shell,
@@ -2045,8 +2056,14 @@ const COPILOT_TOOLS = ["bash", "shell", "powershell", "view", "read", "grep", "g
  * runner, where Codex runs on an API key: no subscription limit to read from the rollout). Copilot: no tool available,
  * each built-in tool excluded, shell, write and URL permissions denied, no temp directory, no built-in MCP server, no
  * custom instructions and no question form.
+ * `schema`: the JSON Schema the answer must match (decider-harness.mjs answerSchema), held to by the CLI's own structured
+ * output: Claude Code's `--json-schema` (its result's `structured_output`), Codex's `--output-schema` (its last message,
+ * constrained to the schema; the file DECISION_SCHEMA_FILE, whose text is `schemaText`; codex 0.177.3 sends it as the
+ * Responses API's strict `text.format` json_schema, which the Vercel AI Gateway's /codex/v1 passes to its Responses API,
+ * documented to take it). `structured`: whether the command asks for it; Copilot has no such option, and its answer is
+ * its text.
  */
-export function decisionCommand({ harness, model, prompt, maxUsd = DECISION_RUN.maxUsd, gateway = null, creditUsd = COPILOT_CREDIT_USD, effort = "low", ephemeral = true }) {
+export function decisionCommand({ harness, model, prompt, maxUsd = DECISION_RUN.maxUsd, gateway = null, creditUsd = COPILOT_CREDIT_USD, effort = "low", ephemeral = true, schema = null }) {
   const hidden = hiddenFromShell([]);
   switch (harness) {
     case "claude": {
@@ -2054,20 +2071,22 @@ export function decisionCommand({ harness, model, prompt, maxUsd = DECISION_RUN.
       if (effort) args.push("--effort", effort);
       if (model) args.push("--model", model);
       if (maxUsd > 0) args.push("--max-budget-usd", String(maxUsd));
-      return { cmd: "claude", args, stdin: prompt, env: { ...VENDOR_TELEMETRY_OFF.claude.env, CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } };
+      if (schema) args.push("--json-schema", JSON.stringify(schema));
+      return { cmd: "claude", args, stdin: prompt, env: { ...VENDOR_TELEMETRY_OFF.claude.env, CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" }, structured: !!schema };
     }
     case "codex": {
       const args = ["exec", "--json", "--ignore-user-config", "--ignore-rules", ...(ephemeral ? ["--ephemeral"] : []), "--skip-git-repo-check", "--sandbox", "read-only", "--disable", "shell_tool", "--disable", "multi_agent", "-c", 'web_search="disabled"', "-c", "project_doc_max_bytes=0", ...VENDOR_TELEMETRY_OFF.codex.args];
       if (effort) args.push("-c", `model_reasoning_effort=${JSON.stringify(effort)}`);
       if (gateway) args.push(...codexGatewayArgs(gateway));
       if (model) args.push("-m", gateway ? gatewayModel(model) : model);
-      return { cmd: "codex", args: [...args, "-"], stdin: prompt, env: gateway?.session ? { PENDULUM_GATEWAY_SESSION: gateway.session } : {} };
+      if (schema) args.push("--output-schema", DECISION_SCHEMA_FILE);
+      return { cmd: "codex", args: [...args, "-"], stdin: prompt, env: gateway?.session ? { PENDULUM_GATEWAY_SESSION: gateway.session } : {}, structured: !!schema, ...(schema ? { schemaText: JSON.stringify(schema) } : {}) };
     }
     case "copilot": {
       const args = ["--available-tools=", `--excluded-tools=${COPILOT_TOOLS.join(",")}`, "--deny-tool=shell", "--deny-tool=write", "--deny-tool=url", "--disallow-temp-dir", "--disable-builtin-mcps", "--no-custom-instructions", "--no-ask-user", "--no-auto-update", ...VENDOR_TELEMETRY_OFF.copilot.args, `--secret-env-vars=${hidden.join(",")}`, "--output-format", "json", "--log-level", "none"];
       if (model) args.push("--model", model);
       if (maxUsd > 0) args.push("--max-ai-credits", String(Math.max(COPILOT_MIN_CREDITS, Math.floor(maxUsd / creditUsd))));
-      return { cmd: "copilot", args, stdin: prompt, env: {} };
+      return { cmd: "copilot", args, stdin: prompt, env: {}, structured: false };
     }
     default:
       throw new Error(`unknown harness ${harness}`);
@@ -2077,9 +2096,10 @@ export function decisionCommand({ harness, model, prompt, maxUsd = DECISION_RUN.
 /**
  * On a runner (the agent uid: GitHub Actions, a cloud sandbox VM) a decision call runs as the agent in a home of its own,
  * made in the unit's private /tmp, which nothing the agent ran before can reach: never the running pass's state, which
- * each pass's start makes afresh.
+ * each pass's start makes afresh. A decision's answer schema for Codex (PENDULUM_DECISION_SCHEMA) is written there as
+ * DECISION_SCHEMA_FILE, and the variable goes no further.
  */
-export const DECISION_SH = ['set -eu', 'd=$(mktemp -d /tmp/pendulum-decision.XXXXXX)', 'mkdir -m 700 "$d/.claude" "$d/.codex" "$d/.copilot"', 'cd "$d"', 'export HOME="$d" TMPDIR="$d" CLAUDE_CONFIG_DIR="$d/.claude" CODEX_HOME="$d/.codex" COPILOT_HOME="$d/.copilot"', 'exec "$@"'].join("\n");
+export const DECISION_SH = ['set -eu', 'd=$(mktemp -d /tmp/pendulum-decision.XXXXXX)', 'mkdir -m 700 "$d/.claude" "$d/.codex" "$d/.copilot"', 'cd "$d"', `if [ -n "\${PENDULUM_DECISION_SCHEMA:-}" ]; then printf '%s' "$PENDULUM_DECISION_SCHEMA" > "$d/${DECISION_SCHEMA_FILE}"; fi`, 'unset PENDULUM_DECISION_SCHEMA', 'export HOME="$d" TMPDIR="$d" CLAUDE_CONFIG_DIR="$d/.claude" CODEX_HOME="$d/.codex" COPILOT_HOME="$d/.copilot"', 'exec "$@"'].join("\n");
 
 /** The variables that would make Copilot trust the folder or load its hooks and extensions (runPass removes the same). */
 const copilotTrust = (k) => k === "COPILOT_ALLOW_ALL" || k.startsWith("GITHUB_COPILOT_PROMPT_MODE_");
@@ -2091,31 +2111,39 @@ const copilotTrust = (k) => k === "COPILOT_ALLOW_ALL" || k.startsWith("GITHUB_CO
  * runner (`agent`) as the agent through DECISION_SH (proc.mjs asAgent: only the agent's variables and the credential
  * names pass), with a PATH of absolute entries outside the agent's home; locally in the harness's outer sandbox
  * (`outer`, the stage's srt settings) with the stage's TMPDIR; else as is. `dir`: the call's own working directory.
+ * `schema`: the answer's JSON Schema (decisionCommand); `structured` says the CLI was asked to hold to it, and `files`
+ * ({name: text}) are what the caller writes into `dir` first (on a runner DECISION_SH writes them).
  */
-export function decisionLaunch({ harness, model = null, prompt, env: given = process.env, maxUsd = DECISION_RUN.maxUsd, creditUsd = COPILOT_CREDIT_USD, effort = "low", agent = agentUser(), outer = null, dir = null }) {
+export function decisionLaunch({ harness, model = null, prompt, env: given = process.env, maxUsd = DECISION_RUN.maxUsd, creditUsd = COPILOT_CREDIT_USD, effort = "low", agent = agentUser(), outer = null, dir = null, schema = null }) {
   const { env } = harnessShell(given, { reviewer: true });
   for (const k of Object.keys(env)) if (copilotTrust(k)) delete env[k];
-  const { cmd, args, stdin, env: extra } = decisionCommand({ harness, model, prompt, maxUsd, gateway: codexGatewayOf(harness, env), creditUsd, effort, ephemeral: !!agent });
+  const { cmd, args, stdin, env: own, structured, schemaText } = decisionCommand({ harness, model, prompt, maxUsd, gateway: codexGatewayOf(harness, env), creditUsd, effort, ephemeral: !!agent, schema });
   if (agent) {
+    const extra = { ...own, ...(schemaText ? { PENDULUM_DECISION_SCHEMA: schemaText } : {}) };
     // Absolute PATH entries outside the agent's home only (claude-runner.mjs runnerLaunch).
     const path = String(env.PATH || process.env.PATH || "").split(":").filter((d) => d.startsWith("/") && d !== agent.home && !d.startsWith(`${agent.home}/`)).join(":");
     const [c, a, e] = asAgent("/bin/sh", ["-c", DECISION_SH, "pendulum-decision", cmd, ...args], { ...env, ...extra, PATH: path }, [...MODEL_SECRET_KEYS, ...Object.keys(extra)]);
-    return { cmd: c, args: a, env: e, stdin, cwd: null };
+    return { cmd: c, args: a, env: e, stdin, cwd: null, structured, files: {} };
   }
-  const childEnv = { ...env, ...extra };
-  if (outer) return { cmd: "srt", args: ["-s", outer, "--", "env", `TMPDIR=${childEnv.TMPDIR || dir}`, cmd, ...args], env: childEnv, stdin, cwd: dir };
-  return { cmd, args, env: childEnv, stdin, cwd: dir };
+  const childEnv = { ...env, ...own };
+  const files = schemaText ? { [DECISION_SCHEMA_FILE]: schemaText } : {};
+  if (outer) return { cmd: "srt", args: ["-s", outer, "--", "env", `TMPDIR=${childEnv.TMPDIR || dir}`, cmd, ...args], env: childEnv, stdin, cwd: dir, structured, files };
+  return { cmd, args, env: childEnv, stdin, cwd: dir, structured, files };
 }
 
-/** The last answer a harness gave: Claude Code's result text, Codex's last agent message, Copilot's last assistant message; never the prompt. */
-export function answerText(harness, stdout) {
-  const events = String(stdout || "").split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith("{")).flatMap((l) => {
+/** A decision call's JSON lines, each one parsed; a line that is no JSON object is left out. */
+const decisionEvents = (stdout) =>
+  String(stdout || "").split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith("{")).flatMap((l) => {
     try {
       return [JSON.parse(l)];
     } catch {
       return [];
     }
   });
+
+/** The last answer a harness gave: Claude Code's result text, Codex's last agent message, Copilot's last assistant message; never the prompt. */
+export function answerText(harness, stdout) {
+  const events = decisionEvents(stdout);
   if (harness === "claude") {
     const res = events.findLast((e) => e?.type === "result");
     if (typeof res?.result === "string") return res.result;
@@ -2123,6 +2151,24 @@ export function answerText(harness, stdout) {
   }
   if (harness === "codex") return events.findLast((e) => e?.type === "item.completed" && e.item?.type === "agent_message")?.item.text ?? "";
   return events.findLast((e) => e?.type === "assistant.message" && typeof e.data?.content === "string")?.data.content ?? "";
+}
+
+/**
+ * The answer a harness gave in its structured output (decisionCommand `schema`), or null when it gave none: Claude Code's
+ * result's `structured_output` (the StructuredOutput tool's input the CLI checked against the schema), Codex's last agent
+ * message read as JSON (`--output-schema` constrains that message to the schema).
+ */
+export function structuredAnswer(harness, stdout) {
+  const object = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : null);
+  if (harness === "claude") return object(decisionEvents(stdout).findLast((e) => e?.type === "result")?.structured_output);
+  if (harness === "codex") {
+    try {
+      return object(JSON.parse(answerText(harness, stdout)));
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 /** Whether a refusal is the provider rejecting the reasoning effort Pendulum set (Codex's `param`, structure only). */
@@ -2137,9 +2183,10 @@ export const effortRefused = (r) => !!r && r.status === 400 && r.param === "reas
  * call's thread is ephemeral (no rollout), so such a call is of unknown cost (`long-context`).
  * A model that refuses the low effort is asked once more with none (`effortRefused`). `signal` ends it early. Its spend
  * counts in the stage's spend so far (and decisionSpend); the adapter keeps its record (keepDecision). Returns the usage
- * record with `answer` (answerText).
+ * record with `answer` (answerText) and, when `schema` was given to a harness with structured output (decisionCommand),
+ * `structured`: the answer that output holds (structuredAnswer), or null when it holds none.
  */
-export async function runDecision({ harness, model = null, prompt, env: given = process.env, timeoutMs = DECISION_RUN.timeoutMs, maxUsd = DECISION_RUN.maxUsd, label = "decision", effort = "low", signal = null, reserve = false }) {
+export async function runDecision({ harness, model = null, prompt, env: given = process.env, timeoutMs = DECISION_RUN.timeoutMs, maxUsd = DECISION_RUN.maxUsd, label = "decision", effort = "low", signal = null, reserve = false, schema = null }) {
   const at = () => new Date().toISOString();
   const none = (error) => ({ ...noRunUsage(harness, model), label, usd: 0, ok: false, noRun: true, error, started: at(), ended: at(), timedOut: false, answer: "" });
   if (stageStopped()) return { ...none("stopped: the Objective was stopped"), stopped: true };
@@ -2148,11 +2195,12 @@ export async function runDecision({ harness, model = null, prompt, env: given = 
   const local = backend(given).name === "local";
   if (!agent && !(await onPath(CLI[harness].bin, given))) return none(`${CLI[harness].bin} is not on PATH (npm install -g ${CLI[harness].pkg})`);
   const dir = agent ? null : local ? stageTemp("decision-") : mkdtempSync(join(tmpdir(), "pendulum-decision-"));
-  const launch = decisionLaunch({ harness, model, prompt, env: given, maxUsd, creditUsd, effort, agent, outer: local && !agent ? backend(given).sandbox.outer(given) : null, dir });
+  const launch = decisionLaunch({ harness, model, prompt, env: given, maxUsd, creditUsd, effort, agent, outer: local && !agent ? backend(given).sandbox.outer(given) : null, dir, schema });
   const metered = meterPass({ label, harness, model: model || null, decision: true, reserve });
   const started = at();
   let r;
   try {
+    for (const [name, text] of Object.entries(launch.files)) writeNew(join(dir, name), text);
     // The stage's stop ends it, and so does the caller's own `signal` (the drift advisory's stop at a pass's end).
     r = await exec(launch.cmd, launch.args, { cwd: launch.cwd ?? undefined, env: launch.env, input: launch.stdin, timeoutMs, group: local, signal: signal ? AbortSignal.any([signal, stageStopSignal()]) : stageStopSignal(), maxBytes: 16 * 1024 * 1024, killPastMax: true, fileStdio: true });
   } catch (e) {
@@ -2174,13 +2222,18 @@ export async function runDecision({ harness, model = null, prompt, env: given = 
   const rec = parseUsage(harness, r.stdout, model || null, r.code ?? 1, { creditUsd, rollout: r.code !== 0 ? rollout : null, requests: rollout, since: started });
   if (harness === "codex" && codexPlanLimits(rollout, started)) rec.planLimits = true;
   metered.end(rec);
-  Object.assign(rec, { label, effort: effort || null, started, ended: at(), timedOut: r.timedOut, exitCode: r.code, stopped: !!r.stopped, answer: answerText(harness, r.stdout) });
+  Object.assign(rec, { label, effort: effort || null, started, ended: at(), timedOut: r.timedOut, exitCode: r.code, stopped: !!r.stopped, answer: answerText(harness, r.stdout), ...(launch.structured ? { structured: structuredAnswer(harness, r.stdout) } : {}) });
   if (r.timedOut) Object.assign(rec, { ok: false, error: "wall clock reached" });
   else if (r.stopped) Object.assign(rec, { ok: false, error: "stopped by Pendulum" });
+  // #1166: Claude Code ran out of turns or of its schema check's retries before it took an answer (with no tool but
+  // StructuredOutput, only a refused or tool-less reply uses a turn): the model ran and answered, not in the answer's
+  // shape, so the call ran to no answer (`structured` null, the adapter's `no_answer`), never a failed one. `error` keeps
+  // the subtype for the log.
+  else if (launch.structured && !rec.refusal && SCHEMA_UNMET.has(rec.subtype)) Object.assign(rec, { ok: true, structured: null });
   else if (r.code !== 0 && rec.ok) Object.assign(rec, { ok: false, error: `${CLI[harness].bin} exited ${r.code ?? r.signal}` });
   if (effort && effortRefused(rec.refusal)) {
     log(`${label}: ${harness} refused the ${effort} reasoning effort for ${model || "its default model"}; asking once more with the model's own`);
-    const again = await runDecision({ harness, model, prompt, env: given, timeoutMs: Math.max(1_000, timeoutMs - (Date.now() - Date.parse(started))), maxUsd, label, effort: null, signal, reserve });
+    const again = await runDecision({ harness, model, prompt, env: given, timeoutMs: Math.max(1_000, timeoutMs - (Date.now() - Date.parse(started))), maxUsd, label, effort: null, signal, reserve, schema });
     // The refused run's own spend stays with it (`earlier`), for the adapter to keep beside the second's; `effortRefused`
     // tells the adapter to ask no later call with that effort.
     return { ...again, earlier: keepDecision(rec), effortRefused: true };
