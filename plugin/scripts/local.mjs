@@ -46,7 +46,7 @@ import { PROBE_OWNER, branchLockfiles, commandStatus, gapFixes, secretPresence, 
 import { STATUS_MAX_CALLS, readStatus, renderStatus } from "./lib/status.mjs";
 import { CONTEXT_SCHEMA, contextReport, hasLocalRecords, readContext, renderContext } from "./lib/context-report.mjs";
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
-import { ReadCache, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
+import { ReadCache, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
 import { filePlanSteps, planLabels, planProblems, releasePlanSteps } from "./lib/file-plan.mjs";
 import { PRIORITIES, issueTypesOf, metaOf, metaProblems } from "./lib/issue-meta.mjs";
@@ -6455,8 +6455,7 @@ async function fileIssueCommand(flags) {
     process.stderr.write(`pendulum file-issue: not filed; nothing was written. It needs:\n${problems.map((p) => `- ${p}`).join("\n")}\n`);
     return 1;
   }
-  for (const name of labels) await ensureLabel(repo, name, "ededed", "", opts);
-  const i = await rest(`repos/${repo.full}/issues`, { ...opts, method: "POST", body: { title: flags.title, body, labels, ...(flags.type ? { type: flags.type } : {}) } });
+  const i = await fileIssue(repo, { title: flags.title, body, labels, type: flags.type ?? null }, opts);
   try {
     filedWhole(i, types, "file-issue");
   } catch (e) {

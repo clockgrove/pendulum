@@ -420,13 +420,13 @@ test("#752: a writer's thread whose answer was judged fixed holds the merge as a
   });
 });
 
-test("#331: conversationSteps under the safety-only review policy lists a follow-up thread on the Objective and resolves nothing else; code scanning's alert holds the merge past one answer round", async () => {
+test("#331: conversationSteps under the safety-only review policy files a follow-up thread and resolves nothing else; code scanning's alert holds the merge past one answer round", async () => {
   await asSelf(async () => {
     const thread = codexThread("PRRT_follow", 5);
     const ctx = { issue: 2, prNumber: 12, base: "main", policy: "safety-only" };
     const steps = (more) => stepsOf(conversationSteps({ ...ctx }, {}), inOrder({ threads: (s) => threadsOf([thread], { issue: 2, thirdParty: s.thirdParty, unlisted: true }), rule: "a ruleset", "line-comments": [[{ id: 7005, body: "P1: the second store is never flushed" }]], "follow-ups": null, ...more }, stepName));
     const filed = await steps({});
-    assert.equal(filed.value, null, "listed and resolved: it holds nothing");
+    assert.equal(filed.value, null, "filed and resolved: it holds nothing");
     assert.deepEqual(filed.asked.find((s) => s.write === "follow-ups").findings.map((f) => f.id), [7005]);
     assert.equal((await steps({ "follow-ups": refusal(502) })).value, "pending");
     // Code scanning's alert is blocking: one late answer round under safety-only (two under all), then it holds the merge.

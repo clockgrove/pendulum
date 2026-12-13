@@ -1195,6 +1195,17 @@ export async function ensureLabel(repo, name, color, description, opts) {
 }
 
 /**
+ * File one issue on `repo` (#918): its `labels` (its one priority among them, issue-meta.mjs PRIORITIES), each made first
+ * where the repository lacks it, and its native `type` when given. Every issue Pendulum files goes through here
+ * (`pendulum file-issue`, the follow-up findings of a review round: finding-check.mjs fileFollowUps). Returns GitHub's
+ * answer, the issue as filed.
+ */
+export async function fileIssue(repo, { title, body, labels = [], type = null }, opts) {
+  for (const name of labels) await ensureLabel(repo, name, "ededed", "", opts);
+  return rest(`repos/${repo.full}/issues`, { ...opts, method: "POST", body: { title, body, labels, ...(type ? { type } : {}) } });
+}
+
+/**
  * One of Pendulum's own record issues (the sandbox image's, image.mjs; the account holds', route-holds.mjs), or null: the
  * oldest issue Pendulum's own login opened with the exact `title`. The `label` is only a hint (the first, cheap query);
  * without it, Pendulum's own issues are searched by creator (every page of them), unless `fallback` is false: then the
