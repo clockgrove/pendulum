@@ -406,10 +406,14 @@ test("hand-over: one made before main edited the next line is regenerated on mai
   const checker = () => handoverChecker(() => m.patch, m.box, undefined, undefined, async () => ({ number: 12, branch: "pendulum-handover/9" }));
   pr(lines({ 1: "step 1, handed over", 2: "step 2, merged" }));
   const carried = checker();
-  assert.deepEqual([await carried.now(), carried.refused()], [undefined, ""]);
+  assert.deepEqual([await carried.now(), carried.refused(), carried.carried()], [undefined, "", { number: 12, branch: "pendulum-handover/9" }]);
+  // A hand-over-only stage it carries still Blocks for a person, its setting's, naming the PR, never as Pendulum's fault.
+  const only = decideExit({ harness: { ok: true }, pr: null, commits: 0, record: { exit: "delivered", reason: "", questions: [] }, handoverOnly: !!carried.carried(), handoverCarried: carried.carried().number });
+  assert.deepEqual([only.exit, only.cause, only.handoverOnly, only.handoverCarried], ["blocked", "setup", true, 12]);
   // One whose change is another goes on as before: the regenerated hand-over is posted.
   pr(lines({ 1: "step 1, by hand", 2: "step 2, merged" }));
-  assert.deepEqual(await checker().now(), { patch: m.got.patch, files: [y], validation: null });
+  const other = checker();
+  assert.deepEqual([await other.now(), other.carried()], [{ patch: m.got.patch, files: [y], validation: null }, null]);
 });
 
 test("hand-over: no attribute steers what is published or pushed: a funcname rule on main or in a person's clone changes no hunk header, and --push compares trees (#870)", async () => {
@@ -673,8 +677,8 @@ test("hand-over: every route's work stage says the plan's need as it is written,
   assert.match(worker, /io\.tick\(\(plan, planJson\) => \{\n\s+planHandover\(plan\);/, "the plan's Needs-Handover lines as the harness writes them");
   assert.match(worker, /const handover = handoverChecker\(io\.handover, outbox, io\.handoverKept, io\.handoverBuilt, handoverCarrier\(repo, issue, token\)\);\n\s+const handoverNow = \(\) => handover\.now\(\{ hold: true \}\);/, "nothing unvalidated goes out (#1105)");
   assert.match(worker, /publishPr\(repo, \{[^\n]*handover: await handoverNow\(\), written: handover\.written\(\) \}, token\)/, "S moves when the comment is written (#875)");
-  assert.match(worker, /handoverRefused: handover\.refused\(\) \|\| handoverRed \|\| heldRefusal\(handover, \{ validated: !!validation\?\.green \}\),\n\s+handoverOnly: !pr && !delta\.count && !!handoverLeft,/);
-  assert.match(worker, /if \(decision\.handoverOnly \|\| handoverLeft === ""\) await handoverOnIssue\(/, "on the issue for the hand-over-only Block, and its withdrawal with no PR (#875 finding 8)");
+  assert.match(worker, /handoverRefused: handover\.refused\(\) \|\| handoverRed \|\| heldRefusal\(handover, \{ validated: !!validation\?\.green \}\),\n\s+handoverOnly: !pr && !delta\.count && \(!!handoverLeft \|\| !!handover\.carried\(\)\),\n\s+handoverCarried: handover\.carried\(\)\?\.number \?\? null,/);
+  assert.match(worker, /if \(\(decision\.handoverOnly && handoverLeft\) \|\| handoverLeft === ""\) await handoverOnIssue\(/, "on the issue for the hand-over-only Block, and its withdrawal with no PR (#875 finding 8)");
   const review = src("review.mjs");
   assert.match(review, /const handover = handoverChecker\(io\.handover, outbox, io\.handoverKept, io\.handoverBuilt, handoverCarrier\(repo, issue, token\)\);\n\s+const publish = async \(current\) => publishPr\(repo, \{[^\n]*handover: await handover\.now\(\{ hold: true \}\), written: handover\.written\(\) \}, token\)/);
   // publishPr says what the comment holds only from a write that succeeded (syncHandover onWritten), on any later failure too.

@@ -1652,6 +1652,7 @@ async function main() {
   // goes to In review for the dispatcher's send-back (a rebase onto the default branch first), not to the reviewer.
   const conflict = !!validation?.conflict;
   // With nothing pushed there is no PR to carry the hand-over: it goes on the issue (handoff.mjs handoverOnIssue).
+  // One an open hand-over PR carries (handoverChecker `carried`, #1181) is no less the whole change: the Block names that PR.
   const handoverLeft = !pr && !delta.count ? await handoverNow() : undefined;
   const decision = decideExit({
     harness: { ...rec, ok: rec.ok || evidenceOk, died, deaths, refusal, timedOut: rec.timedOut || validation?.harness?.timedOut, budgetExceeded: rec.budgetExceeded || validation?.harness?.budgetExceeded, progressUnknown: validation?.harness?.progressUnknown },
@@ -1673,7 +1674,8 @@ async function main() {
     ciChecks: inputs.ciChecks,
     answered: decided.map((d) => d.entry),
     handoverRefused: handover.refused() || handoverRed || heldRefusal(handover, { validated: !!validation?.green }),
-    handoverOnly: !pr && !delta.count && !!handoverLeft,
+    handoverOnly: !pr && !delta.count && (!!handoverLeft || !!handover.carried()),
+    handoverCarried: handover.carried()?.number ?? null,
   });
   if (publishRefused && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", reason: publishRefused, cause: "work" });
   // The second pass after one with nothing done stopped the same way (#926, #1031): the Block quotes both reasons.
@@ -1761,8 +1763,9 @@ async function main() {
   await beforeExit?.(true);
   // The harness's account of what blocked it, posted on the issue.
   await postNote(repo, issue, withFirstNote(io.files()["note.md"], decision.exit === "blocked" ? firstNote : ""), token).catch((e) => log(`note: ${e.message.slice(0, 120)}`));
-  // A hand-over the stage withdrew ("") with no PR to say so: the issue's comment and label say it.
-  if (decision.handoverOnly || handoverLeft === "") await handoverOnIssue(repo, { issue, handover: handoverLeft, defaultBranch }, token).catch((e) => log(`hand-over on the issue: ${e.message.slice(0, 120)}`));
+  // A hand-over the stage withdrew ("") with no PR to say so: the issue's comment and label say it. One an open
+  // hand-over PR carries (handoverLeft undefined) leaves the comment as it is.
+  if ((decision.handoverOnly && handoverLeft) || handoverLeft === "") await handoverOnIssue(repo, { issue, handover: handoverLeft, defaultBranch }, token).catch((e) => log(`hand-over on the issue: ${e.message.slice(0, 120)}`));
   // The ledger this exit leaves, on the plan comment as it stands now (the re-ask's plan.md may have updated it).
   let delivers = null;
   const writeNow = async () => {

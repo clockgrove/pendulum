@@ -570,7 +570,7 @@ export function handoverOutcome(state, built) {
   if (state.pending?.length) {
     const redone = new Set(patchFiles(built.patch));
     const left = state.pending.filter((f) => !redone.has(f));
-    if (left.length) return { problem: `leaves undone the published hand-over of ${left.join(", ")}, which conflicts with ${state.against}: redo it under $PENDULUM_HANDOVER, or someone who can write takes the ${HANDOVER_LABEL} label off the issue to drop it` };
+    if (left.length) return { problem: `leaves undone the published hand-over of ${left.join(", ")}, not laid since the published one ${state.conflict || `conflicts with ${state.against}`}: redo it under $PENDULUM_HANDOVER, or someone who can write takes the ${HANDOVER_LABEL} label off the issue to drop it` };
     return built.patch;
   }
   if (built.patch === state.current) return undefined;
@@ -1137,16 +1137,19 @@ async function syncHandover(repo, { issue, posted, text, label, onWritten = () =
  * hand-over not yet validated is held back (undefined: the one Pendulum's comment holds stands), so none is posted
  * before its validation. `built()`: the hand-over the directory holds now as text (git's diff from its base), or null.
  * `carrier()`: the issue's open hand-over PR ({number, branch}: `pendulum-handover/<issue>`), or null; one whose change
- * is the hand-over as just regenerated (outbox.mjs handoverCarries) carries it (#1181): the delivery names it, and
- * nothing is posted again (undefined).
+ * is the hand-over as just regenerated (outbox.mjs handoverCarries) carries it (#1181): nothing is posted again (undefined), and `carried()` names that PR
+ * until the next now(), so a hand-over-only stage's Block names it.
  */
 export function handoverChecker(read, outbox, keeper = () => null, built = async () => null, carrier = async () => null) {
   const seen = new Map();
   let refused = "";
+  // The open hand-over PR the last now() found carrying the hand-over (carrier's {number, branch}), or null.
+  let carriedPr = null;
   const carriedBy = async (checked) => {
     const pr = await Promise.resolve().then(carrier).catch(() => null);
     if (!pr || !(await Promise.resolve().then(() => outbox.handoverCarries(pr.branch, checked)).catch(() => false))) return false;
     log(`the hand-over is carried by open PR #${pr.number} (${pr.branch}): its change is the hand-over regenerated now, so it is not posted again`);
+    carriedPr = pr;
     return true;
   };
   // What the last now() gave to go out (`sent`: the patch, or "" for none) and what makes it S (handoverKept).
@@ -1167,6 +1170,8 @@ export function handoverChecker(read, outbox, keeper = () => null, built = async
   };
   return {
     refused: () => refused,
+    /** The open hand-over PR ({number, branch}) the last now() found carrying the hand-over (undefined then), or null. */
+    carried: () => carriedPr,
     /**
      * For the publish carrying what `now()` last gave (publishPr `written`): a function it calls with what Pendulum's
      * comment holds once written (the patch, or "" for none). Only that write makes it S; a write that failed, or a
@@ -1209,6 +1214,7 @@ export function handoverChecker(read, outbox, keeper = () => null, built = async
     async now({ hold = false } = {}) {
       refused = "";
       last = null;
+      carriedPr = null;
       const text = await Promise.resolve()
         .then(read)
         .catch((e) => ({ problem: `could not be read: ${String(e?.message || e).slice(0, 120)}` }));
