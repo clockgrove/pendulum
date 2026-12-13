@@ -67,8 +67,8 @@
  *                            releasePlan): those that change nothing shared on clockgrove/pendulum-scratch, each that
  *                            changes settings or main (`shared`) alone on its own spare, -2 to -5, in a fixed order; one
  *                            past the spares waits for the first to come free. It starts only when every repository it
- *                            uses is idle, pins the range's HEAD (bench/repin.mjs pins them) and is ready by Pendulum's
- *                            doctor (run on a shallow clone; its WARNs refuse nothing). One PASS or FAIL line
+ *                            uses is idle, pins the range's HEAD with the workflow HEAD's own template renders over its
+ *                            file (bench/repin.mjs pins and renders them) and is ready by Pendulum's doctor (run on a shallow clone; its WARNs refuse nothing). One PASS or FAIL line
  *                            each (not exercised, not started and cannot run are FAIL). Exit 0 when all pass, 1 otherwise,
  *                            2 not started. With --dry-run: the plan and those read-only checks
  *   --help                   this text
@@ -80,7 +80,8 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { promisify } from "node:util";
 import { awaitUsage } from "./lib/collect.mjs";
-import { doctorRefusal, EXIT, releasePlan, releaseRefusal, runScenario, SCENARIOS, SCRATCH, scenarioRepoAllowed, selectScenarios } from "./lib/scenarios.mjs";
+import { doctorRefusal, EXIT, pinLabel, releasePlan, releaseRefusal, runScenario, SCENARIOS, SCRATCH, scenarioRepoAllowed, selectScenarios } from "./lib/scenarios.mjs";
+import { firstDifference, pluginAt, rendered, renderedWorkflow } from "./lib/render.mjs";
 import { DRAFT_LABEL } from "../plugin/scripts/lib/activation.mjs";
 import { ghApi } from "./lib/gh.mjs";
 import { landFiles } from "./lib/land.mjs";
@@ -145,8 +146,13 @@ const type = values.type ?? "Feature";
 const gh = async (...args) => (await run("gh", args, { maxBuffer: 64 * 1024 * 1024 })).stdout.trim();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** Files one Objective as the drill files every one: Draft first, the issue type, then Draft removed so the Action takes it. `o.labels`: more labels a scenario files it with; `o.blockedBy`, an issue that blocks it: its number on this repository, or `{repo, number}` on another. */
-async function fileObjective(o, { onFiled = () => {} } = {}) {
+/**
+ * Files one Objective as the drill files every one: Draft first, the issue type, then Draft removed so the Action takes
+ * it. `o.labels`: more labels a scenario files it with; `o.blockedBy`, an issue that blocks it: its number on this
+ * repository, or `{repo, number}` on another. `beforeActivate(number)`, a scenario's, runs while it is still a Draft, last
+ * before the Draft label comes off; a throw there leaves it a Draft.
+ */
+async function fileObjective(o, { onFiled = () => {}, beforeActivate = async () => {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "pendulum-drill-"));
   const file = join(dir, "body.md");
   writeFileSync(file, o.body);
@@ -167,6 +173,7 @@ async function fileObjective(o, { onFiled = () => {} } = {}) {
     const id = await gh("api", `repos/${b.repo}/issues/${b.number}`, "--jq", ".id");
     await gh("api", "-X", "POST", `repos/${repo}/issues/${number}/dependencies/blocked_by`, "-F", `issue_id=${id}`);
   }
+  await beforeActivate(number);
   await gh("issue", "edit", String(number), "-R", repo, "--remove-label", DRAFT_LABEL);
   process.stderr.write(`filed and activated #${number} ${o.title}\n`);
   return filed;
@@ -193,7 +200,8 @@ async function runSelected(picked, line, head) {
   const names = (list) => list.map((x) => (typeof x === "string" ? x : `${x.name} on ${x.repo}`)).join(", ") || "none";
   process.stderr.write(`at once: on ${SCRATCH} ${plan.together.map((x) => x.name).join(", ") || "none"}; each alone on its own repository ${names(plan.alone)}${plan.queued.length ? `; more settings-changing scenarios than spare repositories, so ${plan.queued.join(", ")} wait(s) for the first to come free` : ""}\n`);
   // Each repository the run uses: idle (no open issue or PR), and its workflow pins the commit under test (the range's
-  // HEAD) at every Pendulum `uses:`, by SHA or by a tag of it: a check on another pin proves nothing. Read only.
+  // HEAD) at every Pendulum `uses:`, by SHA or by a tag of it, and is what that commit's template renders over it: a
+  // check on another pin, or under another release's jobs, proves nothing. Read only.
   const commitOf = async (ref) => (await run("git", ["-C", join(here, ".."), "rev-parse", "--verify", "-q", `${ref}^{commit}`]).catch(() => ({ stdout: "" }))).stdout.trim();
   const sha = await commitOf(head);
   const refusals = sha ? [] : [`${head} does not resolve to a commit in this checkout; fetch it first`];
@@ -204,19 +212,32 @@ async function runSelected(picked, line, head) {
   const notRun = (repo) => (e) => `${repo}: doctor did not run (${String(e.message).slice(0, 200)}); run node plugin/scripts/doctor.mjs --repo ${repo} --checkout CLONE`;
   const clones = mkdtempSync(join(tmpdir(), "pendulum-doctor-"));
   const abort = new AbortController();
+  let at = null;
   const onSignal = (sig) => {
     abort.abort();
     rmSync(clones, { recursive: true, force: true });
+    at?.remove();
     process.exit(sig === "SIGINT" ? 130 : 143);
   };
   for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, onSignal);
   try {
     const doctor = (repo) => doctorOf(repo, { dir: clones, signal: abort.signal });
-    if (sha)
-      for (const r of (await Promise.all(plan.repos.map((repo) => Promise.all([releaseRefusal(repo, { sha, head, read: ghApi, commitOf }).catch(notRead(repo)), doctorRefusal(repo, doctor).catch(notRun(repo))])))).flat()) if (r) refusals.push(r);
+    if (sha) {
+      // Each workflow as the commit's own setup renders it (lib/render.mjs), from the commit's plugin/ taken once.
+      at = await pluginAt(join(here, ".."), sha);
+      const label = await pinLabel(sha, (...args) => run("git", ["-C", join(here, ".."), ...args]).then((r) => r.stdout.trim()));
+      const render = async (repo) => {
+        const r = await renderedWorkflow(repo, { plugin: at.plugin, sha, label, signal: abort.signal });
+        return { same: rendered(r, sha, label), line: firstDifference(r.before, r.after) };
+      };
+      for (const r of (await Promise.all(plan.repos.map((repo) => Promise.all([releaseRefusal(repo, { sha, head, read: ghApi, commitOf, render }).catch(notRead(repo)), doctorRefusal(repo, doctor).catch(notRun(repo))])))).flat()) if (r) refusals.push(r);
+    }
+  } catch (e) {
+    refusals.push(String(e.message).slice(0, 240));
   } finally {
     for (const sig of ["SIGINT", "SIGTERM"]) process.off(sig, onSignal);
     rmSync(clones, { recursive: true, force: true });
+    at?.remove();
   }
   if (refusals.length) {
     process.stdout.write(`${values["dry-run"] ? "would not start" : "NOT STARTED"}: ${refusals.join("; ")}\n`);
