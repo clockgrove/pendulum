@@ -23,7 +23,7 @@ Where the issue admits several readings, take the simplest that satisfies every 
 
 ## The Question rule
 
-An assumption is not yours to make silently when it changes or removes an existing public contract (an exported type, an HTTP or CLI surface, a schema, a documented behaviour, a wire format) so that a use that works on the base commit breaks or behaves differently, contradicts a recorded decision, or grants new access (a permission, a credential, a service newly reachable from outside). Start that item with `QUESTION:` in the Assumptions list (the marker counts only as the item's first word), take the simplest reading anyway, and finish everything else. pendulum-deliver-pr asks it in the PR, which stays a draft until a human answers. Any other addition that leaves every existing use working (a new command, endpoint, export, file or optional field) is an assumption, never a Question, and so is a reversible choice the issue leaves open (a placeholder, a default, a label). Raise one only when a test is met.
+An assumption is not yours to make silently when it changes or removes an existing public contract (an exported type, an HTTP or CLI surface, a schema, a documented behaviour, a wire format) so that a use that works on the base commit breaks or behaves differently, contradicts a recorded decision, or grants new access (a permission, a credential, a service newly reachable from outside). Start that item with `QUESTION:` under Assumptions (the marker counts only as the item's first word), take the simplest reading anyway, and finish everything else. pendulum-deliver-pr asks it in the PR, which stays a draft until a human answers. Any other addition that leaves every existing use working (a new command, endpoint, export, file or optional field) is an assumption, never a Question, and so is a reversible choice the issue leaves open. Raise one only when a test is met.
 
 ## Beyond this stage
 
@@ -31,7 +31,7 @@ An Objective works in one repository; for a change in another, do not work aroun
 
 Pendulum never pushes a protected path: for each file there the Objective needs changed, add the line `Needs-Handover: <path>` and why, and hand the change over (pendulum-deliver-pr).
 
-A change in another repository, or an entry's proof (plan.json's `proofs`) no stage here can run, is a plan-time Question: state it as it is, write a `question` exit record and stop before any code.
+Proofs name commands and checks only as the task card lists them. A change in another repository, or an entry none of them proves, is a plan-time Question: state it as it is, write a `question` exit record and stop before any code.
 
 ## Mechanism the base lacks
 

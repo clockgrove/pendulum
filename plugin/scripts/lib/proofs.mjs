@@ -1,10 +1,13 @@
 // Where each acceptance entry is proved (#1107). The plan stage states it in plan.json's `proofs`, once per entry, as
 // structure (ledger.mjs parsePlan reads the shape; revise keeps it on the plan ledger): a command Pendulum runs on the
 // pushed head, a required check, the PR's diff, a maintainer decision that places the proof elsewhere, a run only
-// after the merge, or a change on a protected path. Pendulum checks each against what a stage of this repository runs
-// (its validation commands on this route, its required checks, its protected paths) and the entries a maintainer
-// decision answered: an entry the stage cannot prove is a Question on the issue at the plan, before any code, never a
-// Block after the work (logic.mjs unprovenBlocked stays the backstop at delivery). Its answer is judged by the
+// after the merge, a change on a protected path, or a command no stage here runs. A proof names only what this stage
+// runs, as the task card lists it (#1136): a `command` one of its validation commands, a `check` one of its required
+// checks, a `decision` one a maintainer made about that entry. One that names anything else is the plan's own wording,
+// put back to the agent with these facts at its exit (misnamed, ledger.mjs planExit), never a Question. Only an entry
+// no stage here can prove whatever the plan says (after the merge, a hand-over of a protected path, or a command the
+// plan states no listed command or check runs) is a Question on the issue at the plan, before any code, never a Block
+// after the work (logic.mjs unprovenBlocked stays the backstop at delivery). Its answer is judged by the
 // plan-answer check (plan-answer.mjs), as a repository's is. Whether a stated proof is faithful to the entry's words is
 // the reviewer's to judge; nothing here reads them. Pure: no read, no write.
 import { createHash } from "node:crypto";
@@ -31,14 +34,15 @@ export const entryQuestion = (entry) => `no stage here can prove acceptance entr
  * How an entry is proved, as plan.json's `by` names it:
  *  - command: `command`, one of the validation commands Pendulum runs on the pushed head here, exactly as the task card
  *    lists it;
- *  - check: `check`, a required check on the PR's head;
+ *  - check: `check`, one of the required checks on the PR's head, exactly as the task card lists it;
  *  - diff: the PR's diff itself shows it (a document, a file's contents), read by the reviewer;
  *  - decision: `decision`, the key of the maintainer decision the task card names for the entry, which answered
  *    Pendulum's Question about it;
  *  - after-merge: its proof runs only after the merge (a run on the default branch, a deploy);
- *  - handover: its proof needs a change on `paths`, which Pendulum hands over rather than pushes.
+ *  - handover: its proof needs a change on `paths`, which Pendulum hands over rather than pushes;
+ *  - unrun: `command` proves it, and the plan states that no command or check the task card lists runs it.
  */
-export const PROOF_BY = Object.freeze(["command", "check", "diff", "decision", "after-merge", "handover"]);
+export const PROOF_BY = Object.freeze(["command", "check", "diff", "decision", "after-merge", "handover", "unrun"]);
 
 /**
  * What a stage of this repository runs to prove an entry, from its settings: `commands`, the validation commands
@@ -59,19 +63,35 @@ export function proofFacts({ validation = [], ciChecks = [], withChecks = false,
   return { commands, checks, protectedList: protectedList || [], decided: decided || [], off };
 }
 
+/** Whether a maintainer decision answered where `proof`'s entry is proved (`facts.decided`): it is proved there, whatever `by` the plan wrote. */
+const decidedOf = (proof, facts) => (facts.decided || []).some((d) => entryKey(d.entry) === entryKey(proof.entry));
+
 /**
- * Why a stage with `facts` (proofFacts) cannot prove an entry by `proof` (one of plan.json's, as parsePlan reads it),
- * or null when it can: `{why, paths?}`, `why` the proof's `by`. An entry a maintainer decision answered (`decided`) is
- * proved where that decision says, whatever `by` the plan wrote; a `decision` proof of any other entry proves nothing,
- * whichever comment it cites, since only the plan-answer check's judgment records an answer. A command or check not
- * among the facts', a run after the merge, and a hand-over of a protected path are not provable here; a hand-over
- * naming no protected path is no hand-over (the PR carries those files), so it stops nothing.
+ * Why `proof` (one of plan.json's, as parsePlan reads it) names what a stage with `facts` (proofFacts) does not run,
+ * though the plan could name it so, or null: its `by`. A command not among the facts' commands, a check not among its
+ * required checks, a `decision` for an entry no maintainer decision answered (only the plan-answer check's judgment
+ * records one, whichever comment it cites), and an `unrun` command Pendulum runs here. The plan's wording, never the
+ * issue's: put back to the agent (ledger.mjs planExit), never a Question. An entry a decision answered names nothing amiss.
+ */
+export function misnamedWhy(proof, facts) {
+  if (decidedOf(proof, facts)) return null;
+  if (proof.by === "command") return facts.commands.includes(proof.command) ? null : "command";
+  if (proof.by === "check") return facts.checks.includes(proof.check) ? null : "check";
+  if (proof.by === "decision") return "decision";
+  if (proof.by === "unrun") return facts.commands.includes(proof.command) ? "unrun" : null;
+  return null;
+}
+
+/**
+ * Why no stage with `facts` (proofFacts) can prove an entry by `proof`, whatever its plan says, or null: `{why, paths?}`,
+ * `why` the proof's `by`. A run only after the merge, a hand-over of a protected path, and a command the plan states no
+ * listed command or check runs (`unrun`). A hand-over naming no protected path is no hand-over (the PR carries those
+ * files), so it stops nothing; a proof misnamedWhy puts back to the agent is no Question; an entry a maintainer decision
+ * answered (`decided`) is proved where that decision says.
  */
 export function unprovableWhy(proof, facts) {
-  if ((facts.decided || []).some((d) => entryKey(d.entry) === entryKey(proof.entry))) return null;
-  if (proof.by === "command") return facts.commands.includes(proof.command) ? null : { why: "command" };
-  if (proof.by === "check") return facts.checks.includes(proof.check) ? null : { why: "check" };
-  if (proof.by === "decision" || proof.by === "after-merge") return { why: proof.by };
+  if (decidedOf(proof, facts) || misnamedWhy(proof, facts)) return null;
+  if (proof.by === "after-merge" || proof.by === "unrun") return { why: proof.by };
   if (proof.by === "handover") {
     const paths = protectedTouched(proof.paths || [], facts.protectedList);
     return paths.length ? { why: "handover", paths } : null;
@@ -80,23 +100,66 @@ export function unprovableWhy(proof, facts) {
 }
 
 /**
- * The acceptance entries (`entries`, logic.mjs acceptanceEntries) a plan (`plan`, plan.json's `{items, proofs}` as
- * ledger.mjs planProofsIn reads it, each proof naming its entry by its id: logic.mjs entryKey) leaves to this stage and
- * states a proof of that the stage cannot prove (unprovableWhy), in the issue's order: `[{entry, text, proof, why,
- * paths?}]`. Only an entry a plan item not yet `done` serves is this stage's: one only merged parts serve is delivered.
- * A proof naming no entry of the issue, and an entry with no proof yet (a plan still being written; the exit's ledger
- * check requires one), stop nothing.
+ * Each acceptance entry of `entries` (logic.mjs acceptanceEntries) this stage proves, with the proof `plan` (plan.json's
+ * `{items, proofs}`, as ledger.mjs planProofsIn reads it, each proof naming its entry by its id: logic.mjs entryKey)
+ * states for it, in the issue's order: `[{entry, proof}]`. Only an entry a plan item not yet `done` serves is this
+ * stage's: one only merged parts serve is delivered. A proof naming no entry of the issue, and an entry with no proof
+ * yet (a plan still being written; the exit's ledger check requires one), are left out.
  */
-export function unprovable(plan, entries, facts) {
+function stated(plan, entries) {
   const open = new Set((plan?.items || []).filter((i) => !i.done).flatMap((i) => i.acceptance || []).map(entryKey));
-  const out = [];
-  for (const e of entries || []) {
-    if (!open.has(entryKey(e.id))) continue;
+  return (entries || []).filter((e) => open.has(entryKey(e.id))).flatMap((e) => {
     const proof = (plan?.proofs || []).find((p) => entryKey(p.entry) === entryKey(e.id));
-    const why = proof ? unprovableWhy(proof, facts) : null;
-    if (why) out.push({ entry: e.id, text: e.text, proof, ...why });
-  }
-  return out;
+    return proof ? [{ entry: e, proof }] : [];
+  });
+}
+
+/**
+ * The entries this stage proves (stated) whose proof no stage here can run whatever the plan says (unprovableWhy):
+ * `[{entry, text, proof, why, paths?}]`, the plan-time Question's.
+ */
+export const unprovable = (plan, entries, facts) =>
+  stated(plan, entries).flatMap(({ entry, proof }) => {
+    const why = unprovableWhy(proof, facts);
+    return why ? [{ entry: entry.id, text: entry.text, proof, ...why }] : [];
+  });
+
+/** The entries this stage proves (stated) whose proof names what it does not run (misnamedWhy): `[{entry, proof, why}]`. */
+export const misnamed = (plan, entries, facts) =>
+  stated(plan, entries).flatMap(({ entry, proof }) => {
+    const why = misnamedWhy(proof, facts);
+    return why ? [{ entry: entry.id, proof, why }] : [];
+  });
+
+const tick = (x) => `\`${clip(String(x).replace(/`/g, "'"), NAMED_CLIP)}\``;
+const ticks = (xs) => xs.map(tick).join(", ");
+
+/** Each of `xs` in backticks, whole: the task card and the agent name them exactly so. */
+const whole = (xs) => xs.map((x) => `\`${x}\``).join(", ");
+
+/**
+ * The contract of a proof here (#1136), from `facts` (proofFacts): the only commands and checks a proof names, exactly
+ * as written, and `unrun` for an entry none of them proves; its last sentence has no full stop. The task card states it
+ * where the plan is written (proofsNote), and a misnamed proof is put back to the agent with it (misnamedText).
+ */
+export function proofRule(facts) {
+  const commands = facts.commands.length ? `a \`"by": "command"\` proof names one of ${whole(facts.commands)}` : `no proof is \`"by": "command"\` (${facts.checks.length ? "Pendulum runs no command here: the required checks are its validation" : "this repository lists no validation command"})`;
+  const checks = facts.checks.length ? `a \`"by": "check"\` proof names one of the required checks ${whole(facts.checks)}` : `no proof is \`"by": "check"\` (there is no required check)`;
+  return `Here ${commands}, and ${checks}, exactly as written: these are the only commands and checks a proof names. An entry one of them proves (a required check whose job runs the test command the entry names, say) is proved by it; an entry none of them proves is \`"by": "unrun"\` with \`"command"\`, the command that proves it, and Pendulum asks a person about it`;
+}
+
+/**
+ * Why a plan's proofs (`list`, misnamed's) cannot stand, for the agent to fix them (ledger.mjs planExit's fault): each
+ * entry by its id with what its proof names, then the contract (proofRule).
+ */
+export function misnamedText(list, facts) {
+  const why = {
+    command: (u) => `its proof names the command ${tick(u.proof.command)}, not a validation command Pendulum runs here`,
+    check: (u) => `its proof names the check ${tick(u.proof.check)}, not a required check here`,
+    decision: (u) => `its proof cites decision ${tick(u.proof.decision)}, but no maintainer decision answered Pendulum's Question about this entry`,
+    unrun: (u) => `its proof says no stage here runs ${tick(u.proof.command)}, but Pendulum runs it here as a validation command`,
+  };
+  return `${list.map((u) => `entry ${u.entry}: ${why[u.why](u)}`).join("; ")}. ${proofRule(facts)}`;
 }
 
 /**
@@ -107,12 +170,8 @@ export function unprovable(plan, entries, facts) {
  */
 export function proofQuestion(list, facts) {
   if (!list?.length) return "";
-  const tick = (s) => `\`${clip(String(s).replace(/`/g, "'"), NAMED_CLIP)}\``;
-  const ticks = (xs) => xs.map(tick).join(", ");
   const why = {
-    command: (u) => `its proof is the command ${tick(u.proof.command)}, which Pendulum does not run here (${facts.commands.length ? `it runs ${ticks(facts.commands)}` : facts.checks.length ? `it runs no command: the required checks, ${ticks(facts.checks)}, are its validation` : "this repository lists no validation command or required check"})`,
-    check: (u) => `its proof is the check ${tick(u.proof.check)}, which is not a required check here (${facts.checks.length ? `they are ${ticks(facts.checks)}` : "there are none"})`,
-    decision: (u) => `its proof cites decision ${tick(u.proof.decision)}, but no answer to Pendulum's Question about this entry is recorded`,
+    unrun: (u) => `its proof is the command ${tick(u.proof.command)}, which its plan states neither Pendulum nor a required check runs here`,
     "after-merge": () => "its proof runs only after the merge",
     handover: (u) => `its proof needs a change on ${ticks(u.paths)}, which Pendulum hands over and never pushes`,
   };
@@ -125,9 +184,9 @@ export function proofQuestion(list, facts) {
 }
 
 /**
- * The entries a plan the exit's one re-ask made stand (ledger.mjs planExitAsked: `reasked`, its `end` with no fault)
+ * The entries a plan the exit's re-asks made stand (ledger.mjs planExitAsked: `reasked`, its `end` with no fault)
  * leaves unprovable (unprovable, on `plan` as planProofsIn reads it): its proofs were written after the plan-time
- * check, so they are checked once more here; [] when the re-ask did not run or the plan still cannot stand.
+ * check, so they are checked once more here; [] when no re-ask ran or the plan still cannot stand.
  */
 export const reaskedUnprovable = ({ reasked, end, plan, entries, facts }) => (reasked && end && !end.fault ? unprovable(plan, entries, facts) : []);
 
@@ -150,14 +209,12 @@ export function lateQuestion(decision, late, facts) {
 export const planQuestion = (plan, entries, facts) => proofQuestion(unprovable(plan, entries, facts), facts);
 
 /**
- * The task card's line on what proves an entry here (proofFacts): the commands Pendulum runs, the required checks, and
- * the entries a maintainer decision answered, each with that decision's key.
+ * The task card's line on what proves an entry here (proofFacts), where the plan is written: the contract (proofRule)
+ * and the entries a maintainer decision answered, each with that decision's key.
  */
 export function proofsNote(facts) {
-  const list = (xs) => xs.map((x) => `\`${x}\``).join(", ");
-  const commands = facts.commands.length ? `Validation commands Pendulum runs on the pushed head here: ${list(facts.commands)}.` : facts.checks.length ? "Pendulum runs no validation command here: the required checks are its validation." : "This repository lists no validation command.";
   const decided = facts.decided?.length ? ` A maintainer decision answered where these entries are proved: ${facts.decided.map((d) => `${d.entry} (decision \`${d.decision}\`)`).join(", ")}; state each as \`"by": "decision"\` with that key, and prove it as the decision says.` : "";
-  return `${commands} Required checks: ${facts.checks.length ? list(facts.checks) : "none"}.${decided}`;
+  return `${proofRule(facts)}.${decided}`;
 }
 
 /**

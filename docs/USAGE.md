@@ -58,7 +58,7 @@ The plan comment ends with the plan ledger: each checklist item with an id, the 
 - **Merged with nothing open:** the PR says `Closes #N`, and the Objective is Done.
 - **Review:** the reviewer judges the items the PR claims. An acceptance entry that only later items serve is deferred, not "not met".
 - **Revisions:** a later part may add items or drop open ones with a reason; booked items never change. The ledger lists each revision.
-- **Blocks at the exit:** a malformed plan, an item that serves no entry, an entry no item serves or no proof states, or a claim that is empty or names an unknown or booked item.
+- **Blocks at the exit:** a malformed plan, an item that serves no entry, an entry no item serves or no proof states, a proof naming an unlisted command or check, or a claim that is empty or names an unknown or booked item.
 - **No ledger** (none on its plan comment): the Objective Blocks. Restart it (`pendulum:restart`) to plan it again; the new plan marks work its merged PRs already delivered as done, and Pendulum checks each such PR.
 - **A blocked part you merge by hand** books what its exit claimed; whatever is left goes to the next part.
 
@@ -247,13 +247,13 @@ Without `auto_merge`, each conflicting PR goes back at once. Each rebase's progr
 ## Questions before any code
 
 - **Another repository:** the plan needs a change there, or the issue has a `Pendulum-Repository:` line. Split the Objective and resume through Draft, or, for a plan's need, comment how to work here alone.
-- **An unprovable entry:** its planned proof runs only after the merge, needs a hand-over, or is a command or check not run here. Rewrite it and resume through Draft, or comment where its proof is accepted.
+- **An unprovable entry:** its planned proof runs only after the merge, needs a hand-over, or is a command nothing here runs. Rewrite it and resume through Draft, or comment where its proof is accepted.
 
 Accepted answers ([answer check](#blocked-and-question)) are recorded, never asked again.
 
 ## Changes to protected paths
 
-Pendulum never pushes to a protected path, on any route: `.github/`, `CODEOWNERS`, `.agents/skills/`, `.claude/`, `.codex/` and your `protected_paths`. The worker never commits there; under `.github/workflows/` its token lacks Workflows permission too. An Objective's change there (a workflow, an issue form, `dependabot.yml`, a skill, harness configuration) is handed over; the rest lands as usual.
+Pendulum never pushes to a protected path: `.github/`, `CODEOWNERS`, `.agents/skills/`, `.claude/`, `.codex/` and your `protected_paths`. The worker never commits there; under `.github/workflows/` its token lacks Workflows permission too. An Objective's change there (a workflow, an issue form, `dependabot.yml`, a skill) is handed over; the rest lands.
 
 - **Before any code,** a plan's `Needs-Handover:` line gets a comment. A need found later shows up in the PR.
 - **The hand-over** is Pendulum's issue comment holding the exact change, labelled `pendulum:handover`; the PR's first line points to it. Only readable text: a binary file, a symlink or a patch over 30,000 characters Blocks the stage.

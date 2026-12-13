@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { PENDULUM_PROTECTED, acceptanceEntries, decideExit, parseExitRecord, planDecidedMarker, planDecidedOf, protectedPaths } from "../scripts/lib/logic.mjs";
 import { planExit, planExitAsked, planProofsIn } from "../scripts/lib/ledger.mjs";
 import { judgedAnswers, recordedAnswers } from "../scripts/lib/plan-answer.mjs";
-import { askKey, decidedEntries, lateQuestion, planQuestion, proofFacts, reaskedUnprovable, unprovable } from "../scripts/lib/proofs.mjs";
+import { askKey, decidedEntries, lateQuestion, misnamed, planQuestion, proofFacts, reaskedUnprovable, unprovable } from "../scripts/lib/proofs.mjs";
 
 const ENTRIES = [{ id: "1", text: "Each default-branch run of the build uploads a report of each test file's seconds." }, { id: "2", text: "A script compares two such reports." }, { id: "3", text: "The existing tests pass with the new name." }];
 // The Action route with a required check: Pendulum runs no validation command itself, whatever the list holds.
@@ -16,13 +16,31 @@ const CHECKS_ROUTE = proofFacts({ validation: ["serial: npm run lint", "npm test
 const LOCAL_ROUTE = proofFacts({ validation: ["serial: npm run lint", "npm test"], ciChecks: ["quality"], withChecks: true, protectedList: protectedPaths(["scripts/budget.json"]) });
 const plan = (proofs, items = [{ id: "i1", text: "do it", acceptance: ["1", "2", "3"] }]) => JSON.stringify({ items, proofs });
 const asked = (proofs, facts, entries = ENTRIES, items = undefined) => unprovable(planProofsIn(plan(proofs, items)), entries, facts).map((u) => [u.entry, u.why, ...(u.paths ? [u.paths] : [])]);
+const sentBack = (proofs, facts) => misnamed(planProofsIn(plan(proofs)), ENTRIES, facts).map((u) => [u.entry, u.why]);
 
-test("a proof by a command Pendulum does not run on this route, with no required check that runs it, is a plan-time Question", () => {
-  const proofs = [{ entry: "3", by: "command", command: "npm run test:integration" }];
-  // A validation command on the list, but the required checks are this route's validation and none is named for it.
-  assert.deepEqual(asked(proofs, CHECKS_ROUTE), [["3", "command"]]);
-  assert.deepEqual(asked(proofs, LOCAL_ROUTE), [["3", "command"]]);
-  assert.ok(planQuestion(planProofsIn(plan(proofs)), ENTRIES, CHECKS_ROUTE));
+test("#1136: on a route whose required checks are its validation, a proof naming the test command goes back to the agent at its exit, again while it fixes something, and stands once it names the check", async () => {
+  const named = [{ entry: "1", by: "diff" }, { entry: "2", by: "diff" }, { entry: "3", by: "command", command: "npm test" }];
+  // Not a Question: no person is asked to rewrite an issue whose required check runs the command.
+  assert.deepEqual(asked(named, CHECKS_ROUTE), []);
+  assert.equal(planQuestion(planProofsIn(plan(named)), ENTRIES, CHECKS_ROUTE), "");
+  assert.deepEqual(sentBack(named, CHECKS_ROUTE), [["3", "command"]]);
+  // The plan's wording goes back to the session with the facts, and back again after a fix that still names a command.
+  const fixes = [plan([...named.slice(0, 2), { entry: "3", by: "command", command: "npm run test:integration" }]), plan([...named.slice(0, 2), { entry: "3", by: "check", check: "quality" }])];
+  let planText = plan(named);
+  const faults = [];
+  const end = await planExitAsked(() => planExit({ ledger: null, planText, entries: ENTRIES, claim: ["i1"], exit: "delivered", facts: CHECKS_ROUTE }), ENTRIES, async () => {
+    faults.push(planExit({ ledger: null, planText, entries: ENTRIES, claim: ["i1"], exit: "delivered", facts: CHECKS_ROUTE }).kind);
+    planText = fixes.shift();
+    return true;
+  });
+  assert.deepEqual([faults, end.fault, end.ledger.proofs[2]], [["plan", "plan"], "", { entry: "3", by: "check", check: "quality" }]);
+  // A Blocked exit keeps its own reason and its plan.
+  assert.equal(planExit({ ledger: null, planText: plan(named), entries: ENTRIES, claim: ["i1"], exit: "blocked", facts: CHECKS_ROUTE }).fault, "");
+});
+
+test("#1136: a command is a plan-time Question only when the plan states no listed command or check runs it; stated of a command Pendulum runs here, it goes back to the agent", () => {
+  assert.deepEqual(asked([{ entry: "3", by: "unrun", command: "npm run test:integration" }], CHECKS_ROUTE), [["3", "unrun"]]);
+  assert.deepEqual([asked([{ entry: "3", by: "unrun", command: "npm test" }], LOCAL_ROUTE), sentBack([{ entry: "3", by: "unrun", command: "npm test" }], LOCAL_ROUTE)], [[], [["3", "unrun"]]]);
 });
 
 test("a proof that runs only after the merge, or needs a change on a protected path, is a plan-time Question; a hand-over of no protected path is none", () => {
@@ -31,11 +49,12 @@ test("a proof that runs only after the merge, or needs a change on a protected p
   assert.deepEqual(asked([{ entry: "1", by: "handover", paths: ["scripts/report.mjs"] }], LOCAL_ROUTE), []);
 });
 
-test("a command Pendulum runs here, a required check or the diff proves an entry; a check that is not required, or a decision no answer recorded for that entry, does not", () => {
-  assert.deepEqual(asked([{ entry: "1", by: "diff" }, { entry: "2", by: "command", command: "npm test" }, { entry: "3", by: "check", check: "quality" }], LOCAL_ROUTE), []);
-  assert.equal(planQuestion(planProofsIn(plan([{ entry: "2", by: "command", command: "npm run lint" }])), ENTRIES, LOCAL_ROUTE), "");
+test("a command Pendulum runs here, a required check or the diff proves an entry; a check that is not required, or a decision no answer recorded for that entry, goes back to the agent", () => {
+  const proved = [{ entry: "1", by: "diff" }, { entry: "2", by: "command", command: "npm run lint" }, { entry: "3", by: "check", check: "quality" }];
+  assert.deepEqual([asked(proved, LOCAL_ROUTE), sentBack(proved, LOCAL_ROUTE)], [[], []]);
   // Any maintainer comment cited as a decision proves nothing: only an answer the plan-answer check recorded does.
-  assert.deepEqual(asked([{ entry: "1", by: "decision", decision: "comment:5" }, { entry: "3", by: "check", check: "tier2" }], LOCAL_ROUTE), [["1", "decision"], ["3", "check"]]);
+  const off = [{ entry: "1", by: "decision", decision: "comment:5" }, { entry: "3", by: "check", check: "tier2" }];
+  assert.deepEqual([asked(off, LOCAL_ROUTE), sentBack(off, LOCAL_ROUTE)], [[], [["1", "decision"], ["3", "check"]]]);
 });
 
 test("only the entries a plan item not yet done serves are this stage's: one a merged part delivered is not asked about", () => {
@@ -113,4 +132,40 @@ test("a plan the exit's re-ask made stand is checked again: a proof it added tha
   const late = (r) => reaskedUnprovable({ reasked: r, end, plan: planProofsIn(planText), entries: ENTRIES, facts: LOCAL_ROUTE }).map((u) => [u.entry, u.why]);
   assert.deepEqual(late(reasked), [["1", "after-merge"]]);
   assert.deepEqual(late(false), [], "with no re-ask the plan-time check already read these proofs");
+});
+
+test("#1136: the plan-fix asks end once a fault comes back, an earlier one included; a fault is compared whole, never as its clipped text", async () => {
+  const a = plan([{ entry: "1", by: "diff" }, { entry: "2", by: "diff" }, { entry: "3", by: "command", command: "npm test" }]);
+  const b = plan([{ entry: "1", by: "diff" }, { entry: "2", by: "diff" }, { entry: "3", by: "check", check: "lint" }]);
+  let planText = a;
+  let asks = 0;
+  const end = await planExitAsked(() => planExit({ ledger: null, planText, entries: ENTRIES, claim: ["i1"], exit: "delivered", facts: CHECKS_ROUTE }), ENTRIES, async () => {
+    asks += 1;
+    planText = planText === a ? b : a;
+    return true;
+  });
+  assert.deepEqual([asks, end.kind], [2, "plan"]);
+  // Two commands that share their first hundred characters are two faults.
+  const long = (tail) => planExit({ ledger: null, planText: plan([{ entry: "1", by: "diff" }, { entry: "2", by: "diff" }, { entry: "3", by: "command", command: `node scripts/${"x".repeat(120)}${tail}` }]), entries: ENTRIES, claim: ["i1"], exit: "delivered", facts: CHECKS_ROUTE }).key;
+  assert.notEqual(long("a"), long("b"));
+});
+
+test("#1136: a Block that is only the unproven-entry hold, on an entry planned as a command this stage does not run, goes back to the agent; restated as unrun, the hold becomes the plan-time Question", async () => {
+  const record = (unproven) => parseExitRecord(JSON.stringify({ exit: "delivered", reason: "", unproven }));
+  const decide = (unproven) => decideExit({ harness: { ok: true }, pr: { exists: true, draft: true, body: "" }, commits: 1, validation: { passes: 1, green: true }, record: record(unproven) });
+  const decision = decide([{ entry: "1", command: "node scripts/live.mjs", why: "denied-host" }]);
+  const rest = [{ entry: "2", by: "diff" }, { entry: "3", by: "check", check: "quality" }];
+  let planText = plan([{ entry: "1", by: "command", command: "node scripts/live.mjs" }, ...rest]);
+  let asks = 0;
+  const check = () => planExit({ ledger: null, planText, entries: ENTRIES, claim: ["i1"], exit: decision.exit, facts: CHECKS_ROUTE, held: decision.unprovenEntries });
+  const end = await planExitAsked(check, ENTRIES, async () => {
+    asks += 1;
+    planText = plan([{ entry: "1", by: "unrun", command: "node scripts/live.mjs" }, ...rest]);
+    return true;
+  });
+  const late = reaskedUnprovable({ reasked: asks > 0, end, plan: planProofsIn(planText), entries: ENTRIES, facts: CHECKS_ROUTE });
+  assert.deepEqual([decision.exit, asks, end.fault, lateQuestion(decision, late, CHECKS_ROUTE)?.exit], ["blocked", 1, "", "question"]);
+  // A Block on anything else keeps its reason: its plan is not checked.
+  planText = plan([{ entry: "1", by: "command", command: "node scripts/live.mjs" }, ...rest]);
+  assert.equal(planExit({ ledger: null, planText, entries: ENTRIES, claim: ["i1"], exit: "blocked", facts: CHECKS_ROUTE }).fault, "");
 });

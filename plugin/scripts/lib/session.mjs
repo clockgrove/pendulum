@@ -3946,7 +3946,7 @@ export function harnessAsker({ harness, model, effort = null, session, cwd, env,
 export const PLAN_LEDGER_FAILED = "the plan ledger could not be read or written";
 
 /**
- * The plan ledger's check at a work stage's exit with its one re-ask (ledger.mjs planExitAsked, #858). Each `check()`
+ * The plan ledger's check at a work stage's exit with its re-asks (ledger.mjs planExitAsked, #858). Each `check()`
  * (its GitHub reads and planExit) is an exit step: a read that fails Blocks `decision` as the ledger's and answers null.
  * The re-ask `ask` runs outside any exit step, as the exit record's ask does: what it throws (a usage limit, an outage,
  * a harness start refused) ends the stage on that (worker.mjs), never as the ledger's Block.
