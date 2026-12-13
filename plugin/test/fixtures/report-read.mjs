@@ -62,7 +62,7 @@ export function answerFrom(w, { login = null } = {}) {
       case "comments":
         return page(step, step.issue === null ? w.comments.filter((c) => !step.since || Date.parse(c.updated_at) >= Date.parse(step.since)) : w.comments.filter((c) => onIssue(c, step.issue)));
       case "pulls":
-        return page(step, step.issue === null ? w.pulls : w.pulls.filter((p) => p.head?.ref === `pendulum/${step.issue}`));
+        return page(step, step.head ? w.pulls.filter((p) => p.head?.ref === step.head) : step.issue === null ? w.pulls : w.pulls.filter((p) => p.head?.ref === `pendulum/${step.issue}`));
       case "permission": {
         const p = w.permissions?.[step.login];
         if (p === "rate-limited") throw refusal(403, { rateLimited: true });
@@ -100,6 +100,13 @@ export function answerFrom(w, { login = null } = {}) {
         return page(step, w.workflowRuns?.[step.path.match(/head_sha=(\w+)/)[1]] ?? [], (workflow_runs, total) => ({ total_count: total, workflow_runs }));
       case "activity":
         return w.activity?.[decodeURIComponent(step.path.match(/ref=([^&]+)/)[1])] ?? [];
+      case "graphql":
+        // A GraphQL query of the view's own (owed hand-overs: the default branch's head, a hand-over's blobs).
+        if (!w.graphql) throw refusal(403);
+        return w.graphql(step);
+      case "standing":
+        // No request: the owed hand-over's check (owed.mjs standingRun), on the objects the GraphQL answer gave.
+        return w.standing(step);
       case "linked":
         return { repository: Object.fromEntries(step.batch.map((n) => [`i${n}`, { closedByPullRequestsReferences: { nodes: w.linked?.[n] ?? [] } }])) };
       default:

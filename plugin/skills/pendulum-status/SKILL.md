@@ -18,7 +18,7 @@ Show one line per Objective, oldest first: number, title, state, route and its n
 
 ## Repository triage
 
-For the other open issues, run `pendulum status` ([reference.md](reference.md), Repository triage) and relay it: issues needing an owner with the evidence, assigned ones with linked PRs, each parent's sub-issues with the blocked ones and why. It writes nothing. Never call an issue ready; to hand one to Pendulum, offer pendulum-file's Start a draft.
+For the other open issues, run `pendulum status` ([reference.md](reference.md), Repository triage) and relay it: issues needing an owner with the evidence, assigned ones with linked PRs, owed hand-overs with where each stands (offer the pendulum-handover skill for one that applies), each parent's sub-issues with the blocked ones and why. It writes nothing. Never call an issue ready; to hand one to Pendulum, offer pendulum-file's Start a draft.
 
 ## Blocked
 

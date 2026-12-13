@@ -175,20 +175,21 @@ Marking a plan-time Question's PR ready starts a review that can merge the parti
 ### Waiting on the queue
 
 A session supervising the queue leaves source work to the assigned worker.
-A pick or Running label can appear before work begins; confirm a start by its recorded stage start or current lease.
+A pick or Running label can precede work; its stage start or lease confirms a start.
 
-`pendulum wait` is for such an agent: run it in the background and it exits when something needs a look.
-It reads GitHub, so it sees every route's Objectives, with the local token or else your `gh` login.
+`pendulum wait` is for such an agent: in the background, it exits when something needs a look.
+It reads GitHub, seeing every route's Objectives, with the local token or your `gh` login.
 
 Each event is one JSON line on stdout, `{"event", "issue", "title", "url", "at", "cursor"}`; logs go to stderr.
 - `blocked`, `question` and `in-review` when Pendulum sets that state label;
-- `merged` when the issue closes and the newest PR on `pendulum/<issue>` is merged, else `closed` (both with `"pr"`);
+- `merged` when the issue closes with the newest PR on `pendulum/<issue>` merged, else `closed` (both with `"pr"`);
+- `handover` once a hand-over waits for a person (its Objective's PR merged, or none), with `"files"`, `"command"`, `"standing"`;
 - `drained` (`"issue": null`, listing `"blocked"` and `"question"`) when nothing is Queued, Running or In review.
 
-Name issues to wait on those only; `--on blocked,question,merged,drained` filters the kinds.
+Name issues to wait on those only; `--on blocked,question,merged,handover,drained` filters the kinds.
 It exits 0 after the first read with events, or keeps going with `--follow`.
-`--timeout S` ends with a `timeout` line, exit 3; any other failure prints an `error` line, exit 1.
-Run it again with `--since <cursor>` to miss nothing and repeat nothing; `--since` takes a time with its zone.
+`--timeout S` ends with a `timeout` line, exit 3; other failures, an `error` line, exit 1.
+Rerun with `--since <cursor>` to miss and repeat nothing; it also takes a zoned time.
 A cursor more than ten pages back gets a `gap` line: older events may be missing.
 Its 30-second conditional reads cost no rate limit while nothing changes.
 
@@ -215,7 +216,7 @@ Package caches start as a copy of `.pendulum/seed/`, which each fetch-only first
 Installed dependencies carry over between stages.
 Unpushed work that carries over:
 - a work pass paused on a usage limit ([A harness's usage limit](#a-harnesss-usage-limit));
-- committed source from a cancelled or abruptly interrupted ordinary Codex work pass. The next local Codex work stage keeps it in a private Git bundle and restores it only when the Objective branch, remote head, default-branch head, restart, run and issue text all match. A checkpoint holding committed generated changes, uncommitted source, a branch switch, a Git operation in progress, or a protected or setup-file change prevents automatic recovery; uncommitted generated output is discarded. A second interrupted setup keeps that checkpoint. A send-back rebases the published branch; the source stays bundled. Recovery is no validation result; the normal push checks still run;
+- committed source from a cancelled or interrupted ordinary Codex work pass. The next local Codex work stage keeps it in a private Git bundle, restoring it only when the Objective branch, remote head, default-branch head, restart, run and issue text all match. Committed generated changes, uncommitted source, a branch switch, a Git operation in progress, or a protected or setup-file change prevents recovery; uncommitted generated output is discarded. A second interrupted setup keeps it. A send-back rebases the published branch, the source bundled. Recovery validates nothing; the normal push checks still run;
 - a conflict pass the rebase check stopped, kept on branch `pendulum/<issue>-conflict-pass`; its Block gives the sha and the push that delivers it.
 
 Otherwise each stage starts on the branch as GitHub has it, without leftovers or stale git locks.
@@ -581,23 +582,24 @@ One Objective's stages also reach the hosts its approved `pendulum:host:` labels
 
 ### The sandbox probe
 
-`pendulum doctor --probe` runs the local setup, install and validation commands once, on a fresh copy of the default branch, as a work stage would.
+`pendulum doctor --probe` runs the local setup, install and validation commands once on a fresh default-branch copy, like a stage.
 Each gap is a FAIL row with its fix, and doctor exits 1:
 - a refused host: the exact `PENDULUM_LOCAL_DOMAINS` entry (an address or `localhost` belongs in CI);
 - a refused socket or process start (macOS): move the command to CI under `PENDULUM_CI_CHECKS`;
 - a worker secret whose source this shell does not export;
 - any other failed command, with its exit and output tail.
 
-On Linux srt refuses a Unix socket silently, so that shows only as a failed command.
+On Linux srt refuses a Unix socket silently: it shows only as a failed command.
 A first setup runs the probe once at its end.
 `serve` reruns it in the background when its inputs (lockfiles, commands, hosts, secrets) change.
-Work starts meanwhile; on a sandbox gap, that work is stopped and Blocked naming it, and new work waits until the inputs change.
+Work starts meanwhile; a sandbox gap stops it, Blocked naming it; new work waits for the inputs to change.
 Reviews never wait; resumed work meets a found gap too.
 
 ### Pendulum moves Git LFS media
 
 - **Download:** what the commit's `.lfsconfig` includes (`lfs.fetchinclude`, `lfs.fetchexclude`); others stay pointers, fetched on request (`$PENDULUM_LFS/pendulum-lfs`). `~/.cache/pendulum/lfs` keeps them for every stage; deleting it is safe.
-- **Upload:** the harness only commits; Pendulum's push checks each new object against its pointer and uploads it to the repository's own LFS endpoint, whatever `.lfsconfig` says.
+- **Upload:** the harness only commits; Pendulum's push checks each new object against its pointer and uploads it to the repository's LFS endpoint, whatever `.lfsconfig` says.
+- **Scratch clones** (hand-over validation, base runs) link to one checked per-stage copy no sandbox writes; unfetched files stay pointers.
 
 ### No harness loads code-running configuration from the clone
 

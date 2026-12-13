@@ -24,7 +24,7 @@
 import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
-import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, statfsSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, statfsSync, writeFileSync } from "node:fs";
 import { constants as osConstants, homedir, hostname, platform, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -62,13 +62,14 @@ import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
 import { LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, previousKeyDirProblem, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, workflowEnv, writeBwrapTun, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
 import { JOB_TOKEN_LOGIN, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, parseReview, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp } from "./lib/logic.mjs";
-import { HANDOVER_GONE, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
+import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, planExit, planIn, planRefusal, planProofsIn } from "./lib/ledger.mjs";
 import { askKey, decidedEntries, proofFacts, proofQuestion, unprovable } from "./lib/proofs.mjs";
-import { applyExit, appliedExit, endStep, latestCommit, deadline as stageDeadline, remainingMs, noticePost, servedSilent, reviewerSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
+import { applyExit, appliedExit, endStep, validateHandover, latestCommit, deadline as stageDeadline, remainingMs, noticePost, servedSilent, reviewerSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
 import { checkHandover, handoverBuild, handoverLay, openOutbox, scratchHistory } from "./lib/outbox.mjs";
 import { moveRecorder } from "./lib/updates.mjs";
 import { HANDOVER_LABEL, HANDOVER_RISK, handoverBranch, handoverMarker, handoverOf, shellQuote } from "./lib/handover.mjs";
+import { handoverOrder } from "./lib/owed.mjs";
 import { appendOwn, dropOwned, privateTmp } from "./lib/fsafe.mjs";
 import { git as gitIn } from "./lib/proc.mjs";
 import { BACKENDS } from "./lib/backend.mjs";
@@ -5514,6 +5515,45 @@ export const dropSessionHandover = (dir, issue, env = process.env) => {
   for (const f of [hd, `${hd}.json`, `${hd}.patch`]) rmSync(f, { recursive: true, force: true });
 };
 
+/** Why `pendulum deliver` posts a hand-over it did not run (hereValidates false). */
+export const HERE_UNSANDBOXED = "this route runs commands without a sandbox";
+
+/**
+ * Whether `pendulum deliver` may run its validation on a hand-over (#1105): only when the session's working tree holds
+ * exactly the hand-over's files already, so running them adds nothing the session's own unsandboxed commands did not.
+ * `kept` and `tree`: {path: {mode, id} | null (none there)}, git's blob ids, for the hand-over's files and the tree's.
+ */
+export const hereValidates = (kept, tree) =>
+  Object.entries(kept).every(([f, k]) => {
+    const t = tree[f] ?? null;
+    return k === null ? t === null : !!t && t.mode === k.mode && t.id === k.id;
+  });
+
+/** The hand-over's files (outbox.mjs checkHandover `kept`) as git's blob ids in clone `dir`: {path: {mode, id} | null}. */
+async function keptIds(dir, kept) {
+  const out = {};
+  for (const [f, e] of Object.entries(kept)) {
+    const r = e ? await cloneGit(dir)(["hash-object", "--no-filters", "--stdin"], { input: e.bytes }) : null;
+    out[f] = e ? { mode: e.mode, id: r.code === 0 ? r.stdout.trim() : null } : null;
+  }
+  return out;
+}
+
+/** What clone `dir`'s working tree holds at each of `paths`, as git's blob ids: {path: {mode, id} | null}; anything but a regular file is mode "other". */
+async function treeIds(dir, paths) {
+  const out = {};
+  for (const f of paths) {
+    const st = lstatSync(join(dir, f), { throwIfNoEntry: false });
+    if (!st) out[f] = null;
+    else if (!st.isFile()) out[f] = { mode: "other", id: null };
+    else {
+      const r = await cloneGit(dir)(["hash-object", "--no-filters", "--", f]);
+      out[f] = { mode: st.mode & 0o111 ? "100755" : "100644", id: r.code === 0 ? r.stdout.trim() : "" };
+    }
+  }
+  return out;
+}
+
 /**
  * `pendulum deliver <issue>`: Pendulum's half of an Objective worked in a session (/pendulum:pendulum-run --here). The session
  * committed on pendulum/<issue> in this clone and left its hand-off files in --out (default <git dir>/pendulum-out);
@@ -5673,9 +5713,33 @@ async function deliverOn(issue, flags, card) {
     outbox.onMoved = moveRecorder({ repo, issue, branch: defaultBranch, progress: { moved: (m) => report().moved(m), settled: () => report().settled() }, prOf: () => asking?.number ?? null, notify: inputs.notify, log }, opts);
     if (!(await outbox.push())) throw new Error(`nothing was delivered: ${outbox.error}`);
     const protectedList = protectedPaths(inputs.protectedAdditions);
-    const checker = handoverChecker(() => sessionHandover(dir, issue, { protectedList, scratch: tmp.pendulum }), outbox);
-    handover = await checker.now();
+    const read = () => sessionHandover(dir, issue, { protectedList, scratch: tmp.pendulum });
+    const checker = handoverChecker(read, outbox, () => null, async () => {
+      const t = await read();
+      return typeof t === "string" && t ? t : null;
+    });
+    // A new hand-over goes out only once validated with its change applied, as on every route (#1105): the
+    // repository's validation commands in a scratch clone of this clone's HEAD with it laid over (checkout.mjs
+    // scratchRun). A red of its own is the session's to fix, as a plan fault is: nothing else is delivered.
+    handover = await checker.now({ hold: true });
     if (checker.refused()) throw new Error(`the branch is pushed, nothing else was delivered: ${checker.refused()}; fix it and run deliver again`);
+    const h = checker.held() ? await checker.toValidate() : null;
+    if (h) {
+      const commands = inputs.validationRun;
+      // This route runs commands without a sandbox: a hand-over is run only when this clone's working tree holds exactly
+      // its files already (the session's own commands ran on them); else it goes out unvalidated, for the next stage's.
+      const here = hereValidates(await keptIds(dir, h.kept), await treeIds(dir, Object.keys(h.kept)));
+      if (!commands.length) checker.record(h.text, { skipped: "the repository declares no validation commands" }, h.patch);
+      else if (!here) checker.record(h.text, { skipped: HERE_UNSANDBOXED }, h.patch);
+      else {
+        log(`#${issue}: validating the hand-over (${h.files.join(", ")}) with ${commands.length} command(s), in a scratch clone of this clone's HEAD`);
+        const v = await validateHandover(dir, commands, h, checker, { env: process.env, timeoutMs: remainingMs(stageDeadline(Date.now(), inputs.timeoutMinutes)), install: installCommand(dir, inputs.install), tools: installTools(dir, inputs.install) });
+        if (v.problem) throw new Error(`the branch is pushed, nothing else was delivered: the hand-over could not be validated with it applied: ${v.problem}; run deliver again`);
+        if (v.red) throw new Error(`the branch is pushed, nothing else was delivered: with the hand-over applied, ${v.red.failures.map((f) => `\`${f.plain}\``).join(", ")} failed, though not without it; fix the hand-over under ${sessionHandoverDir(dir)} and run deliver again`);
+      }
+      handover = await checker.now({ hold: true });
+    }
+    if (checker.held()) throw new Error(`the branch is pushed, nothing else was delivered: ${HANDOVER_HELD}; run deliver again`);
     ahead = (await outbox.delta()).count;
   } finally {
     dropOwned(tmp.pendulum);
@@ -5764,11 +5828,14 @@ export async function deliverReplies(repo, prNumber, issue, text, opts) {
  * The body of the pull request `pendulum handover <issue> --push` opens: it names the Objective (Refs, not Closes: the
  * Objective's own PR closes it), links Pendulum's hand-over comment, and says the person read the change before pushing.
  */
-export function handoverPrBody({ issue, url = "" }) {
+export function handoverPrBody({ issue, url = "", defaultBranch = "", base = "", order = { pr: null } }) {
   return [
     `Refs #${issue}`,
     "",
     `The change to protected paths Pendulum handed over for #${issue}: Pendulum never pushes a protected path, so a person applies it. ${url ? `Pendulum's hand-over comment: ${url}` : `Pendulum's hand-over comment is on #${issue}.`}`,
+    "",
+    `Derived from: that hand-over, checked against \`${defaultBranch}\`${base ? ` at ${base}` : ""} and applied there exactly.`,
+    `Depends on: ${order.pr ? `PR #${order.pr}, the Objective's own, which it applies after: it merged first${order.mergedAt ? `, at ${order.mergedAt}` : ""}.` : `no other PR: the hand-over is the whole change of #${issue}.`}`,
     "",
     `The person who pushed this branch reviewed the change before pushing it: \`pendulum handover ${issue}\` showed it, and \`pendulum handover ${issue} --push\` committed and pushed it only once the hand-over was exactly the diff shown.`,
   ].join("\n");
@@ -5852,7 +5919,7 @@ export function handoverVerdict({ issue, repoFull, events, comments, permissions
     }
     const patch = handoverOf(c.body.slice(handoverMarker(issue).length + 1));
     if (!patch) throw handoverRefusal(`${c.user.login}'s hand-over comment on #${issue} carries no patch`);
-    return { patch, who: v.who, url: c.html_url ?? "" };
+    return { patch, who: v.who, url: c.html_url ?? "", at: c.updated_at ?? c.created_at ?? null };
   }
   throw handoverRefusal(first);
 }
@@ -6033,13 +6100,17 @@ async function handoverForPerson(issue, flags) {
   log(`#${issue}: the hand-over is ${trusted.who}'s comment${trusted.url ? ` (${trusted.url})` : ""}`);
   // The protected paths as the default branch's workflow sets them: the hand-over may change only files under them.
   const protectedList = protectedPaths((await committedInputs(dir, repo.full, defaultBranch)).protectedAdditions);
-  const r = await applyHandover({ dir, issue, repoFull: repo.full, trusted, defaultBranch, protectedList, push: !!flags.push, env });
+  // #1104: the Objective's PR that carries the hand-over merges first; until it has, the diff is shown and not pushed.
+  const order = handoverOrder((await rest(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${issue}`)}&per_page=100`, { ...opts, paginate: true })) || [], issue, trusted.at);
+  const r = await applyHandover({ dir, issue, repoFull: repo.full, trusted, defaultBranch, protectedList, push: !!flags.push && order.push, order, env });
   if (r.why) return fail(r.why);
   const branch = handoverBranch(issue);
   if (!r.steps) {
     process.stdout.write(r.shown);
+    if (flags.push) return fail(`${order.why}; the diff above is shown, and nothing was committed or pushed`);
     log(`#${issue}: above is the hand-over (${trusted.who}'s) against ${defaultBranch}; nothing is committed or pushed, and your working tree is as it was.`);
-    log(`Read the diff above before you push it: ${HANDOVER_RISK}. When you have, run \`pendulum handover ${issue} --push\` to commit it on ${defaultBranch}, push it as ${branch} and open its pull request.`);
+    if (!order.push) log(`Not yet to push: ${order.why}.`);
+    else log(`Read the diff above before you push it: ${HANDOVER_RISK}. When you have, run \`pendulum handover ${issue} --push\` to commit it on ${defaultBranch}, push it as ${branch} and open its pull request.`);
     return 0;
   }
   for (const [cmd, args] of r.steps) {
@@ -6090,10 +6161,10 @@ export const handoverShownRef = (issue) => `refs/pendulum/handover-shown/${issue
  * default branch, so no hook runs and nothing signs it) and {steps}, the push of that commit to
  * `pendulum-handover/<issue>` and the pull request (`gh pr create`) the caller runs, each value one argument. A branch
  * already there with that tree on the default branch (an earlier --push whose pull request step failed) is not pushed
- * again; one with anything else is refused. Neither touches the working tree, the index or HEAD.
- * A refusal is {why}.
+ * again; one with anything else is refused. `order` (owed.mjs handoverOrder) is what the PR's body says it depends on.
+ * Neither touches the working tree, the index or HEAD. A refusal is {why}.
  */
-export async function applyHandover({ dir, issue, repoFull, trusted, defaultBranch, protectedList, push = false, env = { ...process.env, GIT_TERMINAL_PROMPT: "0" } }) {
+export async function applyHandover({ dir, issue, repoFull, trusted, defaultBranch, protectedList, push = false, order = { push: true, pr: null }, env = { ...process.env, GIT_TERMINAL_PROMPT: "0" } }) {
   const branch = handoverBranch(issue);
   const git = (args, o = {}) => exec("git", ["-C", dir, "-c", "core.hooksPath=/dev/null", ...args], { env: o.env ?? env, input: o.input, maxBytes: 64 * 1024 * 1024 });
   git.env = () => env;
@@ -6123,7 +6194,7 @@ export async function applyHandover({ dir, issue, repoFull, trusted, defaultBran
     // The tree is the one the check built, compared as trees (no diff text, so no attribute of this clone counts),
     // whatever this clone's apply.* settings did.
     if (tree !== checked.tree) return { why: `git applied the hand-over here as something other than the diff shown (check this clone's apply settings); ${nothing}` };
-    const pr = ["gh", ["pr", "create", "--repo", repoFull, "--base", defaultBranch, "--head", branch, "--title", title, "--body", handoverPrBody({ issue, url: trusted.url })]];
+    const pr = ["gh", ["pr", "create", "--repo", repoFull, "--base", defaultBranch, "--head", branch, "--title", title, "--body", handoverPrBody({ issue, url: trusted.url, defaultBranch, base, order })]];
     // A branch already there is this hand-over pushed by an earlier --push whose pull request step failed (its tree on
     // the default branch as it is now: only the PR is left to open), or anything else, which is refused.
     const there = await git(["ls-remote", "origin", `refs/heads/${branch}`]);
@@ -6236,6 +6307,8 @@ async function waitForQueue(flags) {
   // Once it has run an hour, and each hour after: its GitHub calls by purpose, the 304s apart, and the quota left (#715).
   logCallsHourly();
   const r = await waitQueue(repoOf(repoFull), {
+    // Pendulum's App, whose hand-over comments count as Pendulum's beside the token's own login (as `pendulum status`).
+    appId: localAppIdOf(repoFull, process.env),
     // At --timeout a read in flight is ended, not waited for (lib/wait.mjs: the timeout line, exit 3).
     opts: { token: sessionToken(repoFull), deadlineAt: deadline, ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}) },
     objectiveLabel,
@@ -6300,6 +6373,12 @@ export async function reportCommand(flags, { out = (t) => process.stdout.write(t
   return report.source.stoppedAt === null ? 0 : STOPPED_EXIT;
 }
 
+/** Pendulum's App id for a read of `repoFull`'s comments: PENDULUM_LOCAL_APP_ID, else local mode's saved one, else null. */
+function localAppIdOf(repoFull, env) {
+  const envAppId = /^\d+$/.test(String(env.PENDULUM_LOCAL_APP_ID ?? "").trim()) ? Number(env.PENDULUM_LOCAL_APP_ID) : null;
+  return envAppId ?? readLocalAppId(repoFull).id ?? null;
+}
+
 /**
  * `pendulum status`: the repository's open issues as a read-only triage view (lib/status.mjs) of the repository (--repo,
  * else the clone's origin; with --repo it runs outside a clone too), read with the local token, else the gh login. JSON
@@ -6325,8 +6404,7 @@ export async function statusCommand(flags, { out = (t) => process.stdout.write(t
   const repoFull = cloneRepo(checkout ?? here, flags.repo);
   logTo(process.stderr);
   const { objectiveLabel } = resolveInputs({ args: { repo: repoFull }, env });
-  const envAppId = /^\d+$/.test(String(env.PENDULUM_LOCAL_APP_ID ?? "").trim()) ? Number(env.PENDULUM_LOCAL_APP_ID) : null;
-  const appId = flags.app ?? envAppId ?? readLocalAppId(repoFull).id ?? null;
+  const appId = flags.app ?? localAppIdOf(repoFull, env);
   const view = await readStatus(repoOf(repoFull), { token: token ?? sessionToken(repoFull), appId, objectiveLabel, maxCalls: flags["max-calls"] ?? STATUS_MAX_CALLS, log: (line) => err(`${line}\n`) });
   out(flags.json ? `${JSON.stringify(view, null, 2)}\n` : renderStatus(view));
   return view.stoppedAt === null ? 0 : STOPPED_EXIT;
