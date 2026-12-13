@@ -103,13 +103,16 @@ export function heldRebaseNote(prompt, { defaultBranch, paths = [], conflicts = 
   return `${prompt.trimEnd()}\n\n---\n\nDo not rebase in this pass: ${defaultBranch} changed ${named(paths)}, which your sandbox cannot write, and Pendulum's rebase of this branch conflicts in ${named(conflicts)}. Skip the rebase step of the $pendulum-deliver-pr skill and never rebase, fetch or pull: deliver the branch on its current base. Pendulum rebases it afterwards, with those conflicts left for a conflict pass.`;
 }
 
-export function conflictPassPrompt({ prompt, branch, defaultBranch, cause = "after a sibling merged", regenerate = null, started = false, merge = false }) {
+export function conflictPassPrompt({ prompt, branch, defaultBranch, cause = "after a sibling merged", regenerate = null, started = false, merge = false, wrote = true }) {
+  // `wrote`: Pendulum started it because the default branch changed files the agent's sandbox cannot write (#928); false
+  // when it started it on what a pass left off the default branch (#1200, sendBackGuard `rejoin`).
+  const stopped = wrote ? `: ${defaultBranch} changed files your sandbox cannot write, which Pendulum wrote for you` : ", on this branch with the commits your last pass made";
   const how = merge
     ? started
-      ? `Pendulum has started \`git merge origin/${defaultBranch}\` in your checkout, and it stopped on conflicts: ${defaultBranch} changed files your sandbox cannot write, which Pendulum wrote for you. Resolve each conflict keeping both the default branch's change and this Objective's intent, \`git add\` it and run \`git commit --no-edit\`; never abort or restart it, and never fetch or pull.`
+      ? `Pendulum has started \`git merge origin/${defaultBranch}\` in your checkout, and it stopped on conflicts${stopped}. Resolve each conflict keeping both the default branch's change and this Objective's intent, \`git add\` it and run \`git commit --no-edit\`; never abort or restart it, and never fetch or pull.`
       : `Merge origin/${defaultBranch} into it (\`git merge origin/${defaultBranch}\`; Pendulum has fetched it; never fetch or pull), resolve each conflict keeping both the default branch's change and this Objective's intent, and commit the merge. The branch holds a merge commit that resolved earlier conflicts: never rebase it, which would meet them again.`
     : started
-      ? `Pendulum has started \`git rebase origin/${defaultBranch}\` in your checkout, and it stopped on conflicts: ${defaultBranch} changed files your sandbox cannot write, which Pendulum wrote for you. Resolve each conflict keeping both the default branch's change and this Objective's intent, \`git add\` it and run \`git rebase --continue\` until the rebase ends; never abort, skip or restart it, and never fetch or pull.`
+      ? `Pendulum has started \`git rebase origin/${defaultBranch}\` in your checkout, and it stopped on conflicts${stopped}. Resolve each conflict keeping both the default branch's change and this Objective's intent, \`git add\` it and run \`git rebase --continue\` until the rebase ends; never abort, skip or restart it, and never fetch or pull.`
       : `Rebase it onto origin/${defaultBranch} (Pendulum has fetched it; never fetch or pull), resolve each conflict keeping both the default branch's change and this Objective's intent.`;
   const here = `Your branch ${branch} fell behind ${defaultBranch} ${cause}, and \`git ${merge ? "merge" : "rebase"} origin/${defaultBranch}\` conflicts. ${how} A file this branch added whose name clashes with one ${defaultBranch} added (a numbered migration, say) may be renamed past it, with every reference to it fixed.`;
   return `${prompt.trimEnd()}\n\n---\n\n${here}${regenerate ? ` ${regenerateStep({ ...regenerate, defaultBranch })}` : ""} Run the validation commands, commit, and stop: Pendulum pushes the branch. Do not ask questions.`;
@@ -171,8 +174,13 @@ export function regenerateStep({ command, paths = [], required = [], defaultBran
  * naming it: as not restoring the hunks it was told of that the check judges so again, else as the pass that came before.
  * Before each check, the files the branch adds that the default branch does not have are put back as the branch has them
  * (#1182, outbox.mjs keepAdded), named on the progress comment when the branch goes out.
+ * `rejoin({started, merge})` (#1200): a pass that left the branch off the default branch (nothing in progress, its head
+ * not containing `onto.base`: outbox.rebaseBehind, decided on ancestry) gets the conflict pass once more on what it left:
+ * Pendulum starts the stage's rebase (or merge) in the checkout (outbox.mjs startRebase), and the pass resolves it with
+ * the commits it made, which are checked and pushed as any; it resolves whether it ran. Still off it, the Block keeps
+ * those commits in local mode (outbox.mjs setAside `behind`).
  */
-export async function sendBackGuard({ outbox, onto, defaultBranch, judge = null, progress = null, limited = null, issue = null, regenerate = null, correct = null }) {
+export async function sendBackGuard({ outbox, onto, defaultBranch, judge = null, progress = null, limited = null, issue = null, regenerate = null, correct = null, rejoin = null }) {
   if (!onto) return "";
   // #1182: files the branch adds and the default branch does not have go out as the branch has them (outbox.mjs keepAdded).
   const keptAdded = new Set();
@@ -193,6 +201,15 @@ export async function sendBackGuard({ outbox, onto, defaultBranch, judge = null,
     return left;
   };
   let left = await check();
+  // #1200: the branch left off the default branch, by git's ancestry: Pendulum starts the stage's rebase or merge on it.
+  const behind = left ? outbox.rebaseBehind : "";
+  if (behind && rejoin) {
+    const merge = !!outbox.merging;
+    const { started, warning } = await outbox.startRebase({ merge });
+    if (warning) log(`warning: ${warning}`);
+    log(`rebase check: ${left} (${behind.slice(0, 7)}); ${started ? `Pendulum started the ${merge ? "merge" : "rebase"} in the checkout, and ` : ""}the conflict pass runs on it`);
+    if (await rejoin({ started, merge })) left = await check();
+  }
   // #763: hunks surely lost, or judged under the floor (#830), get one corrective pass told what it dropped, before any
   // Block.
   const lost = left && correct ? outbox.rebaseLost || [] : [];
@@ -227,7 +244,9 @@ export async function sendBackGuard({ outbox, onto, defaultBranch, judge = null,
   }
   if (!left) return "";
   // Local mode keeps what the pass left in the Objective's clone (outbox.mjs setAside), and the Block says how to deliver it.
-  const kept = await Promise.resolve(outbox.setAside?.()).catch(() => null);
+  // The worker's latest head: a rejoin pass that aborted and committed again moved it past `behind`.
+  const aside = outbox.rebaseBehind || behind;
+  const kept = await Promise.resolve(outbox.setAside?.(aside !== onto.from ? aside : "")).catch(() => null);
   const clone = issue ? `the Objective's local clone (\`.pendulum/${issue}/repo\`)` : "the Objective's local clone";
   const resume = !kept
     ? ""
@@ -235,7 +254,9 @@ export async function sendBackGuard({ outbox, onto, defaultBranch, judge = null,
       ? `; this pass left nothing to keep, so the result of an earlier one kept on the branch \`${kept.name}\` of ${clone} was removed`
       : kept.failed
         ? `; its result could not be kept on a branch of ${clone} (the local loop's log says why)`
-        : `; the conflict pass's result is kept as ${kept.sha} on the branch \`${kept.name}\` of ${clone}. To deliver it, first check that it keeps the Objective's change and touches no secret or protected path (Pendulum's push checks did not run on it), then push it from your own checkout of the repository, where \`.pendulum\` is (the clone has no GitHub credentials), as a merge commit with its tree whose parents are the PR's head and \`${defaultBranch}\` at ${onto.base.slice(0, 7)}, which moves the PR's branch forward with no force: \`git fetch ${issue ? `.pendulum/${issue}/repo` : "<the clone>"} ${kept.name} && git fetch origin refs/heads/${kept.branch} && c=$(git commit-tree ${kept.sha}^{tree} -p ${onto.from} -p ${onto.base} -m 'Merge the default branch: the conflict pass result') && git push origin "$c:refs/heads/${kept.branch}"\`, and resume through Draft: the stages after it validate and review that head like any other`;
+        : kept.behind
+          ? `; the commits the pass left, not on \`${defaultBranch}\`, are kept as ${kept.sha} on the branch \`${kept.name}\` of ${clone}`
+          : `; the conflict pass's result is kept as ${kept.sha} on the branch \`${kept.name}\` of ${clone}. To deliver it, first check that it keeps the Objective's change and touches no secret or protected path (Pendulum's push checks did not run on it), then push it from your own checkout of the repository, where \`.pendulum\` is (the clone has no GitHub credentials), as a merge commit with its tree whose parents are the PR's head and \`${defaultBranch}\` at ${onto.base.slice(0, 7)}, which moves the PR's branch forward with no force: \`git fetch ${issue ? `.pendulum/${issue}/repo` : "<the clone>"} ${kept.name} && git fetch origin refs/heads/${kept.branch} && c=$(git commit-tree ${kept.sha}^{tree} -p ${onto.from} -p ${onto.base} -m 'Merge the default branch: the conflict pass result') && git push origin "$c:refs/heads/${kept.branch}"\`, and resume through Draft: the stages after it validate and review that head like any other`;
   const why = `the worker could not resolve the conflict with \`${defaultBranch}\` at ${onto.base.slice(0, 7)} in ${conflictFiles(onto.files)}: ${left}; nothing of it was pushed${resume}`;
   outbox.block(why);
   log(why);
@@ -1471,10 +1492,9 @@ async function main() {
   // branch's is judged by the decision model when there is a key (kept.mjs); without one the commits are matched.
   // #763: the send-back's one corrective pass, on hunks the check judged surely lost or under the floor: a worker pass
   // within the stage's max_usd and deadline, like the catch-up conflict pass below; none after a cap, a refusal or a second death.
-  const correct = async (lost) => {
-    if (rec.timedOut || rec.budgetExceeded || rec.refusal || died >= 2 || remainingMs(deadlineAt) <= 0) return false;
-    await progress(`rebase check: a corrective pass on ${lost.length} hunk(s) the conflict pass dropped or may have dropped`, { step: "conflict", corrective: lost.length, model: inputs.model || null });
-    const brief = correctivePassPrompt({ prompt, branch, defaultBranch, from: rebaseOnto.from, lost });
+  // #1200: a pass that left the branch off the default branch gets the conflict pass once more, on the same terms.
+  const rerunnable = () => !(rec.timedOut || rec.budgetExceeded || rec.refusal || died >= 2 || remainingMs(deadlineAt) <= 0);
+  const conflictRerun = async (brief) => {
     const resume = session.canResume ? session.id : null;
     const live = liveActivity(progress, { harness: inputs.harness, model: inputs.model, tick: () => io.tick() });
     const pass = await runHarness({ onLine: live.onLine, onPass: live.onPass, onResume: live.onResume, harness: inputs.harness, model: inputs.model, effort: inputs.effort, prompt: resume ? brief.split("\n\n---\n\n").at(-1) : brief, freshPrompt: brief, maxUsd: budgetLeft(), resume, cwd: checkout, env: harnessEnv, timeoutMs: remainingMs(deadlineAt), eventsFile, label: "conflict" });
@@ -1489,8 +1509,17 @@ async function main() {
     await io.collect();
     return true;
   };
+  const correct = async (lost) => {
+    if (!rerunnable()) return false;
+    await progress(`rebase check: a corrective pass on ${lost.length} hunk(s) the conflict pass dropped or may have dropped`, { step: "conflict", corrective: lost.length, model: inputs.model || null });
+    return conflictRerun(correctivePassPrompt({ prompt, branch, defaultBranch, from: rebaseOnto.from, lost }));
+  };
+  const rejoin = async ({ started, merge }) => {
+    await progress(`rebase check: the pass left ${branch} off ${defaultBranch}; the conflict pass runs on it again`, { step: "conflict", model: inputs.model || null });
+    return conflictRerun(conflictPassPrompt({ prompt, branch, defaultBranch, regenerate: rebaseRegenerate, started, merge, wrote: false }));
+  };
   const keptCheck = rebaseOnto ? openKeptCheck({ inputs, stage: decisionStage }) : null;
-  const unresolved = await sendBackGuard({ outbox, onto: rebaseOnto, defaultBranch, judge: keptCheck?.judge ?? null, progress, limited: keptCheck?.limited ?? null, issue, regenerate: rebaseRegenerate && { ...rebaseRegenerate, check: regenerateFirst }, correct });
+  const unresolved = await sendBackGuard({ outbox, onto: rebaseOnto, defaultBranch, judge: keptCheck?.judge ?? null, progress, limited: keptCheck?.limited ?? null, issue, regenerate: rebaseRegenerate && { ...rebaseRegenerate, check: regenerateFirst }, correct, rejoin: rerunnable() ? rejoin : null });
   let pushed = await outbox.push();
   // The default branch changed a workflow file during the run and the new branch conflicts with Pendulum's merge of it
   // (outbox.mjs catchUp): GitHub would refuse the branch as it is, so the harness resolves the conflict once, as a

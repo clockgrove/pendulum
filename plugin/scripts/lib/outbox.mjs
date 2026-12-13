@@ -669,10 +669,13 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * command): a path `onto` declares generated is not checked, and `box.regenerated` lists each one left out.
    * `box.rebaseLost` (#763): when every path not kept is named for a hunk the decision model judged surely lost, or judged
    * under its floor (keptLeft, #830), each such hunk for the corrective pass (worker.mjs sendBackGuard); else [].
+   * `box.rebaseBehind` (#1200): the head read, when nothing is in progress and it does not contain `onto` (the pass left
+   * the branch off the default branch), for the conflict pass Pendulum starts on it (sendBackGuard `rejoin`); else "".
    */
   box.rebaseLeft = async ({ from, onto, judge = null, maxMs = JUDGE_MAX_MS, regenerate = false }) => {
     box.rebaseNote = "";
     box.rebaseHead = "";
+    box.rebaseBehind = "";
     box.regenerated = [];
     box.rebaseLost = [];
     const busy = await box.inProgress();
@@ -684,7 +687,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     } catch (e) {
       return `the checkout's head could not be read: ${e.message}`;
     }
-    if ((await git(["merge-base", "--is-ancestor", onto, head])).code !== 0) return "the branch it left is not rebased onto it";
+    if ((await git(["merge-base", "--is-ancestor", onto, head])).code !== 0) {
+      box.rebaseBehind = head;
+      return "the branch it left is not rebased onto it";
+    }
     // A finished rebase onto the base: what box.setAside keeps when the check stops it.
     box.rebaseHead = head;
     let open;
@@ -1354,22 +1360,24 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   /**
    * Local mode: keep the head rebaseLeft read last (a finished rebase onto the base) on the branch `<branch>-conflict-pass`
    * of the agent's checkout, the Objective's local clone, which a Blocked Objective keeps and the next stage's putOn
-   * leaves alone, so a conflict pass the check stopped is not lost. With no such head, an earlier one kept there is
+   * leaves alone, so a conflict pass the check stopped is not lost. With no such head, `behind` (#1200: the commits a pass
+   * left off the default branch, `behind` true in the result) is kept instead; with neither, an earlier one kept there is
    * deleted: the branch is only ever the last stopped pass's. Written as the agent, in its sandbox, with no hooks.
-   * {name, sha, branch}; {name, failed: true} when git could not write it (the log says why); {name, removed: true} when
+   * {name, sha, branch, behind}; {name, failed: true} when git could not write it (the log says why); {name, removed: true} when
    * this pass left nothing to keep and an earlier one kept there was deleted; null elsewhere (an Actions runner keeps
    * nothing) or with nothing to keep.
    */
-  box.setAside = async () => {
+  box.setAside = async (behind = "") => {
     if (!local) return null;
     const name = `${branch}-conflict-pass`;
-    if (!box.rebaseHead) return (await dropAside()) ? { name, removed: true } : null;
-    const r = await box.agentGit(["-c", "core.hooksPath=/dev/null", "branch", "-f", name, box.rebaseHead]);
+    const head = box.rebaseHead || behind;
+    if (!head) return (await dropAside()) ? { name, removed: true } : null;
+    const r = await box.agentGit(["-c", "core.hooksPath=/dev/null", "branch", "-f", name, head]);
     if (r.code !== 0) {
       log(`the conflict pass's head could not be kept on ${name}: ${gitError(r.stderr) || `exit ${r.code}`}`);
       return { name, failed: true };
     }
-    return { name, sha: box.rebaseHead, branch };
+    return { name, sha: head, branch, behind: !box.rebaseHead };
   };
   // The branch setAside keeps, deleted once (a later push of this stage, or a stop with nothing to keep): best effort.
   let asideDropped = false;
