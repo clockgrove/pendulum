@@ -1198,8 +1198,8 @@ const usageDirs = (ws) => {
 
 /**
  * A stage of this Objective still running on this machine (this loop's own, or one whose loop died), as {pid, file,
- * sure}, or null. A stage counts as running when its record's process is still that process (`sure`), or cannot be told
- * apart from it (its start time unread or unrecorded): two stages on one clone is worse than a refusal. A record is
+ * sure}, or null. A stage counts as running until its host's exit record (STAGE_EXIT) is there, while its record's process
+ * is still that process (`sure`), or cannot be told apart from it (its start time unread or unrecorded): two stages on one clone is worse than a refusal. A record is
  * removed only when its process is known gone and names no loop to collect its end (leftHere).
  */
 export function liveStage(ws) {
@@ -1211,7 +1211,9 @@ export function liveStage(ws) {
     } catch {
       continue;
     }
-    const same = sameProcess(rec);
+    // Its host's exit record says the stage has ended, as watchStage reads it: the host only finishes exiting, and its
+    // pid lives on until reaped.
+    const same = existsSync(join(dir, STAGE_EXIT)) ? false : sameProcess(rec);
     if (same !== false) return { pid: rec?.pid, file, sure: same === true, release: rec?.release ?? null };
     // Ended, its end not collected yet: serve collects it (leftHere), whichever loop of this release's started it.
     if (rec?.holder && rec.format === STAGE_FORMAT) continue;

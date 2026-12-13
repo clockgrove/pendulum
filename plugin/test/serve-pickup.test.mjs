@@ -699,6 +699,18 @@ test("leftHere: another release's stage (its record's form) is neither taken up 
   assert.equal(existsSync(join(usageDir, STAGE_RECORD)), false);
 });
 
+test("liveStage: a stage whose host wrote its exit record has ended, though the host's pid is not yet reaped; its record stays for its loop to collect (#1156)", () => {
+  const dev = mkdtempSync(join(tmpdir(), "ended-"));
+  const usageDir = join(dev, ".pendulum", "8", "usage-work-1");
+  mkdirSync(usageDir, { recursive: true });
+  // The host's pid still answers (here, this process): only the exit record says the stage is over.
+  const host = processRecord(process.pid);
+  writeFileSync(join(usageDir, STAGE_RECORD), JSON.stringify({ ...host, format: STAGE_FORMAT, holder: holderId(), loop: host, issue: 8, stage: "work" }));
+  writeFileSync(join(usageDir, STAGE_EXIT), JSON.stringify({ code: 0, signal: null }));
+  assert.equal(liveStage(join(dev, ".pendulum", "8")), null);
+  assert.equal(existsSync(join(usageDir, STAGE_RECORD)), true);
+});
+
 test("pendulum status names this clone's serve: its release while its process runs, else that it is not running (#1125)", () => {
   const checkout = mkdtempSync(join(tmpdir(), "clone-"));
   assert.equal(localServeStatus(checkout), null);
