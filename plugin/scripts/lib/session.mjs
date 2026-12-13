@@ -2618,14 +2618,14 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
  * its Git LFS copy), its
  * outcome recorded on `leg` (`record`): {} when it passed, when its red is not its own (the commands that failed fail
  * the same in a scratch clone of the head without it), or when the head's Git LFS media could not be laid (the record
- * says why) or a sandbox did not start a command (#1133); {red} (runValidation's shape, `handover: true`) for a red of its own; {problem} when the scratch clone
- * could not be made ready otherwise (no command ran). `timeoutMs` bounds both runs.
+ * says why); {red} (runValidation's shape, `handover: true`) for a red of its own; {problem} when the scratch clone
+ * could not be made ready otherwise or a sandbox did not start a command (#1133), with or without the hand-over: the
+ * stage then ends stuck on Pendulum's cause, and the hand-over is never posted unvalidated for it. `timeoutMs` bounds both runs.
  */
 export async function validateHandover(checkout, commands, h, leg, { env, timeoutMs, keepDir = null, install = null, tools = [], media = null, label = "hand-over validation" }) {
   const started = Date.now();
   const r = await scratchRun(checkout, { commands, handover: h, install, tools, media, env, timeoutMs, keepDir: keepDir ? join(keepDir, "with-handover") : null, quiet: false });
-  // Media that could not be laid, or a sandbox that did not start a command (#1133): not validated, with the reason; no red.
-  if (r.media || r.sandboxStart?.length) {
+  if (r.media) {
     leg.record(h.text, { skipped: r.skipped }, h.patch);
     return {};
   }
@@ -2636,10 +2636,6 @@ export async function validateHandover(checkout, commands, h, leg, { env, timeou
   }
   const left = timeoutMs ? Math.max(1000, timeoutMs - (Date.now() - started)) : timeoutMs;
   const plain = await scratchRun(checkout, { sha: r.base, commands: r.failures.map((f) => f.plain), install, tools, media, env, timeoutMs: left });
-  if (plain.sandboxStart?.length) {
-    leg.record(h.text, { skipped: `without it, ${plain.skipped}` }, h.patch);
-    return {};
-  }
   if (plain.skipped) return { problem: plain.skipped };
   const redThere = new Set(plain.failures.map((f) => f.command));
   const failures = r.failures.filter((f) => !redThere.has(f.plain));

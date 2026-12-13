@@ -297,7 +297,7 @@ console.log(JSON.stringify({ type: "result", sessionId: "s1", exitCode: 0, usage
   assert.deepEqual([sh(work, "rev-parse", "HEAD"), readFileSync(join(work, skill), "utf8"), sh(work, "status", "--porcelain"), readdirSync(stageEnv.TMPDIR).filter((n) => n !== "pendulum-state")], [head, "one two three\n", "", []]);
 });
 
-test("#1133: a hand-over whose validation commands' sandbox did not start is recorded not validated, with why, and is no red", async () => {
+test("#1133: a hand-over whose validation commands' sandbox did not start is no red and is not recorded: the stage ends stuck on Pendulum's cause", async () => {
   const root = mkdtempSync(join(tmpdir(), "handover-start-"));
   const work = join(root, "work");
   const skill = ".agents/skills/tutor/SKILL.md";
@@ -314,7 +314,7 @@ test("#1133: a hand-over whose validation commands' sandbox did not start is rec
   const recorded = [];
   const h = { text: "two\n", patch: "two\n", files: [skill], kept: { [skill]: { mode: "100644", bytes: Buffer.from("two\n") } } };
   const r = await validateHandover(work, ["true"], h, { record: (text, fields) => recorded.push([text, fields]) }, { env: stageEnv, timeoutMs: 60_000 });
-  assert.deepEqual([r, recorded.length, typeof recorded[0][1].skipped], [{}, 1, "string"]);
+  assert.deepEqual([Object.keys(r), typeof r.problem, recorded], [["problem"], "string", []]);
 });
 
 test("#1105: beside a harness no hand-over's command runs: its validation is an owed round, run once nothing runs beside it, and no other round runs it again", async () => {

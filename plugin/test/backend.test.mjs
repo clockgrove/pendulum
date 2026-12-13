@@ -588,6 +588,18 @@ test("the pre-start clear for Codex or Copilot outside srt leaves .vscode/ to th
   rmSync(root, { recursive: true, force: true });
 });
 
+test("a sandboxed command's start is marked on Linux only: on macOS its failure stays its own red (#1133)", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const dir = mkdtempSync(join(tmpdir(), "start-mark-"));
+  const env = { PENDULUM_LOCAL_SRT: join(dir, "srt.json") };
+  assert.equal(BACKENDS.local.sandbox.startMark(env, "darwin"), null);
+  const mark = BACKENDS.local.sandbox.startMark(env, "linux");
+  assert.equal(mark.started(), false, "Linux: a mark no sandbox wrote to");
+  rmSync(dir, { recursive: true, force: true });
+});
+
 test("before commands start side by side, every absent path their sandboxes write-protect in the tree is made, and none there is changed (#1133)", async () => {
   const { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");

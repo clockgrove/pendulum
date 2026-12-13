@@ -204,9 +204,11 @@ const LOCAL = {
      * process holds open for reading before the command starts; the sandbox's first process writes one byte to it.
      * `started()`, after the command ended: whether that byte came, never throwing; the FIFO is then gone. A byte sent
      * cannot be taken back by the command, nor the FIFO moved or replaced from a sandbox; one that cannot be made (no
-     * mkfifo) is no mark, and the command's failure is read as its own.
+     * mkfifo) is no mark, and the command's failure is read as its own. Linux only (`platform`): the race that leaves a
+     * sandbox unstarted is bubblewrap's, and macOS's Seatbelt profile lets no command write the FIFO, so there every
+     * failure is the command's own.
      */
-    startMark: (env) => (env.PENDULUM_LOCAL_SRT ? fifoMark(join(dirname(env.PENDULUM_LOCAL_SRT), "starts")) : null),
+    startMark: (env, platform = process.platform) => (env.PENDULUM_LOCAL_SRT && platform === "linux" ? fifoMark(join(dirname(env.PENDULUM_LOCAL_SRT), "starts")) : null),
     /**
      * Before commands start side by side in `tree` (checkout.mjs runValidation, #1133): every absent path their sandboxes
      * write-protect there and in the clone made first (local.mjs protectTrees), so no srt makes a mount point that another

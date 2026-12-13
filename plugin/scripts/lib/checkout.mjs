@@ -282,12 +282,13 @@ export async function sh(checkout, command, { timeoutMs, env = process.env, extr
   // A stopped stage starts no command (stop.mjs holdIfStopped): one left running would outlive the stage on a local box.
   await holdIfStopped();
   const childEnv = scrubbedEnv(env, extraEnv);
-  const mark = asRunner ? null : backend(childEnv).sandbox.startMark(childEnv);
-  // `probe`: the sandbox probe's file for the violations srt records (lib/probe.mjs); local mode only.
-  const [cmd, args] = asRunner ? ["bash", ["-eo", "pipefail", "-c", command]] : backend(childEnv).sandbox.command(["bash", "-eo", "pipefail", "-c", command], childEnv, { probe, started: mark?.path ?? null });
+  let mark = null;
   let r;
   let started = null;
   try {
+    mark = asRunner ? null : backend(childEnv).sandbox.startMark(childEnv);
+    // `probe`: the sandbox probe's file for the violations srt records (lib/probe.mjs); local mode only.
+    const [cmd, args] = asRunner ? ["bash", ["-eo", "pipefail", "-c", command]] : backend(childEnv).sandbox.command(["bash", "-eo", "pipefail", "-c", command], childEnv, { probe, started: mark?.path ?? null });
     r = await exec(cmd, args, { cwd: checkout, env: childEnv, timeoutMs, echo, ...(signal ? { signal } : {}) });
   } finally {
     if (mark) started = mark.started();
