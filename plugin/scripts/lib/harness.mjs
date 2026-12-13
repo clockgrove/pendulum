@@ -2025,12 +2025,15 @@ export function finalText(harness, stdout) {
 
 /**
  * A decision call's bounds (adapters/decider-harness.mjs): its wall clock, its dollar cap (Claude Code's
- * --max-budget-usd, Copilot's AI credits at their 30-credit minimum) and Claude Code's turns: its structured answer
- * (--json-schema) is a StructuredOutput tool call and that tool's result, two turns (num_turns 2 on Claude Code 2.1.346),
- * and one more lets it correct an answer the CLI's schema check refused. Codex has no cap flag: with no tool it answers in
- * one turn, and the wall clock bounds it.
+ * --max-budget-usd, Copilot's AI credits at their 30-credit minimum) and Claude Code's turns. On Claude Code 2.1.346 each
+ * model reply is a turn: an answer its schema check takes (--json-schema) ends the run in the first (at --max-turns 1 too,
+ * reported as num_turns 2), and a reply it refuses, or one with no StructuredOutput call, uses one; 2 lets the model
+ * correct one such reply. Codex has no cap flag: with no tool it answers in one turn, and the wall clock bounds it.
  */
-export const DECISION_RUN = { timeoutMs: 120_000, maxUsd: 0.3, maxTurns: 3 };
+export const DECISION_RUN = { timeoutMs: 120_000, maxUsd: 0.3, maxTurns: 2 };
+
+/** Claude Code's result subtypes for a structured call that ended with no answer its schema check took (runDecision). */
+const SCHEMA_UNMET = new Set(["error_max_turns", "error_max_structured_output_retries"]);
 
 /**
  * The file Codex reads a decision's answer schema from (`--output-schema` takes a path only), in the call's own working
@@ -2055,8 +2058,10 @@ const COPILOT_TOOLS = ["bash", "shell", "powershell", "view", "read", "grep", "g
  * custom instructions and no question form.
  * `schema`: the JSON Schema the answer must match (decider-harness.mjs answerSchema), held to by the CLI's own structured
  * output: Claude Code's `--json-schema` (its result's `structured_output`), Codex's `--output-schema` (its last message,
- * constrained to the schema; the file DECISION_SCHEMA_FILE, whose text is `schemaText`). `structured`: whether the command
- * asks for it; Copilot has no such option, and its answer is its text.
+ * constrained to the schema; the file DECISION_SCHEMA_FILE, whose text is `schemaText`; codex 0.177.3 sends it as the
+ * Responses API's strict `text.format` json_schema, which the Vercel AI Gateway's /codex/v1 passes to its Responses API,
+ * documented to take it). `structured`: whether the command asks for it; Copilot has no such option, and its answer is
+ * its text.
  */
 export function decisionCommand({ harness, model, prompt, maxUsd = DECISION_RUN.maxUsd, gateway = null, creditUsd = COPILOT_CREDIT_USD, effort = "low", ephemeral = true, schema = null }) {
   const hidden = hiddenFromShell([]);
@@ -2220,6 +2225,11 @@ export async function runDecision({ harness, model = null, prompt, env: given = 
   Object.assign(rec, { label, effort: effort || null, started, ended: at(), timedOut: r.timedOut, exitCode: r.code, stopped: !!r.stopped, answer: answerText(harness, r.stdout), ...(launch.structured ? { structured: structuredAnswer(harness, r.stdout) } : {}) });
   if (r.timedOut) Object.assign(rec, { ok: false, error: "wall clock reached" });
   else if (r.stopped) Object.assign(rec, { ok: false, error: "stopped by Pendulum" });
+  // #1166: Claude Code ran out of turns or of its schema check's retries before it took an answer (with no tool but
+  // StructuredOutput, only a refused or tool-less reply uses a turn): the model ran and answered, not in the answer's
+  // shape, so the call ran to no answer (`structured` null, the adapter's `no_answer`), never a failed one. `error` keeps
+  // the subtype for the log.
+  else if (launch.structured && !rec.refusal && SCHEMA_UNMET.has(rec.subtype)) Object.assign(rec, { ok: true, structured: null });
   else if (r.code !== 0 && rec.ok) Object.assign(rec, { ok: false, error: `${CLI[harness].bin} exited ${r.code ?? r.signal}` });
   if (effort && effortRefused(rec.refusal)) {
     log(`${label}: ${harness} refused the ${effort} reasoning effort for ${model || "its default model"}; asking once more with the model's own`);

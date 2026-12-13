@@ -195,6 +195,16 @@ test("#1166: Claude Code and Codex hold a decision's answer to its schema throug
   assert.equal(left, "unset");
 });
 
+test("#1166 review: a Claude Code call that ran out of schema retries or turns is no answer, asked once more, and in the rebase check goes to the worker", async () => {
+  for (const subtype of ["error_max_structured_output_retries", "error_max_turns"]) {
+    const out = jsonl([{ type: "system", subtype: "init", session_id: "11111111-1111-1111-1111-111111111111" }, { type: "result", subtype, is_error: true, num_turns: 3, session_id: "11111111-1111-1111-1111-111111111111", total_cost_usd: 0.02, usage: { input_tokens: 900, output_tokens: 40, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } }]);
+    const { bin, calls } = fakeHarness("claude", out, { code: 1 });
+    const verdict = await openKeptCheck({ inputs: {}, env: {}, stage: stageOf(bin, "claude").stage }).judge({ path: "src/a.ts", hunks: [{ at: 1, text: "@@ -1 +1 @@\n-x\n+a" }], file: "a\n" });
+    assert.deepEqual([verdict.kept, verdict.lost, verdict.unsure], [false, false, true], subtype);
+    assert.equal(calls().length, 2, subtype);
+  }
+});
+
 test("#878: an unreadable answer is logged redacted before it is cut, and no `##[` in a log line can reach the runner as a command", async () => {
   const secret = "held-answer-value-0123456789";
   holdSecrets([secret]);

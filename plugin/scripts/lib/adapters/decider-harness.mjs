@@ -155,7 +155,7 @@ export function harnessDecider({ harness, model = null, env = process.env, recor
     const a = "structured" in rec ? answerOf(rec.structured, question) : parseAnswer(rec.answer, question);
     // What came back, so an unreadable answer can be told apart from an empty one in the log (#878): redacted before it is
     // cut, so a cut never leaves part of a held secret.
-    if (a.error === "no_answer") log(`decision call (${harness}${model ? ` ${model}` : ""}): an unreadable answer: ${JSON.stringify(redactSecrets(String(rec.answer ?? "")).slice(0, 400))}`);
+    if (a.error === "no_answer") log(`decision call (${harness}${model ? ` ${model}` : ""}): an unreadable answer${rec.error ? ` (${rec.error})` : ""}: ${JSON.stringify(redactSecrets(String(rec.answer ?? "")).slice(0, 400))}`);
     return a;
   };
   return {
