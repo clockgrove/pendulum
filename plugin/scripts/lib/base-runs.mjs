@@ -89,8 +89,9 @@ export async function baseRunsOf({ sha, commands, memo = new Map(), file = null,
  * installCommand, installTools), its Git LFS copy (`media`: checkout.mjs openScratchMedia) and the machine's record
  * (`file`, null where no stage shares a disk: each stage runs the base itself). Null from `of` when the mirror names no
  * commit. Before a run, `store(sha, {timeoutMs})` (outbox.mjs box.lfsStore) brings the Git LFS objects that head's
- * `.lfsconfig` fetches into the checkout's store; a head whose fetched media the store still lacks is not run
- * (checkout.mjs scratchRun `skipped`), and nothing is said of it.
+ * `.lfsconfig` fetches into the checkout's store, within the run's own `timeoutMs`: the run gets what it leaves, and a
+ * download that spends it all leaves the head unrun (`skipped`); a head whose fetched media the store still lacks is
+ * not run (checkout.mjs scratchRun `skipped`), and nothing is said of it.
  */
 export function openBaseRuns({ checkout, branch, head, install = null, tools = [], media = null, store = null, file = null, run = scratchRun }) {
   const memo = new Map();
@@ -100,9 +101,13 @@ export function openBaseRuns({ checkout, branch, head, install = null, tools = [
       const sha = head();
       if (!sha) return null;
       const runOn = async (missing) => {
-        // A failed hand-over leaves the objects missing, which the run then names.
+        // The download and the run share the one bound (#1138): the run gets what the download leaves, and none is
+        // started once it is spent. A failed download leaves the objects missing, which the run then names.
+        const from = Date.now();
         if (store) await Promise.resolve().then(() => store(sha, { timeoutMs })).catch(() => "");
-        return run(checkout, { sha, commands: missing, install, tools, media, env, timeoutMs });
+        const left = timeoutMs ? timeoutMs - (Date.now() - from) : timeoutMs;
+        if (timeoutMs && left <= 0) return { skipped: `the Git LFS download for ${sha.slice(0, 7)} took the whole of its run's bound` };
+        return run(checkout, { sha, commands: missing, install, tools, media, env, timeoutMs: left });
       };
       return baseRunsOf({ sha, commands, memo, file, onRun, run: runOn });
     },

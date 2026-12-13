@@ -5,11 +5,13 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { exec } from "../scripts/lib/proc.mjs";
+import { POINTER_HEAD, lfsVersion } from "../scripts/lib/lfs.mjs";
 import { checkHandover } from "../scripts/lib/outbox.mjs";
 import { handoverLine, handoverMarker, handoverText } from "../scripts/lib/handover.mjs";
 import { handoverOrder, owedOf, standingObjects, standingQuery, standingRun } from "../scripts/lib/owed.mjs";
@@ -358,4 +360,33 @@ test("#1105: `pendulum deliver` runs a hand-over only when the session's working
   assert.equal(hereValidates(kept, { [A]: { mode: "100644", id: "1".repeat(40) }, [B2]: null }), true);
   // Anything else (HEAD's file, another mode, the removed file still there, a link) would run content new here.
   for (const tree of [{ [A]: { mode: "100644", id: "2".repeat(40) }, [B2]: null }, { [A]: { mode: "100755", id: "1".repeat(40) }, [B2]: null }, { [A]: { mode: "100644", id: "1".repeat(40) }, [B2]: { mode: "100644", id: "3".repeat(40) } }, { [A]: { mode: "other", id: null }, [B2]: null }, { [B2]: null }]) assert.equal(hereValidates(kept, tree), false, JSON.stringify(tree));
+});
+
+test("#1138: a file the hand-over carries as a Git LFS pointer whose object the checkout's store lacks is the hand-over's own red, naming it; the head's own lacking media is still a recorded skip", async (t) => {
+  if (!(await lfsVersion())) return t.skip("git-lfs is not installed");
+  const root = mkdtempSync(join(tmpdir(), "handover-media-"));
+  const work = join(root, "work");
+  execFileSync("git", ["init", "-q", "-b", "main", work], { env });
+  // The checkout as Pendulum leaves it: a routed file committed as a pointer, its object in the checkout's store.
+  const bytes = randomBytes(64);
+  const oid = createHash("sha256").update(bytes).digest("hex");
+  const object = join(work, ".git", "lfs", "objects", oid.slice(0, 2), oid.slice(2, 4), oid);
+  mkdirSync(join(object, ".."), { recursive: true });
+  writeFileSync(object, bytes);
+  writeFileSync(join(work, ".gitattributes"), "*.png filter=lfs diff=lfs merge=lfs -text\n");
+  writeFileSync(join(work, "a.png"), `${POINTER_HEAD}\noid sha256:${oid}\nsize ${bytes.length}\n`);
+  sh(work, "add", "-A");
+  sh(work, "commit", "-q", "-m", "base");
+  const head = sh(work, "rev-parse", "HEAD");
+  const logo = ".github/logo.png";
+  const nobodys = `${POINTER_HEAD}\noid sha256:${randomBytes(32).toString("hex")}\nsize 12\n`;
+  const handed = (files) => ({ text: "t", patch: "t", files: Object.keys(files), kept: Object.fromEntries(Object.entries(files).map(([f, s]) => [f, { mode: "100644", bytes: Buffer.from(s) }])) });
+  const recorded = [];
+  const leg = { record: (text, fields) => recorded.push(fields) };
+  const opts = { env: { ...env, TMPDIR: mkdtempSync(join(root, "tmp-")) }, timeoutMs: 60_000 };
+  const own = await validateHandover(work, ["true"], handed({ [logo]: nobodys, ".github/workflows/x.yml": "name: x\n" }), leg, opts);
+  assert.deepEqual([own.red?.handover, own.red?.media, own.red?.head, own.red?.failures.length, recorded], [true, [logo], head, 1, []]);
+  rmSync(object);
+  const theirs = await validateHandover(work, ["true"], handed({ ".github/workflows/x.yml": "name: x\n" }), leg, opts);
+  assert.deepEqual([theirs, recorded.length, typeof recorded[0]?.skipped], [{}, 1, "string"]);
 });

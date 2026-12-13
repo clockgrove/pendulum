@@ -454,7 +454,7 @@ const SCRATCH_WHO = ["GIT_AUTHOR_NAME=Pendulum", "GIT_AUTHOR_EMAIL=pendulum@user
  * but the removal, which ends when rm does. Resolves runValidation's result with `base` (`sha`) and `head` (the commit
  * the commands ran on); or {skipped} with why none ran: no clone, a hand-over git refused, an install that failed, or
  * Git LFS media that could not be laid (`media`: the paths whose object the checkout's store lacks, if that is why; the
- * tree would hold pointers where the checkout holds the media), or a sandbox that did not start a command (`sandboxStart`:
+ * tree would hold pointers where the checkout holds the media; `base`: `sha`), or a sandbox that did not start a command (`sandboxStart`:
  * runValidation's, #1133), which says nothing of the commit.
  */
 export async function scratchRun(checkout, { sha = null, commands, handover = null, install = null, tools = [], media = null, env = process.env, timeoutMs, keepDir = null, quiet = true } = {}) {
@@ -492,7 +492,7 @@ export async function scratchRun(checkout, { sha = null, commands, handover = nu
     }
     const routed = (await inTree(lfsRoutedGrep(sha))).code === 0;
     const laidMedia = routed ? await scratchMedia(inTree, (inner, o) => run(sandbox.command, inner, o), { head, gitDir, into: join(tree, ".git"), media }) : {};
-    if (laidMedia.problem) return { skipped: laidMedia.problem, media: laidMedia.lacking ?? [] };
+    if (laidMedia.problem) return { skipped: laidMedia.problem, media: laidMedia.lacking ?? [], base: sha };
     const out = await inTree(["checkout", "-q", "--detach", head], { vars: ["GIT_LFS_SKIP_SMUDGE=1"] });
     if (out.code !== 0) return { skipped: `no checkout of ${head.slice(0, 7)} in the scratch clone (git: ${said(out)})` };
     if (laidMedia.files) {
