@@ -6447,6 +6447,10 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
   const conversations = { issue, prNumber, base: pr.base?.ref || "main", thirdParty, objectiveLabel, policy: reviewPolicy };
   const held = yield* conversationSteps(conversations, report);
   if (held) return held;
+  // A maintainer's hold label (#1194): everything above went on as usual; only the enqueue or merge waits for it to come
+  // off, before the merge order's gate, so a held PR never says Pendulum is merging it.
+  const label = yield* holdLabelSteps({ issue, prNumber, pr, issueNow, events });
+  if (label) return yield* heldSteps({ issue, prNumber, report, label });
   // The merge order (overlap.mjs orderSteps, #1101): a sibling's PR ready before this one that still moves and that this
   // head conflicts with holds the merge, and the enqueue, until it merges or stops; where the default branch requires
   // up-to-date branches and has no merge queue (`strict`, read from its rules), any such sibling holds it: its turn.
@@ -6460,9 +6464,6 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
   }
   // Nothing ahead holds it: a "behind" below is updated with no second look at the order (act.mjs ordered).
   report.ordered = true;
-  // A maintainer's hold label (#1194): everything above went on as usual; only the enqueue or merge waits for it to come off.
-  const label = yield* holdLabelSteps({ issue, prNumber, pr, issueNow, events });
-  if (label) return yield* heldSteps({ issue, prNumber, report, label });
   // No merge queue and the PR fell behind the default branch (a sibling merged a moment ago): strict required checks
   // refuse the merge, so it is not asked for; GitHub's update-branch, the caller's, brings it up to date (#744).
   if (!queue && pr.mergeable_state === "behind") return "behind";
