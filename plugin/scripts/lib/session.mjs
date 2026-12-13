@@ -5369,12 +5369,13 @@ export const lastTests = (rec) => new Map((rec?.checks?.at(-1)?.tests || []).map
 const TESTS_KEPT = 5;
 
 /**
- * The body of the answer rounds record on Objective `issue` for PR `prNumber` (`rec`: {rounds, checks}), which
+ * The body of the answer rounds record on Objective `issue` for PR `prNumber` (`rec`: {rounds, checks}; `bound`, the
+ * rounds the review policy allows there: answerRounds), which
  * answerRoundsOf reads back: the last checks only, the newest one's failed tests cut to TESTS_KEPT. Its JSON sits in an
  * HTML comment: `<` and `>` in a test's output are escaped so none can close it.
  */
-export const answerRecordBody = (issue, prNumber, rec) =>
-  `${ROUNDS_RECORD(issue)}${JSON.stringify({ pr: Number(prNumber), rounds: rec.rounds, checks: rec.checks.slice(-FINDING_CHECK_TRIES - 1).map(({ tests, ...x }, i, all) => (i === all.length - 1 && tests?.length ? { ...x, tests: tests.slice(0, TESTS_KEPT) } : x)) }).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->\nPendulum: PR #${Number(prNumber)} had review findings still open after its answer pass; the review ran again to answer them ${rec.rounds.length} time(s) since its last re-entry (at most ${ANSWER_ROUNDS}).`;
+export const answerRecordBody = (issue, prNumber, rec, bound) =>
+  `${ROUNDS_RECORD(issue)}${JSON.stringify({ pr: Number(prNumber), rounds: rec.rounds, checks: rec.checks.slice(-FINDING_CHECK_TRIES - 1).map(({ tests, ...x }, i, all) => (i === all.length - 1 && tests?.length ? { ...x, tests: tests.slice(0, TESTS_KEPT) } : x)) }).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->\nPendulum: PR #${Number(prNumber)} had review findings still open after its answer pass; the review ran again to answer them ${rec.rounds.length} time(s) since its last re-entry (at most ${bound}).`;
 
 /**
  * When an answer round taken at `now` (ms) is recorded: later than the last one in `rounds`, since the record is read
@@ -5385,7 +5386,7 @@ export const nextRoundAt = (rounds, now) => new Date(Math.max(now, Math.max(...r
 
 /**
  * One more answer round on the record `rec` (answerRoundsOf) at `now`, with the stage's finding check (`check`, {ids,
- * error, limit, tests}) beside it: under `bound`, `{taken: true, round, record}` (the record to write); at the bound,
+ * error, limit, tests}) beside it: under `bound`, `{taken: true, round, bound, record}` (the record to write); at the bound,
  * `{taken: false, rounds}`. The round and the check it follows share their time: that stage answers (checkState
  * judgeOnly).
  */
@@ -5394,7 +5395,7 @@ export function answerRound(rec, { check = null, bound = ANSWER_ROUNDS, now = Da
   const checks = check ? [...rec.checks, { at, ids: check.ids, ...(check.error ? { error: check.error } : {}), ...(check.limit ? { limit: true } : {}), ...(check.tests?.length ? { tests: check.tests } : {}) }] : rec.checks;
   if (rec.rounds.length >= bound) return { taken: false, rounds: rec.rounds.length };
   const rounds = [...rec.rounds, at];
-  return { taken: true, round: rounds.length, record: { rounds, checks } };
+  return { taken: true, round: rounds.length, bound, record: { rounds, checks } };
 }
 
 const placeOf = (t) => `${t.path ?? "the PR"}${Number.isInteger(t.line) ? `:${t.line}` : ""}`;
@@ -5500,7 +5501,7 @@ export function* findingsExitSteps(decision, { issue, prNumber, open = [], unjud
     return put;
   };
   if (!judged.length) {
-    const ok = yield* exitSteps(decision, `the finding check's record on PR #${prNumber} could not be written`, { write: "record", body: answerRecordBody(issue, prNumber, { rounds: rec.rounds, checks: [...rec.checks, { at: new Date(now()).toISOString(), ...check }] }) });
+    const ok = yield* exitSteps(decision, `the finding check's record on PR #${prNumber} could not be written`, { write: "record", body: answerRecordBody(issue, prNumber, { rounds: rec.rounds, checks: [...rec.checks, { at: new Date(now()).toISOString(), ...check }] }, answerRounds(policy)) });
     if (!ok) return decision;
     // The stage harness's usage limit: the stage ends on it as a pass meeting it does; the next stage judges them again.
     if (check.limit) {
@@ -5516,7 +5517,7 @@ export function* findingsExitSteps(decision, { issue, prNumber, open = [], unjud
     return decision;
   }
   const round = answerRound(rec, { check, bound: answerRounds(policy), now: now() });
-  if (round.taken && !(yield* exitSteps(decision, `the answer rounds on PR #${prNumber} could not be recorded`, { write: "record", body: answerRecordBody(issue, prNumber, round.record) }))) return decision;
+  if (round.taken && !(yield* exitSteps(decision, `the answer rounds on PR #${prNumber} could not be recorded`, { write: "record", body: answerRecordBody(issue, prNumber, round.record, round.bound) }))) return decision;
   if (!round.taken) {
     // The named tests that failed, each with its output's tail, as the Block's detail (applyExit's Last output).
     if (tests.length) decision.detail = tests.map((t) => `${placeOf(judged.find((c) => String(c.id) === String(t.id)) ?? {})}: ${t.note}\n${t.output}`).join("\n\n");
@@ -5524,7 +5525,7 @@ export function* findingsExitSteps(decision, { issue, prNumber, open = [], unjud
     Object.assign(decision, { exit: "blocked", cause: "work", reason: `${judged.length} ${after}: ${where(judged)}. Fix them on the branch, or answer each on the PR: a reply by someone who can push in its thread, or resolve the thread (for a finding in the review body, a comment by someone who can push starting \`<!-- pendulum:${issue}:resolved:<finding id> -->\`); then ${RESUME_OBJECTIVE}` });
     return decision;
   }
-  Object.assign(decision, { exit: "delivered", rerun: !sendBack, reason: `${judged.length} reviewer finding(s) still open after the answer pass (${where(judged)})${pending.length ? `, and ${pending.length} answer(s) still to be judged` : ""}; ${sendBack ? "the review after the rebase answers them" : "the review runs again to answer them"} (round ${round.round} of ${ANSWER_ROUNDS})` });
+  Object.assign(decision, { exit: "delivered", rerun: !sendBack, reason: `${judged.length} reviewer finding(s) still open after the answer pass (${where(judged)})${pending.length ? `, and ${pending.length} answer(s) still to be judged` : ""}; ${sendBack ? "the review after the rebase answers them" : "the review runs again to answer them"} (round ${round.round} of ${round.bound})` });
   delete decision.cause;
   note(decision.reason);
   // `stay`: the review stage takes this round itself (review.mjs roundHere, #911), so no label starts another.
@@ -5688,7 +5689,7 @@ export function* conversationSteps(ctx, report) {
     let round;
     try {
       round = answerRound(yield { read: "rounds" }, { bound: answerRounds(policy, { late: true }) });
-      if (round.taken) yield { write: "rounds-record", body: answerRecordBody(issue, prNumber, round.record) };
+      if (round.taken) yield { write: "rounds-record", body: answerRecordBody(issue, prNumber, round.record, round.bound) };
     } catch (e) {
       log(`#${issue}: the answer rounds on PR #${prNumber} could not be read or recorded (${errCode(e)}); next tick`);
       return "pending";
@@ -5700,7 +5701,7 @@ export function* conversationSteps(ctx, report) {
       return "threads";
     }
     yield* relabelSteps();
-    log(`#${issue}: ${back.length} review thread(s) open on PR #${prNumber} after its answer pass (${[...new Set(back.map((t) => t.author))].join(", ")}); the review runs again to answer them (round ${round.round} of ${ANSWER_ROUNDS})`);
+    log(`#${issue}: ${back.length} review thread(s) open on PR #${prNumber} after its answer pass (${[...new Set(back.map((t) => t.author))].join(", ")}); the review runs again to answer them (round ${round.round} of ${round.bound})`);
     return "answer-threads";
   }
   if (rule && open.some((t) => !waits.includes(t))) {
