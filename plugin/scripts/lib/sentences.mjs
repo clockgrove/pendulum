@@ -96,18 +96,17 @@ export async function mergeFile(texts) {
 }
 
 /**
- * git's three-way merge at sentence grain, finer than a line only within a line: git's line merge, each of its conflicts
- * then merged on its sentences when it is one line on every side (the base's, ours, theirs). The merged text when every
- * conflict merges clean so; else null. A conflict of more lines (edits on adjacent lines, a line added beside one
- * edited) stays a conflict, as git's line merge has it.
+ * git's three-way merge of three texts, each of its conflicts then handed to `resolve` as its three sides' lines (ours,
+ * the base's, theirs; each line with its break): what it gives (a text) stands for the conflict, null leaves it one. The
+ * merged text when every conflict resolves so; else null.
  */
-export async function sentenceMerge({ ours, base, theirs, dir }) {
+export async function conflictMerge({ ours, base, theirs, dir }, resolve) {
   const texts = [ours, base, theirs].map((t) => String(t ?? ""));
   // A last line with no line break, on every side: merged as one with it, and the break taken off again. On some sides
   // only, the break is itself a change: git's line merge alone.
   const bare = texts.map((t) => t !== "" && !t.endsWith("\n"));
   if (bare.every(Boolean)) {
-    const merged = await sentenceMerge({ ours: `${texts[0]}\n`, base: `${texts[1]}\n`, theirs: `${texts[2]}\n`, dir });
+    const merged = await conflictMerge({ ours: `${texts[0]}\n`, base: `${texts[1]}\n`, theirs: `${texts[2]}\n`, dir }, resolve);
     return merged === null ? null : merged.slice(0, -1);
   }
   if (bare.some(Boolean)) return mergeFile({ ours: texts[0], base: texts[1], theirs: texts[2], dir });
@@ -117,25 +116,48 @@ export async function sentenceMerge({ ours, base, theirs, dir }) {
   if (r.code === 0) return r.text;
   if (!(r.code > 0)) return null;
   const marks = ["<", "|", "=", ">"].map((c) => c.repeat(n));
+  const mark = (l) => marks.findIndex((m) => l.startsWith(m) && !l.startsWith(`${m}${m[0]}`));
   const lines = String(r.text).match(/[^\n]*\n|[^\n]+$/g) ?? [];
   const out = [];
   for (let i = 0; i < lines.length; i++) {
-    const mark = (k, l) => l.startsWith(marks[k]) && !l.startsWith(`${marks[k]}${marks[k][0]}`);
-    if (!mark(0, lines[i])) {
+    if (mark(lines[i]) !== 0) {
       out.push(lines[i]);
       continue;
     }
-    // <<< ours ||| base === theirs >>>: each section exactly one line.
-    const [o, b, t] = [lines[i + 1], lines[i + 3], lines[i + 5]];
-    if (!mark(1, lines[i + 2] ?? "") || !mark(2, lines[i + 4] ?? "") || !mark(3, lines[i + 6] ?? "") || [o, b, t].some((l) => l === undefined || mark(0, l) || mark(1, l) || mark(2, l) || mark(3, l))) return null;
-    const split = [o, b, t].map(splitSentences);
-    if (split.includes(null)) return null;
-    const one = await mergeFile({ ours: split[0], base: split[1], theirs: split[2], dir });
-    if (one === null) return null;
-    out.push(joinSentences(one));
-    i += 6;
+    // <<< ours ||| base === theirs >>>: the lines between each marker and the next, in that order.
+    const sides = [[], [], []];
+    let k = 0;
+    for (i += 1; i < lines.length && k < 3; i++) {
+      const m = mark(lines[i]);
+      if (m === -1) sides[k].push(lines[i]);
+      else if (m === k + 1) k += 1;
+      else return null;
+    }
+    if (k < 3) return null;
+    i -= 1;
+    const text = await resolve({ ours: sides[0], base: sides[1], theirs: sides[2] });
+    if (text === null) return null;
+    out.push(text);
   }
   return out.join("");
+}
+
+/**
+ * git's three-way merge at sentence grain, finer than a line only within a line: git's line merge, each of its conflicts
+ * then merged on its sentences when it is one line on every side (the base's, ours, theirs). A conflict where the base
+ * has no line (both sides only added lines at one place: a new section after the same heading) keeps both, ours first.
+ * The merged text when every conflict merges clean so; else null. Any other conflict of more lines (edits on adjacent
+ * lines, a line added beside one edited) stays a conflict, as git's line merge has it.
+ */
+export async function sentenceMerge({ ours, base, theirs, dir }) {
+  return conflictMerge({ ours, base, theirs, dir }, async (c) => {
+    if (!c.base.length) return [...c.ours, ...c.theirs].join("");
+    if ([c.ours, c.base, c.theirs].some((s) => s.length !== 1)) return null;
+    const split = [c.ours[0], c.base[0], c.theirs[0]].map(splitSentences);
+    if (split.includes(null)) return null;
+    const one = await mergeFile({ ours: split[0], base: split[1], theirs: split[2], dir });
+    return one === null ? null : joinSentences(one);
+  });
 }
 
 /**

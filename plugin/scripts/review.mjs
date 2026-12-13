@@ -1221,9 +1221,10 @@ export function answerRebase({ readOnly = [], rebased = null, handover = [] }) {
 /**
  * The worker's prompt for the one pass that answers the review. `rebase` (answerRebase): "rebased" when Pendulum rebased
  * the branch before the pass, "started" when it started the rebase in the checkout, stopped on its conflicts
- * (`defaultBranch` names the branch); otherwise the pass rebases itself.
+ * (`defaultBranch` names the branch); otherwise the pass rebases itself. `merge` (#1182): the branch holds a merge commit
+ * (outbox.mjs holdsMerge), so the update Pendulum started, or the pass's own, merges the default branch, never a rebase.
  */
-export function answerPrompt({ taskCard, prNumber, comments, decisions = [], afterPush = false, red = null, question = !red, namedTests = false, later = false, rebase = "none", defaultBranch = "main" }) {
+export function answerPrompt({ taskCard, prNumber, comments, decisions = [], afterPush = false, red = null, question = !red, namedTests = false, later = false, rebase = "none", defaultBranch = "main", merge = false }) {
   // A finding answered before and still open (the finding check read that answer as not resolving it) carries `earlier`;
   // one whose named test failed on the head carries `testFailed` ({note, output}, #677): the command, its exit code and
   // its output's tail, the output one JSON string, untrusted like any repository text.
@@ -1257,8 +1258,12 @@ export function answerPrompt({ taskCard, prNumber, comments, decisions = [], aft
     rebase === "rebased"
       ? `${ask} Pendulum has already rebased the branch onto origin/${defaultBranch}, since ${defaultBranch} changed files your sandbox cannot write: never fetch, pull or rebase it again. Run the validation commands, commit, write your exit record, and stop: Pendulum pushes the branch.`
       : rebase === "started"
-        ? `Pendulum has started \`git rebase origin/${defaultBranch}\` in your checkout, and it stopped on conflicts: ${defaultBranch} changed files your sandbox cannot write, which Pendulum wrote for you. First resolve each conflict keeping both the default branch's change and this Objective's intent, \`git add\` it and run \`git rebase --continue\` until the rebase ends; never abort, skip or restart it, and never fetch or pull. ${ask} Then run the validation commands, commit, write your exit record, and stop: Pendulum pushes the branch.`
-        : `${ask} Then rebase onto the default branch as Pendulum fetched it (never fetch or pull), run the validation commands, commit, write your exit record, and stop: Pendulum pushes the branch.`;
+        ? merge
+          ? `Pendulum has started \`git merge origin/${defaultBranch}\` in your checkout, and it stopped on conflicts: ${defaultBranch} changed files your sandbox cannot write, which Pendulum wrote for you. First resolve each conflict keeping both the default branch's change and this Objective's intent, \`git add\` it and run \`git commit --no-edit\`; never abort or restart it, and never fetch or pull. ${ask} Then run the validation commands, commit, write your exit record, and stop: Pendulum pushes the branch.`
+          : `Pendulum has started \`git rebase origin/${defaultBranch}\` in your checkout, and it stopped on conflicts: ${defaultBranch} changed files your sandbox cannot write, which Pendulum wrote for you. First resolve each conflict keeping both the default branch's change and this Objective's intent, \`git add\` it and run \`git rebase --continue\` until the rebase ends; never abort, skip or restart it, and never fetch or pull. ${ask} Then run the validation commands, commit, write your exit record, and stop: Pendulum pushes the branch.`
+        : merge
+          ? `${ask} Then merge the default branch as Pendulum fetched it into the branch (\`git merge origin/${defaultBranch}\`; never fetch or pull): the branch holds a merge commit that resolved earlier conflicts, so never rebase it. Run the validation commands, commit, write your exit record, and stop: Pendulum pushes the branch.`
+          : `${ask} Then rebase onto the default branch as Pendulum fetched it (never fetch or pull), run the validation commands, commit, write your exit record, and stop: Pendulum pushes the branch.`;
   return [
     taskCard.trimEnd(),
     "",
@@ -2877,6 +2882,8 @@ async function main() {
     // starts from is read (answerFrom), so the rebase is no commit of the answer's. A conflict in a protected or read-only
     // path Blocks with the hand-over notice; any other is the pass's, in a rebase Pendulum starts in the checkout (below).
     let rebaseFor = "none";
+    // #1182: a branch holding a merge commit is merged with the default branch, never rebased (outbox.mjs holdsMerge).
+    const mergeUpdate = answering ? await outbox.holdsMerge().catch((e) => log(`merge commits on ${branch}: ${String(e?.message || e).slice(0, 120)}`) ?? false) : false;
     if (answering) {
       const { rebase: readOnly } = protectedRebase({ changed: await outbox.defaultChanged(), protectedList, srt });
       const rebased = readOnly.length ? await outbox.rebase(botWho) : null;
@@ -2938,9 +2945,9 @@ async function main() {
           onResume: answerLive.onResume,
           ...workerRun(inputs),
           resume,
-          prompt: answerPrompt({ taskCard: resume ? "" : taskCard, prNumber: pr.number, comments, decisions: listed, afterPush: afterPush.length > 0, red, question: newDecisions.length > 0, namedTests: inputs.validation.length > 0, later: !!part && !part.last, rebase: rebaseFor, defaultBranch }),
+          prompt: answerPrompt({ taskCard: resume ? "" : taskCard, prNumber: pr.number, comments, decisions: listed, afterPush: afterPush.length > 0, red, question: newDecisions.length > 0, namedTests: inputs.validation.length > 0, later: !!part && !part.last, rebase: rebaseFor, defaultBranch, merge: mergeUpdate }),
           // A resume the provider refuses for the session alone runs fresh with the full card (harness.mjs runHarness).
-          ...(resume ? { freshPrompt: answerPrompt({ taskCard, prNumber: pr.number, comments, decisions: listedFor(null), afterPush: afterPush.length > 0, red, question: newDecisions.length > 0, namedTests: inputs.validation.length > 0, later: !!part && !part.last, rebase: rebaseFor, defaultBranch }) } : {}),
+          ...(resume ? { freshPrompt: answerPrompt({ taskCard, prNumber: pr.number, comments, decisions: listedFor(null), afterPush: afterPush.length > 0, red, question: newDecisions.length > 0, namedTests: inputs.validation.length > 0, later: !!part && !part.last, rebase: rebaseFor, defaultBranch, merge: mergeUpdate }) } : {}),
           maxUsd: Math.max(0, passCap() - sumSpend(records).usd),
           cwd: checkout,
           env: passEnv,
@@ -2965,7 +2972,7 @@ async function main() {
       // The install first, on the branch's own tree: never on one stopped mid-rebase with conflict markers in it.
       await installed();
       if (rebaseFor === "started") {
-        const started = await outbox.startRebase();
+        const started = await outbox.startRebase({ merge: mergeUpdate });
         if (started.warning) log(`warning: ${started.warning}`);
         rebaseFor = started.started ? "started" : "none";
         log(started.started ? "Pendulum started the rebase in the checkout, stopped on its conflicts for the answer pass" : "the rebase Pendulum started in the checkout did not stop on conflicts; the answer pass rebases as ever");

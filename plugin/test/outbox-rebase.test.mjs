@@ -431,11 +431,11 @@ test("#619: a declared generated file both sides changed takes the base's side u
 test("#673: a branch-added file the conflict pass renumbers past main's is checked under its new name; dropped, it is named at its old one", async () => {
   const y = (n) => `create table y (id int);\n-- migration ${n}_y\ninsert into y values (1);\ninsert into y values (2);\n`;
   const pass = async (keep) => {
-    const t = await sentBack({ base: { "m/index.txt": "0001_a\n" }, commits: [{ "m/0002_y.sql": y("0002"), "m/index.txt": "0001_a\n0002_y\n" }], main: { "m/0002_x.sql": "create table x (id int);\n", "m/index.txt": "0001_a\n0002_x\n" } });
+    const t = await sentBack({ base: { "m/index.csv": "0001_a\n" }, commits: [{ "m/0002_y.sql": y("0002"), "m/index.csv": "0001_a\n0002_y\n" }], main: { "m/0002_x.sql": "create table x (id int);\n", "m/index.csv": "0001_a\n0002_x\n" } });
     assert.throws(() => t.go("rebase", "-q", "origin/main"));
     t.go("rm", "-q", "-f", "m/0002_y.sql");
     if (keep) writeFileSync(join(t.r.work, "m/0003_y.sql"), y("0003"));
-    writeFileSync(join(t.r.work, "m/index.txt"), `0001_a\n0002_x\n${keep ? "0003_y\n" : ""}`);
+    writeFileSync(join(t.r.work, "m/index.csv"), `0001_a\n0002_x\n${keep ? "0003_y\n" : ""}`);
     t.go("add", "-A", "m");
     t.go("-c", "core.editor=true", "rebase", "--continue");
     const fake = fakeJudge({ "m/0002_y.sql": "lost" });
@@ -445,7 +445,7 @@ test("#673: a branch-added file the conflict pass renumbers past main's is check
   const kept = await pass(true);
   assert.equal(kept.left, "");
   // The index renumbered to match is judged knowing the rename.
-  assert.match(kept.asked.find((a) => a.path === "m/index.txt").input, /m\/0002_y\.sql -> m\/0003_y\.sql/);
+  assert.match(kept.asked.find((a) => a.path === "m/index.csv").input, /m\/0002_y\.sql -> m\/0003_y\.sql/);
   assert.match(await pass(false), /: m\/0002_y\.sql \([0-9a-f]{7}\): the branch adds the file, and the head has no such file$/);
 });
 
@@ -682,4 +682,74 @@ test("outbox: a binary file the conflict left is decided exactly, never by the d
   const main = await run("--ours");
   assert.match(main.left, /: img\.bin \([0-9a-f]{7}\): a binary or Git LFS file that is not the branch's version$/);
   assert.deepEqual([...branch.asked, ...main.asked], [], "never asked");
+});
+
+/** #1182: a JSON map of test files, each an entry of its own, written as the repository writes it. */
+const tiers = (...names) => `${JSON.stringify(Object.fromEntries(names.map((n, i) => [`test/${n}.test.mjs`, { tier: 0, seconds: i + 1, claim: `${n} works` }])), null, 2)}\n`;
+const sections = (...names) => ["# Functions", "", "What each one does.", ...names.flatMap((n) => ["", `## ${n}`, "", `${n} works.`]), ""].join("\n");
+
+test("#1182: two appends at one place, a key of one JSON map and a section after one paragraph, keep both sides in Pendulum's own rebase, with the file the branch adds", async () => {
+  const t = await sentBack({
+    base: { "data/tiers.json": tiers("x"), "docs/x.md": sections() },
+    commits: [{ "test/a.test.mjs": "test('a');\n", "data/tiers.json": tiers("x", "a"), "docs/x.md": sections("a") }],
+    main: { "data/tiers.json": tiers("x", "b"), "docs/x.md": sections("b") },
+    clean: true,
+  });
+  assert.ok(t.sha, "Pendulum's own rebase goes on");
+  assert.equal(await t.box.push({ sha: t.sha }), true, t.box.error);
+  const show = (p) => execFileSync("git", ["-C", t.r.origin, "show", `pendulum/1:${p}`], { encoding: "utf8" });
+  // main's entry and section, then the branch's: the JSON parses with both.
+  assert.deepEqual(JSON.parse(show("data/tiers.json")), { ...JSON.parse(tiers("x", "b")), "test/a.test.mjs": { tier: 0, seconds: 2, claim: "a works" } });
+  assert.equal(show("docs/x.md"), `${sections("b")}\n## a\n\na works.\n`);
+  assert.equal(show("test/a.test.mjs"), "test('a');\n");
+});
+
+test("#1182: the JSON merge refuses two values for one key both sides added", async () => {
+  const { jsonMerge } = await import("../scripts/lib/json-merge.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "merge-"));
+  assert.equal(await jsonMerge({ ours: '{\n  "x": 1,\n  "a": 2\n}\n', base: '{\n  "x": 1\n}\n', theirs: '{\n  "x": 1,\n  "a": 3\n}\n', dir }), null);
+});
+
+test("#1182: a branch holding a merge commit is brought up to date by merging the default branch, never rebased past that merge", async () => {
+  // The branch and main edit app.txt's one line; a person resolves it in a merge of main into the branch. Main moves on
+  // elsewhere: a rebase would replay the branch's edit onto main's and conflict again, the merge does not.
+  const r = repos();
+  r.put(r.work, "app.txt", "branch\n");
+  r.run(r.work, "commit", "-q", "-m", "c1");
+  r.put(r.other, "app.txt", "main\n");
+  r.run(r.other, "commit", "-q", "-m", "main 1");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  r.run(r.work, "fetch", "-q", "origin", "main");
+  assert.throws(() => r.run(r.work, "merge", "-q", "origin/main"));
+  r.put(r.work, "app.txt", "branch and main\n");
+  r.run(r.work, "commit", "-q", "--no-edit");
+  r.run(r.work, "push", "-q", "origin", "HEAD:pendulum/1");
+  r.put(r.other, "b.txt", "main 2\n");
+  r.run(r.other, "commit", "-q", "-m", "main 2");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  const box = await open(r);
+  const from = box.expected();
+  const sha = await box.rebase({ name: "pendulum", email: "f@f" });
+  assert.ok(sha, "no conflict");
+  assert.equal(await box.push({ sha }), true, box.error);
+  assert.deepEqual(r.run(r.origin, "rev-list", "--parents", "-n", "1", sha).split(" ").slice(1), [from, box.base]);
+});
+
+test("#1182: a file the branch adds that main does not have goes out as the branch has it, whatever the conflict pass left, and is never judged", async () => {
+  const added = Array.from({ length: 40 }, (_, i) => `test('case ${i + 1}');`).join("\n");
+  const t = await sentBack({ base: { "keep.txt": "k\n" }, commits: [{ "app.txt": "branch\n", "test/a.test.mjs": `${added}\n` }], main: { "app.txt": "main\n" } });
+  assert.throws(() => t.go("rebase", "-q", "origin/main"));
+  writeFileSync(join(t.r.work, "app.txt"), "branch and main\n");
+  // The pass also cuts the added file down.
+  writeFileSync(join(t.r.work, "test/a.test.mjs"), "test('case 1');\n");
+  t.go("add", "app.txt", "test/a.test.mjs");
+  t.go("-c", "core.editor=true", "rebase", "--continue");
+  t.box.author = { name: "pendulum", email: "f@f" };
+  const { asked, judge } = fakeJudge();
+  const { sendBackGuard } = await import("../scripts/worker.mjs");
+  assert.equal(await sendBackGuard({ outbox: t.box, onto: { from: t.from, base: t.onto, files: ["app.txt"] }, defaultBranch: "main", judge }), "");
+  assert.deepEqual(asked.map((a) => a.path), ["app.txt"]);
+  assert.equal(readFileSync(join(t.r.work, "test/a.test.mjs"), "utf8"), `${added}\n`);
+  assert.equal(await t.box.push(), true, t.box.error);
+  assert.equal(execFileSync("git", ["-C", t.r.origin, "show", "pendulum/1:test/a.test.mjs"], { encoding: "utf8" }), `${added}\n`);
 });

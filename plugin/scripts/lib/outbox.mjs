@@ -26,6 +26,7 @@ import { untarAsAgent } from "./untar.mjs";
 import { entriesProblem, patchFiles, patchTextProblem, rawEntries } from "./handover.mjs";
 import { addedOf, allChanged, hunkHeld, hunkView, hunksOf, keptInput, linesHeld, removesAny } from "./kept.mjs";
 import { PROSE_ATTRS, isProse, proseAttrs, sentenceMerge } from "./sentences.mjs";
+import { jsonMerge } from "./json-merge.mjs";
 import { GATEWAY } from "./adapters/decider.mjs";
 
 /** Why a push that carries a held secret is refused: Pendulum's own words, never the value. */
@@ -545,15 +546,19 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * Start the rebase of the checkout's branch onto the default branch as fetched in the checkout itself, in Pendulum's
    * git sandbox (sandbox.git), which can write the paths the agent's sandbox keeps read-only (#928): the default branch's
    * files there are written (Git LFS files as pointers, then the default branch's media handed over: lfsHandOver), and
-   * the rebase stops on its conflicts for the conflict pass to resolve and continue. {started: true, warning} when it
-   * stopped so, with paths unmerged; else a rebase it left is aborted ({started: false}) and the pass rebases as before.
+   * the rebase stops on its conflicts for the conflict pass to resolve and continue. With `merge` (the branch holds a
+   * merge commit, box.merging), a merge of the default branch instead, stopped the same way for the pass to commit.
+   * {started: true, warning} when it stopped so, with paths unmerged; else a rebase or merge it left is aborted
+   * ({started: false}) and the pass rebases (or merges) as before.
    */
-  box.startRebase = async () => {
-    await agentMove(["git", "-C", checkout, "-c", "core.hooksPath=/dev/null", "rebase", "-q", "--no-autostash", `refs/remotes/origin/${defaultBranch}`]);
-    if (!(await box.inProgress()).ops.includes("rebase")) return { started: false, warning: "" };
+  box.startRebase = async ({ merge = false } = {}) => {
+    const op = merge ? "merge" : "rebase";
+    const onto = `refs/remotes/origin/${defaultBranch}`;
+    await agentMove(["git", "-C", checkout, "-c", "core.hooksPath=/dev/null", ...(merge ? ["merge", "-q", "--no-edit", "--no-commit", onto] : ["rebase", "-q", "--no-autostash", onto])]);
+    if (!(await box.inProgress()).ops.includes(op)) return { started: false, warning: "" };
     const u = await box.agentGit(["diff", "--name-only", "--diff-filter=U", "-z"]);
     if (u.code === 0 && u.stdout.split("\0").some(Boolean)) return { started: true, warning: (await box.lfsHandOver(null).catch(() => ({ warning: "Git LFS objects could not be handed to the checkout" }))).warning };
-    await box.agentGit(["rebase", "--abort"]);
+    await box.agentGit([op, "--abort"]);
     return { started: false, warning: "" };
   };
 
@@ -764,6 +769,64 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     return e;
   };
 
+  /** A path's entry in `tree` as `<mode> <object id>` (a file, a symlink or a submodule's commit), "" when it has none. */
+  const treeEntry = async (tree, p) => {
+    const r = await git(["--literal-pathspecs", "ls-tree", "-z", tree, "--", p]);
+    if (r.code !== 0) throw new Error(`git ls-tree exited ${r.code}`);
+    const m = r.stdout.split("\0").map((l) => /^(\d+) (?:blob|commit) ([0-9a-f]+)\t(.+)$/s.exec(l)).find((x) => x && x[3] === p);
+    return m ? `${m[1]} ${m[2]}` : "";
+  };
+
+  /**
+   * #1182: before a send-back's conflict pass is checked (worker.mjs sendBackGuard), each file the branch adds (none at
+   * its merge base with `onto`, one at `from`) that `onto` does not have is put back exactly as the branch has it, where
+   * the head the pass left has it otherwise or not at all: no conflict of the default branch's touches it, so the pass
+   * had nothing of it to resolve, and it is never a hunk for the decision model. A file the pass renamed past a name the
+   * default branch added (renamedIn, #673) stays where the pass put it. One commit of Pendulum's (`box.author`) on that
+   * head, the checkout put on it. The paths put back, [] for none; nothing is done while a rebase or merge is in
+   * progress, or on a head that does not contain `onto`, which the check stops anyway.
+   */
+  box.keepAdded = async ({ from, onto }) => {
+    const busy = await box.inProgress();
+    if (busy.code !== undefined || busy.ops.length) return [];
+    const head = await take();
+    if ((await git(["merge-base", "--is-ancestor", onto, head])).code !== 0) return [];
+    const old = await must(["merge-base", from, onto]);
+    const added = (await must(["diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", old, from])).split("\0").filter(Boolean);
+    const off = [];
+    for (const p of added) {
+      if (await treeEntry(onto, p)) continue;
+      const want = await treeEntry(from, p);
+      const now = await treeEntry(head, p);
+      if (now !== want) off.push({ p, want, now });
+    }
+    const gone = off.filter((x) => !x.now).map((x) => x.p);
+    const moved = gone.length ? await renamedIn({ paths: gone, old, head, onto, replayed: { tree: from }, stages: new Map(), entry: treeEntry }) : new Map();
+    const put = off.filter((x) => !moved.has(x.p));
+    if (!put.length) return [];
+    const env = { ...gitEnv(), GIT_INDEX_FILE: join(scratch, `kept-${process.pid}-${Date.now()}.index`) };
+    let sha;
+    try {
+      if ((await git(["read-tree", head], { env })).code !== 0) throw new Error("git read-tree failed");
+      const rows = put.map(({ p, want }) => `${want.split(" ")[0]} ${want.split(" ")[1]}\t${p}\0`).join("");
+      if ((await git(["update-index", "--add", "-z", "--index-info"], { env, input: rows })).code !== 0) throw new Error("git update-index failed");
+      const w = await git(["write-tree"], { env });
+      if (w.code !== 0) throw new Error(`git write-tree exited ${w.code}`);
+      const tree = w.stdout.trim();
+      const { name, email } = box.author;
+      const who = { GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email };
+      const c = await git(["commit-tree", tree, "-p", head, "-m", `Keep the files ${branch} adds as it has them`], { env: { ...gitEnv(), ...who } });
+      sha = c.stdout.trim();
+      if (c.code !== 0) throw new Error(`git commit-tree exited ${c.code}`);
+    } finally {
+      rmSync(env.GIT_INDEX_FILE, { force: true });
+    }
+    const on = await box.putOnFromMirror("kept-added", sha);
+    if (on.code !== 0) throw new Error(`the checkout could not be put on ${sha.slice(0, 7)}: ${on.error}`);
+    if (on.warning) log(`warning: ${on.warning}`);
+    return put.map((x) => x.p);
+  };
+
   /**
    * Each open path (unsettled) decided: kept when the head has exactly the branch's entry, blob and mode (a path the
    * replay conflicted on: as the branch left it; any other: as replayed). Exactly not kept: the same blob with another
@@ -795,13 +858,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     const empty = await git(["hash-object", "-t", "blob", "-w", "--stdin"], { input: "" });
     if (empty.code !== 0) throw new Error(`git hash-object exited ${empty.code}`);
     const none = empty.stdout.trim();
-    // A path's entry in `tree` as `<mode> <object id>` (a file, a symlink or a submodule's commit), "" when it has none.
-    const entry = async (tree, p) => {
-      const r = await git(["--literal-pathspecs", "ls-tree", "-z", tree, "--", p]);
-      if (r.code !== 0) throw new Error(`git ls-tree exited ${r.code}`);
-      const m = r.stdout.split("\0").map((l) => /^(\d+) (?:blob|commit) ([0-9a-f]+)\t(.+)$/s.exec(l)).find((x) => x && x[3] === p);
-      return m ? `${m[1]} ${m[2]}` : "";
-    };
+    const entry = treeEntry;
     const oid = (e) => (e ? e.split(" ")[1] : "");
     const mode = (e) => (e ? e.split(" ")[0] : "");
     // Anything but a regular file (a submodule's commit, a symlink): decided on its mode and object id alone.
@@ -1319,38 +1376,50 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   box.block = (reason, { cause = null } = {}) => refuse(reason, { cause });
 
   /**
-   * Rebase the Objective's branch onto the default branch in a worktree of the mirror, with Pendulum's identity and no
-   * hooks. A commit whose conflicts git's merge at sentence grain resolves (proseResolve) goes on with that merge. Returns
-   * the new commit, or null when it conflicts (the harness then resolves it in its checkout).
+   * #1182: whether the Objective's branch holds a merge commit the default branch does not (a person's or GitHub's merge
+   * of the default branch, resolving its conflicts): it is then brought up to date by merging the default branch, never by
+   * a rebase, which would replay its commits past that merge and meet the conflicts it resolved again.
+   */
+  box.holdsMerge = async () => !!expected && Number(await must(["rev-list", "--merges", "--count", `refs/remotes/origin/${defaultBranch}..${expected}`])) > 0;
+
+  /**
+   * Bring the Objective's branch up to date with the default branch in a worktree of the mirror, with Pendulum's identity
+   * and no hooks: a rebase onto it, or a merge of it when the branch holds a merge commit (holdsMerge, `box.merging`). A
+   * step whose conflicts merge clean by structure (fineResolve) goes on with that merge. Returns the new commit, or null
+   * when it conflicts (the harness then resolves it in its checkout).
    */
   box.rebase = async ({ name, email }) => {
+    box.merging = await box.holdsMerge();
     const dir = join(scratch, `rebase-${Date.now()}`);
     await must(["worktree", "add", "-q", "--detach", dir, expected]);
     const wt = (args, opts = {}) => exec("git", ["-C", dir, "-c", `user.name=${name}`, "-c", `user.email=${email}`, ...args], { env: gitEnv(), ...opts });
-    let r = await wt(["rebase", "-q", "--no-autostash", `refs/remotes/origin/${defaultBranch}`]);
-    const prose = new Set();
-    for (let done; r.code !== 0 && (done = await proseResolve(wt)); ) {
-      done.forEach((p) => prose.add(p));
-      r = await wt(["-c", "core.editor=true", "rebase", "--continue"]);
+    const onto = `refs/remotes/origin/${defaultBranch}`;
+    const message = `Merge ${defaultBranch} into ${branch}`;
+    let r = box.merging ? await wt(["merge", "-q", "--no-edit", "-m", message, onto]) : await wt(["rebase", "-q", "--no-autostash", onto]);
+    const fine = new Set();
+    for (let done; r.code !== 0 && (done = await fineResolve(wt)); ) {
+      done.forEach((p) => fine.add(p));
+      r = box.merging ? await wt(["commit", "-q", "--no-edit", "-m", message]) : await wt(["-c", "core.editor=true", "rebase", "--continue"]);
     }
-    if (r.code === 0 && prose.size) log(`rebase: git's merge at sentence grain resolved the conflicts in ${listed([...prose].sort(), 5)}`);
+    if (r.code === 0 && fine.size) log(`${box.merging ? "merge" : "rebase"}: git's merge at sentence grain or of JSON values resolved the conflicts in ${listed([...fine].sort(), 5)}`);
     const sha = r.code === 0 ? (await wt(["rev-parse", "HEAD"])).stdout.trim() : null;
     // The paths that conflicted, for the pass that resolves them (its fix-pass scope names them).
     box.conflicts = r.code === 0 ? [] : (await wt(["diff", "--name-only", "--diff-filter=U", "-z"])).stdout.split("\0").filter(Boolean);
-    if (r.code !== 0) await wt(["rebase", "--abort"]);
+    if (r.code !== 0) await wt([box.merging ? "merge" : "rebase", "--abort"]);
     await git(["worktree", "remove", "--force", dir]);
     return sha;
   };
 
   /**
-   * #830: a rebase stopped on conflicts in the worktree `wt` runs git in: when every path it left unmerged is a prose
-   * file (sentences.mjs isProse, on its extension and the linguist attributes git reports for it) both sides changed (all
-   * three stages, regular files of one mode, UTF-8), with no `merge` attribute of the repository's and not declared
-   * generated, and git's three-way merge at sentence grain of each is clean
-   * (sentences.mjs), each such merge is staged and checked out, and the paths are returned for `rebase --continue`; else
-   * null, and nothing is changed.
+   * #830, #1182: a rebase or merge stopped on conflicts in the worktree `wt` runs git in: when every path it left unmerged
+   * is a file both sides changed (all three stages, regular files of one mode, UTF-8), with no `merge` attribute of the
+   * repository's and not declared generated, and each merges clean by structure: a prose file (sentences.mjs isProse, on
+   * its extension and the linguist attributes git reports for it) at sentence grain, both sides' lines kept where each
+   * only added lines at one place (sentences.mjs sentenceMerge); any other file as JSON, both sides' new keys and
+   * appended entries kept (json-merge.mjs jsonMerge). Each such merge is staged and checked out, and the paths are
+   * returned for `rebase --continue` or the merge's commit; else null, and nothing is changed.
    */
-  const proseResolve = async (wt) => {
+  const fineResolve = async (wt) => {
     const u = await wt(["ls-files", "-u", "-z"]);
     if (u.code !== 0) return null;
     const stages = new Map();
@@ -1369,7 +1438,6 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     const kinds = await wt(["check-attr", "-z", ...PROSE_ATTRS, "--", ...paths]);
     if (kinds.code !== 0) return null;
     const kind = proseAttrs(kinds.stdout);
-    if (!paths.every((p) => isProse(p, kind.get(p)))) return null;
     const merged = [];
     for (const [p, st] of stages) {
       const sides = [st[2], st[1], st[3]];
@@ -1380,7 +1448,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         if (b.code !== 0 || b.truncated || !isUtf8(b.stdout)) return null;
         texts.push(b.stdout.toString("utf8"));
       }
-      const text = await sentenceMerge({ ours: texts[0], base: texts[1], theirs: texts[2], dir: scratch });
+      const how = isProse(p, kind.get(p)) ? sentenceMerge : jsonMerge;
+      const text = await how({ ours: texts[0], base: texts[1], theirs: texts[2], dir: scratch });
       if (text === null) return null;
       merged.push({ p, mode: st[2].mode, text });
     }
