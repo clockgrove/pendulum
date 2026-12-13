@@ -1061,15 +1061,31 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       // kept with no question: the branch's lines or sentences resolved as the branch left them, or the same edit made on
       // both sides. A hunk that removes lines also needs each of them gone from the head as from the branch's file
       // (kept.mjs hunkHeld): a line the default branch moved away from where the hunk removed it is still there, and
-      // goes to the model. Not for what merging the branch's change would still change (`merged`), whose base is the
-      // head's file.
+      // goes to the model, unless the default branch added that many copies of it (#1197). A hunk that only removes lines
+      // is also kept when the head removes or replaces each of them at its place and the default branch changed none
+      // (kept.mjs removedAtPlace, on the -U0 diffs from the base): a moved block's removal beside the default branch's
+      // edits. Not for what merging the branch's change would still change (`merged`), whose base is the head's file.
+      // #740: the default branch's change to the file, the branch's and the head's, each a -U0 diff from the base, read once.
+      const u0 = new Map();
+      const ranges = async (b, a) => {
+        const k = `${oid(b)}..${oid(a)}`;
+        if (!u0.has(k)) u0.set(k, hunksOf((await diff(b, a, p, { extra: U0, max: readMaxBytes })) ?? ""));
+        return u0.get(k);
+      };
       if (!change.merged && text !== null) {
-        const r = oid(change.before) ? await git(["cat-file", "blob", oid(change.before)], { maxBytes: readMaxBytes }) : { code: 0, stdout: "" };
-        const before = r.code === 0 && !r.truncated ? r.stdout : null;
+        const read = async (e) => {
+          const r = oid(e) ? await git(["cat-file", "blob", oid(e)], { maxBytes: readMaxBytes }) : { code: 0, stdout: "" };
+          return r.code === 0 && !r.truncated ? r.stdout : null;
+        };
+        const before = await read(change.before);
         const a = before === null ? null : await afterText();
         const kinds = await git(["check-attr", `--source=${onto}`, "-z", ...PROSE_ATTRS, "--", moved ?? p]);
         const prose = kinds.code === 0 && isProse(moved ?? p, proseAttrs(kinds.stdout).get(moved ?? p));
-        if (a !== null) for (const h of hunks) h.held = await hunkHeld({ head: text, before, after: a, hunk: h.raw, dir: scratch, prose });
+        if (a !== null) {
+          const ours = main ? await read(main.ours) : null;
+          const [mine, toHead, onMain] = [await ranges(change.before, change.after), await ranges(change.before, now), main ? await ranges(main.base, main.ours) : []];
+          for (const h of hunks) h.held = await hunkHeld({ head: text, before, after: a, hunk: h.raw, dir: scratch, prose, ours, mine, toHead, onMain });
+        }
       }
       const unjudged = [];
       for (const h of hunks.filter((x) => x.over && !x.held)) {
@@ -1079,14 +1095,6 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       if (unjudged.length) return unjudged.map((h) => named(h, h.over)).join(", ");
       const open = hunks.filter((h) => !h.over && !h.held);
       if (!open.length) return "";
-      // #740: the default branch's change to the file and the branch's, each a -U0 diff from the replay conflict's base,
-      // read once.
-      const u0 = new Map();
-      const ranges = async (b, a) => {
-        const k = `${oid(b)}..${oid(a)}`;
-        if (!u0.has(k)) u0.set(k, hunksOf((await diff(b, a, p, { extra: U0, max: readMaxBytes })) ?? ""));
-        return u0.get(k);
-      };
       // A hunk the model judged surely lost: when every change of it (the branch's -U0 hunks within its old lines)
       // removes or replaces lines and the default branch changed or removed every one of those lines too, asked whether
       // that made it moot; "" when it did, null when the time ran out first, else the hunk named with why.
