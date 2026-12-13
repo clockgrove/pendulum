@@ -56,10 +56,10 @@ The plan comment ends with the plan ledger: each checklist item with an id, the 
 
 - **Merged with items open:** the PR says `Refs #N`, the issue stays open, and the next part starts from the default branch.
 - **Merged with nothing open:** the PR says `Closes #N`, and the Objective is Done.
-- **Review:** the reviewer judges the items the PR claims. An acceptance entry that only later items serve is deferred, not "not met".
-- **Revisions:** a later part may add items or drop open ones with a reason; booked items never change. The ledger lists each revision.
-- **Blocks at the exit:** a plan that is malformed, an item that serves no entry, an entry no item serves or no proof states, or a claim that is empty or names an unknown or booked item.
-- **No ledger** (none on its plan comment): the Objective Blocks. Restart it (`pendulum:restart`) to plan it again; the new plan marks work its merged PRs already delivered as done, and Pendulum checks each such PR.
+- **Review:** the reviewer judges the items the PR claims. An entry only later items serve is deferred, not "not met".
+- **Revisions:** a later part may add items or drop open ones with a reason; booked items never change.
+- **Blocks at the exit:** a plan that is malformed, an item that serves no entry, an entry no item serves or no proof states, a proof naming a command or check not run here, or a claim that is empty or names an unknown or booked item.
+- **No ledger:** the Objective Blocks. Restart it (`pendulum:restart`) to plan it again; the new plan marks work its merged PRs already delivered as done, and Pendulum checks each such PR.
 - **A blocked part you merge by hand** books what its exit claimed; whatever is left goes to the next part.
 
 ## Choose the harness and models
@@ -246,7 +246,7 @@ Without `auto_merge`, each conflicting PR goes back at once. Each rebase's progr
 ## Questions before any code
 
 - **Another repository:** the plan needs a change there, or the issue has a `Pendulum-Repository:` line. Split the Objective and resume through Draft, or, for a plan's need, comment how to work here alone.
-- **An unprovable entry:** its planned proof runs only after the merge, needs a hand-over, or is a command or check not run here. Rewrite it and resume through Draft, or comment where its proof is accepted.
+- **An unprovable entry:** its planned proof runs only after the merge, needs a hand-over, or is a command the plan says nothing here runs. Rewrite it and resume through Draft, or comment where its proof is accepted.
 
 Accepted answers ([answer check](#blocked-and-question)) are recorded, never asked again.
 

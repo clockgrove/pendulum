@@ -5613,7 +5613,7 @@ async function deliver(issue, flags) {
   // The plan ledger, as on every route (worker.mjs, lib/ledger.mjs planExit): the session's plan.json checked against the
   // ledger on the plan comment, its claim (`delivers`) recorded on the exit's record for the merge to book, and the PR's
   // footer from what the ledger leaves. Checked before anything is pushed: a plan or claim fault the session made is its
-  // own to fix here, as the worker's harness gets one re-ask (#858), so nothing is delivered and the fault is printed with
+  // own to fix here, as the worker's harness gets it back (#858), so nothing is delivered and the fault is printed with
   // the ids; only one with a `fix` (Pendulum's own) Blocks. One listing of the issue's comments decides it; a read that
   // fails ends the command, never "no ledger" or "no merged part".
   let end = deliverExit(record, inputs.ciChecks, facts.decided.map((d) => d.entry));
@@ -5621,7 +5621,7 @@ async function deliver(issue, flags) {
   const comments = await listComments(repo, issue, opts);
   const priorExits = exitsOf(comments, issue).records ?? [];
   const planJson = files[PLAN_FILE] ?? null;
-  const plan = planExit({ ledger: planOf(comments, issue)?.ledger ?? null, planText: planJson, entries, claim: record.delivers, exit: end.exit, parts: mergedPartsOf(priorExits).length, pr: asking?.number ?? null, issue, merged: await donePrs(repo, planJson, opts), followed: mergedPartsOf(priorExits) });
+  const plan = planExit({ ledger: planOf(comments, issue)?.ledger ?? null, planText: planJson, entries, claim: record.delivers, exit: end.exit, parts: mergedPartsOf(priorExits).length, pr: asking?.number ?? null, issue, merged: await donePrs(repo, planJson, opts), followed: mergedPartsOf(priorExits), facts });
   if (plan.fault && !plan.fix) throw new Error(`nothing was delivered: ${faultText(plan, entries)} Fix plan.json, or "delivers" in exit.json, in ${out}, naming entries and items only by these ids, then run deliver again.`);
   // Pendulum's push (lib/outbox.mjs): checked in its own mirror (protected paths, Git LFS), leased, read back.
   const tmp = privateTmp({ ...process.env });

@@ -6,7 +6,7 @@
 // less the claim at hand: that one computation decides whether the Objective is finished, the next part, Closes versus
 // Refs, max_parts, and the entries the reviewer defers. Pure: no read, no write.
 import { entryKey, idList, marker, ownRecord, pendulumAppId, restartedAt, selfLogin, trustedAuthor } from "./logic.mjs";
-import { PROOF_BY } from "./proofs.mjs";
+import { PROOF_BY, misnamed, misnamedText } from "./proofs.mjs";
 
 /** The file the plan stage writes beside plan.md, and the one Pendulum hands a later stage from the ledger. */
 export const PLAN_FILE = "plan.json";
@@ -27,14 +27,14 @@ export const REVISIONS_MAX = 20;
 const line = (s) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, TEXT_MAX);
 /**
  * One proof of plan.json's `proofs` (proofs.mjs PROOF_BY), checked for shape: `{entry, by}` and the field its `by`
- * needs (`command`, `check`, `decision`, `paths`), else `{error}`.
+ * needs (`command` for `command` and `unrun`, `check`, `decision`, `paths`), else `{error}`.
  */
 function proofOf(p) {
   if (!p || typeof p !== "object" || Array.isArray(p)) return { error: "plan.json has a proof that is not an object" };
   const entry = typeof p.entry === "string" || Number.isInteger(p.entry) ? line(p.entry) : "";
   if (!entry) return { error: "plan.json has a proof that names no `entry`" };
   if (!PROOF_BY.includes(p.by)) return { error: `the proof of entry ${entry} has no \`by\` of ${PROOF_BY.join(", ")}` };
-  const need = { command: "command", check: "check", decision: "decision" }[p.by];
+  const need = { command: "command", unrun: "command", check: "check", decision: "decision" }[p.by];
   if (need && (typeof p[need] !== "string" || !line(p[need]))) return { error: `the proof of entry ${entry} is by ${p.by} and names no \`${need}\`` };
   if (p.by === "handover") {
     const paths = Array.isArray(p.paths) && p.paths.every((x) => typeof x === "string" && line(x)) ? p.paths.map(line) : [];
@@ -248,12 +248,14 @@ export const book = (ledger, pr, claim = []) => ({ ...ledger, items: ledger.item
  * plan.json the harness wrote (`planText`, null for none), the issue's acceptance `entries`, the exit record's `claim`
  * (`delivers`), the `exit` kind, the merged parts so far (`parts`), whether this exit must claim (`claims`: a delivery,
  * a wait on the base or a Question that leaves a PR; never a send-back's rebase, whose PR's claim stands), the
- * revision's `at` and `pr`, and what checks an item marked `done` (revise: `issue`, `merged`, `followed`). Returns `{ledger, write, delivers, fault, fix}`: the ledger to keep (`write` when it
- * changed), the claim to record (null for none), and why the exit Blocks ("" when it does not), with its `fix`, and
+ * revision's `at` and `pr`, and what checks an item marked `done` (revise: `issue`, `merged`, `followed`). `facts`
+ * (proofs.mjs proofFacts, or null: none checked): what this stage runs, which a proof plan.json states for an entry this
+ * stage proves must name (proofs.mjs misnamed, #1136). Returns `{ledger, write, delivers, fault, fix}`: the ledger to
+ * keep (`write` when it changed), the claim to record (null for none), and why the exit Blocks ("" when it does not), with its `fix`, and
  * the fault's `kind`: "plan" (plan.json) or "claim" (`delivers`, with the plan's open `items`). A Blocked exit keeps its
  * own reason: what of its plan and claim stands is kept, and nothing else Blocks it.
  */
-export function planExit({ ledger = null, planText = null, entries = [], claim, exit, parts = 0, claims = true, at, pr = null, issue = null, merged = {}, followed = [] }) {
+export function planExit({ ledger = null, planText = null, entries = [], claim, exit, parts = 0, claims = true, at, pr = null, issue = null, merged = {}, followed = [], facts = null }) {
   const blocked = exit === "blocked";
   if (!ledger && parts > 0) return { ledger: null, write: false, delivers: null, fault: blocked ? "" : NO_LEDGER, fix: NO_LEDGER_FIX };
   let next = ledger;
@@ -263,7 +265,12 @@ export function planExit({ ledger = null, planText = null, entries = [], claim, 
     const parsed = parsePlan(planText);
     const r = parsed.error ? parsed : revise(ledger, parsed, entries, { at, pr, issue, merged, followed });
     if (r.error) fault = `the plan (plan.json) cannot stand: ${r.error}`;
-    else ({ ledger: next, changed: write } = r);
+    else {
+      ({ ledger: next, changed: write } = r);
+      // A proof that names what this stage does not run is the plan's to fix, as a shape fault is; a Blocked exit keeps its plan.
+      const off = facts && !blocked ? misnamed(parsed, entries, facts) : [];
+      if (off.length) fault = `the plan (plan.json) cannot stand: ${misnamedText(off, facts)}`;
+    }
   } else if (!ledger) fault = "the plan (plan.json) cannot stand: the stage wrote no $PENDULUM_OUT/plan.json";
   const given = Array.isArray(claim) ? [...new Set(claim.filter((c) => typeof c === "string"))] : null;
   const claimed = fault || !next ? "" : given?.length || claims ? claimFault(next, given) : "";
@@ -287,7 +294,7 @@ const faultIds = (end, entries) => (end.kind === "claim" ? `The plan's open item
 export const faultText = (end, entries) => `${end.fault}. ${faultIds(end, entries)}`;
 
 /**
- * The one re-ask of a plan or claim fault at a work stage's exit (#858), as the same session gets it: the fault, the
+ * A re-ask of a plan or claim fault at a work stage's exit (#858), as the same session gets it: the fault, the
  * acceptance entries by id with their whole text, the plan's open items on a claim fault, and what to fix. Ids only:
  * Pendulum never reads an entry's words for its id.
  */
@@ -295,21 +302,27 @@ export function planFixPrompt(end, entries) {
   const lines = (list) => list.map((x) => `- ${x.id}: ${String(x.text ?? "").replace(/\s+/g, " ").trim()}`).join("\n");
   const told = entries.length ? `The issue's acceptance entries, by id (also in $PENDULUM_IN/${ENTRIES_FILE}):\n${lines(entries)}` : 'The issue has no acceptance entries: every plan item has "acceptance": [].';
   const items = end.kind === "claim" ? `\n\nThe plan's open items, by id:\n${lines(end.items)}` : "";
-  return `Pendulum checked your plan ledger at your exit and it cannot stand: ${end.fault}.\n\n${told}${items}\n\nFix $PENDULUM_OUT/${PLAN_FILE} so that each item's "acceptance" names entries only by the ids above, "proofs" states each entry's proof once by those ids, and so that the exit record's "delivers" in $PENDULUM_OUT/exit.json names only the plan's item ids this PR delivers (write exit.json if it is missing, as your exit record; keep the rest of it as it is). Change no code, commit nothing and run nothing else. Then reply with only: done.`;
+  return `Pendulum checked your plan ledger at your exit and it cannot stand: ${end.fault}.\n\n${told}${items}\n\nFix $PENDULUM_OUT/${PLAN_FILE} so that each item's "acceptance" names entries only by the ids above, "proofs" states each entry's proof once by those ids, naming a command or check only as the task card lists them, and so that the exit record's "delivers" in $PENDULUM_OUT/exit.json names only the plan's item ids this PR delivers (write exit.json if it is missing, as your exit record; keep the rest of it as it is). Change no code, commit nothing and run nothing else. Then reply with only: done.`;
 }
 
 /**
- * planExit at a work stage's exit with its one re-ask (#858): `check()` runs planExit on the hand-off files as they stand;
- * a plan or claim fault the harness made (not one with a `fix`, Pendulum's own) is put to the same session once through
+ * planExit at a work stage's exit with its re-asks (#858, #1136): `check()` runs planExit on the hand-off files as they
+ * stand; a plan or claim fault the harness made (not one with a `fix`, Pendulum's own) is put to the same session through
  * `ask(prompt)` (planFixPrompt), which reads $PENDULUM_OUT again and resolves true when the harness ran, false when it
- * could not be asked (no time or budget left; null `ask`: none can be, as with `--here`); then `check()` again. A fault
- * left after that Blocks, its reason listing the ids (faultText). Returns planExit's answer, or null when a `check()`
- * answered null (its read failed, and its caller Blocked on that). What `ask` throws is not caught.
+ * could not be asked (the stage's max_usd or wall clock has none left, session.mjs harnessAsker; null `ask`: none can be,
+ * as with `--here`); then `check()` again. A fault the harness made goes back to it while it fixes something: one that
+ * stands exactly as before the ask is the session's answer to it, and the same facts would get the same answer. A fault
+ * left then Blocks, its reason listing the ids (faultText). Returns planExit's answer, or null when a `check()` answered
+ * null (its read failed, and its caller Blocked on that). What `ask` throws is not caught.
  */
 export async function planExitAsked(check, entries, ask = null) {
   let end = await check();
-  if (!end?.fault || end.fix) return end ?? null;
-  if (ask && (await ask(planFixPrompt(end, entries)))) end = await check();
+  while (end?.fault && !end.fix && ask) {
+    const was = end.fault;
+    if (!(await ask(planFixPrompt(end, entries)))) break;
+    end = await check();
+    if (end?.fault === was) break;
+  }
   if (!end) return null;
   return end.fault && !end.fix ? { ...end, fault: faultText(end, entries) } : end;
 }
