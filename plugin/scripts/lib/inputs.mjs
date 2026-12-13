@@ -682,15 +682,31 @@ export function input(name, { args = {}, env = process.env, defaults = DEFAULTS 
   return defaults[name] ?? "";
 }
 
+/** A validation command as two are compared: its `serial:` mark off, inner whitespace collapsed. */
+const sameCommand = (c) => String(c || "").replace(/^\s*serial:\s*/, "").replace(/\s+/g, " ").trim();
+
 /**
  * The commands Pendulum's own validation runs: the validation commands, then the budget command when one is set and not
- * already among them (compared with inner whitespace collapsed), as one more command whose red is like any other's (#701).
+ * already among them (compared as sameCommand), as one more command whose red is like any other's (#701).
  * It is marked `serial:`, so it runs after the validation commands, which run at once (logic.mjs validationGroups).
+ * The repository's `regenerate` command listed among them is no command of the run: it places the regeneration check
+ * (regenerateAfter, #1177).
  */
-export function validationRun(validation = [], budgetCommand = "") {
-  const same = (c) => String(c || "").replace(/^\s*serial:\s*/, "").replace(/\s+/g, " ").trim();
+export function validationRun(validation = [], budgetCommand = "", regenerate = "") {
+  const regen = sameCommand(regenerate);
+  const listed = regen ? validation.filter((c) => sameCommand(c) !== regen) : validation;
   const budget = String(budgetCommand || "").trim();
-  return budget && !validation.some((c) => same(c) === same(budget)) ? [...validation, `serial: ${budget}`] : validation;
+  return budget && !listed.some((c) => sameCommand(c) === sameCommand(budget)) ? [...listed, `serial: ${budget}`] : listed;
+}
+
+/**
+ * How many of validationRun's commands run before the regeneration check (checkout.mjs openRegeneration `after`, #1177):
+ * those the repository lists before its `regenerate` command among the validation commands (compared as sameCommand),
+ * so a red of theirs needs no regeneration first. 0 when the command is not listed: the check runs first.
+ */
+export function regenerateAfter(validation = [], regenerate = "") {
+  const regen = sameCommand(regenerate);
+  return regen ? Math.max(0, validation.findIndex((c) => sameCommand(c) === regen)) : 0;
 }
 
 /** Every input at once, typed where it matters. */
@@ -760,9 +776,11 @@ export function resolveInputs({ args = {}, env = process.env } = {}) {
     // What Pendulum's own validation runs in the work and review stages (session.mjs validationLoop) wherever it runs the
     // validation commands: those, then the budget command (validationRun). Not on the Action route with ci_checks, where
     // the required checks are the validation and the repository's CI has to run it. The task card names the two apart.
-    validationRun: validationRun(list(get("validation")), get("budget_command")),
+    validationRun: validationRun(list(get("validation")), get("budget_command"), get("regenerate")),
     // The regeneration command (docs/INSTALL.md, Generated files): the reviewed workflow file's alone, never the branch's.
     regenerate: String(get("regenerate") || "").trim(),
+    // Where the regeneration check runs among validationRun's commands: after this many (regenerateAfter).
+    regenerateAfter: regenerateAfter(list(get("validation")), get("regenerate")),
     protectedAdditions: list(get("protected_paths")),
     toolchainPaths: list(get("toolchain_paths")),
     ciChecks: list(get("ci_checks")),

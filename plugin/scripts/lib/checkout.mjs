@@ -776,9 +776,10 @@ export async function regenerationPaths(changed, conflicts, generated) {
  * So a head a conflict pass, a fix pass or an answer pass made is checked before its validation, whatever stage it is
  * and however the stage before it ended. `also()`: paths counted with the change's (the declared paths a conflict pass
  * of this stage took the default branch's side of, which the head no longer changes). A change that cannot be read is a
- * red, never a pass.
+ * red, never a pass. `after` (inputs.mjs regenerateAfter): how many of the validation commands run before it on a pass
+ * that runs them, the ones the repository lists before its `regenerate` command (#1177); 0: it runs first.
  */
-export function openRegeneration({ command, generated, touched, also = () => [] }) {
+export function openRegeneration({ command, generated, touched, also = () => [], after = 0 }) {
   let passed = "";
   const check = async (checkout, opts = {}) => {
     const change = await touched();
@@ -795,7 +796,7 @@ export function openRegeneration({ command, generated, touched, also = () => [] 
     if (r.green) passed = r.head;
     return r;
   };
-  return { command, check };
+  return { command, check, after };
 }
 
 // Run by `node` in the checkout's sandbox (installDeps), as Pendulum's other commands on the agent's tree are.
