@@ -567,7 +567,9 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf }) {
             return d ? { unknown: `${d.cause}; ${d.fix}` } : undefined;
           },
         });
-        f.blockers = unread(rel) ? rel : openBlockersOf({ blockedBy: (rel || []).map((x) => ({ number: x.number, state: x.state, repo: issueRepo(x) })) }, repo.full).names;
+        // A counted blocker the list left out (one the token may not see) holds the Objective, as in the dispatcher.
+        const open = unread(rel) ? null : openBlockersOf({ issue_dependencies_summary: i.issue_dependencies_summary, blockedBy: (rel || []).map((x) => ({ number: x.number, state: x.state, repo: issueRepo(x) })) }, repo.full);
+        f.blockers = !open ? rel : open.names.length || !open.unseen ? open.names : { unknown: `${open.unseen} blocking issue${open.unseen === 1 ? "" : "s"} whose state was not read` };
       }
       if (!f.blockers?.length && !unread(f.blockers)) {
         max ??= yield* maxConcurrentRead(repo, budget);

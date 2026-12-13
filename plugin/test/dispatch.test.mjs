@@ -22,12 +22,12 @@ test("priority: P0 before P1 before P2 before unlabelled, then by number", () =>
 test("#1157: only a summary counting no blocker at all skips the relations; GitHub's lagging open count never starts a blocked Objective", () => {
   const summary = (open, total) => ({ issue_dependencies_summary: { blocked_by: open, total_blocked_by: total, blocking: 0, total_blocking: 0 } });
   // #1: no blocker at all, nothing read; #2: just blocked (GitHub's open count still 0), its blocker open; #3: its one
-  // blocker closed; #4: a blocker counted whose relations were not read.
-  const issues = [issue(1, [], "", summary(0, 0)), issue(2, [], "", { ...summary(0, 1), blockedBy: [{ number: 9, state: "open" }] }), issue(3, [], "", { ...summary(1, 1), blockedBy: [{ number: 9, state: "closed" }] }), issue(4, [], "", summary(0, 1))];
-  assert.deepEqual(issues.map(noBlockersCounted), [true, false, false, false]);
+  // blocker closed; #4: a blocker counted whose relations were not read; #5: a counted blocker the read list left out.
+  const issues = [issue(1, [], "", summary(0, 0)), issue(2, [], "", { ...summary(0, 1), blockedBy: [{ number: 9, state: "open" }] }), issue(3, [], "", { ...summary(1, 1), blockedBy: [{ number: 9, state: "closed" }] }), issue(4, [], "", summary(0, 1)), issue(5, [], "", { ...summary(0, 1), blockedBy: [] })];
+  assert.deepEqual(issues.map(noBlockersCounted), [true, false, false, false, false]);
   const { ready, skipped } = selectReady({ issues, maxConcurrent: 5, dailyUsd: 100 });
   assert.deepEqual(ready, [1, 3]);
-  assert.deepEqual(skipped.map((s) => s.number), [2, 4]);
+  assert.deepEqual(skipped.map((s) => s.number), [2, 4, 5]);
 });
 
 test("#1157: a closed issue's tick is skipped only when GitHub counts it blocking no issue at all, never on its lagging open count", async () => {

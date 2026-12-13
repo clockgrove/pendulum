@@ -808,18 +808,19 @@ export const noBlockersCounted = (issue) => issue?.issue_dependencies_summary?.t
 
 /**
  * The open issues that block `issue` (#895), from GitHub's issue dependencies only: its read relations (`blockedBy`:
- * each {number, state, repo}); else none when its listing's summary counts no blocker at all (noBlockersCounted); else,
- * with the summary counting blockers whose relations were not read, each one counts as open (`total_blocked_by`),
- * never fewer, since the summary's own open count lags a just-added dependency (#1157). The body's text never blocks.
- * Relations that could not be read are the caller's `relationsUnread` (selectReady): unknown, never none. `{count,
- * names}`, each name as blockerName gives it for `here` (the Objective's `owner/name`); `names` null when only the
- * count is known.
+ * each {number, state, repo}), plus, never fewer than its listing's summary counts (`total_blocked_by`), one open
+ * blocker for each counted relation not among them (`unseen`): relations not read at all, or a list that left one out
+ * (a blocker the token may not see). The summary's own open count lags a just-added dependency (#1157), so it is never
+ * read. A summary counting no blocker at all, or none, adds none. The body's text never blocks. Relations that could
+ * not be read are the caller's `relationsUnread` (selectReady): unknown, never none. `{count, names, unseen}`: `names`
+ * the read open ones, each as blockerName gives it for `here` (the Objective's `owner/name`).
  */
 export function openBlockersOf(issue, here = null) {
   const total = issue.issue_dependencies_summary?.total_blocked_by;
-  if (!issue.blockedBy && Number.isInteger(total) && total > 0) return { count: total, names: null };
-  const names = (issue.blockedBy ?? []).filter((r) => r.state === "open").map((r) => blockerName(r, here));
-  return { count: names.length, names };
+  const read = issue.blockedBy ?? [];
+  const names = read.filter((r) => r.state === "open").map((r) => blockerName(r, here));
+  const unseen = Number.isInteger(total) ? Math.max(0, total - read.length) : 0;
+  return { count: names.length + unseen, names, unseen };
 }
 
 /**
@@ -936,7 +937,8 @@ export function selectReady({ issues, repo = null, statuses = {}, held = {}, max
     }
     const open = openBlockersOf(issue, repo);
     if (open.count) {
-      skipped.push({ number: issue.number, reason: open.names ? `blocked by ${open.names.join(", ")}` : `blocked by ${open.count} issue${open.count === 1 ? "" : "s"} whose state was not read` });
+      const unseen = open.unseen ? [`${open.unseen} issue${open.unseen === 1 ? "" : "s"} whose state was not read`] : [];
+      skipped.push({ number: issue.number, reason: `blocked by ${[...open.names, ...unseen].join(", ")}` });
       continue;
     }
     if (Object.hasOwn(held, issue.number)) {
