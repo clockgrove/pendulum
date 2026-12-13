@@ -9,7 +9,7 @@
 
 import { Budget, BudgetStop, githubReads, pagedReads } from "./report.mjs";
 import { drive } from "./steps.mjs";
-import { STATE_LABELS, blockCauseOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, openBlockersOf, rebaseTally, setSelf, spendParts } from "./logic.mjs";
+import { STATE_LABELS, blockCauseOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, noBlockersCounted, openBlockersOf, rebaseTally, setSelf, spendParts } from "./logic.mjs";
 import { pendulumOwn } from "./finish-card.mjs";
 import { DRAFT_LABEL } from "./stop.mjs";
 import { LOCAL_LABEL, workflowEnv } from "./local.mjs";
@@ -556,8 +556,8 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf }) {
     }
     if (o.state === "Queued") {
       const i = byNumber.get(n) ?? {};
-      const counted = i.issue_dependencies_summary?.blocked_by;
-      if (counted === 0) f.blockers = [];
+      // The listing's summary decides only "no blocker at all"; its open count lags a just-added one (#1157).
+      if (noBlockersCounted(i)) f.blockers = [];
       else {
         // GitHub's relations only; refused (no issue dependencies, or a token that may not read them) they are unknown,
         // with the cause and the fix the dispatcher names (logic.mjs dependenciesRefused).

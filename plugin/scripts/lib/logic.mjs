@@ -799,16 +799,25 @@ export const issueRepo = (i) => i?.repository?.full_name ?? /\/repos\/([^/]+\/[^
 export const blockerName = (b, here) => (!b.repo || String(b.repo).toLowerCase() === String(here ?? "").toLowerCase() ? `#${b.number}` : `${b.repo}#${b.number}`);
 
 /**
- * The open issues that block `issue` (#895), from GitHub's issue dependencies only: its own count of open blockers when
- * its listing carries one (`issue_dependencies_summary.blocked_by`, which counts open blockers only; `total_blocked_by`
- * counts closed ones too), so a tick reads no relations for it; else its read relations (`blockedBy`: each {number,
- * state, repo}). The body's text never blocks. Relations that could not be read are the caller's `relationsUnread`
- * (selectReady): unknown, never none. `{count, names}`, each name as blockerName gives it for `here` (the Objective's
- * `owner/name`); `names` null when only the count is known.
+ * Whether the listing's GitHub dependency summary (`issue_dependencies_summary`) says an issue has no blocker at all:
+ * `total_blocked_by` 0 (#895, #1157). Only that is read from it. Its `blocked_by`, the open ones, is counted a moment
+ * after a dependency is added (0 while `total_blocked_by` is already 1), so any blocker is decided from the relations
+ * themselves, each with its state (openBlockersOf), which count one as soon as it is added.
+ */
+export const noBlockersCounted = (issue) => issue?.issue_dependencies_summary?.total_blocked_by === 0;
+
+/**
+ * The open issues that block `issue` (#895), from GitHub's issue dependencies only: its read relations (`blockedBy`:
+ * each {number, state, repo}); else none when its listing's summary counts no blocker at all (noBlockersCounted); else,
+ * with the summary counting blockers whose relations were not read, each one counts as open (`total_blocked_by`),
+ * never fewer, since the summary's own open count lags a just-added dependency (#1157). The body's text never blocks.
+ * Relations that could not be read are the caller's `relationsUnread` (selectReady): unknown, never none. `{count,
+ * names}`, each name as blockerName gives it for `here` (the Objective's `owner/name`); `names` null when only the
+ * count is known.
  */
 export function openBlockersOf(issue, here = null) {
-  const counted = issue.issue_dependencies_summary?.blocked_by;
-  if (!issue.blockedBy && Number.isInteger(counted) && counted >= 0) return { count: counted, names: null };
+  const total = issue.issue_dependencies_summary?.total_blocked_by;
+  if (!issue.blockedBy && Number.isInteger(total) && total > 0) return { count: total, names: null };
   const names = (issue.blockedBy ?? []).filter((r) => r.state === "open").map((r) => blockerName(r, here));
   return { count: names.length, names };
 }
@@ -927,7 +936,7 @@ export function selectReady({ issues, repo = null, statuses = {}, held = {}, max
     }
     const open = openBlockersOf(issue, repo);
     if (open.count) {
-      skipped.push({ number: issue.number, reason: open.names ? `blocked by ${open.names.join(", ")}` : `blocked by ${open.count} open issue${open.count === 1 ? "" : "s"}` });
+      skipped.push({ number: issue.number, reason: open.names ? `blocked by ${open.names.join(", ")}` : `blocked by ${open.count} issue${open.count === 1 ? "" : "s"} whose state was not read` });
       continue;
     }
     if (Object.hasOwn(held, issue.number)) {

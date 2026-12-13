@@ -149,10 +149,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /**
  * Files one Objective as the drill files every one: Draft first, the issue type, then Draft removed so the Action takes
  * it. `o.labels`: more labels a scenario files it with; `o.blockedBy`, an issue that blocks it: its number on this
- * repository, or `{repo, number}` on another. `beforeActivate(number)`, a scenario's, runs while it is still a Draft, last
- * before the Draft label comes off; a throw there leaves it a Draft.
+ * repository, or `{repo, number}` on another.
  */
-async function fileObjective(o, { onFiled = () => {}, beforeActivate = async () => {} } = {}) {
+async function fileObjective(o, { onFiled = () => {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "pendulum-drill-"));
   const file = join(dir, "body.md");
   writeFileSync(file, o.body);
@@ -173,7 +172,6 @@ async function fileObjective(o, { onFiled = () => {}, beforeActivate = async () 
     const id = await gh("api", `repos/${b.repo}/issues/${b.number}`, "--jq", ".id");
     await gh("api", "-X", "POST", `repos/${repo}/issues/${number}/dependencies/blocked_by`, "-F", `issue_id=${id}`);
   }
-  await beforeActivate(number);
   await gh("issue", "edit", String(number), "-R", repo, "--remove-label", DRAFT_LABEL);
   process.stderr.write(`filed and activated #${number} ${o.title}\n`);
   return filed;

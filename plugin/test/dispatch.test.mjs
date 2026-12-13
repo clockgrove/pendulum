@@ -2,7 +2,7 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { dailyCapWake, dependenciesRefused, priorityOf, relationFacts, selectReady as selectReadyOf, sumSpend } from "../scripts/lib/logic.mjs";
+import { dailyCapWake, dependenciesRefused, noBlockersCounted, priorityOf, relationFacts, selectReady as selectReadyOf, sumSpend } from "../scripts/lib/logic.mjs";
 
 const source = (f) => readFileSync(new URL(`../scripts/${f}`, import.meta.url), "utf8");
 
@@ -19,12 +19,21 @@ test("priority: P0 before P1 before P2 before unlabelled, then by number", () =>
   assert.equal(priorityOf(issue(1, ["P2", "P0"])), 0);
 });
 
-test("#895: GitHub's open blocker count in the listing decides blocking, with no relations read", () => {
-  const counted = (n, open, total = open) => issue(n, [], "Blocked by #99", { issue_dependencies_summary: { blocked_by: open, total_blocked_by: total, blocking: 0, total_blocking: 0 } });
-  // #1: two open blockers; #2: its one blocker closed (counted in the total only), so its body line no longer decides.
-  const { ready, skipped } = selectReady({ issues: [counted(1, 2), counted(2, 0, 1)], maxConcurrent: 5, dailyUsd: 100 });
-  assert.deepEqual(ready, [2]);
-  assert.deepEqual(skipped.map((s) => s.number), [1]);
+test("#1157: only a summary counting no blocker at all skips the relations; GitHub's lagging open count never starts a blocked Objective", () => {
+  const summary = (open, total) => ({ issue_dependencies_summary: { blocked_by: open, total_blocked_by: total, blocking: 0, total_blocking: 0 } });
+  // #1: no blocker at all, nothing read; #2: just blocked (GitHub's open count still 0), its blocker open; #3: its one
+  // blocker closed; #4: a blocker counted whose relations were not read.
+  const issues = [issue(1, [], "", summary(0, 0)), issue(2, [], "", { ...summary(0, 1), blockedBy: [{ number: 9, state: "open" }] }), issue(3, [], "", { ...summary(1, 1), blockedBy: [{ number: 9, state: "closed" }] }), issue(4, [], "", summary(0, 1))];
+  assert.deepEqual(issues.map(noBlockersCounted), [true, false, false, false]);
+  const { ready, skipped } = selectReady({ issues, maxConcurrent: 5, dailyUsd: 100 });
+  assert.deepEqual(ready, [1, 3]);
+  assert.deepEqual(skipped.map((s) => s.number), [2, 4]);
+});
+
+test("#1157: a closed issue's tick is skipped only when GitHub counts it blocking no issue at all, never on its lagging open count", async () => {
+  const { closedIssueTicks } = await import("../scripts/dispatch.mjs");
+  const closed = (summary) => closedIssueTicks("issues", { action: "closed", issue: { number: 9, labels: [], ...(summary && { issue_dependencies_summary: summary }) } }, { objectiveLabel: "pendulum:objective" });
+  assert.deepEqual([closed({ blocking: 0, total_blocking: 0 }), closed({ blocking: 0, total_blocking: 1 }), closed(null)], [false, true, true]);
 });
 
 test("#963: only GitHub's blocked-by relations block; a `Blocked by #N` body line does not", () => {

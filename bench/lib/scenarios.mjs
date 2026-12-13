@@ -14,7 +14,7 @@ import { findFile, ghApi, ghGraphql } from "./gh.mjs";
 import { awaitUsage } from "./collect.mjs";
 import { parseUsageText, stageOf } from "../../plugin/scripts/lib/cost-join.mjs";
 import { finishMarker, readSummary } from "../../plugin/scripts/lib/finish-card.mjs";
-import { findingClass, ledgerOfComment, marker } from "../../plugin/scripts/lib/logic.mjs";
+import { findingClass, issueRepo, ledgerOfComment, marker } from "../../plugin/scripts/lib/logic.mjs";
 import { passKind } from "../../plugin/scripts/lib/usage.mjs";
 import { ledgerIn } from "../../plugin/scripts/lib/ledger.mjs";
 import { parseYaml, workflowEvents } from "../../plugin/scripts/lib/yaml.mjs";
@@ -1766,7 +1766,7 @@ export const SCENARIOS = [
     needsText: "a repository of the scratch set to run on, and write access to the second one its blocker goes on",
     covers: ["plugin/scripts/dispatch.mjs", "plugin/scripts/lib/logic.mjs", "plugin/scripts/lib/status.mjs", "plugin/scripts/lib/github.mjs"],
     bases: ["minDigit"],
-    steps: ["open the blocker, a plain issue, on the second repository", "file the Objective as a Draft blocked by it (GitHub's REST dependency, by the blocker's issue id); wait for GitHub to count one open blocker on it (not exercised if it never does within the bound), then activate it; assert the count still reads one", "dispatch a dispatcher tick; once its run has its stage jobs, assert it started no stage of the Objective, and that `pendulum status` (lib/status.mjs readStatus) says it waits on the blocker as owner/name#n", "close the blocker; dispatch a tick; assert the first dispatcher tick that started after the close starts the Objective's stage", "wait for it to end; assert merged and closed", "sweep both repositories"],
+    steps: ["open the blocker, a plain issue, on the second repository", "file the Objective as a Draft blocked by it (GitHub's REST dependency, by the blocker's issue id) and activate it straight after; assert GitHub's relations list the blocker open", "dispatch a dispatcher tick; once its run has its stage jobs, assert it started no stage of the Objective, and that `pendulum status` (lib/status.mjs readStatus) says it waits on the blocker as owner/name#n", "close the blocker; dispatch a tick; assert the first dispatcher tick that started after the close starts the Objective's stage", "wait for it to end; assert merged and closed", "sweep both repositories"],
     objectives: ([fn]) => [mathObjective(fn, "the smallest decimal digit of an integer's absolute value", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(4826)\` returns 2 and \`${fn}(-395)\` returns 3 (the sign is ignored)`)],
     async needs(c) {
       const other = blockerRepoFor(c.repo);
@@ -1780,24 +1780,16 @@ export const SCENARIOS = [
       const x = await c.openIssueIn(other, { title: `Blocker of ${c.repo}'s ${o.fn} Objective (cross-repo-blocker scenario)`, body: `Blocks an Objective on ${c.repo} across repositories; the scenario closes it (bench/drill.mjs --scenario cross-repo-blocker).` });
       const blocker = `${other}#${x.number}`;
       c.evidence.blocker = blocker;
-      // The count the dispatcher reads from the listing (issue_dependencies_summary.blocked_by) comes a moment after the
-      // call that adds the dependency (#1146: 0 read straight after, total_blocked_by already 1). The Objective stays a
-      // Draft until GitHub counts its blocker open, a fact, within the scenario's bound; past it the path never started.
-      const counted = (n) => c.waitFor(`GitHub to count ${blocker} as an open blocker of #${n}`, async () => ((await ghApi(`repos/${c.repo}/issues/${n}`)).issue_dependencies_summary?.blocked_by === 1 ? true : null), { every: 5_000, soft: true });
-      let uncounted = null;
-      const f = await c.file({ ...o, blockedBy: { repo: other, number: x.number } }, {
-        beforeActivate: async (n) => {
-          if (await counted(n)) return;
-          uncounted = n;
-          throw new Error(`GitHub never counted ${blocker} as an open blocker of #${n} within the scenario's bound`);
-        },
-      }).catch((e) => (uncounted ? null : Promise.reject(e)));
-      if (!f) return c.notExercised(`GitHub never counted ${blocker} as an open blocker of #${uncounted} within the scenario's bound, so it was never activated`);
+      // Activated straight after its dependency is added: GitHub's open count in the listing comes a moment later (0
+      // while total_blocked_by is already 1), and the dispatcher decides from the relations themselves (#1157).
+      const f = await c.file({ ...o, blockedBy: { repo: other, number: x.number } });
       const n = f.number;
-      // The count the dispatcher reads from the listing: GitHub must count the other repository's issue among its open blockers.
+      // What the dispatcher reads: GitHub's relations list the other repository's issue, open, among #n's blockers.
       const filed = await ghApi(`repos/${c.repo}/issues/${n}`);
-      c.evidence.counted = filed.issue_dependencies_summary?.blocked_by ?? null;
-      if (c.evidence.counted !== 1) return c.fail(`GitHub counts ${c.evidence.counted ?? "no"} open blocker(s) on #${n}, not its one in ${other}`);
+      c.evidence.summary = filed.issue_dependencies_summary ?? null;
+      const relations = await ghApi(`repos/${c.repo}/issues/${n}/dependencies/blocked_by?per_page=100`);
+      c.evidence.relations = relations.map((r) => ({ repo: issueRepo(r), number: r.number, state: r.state }));
+      if (!c.evidence.relations.some((r) => r.number === x.number && r.state === "open" && String(r.repo).toLowerCase() === other.toLowerCase())) return c.fail(`GitHub's relations on #${n} do not list ${blocker} open: ${JSON.stringify(c.evidence.relations)}`);
       // A tick's decision is in its run's stage jobs (a work or launch job per pick, or the one skipped job when it
       // picked none), which GitHub makes once the dispatch job has ended, or else in the run as it completed: the first
       // tick that started at or after `since`.
@@ -2038,8 +2030,8 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
    * its close), not from the filing, since scenarios run side by side queue behind each other's Objectives: from the
    * first filing to that pick, the pick bound holds (`pickMinutes`) instead.
    */
-  c.file = async (o, { beforeActivate } = {}) => {
-    const f = await c.write(`filing "${o.title}"`, () => file(o, { onFiled: (n) => c.opened.issues.add(n), beforeActivate }));
+  c.file = async (o) => {
+    const f = await c.write(`filing "${o.title}"`, () => file(o, { onFiled: (n) => c.opened.issues.add(n) }));
     c.evidence.issue ??= f.number;
     if (!c.pickedAt && !c.awaitingPick) {
       c.awaitingPick = f.number;
