@@ -1201,10 +1201,15 @@ export const UNPROVEN_WHY = ["denied-host", "sandbox", "other"];
 /** At most this many unproven entries are kept from an exit record. */
 export const UNPROVEN_MAX = 10;
 
+/** How long an unproven entry's quoted error may run (unprovenOf), on one line. */
+const UNPROVEN_ERROR_CLIP = 200;
+
 /**
  * An exit record's `unproven` (#792): each acceptance entry the worker could not prove through its stated path, as
- * {entry, command, why, hosts, check?}, `entry` its id (acceptance.json's, as plan.json names it). Absent, null or [] is none. `check` (#811) is the required check the worker names as
- * running the entry's command, kept as written (trimmed); unprovenBlocked decides whether it is one the repository lists. A string item is an entry with no command; an object needs
+ * {entry, command, why, hosts, check?, error?}, `entry` its id (acceptance.json's, as plan.json names it). Absent, null or [] is none. `check` (#811) is the required check the worker names as
+ * running the entry's command, kept as written (trimmed); unprovenBlocked decides whether it is one the repository lists. `error` (#1180) is
+ * what the command failed with, as the worker quotes it (a browser's launch refusal), on one line, its backticks made
+ * quotes; the Block quotes it. A string item is an entry with no command; an object needs
  * `entry` or `command` text; any other item is dropped. `why` outside UNPROVEN_WHY is "other"; `hosts` keeps host names
  * only (deniedHostsOf). Fails closed: a value that is not a list, or a list of which no item could be read, is one
  * entry saying so, so a delivered exit still holds.
@@ -1220,7 +1225,8 @@ export function unprovenOf(v) {
     const command = typeof o?.command === "string" ? o.command.replace(/`/g, "'").trim() : "";
     if (!entry && !command) continue;
     const check = typeof o.check === "string" ? o.check.trim() : "";
-    out.push({ entry: clip(entry || command), command: clip(command), why: UNPROVEN_WHY.includes(o.why) ? o.why : "other", hosts: deniedHostsOf(o.hosts), ...(check ? { check: clip(check, 100) } : {}) });
+    const error = typeof o.error === "string" ? clip(o.error.replace(/`/g, "'").replace(/\s+/g, " "), UNPROVEN_ERROR_CLIP) : "";
+    out.push({ entry: clip(entry || command), command: clip(command), why: UNPROVEN_WHY.includes(o.why) ? o.why : "other", hosts: deniedHostsOf(o.hosts), ...(check ? { check: clip(check, 100) } : {}), ...(error ? { error } : {}) });
   }
   return v.length && !out.length ? unreadable : out.slice(0, UNPROVEN_MAX);
 }
@@ -1242,7 +1248,7 @@ const UNPROVEN_CLIP = 100;
 /**
  * The Block of an exit record that is not blocked but names unproven acceptance entries (unprovenOf): never to review or
  * merge (#792), whether the worker delivered or asked a Question (whose questions it names too). The reason names the
- * first UNPROVEN_NAMED entries, each with its command and why, clipped so the notice stays whole (applyExit's 2000
+ * first UNPROVEN_NAMED entries, each with its command, the error it failed with and why, clipped so the notice stays whole (applyExit's 2000
  * characters); `deniedHosts` (every denied-host entry's hosts) lets the stage's backend add the fix that allows them
  * (backend.mjs deniedFix, deniedHostsFix: the host label or the setting). Cause `work`. Null for any other record.
  * An entry whose `check` is one of `ciChecks` (PENDULUM_CI_CHECKS) is proven by that required check, which the merge
@@ -1267,7 +1273,7 @@ export function unprovenBlocked(record, ciChecks = [], answered = []) {
   };
   const whyOf = (u) => (u.check ? `it names \`${u.check}\`, which is not a required check here (${checksNote})` : why[u.why](u));
   const more = (all) => (all.length > UNPROVEN_NAMED ? `; and ${all.length - UNPROVEN_NAMED} more` : "");
-  const one = (u) => `"${clip(u.entry, UNPROVEN_CLIP)}"${u.command ? ` (\`${clip(u.command, UNPROVEN_CLIP)}\`)` : ""}: ${whyOf(u)}`;
+  const one = (u) => `"${clip(u.entry, UNPROVEN_CLIP)}"${u.command ? ` (\`${clip(u.command, UNPROVEN_CLIP)}\`)` : ""}${u.error ? ` failed with \`${u.error}\`` : ""}: ${whyOf(u)}`;
   const deniedHosts = deniedHostsOf(list.filter((u) => u.why === "denied-host").flatMap((u) => u.hosts));
   const n = list.length === 1 ? "1 acceptance entry" : `${list.length} acceptance entries`;
   const qs = record.exit === "question" ? record.questions || [] : [];
@@ -1868,7 +1874,7 @@ export const questionFounded = (q) =>
 const QUESTION_SHAPE = '{"question": "the question a human must answer, verbatim", "test": "contract" | "decision" | "access", "existing": "the existing contract it changes or removes, the recorded decision it contradicts, or the access it grants"}';
 
 /** What Pendulum asks a harness that left no exit record (resumed in its own session where it can). */
-export const EXIT_PROMPT = `Reply with only one JSON object and nothing else: {"exit": "delivered" | "question" | "blocked", "questions": [${QUESTION_SHAPE}], "reason": "why you are blocked, else empty", "deniedHosts": ["each host the sandbox denied that blocked you"], "missingSecrets": ["each environment variable your shell lacked that blocked you"], "unproven": [{"entry": "each acceptance entry you could not prove through its stated path", "command": "its proof command", "why": "denied-host" | "sandbox" | "other", "hosts": ["each host the sandbox denied"], "check": "the required check that runs its command, if one does"}], "delivers": ["the id of each plan item (plan.json) this PR delivers"], "partsNeeded": <the number of PRs the plan needs>}. "question" means an assumption in your plan still needs a human decision; "blocked" means you stopped short of the acceptance; otherwise "delivered". Leave out "deniedHosts" unless the sandbox denying a host is why you are blocked, "missingSecrets" unless a secret or API key missing from your shell is, "unproven" unless an acceptance entry's proof did not run, "partsNeeded" unless the plan needs more PRs than max_parts allows; "delivers" names only the items this PR's commits deliver, never one a merged PR delivered.`;
+export const EXIT_PROMPT = `Reply with only one JSON object and nothing else: {"exit": "delivered" | "question" | "blocked", "questions": [${QUESTION_SHAPE}], "reason": "why you are blocked, else empty", "deniedHosts": ["each host the sandbox denied that blocked you"], "missingSecrets": ["each environment variable your shell lacked that blocked you"], "unproven": [{"entry": "each acceptance entry you could not prove through its stated path", "command": "its proof command", "why": "denied-host" | "sandbox" | "other", "hosts": ["each host the sandbox denied"], "check": "the required check that runs its command, if one does", "error": "the line its command failed with, verbatim"}], "delivers": ["the id of each plan item (plan.json) this PR delivers"], "partsNeeded": <the number of PRs the plan needs>}. "question" means an assumption in your plan still needs a human decision; "blocked" means you stopped short of the acceptance; otherwise "delivered". Leave out "deniedHosts" unless the sandbox denying a host is why you are blocked, "missingSecrets" unless a secret or API key missing from your shell is, "unproven" unless an acceptance entry's proof did not run, "partsNeeded" unless the plan needs more PRs than max_parts allows; "delivers" names only the items this PR's commits deliver, never one a merged PR delivered.`;
 
 /** The questions of a question exit that already name a test of the Question rule: they stand whatever the check says. */
 export const standingQuestions = (record) => (record?.questions || []).filter((q) => !(record.unfounded || []).includes(q));
