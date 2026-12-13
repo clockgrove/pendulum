@@ -669,7 +669,7 @@ test("#1019: with the core REST quota spent, comment edits go through GraphQL, a
   git("init", "-q");
   git("commit", "-q", "--allow-empty", "-m", "i5: done");
   const v = localStageStatus(checkout, 77, { now: Date.parse("2026-12-11T05:54:00Z") });
-  assert.deepEqual(v, { issue: 77, stage: "work", running: true, pid: process.pid, started: Date.parse("2026-12-11T05:30:00Z"), now: "waiting on running tests: concurrent.test.ts · 23 min", lastActivity: Date.parse("2026-12-11T05:32:00Z"), commit: { sha: git("rev-parse", "--short", "HEAD"), at: Date.parse("2026-12-11T05:40:00Z"), subject: "i5: done" } });
+  assert.deepEqual(v, { issue: 77, stage: "work", running: true, pid: process.pid, release: null, started: Date.parse("2026-12-11T05:30:00Z"), now: "waiting on running tests: concurrent.test.ts · 23 min", lastActivity: Date.parse("2026-12-11T05:32:00Z"), commit: { sha: git("rev-parse", "--short", "HEAD"), at: Date.parse("2026-12-11T05:40:00Z"), subject: "i5: done" } });
 
   // Card writes GitHub held 11 minutes (one refused): the card is written again as soon as one lands, naming the span.
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-12-11T05:30:00Z") });

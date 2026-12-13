@@ -173,7 +173,7 @@ test("liveStage: a recorded stage counts while it is the same process", () => {
   assert.equal(liveStage(ws), null, "a reused pid is no live stage");
   assert.ok(!existsSync(join(ws, "usage-work-1", STAGE_RECORD)), "its record goes");
   writeFileSync(join(ws, "usage-review-2", STAGE_RECORD), JSON.stringify(processRecord()));
-  assert.deepEqual(liveStage(ws), { pid: process.pid, file: join(ws, "usage-review-2", STAGE_RECORD), sure: true });
+  assert.deepEqual(liveStage(ws), { pid: process.pid, file: join(ws, "usage-review-2", STAGE_RECORD), sure: true, release: null });
   // Its start time was unreadable when written: still counted as running (never two stages), and the record kept.
   writeFileSync(join(ws, "usage-review-2", STAGE_RECORD), JSON.stringify({ ...processRecord(), start: null }));
   assert.equal(liveStage(ws)?.sure, false);
