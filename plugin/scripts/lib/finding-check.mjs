@@ -625,6 +625,7 @@ const settleStep = ({ repo, issue, prNumber, thirdParty, opts, progress = null }
   if (s.read === "objective-comments") return listComments(repo, issue, opts);
   if (s.read === "objective") return getIssue(repo, issue, opts);
   if (s.read === "issues") return recordIssueRead(repo, opts)(s);
+  if (s.write === "issue-edit") return rest(`repos/${repo.full}/issues/${s.number}`, { ...opts, method: "PATCH", body: { body: s.body } });
   if (s.write === "issue") return fileIssue(repo, { title: s.title, body: s.body, labels: s.labels, type: s.type }, opts);
   if (s.write === "comment") return rest(`repos/${repo.full}/issues/${prNumber}/comments`, { ...opts, method: "POST", body: { body: s.body } });
   if (s.write === "reply") return postReply(repo, prNumber, s.id, s.body, opts);
@@ -1056,8 +1057,9 @@ export async function fileFollowUps(repo, { issue, prNumber, findings = [], thir
  * follow-ups list, plan ledger and exit records); at the close, with an item to move, `{read: "objective"}` (its issue,
  * for its type and when it opened), `{read: "issues", creator, label, since, every}` (github.mjs recordIssueRead:
  * Pendulum's own FOLLOW_UP_PRIORITY issues since then, every page, for a sub-issue filed before whose answer was lost or
- * whose list write failed: one whose body carries an item's `follow-up-finding` marker is that item's), `{write: "issue",
- * title, body, labels, type}` (the sub-issue, for the items no such issue names), `{read: "sub-issues"}` (the
+ * whose list write failed: one whose body carries an item's `follow-up-finding` marker is that item's), `{write:
+ * "issue-edit", number, body}` (the open sub-issue an earlier round of the close filed, which the items no such issue
+ * names join) or else `{write: "issue", title, body, labels, type}` (the sub-issue, for them), `{read: "sub-issues"}` (the
  * Objective's sub-issues' numbers) and `{write: "sub-issue", child}` (each sub-issue not yet under it, by its id); then
  * `{write: "objective-comment", id, body}` (the list, when it changed: edited when `id`, else posted), `{read: "threads"}`
  * (github.mjs reviewThreads, with `unlisted`; read only when a line finding is there), and `{write: "comment", body}` or
@@ -1092,9 +1094,17 @@ export function* followUpSteps({ issue, prNumber, repoFull, findings = [] }) {
         issues.set(Number(i.number), i.id);
       }
     }
+    const head = `Review follow-ups of Objective #${Number(issue)} still open at its close, moved here from its follow-ups list. The repository's safety-only review policy kept them there: none of them held a merge, and each one's thread links its list.\n`;
+    // The sub-issue an earlier round of this close filed, still open: the new items join it, so the close has one. Its
+    // body is made again from every item the list and this round send there, so the edit is the same on a retry.
+    const home = [...new Set(items.map((i) => i.deferred).filter(Boolean))].map((n) => earlier.find((i) => Number(i.number) === n)).find((i) => i?.state === "open") ?? null;
     const left = moving.filter((i) => !to.has(i.id));
-    if (left.length) {
-      const head = `Review follow-ups of Objective #${Number(issue)} still open at its close, moved here from its follow-ups list. The repository's safety-only review policy kept them there: none of them held a merge, and each one's thread links its list.\n`;
+    if (left.length && home) {
+      const n = Number(home.number);
+      for (const i of left) to.set(i.id, n);
+      yield { write: "issue-edit", number: n, body: fitted(head, items.filter((i) => (i.deferred ?? to.get(i.id)) === n), (i, short) => issueEntry(issue, i, short)) };
+      issues.set(n, home.id);
+    } else if (left.length) {
       const got = yield { write: "issue", title: `Review follow-ups left at the close of Objective #${Number(issue)}`, body: fitted(head, left, (i, short) => issueEntry(issue, i, short)), labels: [FOLLOW_UP_PRIORITY], type: metaOf(objective).type };
       for (const i of left) to.set(i.id, Number(got.number));
       issues.set(Number(got.number), got.id);

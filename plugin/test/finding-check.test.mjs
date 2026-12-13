@@ -1320,6 +1320,14 @@ test("#1190: at the close, the follow-ups no plan item settles move to one sub-i
     const retry = await stepsOf(followUpSteps({ issue: 7, prNumber: 14, repoFull: REPO.full, findings: [finding] }), inOrder({ "objective-comments": [[plan, list]], objective, issues: [[lost]], "sub-issues": [[31]], "objective-comment": { id: 900 }, threads: [[{ rootId: 300, id: "T300", resolved: true }]] }, key));
     assert.deepEqual(retry.asked.filter((s) => s.write === "issue" || s.write === "sub-issue"), []);
     assert.deepEqual(followUpsIn(retry.asked.find((s) => s.write === "objective-comment").body).find((i) => i.id === "300").deferred, 31);
+    // A second round of the close: its new item joins the open sub-issue the list names, so the close keeps one.
+    const moved = { ...list, body: run.asked.find((s) => s.write === "objective-comment").body };
+    const next = { ...finding, id: 301 };
+    const second = await stepsOf(followUpSteps({ issue: 7, prNumber: 14, repoFull: REPO.full, findings: [next] }), inOrder({ "objective-comments": [[plan, moved]], objective, issues: [[{ ...lost, state: "open" }]], "issue-edit": null, "sub-issues": [[31]], "objective-comment": { id: 900 }, threads: [[{ rootId: 301, id: "T301", resolved: false }]], reply: null, resolve: null }, key));
+    assert.deepEqual(second.asked.filter((s) => s.write === "issue" || s.write === "sub-issue"), []);
+    const edit = second.asked.filter((s) => s.write === "issue-edit");
+    assert.deepEqual(edit.map((s) => [s.number, ["300", "301"].map((id) => s.body.includes(marker(7, "follow-up-finding", id)))]), [[31, [true, true]]]);
+    assert.equal(followUpsIn(second.asked.find((s) => s.write === "objective-comment").body).find((i) => i.id === "301").deferred, 31);
   }));
 
 test("#1190: under safety-only a finding of Pendulum's reviewer naming an acceptance entry is blocking whatever class it was given, so the answer pass takes it", () => {
