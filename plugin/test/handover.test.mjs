@@ -244,8 +244,15 @@ async function mainMoved(base, edit, target = {}, diffArgs, mutate = (p) => p) {
   git(r.work, "push", "-q", "origin", "HEAD:main");
   const box = await openOutbox({ branch: "pendulum/9", defaultBranch: "main", checkout: r.work, remote: r.origin, agentEnv: env, protectedList: PENDULUM_PROTECTED, base: r.root });
   const patch = mutate(r.patch);
-  return { box, got: await box.handover(patch), patch };
+  return { box, got: await box.handover(patch), patch, main: git(r.work, "rev-parse", "HEAD"), work: r.work };
 }
+// A refusal that names the commit whose change it met (#1181): main's move, never the branch.
+// The file `f` once a person applies the published patch on main as mainMoved left it (git apply, in its clone).
+const onMain = (m, f) => {
+  execFileSync("git", ["-C", m.work, "apply", "-"], { input: m.got.patch, env });
+  return readFileSync(join(m.work, f), "utf8");
+};
+const metMain = (m) => assert.deepEqual([m.got.ok, m.got.commits], [false, [m.main]], m.got.problem);
 
 test("hand-over: the patch goes onto main by git's three-way merge: a change main has drops out, one it lacks is handed over, a clash is refused; never a silent drop (#870)", async () => {
   const check = mainMoved;
@@ -259,7 +266,7 @@ test("hand-over: the patch goes onto main by git's three-way merge: a change mai
   handed((await check({ [f]: "echo\n" }, { [f]: { text: "echo\n", x: true } })).got, [f]);
   noHandover((await check({ [f]: "echo\n" }, { [f]: { text: "echo\n", x: true } }, { [f]: { text: "echo\n", x: true } })).got);
   // A (review): a new executable file main has as 100644 is a creation main made otherwise: refused, never dropped.
-  assert.match((await check({}, { [f]: { text: "echo\n", x: true } }, { [f]: "echo\n" })).got.problem, /^conflicts with main's change to \.github\/scripts\/gen\.sh$/);
+  metMain(await check({}, { [f]: { text: "echo\n", x: true } }, { [f]: "echo\n" }));
   // A new file and a deletion main lacks are handed over; one main has is refused, never dropped.
   handed((await check({}, { [y]: "on: push\n" })).got);
   handed((await check({ [y]: "on: push\n" }, { [y]: null })).got);
@@ -268,10 +275,10 @@ test("hand-over: the patch goes onto main by git's three-way merge: a change mai
   noHandover((await check({}, { [y]: "on: push\n" }, { [y]: "on: push\n" })).got);
   noHandover((await check({ [y]: "on: push\n" }, { [y]: null }, { [y]: null })).got);
   // The same path with other content on main is no landing (F3, single-section form).
-  assert.match((await check({}, { [y]: "on: push\n" }, { [y]: "on: pull_request\n" })).got.problem, /^conflicts with main's change to \.github\/workflows\/ci\.yml$/);
+  metMain(await check({}, { [y]: "on: push\n" }, { [y]: "on: pull_request\n" }));
   // An edit to a file main deleted, and a deletion of a file main changed, clash.
-  assert.match((await check({ [y]: "on: push\n" }, { [y]: "on: [push]\n" }, { [y]: null })).got.problem, /^conflicts with main's change/);
-  assert.match((await check({ [y]: "on: push\n" }, { [y]: null }, { [y]: "on: [push]\n" })).got.problem, /^conflicts with main's change/);
+  metMain(await check({ [y]: "on: push\n" }, { [y]: "on: [push]\n" }, { [y]: null }));
+  metMain(await check({ [y]: "on: push\n" }, { [y]: null }, { [y]: "on: [push]\n" }));
   // One landed creation beside an edit main lacks: only the edit is handed over.
   const mixedWhole = (await check({ [y]: "on: push\n" }, { [y]: "on: [push, pull_request]\n", [f]: "echo\n" }, { [f]: "echo\n" })).got;
   handed(mixedWhole, [y]);
@@ -283,12 +290,15 @@ test("hand-over: the patch goes onto main by git's three-way merge: a change mai
   handed(twin.got);
   assert.deepEqual(await twin.box.handover(twin.got.patch), twin.got, "the published patch, checked again, is the same hand-over");
   assert.match(twin.got.patch, /^index [0-9a-f]{40}\.\.[0-9a-f]{40} 100644$/m, "full blob ids, so a clone finds the pre-image");
-  // main changed a line far from the patch's: both kept; the same line its own way: refused.
+  // main changed a line far from the patch's: both kept.
   const far = (await check({ [y]: wf(false, false) }, { [y]: wf(false, true) }, { [y]: wf(false, false).replace("name: ci", "name: build") })).got;
   handed(far);
   assert.doesNotMatch(far.patch, /^-name: build$/m, "main's change is kept, not reverted");
   noHandover((await check({ [y]: wf(true, false) }, { [y]: wf(true, true) }, { [y]: wf(true, true) })).got);
-  assert.match((await check({ [y]: wf(true, false) }, { [y]: wf(true, true) }, { [y]: wf(true, false, "@v4") })).got.problem, /^conflicts with main's change to \.github\/workflows\/ci\.yml$/);
+  // main changed the line the patch adds one after (#1181): the changes touch, never overlap, so both are kept.
+  const touching = await check({ [y]: wf(true, false) }, { [y]: wf(true, true) }, { [y]: wf(true, false, "@v4") });
+  handed(touching.got);
+  assert.equal(onMain(touching, y), wf(true, true, "@v4"));
   // A line added in a run of the same lines, and in a run longer than any context: landed or not, as main has it.
   for (const n of [10, 45]) {
     handed((await check({ [y]: "x\n".repeat(n) }, { [y]: "x\n".repeat(n + 1) })).got);
@@ -298,8 +308,8 @@ test("hand-over: the patch goes onto main by git's three-way merge: a change mai
 
 test("hand-over: what a file becomes is git's application of its section, never its `index` line: a hand-edited creation main has in its first form is refused (D1) (#870)", async () => {
   const n = ".github/workflows/new.yml";
-  const { got } = await mainMoved({}, { [n]: "on: push\njobs: {}\n" }, { [n]: "on: push\njobs: {}\n" }, undefined, (p) => p.replace("+jobs: {}\n", "+jobs: {build: {}}\n"));
-  assert.match(got.problem, /^conflicts with main's change to \.github\/workflows\/new\.yml$/);
+  const m = await mainMoved({}, { [n]: "on: push\njobs: {}\n" }, { [n]: "on: push\njobs: {}\n" }, undefined, (p) => p.replace("+jobs: {}\n", "+jobs: {build: {}}\n"));
+  metMain(m);
 });
 
 test("hand-over: only git's own form is read: a path in two sections, no or abbreviated `index` ids, a pre-image not here or that the section does not fit, each refused by name (#870)", async () => {
@@ -355,7 +365,7 @@ test("hand-over: no .gitattributes merge driver steers the check, in a person's 
   // Main's own change on the patch's line still clashes, whatever drivers the clone names.
   put(r.work, y, lines({ 5: "step 5, main's", 25: "step 25, on main" }));
   git(r.work, "commit", "-qm", "main takes line 5", "--", y);
-  assert.match((await checked()).problem, /^conflicts with main's change to \.github\/workflows\/ci\.yml$/);
+  assert.deepEqual((await checked()).commits, [git(r.work, "rev-parse", "HEAD")]);
 });
 
 test("hand-over: GitHub's head of pendulum/<issue> is that exact ref, never one whose name ends in it (#870)", async () => {
@@ -373,7 +383,37 @@ test("hand-over: a handover.patch made before main changed the same file merges 
   assert.equal(merged.ok, true, merged.problem);
   assert.match(merged.patch, /^\+step 1, cached$/m);
   assert.doesNotMatch(merged.patch, /^-step 10, on main$/m, "main's change is kept");
-  assert.match((await mainMoved({ [y]: lines(12) }, { [y]: lines(12, { 1: "step 1, cached" }) }, { [y]: lines(12, { 1: "step 1, on main" }) })).got.problem, /^conflicts with main's change to/);
+  metMain(await mainMoved({ [y]: lines(12) }, { [y]: lines(12, { 1: "step 1, cached" }) }, { [y]: lines(12, { 1: "step 1, on main" }) }));
+});
+
+test("hand-over: one made before main edited the next line is regenerated on main and applies; one main truly conflicts with names main's commit; an open hand-over PR carrying it is not posted again (#1181)", async () => {
+  const y = ".github/workflows/x.yml";
+  const lines = (at = {}) => Array.from({ length: 12 }, (_, k) => at[k] ?? `step ${k}`).join("\n") + "\n";
+  // The hand-over edits line 1; another PR then merged an edit to line 2 of the same file.
+  const next = await mainMoved({ [y]: lines() }, { [y]: lines({ 1: "step 1, handed over" }) }, { [y]: lines({ 2: "step 2, merged" }) });
+  assert.equal(next.got.ok, true, next.got.problem);
+  assert.equal(onMain(next, y), lines({ 1: "step 1, handed over", 2: "step 2, merged" }));
+  // Both added a job at the same place: which goes first is no one's to guess, so it Blocks, naming main's commit.
+  metMain(await mainMoved({ [y]: lines() }, { [y]: lines({ 5: "step 5\nhanded-over job" }) }, { [y]: lines({ 5: "step 5\nmain's job" }) }));
+  // pendulum-handover/9 is open with exactly the regenerated change: named, not posted again, no Block.
+  const m = await mainMoved({ [y]: lines() }, { [y]: lines({ 1: "step 1, handed over" }) }, { [y]: lines({ 2: "step 2, merged" }) });
+  const pr = (text) => {
+    git(m.work, "checkout", "-q", "-B", "pendulum-handover/9", "main");
+    put(m.work, y, text);
+    git(m.work, "commit", "-qam", "the change Pendulum handed over");
+    git(m.work, "push", "-qf", "origin", "HEAD:pendulum-handover/9");
+  };
+  const checker = () => handoverChecker(() => m.patch, m.box, undefined, undefined, async () => ({ number: 12, branch: "pendulum-handover/9" }));
+  pr(lines({ 1: "step 1, handed over", 2: "step 2, merged" }));
+  const carried = checker();
+  assert.deepEqual([await carried.now(), carried.refused(), carried.carried()], [undefined, "", { number: 12, branch: "pendulum-handover/9" }]);
+  // A hand-over-only stage it carries still Blocks for a person, its setting's, naming the PR, never as Pendulum's fault.
+  const only = decideExit({ harness: { ok: true }, pr: null, commits: 0, record: { exit: "delivered", reason: "", questions: [] }, handoverOnly: !!carried.carried(), handoverCarried: carried.carried().number });
+  assert.deepEqual([only.exit, only.cause, only.handoverOnly, only.handoverCarried], ["blocked", "setup", true, 12]);
+  // One whose change is another goes on as before: the regenerated hand-over is posted.
+  pr(lines({ 1: "step 1, by hand", 2: "step 2, merged" }));
+  const other = checker();
+  assert.deepEqual([await other.now(), other.carried()], [{ patch: m.got.patch, files: [y], validation: null }, null]);
 });
 
 test("hand-over: no attribute steers what is published or pushed: a funcname rule on main or in a person's clone changes no hunk header, and --push compares trees (#870)", async () => {
@@ -433,8 +473,7 @@ test("hand-over: a section is git's form and nothing more: a trailing patch of a
 
 test("hand-over: a file main turned into a symlink is no regular file: the change clashes, never lands on it (#870)", async () => {
   const y = ".github/workflows/ci.yml";
-  const { got } = await mainMoved({ [y]: "on: push\n" }, { [y]: "target" }, { [y]: { link: "target" } });
-  assert.match(got.problem, /^conflicts with main's change to \.github\/workflows\/ci\.yml$/);
+  metMain(await mainMoved({ [y]: "on: push\n" }, { [y]: "target" }, { [y]: { link: "target" } }));
 });
 
 test("hand-over: Pendulum's push refuses a commit on any protected path, made past the commit hook, and the branch on GitHub does not move (#870)", async () => {
@@ -636,12 +675,12 @@ test("hand-over: every route's work stage says the plan's need as it is written,
   const src = (f) => readFileSync(join(PLUGIN_ROOT, "scripts", f), "utf8");
   const worker = src("worker.mjs");
   assert.match(worker, /io\.tick\(\(plan, planJson\) => \{\n\s+planHandover\(plan\);/, "the plan's Needs-Handover lines as the harness writes them");
-  assert.match(worker, /const handover = handoverChecker\(io\.handover, outbox, io\.handoverKept, io\.handoverBuilt\);\n\s+const handoverNow = \(\) => handover\.now\(\{ hold: true \}\);/, "nothing unvalidated goes out (#1105)");
+  assert.match(worker, /const handover = handoverChecker\(io\.handover, outbox, io\.handoverKept, io\.handoverBuilt, handoverCarrier\(repo, issue, token\)\);\n\s+const handoverNow = \(\) => handover\.now\(\{ hold: true \}\);/, "nothing unvalidated goes out (#1105)");
   assert.match(worker, /publishPr\(repo, \{[^\n]*handover: await handoverNow\(\), written: handover\.written\(\) \}, token\)/, "S moves when the comment is written (#875)");
-  assert.match(worker, /handoverRefused: handover\.refused\(\) \|\| handoverRed \|\| heldRefusal\(handover, \{ validated: !!validation\?\.green \}\),\n\s+handoverOnly: !pr && !delta\.count && !!handoverLeft,/);
-  assert.match(worker, /if \(decision\.handoverOnly \|\| handoverLeft === ""\) await handoverOnIssue\(/, "on the issue for the hand-over-only Block, and its withdrawal with no PR (#875 finding 8)");
+  assert.match(worker, /handoverRefused: handover\.refused\(\) \|\| handoverRed \|\| heldRefusal\(handover, \{ validated: !!validation\?\.green \}\),\n\s+handoverOnly: !pr && !delta\.count && \(!!handoverLeft \|\| !!handover\.carried\(\)\),\n\s+handoverCarried: handover\.carried\(\)\?\.number \?\? null,/);
+  assert.match(worker, /if \(\(decision\.handoverOnly && handoverLeft\) \|\| handoverLeft === ""\) await handoverOnIssue\(/, "on the issue for the hand-over-only Block, and its withdrawal with no PR (#875 finding 8)");
   const review = src("review.mjs");
-  assert.match(review, /const handover = handoverChecker\(io\.handover, outbox, io\.handoverKept, io\.handoverBuilt\);\n\s+const publish = async \(current\) => publishPr\(repo, \{[^\n]*handover: await handover\.now\(\{ hold: true \}\), written: handover\.written\(\) \}, token\)/);
+  assert.match(review, /const handover = handoverChecker\(io\.handover, outbox, io\.handoverKept, io\.handoverBuilt, handoverCarrier\(repo, issue, token\)\);\n\s+const publish = async \(current\) => publishPr\(repo, \{[^\n]*handover: await handover\.now\(\{ hold: true \}\), written: handover\.written\(\) \}, token\)/);
   // publishPr says what the comment holds only from a write that succeeded (syncHandover onWritten), on any later failure too.
   const handoff = src("lib/handoff.mjs");
   assert.match(handoff, /return upsertComment\(repo, issue, handoverMarker\(issue\), text, opts\)\.then\(\(c\) => \{\n\s+onWritten\(\);/);

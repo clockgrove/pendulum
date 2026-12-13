@@ -2099,6 +2099,16 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    */
   box.handover = async (patch, { keep = false } = {}) => checkHandover(git, { patch, tree: expected || base, index: join(scratch, `handover-${Date.now()}.index`), against: expected ? branch : defaultBranch, protectedList, keep });
 
+  /**
+   * Whether `ref`, the branch of an open hand-over PR (`pendulum-handover/<issue>`, #1181), carries `checked` (a
+   * box.handover result) as it is: its head fetched, then handoverCarried. false when it cannot be fetched.
+   */
+  box.handoverCarries = async (ref, checked) => {
+    const local = "refs/pendulum/handover-pr";
+    if ((await net("fetch", ["fetch", "-q", "--no-tags", "origin", `+refs/heads/${ref}:${local}`])).code !== 0) return false;
+    return handoverCarried(git, { tree: expected || base, head: local, patch: checked.patch, files: checked.files, index: join(scratch, `carried-${Date.now()}.index`) });
+  };
+
   /** The stage's hand-over directory laid on the branch as GitHub has it (handoverLay), the published hand-over on it. */
   box.handoverLay = async (published, { applied = false } = {}) => handoverLay(git, { tree: expected || base, published, applied, index: join(scratch, `handover-${Date.now()}.index`), against: expected ? branch : defaultBranch, protectedList });
 
@@ -2982,12 +2992,15 @@ const HANDOVER_DIFF = ["--no-renames", "--no-ext-diff", "--no-textconv", "--no-c
  * A fresh bare git directory beside `index`, with no system or global configuration or attributes and no work tree,
  * that borrows the objects of the repository `git(args)` runs in (Pendulum's mirror, or a person's clone): no config,
  * attributes (its own, a tree's or a file's), merge driver or hook of that repository steers what runs in it. `tree` is
- * resolved there. {dir, run, entry, treeId, done} (`done` removes it), or {problem}.
+ * resolved there. {dir, run, entry, treeId, commitId (the commit `tree` names, "" for a tree id), done} (`done` removes
+ * it), or {problem}.
  */
 async function scratchGit(git, { tree, index }) {
   const objects = (await git(["rev-parse", "--path-format=absolute", "--git-path", "objects"])).stdout.trim();
   const treeId = (await git(["rev-parse", "--verify", "--quiet", "--end-of-options", `${tree}^{tree}`])).stdout.trim();
   if (!objects || !/^[0-9a-f]{40,64}$/.test(treeId)) return { problem: "could not be checked: git could not read the tree to apply it to" };
+  // The commit `tree` names, when it names one (a tree id names none): the history a conflict's commit is read from.
+  const commitId = (await git(["rev-parse", "--verify", "--quiet", "--end-of-options", `${tree}^{commit}`])).stdout.trim();
   const dir = mkdtempSync(`${index}-`);
   const done = () => rmSync(dir, { recursive: true, force: true });
   const env = { PATH: process.env.PATH, HOME: dir, LANG: "C", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ATTR_NOSYSTEM: "1", GIT_TEMPLATE_DIR: "", GIT_TERMINAL_PROMPT: "0", GIT_NO_REPLACE_OBJECTS: "1" };
@@ -3007,7 +3020,7 @@ async function scratchGit(git, { tree, index }) {
   }
   mkdirSync(join(gd, "objects", "info"), { recursive: true });
   writeFileSync(join(gd, "objects", "info", "alternates"), `${objects}\n`);
-  return { dir, run, entry, treeId, done };
+  return { dir, run, entry, treeId, commitId, done };
 }
 
 /**
@@ -3078,23 +3091,98 @@ async function readSections(run, text, { hash, protectedList }) {
   return parsed;
 }
 
+/** A file's lines as bytes, each with its own line feed (the last without one when the file ends without one). */
+function linesOf(bytes) {
+  const out = [];
+  for (let at = 0; at < bytes.length; ) {
+    const eol = bytes.indexOf(10, at);
+    const end = eol < 0 ? bytes.length : eol + 1;
+    out.push(bytes.subarray(at, end));
+    at = end;
+  }
+  return out;
+}
+
+/**
+ * Two changes to one file from base `o` (bytes) merged on git's own ranges, where `git merge-file` refuses changes that
+ * only touch (#1181: an edit to the line after the one the hand-over edits): `ours` and `theirs` ({hunks, bytes}: kept.mjs
+ * hunksOf of git's `-U0` diff from `o`, and the side's bytes). Each hunk replaces its own run of `o`'s lines (an
+ * insertion an empty run between two lines); where no two runs overlap and no two insertions fall between the same two
+ * lines, every line of the result has one source, so the merge is unique. A change both sides made alike is made once.
+ * {bytes} or {clash: the hunks of `ours` a hunk of `theirs` overlaps}.
+ */
+function spliceChanges(o, ours, theirs) {
+  const base = linesOf(o);
+  const runs = [ours, theirs].flatMap((side, k) => {
+    const lines = linesOf(side.bytes);
+    return side.hunks.map((h) => {
+      // git's `-a,0` is an insertion after line a; `-a,c` replaces lines a to a+c-1. Its new side is `+b,n`.
+      const start = h.count ? h.from - 1 : h.from;
+      const now = h.toCount ? lines.slice(h.to - 1, h.to - 1 + h.toCount) : [];
+      return { ours: k === 0, hunk: h, start, end: start + h.count, bytes: Buffer.concat(now) };
+    });
+  });
+  runs.sort((a, b) => a.start - b.start || a.end - b.end);
+  const kept = [];
+  const clash = [];
+  for (const r of runs) {
+    const last = kept.at(-1);
+    if (last && last.start === r.start && last.end === r.end && last.bytes.equals(r.bytes)) continue;
+    if (last && (r.start < last.end || (r.start === r.end && last.start === last.end && r.start === last.start))) clash.push(last.ours ? last.hunk : r.hunk);
+    else kept.push(r);
+  }
+  if (clash.length) return { clash };
+  const out = [];
+  let at = 0;
+  for (const r of kept) {
+    out.push(...base.slice(at, r.start), r.bytes);
+    at = r.end;
+  }
+  out.push(...base.slice(at));
+  return { bytes: Buffer.concat(out) };
+}
+
+/**
+ * The commits behind a conflict on `f` in `commit`'s history (scratchGit's `commitId`), so a refusal names the change
+ * it met: for `ranges` ([first, last] lines of `f` as `commit` has them), each line's commit by `git blame`; with none
+ * (a whole-file change: a creation, deletion or mode), the newest commit that changed `f`. [] with no commit or when
+ * git cannot say (a shallow clone).
+ */
+async function changedBy(run, commit, f, ranges = []) {
+  if (!commit) return [];
+  if (!ranges.length) {
+    const r = await run(["log", "-1", "--format=%H", "--no-renames", commit, "--", f]);
+    return r.code === 0 && r.stdout.trim() ? [r.stdout.trim()] : [];
+  }
+  const r = await run(["blame", "--porcelain", ...ranges.flatMap(([a, b]) => ["-L", `${a},${b}`]), commit, "--", f]);
+  if (r.code !== 0) return [];
+  // Each line's entry opens with `<commit> <old line> <new line>`, after the tab-led content of the line before.
+  const lines = r.stdout.split("\n");
+  return [...new Set(lines.filter((l, k) => l && (k === 0 || lines[k - 1][0] === "\t")).map((l) => l.split(" ")[0]))];
+}
+
 /**
  * One section's outcome on `treeId` (checkHandover's rule, decided on exact blobs): {set: entry} (`mode id`, "" for a
- * deletion) for the change to make, {landed: true} when the tree has it already, {clash} (the refusal) when it conflicts
- * with the tree's own change, or {problem} when the section itself cannot be checked.
+ * deletion) for the change to make, {landed: true} when the tree has it already, {clash} (the refusal, with `commits`:
+ * the commits of the tree's history that made the change it conflicts with, changedBy) when it conflicts with the
+ * tree's own change, or {problem} when the section itself cannot be checked.
  */
 async function sectionOutcome(scratch, x, { treeId, against }) {
-  const { dir, run, entry } = scratch;
+  const { dir, run, entry, commitId } = scratch;
   const f = x.path;
-  const clash = { clash: { ok: false, problem: `conflicts with ${against}'s change to ${f}` } };
+  const clashOf = async (ranges) => {
+    const commits = await changedBy(run, commitId, f, ranges);
+    const who = commits.length ? commits.map((c) => `commit ${c.slice(0, 12)}`).join(" and ") : against;
+    return { clash: { ok: false, problem: `conflicts with ${who}'s change to ${f}`, commits } };
+  };
   // A change of type, named as one: a file where `tree` has a directory, or one under a file of its.
   const dirAt = async () => (await run(["ls-tree", "-r", "-z", "--name-only", treeId, "--", f])).stdout.split("\0").some((p) => p.startsWith(`${f}/`));
   // A mode alone is decided on the mode `tree` gives the file: landed, to change, or something else there.
   if (x.modeOnly) {
     const [tm, tb] = ((await entry(f, { treeish: treeId })) || " ").split(" ");
-    if (!tb) return clash;
+    if (!tb) return clashOf();
     if (tm === x.oldMode) return { set: `${x.newMode} ${tb}` };
-    return tm === x.newMode ? { landed: true } : clash;
+    return tm === x.newMode ? { landed: true } : clashOf();
   }
   const side = join(dir, "side");
   rmSync(side, { force: true });
@@ -3113,23 +3201,37 @@ async function sectionOutcome(scratch, x, { treeId, against }) {
   if (T === null && (await dirAt())) return { clash: { ok: false, problem: `turns ${f}, a directory on ${against}, into a file: a person makes that change of type by hand` } };
   if (T === P) return { landed: true };
   if (T === O) return { set: P };
-  if (!O || !P || !T) return clash;
+  if (!O || !P || !T) return clashOf();
   const [[om, ob], [tm, tb], [pm, pb]] = [O, T, P].map((e) => e.split(" "));
   const mode = tm === om ? pm : pm === om ? tm : tm === pm ? tm : null;
-  if (!mode) return clash;
+  if (!mode) return clashOf();
   let blob = tb === ob ? pb : pb === ob ? tb : tb === pb ? tb : null;
   if (!blob) {
     const files = [];
+    const bytes = {};
     for (const [name, id] of [["t", tb], ["o", ob], ["p", pb]]) {
       // Bytes as git holds them: nothing is decoded here, so a byte that is no UTF-8 stays that byte.
       const content = await run(["cat-file", "blob", id], { bytes: true });
       if (content.code !== 0) return { problem: `could not be checked: git could not read ${f}` };
       writeFileSync(join(dir, name), content.stdout);
       files.push(join(dir, name));
+      bytes[name] = content.stdout;
     }
     const merged = await run(["merge-file", "-p", "--", ...files], { bytes: true });
-    if (merged.code !== 0) return clash;
-    const written = await run(["hash-object", "-w", "--stdin"], { input: merged.stdout });
+    let result = merged.code === 0 ? merged.stdout : null;
+    if (result === null) {
+      // git refuses changes that touch as well as ones that overlap: the two changes merged on git's own ranges, and
+      // refused only where they overlap (#1181).
+      const [ours, theirs] = await Promise.all([tb, pb].map((id) => run(["diff", ...U0, ...HANDOVER_DIFF, ob, id])));
+      if (ours.code !== 0 || theirs.code !== 0) return { problem: `could not be checked: git could not diff ${f}` };
+      const sides = [{ hunks: hunksOf(ours.stdout), bytes: bytes.t }, { hunks: hunksOf(theirs.stdout), bytes: bytes.p }];
+      // A side git shows no line of (a binary file) is no change merged by lines.
+      if (sides.some((side) => !side.hunks.length)) return clashOf();
+      const spliced = spliceChanges(bytes.o, ...sides);
+      if (spliced.clash) return clashOf(spliced.clash.filter((h) => h.toCount).map((h) => [h.to, h.to + h.toCount - 1]));
+      result = spliced.bytes;
+    }
+    const written = await run(["hash-object", "-w", "--stdin"], { input: result });
     if (written.code !== 0) return { problem: `could not be checked: git could not write ${f}` };
     blob = written.stdout.trim();
   }
@@ -3197,6 +3299,26 @@ export async function checkHandover(git, { patch, tree, index, against, protecte
     if (!bytes) return { ok: false, problem: "could not be read back from git" };
     const kept = Object.fromEntries(files.map((f) => [f, now[f] ? { mode: now[f].split(" ")[0], bytes: bytes[now[f].split(" ")[1]] } : null]));
     return { ok: true, patch, files, tree: result, kept };
+  } finally {
+    scratch.done();
+  }
+}
+
+/**
+ * Whether tree-ish `head` (an open hand-over PR's head, #1181) carries hand-over `patch` as checkHandover just made it on
+ * `tree` (its `patch` and `files`): git's own diff from `tree` to `head` on those files, written as checkHandover writes
+ * one, is that patch, so the PR changes them exactly as Pendulum would post. false for no patch, or a tree git cannot
+ * read. Nothing is written to `git`'s repository.
+ */
+export async function handoverCarried(git, { tree, head, patch, files = [], index }) {
+  if (!patch || !files.length) return false;
+  const scratch = await scratchGit(git, { tree, index });
+  if (scratch.problem) return false;
+  try {
+    const at = (await git(["rev-parse", "--verify", "--quiet", "--end-of-options", `${head}^{tree}`])).stdout.trim();
+    if (!at) return false;
+    const diff = await scratch.run(["--literal-pathspecs", "diff-tree", "-r", "-p", "--full-index", ...HANDOVER_DIFF, scratch.treeId, at, "--", ...files], { at: join(scratch.dir, "no-index"), bytes: true });
+    return diff.code === 0 && diff.stdout.toString("utf8") === patch;
   } finally {
     scratch.done();
   }
@@ -3274,7 +3396,7 @@ export async function handoverLay(git, { tree, published = null, applied = false
     const files = Object.fromEntries(Object.entries(base.files).map(([f, e]) => [f, { mode: e.mode, id: e.id, bytes: bytes[e.id] }]));
     const none = { base: scratch.treeId, files, laid: false, current: "", pending: null, conflict: null, against, applied: !!applied };
     if (applied || !String(published ?? "").trim()) return none;
-    const c = await checkHandover(git, { patch: published, tree: scratch.treeId, index, against, protectedList, keep: true });
+    const c = await checkHandover(git, { patch: published, tree, index, against, protectedList, keep: true });
     if (!c.ok) return { ...none, pending: patchFiles(published), conflict: c.problem };
     // A laid file carries no id: only B's blobs, which B's tree keeps from gc, are ever named by id after this.
     for (const [f, e] of Object.entries(c.kept)) {

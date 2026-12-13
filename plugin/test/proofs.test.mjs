@@ -39,8 +39,18 @@ test("#1136: on a route whose required checks are its validation, a proof naming
 });
 
 test("#1136: a command is a plan-time Question only when the plan states no listed command or check runs it; stated of a command Pendulum runs here, it goes back to the agent", () => {
-  assert.deepEqual(asked([{ entry: "3", by: "unrun", command: "npm run test:integration" }], CHECKS_ROUTE), [["3", "unrun"]]);
-  assert.deepEqual([asked([{ entry: "3", by: "unrun", command: "npm test" }], LOCAL_ROUTE), sentBack([{ entry: "3", by: "unrun", command: "npm test" }], LOCAL_ROUTE)], [[], [["3", "unrun"]]]);
+  assert.deepEqual(asked([{ entry: "3", by: "unrun", command: "npm run test:integration", needs: "unreachable" }], CHECKS_ROUTE), [["3", "unrun"]]);
+  assert.deepEqual([asked([{ entry: "3", by: "unrun", command: "npm test", needs: "unreachable" }], LOCAL_ROUTE), sentBack([{ entry: "3", by: "unrun", command: "npm test", needs: "unreachable" }], LOCAL_ROUTE)], [[], [["3", "unrun"]]]);
+});
+
+test("#1179: a command the stage runs itself is no Question and goes back to nobody; only one the plan says it cannot run, with what it needs, is asked, and a plan that says neither goes back to the agent", () => {
+  const local = [{ entry: "1", by: "stage", command: "npm run soak" }, { entry: "2", by: "stage", command: "node --test test/replay.test.mjs" }, { entry: "3", by: "check", check: "quality" }];
+  const stands = (proofs, facts) => planExit({ ledger: null, planText: plan(proofs), entries: ENTRIES, claim: ["i1"], exit: "delivered", facts });
+  assert.deepEqual([asked(local, CHECKS_ROUTE), stands(local, CHECKS_ROUTE).fault, asked(local, LOCAL_ROUTE), stands(local, LOCAL_ROUTE).fault], [[], "", [], ""]);
+  const missing = [{ entry: "1", by: "unrun", command: "npm run soak", needs: "missing", addedBy: 12 }, { entry: "2", by: "unrun", command: "npm run e2e", needs: "protected-path" }];
+  assert.deepEqual(asked(missing, LOCAL_ROUTE), [["1", "unrun"], ["2", "unrun"]]);
+  assert.deepEqual(planProofsIn(plan(missing)).proofs[0], missing[0]);
+  assert.equal(stands([{ entry: "1", by: "unrun", command: "npm run soak" }, ...local.slice(1)], LOCAL_ROUTE).kind, "plan");
 });
 
 test("#1145: a proof that runs only after the merge is a plan-time Question; a protected-path hand-over is none, as the diff is none", () => {
@@ -162,7 +172,7 @@ test("#1136: a Block that is only the unproven-entry hold, on an entry planned a
   const check = () => planExit({ ledger: null, planText, entries: ENTRIES, claim: ["i1"], exit: decision.exit, facts: CHECKS_ROUTE, held: decision.unprovenEntries });
   const end = await planExitAsked(check, ENTRIES, async () => {
     asks += 1;
-    planText = plan([{ entry: "1", by: "unrun", command: "node scripts/live.mjs" }, ...rest]);
+    planText = plan([{ entry: "1", by: "unrun", command: "node scripts/live.mjs", needs: "unreachable" }, ...rest]);
     return true;
   });
   const late = reaskedUnprovable({ reasked: asks > 0, end, plan: planProofsIn(planText), entries: ENTRIES, facts: CHECKS_ROUTE });
@@ -176,7 +186,7 @@ test("#1139: the worker's own Block on an entry it lists unproven, planned as a 
   const denied = { entry: "1", command: "node scripts/live.mjs", why: "denied-host", hosts: ["example.com"] };
   const decide = (fields, more = {}) => decideExit({ harness: { ok: true }, pr: { exists: true, draft: true, body: "" }, commits: 1, validation: { passes: 1, green: true }, record: parseExitRecord(JSON.stringify({ exit: "blocked", reason: "example.com denied", ...fields })), ...more });
   const rest = [{ entry: "2", by: "diff" }, { entry: "3", by: "check", check: "quality" }];
-  const unrun = plan([{ entry: "1", by: "unrun", command: "node scripts/live.mjs" }, ...rest]);
+  const unrun = plan([{ entry: "1", by: "unrun", command: "node scripts/live.mjs", needs: "unreachable" }, ...rest]);
   const run = async (decision, fixed, ownFix = null) => {
     let planText = plan([{ entry: "1", by: "command", command: "node scripts/live.mjs" }, ...rest]);
     let asks = 0;

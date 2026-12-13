@@ -226,9 +226,9 @@ The card counts no human actions and no tests added.
 
 ## Siblings that touch the same files
 
-When two Objectives edit the same lines, the second to merge goes back to its worker for a rebase (a merge past a merge commit); adjacent JSON keys and Markdown sections keep both sides. After `rebase_limit` rebases in 24 hours, it Blocks naming the files. Without a merge queue, a PR merely behind gets GitHub's update-branch, no worker run.
+When two Objectives edit the same lines, the later to merge goes back to its worker to rebase (a merge past a merge commit); adjacent JSON keys and Markdown sections keep both sides. After `rebase_limit` rebases in 24 hours, it Blocks naming the files. Without a merge queue, a PR merely behind gets GitHub's update-branch, no worker run.
 
-An Objective's known files are its open PR's changed files and its plan's `Files:` lines; before its plan, it overlaps nothing. Two PRs conflict when a trial merge (`git merge-tree`) of both heads clashes; different lines of the same files do not.
+An Objective's known files are its open PR's files and its plan's `Files:` lines; before its plan, it overlaps nothing. Two PRs conflict when a trial merge (`git merge-tree`) of both heads clashes; different lines do not.
 
 - **Starting:** every Queued Objective starts as slots allow; a comment names any active sibling sharing its files.
 - **Review:** every PR is reviewed when ready, conflicts or not.
@@ -242,12 +242,12 @@ With `auto_merge`, Pendulum's PRs merge in order of Pendulum's first review. A P
 - **A wait ends** when the sibling merges, Blocks, asks a Question, goes to Draft, restarts, closes, waits on a person or the default branch, pauses, or gets a new head. Never on a timer.
 - **Going round:** from Pendulum's second move of a PR's branch onto the default branch (update-branch, its rebase, or a pass's) since its first review without a merge, an issue comment, mentioning `notify`, lists each move and what it waited on. Later moves edit it; a merge or close ends it. It holds nothing; `pendulum report` lists it. Without `auto_merge`, update-branch is uncounted.
 
-Without `auto_merge`, each conflicting PR goes back at once. Each rebase's progress comment gives its cost and total. For two fresh Objectives sharing an area, add an issue dependency or `max_concurrent: 1`.
+Without `auto_merge`, each conflicting PR goes back at once. Each rebase's progress comment gives its cost. For two fresh Objectives sharing an area, add an issue dependency or `max_concurrent: 1`.
 
 ## Questions before any code
 
 - **Another repository:** the plan needs a change there, or the issue has a `Pendulum-Repository:` line. Split the Objective and resume through Draft, or, for a plan's need, comment how to work here alone.
-- **An unprovable entry:** its planned proof runs only after the merge or is a command nothing here runs; a hand-over proves itself. Rewrite it and resume through Draft, or comment where its proof is accepted.
+- **An unprovable entry:** its proof runs only after merge, or needs a protected-path change, an unreachable host or tool, or a command the default branch lacks. The stage runs other commands. Rewrite it and resume through Draft, or comment where its proof is accepted.
 
 Accepted answers ([answer check](#blocked-and-question)) are recorded, never asked again.
 

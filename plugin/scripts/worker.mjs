@@ -45,7 +45,7 @@ import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/
 import { beginStage, endLease, keepLease } from "./lib/act.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
 import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
-import { donePrs, exitFromOut, sanitize, handoverChecker, heldRefusal, handoverOnIssue, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger } from "./lib/handoff.mjs";
+import { donePrs, exitFromOut, sanitize, handoverCarrier, handoverChecker, heldRefusal, handoverOnIssue, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger } from "./lib/handoff.mjs";
 import { PLAN_FILE, claimOf, leftAfter, parsePlan, planExit, planProofsIn } from "./lib/ledger.mjs";
 import { askKey, decidedEntries, lateQuestion, proofFacts, proofQuestion, reaskedUnprovable, unprovable } from "./lib/proofs.mjs";
 import { plannedHandovers } from "./lib/handover.mjs";
@@ -1165,9 +1165,9 @@ async function main() {
   const replied = repliedRepos(askedAt, decisions, { off: planCheck.off });
   const needsOf = (plan, seen = answered) => (rebaseMode ? {} : planNeedsOf(plan, { source: repo, label: inputs.objectiveLabel, answered: seen, off: planCheck.off }));
   // The other plan-time Question (lib/proofs.mjs, #1107): an acceptance entry whose proof, as plan.json states it, no
-  // stage of this repository can run (only after the merge, or a command the plan states nothing here runs; a hand-over
-  // proves its entry as the diff does, #1145), unless a maintainer decision answered it. A rebase send-back changes no
-  // plan.
+  // stage of this repository can run (only after the merge, or a command the plan states the stage cannot run, with what
+  // it needs, #1179; a hand-over proves its entry as the diff does, #1145), unless a maintainer decision answered it. A
+  // rebase send-back changes no plan.
   const decided = decidedEntries(answered, proofEntries);
   const facts = proofFacts({ validation: inputs.validation, ciChecks: inputs.ciChecks, withChecks: backend().gate.commandsWithChecks, decided, off: planCheck.off });
   const unprovedOf = (planJson) => (rebaseMode || typeof planJson !== "string" ? [] : unprovable(planProofsIn(planJson), proofEntries, facts));
@@ -1541,7 +1541,7 @@ async function main() {
   const splitNow = () => !priorComments || !closesWith(ledgerOf(priorComments, issue), exitsOf(priorComments, issue).records ?? [], (pr || found)?.number, claimWith(exitFromOut(io.files())?.delivers) ?? null);
   // The worker's hand-over (handoff.mjs handoverChecker): one that cannot go out Blocks the stage. A new one goes out
   // only once validated with its change applied (#1105): every publish holds back one not yet validated.
-  const handover = handoverChecker(io.handover, outbox, io.handoverKept, io.handoverBuilt);
+  const handover = handoverChecker(io.handover, outbox, io.handoverKept, io.handoverBuilt, handoverCarrier(repo, issue, token));
   const handoverNow = () => handover.now({ hold: true });
   // A PR GitHub would read as closing anything but this Objective's issue Blocks the stage (handoff.mjs closingChecked).
   let publishRefused = "";
@@ -1670,6 +1670,7 @@ async function main() {
   // goes to In review for the dispatcher's send-back (a rebase onto the default branch first), not to the reviewer.
   const conflict = !!validation?.conflict;
   // With nothing pushed there is no PR to carry the hand-over: it goes on the issue (handoff.mjs handoverOnIssue).
+  // One an open hand-over PR carries (handoverChecker `carried`, #1181) is no less the whole change: the Block names that PR.
   const handoverLeft = !pr && !delta.count ? await handoverNow() : undefined;
   const decision = decideExit({
     harness: { ...rec, ok: rec.ok || evidenceOk, died, deaths, refusal, timedOut: rec.timedOut || validation?.harness?.timedOut, budgetExceeded: rec.budgetExceeded || validation?.harness?.budgetExceeded, progressUnknown: validation?.harness?.progressUnknown },
@@ -1691,7 +1692,8 @@ async function main() {
     ciChecks: inputs.ciChecks,
     answered: decided.map((d) => d.entry),
     handoverRefused: handover.refused() || handoverRed || heldRefusal(handover, { validated: !!validation?.green }),
-    handoverOnly: !pr && !delta.count && !!handoverLeft,
+    handoverOnly: !pr && !delta.count && (!!handoverLeft || !!handover.carried()),
+    handoverCarried: handover.carried()?.number ?? null,
   });
   if (publishRefused && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", reason: publishRefused, cause: "work" });
   // The second pass after one with nothing done stopped the same way (#926, #1031): the Block quotes both reasons.
@@ -1779,8 +1781,9 @@ async function main() {
   await beforeExit?.(true);
   // The harness's account of what blocked it, posted on the issue.
   await postNote(repo, issue, withFirstNote(io.files()["note.md"], decision.exit === "blocked" ? firstNote : ""), token).catch((e) => log(`note: ${e.message.slice(0, 120)}`));
-  // A hand-over the stage withdrew ("") with no PR to say so: the issue's comment and label say it.
-  if (decision.handoverOnly || handoverLeft === "") await handoverOnIssue(repo, { issue, handover: handoverLeft, defaultBranch }, token).catch((e) => log(`hand-over on the issue: ${e.message.slice(0, 120)}`));
+  // A hand-over the stage withdrew ("") with no PR to say so: the issue's comment and label say it. One an open
+  // hand-over PR carries (handoverLeft undefined) leaves the comment as it is.
+  if ((decision.handoverOnly && handoverLeft) || handoverLeft === "") await handoverOnIssue(repo, { issue, handover: handoverLeft, defaultBranch }, token).catch((e) => log(`hand-over on the issue: ${e.message.slice(0, 120)}`));
   // The ledger this exit leaves, on the plan comment as it stands now (the re-ask's plan.md may have updated it).
   let delivers = null;
   const writeNow = async () => {

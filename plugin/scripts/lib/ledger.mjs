@@ -6,7 +6,7 @@
 // less the claim at hand: that one computation decides whether the Objective is finished, the next part, Closes versus
 // Refs, max_parts, and the entries the reviewer defers. Pure: no read, no write.
 import { entryKey, idList, marker, ownRecord, pendulumAppId, restartedAt, selfLogin, trustedAuthor } from "./logic.mjs";
-import { PROOF_BY, misnamed, misnamedText } from "./proofs.mjs";
+import { PROOF_BY, UNRUN_NEEDS, misnamed, misnamedText } from "./proofs.mjs";
 
 /** The file the plan stage writes beside plan.md, and the one Pendulum hands a later stage from the ledger. */
 export const PLAN_FILE = "plan.json";
@@ -27,19 +27,26 @@ export const REVISIONS_MAX = 20;
 const line = (s) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, TEXT_MAX);
 /**
  * One proof of plan.json's `proofs` (proofs.mjs PROOF_BY), checked for shape: `{entry, by}` and the field its `by`
- * needs (`command` for `command` and `unrun`, `check`, `decision`, `paths`), else `{error}`.
+ * needs (`command` for `command`, `stage` and `unrun`, `check`, `decision`, `paths`; `unrun`'s `needs`, one of
+ * UNRUN_NEEDS, and with `missing` its optional `addedBy`, an issue or PR number), else `{error}`.
  */
 function proofOf(p) {
   if (!p || typeof p !== "object" || Array.isArray(p)) return { error: "plan.json has a proof that is not an object" };
   const entry = typeof p.entry === "string" || Number.isInteger(p.entry) ? line(p.entry) : "";
   if (!entry) return { error: "plan.json has a proof that names no `entry`" };
   if (!PROOF_BY.includes(p.by)) return { error: `the proof of entry ${entry} has no \`by\` of ${PROOF_BY.join(", ")}` };
-  const need = { command: "command", unrun: "command", check: "check", decision: "decision" }[p.by];
+  const need = { command: "command", stage: "command", unrun: "command", check: "check", decision: "decision" }[p.by];
   if (need && (typeof p[need] !== "string" || !line(p[need]))) return { error: `the proof of entry ${entry} is by ${p.by} and names no \`${need}\`` };
   if (p.by === "handover") {
     const paths = Array.isArray(p.paths) && p.paths.every((x) => typeof x === "string" && line(x)) ? p.paths.map(line) : [];
     if (!paths.length) return { error: `the proof of entry ${entry} is by handover and names no \`paths\`` };
     return { entry, by: p.by, paths };
+  }
+  if (p.by === "unrun") {
+    if (!UNRUN_NEEDS.includes(p.needs)) return { error: `the proof of entry ${entry} is by unrun and names no \`needs\` of ${UNRUN_NEEDS.join(", ")}` };
+    const addedBy = p.needs === "missing" && p.addedBy !== undefined && p.addedBy !== null ? p.addedBy : null;
+    if (addedBy !== null && !(Number.isInteger(addedBy) && addedBy > 0)) return { error: `the proof of entry ${entry} has an \`addedBy\` that is no issue or PR number` };
+    return { entry, by: p.by, command: line(p.command), needs: p.needs, ...(addedBy ? { addedBy } : {}) };
   }
   return { entry, by: p.by, ...(need ? { [need]: line(p[need]) } : {}) };
 }
