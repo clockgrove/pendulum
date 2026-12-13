@@ -85,6 +85,8 @@ export const JUDGE_AT_ONCE = 4;
 export const JUDGE_MAX_MS = 3 * 60_000;
 /** Up to `n` names joined, and how many more. */
 const listed = (xs, n = 5) => `${xs.slice(0, n).join(", ")}${xs.length > n ? ` and ${xs.length - n} more` : ""}`;
+/** core.whitespace with every rule off: `git diff --check` then reports conflict markers only (box.leftOpen, #1204). */
+const NO_WHITESPACE = "-blank-at-eol,-blank-at-eof,-space-before-tab,-indent-with-non-tab,-tab-in-indent,-cr-at-eol";
 
 /** The git `git merge-tree --merge-base` needs. */
 export const MERGE_BASE_GIT = [2, 40];
@@ -576,6 +578,42 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   };
 
   /**
+   * What an operation left in progress in the checkout still holds open, by git's own checks in its sandbox (#1204):
+   * {unmerged: the paths `git diff --diff-filter=U` names, markers: git's report when `git diff --cached --check` finds
+   * conflict markers staged ("" for none)}. Its whitespace rules are off (NO_WHITESPACE), so the default branch's trailing
+   * spaces never count. Null when either check could not run.
+   */
+  box.leftOpen = async () => {
+    const u = await box.agentGit(["diff", "--name-only", "--diff-filter=U", "-z"]);
+    if (u.code !== 0) return null;
+    const m = await box.agentGit(["-c", `core.whitespace=${NO_WHITESPACE}`, "diff", "--cached", "--check"]);
+    if (m.code !== 0 && m.code !== 2) return null;
+    return { unmerged: [...new Set(u.stdout.split("\0").filter(Boolean))].sort(), markers: m.code === 2 ? String(m.stdout).trim().split("\n").slice(0, 3).join("; ") : "" };
+  };
+
+  /**
+   * #1204: a merge or rebase a conflict pass left in progress with nothing open in it (box.leftOpen) is concluded in the
+   * checkout, in Pendulum's git sandbox with no hooks or editor: the merge committed as staged, or the rebase continued
+   * until it ends or stops on a new conflict (a finished one's Git LFS media then handed over, as startRebase does). The
+   * operation git concluded ("merge", "rebase"), else "": none in progress, another kind, something open, or git
+   * refused; rebaseLeft then says what is left.
+   */
+  box.concludeLeft = async () => {
+    const busy = await box.inProgress();
+    if (busy.code !== undefined || busy.ops.length !== 1 || !["merge", "rebase"].includes(busy.ops[0])) return "";
+    const open = await box.leftOpen();
+    if (!open || open.unmerged.length || open.markers) return "";
+    const [op] = busy.ops;
+    const r = await agentMove(["env", "GIT_EDITOR=true", "git", "-C", checkout, "-c", "core.hooksPath=/dev/null", "-c", "core.editor=true", ...(op === "merge" ? ["commit", "-q", "--no-edit", "--no-verify"] : ["rebase", "--continue"])]);
+    if (r.code !== 0) return "";
+    if (op === "rebase") {
+      const { warning } = await box.lfsHandOver(await take()).catch(() => ({ warning: "Git LFS objects could not be handed to the checkout" }));
+      if (warning) log(`warning: ${warning}`);
+    }
+    return op;
+  };
+
+  /**
    * The `paths` that `rev`'s tree (the default branch's as fetched, by default) gives attribute `attr`, each with its
    * value there (`set` for a bare one, `unset` for `-<attr>`), read by git itself (`git check-attr --source`, git 2.40)
    * in Pendulum's mirror, so no .gitattributes of the branch or setting of the agent's checkout counts. A Map; a path
@@ -660,7 +698,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   /**
    * What a send-back's conflict pass left in the checkout, read before anything of it is pushed: why it is not the
    * branch at `from` rebased onto `onto` (the default branch's head Pendulum's own rebase conflicted on), or "" when it
-   * is. Not: a rebase, merge or cherry-pick left in progress (HEAD is then the default branch plus some of the commits);
+   * is. Not: a rebase, merge or cherry-pick left in progress (HEAD is then the default branch plus some of the commits),
+   * named with what git finds open in it (box.leftOpen; one with nothing open, sendBackGuard concludes first: concludeLeft);
    * a head that does not contain `onto` (the conflict pass gave up); or the branch's change not kept in it (keptLeft,
    * on content; with no `judge`, a stage with no decider, commitsLeft first). Read on git's exit codes and fields only.
    * `box.rebaseNote`: a path the branch's commits changed and undid, which the head changes anyway (unsettled `undone`),
@@ -680,7 +719,11 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     box.rebaseLost = [];
     const busy = await box.inProgress();
     if (busy.code !== undefined) return `Pendulum could not check the checkout for a rebase left in progress (exit ${busy.code})`;
-    if (busy.ops.length) return `the conflict pass left a ${busy.ops.join(" and ")} in progress`;
+    if (busy.ops.length) {
+      const open = await box.leftOpen();
+      const held = [open?.unmerged.length ? `${listed(open.unmerged)} unmerged` : "", open?.markers ? `conflict markers staged (git diff --cached --check: ${open.markers})` : ""].filter(Boolean).join(" and ");
+      return `the conflict pass left a ${busy.ops.join(" and ")} in progress${held ? `, with ${held}` : ""}`;
+    }
     let head;
     try {
       head = await take();

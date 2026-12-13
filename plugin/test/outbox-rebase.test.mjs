@@ -89,7 +89,7 @@ test("outbox: rebaseLeft reads what a send-back's conflict pass left: resolved, 
 
   // Stopped on the first commit: HEAD is main itself, with the rebase in progress.
   const first = await conflictPass(async () => {});
-  assert.equal(first.left, "the conflict pass left a rebase in progress");
+  assert.equal(first.left, "the conflict pass left a rebase in progress, with app.txt unmerged");
 
   // Skipped: c1 dropped with `rebase --skip`, c2 resolved, the rebase finished. Contains main, yet c1's change to
   // app.txt is lost: the decision model says so, and the Block names the path and the commit.
@@ -236,7 +236,7 @@ test("worker: a send-back's conflict pass ended by a cap mid-rebase pushes nothi
   // The time cap stopped the pass on its first conflict: HEAD is main itself, with the rebase in progress.
   const { box, r, from, onto } = await conflictPass(async () => {});
   const unresolved = await sendBackGuard({ outbox: box, onto: { from, base: onto, files: ["app.txt"] }, defaultBranch: "main" });
-  assert.match(unresolved, /in `app\.txt`: the conflict pass left a rebase in progress; nothing of it was pushed$/);
+  assert.match(unresolved, /in `app\.txt`: the conflict pass left a rebase in progress, with app\.txt unmerged; nothing of it was pushed$/);
   assert.equal(await box.push(), false, "nothing goes out");
   assert.equal(r.run(r.origin, "rev-parse", "pendulum/1"), from, "the branch on GitHub is as it was");
   const pr = { exists: true, draft: false, body: "Closes #1" };
@@ -847,4 +847,63 @@ test("#1197: a block the branch moves up, its later copy deleted, is kept with n
   // An edited copy of the later block left at its place is not its removal.
   const edited = await left([...right.slice(0, -(last.length + mainCall.length + 1)), 'const later = build("c", "d");', ...last, ...mainCall, "close();"]);
   assert.deepEqual(edited.lost.map((h) => [h.path, h.at, h.of]), [["src/run.js", 3, 3]]);
+});
+
+/** #1204: a send-back where main and the branch's c1 change app.txt and b.txt, Pendulum's merge or rebase started in the checkout. */
+async function startedConflict({ merge }) {
+  const t = await sentBack({ base: { "app.txt": "base\n", "b.txt": "base\n" }, commits: [{ "app.txt": "branch\n", "b.txt": "branch\n" }, { "c.txt": "c2\n" }], main: { "app.txt": "main\n", "b.txt": "main\n" } });
+  // The worker's identity, as the stage configures it in the checkout (session.mjs).
+  t.r.run(t.r.work, "config", "user.name", "w");
+  t.r.run(t.r.work, "config", "user.email", "w@w");
+  assert.equal((await t.box.startRebase({ merge })).started, true);
+  const stage = (file, text) => {
+    writeFileSync(join(t.r.work, file), text);
+    t.go("add", file);
+  };
+  // The conflict's files as named for the Block: app.txt only, so b.txt in a Block is the check naming it.
+  const guard = async () => (await import("../scripts/worker.mjs")).sendBackGuard({ outbox: t.box, onto: { from: t.from, base: t.onto, files: ["app.txt"] }, defaultBranch: "main", judge: fakeJudge().judge });
+  return { ...t, stage, guard };
+}
+
+test("#1204: a merge Pendulum started that the pass resolved and staged but never committed is committed and pushed", async () => {
+  const t = await startedConflict({ merge: true });
+  t.stage("app.txt", "branch and main\n");
+  t.stage("b.txt", "branch and main\n");
+  assert.equal(await t.guard(), "");
+  assert.deepEqual((await t.box.inProgress()).ops, []);
+  assert.equal(await t.box.push(), true, t.box.error);
+  const pushed = t.r.run(t.r.origin, "rev-parse", "pendulum/1");
+  assert.deepEqual(t.r.run(t.r.origin, "rev-list", "--parents", "-n", "1", pushed).split(" ").slice(1), [t.from, t.onto]);
+  assert.equal(t.r.run(t.r.origin, "show", `${pushed}:app.txt`), "branch and main");
+});
+
+test("#1204: a rebase Pendulum started that the pass resolved and staged but never continued is continued to its end and pushed", async () => {
+  const t = await startedConflict({ merge: false });
+  t.stage("app.txt", "branch and main\n");
+  t.stage("b.txt", "branch and main\n");
+  assert.equal(await t.guard(), "");
+  assert.equal(await t.box.push(), true, t.box.error);
+  const pushed = t.r.run(t.r.origin, "rev-parse", "pendulum/1");
+  assert.equal(t.r.run(t.r.origin, "rev-parse", `${pushed}~2`), t.onto, "c1 and c2 replayed onto main");
+  assert.equal(t.r.run(t.r.origin, "show", `${pushed}:c.txt`), "c2");
+});
+
+test("#1204: a merge left with a path unmerged, or with conflict markers staged, Blocks naming the path and pushes nothing", async () => {
+  const unmerged = await startedConflict({ merge: true });
+  unmerged.stage("app.txt", "branch and main\n");
+  assert.ok(await unmerged.guard(), "Blocked");
+  assert.deepEqual((await unmerged.box.leftOpen()).unmerged, ["b.txt"], "the path the Block names");
+  assert.deepEqual((await unmerged.box.inProgress()).ops, ["merge"]);
+  assert.equal(await unmerged.box.push(), false);
+  assert.equal(unmerged.r.run(unmerged.r.origin, "rev-parse", "pendulum/1"), unmerged.from);
+
+  const markers = await startedConflict({ merge: true });
+  markers.stage("app.txt", "branch and main\n");
+  markers.go("add", "b.txt");
+  assert.ok(await markers.guard(), "Blocked");
+  const held = await markers.box.leftOpen();
+  assert.deepEqual(held.unmerged, []);
+  assert.ok(held.markers, "git diff --cached --check finds the markers the Block names");
+  assert.deepEqual((await markers.box.inProgress()).ops, ["merge"]);
+  assert.equal(await markers.box.push(), false);
 });

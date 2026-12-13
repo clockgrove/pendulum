@@ -172,8 +172,10 @@ export function regenerateStep({ command, paths = [], required = [], defaultBran
  * `correct(lost)` (#763): runs the one corrective pass (correctivePassPrompt) on the hunks the check judged surely lost or
  * under its floor (outbox.rebaseLost), and resolves whether it ran; its result is checked again, and still not kept Blocks,
  * naming it: as not restoring the hunks it was told of that the check judges so again, else as the pass that came before.
- * Before each check, the files the branch adds that the default branch does not have are put back as the branch has them
- * (#1182, outbox.mjs keepAdded), named on the progress comment when the branch goes out.
+ * Before each check, a merge or rebase the pass left in progress with nothing unmerged and no conflict marker staged is
+ * concluded (#1204, outbox.mjs concludeLeft); one still open Blocks, naming what is. Then the files the branch adds that
+ * the default branch does not have are put back as the branch has them (#1182, outbox.mjs keepAdded), named on the
+ * progress comment when the branch goes out.
  * `rejoin({started, merge})` (#1200): a pass that left the branch off the default branch (nothing in progress, its head
  * not containing `onto.base`: outbox.rebaseBehind, decided on ancestry) gets the conflict pass once more on what it left:
  * Pendulum starts the stage's rebase (or merge) in the checkout (outbox.mjs startRebase), and the pass resolves it with
@@ -185,6 +187,12 @@ export async function sendBackGuard({ outbox, onto, defaultBranch, judge = null,
   // #1182: files the branch adds and the default branch does not have go out as the branch has them (outbox.mjs keepAdded).
   const keptAdded = new Set();
   const check = async () => {
+    // #1204: a merge or rebase the pass resolved and staged but never concluded, Pendulum concludes (outbox.mjs concludeLeft).
+    const concluded = await Promise.resolve(outbox.concludeLeft?.() ?? "").catch((e) => {
+      log(`rebase check: what the pass left in progress could not be concluded: ${String(e?.message || e).slice(0, 160)}`);
+      return "";
+    });
+    if (concluded) log(`rebase check: the pass left the ${concluded} it resolved in progress, with nothing unmerged; Pendulum concluded it`);
     const put = await Promise.resolve(outbox.keepAdded?.({ from: onto.from, onto: onto.base }) ?? []).catch((e) => {
       log(`rebase check: the files the branch adds could not be put back: ${String(e?.message || e).slice(0, 160)}`);
       return [];
