@@ -1116,6 +1116,18 @@ export function stageFor(decision) {
 }
 
 /**
+ * Reconcile's decision on an Objective a loop here takes up (serve's resume, `pendulum run`), from its `facts` (read
+ * with `resume`), for the loop whose holder is `own`: a live lease left by a loop of this machine whose process is gone
+ * (deadHereHolder) runs nothing, so it is read as expired. A stage that ended with its exit record is gone on from by
+ * that record (a delivered work's review); one with none is a stage lost here, resumed.
+ */
+export function resumeDecision(facts, own) {
+  const { lease } = facts;
+  const dead = !!lease && !lease.unread && lease.live && deadHereHolder(lease.holder, { own });
+  return reconcile(dead ? { ...facts, lease: { ...lease, live: false } } : facts);
+}
+
+/**
  * Stop the harness runs a dead stage of this Objective left on this machine (proc.mjs reapRecorded: each named in a
  * file in its stage's usage directory, verified before any signal). Returns how many were stopped.
  */
@@ -2787,13 +2799,13 @@ export class Local {
     if (!dead) this.children.add(left.handle);
     // A dead loop's stage: claimed under the lease. Gone by then, another loop here went on from it before this one
     // took the lease, and there is nothing left to do.
-    const go = (fn) => () => {
-      if (!dead) return fn();
+    const go = (fn) => (lease) => {
+      if (!dead) return fn(lease);
       left.end = this.claimed(issue, usageDir, rec);
-      return left.end ? fn() : { exit: "skipped" };
+      return left.end ? fn(lease) : { exit: "skipped" };
     };
     try {
-      const out = rec.stage === "review" ? await this.withLease(issue, "review", go(() => this.review(issue, rec.pr, { left, wait }))) : await this.withLease(issue, "work", go(() => this.work(issue, { left, wait })));
+      const out = rec.stage === "review" ? await this.withLease(issue, "review", go(() => this.review(issue, rec.pr, { left, wait }))) : await this.withLease(issue, "work", go((lease) => this.work(issue, { left, wait, lease })));
       if (left.ran || left.end) return out;
       if (!dead) {
         // Not taken (another holder's live lease, or this loop stopping): the stage runs under no lease of this loop's,
@@ -2956,10 +2968,10 @@ export class Local {
 
   /**
    * Hold the Objective's lease (lib/reconcile.mjs) for the length of fn, for `action` ("work", "review", "merge"): the
-   * one hold every route's passes respect. A stage that ends with an exit record releases it. One that ends without
-   * (killed, crashed, threw) keeps it and this loop resumes it once (pausedHere); a second such end in a row Blocks it
-   * here with the stage's exit and log (lapse). A lease that cannot be read or written is a failed start
-   * (`startFailed`, runObjective's unstart).
+   * one hold every route's passes respect; `fn(lease)` may name another action it goes on with (`lease.act`). A stage
+   * that ends with an exit record releases it. One that ends without (killed, crashed, threw) keeps it and this loop
+   * resumes it once (pausedHere); a second such end in a row Blocks it here with the stage's exit and log (lapse). A
+   * lease that cannot be read or written is a failed start (`startFailed`, runObjective's unstart).
    *
    * The lease is taken by write-then-read-back, and the oldest unexpired holder wins: of two loops that write at once,
    * the later reads the other's name back, deletes its own and leaves the Objective alone. A lease left by this
@@ -3069,10 +3081,21 @@ export class Local {
         }),
       { everyMs: this.heartbeatMs ?? LEASE_RENEW_MS },
     );
+    // The body's hold on the lease: `act` names the action it goes on with (a review chained after its work, #1161),
+    // renewed at once after the renewal in flight and by every renewal after, so the issue shows the stage that runs and
+    // a loop that takes the Objective up after this one resumes that stage.
+    const lease = {
+      act: async (next) => {
+        if (next === who.action || stop.signal.aborted) return;
+        who.action = next;
+        await beating;
+        await heartbeat().catch((e) => log(`#${issue} lease: ${String(e?.message || e).slice(0, 120)}; its next renewal names ${next}`));
+      },
+    };
     let result = null;
     let failure = null;
     try {
-      result = await fn();
+      result = await fn(lease);
       // A stage ended for the lost lease is skipped; anything else the body did (a merge it followed to the end) stands.
       return lost && this.lost?.get(issue)?.ended ? { exit: "skipped" } : result;
     } catch (e) {
@@ -3924,7 +3947,7 @@ export class Local {
     if (stopCause(data, this.objectiveLabel()) || await readDraftActivationHold(this.repo, issue, this.objectiveLabel(), draftOpts)) return { exit: "skipped" };
     // A PR still waiting for its review pass goes to review (as pendingReviews); Running work (a first run, or a
     // send-back rebase) runs again; anything else (reviewed, waiting in the merge queue) needs nothing here.
-    const decided = reconcile(await readFacts(this.repo, issue, { ...this.opts, cache: (this.timelines ??= new ReadCache()) }, { issue: data, openPr: pr, label: this.objectiveLabel(), holder: this.stageOf(issue), maxParts: this.maxParts(), resume: true }));
+    const decided = resumeDecision(await readFacts(this.repo, issue, { ...this.opts, cache: (this.timelines ??= new ReadCache()) }, { issue: data, openPr: pr, label: this.objectiveLabel(), holder: this.stageOf(issue), maxParts: this.maxParts(), resume: true }), this.holder);
     const next = stageFor(decided);
     // The one more try a 5xx got (serverVerdict) is only granted here: it is made when the stage's process starts
     // (tryStarted), so a resume skipped above, a lease that cannot be read or written, or a start that fails makes none.
@@ -3943,7 +3966,12 @@ export class Local {
     return { exit: "skipped" };
   }
 
-  async review(issue, prNumber, { wait = false, reruns = 0, left = null } = {}) {
+  /**
+   * The review stage of PR `prNumber`, and with `wait` its merge. `lease`: the withLease hold it runs in, which it names
+   * as a review's (a review chained after work in one lease), so a loop that takes the Objective up resumes the review.
+   */
+  async review(issue, prNumber, { wait = false, reruns = 0, left = null, lease = null } = {}) {
+    await lease?.act("review");
     const review = await this.stage(issue, "review", "review.mjs", ["--pr", String(prNumber)], { left });
     log(`#${issue} review of PR #${prNumber}: ${stageEndText(review)}`);
     // Waiting for a third-party reviewer (third-party-review.mjs): serve's dispatcher ticks put the label back. `run` and
@@ -4018,7 +4046,7 @@ export class Local {
       return { exit: "skipped" };
     }
     try {
-      return await this.withLease(issue, "work", () => this.work(issue, { wait }), { onStop: () => this.unpickStopped(issue) });
+      return await this.withLease(issue, "work", (lease) => this.work(issue, { wait, lease }), { onStop: () => this.unpickStopped(issue) });
     } catch (e) {
       if (!e?.startFailed) throw e;
       return this.unstart(issue, e);
@@ -4296,7 +4324,7 @@ export class Local {
     if (left) await this.collectEnd(left);
     const pr = await retried(`reading the open PR of pendulum/${issue}`, () => gh.findPr(this.repo, `pendulum/${issue}`, this.opts), { waitMs });
     const comments = await retried(`reading the records of #${issue}`, () => gh.listComments(this.repo, issue, this.opts), { waitMs });
-    const next = stageFor(reconcile(await readFacts(this.repo, issue, { ...this.opts, cache: (this.timelines ??= new ReadCache()) }, { issue: data, comments, events, openPr: pr, writersKnown: await gh.primeWriters(this.repo, this.opts), label: this.objectiveLabel(), holder: this.stageOf(issue), maxParts: this.maxParts(), resume: true }))) ?? "work";
+    const next = stageFor(resumeDecision(await readFacts(this.repo, issue, { ...this.opts, cache: (this.timelines ??= new ReadCache()) }, { issue: data, comments, events, openPr: pr, writersKnown: await gh.primeWriters(this.repo, this.opts), label: this.objectiveLabel(), holder: this.stageOf(issue), maxParts: this.maxParts(), resume: true }), this.holder)) ?? "work";
     if (next === "review") log(`#${issue}: PR #${pr.number} waits for its review; starting there`);
     if (next === "merge") log(`#${issue}: PR #${pr.number} has no review pending (reviewed, or waiting for its rebase); ${wait ? "following it to its merge" : "nothing to run here"}`);
     if (next === "review") return this.withLease(issue, "review", () => this.review(issue, pr.number, { wait }));
@@ -4480,9 +4508,10 @@ export class Local {
   }
 
   /**
-   * The work stage, then its review: in a lease this loop holds. `wait`: a run a person named, followed to its merge.
+   * The work stage, then its review: in a lease this loop holds (`lease`: withLease's, which the review names as its own).
+   * `wait`: a run a person named, followed to its merge.
    */
-  async work(issue, { wait = false, left = null } = {}) {
+  async work(issue, { wait = false, left = null, lease = null } = {}) {
     // The stage only rejects before its process starts: a failed start (runObjective).
     const work = await this.stage(issue, "work", "worker.mjs", ["--issue", String(issue)], { left }).catch((e) => {
       throw Object.assign(e instanceof Error ? e : new Error(String(e)), { startFailed: "work" });
@@ -4492,7 +4521,7 @@ export class Local {
     log(`#${issue} work: ${stageEndText(work)}`);
     if (work.exit !== "delivered") return work;
     const pr = await findPr(this.repo, `pendulum/${issue}`, this.opts).catch(() => null);
-    if (pr && (pr.labels || []).some((l) => l.name === REVIEW_LABEL)) return this.review(issue, pr.number, { wait });
+    if (pr && (pr.labels || []).some((l) => l.name === REVIEW_LABEL)) return this.review(issue, pr.number, { wait, lease });
     // A delivered PR without the review label conflicts with the default branch, so the dispatcher's send-back takes it
     // (`unreviewed` tells sendBack it conflicts again after its rebase).
     return { ...work, unreviewed: true };

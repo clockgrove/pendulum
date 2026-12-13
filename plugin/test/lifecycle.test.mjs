@@ -1,6 +1,6 @@
 import "./temp.mjs";
 import { setSelf } from "../scripts/lib/logic.mjs";
-import { exitRecord, exitsBody, factsOf, reconcile } from "../scripts/lib/reconcile.mjs";
+import { exitRecord, exitsBody, factsOf, leaseBody, reconcile, stageHolder } from "../scripts/lib/reconcile.mjs";
 import { ledgerLine } from "../scripts/lib/ledger.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFil
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { Local, STAGE_RECORD, liveStage, reapLeftRuns, stageFor } from "../scripts/local.mjs";
+import { Local, STAGE_RECORD, holderId, liveStage, machineIdentity, reapLeftRuns, resumeDecision, stageFor } from "../scripts/local.mjs";
 import { GROUP_RECORD, bootId, groupRecordName, processRecord, sameProcess, startTime } from "../scripts/lib/proc.mjs";
 
 const scripts = join(dirname(fileURLToPath(import.meta.url)), "..", "scripts");
@@ -200,6 +200,25 @@ test("stageFor: the stage an Objective's state calls for", () => {
   assert.equal(stageFor(decisionOf(pr({ draft: true }), [{ kind: "question", stage: "work", pr: 5, form: "pr" }])), null);
   assert.equal(stageFor(decisionOf(null, [{ kind: "blocked", stage: "work", reason: "x" }])), null);
   assert.equal(stageFor(null), null);
+});
+
+test("#1161: a delivered work's lease, still live but left by a dead loop of this machine, resumes as the review its PR waits for", () => {
+  const own = holderId();
+  const dead = stageHolder(holderId(machineIdentity(), deadPid()), "stage", 7);
+  const lease = { id: 3, user: BOT, created_at: "2026-10-31T23:00:00Z", updated_at: "2026-11-01T00:55:00Z", body: leaseBody(7, { holder: dead, route: "local", action: "work", since: "2026-10-31T23:00:00Z", renewed: Date.parse("2026-11-01T00:55:00Z") }) };
+  const facts = factsOf({ issue: { ...issue("pendulum:objective"), state: "open" }, comments: [...record({ kind: "delivered", stage: "work", pr: 5 }), lease], pr: pr(), now: Date.parse("2026-11-01T01:00:00Z"), holder: stageHolder(own, "stage", 7), maxParts: 6, resume: true });
+  assert.equal(facts.lease.live, true);
+  assert.equal(stageFor(resumeDecision(facts, own)), "review");
+});
+
+test("#1161: a review chained after work in one lease names that lease a review's before its stage starts", async () => {
+  const l = Object.assign(Object.create(Local.prototype), { repo: { owner: "o", name: "r", full: "o/r" }, opts: { token: "t" }, serving: true });
+  let action = "work";
+  const lease = { act: async (next) => (action = next) };
+  const seen = [];
+  l.stage = async (n, kind) => (seen.push([kind, action]), { exit: "blocked" });
+  await l.review(7, 5, { lease });
+  assert.deepEqual(seen, [["review", "review"]]);
 });
 
 /** A loop whose stages are recorded instead of run; its GitHub reads are `gh`'s. */
