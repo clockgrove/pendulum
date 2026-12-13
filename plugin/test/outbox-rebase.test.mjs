@@ -651,7 +651,7 @@ test("#452: in local mode a conflict pass the check cannot pass is kept on a bra
 
 test("#1200: a conflict pass that commits plan work and never rebases gets the rebase started on what it left; resolved, its commit goes out on main; left again, it Blocks and its commit is kept", async () => {
   const { sendBackGuard } = await import("../scripts/worker.mjs");
-  const sendBack = async (resolve) => {
+  const sendBack = async (resolve, capped = false) => {
     const t = await sentBack({ base: { "app.txt": "base\n" }, commits: [{ "app.txt": "branch\n" }], main: { "app.txt": "main\n" }, outbox: { local: true } });
     // The worker does a plan item instead of the rebase.
     t.r.put(t.r.work, "plan.txt", "plan item\n");
@@ -667,7 +667,7 @@ test("#1200: a conflict pass that commits plan work and never rebases gets the r
       }
       return true;
     };
-    const why = await sendBackGuard({ outbox: t.box, onto: { from: t.from, base: t.onto, files: ["app.txt"] }, defaultBranch: "main", judge: fakeJudge().judge, issue: 1, rejoin });
+    const why = await sendBackGuard({ outbox: t.box, onto: { from: t.from, base: t.onto, files: ["app.txt"] }, defaultBranch: "main", judge: fakeJudge().judge, issue: 1, rejoin: capped ? null : rejoin });
     return { t, why, runs, left };
   };
   // Resolved: Pendulum started the rebase in the checkout, one pass ran on it, and the branch goes out on main with both
@@ -687,6 +687,11 @@ test("#1200: a conflict pass that commits plan work and never rebases gets the r
   assert.equal(await stuck.t.box.push(), false);
   assert.equal(stuck.t.r.run(stuck.t.r.origin, "rev-parse", "pendulum/1"), stuck.t.from);
   assert.equal(stuck.t.r.run(stuck.t.r.work, "rev-parse", "pendulum/1-conflict-pass"), stuck.left);
+  // Past a cap (no pass left to run): Blocked, and the plan work still kept.
+  const capped = await sendBack(false, true);
+  assert.ok(capped.why);
+  assert.equal(capped.runs.length, 0);
+  assert.equal(capped.t.r.run(capped.t.r.work, "rev-parse", "pendulum/1-conflict-pass"), capped.left);
 });
 
 test("outbox: a binary file the conflict left is decided exactly, never by the decision model (#362)", async () => {

@@ -202,8 +202,8 @@ export async function sendBackGuard({ outbox, onto, defaultBranch, judge = null,
   };
   let left = await check();
   // #1200: the branch left off the default branch, by git's ancestry: Pendulum starts the stage's rebase or merge on it.
-  const behind = left && rejoin ? outbox.rebaseBehind : "";
-  if (behind) {
+  const behind = left ? outbox.rebaseBehind : "";
+  if (behind && rejoin) {
     const merge = !!outbox.merging;
     const { started, warning } = await outbox.startRebase({ merge });
     if (warning) log(`warning: ${warning}`);
@@ -244,7 +244,9 @@ export async function sendBackGuard({ outbox, onto, defaultBranch, judge = null,
   }
   if (!left) return "";
   // Local mode keeps what the pass left in the Objective's clone (outbox.mjs setAside), and the Block says how to deliver it.
-  const kept = await Promise.resolve(outbox.setAside?.(behind !== onto.from ? behind : "")).catch(() => null);
+  // The worker's latest head: a rejoin pass that aborted and committed again moved it past `behind`.
+  const aside = outbox.rebaseBehind || behind;
+  const kept = await Promise.resolve(outbox.setAside?.(aside !== onto.from ? aside : "")).catch(() => null);
   const clone = issue ? `the Objective's local clone (\`.pendulum/${issue}/repo\`)` : "the Objective's local clone";
   const resume = !kept
     ? ""
