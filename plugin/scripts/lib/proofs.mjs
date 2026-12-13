@@ -192,10 +192,10 @@ export const reaskedUnprovable = ({ reasked, end, plan, entries, facts }) => (re
 
 /**
  * The exit a plan the re-ask made stand turns `decision` (decideExit's) into when it leaves entries unprovable (`late`,
- * reaskedUnprovable's), or null to keep it: the plan-time Question, asked on the issue. A Block stands, unless it is
- * only the unproven-entry hold (logic.mjs unprovenBlocked, its `unprovenEntries`) on entries all among `late`: those
- * are the Question's. A question the harness asked itself is kept beside it, the reasons joined as the plan-time path
- * joins them.
+ * reaskedUnprovable's), or null to keep it: the plan-time Question, asked on the issue. A Block stands, unless the
+ * entries it holds on (its `unprovenEntries`: logic.mjs unprovenBlocked's hold, or the worker's own Block whose record
+ * lists them, #1139) are all among `late`: those are the Question's. A question the harness asked itself is kept beside
+ * it, the reasons joined as the plan-time path joins them.
  */
 export function lateQuestion(decision, late, facts) {
   if (!late?.length) return null;

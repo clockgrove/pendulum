@@ -1095,9 +1095,11 @@ const openQuestion = (record) => ({ exit: "question", reason: record?.questions?
 
 /**
  * A worker's own Block: its reason, shortened, the hosts its sandbox denied and the variables its shell lacked when it
- * named them.
+ * named them. The entries its record lists unproven are its `unprovenEntries`, as on the unproven-entry hold
+ * (unprovenBlocked), so a misnamed proof of one goes back to the agent and, restated as one no stage here can run,
+ * becomes the plan-time Question (#1139: ledger.mjs planExit `held`, proofs.mjs lateQuestion).
  */
-const workerBlocked = (record) => ({ exit: "blocked", reason: `worker blocked: ${clip(record.reason || "no reason given")}`, cause: record.deniedHosts?.length || record.missingSecrets?.length ? "setup" : "work", ...(record.deniedHosts?.length ? { deniedHosts: record.deniedHosts } : {}), ...(record.missingSecrets?.length ? { missingSecrets: record.missingSecrets } : {}) });
+const workerBlocked = (record) => ({ exit: "blocked", reason: `worker blocked: ${clip(record.reason || "no reason given")}`, cause: record.deniedHosts?.length || record.missingSecrets?.length ? "setup" : "work", ...(record.deniedHosts?.length ? { deniedHosts: record.deniedHosts } : {}), ...(record.missingSecrets?.length ? { missingSecrets: record.missingSecrets } : {}), ...(record.unproven?.length ? { unprovenEntries: record.unproven.map((u) => u.entry) } : {}) });
 
 /**
  * A work pass's own Block that names no cause a person must act on (#926, #1031, #1047): its exit record is `blocked`,

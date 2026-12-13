@@ -169,3 +169,24 @@ test("#1136: a Block that is only the unproven-entry hold, on an entry planned a
   planText = plan([{ entry: "1", by: "command", command: "node scripts/live.mjs" }, ...rest]);
   assert.equal(planExit({ ledger: null, planText, entries: ENTRIES, claim: ["i1"], exit: "blocked", facts: CHECKS_ROUTE }).fault, "");
 });
+
+test("#1139: the worker's own Block on an entry it lists unproven, planned as a command this stage does not run, goes back to the agent; restated as unrun it is the plan-time Question, still misnamed it keeps its Block", async () => {
+  const record = parseExitRecord(JSON.stringify({ exit: "blocked", reason: "example.com denied", deniedHosts: ["example.com"], unproven: [{ entry: "1", command: "node scripts/live.mjs", why: "denied-host", hosts: ["example.com"] }] }));
+  const decision = decideExit({ harness: { ok: true }, pr: { exists: true, draft: true, body: "" }, commits: 1, validation: { passes: 1, green: true }, record });
+  const rest = [{ entry: "2", by: "diff" }, { entry: "3", by: "check", check: "quality" }];
+  const misnamedPlan = plan([{ entry: "1", by: "command", command: "node scripts/live.mjs" }, ...rest]);
+  const run = async (fixed) => {
+    let planText = misnamedPlan;
+    let asks = 0;
+    const end = await planExitAsked(() => planExit({ ledger: null, planText, entries: ENTRIES, claim: ["i1"], exit: decision.exit, facts: CHECKS_ROUTE, held: decision.unprovenEntries }), ENTRIES, async () => {
+      asks += 1;
+      planText = fixed ?? planText;
+      return true;
+    });
+    const late = reaskedUnprovable({ reasked: asks > 0, end, plan: planProofsIn(planText), entries: ENTRIES, facts: CHECKS_ROUTE });
+    return [asks, Boolean(end.fault), lateQuestion(decision, late, CHECKS_ROUTE)?.exit ?? null];
+  };
+  assert.deepEqual([decision.exit, decision.cause, decision.unprovenEntries], ["blocked", "setup", ["1"]]);
+  assert.deepEqual(await run(plan([{ entry: "1", by: "unrun", command: "node scripts/live.mjs" }, ...rest])), [1, false, "question"]);
+  assert.deepEqual(await run(null), [1, true, null]);
+});
