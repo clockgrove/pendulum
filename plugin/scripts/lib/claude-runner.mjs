@@ -19,7 +19,7 @@ import { chmodSync, readFileSync, realpathSync, renameSync, writeFileSync } from
 import { join } from "node:path";
 import { backend } from "./backend.mjs";
 import { agentLane, asAgent, exec, laneState, SAFE_PATH } from "./proc.mjs";
-import { GitRefusal } from "./local.mjs";
+import { GitRefusal, TREE_FILES, prepareClone } from "./local.mjs";
 import { tarAsAgent, untarAsAgent } from "./untar.mjs";
 import { log } from "./inputs.mjs";
 
@@ -324,8 +324,10 @@ export function keepSession(sessionId, archive) {
 
 // Run as the agent on the checkout. snap: .git's identity (device and inode) and its config, commondir,
 // info/attributes and hooks, as JSON (base64). restore: refuse (exit 3) when .git is not that directory any more, else
-// put each file back as it was (absent stays absent), and the hooks directory back to exactly those hooks. Every file
-// is removed before it is written, so nothing is written through a link.
+// put each file back as it was (absent stays absent), and the hooks directory back to exactly those hooks. Each file is
+// written in place, and only when it differs (local.mjs TREE_FILES fileAs: nothing written through a link), never
+// removed and made again: the other review lane's Claude Code may have a command running whose sandbox binds it
+// read-only (#1135).
 const GIT_GUARD = String.raw`
 const fs = require("fs"), path = require("path");
 const [op, clone] = process.argv.slice(1);
@@ -344,25 +346,34 @@ if (op === "snap") {
 } else if (op === "restore") {
   const snap = JSON.parse(fs.readFileSync(0, "utf8"));
   if (snap.id !== id) { process.stderr.write(".git is not the directory Pendulum set up\n"); process.exit(3); }
+  const fail = (what) => { process.stderr.write(what + " could not be put back\n"); process.exit(4); };
   for (const f of FILES) {
-    const p = path.join(git, f);
-    fs.rmSync(p, { recursive: true, force: true });
-    if (snap.files[f] !== null) { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, Buffer.from(snap.files[f], "base64"), { flag: "wx", mode: 0o644 }); }
+    if (snap.files[f] === null) fs.rmSync(path.join(git, f), { recursive: true, force: true });
+    else if (!fileAs(clone, path.join(".git", f), Buffer.from(snap.files[f], "base64"))) fail(f);
   }
   const hd = path.join(git, "hooks");
-  fs.rmSync(hd, { recursive: true, force: true });
-  fs.mkdirSync(hd);
-  for (const [n, h] of Object.entries(snap.hooks)) fs.writeFileSync(path.join(hd, n), Buffer.from(h.b64, "base64"), { flag: "wx", mode: h.mode });
+  const hs = fs.lstatSync(hd, { throwIfNoEntry: false });
+  if (hs && !hs.isDirectory()) fs.rmSync(hd, { force: true });
+  if (!realDirIn(clone, ".git/hooks")) fail("hooks");
+  for (const n of fs.readdirSync(hd)) if (!Object.hasOwn(snap.hooks, n)) fs.rmSync(path.join(hd, n), { recursive: true, force: true });
+  for (const [n, h] of Object.entries(snap.hooks)) if (!fileAs(clone, path.join(".git", "hooks", n), Buffer.from(h.b64, "base64"), h.mode)) fail("hooks/" + n);
 }
-`;
+${TREE_FILES}`;
 
 /** Pendulum's git state of each checkout, as pinned (pinRunnerGit). */
 const GIT_PINS = new Map();
 
 const guard = (op, clone, env, input) => exec(...backend(env).sandbox.git([process.execPath, "-e", GIT_GUARD, op, clone], env), { env, input, maxBytes: 64 * 1024 * 1024 });
 
-/** After Pendulum's own git work on the checkout and before anything of the repository's runs: its git state, pinned. */
+/**
+ * After Pendulum's own git work on the checkout and before anything of the repository's runs: its git state, pinned,
+ * with the .git paths the pre-start clear makes (local.mjs prepareClone: commondir, info/attributes, hooks) made first,
+ * so that no restore removes what the clear then makes again.
+ */
 export async function pinRunnerGit(clone, env = process.env) {
+  await prepareClone(clone, [], (inner) => exec(...backend(env).sandbox.git(inner, env), { env })).catch((e) => {
+    throw new GitRefusal("git-state", `the checkout's protected paths could not be made: ${String(e?.message || e).slice(0, 200)}`);
+  });
   const r = await guard("snap", clone, env);
   if (r.code !== 0) throw new GitRefusal("git-state", `the checkout's git state could not be read: ${String(r.stderr).trim().slice(0, 200)}`);
   GIT_PINS.set(clone, String(r.stdout));

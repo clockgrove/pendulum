@@ -567,6 +567,48 @@ test("the pre-start clear puts the read-only paths back as HEAD has them after a
   rmSync(root, { recursive: true, force: true });
 });
 
+test("the pre-start clear writes what another lane's sandbox binds in place, and replaces a planted link without following it (#1135)", async () => {
+  const { mkdtempSync, readFileSync, lstatSync, rmSync, symlinkSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { execFileSync } = await import("node:child_process");
+  const { exec } = await import("../scripts/lib/proc.mjs");
+  const { clearHarnessConfig, prepareClone } = await import("../scripts/lib/local.mjs");
+  const root = mkdtempSync(join(tmpdir(), "in-place-"));
+  const clone = join(root, "repo");
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+  const git = (args, input) => execFileSync("git", ["-C", clone, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8", env, input }).trim();
+  execFileSync("git", ["init", "-q", "-b", "main", clone], { env });
+  writeFileSync(join(clone, ".gitmodules"), "# old\n");
+  git(["add", "-A"]);
+  git(["commit", "-q", "-m", "base"]);
+  const run = (inner, o = {}) => exec(inner[0], inner.slice(1), { env, ...o });
+  await prepareClone(clone, [], run, { fresh: true });
+  const commondir = join(clone, ".git", "commondir");
+  const gitmodules = join(clone, ".gitmodules");
+  const ino = (p) => lstatSync(p).ino;
+  const before = { commondir: ino(commondir), gitmodules: ino(gitmodules) };
+  // HEAD moved past .gitmodules in a sandbox that could not write it, and commondir changed in place.
+  const blob = git(["hash-object", "-w", "--stdin"], "# new\n");
+  git(["update-index", "--cacheinfo", `100644,${blob},.gitmodules`]);
+  git(["commit", "-q", "-m", "move"]);
+  writeFileSync(commondir, "/elsewhere\n");
+  await clearHarnessConfig(clone, run);
+  assert.deepEqual({ commondir: ino(commondir), gitmodules: ino(gitmodules) }, before, "the same files, never removed and made again");
+  assert.equal(readFileSync(commondir, "utf8"), ".\n");
+  assert.equal(readFileSync(gitmodules, "utf8"), "# new\n");
+  assert.equal(git(["status", "--porcelain", "--", ".gitmodules"]), "");
+  // A link in commondir's place is replaced, and what it points at is left alone.
+  writeFileSync(join(root, "outside"), "keep\n");
+  rmSync(commondir);
+  symlinkSync(join(root, "outside"), commondir);
+  await clearHarnessConfig(clone, run);
+  assert.equal(readFileSync(join(root, "outside"), "utf8"), "keep\n");
+  assert.ok(lstatSync(commondir).isFile());
+  assert.equal(readFileSync(commondir, "utf8"), ".\n");
+  rmSync(root, { recursive: true, force: true });
+});
+
 test("the pre-start clear for Codex or Copilot outside srt leaves .vscode/ to the agent; an unreadable TMPDIR is no failure (#869)", async () => {
   const { chmodSync, mkdirSync, readFileSync, rmSync } = await import("node:fs");
   const { join } = await import("node:path");
