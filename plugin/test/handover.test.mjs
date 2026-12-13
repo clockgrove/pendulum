@@ -5,7 +5,7 @@
 // GitHub's data as plain values.
 import "./temp.mjs";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,6 +17,7 @@ import { OUT_FILES, appliedFrom, carriedHandover, handoverChecker, handoverLabel
 import { applyHandover, gitFailure, handoverPrBody, handoverVerdict, prCreated } from "../scripts/local.mjs";
 import { checkHandover, openOutbox } from "../scripts/lib/outbox.mjs";
 import { configureGit } from "../scripts/lib/session.mjs";
+import { prepareProtectedPaths, srtSettings } from "../scripts/lib/local.mjs";
 
 const quiet = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
 const env = { ...process.env, ...quiet };
@@ -669,6 +670,53 @@ test("hand-over: the commit hook names the hand-over when it refuses a protected
   };
   assert.equal(commit(".agents/skills/review/SKILL.md"), "pendulum: refusing commit on protected path(s): .agents/skills/review/SKILL.md\npendulum: Pendulum never pushes a protected path; keep the change out of your commits: make it under $PENDULUM_HANDOVER and Pendulum hands it over (pendulum-deliver-pr)");
 });
+
+// #1204: merging the default branch stages its own protected-path change; the hook leaves that to the merge and still
+// refuses the agent's. In local mode the agent's git runs in srt with srtSettings: the same, there too, where srt is.
+for (const inSrt of [false, true]) {
+  test(`hand-over: in a merge the commit hook takes a protected path the index holds as MERGE_HEAD does, and refuses the agent's own (#1204)${inSrt ? ", in srt" : ""}`, { skip: inSrt && (process.platform !== "linux" || spawnSync("sh", ["-c", "command -v srt"]).status !== 0) }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pendulum-handover-merge-"));
+    const wf = ".github/workflows/pendulum.yml";
+    const put = (file, text) => {
+      mkdirSync(join(dir, file, ".."), { recursive: true });
+      writeFileSync(join(dir, file), text);
+    };
+    execFileSync("git", ["init", "-q", "-b", "main", dir], { env });
+    put(wf, "v1\n");
+    put("doc.md", "base\n");
+    git(dir, "add", ".");
+    git(dir, "commit", "-q", "-m", "base");
+    prepareProtectedPaths(dir);
+    await configureGit(dir, { login: "t", id: 1, protectedList: PENDULUM_PROTECTED, credentialHelper: null, env });
+    git(dir, "checkout", "-q", "-b", "pendulum/1");
+    put("doc.md", "branch\n");
+    git(dir, "commit", "-q", "-am", "branch");
+    git(dir, "checkout", "-q", "main");
+    put(wf, "v2\n");
+    put("doc.md", "main\n");
+    git(dir, "commit", "-q", "--no-verify", "-am", "a version bump, made off the agent's checkout");
+    git(dir, "checkout", "-q", "pendulum/1");
+    const settings = `${dir}.srt.json`;
+    writeFileSync(settings, JSON.stringify(srtSettings({ clone: dir, writable: [dir], home: process.env.HOME })));
+    const agent = (...a) => {
+      const r = spawnSync(inSrt ? "srt" : "git", [...(inSrt ? ["-s", settings, "--", "git"] : []), "-C", dir, ...a], { encoding: "utf8", env });
+      return r.status === 0 ? "ok" : r.stderr.trim().split("\n")[0];
+    };
+    assert.notEqual(agent("merge", "main"), "ok", "doc.md conflicts");
+    put("doc.md", "resolved\n");
+    git(dir, "add", "doc.md");
+    put(wf, "the agent's\n");
+    git(dir, "add", wf);
+    assert.equal(agent("commit", "--no-edit"), `pendulum: refusing commit on protected path(s): ${wf}`, "its own blob, not MERGE_HEAD's");
+    git(dir, "checkout", "MERGE_HEAD", "--", wf);
+    assert.equal(agent("commit", "--no-edit"), "ok", "the default branch's change to a protected path is the merge's");
+    assert.equal(git(dir, "rev-parse", "HEAD^2"), git(dir, "rev-parse", "main"));
+    assert.equal(git(dir, "show", `HEAD:${wf}`), "v2");
+    put(wf, "v3\n");
+    git(dir, "add", wf);
+    assert.equal(agent("commit", "-m", "plain"), `pendulum: refusing commit on protected path(s): ${wf}`);
+  });
+}
 
 test("hand-over: every route's work stage says the plan's need as it is written, and every publish carries the checked hand-over (worker, review's answer pass, a session's deliver)", () => {
   // Actions runs worker.mjs and review.mjs; a cloud sandbox stage and local mode's loop run the same scripts (edit-after-plan.test.mjs).
