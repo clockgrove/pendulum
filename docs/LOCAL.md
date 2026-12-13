@@ -534,8 +534,7 @@ With `PENDULUM_LOCAL_DB=1` (Linux and WSL2), each validation command runs throug
 
 It needs the Postgres server binaries (`initdb`, `pg_ctl`).
 
-`run`, `serve` and doctor warn when the repository uses Postgres and `PENDULUM_LOCAL_DB` is off.
-The check detects only a `package.json` depending on `pg`, `pg-native`, `pg-promise`, `postgres` or `slonik`, a CI Postgres service container, or `PENDULUM_LOCAL_DB_INIT`.
+`run`, `serve` and doctor warn when `PENDULUM_LOCAL_DB` is off and a `package.json` depends on `pg`, `pg-native`, `pg-promise`, `postgres` or `slonik`, CI runs a Postgres service, or `PENDULUM_LOCAL_DB_INIT` is set.
 
 ## How the sandbox protects you
 
@@ -593,7 +592,6 @@ Each gap is a FAIL row with its fix, and doctor exits 1:
 - a worker secret whose source this shell does not export;
 - any other failed command, with its exit and output tail.
 
-On Linux srt refuses a Unix socket silently: it shows only as a failed command.
 A first setup runs the probe once at its end.
 `serve` reruns it in the background when its inputs (lockfiles, commands, hosts, secrets) change.
 Work starts meanwhile; a sandbox gap stops it, Blocked naming it; new work waits for the inputs to change.
@@ -677,8 +675,9 @@ A broken rule Blocks the stage (`sandbox`).
   - Move the token file to `~/.config/pendulum/tokens/OWNER/NEW-NAME`.
   - A workflow with `PENDULUM_PROJECT` still finds the board by node id.
     Without it, rename the board `Pendulum: NEW-NAME` first, then run `setup --apply project,workflow`; the other order creates a second, empty board.
-- No sandbox may create a unix socket, so a suite needing one cannot run locally; leave it to the required checks.
-  A server on `127.0.0.1` works, because each sandbox has its own loopback.
+- No sandbox may create a unix socket (on Linux, a plain failure), so a suite needing one belongs in required checks.
+  Playwright's headless shell (`chromium_headless_shell`, its `headless: true` default) runs, but not full Chrome, which needs one; Claude Code's and Copilot's commands cannot see `~/.cache/ms-playwright`.
+  A `127.0.0.1` server works: each sandbox owns its loopback.
 - `/tmp` is read-only in the sandboxes; temp files go to `$TMPDIR`.
   Turborepo's strict mode drops `TMPDIR` unless `turbo.json` lists it in `globalPassThroughEnv`.
 - srt write-protects shell, git and editor settings in the clone (`.bashrc`, `.gitconfig`, `.vscode` and others); a command that must change one fails.

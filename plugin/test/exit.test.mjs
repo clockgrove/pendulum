@@ -43,6 +43,23 @@ test("#792: a delivered exit with an unproven acceptance entry Blocks before rev
   assert.ok(many.reason.endsWith("; and 2 more") && many.reason.length < 1000, many.reason);
 });
 
+test("#1180: the Block quotes the error an unproven entry's command failed with, on one line", () => {
+  const error = "[2:2:1213/100734.745286:FATAL:chrome/browser/process_singleton_posix.cc:297] Check failed: . socket() failed: Operation not permitted (1)";
+  const record = parseExitRecord(JSON.stringify({ exit: "delivered", unproven: [{ entry: "2", command: "node scripts/replay-quest.mjs", why: "sandbox", error: `${error}\nReceived \`signal\` 6` }] }));
+  assert.equal(record.unproven[0].error, `${error} Received 'signal' 6`);
+  const block = decideExit({ harness: ok, pr: pr(), commits: 2, validation: { passes: 1, green: true }, record });
+  assert.equal(block.exit, "blocked");
+  assert.ok(block.reason.includes(record.unproven[0].error), block.reason);
+});
+
+test("#1180: a worker's own Block quotes the error its unproven entry's command failed with", () => {
+  const error = "[2:2:1213/100734.745286:FATAL:chrome/browser/process_singleton_posix.cc:297] Check failed: . socket() failed: Operation not permitted (1)";
+  const own = parseExitRecord(JSON.stringify({ exit: "blocked", reason: "the browser would not start", unproven: [{ entry: "2", command: "node scripts/replay-quest.mjs", why: "sandbox", error }] }));
+  const stopped = decideExit({ harness: ok, pr: pr(), commits: 2, validation: { passes: 1, green: true }, record: own });
+  assert.equal(stopped.exit, "blocked");
+  assert.ok(stopped.reason.includes(own.unproven[0].error), stopped.reason);
+});
+
 test("#811: an unproven entry naming a listed required check as its check is proven by it; an unlisted one still Blocks", () => {
   const green = { passes: 1, green: true };
   const entry = (check) => `{"entry":"the Godot pack tests pass","command":"cd packages/assetgrove-godot && pnpm test","why":"sandbox"${check ? `,"check":"${check}"` : ""}}`;

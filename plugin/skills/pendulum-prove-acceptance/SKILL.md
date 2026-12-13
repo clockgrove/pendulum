@@ -6,11 +6,11 @@ user-invocable: false
 
 # Prove the acceptance
 
-Every acceptance entry in the issue gets a proof that a reviewer can run. A claim without a proof is not done.
+Every acceptance entry gets a proof a reviewer can run. A claim without a proof is not done.
 
 ## The real path
 
-Prove each entry through the path the repository's testing guide calls real: the component that owns the behaviour, the real database, the real HTTP or CLI surface, the real browser where the guide places browser tests. One lasting test per claim, asserting exact values, placed where the guide says that kind of test lives. A proof that runs only against a fake, a mock or an in-memory stand-in is not a proof of the entry. If the real path cannot run here (a host denied, a browser the sandbox cannot start), never deliver around it: list the entry by its id in exit.json's `unproven` with its command and `why` (`denied-host` with its `hosts`, `sandbox` or `other`), and mark any fake-only test as such in its name or a comment. Delete scaffolding tests the guide calls disposable before handoff. Run a `stage` proof's command here; name it and its result in pr.md. A `decision` proof is proved where that decision says, a `handover` one by the hand-over under `$PENDULUM_HANDOVER`; neither is `unproven`.
+Prove each entry through the path the repository's testing guide calls real: the component that owns the behaviour, the real database, the real HTTP or CLI surface, the real browser where the guide places browser tests. One lasting test per claim, asserting exact values, placed where the guide says that kind of test lives. A proof that runs only against a fake, a mock or an in-memory stand-in is not a proof of the entry. Browser proofs run Playwright's installed headless shell; the sandbox refuses full Chrome. If the real path cannot run here (a host denied, a refused launch), never deliver around it: list the entry by its id in exit.json's `unproven` with its command, `why` (`denied-host` with its `hosts`, `sandbox` or `other`) and the `error` it printed, and mark any fake-only test as such in its name or a comment. Delete scaffolding tests the guide calls disposable before handoff. Run a `stage` proof's command here; name it and its result in pr.md. A `decision` proof is proved where that decision says, a `handover` one by the hand-over under `$PENDULUM_HANDOVER`; neither is `unproven`.
 
 ## Never weaken a test
 
@@ -22,7 +22,7 @@ Meet a failing license, vulnerability or supply-chain check; never remove, overr
 
 ## The budget command
 
-Run the budget command from the task card exactly as given and make it pass. It compares your change with its base; in a checkout that lacks the default-branch ref, pass the base commit the way the repository's testing guide says. The owner grants no exceptions through you: do not edit the budget file, do not add an exception entry, do not raise an allowance. If the budget fails, shrink the tests (rewrite them smaller, remove redundant variants, delete scaffolding) or move more of the change into production code that earns its tests.
+Run the budget command from the task card exactly as given and make it pass. It compares your change with its base; in a checkout that lacks the default-branch ref, pass the base commit the way the repository's testing guide says. The owner grants no exceptions through you: do not edit the budget file, add an exception entry or raise an allowance. If the budget fails, shrink the tests (rewrite them smaller, remove redundant variants, delete scaffolding) or move more of the change into production code that earns its tests.
 
 ## The base-failure rule
 
