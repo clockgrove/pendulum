@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { backend } from "./backend.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { addLabels, collaboratorPermission, closingIssues, createPr, findPr, getPr, listComments, postReply, removeLabel, rest, updatePr, upsertComment } from "./github.mjs";
-import { HANDOVER_FILE, HANDOVER_LABEL, closedHarnessText, handoverLine, handoverMarker, handoverOf, handoverRefusedReason, handoverText, handoverValidated, patchFiles, patchId, rebaseHandoverText, validationOf, withoutHandoverLine } from "./handover.mjs";
+import { HANDOVER_FILE, HANDOVER_LABEL, closedHarnessText, handoverBranch, handoverLine, handoverMarker, handoverOf, handoverRefusedReason, handoverText, handoverValidated, patchFiles, patchId, rebaseHandoverText, validationOf, withoutHandoverLine } from "./handover.mjs";
 import { FINDING_CLASSES, SAFETY_ONLY, acceptanceEntries, classLine, decisionsSection, entryKey, findingLine, findingMark, isBodyFindingId, isSelf, marker, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
 import { cutOffStands, refusalFields } from "./usage.mjs";
 import { exec } from "./proc.mjs";
@@ -1136,10 +1136,19 @@ async function syncHandover(repo, { issue, posted, text, label, onWritten = () =
  * names (handoverRefusedReason): its stage Blocks. `now({hold: true})`, a publish before the stage's validation: a new
  * hand-over not yet validated is held back (undefined: the one Pendulum's comment holds stands), so none is posted
  * before its validation. `built()`: the hand-over the directory holds now as text (git's diff from its base), or null.
+ * `carrier()`: the issue's open hand-over PR ({number, branch}: `pendulum-handover/<issue>`), or null; one whose change
+ * is the hand-over as just regenerated (outbox.mjs handoverCarries) carries it (#1181): the delivery names it, and
+ * nothing is posted again (undefined).
  */
-export function handoverChecker(read, outbox, keeper = () => null, built = async () => null) {
+export function handoverChecker(read, outbox, keeper = () => null, built = async () => null, carrier = async () => null) {
   const seen = new Map();
   let refused = "";
+  const carriedBy = async (checked) => {
+    const pr = await Promise.resolve().then(carrier).catch(() => null);
+    if (!pr || !(await Promise.resolve().then(() => outbox.handoverCarries(pr.branch, checked)).catch(() => false))) return false;
+    log(`the hand-over is carried by open PR #${pr.number} (${pr.branch}): its change is the hand-over regenerated now, so it is not posted again`);
+    return true;
+  };
   // What the last now() gave to go out (`sent`: the patch, or "" for none) and what makes it S (handoverKept).
   let last = null;
   // Each hand-over text's validation record (handoverValidated, of the patch checked as it would go out), the one last
@@ -1214,13 +1223,14 @@ export function handoverChecker(read, outbox, keeper = () => null, built = async
         const v = now ? validated.get(now) : undefined;
         if (!v || v === shown) return undefined;
         const checked = await check(now);
-        return checked.ok && checked.patch && v.patch === patchId(checked.patch) ? settle({ patch: checked.patch, files: checked.files, validation: v }) : undefined;
+        return checked.ok && checked.patch && v.patch === patchId(checked.patch) && !(await carriedBy(checked)) ? settle({ patch: checked.patch, files: checked.files, validation: v }) : undefined;
       }
       held = null;
       if (!text) return settle("");
       const checked = await check(text);
       if (checked.ok) {
         if (!checked.patch) return settle("");
+        if (await carriedBy(checked)) return undefined;
         // A record of another patch than the one going out (the branch moved under it) is no record of this one.
         const had = validated.get(text) ?? null;
         const v = had && had.patch === patchId(checked.patch) ? had : null;
@@ -1237,6 +1247,13 @@ export function handoverChecker(read, outbox, keeper = () => null, built = async
   };
 }
 
+
+/** handoverChecker's `carrier` for `issue` on GitHub: its open PR from `pendulum-handover/<issue>` (#1181), or null. */
+export const handoverCarrier = (repo, issue, opts) => async () => {
+  const branch = handoverBranch(issue);
+  const pr = await findPr(repo, branch, opts);
+  return pr ? { number: pr.number, branch } : null;
+};
 
 /** A stage whose validation passed with a hand-over it never validated (handoverChecker `held`): it never went out. */
 export const HANDOVER_HELD = handoverRefusedReason("could not be validated with its change applied (its files could not be read as they would go out)");
