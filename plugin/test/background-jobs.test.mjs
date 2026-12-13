@@ -6,7 +6,8 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { SETTLE, runHarness } from "../scripts/lib/harness.mjs";
-import { backgroundJobs } from "../scripts/lib/usage.mjs";
+import { backgroundJobs, cutOffStands } from "../scripts/lib/usage.mjs";
+import { OUTAGE, resetNetwork, waitOutages } from "../scripts/lib/network.mjs";
 
 const line = (o) => JSON.stringify(o);
 const QUALIFY = "pnpm run qualify:wave5 --out $TMPDIR/q5 > $TMPDIR/q5.log 2>&1";
@@ -21,7 +22,8 @@ const refused400 = refused401.replaceAll('"api_error_status":401', '"api_error_s
 // bg-kill: the result, then the process is killed (SIGKILL) while the job runs, as from outside;
 // bg-exit: the result and a normal exit with the task still listed;
 // bg-hang: the result, then waiting on the job, which does nothing (a hang judgement, the wall clock or a stop ends it);
-// budget: Claude Code's own dollar cap; refuse401: a provider's refusal of the pass;
+// budget: Claude Code's own dollar cap; refuse401: a provider's refusal of the pass; bg-cut: its provider's connection
+// lost (claude-2.1.325-connection-refused.jsonl), with the job still running;
 // no-session: bg-kill with no session id anywhere. Without a job: ok answers with the session's running total,
 // refuse400 refuses the resumed session's request; held answers as ok once the file FAKE_GO names exists (5 s at most).
 const claude = `#!${process.execPath}
@@ -58,6 +60,7 @@ put({ type: "user", session_id: sid, message: { content: [{ type: "tool_result",
 put({ type: "assistant", session_id: sid, message: { content: [{ type: "text", text: "The qualification run is still in progress in the background." }], usage: { input_tokens: 1, output_tokens: 1 } } });
 if (mode === "budget") { result({ subtype: "error_max_budget_usd", is_error: true }); process.exit(1); }
 if (mode === "refuse401") { process.stdout.write(fs.readFileSync(dir + "/refuse401.jsonl")); process.exit(1); }
+if (mode === "bg-cut") { process.stdout.write(fs.readFileSync(dir + "/cut.jsonl", "utf8").split("\\n").slice(1).join("\\n")); process.exit(1); }
 result();
 if (mode === "bg-exit") process.exit(0);
 if (mode === "bg-hang") setInterval(() => {}, 1000);
@@ -70,6 +73,7 @@ async function pass(plan, opts = {}, { command = QUALIFY, go = "" } = {}) {
   mkdirSync(state);
   writeFileSync(join(state, "refuse401.jsonl"), refused401);
   writeFileSync(join(state, "refuse400.jsonl"), refused400);
+  writeFileSync(join(state, "cut.jsonl"), fixture("claude-2.1.325-connection-refused.jsonl"));
   writeFileSync(join(bin, "claude"), claude, { mode: 0o755 });
   const path = process.env.PATH;
   process.env.PATH = `${bin}:${path}`;
@@ -106,6 +110,21 @@ test("runHarness: a session killed while its own background job still ran is res
   assert.deepEqual([rec.ok, rec.jobReruns, rec.usd, rec.backgroundJobs], [true, 1, 0.5, undefined]);
   // Inside the dollar cap: the resumed run gets what the first left (Claude Code's --max-budget-usd).
   assert.equal(again.argv[again.argv.indexOf("--max-budget-usd") + 1], "4.75");
+});
+
+test("#1114 runHarness: a pass still cut off after its reruns is not resumed for the background job it left running", async () => {
+  const probe = OUTAGE.probe;
+  // The provider answers every probe: each cut-off run is run again at once, up to the reruns.
+  OUTAGE.probe = async () => null;
+  waitOutages({ until: (since) => since + OUTAGE.stageWaitMs });
+  try {
+    const { rec, calls } = await pass(["bg-cut"]);
+    assert.equal(calls.length, 1 + OUTAGE.passReruns, "the cut-off pass and its reruns, no resume for the job after them");
+    assert.deepEqual([cutOffStands(rec), rec.jobReruns], [true, undefined]);
+  } finally {
+    resetNetwork();
+    OUTAGE.probe = probe;
+  }
 });
 
 test("runHarness: the job's command and description reach the resumed session as JSON data, never as lines of the prompt", async () => {

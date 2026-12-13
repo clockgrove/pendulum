@@ -14,7 +14,7 @@ import { CLAUDE_DECOY_LAUNCH, CLAUDE_PROBE_RESULT, claudeProbeDriver } from "./c
 import { asClaudeAgent, agentServicePorts, archiveSession, captureSession, capturedSession, keepSession, realRoots, resetClaudeState, writeEnvFile, restoreRunnerGit, runnerEnv, runnerLaunch, runnerLayout } from "./claude-runner.mjs";
 import { CONFINEMENT_PROBE, DECOY_LAUNCH, PROBE_MARKER, PROBE_PASS, codexRunnerConfig, codexRunnerEnv, codexRunnerLayout, offListHost, presentPaths, resetCodexState } from "./codex-runner.mjs";
 import { COPILOT_DECOY_LAUNCH, PROBE_PERSIST, PROBE_RESULT, RELAY_RULE, TOOLCHAIN_RULE, copilotLaunch, copilotRunnerEnv, copilotRunnerFlags, copilotRunnerLayout, probeEnv, probeMarker, probeModel, probeResult, resetCopilotState, resetProbe, stageNode } from "./copilot-runner.mjs";
-import { BILLING, COPILOT_CREDIT_USD, UNKNOWN_WHY, addBilling, codexPlanLimits, passBilling, answeredError, backgroundJobs, busyCode, markUnknown, mergeUsage, noResetLimit, parseUsage, quotaReading, refusalFields, requestRefused, runningTokens, sinceSession, subAgentRefusal, unknownOf, unknownRuns, usageLimited } from "./usage.mjs";
+import { BILLING, COPILOT_CREDIT_USD, UNKNOWN_WHY, addBilling, codexPlanLimits, passBilling, answeredError, backgroundJobs, busyCode, markUnknown, mergeUsage, noResetLimit, parseUsage, quotaReading, refusalFields, requestRefused, cutOffStands, runningTokens, sinceSession, subAgentRefusal, unknownOf, unknownRuns, usageLimited } from "./usage.mjs";
 import { NetworkDown, OUTAGE, SRT_WAIT, givenUp, minutesText, networkBack, noteBusy, passCutOff, serverWait, stoppedWaiting, waitBound, waitingOutages } from "./network.mjs";
 import { MAX_ROLLOUT_BYTES, codexRolloutFiles, codexSessionRoot, codexThreads, localRollouts, plainThread, withSubAgents } from "./codex-threads.mjs";
 import { backend } from "./backend.mjs";
@@ -1051,7 +1051,8 @@ export const passesRunning = () => RUNNING;
  * `provider-quota` Block elsewhere). A usage limit or quota with no reset reported (usage.mjs noResetLimit) ends the
  * stage the same way, at once, when LIMIT.moves (automatic account choice picked the stage's account, #332); else, or
  * outside a stage, the refusal is returned and Blocks as any refusal does. A pass whose session ended abnormally while the
- * worker's own background command was still running runs once more, resumed, told so (JOBS).
+ * worker's own background command was still running runs once more, resumed, told so (JOBS), unless runCutOff gave it up
+ * as cut off (usage.mjs cutOffStands).
  */
 export async function runHarness(opts) {
   const startedAt = Date.now();
@@ -1064,7 +1065,7 @@ export async function runHarness(opts) {
   const label = opts.label || "run";
   const named = jobs.map((j) => JSON.stringify(j.description || j.id)).join(", ");
   // The pass's own cap or stop ended it, or its provider refused: that end stands, and the job with it.
-  const why = opts.reviewer ? "a reviewer call" : !rec.sessionId ? "no session to resume" : rec.timedOut ? "the wall clock was reached" : rec.budgetExceeded ? "the dollar cap was reached" : rec.stopped ? "the pass was stopped" : rec.refusal || rec.busy ? "the provider refused the pass" : null;
+  const why = opts.reviewer ? "a reviewer call" : !rec.sessionId ? "no session to resume" : rec.timedOut ? "the wall clock was reached" : rec.budgetExceeded ? "the dollar cap was reached" : rec.stopped ? "the pass was stopped" : rec.refusal || rec.busy ? "the provider refused the pass" : cutOffStands(rec) ? "its provider or the network cut it off in each of its runs" : null;
   const spent = Number.isFinite(rec.usd) ? Math.max(0, rec.usd) : 0;
   const maxUsd = opts.maxUsd > 0 ? opts.maxUsd - spent : opts.maxUsd;
   // The rerun leaves the exit-record ask after it its own time (JOBS.reserveMs).
@@ -1347,11 +1348,15 @@ async function runCutOff(opts) {
   // A pass its harness reported cut off by its provider or the network (outageCut) is no death and no answer: once its
   // provider answers, the same pass runs again, resuming its session when it has one (a reviewer's runs from its own
   // prompt), on what is left of its budget and wall clock, at most OUTAGE.passReruns times. The wait throws NetworkDown
-  // past the stage's limit: the stage then ends on it.
+  // past the stage's limit: the stage then ends on it. A run still cut off once those are spent is the pass's last: its
+  // record carries `cutOff` (usage.mjs cutOffStands), which every later path reads, so none runs the pass again.
   for (;;) {
-    if (lost.length >= OUTAGE.passReruns) break;
     const cut = await outageCut(rec, opts);
     if (!cut) break;
+    if (lost.length >= OUTAGE.passReruns) {
+      rec = { ...rec, cutOff: { origin: cut.origin ?? null, code: cut.code } };
+      break;
+    }
     if (cut.ongoing) await networkBack(cut.origin, cut.code);
     const spent = [...lost, rec].reduce((s, r) => s + (Number.isFinite(r.usd) ? Math.max(0, r.usd) : 0), 0);
     const maxUsd = opts.maxUsd > 0 ? opts.maxUsd - spent : opts.maxUsd;

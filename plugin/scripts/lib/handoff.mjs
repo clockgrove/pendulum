@@ -12,7 +12,7 @@ import { holdIfStopped } from "./stop.mjs";
 import { addLabels, collaboratorPermission, closingIssues, createPr, findPr, getPr, listComments, postReply, removeLabel, rest, updatePr, upsertComment } from "./github.mjs";
 import { HANDOVER_FILE, HANDOVER_LABEL, closedHarnessText, handoverLine, handoverMarker, handoverOf, handoverRefusedReason, handoverText, handoverValidated, patchFiles, patchId, rebaseHandoverText, validationOf, withoutHandoverLine } from "./handover.mjs";
 import { FINDING_ASKS, FINDING_CLASSES, SAFETY_ONLY, acceptanceEntries, classLine, decisionsSection, entryKey, findingLine, findingMark, isBodyFindingId, isSelf, marker, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
-import { refusalFields } from "./usage.mjs";
+import { cutOffStands, refusalFields } from "./usage.mjs";
 import { exec } from "./proc.mjs";
 import { exitsOf, mergedPartsOf } from "./reconcile.mjs";
 import { ENTRIES_FILE, ITEM_ID, NO_LEDGER, PLAN_FILE, book, doneIn, entriesIn, ledgerAt, ledgerIn, ledgerLine, planHomeIn, planIn, planRefusal } from "./ledger.mjs";
@@ -107,11 +107,12 @@ export function reviewMissed({ ok = true, review, entries = [], judges = true })
 export const reviewProduced = (rec, review) => !!rec?.ok && !!review?.parsed;
 
 /**
- * Whether a reviewer pass that missed (reviewMissed) gets its one rerun (reviewRetry): not after a provider's refusal,
- * which no rerun passes (a subscription's usage limit meets the fallback model too, since every model of the subscription
- * draws on it), and not with less than a call's minimum time left (`retryTimeout` null: reviewCallTimeout).
+ * Whether a reviewer pass that missed (reviewMissed) gets its one rerun (reviewRetry), from its record `rec`: not after a
+ * provider's refusal, which no rerun passes (a subscription's usage limit meets the fallback model too, since every model
+ * of the subscription draws on it), nor after runHarness gave it up as cut off (usage.mjs cutOffStands: its reruns are
+ * spent), and not with less than a call's minimum time left (`retryTimeout` null: reviewCallTimeout).
  */
-export const reviewRerun = ({ missed, refusal, retryTimeout }) => !!missed && !refusal && retryTimeout !== null;
+export const reviewRerun = ({ missed, rec, retryTimeout }) => !!missed && !rec?.refusal && !cutOffStands(rec) && retryTimeout !== null;
 
 /**
  * The one rerun of a pass that missed (reviewMissed), in a fresh session: on the harness's fallback reviewer where it
@@ -152,6 +153,7 @@ export function reviewCallEnd(rec, review) {
   if (rec.idle) return "a hang (no output and no progress; killed)";
   if (rec.stopped) return "a stop by Pendulum";
   if (rec.refusal) return `a refusal by the provider (${refusalFields(rec.refusal)})`;
+  if (cutOffStands(rec)) return `a cut-off by its provider or the network in each of its ${1 + (Number.isInteger(rec.lostToOutage) ? rec.lostToOutage : 0)} runs`;
   return rec.signal ? `a crash (signal ${rec.signal})` : `a crash (exit ${rec.exitCode ?? "?"})`;
 }
 

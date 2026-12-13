@@ -10,9 +10,11 @@ import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { RETRY, answerError, createAgain, transportError, withRetry } from "../scripts/lib/github.mjs";
 import { NetworkDown, OUTAGE, RATE_LIMIT_SPENT, causeCode, networkBack, proxyFailureCode, quotaKey, resetNetwork, stopWaiting, tunnelCode, unreachable, unreachableCode, waitOutages } from "../scripts/lib/network.mjs";
-import { outageExit, crashed, runnerToolsEnd } from "../scripts/lib/session.mjs";
-import { decideExit } from "../scripts/lib/logic.mjs";
-import { parseUsage } from "../scripts/lib/usage.mjs";
+import { answerFreshAfter, crashed, diedRetry, exitRecord, harnessAsker, outageExit, runnerToolsEnd } from "../scripts/lib/session.mjs";
+import { CUT_OFF_BASIS, decideExit } from "../scripts/lib/logic.mjs";
+import { reviewRerun } from "../scripts/lib/handoff.mjs";
+import { foundationReview } from "../scripts/review.mjs";
+import { cutOffStands, parseUsage } from "../scripts/lib/usage.mjs";
 import { LOST_PASS_PROMPT, runHarness } from "../scripts/lib/harness.mjs";
 
 // #228: a request or a harness pass that cannot leave this machine waits for the network in place, one probe loop and
@@ -303,6 +305,43 @@ test("#1108: a Codex pass that gave up retrying its request runs again from its 
   assert.deepEqual([every.calls.length, every.rec.ok, every.rec.lostToOutage], [1 + OUTAGE.passReruns, false, OUTAGE.passReruns]);
   const stop = decideExit({ harness: every.rec, pr: { exists: true, draft: false, body: "" }, commits: 1 });
   assert.deepEqual([stop.exit, stop.cause], ["blocked", "outage"]);
+});
+
+test("#1114: a pass still cut off after its reruns is run again by no other path: the death retry, the answer pass's fresh run, the reviewer's rerun, the exit record's ask", async () => {
+  const { bin, calls } = fakeCodex({ fail: Infinity, lost: GAVE_UP_RUN });
+  const saved = process.env.PATH;
+  process.env.PATH = `${bin}:${saved}`;
+  try {
+    await offline(
+      () => null,
+      async () => {
+        waitOutages({ until: (since) => since + OUTAGE.stageWaitMs });
+        const env = { HOME: process.env.HOME, PATH: process.env.PATH };
+        const rec = await runHarness({ harness: "codex", model: "gpt-6.1-sol", prompt: "the task", maxUsd: 0, cwd: bin, env, timeoutMs: 60_000, label: "work-1" });
+        assert.equal(calls().length, 1 + OUTAGE.passReruns);
+        assert.equal(cutOffStands(rec), true);
+        // The work loop's death retry and the answer pass's fresh run after a failed resume.
+        assert.deepEqual([crashed(rec), diedRetry(rec), answerFreshAfter("a-session", rec)], [true, false, false]);
+        // The reviewer's rerun, and the foundation pass's.
+        assert.equal(reviewRerun({ missed: true, rec, retryTimeout: 10 * 60_000 }), false);
+        let runs = 0;
+        const found = await foundationReview({ model: "m", run: async () => (runs++, rec), over: () => false, timeout: () => 60_000 });
+        assert.deepEqual([runs, found.stop], [1, "missed"]);
+        // The exit record's ask, resumed in the cut-off pass's session: not run, and its Block is the provider's.
+        const session = { id: "00000000-0000-0000-0000-0000000000a1", canResume: true };
+        const asked = await exitRecord({ text: undefined, harness: "codex", model: "gpt-6.1-sol", session, cwd: bin, env, eventsFile: null, deadlineAt: Date.now() + 60 * 60_000, maxUsd: 0, after: rec });
+        assert.deepEqual([asked.usage.length, asked.basis, calls().length], [0, CUT_OFF_BASIS, 1 + OUTAGE.passReruns]);
+        const stop = decideExit({ harness: { ...rec, ok: true }, pr: { exists: true, draft: false, body: "" }, commits: 1, record: asked.record, recordBasis: asked.basis });
+        assert.deepEqual([stop.exit, stop.cause], ["blocked", "outage"]);
+        // The plan ledger's re-ask through the same asker.
+        const asker = harnessAsker({ harness: "codex", model: "gpt-6.1-sol", session, cwd: bin, env, eventsFile: null, deadlineAt: Date.now() + 60 * 60_000, maxUsd: 0, after: rec });
+        assert.equal((await asker.ask("fix the plan", "plan-fix")).refused, "outage");
+        assert.equal(calls().length, 1 + OUTAGE.passReruns);
+      },
+    );
+  } finally {
+    process.env.PATH = saved;
+  }
 });
 
 test("runHarness: a cut-off run that leaves no budget for another counts its spend once", async () => {
