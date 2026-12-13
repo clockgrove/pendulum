@@ -78,7 +78,8 @@ import { GATEWAY } from "./lib/adapters/decider.mjs";
  * The conflict pass: the task card, then the rebase to make. `cause` says why the branch fell behind: a sibling
  * merging (a send-back), or the default branch changing a workflow file during the run (outbox.mjs catchUp). `started`:
  * Pendulum started the rebase in the checkout, stopped on its conflicts, since the default branch changed paths the
- * agent's sandbox cannot write (#928, outbox.mjs startRebase): the pass resolves and continues it.
+ * agent's sandbox cannot write (#928, outbox.mjs startRebase): the pass resolves and continues it. `merge` (#1182): the
+ * branch holds a merge commit (outbox.mjs holdsMerge), so the pass merges the default branch and never rebases.
  */
 /**
  * What a work pass on a branch whose base the default branch moved past starts from (#928, #1013), given the read-only
@@ -100,11 +101,15 @@ export function heldRebaseNote(prompt, { defaultBranch, paths = [], conflicts = 
   return `${prompt.trimEnd()}\n\n---\n\nDo not rebase in this pass: ${defaultBranch} changed ${named(paths)}, which your sandbox cannot write, and Pendulum's rebase of this branch conflicts in ${named(conflicts)}. Skip the rebase step of the $pendulum-deliver-pr skill and never rebase, fetch or pull: deliver the branch on its current base. Pendulum rebases it afterwards, with those conflicts left for a conflict pass.`;
 }
 
-export function conflictPassPrompt({ prompt, branch, defaultBranch, cause = "after a sibling merged", regenerate = null, started = false }) {
-  const how = started
-    ? `Pendulum has started \`git rebase origin/${defaultBranch}\` in your checkout, and it stopped on conflicts: ${defaultBranch} changed files your sandbox cannot write, which Pendulum wrote for you. Resolve each conflict keeping both the default branch's change and this Objective's intent, \`git add\` it and run \`git rebase --continue\` until the rebase ends; never abort, skip or restart it, and never fetch or pull.`
-    : `Rebase it onto origin/${defaultBranch} (Pendulum has fetched it; never fetch or pull), resolve each conflict keeping both the default branch's change and this Objective's intent.`;
-  const here = `Your branch ${branch} fell behind ${defaultBranch} ${cause}, and \`git rebase origin/${defaultBranch}\` conflicts. ${how} A file this branch added whose name clashes with one ${defaultBranch} added (a numbered migration, say) may be renamed past it, with every reference to it fixed.`;
+export function conflictPassPrompt({ prompt, branch, defaultBranch, cause = "after a sibling merged", regenerate = null, started = false, merge = false }) {
+  const how = merge
+    ? started
+      ? `Pendulum has started \`git merge origin/${defaultBranch}\` in your checkout, and it stopped on conflicts: ${defaultBranch} changed files your sandbox cannot write, which Pendulum wrote for you. Resolve each conflict keeping both the default branch's change and this Objective's intent, \`git add\` it and run \`git commit --no-edit\`; never abort or restart it, and never fetch or pull.`
+      : `Merge origin/${defaultBranch} into it (\`git merge origin/${defaultBranch}\`; Pendulum has fetched it; never fetch or pull), resolve each conflict keeping both the default branch's change and this Objective's intent, and commit the merge. The branch holds a merge commit that resolved earlier conflicts: never rebase it, which would meet them again.`
+    : started
+      ? `Pendulum has started \`git rebase origin/${defaultBranch}\` in your checkout, and it stopped on conflicts: ${defaultBranch} changed files your sandbox cannot write, which Pendulum wrote for you. Resolve each conflict keeping both the default branch's change and this Objective's intent, \`git add\` it and run \`git rebase --continue\` until the rebase ends; never abort, skip or restart it, and never fetch or pull.`
+      : `Rebase it onto origin/${defaultBranch} (Pendulum has fetched it; never fetch or pull), resolve each conflict keeping both the default branch's change and this Objective's intent.`;
+  const here = `Your branch ${branch} fell behind ${defaultBranch} ${cause}, and \`git ${merge ? "merge" : "rebase"} origin/${defaultBranch}\` conflicts. ${how} A file this branch added whose name clashes with one ${defaultBranch} added (a numbered migration, say) may be renamed past it, with every reference to it fixed.`;
   return `${prompt.trimEnd()}\n\n---\n\n${here}${regenerate ? ` ${regenerateStep({ ...regenerate, defaultBranch })}` : ""} Run the validation commands, commit, and stop: Pendulum pushes the branch. Do not ask questions.`;
 }
 
@@ -162,10 +167,19 @@ export function regenerateStep({ command, paths = [], required = [], defaultBran
  * `correct(lost)` (#763): runs the one corrective pass (correctivePassPrompt) on the hunks the check judged surely lost or
  * under its floor (outbox.rebaseLost), and resolves whether it ran; its result is checked again, and still not kept Blocks,
  * naming it: as not restoring the hunks it was told of that the check judges so again, else as the pass that came before.
+ * Before each check, the files the branch adds that the default branch does not have are put back as the branch has them
+ * (#1182, outbox.mjs keepAdded), named on the progress comment when the branch goes out.
  */
 export async function sendBackGuard({ outbox, onto, defaultBranch, judge = null, progress = null, limited = null, issue = null, regenerate = null, correct = null }) {
   if (!onto) return "";
+  // #1182: files the branch adds and the default branch does not have go out as the branch has them (outbox.mjs keepAdded).
+  const keptAdded = new Set();
   const check = async () => {
+    const put = await Promise.resolve(outbox.keepAdded?.({ from: onto.from, onto: onto.base }) ?? []).catch((e) => {
+      log(`rebase check: the files the branch adds could not be put back: ${String(e?.message || e).slice(0, 160)}`);
+      return [];
+    });
+    put.forEach((p) => keptAdded.add(p));
     const left = await outbox.rebaseLeft({ from: onto.from, onto: onto.base, judge, regenerate: !!regenerate });
     const limit = limited?.() ?? null;
     if (limit) {
@@ -194,11 +208,13 @@ export async function sendBackGuard({ outbox, onto, defaultBranch, judge = null,
       if (left) left = same.length ? `${left}; the corrective pass Pendulum ran on ${which} did not restore ${them}` : `${left}; this is after the one corrective pass Pendulum ran on ${which}`;
     }
   }
-  // A change the branch undid that the head carries anyway: said on the progress comment when the branch goes out.
-  if (!left && outbox.rebaseNote) {
-    log(`rebase check: ${outbox.rebaseNote}`);
+  // A change the branch undid that the head carries anyway, and the added files put back: said on the progress comment
+  // when the branch goes out.
+  const note = [keptAdded.size ? `Pendulum put back ${[...keptAdded].sort().join(", ")}, which the branch adds and ${defaultBranch} does not have, as the branch has ${keptAdded.size > 1 ? "them" : "it"}` : "", outbox.rebaseNote].filter(Boolean).join("; ");
+  if (!left && note) {
+    log(`rebase check: ${note}`);
     try {
-      await progress?.(`rebase check: ${outbox.rebaseNote}`, { step: "rebase", note: outbox.rebaseNote });
+      await progress?.(`rebase check: ${note}`, { step: "rebase", note });
     } catch (e) {
       log(`rebase note: ${String(e?.message || e).slice(0, 120)}`);
     }
@@ -1219,11 +1235,13 @@ async function main() {
   let stoppedProofs = null;
   // A send-back's conflict where the default branch also changed a path the agent's sandbox cannot write (#928): its own
   // rebase could not write that, so Pendulum starts the rebase in the checkout, its conflicts left for the pass.
-  const startedRebase = rebaseConflict && protectedRebase({ changed: await outbox.defaultChanged(), protectedList, srt }).rebase.length > 0 ? await outbox.startRebase() : { started: false, warning: "" };
+  // #1182: a branch holding a merge commit is merged with the default branch, never rebased (outbox.mjs holdsMerge).
+  const merge = rebaseConflict && !!outbox.merging;
+  const startedRebase = rebaseConflict && protectedRebase({ changed: await outbox.defaultChanged(), protectedList, srt }).rebase.length > 0 ? await outbox.startRebase({ merge }) : { started: false, warning: "" };
   const { started } = startedRebase;
   if (startedRebase.warning) log(`warning: ${startedRebase.warning}`);
-  if (started) log(`${defaultBranch} changed paths the agent's sandbox cannot write: Pendulum started the rebase in the checkout, stopped on its conflicts for the pass`);
-  const conflictPrompt = conflictPassPrompt({ prompt, branch, defaultBranch, regenerate: rebaseRegenerate, started });
+  if (started) log(`${defaultBranch} changed paths the agent's sandbox cannot write: Pendulum started the ${merge ? "merge" : "rebase"} in the checkout, stopped on its conflicts for the pass`);
+  const conflictPrompt = conflictPassPrompt({ prompt, branch, defaultBranch, regenerate: rebaseRegenerate, started, merge });
   // A continued pause: its resumed session is told where it stands and the new hand-off folders; a fresh session on the
   // kept checkout gets the task card and what the checkout holds (lib/continue.mjs).
   const workPrompt = held ? heldRebaseNote(prompt, { defaultBranch, ...held }) : continued ? keptPrompt(prompt, { note: installNote }) : recovered ? `${prompt}\n\nThe interrupted work pass committed candidate source ${recovered.head} (tree ${recovered.tree}). This checkout has that clean commit. Continue from it. No command result carried over; run the required validation before delivery.` : prompt;

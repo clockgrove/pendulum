@@ -1923,6 +1923,78 @@ export const SCENARIOS = [
       return c.pass(`PR #${first.number}, reviewed first, merged first; PR #${second.number}, reviewed at ${t(readies[i2])}, waited its turn and merged after it`);
     },
   },
+  {
+    name: "adjacent-appends",
+    shared: true,
+    covers: ["plugin/scripts/lib/json-merge.mjs", "plugin/scripts/lib/sentences.mjs", "plugin/scripts/lib/outbox.mjs", "plugin/scripts/worker.mjs"],
+    issues: "#1182",
+    minutes: 120,
+    proves: "an Objective that adds a test file, an entry at the end of a JSON map and a section at the end of a doc merges with no Block after main appends its own entry and section at the same places: its send-back keeps both entries, both sections and the test file",
+    cost: "one small Objective and its rebase stage; the setup and direct PRs' CI and queue runs",
+    changes: "merges a setup PR writing data/<fn>-tiers.json and docs/<fn>.md, and a direct PR appending to both",
+    bases: ["digitSwapCount"],
+    steps: ["merge a setup PR writing data/<fn>-tiers.json (a JSON map, one entry) and docs/<fn>.md (a heading and a paragraph)", "file the Objective (the function, its test, an entry for that test last in the map, a section last in the doc)", "once its PR is open, merge a direct PR appending another entry to the map and another section to the doc (not exercised if the PR is already queued or merged, or merged first)", "wait for the Objective to end; assert merged, no Block, a send-back on its PR, both entries and both sections on main, and the test file", "sweep"],
+    objectives: ([fn]) => [{
+      fn,
+      title: `Add ${fn}(n), its tier entry and its doc section`,
+      body: objectiveBody({
+        goal: `Callers can use \`${fn}(n)\` from \`src/${fn}.mjs\`: how many adjacent pairs of an integer's decimal digits are in descending order. Its test is listed in \`data/${fn}-tiers.json\` and the function is described in \`docs/${fn}.md\`.`,
+        acceptance: [`\`src/${fn}.mjs\` exports \`${fn}(n)\`: \`${fn}(0)\` returns 0, \`${fn}(4321)\` returns 3, \`${fn}(1324)\` returns 1 and \`${fn}(-91)\` returns 1 (the sign is ignored); \`${fn}(1.5)\` throws a \`RangeError\`.`, `\`test/${fn}.test.mjs\` proves each of these cases under \`node:test\`.`, `\`data/${fn}-tiers.json\` gains the key \`"test/${fn}.test.mjs"\` with the value \`{ "tier": 0 }\`, as its last entry; every other entry stays, and the file stays JSON written with two-space indents.`, `\`docs/${fn}.md\` gains a section \`## ${fn}\` at its end, one sentence saying what the function returns.`, "No other file changes."],
+        sources: [`\`data/${fn}-tiers.json\` and \`docs/${fn}.md\``, "`src/math.mjs` and `test/math.test.mjs` (the patterns)"],
+      }),
+    }],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      const tiers = `data/${o.fn}-tiers.json`;
+      const doc = `docs/${o.fn}.md`;
+      const map = (extra = {}) => `${JSON.stringify({ "test/math.test.mjs": { tier: 0 }, ...extra }, null, 2)}\n`;
+      const intro = `# ${o.fn}\n\nThe digit functions this scenario adds, one section each.\n`;
+      const setup = await c.directPr({ branch: `scenario/appends-setup-${c.stamp}`, path: tiers, edit: () => map(), also: [{ path: doc, text: intro }], title: `${tiers} and ${doc} (adjacent-appends scenario)`, body: "The map and the doc the adjacent-appends scenario's Objective and its direct PR both append to (bench/drill.mjs --scenario adjacent-appends)." });
+      c.evidence.setup = setup.number;
+      await c.mergeQueued(setup);
+      const f = await c.file(o);
+      const n = f.number;
+      const over = async () => {
+        const v = await c.issue(n);
+        return v.state === "CLOSED" || v.labels.includes(BLOCKED) || v.labels.includes(QUESTION);
+      };
+      const found = await c.waitFor(`the PR of #${n}, or its end`, async () => (await c.prOf(n)) ?? ((await over()) ? { ended: true } : null), { every: 10_000 });
+      if (found.ended) return c.fail(`#${n} ended ${await c.ended(n)} with no PR`);
+      const pr = found;
+      const settled = async () => {
+        const facts = await c.mergeFacts(pr.number);
+        return facts.merged ? "merged" : facts.queued ? "in the merge queue" : null;
+      };
+      const early = await settled();
+      if (early) return c.notExercised(`PR #${pr.number} was already ${early} before main appended at the same places`);
+      // Main's own entry and section, appended where the Objective appends its own.
+      const mainTest = `test/${o.fn}-main.test.mjs`;
+      const d = await c.directPr({ branch: `scenario/appends-${c.stamp}`, path: tiers, edit: () => map({ [mainTest]: { tier: 1 } }), also: [{ path: doc, text: `${intro}\n## Main's section\n\nAppended on main while the Objective's PR was open.\n` }], title: `${tiers} and ${doc}: main's own entry and section (adjacent-appends scenario)`, body: "Appends to the map and the doc at the places the Objective's PR appends to (bench/drill.mjs --scenario adjacent-appends)." });
+      c.evidence.direct = d.number;
+      try {
+        await c.mergeQueued(d);
+      } catch (e) {
+        const late = e.stuck ? await settled() : null;
+        if (late) return c.notExercised(`direct PR #${d.number} will not merge (${e.stuck}): PR #${pr.number} was ${late} first`);
+        throw e;
+      }
+      const end = await c.ended(n);
+      const p = await c.pull(pr.number);
+      const blocks = await c.blockMarks(n);
+      const sendBacks = (await c.issueComments(pr.number)).filter((x) => x.body.startsWith(`<!-- pendulum:${n}:rebase:`)).length;
+      c.evidence.sendBacks = sendBacks;
+      if (end !== "closed" || !p.merged) return c.fail(`#${n} ended ${end}${p.merged ? "" : `, PR #${pr.number} not merged`}${blocks ? `; ${blocks} Blocked notice(s)` : ""}`);
+      if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${n}`);
+      if (!sendBacks) return c.notExercised(`PR #${pr.number} merged with no send-back (it never conflicted with main)`);
+      const keys = Object.keys(JSON.parse(await c.raw(tiers)));
+      const headings = (await c.raw(doc)).split("\n").filter((l) => l.startsWith("## "));
+      c.evidence.main = { keys, headings };
+      const missing = [...[`test/${o.fn}.test.mjs`, mainTest].filter((k) => !keys.includes(k)), ...[`## ${o.fn}`, "## Main's section"].filter((h) => !headings.includes(h))];
+      if (missing.length) return c.fail(`main lacks ${missing.join(", ")} after PR #${pr.number} merged: a side of the append was lost`);
+      if ((await c.raw(`test/${o.fn}.test.mjs`).catch(() => null)) === null) return c.fail(`test/${o.fn}.test.mjs is not on main after PR #${pr.number} merged`);
+      return c.pass(`PR #${pr.number} sent back ${sendBacks} time(s) and merged with both entries, both sections and its test file, no Block`);
+    },
+  },
 ];
 
 /**
