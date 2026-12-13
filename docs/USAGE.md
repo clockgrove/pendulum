@@ -48,7 +48,7 @@ An Objective is a feature or an epic, delivered as one or more PRs. A quick fix 
 - No new dependencies.
 ```
 
-Ready Objectives start in priority order (`P0` to `P2`, then lowest issue number), up to `max_concurrent` at once. One started with `gh workflow run pendulum.yml -f issue=<number>` runs even past that limit. An Objective too large for one session is delivered as sequential PRs, one open at a time, up to `max_parts` (6 by default).
+Ready Objectives start by priority (`P0` to `P2`, then lowest issue number), up to `max_concurrent`. One started with `gh workflow run pendulum.yml -f issue=<number>` runs even past that limit. An Objective too large for one session is delivered as sequential PRs, one open at a time, up to `max_parts` (6 by default).
 
 ### Split Objectives and the plan ledger
 
@@ -64,7 +64,7 @@ The plan comment ends with the plan ledger: each checklist item with an id, the 
 
 ## Choose the harness and models
 
-The workflow's settings below are the repository's defaults; doctor lists them. A label overrides one for that Objective alone.
+The workflow's settings below are the repository's defaults, which doctor lists; a label overrides one for its Objective alone.
 
 | Label | Overrides |
 | --- | --- |
@@ -74,7 +74,7 @@ The workflow's settings below are the repository's defaults; doctor lists them. 
 | `pendulum:reviewer-model:<id>` | `PENDULUM_REVIEWER_MODEL`: the reviewer, on the work harness unless one is named. |
 | `pendulum:reviewer-harness:<name>` | `PENDULUM_REVIEWER_HARNESS`: the reviewer, on that harness's models. Default: Codex on a ChatGPT login (never an API key), else the work's. |
 
-- **Apply them when you file,** beside `pendulum:draft`. Create a missing label with `gh label create <name>` first.
+- **Apply them when you file,** beside `pendulum:draft`, creating a missing one with `gh label create <name>`.
 - **Who applied a label counts.** Pendulum acts on a label only when its last applier can push or is a maintainer the workflow names (anyone with triage access can apply labels); otherwise the Objective Blocks before any spend. The same rule covers removing Draft and applying `pendulum:restart`; bots and Apps can do neither.
 - **A choice it cannot run Blocks before any spend:** two labels of one kind, an unknown harness, or a model the harness cannot run. Claude Code takes any id; a sub-agent model it refuses Blocks when that sub-agent starts. Codex runs only models priced in `plugin/scripts/lib/codex-prices.json`, because `max_usd` needs a price. Copilot's catalog cannot be read before a run, so only the id's form is checked.
 - **GitHub caps a label at 50 characters,** leaving 35 for an id after `pendulum:model:` and 26 after the sub-agent and reviewer prefixes. Drop the date suffix, or make the model the repository default.
@@ -90,7 +90,7 @@ Label an Objective `pendulum:foundation` when later work builds on what it adds:
 
 - **It checks** each shared contract the diff changes against its callers: every value it produces is handled, every caller matches it, and a shared fixture keeps tests off the real home directory.
 - **One review:** its findings join the usual pass's comment-only review, and one answer pass answers them all.
-- **It runs beside the usual pass**, locally and on a runner: the review takes as long as the slower.
+- **It runs beside the usual pass:** the review takes as long as the slower.
 - **It costs one more reviewer call,** within `max_usd`. Without budget or time left, the stage Blocks before it. A failed call is retried once, then Blocks.
 - **It is trusted like the harness labels** and is not an edit. Added after a review, it runs alone at the next review stage (re-apply `pendulum:review` to start one now). A PR already waiting to merge merges on its earlier review.
 
@@ -109,7 +109,7 @@ Sandboxes reach GitHub, the npm and Yarn registries, and the repository's `allow
 
 Tag each Objective with its arm, such as `pendulum:experiment:sonnet` and `pendulum:experiment:opus`. `pendulum report --compare sonnet,opus` shows the arms side by side ([REPORT.md](REPORT.md#compare-two-arms)).
 
-- **The label only tags.** Set the arm's model or setting yourself. The label is never an edit.
+- **The label only tags** and is never an edit; set the arm's model or setting yourself.
 - **Who applied it counts,** as for a model label; the report lists untrusted ones outside the arm.
 - **A name** is letters, digits, `.`, `_` and `-`, up to 30 characters. An Objective with both arms' labels is in neither.
 - **Any two labels** compare too: `pendulum report --compare-label wave-6 --compare-label wave-7`.
@@ -125,7 +125,7 @@ While a stage runs, its progress comment is edited in place. [Issue #52](https:/
 - **Run details** (collapsed): models, session, the reviewer's re-check verdicts, the unknown-cost runs, and the **Full log**.
 - **Times** are in the Objective's zone ([INSTALL.md](INSTALL.md#time-zone)).
 
-Silence alone kills no harness. Every 30 minutes Pendulum checks each running harness; one silent for that window is killed as hung, and retried once, only when:
+Every 30 minutes Pendulum checks each running harness; one silent for that window is killed as hung, and retried once, only when:
 
 - **a command is open** and no process the harness started used CPU or I/O. A long silent build runs on until the wall clock. Work outside its processes (Docker containers, a remote build) counts as no progress.
 - **no command is open** on Claude Code or Copilot, whose model output streams as it arrives. Codex ends a stalled stream itself, so its silence decides nothing.
@@ -134,7 +134,7 @@ The state labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, 
 
 ## An Objective's lifecycle
 
-`pendulum:objective` identifies the issue throughout. `pendulum:draft` controls whether it can run. Where a skill is named, ask your agent in plain words and confirm its proposed change.
+Where a skill is named, ask your agent in plain words and confirm its proposed change.
 
 - **Draft.** File with both labels, even to start at once. While Draft is on, no route runs it. "Let's keep working on Pendulum Objective #12" loads the draft to refine.
 - **Start.** Remove `pendulum:draft`, keeping `pendulum:objective`; applying `pendulum:objective` without Draft also starts it. The dispatcher starts it at its next tick with capacity. "Start Pendulum Objective #12" checks readiness, then removes Draft on your yes.
@@ -187,6 +187,7 @@ Code lands with no human read. The gate is your CI's checks on the reviewed head
 - **The reviewer runs beside the first CI run;** the answer pass starts when the review is posted. A red found by then is the answer pass's; a later one gets a fix pass.
 - **A red merge-queue run caused by the PR** gets a fix pass before any Block, and more while each makes progress. So your CI can run the full suite only in the queue. Without a decider, a queue failure that is neither GitHub's side nor the default branch's gets the fix pass too.
 - **A flaky or unreadable queue red** is enqueued again once. The same failure after its fix pass Blocks, naming the job and its first failing line.
+- **Hold a ready PR** with `pendulum:hold` on the Objective or its PR: it stays out of the merge queue (a queued one comes out) while other passes go on; the progress comment says `held for maintainer` and who. Removal enqueues it next pass. A PR you dequeue by hand stays out until re-enqueued or a new head is pushed.
 
 ### Review policy
 
@@ -201,7 +202,7 @@ Code lands with no human read. The gate is your CI's checks on the reviewed head
 
 ## The finish card
 
-When a run ends, Pendulum posts one text-only summary comment on the issue:
+When a run ends, Pendulum posts one text-only summary on the issue:
 
 - **Headline:** how it ended (✅ merged, ⛔ Blocked, ❓ Question, ⏹️ closed without merging), how long it worked and waited, and its cost. The next lines give the PRs, what the dollars are, runs of unknown cost, and time waited per cause (another issue, a usage limit, an outage, you).
 - **A Blocked card** adds what to do; **a Question card** adds the question and how to answer.
@@ -216,7 +217,7 @@ On Actions and the cloud sandbox, the merged PR's body gets the card's headline;
 
 - **Clock:** from the first activation (usually the removal of `pendulum:draft`) to the merge, Block, Question or close.
 - **Waits:** from a Blocked or Question notice to the next stage; a stage paused on a usage limit or outage, to the next stage; and another issue's blocked-by relation before the first stage, to its close or removal. No time counts in two waits; a gap with no record is never a wait.
-- **Stage time:** Run details splits each work stage's harness time into model, tool, sub-agent wait, idle and other time, with the three slowest commands ([REPORT.md](REPORT.md#where-a-stages-time-went)).
+- **Stage time:** Run details splits each work stage's harness time by kind, with the three slowest commands ([REPORT.md](REPORT.md#where-a-stages-time-went)).
 - **Stage names:** "Plan + build" ("Build" with no plan), "Part 2", "Rebase", "Work" or "Review", numbered when repeated. Past 20 rows, like stages in a row fold into one ("Review ×3").
 - **Dollars:** each stage's spend line, else its own run's usage artifact (`pendulum-usage-<issue>`, `-review`), never a fork's. A stage with neither is unknown. Rows round to cents that add up to the total. CI minutes are not included.
 - **Where the money went:** shown for a split Objective, any overhead, or any answer or fix pass. One table is what the issue asked for (work, review, answering, fixing CI, AI judge calls); the other is overhead Pendulum caused (rebases after other merges, catch-up passes, reruns after a Block, review stages that only judged answers).
@@ -269,7 +270,7 @@ To build on a protected change, land it yourself first.
 
 ## Commands
 
-Pendulum's skills ([Agent Skills](https://agentskills.io), under [`plugin/skills/`](../plugin/skills/)) load the same way in Claude Code, Codex and GitHub Copilot CLI. Ask in plain words, or use the command if your session picks the wrong skill. Claude Code names each `/pendulum:<skill>`; Codex and Copilot list them among their skills.
+Pendulum's skills ([Agent Skills](https://agentskills.io)) load the same way in Claude Code, Codex and GitHub Copilot CLI. Ask in plain words, or use the command if your session picks the wrong skill. Claude Code names each `/pendulum:<skill>`; Codex and Copilot list them among their skills.
 
 | Say | Command | What it does |
 | --- | --- | --- |
@@ -289,8 +290,8 @@ Pendulum's skills ([Agent Skills](https://agentskills.io), under [`plugin/skills
 
 The worker follows [`pendulum-objective-plan`](../plugin/skills/pendulum-objective-plan/SKILL.md), [`pendulum-implement-split`](../plugin/skills/pendulum-implement-split/SKILL.md), [`pendulum-prove-acceptance`](../plugin/skills/pendulum-prove-acceptance/SKILL.md) and [`pendulum-deliver-pr`](../plugin/skills/pendulum-deliver-pr/SKILL.md), in that order. The reviewer follows [`pendulum-review-pr`](../plugin/skills/pendulum-review-pr/SKILL.md).
 
-Install Pendulum as a plugin ([Quick start](../README.md#quick-start)). Skill-only installers such as `npx skills add` and `gh skill install` copy the skills but not the plugin's scripts, so no skill using them works.
+Install Pendulum as a plugin ([Quick start](../README.md#quick-start)): skill-only installers (`npx skills add`, `gh skill install`) copy the skills without their scripts.
 
-`/pendulum:pendulum-run --here` and `/pendulum:pendulum-review-here` run inside your own session, unsandboxed, as you. Pendulum's spending caps do not limit them.
+`/pendulum:pendulum-run --here` and `/pendulum:pendulum-review-here` run in your own session, unsandboxed, as you, outside Pendulum's spending caps.
 
-On the command line: `gh workflow run pendulum.yml -f issue=<number>` starts one Objective now. Local mode has `pendulum serve`, `pendulum run <issue>` and `pendulum review <pr>`. `pendulum wait` waits for the queue's next event on any route ([LOCAL.md](LOCAL.md#run-it)).
+On the command line, local mode has `pendulum serve`, `pendulum run <issue>` and `pendulum review <pr>`. `pendulum wait` waits for the queue's next event on any route ([LOCAL.md](LOCAL.md#run-it)).

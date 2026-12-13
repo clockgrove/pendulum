@@ -776,6 +776,12 @@ export const pushRefusal = ({ branch, out = [], code = 1, where = "the job log" 
 /** The PR label the App applies after validation is green; `pull_request(labeled)` on it fires the review job. */
 export const REVIEW_LABEL = "pendulum:review";
 
+/**
+ * The label a maintainer applies to an Objective's issue or PR to hold its ready PR out of the merge queue (#1194): while
+ * it is on, no pass enqueues or merges the PR and one in the queue is taken out; everything else goes on.
+ */
+export const HOLD_LABEL = "pendulum:hold";
+
 // ----------------------------------------------------------------- dispatch
 
 const PRIORITY = { P0: 0, P1: 1, P2: 2 };
@@ -2536,6 +2542,12 @@ export const HUNG_CODE = "checks_hung";
  * opened while it waited (#885): the answer pass's, so no drop and no person's hold (queueRetry).
  */
 export const THREADS_CODE = "review_threads";
+/** The code Pendulum gives a queue entry it took out because the Objective was edited since its plan: no drop, no hold. */
+export const EDIT_CODE = "objective_edited";
+/** The code Pendulum gives a queue entry it took out for HOLD_LABEL: no drop, and the label, not a removal, holds it. */
+export const HOLD_CODE = "maintainer_hold";
+/** The codes of Pendulum's own removals that are neither a drop nor a person's hold (queueRetry). */
+const NO_DROP_CODES = new Set([THREADS_CODE, EDIT_CODE, HOLD_CODE]);
 /** The merge queue's check timeout setup writes (github.mjs ensureRuleset), assumed when the ruleset is unread. */
 export const SETUP_QUEUE_TIMEOUT_MIN = 60;
 /** The shortest fallback bound for a running required check on a queue commit, whatever the queue's own timeout. */
@@ -2781,12 +2793,17 @@ export const CONFLICT_CODE = "merge_conflict";
  *   HUNG_CODE removal marked `cleared` (its hung step's job then concluded green in time: hungOutcome "green") is no
  *   drop: it counts as `cleared`, never toward QUEUE_TRIES or as a hold. Only the first QUEUE_CLEARED_MAX of those
  *   since `since` are cleared; any later one counts as a drop, so a step that is slow on every try still Blocks. One
- *   with THREADS_CODE (review threads its answer pass takes opened while it waited, #885) is left out: no drop, no hold;
+ *   with THREADS_CODE (review threads its answer pass takes opened while it waited, #885), EDIT_CODE or HOLD_CODE is
+ *   left out: no drop, no hold;
  * - the queue itself for a red run the review stage read as GitHub's side (`outage`: session.mjs marks it from its
  *   record of that drop) counts toward no try the same way, the first QUEUE_OUTAGE_MAX of them (`outages`, their count,
  *   apart from `cleared`): an outage waits, a flake counts;
- * - a person's account (`person`: only writers can dequeue): a hold. When the newest removal is a hold, Pendulum leaves
- *   the PR out (`{hold}`) until a person enqueues it again or a new review, head, re-entry or Block moves `since`;
+ * - a person's account (`person`: only writers can dequeue): a hold. When the newest removal since `holdSince` (the
+ *   head's commit, the last re-entry or Block: never the review, so a review stage that runs again does not end it;
+ *   `since` when not given) is a hold, Pendulum leaves the PR out (`{hold: {at, code, by}}`, `by` who removed it) until
+ *   a person enqueues it again or a new head, re-entry or Block moves `holdSince` (#1194). Under a person's login (a local
+ *   loop's token, `self` that person) a removal is Pendulum's own only when its record names it (`code`, session.mjs
+ *   requeueRecords, written before each removal Pendulum makes); one with none is that person's by hand;
  * - the queue itself (`github-merge-queue`) or any other bot: a drop, with GitHub's reason code, except a removal for a
  *   conflict (CONFLICT_CODE): the PR conflicts with the default branch or with a PR ahead of it in the queue, which a
  *   sibling's merge resolves into the send-back's rebase (staleDecision), so it counts toward no Block here. When the
@@ -2798,21 +2815,27 @@ export const CONFLICT_CODE = "merge_conflict";
  * answer has `cleared`, their count, when there are any. Codes are
  * GitHub's (`checks_timed_out`, `failed_checks`, ...); anything else reads `unknown`.
  */
-export function queueRetry(removals, { since, self = null }) {
-  const from = Date.parse(since);
+export function queueRetry(removals, { since, holdSince = since, self = null }) {
   const me = botless(self);
   let clears = 0;
   let outages = 0;
-  const after = (removals || [])
-    .filter((r) => r && r.reason !== "merged" && Date.parse(r.at) > (Number.isFinite(from) ? from : -Infinity))
-    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+  const past = (t) => {
+    const from = Date.parse(t);
+    return (r) => Date.parse(r.at) > (Number.isFinite(from) ? from : -Infinity);
+  };
+  // Pendulum's own removal: this pass's, its App's, or under a person's login one its record names.
+  const own = (r) => r.self === true || (!!me && botless(r.actor) === me && (r.person !== true || typeof r.code === "string"));
+  const all = (removals || []).filter((r) => r && r.reason !== "merged").sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  const latest = all.filter(past(holdSince)).at(-1);
+  const after = all
+    .filter(past(since))
     .map((r) => {
       const who = botless(r.actor);
       // Pendulum's own removal names why: this pass's (`self`), or one read back from Pendulum's requeue record (`code`).
-      if (r.self === true || (me && who === me)) {
+      if (own(r)) {
         const code = r.code ? queueCode(r.code) : STALL_CODE;
-        // Taken out for review threads its answer pass takes (#885): neither a drop nor a hold.
-        if (code === THREADS_CODE) return null;
+        // Taken out for review threads its answer pass takes (#885), an edit or a maintainer's hold label: neither a drop nor a hold.
+        if (NO_DROP_CODES.has(code)) return null;
         const cleared = r.cleared === true && code === HUNG_CODE && clears++ < QUEUE_CLEARED_MAX;
         return { at: r.at, code, drop: !cleared, pendulum: true, ...(cleared ? { cleared } : {}) };
       }
@@ -2822,9 +2845,10 @@ export function queueRetry(removals, { since, self = null }) {
       return drop && code === CONFLICT_CODE ? { at: r.at, code, drop: false, conflict: true } : { at: r.at, code, drop };
     })
     .filter(Boolean);
+  // A person took it out by hand, and nothing put it back and took it out again since.
+  if (latest && !own(latest) && latest.person === true && botless(latest.actor) !== QUEUE_BOT) return { hold: { at: latest.at, code: queueCode(latest.reason), by: latest.actor ?? null }, drops: after.filter((r) => r.drop).length };
   const newest = after.at(-1);
   if (newest?.conflict) return { conflict: { at: newest.at }, drops: after.filter((r) => r.drop).length };
-  if (newest && !newest.drop && !newest.cleared) return { hold: { at: newest.at, code: newest.code }, drops: after.filter((r) => r.drop).length };
   const drops = after.filter((r) => r.drop);
   const tried = after.filter((r) => r.drop || r.cleared);
   const n = tried.at(-1);

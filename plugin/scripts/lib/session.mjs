@@ -112,7 +112,7 @@ import { GOALS } from "./drift.mjs";
 import { exactJudge, redNames, sameRed, signed } from "./fix-progress.mjs";
 import { baseCheckRecord, baseWaitFor, baseWaitRecord } from "./base-wait.mjs";
 import { BASE_PROBE_MS, allOnBase, baseFailureReason, baseWaitOf, commandNames, commandWindow, commandsDetail, evidenceText, lastGreenHead, leadJobs, redDetail, sameKeptOut, undecidedOnBase } from "./reds.mjs";
-import { HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, parseOnto, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ledgerCut, ledgerOfComment, planAskedMarker, planDecidedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText } from "./logic.mjs";
+import { EDIT_CODE, HOLD_CODE, HOLD_LABEL, HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, parseOnto, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ledgerCut, ledgerOfComment, planAskedMarker, planDecidedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText } from "./logic.mjs";
 
 export const TASK_CARD_TEMPLATE = (pluginRoot) => join(pluginRoot, "templates", "task-card.md");
 
@@ -4281,6 +4281,17 @@ const requeueRecord = (issue, last, hung) => `${REQUEUE_RECORD(issue)}${JSON.str
 /** The comment body for that notice: the record line, then requeueLine. */
 export const requeueBody = (issue, prNumber, last, tryNo, hung = null) => `${requeueRecord(issue, last, hung)}\n${requeueLine(prNumber, last, tryNo, hung)}`;
 
+/**
+ * Pendulum takes the PR out of the merge queue, its record first (#1194), as steps (steps.mjs) of mergeSteps: `{write:
+ * "removal-record", key, body}` (the requeue record of `removal`, `{at, code}`, with `hung`, then `line`), then `{write:
+ * "dequeue", node}`. Under a person's login (a local loop) only that record tells this removal from that person's own
+ * by hand (logic.mjs queueRetry), so a record that is not written leaves the PR in: either refusal is thrown.
+ */
+export function* takeOutSteps({ issue, node, removal, hung = null, line }) {
+  yield { write: "removal-record", key: `${removal.code}-${Date.parse(removal.at)}`, body: `${requeueRecord(issue, removal, hung)}\nPendulum: ${line}` };
+  yield { write: "dequeue", node };
+}
+
 /** The marker of the issue's one comment for a hung removal whose count waits on its step (requeueWaitBody). */
 export const requeueWaitMarker = (issue) => marker(issue, "requeue", "wait");
 
@@ -5548,10 +5559,9 @@ export function* findingsExitSteps(decision, { issue, prNumber, open = [], unjud
  * A PR waiting in the merge queue with a review thread the answer pass takes (logic.mjs answerPassThread, #885: an
  * App's review that came after Pendulum's, which ticks the dispatcher) leaves the queue, so the merge pass sends that
  * thread to its answer round (conversationSteps) before any merge. As steps (steps.mjs) of mergeSteps: `{read:
- * "threads", thirdParty}`; then, for such a thread, `{write: "threads-record", key, body}` (the requeue record, under its
- * own key, so a later pass reads this removal as THREADS_CODE: no drop and no hold, logic.mjs queueRetry) and `{write:
- * "dequeue", node}`. Returns when it took the PR out (an ISO time), or null: no such thread, the threads unreadable, or
- * the dequeue refused (the PR stays in, and the next tick reads again).
+ * "threads", thirdParty}`; then, for such a thread, takeOutSteps with THREADS_CODE (so a later pass reads this removal
+ * as no drop and no hold, logic.mjs queueRetry). Returns when it took the PR out (an ISO time), or null: no such
+ * thread, the threads unreadable, or its record or the dequeue refused (the PR stays in, and the next tick reads again).
  */
 export function* queuedThreadSteps({ issue, prNumber, node, thirdParty = [] }) {
   let read;
@@ -5566,12 +5576,7 @@ export function* queuedThreadSteps({ issue, prNumber, node, thirdParty = [] }) {
   const at = new Date().toISOString();
   const named = listed(back.map((t) => `${t.author} on ${placeOf(t)}`));
   try {
-    yield { write: "threads-record", key: `threads-${Date.parse(at)}`, body: `${requeueRecord(issue, { at, code: THREADS_CODE })}\nPendulum: Pendulum took PR #${Number(prNumber)} out of the merge queue (${THREADS_CODE}) at ${whenText(Date.parse(at))}: ${back.length} review thread(s) opened while it waited, for its answer pass before the merge: ${named}.` };
-  } catch (e) {
-    log(`#${issue}: the record of PR #${prNumber}'s removal for review threads was not written (${errCode(e)})`);
-  }
-  try {
-    yield { write: "dequeue", node };
+    yield* takeOutSteps({ issue, node, removal: { at, code: THREADS_CODE }, line: `Pendulum took PR #${Number(prNumber)} out of the merge queue (${THREADS_CODE}) at ${whenText(Date.parse(at))}: ${back.length} review thread(s) opened while it waited, for its answer pass before the merge: ${named}.` });
   } catch (e) {
     log(`#${issue}: PR #${prNumber} has review thread(s) for the answer pass (${named}) but could not be taken out of the merge queue (${errCode(e)}); next tick`);
     return null;
@@ -5721,8 +5726,45 @@ export function* conversationSteps(ctx, report) {
   }
   if (!waits.length) return null;
   report.reason = `the merge waits for ${waits.length} review thread(s) a person started: ${listed(waits.map((t) => `${t.author} on ${placeOf(t)}${t.judged ? " (Pendulum's answer judged settled)" : ""}`))}. Only a person resolves such a thread; the PR merges on the next pass once each is resolved`;
-  yield* personWaitSteps(issue, waits, `#${issue}: PR #${prNumber}: ${report.reason}`, report.reason);
+  yield* personWaitSteps(issue, personWaitKey(issue, waits), `#${issue}: PR #${prNumber}: ${report.reason}`, report.reason);
   return "person-threads";
+}
+
+/**
+ * Whether a maintainer holds the PR with HOLD_LABEL (#1194), on the PR (`pr`'s labels) or the Objective's issue
+ * (`issueNow`'s): `{on, by, at}`, `on` where it is ("PR #n" or "#issue") and `by` who last applied it and when (`at`), from
+ * that one's timeline (`{read: "pr-timeline"}`, or the issue's `events`; both null when unread), else null.
+ */
+function* holdLabelSteps({ issue, prNumber, pr, issueNow, events }) {
+  const has = (x) => (x?.labels || []).some((l) => (typeof l === "string" ? l : l?.name) === HOLD_LABEL);
+  const onPr = has(pr);
+  if (!onPr && !has(issueNow)) return null;
+  let timeline = events;
+  if (onPr) {
+    try {
+      timeline = yield { read: "pr-timeline" };
+    } catch {
+      timeline = null;
+    }
+  }
+  const applied = (timeline || []).filter((e) => e?.event === "labeled" && e.label?.name === HOLD_LABEL).at(-1);
+  return { on: onPr ? `PR #${Number(prNumber)}` : `#${Number(issue)}`, by: applied?.actor?.login ?? null, at: applied?.created_at ?? null };
+}
+
+/**
+ * The merge pass's answer "held" (#1194), said once on the issue as "held for maintainer" (personWaitSteps) and as
+ * `report.reason`: `label` a hold by HOLD_LABEL (holdLabelSteps), else `removal` a person's removal from the queue by
+ * hand (logic.mjs queueRetry `hold`: `{at, code, by}`).
+ */
+function* heldSteps({ issue, prNumber, report, label = null, removal = null }) {
+  const at = (t) => (Number.isFinite(Date.parse(t)) ? ` at ${whenText(Date.parse(t))}` : "");
+  const pr = `PR #${Number(prNumber)}`;
+  report.reason = label
+    ? `held for maintainer: ${label.by ?? "a maintainer"} applied \`${HOLD_LABEL}\` to ${label.on}${at(label.at)}; ${pr} is not enqueued until it comes off`
+    : `held for maintainer: ${removal.by ?? "a person"} took ${pr} out of the merge queue by hand${at(removal.at)} (${removal.code}); it stays out until a person enqueues it again or a new head is pushed`;
+  const runId = label ? `hold-${label.on === pr ? "pr" : "issue"}-${Date.parse(label.at) || 0}` : `dequeued-${Date.parse(removal.at) || 0}`;
+  yield* personWaitSteps(issue, mergeWaitKey(issue, runId), `#${issue}: ${report.reason}`, report.reason);
+  return "held";
 }
 
 /** The review label off (a failure to take it off is no matter) and back on: the review stage runs again. */
@@ -5735,21 +5777,20 @@ function* relabelSteps() {
   yield { write: "label" };
 }
 
+/** The progress run id and marker that say a merge pass's wait for a person, `runId` naming what it waits on (personWaitSteps). */
+const mergeWaitKey = (issue, runId) => ({ runId, key: marker(issue, "progress", `merge:${runId}`) });
+
 /** The progress run id and marker that say the merge pass's wait for the person-started threads `waits` (personWaitSteps). */
-export function personWaitKey(issue, waits) {
-  const runId = `threads-${waits.map((t) => t.rootId).sort().join("-")}`.slice(0, 120);
-  return { runId, key: marker(issue, "progress", `merge:${runId}`) };
-}
+export const personWaitKey = (issue, waits) => mergeWaitKey(issue, `threads-${waits.map((t) => t.rootId).sort().join("-")}`.slice(0, 120));
 
 /**
- * The merge pass's wait for the threads a person started (conversationSteps, #752), said once per set of threads:
- * `logLine` in the log and `line` on a progress comment of the merge pass's own on the issue (stage `merge`), keyed by
- * those threads (personWaitKey), so a dispatcher tick or a poll that finds the same wait says nothing. Steps: `{read:
- * "comments"}` (the issue's), then `{write: "progress", runId, line}`. A read or write that fails says the wait in the
- * log; the wait holds either way.
+ * The merge pass's wait for a person, said once per wait (`{runId, key}`, mergeWaitKey): the threads a person started
+ * (conversationSteps, #752, personWaitKey) or a maintainer's hold (heldSteps, #1194). `logLine` in the log and `line` on
+ * a progress comment of the merge pass's own on the issue (stage `merge`) under that key, so a dispatcher tick or a poll
+ * that finds the same wait says nothing. Steps: `{read: "comments"}` (the issue's), then `{write: "progress", runId,
+ * line}`. A read or write that fails says the wait in the log; the wait holds either way.
  */
-function* personWaitSteps(issue, waits, logLine, line) {
-  const { runId, key } = personWaitKey(issue, waits);
+function* personWaitSteps(issue, { runId, key }, logLine, line) {
   const ours = (c) => (selfLogin() ? isSelf(c) : trustedAuthor(c)) && String(c.body ?? "").startsWith(key);
   try {
     if ((yield { read: "comments" }).some(ours)) return;
@@ -5874,7 +5915,9 @@ export const mergeStepWrites = (s) => ("write" in s && s.write !== "overlap") ||
  * latest activation) or Block: logic.mjs queueSince and queueRetry; the caller Blocks with mergeBlockReason),
  * "queue-red" (the queue's newest drop is a red run on its commit, QUEUE_RED_CODE, that no review stage has read: its
  * record goes on the issue and the review label back on, and the review stage decides it, queueRedOf) or
- * "held" (a person took it out of the queue: it stays out until they enqueue it again, or it is reviewed again, gets a new head or re-enters),
+ * "held" (#1194: a maintainer holds it with HOLD_LABEL on the PR or the issue, which takes a queued PR out and enqueues
+ * or merges nothing until it comes off; or a person took it out of the queue by hand, and it stays out until they
+ * enqueue it again or it gets a new head or re-enters; said on the issue as "held for maintainer", `report.reason`),
  * or "stopped" (its Objective is stopped or waits for its restart, read first, from `issueData` when the caller has it: nothing merges; the stop's
  * tidy takes the PR out of the queue; an issue that cannot be read is "pending"). In the
  * queue, an entry whose merge_group commit started no check run within `stall.queueMs`, or whose required check started
@@ -5913,6 +5956,8 @@ export async function mergeReadyOne(repo, ctx, opts) {
         return getIssue(repo, issue, opts);
       case "timeline":
         return listTimeline(repo, issue, opts);
+      case "pr-timeline":
+        return listTimeline(repo, prNumber, opts);
       case "draft-hold":
         return readDraftActivationHold(repo, issue, objectiveLabel, opts, s.events);
       case "recorded":
@@ -6011,7 +6056,7 @@ export async function mergeReadyOne(repo, ctx, opts) {
         return getPrSettled(repo, prNumber, opts);
       case "requeue-notice":
         return upsertComment(repo, issue, marker(issue, "requeue", String(s.tryNo)), s.body, opts);
-      case "threads-record":
+      case "removal-record":
         return upsertComment(repo, issue, marker(issue, "requeue", s.key), s.body, opts);
       default:
         throw new Error(`no such merge step: ${JSON.stringify(s)}`);
@@ -6032,7 +6077,8 @@ export async function mergeReadyOne(repo, ctx, opts) {
  * mergeReadyOne's reads and writes as steps (steps.mjs), its whole decision, with mergeReadyOne's options but those of
  * its reads (`actionsToken`, `cache`, `editCheck`, `commentCheck`). Each step is a read (`{read}`), a write (`{write}`)
  * or a wait (`{wait: ms}`, before a read again), named for the call it makes: "pr" (getPr), "issue" (unless `issueData`),
- * "timeline" (unless `issueEvents`), "draft-hold" (stop.mjs readDraftActivationHold, with `events`), "recorded"
+ * "timeline" (unless `issueEvents`), "pr-timeline" (the PR's, when it carries HOLD_LABEL), "draft-hold" (stop.mjs
+ * readDraftActivationHold, with `events`), "removal-record" (takeOutSteps' record before each dequeue), "recorded"
  * (recordedMergeable), "in-queue" (inMergeQueue), "queue-checks" (requiredCheckSpecs), "queue-timeout"
  * (queueTimeoutMin, unless `queueTimeout`), "entry" (queueEntryState, `gate` and `hungMs`), "edit" (objective-trust.mjs
  * editedSincePlan: "same", "changed" or "unjudged"), "dequeue" (`node`), "unlabel" and "label" (the review label), "reviews",
@@ -6110,6 +6156,19 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
     }
   }
   if (queued) {
+    // A maintainer's hold label (#1194): taken out, its record first, so the queue never merges it while the label is on.
+    const label = yield* holdLabelSteps({ issue, prNumber, pr, issueNow, events });
+    if (label) {
+      const at = new Date().toISOString();
+      try {
+        yield* takeOutSteps({ issue, node: pr.node_id, removal: { at, code: HOLD_CODE }, line: `Pendulum took PR #${Number(prNumber)} out of the merge queue (${HOLD_CODE}) at ${whenText(Date.parse(at))}: \`${HOLD_LABEL}\` is on ${label.on}.` });
+      } catch (e) {
+        log(`#${issue}: PR #${prNumber} is held by \`${HOLD_LABEL}\` but could not be taken out of the merge queue (${errCode(e)}); next tick`);
+        report.watch = true;
+        return "in-queue";
+      }
+      return yield* heldSteps({ issue, prNumber, report, label });
+    }
     // The checks the queue itself waits on (the ruleset's) and their integration, as the queue watch reads them.
     let specs;
     try {
@@ -6134,8 +6193,9 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
       // caller Blocks, or the review stage judges the edit). A dequeue GitHub refuses is logged.
       const text = yield { read: "edit" };
       if (text !== "same") {
+        const at = new Date().toISOString();
         try {
-          yield { write: "dequeue", node: pr.node_id };
+          yield* takeOutSteps({ issue, node: pr.node_id, removal: { at, code: EDIT_CODE }, line: `Pendulum took PR #${Number(prNumber)} out of the merge queue (${EDIT_CODE}) at ${whenText(Date.parse(at))}: the Objective changed since its plan.` });
         } catch (e) {
           log(`#${issue}: PR #${prNumber} could not be taken out of the merge queue (${errCode(e)})`);
         }
@@ -6152,21 +6212,24 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
       // progress (#2683, logic.mjs queueHangs): out and back in once, as a drop (which restarts CI); the second
       // time it Blocks, rather than waiting out the ruleset's check timeout.
       const what = st.hung ? `has ${hungChecks(st.hung)}, with no progress` : `started no check run in ${Math.round(stall.queueMs / 60_000)} min`;
+      let took = st.hung || null;
+      // A stalled step of a job read gets the queue's own deadline for its commit (none with the timeout unread), so a
+      // later pass can tell whether it then finished green in time (clearSlowHangs).
+      if (took?.some((h) => h.job)) {
+        const by = queueDeadline(st.headAt ?? st.enqueuedAt, timeout);
+        took = took.map((h) => ({ ...h, head: st.head, by }));
+      }
+      const at = new Date().toISOString();
+      const code = took ? HUNG_CODE : STALL_CODE;
       try {
-        yield { write: "dequeue", node: pr.node_id };
+        yield* takeOutSteps({ issue, node: pr.node_id, removal: { at, code }, hung: took, line: `Pendulum took PR #${Number(prNumber)} out of the merge queue (${code}) at ${whenText(Date.parse(at))}: its queue commit ${st.head.slice(0, 7)} ${what}.` });
       } catch (e) {
         log(`#${issue}: PR #${prNumber}'s queue commit ${st.head.slice(0, 7)} ${what}; taking it out of the queue failed (${errCode(e)}); next tick`);
         report.watch = true;
         return "in-queue";
       }
-      stalledAt = new Date().toISOString();
-      hung = st.hung || null;
-      // A stalled step of a job read gets the queue's own deadline for its commit (none with the timeout unread), so a
-      // later pass can tell whether it then finished green in time (clearSlowHangs).
-      if (hung?.some((h) => h.job)) {
-        const by = queueDeadline(st.headAt ?? st.enqueuedAt, timeout);
-        hung = hung.map((h) => ({ ...h, head: st.head, by }));
-      }
+      stalledAt = at;
+      hung = took;
       // Out of the queue now: until it is back in, a watch (whose first read sees it out and ticks) brings the next pass,
       // whatever this pass then returns or throws (#2683 F3).
       report.watch = true;
@@ -6256,6 +6319,9 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
     // push is never before its commit) and the issue's last re-entry or Block: a re-entry's new head, or a re-entry with
     // no new review, starts the count over rather than Blocking on the drops that caused the last Block.
     let since = reviewedAt;
+    // A person's removal by hand holds until a new head, re-entry or Block, never a review (#1194: the review stage ran
+    // again 73 s after a maintainer's dequeue, and its review put the PR back): logic.mjs queueRetry `holdSince`.
+    let holdSince = reviewedAt;
     if (removals.length) {
       let unread = null;
       let marks = null;
@@ -6275,6 +6341,7 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
         return "pending";
       }
       since = queueSince([reviewedAt, head?.commit?.committer?.date ?? null, marks]);
+      holdSince = queueSince([head?.commit?.committer?.date ?? null, marks]);
     }
     const self = yield { read: "self" };
     // A failed-checks drop the review stage read as GitHub's side (its record's kind `infra` or `not-started`) is an
@@ -6291,7 +6358,7 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
       const outages = queueRedRecords(comments, issue).filter((x) => x.state === "requeued" && QUEUE_OUTAGE_KINDS.includes(x.kind));
       for (const r of removals) if (redDrop(r) && outages.some((x) => sameDrop(x.at, r.at))) r.outage = true;
     }
-    retry = queueRetry(removals, { since, self });
+    retry = queueRetry(removals, { since, holdSince, self });
     // At the Block: a hung removal whose step and job then finished green in time was no hang, and counts toward no try.
     if (retry.block) {
       const slow = yield { read: "slow", removals, since, names };
@@ -6313,14 +6380,11 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
         log(`#${issue}: whether Pendulum's removal of PR #${prNumber} from the merge queue at ${logTime(slow.pending.at)} counts as a try waits for its hung step's job, at the latest until ${logTime(slow.pending.by)}; the PR stays out until then`);
         return "pending";
       }
-      if (slow.cleared) retry = queueRetry(removals, { since, self });
+      if (slow.cleared) retry = queueRetry(removals, { since, holdSince, self });
     }
     // The steps the newest removal judged hung, for its requeue record and a Block's words.
     if (retry.last?.code === HUNG_CODE) lastHung = removals.find((r) => r.at === retry.last.at)?.hung ?? null;
-    if (retry.hold) {
-      log(`#${issue}: a person took PR #${prNumber} out of the merge queue at ${logTime(retry.hold.at)} (${retry.hold.code}); it stays out until it is enqueued again, reviewed again, gets a new head or re-enters`);
-      return "held";
-    }
+    if (retry.hold) return yield* heldSteps({ issue, prNumber, report, removal: retry.hold });
     // The queue took it out for a conflict with a PR ahead of it (the PR does not conflict with the default branch, or
     // the send-back would have taken it): no drop. It waits while a PR in the queue conflicts with it (queueConflictSteps)
     // rather than bouncing off the same entry; a sibling's merge or drop ticks the dispatcher.
@@ -6384,6 +6448,10 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
   const conversations = { issue, prNumber, base: pr.base?.ref || "main", thirdParty, objectiveLabel, policy: reviewPolicy };
   const held = yield* conversationSteps(conversations, report);
   if (held) return held;
+  // A maintainer's hold label (#1194): everything above went on as usual; only the enqueue or merge waits for it to come
+  // off, before the merge order's gate, so a held PR never says Pendulum is merging it.
+  const label = yield* holdLabelSteps({ issue, prNumber, pr, issueNow, events });
+  if (label) return yield* heldSteps({ issue, prNumber, report, label });
   // The merge order (overlap.mjs orderSteps, #1101): a sibling's PR ready before this one that still moves and that this
   // head conflicts with holds the merge, and the enqueue, until it merges or stops; where the default branch requires
   // up-to-date branches and has no merge queue (`strict`, read from its rules), any such sibling holds it: its turn.

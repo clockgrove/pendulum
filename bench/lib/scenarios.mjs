@@ -14,7 +14,7 @@ import { findFile, ghApi, ghGraphql } from "./gh.mjs";
 import { awaitUsage } from "./collect.mjs";
 import { parseUsageText, stageOf } from "../../plugin/scripts/lib/cost-join.mjs";
 import { finishMarker, readSummary } from "../../plugin/scripts/lib/finish-card.mjs";
-import { findingClass, issueRepo, ledgerOfComment, marker } from "../../plugin/scripts/lib/logic.mjs";
+import { HOLD_LABEL, findingClass, issueRepo, ledgerOfComment, marker } from "../../plugin/scripts/lib/logic.mjs";
 import { followUpsIn } from "../../plugin/scripts/lib/follow-ups.mjs";
 import { passKind } from "../../plugin/scripts/lib/usage.mjs";
 import { ledgerIn } from "../../plugin/scripts/lib/ledger.mjs";
@@ -873,6 +873,59 @@ export const SCENARIOS = [
       if (later.length) return c.fail(`${later.length} worker job(s) ran after the resolve: ${later.map((j) => `${j.name} run ${j.run_id}`).join(", ")}`);
       if (merged.head.sha !== head) return c.fail(`the head moved after the hold (${head.slice(0, 8)} to ${merged.head.sha.slice(0, 8)}): a worker pushed`);
       return c.pass(`handled reply in the writer's thread, held while open, merged after the resolve with no worker run`);
+    },
+  },
+  {
+    name: "maintainer-hold",
+    covers: [...STATE],
+    issues: "#1194",
+    minutes: 60,
+    proves: "a maintainer's pendulum:hold label on an Objective's PR keeps the reviewed, green PR out of the merge queue, said once on the issue as held for maintainer by the label's applier; once the label comes off, the next pass enqueues it and it merges with no worker run (a hand dequeue's hold is unit-tested, as no drill can time it)",
+    cost: "one small Objective (a work and a review stage); the hold window is wall clock, not spend",
+    changes: "makes the pendulum:hold label when scratch has none; applies it to the PR and takes it off as the operator",
+    bases: ["evenDigitSum"],
+    steps: ["file the Objective; when its PR opens, apply pendulum:hold to it as the operator", "after the review stage ends and a merge pass runs with the check green: assert the PR is open and not queued, and Pendulum's held progress comment for that label is on the issue", "take the label off, tick the dispatcher; assert it merges with no work or review job after and the head unchanged", "sweep"],
+    objectives: ([fn]) => [mathObjective(fn, "the sum of an integer's even decimal digits", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 0, \`${fn}(2468)\` returns 20 and \`${fn}(-305)\` returns 0 (the sign is ignored)`)],
+    async run(c) {
+      await c.api(`repos/${c.repo}/labels`, { method: "POST", body: { name: HOLD_LABEL, color: "fef2c0" } }).catch((e) => (e.status === 422 ? null : Promise.reject(e)));
+      const [o] = this.objectives(c.names);
+      const f = await c.file(o);
+      const n = f.number;
+      const pr = await c.waitFor(`the PR of #${n}`, () => c.prOf(n), { every: 5_000 });
+      await c.api(`repos/${c.repo}/issues/${pr.number}/labels`, { method: "POST", body: { labels: [HOLD_LABEL] } });
+      const applied = (await c.prEvents(pr.number)).filter((e) => e.event === "labeled" && e.label?.name === HOLD_LABEL).at(-1);
+      c.evidence.applied = applied?.created_at ?? null;
+      c.log(`${HOLD_LABEL} on PR #${pr.number} as ${c.login}`);
+      const reviewEnd = await c.waitFor(`the review stage on PR #${pr.number} to end`, async () => {
+        const js = await c.jobs((j) => j.name === `review (pendulum/${n})`);
+        return js.length && js.every((j) => j.status === "completed") ? js.map((j) => j.completed_at).sort().at(-1) : null;
+      });
+      const head = (await c.waitFor(`${CHECK} green on PR #${pr.number}'s head`, async () => {
+        const p = await c.pull(pr.number);
+        return p.merged || (await c.checkGreen(p.head.sha)) ? p : null;
+      })).head.sha;
+      // Pendulum's held line for this label (session.mjs heldSteps): its progress comment under the label's own key.
+      const key = marker(n, "progress", `merge:hold-pr-${Date.parse(applied?.created_at) || 0}`);
+      const said = await c.waitFor(`Pendulum's held progress comment (${key}) on #${n}`, async () => (await c.issueComments(n)).find((x) => x.user?.type === "Bot" && x.body.startsWith(key)), { every: 20_000, until: Date.now() + 10 * 60_000, soft: true });
+      if (!said) {
+        await c.dispatchTick();
+        if (!(await c.waitFor("the held comment after a tick", async () => (await c.issueComments(n)).find((x) => x.user?.type === "Bot" && x.body.startsWith(key)), { every: 20_000, until: Date.now() + 6 * 60_000, soft: true }))) return c.fail(`no held progress comment (${key}) on #${n} after the review ended at ${reviewEnd}`);
+      }
+      const held = await c.mergeFacts(pr.number);
+      c.evidence.held = { merged: held.merged, queued: held.queued };
+      if (held.merged || held.queued) return c.fail(`PR #${pr.number} was ${held.merged ? "merged" : "put in the merge queue"} while ${HOLD_LABEL} was on`);
+      const releasedAt = new Date().toISOString();
+      await c.api(`repos/${c.repo}/issues/${pr.number}/labels/${encodeURIComponent(HOLD_LABEL)}`, { method: "DELETE" });
+      await c.dispatchTick();
+      const merged = await c.waitFor(`PR #${pr.number} merged after the label came off`, async () => {
+        const p = await c.pull(pr.number);
+        return p.merged ? p : null;
+      }, { every: 20_000 });
+      await c.ended(n);
+      const later = await c.ranJobs((j) => (j.name === `work (${n})` || j.name === `review (pendulum/${n})`) && j.started_at >= releasedAt, { all: true });
+      if (later.length) return c.fail(`${later.length} worker job(s) ran after the label came off: ${later.map((j) => `${j.name} run ${j.run_id}`).join(", ")}`);
+      if (merged.head.sha !== head) return c.fail(`the head moved during the hold (${head.slice(0, 8)} to ${merged.head.sha.slice(0, 8)})`);
+      return c.pass(`held out of the queue with ${HOLD_LABEL} on, said on the issue; merged after it came off with no worker run`);
     },
   },
   {

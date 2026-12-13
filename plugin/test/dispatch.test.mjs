@@ -148,10 +148,10 @@ test("queueRetry: a PR the merge queue dropped goes back in once; dropped again 
 
   // A person's removal (a writer's dequeue) is a hold: Pendulum neither puts it back nor counts it toward the Block.
   const manual = { at: "2026-11-09T10:50:00Z", reason: "dequeued", actor: "kirk", person: true };
-  assert.deepEqual(queueRetry([manual], { since }), { hold: { at: manual.at, code: "dequeued" }, drops: 0 }, "a hand removal stays out");
-  assert.deepEqual(queueRetry([timedOut, manual], { since, self: "pendulum-app[bot]" }).hold, { at: manual.at, code: "dequeued" }, "a hand removal after a drop is still a hold");
+  assert.deepEqual(queueRetry([manual], { since }), { hold: { at: manual.at, code: "dequeued", by: "kirk" }, drops: 0 }, "a hand removal stays out");
+  assert.deepEqual(queueRetry([timedOut, manual], { since, self: "pendulum-app[bot]" }).hold, { at: manual.at, code: "dequeued", by: "kirk" }, "a hand removal after a drop is still a hold");
   assert.deepEqual(queueRetry([manual, { at: "2026-11-09T11:30:00Z", reason: "failed_checks", actor: q }], { since }), { enqueue: true, drops: 1, last: { at: "2026-11-09T11:30:00Z", code: "failed_checks" } }, "re-enqueued by the person and dropped by the queue: one drop, the hold not counted");
-  assert.equal(queueRetry([manual, manual], { since: "2026-11-09T11:00:00Z" }).enqueue, true, "a new review after the hold puts it back");
+  assert.equal(queueRetry([manual, manual], { since: "2026-11-09T11:00:00Z" }).enqueue, true, "a new head after the hold puts it back");
 
   // Pendulum's own removal of a stalled entry is a drop, by its login (the timeline names the App without [bot]) or
   // marked `self` before the timeline shows it.
@@ -166,6 +166,18 @@ test("queueRetry: a PR the merge queue dropped goes back in once; dropped again 
   assert.deepEqual(queueRetry([stalled], { since }), { enqueue: true, drops: 1, last: { at: stalled.at, code: "dequeued" } }, "without Pendulum's login known, its App is still a bot: a drop, never a hold that leaves the PR out");
 });
 
+test("#1194: a maintainer's hand removal holds through a later review, under the serve's own login too; only Pendulum's recorded removal is a drop", async () => {
+  const { STALL_CODE, queueRetry } = await import("../scripts/lib/logic.mjs");
+  // clockgrove#965's PR: the local serve and the maintainer act as one person's login; the review stage ran again after the dequeue.
+  const self = "kirk";
+  const head = "2026-12-13T20:20:29Z";
+  const review = "2026-12-13T20:32:00Z";
+  const byHand = { at: "2026-12-13T20:31:35Z", reason: "manual", actor: "kirk", person: true };
+  assert.equal(queueRetry([byHand], { since: review, holdSince: head, self }).hold.at, byHand.at, "the review after it does not put it back");
+  assert.equal(queueRetry([byHand], { since: review, holdSince: "2026-12-13T20:40:00Z", self }).enqueue, true, "a new head does");
+  assert.deepEqual(queueRetry([{ ...byHand, code: STALL_CODE }], { since: head, self }).last, { at: byHand.at, code: STALL_CODE, pendulum: true }, "the serve's own removal, its record read back, is a drop");
+});
+
 test("queueRetry: a hung removal of Pendulum's whose step then finished green in time counts toward no try; anything else counts (#437)", async () => {
   const { HUNG_CODE, STALL_CODE, queueRetry } = await import("../scripts/lib/logic.mjs");
   const since = "2026-11-09T09:30:00Z";
@@ -177,7 +189,7 @@ test("queueRetry: a hung removal of Pendulum's whose step then finished green in
   assert.deepEqual(queueRetry([{ ...hung, cleared: true }], { since, self }), { enqueue: true, drops: 0, last: { at: hung.at, code: HUNG_CODE, pendulum: true, cleared: true }, cleared: 1 }, "a cleared removal is never a hold: the PR goes back");
   assert.ok(queueRetry([{ ...hung, code: STALL_CODE, cleared: true }, again], { since, self }).block, "only a hung removal can be cleared");
   const person = { at: "2026-11-09T09:40:00Z", reason: "dequeued", actor: "kirk", person: true, code: HUNG_CODE, cleared: true };
-  assert.deepEqual(queueRetry([person], { since, self }).hold, { at: person.at, code: "dequeued" }, "a person's removal stays a hold");
+  assert.deepEqual(queueRetry([person], { since, self }).hold, { at: person.at, code: "dequeued", by: "kirk" }, "a person's removal stays a hold");
   const queue = { at: "2026-11-09T09:50:00Z", reason: "checks_timed_out", actor: "github-merge-queue", code: HUNG_CODE, cleared: true };
   assert.ok(queueRetry([queue, again], { since, self }).block, "the queue's own drop counts whatever it carries");
   // A step slow on every try: one removal at most is cleared, so the third hung removal Blocks, never an endless loop.

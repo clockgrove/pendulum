@@ -73,6 +73,7 @@ export const LABELS = [
   ["pendulum:restart", "5319E7", "Restart this Objective from the issue's current text (any state)"],
   ["pendulum:draft", "D4C5F9", "A draft Objective: Pendulum never runs it while this label is on"],
   ["pendulum:handover", "BFD4F2", "A person applies the change to protected paths Pendulum handed over, then removes this label"],
+  ["pendulum:hold", "FEF2C0", "A maintainer holds this Objective's ready PR out of the merge queue while this label is on"],
   ["P0", "B60205", "Priority 0"],
   ["P1", "D93F0B", "Priority 1"],
   ["P2", "FBCA04", "Priority 2"],

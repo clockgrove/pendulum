@@ -210,20 +210,20 @@ test("#243: the dispatcher and a --wait loop Blocking the same send-back conditi
 
 test("#205: an Objective edited while its PR waits in the merge queue is taken out of it and does not merge; its plan's own text waits in the queue", async () => {
   await asSelf(async () => {
-    const queued = (edit, more = {}) => mergeOf({}, { "in-queue": true, "queue-checks": [["ci"]], "queue-timeout": 60, entry: { state: "AWAITING_CHECKS", head: sha("q"), position: 1 }, edit, ...more });
+    const queued = (edit, more = {}) => mergeOf({}, { "in-queue": true, "queue-checks": [["ci"]], "queue-timeout": 60, entry: { state: "AWAITING_CHECKS", head: sha("q"), position: 1 }, edit, "removal-record": null, ...more });
     const report = {};
     const same = await mergeOf({ report }, { "in-queue": true, "queue-checks": [["ci"]], "queue-timeout": 60, entry: { state: "AWAITING_CHECKS", head: sha("q"), position: 1 }, edit: "same" });
     assert.deepEqual([same.value, report.watch, report.entry], ["in-queue", true, { state: "AWAITING_CHECKS", head: sha("q"), position: 1 }]);
     assert.ok(!same.names.includes("dequeue"));
     const edited = await queued("changed", { dequeue: null });
-    assert.deepEqual([edited.value, edited.names.slice(-2)], ["edited", ["edit", "dequeue"]], "taken out of the queue");
+    assert.deepEqual([edited.value, edited.names.slice(-3)], ["edited", ["edit", "removal-record", "dequeue"]], "taken out of the queue, its record first");
     assert.equal(edited.asked.at(-1).node, "PR_12");
     assert.equal(mergeBlockReason("edited"), EDITED_REASON);
     // A dequeue GitHub refuses still ends "edited": the caller Blocks.
     assert.equal((await queued("changed", { dequeue: refusal(422) })).value, "edited");
     // An edit no decider here could judge: out of the queue, and the review stage judges it.
     const unjudged = await queued("unjudged", { dequeue: null, unlabel: null, label: null });
-    assert.deepEqual([unjudged.value, unjudged.names.slice(-4)], ["text-edit", ["edit", "dequeue", "unlabel", "label"]]);
+    assert.deepEqual([unjudged.value, unjudged.names.slice(-5)], ["text-edit", ["edit", "removal-record", "dequeue", "unlabel", "label"]]);
     assert.equal(mergeBlockReason("text-edit"), null, "no Block");
     // Out of the queue: an unjudged edit goes to the review stage too, never a merge; the label goes on even when it was not there.
     const out = await mergeOf({}, { edit: "unjudged", unlabel: refusal(404), label: null });
@@ -340,14 +340,30 @@ test("#595 #885: a named reviewer's or an unlisted App's open thread goes to the
   });
 });
 
+test("#1194: a maintainer's hold label on the PR or the issue skips only the enqueue, said once with who applied it; a queued PR is taken out on its record; off, it goes in", async () => {
+  await asSelf(async () => {
+    const hold = { name: "pendulum:hold" };
+    const applied = { event: "labeled", label: hold, actor: { login: "kirk" }, created_at: "2026-12-13T20:40:00Z" };
+    const report = {};
+    const onPr = await mergeOf({ report }, { pr: prOf({ labels: [hold] }), "pr-timeline": [[applied]], progress: null });
+    assert.deepEqual([onPr.value, onPr.names.includes("merge"), onPr.names.includes("progress"), onPr.names.includes("checks")], ["held", false, true, true], "checks and conversations read as usual; no enqueue");
+    assert.equal(onPr.asked.find((s) => s.write === "progress").line, report.reason);
+    const onIssue = await mergeOf({}, { issue: { number: 2, state: "open", labels: [{ name: "pendulum:objective" }, hold] }, timeline: [[applied]], progress: null });
+    assert.deepEqual([onIssue.value, onIssue.names.includes("pr-timeline")], ["held", false]);
+    const queued = await mergeOf({}, { pr: prOf({ labels: [hold] }), "pr-timeline": [[applied]], "in-queue": true, "removal-record": null, dequeue: null, progress: null });
+    assert.deepEqual([queued.value, queued.names.indexOf("removal-record") < queued.names.indexOf("dequeue"), queued.names.includes("dequeue")], ["held", true, true]);
+    assert.equal((await mergeOf()).value, "queued", "the label off: enqueued on the next pass");
+  });
+});
+
 test("#885: an App's thread that opened while the PR waits in the merge queue takes it out, recorded as no drop, and sends it to the answer round before any merge", async () => {
   await asSelf(async () => {
-    const queued = { "in-queue": true, "queue-checks": [[]], "queue-timeout": 60, entry: { stalled: false, state: "AWAITING_CHECKS", head: sha("q") }, "threads-record": null, dequeue: null, epoch: null, commit: { commit: { committer: { date: "2026-01-01T00:00:00Z" } } } };
+    const queued = { "in-queue": true, "queue-checks": [[]], "queue-timeout": 60, entry: { stalled: false, state: "AWAITING_CHECKS", head: sha("q") }, "removal-record": null, dequeue: null, epoch: null, commit: { commit: { committer: { date: "2026-01-01T00:00:00Z" } } } };
     const pass = await threadPass([codexThread("PRRT_late", 41)], null, queued);
     assert.deepEqual([pass.value, pass.names.includes("merge")], ["answer-threads", false]);
-    assert.ok(pass.names.indexOf("threads-record") < pass.names.indexOf("dequeue"), "recorded before it leaves the queue");
+    assert.ok(pass.names.indexOf("removal-record") < pass.names.indexOf("dequeue"), "recorded before it leaves the queue");
     // A later pass reads that removal back from Pendulum's record: no drop toward the queue's Block, and no hold.
-    const [rec] = requeueRecords([own(`${marker(2, "requeue", "threads")}\n${pass.asked.find((s) => s.write === "threads-record").body}`)], 2);
+    const [rec] = requeueRecords([own(`${marker(2, "requeue", "threads")}\n${pass.asked.find((s) => s.write === "removal-record").body}`)], 2);
     assert.deepEqual(queueRetry([{ at: rec.at, actor: SELF, code: rec.code }], { since: null, self: SELF }), { enqueue: true, drops: 0, last: null });
   });
 });
