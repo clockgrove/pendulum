@@ -313,7 +313,7 @@ test("#331: code scanning's review rounds at the merge are bounded per re-entry,
     assert.equal((await threadPass([alert("A1", 239)], null, { rounds: refusal(502) })).value, "pending");
     assert.equal((await threadPass([alert("A1", 239)], null, { "rounds-record": refusal(502) })).value, "pending");
     // A re-entry (the Objective label applied again) starts the count over: only rounds recorded after it count.
-    const rec = upserted("answer-rounds", answerRecordBody(2, 12, rounds(2)));
+    const rec = upserted("answer-rounds", answerRecordBody(2, 12, rounds(2), ANSWER_ROUNDS));
     assert.equal(answerRoundsOf([rec], { issue: 2, prNumber: 12 }).rounds.length, 2);
     assert.equal(answerRoundsOf([rec], { issue: 2, prNumber: 12, since: new Date(Date.now() + 1000).toISOString() }).rounds.length, 0);
   });
