@@ -1433,13 +1433,18 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
     // waiting for those jobs to pass there (#727: a time-varying check fails the world, not a commit), not Blocked; the
     // caller records the wait (base-wait.mjs) and Blocks only when it cannot (base-wait.mjs baseWaitBlock). A red read
     // as the default branch's is never the work's (#1103): with nothing to wait for there, the Block is Pendulum's.
-    // The worker's own Block or Question, and unproven entries (#792), hold first: a wait marks the PR ready and hands
-    // it to review once the base moves on, past that record (#1103: every stage that runs the commands can meet the
-    // default branch's red, so a worker that stopped to ask would never be answered).
+    // The worker's own Question, and unproven entries (#792), hold first: a wait marks the PR ready and hands it to
+    // review once the base moves on, past that record (#1103: every stage that runs the commands can meet the default
+    // branch's red, so a worker that stopped to ask would never be answered). So does its own Block when its record
+    // names a cause a person must act on (selfStopped: a denied host, a missing secret, a question, a split past
+    // max_parts) or entries it holds on. A Block that names none yields (#1141): Pendulum's own run of the red commands
+    // on the default branch decides, never the worker's account of the red, so a red that run shares waits.
     if (validation.baseFailure) {
       if (!validation.baseWait) return { exit: "blocked", reason: `${validation.baseFailure}; Pendulum's Block, not the work's: it has no job to wait for there`, cause: "pendulum" };
-      const own = record?.exit === "blocked" ? workerBlocked(record, ciChecks, answered) : (unprovenBlocked(record, ciChecks, answered) ?? ((question !== undefined ? question : record?.exit === "question") ? openQuestion(record) : null));
-      return own ?? { exit: "waiting", reason: validation.baseFailure, baseWait: validation.baseWait };
+      const yields = selfStopped(record) && !heldUnproven(record, ciChecks, answered).length;
+      const own = record?.exit === "blocked" ? (yields ? null : workerBlocked(record, ciChecks, answered)) : (unprovenBlocked(record, ciChecks, answered) ?? ((question !== undefined ? question : record?.exit === "question") ? openQuestion(record) : null));
+      const set = yields ? `; the worker's own Block, which names no cause a person must act on, yields to it: ${clip(record.reason || "no reason given")}` : "";
+      return own ?? { exit: "waiting", reason: `${validation.baseFailure}${set}`, baseWait: validation.baseWait };
     }
     // A required job GitHub never started (triage.mjs notStartedJobs): infrastructure, Blocked quoting GitHub's annotation.
     if (validation.notStarted) return { exit: "blocked", reason: validation.notStarted, cause: "outage" };

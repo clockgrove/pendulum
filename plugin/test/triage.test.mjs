@@ -1119,10 +1119,25 @@ test("#1103: a same-failure check that gives no answer leaves a local command's 
   assert.deepEqual([allOnBase(off), undecidedOnBase(off)], [false, null]);
 });
 
-test("#1103: a worker's own Question or Block stands over the default branch's red: the wait would mark its PR ready and hand it to review", () => {
+test("#1103: a worker's own Question, or a Block naming a cause a person must act on, stands over the default branch's red: the wait would mark its PR ready and hand it to review", () => {
   const wait = { branch: "main", sha: "c".repeat(40), jobs: ["npm test"], commands: true };
   const end = (record) => decideExit({ harness: { ok: true }, pr: { exists: true, draft: true, body: "" }, commits: 1, record, validation: { passes: 1, green: false, baseFailure: "base failure", baseWait: wait } }).exit;
-  assert.deepEqual([end({ exit: "question", questions: ["Which format?"] }), end({ exit: "blocked", reason: "the host is denied" }), end({ exit: "delivered" })], ["question", "blocked", "waiting"]);
+  assert.deepEqual([end({ exit: "question", questions: ["Which format?"] }), end({ exit: "blocked", reason: "the host is denied", deniedHosts: ["registry.example.com"] }), end({ exit: "delivered" })], ["question", "blocked", "waiting"]);
+});
+
+test("#1141: a worker's own Block that names no cause a person must act on yields to Pendulum's base run: a red the default branch shares waits, one it does not share Blocks", () => {
+  const wait = { branch: "main", sha: "c".repeat(40), jobs: ["pnpm test"], commands: true };
+  const red = { passes: 1, green: false, command: "pnpm test" };
+  const end = (record, validation) => decideExit({ harness: { ok: true }, pr: { exists: true, draft: true, body: "" }, commits: 1, record, validation });
+  const own = { exit: "blocked", reason: "pnpm test remains red on the base too; no safe in-scope correction", questions: [], delivers: ["i1"] };
+  // Shared: the wait, whatever the worker's account of the red.
+  const shared = end(own, { ...red, baseFailure: "pnpm test fails the same way on main", baseWait: wait });
+  assert.deepEqual([shared.exit, shared.baseWait], ["waiting", wait]);
+  // Not shared (Pendulum's run found it passing there, or failing another way): Blocked.
+  assert.equal(end(own, red).exit, "blocked");
+  // Shared, but the Block names a cause a person must act on, or an entry it holds on: the Block stands.
+  const held = [{ missingSecrets: ["API_KEY"] }, { partsNeeded: 3 }, { unproven: [{ entry: "the suite passes", command: "pnpm test", why: "other", hosts: [] }] }];
+  assert.deepEqual(held.map((x) => end({ ...own, ...x }, { ...red, baseFailure: "shared", baseWait: wait }).exit), ["blocked", "blocked", "blocked"]);
 });
 
 test("#1103: a command's red read as in a file the PR changes, or as one its Objective sets out to fix, is the change's own from then on, in every later stage of the pull request; one read only as caused by the change gets one fix pass first; any other runs the default branch", async () => {
