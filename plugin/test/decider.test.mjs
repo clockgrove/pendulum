@@ -15,7 +15,7 @@ import { cacheSummary } from "../scripts/lib/usage.mjs";
 import { TRIAGE_QUESTION } from "../scripts/lib/triage.mjs";
 import { DRIFT_QUESTION } from "../scripts/lib/drift.mjs";
 import { sumSpend } from "../scripts/lib/logic.mjs";
-import { holdSecrets, logTo } from "../scripts/lib/inputs.mjs";
+import { dropHeldSecrets, holdSecrets, logTo } from "../scripts/lib/inputs.mjs";
 import { setAgent } from "../scripts/lib/proc.mjs";
 import { KEPT_QUESTION, openKeptCheck } from "../scripts/lib/kept.mjs";
 
@@ -459,6 +459,32 @@ test("#479: the drift reserve: 10% of max_usd, at least one call's cap, none wit
     assert.equal(passMaxUsd(1), 0.7);
   } finally {
     carveDriftReserve(0);
+  }
+});
+
+test("#1123: no decision input reaches a model with a held secret in it, on the gateway or the stage's harness, essential or not", async () => {
+  const secret = "derived-token-0123456789";
+  const input = `${INPUT}\nAuthorization: Bearer ${secret}`;
+  holdSecrets([secret]);
+  try {
+    const gateway = fakeGateway();
+    await withFetch(gateway.fetch, async () => {
+      await openDecider({ inputs: KEY_INPUTS, env: ON_ACTIONS, model: "m" }).decide(input, KEPT_QUESTION);
+      await openDecider({ inputs: KEY_INPUTS, env: ON_ACTIONS, model: "m", essential: false }).decide(input, DRIFT_QUESTION);
+    });
+    const { bin, calls } = fakeHarness("claude", claudeSays('{"choice":"flaky_or_infra","confidence":0.82}'));
+    await openDecider({ inputs: {}, env: {}, stage: stageOf(bin, "claude").stage }).decide(input, TRIAGE_QUESTION);
+    // What each model was given: the gateway's posted `input`, the harness's fenced input on its stdin.
+    const fenced = (prompt) => {
+      const lines = prompt.split("\n");
+      const mark = lines.find((l) => /^===== [0-9a-f]{32} =====$/.test(l));
+      return lines.slice(lines.indexOf(mark) + 1, lines.lastIndexOf(mark)).join("\n");
+    };
+    const sent = [...gateway.seen.posts.map((p) => JSON.parse(p.body).input), ...calls().map((c) => fenced(c.prompt))];
+    assert.deepEqual(sent, Array(3).fill(`${INPUT}\nAuthorization: Bearer ***`));
+    for (const raw of [...gateway.seen.posts.map((p) => p.body), ...calls().map((c) => c.prompt)]) assert.ok(!raw.includes(secret), raw);
+  } finally {
+    dropHeldSecrets();
   }
 });
 

@@ -75,7 +75,7 @@ To add a decision call: define the question (`type: "choice"`, `name`, `instruct
 - **Outside a stage** (dispatcher, launcher, `serve`) only the gateway answers. With no key the answer check waits for the work stage, and the lapse is resumed once (LOCAL.md, The lease and deadlines).
 - **One stage, one harness adapter:** deciders with the same `stage` share its concurrency cap, usage-limit stop and usage record.
 - **On `auto`, a gateway that refuses the key or credits** (`auth`, `billing`) hands the rest of the stage to the harness, logged once.
-- **A worker key** (`worker_secrets`) never answers decision calls.
+- **A worker key** (`worker_secrets`) never answers decision calls, and `decide` takes every secret Pendulum holds, worker secrets' values among them, out of its input on every route.
 - **On Copilot each harness call is a premium request.** Doctor warns; the fix is a Vercel AI Gateway key (`vercel_ai_gateway_key` on Actions, `~/.config/pendulum/vercel-ai-gateway-key` locally) or `decision_route: off`.
 
 ### The `vercel-ai-gateway` vendor

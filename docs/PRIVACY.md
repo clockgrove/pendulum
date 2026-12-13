@@ -7,11 +7,11 @@ Pendulum has no server and no account. It runs on your Actions runners, your mac
 The coding agent (Claude Code, Codex or Copilot CLI) sends its conversation to its provider on your credential: Anthropic, OpenAI (or ChatGPT on a local ChatGPT login), GitHub, or the Vercel AI Gateway for Codex on a gateway key. It holds:
 
 - the task card, the issue, and maintainers' decisions from issue and PR comments;
-- any file the agent reads and any command output, so treat every file and anything your setup and test commands print as able to reach the model;
+- any file the agent reads and any command output, setup and tests included: treat it all as able to reach the model;
 - review comments to answer, and the failing lines of red checks' logs;
 - for the reviewer, the PR body and diff.
 
-**Decision calls** (`decision_route` in [`action.yml`](../action.yml)) carry only what each question needs, such as a failing job's log window. They go to the Vercel AI Gateway with a key, else to the stage's own harness, and nowhere with `decision_route: off`. The `vercel_ai_gateway_key` input lists each call's contents.
+**Decision calls** (`decision_route` in [`action.yml`](../action.yml)) carry only what each question needs, such as a failing job's log window, less any secret Pendulum holds. They go to the Vercel AI Gateway with a key, else to the stage's own harness, and nowhere with `decision_route: off`. The `vercel_ai_gateway_key` input lists each call's contents.
 
 ## The Vercel AI Gateway (optional)
 
