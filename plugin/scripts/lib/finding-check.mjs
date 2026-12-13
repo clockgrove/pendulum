@@ -986,6 +986,12 @@ function followUpEntry(issue, f, { prNumber, repoFull, short = false }) {
  */
 const markedIds = (body, issue, kind) => [...String(body ?? "").matchAll(new RegExp(`<!-- pendulum:${Number(issue)}:${kind}:([^\\s:]+)(?::(\\d+))? -->`, "g"))].map((m) => [m[1], m[2]]);
 
+/**
+ * The follow-ups record of Objective `issue` (`body`, its `<!-- pendulum:<issue>:follow-ups -->` comment) read: each
+ * finding filed, by id, with the issue it is in, from the record's `follow-up-filed:<finding id>:<issue>` markers.
+ */
+export const followUpsFiled = (body, issue) => new Map(markedIds(body, issue, "follow-up-filed").filter(([, n]) => n).map(([id, n]) => [id, Number(n)]));
+
 /** The issue numbers `filed` names, as a reason says them: `#12` or `#12, #15`. */
 export const filedText = (filed) => (filed?.issues ?? []).map((n) => `#${n}`).join(", ");
 
@@ -1023,8 +1029,8 @@ export function* followUpSteps({ issue, prNumber, repoFull, findings = [] }) {
   const head = marker(issue, "follow-ups");
   const ours = (c) => (selfLogin() ? isSelf(c) : trustedAuthor(c)) && String(c.body ?? "").startsWith(head);
   const found = ((yield { read: "objective-comments" }) || []).find(ours) ?? null;
-  // Each finding filed before, by id, with the issue it is in: the record's `follow-up-filed:<finding id>:<issue>` markers.
-  const filed = new Map(markedIds(found?.body, issue, "follow-up-filed").filter(([, n]) => n).map(([id, n]) => [id, Number(n)]));
+  // Each finding filed before, by id, with the issue it is in.
+  const filed = followUpsFiled(found?.body, issue);
   const fresh = findings.filter((f) => !filed.has(String(f.id)));
   let url = null;
   if (fresh.length) {
