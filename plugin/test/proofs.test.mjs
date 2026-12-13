@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { PENDULUM_PROTECTED, acceptanceEntries, decideExit, parseExitRecord, planDecidedMarker, planDecidedOf, protectedPaths } from "../scripts/lib/logic.mjs";
 import { planExit, planExitAsked, planProofsIn } from "../scripts/lib/ledger.mjs";
 import { judgedAnswers, recordedAnswers } from "../scripts/lib/plan-answer.mjs";
-import { askKey, decidedEntries, lateQuestion, misnamed, planQuestion, proofFacts, reaskedUnprovable, unprovable } from "../scripts/lib/proofs.mjs";
+import { askKey, decidedEntries, lateQuestion, misnamed, planQuestion, proofFacts, proofQuestion, reaskedUnprovable, unprovable } from "../scripts/lib/proofs.mjs";
 
 const ENTRIES = [{ id: "1", text: "Each default-branch run of the build uploads a report of each test file's seconds." }, { id: "2", text: "A script compares two such reports." }, { id: "3", text: "The existing tests pass with the new name." }];
 // The Action route with a required check: Pendulum runs no validation command itself, whatever the list holds.
@@ -168,4 +168,40 @@ test("#1136: a Block that is only the unproven-entry hold, on an entry planned a
   // A Block on anything else keeps its reason: its plan is not checked.
   planText = plan([{ entry: "1", by: "command", command: "node scripts/live.mjs" }, ...rest]);
   assert.equal(planExit({ ledger: null, planText, entries: ENTRIES, claim: ["i1"], exit: "blocked", facts: CHECKS_ROUTE }).fault, "");
+});
+
+test("#1139: the worker's own Block on an entry it lists unproven, planned as a command this stage does not run, goes back to the agent; restated as unrun it is the plan-time Question, still misnamed it keeps its Block", async () => {
+  const denied = { entry: "1", command: "node scripts/live.mjs", why: "denied-host", hosts: ["example.com"] };
+  const decide = (fields, more = {}) => decideExit({ harness: { ok: true }, pr: { exists: true, draft: true, body: "" }, commits: 1, validation: { passes: 1, green: true }, record: parseExitRecord(JSON.stringify({ exit: "blocked", reason: "example.com denied", ...fields })), ...more });
+  const rest = [{ entry: "2", by: "diff" }, { entry: "3", by: "check", check: "quality" }];
+  const unrun = plan([{ entry: "1", by: "unrun", command: "node scripts/live.mjs" }, ...rest]);
+  const run = async (decision, fixed, ownFix = null) => {
+    let planText = plan([{ entry: "1", by: "command", command: "node scripts/live.mjs" }, ...rest]);
+    let asks = 0;
+    const end = await planExitAsked(() => planExit({ ledger: null, planText, entries: ENTRIES, claim: ["i1"], exit: decision.exit, facts: CHECKS_ROUTE, held: decision.unprovenEntries }), ENTRIES, async () => {
+      asks += 1;
+      planText = fixed ?? planText;
+      return true;
+    });
+    const late = reaskedUnprovable({ reasked: asks > 0, end, plan: planProofsIn(planText), entries: ENTRIES, facts: CHECKS_ROUTE });
+    return { asks, fault: Boolean(end.fault), late, question: lateQuestion(decision, late, CHECKS_ROUTE, ownFix) };
+  };
+  const decision = decide({ deniedHosts: ["example.com"], unproven: [denied] });
+  assert.deepEqual([decision.exit, decision.cause, decision.unprovenEntries], ["blocked", "setup", ["1"]]);
+  const asked = await run(decision, unrun);
+  assert.deepEqual([asked.asks, asked.fault, asked.question?.exit], [1, false, "question"]);
+  const still = await run(decision, null);
+  assert.deepEqual([still.asks, still.fault, still.question], [1, true, null]);
+  // The Question keeps the worker's own reason beside the proof's, and the fix of the variables its shell lacked, which
+  // an answer leaves undone; the unproven-entry hold has no reason of its own to keep.
+  assert.equal(asked.question.reason, [decision.reason, proofQuestion(asked.late, CHECKS_ROUTE)].join("; "));
+  const lacked = decide({ missingSecrets: ["LIVE_KEY"], unproven: [denied] });
+  const secrets = await run(lacked, unrun, "opt LIVE_KEY in");
+  assert.equal(secrets.question.reason, [lacked.reason, proofQuestion(secrets.late, CHECKS_ROUTE), "opt LIVE_KEY in"].join("; "));
+  const hold = decideExit({ harness: { ok: true }, pr: { exists: true, draft: true, body: "" }, commits: 1, validation: { passes: 1, green: true }, record: parseExitRecord(JSON.stringify({ exit: "delivered", reason: "", unproven: [denied] })) });
+  assert.equal(lateQuestion(hold, asked.late, CHECKS_ROUTE, "opt LIVE_KEY in").reason, proofQuestion(asked.late, CHECKS_ROUTE));
+  // An entry a listed required check proves, or a maintainer decision answered, holds nothing, as on the hold.
+  const listed = decide({ deniedHosts: ["example.com"], unproven: [denied, { entry: "3", command: "npm test", why: "sandbox", check: "quality" }, { entry: "2", command: "npm run upload", why: "other" }] }, { ciChecks: ["quality"], answered: ["2"] });
+  assert.deepEqual(listed.unprovenEntries, ["1"]);
+  assert.equal((await run(listed, unrun)).question?.exit, "question");
 });

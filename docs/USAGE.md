@@ -16,7 +16,7 @@ How to write an Objective, follow it, and act when it comes back Blocked or with
 - **Decider:** a model Pendulum asks one structured question, such as whether a red check is flaky. `decision_route` picks it: the Vercel AI Gateway, the stage's own harness, or none ([ADAPTERS.md](ADAPTERS.md), Decision model).
 - **Blocked:** Pendulum could not finish; the issue gets the reason and `pendulum:blocked`.
 - **Question:** the work needs a decision that should be yours. The issue gets `pendulum:question`.
-- **Hand-over:** a change to a protected path, posted on the issue for you to apply.
+- **Hand-over:** a protected-path change, posted on the issue for you to apply.
 - **Walk-away:** an Objective that merged with no human input after its first activation ([bench/README.md](../bench/README.md)).
 
 ## Write an Objective
@@ -253,9 +253,9 @@ Accepted answers ([answer check](#blocked-and-question)) are recorded, never ask
 
 ## Changes to protected paths
 
-Pendulum never pushes to a protected path: `.github/`, `CODEOWNERS`, `.agents/skills/`, `.claude/`, `.codex/` and your `protected_paths`. The worker never commits there; under `.github/workflows/` its token lacks Workflows permission too. An Objective's change there (a workflow, an issue form, `dependabot.yml`, a skill) is handed over; the rest lands.
+Pendulum never pushes to a protected path, on any route: `.github/`, `CODEOWNERS`, `.agents/skills/`, `.claude/`, `.codex/` and your `protected_paths`. The worker never commits there; under `.github/workflows/` its token lacks Workflows permission too. An Objective's change there (a workflow, an issue form, `dependabot.yml`, a skill) is handed over; the rest lands.
 
-- **Before any code,** a plan's `Needs-Handover:` line gets a comment. A need found later shows up in the PR.
+- **Before any code,** a plan's `Needs-Handover:` line gets a comment. A later need shows up in the PR.
 - **The hand-over** is Pendulum's issue comment holding the exact change, labelled `pendulum:handover`; the PR's first line points to it. Only readable text: a binary file, a symlink or a patch over 30,000 characters Blocks the stage.
 - **Validated first:** your validation commands rerun with it applied in a sandboxed scratch clone of HEAD (skipped: `deliver --here` unless its tree holds it, or fetched Git LFS media the checkout lacks); a red goes to a fix pass; the comment names what passed, on which head.
 - **Owed until the default branch holds it,** label or not: `pendulum status` lists it and whether it applies; the merged card and `pendulum wait` announce it.
