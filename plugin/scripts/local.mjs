@@ -111,7 +111,6 @@ const readyKey = (a) => `${a.harness}:${a.name}:${a.home || a.tokenFile || ""}`;
 /** A finished stage's dollars from its result.json (session.mjs writeUsage): the known figure, its runs of unknown cost and how they are billed. */
 export const stageSpendOf = (result) => ({ usd: result?.usd ?? null, usdUnknown: Number.isInteger(result?.usdUnknown) ? result.usdUnknown : 0, usdByBilling: result?.usdByBilling ?? null });
 
-/** The serve log's words on a finished stage (`r`: its exit, code and stageSpendOf): "delivered, $1.20 API-equivalent at list prices, on the subscription". */
 /** A stage's exit record (result.json in its usage directory), or null when it wrote none. */
 function stageResult(usageDir) {
   try {
@@ -120,6 +119,8 @@ function stageResult(usageDir) {
     return null;
   }
 }
+
+/** The serve log's words on a finished stage (`r`: its exit, code and stageSpendOf): "delivered, $1.20 API-equivalent at list prices, on the subscription". */
 export const stageEndText = (r) => `${r.exit ?? `no exit record (code ${r.code})`}${r.usd != null || r.usdUnknown ? `, ${spendText({ usd: r.usd, unknown: r.usdUnknown ?? 0, byBilling: r.usdByBilling })}` : ""}`;
 
 export const UNREADY_RETRY_MS = 10 * 60_000;
@@ -2327,11 +2328,11 @@ export class Local {
    * stages hold the slot serve took for them).
    */
   async stage(issue, name, script, args, { left = null } = {}) {
-    // A stage taken up (takeUp): nothing is set up, its end is collected. A dead loop's has ended, its record claimed:
-    // collected at once, never one of this loop's stages, so no signal reaches its host as it exits.
+    // A stage taken up (takeUp): nothing is set up. One this loop left at a switch: its end awaited. A dead loop's: its
+    // end as takeUp collected it under this loop's lease, never one of this loop's stages, so no signal reaches its host.
     if (left) {
       left.ran = true;
-      return left.ended ? this.stageEnded(left.usageDir, left.rec) : this.awaitStage(left.usageDir, left.rec, null, left.handle);
+      return left.end ?? this.awaitStage(left.usageDir, left.rec, null, left.handle);
     }
     const slot = this.solo ? this.holdSlot({ issue, stage: name, cmd: this.solo }) : null;
     // A stage is set up with one set of settings: from its harness's choice to its env. A change the workflow brings
@@ -2719,20 +2720,20 @@ export class Local {
 
   /**
    * Collect the end of a stopped stage no loop of this process runs under its lease (leftHere's `collect`), once it
-   * ends (claimEnd, collected). Its Objective resumes as any paused one does. Returns the end, or null when another
+   * ends (waitEnd, claimed). Its Objective resumes as any paused one does. Returns the end, or null when another
    * collector had it.
    */
   async collectEnd({ issue, usageDir, rec }) {
-    const claim = await this.claimEnd(issue, usageDir, rec, "collecting its end");
-    return claim && this.collected(issue, usageDir, rec, claim);
+    await this.waitEnd(issue, usageDir, rec, "collecting its end");
+    return this.claimed(issue, usageDir, rec);
   }
 
   /**
-   * Wait for the end of a stage no loop of this process runs (`then`: what follows, for the log), and claim it: its record
-   * renamed, so a second collector finds none. While it runs it counts as in its own process (switchStep). Returns the
-   * claim's path, or null when another collector had it.
+   * Wait for the end of a stage no loop of this process runs (`then`: what follows, for the log). While it runs it
+   * counts as in its own process (switchStep). Its record stays in place: another loop here lists it (leftHere), so it
+   * never resumes the Objective afresh beside it.
    */
-  async claimEnd(issue, usageDir, rec, then) {
+  async waitEnd(issue, usageDir, rec, then) {
     log(`#${issue}: its ${rec.stage} stage on ${rec.release}, started ${whenText(rec.started)} by ${rec.holder === this.holder ? "this loop, which stopped it" : "a loop whose process is gone"}: ${then} ${existsSync(join(usageDir, STAGE_EXIT)) || sameProcess(rec) === false ? "now" : "once it ends"}`);
     (this.inStage ??= new Map()).set(issue, rec);
     if (this.switchWaits) this.wake?.();
@@ -2741,17 +2742,20 @@ export class Local {
     } finally {
       this.inStage.delete(issue);
     }
+  }
+
+  /**
+   * Claim the end of a stage that has ended and collect it, in one step with no wait between: its record renamed, so
+   * a second collector finds none, then stageEnded (its account's holds, temp and relay directories and records dealt
+   * with once). Returns the end, or null when another collector had it.
+   */
+  claimed(issue, usageDir, rec) {
     const claim = join(usageDir, `${STAGE_RECORD}.collecting`);
     try {
       renameSync(join(usageDir, STAGE_RECORD), claim);
-      return claim;
     } catch {
       return null;
     }
-  }
-
-  /** The end of a stage claimed (claimEnd), collected once (stageEnded): its account's holds, temp and relay directories and records dealt with. */
-  collected(issue, usageDir, rec, claim) {
     const end = this.stageEnded(usageDir, rec);
     rmSync(claim, { force: true });
     log(`#${issue}: its ${rec.stage} stage's end, collected: ${stageEndText(end)}`);
@@ -2760,40 +2764,50 @@ export class Local {
 
   /**
    * Take up a stage under this loop's lease and end it as the loop that started it would have: its exit applied (work
-   * delivered goes on to its review or merge; a Question or a Block stands as recorded), never started again.
+   * delivered goes on to its review or merge, followed to the merge with `wait`; a Question or a Block stands as
+   * recorded), never started again.
    * - One this loop left running when it started again on a new release: taken up at once, one of this loop's stages
    *   from then (a stop, or the lease lost while it is taken, ends it); its lease stays this loop's.
-   * - One a loop of this machine left whose process is gone: once it ends (claimEnd; its lease stays that loop's until
-   *   then, as the stage runs under it), the lease taken over from that loop. One that ended with no exit record has
-   *   nothing to go on from: collected, and its Objective resumed as paused.
+   * - One a loop of this machine left whose process is gone: once it ends (waitEnd; its lease stays that loop's until
+   *   then, as the stage runs under it), the lease taken over from that loop, and only then its end claimed and
+   *   collected (claimed), so no loop here resumes the Objective afresh between the two: its record is there until the
+   *   lease is this loop's. A loop that dies before the claim leaves the record for the next one here. One that ended
+   *   with no exit record has nothing to go on from: collected, and its Objective resumed as paused.
+   * Returns the Objective's end, or null when another collector had the stage's.
    */
-  async takeUp({ issue, usageDir, rec }) {
+  async takeUp({ issue, usageDir, rec }, { wait = false } = {}) {
     const dead = rec.holder !== this.holder;
-    const claim = dead ? await this.claimEnd(issue, usageDir, rec, "going on from its exit") : null;
-    if (dead && !claim) return null;
-    if (dead && !stageResult(usageDir)?.exit) return this.collected(issue, usageDir, rec, claim);
-    if (!dead) log(`#${issue}: taking up its ${rec.stage} stage, in flight on ${rec.release} since ${whenText(rec.started)}, which this loop started before it switched releases`);
-    const left = { usageDir, rec, handle: this.stageHandle(usageDir, rec), ran: false, ended: dead };
+    if (dead) {
+      await this.waitEnd(issue, usageDir, rec, "going on from its exit");
+      // Its record gone meanwhile: another loop here went on from it.
+      if (!existsSync(join(usageDir, STAGE_RECORD))) return null;
+      if (!stageResult(usageDir)?.exit) return this.claimed(issue, usageDir, rec);
+    } else log(`#${issue}: taking up its ${rec.stage} stage, in flight on ${rec.release} since ${whenText(rec.started)}, which this loop started before it switched releases`);
+    const left = { usageDir, rec, handle: this.stageHandle(usageDir, rec), ran: false, end: null };
     if (!dead) this.children.add(left.handle);
-    // A dead loop's stage this loop did not take: its record back in place, for the next serve here to take up.
-    const giveBack = () => dead && !left.ran && renameSync(claim, join(usageDir, STAGE_RECORD));
+    // A dead loop's stage: claimed under the lease. Gone by then, another loop here went on from it before this one
+    // took the lease, and there is nothing left to do.
+    const go = (fn) => () => {
+      if (!dead) return fn();
+      left.end = this.claimed(issue, usageDir, rec);
+      return left.end ? fn() : { exit: "skipped" };
+    };
     try {
-      const out = rec.stage === "review" ? await this.withLease(issue, "review", () => this.review(issue, rec.pr, { left })) : await this.withLease(issue, "work", () => this.work(issue, { left }));
-      if (!left.ran && !dead) {
+      const out = rec.stage === "review" ? await this.withLease(issue, "review", go(() => this.review(issue, rec.pr, { left, wait }))) : await this.withLease(issue, "work", go(() => this.work(issue, { left, wait })));
+      if (left.ran || left.end) return out;
+      if (!dead) {
         // Not taken (another holder's live lease, or this loop stopping): the stage runs under no lease of this loop's,
         // so it is stopped, and its end is collected as a stopped stage's (leftHere, collectEnd).
         log(`#${issue}: its ${rec.stage} stage was not taken up (${out?.exit ?? "no lease"}); stopping it, and its end is collected once it stops`);
         this.signalStage(usageDir, rec, "SIGTERM");
-      } else if (!left.ran && this.stopping) giveBack();
-      // Another holder's live lease: the Objective is that holder's, so its end is only collected.
-      else if (!left.ran) this.collected(issue, usageDir, rec, claim);
+      } else if (out?.holder && !sameMachineHolder(out.holder)) {
+        // Another machine's or the Action's lease: the Objective is that holder's, and this stage's end is only
+        // collected. A loop of this machine that holds it takes the stage up itself; a stop leaves it for the next one.
+        this.claimed(issue, usageDir, rec);
+      }
       return out;
-    } catch (e) {
-      giveBack();
-      throw e;
     } finally {
       this.children.delete(left.handle);
-      if (claim) rmSync(claim, { force: true });
     }
   }
 
@@ -2951,6 +2965,7 @@ export class Local {
    * the later reads the other's name back, deletes its own and leaves the Objective alone. A lease left by this
    * machine's own dead loop (deadHereHolder) is over at once. Each renewal reads the holder first: one that names
    * another pass ends this loop's stage of the Objective (`lost`): no lapse, and this loop never resumes it from that.
+   * Not taken, fn never runs: {exit: "skipped"}, with the `holder` that has the lease when another does.
    */
   /** The holder this loop's stages of Objective `issue` take its lease as (reconcile.mjs stageHolder): never the loop's own. */
   stageOf(issue) {
@@ -2980,7 +2995,7 @@ export class Local {
     const others = othersLease(held, this.holder);
     if (others) {
       log(`#${issue}: ${held.holder} holds it for ${held.action}; leaving it alone`);
-      return { exit: "skipped" };
+      return { exit: "skipped", holder: held.holder };
     }
     // Told to stop before the lease: none is taken. With no lease on the issue at all, `onStop` settles it (a work
     // start puts a picked Objective back to Queued); one already there stays, for the loop that resumes it.
@@ -3001,7 +3016,7 @@ export class Local {
     if (!took.ok) {
       log(`#${issue}: ${took.other.holder} took it first (for ${took.other.action}); leaving it alone`);
       (this.ceded ??= new Set()).add(issue);
-      return { exit: "skipped" };
+      return { exit: "skipped", holder: took.other.holder };
     }
     this.ceded?.delete(issue);
     (this.leased ??= new Set()).add(issue);
@@ -3890,6 +3905,12 @@ export class Local {
       this.saidLive.add(`${issue}:${live.pid}`);
       return { exit: "skipped" };
     }
+    // A stage of it a loop here left, its end not collected (leftHere: one that ended after its loop died, between this
+    // tick's leftHere and its pausedHere): never resumed afresh beside it. The next tick takes it up, as runIssue does.
+    if (this.leftHere(new Map()).some((t) => t.issue === issue)) {
+      log(`#${issue}: a stage of it a loop here left has an end not collected yet; not resuming beside it, the next tick takes it up`);
+      return { exit: "skipped" };
+    }
     // Both reads answer, or nothing changes: a failed one is no "nothing left", so the lease stays for the next tick.
     let pr;
     let data;
@@ -4250,7 +4271,8 @@ export class Local {
 
   /**
    * `pendulum run <issue>`: the stage the Objective's state calls for (stageFor, as serve's resume): its review, its merge
-   * (followed with `wait`, else named), or else its work. Refused, with nothing started, for a closed issue, a stage of
+   * (followed with `wait`, else named), or else its work; or, where a loop here that is gone left a stage of it that
+   * ended with an exit, that exit gone on from (takeUp). Refused, with nothing started, for a closed issue, a stage of
    * it still running on this machine, or a GitHub read that keeps failing (retried first): never a work pass on a branch
    * whose state could not be read. `gh`: the GitHub reads, `waitMs` the retry wait (a test's own).
    */
@@ -4267,6 +4289,11 @@ export class Local {
     const hold = await readDraftActivationHold(this.repo, issue, this.objectiveLabel(), this.opts, events);
     if (hold) throw new Error(`#${issue}: ${hold}; nothing to run`);
     await this.adoptForRun(issue, data);
+    // A stage of it a loop here left, whose process is gone (leftHere): one that ended with an exit is gone on from as a
+    // serve here would (takeUp); a stopped one, or one with no exit record, has its end collected and is resumed below.
+    const left = this.leftHere(new Map()).find((t) => t.issue === issue);
+    if (left && !left.collect && stageResult(left.usageDir)?.exit) return (await this.takeUp(left, { wait })) ?? { exit: "skipped" };
+    if (left) await this.collectEnd(left);
     const pr = await retried(`reading the open PR of pendulum/${issue}`, () => gh.findPr(this.repo, `pendulum/${issue}`, this.opts), { waitMs });
     const comments = await retried(`reading the records of #${issue}`, () => gh.listComments(this.repo, issue, this.opts), { waitMs });
     const next = stageFor(reconcile(await readFacts(this.repo, issue, { ...this.opts, cache: (this.timelines ??= new ReadCache()) }, { issue: data, comments, events, openPr: pr, writersKnown: await gh.primeWriters(this.repo, this.opts), label: this.objectiveLabel(), holder: this.stageOf(issue), maxParts: this.maxParts(), resume: true }))) ?? "work";
