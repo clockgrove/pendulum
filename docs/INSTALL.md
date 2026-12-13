@@ -88,7 +88,7 @@ A generated file (a golden file, a snapshot) changed on both sides cannot be mer
 The command runs from the repository root with a validation command's environment. It must exit 0, write every declared file in place every time, and change no undeclared path. Pendulum deletes the declared files the branch touches before running it.
 
 - **Conflict pass:** the worker takes the default branch's side of each declared path, finishes the rebase, runs the command and commits the result.
-- **Regeneration check:** whenever the branch touches a declared path, Pendulum runs the command before validating a new head; listed among the `validation` commands, it runs in that place instead, after the cheaper commands before it. It is green only if the command rewrites those files, changes nothing else, and leaves every declared path as committed. Otherwise it is a validation red naming the paths.
+- **Regeneration check:** whenever the branch touches a declared path, Pendulum runs the command before validating a new head; listed among the `validation` commands, it runs in that place instead. Only commands that read no declared path belong before it; one that does goes red whenever the branch's generated files are stale. It is green only if the command rewrites those files, changes nothing else, and leaves every declared path as committed. Otherwise it is a validation red naming the paths.
 
 An undeclared conflicting file is judged like any text file; a hunk over 64 KiB Blocks, naming this fix. Doctor's `regenerate` row checks the command and warns when the command and the declared paths do not come as a pair.
 

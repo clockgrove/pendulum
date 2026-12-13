@@ -6062,6 +6062,7 @@ async function deliverOn(issue, flags, card) {
   const needs = named ? { reason: named, repos: [] } : planNeedsOf(planText, { source: repo, label: inputs.objectiveLabel, answered, off: planCheck.off });
   // A proof the session's plan.json states that no stage here can run is the other plan-time Question (lib/proofs.mjs), as in the worker.
   // An entry a maintainer decision answered (the plan-answer check, as for a repository) is no Question, whatever its plan says.
+  // The session ran its commands in no sandbox of Pendulum's, so no host is out of a stage proof's reach (`hosts` unset).
   const facts = proofFacts({ validation: inputs.validation, ciChecks: inputs.ciChecks, withChecks: BACKENDS.local.gate.commandsWithChecks, decided: decidedEntries(answered, proofEntries), off: planCheck.off });
   const unproved = named || typeof files[PLAN_FILE] !== "string" ? [] : unprovable(planProofsIn(files[PLAN_FILE]), proofEntries, facts);
   const planNeeds = [needs.reason, proofQuestion(unproved, facts)].filter(Boolean).join("; ");

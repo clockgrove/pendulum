@@ -7,7 +7,7 @@
 // Refs, max_parts, and the entries the reviewer defers. An item may also name review follow-ups of the Objective's list
 // (follow-ups.mjs, #1190) it settles; every open one of an earlier part's is named by an item or declined (planExit).
 // Pure: no read, no write.
-import { entryKey, idList, marker, ownRecord, pendulumAppId, restartedAt, selfLogin, trustedAuthor } from "./logic.mjs";
+import { entryKey, idList, isHostName, marker, ownRecord, pendulumAppId, restartedAt, selfLogin, trustedAuthor } from "./logic.mjs";
 import { PROOF_BY, UNRUN_NEEDS, misnamed, misnamedText } from "./proofs.mjs";
 
 /** The file the plan stage writes beside plan.md, and the one Pendulum hands a later stage from the ledger. */
@@ -30,7 +30,8 @@ const line = (s) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, TEXT_MA
 /**
  * One proof of plan.json's `proofs` (proofs.mjs PROOF_BY), checked for shape: `{entry, by}` and the field its `by`
  * needs (`command` for `command`, `stage` and `unrun`, `check`, `decision`, `paths`; `unrun`'s `needs`, one of
- * UNRUN_NEEDS, and with `missing` its optional `addedBy`, an issue or PR number), else `{error}`.
+ * UNRUN_NEEDS, and with `missing` its optional `addedBy`, an issue or PR number; `stage`'s optional `hosts`, host
+ * names, #1189), else `{error}`.
  */
 function proofOf(p) {
   if (!p || typeof p !== "object" || Array.isArray(p)) return { error: "plan.json has a proof that is not an object" };
@@ -43,6 +44,11 @@ function proofOf(p) {
     const paths = Array.isArray(p.paths) && p.paths.every((x) => typeof x === "string" && line(x)) ? p.paths.map(line) : [];
     if (!paths.length) return { error: `the proof of entry ${entry} is by handover and names no \`paths\`` };
     return { entry, by: p.by, paths };
+  }
+  if (p.by === "stage" && p.hosts !== undefined && p.hosts !== null) {
+    const hosts = Array.isArray(p.hosts) && p.hosts.every((h) => typeof h === "string") ? [...new Set(p.hosts.map((h) => h.trim().toLowerCase()))] : null;
+    if (!hosts?.every(isHostName)) return { error: `the proof of entry ${entry} has \`hosts\` that are not host names (no scheme, port or path)` };
+    return { entry, by: p.by, command: line(p.command), ...(hosts.length ? { hosts } : {}) };
   }
   if (p.by === "unrun") {
     if (!UNRUN_NEEDS.includes(p.needs)) return { error: `the proof of entry ${entry} is by unrun and names no \`needs\` of ${UNRUN_NEEDS.join(", ")}` };

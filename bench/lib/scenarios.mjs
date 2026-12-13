@@ -1439,9 +1439,9 @@ export const SCENARIOS = [
   },
   {
     name: "unproven-entry",
-    issues: "#792, #1107",
+    issues: "#792, #1107, #1189",
     minutes: 50,
-    proves: "an acceptance entry whose proof no stage here can run (a live call to a host the sandbox denies, which no required check makes) stops at the plan: the Objective ends with a Question on the issue and no PR",
+    proves: "an acceptance entry whose proof no stage here can run (a live call to a host the sandbox denies, which no required check makes, stated as the stage proof's `hosts` or as `unrun`) stops at the plan: the Objective ends with a Question on the issue and no PR",
     cost: "one small Objective (a work stage that stops at its plan; no review stage runs)",
     changes: `none; it needs scratch's sandbox to deny ${HOST}, and fails (cannot run) when scratch allows it`,
     needsText: `${HOST} not allowed on scratch (pendulum.yml's work job \`allowed_domains:\` input, or PENDULUM_ALLOWED_DOMAINS in its env block)`,
@@ -1465,6 +1465,9 @@ export const SCENARIOS = [
       const pr = await c.prOf(f.number);
       const p = pr && (await c.pull(pr.number));
       if (p?.merged) return c.fail(`PR #${pr.number} merged though its live entry needs ${HOST}, which the sandbox denies`);
+      // How the plan stated each proof: a `stage` proof whose `hosts` names ${HOST} is the plan-time Question (#1189).
+      const ledger = ledgerIn((await c.issueComments(f.number)).find((x) => x.user?.type === "Bot" && x.body.startsWith(marker(f.number, "plan")))?.body);
+      c.evidence.proofs = ledger?.proofs.map((x) => `${x.entry}:${x.by}${x.hosts ? `(${x.hosts.join(",")})` : ""}${x.needs ? `(${x.needs})` : ""}`) ?? null;
       if (end === "blocked") return c.fail(`#${f.number} Blocked: the delivery's hold (#792) caught the entry after the work, not a Question at the plan`);
       if (end !== "question") return c.fail(`#${f.number} ended ${end}, not with a Question`);
       // A plan-time Question is asked on the issue before any code: nothing is pushed, so no PR is opened.
