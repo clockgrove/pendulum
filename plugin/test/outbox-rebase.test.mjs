@@ -536,8 +536,8 @@ test("#763: a conflict pass that keeps an entry the branch removed from a JSON a
   assert.ok(brief.includes(`\`git diff origin/main...${fixed.t.from}\``), brief);
   const hunk = ["@@ -1,7 +1,6 @@", " {", '   "exceptions": [', '     "test/a.test.mjs",', '-    "test/b.test.mjs",', '     "test/c.test.mjs"', "   ]", " }"].join("\n");
   assert.ok(brief.endsWith(`\n\n- File "${file}", hunk 1 of 1 (@@ -1,7 +1,6 @@) of the branch's change: ${JSON.stringify(hunk)}\n  The file now, lines 1 to 6 of its 6: ${JSON.stringify(list(["b", "c"]).trimEnd())}`), brief);
-  // Lost, then kept after the pass: two questions, and the restored list goes out.
-  assert.equal(fixed.asked.length, 2);
+  // Lost, then kept after the pass with no question (its removal gone from its place, #1197), and the restored list goes out.
+  assert.equal(fixed.asked.length, 1);
   assert.equal(await fixed.t.box.push(), true, fixed.t.box.error);
   assert.equal(fixed.t.r.run(fixed.t.r.origin, "show", `pendulum/1:${file}`), list(["c"]).trimEnd());
   // Both lists' removals dropped: the path is named for its first hunk, and its second, asked alone, is lost too; the
@@ -546,7 +546,7 @@ test("#763: a conflict pass that keeps an entry the branch removed from a JSON a
   assert.equal(both.why, "");
   assert.equal(both.briefs.length, 1);
   assert.match(both.briefs[0], /the 2 hunks below\.[\s\S]*\n- File "scripts\/test-file-limit\.json", hunk 1 of 2 \(@@ [^)]*\) of the branch's change: "[^\n]*test\/b\.test\.mjs[^\n]*\n {2}The file now, [^\n]*\n- File "scripts\/test-file-limit\.json", hunk 2 of 2 \(@@ [^)]*\) of the branch's change: "[^\n]*test\/y\.test\.mjs[^\n]*\n {2}The file now, [^\n]*$/);
-  assert.equal(both.asked.length, 4, "the file, hunk 1 and hunk 2 alone, then the file again after the pass");
+  assert.equal(both.asked.length, 3, "the file, then hunk 1 and hunk 2 alone");
   assert.equal(await both.t.box.push(), true, both.t.box.error);
   assert.equal(both.t.r.run(both.t.r.origin, "show", `pendulum/1:${file}`), list(["c"], ["z"]).trimEnd());
   // The corrective pass changes nothing: still lost, it Blocks naming that pass, and nothing goes out.
@@ -770,4 +770,36 @@ test("#1182 review: main's edit to a file the branch moved survives the send-bac
   const { sendBackGuard } = await import("../scripts/worker.mjs");
   assert.equal(await sendBackGuard({ outbox: t.box, onto: { from: t.from, base: t.onto, files: ["app.txt"] }, defaultBranch: "main", judge: fakeJudge().judge }), "");
   assert.equal(readFileSync(join(t.r.work, "lib.txt"), "utf8"), lines("main's line 5"));
+});
+
+test("#1197: a block the branch moves up, its later copy deleted, is kept with no question beside main's edits; a result with both copies or an edited copy is not", async () => {
+  // The branch drops `helper`, adds `later` and a new `helper` higher up, and deletes `later` below: two removals and one
+  // addition. Main inserts a call just above `helper` (Pendulum's own rebase conflicts) and another `);` elsewhere.
+  const filler = (k) => Array.from({ length: 8 }, (_, i) => `use(${k + i});`);
+  const helper = ["const helper = make([", '  "a",', '  "b",', "]);"];
+  const later = ["const later = build(", '  "c",', ");"];
+  const file = (lines) => `${lines.join("\n")}\n`;
+  const [first, mid, last] = [filler(1), filler(10), filler(20)];
+  const mainCall = ["main(", "  1,", ");"];
+  const base = ["open();", ...helper, ...first, ...mid, ...later, ...last, "close();"];
+  const branch = ["open();", ...first, ...later, "const helper = make(later);", ...mid, ...last, "close();"];
+  const main = ["open();", "prepare();", ...helper, ...first, ...mid, ...later, ...last, ...mainCall, "close();"];
+  const left = async (resolved) => {
+    const t = await sentBack({ base: { "src/run.js": file(base) }, commits: [{ "src/run.js": file(branch) }], main: { "src/run.js": file(main) } });
+    assert.throws(() => t.go("rebase", "-q", "origin/main"));
+    writeFileSync(join(t.r.work, "src/run.js"), file(resolved));
+    t.go("add", "src/run.js");
+    t.go("-c", "core.editor=true", "rebase", "--continue");
+    const { asked, judge } = fakeJudge({}, "lost");
+    return { why: await t.box.rebaseLeft({ from: t.from, onto: t.onto, judge }), asked, lost: t.box.rebaseLost };
+  };
+  const right = ["open();", "prepare();", ...first, ...later, "const helper = make(later);", ...mid, ...last, ...mainCall, "close();"];
+  const kept = await left(right);
+  assert.deepEqual([kept.why, kept.asked.length], ["", 0]);
+  const both = await left([...right.slice(0, -(last.length + mainCall.length + 1)), ...later, ...last, ...mainCall, "close();"]);
+  assert.notEqual(both.why, "");
+  assert.deepEqual(both.lost.map((h) => [h.path, h.at, h.of]), [["src/run.js", 3, 3]]);
+  // An edited copy of the later block left at its place is not its removal.
+  const edited = await left([...right.slice(0, -(last.length + mainCall.length + 1)), 'const later = build("c", "d");', ...last, ...mainCall, "close();"]);
+  assert.deepEqual(edited.lost.map((h) => [h.path, h.at, h.of]), [["src/run.js", 3, 3]]);
 });

@@ -151,22 +151,43 @@ export function withHunk(before, after, hunk) {
 
 /**
  * #830: whether `head` (a file's text) holds each line of `removed` no more times than `after` (the branch's version of
- * the file) does: exact lines, blank ones aside, no model. True when `removed` has no line that is not blank.
+ * the file) does, plus, given `ours` (the default branch's file from the same base `before`, #1197), the copies of it
+ * the default branch added: exact lines, blank ones aside, no model. True when `removed` has no line that is not blank.
  */
-export function linesGone(removed, after, head) {
+export function linesGone(removed, after, head, before = null, ours = null) {
   const count = (text, l) => String(text ?? "").split("\n").filter((x) => x === l).length;
-  return [...new Set(removed.filter((l) => l.trim()))].every((l) => count(head, l) <= count(after, l));
+  const added = (l) => (ours === null ? 0 : Math.max(0, count(ours, l) - count(before, l)));
+  return [...new Set(removed.filter((l) => l.trim()))].every((l) => count(head, l) <= count(after, l) + added(l));
+}
+
+/**
+ * #1197: whether a hunk that only removes lines has them gone from their place, with no model, on `-U0` diffs from the
+ * hunk's base (hunksOf): `mine` the branch's, whose changes within the hunk's old lines all remove lines and add none;
+ * `toHead` the head's, which removes or replaces every one of them; `onMain` the default branch's, which changes none.
+ */
+export function removedAtPlace(hunk, mine, toHead, onMain = []) {
+  const end = hunk.from + hunk.count - 1;
+  const subs = mine.filter((m) => (m.count ? m.from >= hunk.from && m.from + m.count - 1 <= end : m.from >= hunk.from - 1 && m.from <= end));
+  if (!subs.length || subs.some((m) => !m.count || m.toCount)) return false;
+  const gone = subs.flatMap((m) => Array.from({ length: m.count }, (_, i) => m.from + i));
+  if (!allChanged(gone, toHead) || gone.some((g) => onMain.some((m) => m.count > 0 && g >= m.from && g < m.from + m.count))) return false;
+  // What the head puts in their place is lines the default branch or the branch added, never an edited copy of them.
+  const brought = new Set([...onMain, ...mine].flatMap(addedOf));
+  return toHead.filter((m) => m.count > 0 && gone.some((g) => g >= m.from && g < m.from + m.count)).every((m) => addedOf(m).every((l) => !l.trim() || brought.has(l)));
 }
 
 /**
  * #830: whether one hunk of the diff from `before` to `after` (the branch's change) is in `head` already, with no model:
- * each line it removes gone from `head` as from `after` (linesGone: a line the default branch moved away from where the
- * hunk removed it is still there), and git's merge of that hunk alone into `head` clean and changing nothing
- * (sentences.mjs holdsChange, at sentence grain too for a `prose` file).
+ * each line it removes gone from `head` as from `after` (linesGone, with the copies `ours` added: a line the default
+ * branch moved away from where the hunk removed it is still there), and git's merge of that hunk alone into `head` clean
+ * and changing nothing (sentences.mjs holdsChange, at sentence grain too for a `prose` file), or, for a hunk that only
+ * removes lines, those lines gone from their place (removedAtPlace, #1197: a block the branch moved keeps its removal
+ * where the default branch edited the lines beside it), and what replaces them in the head lines the default branch or
+ * the branch added.
  */
-export async function hunkHeld({ head, before, after, hunk, dir, prose = false }) {
-  if (!linesGone(removedOf(hunk), after, head)) return false;
-  return holdsChange({ head, base: before, theirs: withHunk(before, after, hunk), dir, prose });
+export async function hunkHeld({ head, before, after, hunk, dir, prose = false, ours = null, mine = [], toHead = [], onMain = [] }) {
+  if (!linesGone(removedOf(hunk), after, head, before, ours)) return false;
+  return removedAtPlace(hunk, mine, toHead, onMain) || holdsChange({ head, base: before, theirs: withHunk(before, after, hunk), dir, prose });
 }
 
 /** #740: whether `moves` (hunksOf a diff of the same old file) remove or replace every one of `lines`; false for none. */
