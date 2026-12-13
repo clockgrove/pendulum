@@ -251,33 +251,40 @@ export const book = (ledger, pr, claim = []) => ({ ...ledger, items: ledger.item
  * revision's `at` and `pr`, and what checks an item marked `done` (revise: `issue`, `merged`, `followed`). `facts`
  * (proofs.mjs proofFacts, or null: none checked): what this stage runs, which a proof plan.json states for an entry this
  * stage proves must name (proofs.mjs misnamed, #1136). Returns `{ledger, write, delivers, fault, fix}`: the ledger to
- * keep (`write` when it changed), the claim to record (null for none), and why the exit Blocks ("" when it does not), with its `fix`, and
- * the fault's `kind`: "plan" (plan.json) or "claim" (`delivers`, with the plan's open `items`). A Blocked exit keeps its
- * own reason: what of its plan and claim stands is kept, and nothing else Blocks it.
+ * keep (`write` when it changed), the claim to record (null for none), and why the exit Blocks ("" when it does not),
+ * with its `fix`, the fault's `kind`: "plan" (plan.json) or "claim" (`delivers`, with the plan's open `items`), and its
+ * `key`, the fault whole (planExitAsked compares them). A Blocked exit keeps its own reason: what of its plan and claim
+ * stands is kept, and nothing else Blocks it. Only its unproven-entry hold (`held`, decideExit's `unprovenEntries`) is
+ * checked against `facts`: a proof of a held entry that names what this stage does not run is still the plan's fault,
+ * so a restated `unrun` turns the hold into the plan-time Question (proofs.mjs lateQuestion).
  */
-export function planExit({ ledger = null, planText = null, entries = [], claim, exit, parts = 0, claims = true, at, pr = null, issue = null, merged = {}, followed = [], facts = null }) {
+export function planExit({ ledger = null, planText = null, entries = [], claim, exit, parts = 0, claims = true, at, pr = null, issue = null, merged = {}, followed = [], facts = null, held = [] }) {
   const blocked = exit === "blocked";
   if (!ledger && parts > 0) return { ledger: null, write: false, delivers: null, fault: blocked ? "" : NO_LEDGER, fix: NO_LEDGER_FIX };
   let next = ledger;
   let write = false;
   let fault = "";
+  let key = "";
+  let off = [];
   if (planText !== null && planText !== undefined) {
     const parsed = parsePlan(planText);
     const r = parsed.error ? parsed : revise(ledger, parsed, entries, { at, pr, issue, merged, followed });
-    if (r.error) fault = `the plan (plan.json) cannot stand: ${r.error}`;
+    if (r.error) [fault, key] = [`the plan (plan.json) cannot stand: ${r.error}`, r.error];
     else {
       ({ ledger: next, changed: write } = r);
-      // A proof that names what this stage does not run is the plan's to fix, as a shape fault is; a Blocked exit keeps its plan.
-      const off = facts && !blocked ? misnamed(parsed, entries, facts) : [];
-      if (off.length) fault = `the plan (plan.json) cannot stand: ${misnamedText(off, facts)}`;
+      const holds = new Set((held || []).map(entryKey));
+      off = facts ? misnamed(parsed, entries, facts).filter((u) => !blocked || holds.has(entryKey(u.entry))) : [];
     }
-  } else if (!ledger) fault = "the plan (plan.json) cannot stand: the stage wrote no $PENDULUM_OUT/plan.json";
+  } else if (!ledger) fault = key = "the plan (plan.json) cannot stand: the stage wrote no $PENDULUM_OUT/plan.json";
+  // A proof that names what this stage does not run is the plan's to fix, as a shape fault is (#1136).
+  const misfault = off.length ? { fault: `the plan (plan.json) cannot stand: ${misnamedText(off, facts)}`, fix: null, kind: "plan", key: JSON.stringify(off) } : null;
+  if (misfault && !blocked) [fault, key] = [misfault.fault, misfault.key];
   const given = Array.isArray(claim) ? [...new Set(claim.filter((c) => typeof c === "string"))] : null;
   const claimed = fault || !next ? "" : given?.length || claims ? claimFault(next, given) : "";
   const delivers = given?.length && !claimed ? given : null;
-  if (blocked) return { ledger: fault ? ledger : next, write: !fault && write, delivers: fault ? null : delivers, fault: "", fix: null };
-  if (fault) return { ledger, write: false, delivers: null, fault, fix: null, kind: "plan" };
-  if (claimed) return { ledger, write: false, delivers: null, fault: claimed, fix: null, kind: "claim", items: next.items.filter((i) => !i.pr && !i.dropped) };
+  if (blocked) return { ledger: fault ? ledger : next, write: !fault && write, delivers: fault ? null : delivers, fault: "", fix: null, ...misfault };
+  if (fault) return { ledger, write: false, delivers: null, fault, fix: null, kind: "plan", key };
+  if (claimed) return { ledger, write: false, delivers: null, fault: claimed, fix: null, kind: "claim", key: claimed, items: next.items.filter((i) => !i.pr && !i.dropped) };
   return { ledger: next, write, delivers, fault: "", fix: null };
 }
 
@@ -310,18 +317,19 @@ export function planFixPrompt(end, entries) {
  * stand; a plan or claim fault the harness made (not one with a `fix`, Pendulum's own) is put to the same session through
  * `ask(prompt)` (planFixPrompt), which reads $PENDULUM_OUT again and resolves true when the harness ran, false when it
  * could not be asked (the stage's max_usd or wall clock has none left, session.mjs harnessAsker; null `ask`: none can be,
- * as with `--here`); then `check()` again. A fault the harness made goes back to it while it fixes something: one that
- * stands exactly as before the ask is the session's answer to it, and the same facts would get the same answer. A fault
- * left then Blocks, its reason listing the ids (faultText). Returns planExit's answer, or null when a `check()` answered
+ * as with `--here`); then `check()` again. A fault the harness made goes back to it while each ask leaves a fault not
+ * seen before (planExit's `key`, the fault whole): one it already had, the same or an earlier one (a cycle), is the
+ * session's answer to it, and the same facts would get the same answer. A fault left then Blocks, its reason listing the ids (faultText). Returns planExit's answer, or null when a `check()` answered
  * null (its read failed, and its caller Blocked on that). What `ask` throws is not caught.
  */
 export async function planExitAsked(check, entries, ask = null) {
   let end = await check();
+  const seen = new Set();
   while (end?.fault && !end.fix && ask) {
-    const was = end.fault;
+    seen.add(end.key);
     if (!(await ask(planFixPrompt(end, entries)))) break;
     end = await check();
-    if (end?.fault === was) break;
+    if (end?.fault && seen.has(end.key)) break;
   }
   if (!end) return null;
   return end.fault && !end.fix ? { ...end, fault: faultText(end, entries) } : end;

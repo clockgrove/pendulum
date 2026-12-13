@@ -5696,7 +5696,7 @@ async function deliverOn(issue, flags, card) {
   const comments = await listComments(repo, issue, opts);
   const priorExits = exitsOf(comments, issue).records ?? [];
   const planJson = files[PLAN_FILE] ?? null;
-  const plan = planExit({ ledger: planOf(comments, issue)?.ledger ?? null, planText: planJson, entries, claim: record.delivers, exit: end.exit, parts: mergedPartsOf(priorExits).length, pr: asking?.number ?? null, issue, merged: await donePrs(repo, planJson, opts), followed: mergedPartsOf(priorExits), facts });
+  const plan = planExit({ ledger: planOf(comments, issue)?.ledger ?? null, planText: planJson, entries, claim: record.delivers, exit: end.exit, parts: mergedPartsOf(priorExits).length, pr: asking?.number ?? null, issue, merged: await donePrs(repo, planJson, opts), followed: mergedPartsOf(priorExits), facts, held: end.unprovenEntries });
   if (plan.fault && !plan.fix) throw new Error(`nothing was delivered: ${faultText(plan, entries)} Fix plan.json, or "delivers" in exit.json, in ${out}, naming entries and items only by these ids, then run deliver again.`);
   // Pendulum's push (lib/outbox.mjs): checked in its own mirror (protected paths, Git LFS), leased, read back.
   const tmp = privateTmp({ ...process.env });

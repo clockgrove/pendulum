@@ -133,3 +133,39 @@ test("a plan the exit's re-ask made stand is checked again: a proof it added tha
   assert.deepEqual(late(reasked), [["1", "after-merge"]]);
   assert.deepEqual(late(false), [], "with no re-ask the plan-time check already read these proofs");
 });
+
+test("#1136: the plan-fix asks end once a fault comes back, an earlier one included; a fault is compared whole, never as its clipped text", async () => {
+  const a = plan([{ entry: "1", by: "diff" }, { entry: "2", by: "diff" }, { entry: "3", by: "command", command: "npm test" }]);
+  const b = plan([{ entry: "1", by: "diff" }, { entry: "2", by: "diff" }, { entry: "3", by: "check", check: "lint" }]);
+  let planText = a;
+  let asks = 0;
+  const end = await planExitAsked(() => planExit({ ledger: null, planText, entries: ENTRIES, claim: ["i1"], exit: "delivered", facts: CHECKS_ROUTE }), ENTRIES, async () => {
+    asks += 1;
+    planText = planText === a ? b : a;
+    return true;
+  });
+  assert.deepEqual([asks, end.kind], [2, "plan"]);
+  // Two commands that share their first hundred characters are two faults.
+  const long = (tail) => planExit({ ledger: null, planText: plan([{ entry: "1", by: "diff" }, { entry: "2", by: "diff" }, { entry: "3", by: "command", command: `node scripts/${"x".repeat(120)}${tail}` }]), entries: ENTRIES, claim: ["i1"], exit: "delivered", facts: CHECKS_ROUTE }).key;
+  assert.notEqual(long("a"), long("b"));
+});
+
+test("#1136: a Block that is only the unproven-entry hold, on an entry planned as a command this stage does not run, goes back to the agent; restated as unrun, the hold becomes the plan-time Question", async () => {
+  const record = (unproven) => parseExitRecord(JSON.stringify({ exit: "delivered", reason: "", unproven }));
+  const decide = (unproven) => decideExit({ harness: { ok: true }, pr: { exists: true, draft: true, body: "" }, commits: 1, validation: { passes: 1, green: true }, record: record(unproven) });
+  const decision = decide([{ entry: "1", command: "node scripts/live.mjs", why: "denied-host" }]);
+  const rest = [{ entry: "2", by: "diff" }, { entry: "3", by: "check", check: "quality" }];
+  let planText = plan([{ entry: "1", by: "command", command: "node scripts/live.mjs" }, ...rest]);
+  let asks = 0;
+  const check = () => planExit({ ledger: null, planText, entries: ENTRIES, claim: ["i1"], exit: decision.exit, facts: CHECKS_ROUTE, held: decision.unprovenEntries });
+  const end = await planExitAsked(check, ENTRIES, async () => {
+    asks += 1;
+    planText = plan([{ entry: "1", by: "unrun", command: "node scripts/live.mjs" }, ...rest]);
+    return true;
+  });
+  const late = reaskedUnprovable({ reasked: asks > 0, end, plan: planProofsIn(planText), entries: ENTRIES, facts: CHECKS_ROUTE });
+  assert.deepEqual([decision.exit, asks, end.fault, lateQuestion(decision, late, CHECKS_ROUTE)?.exit], ["blocked", 1, "", "question"]);
+  // A Block on anything else keeps its reason: its plan is not checked.
+  planText = plan([{ entry: "1", by: "command", command: "node scripts/live.mjs" }, ...rest]);
+  assert.equal(planExit({ ledger: null, planText, entries: ENTRIES, claim: ["i1"], exit: "blocked", facts: CHECKS_ROUTE }).fault, "");
+});

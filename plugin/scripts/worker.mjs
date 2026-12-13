@@ -1680,8 +1680,9 @@ async function main() {
   // read that fails is this exit step's failure, never "no ledger" or "no merged part".
   // A plan or claim fault the harness made goes back to its own session (session.mjs planCheckAtExit, #858), quoting the
   // fault and the ids, while each ask fixes something and the stage's max_usd and wall clock last; a proof that names a
-  // command or check this stage does not run is such a fault (#1136), never a Question. $PENDULUM_OUT is read again after
-  // each, and only a fault left then Blocks, listing the ids. It runs here, before the stop's last read and the exit's commit, like the exit record's ask: a stop during it
+  // command or check this stage does not run is such a fault (#1136), on a Block only for an entry its unproven-entry
+  // hold names, never a Question. $PENDULUM_OUT is read again after each, and only a fault left then Blocks, listing
+  // the ids. It runs here, before the stop's last read and the exit's commit, like the exit record's ask: a stop during it
   // ends the stage as a stop, and what it throws (a usage limit, an outage) ends the stage on that. A pass that changed
   // the checkout Blocks, and nothing of it is pushed.
   let planEnd = null;
@@ -1701,7 +1702,7 @@ async function main() {
       const check = async () => {
         const planText = io.files()[PLAN_FILE] ?? null;
         const claim = reasked ? (claimWith(exitFromOut(io.files())?.delivers) ?? claimed) : claimed;
-        return planExit({ ledger, planText, entries, claim, exit: decision.exit, parts: mergedPartsOf(exits).length, claims: !rebaseMode, pr: pr.number, issue, merged: await donePrs(repo, planText, token), followed: mergedPartsOf(exits), facts: rebaseMode ? null : facts });
+        return planExit({ ledger, planText, entries, claim, exit: decision.exit, parts: mergedPartsOf(exits).length, claims: !rebaseMode, pr: pr.number, issue, merged: await donePrs(repo, planText, token), followed: mergedPartsOf(exits), facts: rebaseMode ? null : facts, held: decision.unprovenEntries });
       };
       const asker = refusal ? null : harnessAsker({ harness: inputs.harness, model: inputs.model, effort: inputs.effort, session, cwd: checkout, env: harnessEnv, eventsFile, deadlineAt, maxUsd: passCap(), spentUsd: sumSpend(records).usd });
       const reask = async (prompt) => {
