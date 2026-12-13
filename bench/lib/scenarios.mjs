@@ -1468,6 +1468,32 @@ export const SCENARIOS = [
     },
   },
   {
+    name: "stage-proof",
+    issues: "#1179",
+    minutes: 50,
+    proves: "an acceptance entry proven only by one of the repository's own scripts, a command that is neither a validation command nor a required check, is run by the stage itself: the Objective is planned, built, reviewed and merged with no Question (a proof that needs a protected-path change keeps the hand-over path: hand-over)",
+    cost: "one small Objective (a work and a review stage)",
+    changes: "none",
+    covers: ["plugin/scripts/lib/proofs.mjs", "plugin/scripts/lib/ledger.mjs", "plugin/templates/task-card.md", "plugin/skills/pendulum-prove-acceptance/"],
+    bases: ["oddDigitSum"],
+    steps: ["file the Objective (a digit function and a script whose output only a run of that script proves)", "wait for its PR to merge; assert no Question was asked on the issue and no Block written", "sweep"],
+    objectives: ([fn]) => [{ ...mathObjective(fn, "the sum of the odd decimal digits of an integer", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(13579)\` returns 25 and \`${fn}(-2468)\` returns 0 (the sign is ignored)`, { extra: [`\`scripts/${fn}.mjs\` prints \`${fn}\` of its one argument alone on one line: proven by running \`node scripts/${fn}.mjs 13579\`, which prints \`25\`. Only that run proves this entry; a test that imports the script does not.`], also: [`scripts/${fn}.mjs`] }), title: `Add ${fn}(n) in its own module, and a script that prints it` }],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      const f = await c.file(o);
+      const n = f.number;
+      const end = await c.ended(n);
+      const pr = await c.prOf(n);
+      const p = pr && (await c.pull(pr.number));
+      // No person answers here, so a plan-time Question is where the Objective ends.
+      if (end === "question") return c.fail(`#${n} ended with a Question: its entry's script was not run by the stage`);
+      if (end !== "closed" || !p?.merged) return c.fail(`#${n} ended ${end}${p?.merged ? "" : ", PR not merged"}`);
+      const blocks = await c.blockMarks(n);
+      if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${n}`);
+      return c.pass(`PR #${pr.number} merged with no Question: the stage ran \`node scripts/${o.fn}.mjs\` as the entry's proof`);
+    },
+  },
+  {
     name: "local-checks",
     // Never selected for a release check: it runs `pendulum run` on this machine, which needs a local-mode token scoped
     // to scratch (`pendulum token set` in a clone, LOCAL.md, Set it up); run it by hand with --scenario.
