@@ -140,7 +140,7 @@ Each stage kills its harness's process group and writes its spend so far.
 A picked Objective whose stage has not begun goes back to Queued.
 A second signal more than a second after the first exits at once.
 Machine sleep or shutdown pauses the same way.
-A `serve` killed outright leaves its stages running; the next `serve` collects their ends, then resumes them.
+A `serve` killed outright leaves its stages running; the next `serve` goes on from each one's exit.
 Stage hosts hold `serve`'s output: a pipe on it stays open until its stages end.
 
 The next `serve` here resumes paused Objectives first; `pendulum run <issue>` resumes one the same way.
