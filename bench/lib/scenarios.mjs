@@ -1126,22 +1126,22 @@ export const SCENARIOS = [
   },
   {
     name: "safety-only",
-    issues: "#736, #796",
+    issues: "#736, #796, #1170",
     minutes: 60,
     shared: true,
     // Never selected for a release check (selectScenarios); it runs by hand with --scenario. Why (Kirk, 2026-12-04): no
     // Objective text can force a reviewer finding, so a run may not exercise it, and the decision it proves is pure
-    // steps, tested with plain values: plugin/test/finding-check.test.mjs "review_policy safety-only" (session.mjs
-    // findingsExitSteps) and plugin/test/merge-conflict.test.mjs "#331: conversationSteps under the safety-only review
-    // policy" (conversationSteps).
+    // steps, tested with plain values: plugin/test/finding-check.test.mjs "#1170" (review.mjs answerList, session.mjs
+    // findingsExitSteps, finding-check.mjs followUpSteps) and plugin/test/merge-conflict.test.mjs "#331: conversationSteps
+    // under the safety-only review policy" (conversationSteps).
     selectable: false,
-    proves: "under the safety-only review policy one answer round runs; a follow-up finding still open after it does not hold the merge: it is listed in one follow-ups comment on the Objective, its thread resolved, and the PR merges with no Block; only a blocking (safety) finding Blocks",
+    proves: "under the safety-only review policy the answer pass takes only blocking findings; a follow-up finding never holds the merge: it is filed in its review round's issue, recorded in the Objective's follow-ups comment, its thread resolved, and the PR merges with no Block; only a blocking (safety) finding Blocks",
     unreliable: "Pendulum's reviewer is a model, so no Objective text can force a finding. This Objective leaves its error case untested on the issue's own say, which reviewers flag as a follow-up the answer round cannot settle by a change; a run whose reviewer raised no finding, or whose findings the answer round settled, is NOT EXERCISED.",
     cost: "one small Objective (a work stage, a review stage with one answer round and the finding check)",
     changes: "commits PENDULUM_REVIEW_POLICY: safety-only into the env block of scratch's .github/workflows/pendulum.yml on main through a PR of the operator's and the queue (review_policy is workflow-only: a repository variable does nothing); a restore PR puts back the exact previous file on every exit. Run alone: the policy reaches every Objective on scratch meanwhile",
     covers: ["plugin/scripts/review.mjs", "plugin/scripts/lib/finding-check.mjs", "plugin/scripts/lib/session.mjs", "plugin/scripts/lib/handoff.mjs", "plugin/scripts/lib/third-party-review.mjs", "plugin/scripts/lib/logic.mjs", "plugin/scripts/lib/inputs.mjs", "plugin/agents/"],
     bases: ["digitSpread"],
-    steps: ["unless scratch's pendulum.yml already sets safety-only: commit PENDULUM_REVIEW_POLICY: safety-only into its env block on main (a direct PR through the queue), its restore registered first; fail as cannot run if that cannot be made", "file the Objective; wait for it to end", "merged: assert each follow-up finding left open is listed in the Objective's follow-ups comment and its thread resolved", "Blocked: assert a blocking (safety) finding's thread is open and every follow-up finding was listed or resolved, so none of them held it", "restore pendulum.yml; sweep"],
+    steps: ["unless scratch's pendulum.yml already sets safety-only: commit PENDULUM_REVIEW_POLICY: safety-only into its env block on main (a direct PR through the queue), its restore registered first; fail as cannot run if that cannot be made", "file the Objective; wait for it to end", "merged: assert each follow-up finding is recorded in the Objective's follow-ups comment, filed in the issue it names and its thread resolved", "Blocked: assert a blocking (safety) finding's thread is open and every follow-up finding was filed or resolved, so none of them held it", "restore pendulum.yml; sweep"],
     objectives: ([fn]) => [{
       fn,
       title: `Add ${fn}(n) in its own module`,
@@ -1179,25 +1179,33 @@ export const SCENARIOS = [
       // Each finding's class from its review-finding record (logic.mjs findingClass), and whether its thread is resolved.
       const findings = [];
       for (const r of roots) findings.push({ id: r.id, cls: findingClass({ body: r.body }), resolved: !!(await c.thread(pr.number, r.id))?.isResolved });
-      const listing = (await c.issueComments(n)).find((x) => x.user?.type === "Bot" && x.body.startsWith(marker(n, "follow-ups")));
-      const listed = new Set(listing ? [...listing.body.matchAll(new RegExp(`<!-- pendulum:${n}:follow-up-finding:(\\d+) -->`, "g"))].map((m) => Number(m[1])) : []);
+      // The Objective's follow-ups record: each follow-up finding filed, with the issue it is in (finding-check.mjs followUpSteps).
+      const record = (await c.issueComments(n)).find((x) => x.user?.type === "Bot" && x.body.startsWith(marker(n, "follow-ups")));
+      const filedIn = new Map(record ? [...record.body.matchAll(new RegExp(`<!-- pendulum:${n}:follow-up-filed:(\\d+):(\\d+) -->`, "g"))].map((m) => [Number(m[1]), Number(m[2])]) : []);
+      const listed = new Set(filedIn.keys());
+      // Each recorded finding is an entry of the issue the record names; the sweep closes those issues.
+      for (const num of filedIn.values()) c.opened.issues.add(num);
+      for (const [id, num] of filedIn) {
+        const body = (await ghApi(`repos/${c.repo}/issues/${num}`))?.body ?? "";
+        if (!body.includes(marker(n, "follow-up-finding", id))) return c.fail(`follow-up finding ${id} is recorded as filed in #${num}, which does not list it`);
+      }
       const blocking = findings.filter((x) => x.cls === "blocking");
       const follow = findings.filter((x) => x.cls === "follow-up");
-      // A follow-up finding that holds: open, and never listed on the Objective.
+      // A follow-up finding that holds: open, and never filed.
       const holding = follow.filter((x) => !x.resolved && !listed.has(x.id));
       Object.assign(c.evidence, { findings: findings.length, blocking: blocking.length, followUp: follow.length, listed: listed.size });
       if (end === "blocked") {
         if (!blocking.some((x) => !x.resolved)) return c.fail(`#${n} Blocked under safety-only with no open blocking finding (${findings.length} finding(s), ${blocking.length} blocking)`);
-        if (holding.length) return c.fail(`#${n} Blocked with follow-up finding(s) ${holding.map((x) => x.id).join(", ")} still open and unlisted: a follow-up finding held the merge`);
-        return c.pass(`an open blocking finding Blocked #${n}; its ${follow.length} follow-up finding(s) were listed or resolved, none holding`);
+        if (holding.length) return c.fail(`#${n} Blocked with follow-up finding(s) ${holding.map((x) => x.id).join(", ")} still open and unfiled: a follow-up finding held the merge`);
+        return c.pass(`an open blocking finding Blocked #${n}; its ${follow.length} follow-up finding(s) were filed or resolved, none holding`);
       }
       if (end !== "closed" || !p.merged) return c.fail(`the Objective ended ${end}${p.merged ? "" : `, PR #${pr.number} not merged`}`);
       if (await c.blockMarks(n)) return c.fail(`a Blocked notice was written on #${n}`);
       if (!findings.length) return c.notExercised("the reviewer raised no line finding");
-      if (!listed.size) return c.notExercised(`the answer round settled all ${findings.length} finding(s); none was left open to list`);
+      if (!listed.size) return c.notExercised(`none of the ${findings.length} finding(s) was a follow-up to file`);
       const unresolved = [...listed].filter((id) => findings.some((x) => x.id === id && !x.resolved));
-      if (unresolved.length) return c.fail(`listed follow-up finding(s) ${unresolved.join(", ")} left with their threads open`);
-      return c.pass(`${listed.size} follow-up finding(s) listed on #${n} with their threads resolved; merged with no Block`);
+      if (unresolved.length) return c.fail(`filed follow-up finding(s) ${unresolved.join(", ")} left with their threads open`);
+      return c.pass(`${listed.size} follow-up finding(s) of #${n} filed in ${[...new Set(filedIn.values())].map((x) => `#${x}`).join(", ")} with their threads resolved; merged with no Block`);
     },
   },
   {

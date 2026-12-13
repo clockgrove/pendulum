@@ -220,8 +220,8 @@ test("#350: a clean pass on new commits leaves the earlier review's unanswered f
     };
     const open = (await findingsOf(gh, SELF, { reviewIds: new Set([1, 2]), thirdParty: [] })).result;
     assert.deepEqual(open.map((c) => c.id), [11]);
-    assert.deepEqual(answerList(open, { placeholder: true, first: false }).map((c) => c.id), [11], "the earlier finding is still answered");
-    assert.deepEqual(answerList(open, { placeholder: true, first: true }), [], "a clean first review has nothing of Pendulum's to answer");
+    assert.deepEqual(answerList(open, { placeholder: true, first: false }).answer.map((c) => c.id), [11], "the earlier finding is still answered");
+    assert.deepEqual(answerList(open, { placeholder: true, first: true }).answer, [], "a clean first review has nothing of Pendulum's to answer");
   } finally {
     setSelf(null);
   }

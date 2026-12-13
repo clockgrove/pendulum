@@ -3177,8 +3177,9 @@ export const JOB_TOKEN_LOGIN = "github-actions[bot]";
 
 /**
  * The review policy under which only `blocking` findings hold a merge (inputs.mjs reviewPolicySetting, `safety-only`):
- * one answer round, and every `follow-up` finding still open after it is left open: its thread resolved with a reply,
- * and listed in one comment on the Objective (session.mjs openFindingsExit, finding-check.mjs listFollowUps).
+ * one answer round, for the `blocking` findings alone (review.mjs answerList); the `follow-up` ones are filed in one
+ * issue for the round and their threads resolved with a reply naming it (session.mjs openFindingsExit, finding-check.mjs
+ * fileFollowUps), so a follow-up never costs a work or review round.
  */
 export const SAFETY_ONLY = "safety-only";
 /** A finding's classes under SAFETY_ONLY: security, data safety or state safety, and everything else. */

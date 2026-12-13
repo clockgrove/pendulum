@@ -196,7 +196,7 @@ Code lands with no human read. The gate is your CI's checks on the reviewed head
 
 - **Classes:** the reviewer classes each finding `blocking` (an authorization gap, data loss, a duplicate effect, a broken invariant on stored state) or `follow-up`, shown as the comment's opening `**Class: <class>.** <reason>` (a test-only follow-up adds `· asks: test`). Pendulum reads the class from a hidden record.
 - **A finding of Pendulum's reviewer with no class,** an unmet acceptance entry, a code scanning alert and your own line comment are `blocking`. A third-party reviewer's finding is `follow-up`.
-- **After the answer round,** an open `blocking` finding Blocks. Each open `follow-up` gets a reply, its thread is resolved, and the PR merges. One comment on the Objective lists them.
+- **Only `blocking` findings get the answer round;** one open after it Blocks. A round's `follow-up` findings go into one issue (the Objective's type, `P2`), each thread replied to and resolved.
 - **The answer pass's commits get no second review** unless they touch a file a `blocking` finding was raised on.
 
 ## The finish card
