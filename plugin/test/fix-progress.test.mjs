@@ -34,7 +34,7 @@ test("redProgress: nothing committed is none; the same jobs with the same folded
   assert.equal(redProgress(red("", ["test", sig("t1")]), red("", ["test", sig("t2")])), null, "heads unread: the sets decide");
 });
 
-test("the progress question: closer at the confidence floor or more is progress; under it or not_closer is none; no answer leaves it unjudged, Pendulum's or the outage's", async () => {
+test("the progress question: a verdict at the confidence floor or more decides; no answer leaves it unjudged, Pendulum's or the outage's", async () => {
   const before = red("a", ["test", sig("t1", "not ok 1 - parses the header")]);
   const after = red("b", ["test", sig("t2", "not ok 4 - writes the footer")]);
   const asked = [];
@@ -44,18 +44,34 @@ test("the progress question: closer at the confidence floor or more is progress;
   assert.match(asked[0].input, /Before the fix pass:\n<<<BEGIN (\w+)>>>\nFailing: test\n\n--- test: not ok 1 - parses the header/);
   assert.match(asked[0].input, /After the fix pass:\n<<<BEGIN \w+>>>\nFailing: test\n\n--- test: not ok 4 - writes the footer/);
   assert.match(asked[0].input, /own commits \(git log --stat, merges left out\):\n<<<BEGIN \w+>>>\n src\/a\.mjs \| 2 \+-/);
-  assert.equal((await check({ verdict: "closer", confidence: 0.5 }).judge({ before, after })).progress, false);
   assert.deepEqual(await check({ verdict: "not_closer", confidence: 0.9 }).judge({ before, after }), { progress: false, why: "the decision model (perplexity/pplx-decider-v1.2) judged it no closer to green at 0.90" });
-  assert.deepEqual(await check({ verdict: null, confidence: null, error: "vendor" }).judge({ before, after }), { progress: false, undecided: true, cause: "pendulum", why: "the decision model (perplexity/pplx-decider-v1.2) gave no answer (vendor)" });
+  assert.deepEqual(await check({ verdict: null, confidence: null, error: "vendor" }).judge({ before, after }), { progress: false, undecided: true, cause: "pendulum", why: "the failing jobs changed without fewer of them failing and the rest passing, and the decision model (perplexity/pplx-decider-v1.2) gave no answer (vendor)" });
   assert.equal((await check({ verdict: null, confidence: null, error: "unavailable" }).judge({ before, after })).cause, "outage");
   const off = openProgressCheck({ inputs: { decisionRoute: "off" } });
   assert.equal(off.off, "route-off");
-  assert.deepEqual(await off.judge({ before, after }), { progress: false, why: "the failing jobs changed without fewer of them failing and the rest passing, and no decision model can judge it (route-off)" });
   // The exact checks never ask.
   asked.length = 0;
   assert.equal((await check({ verdict: "closer", confidence: 0.9 }).judge({ before, after: { ...red("b", ["lint", sig("l1")]), passed: ["test"] } })).why, "the jobs that failed now pass, and a different set fails");
   assert.equal(asked.length, 0);
   assert.doesNotMatch(progressInput({ before, after, diff: null }), /undefined/);
+});
+
+test("#1126: a verdict under the floor is no judgement, as no decider or no answer is: progress unknown on a folded-lines match, else undecided and Pendulum's; only not_closer at the floor is the work's", async () => {
+  const before = red("a", ["test", sig("t1", "not ok 1 - parses the header")]);
+  const changed = red("b", ["test", sig("t2", "not ok 4 - writes the footer")]);
+  const same = red("b", ["test", sig("t1", "not ok 1 - parses the header")]);
+  const answering = (answer) => openProgressCheck({ inputs: {}, decider: { name: "fake", decide: async () => answer } }).judge;
+  const unjudged = { closer: answering({ verdict: "closer", confidence: 0.5 }), notCloser: answering({ verdict: "not_closer", confidence: 0.5 }), unstated: answering({ verdict: "closer", confidence: null }), none: answering({ verdict: null, confidence: null, error: "vendor" }), off: openProgressCheck({ inputs: { decisionRoute: "off" } }).judge, exact: exactJudge };
+  const step = async (judge, after) => {
+    const j = await judge({ before, after });
+    return [j.progress, !!j.unknown, !!j.undecided, j.cause ?? "work"];
+  };
+  for (const [name, judge] of Object.entries(unjudged)) {
+    assert.deepEqual(await step(judge, same), [true, true, false, "pendulum"], `${name}: a folded-lines match goes on`);
+    assert.deepEqual(await step(judge, changed), [false, false, true, "pendulum"], `${name}: any other red is undecided`);
+  }
+  assert.deepEqual(await step(answering({ verdict: "not_closer", confidence: 0.7 }), changed), [false, false, false, "work"]);
+  assert.deepEqual(await step(answering({ verdict: "closer", confidence: 0.7 }), same), [true, false, false, "work"]);
 });
 
 /**
@@ -202,7 +218,7 @@ test("#964: two crashes with one message in two files fold alike: never an exact
   const before = red("a", ["test", crash("src/a.mjs")]);
   const after = red("b", ["test", crash("src/b.mjs")]);
   assert.equal(redProgress(before, after), null);
-  assert.deepEqual(await exactJudge({ before, after }), { progress: true, unknown: true, why: "the same jobs fail with the same folded failure lines, which folded lines cannot tell from another failure, and no decision model can judge it: progress unknown, so the next pass goes on" });
+  assert.deepEqual(await exactJudge({ before, after }), { progress: true, unknown: true, cause: "pendulum", decider: false, why: "the same jobs fail with the same folded failure lines, which folded lines cannot tell from another failure, and no decision model can judge it: progress unknown, so the next pass goes on" });
   const off = openProgressCheck({ inputs: { decisionRoute: "off" } });
   assert.deepEqual([(await off.judge({ before, after })).progress, (await off.judge({ before, after })).unknown], [true, true]);
   const asked = [];

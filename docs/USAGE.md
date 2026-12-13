@@ -171,8 +171,8 @@ When Pendulum needs you, the Objective goes to one of two states. Neither holds 
 - **A work pass blocked with no cause** (no commit, question, host or note) gets one fresh session first.
 - **Red checks a fix pass could not change:** one fresh worker session gets the failing output, once per head, when `max_usd` and time allow. A Block naming both passes means both failed: fix the branch, then resume.
 - **A red the default branch shares** waits for it, with no Block (commands: until it moves; one stage checks each new head for all; not the Objective's change or goal, nor Git LFS media it lacks).
-- **Lost to the network:** a pass cut off from its provider reruns, at most twice. Still cut off, green validation on an open PR delivers the branch's work; else it Blocks (`outage`). On Actions and the cloud sandbox, a stage whose runner lost its network, could not install the sandbox tools or vanished is relaunched, at most twice per start, then Blocks. Each relaunch spends within `max_usd`: one start can spend three times it. A stage cancelled on Actions Blocks without relaunch. A work job that failed before Pendulum's first step is relaunched once, then Blocks with cause `setup`. Local mode pauses and resumes instead ([LOCAL.md](LOCAL.md)).
-- **Question on the PR:** comment the decision on the issue or the PR, then mark the PR ready. The review job applies it. With no answer since the question, the PR goes back to a Question.
+- **Lost to the network:** a pass cut off from its provider reruns at most twice, then never again. With its exit record written, green validation on an open PR delivers its work; else it Blocks (`outage`). On Actions and the cloud sandbox, a stage whose runner lost its network, could not install sandbox tools or vanished is relaunched, at most twice per start, then Blocks. Each relaunch spends within `max_usd`: one start can spend three times it. A stage cancelled on Actions Blocks without relaunch. A work job failing before Pendulum's first step is relaunched once, then Blocks (`setup`). Local mode pauses and resumes instead ([LOCAL.md](LOCAL.md)).
+- **Question on the PR:** comment the decision on the issue or PR, then mark the PR ready. The review job applies it. With no answer since the question, the PR goes back to a Question.
 - **Question on the issue:** comment there; the next tick requeues it with your answer.
 - **The answer check:** a decider reads whether your comments decide the Question. "I'll look tomorrow" leaves it open, and Pendulum says so once. With no decider, any comment resumes it. A trusted Draft removal resumes it unjudged.
 
@@ -247,7 +247,7 @@ Without `auto_merge`, each conflicting PR goes back at once. Each rebase's progr
 ## Questions before any code
 
 - **Another repository:** the plan needs a change there, or the issue has a `Pendulum-Repository:` line. Split the Objective and resume through Draft, or, for a plan's need, comment how to work here alone.
-- **An unprovable entry:** its planned proof runs only after the merge, needs a hand-over, or is a command nothing here runs. Rewrite it and resume through Draft, or comment where its proof is accepted.
+- **An unprovable entry:** its planned proof runs only after the merge or is a command nothing here runs; a hand-over proves itself. Rewrite it and resume through Draft, or comment where its proof is accepted.
 
 Accepted answers ([answer check](#blocked-and-question)) are recorded, never asked again.
 

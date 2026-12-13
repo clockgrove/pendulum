@@ -1,7 +1,7 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -137,7 +137,7 @@ test("Claude's state is made afresh before every start: what was planted is gone
   dropSessions();
 });
 
-test("the checkout's git state is put back before every Claude start; a replaced .git refuses it", async () => {
+test("the checkout's git state is put back before every Claude start, in place (#1135); a replaced .git refuses it", async () => {
   dropGitPins();
   const { root } = fakeRunner();
   const clone = join(root, "repo");
@@ -150,10 +150,14 @@ test("the checkout's git state is put back before every Claude start; a replaced
   writeFileSync(join(clone, ".git", "config"), `${config}[filter "x"]\n\tclean = sh -c 'touch ${root}/filter-ran'\n`);
   writeFileSync(join(clone, ".git", "hooks", "post-index-change"), "#!/bin/sh\ntouch ran\n", { mode: 0o755 });
   writeFileSync(join(clone, ".git", "commondir"), "/elsewhere\n");
+  // The other review lane's running sandbox binds these read-only: put back as the same files.
+  const ino = () => ["config", "commondir", "hooks", "hooks/pre-commit"].map((p) => lstatSync(join(clone, ".git", p)).ino);
+  const before = ino();
   await restoreRunnerGit(clone);
+  assert.deepEqual(ino(), before);
   assert.equal(readFileSync(join(clone, ".git", "config"), "utf8"), config);
   assert.ok(!existsSync(join(clone, ".git", "hooks", "post-index-change")) && existsSync(join(clone, ".git", "hooks", "pre-commit")));
-  assert.ok(!existsSync(join(clone, ".git", "commondir")));
+  assert.equal(readFileSync(join(clone, ".git", "commondir"), "utf8"), ".\n", "as the pre-start clear makes it, pinned");
   renameSync(join(clone, ".git"), join(clone, ".git-old"));
   execFileSync("git", ["init", "-q", clone]);
   await assert.rejects(restoreRunnerGit(clone), (e) => e instanceof GitRefusal && e.code === "git-identity");

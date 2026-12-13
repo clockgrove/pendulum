@@ -52,7 +52,7 @@ Interface: `plugin/scripts/lib/decider.mjs`. Contract: `plugin/scripts/lib/adapt
 | Answer gate | `review.mjs` `answerGate` | per part of what a review stage's answer or fix passes committed, with each finding's re-check verdict; a part read as more than asked, or undecided (`only_asked` under the floor), sends its files alone to a review pass | every such commit gets a review pass |
 | Rebase check | `lib/kept.mjs` | per file, then hunk, a send-back's conflict pass changed | checked by matching commits |
 | Answer check | `lib/answer-check.mjs` | per version of the newest writer comment on a Question | the comment resumes it unjudged |
-| Fix-progress check | `lib/fix-progress.mjs` | per red after a fix pass the exact checks cannot judge | no progress, which Blocks; a red matched only by its folded failure lines gets the next fix pass |
+| Fix-progress check | `lib/fix-progress.mjs` | per red after a fix pass the exact checks cannot judge | a red matched only by its folded failure lines gets the next fix pass; any other ends the loop as Pendulum's |
 | Edit check | `lib/edit-check.mjs` | per distinct title and body edited after the plan | any edit makes the plan stale |
 | Fence check | `lib/fence-check.mjs` | a fix pass's out-of-scope toolchain change that setup, install, the setup guard and protected paths leave out, with the maintainers' decisions and the red's lead lines as data | refused; the refusal says only the plan's `Files:` lines let it in |
 | Git LFS refusal check | `lib/lfs.mjs` `openLfsCheck` | per Git LFS refusal whose batch API status and object codes name no cause | no quota: the refusal Blocks as setup, still named as Git LFS's |
@@ -71,11 +71,11 @@ Triage and drift have their own gateway model settings; every other call uses tr
 To add a decision call: define the question (`type: "choice"`, `name`, `instructions`, `choices`), open a decider with the stage's shared `stage` object (as worker.mjs builds it), call `decide`, and act only on a verdict at the confidence floor.
 
 - **The floor** is `triage_min_confidence` while the gateway's triage model answers, else 0.7 (`triage.mjs` `confidenceFloor`). The fence check never goes under 0.7.
-- **No answer equals no decider** for triage, drift and the answer, edit and comment checks. The answer gate reads it as undecided. The rebase check reads it as a change not shown kept, so the send-back Blocks naming the file. The fix-progress check ends the fix loop as Pendulum's, not the work's.
+- **No answer equals no decider** for triage, drift and the answer, edit and comment checks. The answer gate reads it as undecided. The rebase check reads it as a change not shown kept, so the send-back Blocks naming the file. The fix-progress check reads no answer, and a verdict under the floor, as `off`; only `not_closer` at the floor Blocks as the work's.
 - **Outside a stage** (dispatcher, launcher, `serve`) only the gateway answers. With no key the answer check waits for the work stage, and the lapse is resumed once (LOCAL.md, The lease and deadlines).
 - **One stage, one harness adapter:** deciders with the same `stage` share its concurrency cap, usage-limit stop and usage record.
 - **On `auto`, a gateway that refuses the key or credits** (`auth`, `billing`) hands the rest of the stage to the harness, logged once.
-- **A worker key** (`worker_secrets`) never answers decision calls.
+- **A worker key** (`worker_secrets`) never answers decision calls, and `decide` takes every secret Pendulum holds, worker secrets' values among them, out of its input on every route.
 - **On Copilot each harness call is a premium request.** Doctor warns; the fix is a Vercel AI Gateway key (`vercel_ai_gateway_key` on Actions, `~/.config/pendulum/vercel-ai-gateway-key` locally) or `decision_route: off`.
 
 ### The `vercel-ai-gateway` vendor
