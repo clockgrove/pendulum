@@ -1231,8 +1231,12 @@ export function* recordIssueSteps({ label, title }, { actions = process.env.GITH
   return null;
 }
 
-/** The read of a recordIssueSteps step. */
-export const recordIssueRead = (repo, opts) => ({ creator, label }) => rest(`repos/${repo.full}/issues?creator=${encodeURIComponent(creator)}&state=all&sort=created&direction=asc&per_page=100${label ? `&labels=${encodeURIComponent(label)}` : ""}`, { ...opts, paginate: !label });
+/**
+ * The read of a recordIssueSteps step, and of finding-check.mjs followUpSteps' earlier filings: the issues `creator`
+ * opened, oldest first, with `label` when given, updated `since` (an ISO time) when given; every page when `every` (by
+ * default, only when no label narrows it).
+ */
+export const recordIssueRead = (repo, opts) => ({ creator, label, since = null, every = !label }) => rest(`repos/${repo.full}/issues?creator=${encodeURIComponent(creator)}&state=all&sort=created&direction=asc&per_page=100${label ? `&labels=${encodeURIComponent(label)}` : ""}${since ? `&since=${encodeURIComponent(since)}` : ""}`, { ...opts, paginate: every });
 
 /**
  * Open one of Pendulum's own record issues (findRecordIssue): `label` made when absent, the issue opened with `title` and
