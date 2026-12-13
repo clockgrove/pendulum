@@ -1,16 +1,18 @@
 // #1110: each stage records its faults at its end (faults.mjs), and `pendulum report` names what repeats across stages
 // and Objectives from those records and the exit records: a sandbox that failed to start commands, a validation red in
-// several Objectives, Blocks whose recorded cause is Pendulum's, and Objectives rebased more than once.
+// several Objectives, Blocks whose recorded cause is Pendulum's, and (#1127) PRs Pendulum moved onto the default branch
+// again with no merge between.
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { FINDINGS_MAX, harnessMarker, rebaseCostMarker, spendMarker } from "../scripts/lib/logic.mjs";
+import { FINDINGS_MAX, harnessMarker, spendMarker } from "../scripts/lib/logic.mjs";
 import { exitsBody, exitsRetire } from "../scripts/lib/reconcile.mjs";
 import { checkReds, failedCommands, faultsMarker, faultsOf, openSandboxCheck, stageFaults, stageStreams } from "../scripts/lib/faults.mjs";
 import { progressTail, writeUsage } from "../scripts/lib/session.mjs";
+import { updateLineBody } from "../scripts/lib/updates.mjs";
 import { MIN_CONFIDENCE } from "../scripts/lib/triage.mjs";
 import { reportOf } from "./fixtures/report-read.mjs";
 
@@ -21,8 +23,8 @@ const NOW = Date.parse("2026-12-13T00:00:00Z");
 let nextId = 100;
 const comment = (n, body, at) => ({ id: (nextId += 1), issue_url: `https://api.github.com/repos/${REPO.full}/issues/${n}`, user: BOT, author_association: "CONTRIBUTOR", performed_via_github_app: { id: APP.id, slug: APP.slug }, created_at: at, updated_at: at, body });
 /** A stage's progress comment as the stage leaves it: its head, harness line, final spend line and faults line. */
-const stage = (n, kind, key, at, { faults = null, rebase = null } = {}) =>
-  comment(n, [`<!-- pendulum:${n}:progress:${kind}:${key} -->`, `Pendulum ${kind}: started.`, harnessMarker("codex", "gpt-6.1-sol", { worker: "gpt-6.1-sol", subagent: null, reviewer: null, labels: [] }), progressTail({ spend: 0.5, spendParts: { usdByBilling: { subscription: 0.5 }, billing: "subscription", exit: "delivered" }, faults: faults ? faultsMarker(faults) : null }).trim(), ...(rebase ? [rebaseCostMarker(rebase)] : [])].join("\n"), at);
+const stage = (n, kind, key, at, { faults = null } = {}) =>
+  comment(n, [`<!-- pendulum:${n}:progress:${kind}:${key} -->`, `Pendulum ${kind}: started.`, harnessMarker("codex", "gpt-6.1-sol", { worker: "gpt-6.1-sol", subagent: null, reviewer: null, labels: [] }), progressTail({ spend: 0.5, spendParts: { usdByBilling: { subscription: 0.5 }, billing: "subscription", exit: "delivered" }, faults: faults ? faultsMarker(faults) : null }).trim()].join("\n"), at);
 const issue = (number) => ({ number, title: `Objective ${number}`, state: "open", labels: [{ name: "pendulum:objective" }], created_at: "2026-12-09T00:00:00Z", user: { login: "owner" } });
 const world = (comments, numbers) => ({ comments, issues: numbers.map(issue), pulls: [], artifacts: {} });
 const report = (w, since, until) => reportOf(w, ["--app", String(APP.id), "--since", since, "--until", until], { repo: REPO, login: "owner", now: NOW });
@@ -173,20 +175,18 @@ test("faults: a validation red in several Objectives is named by its check, fail
   ]);
 });
 
-test("faults: Blocks whose exit record names Pendulum's cause, and Objectives rebased more than once, are listed with their counts", async () => {
+test("faults: Blocks whose exit record names Pendulum's cause are listed with their stage and PR", async () => {
   const comments = [
     stage(60, "work", "w1", "2026-12-11T01:00:00Z", { faults: { kinds: [], unjudged: [], failed: 0, reds: [] } }),
-    ...["r1", "r2", "r3"].map((k, i) => stage(60, "work", k, `2026-12-11T0${2 + i}:00:00Z`, { rebase: { usd: 0.1, conflict: i === 0, usdByBilling: { subscription: 0.1 }, billing: "subscription" } })),
-    stage(61, "work", "r4", "2026-12-11T06:00:00Z", { rebase: { usd: 0.1, conflict: false, usdByBilling: { subscription: 0.1 }, billing: "subscription" } }),
+    stage(61, "work", "w2", "2026-12-11T06:00:00Z"),
     // A restart kept the earlier records under its renamed head: they still count.
     comment(60, exitsBody(60, [{ kind: "blocked", stage: "work", at: "2026-12-11T05:00:00Z", pr: 7, cause: "pendulum" }]).replace(...exitsRetire(60)), "2026-12-11T05:00:00Z"),
     comment(61, exitsBody(61, [{ kind: "blocked", stage: "review", at: "2026-12-10T05:00:00Z", cause: "pendulum" }, { kind: "blocked", stage: "work", at: "2026-12-11T07:00:00Z", cause: "work" }, { kind: "blocked", stage: "work", at: "2026-12-11T08:00:00Z" }, { kind: "blocked", stage: "review", at: "2026-12-11T09:00:00Z", cause: "pendulum" }]), "2026-12-11T09:00:00Z"),
   ];
   const { json: r } = await report(world(comments, [60, 61]), "2026-12-11", "2026-12-12");
   assert.deepEqual(r.faults.pendulumBlocks, { rankBy: "at", items: [{ issue: 60, stage: "work", at: "2026-12-11T05:00:00Z", pr: 7 }, { issue: 61, stage: "review", at: "2026-12-11T09:00:00Z", pr: null }], uncaused: 1 });
-  assert.deepEqual(r.faults.rebases, { rankBy: "rebases", items: [{ issue: 60, rebases: 3 }] });
   // The stages that wrote no faults line are counted, never read as faultless.
-  assert.equal(r.faults.repeated.unrecorded, 4);
+  assert.equal(r.faults.repeated.unrecorded, 1);
 });
 
 test("faults: the stage's record is in its usage record and its progress comment's line, which keeps the reds that fit and counts the rest", () => {
@@ -203,4 +203,27 @@ test("faults: the stage's record is in its usage record and its progress comment
   const dir = mkdtempSync(join(tmpdir(), "usage-faults-"));
   writeUsage(dir, { harness: "codex", model: "gpt-6.1-sol", records: [], passes: 0, exit: "delivered", reason: "", credentialBasis: "none", faults: rec });
   assert.deepEqual(JSON.parse(readFileSync(join(dir, "result.json"), "utf8")).faults, rec);
+});
+
+test("faults: a PR Pendulum updated again with no merge between is listed from its line on the issue, with its count and its merge", async () => {
+  const updates = [
+    { at: "2026-12-11T15:02:00Z", how: "rebase", on: "conflict" },
+    { at: "2026-12-11T18:10:00Z", how: "update", on: "behind" },
+    { at: "2026-12-12T09:30:00Z", how: "rebase", on: "conflict" },
+  ];
+  const ready = Date.parse("2026-12-11T13:48:41Z");
+  const comments = [
+    stage(40, "work", "w1", "2026-12-11T01:00:00Z"),
+    comment(40, updateLineBody(40, { pr: 41, ready, updates, merged: "2026-12-12T22:00:00Z" }), "2026-12-11T18:10:00Z"),
+    stage(42, "work", "w2", "2026-12-11T02:00:00Z"),
+    comment(42, updateLineBody(42, { pr: 43, ready, updates: updates.slice(0, 2) }), "2026-12-11T18:10:00Z"),
+  ];
+  const { json: r } = await report(world(comments, [40, 42]), "2026-12-11", "2026-12-13");
+  assert.deepEqual(r.faults.updates, {
+    rankBy: "updates",
+    items: [
+      { issue: 40, pr: 41, updates: 3, first: "2026-12-11T15:02:00Z", last: "2026-12-12T09:30:00Z", merged: "2026-12-12T22:00:00Z", closed: null },
+      { issue: 42, pr: 43, updates: 2, first: "2026-12-11T15:02:00Z", last: "2026-12-11T18:10:00Z", merged: null, closed: null },
+    ],
+  });
 });
