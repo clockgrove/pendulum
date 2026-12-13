@@ -11,7 +11,7 @@ import { withFailureLines } from "./failure-lines.mjs";
 import { checkRuns, getRepo, jobLog, listComments, logWindow, rest } from "./github.mjs";
 import { log as logLine } from "./inputs.mjs";
 import { filesDiff, trustedAuthor } from "./logic.mjs";
-import { FAILURE_WINDOW, MAX_JOBS, cachedAnnotations, cachedJob, checkCancel, failedStep, failureSignature, failureSpots, failureWindow, isAggregate, otherFailure, rerunJob, workflowJobs } from "./triage.mjs";
+import { FAILURE_WINDOW, MAX_JOBS, cachedAnnotations, cachedJob, checkCancel, failedStep, failureSignature, failureSpots, failureWindow, isAggregate, logRead, otherFailure, rerunJob, workflowJobs } from "./triage.mjs";
 
 /** The largest log or diff handed to the harness as one file; past it the head is cut and the tail kept. */
 export const RED_FILE_CAP = 8 * 1024 * 1024;
@@ -243,7 +243,7 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
   // A red base run's log, read once, and only its failure window kept.
   const readSide = async (x, name) => {
     if (PASSED.includes(x.run.conclusion) || x.side) return x;
-    const text = await jobLog(repo, x.run.id, actions, { cache: false }).catch(() => "");
+    const text = logRead(await jobLog(repo, x.run.id, actions, { cache: false }).catch(() => ""));
     x.sig = failureSignature(name, text);
     x.side = { id: x.run.id, name, sig: x.sig, step: () => stepOf(x.run.id), spots: () => spotsOf(x.run.id), window: failureWindow(text), label: `job ${x.run.id}, on ${branch}@${short(x.sha)}` };
     return x;
@@ -287,7 +287,7 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
   // Each job's base reads and its own side, for the probe after the steady rule (#727).
   const kept = new Map();
   for (const r of picked) {
-    const log = await jobLog(repo, r.id, actions).catch(() => "");
+    const log = logRead(await jobLog(repo, r.id, actions).catch(() => ""));
     const sig = failureSignature(r.name, log);
     // Its Actions job: when its failed step ran, so the window is that step's lines by time (github.mjs logWindow).
     const job = log ? await jobOf(r.id) : null;

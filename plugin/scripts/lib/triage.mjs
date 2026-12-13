@@ -106,7 +106,8 @@ export function triageInput({ repo, prNumber, sha, job, step = "", excerpt, file
   const names = files.slice(0, maxFiles).map((f) => f.filename);
   const more = files.length > maxFiles ? `\n… and ${files.length - maxFiles} more files` : "";
   const named = [...(mentions?.files || []), ...(mentions?.tests || []).map((t) => `test "${t}"`)].slice(0, maxFiles);
-  const aim = goal ? [goal.title || "(no title)", ...(goal.entries?.length ? goal.entries.map((e) => `- ${e}`) : ["(its issue lists no acceptance entries)"])].join("\n") : "";
+  // Redacted before it is cut to the room below, like the log (logRead).
+  const aim = goal ? redactSecrets([goal.title || "(no title)", ...(goal.entries?.length ? goal.entries.map((e) => `- ${e}`) : ["(its issue lists no acceptance entries)"])].join("\n")) : "";
   return redactSecrets([
     `Repository: ${repo}`,
     `Pull request: #${prNumber}, head ${String(sha).slice(0, 12)}`,
@@ -360,6 +361,13 @@ export const FAILURE_WINDOW = 4000;
  * given). `text` is the raw log, its timestamps kept for that cut.
  */
 export const failureWindow = (text, job = null) => logWindow(text, FAILURE_WINDOW, job);
+
+/**
+ * A job's log as triage holds it: its held secrets (inputs.mjs redactSecrets) masked once, as it is read and before
+ * any cut (failureWindow, silentStep, a window's head line), so a cut never leaves part of one. GitHub masks only the
+ * secrets it registered.
+ */
+export const logRead = (text) => redactSecrets(String(text ?? ""));
 
 /** The most characters of one side's own failure lines a same-failure question shows. */
 export const OWN_LINES_CAP = 4000;
@@ -1674,8 +1682,9 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
     return { files, names: changedNames(files) };
   };
   // One failing job's log and signature, read when it is needed (job logs are read once per job: github.mjs jobLog).
+  // Redacted as it is read, before any window cuts it, so a cut never leaves part of a held secret (logRead).
   const readJob = function* (r) {
-    const text = String((yield* tried({ read: "log", id: r.id }, "")) ?? "");
+    const text = logRead(yield* tried({ read: "log", id: r.id }, ""));
     return { text, sig: failureSignature(r.name, text) };
   };
   // A failing check run's failure annotations (failureSpots), read once per check run (`cache`).
@@ -1706,7 +1715,7 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
   // (`log`: the id of a job whose log is read for it).
   const shownOf = function* (x) {
     if (x.window !== undefined) return { window: (yield* both(x.window, ""))[0], lines: x.sig?.lines ?? [] };
-    const text = x.log != null ? String((yield* tried({ read: "log", id: x.log, fresh: true }, "")) ?? "") : (yield* both(x.text, ""))[0];
+    const text = logRead(x.log != null ? yield* tried({ read: "log", id: x.log, fresh: true }, "") : (yield* both(x.text, ""))[0]);
     return { window: text.trim() ? failureWindow(text) : "", lines: failureSignature(x.name, text).lines };
   };
   // A side's failure annotations: `spots` (a value, or a function giving one), else those of the check run whose log
