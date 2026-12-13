@@ -3212,9 +3212,10 @@ export const JOB_TOKEN_LOGIN = "github-actions[bot]";
 
 /**
  * The review policy under which only `blocking` findings hold a merge (inputs.mjs reviewPolicySetting, `safety-only`):
- * one answer round, for the `blocking` findings alone (review.mjs answerList); the `follow-up` ones are filed in one
- * issue for the round and their threads resolved with a reply naming it (session.mjs openFindingsExit, finding-check.mjs
- * fileFollowUps), so a follow-up never costs a work or review round.
+ * one answer round, for the `blocking` findings alone (review.mjs answerList); the `follow-up` ones are kept on the
+ * Objective's follow-ups list and their threads resolved with a reply naming it (session.mjs openFindingsExit,
+ * finding-check.mjs fileFollowUps), so a follow-up never costs a work or review round of its own: a later part's plan
+ * settles it, and at the close it moves to a sub-issue (#1190).
  */
 export const SAFETY_ONLY = "safety-only";
 /** A finding's classes under SAFETY_ONLY: security, data safety or state safety, and everything else. */
@@ -3232,7 +3233,8 @@ export const classLine = (cls, reason = "") => `**Class: ${cls}.**${reason ? ` $
  * scanning's alert, and a person's line comment (a writer's, `writer`; or another person's, `from` an author whose
  * `fromType`, GitHub's user type, is not Bot), are `blocking`. A third-party reviewer's (`from` one of the named
  * reviewers, `thirdParty`, or another App's: `fromType` Bot) is `follow-up`. Pendulum's own reviewer's is the `class` of
- * its record (findingLine, its body's first line), and `blocking` when it has none.
+ * its record (findingLine, its body's first line), and `blocking` when it has none (handoff.mjs reviewPost records
+ * `blocking` for one naming an acceptance entry, #1190).
  */
 export function findingClass(c, { thirdParty = [] } = {}) {
   const from = loginKey(c?.from);
