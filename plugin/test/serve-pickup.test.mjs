@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Local, SERVE_RECORD, deadHereHolder, holderId, inheritedHolder, liveStage, localServeStatus, machineIdentity, switchStep } from "../scripts/local.mjs";
 import { processRecord, sameProcess } from "../scripts/lib/proc.mjs";
-import { STAGE_FORMAT, STAGE_RECORD, launchStage } from "../scripts/stage-host.mjs";
+import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, hostAfterFailedLaunch, launchStage } from "../scripts/stage-host.mjs";
 import { committedWorkflowNow } from "../scripts/lib/local.mjs";
 import { DOWNGRADE_LINE, checkoutProblem, markInUse, pendulumBuild, pinDecision, pruneReleases, releaseCheckout, releasesDir, runningPendulum, startProblem } from "../scripts/lib/release.mjs";
 import { claudeLocalSettings, codexLocalConfig, copilotLocalSettings, harnessOuterSettings, srtSettings, versionSettings } from "../scripts/lib/local.mjs";
@@ -542,7 +542,7 @@ test("takeUp: a stage this loop cannot take up again (another holder's lease) is
   assert.equal(existsSync(stageTmp), false);
 });
 
-test("launchStage: a host that fails before its stage starts leaves no record, so no loop takes it up (#1125)", async (tc) => {
+test("launchStage: a host that fails before its stage starts leaves no record, so no loop takes it up (#1125); nor does one gone by the loop's own check after a failed launch (#1139)", async (tc) => {
   const dir = mkdtempSync(join(tmpdir(), "nohost-"));
   tc.after(() => endStagesUnder(dir));
   const dev = join(dir, "dev");
@@ -559,6 +559,15 @@ test("launchStage: a host that fails before its stage starts leaves no record, s
   const loop = Object.assign(Object.create(Local.prototype), { dev, children: new Set(), holder });
   assert.deepEqual(loop.leftHere(new Map()), []);
   assert.equal(existsSync(ran), false, "no stage ran");
+  // A host still running at launchStage's own check and gone by the loop's (startStage, #1139): its record and exit
+  // record go too. One that still runs is kept, for the loop to watch.
+  const named = (rec) => {
+    writeFileSync(join(usageDir, STAGE_RECORD), JSON.stringify({ ...rec, format: STAGE_FORMAT, ...card }));
+    writeFileSync(join(usageDir, STAGE_EXIT), JSON.stringify({ code: 1, signal: null }));
+    return hostAfterFailedLaunch(usageDir)?.pid ?? null;
+  };
+  assert.deepEqual([named({ ...processRecord(process.pid), start: "1" }), existsSync(join(usageDir, STAGE_RECORD)), existsSync(join(usageDir, STAGE_EXIT))], [null, false, false]);
+  assert.deepEqual([named(processRecord(process.pid)), existsSync(join(usageDir, STAGE_RECORD))], [process.pid, true]);
 });
 
 test("leftHere: another release's stage (its record's form) is neither taken up nor collected; liveStage drops its record once its process is gone (#1125)", () => {

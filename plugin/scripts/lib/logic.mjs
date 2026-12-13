@@ -1095,9 +1095,16 @@ const openQuestion = (record) => ({ exit: "question", reason: record?.questions?
 
 /**
  * A worker's own Block: its reason, shortened, the hosts its sandbox denied and the variables its shell lacked when it
- * named them.
+ * named them. The entries its record lists unproven that hold (heldUnproven, with `ciChecks` and `answered` as
+ * unprovenBlocked takes them) are its `unprovenEntries`, as on the unproven-entry hold, so a misnamed proof of one goes
+ * back to the agent and, restated as one no stage here can run, becomes the plan-time Question (#1139: ledger.mjs
+ * planExit `held`, proofs.mjs lateQuestion). `ownBlock` beside them marks the Block as the worker's, whose reason that
+ * Question keeps.
  */
-const workerBlocked = (record) => ({ exit: "blocked", reason: `worker blocked: ${clip(record.reason || "no reason given")}`, cause: record.deniedHosts?.length || record.missingSecrets?.length ? "setup" : "work", ...(record.deniedHosts?.length ? { deniedHosts: record.deniedHosts } : {}), ...(record.missingSecrets?.length ? { missingSecrets: record.missingSecrets } : {}) });
+const workerBlocked = (record, ciChecks = [], answered = []) => {
+  const held = heldUnproven(record, ciChecks, answered).map((u) => u.entry);
+  return { exit: "blocked", reason: `worker blocked: ${clip(record.reason || "no reason given")}`, cause: record.deniedHosts?.length || record.missingSecrets?.length ? "setup" : "work", ...(record.deniedHosts?.length ? { deniedHosts: record.deniedHosts } : {}), ...(record.missingSecrets?.length ? { missingSecrets: record.missingSecrets } : {}), ...(held.length ? { unprovenEntries: held, ownBlock: true } : {}) };
+};
 
 /**
  * A work pass's own Block that names no cause a person must act on (#926, #1031, #1047): its exit record is `blocked`,
@@ -1207,6 +1214,16 @@ export function unprovenOf(v) {
   return v.length && !out.length ? unreadable : out.slice(0, UNPROVEN_MAX);
 }
 
+/**
+ * The entries a record lists unproven that hold it: all but one whose `check` is among `ciChecks` (a required check
+ * proves it, #811) and one in `answered` (a maintainer decision placed its proof elsewhere).
+ */
+function heldUnproven(record, ciChecks = [], answered = []) {
+  const listed = (ciChecks || []).filter(Boolean);
+  const settled = new Set((answered || []).map(entryKey));
+  return (record?.unproven || []).filter((u) => !(u.check && listed.includes(u.check)) && !settled.has(entryKey(u.entry)));
+}
+
 /** How many unproven entries, and open questions beside them, a Block names before "and N more"; each is clipped to UNPROVEN_CLIP. */
 const UNPROVEN_NAMED = 3;
 const UNPROVEN_CLIP = 100;
@@ -1225,8 +1242,7 @@ const UNPROVEN_CLIP = 100;
 export function unprovenBlocked(record, ciChecks = [], answered = []) {
   if (!record || record.exit === "blocked" || !record.unproven?.length) return null;
   const listed = (ciChecks || []).filter(Boolean);
-  const settled = new Set((answered || []).map(entryKey));
-  const list = record.unproven.filter((u) => !(u.check && listed.includes(u.check)) && !settled.has(entryKey(u.entry)));
+  const list = heldUnproven(record, ciChecks, answered);
   if (!list.length) return null;
   const checksNote = listed.length ? `the required checks are ${listed.map((c) => `\`${c}\``).join(", ")}` : "the repository lists no required checks";
   const tick = (h) => `\`${h}\``;
@@ -1395,7 +1411,7 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
   if (!pr?.exists) {
     // A worker that stopped because the sandbox denied a host it needs, or its shell lacked a secret: its own reason and
     // the names, not the missing commits.
-    if (record?.exit === "blocked" && (record.deniedHosts?.length || record.missingSecrets?.length)) return workerBlocked(record);
+    if (record?.exit === "blocked" && (record.deniedHosts?.length || record.missingSecrets?.length)) return workerBlocked(record, ciChecks, answered);
     // Nothing to push but a hand-over, from a harness that ended well and a worker that says it delivered: no
     // PR can hold it, so it waits on the issue for a person (the owner's trust stance: Pendulum never pushes a protected
     // path), a setting and not the work. A worker's own Block or Question, and a failed harness, keep their exits.
@@ -1404,7 +1420,7 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
       // A worker that stopped on purpose before any commit: its own Block or Question, with the reason it gave. A record
       // Pendulum filled in because the ask could not run or got no record (recordBasis "none") is not the worker's.
       const own = record && recordBasis !== "none";
-      if (own && record.exit === "blocked" && record.reason) return workerBlocked(record);
+      if (own && record.exit === "blocked" && record.reason) return workerBlocked(record, ciChecks, answered);
       if (own && record.exit === "question") return openQuestion(record);
       if (cutOff && !harness.ok) return { ...cutOff, reason: `worker ended without commits: ${cutOff.reason}` };
       const why = harness?.error ? `worker ended without commits: ${harness.error}` : "worker ended without commits or a PR";
@@ -1422,7 +1438,7 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
     // default branch's red, so a worker that stopped to ask would never be answered).
     if (validation.baseFailure) {
       if (!validation.baseWait) return { exit: "blocked", reason: `${validation.baseFailure}; Pendulum's Block, not the work's: it has no job to wait for there`, cause: "pendulum" };
-      const own = record?.exit === "blocked" ? workerBlocked(record) : (unprovenBlocked(record, ciChecks, answered) ?? ((question !== undefined ? question : record?.exit === "question") ? openQuestion(record) : null));
+      const own = record?.exit === "blocked" ? workerBlocked(record, ciChecks, answered) : (unprovenBlocked(record, ciChecks, answered) ?? ((question !== undefined ? question : record?.exit === "question") ? openQuestion(record) : null));
       return own ?? { exit: "waiting", reason: validation.baseFailure, baseWait: validation.baseWait };
     }
     // A required job GitHub never started (triage.mjs notStartedJobs): infrastructure, Blocked quoting GitHub's annotation.
@@ -1457,7 +1473,7 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
   // A Question the answer pass raised stands with findings still open: it carries them to a maintainer. Otherwise
   // `findingsOpen`: the review stage gives them another answer round within its bound before this Block stands.
   if (reviewUnaddressed > 0 && !open) return { exit: "blocked", reason: `${reviewUnaddressed} reviewer finding(s) still open after the answer pass`, cause: "work", findingsOpen: true };
-  if (record?.exit === "blocked") return workerBlocked(record);
+  if (record?.exit === "blocked") return workerBlocked(record, ciChecks, answered);
   // An exit naming acceptance entries it could not prove (unprovenOf) holds before review and merge (#792), a Question's too.
   const unproven = unprovenBlocked(record, ciChecks, answered);
   if (unproven) return unproven;

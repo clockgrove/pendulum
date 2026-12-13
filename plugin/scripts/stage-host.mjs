@@ -119,6 +119,21 @@ export function launchStage({ script, args = [], env, usageDir, prefix, payload 
   });
 }
 
+/**
+ * The stage record in `usageDir` after launchStage rejected: a host that named its stage and still runs it (or may:
+ * proc.mjs sameProcess could not tell), whose end the loop watches for; else null, its record and exit record removed
+ * when the host it names is gone (dropDeadRecord), so no loop takes it for a stage. Its host may have ended since
+ * launchStage's own check.
+ */
+export function hostAfterFailedLaunch(usageDir) {
+  dropDeadRecord(usageDir);
+  try {
+    return JSON.parse(readFileSync(join(usageDir, STAGE_RECORD), "utf8"));
+  } catch {
+    return null;
+  }
+}
+
 /** Remove the stage record in `usageDir`, and its exit record, when it names a host that is gone. */
 function dropDeadRecord(usageDir) {
   let rec = null;
