@@ -1897,12 +1897,12 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   // progress (`stalled`, with its Block's cause). `seen`: every red the stage has seen, the progress check's one list
   // for all the stage's loops, this loop's added as it goes (one seen again after a committed pass is no progress). No
   // progressCheck (no decider wired): the exact checks, then fix-progress.mjs exactJudge (progress unknown on a
-  // folded-lines match, else none).
+  // folded-lines match, else undecided, Pendulum's).
   // `handedIn`: the red an earlier loop of the stage last handed a fix pass (workValidation), so this loop's first red is
   // judged against it. With none, and `recurOnFirst` (workValidation), a red with no fix pass of this loop before it gets
   // the recurrence check alone: one the stage saw before, by its folded failure lines (sameRed against `seen`), came
-  // back after the passes that committed since, which the progress judge weighs (no decider: progress unknown, so the
-  // fix pass goes on); any other goes to its fix pass, no decision model asked.
+  // back after the passes that committed since, which the progress judge weighs (no judgement at the floor: progress
+  // unknown, so the fix pass goes on); any other goes to its fix pass, no decision model asked.
   let handed = handedIn;
   const seen = progressCheck?.seen ?? [];
   // The default branch's probes this stage made, by job and base head (reds.mjs keepProbe), kept beside `seen` for all
@@ -1910,8 +1910,8 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   const probes = progressCheck?.probes ?? new Map();
   let stalled = "";
   let stalledCause = "work";
-  // Why the last progress verdict was unknown (no decider for a red back by its folded lines, fix-progress.mjs
-  // undecidable) and which red: a time or dollar cap the passes reach after it names it (logic.mjs decideExit).
+  // Why the last progress verdict was unknown (no judgement at the floor on a red back by its folded lines,
+  // fix-progress.mjs unjudged) and which red: a time or dollar cap the passes reach after it names it (logic.mjs decideExit).
   let progressUnknown = "";
   const judgeProgress = progressCheck?.judge ?? exactJudge;
   // The last red's failing jobs' own failure lines (failureLead), for the Block's quoted output.
@@ -5035,13 +5035,15 @@ export function* queueRedSteps({ issue, head, progressCheck = null, diffStat = n
   // A try that ran and committed nothing is no progress; one that ended early is not counted (the stage's own bounds,
   // relaunches, usage holds and max_usd, cover those). A record from before `ends` was kept: two tries.
   const idle = Array.isArray(pending.ends) ? pending.ends.includes("idle") : pending.tries >= 2;
-  // Progress unknown (no decider for a red back by its folded lines, fix-progress.mjs undecidable) ends the queue's
-  // passes: each pass is a new review stage, whose max_usd and wall clock start over, so nothing else would bound them.
+  // Progress unknown (no judgement at the floor on a red back by its folded lines, fix-progress.mjs unjudged) ends the
+  // queue's passes: each pass is a new review stage, whose max_usd and wall clock start over, so nothing else would bound
+  // them. It is Pendulum's (or the decider's outage), never the work's.
   const unknown = !!p?.unknown;
   const over = p && (!p.progress || unknown) ? `fix pass, which ${p.undecided || unknown ? "could not be judged for progress" : "made no progress"}: ${p.why}` : idle ? (Array.isArray(pending.ends) ? "fix pass that ran and committed nothing for it" : `${pending.tries} fix passes that committed nothing for it`) : "";
   if (unknown) {
     yield { write: "queue-red", rec: { ...pending, state: "blocked", kind: "own", sigs: q.sigs, jobs: q.jobs, lead: q.red.lead, ...(q.unsure ? { unsure: q.unsure } : {}) } };
-    return { state: "blocked", cause: "pendulum", line: `merge queue run red${where}: ${q.reason}; again, after Pendulum's ${over}`, red: q.red, reason: `the merge queue's run on its commit ${q.sha.slice(0, 7)} failed (${q.reason}) again after Pendulum's ${over}; without a decision model Pendulum cannot tell whether its fix passes are getting closer, so it stops: set vercel_ai_gateway_key, or decision_route to auto, or fix it on the branch, then resume through Draft` };
+    const fix = p.decider === false ? "without a decision model Pendulum cannot tell whether its fix passes are getting closer, so it stops: set vercel_ai_gateway_key, or decision_route to auto, or fix it on the branch" : "Pendulum cannot tell whether its fix passes are getting closer, so it stops: fix it on the branch";
+    return { state: "blocked", cause: p.cause || "pendulum", line: `merge queue run red${where}: ${q.reason}; again, after Pendulum's ${over}`, red: q.red, reason: `the merge queue's run on its commit ${q.sha.slice(0, 7)} failed (${q.reason}) again after Pendulum's ${over}; ${fix}, then resume through Draft` };
   }
   if (over) {
     yield { write: "queue-red", rec: { ...pending, state: "blocked", kind: "own", sigs: q.sigs, jobs: q.jobs, lead: q.red.lead, ...(q.unsure ? { unsure: q.unsure } : {}) } };
