@@ -807,6 +807,13 @@ export function protectedRebase({ changed = [], conflicts = [], protectedList = 
 }
 
 /**
+ * #1206: the paths of `conflicts` (where Pendulum's merge of the default branch conflicts, outbox.mjs draft) that are a
+ * person's to resolve, never the agent's: a protected path (`protectedList`, the commit guard's) or one the agent's
+ * sandbox keeps read-only (readOnlyRules, `srt` as srtConfined says). Any other conflict is the conflict pass's.
+ */
+export const conflictHandover = (conflicts, { protectedList = [], srt = false } = {}) => protectedTouched(conflicts, [...protectedList, ...readOnlyRules({ srt })]);
+
+/**
  * Whether srt confines a stage's `harness`, its commands with it, so that srt's own write denies (SRT_PROTECTED) hold
  * for the agent's git: Claude Code's sandbox is srt on every route, and locally serve runs the whole harness process
  * under srt where its outer sandbox is on (backend.mjs sandbox.outer, which serve records for the stage).

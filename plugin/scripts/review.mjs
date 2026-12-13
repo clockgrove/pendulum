@@ -2886,9 +2886,10 @@ async function main() {
     const mergeUpdate = answering ? await outbox.holdsMerge().catch((e) => log(`merge commits on ${branch}: ${String(e?.message || e).slice(0, 120)}`) ?? false) : false;
     if (answering) {
       const { rebase: readOnly } = protectedRebase({ changed: await outbox.defaultChanged(), protectedList, srt });
-      const rebased = readOnly.length ? await outbox.rebase(botWho) : null;
-      const conflicts = readOnly.length && !rebased ? outbox.conflicts || [] : [];
-      const { handover: paths } = protectedRebase({ conflicts, protectedList, srt });
+      const up = readOnly.length ? await outbox.update(botWho) : null;
+      const rebased = up?.sha ?? null;
+      const conflicts = up && !rebased ? [...up.draft.conflicts, ...up.draft.person.map((x) => x.path)] : [];
+      const paths = up && !rebased ? up.draft.handover : [];
       rebaseFor = answerRebase({ readOnly, rebased, handover: paths });
       const changedSaid = `${defaultBranch} changed ${readOnly.slice(0, 5).join(", ")}${readOnly.length > 5 ? ` and ${readOnly.length - 5} more` : ""}, which the agent's sandbox cannot write`;
       if (rebaseFor === "rebased") {

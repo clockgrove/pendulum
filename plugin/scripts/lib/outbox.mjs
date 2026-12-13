@@ -11,7 +11,7 @@ import { closeSync, constants as C, createReadStream, existsSync, fstatSync, mkd
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { backend } from "./backend.mjs";
-import { restoreCwd, restoreToHead } from "./local.mjs";
+import { conflictHandover, restoreCwd, restoreToHead } from "./local.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { stageChanges } from "./checkout.mjs";
 import { LOCK_STALL_MS, lfsStoreDir, openLfsStore } from "./lfs-store.mjs";
@@ -530,14 +530,14 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   /**
    * Put the agent's checkout on the Objective's branch at `ref` (a ref feed handed over), exactly as that commit has it.
    * Local mode keeps one clone per Objective between stages and runs, so a resumed run meets what an earlier one left
-   * there: changed or staged files, untracked files the branch now tracks, a rebase it stopped. That is Pendulum's own
-   * working copy and nothing in it was pushed, so it is discarded (a rebase quit, the checkout forced) rather than
-   * refusing the switch. Untracked files out of the branch's way stay (local.mjs prepareClone clears them at stage start).
-   * Git LFS files are left as pointers (lfs.mjs noSmudge): the caller hands the media over next (lfsSetup, lfsHandOver).
+   * there: changed or staged files, untracked files the branch now tracks, a rebase, merge or cherry-pick it stopped. That
+   * is Pendulum's own working copy and nothing in it was pushed, so it is discarded (a rebase or cherry-pick quit, the
+   * checkout forced, which ends a merge) rather than refusing the switch. Untracked files out of the branch's way stay
+   * (local.mjs prepareClone clears them at stage start). Git LFS files are left as pointers (lfs.mjs noSmudge): the caller hands the media over next (lfsSetup, lfsHandOver).
    * Returns {code, error}: error is git's own cause (gitError), "" on success.
    */
   box.putOn = async (ref) => {
-    const script = 'git -C "$1" rebase --quit >/dev/null 2>&1; exec git -C "$1" checkout -q -f -B "$2" "$3"';
+    const script = 'git -C "$1" rebase --quit >/dev/null 2>&1; git -C "$1" cherry-pick --quit >/dev/null 2>&1; exec git -C "$1" checkout -q -f -B "$2" "$3"';
     const r = await agentMove(["sh", "-c", script, "sh", checkout, branch, ref]);
     return { code: r.code, error: r.code === 0 ? "" : gitError(r.stderr) || `exit ${r.code}` };
   };
@@ -1358,26 +1358,24 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   };
 
   /**
-   * Local mode: keep the head rebaseLeft read last (a finished rebase onto the base) on the branch `<branch>-conflict-pass`
-   * of the agent's checkout, the Objective's local clone, which a Blocked Objective keeps and the next stage's putOn
-   * leaves alone, so a conflict pass the check stopped is not lost. With no such head, `behind` (#1200: the commits a pass
-   * left off the default branch, `behind` true in the result) is kept instead; with neither, an earlier one kept there is
-   * deleted: the branch is only ever the last stopped pass's. Written as the agent, in its sandbox, with no hooks.
-   * {name, sha, branch, behind}; {name, failed: true} when git could not write it (the log says why); {name, removed: true} when
-   * this pass left nothing to keep and an earlier one kept there was deleted; null elsewhere (an Actions runner keeps
-   * nothing) or with nothing to keep.
+   * Local mode: keep `sha` (the merge a conflict pass's check stopped, box.result) on the branch
+   * `<branch>-conflict-pass` of the agent's checkout, the Objective's local clone, which a Blocked Objective keeps and the
+   * next stage's putOn leaves alone, so the pass's work is not lost; with none, an earlier one kept there is deleted: the
+   * branch is only ever the last stopped pass's. Written as the agent, in its sandbox, with no hooks. {name, sha, branch};
+   * {name, failed: true} when git could not write it (the log says why); {name, removed: true} when this pass left nothing
+   * to keep and an earlier one kept there was deleted; null elsewhere (an Actions runner keeps nothing) or with nothing to
+   * keep.
    */
-  box.setAside = async (behind = "") => {
+  box.setAside = async (sha = "") => {
     if (!local) return null;
     const name = `${branch}-conflict-pass`;
-    const head = box.rebaseHead || behind;
-    if (!head) return (await dropAside()) ? { name, removed: true } : null;
-    const r = await box.agentGit(["-c", "core.hooksPath=/dev/null", "branch", "-f", name, head]);
+    if (!sha) return (await dropAside()) ? { name, removed: true } : null;
+    const r = await box.agentGit(["-c", "core.hooksPath=/dev/null", "branch", "-f", name, sha]);
     if (r.code !== 0) {
       log(`the conflict pass's head could not be kept on ${name}: ${gitError(r.stderr) || `exit ${r.code}`}`);
       return { name, failed: true };
     }
-    return { name, sha: head, branch, behind: !box.rebaseHead };
+    return { name, sha, branch };
   };
   // The branch setAside keeps, deleted once (a later push of this stage, or a stop with nothing to keep): best effort.
   let asideDropped = false;
@@ -1400,83 +1398,194 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   box.holdsMerge = async () => !!expected && Number(await must(["rev-list", "--merges", "--count", `refs/remotes/origin/${defaultBranch}..${expected}`])) > 0;
 
   /**
-   * Bring the Objective's branch up to date with the default branch in a worktree of the mirror, with Pendulum's identity
-   * and no hooks: a rebase onto it, or a merge of it when the branch holds a merge commit (holdsMerge, `box.merging`). A
-   * step whose conflicts merge clean by structure (fineResolve) goes on with that merge. Returns the new commit, or null
-   * when it conflicts (the harness then resolves it in its checkout).
+   * Bring the Objective's branch up to date with the default branch by a rebase onto it in a worktree of the mirror, with
+   * Pendulum's identity and no hooks. Returns the new commit, or null when the rebase conflicts (it is aborted, and the
+   * update is a merge: box.update).
    */
   box.rebase = async ({ name, email }) => {
-    box.merging = await box.holdsMerge();
     const dir = join(scratch, `rebase-${Date.now()}`);
     await must(["worktree", "add", "-q", "--detach", dir, expected]);
     const wt = (args, opts = {}) => exec("git", ["-C", dir, "-c", `user.name=${name}`, "-c", `user.email=${email}`, ...args], { env: gitEnv(), ...opts });
-    const onto = `refs/remotes/origin/${defaultBranch}`;
-    const message = `Merge ${defaultBranch} into ${branch}`;
-    let r = box.merging ? await wt(["merge", "-q", "--no-edit", "-m", message, onto]) : await wt(["rebase", "-q", "--no-autostash", onto]);
-    const fine = new Set();
-    for (let done; r.code !== 0 && (done = await fineResolve(wt)); ) {
-      done.forEach((p) => fine.add(p));
-      r = box.merging ? await wt(["commit", "-q", "--no-edit", "-m", message]) : await wt(["-c", "core.editor=true", "rebase", "--continue"]);
-    }
-    if (r.code === 0 && fine.size) log(`${box.merging ? "merge" : "rebase"}: git's merge at sentence grain or of JSON values resolved the conflicts in ${listed([...fine].sort(), 5)}`);
+    const r = await wt(["rebase", "-q", "--no-autostash", `refs/remotes/origin/${defaultBranch}`]);
     const sha = r.code === 0 ? (await wt(["rev-parse", "HEAD"])).stdout.trim() : null;
-    // The paths that conflicted, for the pass that resolves them (its fix-pass scope names them).
-    box.conflicts = r.code === 0 ? [] : (await wt(["diff", "--name-only", "--diff-filter=U", "-z"])).stdout.split("\0").filter(Boolean);
-    if (r.code !== 0) await wt([box.merging ? "merge" : "rebase", "--abort"]);
+    if (r.code !== 0) await wt(["rebase", "--abort"]);
     await git(["worktree", "remove", "--force", dir]);
     return sha;
   };
 
   /**
-   * #830, #1182: a rebase or merge stopped on conflicts in the worktree `wt` runs git in: when every path it left unmerged
-   * is a file both sides changed (all three stages, regular files of one mode, UTF-8), with no `merge` attribute of the
-   * repository's and not declared generated, and each merges clean by structure: a prose file (sentences.mjs isProse, on
-   * its extension and the linguist attributes git reports for it) at sentence grain, both sides' lines kept where each
-   * only added lines at one place (sentences.mjs sentenceMerge); any other file as JSON, both sides' new keys and
-   * appended entries kept (json-merge.mjs jsonMerge). Each such merge is staged and checked out, and the paths are
-   * returned for `rebase --continue` or the merge's commit; else null, and nothing is changed.
+   * #1206: bring the Objective's branch (as GitHub has it) up to date with the default branch as fetched, Pendulum's
+   * every git step: a clean rebase (box.rebase) unless the branch holds a merge commit (holdsMerge), else its merge
+   * (box.draft). {sha, how: "rebase" | "merge", draft} when no conflict is left for a pass (`draft` the merge's, null for a
+   * rebase); {sha: null, draft} when the merge leaves conflicts, a hand-over or a person's.
    */
-  const fineResolve = async (wt) => {
-    const u = await wt(["ls-files", "-u", "-z"]);
-    if (u.code !== 0) return null;
+  box.update = async (who) => {
+    if (!(await box.holdsMerge())) {
+      const sha = await box.rebase(who);
+      if (sha) return { sha, how: "rebase", draft: null };
+    }
+    const draft = await box.draft({ from: expected, onto: base });
+    return draft.conflicts.length || draft.handover.length || draft.person.length ? { sha: null, draft } : { sha: draft.sha, how: "merge", draft };
+  };
+
+  /**
+   * #1206: Pendulum's merge of `onto` (the default branch's head) into `from` (the branch's head), computed in its mirror
+   * by git merge-tree: no worktree, no hooks, nothing in progress anywhere. Each conflicted path is decided on git's
+   * stages: one `onto` declares generated (GENERATED_ATTR) takes `onto`'s side (none: removed), and the regeneration check
+   * runs on it (`generated`); one that merges clean by structure (fineMerge) takes that merge (`settled`); a regular text
+   * file whose merged blob holds Pendulum's own marker lines (`<<<<<<< <from>`, `>>>>>>> <onto>`: git's, labelled with the
+   * two commit ids) is left for the conflict pass (`conflicts`), as is a text file one side deleted and the other changed,
+   * written with those marker lines around the side that kept it. A protected or read-only path (local.mjs
+   * conflictHandover) is a hand-over (`handover`); any other (binary, a Git LFS pointer, a symlink or submodule, a
+   * conflict git writes without markers) is a person's (`person`, each {path, why}). With neither, the merged tree is
+   * committed with parents `from` and `onto` (`sha`, with Pendulum's identity, `box.author`): the result when
+   * `conflicts` is empty, else the draft the conflict pass's checkout is put on. {from, onto, sha, conflicts, stages
+   * (path to {1, 2, 3} entries, `<mode> <blob>`), settled, generated, handover, person}; rejects when git fails.
+   */
+  box.draft = async ({ from, onto }) => {
+    const r = await git(["-c", "merge.conflictStyle=merge", "merge-tree", "--write-tree", "--no-messages", "-z", from, onto]);
+    const [tree, ...entries] = String(r.stdout ?? "").split("\0");
+    if ((r.code !== 0 && r.code !== 1) || !tree) throw new Error(`git merge-tree exited ${r.code}`);
+    // Each entry, until the empty one that ends them: `<mode> <oid> <stage>` TAB `<path>`.
     const stages = new Map();
-    for (const rec of u.stdout.split("\0").filter(Boolean)) {
-      const m = /^(\d+) ([0-9a-f]+) ([123])\t(.+)$/s.exec(rec);
-      if (!m) return null;
-      if (!stages.has(m[4])) stages.set(m[4], {});
-      stages.get(m[4])[m[3]] = { mode: m[1], oid: m[2] };
+    for (const e of entries.slice(0, Math.max(0, entries.indexOf("")))) {
+      const tab = e.indexOf("\t");
+      const [mode, oid, stage] = e.slice(0, tab).split(" ");
+      const path = e.slice(tab + 1);
+      stages.set(path, { ...stages.get(path), [stage]: `${mode} ${oid}` });
     }
-    if (!stages.size) return null;
-    const paths = [...stages.keys()];
-    const attrs = await wt(["check-attr", "-z", "merge", GENERATED_ATTR, "--", ...paths]);
-    if (attrs.code !== 0) return null;
-    const fields = attrs.stdout.split("\0");
-    for (let i = 0; i + 2 < fields.length; i += 3) if (fields[i + 2] !== "unspecified") return null;
-    const kinds = await wt(["check-attr", "-z", ...PROSE_ATTRS, "--", ...paths]);
-    if (kinds.code !== 0) return null;
-    const kind = proseAttrs(kinds.stdout);
-    const merged = [];
-    for (const [p, st] of stages) {
-      const sides = [st[2], st[1], st[3]];
-      if (sides.some((x) => !x || !["100644", "100755"].includes(x.mode)) || st[2].mode !== st[3].mode) return null;
-      const texts = [];
-      for (const x of sides) {
-        const b = await wt(["cat-file", "blob", x.oid], { encoding: "buffer", maxBytes: readMaxBytes });
-        if (b.code !== 0 || b.truncated || !isUtf8(b.stdout)) return null;
-        texts.push(b.stdout.toString("utf8"));
+    if (r.code === 1 && !stages.size) throw new Error("git merge-tree reported a conflict and named no conflicted file");
+    const paths = [...stages.keys()].sort();
+    const out = { from, onto, sha: "", conflicts: [], stages, settled: [], generated: [], handover: conflictHandover(paths, { protectedList, srt }), person: [] };
+    if (out.handover.length) return out;
+    const marks = [`<<<<<<< ${from}`, `>>>>>>> ${onto}`];
+    const declared = await box.generated(paths, onto);
+    const merges = (await box.attributes(paths, "merge", onto)) ?? new Map(paths.map((p) => [p, "unread"]));
+    const kinds = await git(["check-attr", `--source=${onto}`, "-z", ...PROSE_ATTRS, "--", ...paths]);
+    const kind = kinds.code === 0 ? proseAttrs(kinds.stdout) : new Map();
+    const blob = async (e) => (e ? textBlob(e.split(" ")[1]) : null);
+    const rows = [];
+    const put = async (p, mode, text) => {
+      const id = await must(["hash-object", "-w", "--no-filters", "--stdin"], { input: text });
+      rows.push(`${mode} ${id}\t${p}`);
+    };
+    for (const p of paths) {
+      const st = stages.get(p);
+      if (declared.has(p)) {
+        rows.push(st[3] ? `${st[3]}\t${p}` : `0 ${"0".repeat(from.length)}\t${p}`);
+        out.generated.push(p);
+        continue;
       }
-      const how = isProse(p, kind.get(p)) ? sentenceMerge : jsonMerge;
-      const text = await how({ ours: texts[0], base: texts[1], theirs: texts[2], dir: scratch });
-      if (text === null) return null;
-      merged.push({ p, mode: st[2].mode, text });
+      const sides = [st[3], st[1], st[2]];
+      if (sides.some((s) => s && !regularEntry(s))) {
+        out.person.push({ path: p, why: "a symlink or submodule" });
+        continue;
+      }
+      const texts = await Promise.all(sides.map(blob));
+      if (sides.some((s, i) => s && texts[i] === null)) {
+        out.person.push({ path: p, why: "a binary or Git LFS file" });
+        continue;
+      }
+      if (sides.every(Boolean) && st[2].split(" ")[0] === st[3].split(" ")[0] && !merges.has(p)) {
+        const how = isProse(p, kind.get(p)) ? sentenceMerge : jsonMerge;
+        const text = await how({ ours: texts[0], base: texts[1], theirs: texts[2], dir: scratch });
+        if (text !== null) {
+          await put(p, st[2].split(" ")[0], text);
+          out.settled.push(p);
+          continue;
+        }
+      }
+      const merged = await treeEntry(tree, p);
+      const now = merged && regularEntry(merged) ? await blob(merged) : null;
+      if (now !== null && now.split("\n").some((l) => marks.includes(l))) {
+        out.conflicts.push(p);
+        continue;
+      }
+      // One side deleted the file and the other changed it: git keeps the changed side with no marker, so Pendulum writes
+      // its own around it, and the pass keeps it, adapts it or deletes the file.
+      const kept = st[1] && !st[2] !== !st[3] ? (st[2] ? texts[2] : texts[0]) : null;
+      if (kept !== null && now === kept) {
+        const body = !kept || kept.at(-1) === "\n" ? kept : `${kept}\n`;
+        await put(p, (st[2] || st[3]).split(" ")[0], st[2] ? `${marks[0]}\n${body}=======\n${marks[1]}\n` : `${marks[0]}\n=======\n${body}${marks[1]}\n`);
+        out.conflicts.push(p);
+        continue;
+      }
+      out.person.push({ path: p, why: "a conflict git writes without conflict markers (a rename or a move)" });
     }
-    for (const { p, mode, text } of merged) {
-      const id = await wt(["hash-object", "-w", "--no-filters", "--stdin"], { input: text });
-      if (id.code !== 0) return null;
-      if ((await wt(["update-index", "--cacheinfo", `${mode},${id.stdout.trim()},${p}`])).code !== 0) return null;
-      if ((await wt(["checkout-index", "-f", "--", p])).code !== 0) return null;
+    if (out.person.length) return out;
+    const index = join(scratch, `draft-${process.pid}-${Date.now()}.index`);
+    const env = { ...gitEnv(), GIT_INDEX_FILE: index };
+    try {
+      await must(["read-tree", tree], { env });
+      if (rows.length) await must(["update-index", "-z", "--index-info"], { env, input: rows.map((x) => `${x}\0`).join("") });
+      const merge = await must(["write-tree"], { env });
+      const { name, email } = box.author;
+      const who = { GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email };
+      const left = out.conflicts.length ? `\n\nPendulum's draft: the conflicts in ${listed(out.conflicts)} are left for the conflict pass.` : "";
+      out.sha = await must(["commit-tree", merge, "-p", from, "-p", onto, "-m", `Merge ${defaultBranch} into ${branch}${left}`], { env: { ...gitEnv(), ...who } });
+    } finally {
+      rmSync(index, { force: true });
     }
-    return merged.map((m) => m.p);
+    if (out.settled.length) log(`merge: git's merge at sentence grain or of JSON values resolved the conflicts in ${listed(out.settled)}`);
+    return out;
+  };
+
+  /** A regular file's entry (`<mode> <blob>`): mode 100644 or 100755. */
+  const regularEntry = (e) => ["100644", "100755"].includes(String(e).split(" ")[0]);
+
+  /** Blob `oid`'s UTF-8 text, or null when it is binary (a NUL in it), a Git LFS pointer, not UTF-8 or over readMaxBytes. */
+  const textBlob = async (oid) => {
+    const b = await git(["cat-file", "blob", oid], { encoding: "buffer", maxBytes: readMaxBytes });
+    if (b.code !== 0 || b.truncated || !isUtf8(b.stdout) || b.stdout.includes(0)) return null;
+    const text = b.stdout.toString("utf8");
+    return parsePointer(text) ? null : text;
+  };
+
+  /**
+   * #1206: the result of a conflict pass on `draft` (box.draft, the checkout put on its commit): the draft's tree with
+   * each of its conflicted paths as the checkout's working tree has it now (a missing file is a deletion), built in the
+   * checkout as the agent, in its sandbox, on a scratch index (git's own filters apply), and committed with parents the
+   * draft's `from` and `onto` and Pendulum's identity, no hook run. Whatever the pass did with git (a commit, a reset, a
+   * rebase or merge it started, another branch) is not read. The checkout is then put on that commit (putOn) and the
+   * mirror takes it (take), where it is checked exactly: its parents are `from` and `onto`, it differs from the draft only
+   * in the conflicted paths, and each conflicted path is a regular file or none, differs from the draft, and holds none of
+   * the draft's marker lines. {sha, open: the paths that do not (`unchanged`, `marked`)} or {problem} when it cannot be
+   * built or read.
+   */
+  box.result = async (draft) => {
+    const { from, onto, conflicts } = draft;
+    const { name, email } = box.author;
+    const script = 'set -e; cd "$1"; i="$(git rev-parse --git-path pendulum-result.index)"; rm -f "$i"; trap \'rm -f "$i"\' EXIT; export GIT_INDEX_FILE="$i"; git read-tree "$2"; git update-index --add --remove -z --stdin; t="$(git write-tree)"; git -c user.name="$3" -c user.email="$4" commit-tree "$t" -p "$5" -p "$6" -m "$7"';
+    const message = `Merge ${defaultBranch} into ${branch}`;
+    const built = await exec(...backend(agentGitEnv).sandbox.git(["sh", "-c", script, "sh", checkout, draft.sha, name, email, from, onto, message], agentGitEnv), { env: agentGitEnv, input: conflicts.map((p) => `${p}\0`).join("") });
+    const sha = built.code === 0 ? String(built.stdout).trim() : "";
+    if (!sha) return { problem: `Pendulum could not build the merge from the conflicted files in the checkout: ${gitError(built.stderr) || `exit ${built.code}`}` };
+    const on = await box.putOn(sha);
+    if (on.code !== 0) return { problem: `the checkout could not be put on the merge Pendulum built (${sha.slice(0, 7)}): ${on.error}` };
+    let head;
+    try {
+      head = await take();
+    } catch (e) {
+      return { problem: `the merge Pendulum built could not be read: ${e.message}` };
+    }
+    if (head !== sha) return { problem: `the checkout's head is ${head.slice(0, 7)}, not the merge Pendulum built (${sha.slice(0, 7)})` };
+    const parents = (await must(["rev-list", "--parents", "-n", "1", sha])).split(" ").slice(1);
+    if (parents.join(" ") !== `${from} ${onto}`) return { problem: `the merge Pendulum built has parents ${parents.map((x) => x.slice(0, 7)).join(", ")}, not ${from.slice(0, 7)} and ${onto.slice(0, 7)}` };
+    const outside = (await names([draft.sha, sha])).filter((p) => !conflicts.includes(p));
+    if (outside.length) return { problem: `the merge Pendulum built changes ${listed(outside)}, outside the conflicted files` };
+    const marks = [`<<<<<<< ${from}`, `>>>>>>> ${onto}`];
+    const unchanged = [];
+    const marked = [];
+    for (const p of conflicts) {
+      const [was, now] = [await treeEntry(draft.sha, p), await treeEntry(sha, p)];
+      if (now === was) unchanged.push(p);
+      else if (now && !regularEntry(now)) marked.push(p);
+      else if (now) {
+        const text = await git(["cat-file", "blob", now.split(" ")[1]], { maxBytes: readMaxBytes });
+        if (text.code !== 0 || text.truncated || String(text.stdout).split("\n").some((l) => marks.includes(l))) marked.push(p);
+      }
+    }
+    return { sha, open: [...unchanged, ...marked].sort(), unchanged, marked };
   };
 
   /**

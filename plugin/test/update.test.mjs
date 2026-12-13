@@ -1,0 +1,273 @@
+// #1206: a conflicted update is one Pendulum-owned transaction. Pendulum merges in its mirror and puts the checkout on a
+// draft with git's markers in the conflicted files; a scripted "harness" then does one thing in the checkout; Pendulum
+// builds the merge from those files' bytes and checks it (update.mjs updateGuard). Real git throughout
+// (fixtures/outbox.mjs), Pendulum's own commit hook installed in the checkout, and the default branch also changing a
+// protected path (.github/workflows/ci.yml): the case that made the agent's own merge commit impossible.
+import "./temp.mjs";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { openRegeneration } from "../scripts/lib/checkout.mjs";
+import { configureGit } from "../scripts/lib/session.mjs";
+import { updateGuard } from "../scripts/lib/update.mjs";
+import { open, quiet, repos } from "./fixtures/outbox.mjs";
+
+const RESOLVED = "a\nbranch\nmain\nc\n";
+
+/**
+ * A branch and a default branch that conflict in `files` (each: line 2, "branch" against "main"); the branch also adds
+ * added.txt, and the default branch adds a line to other.txt and the workflow file. The checkout is on Pendulum's draft.
+ */
+async function conflicted({ files = ["doc.txt"], outbox = {} } = {}) {
+  const r = repos();
+  for (const f of files) r.put(r.work, f, "a\nb\nc\n");
+  r.put(r.work, "other.txt", "x\n");
+  r.run(r.work, "commit", "-q", "-m", "base");
+  r.run(r.work, "push", "-q", "origin", "HEAD:main");
+  r.run(r.other, "pull", "-q", "origin", "main");
+  for (const f of files) r.put(r.work, f, "a\nbranch\nc\n");
+  r.put(r.work, "added.txt", "the branch adds it\n");
+  r.run(r.work, "commit", "-q", "-m", "c1");
+  r.run(r.work, "push", "-q", "origin", "HEAD:pendulum/1");
+  for (const f of files) r.put(r.other, f, "a\nmain\nc\n");
+  r.put(r.other, "other.txt", "x\nmain's line\n");
+  r.put(r.other, ".github/workflows/ci.yml", "on: push\n");
+  r.run(r.other, "commit", "-q", "-m", "main");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  const env = { ...process.env, ...quiet };
+  const box = await open(r, outbox);
+  await configureGit(r.work, { login: "w", id: 1, protectedList: [".github/"], credentialHelper: null, env });
+  const up = await box.update({ name: "pendulum", email: "p@p" });
+  assert.equal(up.sha, null, "the merge conflicts");
+  const draft = up.draft;
+  assert.deepEqual(draft.conflicts, files);
+  assert.equal((await box.putOnFromMirror("draft", draft.sha)).code, 0);
+  // The harness's git, with the checkout's own identity and hook.
+  const git = (...a) => execFileSync("git", ["-C", r.work, ...a], { encoding: "utf8", env: { ...env, GIT_EDITOR: "true" }, stdio: "pipe" }).trim();
+  const resolve = (f = files[0]) => writeFileSync(join(r.work, f), RESOLVED);
+  return { r, box, draft, git, resolve, from: draft.from, onto: draft.onto };
+}
+
+/** The guard after `pass` ran in the checkout, `next` being the one more pass it may get; then Pendulum's push. */
+async function settle(t, pass, next = async () => {}) {
+  await pass(t);
+  let asked = 0;
+  const why = await updateGuard({ outbox: t.box, draft: t.draft, branch: "pendulum/1", defaultBranch: "main", issue: 1, again: async () => {
+    asked += 1;
+    await next(t);
+    return true;
+  } });
+  const pushed = why ? false : await t.box.push();
+  const head = t.r.run(t.r.origin, "rev-parse", "pendulum/1");
+  return { why, asked, pushed, head, show: (f) => t.r.run(t.r.origin, "show", `${head}:${f}`) };
+}
+
+/** Delivered: GitHub's branch is a merge of `from` and `onto` holding the resolution and both sides' other changes. */
+function delivered(t, s) {
+  assert.equal(s.why, "", s.why);
+  assert.equal(s.pushed, true, t.box.error);
+  assert.deepEqual(t.r.run(t.r.origin, "rev-list", "--parents", "-n", "1", s.head).split(" ").slice(1), [t.from, t.onto]);
+  assert.equal(s.show("doc.txt"), RESOLVED.trim());
+  assert.equal(s.show("added.txt"), "the branch adds it");
+  assert.equal(s.show("other.txt"), "x\nmain's line");
+  assert.equal(s.show(".github/workflows/ci.yml"), "on: push");
+}
+
+/** Detected: nothing pushed, and the file Pendulum's result names open. */
+async function detected(t, s, left = ["doc.txt"]) {
+  assert.ok(s.why);
+  assert.equal(s.asked, 1, "one more pass first");
+  assert.equal(s.pushed, false);
+  assert.equal(s.head, t.from, "the branch on GitHub is as it was");
+  assert.deepEqual((await t.box.result(t.draft)).open, left);
+}
+
+test("#1206 T1: a pass that does nothing is found exactly: one more pass, then a Block naming the file, nothing pushed", async () => {
+  const t = await conflicted();
+  await detected(t, await settle(t, async () => {}));
+});
+
+test("#1206 T2: a pass that commits unrelated work and leaves the markers is found as T1, and its commit is not in the kept result", async () => {
+  const t = await conflicted({ outbox: { local: true } });
+  const s = await settle(t, async ({ r, git }) => {
+    r.put(r.work, "unrelated.txt", "plan work\n");
+    git("commit", "-q", "-m", "plan work");
+  });
+  await detected(t, s);
+  const kept = t.r.run(t.r.work, "rev-parse", "pendulum/1-conflict-pass");
+  assert.throws(() => t.r.run(t.r.work, "cat-file", "-e", `${kept}:unrelated.txt`));
+  assert.deepEqual(t.r.run(t.r.work, "rev-list", "--parents", "-n", "1", kept).split(" ").slice(1), [t.from, t.onto]);
+});
+
+test("#1206 T3: one of two files resolved: the Block names only the other, and the kept result holds the resolved one", async () => {
+  const t = await conflicted({ files: ["doc.txt", "two.txt"], outbox: { local: true } });
+  const s = await settle(t, async ({ resolve }) => resolve("doc.txt"));
+  await detected(t, s, ["two.txt"]);
+  const kept = t.r.run(t.r.work, "rev-parse", "pendulum/1-conflict-pass");
+  assert.equal(t.r.run(t.r.work, "show", `${kept}:doc.txt`), RESOLVED.trim());
+});
+
+test("#1206 T4, T5, T6: resolved and left unstaged, staged, or committed through Pendulum's hook: delivered as one tree, a merge of the branch and main", async () => {
+  const trees = [];
+  for (const how of ["unstaged", "staged", "committed"]) {
+    const t = await conflicted();
+    const s = await settle(t, async ({ git, resolve }) => {
+      resolve();
+      if (how !== "unstaged") git("add", "doc.txt");
+      if (how === "committed") git("commit", "-q", "-m", "resolve");
+    });
+    delivered(t, s);
+    trees.push(t.r.run(t.r.origin, "rev-parse", `${s.head}^{tree}`));
+  }
+  assert.equal(new Set(trees).size, 1, "the same tree whatever the pass did with git");
+});
+
+test("#1206 T7: a pass that resolves and then resets hard is found as T1", async () => {
+  const t = await conflicted();
+  await detected(t, await settle(t, async ({ git, resolve }) => {
+    resolve();
+    git("reset", "-q", "--hard");
+  }));
+});
+
+test("#1206 T8: a pass that runs its own merge of main and leaves it in progress is decided by the file alone", async () => {
+  const t = await conflicted();
+  const s = await settle(t, async ({ git, resolve, from }) => {
+    git("reset", "-q", "--hard", from);
+    assert.throws(() => git("merge", "-q", "origin/main"));
+    resolve();
+  });
+  delivered(t, s);
+});
+
+test("#1206 T9: a pass that runs its own rebase and leaves it stopped is decided by the file alone; the merge's parents are still the branch and main", async () => {
+  const t = await conflicted();
+  const s = await settle(t, async ({ git, resolve }) => {
+    assert.throws(() => git("rebase", "-q", "origin/main"));
+    resolve();
+  });
+  delivered(t, s);
+});
+
+test("#1206 T10: a pass that resolves and then stashes is found as T1", async () => {
+  const t = await conflicted();
+  await detected(t, await settle(t, async ({ git, resolve }) => {
+    resolve();
+    git("stash", "-q");
+  }));
+});
+
+test("#1206 T11: a pass that also deletes a file the branch added elsewhere: delivered with the file", async () => {
+  const t = await conflicted();
+  const s = await settle(t, async ({ git, resolve }) => {
+    resolve();
+    git("rm", "-q", "added.txt");
+    git("commit", "-q", "-am", "resolve, and drop added.txt");
+  });
+  delivered(t, s);
+});
+
+test("#1206 T12: a pass that also reverts main's change outside the conflicted file: delivered with main's change", async () => {
+  const t = await conflicted();
+  const s = await settle(t, async ({ r, resolve }) => {
+    resolve();
+    writeFileSync(join(r.work, "other.txt"), "x\n");
+  });
+  delivered(t, s);
+});
+
+test("#1206 T13: a pass that resolves on a detached HEAD or another branch: delivered, the checkout back on the Objective's branch", async () => {
+  for (const away of [["checkout", "-q", "--detach"], ["checkout", "-q", "-b", "elsewhere"]]) {
+    const t = await conflicted();
+    const s = await settle(t, async ({ git, resolve }) => {
+      git(...away);
+      resolve();
+    });
+    delivered(t, s);
+    assert.equal(t.git("symbolic-ref", "HEAD"), "refs/heads/pendulum/1");
+    assert.equal(t.git("rev-parse", "HEAD"), s.head);
+  }
+});
+
+test("#1206 T14: a pass that rewrites the branch's own commits: delivered with the branch's head, history and all, as the first parent", async () => {
+  const t = await conflicted();
+  const s = await settle(t, async ({ git, resolve, from }) => {
+    git("reset", "-q", "--hard", from);
+    git("commit", "-q", "--amend", "-m", "amended");
+    git("reset", "-q", "--soft", "HEAD~1");
+    git("commit", "-q", "-m", "squashed");
+    rmSync(join(t.r.work, "doc.txt"));
+    resolve();
+  });
+  delivered(t, s);
+  assert.equal(t.r.run(t.r.origin, "rev-parse", `${s.head}^1`), t.from);
+  assert.equal(t.r.run(t.r.origin, "rev-list", "--count", `${s.head}^1`), t.r.run(t.r.origin, "rev-list", "--count", t.from));
+});
+
+test("#1206 T23: a pass killed mid-edit Blocks on its cap with nothing pushed, and its partial result is kept and named", async () => {
+  const { decideExit } = await import("../scripts/lib/logic.mjs");
+  const t = await conflicted({ outbox: { local: true } });
+  const partial = readFileSync(join(t.r.work, "doc.txt"), "utf8").replace("branch\n", "branch, half done\n");
+  writeFileSync(join(t.r.work, "doc.txt"), partial);
+  // The cap ended the pass: no more pass may run.
+  const why = await updateGuard({ outbox: t.box, draft: t.draft, branch: "pendulum/1", defaultBranch: "main", issue: 1, again: null });
+  assert.ok(why);
+  assert.equal(await t.box.push(), false);
+  assert.equal(t.r.run(t.r.origin, "rev-parse", "pendulum/1"), t.from);
+  const kept = t.r.run(t.r.work, "rev-parse", "pendulum/1-conflict-pass");
+  assert.ok(why.includes(kept), "the Block names the kept result");
+  assert.equal(`${t.r.run(t.r.work, "show", `${kept}:doc.txt`)}\n`, partial);
+  const pr = { exists: true, draft: false, body: "Closes #1" };
+  assert.equal(decideExit({ harness: { ok: false, timedOut: true }, pr, commits: 0, unresolved: why }).reason, "time cap reached");
+});
+
+test("#1206 T24: a conflict only in a declared generated path runs no pass: the merge takes main's side, and the regeneration check runs on it", async () => {
+  // golden.json is what gen.sh writes from a.txt and b.txt; the branch changes a.txt, main b.txt.
+  const golden = (a, b) => `{"a":"${a}","b":"${b}"}\n`;
+  const gen = `printf '{"a":"%s","b":"%s"}\\n' "$(cat a.txt)" "$(cat b.txt)" > golden.json\n`;
+  const r = repos();
+  const files = (cwd, fs) => Object.entries(fs).forEach(([f, text]) => r.put(cwd, f, text));
+  files(r.work, { ".gitattributes": "golden.json pendulum-generated\n", "gen.sh": gen, "a.txt": "a0\n", "b.txt": "b0\n", "golden.json": golden("a0", "b0") });
+  r.run(r.work, "commit", "-q", "-m", "base");
+  r.run(r.work, "push", "-q", "origin", "HEAD:main");
+  r.run(r.other, "pull", "-q", "origin", "main");
+  files(r.work, { "a.txt": "a1\n", "golden.json": golden("a1", "b0") });
+  r.run(r.work, "commit", "-q", "-m", "c1");
+  r.run(r.work, "push", "-q", "origin", "HEAD:pendulum/1");
+  files(r.other, { "b.txt": "b1\n", "golden.json": golden("a0", "b1") });
+  r.run(r.other, "commit", "-q", "-m", "main");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  const box = await open(r);
+  const up = await box.update({ name: "pendulum", email: "p@p" });
+  assert.ok(up.sha, "no conflict is left for a pass");
+  assert.deepEqual([up.draft.conflicts, up.draft.generated], [[], ["golden.json"]]);
+  assert.equal((await box.git(["show", `${up.sha}:golden.json`])).stdout, golden("a0", "b1"), "main's side");
+  assert.equal((await box.putOnFromMirror("merged", up.sha)).code, 0);
+  const env = { ...process.env, ...quiet };
+  const stage = (command) => openRegeneration({ command, generated: (paths) => box.generated(paths), touched: () => box.touched(box.base), also: () => up.draft.generated }).check(r.work, { env, echo: false });
+  const stale = await stage("sh gen.sh");
+  assert.ok(stale.green === false && stale.failed.output.includes("golden.json"), stale.failed?.output);
+  r.run(r.work, "commit", "-q", "-am", "regenerate");
+  assert.equal((await stage("sh gen.sh")).green, true);
+  assert.equal(r.run(r.work, "show", "HEAD:golden.json"), golden("a1", "b1").trim());
+});
+
+test("#1206 T25: a conflict in a protected path is a hand-over, never a pass's", async () => {
+  const r = repos();
+  r.put(r.work, ".github/workflows/ci.yml", "on: push\n");
+  r.run(r.work, "commit", "-q", "-m", "base");
+  r.run(r.work, "push", "-q", "origin", "HEAD:main");
+  r.run(r.other, "pull", "-q", "origin", "main");
+  r.put(r.work, ".github/workflows/ci.yml", "on: [push]\n");
+  r.run(r.work, "commit", "-q", "-m", "c1");
+  r.run(r.work, "push", "-q", "origin", "HEAD:pendulum/1");
+  r.put(r.other, ".github/workflows/ci.yml", "on: pull_request\n");
+  r.run(r.other, "commit", "-q", "-m", "main");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  const box = await open(r);
+  const up = await box.update({ name: "pendulum", email: "p@p" });
+  assert.equal(up.sha, null);
+  assert.deepEqual([up.draft.handover, up.draft.conflicts, up.draft.sha], [[".github/workflows/ci.yml"], [], ""]);
+});

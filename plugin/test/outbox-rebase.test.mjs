@@ -8,7 +8,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { JUDGE_PATH_MAX_BYTES } from "../scripts/lib/outbox.mjs";
-import { openRegeneration } from "../scripts/lib/checkout.mjs";
 import { KEPT_QUESTION, hunkHeld, hunksOf, openKeptCheck } from "../scripts/lib/kept.mjs";
 import { sentenceMerge } from "../scripts/lib/sentences.mjs";
 import { open, quiet, repos } from "./fixtures/outbox.mjs";
@@ -222,29 +221,13 @@ async function sentBack({ base, commits, main, outbox = {}, clean = false }) {
   r.run(r.other, "push", "-q", "origin", "HEAD:main");
   const box = await open(r, outbox);
   const from = box.expected();
+  if (clean) return { r, box, sha: (await box.update({ name: "pendulum", email: "f@f" })).sha };
   const sha = await box.rebase({ name: "pendulum", email: "f@f" });
-  if (clean) return { r, box, sha };
   assert.equal(sha, null, "Pendulum's own rebase conflicts");
   const go = (...a) => execFileSync("git", ["-C", r.work, "-c", "user.email=w@w", "-c", "user.name=w", ...a], { encoding: "utf8", env: { ...process.env, ...quiet, GIT_EDITOR: "true" }, stdio: "pipe" });
   go("fetch", "-q", "origin", "main");
   return { r, box, from, onto: box.base, go };
 }
-
-test("worker: a send-back's conflict pass ended by a cap mid-rebase pushes nothing; the cap stays the Block's reason (#243)", async () => {
-  const { sendBackGuard } = await import("../scripts/worker.mjs");
-  const { decideExit } = await import("../scripts/lib/logic.mjs");
-  // The time cap stopped the pass on its first conflict: HEAD is main itself, with the rebase in progress.
-  const { box, r, from, onto } = await conflictPass(async () => {});
-  const unresolved = await sendBackGuard({ outbox: box, onto: { from, base: onto, files: ["app.txt"] }, defaultBranch: "main" });
-  assert.match(unresolved, /in `app\.txt`: the conflict pass left a rebase in progress; nothing of it was pushed$/);
-  assert.equal(await box.push(), false, "nothing goes out");
-  assert.equal(r.run(r.origin, "rev-parse", "pendulum/1"), from, "the branch on GitHub is as it was");
-  const pr = { exists: true, draft: false, body: "Closes #1" };
-  assert.equal(decideExit({ harness: { ok: false, timedOut: true }, pr, commits: 0, unresolved, pushRejected: box.error !== unresolved ? box.error : "" }).reason, "time cap reached");
-  // The worker calls the guard for every send-back conflict, caps or not.
-  const src = readFileSync(join(import.meta.dirname, "..", "scripts", "worker.mjs"), "utf8");
-  assert.match(src, /\n {2}const keptCheck = rebaseOnto \? openKeptCheck\(\{ inputs, stage: decisionStage \}\) : null;\n {2}const unresolved = await sendBackGuard\(\{ outbox, onto: rebaseOnto, defaultBranch, judge: keptCheck\?\.judge \?\? null, progress, limited: keptCheck\?\.limited \?\? null, issue, regenerate: rebaseRegenerate && \{ \.\.\.rebaseRegenerate, check: regenerateFirst \}, correct, rejoin: rerunnable\(\) \? rejoin : null \}\);\n {2}let pushed = await outbox\.push\(\);/);
-});
 
 /**
  * #452: a fake decision model that reads what it is given the way a model can be sure of: numbered hunks of the
@@ -379,53 +362,6 @@ test("a rebase conflict on ordinary source schedules no unconditional generator"
   const t = await sentBack({ base: { ".gitattributes": "golden.json pendulum-generated\n", "source.txt": "start\n" }, commits: [{ "source.txt": "feature\n" }], main: { "source.txt": "sibling\n" } });
   const { conflictRegeneration } = await import("../scripts/worker.mjs");
   assert.deepEqual(await conflictRegeneration(t.box, "exit 23"), { command: "exit 23", paths: [], required: [] });
-});
-
-test("#619: a declared generated file both sides changed takes the base's side unjudged, and the regeneration check passes only on the command's own output with nothing written outside the declared paths", async () => {
-  // golden.json is one line of over 64 KiB that gen.sh writes from a.txt and b.txt; the branch changes a.txt, main b.txt.
-  const pad = "x".repeat(100_000);
-  const golden = (a, b) => `{"a":"${a}","b":"${b}","pad":"${pad}"}\n`;
-  const gen = `printf '{"a":"%s","b":"%s","pad":"%s"}\\n' "$(cat a.txt)" "$(cat b.txt)" "$(head -c 100000 /dev/zero | tr '\\0' x)" > golden.json\n`;
-  const t = await sentBack({
-    base: { ".gitattributes": "golden.json pendulum-generated\n", "gen.sh": gen, "a.txt": "a0\n", "b.txt": "b0\n", "golden.json": golden("a0", "b0") },
-    // The branch's own .gitattributes declares a.txt: it counts for nothing until it merges.
-    commits: [{ ".gitattributes": "golden.json pendulum-generated\na.txt pendulum-generated\n", "a.txt": "a1\n", "golden.json": golden("a1", "b0") }],
-    main: { "b.txt": "b1\n", "golden.json": golden("a0", "b1") },
-  });
-  assert.deepEqual([...(await t.box.generated([...t.box.conflicts, "a.txt"]))], ["golden.json"]);
-  const { conflictRegeneration } = await import("../scripts/worker.mjs");
-  assert.deepEqual(await conflictRegeneration(t.box, "sh gen.sh"), { command: "sh gen.sh", paths: ["golden.json"], required: ["golden.json"] });
-  // The conflict pass: the base's golden.json, then the rebase finished.
-  assert.throws(() => t.go("rebase", "-q", "origin/main"));
-  t.go("checkout", "-q", "origin/main", "--", "golden.json");
-  t.go("-c", "core.editor=true", "rebase", "--continue");
-  const { asked, judge } = hunkReader();
-  const env = { ...process.env, ...quiet };
-  // The stage's check, as any stage opens it: no rebase state, the trigger read from git.
-  // `met`: what the stage's own conflict pass adds (the declared paths it took main's side of).
-  const stage = (command, met = []) => openRegeneration({ command, generated: (paths) => t.box.generated(paths), touched: () => t.box.touched(t.onto), also: () => met }).check(t.r.work, { env, echo: false });
-  // No Block (nothing judged); the check is red on the head that holds main's golden.json, naming it.
-  assert.equal(await t.box.rebaseLeft({ from: t.from, onto: t.onto, judge, regenerate: true }), "");
-  assert.deepEqual([asked, t.box.regenerated], [[], ["golden.json"]]);
-  // Only ordinary, non-generated paths differ from main here. The recorded conflict is what requires regeneration.
-  assert.equal(await stage("exit 23"), null);
-  const stale = await stage("sh gen.sh", t.box.regenerated);
-  assert.ok(stale.green === false && stale.failed.output.includes("golden.json"), stale.failed?.output);
-  t.go("commit", "-q", "-am", "regenerate");
-  // A command that writes nothing is red on the committed head too: the file must be written again.
-  const idle = await stage("true");
-  assert.ok(idle.green === false && idle.failed.output.includes("golden.json"), idle.failed?.output);
-  // Committed: green, and the file is the command's output on the merged tree (the branch's a.txt with main's b.txt).
-  assert.equal((await stage("sh gen.sh")).green, true);
-  assert.equal(t.go("show", "HEAD:golden.json"), golden("a1", "b1"));
-  // A command that writes outside the declared paths, or exits non-zero, is a red.
-  const outside = await stage("sh gen.sh && echo stray > stray.txt");
-  assert.ok(outside.green === false && outside.failed.output.includes("stray.txt"), outside.failed?.output);
-  assert.equal((await stage("exit 3")).failed.code, 3);
-  // The guard: a red from the check on the paths the pass met leaves the pass unresolved, and nothing is pushed.
-  const { sendBackGuard } = await import("../scripts/worker.mjs");
-  assert.ok(await sendBackGuard({ outbox: t.box, onto: { from: t.from, base: t.onto, files: ["golden.json"] }, defaultBranch: "main", judge, regenerate: { paths: [], check: async () => "red" } }));
-  assert.equal(await t.box.push(), false);
 });
 
 test("#673: a branch-added file the conflict pass renumbers past main's is checked under its new name; dropped, it is named at its old one", async () => {
@@ -623,32 +559,6 @@ test("#830 review: a hunk removing a line main moved elsewhere is not kept witho
   assert.equal(await hunkHeld({ head, before, after, hunk, dir }), false);
 });
 
-test("#452: in local mode a conflict pass the check cannot pass is kept on a branch of the Objective's clone, and nothing of it is pushed", async () => {
-  const { sendBackGuard } = await import("../scripts/worker.mjs");
-  const t = await staleConflict(staleFile(300, touch, markStale), { adapt: true, outbox: { local: true } });
-  const head = t.r.run(t.r.work, "rev-parse", "HEAD");
-  const why = await sendBackGuard({ outbox: t.box, onto: { from: t.from, base: t.onto, files: ["src/stale.ts"] }, defaultBranch: "main", judge: fakeJudge({}, 0.23).judge, issue: 1 });
-  assert.ok(why.includes("pendulum/1-conflict-pass"), why);
-  // #740: delivered as a merge commit with the pass's tree on the PR's head and main: a fast-forward, no force.
-  const deliver = `git fetch .pendulum/1/repo pendulum/1-conflict-pass && git fetch origin refs/heads/pendulum/1 && c=$(git commit-tree ${head}^{tree} -p ${t.from} -p ${t.onto} -m 'Merge the default branch: the conflict pass result') && git push origin "$c:refs/heads/pendulum/1"`;
-  assert.ok(why.includes(deliver), why);
-  assert.doesNotMatch(why, /--force/);
-  assert.equal(await t.box.push(), false);
-  assert.equal(t.r.run(t.r.origin, "rev-parse", "pendulum/1"), t.from, "the branch on GitHub is as it was");
-  // The next stage puts the clone back on the branch as GitHub has it; the conflict pass's head stays on its branch.
-  t.r.run(t.r.work, "fetch", "-q", "origin", "pendulum/1:refs/remotes/origin/pendulum/1");
-  assert.equal((await t.box.putOn("refs/remotes/origin/pendulum/1")).code, 0);
-  assert.equal(t.r.run(t.r.work, "rev-parse", "HEAD"), t.from);
-  assert.equal(t.r.run(t.r.work, "rev-parse", "pendulum/1-conflict-pass"), head);
-  // The command, run in the owner's own checkout, moves GitHub's branch forward to the pass's tree.
-  const who = { GIT_AUTHOR_NAME: "o", GIT_AUTHOR_EMAIL: "o@o", GIT_COMMITTER_NAME: "o", GIT_COMMITTER_EMAIL: "o@o" };
-  execFileSync("sh", ["-c", deliver.replace(".pendulum/1/repo", t.r.work)], { cwd: t.r.other, env: { ...process.env, ...quiet, ...who }, stdio: "pipe" });
-  const pushed = t.r.run(t.r.origin, "rev-parse", "pendulum/1");
-  assert.deepEqual(t.r.run(t.r.origin, "rev-list", "--parents", "-n", "1", pushed).split(" ").slice(1), [t.from, t.onto]);
-  assert.equal(t.r.run(t.r.origin, "rev-parse", `${pushed}^{tree}`), t.r.run(t.r.work, "rev-parse", `${head}^{tree}`));
-});
-
-
 test("#1200: a conflict pass that commits plan work and never rebases gets the rebase started on what it left; resolved, its commit goes out on main; left again, it Blocks and its commit is kept", async () => {
   const { sendBackGuard } = await import("../scripts/worker.mjs");
   const sendBack = async (resolve, capped = false) => {
@@ -774,8 +684,8 @@ test("#1182: a branch holding a merge commit is brought up to date by merging th
   r.run(r.other, "push", "-q", "origin", "HEAD:main");
   const box = await open(r);
   const from = box.expected();
-  const sha = await box.rebase({ name: "pendulum", email: "f@f" });
-  assert.ok(sha, "no conflict");
+  const { sha, how } = await box.update({ name: "pendulum", email: "f@f" });
+  assert.equal(how, "merge", "no conflict, and no rebase");
   assert.equal(await box.push({ sha }), true, box.error);
   assert.deepEqual(r.run(r.origin, "rev-list", "--parents", "-n", "1", sha).split(" ").slice(1), [from, box.base]);
 });
