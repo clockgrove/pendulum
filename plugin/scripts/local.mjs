@@ -65,7 +65,7 @@ import { JOB_TOKEN_LOGIN, harnessActivity, waitingText, dependenciesRefused, poo
 import { HANDOVER_GONE, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, planExit, planIn, planRefusal, planProofsIn } from "./lib/ledger.mjs";
 import { askKey, decidedEntries, proofFacts, proofQuestion, unprovable } from "./lib/proofs.mjs";
-import { applyExit, latestCommit, deadline as stageDeadline, remainingMs, noticePost, servedSilent, reviewerSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
+import { applyExit, appliedExit, endStep, latestCommit, deadline as stageDeadline, remainingMs, noticePost, servedSilent, reviewerSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
 import { checkHandover, handoverBuild, handoverLay, openOutbox, scratchHistory } from "./lib/outbox.mjs";
 import { moveRecorder } from "./lib/updates.mjs";
 import { HANDOVER_LABEL, HANDOVER_RISK, handoverBranch, handoverMarker, handoverOf, shellQuote } from "./lib/handover.mjs";
@@ -5522,6 +5522,41 @@ export const dropSessionHandover = (dir, issue, env = process.env) => {
  * replies and the note, and applies the exit record. Returns the process exit code.
  */
 async function deliver(issue, flags) {
+  const card = { reporter: null, applied: null };
+  let stop = null;
+  try {
+    return await deliverOn(issue, flags, card);
+  } catch (e) {
+    stop = clip(String(e?.message || e));
+    throw e;
+  } finally {
+    if (card.reporter) await endDelivery(card.reporter, issue, card.applied, stop);
+  }
+}
+
+/**
+ * Ends deliver's comment (progressReporter stage `deliver`) with its exit line, as a stage's ends (worker.mjs
+ * finishNow): the exit deliver applied (session.mjs appliedExit), else `stopped` with what stopped it (`stop`), so the
+ * card never reads as running. Every line asked lands before it returns.
+ */
+export async function endDelivery(progress, issue, applied, stop) {
+  const exit = stop === null && applied ? applied.exit : "stopped";
+  const reason = stop ?? applied?.reason ?? "";
+  await progress(`exit: ${exit}${reason ? ` (${reason})` : ""}`, endStep({ issue, exit, reason, applied }));
+  await progress.settled?.();
+}
+
+/** deliver's comment (`extra`: progressReporter's other options), stage `deliver`: no spend line, no stage (deliverOn). */
+export const deliveryCard = (repo, issue, opts, extra = {}) => progressReporter(repo, issue, opts, { ...extra, stage: "deliver", soFar: null });
+
+/**
+ * deliver's work. `card`: its comment (deliveryCard), made only when it has a record to write (a plan answer judged in this run, a
+ * plan-time ask, a move of the PR's branch onto the default branch, #1127), and the exit applied, which ends it. The
+ * comment is stage `deliver`, never `work`: the session ran the work, so it is no stage, and neither `pendulum report`
+ * nor the finish card counts it (a `--here` run is not counted, skills/pendulum-score); its records read as any
+ * progress comment's (logic.mjs ownRecords, updates.mjs movesOf).
+ */
+async function deliverOn(issue, flags, card) {
   const clone = sessionClone(flags);
   const { dir, repo, opts } = clone;
   const branch = `pendulum/${issue}`;
@@ -5588,8 +5623,7 @@ async function deliver(issue, flags) {
   // One progress comment for both records, posted only when there is one to write: an answer judged in this run (a
   // recorded one is already on a comment) or an ask.
   const judgedNow = new Map([...answered].filter(([k, d]) => recorded[k] !== d));
-  let reporter = null;
-  const report = () => (reporter ??= progressReporter(repo, issue, opts, { stage: "work", soFar: null }));
+  const report = () => (card.reporter ??= deliveryCard(repo, issue, opts));
   if (judgedNow.size) await report().planDecided(judgedNow);
   await flushDecisionSpend(repo, opts, { role: "cli" });
   const named = declaredQuestion(issueData.body, { source: repo, label: inputs.objectiveLabel });
@@ -5602,8 +5636,8 @@ async function deliver(issue, flags) {
   if (planNeeds) {
     await planSync(repo, issue, opts, planRecord)(files["plan.md"]);
     await postNote(repo, issue, files["note.md"], opts);
-    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: asking, exit: "question", reason: planNeeds, notify: inputs.notify, stage: "work", askOnIssue: true }, opts);
-    // A `--here` run is not counted (skills/pendulum-score): its comment carries no spend line.
+    const asked = { maxParts: inputs.maxParts, issue, pr: asking, exit: "question", reason: planNeeds, notify: inputs.notify, stage: "work", askOnIssue: true };
+    card.applied = appliedExit(asked, await applyExit(repo, asked, opts));
     const askedKeys = [...(needs.repos ?? []), ...unproved.map((u) => askKey(u))];
     if (askedKeys.length) await report().planAsked(askedKeys);
     log(`#${issue}: question at plan time (${planNeeds}); nothing pushed`);
@@ -5652,7 +5686,8 @@ async function deliver(issue, flags) {
   if (only?.handoverOnly) {
     await planSync(repo, issue, opts, planRecord)(files["plan.md"]);
     await handoverOnIssue(repo, { issue, handover, defaultBranch }, opts);
-    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: null, exit: only.exit, reason: only.reason, cause: only.cause, notify: inputs.notify, stage: "work" }, opts);
+    const blocked = { maxParts: inputs.maxParts, issue, pr: null, exit: only.exit, reason: only.reason, cause: only.cause, notify: inputs.notify, stage: "work" };
+    card.applied = appliedExit(blocked, await applyExit(repo, blocked, opts));
     log(`#${issue}: blocked: ${only.reason}`);
     return 1;
   }
@@ -5679,7 +5714,8 @@ async function deliver(issue, flags) {
     await addLabels(repo, pr.number, [REVIEW_LABEL], opts);
   }
   const fix = end.deniedHosts ? BACKENDS.local.sandbox.deniedFix(end.deniedHosts) : (end.fix ?? null);
-  await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: end.exit, reason: end.reason, cause: end.cause, fix, next: end.next ?? null, notify: inputs.notify, stage: "work", delivers: plan.delivers }, opts);
+  const ended = { maxParts: inputs.maxParts, issue, pr, exit: end.exit, reason: end.reason, cause: end.cause, fix, next: end.next ?? null, notify: inputs.notify, stage: "work", delivers: plan.delivers };
+  card.applied = appliedExit(ended, await applyExit(repo, ended, opts));
   log(`#${issue}: ${end.exit}; PR #${pr.number} ${pr.html_url}${replied ? `; ${replied} repl${replied === 1 ? "y" : "ies"} posted` : ""}`);
   return end.exit === "delivered" ? 0 : 1;
 }

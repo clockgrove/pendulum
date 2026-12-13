@@ -6,9 +6,12 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { marker, movedIn, movedLine, setSelf } from "../scripts/lib/logic.mjs";
+import { lastRecord, marker, movedIn, movedLine, setSelf } from "../scripts/lib/logic.mjs";
 import { laidOver, movedNote, noteBody, orderNote, orderWaitOn, overlapMarker, overlapOf } from "../scripts/lib/overlap.mjs";
-import { endUpdateSteps, updateLineBody, updateLineRecord, updateSteps } from "../scripts/lib/updates.mjs";
+import { endUpdateSteps, movesOf, updateLineBody, updateLineRecord, updateSteps } from "../scripts/lib/updates.mjs";
+import { cardStages } from "../scripts/lib/finish-card.mjs";
+import { progressNowOf } from "../scripts/lib/status.mjs";
+import { deliveryCard, endDelivery } from "../scripts/local.mjs";
 import { stepsOf } from "./fixtures/steps.mjs";
 import { SELF } from "./fixtures/merge-steps.mjs";
 
@@ -139,4 +142,26 @@ test("#1127: an update-branch recorded on the order note leaves the gate's next 
   const recorded = movedNote({ body: noteBody(40, first.kind, first.text, null) }, m);
   const old = overlapOf([{ id: 7, user: ME, body: recorded }], 40, () => true);
   assert.equal(orderNote({ issue: 40, prNumber: 41, head, hold: null, old, now: T("2026-12-11T18:20:00Z") }), null);
+});
+
+test("#1127: deliver's comment, made for a move, ends with the exit it applied, or stopped, and is no stage", async () => {
+  const ended = async (applied, stop) => {
+    const bodies = [];
+    const steps = [];
+    const writer = { write: async (b) => (bodies.push(b), { id: 1 }), patch: async (id, b) => (bodies.push(b), id) };
+    const c = deliveryCard({ full: "o/r" }, 40, { token: "t" }, { runId: "r1", writer, batch: false, env: {} });
+    c.moved(move("2026-12-12T10:00:00Z", "pass", "behind", "a", "b"));
+    await endDelivery(Object.assign((line, step) => (steps.push(step), c(line, step)), { settled: c.settled }), 40, applied, stop);
+    return { exit: steps.at(-1)?.exit, comment: { id: 1, user: ME, created_at: "2026-12-12T10:00:00Z", body: `${marker(40, "progress", "deliver:r1")}\n${bodies.at(-1)}` } };
+  };
+  const done = await ended({ exit: "delivered", reason: "" }, null);
+  assert.equal(done.exit, "delivered");
+  // Ended: no running stage's records; its move still counts.
+  assert.deepEqual([lastRecord(done.comment.body, "stage"), lastRecord(done.comment.body, "now")], [null, null]);
+  assert.equal(movesOf([done.comment], 40, () => true).length, 1);
+  // No stage: neither the finish card, `pendulum status` nor the report (their stage readers) takes it for one.
+  assert.deepEqual(cardStages([done.comment], 40, () => true), []);
+  assert.equal(progressNowOf([done.comment], 40, () => true), null);
+  assert.equal((await ended({ exit: "question", reason: "q" }, "nothing was delivered: x")).exit, "stopped");
+  assert.equal((await ended(null, null)).exit, "stopped");
 });
