@@ -102,3 +102,14 @@ test("#1133: a base run whose sandbox did not start is not kept, so the stage's 
   await of({ skipped: "the install failed" });
   assert.equal(ran.length, 2);
 });
+
+test("#1138: a base run's Git LFS download and its run share one bound: the run gets what the download leaves, and none starts once it is spent", async () => {
+  const runs = [];
+  const run = async (_checkout, o) => (runs.push(o.timeoutMs), { results: o.commands.map(failed) });
+  const slow = (ms) => () => new Promise((done) => setTimeout(() => done(""), ms));
+  const open = (store) => openBaseRuns({ checkout: "/nowhere", branch: "main", head: () => A, store, run });
+  await open(slow(30)).of({ commands: ["npm test"], env: {}, timeoutMs: 60_000 });
+  assert.ok(runs[0] <= 60_000 - 25, `the run's bound ${runs[0]} is what the download left`);
+  const spent = await open(slow(30)).of({ commands: ["npm test"], env: {}, timeoutMs: 20 });
+  assert.deepEqual([runs.length, typeof spent.skipped], [1, "string"]);
+});

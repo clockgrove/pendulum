@@ -169,3 +169,59 @@ test("#1021: a stage over its GitHub calls bar is named from its own usage recor
   // Nothing checked is no pass: a record missing, or a stage with no calls recorded.
   assert.deepEqual(stageCallsOver([rec("pendulum-usage-7", 60, 0, 3), { artifact: "pendulum-usage-7-review" }], { missing: ["pendulum-usage-7-review"] }).unchecked.length, 2);
 });
+
+test("#1146: a merge wait ends on GitHub's facts: merged, or a PR that will not merge (closed, removed by the queue since the enqueue, conflicting)", async () => {
+  const { mergeOutcome } = await import("../lib/scenarios.mjs");
+  const facts = (more) => ({ merged: false, closed: false, queued: true, conflicting: false, removals: [], ...more });
+  assert.deepEqual(mergeOutcome(facts({ merged: true, queued: false, removals: ["merged"] }), { removedBefore: 0 }), { merged: true });
+  assert.equal(mergeOutcome(facts()), null, "queued, on its way");
+  // The queue's removal for its own merge, read before `merged` flips, is no stop.
+  assert.equal(mergeOutcome(facts({ queued: false, removals: ["merged"] })), null);
+  assert.ok(mergeOutcome(facts({ queued: false, removals: ["merge_conflict"] }), { removedBefore: 0 }).stuck);
+  // A removal before this enqueue (an earlier try) is not this one's.
+  assert.equal(mergeOutcome(facts({ removals: ["merge_conflict"] }), { removedBefore: 1 }), null);
+  assert.ok(mergeOutcome(facts({ queued: false, conflicting: true })).stuck);
+  assert.ok(mergeOutcome(facts({ closed: true })).stuck);
+});
+
+test("#1146: store-cache runs only on a workflow with the template's store cache steps, and sets its own install in the env block", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { storeCacheGaps, withEnvLine, workflowSetting } = await import("../lib/scenarios.mjs");
+  const { renderWorkflow } = await import("../../plugin/scripts/setup.mjs");
+  const { parseYaml } = await import("../../plugin/scripts/lib/yaml.mjs");
+  const template = readFileSync(new URL("../../plugin/workflow-template.yml", import.meta.url), "utf8");
+  const text = renderWorkflow(template, { action: "clockgrove/pendulum@v0.0.0", install: "none" });
+  assert.deepEqual(storeCacheGaps(parseYaml(text)), []);
+  // A file rendered before the cache steps came: every gap named.
+  const old = parseYaml(text);
+  for (const job of ["work", "review"]) old.jobs[job].steps = old.jobs[job].steps.filter((st) => !String(st.uses).startsWith("actions/cache/"));
+  assert.equal(storeCacheGaps(old).length, 3);
+  // The sandbox route has no work or review job.
+  assert.equal(storeCacheGaps(parseYaml(renderWorkflow(template, { action: "clockgrove/pendulum@v0.0.0", sandbox: "vercel" }))).length, 3);
+  const install = (t) => workflowSetting(parseYaml(t), { input: "install", env: "PENDULUM_INSTALL", mode: "work" });
+  assert.equal(install(text), "none");
+  const set = withEnvLine(text, "PENDULUM_INSTALL", "  PENDULUM_INSTALL: auto # the scenario's");
+  assert.equal(install(set), "auto");
+  assert.deepEqual(Object.keys(parseYaml(set).env), Object.keys(parseYaml(text).env), "the key's own line, nothing added");
+  assert.equal(install(withEnvLine("name: x\nenv:\n  A: 1\n", "PENDULUM_INSTALL", "  PENDULUM_INSTALL: auto")), "auto");
+  assert.throws(() => withEnvLine("name: x\n", "PENDULUM_INSTALL", "  PENDULUM_INSTALL: auto"));
+});
+
+test("#1146: a scratch workflow is its commit's render only when every pin is that commit and the rest is the render, the pin's label aside; the release check refuses one that is not", async () => {
+  const { firstDifference, rendered } = await import("../lib/render.mjs");
+  const sha = "59f092f0000000000000000000000000000000aa";
+  const other = "e8b0f07bc55685963bb342fbb53f179fd1dbbb36";
+  const wf = (pin, label, extra = "") => `jobs:\n  work:\n    steps:\n      - uses: clockgrove/pendulum@${pin} # ${label}\n${extra}`;
+  const after = wf(sha, "v0.10.87");
+  assert.equal(rendered({ before: after, after }, sha, "v0.10.87"), true);
+  assert.equal(rendered({ before: wf(sha, "59f092f0"), after }, sha, "v0.10.87"), true, "a short-SHA label written before the tag");
+  assert.equal(rendered({ before: wf(other, "v0.10.86"), after }, sha, "v0.10.87"), false, "pinned elsewhere");
+  const stale = wf(sha, "v0.10.87", "      - uses: actions/cache/save@v6\n");
+  assert.equal(rendered({ before: after, after: stale }, sha, "v0.10.87"), false, "another template's jobs");
+  assert.equal(firstDifference(after, stale), 5);
+  assert.equal(firstDifference(after, after), 0);
+  const read = (path) => (path.includes("/issues?") || path.includes("/pulls?") ? Promise.resolve([]) : path.includes("/commits/") ? Promise.resolve({ sha }) : Promise.resolve({ content: Buffer.from(after).toString("base64") }));
+  const check = (same) => releaseRefusal("clockgrove/pendulum-scratch-2", { sha, head: "v0.10.87", read, commitOf: async (r) => r, render: async () => ({ same, line: 5 }) });
+  assert.equal(await check(true), null);
+  assert.notEqual(await check(false), null);
+});

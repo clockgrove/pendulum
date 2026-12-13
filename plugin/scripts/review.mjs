@@ -22,7 +22,7 @@ import { AGENT_DIRS, PLUGIN_ROOT, branchIdentity, installCommand, installDeps, i
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, setStageBilling, srtBack, stageLimits, startFloorUsd, subscriptionCredential } from "./lib/harness.mjs";
 import { ReadCache, keepStageReads, mirrorComments, addLabels, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, removeLabel, repoOf, resolvePendulumThreads, rest, transientError } from "./lib/github.mjs";
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
-import { refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
+import { cutOffStands, refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
 import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, acceptanceEntries, capReached, copilotCount, costByPhase, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, diffPaths, findingClass, findingPath, marker, parseFindings, parseReview, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor, validationOutweighs } from "./lib/logic.mjs";
 import { SRT_GONE, agentUser, inLane } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
@@ -128,6 +128,7 @@ import {
   recordQueueTry,
   mirrorOwnStat,
   redLines,
+  lastPass,
 } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { claimExit, commitExit, confirmRunning, holdIfStopped, draftActivationHold, labelTrust, objectiveReader, parked, reopenExit, stopCause, stopText, watchObjective, stageStopSignal, stageStopped } from "./lib/stop.mjs";
@@ -280,6 +281,12 @@ export function foundationPrompt({ issue, issueTitle, issueBody, prBody, diff, h
 export class InstallBlocked extends Error {}
 
 /**
+ * The Block on the push of an answer pass that left the rebase Pendulum started unfinished (`left`: why): the provider's
+ * (`outage`) when runHarness gave the pass up as cut off (usage.mjs cutOffStands), else the work's (cause null).
+ */
+export const rebaseStop = (rec, left, branch) => ({ reason: `${left}; ${branch} was not pushed`, cause: cutOffStands(rec) ? "outage" : null });
+
+/**
  * Whether a review stage ends waiting on its head's required checks (#908): only while its checks pass is only waiting
  * for them (`waiting`, reviewOverlap), with no red held (`heldRed`) and nothing to answer (`answer`). With something to
  * answer it never does, whatever its budget: a spent cap is the stage's Block, not a wait a fresh stage would end.
@@ -397,7 +404,8 @@ export async function foundationReview({ run, model, effort, fallback = null, ov
     recs.push(rec);
     const review = parseReview(rec.finalText || "");
     if (!reviewMissed({ ok: rec.ok, review, judges: false })) return { review, recs, stop: null };
-    if (rec.refusal) break;
+    // A refusal, or a call runHarness gave up on as cut off (usage.mjs cutOffStands), is not run again.
+    if (rec.refusal || cutOffStands(rec)) break;
   }
   return { review: null, recs, stop: "missed" };
 }
@@ -2445,9 +2453,11 @@ async function main() {
   // A pass that missed (handoff.mjs reviewMissed: the call failed, as a crash, a non-zero exit, a cap or an idle kill
   // does; its answer held no JSON; or it judged none of the issue's acceptance entries) reruns once in a fresh session,
   // on every harness: on the fallback reviewer where the harness has one (Claude's Opus 5.5 at xhigh), else on the same
-  // model (reviewRetry). A provider's refusal is not run again: a subscription's usage limit (usage.mjs usageLimited)
-  // would meet the fallback too, since every model of the subscription draws on it; runHarness waits it out in place, or
-  // ends the stage on it (session.mjs usageLimitExit), or returns it as a refusal when no reset is reported.
+  // model (reviewRetry). A pass runHarness gave up on as cut off (usage.mjs cutOffStands) is not run again, and the Block
+  // is the provider's (cause `outage`) when every call that ran was so. A provider's refusal is not run again: a
+  // subscription's usage limit (usage.mjs usageLimited) would meet the fallback too, since every model of the subscription
+  // draws on it; runHarness waits it out in place, or ends the stage on it (session.mjs usageLimitExit), or returns it as
+  // a refusal when no reset is reported.
   const entries = acceptanceEntries(issueData.body);
   const reviewOf = (rec) => parseReview(rec.finalText || "");
   let retryRec = null;
@@ -2457,7 +2467,8 @@ async function main() {
   const retryTimeout = reviewCallTimeout(remainingMs(deadlineAt));
   if (missed && retryTimeout === null) log(`reviewer ended in ${reviewCallEnd(reviewRec, reviewOf(reviewRec))} with the stage's time cap reached: it is not run again`);
   else if (missed && reviewRec.refusal) log(usageLimited(reviewRec.refusal) ? `reviewer reached its subscription's usage limit (${refusalFields(reviewRec.refusal)}): no other model of the same subscription runs it` : `reviewer was refused by the provider (${reviewRec.error}): it is not run again`);
-  else if (reviewRerun({ missed, refusal: reviewRec.refusal, retryTimeout })) {
+  else if (missed && cutOffStands(reviewRec)) log(`reviewer was cut off by its provider or the network in each of its runs (${reviewRec.error || "no error reported"}): it is not run again`);
+  else if (reviewRerun({ missed, rec: reviewRec, retryTimeout })) {
     const again = reviewRetry({ model: inputs.reviewerModel, effort: inputs.reviewerEffort, fallback: inputs.reviewerFallback });
     log(`reviewer on ${inputs.reviewerModel || inputs.reviewerHarness} ended in ${reviewCallEnd(reviewRec, reviewOf(reviewRec))}${reviewRec.ok && reviewOf(reviewRec).parsed ? " that judged no acceptance entry" : ""}${reviewRec.error ? ` (${reviewRec.error})` : ""}; running it once more on ${again.model || inputs.reviewerHarness}${again.effort ? ` at ${again.effort}` : ""}`);
     const retryCap = over() || overBudget ? null : await claim("review");
@@ -2501,7 +2512,7 @@ async function main() {
   if (!answer) {
     await endFoundation();
     const reason = reviewRec.refusal && !retryRec ? refusalReason(reviewRec.refusal) : noReviewReason([reviewRec, retryRec], reviewOf);
-    const cause = reviewRec.refusal && !retryRec ? refusalCause(reviewRec.refusal) : "pendulum";
+    const cause = reviewRec.refusal && !retryRec ? refusalCause(reviewRec.refusal) : [reviewRec, retryRec].filter(Boolean).every(cutOffStands) ? "outage" : "pendulum";
     log(reason);
     await dropLabel();
     await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason, cause, notify: inputs.notify, stage: "review" }, token);
@@ -2522,7 +2533,7 @@ async function main() {
       const reason = last.refusal ? refusalReason(last.refusal) : `the foundation pass produced no review (${found.recs.map((r) => reviewCallEnd(r, reviewOf(r))).join(", then ")}), so nothing was posted and the PR does not merge`;
       log(reason);
       await dropLabel();
-      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason, cause: last.refusal ? refusalCause(last.refusal) : "pendulum", notify: inputs.notify, stage: "review" }, token);
+      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason, cause: last.refusal ? refusalCause(last.refusal) : found.recs.every(cutOffStands) ? "outage" : "pendulum", notify: inputs.notify, stage: "review" }, token);
       await finish("blocked", reason);
       return;
     }
@@ -2818,6 +2829,8 @@ async function main() {
     // One worker pass to answer, then validation again. Its exit record (JSON it writes, or answers
     // with) says whether it raised a question; the PR's draft state does not.
     let answerRecord = null;
+    // Where it came from (session.mjs exitRecord `basis`).
+    let answerBasis = "";
     let answerRun = null;
     // The replies the answer pass posted (its replies.json), for the finding check.
     let repliesPosted = null;
@@ -2965,7 +2978,10 @@ async function main() {
       // in progress, pushes nothing, so a half-rebased checkout never replaces the PR's branch.
       if (rebaseFor === "started") {
         const left = crashed(rec) || rec.timedOut || rec.budgetExceeded || rec.refusal ? "the answer pass ended before it finished the rebase Pendulum started" : await outbox.rebaseLeft({ from: answerFrom, onto: outbox.base });
-        if (left) outbox.block(`${left}; ${branch} was not pushed`);
+        if (left) {
+          const stop = rebaseStop(rec, left, branch);
+          outbox.block(stop.reason, { cause: stop.cause });
+        }
       }
       if (!(await outbox.push())) log(`push refused: ${outbox.error}`);
       const pushed = !outbox.failed;
@@ -2981,10 +2997,11 @@ async function main() {
       if (replied) repliesPosted = out["replies.json"];
       // An exit file the pass wrote is read as ever; with none, the harness is asked for one within what max_usd left.
       // A provider's refusal is not asked again: the answer Blocks with it.
-      const asked = rec.refusal ? { record: { exit: "blocked", reason: refusalReason(rec.refusal), questions: [] }, usage: [] } : await exitRecord({ text: io.files()["exit.json"], harness: inputs.harness, model: inputs.model, effort: inputs.effort, session, cwd: checkout, env: passEnv, eventsFile, deadlineAt, maxUsd: passCap(), spentUsd: sumSpend(records).usd });
+      const asked = rec.refusal ? { record: { exit: "blocked", reason: refusalReason(rec.refusal), questions: [] }, usage: [] } : await exitRecord({ text: io.files()["exit.json"], harness: inputs.harness, model: inputs.model, effort: inputs.effort, session, cwd: checkout, env: passEnv, eventsFile, deadlineAt, maxUsd: passCap(), spentUsd: sumSpend(records).usd, after: lastPass(records) });
       records.push(...asked.usage);
       for (const r of asked.usage) mark(r);
       answerRecord = asked.record;
+      answerBasis = asked.basis ?? "";
       // How the queue's fix pass ended, once its exit record is read (session.mjs queueTryEnd): committed and on GitHub,
       // recorded `fixed`; ran and committed nothing, ok or not, recorded `idle`, which the next read Blocks; an early end
       // records nothing and leaves the drop handed, for the next stage.
@@ -3041,7 +3058,8 @@ async function main() {
     if ((validation.usage.length || handoverNews) && !outbox.failed) pr = await publish(pr);
     if ((validating || owing) && validation.green && !outbox.failed) validatedHead = outbox.expected() || pr.head.sha;
     // A validation fix pass that put back toolchain files and asked a Question (holdScope): its exit record is the answer's.
-    if (validation.question) answerRecord = exitFromOut(io.files()) || answerRecord;
+    const heldRecord = validation.question ? exitFromOut(io.files()) : null;
+    if (heldRecord) [answerRecord, answerBasis] = [heldRecord, "exit file"];
     await postNote(repo, issue, io.files()["note.md"], token).catch((e) => log(`note: ${e.message.slice(0, 120)}`));
     // The path checks the answer pass's head was validated with, named in the PR body (#1106).
     if ((validating || owing) && validation.green && !outbox.failed) pr = await pathChecksOnPr(repo, pr, { issue, line: validation.pathChecks }, token);
@@ -3100,6 +3118,7 @@ async function main() {
       validation: validation.died || validation.harness || validation.question || conflict ? undefined : { passes: validation.passes, green: validation.green, baseFailure: validation.baseFailure, baseWait: validation.baseWait, notStarted: validation.notStarted, stuck: validation.stuck?.reason, stuckCause: validation.stuck?.cause, triageRefused: validation.triageRefused, triageRefusedCause: validation.triageRefusedCause, scope: validation.scope, unchanged: validation.unchanged, freshPass: validation.freshPass, stalled: validation.stalled, stalledCause: validation.stalledCause },
       protectedHits: protectedTouched(after.delta.files, protectedList),
       record: answerRecord,
+      recordBasis: answerBasis,
       question: answerRecord ? answerRecord.exit === "question" : false,
       reviewUnaddressed: stillOpen.length,
       sessionCap: sessionCapNote(process.env.PENDULUM_STAGE_SESSION_CAP),

@@ -4,18 +4,18 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { PENDULUM_PROTECTED, acceptanceEntries, decideExit, parseExitRecord, planDecidedMarker, planDecidedOf, protectedPaths } from "../scripts/lib/logic.mjs";
+import { PENDULUM_PROTECTED, acceptanceEntries, decideExit, parseExitRecord, planDecidedMarker, planDecidedOf } from "../scripts/lib/logic.mjs";
 import { planExit, planExitAsked, planProofsIn } from "../scripts/lib/ledger.mjs";
 import { judgedAnswers, recordedAnswers } from "../scripts/lib/plan-answer.mjs";
-import { askKey, decidedEntries, lateQuestion, misnamed, planQuestion, proofFacts, reaskedUnprovable, unprovable } from "../scripts/lib/proofs.mjs";
+import { askKey, decidedEntries, lateQuestion, misnamed, planQuestion, proofFacts, proofQuestion, reaskedUnprovable, unprovable } from "../scripts/lib/proofs.mjs";
 
 const ENTRIES = [{ id: "1", text: "Each default-branch run of the build uploads a report of each test file's seconds." }, { id: "2", text: "A script compares two such reports." }, { id: "3", text: "The existing tests pass with the new name." }];
 // The Action route with a required check: Pendulum runs no validation command itself, whatever the list holds.
-const CHECKS_ROUTE = proofFacts({ validation: ["serial: npm run lint", "npm test", "npm run test:integration"], ciChecks: ["quality"], withChecks: false, protectedList: PENDULUM_PROTECTED });
+const CHECKS_ROUTE = proofFacts({ validation: ["serial: npm run lint", "npm test", "npm run test:integration"], ciChecks: ["quality"], withChecks: false });
 // The local route: its sandbox's validation commands run beside the required check.
-const LOCAL_ROUTE = proofFacts({ validation: ["serial: npm run lint", "npm test"], ciChecks: ["quality"], withChecks: true, protectedList: protectedPaths(["scripts/budget.json"]) });
+const LOCAL_ROUTE = proofFacts({ validation: ["serial: npm run lint", "npm test"], ciChecks: ["quality"], withChecks: true });
 const plan = (proofs, items = [{ id: "i1", text: "do it", acceptance: ["1", "2", "3"] }]) => JSON.stringify({ items, proofs });
-const asked = (proofs, facts, entries = ENTRIES, items = undefined) => unprovable(planProofsIn(plan(proofs, items)), entries, facts).map((u) => [u.entry, u.why, ...(u.paths ? [u.paths] : [])]);
+const asked = (proofs, facts, entries = ENTRIES, items = undefined) => unprovable(planProofsIn(plan(proofs, items)), entries, facts).map((u) => [u.entry, u.why]);
 const sentBack = (proofs, facts) => misnamed(planProofsIn(plan(proofs)), ENTRIES, facts).map((u) => [u.entry, u.why]);
 
 test("#1136: on a route whose required checks are its validation, a proof naming the test command goes back to the agent at its exit, again while it fixes something, and stands once it names the check", async () => {
@@ -43,10 +43,12 @@ test("#1136: a command is a plan-time Question only when the plan states no list
   assert.deepEqual([asked([{ entry: "3", by: "unrun", command: "npm test" }], LOCAL_ROUTE), sentBack([{ entry: "3", by: "unrun", command: "npm test" }], LOCAL_ROUTE)], [[], [["3", "unrun"]]]);
 });
 
-test("a proof that runs only after the merge, or needs a change on a protected path, is a plan-time Question; a hand-over of no protected path is none", () => {
+test("#1145: a proof that runs only after the merge is a plan-time Question; a protected-path hand-over is none, as the diff is none", () => {
   assert.deepEqual(asked([{ entry: "1", by: "after-merge" }], LOCAL_ROUTE), [["1", "after-merge"]]);
-  assert.deepEqual(asked([{ entry: "1", by: "handover", paths: [".github/workflows/build.yml", "scripts/report.mjs"] }], LOCAL_ROUTE), [["1", "handover", [".github/workflows/build.yml"]]]);
-  assert.deepEqual(asked([{ entry: "1", by: "handover", paths: ["scripts/report.mjs"] }], LOCAL_ROUTE), []);
+  // A route that protects the path the hand-over names: the proof stands whatever the protected list holds.
+  const GUARDED = { ...LOCAL_ROUTE, protectedList: PENDULUM_PROTECTED };
+  const form = [{ entry: "1", by: "handover", paths: [".github/ISSUE_TEMPLATE/report.yml"] }];
+  assert.deepEqual([asked(form, GUARDED), sentBack(form, GUARDED), planQuestion(planProofsIn(plan(form)), ENTRIES, GUARDED)], [[], [], ""]);
 });
 
 test("a command Pendulum runs here, a required check or the diff proves an entry; a check that is not required, or a decision no answer recorded for that entry, goes back to the agent", () => {
@@ -64,7 +66,7 @@ test("only the entries a plan item not yet done serves are this stage's: one a m
 });
 
 test("an entry asked about as after-merge, once a maintainer decision answers the Question, is provable on the rerun whatever its plan still says; the answer is recorded and never judged again", async () => {
-  const facts = (decided) => proofFacts({ validation: ["npm test"], ciChecks: ["quality"], withChecks: true, protectedList: PENDULUM_PROTECTED, decided });
+  const facts = (decided) => proofFacts({ validation: ["npm test"], ciChecks: ["quality"], withChecks: true, decided });
   const again = [{ entry: "1", by: "after-merge" }];
   assert.deepEqual(asked(again, facts([])), [["1", "after-merge"]], "control: unanswered, it is asked");
   const askedAt = { [askKey(ENTRIES[0])]: "2026-12-12T10:00:00Z" };
@@ -168,4 +170,40 @@ test("#1136: a Block that is only the unproven-entry hold, on an entry planned a
   // A Block on anything else keeps its reason: its plan is not checked.
   planText = plan([{ entry: "1", by: "command", command: "node scripts/live.mjs" }, ...rest]);
   assert.equal(planExit({ ledger: null, planText, entries: ENTRIES, claim: ["i1"], exit: "blocked", facts: CHECKS_ROUTE }).fault, "");
+});
+
+test("#1139: the worker's own Block on an entry it lists unproven, planned as a command this stage does not run, goes back to the agent; restated as unrun it is the plan-time Question, still misnamed it keeps its Block", async () => {
+  const denied = { entry: "1", command: "node scripts/live.mjs", why: "denied-host", hosts: ["example.com"] };
+  const decide = (fields, more = {}) => decideExit({ harness: { ok: true }, pr: { exists: true, draft: true, body: "" }, commits: 1, validation: { passes: 1, green: true }, record: parseExitRecord(JSON.stringify({ exit: "blocked", reason: "example.com denied", ...fields })), ...more });
+  const rest = [{ entry: "2", by: "diff" }, { entry: "3", by: "check", check: "quality" }];
+  const unrun = plan([{ entry: "1", by: "unrun", command: "node scripts/live.mjs" }, ...rest]);
+  const run = async (decision, fixed, ownFix = null) => {
+    let planText = plan([{ entry: "1", by: "command", command: "node scripts/live.mjs" }, ...rest]);
+    let asks = 0;
+    const end = await planExitAsked(() => planExit({ ledger: null, planText, entries: ENTRIES, claim: ["i1"], exit: decision.exit, facts: CHECKS_ROUTE, held: decision.unprovenEntries }), ENTRIES, async () => {
+      asks += 1;
+      planText = fixed ?? planText;
+      return true;
+    });
+    const late = reaskedUnprovable({ reasked: asks > 0, end, plan: planProofsIn(planText), entries: ENTRIES, facts: CHECKS_ROUTE });
+    return { asks, fault: Boolean(end.fault), late, question: lateQuestion(decision, late, CHECKS_ROUTE, ownFix) };
+  };
+  const decision = decide({ deniedHosts: ["example.com"], unproven: [denied] });
+  assert.deepEqual([decision.exit, decision.cause, decision.unprovenEntries], ["blocked", "setup", ["1"]]);
+  const asked = await run(decision, unrun);
+  assert.deepEqual([asked.asks, asked.fault, asked.question?.exit], [1, false, "question"]);
+  const still = await run(decision, null);
+  assert.deepEqual([still.asks, still.fault, still.question], [1, true, null]);
+  // The Question keeps the worker's own reason beside the proof's, and the fix of the variables its shell lacked, which
+  // an answer leaves undone; the unproven-entry hold has no reason of its own to keep.
+  assert.equal(asked.question.reason, [decision.reason, proofQuestion(asked.late, CHECKS_ROUTE)].join("; "));
+  const lacked = decide({ missingSecrets: ["LIVE_KEY"], unproven: [denied] });
+  const secrets = await run(lacked, unrun, "opt LIVE_KEY in");
+  assert.equal(secrets.question.reason, [lacked.reason, proofQuestion(secrets.late, CHECKS_ROUTE), "opt LIVE_KEY in"].join("; "));
+  const hold = decideExit({ harness: { ok: true }, pr: { exists: true, draft: true, body: "" }, commits: 1, validation: { passes: 1, green: true }, record: parseExitRecord(JSON.stringify({ exit: "delivered", reason: "", unproven: [denied] })) });
+  assert.equal(lateQuestion(hold, asked.late, CHECKS_ROUTE, "opt LIVE_KEY in").reason, proofQuestion(asked.late, CHECKS_ROUTE));
+  // An entry a listed required check proves, or a maintainer decision answered, holds nothing, as on the hold.
+  const listed = decide({ deniedHosts: ["example.com"], unproven: [denied, { entry: "3", command: "npm test", why: "sandbox", check: "quality" }, { entry: "2", command: "npm run upload", why: "other" }] }, { ciChecks: ["quality"], answered: ["2"] });
+  assert.deepEqual(listed.unprovenEntries, ["1"]);
+  assert.equal((await run(listed, unrun)).question?.exit, "question");
 });

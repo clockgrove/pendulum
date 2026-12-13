@@ -89,7 +89,7 @@ import { openEditCheck } from "./lib/edit-check.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
 import { DRAFT_LABEL, draftActivationHold, goTrust, isDraft, labelTrust, readDraftActivationHold, stopCause } from "./lib/stop.mjs";
 import { freeOwnSlots, loopCap, machineBudget, machineLimits, machineRoom, readPressure, slotHolders, slotsDir, takeSlot } from "./lib/machine.mjs";
-import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, launchStage, stageExitOf, writeWhole } from "./stage-host.mjs";
+import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, hostAfterFailedLaunch, launchStage, stageExitOf, writeWhole } from "./stage-host.mjs";
 import { lapseFacts, lapseInput, openLapseCheck } from "./lib/lapse-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
 import { THIRD_PARTY_POLL_MS, waitOf, waitState } from "./lib/third-party-review.mjs";
@@ -2515,8 +2515,9 @@ export class Local {
       host = await launchStage({ script: join(root, "scripts", script), args: ["--repo", this.repoFull, ...args, "--checkout", clone, "--usage-dir", usageDir, "--token-fd", "3", ...notice], env: values ? { ...env, PENDULUM_INPUT_WORKER_SECRET_VALUES: values } : env, usageDir, prefix: `[#${issue} ${name}]`, payload: { token: this.token, notice: this.noticeApp ?? null, secrets: heldSecrets(), card } });
     } catch (e) {
       // A host that named its stage runs it, whatever became of its launch: its end is watched for, never its temp removed.
-      const named = recorded();
-      if (!named || sameProcess(named) === false) {
+      // One gone by now ran no stage: its record and exit record go with its temp (hostAfterFailedLaunch).
+      const named = hostAfterFailedLaunch(usageDir);
+      if (!named) {
         dropStage();
         throw e;
       }
@@ -6003,7 +6004,7 @@ async function deliverOn(issue, flags, card) {
   const needs = named ? { reason: named, repos: [] } : planNeedsOf(planText, { source: repo, label: inputs.objectiveLabel, answered, off: planCheck.off });
   // A proof the session's plan.json states that no stage here can run is the other plan-time Question (lib/proofs.mjs), as in the worker.
   // An entry a maintainer decision answered (the plan-answer check, as for a repository) is no Question, whatever its plan says.
-  const facts = proofFacts({ validation: inputs.validation, ciChecks: inputs.ciChecks, withChecks: BACKENDS.local.gate.commandsWithChecks, protectedList: protectedPaths(inputs.protectedAdditions), decided: decidedEntries(answered, proofEntries), off: planCheck.off });
+  const facts = proofFacts({ validation: inputs.validation, ciChecks: inputs.ciChecks, withChecks: BACKENDS.local.gate.commandsWithChecks, decided: decidedEntries(answered, proofEntries), off: planCheck.off });
   const unproved = named || typeof files[PLAN_FILE] !== "string" ? [] : unprovable(planProofsIn(files[PLAN_FILE]), proofEntries, facts);
   const planNeeds = [needs.reason, proofQuestion(unproved, facts)].filter(Boolean).join("; ");
   if (planNeeds) {
@@ -6068,7 +6069,8 @@ async function deliverOn(issue, flags, card) {
         log(`#${issue}: validating the hand-over (${h.files.join(", ")}) with ${commands.length} command(s), in a scratch clone of this clone's HEAD`);
         const v = await validateHandover(dir, commands, h, checker, { env: process.env, timeoutMs: remainingMs(stageDeadline(Date.now(), inputs.timeoutMinutes)), install: installCommand(dir, inputs.install), tools: installTools(dir, inputs.install) });
         if (v.problem) throw new Error(`the branch is pushed, nothing else was delivered: the hand-over could not be validated with it applied: ${v.problem}; run deliver again`);
-        if (v.red) throw new Error(`the branch is pushed, nothing else was delivered: with the hand-over applied, ${v.red.failures.map((f) => `\`${f.plain}\``).join(", ")} failed, though not without it; fix the hand-over under ${sessionHandoverDir(dir)} and run deliver again`);
+        const red = v.red?.media ? `the hand-over carries ${v.red.media.join(", ")} as Git LFS pointer(s) to objects this clone's store lacks` : `with the hand-over applied, ${v.red?.failures.map((f) => `\`${f.plain}\``).join(", ")} failed, though not without it`;
+        if (v.red) throw new Error(`the branch is pushed, nothing else was delivered: ${red}; fix the hand-over under ${sessionHandoverDir(dir)} and run deliver again`);
       }
       handover = await checker.now({ hold: true });
     }

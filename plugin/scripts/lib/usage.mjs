@@ -1099,6 +1099,15 @@ export function quotaReading(harness, stdout, { rollout = null, since = null } =
  */
 export const outageError = (r) => !!r && r.status === null && r.type === "server_error";
 
+/**
+ * Whether a pass's record is one runHarness gave up on as cut off by its provider or this machine's network: its last run
+ * still cut off after OUTAGE.passReruns reruns (harness.mjs runCutOff sets `cutOff`, {origin, code}, and nothing else
+ * does). The one fact every path reads: no path runs such a pass again (a stage's death retry, a fresh run after a
+ * failed resume, the reviewer's rerun, an ask that resumes its session, a background command's resume), and its stop is
+ * the provider's, cause `outage` (logic.mjs cutOffStop).
+ */
+export const cutOffStands = (rec) => !!rec?.cutOff;
+
 /** Whether a provider error (providerError) is a 4xx: the provider answered and said why, so no probe asks the network. */
 export const answeredError = (r) => !!r && r.status !== null && r.status >= 400 && r.status < 500;
 

@@ -29,13 +29,13 @@ An assumption is not yours to make silently when it changes or removes an existi
 
 An Objective works in one repository; for a change in another, do not work around it: add the line `Needs-Repository: OWNER/NAME` and why. Delete the line once a recorded decision takes that change out of scope.
 
-Pendulum never pushes a protected path: for each file there the Objective needs changed, add the line `Needs-Handover: <path>` and why, and hand the change over (pendulum-deliver-pr).
+Pendulum never pushes a protected path: for each file there the plan changes, add the line `Needs-Handover: <path>` and why, and hand the change over (pendulum-deliver-pr); the hand-over proves what it shows.
 
-Proofs name commands and checks only as the task card lists them. A change in another repository, or an entry none of them proves, is a plan-time Question: state it as it is, write a `question` exit record and stop before any code.
+Proofs name only the task card's commands and checks. A change in another repository, or an entry none of them proves (a handed-over workflow's run), is a plan-time Question: state it so, write a `question` exit record and stop before code.
 
 ## Mechanism the base lacks
 
-A mechanism an acceptance entry needs and the base commit lacks (a table, a port, a test harness, a command, a permission) is part of this Objective: give it a checklist item, owned by you, before the items that need it. Never fake it in a test or defer it unless the issue says so. The Question rule applies to building it.
+A mechanism an acceptance entry needs and the base commit lacks (a table, a port, a test harness, a command, a permission) is part of this Objective: give it a checklist item before the items that need it. Never fake it in a test or defer it unless the issue says so. The Question rule applies to building it.
 
 ## Before leaving
 

@@ -158,10 +158,12 @@ export async function openNumbers(repo, read = ghApi) {
 
 /**
  * Why `repo` cannot take part in a release check of `head` (commit `sha`), with the fix, or null: an open issue or PR,
- * the commit not on GitHub (unpushed), or a Pendulum pin in its pendulum.yml on another commit. `read` is a REST GET
- * (ghApi); `commitOf(ref)` resolves a ref in this checkout ("" when it does not).
+ * the commit not on GitHub (unpushed), a Pendulum pin in its pendulum.yml on another commit, or, with `render`, a file
+ * that is not what the commit's own template renders over it (`render(repo)`: `{same, line}`, `line` the first that
+ * differs; bench/lib/render.mjs), so the check would run the commit's code under another release's jobs. `read` is a
+ * REST GET (ghApi); `commitOf(ref)` resolves a ref in this checkout ("" when it does not).
  */
-export async function releaseRefusal(repo, { sha, head, read, commitOf }) {
+export async function releaseRefusal(repo, { sha, head, read, commitOf, render = null }) {
   const open = await openNumbers(repo, read);
   const [issues, prs] = [open.issues.length, open.prs.length];
   if (issues || prs) return `${repo} is not idle (${issues} open issue(s), ${prs} open PR(s)); the release check starts only from zero: wait for the run using it to end, or close them`;
@@ -171,7 +173,9 @@ export async function releaseRefusal(repo, { sha, head, read, commitOf }) {
   const refs = pinRefs(Buffer.from(wf?.content || "", "base64").toString("utf8"));
   const off = refs === null ? ["the workflow does not parse"] : !refs.length ? ["no clockgrove/pendulum pin"] : [];
   for (const r of refs || []) if ((await commitOf(r)) !== sha && !off.includes(r)) off.push(r);
-  return off.length ? `${repo}'s pendulum.yml does not pin ${head} (${sha.slice(0, 8)}) at every Pendulum step: ${off.join(", ")}; pin it with \`node bench/repin.mjs ${head}\`` : null;
+  if (off.length) return `${repo}'s pendulum.yml does not pin ${head} (${sha.slice(0, 8)}) at every Pendulum step: ${off.join(", ")}; pin it with \`node bench/repin.mjs ${head}\``;
+  const r = render ? await render(repo) : { same: true };
+  return r.same ? null : `${repo}'s pendulum.yml is not what ${head}'s template renders over it (from line ${r.line}): its jobs are another release's; render it with \`node bench/repin.mjs ${head}\``;
 }
 
 /** Whether a scenario may run on `repo`: one of the scratch set (any case), or exactly the repository `allowRepo` names. */
@@ -365,10 +369,16 @@ export function workflowSetting(doc, { input, env, mode }) {
  * safety-only: scratch's pendulum.yml (`text`) with `PENDULUM_REVIEW_POLICY: safety-only` in its env block, replacing
  * the line when there is one, else first under `env:`. Throws when the file has no top-level env block.
  */
-export function safetyOnlyWorkflow(text) {
+export const safetyOnlyWorkflow = (text) => withEnvLine(text, "PENDULUM_REVIEW_POLICY", "  PENDULUM_REVIEW_POLICY: safety-only # set by the bench's safety-only scenario; its cleanup restores this file");
+
+/**
+ * Scratch's pendulum.yml (`text`) with `line` as its env block's `key` (a top-level env key, `PENDULUM_INSTALL`):
+ * replacing the key's line when there is one, else first under `env:`. Throws when the file has no top-level env block.
+ * The caller reads the setting back from main's parsed file once its PR merged.
+ */
+export function withEnvLine(text, key, line) {
   const lines = String(text).split("\n");
-  const at = lines.findIndex((l) => /^  PENDULUM_REVIEW_POLICY\s*:/.test(l));
-  const line = "  PENDULUM_REVIEW_POLICY: safety-only # set by the bench's safety-only scenario; its cleanup restores this file";
+  const at = lines.findIndex((l) => new RegExp(`^  ${key}\\s*:`).test(l));
   if (at >= 0) lines[at] = line;
   else {
     const env = lines.findIndex((l) => /^env:\s*(#.*)?$/.test(l));
@@ -376,6 +386,23 @@ export function safetyOnlyWorkflow(text) {
     lines.splice(env + 1, 0, line);
   }
   return lines.join("\n");
+}
+
+/**
+ * What store-cache needs of scratch's workflow (`doc`, parsed) that it lacks: the work job restoring the store's Actions
+ * cache (an actions/cache/restore step with `id: store`, as plugin/workflow-template.yml has it) and saving it
+ * (actions/cache/save), and the review job restoring it. A file rendered before the cache steps came (v0.10.61), or on
+ * the sandbox route (no work or review job), has none; `node bench/repin.mjs REF` renders the template's.
+ */
+export function storeCacheGaps(doc) {
+  const action = (step) => (typeof step?.uses === "string" ? step.uses.split("@")[0].trim() : null);
+  const steps = (job) => (Array.isArray(doc?.jobs?.[job]?.steps) ? doc.jobs[job].steps : []);
+  const restores = (job) => steps(job).some((st) => action(st) === "actions/cache/restore" && st.id === "store");
+  const gaps = [];
+  if (!restores("work")) gaps.push("the work job restores no pendulum-store cache (an actions/cache/restore step with id store)");
+  if (!steps("work").some((st) => action(st) === "actions/cache/save")) gaps.push("the work job saves no pendulum-store cache (an actions/cache/save step)");
+  if (!restores("review")) gaps.push("the review job restores no pendulum-store cache (an actions/cache/restore step with id store)");
+  return gaps;
 }
 
 /** The labels that say Pendulum has picked an Objective: a stage ran, or it ended held. */
@@ -495,29 +522,43 @@ export const SCENARIOS = [
   },
   {
     name: "store-cache",
-    issues: "#909",
+    issues: "#909, #1146",
     minutes: 50,
     proves: "the work job saves the package managers' download store to an Actions cache after Pendulum's own install, and the Objective's review job restores it",
     cost: "one small Objective (a work and a review stage)",
-    changes: "adds a pinned dev dependency (package.json) and its package-lock.json on scratch's main through a PR of the operator's and the queue, unless main has that lockfile; both restored on exit; deletes scratch's pendulum-store- Actions caches",
+    changes: "adds a pinned dev dependency (package.json) and its package-lock.json on scratch's main, unless main has that lockfile, and sets PENDULUM_INSTALL to auto in pendulum.yml's env block when it installs nothing (the scratch set's none), all in one PR of the operator's through the queue; each file restored on exit (so the Objectives beside it install the dependency meanwhile); deletes scratch's pendulum-store- Actions caches",
+    needsText: "scratch's pendulum.yml on main rendered from the pinned commit's template (`node bench/repin.mjs REF` renders it): the work job restoring and saving the pendulum-store Actions cache and the review job restoring it; and a package.json on main",
     covers: ["plugin/workflow-template.yml", "plugin/scripts/lib/agent.mjs"],
     bases: ["digitCubeSum"],
-    steps: ["unless main's package-lock.json is the scenario's: commit it with package.json's dev dependency (restores registered first)", "delete scratch's pendulum-store- caches, so the work job's restore misses", "file the Objective; wait for it to end", "assert a pendulum-store- cache on main created after the Objective was filed", "assert it was read again after it was saved (the review job's restore)"],
+    steps: ["check main's pendulum.yml has the template's pendulum-store cache steps and main has a package.json (read only); cannot run, nothing written, if not", "unless main's package-lock.json is the scenario's: commit it with package.json's dev dependency; unless pendulum.yml installs: set PENDULUM_INSTALL: auto in its env block (one PR, each restore registered first)", "delete scratch's pendulum-store- caches, so the work job's restore misses", "file the Objective; wait for it to end", "assert a pendulum-store- cache on main created after the Objective was filed", "assert it was read again after it was saved (the review job's restore)"],
     objectives: ([fn]) => [mathObjective(fn, "the sum of the cubes of the decimal digits of an integer's absolute value", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 343, \`${fn}(123)\` returns 36 and \`${fn}(-305)\` returns 152 (the sign is ignored).`)],
+    async needs(c) {
+      const gaps = storeCacheGaps(parseYaml(await c.raw(`.github/workflows/${WORKFLOW}`)));
+      if ((await c.exact("package.json")) === null) gaps.push("no package.json on main");
+      return gaps;
+    },
     async run(c) {
       const [o] = this.objectives(c.names);
-      const [pkgBefore, lockBefore] = [await c.exact("package.json"), await c.exact("package-lock.json")];
-      if (pkgBefore === null) return c.fail("cannot run: no package.json on main");
-      if (lockBefore !== STORE_LOCK) {
+      const path = `.github/workflows/${WORKFLOW}`;
+      const [pkgBefore, lockBefore, wfBefore] = [await c.exact("package.json"), await c.exact("package-lock.json"), await c.exact(path)];
+      // Pendulum keeps the store only after its own install: a workflow installing nothing (PENDULUM_INSTALL none, the
+      // scratch set's own setting) gets auto for this run. install is workflow-only: a repository variable does nothing.
+      const installOf = (text) => String(workflowSetting(parseYaml(text), { input: "install", env: "PENDULUM_INSTALL", mode: "work" }) ?? "").trim().toLowerCase();
+      const files = [];
+      if (lockBefore !== STORE_LOCK) files.push({ path: "package.json", text: `${JSON.stringify({ ...JSON.parse(pkgBefore), devDependencies: { "is-number": "7.0.0" } }, null, 2)}\n`, was: pkgBefore }, { path: "package-lock.json", text: STORE_LOCK, was: lockBefore });
+      if (installOf(wfBefore) === "none") files.push({ path, text: withEnvLine(wfBefore, "PENDULUM_INSTALL", "  PENDULUM_INSTALL: auto # set by the bench's store-cache scenario; its cleanup restores this file"), was: wfBefore });
+      if (files.length) {
         try {
-          c.restoreOnMain("package-lock.json", lockBefore);
-          c.restoreOnMain("package.json", pkgBefore);
-          const pr = await c.directPr({ branch: `scenario/store-cache-${c.stamp}`, path: "package.json", edit: (t) => `${JSON.stringify({ ...JSON.parse(t), devDependencies: { "is-number": "7.0.0" } }, null, 2)}\n`, also: [{ path: "package-lock.json", text: STORE_LOCK }], title: "A pinned dev dependency and its lockfile (store-cache scenario)", body: "Gives the store-cache scenario an install that fetches a package; restored when the scenario ends (bench/drill.mjs)." });
-          c.evidence.lockPr = pr.number;
+          for (const f of files) c.restoreOnMain(f.path, f.was);
+          const [first, ...rest] = files;
+          const pr = await c.directPr({ branch: `scenario/store-cache-${c.stamp}`, path: first.path, edit: () => first.text, also: rest.map((f) => ({ path: f.path, text: f.text })), title: `${files.map((f) => f.path).join(", ")} for the store-cache scenario`, body: "Gives the store-cache scenario an install that fetches a package: a pinned dev dependency and its lockfile, and Pendulum's own install where the workflow had none; each file restored when the scenario ends (bench/drill.mjs)." });
+          c.evidence.setupPr = pr.number;
           await c.mergeQueued(pr);
         } catch (e) {
-          return c.fail(`cannot run: the lockfile could not be committed on main (${String(e.message).slice(0, 200)})`);
+          return c.fail(`cannot run: the install could not be set up on main (${String(e.message).slice(0, 200)})`);
         }
+        const now = installOf(await c.exact(path));
+        if (now === "none") return c.fail(`cannot run: main's ${path} still installs nothing (PENDULUM_INSTALL ${now}) after the change`);
       }
       // An earlier run's cache would be an exact hit, which the work job does not save again: removed, so this run saves.
       for (const x of (await ghApi(`repos/${c.repo}/actions/caches?key=pendulum-store-&per_page=100`)).actions_caches || []) await c.api(`repos/${c.repo}/actions/caches/${x.id}`, { method: "DELETE" });
@@ -1207,7 +1248,7 @@ export const SCENARIOS = [
     proves: "an Objective that needs a file under .github/ that runs nothing (an issue form) is not Blocked: Pendulum hands the file over in its comment with the pendulum:handover label, the Objective's own PR is reviewed and merges, and the hand-over, applied by a person as a PR of their own, merges too",
     cost: "one small Objective (a work and a review stage); the hand-over PR's CI and queue run",
     changes: `merges a PR of the operator's adding the handed-over issue form under .github/ISSUE_TEMPLATE/ (what \`pendulum handover <issue> --push\` opens); takes ${HANDOVER_LABEL} off the issue`,
-    covers: ["plugin/scripts/lib/handover.mjs", "plugin/scripts/lib/owed.mjs", "plugin/scripts/lib/outbox.mjs", "plugin/scripts/lib/handoff.mjs", "plugin/scripts/lib/one-repo.mjs", "plugin/scripts/lib/finding-check.mjs", "plugin/scripts/worker.mjs", "plugin/scripts/review.mjs", "plugin/skills/pendulum-handover/"],
+    covers: ["plugin/scripts/lib/handover.mjs", "plugin/scripts/lib/owed.mjs", "plugin/scripts/lib/outbox.mjs", "plugin/scripts/lib/handoff.mjs", "plugin/scripts/lib/one-repo.mjs", "plugin/scripts/lib/proofs.mjs", "plugin/scripts/lib/finding-check.mjs", "plugin/scripts/worker.mjs", "plugin/scripts/review.mjs", "plugin/skills/pendulum-handover/"],
     bases: ["oddDigitCount"],
     steps: ["file the Objective (a math function and an issue form under .github/ISSUE_TEMPLATE/)", "wait for its PR to merge; assert no Block, the hand-over comment with a patch and the label", "apply the patch as the operator on pendulum-handover/<issue>, open its PR (Refs), merge it through the queue, take the label off", `assert the issue form is on main and the issue closed`, "sweep"],
     objectives: ([fn]) => [{
@@ -1299,7 +1340,7 @@ export const SCENARIOS = [
     cost: "one small Objective, its answer pass and rebase stage; the setup and direct PRs' CI and queue runs",
     changes: "merges a setup PR writing data/<fn>.json, a direct PR adding .agents/skills/<fn>/SKILL.md (taken off main on exit), and one changing that line and the skill file; posts a maintainer's comment on the Objective's PR",
     bases: ["isPerfectNumber"],
-    steps: ["merge a setup PR writing data/<fn>.json as one line, status planned", "file the Objective (the function, and that status built)", "while its work stage runs, merge a direct PR adding a skill file under .agents/skills/", "when its PR opens, comment on it as a maintainer (an answer pass applies it) and merge a direct PR adding an owner to that line and changing the skill file", "assert the PR's head took the skill file from main before any send-back: the review stage rebased it", "wait for the Objective to end; assert merged, no Block, a send-back on its PR, both changes on main", "take the skill file off main; sweep"],
+    steps: ["merge a setup PR writing data/<fn>.json as one line, status planned", "file the Objective (the function, and that status built)", "while its work stage runs, merge a direct PR adding a skill file under .agents/skills/, looking for the Objective's PR meanwhile", "not exercised if that PR is already queued or merged; else comment on it as a maintainer (an answer pass applies it) and merge a direct PR adding an owner to that line and changing the skill file (not exercised if that one conflicts because the Objective's PR merged first)", "assert the PR's head took the skill file from main before any send-back: the review stage rebased it", "wait for the Objective to end; assert merged, no Block, a send-back on its PR, both changes on main", "take the skill file off main; sweep"],
     objectives: ([fn]) => [{
       fn,
       title: `Add ${fn}(n) and mark it built`,
@@ -1321,12 +1362,26 @@ export const SCENARIOS = [
       const skillText = (said) => `---\nname: ${o.fn}-drill\ndescription: A marker the bench's protected-rebase scenario ${said} on main and takes off again. It does nothing; never use it.\n---\n\nNothing to do.\n`;
       // Main moves under the work stage's branch: a skill file the agent's sandbox cannot write, which its answer pass meets.
       await c.waitFor(`#${n}'s work stage to start`, async () => (await c.jobs((j) => j.name === `work (${n})` && j.status === "in_progress")).length > 0, { every: 10_000 });
+      const over = async () => {
+        const v = await c.issue(n);
+        return v.state === "CLOSED" || v.labels.includes(BLOCKED) || v.labels.includes(QUESTION);
+      };
       c.restoreOnMain(skill, null);
       const a = await c.directPr({ branch: `scenario/protected-skill-${c.stamp}`, path: skill, edit: () => skillText("adds"), title: `${skill} (protected-rebase scenario)`, body: "Moves main under a Pendulum Objective's work stage: a file under .agents/skills/ (bench/drill.mjs --scenario protected-rebase)." });
-      await c.mergeQueued(a);
-      const skillAt = (await c.pull(a.number)).merge_commit_sha;
       c.evidence.skill = a.number;
-      const pr = await c.waitFor(`the PR of #${n}`, () => c.prOf(n), { every: 10_000 });
+      // The Objective's PR is looked for during the skill PR's queue wait, not after it (#1146): a work and review stage
+      // can end inside that wait, so the PR is known the moment the skill file is on main and the rest goes up at once.
+      const [, found] = await Promise.all([c.mergeQueued(a), c.waitFor(`the PR of #${n}, or its end`, async () => (await c.prOf(n)) ?? ((await over()) ? { ended: true } : null), { every: 10_000 })]);
+      if (found.ended) return c.fail(`#${n} ended ${await c.ended(n)} with no PR`);
+      const pr = found;
+      const skillAt = (await c.pull(a.number)).merge_commit_sha;
+      // Main moved too late once the review has handed the PR to the queue: no answer pass is left to rebase it.
+      const settled = async () => {
+        const facts = await c.mergeFacts(pr.number);
+        return facts.merged ? "merged" : facts.queued ? "in the merge queue" : null;
+      };
+      const early = await settled();
+      if (early) return c.notExercised(`PR #${pr.number} was already ${early} when ${skill} merged: its review ended before main moved under it`);
       const hasSkill = async (sha) => ["ahead", "identical"].includes((await ghApi(`repos/${c.repo}/compare/${skillAt}...${sha}`)).status);
       if (await hasSkill(pr.head.sha)) return c.notExercised(`PR #${pr.number} opened with ${skill} already in its base: main moved before the work stage read it`);
       // A maintainer's word no pass has read: the review stage's answer pass applies it, on the branch Pendulum rebases.
@@ -1341,14 +1396,17 @@ export const SCENARIOS = [
         body: "Moves main under a Pendulum Objective's PR: a conflicting line and a file under .agents/skills/ (bench/drill.mjs --scenario protected-rebase).",
       });
       c.evidence.direct = d.number;
-      await c.mergeQueued(d);
+      try {
+        await c.mergeQueued(d);
+      } catch (e) {
+        // The direct PR conflicts once the Objective's PR is on main first: main never moved under its review.
+        const late = e.stuck ? await settled() : null;
+        if (late) return c.notExercised(`direct PR #${d.number} will not merge (${e.stuck}): PR #${pr.number} was ${late} first, so main never moved under its review`);
+        throw e;
+      }
       const sendBackMarks = async () => (await c.issueComments(pr.number)).filter((x) => x.body.startsWith(`<!-- pendulum:${n}:rebase:`)).length;
       // The review stage took the skill file onto the branch (its answer pass's rebase) before any send-back: a send-back's
       // marker goes up before its conflict pass pushes, so it is read first.
-      const over = async () => {
-        const v = await c.issue(n);
-        return v.state === "CLOSED" || v.labels.includes(BLOCKED) || v.labels.includes(QUESTION);
-      };
       const took = await c.waitFor(`PR #${pr.number}'s head to take ${skill} from main, a send-back, or #${n}'s end`, async () => ((await sendBackMarks()) ? "send-back" : (await hasSkill((await c.pull(pr.number)).head.sha)) ? "review" : (await over()) ? "ended" : null), { every: 20_000 });
       c.evidence.took = took;
       const end = await c.ended(n);
@@ -1708,7 +1766,7 @@ export const SCENARIOS = [
     needsText: "a repository of the scratch set to run on, and write access to the second one its blocker goes on",
     covers: ["plugin/scripts/dispatch.mjs", "plugin/scripts/lib/logic.mjs", "plugin/scripts/lib/status.mjs", "plugin/scripts/lib/github.mjs"],
     bases: ["minDigit"],
-    steps: ["open the blocker, a plain issue, on the second repository", "file the Objective blocked by it (GitHub's REST dependency, by the blocker's issue id); assert GitHub counts one open blocker on it", "dispatch a dispatcher tick; once its run has its stage jobs, assert it started no stage of the Objective, and that `pendulum status` (lib/status.mjs readStatus) says it waits on the blocker as owner/name#n", "close the blocker; dispatch a tick; assert the first dispatcher tick that started after the close starts the Objective's stage", "wait for it to end; assert merged and closed", "sweep both repositories"],
+    steps: ["open the blocker, a plain issue, on the second repository", "file the Objective as a Draft blocked by it (GitHub's REST dependency, by the blocker's issue id); wait for GitHub to count one open blocker on it (not exercised if it never does within the bound), then activate it; assert the count still reads one", "dispatch a dispatcher tick; once its run has its stage jobs, assert it started no stage of the Objective, and that `pendulum status` (lib/status.mjs readStatus) says it waits on the blocker as owner/name#n", "close the blocker; dispatch a tick; assert the first dispatcher tick that started after the close starts the Objective's stage", "wait for it to end; assert merged and closed", "sweep both repositories"],
     objectives: ([fn]) => [mathObjective(fn, "the smallest decimal digit of an integer's absolute value", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(4826)\` returns 2 and \`${fn}(-395)\` returns 3 (the sign is ignored)`)],
     async needs(c) {
       const other = blockerRepoFor(c.repo);
@@ -1722,7 +1780,19 @@ export const SCENARIOS = [
       const x = await c.openIssueIn(other, { title: `Blocker of ${c.repo}'s ${o.fn} Objective (cross-repo-blocker scenario)`, body: `Blocks an Objective on ${c.repo} across repositories; the scenario closes it (bench/drill.mjs --scenario cross-repo-blocker).` });
       const blocker = `${other}#${x.number}`;
       c.evidence.blocker = blocker;
-      const f = await c.file({ ...o, blockedBy: { repo: other, number: x.number } });
+      // The count the dispatcher reads from the listing (issue_dependencies_summary.blocked_by) comes a moment after the
+      // call that adds the dependency (#1146: 0 read straight after, total_blocked_by already 1). The Objective stays a
+      // Draft until GitHub counts its blocker open, a fact, within the scenario's bound; past it the path never started.
+      const counted = (n) => c.waitFor(`GitHub to count ${blocker} as an open blocker of #${n}`, async () => ((await ghApi(`repos/${c.repo}/issues/${n}`)).issue_dependencies_summary?.blocked_by === 1 ? true : null), { every: 5_000, soft: true });
+      let uncounted = null;
+      const f = await c.file({ ...o, blockedBy: { repo: other, number: x.number } }, {
+        beforeActivate: async (n) => {
+          if (await counted(n)) return;
+          uncounted = n;
+          throw new Error(`GitHub never counted ${blocker} as an open blocker of #${n} within the scenario's bound`);
+        },
+      }).catch((e) => (uncounted ? null : Promise.reject(e)));
+      if (!f) return c.notExercised(`GitHub never counted ${blocker} as an open blocker of #${uncounted} within the scenario's bound, so it was never activated`);
       const n = f.number;
       // The count the dispatcher reads from the listing: GitHub must count the other repository's issue among its open blockers.
       const filed = await ghApi(`repos/${c.repo}/issues/${n}`);
@@ -1968,8 +2038,8 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
    * its close), not from the filing, since scenarios run side by side queue behind each other's Objectives: from the
    * first filing to that pick, the pick bound holds (`pickMinutes`) instead.
    */
-  c.file = async (o) => {
-    const f = await c.write(`filing "${o.title}"`, () => file(o, { onFiled: (n) => c.opened.issues.add(n) }));
+  c.file = async (o, { beforeActivate } = {}) => {
+    const f = await c.write(`filing "${o.title}"`, () => file(o, { onFiled: (n) => c.opened.issues.add(n), beforeActivate }));
     c.evidence.issue ??= f.number;
     if (!c.pickedAt && !c.awaitingPick) {
       c.awaitingPick = f.number;
@@ -2022,10 +2092,14 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
   c.prEvents = (n) => ghApi(`repos/${repo}/issues/${n}/events?per_page=100`, { paginate: true });
   c.blockMarks = async (n) => (await c.issueComments(n)).filter((x) => x.body.startsWith(`<!-- pendulum:${n}:blocked:`)).length;
   c.reviewed = async (pr, n) => (await ghApi(`repos/${repo}/pulls/${pr}/reviews?per_page=100`, { paginate: true })).some((r) => r.user?.type === "Bot" && (r.body || "").includes(marker(n, "review")));
+  /** The latest run of the required check on `sha` (its `status` and `conclusion`), or null before one starts. */
+  c.checkRun = async (sha) => {
+    const runs = (await ghApi(`repos/${repo}/commits/${sha}/check-runs?check_name=${CHECK}&per_page=20`))?.check_runs ?? [];
+    return runs.sort((a, b) => String(b.started_at).localeCompare(String(a.started_at)))[0] ?? null;
+  };
   /** Whether the latest run of the required check on `sha` succeeded. */
   c.checkGreen = async (sha) => {
-    const runs = (await ghApi(`repos/${repo}/commits/${sha}/check-runs?check_name=${CHECK}&per_page=20`))?.check_runs ?? [];
-    const last = runs.sort((a, b) => String(b.started_at).localeCompare(String(a.started_at)))[0];
+    const last = await c.checkRun(sha);
     return last?.status === "completed" && last.conclusion === "success";
   };
   c.thread = async (pr, commentId) => {
@@ -2167,14 +2241,36 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
     log(`direct PR #${pr.number} (${branch})`);
     return pr;
   };
-  /** Merges the operator's own PR the way the base allows: through the merge queue when the ruleset has one. */
+  /**
+   * PR `number`'s merge facts, as GitHub's GraphQL gives them: merged, closed, in the merge queue, conflicting with its
+   * base (`mergeable` CONFLICTING; UNKNOWN while GitHub computes it is no conflict), and each time the queue removed it,
+   * oldest first, by its reason (`merged` when the queue merged it).
+   */
+  c.mergeFacts = async (number) => {
+    const p = (await ghGraphql("query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){pullRequest(number:$pr){merged state mergeable mergeQueueEntry{state} timelineItems(itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT],first:100){nodes{... on RemovedFromMergeQueueEvent{reason}}}}}}", { owner, name, pr: number })).repository.pullRequest;
+    return { merged: p.merged, closed: p.state === "CLOSED", queued: !!p.mergeQueueEntry, conflicting: p.mergeable === "CONFLICTING", removals: p.timelineItems.nodes.map((x) => x.reason ?? null) };
+  };
+  /**
+   * Merges the operator's own PR the way the base allows: through the merge queue when the ruleset has one. It ends on
+   * GitHub's facts: merged, or a PR that will not merge (mergeOutcome: its required check ended red, it was closed, it
+   * conflicts with its base, or the queue removed it unmerged), which throws with `stuck` (why) and `pr`.
+   */
   c.mergeQueued = async (pr, { cleanup = false } = {}) => {
     const until = cleanup ? Date.now() + 8 * 60_000 : Infinity;
-    await c.waitFor(`PR #${pr.number}'s ${CHECK} check green`, () => c.checkGreen(pr.head.sha), { until, cleanup });
+    const stuck = (why) => Object.assign(new Error(`PR #${pr.number} will not merge: ${why}`), { stuck: why, pr: pr.number });
+    const green = await c.waitFor(`PR #${pr.number}'s ${CHECK} check green`, async () => {
+      const check = await c.checkRun(pr.head.sha);
+      if (check?.status === "completed") return check.conclusion === "success" ? { green: true } : { stuck: `its ${CHECK} check ended ${check.conclusion}` };
+      return mergeOutcome(await c.mergeFacts(pr.number));
+    }, { until, cleanup });
+    if (green.stuck) throw stuck(green.stuck);
+    if (green.merged) return log(`PR #${pr.number} merged`);
+    const before = (await c.mergeFacts(pr.number)).removals.length;
     const enqueue = "mutation($id:ID!){enqueuePullRequest(input:{pullRequestId:$id}){mergeQueueEntry{position}}}";
     if (c.queueRule) await (cleanup ? ghGraphql(enqueue, { id: pr.node_id }) : c.mutate(enqueue, { id: pr.node_id }));
     else await (cleanup ? ghRun : c.gh)("pr", "merge", String(pr.number), "-R", repo, "--squash", "--delete-branch");
-    await c.waitFor(`PR #${pr.number} merged`, async () => (await c.pull(pr.number)).merged, { every: 20_000, until, cleanup });
+    const end = await c.waitFor(`PR #${pr.number} merged`, async () => mergeOutcome(await c.mergeFacts(pr.number), { removedBefore: before }), { every: 5_000, until, cleanup });
+    if (end.stuck) throw stuck(end.stuck);
     log(`PR #${pr.number} merged`);
   };
   /**
@@ -2307,6 +2403,21 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
 export function leftOpenCounts({ opened, ownOpen, listed }) {
   const others = (kind) => (listed ? listed[kind].filter((n) => !opened[kind].has(n)).length : 0);
   return { issues: ownOpen.issues.length + others("issues"), prs: ownOpen.prs.length + others("prs") };
+}
+
+/**
+ * Where a PR's merge stands, from its merge facts (`f`, the kit's mergeFacts): `{merged: true}`; `{stuck: why}` when it
+ * will not merge on its own: closed, removed from the merge queue unmerged since the enqueue (`removedBefore`, the
+ * removals counted before it; a removal for `merged` is the merge itself), or conflicting with its base; else null (still
+ * on its way).
+ */
+export function mergeOutcome(f, { removedBefore = 0 } = {}) {
+  if (f.merged) return { merged: true };
+  if (f.closed) return { stuck: "it was closed unmerged" };
+  const removed = f.removals.slice(removedBefore).filter((r) => r !== "merged");
+  if (removed.length) return { stuck: `the merge queue removed it (${removed.at(-1) ?? "no reason given"})` };
+  if (f.conflicting) return { stuck: "it conflicts with its base" };
+  return null;
 }
 
 /** Read only: what the scenario would start from, and why it cannot start. */

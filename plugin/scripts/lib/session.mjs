@@ -9,7 +9,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { backend, spendInProgress, stageRoute } from "./backend.mjs";
-import { runValidation, sandboxStartStuck, scratchRun } from "./checkout.mjs";
+import { runValidation, sandboxStartStuck, scratchRun, withHandover } from "./checkout.mjs";
 import { withFailureLines } from "./failure-lines.mjs";
 import { planExitAsked } from "./ledger.mjs";
 import { EXIT_ASK_MIN_MS, SESSION_TOTALS_FILE, copilotCreditUsd, decisionSpend, finalText, reservedSpend, openPasses, passesRunning, runHarness, seedSessionTotal, setStageBilling, stagePasses, stageSpendNow, stageSpendSoFar, UsageLimitReached } from "./harness.mjs";
@@ -76,7 +76,7 @@ import { SHORT_DETAIL, progressBody, progressCard } from "./progress-card.mjs";
 import { carryDecisionSpend } from "./decision-spend.mjs";
 import { GATEWAY } from "./adapters/decider.mjs";
 import { RELAYED_NAMES } from "./gateway-relay.mjs";
-import { EXIT_PROMPT, SAFETY_ONLY, answerPassThread, findingClass, movedLine, recordLine, activityLine, checksWaitLine, latestRuns, answersComment, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
+import { CUT_OFF_BASIS, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, cutOffStop, findingClass, movedLine, recordLine, activityLine, checksWaitLine, latestRuns, answersComment, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
 import { REAP_NOW_MS, agentUser, atStop, exec, git, reapAgentNow, runnerCommand, trapStops } from "./proc.mjs";
 import { restSync } from "./rest-sync.mjs";
 import { OUTAGE, RATE_LIMIT_SPENT, givenUp, heldDuring, outageMet, outageOf, outageReason, serverDown, stopWaiting } from "./network.mjs";
@@ -106,7 +106,7 @@ import { artifactRunProblem, artifactStage, openSealed } from "./seal.mjs";
 import { COPILOT_RUNNER_SESSION_ROOT } from "./copilot-runner.mjs";
 import { codexRolloutFiles, plainThread } from "./codex-threads.mjs";
 import { ranModels, stageAccountName } from "./choice.mjs";
-import { cacheSummary, clampTotal, copilotSessionTotal, markUnknown, mergeUsage, noResetLimit, passLedger, passMillionths, refusalFields, runningTokens, transcriptTotal, unknownOf, usdByBilling, usdByPass, rerunRead, BILLING, addBilling, stageBilling, passKind, copilotRan } from "./usage.mjs";
+import { cacheSummary, clampTotal, copilotSessionTotal, cutOffStands, markUnknown, mergeUsage, noResetLimit, passLedger, passMillionths, refusalFields, runningTokens, transcriptTotal, unknownOf, usdByBilling, usdByPass, rerunRead, BILLING, addBilling, stageBilling, passKind, copilotRan } from "./usage.mjs";
 import { CANCELLED, ENDED_EARLY, cachedAnnotations, cachedJob, checkCancel, checkSources, checksNotStarted, failureSignature, mergeTriage, notStartedJobs, notStartedReason, redCancels, unplacedCancelReason, refusedRerunCause, refusedRerunText, triageMarker } from "./triage.mjs";
 import { GOALS } from "./drift.mjs";
 import { exactJudge, redNames, sameRed, signed } from "./fix-progress.mjs";
@@ -967,11 +967,13 @@ export const answerFreshAfter = (resumed, rec) => !!resumed && !rec.resumeRefuse
 export const crashed = (rec) => !rec.ok && !rec.timedOut && !rec.budgetExceeded && !rec.stopped && !rec.refusal && !rec.busy && (!!rec.signal || (rec.exitCode !== 0 && !rec.subtype && !rec.turns));
 
 /**
- * Whether its stage runs a dead pass (crashed) once more itself. Not one its harness reported cut off by its provider or
- * the network (`providerOutage`, usage.mjs): runHarness has run that pass again already (harness.mjs runCutOff), and its
- * record keeps the field only when the last of those runs was cut off too. It stays a death, with no further run.
+ * Whether its stage runs a dead pass (crashed) once more itself. Not one runHarness gave up on as cut off by its provider
+ * or the network after its reruns (usage.mjs cutOffStands): it stays a death, with no further run.
  */
-export const diedRetry = (rec) => crashed(rec) && !rec.providerOutage;
+export const diedRetry = (rec) => crashed(rec) && !cutOffStands(rec);
+
+/** The record of a stage's last harness pass among its `records`, the one an exit ask follows (harnessAsker `after`): no decision call, no pass that never ran. */
+export const lastPass = (records) => records.findLast((r) => r && !r.decision && !r.noRun) ?? null;
 
 /**
  * The card's line on the worker secrets in the worker's shell (lib/worker-secrets.mjs), by name; "" when there are none.
@@ -1897,12 +1899,12 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   // progress (`stalled`, with its Block's cause). `seen`: every red the stage has seen, the progress check's one list
   // for all the stage's loops, this loop's added as it goes (one seen again after a committed pass is no progress). No
   // progressCheck (no decider wired): the exact checks, then fix-progress.mjs exactJudge (progress unknown on a
-  // folded-lines match, else none).
+  // folded-lines match, else undecided, Pendulum's).
   // `handedIn`: the red an earlier loop of the stage last handed a fix pass (workValidation), so this loop's first red is
   // judged against it. With none, and `recurOnFirst` (workValidation), a red with no fix pass of this loop before it gets
   // the recurrence check alone: one the stage saw before, by its folded failure lines (sameRed against `seen`), came
-  // back after the passes that committed since, which the progress judge weighs (no decider: progress unknown, so the
-  // fix pass goes on); any other goes to its fix pass, no decision model asked.
+  // back after the passes that committed since, which the progress judge weighs (no judgement at the floor: progress
+  // unknown, so the fix pass goes on); any other goes to its fix pass, no decision model asked.
   let handed = handedIn;
   const seen = progressCheck?.seen ?? [];
   // The default branch's probes this stage made, by job and base head (reds.mjs keepProbe), kept beside `seen` for all
@@ -1910,8 +1912,8 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   const probes = progressCheck?.probes ?? new Map();
   let stalled = "";
   let stalledCause = "work";
-  // Why the last progress verdict was unknown (no decider for a red back by its folded lines, fix-progress.mjs
-  // undecidable) and which red: a time or dollar cap the passes reach after it names it (logic.mjs decideExit).
+  // Why the last progress verdict was unknown (no judgement at the floor on a red back by its folded lines,
+  // fix-progress.mjs unjudged) and which red: a time or dollar cap the passes reach after it names it (logic.mjs decideExit).
   let progressUnknown = "";
   const judgeProgress = progressCheck?.judge ?? exactJudge;
   // The last red's failing jobs' own failure lines (failureLead), for the Block's quoted output.
@@ -2618,7 +2620,8 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
  * its Git LFS copy), its
  * outcome recorded on `leg` (`record`): {} when it passed, when its red is not its own (the commands that failed fail
  * the same in a scratch clone of the head without it), or when the head's Git LFS media could not be laid (the record
- * says why); {red} (runValidation's shape, `handover: true`) for a red of its own; {problem} when the scratch clone
+ * says why); {red} (runValidation's shape, `handover: true`) for a red of its own, a file it carries whose Git LFS
+ * object the checkout's store lacks included (handoverMediaRed, #1138: never a skip); {problem} when the scratch clone
  * could not be made ready otherwise or a sandbox did not start a command (#1133), with or without the hand-over: the
  * stage then ends stuck on Pendulum's cause, and the hand-over is never posted unvalidated for it. `timeoutMs` bounds both runs.
  */
@@ -2626,6 +2629,10 @@ export async function validateHandover(checkout, commands, h, leg, { env, timeou
   const started = Date.now();
   const r = await scratchRun(checkout, { commands, handover: h, install, tools, media, env, timeoutMs, keepDir: keepDir ? join(keepDir, "with-handover") : null, quiet: false });
   if (r.media) {
+    // The media a file the hand-over itself carries lacks is its own red (#1138): never a skip it could opt out with.
+    const carried = new Set(h.files);
+    const own = r.media.filter((p) => carried.has(p));
+    if (own.length) return { red: handoverMediaRed(own, r.base) };
     leg.record(h.text, { skipped: r.skipped }, h.patch);
     return {};
   }
@@ -2645,6 +2652,17 @@ export async function validateHandover(checkout, commands, h, leg, { env, timeou
     return {};
   }
   return { red: { green: false, results: r.results, failed: failures[0], failures, head: r.base, handover: true } };
+}
+
+/**
+ * validateHandover's red when files the hand-over carries (`paths`) are Git LFS pointers whose object the checkout's
+ * store lacks (#1138): no command ran with it applied, so it is red on the checkout's head `head`, each file named
+ * (`media`). Its one failure has runValidation's shape, with Pendulum's own exit 1, as the regeneration check's has.
+ */
+function handoverMediaRed(paths, head) {
+  const output = `Pendulum: the hand-over carries ${paths.join(", ")} as Git LFS pointer(s) to objects the checkout's Git LFS store lacks, so no validation command could run with it applied. A hand-over carries no Git LFS object: point only to an object the branch already has, or leave the file out for a person to add.`;
+  const failed = { command: withHandover("its Git LFS media"), plain: null, ok: false, code: 1, timedOut: false, output, full: output };
+  return { green: false, results: [failed], failed, failures: [failed], head, handover: true, media: paths };
 }
 
 /** HANDOVER_RED when the whole change is the hand-over (no commit, no PR): it is fixed there alone. */
@@ -3928,11 +3946,15 @@ export function outageFirst(decision) {
  * One more harness call at a stage's exit (the exit record's ask, the plan ledger's re-ask, #858): `ask(prompt, label)`
  * runs it resumed in the stage's session where it can, else fresh, and answers `{text}`, or a short refusal code
  * (`{refused}`: "time" or "budget" when none is left, the known dollars only, a run of unknown cost adding none;
- * "provider" with its `refusal`). `usage`: the records of the calls it ran.
+ * "provider" with its `refusal`; "outage" with `cutOff`, that record, when the pass it would follow, `after` or its own
+ * last call, is one runHarness gave up on as cut off, usage.mjs cutOffStands, which nothing runs again). `usage`: the
+ * records of the calls it ran.
  */
-export function harnessAsker({ harness, model, effort = null, session, cwd, env, eventsFile, deadlineAt, maxUsd, spentUsd = 0 }) {
+export function harnessAsker({ harness, model, effort = null, session, cwd, env, eventsFile, deadlineAt, maxUsd, spentUsd = 0, after = null }) {
   const usage = [];
   const ask = async (prompt, label) => {
+    const last = usage.at(-1) ?? after;
+    if (cutOffStands(last)) return { refused: "outage", cutOff: last };
     if (remainingMs(deadlineAt) < EXIT_ASK_MIN_MS) return { refused: "time" };
     const left = maxUsd > 0 ? Math.max(0, maxUsd - spentUsd - sumSpend(usage).usd) : 0;
     if (maxUsd > 0 && left <= 0) return { refused: "budget" };
@@ -3975,12 +3997,13 @@ export const planFixChanged = (before, after) => (before && after && before.head
  * JSON. Neither reads the PR body or the plan comment. Returns {record, usage: [records], basis, checked};
  * `record` is {exit: "blocked", reason} when the harness left nothing and could not answer. With no record left while a
  * host this process gave up on still does not answer (network.mjs givenUp), nothing is asked: it throws that outage.
- * A question exit whose questions name no test of the Question rule (parseExitRecord `unfounded`) gets one more
+ * With none left after a pass runHarness gave up on as cut off (`after`, usage.mjs cutOffStands), nothing is asked
+ * either: the record is that cut-off's Block, basis logic.mjs CUT_OFF_BASIS. A question exit whose questions name no test of the Question rule (parseExitRecord `unfounded`) gets one more
  * call, questionCheckPrompt: the harness keeps what meets a test and records the rest as assumptions in pr.md and
  * plan.md. `checked` is true when that call ran, so the caller re-reads $PENDULUM_OUT and updates the PR body.
  */
-export async function exitRecord({ text, harness, model, effort = null, session, cwd, env, eventsFile, deadlineAt, maxUsd, spentUsd = 0 }) {
-  const { ask, usage } = harnessAsker({ harness, model, effort, session, cwd, env, eventsFile, deadlineAt, maxUsd, spentUsd });
+export async function exitRecord({ text, harness, model, effort = null, session, cwd, env, eventsFile, deadlineAt, maxUsd, spentUsd = 0, after = null }) {
+  const { ask, usage } = harnessAsker({ harness, model, effort, session, cwd, env, eventsFile, deadlineAt, maxUsd, spentUsd, after });
   let record = null;
   let basis = "exit file";
   if (typeof text === "string") record = parseExitRecord(text);
@@ -3996,6 +4019,11 @@ export async function exitRecord({ text, harness, model, effort = null, session,
   if (!record) log(`${missing}; asking the harness`);
   if (!record) {
     const asked = await ask(EXIT_PROMPT, "exit");
+    // The pass it follows was cut off after its reruns: not asked, and the record is that cut-off's (logic.mjs CUT_OFF_BASIS).
+    if (asked.refused === "outage") {
+      log("not asking the harness: the pass before the ask was cut off by its provider or the network after its reruns");
+      return { record: { exit: "blocked", reason: `no exit record, and none was asked: ${cutOffStop(asked.cutOff).reason}`, questions: [] }, usage, basis: CUT_OFF_BASIS };
+    }
     const refused = asked.refusal ? refusalReason(asked.refusal) : { time: "no exit record and no time left to ask", budget: "no exit record and no budget left to ask" }[asked.refused];
     if (refused) return { record: { exit: "blocked", reason: refused, questions: [] }, usage, basis: "none" };
     record = parseExitRecord(asked.text);
@@ -4007,7 +4035,7 @@ export async function exitRecord({ text, harness, model, effort = null, session,
   log(`question exit: ${record.unfounded.length} question(s) name no test of the Question rule; asking the harness to check them`);
   const checked = await ask(questionCheckPrompt(record), "question-check");
   if (checked.refused) {
-    log(`question check skipped (no ${checked.refused} left); the Question stands`);
+    log(`question check skipped (${checked.refused === "outage" ? "the pass before it was cut off by its provider or the network" : `no ${checked.refused} left`}); the Question stands`);
     return { record, usage, basis };
   }
   // Only a Question or a delivery answers the check (anything else leaves the Question as raised); a question that
@@ -5035,13 +5063,15 @@ export function* queueRedSteps({ issue, head, progressCheck = null, diffStat = n
   // A try that ran and committed nothing is no progress; one that ended early is not counted (the stage's own bounds,
   // relaunches, usage holds and max_usd, cover those). A record from before `ends` was kept: two tries.
   const idle = Array.isArray(pending.ends) ? pending.ends.includes("idle") : pending.tries >= 2;
-  // Progress unknown (no decider for a red back by its folded lines, fix-progress.mjs undecidable) ends the queue's
-  // passes: each pass is a new review stage, whose max_usd and wall clock start over, so nothing else would bound them.
+  // Progress unknown (no judgement at the floor on a red back by its folded lines, fix-progress.mjs unjudged) ends the
+  // queue's passes: each pass is a new review stage, whose max_usd and wall clock start over, so nothing else would bound
+  // them. It is Pendulum's (or the decider's outage), never the work's.
   const unknown = !!p?.unknown;
   const over = p && (!p.progress || unknown) ? `fix pass, which ${p.undecided || unknown ? "could not be judged for progress" : "made no progress"}: ${p.why}` : idle ? (Array.isArray(pending.ends) ? "fix pass that ran and committed nothing for it" : `${pending.tries} fix passes that committed nothing for it`) : "";
   if (unknown) {
     yield { write: "queue-red", rec: { ...pending, state: "blocked", kind: "own", sigs: q.sigs, jobs: q.jobs, lead: q.red.lead, ...(q.unsure ? { unsure: q.unsure } : {}) } };
-    return { state: "blocked", cause: "pendulum", line: `merge queue run red${where}: ${q.reason}; again, after Pendulum's ${over}`, red: q.red, reason: `the merge queue's run on its commit ${q.sha.slice(0, 7)} failed (${q.reason}) again after Pendulum's ${over}; without a decision model Pendulum cannot tell whether its fix passes are getting closer, so it stops: set vercel_ai_gateway_key, or decision_route to auto, or fix it on the branch, then resume through Draft` };
+    const fix = p.decider === false ? "without a decision model Pendulum cannot tell whether its fix passes are getting closer, so it stops: set vercel_ai_gateway_key, or decision_route to auto, or fix it on the branch" : "Pendulum cannot tell whether its fix passes are getting closer, so it stops: fix it on the branch";
+    return { state: "blocked", cause: p.cause || "pendulum", line: `merge queue run red${where}: ${q.reason}; again, after Pendulum's ${over}`, red: q.red, reason: `the merge queue's run on its commit ${q.sha.slice(0, 7)} failed (${q.reason}) again after Pendulum's ${over}; ${fix}, then resume through Draft` };
   }
   if (over) {
     yield { write: "queue-red", rec: { ...pending, state: "blocked", kind: "own", sigs: q.sigs, jobs: q.jobs, lead: q.red.lead, ...(q.unsure ? { unsure: q.unsure } : {}) } };
