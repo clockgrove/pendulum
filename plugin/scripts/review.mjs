@@ -57,7 +57,7 @@ import { decidedEntries } from "./lib/proofs.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
 import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { openProgressCheck } from "./lib/fix-progress.mjs";
-import { RECHECK_VERDICTS, answerFedHandled, checkAnswers, filedText, listedFindings, namedTestRunner, openFindingCheck } from "./lib/finding-check.mjs";
+import { RECHECK_VERDICTS, answerFedHandled, checkAnswers, followUpsText, listedFindings, namedTestRunner, openFindingCheck } from "./lib/finding-check.mjs";
 import {
   TASK_CARD_TEMPLATE,
   applyExit as applyExitNow,
@@ -166,7 +166,7 @@ export const sinceBrief = (since, { judge = true, scoped = null } = {}) =>
  * logic.mjs findingLine, which findingClass reads).
  */
 export const CLASS_BRIEF =
-  'This repository\'s review policy is safety-only: give every comment a `class` and a one-sentence `reason`. The class is `"blocking"` when the finding is about security, data safety or state safety: an authorization gap, data loss, a duplicate effect, a broken invariant on stored state. It is `"follow-up"` for everything else (a missing case, a test, docs, wording, structure). Only a blocking finding can hold the merge or gets an answer pass; a follow-up one is filed in an issue for later work and does not hold the merge. A comment with no class is taken as blocking.';
+  'This repository\'s review policy is safety-only: give every comment a `class` and a one-sentence `reason`. The class is `"blocking"` when the finding is about security, data safety or state safety: an authorization gap, data loss, a duplicate effect, a broken invariant on stored state. It is `"follow-up"` for everything else (a missing case, a test, docs, wording, structure). Only a blocking finding can hold the merge or gets an answer pass; a follow-up one is kept on the Objective\'s follow-ups list for later work and does not hold the merge. A comment about one of the issue\'s acceptance entries (one it shows unmet, or one it names) carries that entry\'s id in `entry` and is blocking whatever else it is about: an acceptance gap is never a follow-up. A comment with no class is taken as blocking.';
 
 /**
  * What the finding check reads each answer against (finding-check.mjs checkAnswers), in Pendulum's mirror (`git`, the
@@ -211,7 +211,7 @@ export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, har
     `You are the Pendulum reviewer for the pull request on issue #${issue}: ${issueTitle}.${harness === "codex" ? ` Act as the reviewer agent defined in ${agentFile} and` : ""} Follow the $pendulum-review-pr skill (in .claude/skills/pendulum-review-pr and .agents/skills/pendulum-review-pr) exactly. Read the repository as you need to.`,
     "Do NOT post anything to GitHub yourself: the job posts your findings. Your final message must be only a JSON object of this shape, with no prose around it:",
     policy === SAFETY_ONLY
-      ? '```json\n{"acceptance": [{"entry": "2", "met": true, "path": "src/file.ts", "line": 40, "evidence": "..."}], "comments": [{"path": "src/file.ts", "line": 42, "entry": "2", "class": "follow-up", "reason": "...", "body": "acceptance 2: ..."}]}\n```'
+      ? '```json\n{"acceptance": [{"entry": "2", "met": true, "path": "src/file.ts", "line": 40, "evidence": "..."}], "comments": [{"path": "src/file.ts", "line": 42, "entry": "2", "class": "blocking", "reason": "...", "body": "acceptance 2: ..."}]}\n```'
       : '```json\n{"acceptance": [{"entry": "2", "met": true, "path": "src/file.ts", "line": 40, "evidence": "..."}], "comments": [{"path": "src/file.ts", "line": 42, "entry": "2", "body": "acceptance 2: ..."}]}\n```',
     "`acceptance` has one judgment for every acceptance entry: `met` is true only when the diff and the repository show the entry holds, `path` and `line` point at the code that shows it, and `evidence` says how in a sentence. Where an entry says behaviour stays as it was, read what the diff removes or changes in that behaviour before you judge it. Every entry judged not met also gets a comment carrying its `entry`, with one exception: where a maintainer's decision recorded below assigns the entry to someone or something outside this PR (the owner after the merge, another issue), judge it `\"met\": false, \"decision\": \"<key>\"` with that decision's key exactly as its heading shows it and write no comment for it, as the pendulum-review-pr reference says under \"Entries a decision assigns elsewhere\". A comment on a recorded decision the code does not carry out adds `\"decision\": \"<key>\"`, that decision's key exactly as its heading shows it. `comments` may be empty. `line` is a line number on the new side of the diff.",
     entries.length
@@ -751,8 +751,8 @@ export const settledOpen = (open, unjudged) => open.filter((c) => !unjudged.some
  * after a first review that found nothing (its placeholder) only the third-party reviewers' and code scanning's
  * (`from`); a later pass that found nothing leaves the earlier reviews' open findings to answer. Under the safety-only
  * review policy (`policy`) only the `blocking` ones (logic.mjs findingClass, `thirdParty` the named reviewers): `filed`
- * holds the `follow-up` ones, which no answer pass takes, so none breeds another round; the stage's exit files them in
- * one issue for the round and resolves their threads (session.mjs openFindingsExit).
+ * holds the `follow-up` ones, which no answer pass takes, so none breeds another round; the stage's exit keeps them on
+ * the Objective's follow-ups list and resolves their threads (session.mjs openFindingsExit).
  */
 export function answerList(open, { placeholder, first, policy = "all", thirdParty = [] }) {
   const taken = open.filter((c) => !(placeholder && first) || c.from);
@@ -2616,7 +2616,7 @@ async function main() {
   const post = !alreadyReviewed
     ? reviewPost({ issue, review: reviewOf(answer), diff, entries, ok: answer.ok, deferred: part?.deferred ?? [], foundation: found?.review ?? null, since: sinceReviewed, decisions, open: openFindings, policy: inputs.reviewPolicy })
     : found
-      ? reviewPost({ issue, review: null, diff, foundation: found.review, policy: inputs.reviewPolicy })
+      ? reviewPost({ issue, review: null, diff, entries, foundation: found.review, policy: inputs.reviewPolicy })
       : null;
   if (post?.unjudged.length) log(`reviewer left ${post.unjudged.length} of ${entries.length} acceptance entr${entries.length === 1 ? "y" : "ies"} unjudged: ${post.unjudged.join(", ")}`);
   const comments = post ? post.comments : [];
@@ -2776,10 +2776,10 @@ async function main() {
     const held = new Set([...unjudged.map((u) => String(u.id)), ...(lastCheck.judgeOnly ? again.map((c) => String(c.id)) : [])]);
     const taken = answerList(again.length ? await unaddressedReviewComments(repo, pr.number, reviewerLogin, { ...token, reviewIds: await pendulumReviewIds(), thirdParty, decided }) : listedOpen, { placeholder, first: scope.first, policy: inputs.reviewPolicy, thirdParty: thirdPartyNames });
     const toAnswer = taken.answer.filter((c) => !held.has(String(c.id)));
-    // Under the safety-only policy the follow-up findings go to the round's issue at the exit (openFindingsExit), never
+    // Under the safety-only policy the follow-up findings go to the Objective's follow-ups list at the exit (openFindingsExit), never
     // to the answer pass (#1170).
     const toFile = taken.filed.filter((c) => !held.has(String(c.id)));
-    if (toFile.length) log(`review policy safety-only: ${toFile.length} follow-up finding(s) are filed at this round's exit, not answered`);
+    if (toFile.length) log(`review policy safety-only: ${toFile.length} follow-up finding(s) go to the Objective's follow-ups list at this round's exit, not answered`);
     if (again.length) await progress.findings({ items: listedFindings([...toAnswer, ...toFile]), listed: true });
     // A Question answered (a person marked the PR ready): the answer pass applies the decisions even with no comment open.
     const answerQuestion = newDecisions.length > 0 || afterPush.length > 0;
@@ -3237,7 +3237,7 @@ async function main() {
     // the rest of the exit delivered: another answer round within the bound, else the Block names them (session.mjs).
     // On a PR that conflicts (#677) the round goes to the send-back: delivered, the review after the rebase answers them.
     // Under the safety-only review policy there is no other round: a `blocking` finding Blocks, and the follow-up ones,
-    // which no answer pass took, are filed in one issue for the round, their threads resolved, while the PR goes on to merge.
+    // which no answer pass took, are kept on the Objective's follow-ups list, their threads resolved, while the PR goes on to merge.
     let heldFindings = "";
     if (decision.findingsOpen && !publishRefused && !overBudget && decideExit({ ...exitArgs, reviewUnaddressed: 0 }).exit === "delivered") {
       // The next round is this stage's own while what the last one took, in time and dollars, is left, and no
@@ -3274,11 +3274,11 @@ async function main() {
     }
     await dropOnce();
     // The safety-only policy's count on the progress comment: the open findings this stage listed that were `blocking`, and
-    // the follow-up ones this stage filed, with the issue they are in.
+    // the follow-up ones this stage listed, with the list's link.
     if (inputs.reviewPolicy === SAFETY_ONLY) {
       const blocking = listedOpen.filter((c) => findingClass(c, { thirdParty: thirdPartyNames }) === "blocking").length;
       const left = decision.followUp;
-      await progress(`review policy safety-only: ${blocking} of ${listedOpen.length} open finding(s) blocking; ${left ? `${left.count} follow-up finding(s) filed as ${filedText(left)}${left.url ? ` (${left.url})` : ""}` : "no follow-up finding filed"}`, { step: "note" });
+      await progress(`review policy safety-only: ${blocking} of ${listedOpen.length} open finding(s) blocking; ${left ? `${left.count} follow-up finding(s) ${followUpsText(left)}` : "no follow-up finding listed"}`, { step: "note" });
     }
     // The finding check met the stage harness's usage limit with nothing else to answer: the stage ends as a pass meeting
     // it does (paused locally until the reset, held or Blocked `provider-quota` elsewhere), never the check's own Block.

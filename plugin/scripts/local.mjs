@@ -64,6 +64,8 @@ import { LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, mar
 import { JOB_TOKEN_LOGIN, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, parseReview, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp } from "./lib/logic.mjs";
 import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, planExit, planIn, planRefusal, planProofsIn } from "./lib/ledger.mjs";
+import { FOLLOW_UPS_FILE, followUpsInFile, followUpsOpen } from "./lib/follow-ups.mjs";
+import { declineFollowUps } from "./lib/finding-check.mjs";
 import { askKey, decidedEntries, proofFacts, proofQuestion, unprovable } from "./lib/proofs.mjs";
 import { applyExit, appliedExit, endStep, validateHandover, latestCommit, deadline as stageDeadline, remainingMs, noticePost, servedSilent, reviewerSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
 import { checkHandover, handoverBuild, handoverLay, openOutbox, scratchHistory } from "./lib/outbox.mjs";
@@ -5745,7 +5747,8 @@ export const givenChanged = (given, issue, issueData) => given !== null && settl
  * body read with their author, last editor and latest title renamer, only when each can push or is a pinned maintainer. Otherwise nothing is
  * written, the reason and its fix go to stderr, and the exit code is 1: the body never reaches the session. Without
  * --out, also acceptance.json beside it (the acceptance entries by id, as the worker writes it), and plan.md: the plan comment, only when the plan was made from this text (else none, and an
- * earlier one is removed), and plan.json, the plan ledger (ledger.mjs planIn) whenever the plan comment holds one.
+ * earlier one is removed), plan.json, the plan ledger (ledger.mjs planIn) whenever the plan comment holds one, and
+ * follow-ups.json, the Objective's open review follow-ups (follow-ups.mjs) when it has some.
  * Writes nothing to GitHub.
  */
 async function issueForSession(issue, flags) {
@@ -5761,6 +5764,7 @@ async function issueForSession(issue, flags) {
   const ledgerFile = flags.out ? null : join(dirname(file), PLAN_FILE);
   if (planFile) rmSync(planFile, { force: true });
   if (ledgerFile) rmSync(ledgerFile, { force: true });
+  if (ledgerFile) rmSync(join(dirname(file), FOLLOW_UPS_FILE), { force: true });
   // An edit since the plan is judged by the edit check on the gateway alone (a session has no stage harness here).
   const { posted, state } = planFile ? await planStateNow(clone.repo, issue, t, clone.opts, {}, () => openEditCheck({ inputs })) : {};
   // The edit check's call, outside any stage: the CLI's decisions comment (decision-spend.mjs).
@@ -5778,6 +5782,9 @@ async function issueForSession(issue, flags) {
   if (!planFile) return 0;
   // The ledger whatever the text: its booked items stand after any edit, and the session revises it (ledger.mjs revise).
   if (posted?.ledger) writeFileSync(ledgerFile, planIn(posted.ledger));
+  // The Objective's open review follow-ups its plan settles (#1190), as a work stage gets them.
+  const followUps = followUpsOpen(await listComments(clone.repo, issue, clone.opts), issue);
+  if (followUps.length) writeFileSync(join(dirname(file), FOLLOW_UPS_FILE), followUpsInFile(followUps));
   const plan = state === "same" ? (posted.text ?? null) : null;
   if (plan !== null) writeFileSync(planFile, plan);
   log(plan !== null ? `#${issue}: its plan in ${planFile}` : state === "unplanned" ? `#${issue}: no plan yet` : `#${issue}: the plan comment was not made from this text, so no plan.md: plan from the issue`);
@@ -6082,7 +6089,7 @@ async function deliverOn(issue, flags, card) {
   const comments = await listComments(repo, issue, opts);
   const priorExits = exitsOf(comments, issue).records ?? [];
   const planJson = files[PLAN_FILE] ?? null;
-  const plan = planExit({ ledger: planOf(comments, issue)?.ledger ?? null, planText: planJson, entries, claim: record.delivers, exit: end.exit, parts: mergedPartsOf(priorExits).length, pr: asking?.number ?? null, issue, merged: await donePrs(repo, planJson, opts), followed: mergedPartsOf(priorExits), facts, held: end.unprovenEntries });
+  const plan = planExit({ ledger: planOf(comments, issue)?.ledger ?? null, planText: planJson, entries, claim: record.delivers, exit: end.exit, parts: mergedPartsOf(priorExits).length, pr: asking?.number ?? null, issue, merged: await donePrs(repo, planJson, opts), followed: mergedPartsOf(priorExits), facts, held: end.unprovenEntries, followUps: followUpsOpen(comments, issue) });
   if (plan.fault && !plan.fix) throw new Error(`nothing was delivered: ${faultText(plan, entries)} Fix plan.json, or "delivers" in exit.json, in ${out}, naming entries and items only by these ids, then run deliver again.`);
   // Pendulum's push (lib/outbox.mjs): checked in its own mirror (protected paths, Git LFS), leased, read back.
   const tmp = privateTmp({ ...process.env });
@@ -6156,6 +6163,8 @@ async function deliverOn(issue, flags, card) {
   let pr = await publishPr(repo, { branch, base: defaultBranch, issue, issueTitle: issueData.title, prText: files["pr.md"], splitPart: !closes, pr: open, handover, written: (v) => { held = v; } }, opts);
   if (handover === undefined || held === handover) dropSessionHandover(dir, issue);
   else log(`#${issue}: the hand-over comment was not written; ${sessionHandoverDir(dir)} is kept: run \`pendulum deliver\` again to send it`);
+  // The review follow-ups the plan declined, with its reasons, on the Objective's follow-ups list (#1190), as on every route.
+  if (plan.declines?.length) await declineFollowUps(repo, { issue, prNumber: pr.number, declines: plan.declines }, opts);
   const replied = await deliverReplies(repo, pr.number, issue, files["replies.json"], opts);
   await postNote(repo, issue, files["note.md"], opts);
   if (end.exit === "delivered") {

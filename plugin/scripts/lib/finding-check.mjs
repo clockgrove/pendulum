@@ -18,8 +18,8 @@
 // (session.mjs conversationSteps); a test failing on the head or an `unresolved` leaves it open for the next answer
 // round within the bound, named with what was found, and a held finding (no verdict) for a check again in the next
 // stage, with no worker pass (session.mjs openFindingsExit). A person's answer is never judged here. Under the
-// safety-only review policy a `follow-up` finding never reaches the answer pass, so never this check: it is filed in its
-// review round's issue and its thread resolved with a reply (fileFollowUps).
+// safety-only review policy a `follow-up` finding never reaches the answer pass, so never this check: it is kept on its
+// Objective's follow-ups list and its thread resolved with a reply (fileFollowUps).
 // The finding, the reply, the file around the finding (#721), the diffs, the hand-over patch, the rules and the decisions
 // are data between random-tag markers, never instructions. The decisions are the caller's trusted ones only (session.mjs
 // objectiveDecisions: authors with write access), so a comment by anyone else never settles a finding, whatever it says.
@@ -30,7 +30,9 @@ import { fileIssue, getIssue, listComments, listReviewComments, postReply, recor
 import { metaOf } from "./issue-meta.mjs";
 import { parseReplies, sanitize } from "./handoff.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
-import { CODE_SCANNING, acceptanceEntries, commandText, dependencyFile, findingDecision, handledReply, isBodyFindingId, isSelf, marker, promptDiff, selfLogin, splitFinding, trustedAuthor } from "./logic.mjs";
+import { CODE_SCANNING, acceptanceEntries, commandText, dependencyFile, findingDecision, handledReply, isBodyFindingId, isSelf, marker, promptDiff, recordLine, selfLogin, splitFinding } from "./logic.mjs";
+import { FOLLOW_UPS_RECORD, followUpsHome, followUpsIn, settledOnList } from "./follow-ups.mjs";
+import { closesWith, exitsOf, ledgerOf } from "./reconcile.mjs";
 import { runValidation } from "./checkout.mjs";
 import { backend } from "./backend.mjs";
 import { USAGE_LIMIT, runHarness, scrubbedEnv } from "./harness.mjs";
@@ -616,19 +618,22 @@ function* handledSteps({ issue, due, note = log }) {
   }
 }
 
-/** Each step of settleSteps, followUpSteps and answerFedSteps done on GitHub, on PR `prNumber` of Objective `issue`. */
+/** Each step of settleSteps, followUpSteps, declineSteps and answerFedSteps done on GitHub, on PR `prNumber` of Objective `issue`. */
 const settleStep = ({ repo, issue, prNumber, thirdParty, opts, progress = null }) => (s) => {
   if (s.read === "threads") return reviewThreads(repo, prNumber, issue, opts, { thirdParty, unlisted: true });
   if (s.read === "lineComments") return listReviewComments(repo, prNumber, opts);
   if (s.read === "objective-comments") return listComments(repo, issue, opts);
   if (s.read === "objective") return getIssue(repo, issue, opts);
   if (s.read === "issues") return recordIssueRead(repo, opts)(s);
+  if (s.write === "issue-edit") return rest(`repos/${repo.full}/issues/${s.number}`, { ...opts, method: "PATCH", body: { body: s.body } });
   if (s.write === "issue") return fileIssue(repo, { title: s.title, body: s.body, labels: s.labels, type: s.type }, opts);
   if (s.write === "comment") return rest(`repos/${repo.full}/issues/${prNumber}/comments`, { ...opts, method: "POST", body: { body: s.body } });
   if (s.write === "reply") return postReply(repo, prNumber, s.id, s.body, opts);
   if (s.write === "edit") return rest(`repos/${repo.full}/pulls/comments/${s.id}`, { ...opts, method: "PATCH", body: { body: s.body } });
   if (s.write === "resolve") return resolveThread(s.thread, opts);
   if (s.write === "findings") return progress.findings({ items: s.items }, { write: true });
+  if (s.read === "sub-issues") return rest(`repos/${repo.full}/issues/${issue}/sub_issues?per_page=100`, { ...opts, paginate: true }).then((r) => (r || []).map((i) => i.number));
+  if (s.write === "sub-issue") return rest(`repos/${repo.full}/issues/${issue}/sub_issues`, { ...opts, method: "POST", body: { sub_issue_id: s.child } });
   if (s.write === "objective-comment") return s.id ? rest(`repos/${repo.full}/issues/comments/${s.id}`, { ...opts, method: "PATCH", body: { body: s.body } }) : rest(`repos/${repo.full}/issues/${issue}/comments`, { ...opts, method: "POST", body: { body: s.body } });
   throw new Error(`no such step: ${JSON.stringify(s)}`);
 };
@@ -946,13 +951,16 @@ export function* settleSteps({ issue, prNumber, repoFull, answered, yes, how, un
   return { resolved, ...(judgedIds.length ? { judged: judgedIds } : {}), open: answered.filter((f) => !settled.has(String(f.id))).map((f) => f.id), unjudged, found, outcomes };
 }
 
-/** The most characters of a finding's line, and of its answer's, in the issue its review round's follow-ups are filed in. */
+/** The most characters of a finding's line, and of its answer's, on the follow-ups list and in a sub-issue it moves to. */
 const FOLLOW_UP_LINE_MAX = 200;
-/** The most characters of that issue's body (GitHub takes 65,536); entries past it are named by place alone. */
+/**
+ * The most characters of the follow-ups comment, and of a sub-issue's body: GitHub takes 65,536, and the rest is room for
+ * its marker lines. Past it the list's lines name each item by its place alone.
+ */
 const FOLLOW_UP_BODY_MAX = 60_000;
 /**
- * The priority label of the issue a review round's follow-up findings are filed in (issue-meta.mjs PRIORITIES): none of
- * them held the merge, so it is the lowest.
+ * The priority label of a sub-issue the close moves an Objective's open follow-ups to (issue-meta.mjs PRIORITIES): none
+ * of them held the merge, so it is the lowest.
  */
 export const FOLLOW_UP_PRIORITY = "P2";
 
@@ -970,113 +978,180 @@ function findingLink(f, { repoFull, prNumber }) {
   return isBodyFindingId(f.id) ? `${pr}#pullrequestreview-${String(f.id).slice(1).split("-")[0]}` : `${pr}#discussion_r${f.id}`;
 }
 
-/** One finding's entry in its round's follow-ups issue: its place as a link, who raised it, one line of it and of any answer it got. */
-function followUpEntry(issue, f, { prNumber, repoFull, short = false }) {
+/**
+ * A finding as an item of the follow-ups list (follow-ups.mjs): its id, the PR it was raised on, its link, its place, who
+ * raised it (null: Pendulum's reviewer), one line of it and of any answer it got.
+ */
+function followUpItem(f, { prNumber, repoFull }) {
   const place = sanitize(findingPlace({ path: f.path, line: f.line ?? f.original_line ?? null }), { max: 200 }).replace(/[`\n]/g, "");
-  const by = f.from ? `\`${sanitize(f.from, { max: 60 }).replace(/[`\n]/g, "")}\`` : `Pendulum's reviewer${isBodyFindingId(f.id) ? " (review body)" : ""}`;
-  const head = `- [\`${place}\`](${findingLink(f, { repoFull, prNumber })}), raised by ${by} ${marker(issue, "follow-up-finding", f.id)}`;
-  if (short) return head;
   const answer = f.earlier ? oneLine(f.earlier) : "";
-  return [head, `  - Finding: ${oneLine(splitFinding(f.body).text) || "(no text)"}`, ...(answer ? [`  - Answer: ${answer}`] : [])].join("\n");
+  return { id: String(f.id), pr: Number(prNumber), url: findingLink(f, { repoFull, prNumber }), place, by: f.from ? sanitize(f.from, { max: 60 }).replace(/[`\n]/g, "") : null, text: oneLine(splitFinding(f.body).text) || "(no text)", ...(answer ? { answer } : {}) };
 }
 
+/** Who raised a list item, as its line says it. */
+const itemBy = (i) => (i.by ? `\`${i.by}\`` : `Pendulum's reviewer${isBodyFindingId(i.id) ? " (review body)" : ""}`);
+
+/** A list item's line on the follow-ups comment: its place as a link to its thread, its PR, who raised it, how it stands, then one line of it. */
+function listLine(i, short = false) {
+  const state = i.deferred ? `moved to #${i.deferred}` : i.declined ? `declined in PR #${i.declined.pr}: ${sanitize(i.declined.reason, { max: FOLLOW_UP_LINE_MAX * 2 }).replace(/\s+/g, " ")}` : "open";
+  const head = `- [\`${i.place}\`](${i.url}) on PR #${i.pr}, raised by ${itemBy(i)}: **${state}**`;
+  return short ? head : [head, `  - Finding: ${i.text}`, ...(i.answer ? [`  - Answer: ${i.answer}`] : [])].join("\n");
+}
+
+/** A list item's entry in the sub-issue it moves to at the close: its place as a link, who raised it, its marker, one line of it. */
+function issueEntry(issue, i, short = false) {
+  const head = `- [\`${i.place}\`](${i.url}) on PR #${i.pr}, raised by ${itemBy(i)} ${marker(issue, "follow-up-finding", i.id)}`;
+  return short ? head : [head, `  - Finding: ${i.text}`, ...(i.answer ? [`  - Answer: ${i.answer}`] : [])].join("\n");
+}
+
+/** `head` and then each of `items` as `line` gives it, whole while that fits FOLLOW_UP_BODY_MAX, else by place alone. */
+function fitted(head, items, line) {
+  const whole = `${head}\n${items.map((i) => line(i)).join("\n")}`;
+  if (whole.length < FOLLOW_UP_BODY_MAX) return whole;
+  const short = `${head}\n${items.map((i) => line(i, true)).join("\n")}`;
+  if (short.length < FOLLOW_UP_BODY_MAX) return short;
+  throw new Error(`the follow-ups list of ${items.length} item(s) does not fit one GitHub comment`);
+}
+
+/** The follow-ups comment of Objective `issue` for its list `items`: the marker, the record line (follow-ups.mjs), and a line per item. */
+const followUpsBody = (issue, items) =>
+  fitted(
+    [marker(issue, "follow-ups"), recordLine(FOLLOW_UPS_RECORD, { items }), "### Review follow-ups", "", "Pendulum's list of this Objective's review follow-ups under the repository's safety-only review policy: none of them holds a merge. A later part's plan settles each open one, by a plan item (the plan ledger names it) or declined with a reason; at the close, those still open move to a sub-issue of this Objective.", ""].join("\n"),
+    items,
+    listLine,
+  );
+
 /**
- * The `<kind>` markers of Objective `issue` in `body` (logic.mjs marker), each `[id, more]`: a follow-up finding's
- * (`follow-up-finding:<finding id>`, `more` undefined) or its record's (`follow-up-filed:<finding id>:<issue>`).
+ * The `follow-up-finding` markers of Objective `issue` in `body` (logic.mjs marker), each a finding id: the entries of a
+ * sub-issue the close moved follow-ups to.
  */
-const markedIds = (body, issue, kind) => [...String(body ?? "").matchAll(new RegExp(`<!-- pendulum:${Number(issue)}:${kind}:([^\\s:]+)(?::(\\d+))? -->`, "g"))].map((m) => [m[1], m[2]]);
+const markedIds = (body, issue) => [...String(body ?? "").matchAll(new RegExp(`<!-- pendulum:${Number(issue)}:follow-up-finding:([^\\s:]+) -->`, "g"))].map((m) => m[1]);
 
 /**
- * The follow-ups record of Objective `issue` (`body`, its `<!-- pendulum:<issue>:follow-ups -->` comment) read: each
- * finding filed, by id, with the issue it is in, from the record's `follow-up-filed:<finding id>:<issue>` markers.
+ * The follow-ups list's state as a reason says it (`v`, fileFollowUps' answer): its link, and the sub-issues the close
+ * moved items to.
  */
-export const followUpsFiled = (body, issue) => new Map(markedIds(body, issue, "follow-up-filed").filter(([, n]) => n).map(([id, n]) => [id, Number(n)]));
-
-/** The issue numbers `filed` names, as a reason says them: `#12` or `#12, #15`. */
-export const filedText = (filed) => (filed?.issues ?? []).map((n) => `#${n}`).join(", ");
+export const followUpsText = (v) => `on the Objective's follow-ups list${v?.url ? ` (${v.url})` : ""}${v?.deferred?.length ? `, moved at its close to sub-issue ${v.deferred.map((n) => `#${n}`).join(", ")}` : ""}`;
 
 /**
- * File the `follow-up` findings of a review round on PR `prNumber` (#1170, the safety-only review policy: session.mjs
+ * Keep the `follow-up` findings of a review round on PR `prNumber` (#1170, #1190, the safety-only review policy: session.mjs
  * openFindingsExit at the review stage's exit, which no answer pass took them to, and conversationSteps for the threads
- * that open while the PR waits to merge) on Objective `issue`, then resolve each one's thread. The findings not filed
- * before go into one issue, filed with Pendulum's issue path (github.mjs fileIssue): the Objective's own issue type and
- * FOLLOW_UP_PRIORITY, an entry per finding (its place as a link to its thread, who raised it, one line of it and of any
- * answer it got). One comment of Pendulum's on the Objective (`<!-- pendulum:<issue>:follow-ups -->`; its own, by its
- * login, else someone who can push) records the issue each finding was filed in, so none is filed twice; a finding the
- * record lacks that one of Pendulum's own issues already names (its `follow-up-finding` marker: a lost answer to the
- * issue's create, or a record write that failed) is recorded with that issue, not filed again. Each finding's
- * thread then gets a reply under Pendulum's resolved marker naming its issue, and is resolved, so it never holds the
- * merge; a finding in a review's body gets that reply as a PR comment, which is what resolves it; code scanning's alert
- * is only filed, and a thread a person who can push started is never resolved here (#752). Returns {issues, url,
- * count}: the issue numbers these findings are filed in, the link of the one filed or found now (null when none was), and how
- * many findings. Throws when a read or a write fails.
+ * that open while the PR waits to merge) on Objective `issue`'s follow-ups list, then resolve each one's thread. The list
+ * (follow-ups.mjs) is one comment of Pendulum's on the Objective, updated in place: a finding it already holds is not
+ * added again. A PR whose merge closes the Objective (reconcile.mjs closesWith, from the plan ledger and the exit records
+ * on the Objective) is its close: every item still open that no plan item names (an item a plan item names is settled
+ * by that item's merge) moves to one sub-issue of the Objective, filed with Pendulum's issue path (github.mjs fileIssue:
+ * the Objective's own issue type and FOLLOW_UP_PRIORITY) and linked under it, and the list records it. Each finding's
+ * thread then gets a reply under Pendulum's resolved marker naming the list (and the sub-issue), and is resolved, so it
+ * never holds the merge; a finding in a review's body gets that reply as a PR comment, which is what resolves it; code
+ * scanning's alert is only listed, and a thread a person who can push started is never resolved here (#752). Returns
+ * {url, count, deferred}: the list's link, how many findings, and the sub-issues the close moved items to. Throws when a
+ * read or a write fails.
  */
 export async function fileFollowUps(repo, { issue, prNumber, findings = [], thirdParty = [] }, opts) {
   return drive(followUpSteps({ issue, prNumber, repoFull: repo.full, findings }), settleStep({ repo, issue, prNumber, thirdParty, opts }));
 }
 
 /**
- * fileFollowUps' reads and writes as steps (steps.mjs): `{read: "objective-comments"}` (the Objective's comments, for
- * its follow-ups record); with a finding not yet filed, `{read: "objective"}` (the Objective's issue, for its type and
- * when it opened), `{read: "issues", creator, label, since, every}` (github.mjs recordIssueRead: Pendulum's own
- * FOLLOW_UP_PRIORITY issues since then, every page, for a filing whose answer was lost or whose record write failed),
- * `{write: "issue", title, body, labels, type}` (the round's issue, for the findings no such issue names: github.mjs
- * fileIssue) and `{write: "objective-comment", id, body}` (the record, for both: edited when `id`, else posted); then `{read: "threads"}` (github.mjs
- * reviewThreads, with `unlisted`; read only when a line finding is there), and `{write: "comment", body}` or `{write:
- * "reply", id, body}` and `{write: "resolve", thread}` per finding. Any failure throws.
+ * fileFollowUps' reads and writes as steps (steps.mjs): `{read: "objective-comments"}` (the Objective's comments: its
+ * follow-ups list, plan ledger and exit records); at the close, with an item to move, `{read: "objective"}` (its issue,
+ * for its type and when it opened), `{read: "issues", creator, label, since, every}` (github.mjs recordIssueRead:
+ * Pendulum's own FOLLOW_UP_PRIORITY issues since then, every page, for a sub-issue filed before whose answer was lost or
+ * whose list write failed: one whose body carries an item's `follow-up-finding` marker is that item's), `{write:
+ * "issue-edit", number, body}` (the open sub-issue an earlier round of the close filed, which the items no such issue
+ * names join) or else `{write: "issue", title, body, labels, type}` (the sub-issue, for them), `{read: "sub-issues"}` (the
+ * Objective's sub-issues' numbers) and `{write: "sub-issue", child}` (each sub-issue not yet under it, by its id); then
+ * `{write: "objective-comment", id, body}` (the list, when it changed: edited when `id`, else posted), `{read: "threads"}`
+ * (github.mjs reviewThreads, with `unlisted`; read only when a line finding is there), and `{write: "comment", body}` or
+ * `{write: "reply", id, body}` and `{write: "resolve", thread}` per finding. Any failure throws.
  */
 export function* followUpSteps({ issue, prNumber, repoFull, findings = [] }) {
-  const head = marker(issue, "follow-ups");
-  const ours = (c) => (selfLogin() ? isSelf(c) : trustedAuthor(c)) && String(c.body ?? "").startsWith(head);
-  const found = ((yield { read: "objective-comments" }) || []).find(ours) ?? null;
-  // Each finding filed before, by id, with the issue it is in.
-  const filed = followUpsFiled(found?.body, issue);
-  const fresh = findings.filter((f) => !filed.has(String(f.id)));
-  let url = null;
-  if (fresh.length) {
+  const comments = (yield { read: "objective-comments" }) || [];
+  const found = followUpsHome(comments, issue);
+  const items = followUpsIn(found?.body);
+  const have = new Set(items.map((i) => i.id));
+  const fresh = findings.filter((f) => !have.has(String(f.id))).map((f) => followUpItem(f, { prNumber, repoFull }));
+  items.push(...fresh);
+  // The close: this PR's merge leaves nothing of the plan, so what is still open on the list moves to a sub-issue.
+  const ledger = ledgerOf(comments, issue);
+  const closes = closesWith(ledger, exitsOf(comments, issue).records ?? [], Number(prNumber));
+  const planned = new Set((ledger?.items ?? []).filter((i) => !i.dropped).flatMap((i) => i.followUps ?? []));
+  const moving = closes ? items.filter((i) => !settledOnList(i) && !planned.has(i.id)) : [];
+  if (moving.length) {
     const objective = yield { read: "objective" };
-    const type = metaOf(objective).type;
-    // An issue Pendulum filed before for a fresh finding whose answer was lost or whose record write failed: one of its
-    // own (`creator`, its login) with the round's priority label, opened since the Objective was, whose body carries the
-    // finding's `follow-up-finding` marker. That issue is the finding's filing, so no second one is opened.
+    // A sub-issue Pendulum filed before for an item whose answer was lost or whose list write failed: one of its own
+    // (`creator`, its login) with the priority label, opened since the Objective was, whose body carries the item's
+    // `follow-up-finding` marker. It is that item's, so no second one is opened.
     const self = selfLogin();
-    const ids = new Set(fresh.map((f) => String(f.id)));
+    const ids = new Set(moving.map((i) => i.id));
+    const to = new Map();
+    const issues = new Map();
     const earlier = self ? ((yield { read: "issues", creator: self, label: FOLLOW_UP_PRIORITY, since: objective?.created_at ?? null, every: true }) || []).filter((i) => !i.pull_request && isSelf(i)).sort((a, b) => a.number - b.number) : [];
     for (const i of earlier) {
-      for (const [id] of markedIds(i.body, issue, "follow-up-finding")) if (ids.has(id) && !filed.has(id)) filed.set(id, Number(i.number));
-      if (!url && fresh.some((f) => filed.get(String(f.id)) === Number(i.number))) url = i.html_url ?? null;
-    }
-    const left = fresh.filter((f) => !filed.has(String(f.id)));
-    if (left.length) {
-      let body = `${head}\nFollow-up findings from Pendulum's review of PR #${Number(prNumber)}, for Objective #${Number(issue)}. The repository's safety-only review policy files them here: none of them held the merge or was answered on the PR, and each one's thread there links here.\n`;
-      for (const f of left) {
-        const whole = followUpEntry(issue, f, { prNumber, repoFull });
-        body += `\n${body.length + whole.length < FOLLOW_UP_BODY_MAX ? whole : followUpEntry(issue, f, { prNumber, repoFull, short: true })}`;
+      for (const id of markedIds(i.body, issue)) {
+        if (!ids.has(id) || to.has(id)) continue;
+        to.set(id, Number(i.number));
+        issues.set(Number(i.number), i.id);
       }
-      const got = yield { write: "issue", title: `Review follow-ups from PR #${Number(prNumber)} (Objective #${Number(issue)})`, body, labels: [FOLLOW_UP_PRIORITY], type };
-      url = got?.html_url ?? null;
-      for (const f of left) filed.set(String(f.id), Number(got.number));
     }
-    const entries = [...new Set(fresh.map((f) => filed.get(String(f.id))))].map((n) => {
-      const them = fresh.filter((f) => filed.get(String(f.id)) === n);
-      return `- #${n}: ${them.length} follow-up finding(s) of PR #${Number(prNumber)} ${them.map((f) => marker(issue, "follow-up-filed", `${f.id}:${n}`)).join("")}`;
-    });
-    const record = found ? `${String(found.body).trimEnd()}\n${entries.join("\n")}` : `${head}\nPendulum: review findings classed follow-up under the repository's safety-only review policy are filed as issues, one per review round, and never answered on the PR, so none of them holds a merge.\n\n${entries.join("\n")}`;
-    yield { write: "objective-comment", id: found?.id ?? null, body: record };
+    const head = `Review follow-ups of Objective #${Number(issue)} still open at its close, moved here from its follow-ups list. The repository's safety-only review policy kept them there: none of them held a merge, and each one's thread links its list.\n`;
+    // The sub-issue an earlier round of this close filed, still open: the new items join it, so the close has one. Its
+    // body is made again from every item the list and this round send there, so the edit is the same on a retry.
+    const home = [...new Set(items.map((i) => i.deferred).filter(Boolean))].map((n) => earlier.find((i) => Number(i.number) === n)).find((i) => i?.state === "open") ?? null;
+    const left = moving.filter((i) => !to.has(i.id));
+    if (left.length && home) {
+      const n = Number(home.number);
+      for (const i of left) to.set(i.id, n);
+      yield { write: "issue-edit", number: n, body: fitted(head, items.filter((i) => (i.deferred ?? to.get(i.id)) === n), (i, short) => issueEntry(issue, i, short)) };
+      issues.set(n, home.id);
+    } else if (left.length) {
+      const got = yield { write: "issue", title: `Review follow-ups left at the close of Objective #${Number(issue)}`, body: fitted(head, left, (i, short) => issueEntry(issue, i, short)), labels: [FOLLOW_UP_PRIORITY], type: metaOf(objective).type };
+      for (const i of left) to.set(i.id, Number(got.number));
+      issues.set(Number(got.number), got.id);
+    }
+    // Each one under the Objective as its sub-issue, once.
+    const under = new Set(((yield { read: "sub-issues" }) || []).map(Number));
+    for (const [n, id] of issues) if (!under.has(n)) yield { write: "sub-issue", child: id };
+    for (const i of moving) i.deferred = to.get(i.id);
   }
+  let url = found?.html_url ?? null;
+  if (fresh.length || moving.length) url = (yield { write: "objective-comment", id: found?.id ?? null, body: followUpsBody(issue, items) })?.html_url ?? url;
+  const where = (f) => {
+    const n = items.find((i) => i.id === String(f.id))?.deferred;
+    return `on this Objective's follow-ups list${url ? ` (${url})` : ""}${n ? `, and moved at its close to #${n}` : ", which a later part's plan settles"}`;
+  };
   const lines = findings.filter((f) => !isBodyFindingId(f.id) && f.from !== CODE_SCANNING);
   const threads = lines.length ? new Map((yield { read: "threads" }).filter((t) => t.rootId != null).map((t) => [String(t.rootId), t])) : new Map();
   for (const f of findings) {
-    const n = filed.get(String(f.id));
     if (isBodyFindingId(f.id)) {
-      yield { write: "comment", body: `${marker(issue, "resolved", f.id)}\nPendulum: review finding ${f.id} (in the review body) is a follow-up under the repository's safety-only review policy: it is filed as #${n}, and it does not hold the merge.` };
+      yield { write: "comment", body: `${marker(issue, "resolved", f.id)}\nPendulum: review finding ${f.id} (in the review body) is a follow-up under the repository's safety-only review policy: it is ${where(f)}, and it does not hold the merge.` };
       continue;
     }
     const t = threads.get(String(f.id));
-    // A thread a person started is never Pendulum's to resolve (#752); code scanning's alert is only filed.
+    // A thread a person started is never Pendulum's to resolve (#752); code scanning's alert is only listed.
     if (!t || t.resolved || ((t.writer || t.unverified) && (f.writer || f.from)) || f.from === CODE_SCANNING) continue;
-    yield { write: "reply", id: f.id, body: `${marker(issue, "resolved", f.id)}\nPendulum: a follow-up under the repository's safety-only review policy: filed as #${n}, so this finding does not hold the merge.` };
+    yield { write: "reply", id: f.id, body: `${marker(issue, "resolved", f.id)}\nPendulum: a follow-up under the repository's safety-only review policy: it is ${where(f)}, so this finding does not hold the merge.` };
     yield { write: "resolve", thread: t.id };
   }
-  return { issues: [...new Set(findings.map((f) => filed.get(String(f.id))))], url, count: findings.length };
+  const deferred = [...new Set(findings.map((f) => items.find((i) => i.id === String(f.id))?.deferred).filter(Boolean))];
+  return { url, count: findings.length, deferred };
 }
+
+/**
+ * Record on Objective `issue`'s follow-ups list the items a work stage's plan declined (`declines`, ledger.mjs planExit:
+ * `{id, reason}` each), with the PR of the part that declined them (`prNumber`). Steps: `{read: "objective-comments"}`,
+ * then `{write: "objective-comment", id, body}` when an item changed. Returns how many it recorded. Throws when a read or
+ * write fails.
+ */
+export function* declineSteps({ issue, prNumber, declines = [] }) {
+  const found = followUpsHome((yield { read: "objective-comments" }) || [], issue);
+  const items = followUpsIn(found?.body);
+  const why = new Map(declines.map((d) => [String(d.id), d.reason]));
+  const now = items.filter((i) => why.has(i.id) && !settledOnList(i));
+  for (const i of now) i.declined = { reason: why.get(i.id), pr: Number(prNumber) };
+  if (now.length) yield { write: "objective-comment", id: found.id, body: followUpsBody(issue, items) };
+  return now.length;
+}
+
+/** declineSteps done on GitHub. */
+export const declineFollowUps = (repo, { issue, prNumber, declines }, opts) => drive(declineSteps({ issue, prNumber, declines }), settleStep({ repo, issue, prNumber, opts }));
