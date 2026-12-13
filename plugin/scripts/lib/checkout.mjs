@@ -2,7 +2,7 @@
 // written in (git-excluded, never committed), the repository's validation and
 // setup commands, and the commit guard for protected paths.
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { putFiles, readAgentTree } from "./handoff.mjs";
 import { shellQuote } from "./handover.mjs";
 import { tmpdir } from "node:os";
@@ -275,7 +275,7 @@ export async function stageChanges(checkout, start, env = process.env) {
  * Run one shell command in the checkout with the model secrets scrubbed from its env, in the backend's sandbox (on
  * Actions, as the agent uid). `asRunner`: the repository's `setup`, which may need sudo, runs as the runner uid on a
  * clean default-branch tree Pendulum made, never on branch code. `started`: whether the command started in its sandbox,
- * read from the mark its sandbox's first process makes (backend.mjs startMark), so a sandbox that failed to start is
+ * read from the byte its sandbox's first process sends (backend.mjs startMark), so a sandbox that failed to start is
  * told from a command that failed; null where nothing marks it.
  */
 export async function sh(checkout, command, { timeoutMs, env = process.env, extraEnv = {}, echo = true, asRunner = false, reap = true, probe = null, signal = null } = {}) {
@@ -284,17 +284,16 @@ export async function sh(checkout, command, { timeoutMs, env = process.env, extr
   const childEnv = scrubbedEnv(env, extraEnv);
   const mark = asRunner ? null : backend(childEnv).sandbox.startMark(childEnv);
   // `probe`: the sandbox probe's file for the violations srt records (lib/probe.mjs); local mode only.
-  const [cmd, args] = asRunner ? ["bash", ["-eo", "pipefail", "-c", command]] : backend(childEnv).sandbox.command(["bash", "-eo", "pipefail", "-c", command], childEnv, { probe, started: mark });
-  const r = await exec(cmd, args, { cwd: checkout, env: childEnv, timeoutMs, echo, ...(signal ? { signal } : {}) });
+  const [cmd, args] = asRunner ? ["bash", ["-eo", "pipefail", "-c", command]] : backend(childEnv).sandbox.command(["bash", "-eo", "pipefail", "-c", command], childEnv, { probe, started: mark?.path ?? null });
+  let r;
+  let started = null;
+  try {
+    r = await exec(cmd, args, { cwd: checkout, env: childEnv, timeoutMs, echo, ...(signal ? { signal } : {}) });
+  } finally {
+    if (mark) started = mark.started();
+  }
   if (!asRunner && reap) await backend(childEnv).sandbox.reap();
-  return { ok: r.code === 0 && !r.timedOut, code: r.code, timedOut: r.timedOut, output: `${r.stdout}\n${r.stderr}`.trim(), started: mark ? startedBy(mark) : null };
-}
-
-/** Whether `mark` is there (its own entry, never followed), which it then is not. */
-function startedBy(mark) {
-  const there = !!lstatSync(mark, { throwIfNoEntry: false });
-  rmSync(mark, { force: true });
-  return there;
+  return { ok: r.code === 0 && !r.timedOut, code: r.code, timedOut: r.timedOut, output: `${r.stdout}\n${r.stderr}`.trim(), started };
 }
 
 /**
@@ -442,13 +441,15 @@ export async function runOnBase(checkout, { sha, commands, install = null, tools
   try {
     const made = await sh(checkout, `git clone -q --shared --no-checkout . ${shellQuote(tree)} && GIT_LFS_SKIP_SMUDGE=1 git -C ${shellQuote(tree)} -c advice.detachedHead=false checkout -q --detach ${shellQuote(sha)}`, { env, timeoutMs: left(), echo: false });
     if (!made.ok) return { skipped: `no scratch clone of the checkout at ${at} (git ${made.timedOut ? "timed out" : `exited ${made.code}`})` };
+    // The paths the sandboxes protect, made in the new tree before anything runs there (#1133; runValidation's groups make them again).
+    await backend(env).sandbox.beforeGroup(tree, env).catch((e) => log(`base run: the sandboxes' protected paths were not made in the scratch tree: ${String(e?.message || e).slice(0, 200)}`));
     if (install) {
       const i = await installDeps(tree, install, { env, timeoutMs: left(), tools });
       if (!i.ok) return { skipped: `the install failed on ${at}` };
     }
     const v = await runValidation(tree, commands, { env, timeoutMs: left(), quiet: true });
     // A command whose sandbox did not start says nothing of the commit, nor do the others of its run.
-    if (v.sandboxStart.length) return { skipped: `the sandbox did not start ${v.sandboxStart.map((c) => `\`${c}\``).join(", ")} on ${at}` };
+    if (v.sandboxStart.length) return { skipped: `the sandbox did not start ${v.sandboxStart.map((c) => `\`${c}\``).join(", ")} on ${at}`, sandboxStart: v.sandboxStart };
     return { results: v.results };
   } finally {
     await sh(checkout, `rm -rf ${shellQuote(tree)}`, { env, timeoutMs: left(), echo: false }).catch(() => null);

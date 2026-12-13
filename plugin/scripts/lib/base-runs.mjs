@@ -45,10 +45,11 @@ export function keepBaseRuns(file, sha, runs) {
  * How `commands` ran on the default branch's head `sha`: {sha, runs, ran, skipped}. `runs`: by command, what is known of
  * its run there (reds.mjs commandRun), from this stage's own results (`memo`, a Map the stage keeps), else the machine's
  * record (`file`; `recorded` on those), else `run(missing)` now: the commands neither holds, run there once together
- * (resolving {results} as checkout.mjs runValidation gives them, or {skipped} with why it could not run them), said
+ * (resolving {results} as checkout.mjs runValidation gives them, or {skipped} with why it could not run them, and
+ * `sandboxStart` when a sandbox did not start, which is not kept), said
  * first (`onRun(missing, sha)`). `ran`: the commands run now. A run that finished (passed, or failed with its exit) is
  * kept in both. One its bound ended says nothing of the commit: the stage keeps it, so its next red does not run it
- * again, and the machine's record does not. A default branch that could not be run (`skipped`) is kept by the stage too.
+ * again, and the machine's record does not. A default branch that could not be run (`skipped`) is kept by the stage too, unless a sandbox did not start.
  */
 export async function baseRunsOf({ sha, commands, memo = new Map(), file = null, run, onRun = null }) {
   const key = (c) => `${sha}\n${c}`;
@@ -65,7 +66,8 @@ export async function baseRunsOf({ sha, commands, memo = new Map(), file = null,
   if (onRun) await onRun(missing, sha);
   const made = await run(missing);
   if (made.skipped) {
-    memo.set(unrun, made.skipped);
+    // A sandbox that did not start (`sandboxStart`) says nothing of the commit: the stage's next red runs it again.
+    if (!made.sandboxStart?.length) memo.set(unrun, made.skipped);
     return { sha, runs, ran: [], skipped: made.skipped };
   }
   // What the file keeps of a failure is what a question would show of it: with the secrets Pendulum knows redacted.

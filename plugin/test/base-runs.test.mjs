@@ -50,3 +50,13 @@ test("#1103: a default-branch head that routes files through Git LFS is not run 
   // Known before the red is asked about: the validation loop then spends no decision call on it.
   assert.deepEqual([await reading(true).unread(), await reading(false).unread()], [lfs.skipped, null]);
 });
+
+test("#1133: a base run whose sandbox did not start is not kept, so the stage's next red runs it again; another skip is kept", async () => {
+  const memo = new Map();
+  const ran = [];
+  const of = (made) => baseRunsOf({ sha: A, commands: ["npm test"], memo, run: async (commands) => (ran.push(commands), made) });
+  await of({ skipped: "the sandbox did not start `npm test`", sandboxStart: ["npm test"] });
+  await of({ skipped: "the install failed" });
+  await of({ skipped: "the install failed" });
+  assert.equal(ran.length, 2);
+});

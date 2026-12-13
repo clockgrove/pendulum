@@ -612,6 +612,30 @@ test("before commands start side by side, every absent path their sandboxes writ
   rmSync(root, { recursive: true, force: true });
 });
 
+test("making the protected paths follows no link a sandboxed command planted in the tree (#1133)", async () => {
+  const { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { execFileSync } = await import("node:child_process");
+  const { exec } = await import("../scripts/lib/proc.mjs");
+  const { protectTrees } = await import("../scripts/lib/local.mjs");
+  const root = mkdtempSync(join(tmpdir(), "planted-"));
+  const tree = join(root, "tree");
+  execFileSync("git", ["init", "-q", tree]);
+  // Another repository's .git/config, which the command's sandbox may not write, behind the tree's exclude; a folder of
+  // another tree behind its .github.
+  writeFileSync(join(root, "config"), "[core]\n");
+  mkdirSync(join(root, "elsewhere"));
+  rmSync(join(tree, ".git", "info", "exclude"), { force: true });
+  symlinkSync(join(root, "config"), join(tree, ".git", "info", "exclude"));
+  symlinkSync(join(root, "elsewhere"), join(tree, ".github"));
+  await protectTrees([tree], (inner) => exec(inner[0], inner.slice(1)));
+  assert.equal(readFileSync(join(root, "config"), "utf8"), "[core]\n");
+  assert.deepEqual(readdirSync(join(root, "elsewhere")), []);
+  assert.equal(readFileSync(join(tree, ".bashrc"), "utf8"), "", "the rest is made all the same");
+  rmSync(root, { recursive: true, force: true });
+});
+
 test("the read-only restore treats only an unborn HEAD as nothing to restore; a sandbox that failed to run throws (#869)", async () => {
   const { mkdtempSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");

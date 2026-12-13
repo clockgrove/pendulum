@@ -474,27 +474,55 @@ export function prepareProtectedPaths(clone) {
 // What PREPARE_CLONE and PROTECT_TREES make in a tree (CommonJS, with `fs`, `path`, P and H in scope): each absent path
 // the sandboxes write-protect there, and nothing else. Where .git is a directory, .git/commondir as `.` (the clone's own
 // .git, as git reads no commondir), .git/info/attributes empty and .git/hooks; then every SRT_PROTECTED and
-// HARNESS_CONFIG directory and `dirs`, and each SRT_PROTECTED file empty (.mcp.json with no server) and listed in the
-// tree's .git/info/exclude so git status stays clean. Nothing there is replaced or removed: a file is only created where
-// none is (wx: O_CREAT|O_EXCL), and .git/info/exclude only appended to.
+// HARNESS_CONFIG directory and `dirs` (within the tree), and each SRT_PROTECTED file empty (.mcp.json with no server) and
+// listed in the tree's .git/info/exclude so git status stays clean. A sandboxed command may have planted links anywhere
+// in the tree, so nothing is followed: every directory on the way is lstat-checked as a real one (realDirIn) and made one
+// component at a time, a file is only created (O_CREAT|O_EXCL|O_NOFOLLOW), and .git/info/exclude is appended to only
+// as a regular file with one link, opened with O_NOFOLLOW; anything else there is left alone (the files stay unlisted).
+// Nothing there is replaced or removed.
 const MAKE_PROTECTED = String.raw`
-function makeProtected(clone, dirs) {
-  const dotgit = path.join(clone, ".git");
-  const gst = fs.lstatSync(dotgit, { throwIfNoEntry: false });
-  if (gst && gst.isDirectory()) {
-    try { fs.writeFileSync(path.join(dotgit, "commondir"), ".\n", { flag: "wx" }); } catch {}
-    try { fs.mkdirSync(path.join(dotgit, "info"), { recursive: true }); fs.writeFileSync(path.join(dotgit, "info", "attributes"), "", { flag: "wx" }); } catch {}
-    try { fs.mkdirSync(path.join(dotgit, "hooks")); } catch {}
+function realDirIn(root, rel) {
+  const top = fs.lstatSync(root, { throwIfNoEntry: false });
+  if (!top || !top.isDirectory()) return false;
+  let at = root;
+  for (const part of rel.split("/").filter((x) => x && x !== ".")) {
+    if (part === "..") return false;
+    at = path.join(at, part);
+    let st = fs.lstatSync(at, { throwIfNoEntry: false });
+    if (!st) { try { fs.mkdirSync(at); } catch {} st = fs.lstatSync(at, { throwIfNoEntry: false }); }
+    if (!st || !st.isDirectory()) return false;
   }
-  for (const d of [...P.dirs, ...H.dirs].map((d) => path.join(clone, d)).concat(dirs)) { try { fs.mkdirSync(d, { recursive: true }); } catch {} }
-  const made = [];
-  for (const f of P.files) { try { fs.writeFileSync(path.join(clone, f), f === ".mcp.json" ? '{"mcpServers":{}}\n' : "", { flag: "wx" }); made.push(f); } catch {} }
-  if (made.length) {
-    const ex = path.join(clone, ".git", "info", "exclude");
-    fs.mkdirSync(path.dirname(ex), { recursive: true });
-    const have = fs.existsSync(ex) ? fs.readFileSync(ex, "utf8").split("\n") : [];
+  return true;
+}
+function newFileIn(root, rel, body) {
+  const F = fs.constants;
+  if (!realDirIn(root, path.dirname(rel))) return false;
+  let fd;
+  try { fd = fs.openSync(path.join(root, rel), F.O_WRONLY | F.O_CREAT | F.O_EXCL | F.O_NOFOLLOW, 0o644); } catch { return false; }
+  try { fs.writeSync(fd, body); } finally { fs.closeSync(fd); }
+  return true;
+}
+function makeProtected(clone, dirs) {
+  const F = fs.constants;
+  const gst = fs.lstatSync(path.join(clone, ".git"), { throwIfNoEntry: false });
+  const git = !!gst && gst.isDirectory();
+  if (git) { newFileIn(clone, ".git/commondir", ".\n"); newFileIn(clone, ".git/info/attributes", ""); realDirIn(clone, ".git/hooks"); }
+  for (const d of [...P.dirs, ...H.dirs]) realDirIn(clone, d);
+  for (const d of dirs) { const rel = path.relative(clone, d); if (rel && !path.isAbsolute(rel) && !rel.split(path.sep).includes("..")) realDirIn(clone, rel); }
+  const made = P.files.filter((f) => newFileIn(clone, f, f === ".mcp.json" ? '{"mcpServers":{}}\n' : ""));
+  if (!made.length || !git || !realDirIn(clone, ".git/info")) return;
+  let fd;
+  try {
+    fd = fs.openSync(path.join(clone, ".git", "info", "exclude"), F.O_RDWR | F.O_APPEND | F.O_CREAT | F.O_NOFOLLOW, 0o644);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.nlink !== 1) return;
+    const have = fs.readFileSync(fd, "utf8").split("\n");
     const add = made.map((f) => "/" + f).filter((l) => !have.includes(l));
-    if (add.length) fs.appendFileSync(ex, (have.length && have.at(-1) !== "" ? "\n" : "") + "# Pendulum: srt's protected paths, made empty so the sandbox protects a real path\n" + add.join("\n") + "\n");
+    if (add.length) fs.writeSync(fd, (have.length && have.at(-1) !== "" ? "\n" : "") + "# Pendulum: srt's protected paths, made empty so the sandbox protects a real path\n" + add.join("\n") + "\n");
+  } catch {
+    // a link or anything else in its place: left as it is
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 `;
@@ -518,7 +546,7 @@ const P = ${JSON.stringify(SRT_PROTECTED)}, H = ${JSON.stringify(HARNESS_CONFIG)
 const refuse = (why) => { process.stderr.write("refusing to start the harness: " + why + "\n"); process.exit(3); };
 const dotgit = path.join(clone, ".git");
 const gst = fs.lstatSync(dotgit, { throwIfNoEntry: false });
-if (gst && gst.isDirectory()) { fs.rmSync(path.join(dotgit, "commondir"), { recursive: true, force: true }); fs.writeFileSync(path.join(dotgit, "commondir"), ".\n", { flag: "wx" }); try { fs.mkdirSync(path.join(dotgit, "info"), { recursive: true }); fs.writeFileSync(path.join(dotgit, "info", "attributes"), "", { flag: "wx" }); } catch {} }
+if (gst && gst.isDirectory()) { fs.rmSync(path.join(dotgit, "commondir"), { recursive: true, force: true }); if (!newFileIn(clone, ".git/commondir", ".\n")) throw new Error(".git/commondir could not be made"); newFileIn(clone, ".git/info/attributes", ""); }
 const realParents = (x) => { for (let p = path.dirname(x); p !== "."; p = path.dirname(p)) { const st = fs.lstatSync(path.join(clone, p), { throwIfNoEntry: false }); if (st && !st.isDirectory()) return false; } return true; };
 const removed = [];
 for (const rel of JSON.parse(lockArg || "[]")) {
