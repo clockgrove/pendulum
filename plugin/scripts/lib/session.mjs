@@ -76,7 +76,7 @@ import { SHORT_DETAIL, progressBody, progressCard } from "./progress-card.mjs";
 import { carryDecisionSpend } from "./decision-spend.mjs";
 import { GATEWAY } from "./adapters/decider.mjs";
 import { RELAYED_NAMES } from "./gateway-relay.mjs";
-import { EXIT_PROMPT, SAFETY_ONLY, answerPassThread, findingClass, movedLine, recordLine, activityLine, checksWaitLine, latestRuns, answersComment, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
+import { CUT_OFF_BASIS, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, cutOffStop, findingClass, movedLine, recordLine, activityLine, checksWaitLine, latestRuns, answersComment, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
 import { REAP_NOW_MS, agentUser, atStop, exec, git, reapAgentNow, runnerCommand, trapStops } from "./proc.mjs";
 import { restSync } from "./rest-sync.mjs";
 import { OUTAGE, RATE_LIMIT_SPENT, givenUp, heldDuring, outageMet, outageOf, outageReason, serverDown, stopWaiting } from "./network.mjs";
@@ -106,7 +106,7 @@ import { artifactRunProblem, artifactStage, openSealed } from "./seal.mjs";
 import { COPILOT_RUNNER_SESSION_ROOT } from "./copilot-runner.mjs";
 import { codexRolloutFiles, plainThread } from "./codex-threads.mjs";
 import { ranModels, stageAccountName } from "./choice.mjs";
-import { cacheSummary, clampTotal, copilotSessionTotal, markUnknown, mergeUsage, noResetLimit, passLedger, passMillionths, refusalFields, runningTokens, transcriptTotal, unknownOf, usdByBilling, usdByPass, rerunRead, BILLING, addBilling, stageBilling, passKind, copilotRan } from "./usage.mjs";
+import { cacheSummary, clampTotal, copilotSessionTotal, cutOffStands, markUnknown, mergeUsage, noResetLimit, passLedger, passMillionths, refusalFields, runningTokens, transcriptTotal, unknownOf, usdByBilling, usdByPass, rerunRead, BILLING, addBilling, stageBilling, passKind, copilotRan } from "./usage.mjs";
 import { CANCELLED, ENDED_EARLY, cachedAnnotations, cachedJob, checkCancel, checkSources, checksNotStarted, failureSignature, mergeTriage, notStartedJobs, notStartedReason, redCancels, unplacedCancelReason, refusedRerunCause, refusedRerunText, triageMarker } from "./triage.mjs";
 import { GOALS } from "./drift.mjs";
 import { exactJudge, redNames, sameRed, signed } from "./fix-progress.mjs";
@@ -967,11 +967,13 @@ export const answerFreshAfter = (resumed, rec) => !!resumed && !rec.resumeRefuse
 export const crashed = (rec) => !rec.ok && !rec.timedOut && !rec.budgetExceeded && !rec.stopped && !rec.refusal && !rec.busy && (!!rec.signal || (rec.exitCode !== 0 && !rec.subtype && !rec.turns));
 
 /**
- * Whether its stage runs a dead pass (crashed) once more itself. Not one its harness reported cut off by its provider or
- * the network (`providerOutage`, usage.mjs): runHarness has run that pass again already (harness.mjs runCutOff), and its
- * record keeps the field only when the last of those runs was cut off too. It stays a death, with no further run.
+ * Whether its stage runs a dead pass (crashed) once more itself. Not one runHarness gave up on as cut off by its provider
+ * or the network after its reruns (usage.mjs cutOffStands): it stays a death, with no further run.
  */
-export const diedRetry = (rec) => crashed(rec) && !rec.providerOutage;
+export const diedRetry = (rec) => crashed(rec) && !cutOffStands(rec);
+
+/** The record of a stage's last harness pass among its `records`, the one an exit ask follows (harnessAsker `after`): no decision call, no pass that never ran. */
+export const lastPass = (records) => records.findLast((r) => r && !r.decision && !r.noRun) ?? null;
 
 /**
  * The card's line on the worker secrets in the worker's shell (lib/worker-secrets.mjs), by name; "" when there are none.
@@ -3928,11 +3930,15 @@ export function outageFirst(decision) {
  * One more harness call at a stage's exit (the exit record's ask, the plan ledger's re-ask, #858): `ask(prompt, label)`
  * runs it resumed in the stage's session where it can, else fresh, and answers `{text}`, or a short refusal code
  * (`{refused}`: "time" or "budget" when none is left, the known dollars only, a run of unknown cost adding none;
- * "provider" with its `refusal`). `usage`: the records of the calls it ran.
+ * "provider" with its `refusal`; "outage" with `cutOff`, that record, when the pass it would follow, `after` or its own
+ * last call, is one runHarness gave up on as cut off, usage.mjs cutOffStands, which nothing runs again). `usage`: the
+ * records of the calls it ran.
  */
-export function harnessAsker({ harness, model, effort = null, session, cwd, env, eventsFile, deadlineAt, maxUsd, spentUsd = 0 }) {
+export function harnessAsker({ harness, model, effort = null, session, cwd, env, eventsFile, deadlineAt, maxUsd, spentUsd = 0, after = null }) {
   const usage = [];
   const ask = async (prompt, label) => {
+    const last = usage.at(-1) ?? after;
+    if (cutOffStands(last)) return { refused: "outage", cutOff: last };
     if (remainingMs(deadlineAt) < EXIT_ASK_MIN_MS) return { refused: "time" };
     const left = maxUsd > 0 ? Math.max(0, maxUsd - spentUsd - sumSpend(usage).usd) : 0;
     if (maxUsd > 0 && left <= 0) return { refused: "budget" };
@@ -3975,12 +3981,13 @@ export const planFixChanged = (before, after) => (before && after && before.head
  * JSON. Neither reads the PR body or the plan comment. Returns {record, usage: [records], basis, checked};
  * `record` is {exit: "blocked", reason} when the harness left nothing and could not answer. With no record left while a
  * host this process gave up on still does not answer (network.mjs givenUp), nothing is asked: it throws that outage.
- * A question exit whose questions name no test of the Question rule (parseExitRecord `unfounded`) gets one more
+ * With none left after a pass runHarness gave up on as cut off (`after`, usage.mjs cutOffStands), nothing is asked
+ * either: the record is that cut-off's Block, basis logic.mjs CUT_OFF_BASIS. A question exit whose questions name no test of the Question rule (parseExitRecord `unfounded`) gets one more
  * call, questionCheckPrompt: the harness keeps what meets a test and records the rest as assumptions in pr.md and
  * plan.md. `checked` is true when that call ran, so the caller re-reads $PENDULUM_OUT and updates the PR body.
  */
-export async function exitRecord({ text, harness, model, effort = null, session, cwd, env, eventsFile, deadlineAt, maxUsd, spentUsd = 0 }) {
-  const { ask, usage } = harnessAsker({ harness, model, effort, session, cwd, env, eventsFile, deadlineAt, maxUsd, spentUsd });
+export async function exitRecord({ text, harness, model, effort = null, session, cwd, env, eventsFile, deadlineAt, maxUsd, spentUsd = 0, after = null }) {
+  const { ask, usage } = harnessAsker({ harness, model, effort, session, cwd, env, eventsFile, deadlineAt, maxUsd, spentUsd, after });
   let record = null;
   let basis = "exit file";
   if (typeof text === "string") record = parseExitRecord(text);
@@ -3996,6 +4003,11 @@ export async function exitRecord({ text, harness, model, effort = null, session,
   if (!record) log(`${missing}; asking the harness`);
   if (!record) {
     const asked = await ask(EXIT_PROMPT, "exit");
+    // The pass it follows was cut off after its reruns: not asked, and the record is that cut-off's (logic.mjs CUT_OFF_BASIS).
+    if (asked.refused === "outage") {
+      log("not asking the harness: the pass before the ask was cut off by its provider or the network after its reruns");
+      return { record: { exit: "blocked", reason: `no exit record, and none was asked: ${cutOffStop(asked.cutOff).reason}`, questions: [] }, usage, basis: CUT_OFF_BASIS };
+    }
     const refused = asked.refusal ? refusalReason(asked.refusal) : { time: "no exit record and no time left to ask", budget: "no exit record and no budget left to ask" }[asked.refused];
     if (refused) return { record: { exit: "blocked", reason: refused, questions: [] }, usage, basis: "none" };
     record = parseExitRecord(asked.text);
@@ -4007,7 +4019,7 @@ export async function exitRecord({ text, harness, model, effort = null, session,
   log(`question exit: ${record.unfounded.length} question(s) name no test of the Question rule; asking the harness to check them`);
   const checked = await ask(questionCheckPrompt(record), "question-check");
   if (checked.refused) {
-    log(`question check skipped (no ${checked.refused} left); the Question stands`);
+    log(`question check skipped (${checked.refused === "outage" ? "the pass before it was cut off by its provider or the network" : `no ${checked.refused} left`}); the Question stands`);
     return { record, usage, basis };
   }
   // Only a Question or a delivery answers the check (anything else leaves the Question as raised); a question that

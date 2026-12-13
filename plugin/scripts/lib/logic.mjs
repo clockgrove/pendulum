@@ -4,7 +4,7 @@
 import { parseToml } from "./toml.mjs";
 import { commandRefs as shellRefs, commandWords } from "./shell.mjs";
 import { parseYaml } from "./yaml.mjs";
-import { BILLING, BILLING_WORDS, UNKNOWN_WHY, addBilling, billingCode, billingRead, billingText, claudeRunningTotals, passBilling, passRead, rerunRead, refusalCause, refusalFields, unknownOf, unknownRuns, unknownText, usageLimited } from "./usage.mjs";
+import { BILLING, BILLING_WORDS, UNKNOWN_WHY, addBilling, billingCode, billingRead, billingText, claudeRunningTotals, cutOffStands, passBilling, passRead, rerunRead, refusalCause, refusalFields, unknownOf, unknownRuns, unknownText, usageLimited } from "./usage.mjs";
 import { missingSecretsOf } from "./worker-secrets.mjs";
 import { lineClock, logTime, whenText } from "./clock.mjs";
 import { timeRead } from "./stage-time.mjs";
@@ -1289,13 +1289,16 @@ export function deniedHostsFix(hosts, domains = [], route = "local") {
   return `${route === "runner" ? "The harness's sandbox" : "The local sandbox"} denied ${left.map(tick).join(", ")}. If the Objective needs ${them}, ${alone}add ${them} to ${setting}, then resume through Draft.`;
 }
 
+/** session.mjs exitRecord's `basis` for a record it filled in without asking, the pass it would follow being cut off. */
+export const CUT_OFF_BASIS = "cut off";
+
 /**
- * The Block of a failed pass whose harness reported its provider or the network cut it off (a record's `providerOutage`,
- * usage.mjs), which stands after the pass's reruns (harness.mjs runCutOff; `lostToOutage` counts the earlier runs it cut
- * off too): the provider's stop, cause `outage`, naming every run and the last one's error. Null for any other record.
+ * The Block of a pass runHarness gave up on as cut off by its provider or the network after its reruns (usage.mjs
+ * cutOffStands; `lostToOutage` counts the earlier runs it cut off too): the provider's stop, cause `outage`, naming every
+ * run and the last one's error. Null for any other record.
  */
-function cutOffStop(harness) {
-  if (!harness?.providerOutage) return null;
+export function cutOffStop(harness) {
+  if (!cutOffStands(harness)) return null;
   const runs = 1 + (Number.isInteger(harness.lostToOutage) ? harness.lostToOutage : 0);
   return { exit: "blocked", reason: `the harness was cut off by its provider or the network in ${runs === 1 ? "its run" : `each of the pass's ${runs} runs`}: ${harness.error || "no error reported"}`, cause: "outage" };
 }
@@ -1331,8 +1334,9 @@ export function exitValidation(validation) {
 /**
  * The worker's exit, from what the run left behind.
  *  harness:    {ok: boolean, error?: string, budgetExceeded?: boolean, timedOut?: boolean, died?: number, refusal?: object,
- *              providerOutage?: object and lostToOutage?: number (a pass cut off by its provider or the network: cutOffStop),
- *              deaths?: object[] (each dead pass's record, {error, providerOutage?, lostToOutage?}: two of them Block
+ *              cutOff?: object and lostToOutage?: number (a pass still cut off by its provider or the network after
+ *              its reruns: cutOffStop),
+ *              deaths?: object[] (each dead pass's record, {error, cutOff?, lostToOutage?}: two of them Block
  *              naming both, as an outage only when each was cut off),
  *              progressUnknown?: string (why the fix passes' progress was unknown, and the red: session.mjs validationLoop)}
  *  pr:        {exists, draft, body} | null
@@ -1349,7 +1353,9 @@ export function exitValidation(validation) {
  *  protectedHits: string[]
  *  record:     the harness's exit record {exit, reason, questions, deniedHosts?, missingSecrets?, unproven?} (parseExitRecord), or null
  *  recordBasis: where the record came from (session.mjs exitRecord `basis`); "none" when Pendulum filled it in because
- *              the harness left none and the ask could not run or got none, so it is not the worker's own reason
+ *              the harness left none and the ask could not run or got none, so it is not the worker's own reason;
+ *              CUT_OFF_BASIS when it was not asked because the pass it would follow was cut off (usage.mjs cutOffStands):
+ *              the record's reason is that cut-off's, and it Blocks as the provider's stop
  *  question:   boolean, when the caller has already decided whether a question is open
  *              (the review job: the PR's draft state after the answer pass, so a human's
  *              "mark ready" answers it)
@@ -1357,7 +1363,8 @@ export function exitValidation(validation) {
  *  pushRejected: why Pendulum's push was refused or rejected (outbox.mjs); any such push Blocks
  *  pushCause:  that Block's cause when not the work's (outbox.mjs errorCause: the fence check could not judge a file)
  *  unresolved: string, why what a send-back's conflict pass left is not the branch rebased onto its base (worker.mjs,
- *              outbox.mjs rebaseLeft): Blocked with it after the hard stops, as the work's
+ *              outbox.mjs rebaseLeft): Blocked with it after the hard stops, as the work's, or as the provider's stop
+ *              when `conflictPass` (the record of the last pass that worked on the conflict) was cut off (cutOffStop)
  *  lfsRefused: boolean, the refusal was Git LFS's (quota, storage, cap, pointers)
  *  lfsQuota:   boolean, that refusal was GitHub's Git LFS quota or storage (outbox.mjs errorKind "lfs-quota")
  *  lfsPlain:   string[], files .gitattributes routes to Git LFS but committed as plain blobs
@@ -1378,7 +1385,7 @@ export function exitValidation(validation) {
  * likewise `missingSecrets`, the variables its shell lacked (worker-secrets.mjs missingSecretsFix).
  * A worker's reason and question are shortened on a word boundary (clip).
  */
-export function decideExit({ harness, pr, commits = 0, validation, protectedHits = [], record = null, recordBasis = "", question, reviewUnaddressed = 0, pushRejected = "", pushCause = null, unresolved = "", lfsRefused = false, lfsQuota = false, lfsPlain = [], planNeeds = "", sessionCap = "", handoverRefused = "", handoverOnly = false, ciChecks = [], answered = [] }) {
+export function decideExit({ harness, pr, commits = 0, validation, protectedHits = [], record = null, recordBasis = "", question, reviewUnaddressed = 0, pushRejected = "", pushCause = null, unresolved = "", conflictPass = null, lfsRefused = false, lfsQuota = false, lfsPlain = [], planNeeds = "", sessionCap = "", handoverRefused = "", handoverOnly = false, ciChecks = [], answered = [] }) {
   // Git LFS first: the branch on GitHub lacks the work (a refused upload) or carries a binary LFS should hold.
   // GitHub's Git LFS quota or storage (the outbox's `lfs-quota` refusal) is a plan limit a person raises; any other LFS refusal is setup.
   if (lfsRefused) return { exit: "blocked", reason: pushRejected || "Git LFS refused the upload (quota or storage)", cause: lfsQuota ? "provider-quota" : "setup" };
@@ -1402,7 +1409,11 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
   const unknown = harness?.progressUnknown ? `; the fix passes went on with their progress unknown: ${harness.progressUnknown}` : "";
   if (harness?.timedOut) return { exit: "blocked", reason: `${sessionCap ? `time cap reached: ${sessionCap}` : "time cap reached"}${unknown}`, cause: "work" };
   if (harness?.budgetExceeded) return { exit: "blocked", reason: `dollar cap reached${unknown}`, cause: "max-usd" };
-  if (unresolved) return { exit: "blocked", reason: unresolved, cause: "work" };
+  if (unresolved) {
+    // The pass that worked on the conflict was cut off after its reruns: what it left is the provider's stop, not the work's.
+    const cut = cutOffStop(conflictPass);
+    return cut ? { ...cut, reason: `${unresolved}; ${cut.reason}` } : { exit: "blocked", reason: unresolved, cause: "work" };
+  }
   if (protectedHits.length) return { exit: "blocked", reason: protectedReason(protectedHits), cause: "work" };
   // The worker's hand-over could not go out (handover.mjs handoverProblem, outbox.mjs handover).
   if (handoverRefused) return { exit: "blocked", reason: handoverRefused, cause: "work" };
@@ -1418,11 +1429,12 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
     if (commits === 0 && handoverOnly && harness?.ok && record?.exit === "delivered") return { exit: "blocked", reason: "the whole change is a hand-over of files on protected paths, which Pendulum never pushes: a person applies it with `pendulum handover`, as Pendulum's hand-over comment on this issue says", cause: "setup", handoverOnly: true };
     if (commits === 0) {
       // A worker that stopped on purpose before any commit: its own Block or Question, with the reason it gave. A record
-      // Pendulum filled in because the ask could not run or got no record (recordBasis "none") is not the worker's.
-      const own = record && recordBasis !== "none";
+      // Pendulum filled in because the ask could not run or got no record (recordBasis "none" or CUT_OFF_BASIS) is not the worker's.
+      const own = record && recordBasis !== "none" && recordBasis !== CUT_OFF_BASIS;
       if (own && record.exit === "blocked" && record.reason) return workerBlocked(record, ciChecks, answered);
       if (own && record.exit === "question") return openQuestion(record);
       if (cutOff && !harness.ok) return { ...cutOff, reason: `worker ended without commits: ${cutOff.reason}` };
+      if (record?.exit === "blocked" && recordBasis === CUT_OFF_BASIS) return { exit: "blocked", reason: `worker ended without commits: ${record.reason}`, cause: "outage" };
       const why = harness?.error ? `worker ended without commits: ${harness.error}` : "worker ended without commits or a PR";
       return { exit: "blocked", reason: record?.exit === "blocked" && !own && record.reason ? `${why}; ${clip(record.reason)}` : why, cause: "pendulum" };
     }
@@ -1474,6 +1486,9 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
     const cause = validation.stalled && Object.hasOwn(BLOCK_CAUSES, validation.stalledCause ?? "") ? validation.stalledCause : refused;
     return { exit: "blocked", reason: `${validation.triageRefused ? `${red}; ${validation.triageRefused}` : red}${whole}`, cause };
   }
+  // No exit record because the pass it would be asked after was cut off (session.mjs exitRecord): the provider's stop,
+  // findings it left open included.
+  if (record?.exit === "blocked" && recordBasis === CUT_OFF_BASIS) return { exit: "blocked", reason: record.reason, cause: "outage" };
   const open = question !== undefined ? question : record?.exit === "question";
   // A Question the answer pass raised stands with findings still open: it carries them to a maintainer. Otherwise
   // `findingsOpen`: the review stage gives them another answer round within its bound before this Block stands.

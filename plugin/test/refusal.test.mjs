@@ -133,9 +133,9 @@ test("#1108: a Codex turn that failed while Codex was retrying its request is a 
   ].map((e) => JSON.stringify(e)).join("\n");
   const rec = failed("codex", gaveUp("stream disconnected before completion: Request blocked."));
   assert.deepEqual([rec.providerOutage?.type, rec.providerOutage?.status, rec.refusal, rec.busy], ["retries_exhausted", null, undefined, undefined]);
-  // runHarness runs such a pass again (outage.test.mjs: a cut-off pass); still cut off after that, it is a death its
-  // stage does not run a further time, where a death with no such report is run once more.
-  assert.deepEqual([crashed(rec), diedRetry(rec), answerFreshAfter("a-session", rec)], [true, false, false]);
+  // runHarness runs such a pass again, and gives it up still cut off after that (outage.test.mjs, #1114); a death with no
+  // such report is run once more by its stage.
+  assert.equal(crashed(rec), true);
   assert.deepEqual([diedRetry(failed("codex", "")), answerFreshAfter("a-session", failed("codex", ""))], [true, true]);
   // The same retries ending on the provider's own 400: its refusal, which no rerun passes.
   const refused = failed("codex", gaveUp(JSON.stringify({ type: "error", status: 400, error: { type: "invalid_request_error", code: null, message: "m" } })));

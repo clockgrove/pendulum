@@ -111,7 +111,7 @@ test("reviewer path, real, fake claude: a usage limit never runs the fallback mo
     assert.equal(rec.refusal?.code, "usage_limit_reached");
     const missed = reviewMissed({ ok: rec.ok, review: { parsed: false }, entries: ["a"] });
     assert.equal(missed, true);
-    assert.equal(reviewRerun({ missed, refusal: rec.refusal, retryTimeout: 10 * 60_000 }), false, "no rerun on claude-opus-5-5: the same subscription's limit");
+    assert.equal(reviewRerun({ missed, rec, retryTimeout: 10 * 60_000 }), false, "no rerun on claude-opus-5-5: the same subscription's limit");
     assert.equal(refusalCause(rec.refusal), "provider-quota");
     assert.match(refusalReason(rec.refusal), new RegExp(`resets at ${whenText(RESET)}`));
     // In a stage, past the bound: the stage ends on it before review.mjs could pick a fallback.
@@ -120,7 +120,7 @@ test("reviewer path, real, fake claude: a usage limit never runs the fallback mo
     assert.equal(calls().length, 2);
   });
   // A crash still reruns.
-  assert.equal(reviewRerun({ missed: true, refusal: undefined, retryTimeout: 10 * 60_000 }), true);
+  assert.equal(reviewRerun({ missed: true, rec: { ok: false, exitCode: 1 }, retryTimeout: 10 * 60_000 }), true);
 });
 
 test("usageLimitExit: locally the stage ends paused with the reset and writes nothing; elsewhere it Blocks with cause provider-quota naming the reset", async () => {

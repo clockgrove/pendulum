@@ -1315,8 +1315,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     return r?.code === 0;
   };
 
-  /** Refuse every later push with `reason` (fixed text): the caller found the branch must not go out as it stands. */
-  box.block = (reason) => refuse(reason);
+  /** Refuse every later push with `reason` (fixed text): the caller found the branch must not go out as it stands. `cause`: its Block's when not the work's (`errorCause`). */
+  box.block = (reason, { cause = null } = {}) => refuse(reason, { cause });
 
   /**
    * Rebase the Objective's branch onto the default branch in a worktree of the mirror, with Pendulum's identity and no
