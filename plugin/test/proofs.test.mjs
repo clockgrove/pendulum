@@ -4,7 +4,7 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { acceptanceEntries, decideExit, parseExitRecord, planDecidedMarker, planDecidedOf } from "../scripts/lib/logic.mjs";
+import { PENDULUM_PROTECTED, acceptanceEntries, decideExit, parseExitRecord, planDecidedMarker, planDecidedOf } from "../scripts/lib/logic.mjs";
 import { planExit, planExitAsked, planProofsIn } from "../scripts/lib/ledger.mjs";
 import { judgedAnswers, recordedAnswers } from "../scripts/lib/plan-answer.mjs";
 import { askKey, decidedEntries, lateQuestion, misnamed, planQuestion, proofFacts, reaskedUnprovable, unprovable } from "../scripts/lib/proofs.mjs";
@@ -45,8 +45,10 @@ test("#1136: a command is a plan-time Question only when the plan states no list
 
 test("#1145: a proof that runs only after the merge is a plan-time Question; a protected-path hand-over is none, as the diff is none", () => {
   assert.deepEqual(asked([{ entry: "1", by: "after-merge" }], LOCAL_ROUTE), [["1", "after-merge"]]);
+  // A route that protects the path the hand-over names: the proof stands whatever the protected list holds.
+  const GUARDED = { ...LOCAL_ROUTE, protectedList: PENDULUM_PROTECTED };
   const form = [{ entry: "1", by: "handover", paths: [".github/ISSUE_TEMPLATE/report.yml"] }];
-  assert.deepEqual([asked(form, LOCAL_ROUTE), sentBack(form, LOCAL_ROUTE), planQuestion(planProofsIn(plan(form)), ENTRIES, LOCAL_ROUTE)], [[], [], ""]);
+  assert.deepEqual([asked(form, GUARDED), sentBack(form, GUARDED), planQuestion(planProofsIn(plan(form)), ENTRIES, GUARDED)], [[], [], ""]);
 });
 
 test("a command Pendulum runs here, a required check or the diff proves an entry; a check that is not required, or a decision no answer recorded for that entry, goes back to the agent", () => {
