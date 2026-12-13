@@ -1731,10 +1731,12 @@ async function main() {
         Object.assign(decision, { exit: "blocked", reason: changed, cause: "work" });
       } else if (end?.fault && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", reason: end.fault, cause: end.fix ? "pendulum" : "work", ...(end.fix ? { fix: end.fix, next: "replan" } : {}) });
       else {
-        const late = lateQuestion(decision, lateUnproved, facts);
+        // A worker's own Block on variables its shell lacked keeps their fix in the Question: an answer sets none of them.
+        const secretsFix = decision.missingSecrets ? missingSecretsFix(decision.missingSecrets, inputs.workerSecrets, backend().name === "local" ? "local" : "runner") : null;
+        const late = lateQuestion(decision, lateUnproved, facts, secretsFix);
         if (late) {
           log("plan-time Question: the plan the re-ask fixed states an acceptance entry's proof no stage here can run");
-          for (const k of ["cause", "fix", "next", "deniedHosts", "unprovenEntries"]) delete decision[k];
+          for (const k of ["cause", "fix", "next", "deniedHosts", "missingSecrets", "unprovenEntries", "ownBlock"]) delete decision[k];
           Object.assign(decision, late);
           lateAsked = true;
         }

@@ -195,14 +195,17 @@ export const reaskedUnprovable = ({ reasked, end, plan, entries, facts }) => (re
  * reaskedUnprovable's), or null to keep it: the plan-time Question, asked on the issue. A Block stands, unless the
  * entries it holds on (its `unprovenEntries`: logic.mjs unprovenBlocked's hold, or the worker's own Block whose record
  * lists them, #1139) are all among `late`: those are the Question's. A question the harness asked itself is kept beside
- * it, the reasons joined as the plan-time path joins them.
+ * it, the reasons joined as the plan-time path joins them, and so is the worker's own Block's reason (`ownBlock`), with
+ * `ownFix`, the fix its setup cause needs (worker-secrets.mjs missingSecretsFix), which answering the Question leaves
+ * undone.
  */
-export function lateQuestion(decision, late, facts) {
+export function lateQuestion(decision, late, facts, ownFix = null) {
   if (!late?.length) return null;
   const keys = new Set(late.map((u) => entryKey(u.entry)));
   const held = decision.unprovenEntries ?? [];
   if (decision.exit === "blocked" && !(held.length && held.every((e) => keys.has(entryKey(e))))) return null;
-  return { exit: "question", reason: [decision.exit === "question" ? decision.reason : "", proofQuestion(late, facts)].filter(Boolean).join("; ") };
+  const own = decision.exit === "blocked" && decision.ownBlock;
+  return { exit: "question", reason: [decision.exit === "question" || own ? decision.reason : "", proofQuestion(late, facts), own ? ownFix : ""].filter(Boolean).join("; ") };
 }
 
 /** The plan-time Question for a plan (planProofsIn) against the issue's `entries` and `facts`, or "": every route asks it so. */
