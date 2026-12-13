@@ -460,7 +460,7 @@ test("restartOn with a stage in flight: the stage runs on, in its own process, o
   }
 });
 
-test("a serve whose process is gone leaves its stage running: the next serve here collects its end once, when it ends, under no lease of its own (#1125)", async (t) => {
+test("a serve whose process is gone leaves its stage running: the next serve here, once it ends, takes over its lease and goes on from its delivered exit, never running it again (#1125, #1142)", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "orphan-"));
   t.after(() => endStagesUnder(dir));
   const { plugin, before } = serveWithStage(dir);
@@ -489,18 +489,48 @@ test("a serve whose process is gone leaves its stage running: the next serve her
   const [, signal] = await once(p, "exit");
   assert.equal(signal, "SIGKILL");
   const dead = said.find((v) => v.before);
+  // The next serve: its lease taken once the stage has ended (here, with no repository, work() finds no PR to review).
+  const leases = [];
   const loop = Object.assign(Object.create(Local.prototype), { dev, children: new Set(), holder: holderId() });
+  loop.withLease = async (issue, action, fn) => (leases.push([issue, action, readFileSync(ran, "utf8")]), fn());
   const found = loop.leftHere(new Map());
-  assert.deepEqual(found.map((t) => [t.issue, t.rec.stage, t.rec.holder, t.collect]), [[8, "work", dead.holder, true]], "its stage, the dead loop's, to collect");
+  assert.deepEqual(found.map((t) => [t.issue, t.rec.stage, t.rec.holder, t.collect]), [[8, "work", dead.holder, false]], "its stage, the dead loop's, to take up");
   assert.equal(readFileSync(`${found[0].rec.stageTmp}.pid`, "utf8"), `${found[0].rec.pid}\n`, "its temp directory stays its host's, never swept while it runs");
-  const ending = loop.collectEnd(found[0]);
+  const ending = loop.takeUp(found[0]);
   writeFileSync(go, "");
   const end = await ending;
-  assert.deepEqual({ exit: end.exit, usd: end.usd, code: end.code, stage: end.stage }, { exit: "delivered", usd: 0.5, code: 0, stage: "work" });
-  assert.equal(await loop.collectEnd(found[0]), null, "a second collection finds it collected");
-  assert.deepEqual(loop.leftHere(new Map()), [], "nothing left to collect");
+  assert.deepEqual(leases, [[8, "work", "ran\n"]], "its lease taken once, after the stage ended");
+  assert.deepEqual({ exit: end.exit, usd: end.usd, code: end.code, stage: end.stage }, { exit: "delivered", usd: 0.5, code: 0, stage: "work" }, "its own exit, gone on from");
+  assert.equal(await loop.takeUp(found[0]), null, "a second take-up finds it taken");
+  assert.deepEqual(loop.leftHere(new Map()), [], "nothing left to take up");
   assert.equal(existsSync(found[0].rec.stageTmp), false, "its temp directory went with it");
-  assert.equal(readFileSync(ran, "utf8"), "ran\n", "the stage ran once");
+  assert.equal(readFileSync(ran, "utf8"), "ran\n", "the stage ran once: no new harness run");
+});
+
+test("a dead loop's stage that ended with no exit record is collected under no lease, its Objective left to resume as paused (#1142)", async (tc) => {
+  const dir = mkdtempSync(join(tmpdir(), "noexit-"));
+  tc.after(() => endStagesUnder(dir));
+  const dev = join(dir, "dev");
+  const usageDir = join(dev, ".pendulum", "8", "usage-work-1");
+  mkdirSync(usageDir, { recursive: true });
+  const script = join(dir, "stage.mjs");
+  writeFileSync(script, "process.exit(3);\n");
+  // The loop that started it: a process of this machine that is gone.
+  const gone = spawn(process.execPath, ["-e", "setInterval(() => {}, 1 << 30)"]);
+  const loopRec = processRecord(gone.pid);
+  gone.kill("SIGKILL");
+  await once(gone, "exit");
+  const card = { holder: holderId(machineIdentity(), gone.pid), loop: loopRec, issue: 8, stage: "work", pr: null, release: "v9.9.9", started: Date.now(), stageTmp: mkdtempSync(join(dir, "tmp-")), log: join(usageDir, "stage.log") };
+  const host = await launchStage({ script, env: { ...process.env }, usageDir, prefix: "[#8 work]", payload: { card } });
+  await host.gone;
+  const loop = Object.assign(Object.create(Local.prototype), { dev, children: new Set(), holder: holderId() });
+  const leases = [];
+  loop.withLease = async (...a) => (leases.push(a), { exit: "skipped" });
+  const [t] = loop.leftHere(new Map());
+  const end = await loop.takeUp(t);
+  assert.deepEqual({ exit: end.exit, code: end.code }, { exit: null, code: 3 });
+  assert.deepEqual(leases, [], "nothing to go on from: no lease taken");
+  assert.deepEqual(loop.leftHere(new Map()), []);
 });
 
 test("takeUp: a stage this loop cannot take up again (another holder's lease) is stopped, its end collected once as a stopped stage's; its host named it and owned its temp directory before it started (#1125)", async (tc) => {
