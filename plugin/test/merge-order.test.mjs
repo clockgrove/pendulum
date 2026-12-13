@@ -214,7 +214,7 @@ test("#1101: a person taking the PR out of the merge queue ends Pendulum's note 
   await asSelf(async () => {
     const merging = { id: 5, user: ME, body: `${overlapMarker(2, `merging-2-1767225600-12-${HEAD}`)}\nPendulum is merging it.` };
     const removals = [{ at: "2026-01-02T00:00:00Z", actor: "kirk", person: true, reason: "dequeued" }];
-    const r = await mergeOf({ queue: true }, { removals: [removals], epoch: null, commit: { commit: { committer: { date: "2026-01-01T00:00:00Z" } } }, "order-comments": [[merging]] });
+    const r = await mergeOf({ queue: true }, { removals: [removals], epoch: null, commit: { commit: { committer: { date: "2026-01-01T00:00:00Z" } } }, "order-comments": [[merging]], progress: null });
     assert.deepEqual([r.value, r.asked.at(-1).write, r.asked.at(-1).kind], ["held", "overlap", "cleared-2"]);
   });
 });

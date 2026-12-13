@@ -271,7 +271,7 @@ export function* followSteps({ issue, prNumber, pollMs = 60_000, inputs, now = D
         return false;
       }
       if (how === "held") {
-        log(`#${issue}: a person took PR #${prNumber} out of the merge queue; Pendulum leaves it to them`);
+        log(`#${issue}: ${report.reason ?? `PR #${prNumber} is held for a maintainer`}`);
         return false;
       }
       if (m.action === "start review") {

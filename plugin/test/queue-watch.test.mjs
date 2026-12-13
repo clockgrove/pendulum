@@ -83,7 +83,7 @@ test("hung queue check: a setup step normally ~1 min is left at 15 min and stall
 
   // The merge pass takes it out (CI restarts on the new queue commit) and puts it back once, naming the stuck step.
   const report = {};
-  const r = await mergeOf({ report }, { "in-queue": true, "queue-checks": [["Quality"]], "queue-timeout": 60, entry: { ...entry, stalled: true, hung }, dequeue: null, ...dropped([]) });
+  const r = await mergeOf({ report }, { "in-queue": true, "queue-checks": [["Quality"]], "queue-timeout": 60, entry: { ...entry, stalled: true, hung }, "removal-record": null, dequeue: null, ...dropped([]) });
   assert.equal(r.value, "queued");
   assert.deepEqual(writes(r, "dequeue").length, 1);
   assert.equal(writes(r, "requeue-notice")[0].tryNo, 2);
@@ -94,14 +94,14 @@ test("hung queue check: a setup step normally ~1 min is left at 15 min and stall
   const first = { at: ago(10 * MIN), reason: "STALLED", actor: SELF, person: false };
   const notice = { id: 9, user: { login: SELF }, body: writes(r, "requeue-notice")[0].body.replace(/"at":"[^"]+"/, `"at":"${first.at}"`), created_at: first.at };
   const waiting = {};
-  const w = await mergeOf({ report: waiting }, { "in-queue": true, "queue-checks": [["Quality"]], "queue-timeout": 60, entry: { ...entry, stalled: true, hung }, dequeue: null, ...dropped([first], { comments: [[notice]], slow: { cleared: false, pending: { at: first.at, by: ago(-30 * MIN) }, unread: false } }) });
+  const w = await mergeOf({ report: waiting }, { "in-queue": true, "queue-checks": [["Quality"]], "queue-timeout": 60, entry: { ...entry, stalled: true, hung }, "removal-record": null, dequeue: null, ...dropped([first], { comments: [[notice]], slow: { cleared: false, pending: { at: first.at, by: ago(-30 * MIN) }, unread: false } }) });
   assert.equal(w.value, "pending");
   assert.equal(waiting.watch, undefined, "out of the queue and unwatched: the run's end or the next tick brings the next pass");
   assert.equal(writes(w, "requeue-wait").length, 1, "this removal's record goes on the issue");
   assert.deepEqual(writes(w, "merge"), []);
   // The deadline passed with the jobs still running: they hung, and the Objective Blocks with the step named.
   const blocked = {};
-  const b = await mergeOf({ report: blocked }, { "in-queue": true, "queue-checks": [["Quality"]], "queue-timeout": 60, entry: { ...entry, stalled: true, hung }, dequeue: null, ...dropped([first], { comments: [[notice]] }) });
+  const b = await mergeOf({ report: blocked }, { "in-queue": true, "queue-checks": [["Quality"]], "queue-timeout": 60, entry: { ...entry, stalled: true, hung }, "removal-record": null, dequeue: null, ...dropped([first], { comments: [[notice]] }) });
   assert.equal(b.value, "dropped");
   assert.deepEqual(writes(b, "merge"), [], "no third enqueue");
   assert.match(mergeBlockReason("dropped", blocked), /`Quality` \/ `Run scripts\/ci\/setup\.sh` running 16 min, normally ~1 min.*re-enqueued the PR once/);
@@ -155,7 +155,7 @@ test("hung queue check: a hung removal whose step and job then finished green in
 
 test("hung queue check: Pendulum's removal has the PR watched before the enqueue, so an enqueue that then fails still brings the next pass (#2683 F3)", async () => {
   const report = {};
-  const r = await mergeOf({ report }, { "in-queue": true, "queue-checks": [["ci"]], "queue-timeout": 60, entry: { state: "AWAITING_CHECKS", head: "4".repeat(40), headAt: ago(52 * MIN), stalled: true }, dequeue: null, ...dropped([]), merge: new Error("HTTP 502"), "pr-settled": new Error("HTTP 502") });
+  const r = await mergeOf({ report }, { "in-queue": true, "queue-checks": [["ci"]], "queue-timeout": 60, entry: { state: "AWAITING_CHECKS", head: "4".repeat(40), headAt: ago(52 * MIN), stalled: true }, "removal-record": null, dequeue: null, ...dropped([]), merge: new Error("HTTP 502"), "pr-settled": new Error("HTTP 502") });
   assert.ok(r.error, "the enqueue failed");
   assert.equal(report.watch, true, "the caller has it watched, so its next pass comes without a cron");
   assert.equal(watchStep(null), "left", "the watch's first read sees it out and ticks");
