@@ -17,9 +17,10 @@
 // dispatcher's tick takes up checks the new head for all of them (baseChecks `check`: a base-check record on its PR names
 // the commands, and its stage runs them there first, baseCheckRun); the others read how each command ended there, and
 // wait on (baseChecks `adopt`: their record moves to that head) while every one of theirs fails with the exit it had, or
-// go on at once when one passes, times out, exits otherwise or could not be run.
+// go on at once when one passes, times out, exits otherwise or could not be run. A result that ends some wait ticks the
+// dispatcher there and then (baseCheckTick), so those go on in that tick, not at the cron backstop.
 import { project } from "./reconcile.mjs";
-import { addLabels, checkRuns, listComments, markReady, objectiveLabeledAt, rest, transientError, updatePrBranch } from "./github.mjs";
+import { addLabels, checkRuns, listComments, markReady, objectiveLabeledAt, rest, transientError, updatePrBranch, workflowFile } from "./github.mjs";
 import { log } from "./inputs.mjs";
 import { REVIEW_LABEL, isSelf, trustedAuthor, validationGroups } from "./logic.mjs";
 import { BASE_LOOKBACK } from "./reds.mjs";
@@ -102,26 +103,30 @@ const checkRun = (r) => ({ ok: r?.ok === true, code: Number.isInteger(r?.code) ?
 
 /**
  * The record of a check of the default branch's head for the Objectives waiting on a red of the local commands
- * (#1124), on the PR whose stage runs it: the branch, the head `sha` and the commands (`jobs`); once the stage has
+ * (#1124), on the PR whose stage runs it: the branch, the head `sha`, the commands (`jobs`) and, by command, the exits
+ * the waiting Objectives had on their commit (`codes`, null for one with none: baseChecks `check`); once the stage has
  * run them there, `runs` (by command, checkRun's) or `skipped` (why none ran); then a line for people.
  */
-export function baseCheckBody(issue, { branch, sha, jobs, runs = null, skipped = null }) {
-  const data = recordJson({ branch, sha, jobs: jobs.slice(0, JOBS_MAX), ...(runs ? { runs: Object.fromEntries([...runs].map(([c, r]) => [c, checkRun(r)])) } : {}), ...(skipped ? { skipped: String(skipped).slice(0, 300) } : {}) });
+export function baseCheckBody(issue, { branch, sha, jobs, codes = null, runs = null, skipped = null }) {
+  const data = recordJson({ branch, sha, jobs: jobs.slice(0, JOBS_MAX), ...(codes ? { codes: checkCodesOf(codes, jobs) } : {}), ...(runs ? { runs: Object.fromEntries([...runs].map(([c, r]) => [c, checkRun(r)])) } : {}), ...(skipped ? { skipped: String(skipped).slice(0, 300) } : {}) });
   const at = `\`${branch}\` (${String(sha).slice(0, 7)})`;
   const ended = (c, r) => `${c} ${r.ok ? "passes" : r.timedOut ? "timed out" : `exits ${r.code ?? "on a signal"}`}`;
   const said = runs ? `ran on ${at}: ${[...runs].map(([c, r]) => ended(c, r)).join(", ")}` : skipped ? `could not run ${jobs.join(", ")} on ${at}: ${skipped}` : `runs ${jobs.join(", ")} on ${at} first in this PR's stage`;
   return `${CHECK_MARK(issue)}${data} -->\nPendulum ${said}, for every Objective waiting on that red, which reads this rather than start a stage of its own.`;
 }
 
+/** A base check's waiting exits by command (baseCheckBody `codes`), for `jobs` alone: each a list of integers or null. */
+const checkCodesOf = (codes, jobs) => Object.fromEntries(jobs.filter((j) => codes && typeof codes === "object" && Array.isArray(codes[j])).map((j) => [j, [...new Set(codes[j].map((c) => (Number.isInteger(c) ? c : null)))]]));
+
 /**
  * The PR's newest base-check record (baseCheckBody), by Pendulum itself or someone who can push: {id, branch, sha,
- * jobs, runs (a Map by command, or null), skipped (or null), own}, or null.
+ * jobs, codes (or null), runs (a Map by command, or null), skipped (or null), own}, or null.
  */
 export function baseCheckRecord(comments, issue) {
   return newestRecord(comments, CHECK_MARK(issue), (d, jobs, c) => {
     const ran = d.runs && typeof d.runs === "object" ? jobs.filter((j) => Object.hasOwn(d.runs, j) && typeof d.runs[j]?.ok === "boolean").map((j) => [j, checkRun(d.runs[j])]) : null;
     const skipped = !ran && typeof d.skipped === "string" && d.skipped ? d.skipped : null;
-    return { id: c.id, branch: d.branch, sha: d.sha, jobs, runs: ran ? new Map(ran) : null, skipped, own: isSelf(c) };
+    return { id: c.id, branch: d.branch, sha: d.sha, jobs, codes: d.codes && typeof d.codes === "object" ? checkCodesOf(d.codes, jobs) : null, runs: ran ? new Map(ran) : null, skipped, own: isSelf(c) };
   });
 }
 
@@ -137,8 +142,9 @@ async function putBaseCheck({ repo, prNumber, existing, body, opts }) {
  * runs nothing else) run on the default branch's head through `baseRuns` (base-runs.mjs openBaseRuns: the stage's memo
  * and the machine's record, so a red of the stage's own read against that head later runs nothing there again; `env`,
  * `timeoutMs`, `onRun` as its `of` takes them), and the record is rewritten with how each ended there, or why none ran.
- * Returns what was written ({sha, runs} or {sha, skipped}), or null when nothing was owed or the write failed (logged:
- * the Objectives waiting on it then go on when this stage ends, each with a stage of its own). `put` is for tests.
+ * Returns what was written ({sha, runs, ends} or {sha, skipped, ends}; `ends`, whether it ends some wait: baseCheckEnds),
+ * or null when nothing was owed or the write failed (logged: the Objectives waiting on it then go on when this stage
+ * ends, each with a stage of its own). `put` is for tests.
  */
 export async function baseCheckRun({ repo, issue, pr, comments, baseRuns, commands, env, timeoutMs, onRun = null, token, put = putBaseCheck }) {
   const check = baseCheckRecord(comments, issue);
@@ -149,13 +155,55 @@ export async function baseCheckRun({ repo, issue, pr, comments, baseRuns, comman
   const sha = base?.sha ?? check.sha;
   const done = !jobs.length ? { skipped: `none of ${check.jobs.join(", ")} is a validation command of this stage` } : !base ? { skipped: "Pendulum's mirror names no commit of it" } : base.skipped ? { skipped: base.skipped } : { runs: new Map(jobs.filter((j) => base.runs.has(j)).map((j) => [j, checkRun(base.runs.get(j))])) };
   try {
-    await put({ repo, prNumber: pr.number, existing: check, body: baseCheckBody(issue, { branch: check.branch, sha, jobs: check.jobs, ...done }), opts: { token } });
+    await put({ repo, prNumber: pr.number, existing: check, body: baseCheckBody(issue, { branch: check.branch, sha, jobs: check.jobs, codes: check.codes, ...done }), opts: { token } });
   } catch (e) {
     log(`base check of ${check.branch}@${sha.slice(0, 7)}: its record could not be written on PR #${pr.number} (${String(e?.message || e).slice(0, 120)})`);
     return null;
   }
   log(`base check of ${check.branch}@${sha.slice(0, 7)} for the Objectives waiting on its red: ${done.runs ? [...done.runs].map(([c, r]) => `${c} ${r.ok ? "passes" : r.timedOut ? "timed out" : `exits ${r.code}`}`).join(", ") : `nothing ran (${done.skipped})`}`);
-  return { sha, ...done };
+  return { sha, ...done, ends: baseCheckEnds({ jobs: check.jobs, codes: check.codes, ...done }) };
+}
+
+/**
+ * Whether a base check's result ends the wait of some Objective waiting on that red, as the dispatcher's tick reads it
+ * (baseChecks `state`): it ran nothing (`skipped`), or a command of the record (`jobs`) did not run, passed, timed out,
+ * or exited otherwise than some waiting Objective's exit for it on its commit (`codes`, baseCheckBody's; a command
+ * with none, or a record with none, counts as another exit). False only when every one failed every waiting Objective
+ * the way it did: they wait on, and the tick that moves their wait to that head starts nothing.
+ */
+export function baseCheckEnds({ jobs, codes = null, runs = null, skipped = null }) {
+  if (skipped || !runs) return true;
+  return jobs.some((j) => {
+    const r = runs.get(j);
+    const had = codes?.[j];
+    return !r || r.ok || r.timedOut || !Array.isArray(had) || !had.length || had.some((c) => c === null || c !== r.code);
+  });
+}
+
+/**
+ * The dispatcher's tick after a base check whose result ends some wait (baseCheckEnds, #1124), so the Objectives it
+ * ends go on in that tick, not at the cron backstop. By the stage's route (`route`, cross-os.mjs crossOsRoute):
+ *  - actions: a dispatch of this run's workflow (github.mjs workflowFile) on the default branch (`branch`), with the job
+ *    token (`actionsToken`: the review job has Actions write);
+ *  - sandbox: an ask over the IPC channel (`send`) to stage.mjs, which sends `want: tick` on its `pendulum-stage`
+ *    channel; the launcher's gate answers it with its merge tick;
+ *  - local: nothing; serve's next tick reads the record.
+ * Returns how it ticked ("dispatched", "asked") or null; a tick that fails is logged, and the stage's end ticks.
+ */
+export async function baseCheckTick({ repo, branch, route, actionsToken = null, send = typeof process.send === "function" ? process.send.bind(process) : null }) {
+  try {
+    if (route === "sandbox" && send) {
+      send({ type: "pendulum-tick-ask" });
+      return "asked";
+    }
+    if (route === "actions" && actionsToken) {
+      await rest(`repos/${repo.full}/actions/workflows/${encodeURIComponent(workflowFile())}/dispatches`, { token: actionsToken, method: "POST", body: { ref: branch } });
+      return "dispatched";
+    }
+  } catch (e) {
+    log(`base check: the dispatcher could not be ticked (${String(e?.status || e?.message || e).slice(0, 120)}); the Objectives it ends go on when this stage ends`);
+  }
+  return null;
 }
 
 /**
@@ -173,8 +221,9 @@ export async function baseCheckRun({ repo, issue, pr, comments, baseRuns, comman
  *    `tip` (adoptBaseWait) and no stage starts;
  *  - {resume: "moved", tip, why}: a command of the wait passed on `tip`, timed out, exited otherwise, or the check
  *    could not run there: the review goes on (resumeBaseWait);
- *  - {resume: "moved", tip, check: {jobs}}: nothing says yet how `tip` runs them: this Objective's review goes on and
- *    its stage checks `tip` first, for the commands of every Objective waiting on that branch (`jobs`).
+ *  - {resume: "moved", tip, check: {jobs, codes}}: nothing says yet how `tip` runs them: this Objective's review goes on
+ *    and its stage checks `tip` first, for the commands of every Objective waiting on that branch (`jobs`; `codes`, by
+ *    command, the exits they had, null for one with none, so the stage knows which result ends a wait: baseCheckEnds).
  * Nothing here is a timer: each answer is read again on the dispatcher's next tick.
  */
 export function baseChecks() {
@@ -194,7 +243,7 @@ export function baseChecks() {
       const codes = wait.codes ?? {};
       const there = at(runs, key(wait.branch, wait.sha), () => new Map());
       for (const j of wait.jobs) if (Object.hasOwn(codes, j) && !there.has(j)) there.set(j, { ok: false, code: codes[j], timedOut: false });
-      if (!reviewing) at(waiting, wait.branch, () => new Map()).set(issue, wait.jobs);
+      if (!reviewing) at(waiting, wait.branch, () => new Map()).set(issue, wait);
     },
     started({ issue, branch, sha, jobs }) {
       go(key(branch, sha), issue, jobs);
@@ -214,8 +263,10 @@ export function baseChecks() {
       if (skips.has(k)) return { resume: "moved", tip, why: `the check of ${on} ran nothing (${skips.get(k)})` };
       const by = [...(going.get(k) ?? [])].find(([, jobs]) => wait.jobs.every((j) => jobs.includes(j)));
       if (by) return { waiting: true, why: `#${by[0]}'s stage checks ${names} on ${on} for every Objective waiting on that red` };
-      const jobs = [...new Set([...wait.jobs, ...[...(waiting.get(wait.branch)?.values() ?? [])].flat()])];
-      return { resume: "moved", tip, check: { jobs } };
+      const waits = [wait, ...(waiting.get(wait.branch)?.values() ?? [])];
+      const jobs = [...new Set(waits.flatMap((w) => w.jobs))];
+      const codes = Object.fromEntries(jobs.map((j) => [j, [...new Set(waits.filter((w) => w.jobs.includes(j)).map((w) => (Object.hasOwn(w.codes ?? {}, j) ? w.codes[j] : null)))]]));
+      return { resume: "moved", tip, check: { jobs, codes } };
     },
   };
 }
@@ -369,7 +420,7 @@ export async function resumeBaseWait({ repo, issue, pr, wait, state, opts, actio
     log(`PR #${pr.number}: ${wait.branch}'s head moved from ${wait.sha.slice(0, 7)} to ${state.tip.slice(0, 7)}; ${updated.ok ? `PR #${pr.number} updated with it` : `GitHub refused to update the PR's branch (${updated.status})`}`);
     if (updated.ok) await counted();
     if (state.check) {
-      const body = baseCheckBody(issue, { branch: wait.branch, sha: state.tip, jobs: state.check.jobs });
+      const body = baseCheckBody(issue, { branch: wait.branch, sha: state.tip, jobs: state.check.jobs, codes: state.check.codes });
       const why = await putBaseCheck({ repo, prNumber: pr.number, existing: check, body, opts }).then(
         () => null,
         (e) => `the check of ${wait.branch}@${state.tip.slice(0, 7)} could not be recorded on PR #${pr.number} (${String(e?.message || e).slice(0, 80)}); the next tick tries again`,

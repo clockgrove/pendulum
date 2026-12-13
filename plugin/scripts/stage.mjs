@@ -87,10 +87,21 @@ export function readHandOver(text, claim) {
 /**
  * The worker's asks for a cross-OS CI run (`child`'s IPC messages, cross-os.mjs crossOsAsk), each sent on to the
  * launcher with `dispatch(want, ask, more)` while the stage is not `stopping()`. A dispatch that fails is logged: the
- * worker asks again (cross-os.mjs launcherRelay).
+ * worker asks again (cross-os.mjs launcherRelay). An ask for a dispatcher tick (base-wait.mjs baseCheckTick) goes on
+ * as `want: tick`; one that fails is logged, and the stage's end ticks.
  */
 export function forwardAsks(child, { dispatch, stopping = () => false }) {
   child.on("message", (m) => {
+    if (m?.type === "pendulum-tick-ask") {
+      if (stopping()) return;
+      Promise.resolve()
+        .then(() => dispatch("tick"))
+        .then(
+          () => log("a dispatcher tick asked of the launcher"),
+          (e) => log(`tick ask not sent (${String(e?.message || e).slice(0, 120)}); the stage's end ticks`),
+        );
+      return;
+    }
     const ask = crossOsAsk(m);
     if (!ask || stopping()) return;
     const { ask: at, ...more } = ask;

@@ -133,7 +133,7 @@ import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { claimExit, commitExit, confirmRunning, holdIfStopped, draftActivationHold, labelTrust, objectiveReader, parked, reopenExit, stopCause, stopText, watchObjective, stageStopSignal, stageStopped } from "./lib/stop.mjs";
 import { timelineOf } from "./lib/relaunch.mjs";
 import { CODE_SCANNING, answeredReviewers, clearWait, exitUnaddressed, thirdPartyStep, waitEnd } from "./lib/third-party-review.mjs";
-import { baseCheckRun, baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
+import { baseCheckRun, baseCheckTick, baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
 import { BASE_PROBE_MS } from "./lib/reds.mjs";
 import { openBaseRuns } from "./lib/base-runs.mjs";
 import { stageSpendLine, usdText } from "./lib/logic.mjs";
@@ -143,7 +143,7 @@ import { openEditCheck } from "./lib/edit-check.mjs";
 import { faultsMarker, openSandboxCheck, stageFaultKinds, stageFaults, stageReds, stageStreams } from "./lib/faults.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
 import { GATEWAY } from "./lib/adapters/decider.mjs";
-import { crossOsChecks } from "./lib/cross-os.mjs";
+import { crossOsChecks, crossOsRoute } from "./lib/cross-os.mjs";
 import { CHECK_ATTR, openPathChecks, pathChecks } from "./lib/path-checks.mjs";
 import { pathChecksOnPr } from "./lib/handoff.mjs";
 
@@ -2223,8 +2223,9 @@ async function main() {
   const answerBeside = alreadyReviewed && !foundationDue && (newDecisions.length > 0 || afterPush.length > 0);
   // A check of the default branch's head the dispatcher gave this PR's stage for every Objective waiting on a red of the
   // commands there (#1124, base-wait.mjs baseCheckRun): run first, bounded as a red's run there is, so they read it while
-  // this stage goes on; this stage's own red reads the same run later.
-  await baseCheckRun({
+  // this stage goes on; this stage's own red reads the same run later. A result that ends some wait ticks the
+  // dispatcher now (baseCheckTick), so those Objectives go on in that tick, not when this stage ends.
+  const baseChecked = await baseCheckRun({
     repo,
     issue,
     pr,
@@ -2236,6 +2237,10 @@ async function main() {
     onRun: (missing, sha) => progress(`base check: running ${missing.join(", ")} on ${defaultBranch}@${sha.slice(0, 7)} for every Objective waiting on its red`, { step: "setup" }),
     token: token.token,
   });
+  if (baseChecked?.ends) {
+    const ticked = await baseCheckTick({ repo, branch: defaultBranch, route: crossOsRoute(), actionsToken: inputs.githubToken || null });
+    if (ticked) log(`base check: ${ticked === "asked" ? "the launcher asked to tick" : "dispatcher ticked"} for the Objectives its result ends`);
+  }
   if (!marks.validated) {
     await installed();
     log(`head ${pr.head.sha.slice(0, 7)} has no validation marker${marks.handedOff ? " (handed off with its required checks running)" : ""}; running Pendulum's validation ${inputs.ciChecks.length && (!alreadyReviewed || answerBeside) ? `beside the ${answerBeside ? "answer pass" : "review"}` : "before the review"}`);
