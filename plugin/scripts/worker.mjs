@@ -47,6 +47,8 @@ import { primePendulumApp } from "./lib/app-id.mjs";
 import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { donePrs, exitFromOut, sanitize, handoverCarrier, handoverChecker, heldRefusal, handoverOnIssue, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger } from "./lib/handoff.mjs";
 import { PLAN_FILE, claimOf, leftAfter, parsePlan, planExit, planProofsIn } from "./lib/ledger.mjs";
+import { followUpsOpen } from "./lib/follow-ups.mjs";
+import { declineFollowUps } from "./lib/finding-check.mjs";
 import { askKey, decidedEntries, lateQuestion, proofFacts, proofQuestion, reaskedUnprovable, unprovable } from "./lib/proofs.mjs";
 import { plannedHandovers } from "./lib/handover.mjs";
 import { openTriage, triageKey, triageGoal } from "./lib/triage.mjs";
@@ -1719,10 +1721,10 @@ async function main() {
   if (pr && !(rebaseMode && !rebaseConflict) && !planNeeds) {
     const read = await exitStep(decision, PLAN_LEDGER_FAILED, async () => {
       const comments = await listComments(repo, issue, token);
-      return { exits: exitsOf(comments, issue).records ?? [], ledger: planOf(comments, issue)?.ledger ?? null };
+      return { exits: exitsOf(comments, issue).records ?? [], ledger: planOf(comments, issue)?.ledger ?? null, followUps: followUpsOpen(comments, issue) };
     });
     if (read) {
-      const { exits, ledger } = read;
+      const { exits, ledger, followUps } = read;
       const entries = acceptanceEntries(issueData.body);
       const claimed = (asked.record ?? exitFromOut(io.files()))?.delivers;
       let reasked = false;
@@ -1730,7 +1732,7 @@ async function main() {
       const check = async () => {
         const planText = io.files()[PLAN_FILE] ?? null;
         const claim = reasked ? (claimWith(exitFromOut(io.files())?.delivers) ?? claimed) : claimed;
-        return planExit({ ledger, planText, entries, claim, exit: decision.exit, parts: mergedPartsOf(exits).length, claims: !rebaseMode, pr: pr.number, issue, merged: await donePrs(repo, planText, token), followed: mergedPartsOf(exits), facts: rebaseMode ? null : facts, held: decision.unprovenEntries });
+        return planExit({ ledger, planText, entries, claim, exit: decision.exit, parts: mergedPartsOf(exits).length, claims: !rebaseMode, pr: pr.number, issue, merged: await donePrs(repo, planText, token), followed: mergedPartsOf(exits), facts: rebaseMode ? null : facts, held: decision.unprovenEntries, followUps });
       };
       const asker = refusal ? null : harnessAsker({ harness: inputs.harness, model: inputs.model, effort: inputs.effort, session, cwd: checkout, env: harnessEnv, eventsFile, deadlineAt, maxUsd: passCap(), spentUsd: sumSpend(records).usd, after: lastPass(records) });
       const reask = async (prompt) => {
@@ -1795,6 +1797,8 @@ async function main() {
     delivers = ended.delivers;
     const claim = delivers ?? claimOf(ended.exits, pr.number);
     const closes = closesWith(ended.ledger, ended.exits, pr.number, claim);
+    // The review follow-ups the plan declined, with its reasons, on the Objective's follow-ups list (#1190).
+    if (ended.declines?.length) await exitStep(decision, PLAN_LEDGER_FAILED, () => declineFollowUps(repo, { issue, prNumber: pr.number, declines: ended.declines }, token));
     const refoot = async () => {
       pr = await publishPr(repo, { branch, base: defaultBranch, issue, prText: null, splitPart: !closes, pr }, token);
       log(closes ? `plan: PR #${pr.number} delivers the rest of the plan (${claim.join(", ")})` : `plan: PR #${pr.number} claims ${claim.join(", ") || "nothing"}; ${ended.ledger ? `item(s) ${leftAfter(ended.ledger, claim).join(", ")} left for a later part` : "no ledger"}`);
