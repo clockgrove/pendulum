@@ -1149,11 +1149,11 @@ async function main() {
   const replied = repliedRepos(askedAt, decisions, { off: planCheck.off });
   const needsOf = (plan, seen = answered) => (rebaseMode ? {} : planNeedsOf(plan, { source: repo, label: inputs.objectiveLabel, answered: seen, off: planCheck.off }));
   // The other plan-time Question (lib/proofs.mjs, #1107): an acceptance entry whose proof, as plan.json states it, no
-  // stage of this repository can run (only after the merge, by hand-over, a command Pendulum does not run here, a check
-  // that is not required, a decision no maintainer made), unless a maintainer decision answered it. A rebase send-back
-  // changes no plan.
+  // stage of this repository can run (only after the merge, or a command the plan states nothing here runs; a hand-over
+  // proves its entry as the diff does, #1145), unless a maintainer decision answered it. A rebase send-back changes no
+  // plan.
   const decided = decidedEntries(answered, proofEntries);
-  const facts = proofFacts({ validation: inputs.validation, ciChecks: inputs.ciChecks, withChecks: backend().gate.commandsWithChecks, protectedList, decided, off: planCheck.off });
+  const facts = proofFacts({ validation: inputs.validation, ciChecks: inputs.ciChecks, withChecks: backend().gate.commandsWithChecks, decided, off: planCheck.off });
   const unprovedOf = (planJson) => (rebaseMode || typeof planJson !== "string" ? [] : unprovable(planProofsIn(planJson), proofEntries, facts));
   const proofsOf = (planJson) => proofQuestion(unprovedOf(planJson), facts);
   const prompt = buildPrompt({

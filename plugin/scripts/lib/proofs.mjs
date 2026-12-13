@@ -1,17 +1,19 @@
 // Where each acceptance entry is proved (#1107). The plan stage states it in plan.json's `proofs`, once per entry, as
 // structure (ledger.mjs parsePlan reads the shape; revise keeps it on the plan ledger): a command Pendulum runs on the
 // pushed head, a required check, the PR's diff, a maintainer decision that places the proof elsewhere, a run only
-// after the merge, a change on a protected path, or a command no stage here runs. A proof names only what this stage
-// runs, as the task card lists it (#1136): a `command` one of its validation commands, a `check` one of its required
-// checks, a `decision` one a maintainer made about that entry. One that names anything else is the plan's own wording,
-// put back to the agent with these facts at its exit (misnamed, ledger.mjs planExit), never a Question. Only an entry
-// no stage here can prove whatever the plan says (after the merge, a hand-over of a protected path, or a command the
-// plan states no listed command or check runs) is a Question on the issue at the plan, before any code, never a Block
-// after the work (logic.mjs unprovenBlocked stays the backstop at delivery). Its answer is judged by the
+// after the merge, the hand-over of a change on a protected path, or a command no stage here runs. A proof names only
+// what this stage runs, as the task card lists it (#1136): a `command` one of its validation commands, a `check` one of
+// its required checks, a `decision` one a maintainer made about that entry. One that names anything else is the plan's
+// own wording, put back to the agent with these facts at its exit (misnamed, ledger.mjs planExit), never a Question. A
+// hand-over proves its entry as the diff proves a document (#1145): its patch is validated, posted and read by the
+// reviewer, and owed until applied (#1118). Only an entry no stage here can prove whatever the plan says (after the
+// merge, or a command the plan states no listed command or check runs; a proof that needs a handed-over change to run,
+// a workflow's job, is one of these) is a Question on the issue at the plan, before any code, never a Block after the
+// work (logic.mjs unprovenBlocked stays the backstop at delivery). Its answer is judged by the
 // plan-answer check (plan-answer.mjs), as a repository's is. Whether a stated proof is faithful to the entry's words is
 // the reviewer's to judge; nothing here reads them. Pure: no read, no write.
 import { createHash } from "node:crypto";
-import { clip, commandText, entryKey, entryLabel, protectedTouched } from "./logic.mjs";
+import { clip, commandText, entryKey, entryLabel } from "./logic.mjs";
 import { noDecider } from "./one-repo.mjs";
 
 /** How many unprovable entries a Question names before "and N more", each clipped to NAMED_CLIP, so it fits a notice (applyExit's 2000 characters). */
@@ -39,7 +41,8 @@ export const entryQuestion = (entry) => `no stage here can prove acceptance entr
  *  - decision: `decision`, the key of the maintainer decision the task card names for the entry, which answered
  *    Pendulum's Question about it;
  *  - after-merge: its proof runs only after the merge (a run on the default branch, a deploy);
- *  - handover: its proof needs a change on `paths`, which Pendulum hands over rather than pushes;
+ *  - handover: `paths`, the protected paths whose change Pendulum hands over rather than pushes, shows it: the hand-over's
+ *    patch, as the diff shows a document;
  *  - unrun: `command` proves it, and the plan states that no command or check the task card lists runs it.
  */
 export const PROOF_BY = Object.freeze(["command", "check", "diff", "decision", "after-merge", "handover", "unrun"]);
@@ -48,19 +51,19 @@ export const PROOF_BY = Object.freeze(["command", "check", "diff", "decision", "
  * What a stage of this repository runs to prove an entry, from its settings: `commands`, the validation commands
  * Pendulum itself runs on the pushed head (`validation`, the route's list, `serial:` marks off), none where the required
  * checks are the validation (`ciChecks` set on a backend whose gate runs no command beside them, `withChecks` false:
- * backend.mjs gate); `checks`, the required checks; `protectedList`, the protected paths; `decided`, the entries whose
+ * backend.mjs gate); `checks`, the required checks; `decided`, the entries whose
  * plan-time Question a maintainer decision answered (`[{entry, decision}]`, plan-answer.mjs judgedAnswers, as
  * decidedEntries reads it); `off`, why no decision model can judge a reply (openPlanAnswerCheck's), or null. On the
  * local route the validation commands are those its sandbox runs (PENDULUM_LOCAL_VALIDATION), and serve starts no work
  * stage while the sandbox probe of the current settings has found a gap in them (probe.mjs probeHold), so a command
  * listed here is one the sandbox runs.
  */
-export function proofFacts({ validation = [], ciChecks = [], withChecks = false, protectedList = [], decided = [], off = null } = {}) {
+export function proofFacts({ validation = [], ciChecks = [], withChecks = false, decided = [], off = null } = {}) {
   // As plan.json's text is read (ledger.mjs parsePlan): white space collapsed.
   const plain = (c) => String(c).replace(/\s+/g, " ").trim();
   const checks = (ciChecks || []).map(plain).filter(Boolean);
   const commands = checks.length && !withChecks ? [] : (validation || []).map((c) => plain(commandText(c))).filter(Boolean);
-  return { commands, checks, protectedList: protectedList || [], decided: decided || [], off };
+  return { commands, checks, decided: decided || [], off };
 }
 
 /** Whether a maintainer decision answered where `proof`'s entry is proved (`facts.decided`): it is proved there, whatever `by` the plan wrote. */
@@ -83,20 +86,16 @@ export function misnamedWhy(proof, facts) {
 }
 
 /**
- * Why no stage with `facts` (proofFacts) can prove an entry by `proof`, whatever its plan says, or null: `{why, paths?}`,
- * `why` the proof's `by`. A run only after the merge, a hand-over of a protected path, and a command the plan states no
- * listed command or check runs (`unrun`). A hand-over naming no protected path is no hand-over (the PR carries those
- * files), so it stops nothing; a proof misnamedWhy puts back to the agent is no Question; an entry a maintainer decision
- * answered (`decided`) is proved where that decision says.
+ * Why no stage with `facts` (proofFacts) can prove an entry by `proof`, whatever its plan says, or null: `{why}`, the
+ * proof's `by`. A run only after the merge, and a command the plan states no listed command or check runs (`unrun`).
+ * A hand-over stops nothing (#1145): the work runs and its patch, validated with the change applied, posted and read by
+ * the reviewer, proves the entry as the diff does; a proof that needs the handed-over change to run is stated as one of
+ * the two. A proof misnamedWhy puts back to the agent is no Question; an entry a maintainer decision answered
+ * (`decided`) is proved where that decision says.
  */
 export function unprovableWhy(proof, facts) {
   if (decidedOf(proof, facts) || misnamedWhy(proof, facts)) return null;
-  if (proof.by === "after-merge" || proof.by === "unrun") return { why: proof.by };
-  if (proof.by === "handover") {
-    const paths = protectedTouched(proof.paths || [], facts.protectedList);
-    return paths.length ? { why: "handover", paths } : null;
-  }
-  return null;
+  return proof.by === "after-merge" || proof.by === "unrun" ? { why: proof.by } : null;
 }
 
 /**
@@ -116,7 +115,7 @@ function stated(plan, entries) {
 
 /**
  * The entries this stage proves (stated) whose proof no stage here can run whatever the plan says (unprovableWhy):
- * `[{entry, text, proof, why, paths?}]`, the plan-time Question's.
+ * `[{entry, text, proof, why}]`, the plan-time Question's.
  */
 export const unprovable = (plan, entries, facts) =>
   stated(plan, entries).flatMap(({ entry, proof }) => {
@@ -132,7 +131,6 @@ export const misnamed = (plan, entries, facts) =>
   });
 
 const tick = (x) => `\`${clip(String(x).replace(/`/g, "'"), NAMED_CLIP)}\``;
-const ticks = (xs) => xs.map(tick).join(", ");
 
 /** Each of `xs` in backticks, whole: the task card and the agent name them exactly so. */
 const whole = (xs) => xs.map((x) => `\`${x}\``).join(", ");
@@ -173,7 +171,6 @@ export function proofQuestion(list, facts) {
   const why = {
     unrun: (u) => `its proof is the command ${tick(u.proof.command)}, which its plan states neither Pendulum nor a required check runs here`,
     "after-merge": () => "its proof runs only after the merge",
-    handover: (u) => `its proof needs a change on ${ticks(u.paths)}, which Pendulum hands over and never pushes`,
   };
   const one = (u) => `${u.entry} ("${clip(u.text, NAMED_CLIP)}"): ${why[u.why](u)}`;
   const more = list.length > NAMED ? `; and ${list.length - NAMED} more` : "";
