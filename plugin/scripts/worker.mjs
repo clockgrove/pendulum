@@ -17,7 +17,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dropOwned, privateTmp, writeOwn } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
-import { PLUGIN_ROOT, branchIdentity, installChoice, installCommand, installDeps, installPlugin, installTools, runnerFileEnv, openRegeneration, regenerationPaths, runSetup } from "./lib/checkout.mjs";
+import { PLUGIN_ROOT, branchIdentity, installChoice, installCommand, installDeps, installPlugin, installTools, openScratchMedia, runnerFileEnv, openRegeneration, regenerationPaths, runSetup, worktreeTree } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits } from "./lib/harness.mjs";
 import { ReadCache, keepStageReads, mirrorComments, addLabels, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, prComment, primeWriters, markReady, removeLabel, repoOf, rest } from "./lib/github.mjs";
 import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
@@ -45,7 +45,7 @@ import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/
 import { beginStage, endLease, keepLease } from "./lib/act.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
 import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
-import { donePrs, exitFromOut, sanitize, handoverChecker, handoverOnIssue, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger } from "./lib/handoff.mjs";
+import { donePrs, exitFromOut, sanitize, handoverChecker, heldRefusal, handoverOnIssue, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger } from "./lib/handoff.mjs";
 import { PLAN_FILE, claimOf, leftAfter, parsePlan, planExit, planProofsIn } from "./lib/ledger.mjs";
 import { askKey, decidedEntries, lateQuestion, proofFacts, proofQuestion, reaskedUnprovable, unprovable } from "./lib/proofs.mjs";
 import { plannedHandovers } from "./lib/handover.mjs";
@@ -1051,6 +1051,10 @@ async function main() {
   // Which install runs is read from Pendulum's own checkout when the agent has a clone of its own.
   const installTree = access.agent ? pendulumTree : checkout;
   const install = installCommand(installTree, inputs.install);
+  // What a scratch tree of the checkout gets (checkout.mjs scratchRun: a hand-over's validation, a run on the default
+  // branch's head): the stage's install and, in local mode, one verified copy of the Git LFS objects it needs, in the
+  // stage's private temp directory, which srt opens to no write (on a runner the agent uid could not read it there).
+  const scratch = { install, tools: installTools(installTree, inputs.install), media: backend().name === "local" ? openScratchMedia(join(tmp.pendulum, "scratch-media")) : null };
   // A continued stage's install that failed on its kept checkout: the pass is told, and finishes it (continue.mjs installEnd).
   let installNote = "";
   if (install) {
@@ -1510,9 +1514,10 @@ async function main() {
   // it says Refs, which closes nothing; the exit reads them again, and its footer is the one that stands.
   const priorComments = await listComments(repo, issue, token).catch(() => null);
   const splitNow = () => !priorComments || !closesWith(ledgerOf(priorComments, issue), exitsOf(priorComments, issue).records ?? [], (pr || found)?.number, claimWith(exitFromOut(io.files())?.delivers) ?? null);
-  // The worker's hand-over (handoff.mjs handoverChecker): one that cannot go out Blocks the stage.
-  const handover = handoverChecker(io.handover, outbox, io.handoverKept);
-  const handoverNow = handover.now;
+  // The worker's hand-over (handoff.mjs handoverChecker): one that cannot go out Blocks the stage. A new one goes out
+  // only once validated with its change applied (#1105): every publish holds back one not yet validated.
+  const handover = handoverChecker(io.handover, outbox, io.handoverKept, io.handoverBuilt);
+  const handoverNow = () => handover.now({ hold: true });
   // A PR GitHub would read as closing anything but this Objective's issue Blocks the stage (handoff.mjs closingChecked).
   let publishRefused = "";
   const publish = async (current) =>
@@ -1580,22 +1585,41 @@ async function main() {
       progressCheck: openProgressCheck({ inputs, stage: decisionStage }),
       // A red of the commands read against the default branch's head before any fix pass (#1103, lib/base-runs.mjs): one
       // that head shares is the default branch's, and its wait is recorded on the PR, so only with a PR.
-      baseRuns: pr ? openBaseRuns({ checkout, branch: defaultBranch, head: () => outbox.base, routed: (sha) => outbox.routed(sha), install, tools: installTools(installTree, inputs.install), file: process.env.PENDULUM_LOCAL_BASE_RUNS || null }) : null,
+      baseRuns: pr ? openBaseRuns({ checkout, branch: defaultBranch, head: () => outbox.base, install, tools: scratch.tools, media: scratch.media, store: (sha, o) => outbox.lfsStore?.(sha, o), file: process.env.PENDULUM_LOCAL_BASE_RUNS || null }) : null,
       // A work pass that ended well hands its pushed head to the review stage without waiting for the required checks:
       // the review waits for them beside its reviewer, and its answer pass fixes a red with the review's comments. A
       // send-back's rebase waits here as before (a reviewed head merges on it), as does a pass whose harness erred
       // (green checks are what outweigh its error).
       handOff: !!rec.ok && !rebaseMode && !!pr,
+      // The hand-over, validated with its change applied (#1105): a red of its own goes to a fix pass like any other.
+      handoverLeg: handover, scratch,
     }, { cross, paths });
     records.push(...validation.usage);
     passes += validation.passes;
     if (validation.died) death(validation.harness);
+    // A hand-over validated here goes out now with its record, fix passes or not.
+    const handoverNews = await handover.news();
     if (validation.usage.length) {
       await outbox.push();
       ({ pr, delta } = await observe(repo, outbox, { branch, prNumber: pr?.number }, token));
-      // A refused push leaves GitHub without that pass's work: its pr.md does not describe the branch.
-      if ((pr || delta.count > 0) && !outbox.failed) pr = await publish(pr);
     }
+    // A refused push leaves GitHub without that pass's work: its pr.md does not describe the branch.
+    if ((validation.usage.length || handoverNews) && (pr || delta.count > 0) && !outbox.failed) pr = await publish(pr);
+  }
+  // Nothing pushed but a hand-over: validated with its change applied on the checkout as it is (#1105), before it goes
+  // on the issue; a red of its own goes to a fix pass, and one still red Blocks with it.
+  let handoverRed = "";
+  if (!pr && !delta.count && !planNeeds && rec.ok && !rec.timedOut && !rec.budgetExceeded && !rec.refusal && (await io.handoverBuilt().catch(() => null))) {
+    // The checkout's HEAD and tracked files (committed or not): a fix pass may change neither, since nothing else goes out.
+    const headOf = async () => `${(await outbox.agentGit(["rev-parse", "--verify", "HEAD^{commit}"]).catch(() => null))?.stdout?.trim() ?? ""} ${await worktreeTree(checkout, harnessEnv, { tracked: true })}`;
+    const before = await headOf();
+    const v = await validationLoop({ usageDir, onPhase: progress, progress, outbox, checkout, commands: inputs.validationRun, checks: null, harness: inputs.harness, effort: inputs.effort, model: inputs.model, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard: prompt, env: harnessEnv, deadlineAt, eventsFile, io, drift, progressCheck: openProgressCheck({ inputs, stage: decisionStage }), label: "hand-over validation", handoverLeg: handover, scratch, handoverOnly: true });
+    records.push(...v.usage);
+    passes += v.passes;
+    if (v.died) death(v.harness);
+    if (!v.green) handoverRed = `the hand-over fails the repository's validation with its change applied${v.command ? ` (${v.command})` : ""}${v.stalled ? `: ${v.stalled}` : v.stuck ? `: ${v.stuck.reason}` : ""}`;
+    // The whole change is the hand-over: a fix pass that committed to the branch made it something else, unvalidated.
+    else if (v.usage.length && (await headOf()) !== before) handoverRed = "a fix pass of the hand-over's validation changed the branch's files, though the whole change is the hand-over; nothing was pushed";
   }
 
   // 8. The exit. The harness's own verdict is its exit record (JSON it wrote, or answered with);
@@ -1640,7 +1664,7 @@ async function main() {
     sessionCap: sessionCapNote(process.env.PENDULUM_STAGE_SESSION_CAP),
     ciChecks: inputs.ciChecks,
     answered: decided.map((d) => d.entry),
-    handoverRefused: handover.refused(),
+    handoverRefused: handover.refused() || handoverRed || heldRefusal(handover, { validated: !!validation?.green }),
     handoverOnly: !pr && !delta.count && !!handoverLeft,
   });
   if (publishRefused && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", reason: publishRefused, cause: "work" });

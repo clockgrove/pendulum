@@ -2145,7 +2145,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
             case "stop-pr":
               return applyStop(repo, number, { pr: s.pr, closed: true, project }, opts);
             case "card":
-              return postFinishCard(repo, closed, opts, { label: inputs.objectiveLabel, prBody: !backend().trigger.asPerson, appId: inputs.appId || process.env.PENDULUM_LOCAL_APP_ID || null, log, records: (n, want) => objectiveRecords(repo, n, { token: usageToken, want, download: (a) => downloadArtifactResult(repo, a, usageToken) }) });
+              return postFinishCard(repo, closed, opts, { label: inputs.objectiveLabel, prBody: !backend().trigger.asPerson, appId: inputs.appId || process.env.PENDULUM_LOCAL_APP_ID || null, log, notify: inputs.notify, records: (n, want) => objectiveRecords(repo, n, { token: usageToken, want, download: (a) => downloadArtifactResult(repo, a, usageToken) }) });
             case "done-record":
               return upsertComment(repo, number, marker(number, "done"), doneRecord(labels), opts);
             case "label":

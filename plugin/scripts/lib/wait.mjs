@@ -3,15 +3,21 @@
 // (the Action, a cloud sandbox, any machine's `pendulum serve`) with or without a loop on this machine. Each poll reads
 // the repository's issue events back through the cursor's window, and the open Objectives when an event is new, all
 // conditional: an unchanged page is a 304, which GitHub's rate limit does not count. Blocks, Questions, In review and
-// closes are events, each told once by id; drained is the open Objectives' state. Decided on structure only: the
-// event's type, the label it names, the issue's labels and its PR's merge time.
-import { openIssuesOf, rest as restCall } from "./github.mjs";
+// closes are events, each told once by id; drained is the open Objectives' state. A hand-over left for a person (#1102)
+// is told once, when it starts waiting: its Objective's PR merged, or it was published with no PR to wait for. Decided
+// on structure only: the event's type, the label it names, the issue's labels and its PR's merge time, and for a
+// hand-over owed.mjs's read of it (whether anything applied it, and where it stands on the default branch).
+import { openIssuesOf, primeSelf, rest as restCall } from "./github.mjs";
 import { drive } from "./steps.mjs";
+import { pendulumNotice } from "./answer-check.mjs";
+import { HANDOVER_LABEL } from "./handover.mjs";
+import { headSteps, owedIo, owedSteps } from "./owed.mjs";
+import { selfLogin } from "./logic.mjs";
 import { readFacts, reconcile, STATE_LABELS } from "./reconcile.mjs";
 import { DRAFT_LABEL, isDraft } from "./stop.mjs";
 
 /** What `pendulum wait` tells, in this order in its usage. */
-export const WAIT_KINDS = ["blocked", "question", "in-review", "merged", "closed", "drained"];
+export const WAIT_KINDS = ["blocked", "question", "in-review", "merged", "closed", "handover", "drained"];
 /** The exit code when --timeout passes with nothing told. */
 export const WAIT_TIMEOUT_EXIT = 3;
 /** How often it reads by default: within a minute of the change, as #272 asks. */
@@ -83,12 +89,12 @@ export function parseKinds(text) {
 
 /**
  * The kind one repository issue event tells, on its own payload only: `labeled` with a state label (blocked, question,
- * in-review), which only Pendulum sets, or `closed` (told apart as merged or closed by closedAs). Null for any other
- * event and any event on a pull request.
+ * in-review), which only Pendulum sets, `labeled` with the hand-over label (`handover`: a hand-over published), or
+ * `closed` (told apart as merged or closed by closedAs). Null for any other event and any event on a pull request.
  */
 export function eventKind(e) {
   if (!e?.issue || e.issue.pull_request) return null;
-  if (e.event === "labeled") return CUES.has(e.label?.name) ? "state" : null;
+  if (e.event === "labeled") return CUES.has(e.label?.name) ? "state" : e.label?.name === HANDOVER_LABEL ? "handover" : null;
   if (e.event === "closed") return "closed";
   return null;
 }
@@ -148,8 +154,19 @@ export function closedAs(prs) {
 }
 
 /**
+ * The line a hand-over owed (owed.mjs owedOf: `o`) tells, at event `e`; null when it is not owed, Pendulum's comment
+ * carries no patch yet (`posted` false), or it still waits for its Objective's PR to merge (told then, at the merge).
+ */
+export function handoverLine(o, e) {
+  if (!o || !o.posted || o.waitsFor) return null;
+  const s = o.standing ?? { kind: "unknown" };
+  return { event: "handover", issue: o.number, title: e.issue.title, url: e.issue.html_url, at: e.created_at, pr: o.pr, files: o.files, command: o.command, since: o.since, comment: o.comment, standing: s.kind, ...(s.kind === "stale" ? { conflicts: s.conflicts } : {}), ...(s.kind === "unknown" ? { why: s.why ?? null } : {}) };
+}
+
+/**
  * Wait on the queue of `repo` (repoOf) and print one JSON line per event through `emit`: {event, issue, title, url, at,
- * cursor} (and `pr` for merged and closed; `blocked` and `question`, the numbers left, for drained). Every line of one
+ * cursor} (and `pr` for merged and closed; `blocked` and `question`, the numbers left, for drained; for handover,
+ * handoverLine's fields). Every line of one
  * read carries the same `cursor`, the newest event read: `--since` it to go on with nothing missed or told twice.
  * Without `since` it starts from now. `issues` (numbers) narrows it to those Objectives, drained included; `kinds` to
  * those kinds. Drained is a state, not a replay of events: a read with any new event reads the open Objectives (a
@@ -167,9 +184,16 @@ export function closedAs(prs) {
  * before a failure is thrown. Returns {code, cursor}: 0 after the first read that told something (with `follow`, it
  * never returns so), WAIT_TIMEOUT_EXIT after the timeout line. Its reads, each conditional (`cache`), are waitSteps'.
  */
-export async function waitQueue(repo, { opts, objectiveLabel = "pendulum:objective", maxParts, ...rest }) {
+export async function waitQueue(repo, { opts, objectiveLabel = "pendulum:objective", maxParts, appId = null, ...rest }) {
   const cache = new Map();
-  return drive(waitSteps(repo.full, { objectiveLabel, ...rest, aborted: () => !!opts?.signal?.aborted }), (step) => {
+  // Pendulum's own hand-over comments: its login (primed once), or its App by id.
+  const own = (c) => pendulumNotice(c, appId);
+  const io = owedIo(repo, opts);
+  return drive(waitSteps(repo.full, { objectiveLabel, ...rest, aborted: () => !!opts?.signal?.aborted }), async (step) => {
+    if (step.read === "handover") {
+      if (!selfLogin()) await primeSelf(opts);
+      return drive(owedSteps(repo, step.data, { own, head: await drive(headSteps(), io) }), io);
+    }
     if (step.read === "events") return restCall(`repos/${repo.full}/issues/events?per_page=${WAIT_PAGE}${step.page > 1 ? `&page=${step.page}` : ""}`, { ...opts, cache });
     if (step.read === "state") return readFacts(repo, step.issue, { ...opts, cache }, { label: objectiveLabel, maxParts }).then((f) => reconcile(f).state);
     if (step.read === "open") return restCall(`repos/${repo.full}/issues?state=open&labels=${encodeURIComponent(objectiveLabel)}&per_page=100`, { ...opts, paginate: true, cache });
@@ -180,7 +204,8 @@ export async function waitQueue(repo, { opts, objectiveLabel = "pendulum:objecti
 /**
  * waitQueue as steps (steps.mjs) of the repository `repo` (its full name): `{read: "events", page}` (eventsAfterSteps;
  * page 1 alone at the start), `{read: "state", issue}` (the Objective's state from its facts, reconciled), `{read: "open"}` (the open issues with the Objective label, every page) and
- * `{read: "pulls", issue}` (the newest PR on pendulum/<issue>, closedAs); each sleep `{await}`. `aborted()` is whether
+ * `{read: "pulls", issue}` (the newest PR on pendulum/<issue>, closedAs), `{read: "handover", issue, data}` (owed.mjs
+ * owedSteps' answer for the issue `data`); each sleep `{await}`. `aborted()` is whether
  * the command's deadline ended a read that failed.
  */
 export function* waitSteps(repo, { objectiveLabel = "pendulum:objective", issues = null, kinds = WAIT_KINDS, since = null, follow = false, intervalMs = WAIT_POLL_MS, timeoutMs = null, emit, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = () => Date.now(), aborted = () => false }) {
@@ -264,11 +289,24 @@ export function* waitSteps(repo, { objectiveLabel = "pendulum:objective", issues
     const lines = gap ? [{ event: "gap", issue: null, at: at() }] : [];
     const states = new Map();
     const cued = new Map();
+    // A hand-over is told once a poll, when it starts waiting (handoverLine).
+    const handed = new Set();
+    const handover = function* (e) {
+      if (!kinds.includes("handover") || handed.has(e.issue.number)) return;
+      const line = handoverLine(yield { read: "handover", issue: e.issue.number, data: e.issue }, e);
+      if (!line) return;
+      handed.add(e.issue.number);
+      lines.push(line);
+    };
     for (const e of events) {
       if (watched && !watched.has(e.issue?.number)) continue;
       let kind = eventKind(e);
       if (!kind) continue;
       let pr;
+      if (kind === "handover") {
+        yield* handover(e);
+        continue;
+      }
       if (kind === "state") {
         // A state label went on: the cue. What is told is the Objective's state from its facts, read once a poll, at
         // its newest cue; a state already left by then is not told.
@@ -281,13 +319,14 @@ export function* waitSteps(repo, { objectiveLabel = "pendulum:objective", issues
         continue;
       }
       if (kind === "closed") {
-        if (!kinds.includes("merged") && !kinds.includes("closed")) continue;
+        if (!kinds.includes("merged") && !kinds.includes("closed") && !kinds.includes("handover")) continue;
         ({ kind, pr } = closedAs(yield { read: "pulls", issue: e.issue.number }));
         // An Objective's close: it has a PR on pendulum/<issue>, or its issue carries the Objective label.
         if (pr === null && !names(e.issue).includes(objectiveLabel)) continue;
       }
-      if (!kinds.includes(kind)) continue;
-      lines.push({ event: kind, issue: e.issue.number, title: e.issue.title, url: e.issue.html_url, at: e.created_at, ...(pr !== undefined ? { pr } : {}) });
+      if (kinds.includes(kind)) lines.push({ event: kind, issue: e.issue.number, title: e.issue.title, url: e.issue.html_url, at: e.created_at, ...(pr !== undefined ? { pr } : {}) });
+      // A merge with the hand-over label on: its hand-over starts waiting now.
+      if (kind === "merged" && names(e.issue).includes(HANDOVER_LABEL)) yield* handover(e);
     }
     let drained = wasDrained;
     if (events.length && kinds.includes("drained")) {
