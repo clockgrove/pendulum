@@ -221,6 +221,17 @@ test("#1161: a review chained after work in one lease names that lease a review'
   assert.deepEqual(seen, [["review", "review"]]);
 });
 
+test("#1163: a review chained after a work stage in flight here, taken up or a send-back's rebase, is named in flight as a review", async () => {
+  const l = Object.assign(Object.create(Local.prototype), { repo: { owner: "o", name: "r", full: "o/r" }, opts: { token: "t" }, serving: true });
+  const slot = { issue: 7, stage: "work", since: 1, pr: null, kind: "rebase", sendBack: { n: 1, limit: 3 } };
+  l.stagesHere = new Map([[7, slot]]);
+  const seen = [];
+  l.stage = async () => (seen.push({ ...l.stagesHere.get(7) }), { exit: "blocked" });
+  await l.review(7, 5, { lease: { act: async () => {} } });
+  assert.equal(l.stagesHere.get(7), slot, "the slot's own entry, which its end drops");
+  assert.deepEqual([seen[0].stage, seen[0].pr, seen[0].kind, seen[0].sendBack], ["review", 5, undefined, undefined]);
+});
+
 /** A loop whose stages are recorded instead of run; its GitHub reads are `gh`'s. */
 function loop() {
   const ran = [];

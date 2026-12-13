@@ -4,7 +4,7 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LEASE_MS, PROJECTION, STATES, checksWaitOf, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, keptAfterEdit, keptOf, keptReads, keptStamp, leaseBody, leaseOf, leaseVerdict, questionReady, reconcile, stageHolder, stintOf, waitFields, writes } from "../scripts/lib/reconcile.mjs";
+import { LEASE_MS, PROJECTION, STATES, checksWaitOf, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, keptAfterEdit, keptOf, keptReads, keptStamp, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, reconcile, stageHolder, stintOf, waitFields, writes } from "../scripts/lib/reconcile.mjs";
 import { ledgerLine } from "../scripts/lib/ledger.mjs";
 import { startVerdict } from "../scripts/lib/act.mjs";
 import { drawn, owedWait, reviewLeased, reviewUnbegun } from "../scripts/dispatch.mjs";
@@ -545,6 +545,20 @@ test("two holders race for one Objective's lease: each writes, then reads back, 
   assert.equal(leaseOf([renewed(a, { holder: "run:1", route: "actions", action: "merge" }, 10), renewed(b, { holder: "box:1:ab:m:b", route: "local", action: "review" }, 11)], 7, NOW + 11 * 60_000).holder, "run:1");
   // Both expired: nobody holds it (the newest is read as a holder gone), and a pass that reads that back has no answer.
   assert.equal(leaseVerdict(leaseOf([a, b], 7, NOW + LEASE_MS + 60_000), "run:1"), "unread");
+});
+
+test("#1163: a loop that takes over a gone loop's lease goes on from its stint: the exit its stage wrote first starts the review at once", () => {
+  const dead = { holder: "box:1:ab:m:b:stage:7", route: "local", action: "work" };
+  const who = { holder: "box:2:cd:m:b:stage:7", route: "local", action: "work" };
+  const delivered = [exit("delivered", -2, { pr: 40 })];
+  // The dead loop's lease, still live or expired by the time its stage ended, with the stage's exit written under it.
+  for (const left of [leased(1, dead, -30, -1), leased(1, dead, -30, -20)]) {
+    const take = leaseTake([left], 7, who, NOW, { gone: (l) => l.holder === dead.holder });
+    const more = { exits: delivered, pr: open({ review: true }), lease: leaseOf([comment(2, take.body, { created: at(0) })], 7, NOW), holder: who.holder, issue: { ...facts().issue, local: true } };
+    is(more, "In review", "start review");
+    const f = facts(more);
+    assert.equal(startVerdict({ facts: f, decision: reconcile(f), stage: "review", route: "local" }), "go");
+  }
 });
 
 test("a pass's holder: the one its parent handed it, else its route and workflow run, so a pick's lease is its job's", () => {

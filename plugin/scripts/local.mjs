@@ -3967,11 +3967,25 @@ export class Local {
   }
 
   /**
+   * Name Objective `issue`'s stage in flight here (serve's `stagesHere`, which the tick line and a switch's hold name:
+   * flightName) as the `stage` that runs in it now, on PR `pr`: a review chained after its work, a work stage taken up
+   * or a resume is a review from the review's start (#1163). Changed in place: the slot that ends drops its own entry.
+   */
+  inFlightAs(issue, stage, pr = null) {
+    const h = this.stagesHere?.get(issue);
+    if (!h || h.stage === stage) return;
+    delete h.kind;
+    delete h.sendBack;
+    Object.assign(h, { stage, since: Date.now(), pr: pr ?? h.pr ?? null });
+  }
+
+  /**
    * The review stage of PR `prNumber`, and with `wait` its merge. `lease`: the withLease hold it runs in, which it names
    * as a review's (a review chained after work in one lease), so a loop that takes the Objective up resumes the review.
    */
   async review(issue, prNumber, { wait = false, reruns = 0, left = null, lease = null } = {}) {
     await lease?.act("review");
+    this.inFlightAs(issue, "review", prNumber);
     const review = await this.stage(issue, "review", "review.mjs", ["--pr", String(prNumber)], { left });
     log(`#${issue} review of PR #${prNumber}: ${stageEndText(review)}`);
     // Waiting for a third-party reviewer (third-party-review.mjs): serve's dispatcher ticks put the label back. `run` and

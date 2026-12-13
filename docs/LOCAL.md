@@ -374,7 +374,7 @@ Every pass that changes an Objective first takes its lease: one comment under `<
 - **Expiry:** a running stage renews it every five minutes; one not renewed for 15 minutes expires.
   The renewal is stamped from GitHub's clock.
 - **Two passes at once:** the oldest unexpired holder wins; the other withdraws.
-  A lease left by a dead loop on this machine is over at once.
+  A dead loop's lease on this machine is taken over at once, keeping its start.
 - **A stage that ends without an exit record** (killed, crashed) keeps its lease, and the lapse check decides whether `serve` resumes it.
   - `same_again` at triage's confidence floor (0.7 by default) Blocks at once.
   - `transient` resumes it; the `PENDULUM_LOCAL_LAPSE_MAX`-th lapse in a row (3) Blocks.
