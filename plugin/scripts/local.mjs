@@ -3905,6 +3905,12 @@ export class Local {
       this.saidLive.add(`${issue}:${live.pid}`);
       return { exit: "skipped" };
     }
+    // A stage of it a loop here left, its end not collected (leftHere: one that ended after its loop died, between this
+    // tick's leftHere and its pausedHere): never resumed afresh beside it. The next tick takes it up, as runIssue does.
+    if (this.leftHere(new Map()).some((t) => t.issue === issue)) {
+      log(`#${issue}: a stage of it a loop here left has an end not collected yet; not resuming beside it, the next tick takes it up`);
+      return { exit: "skipped" };
+    }
     // Both reads answer, or nothing changes: a failed one is no "nothing left", so the lease stays for the next tick.
     let pr;
     let data;

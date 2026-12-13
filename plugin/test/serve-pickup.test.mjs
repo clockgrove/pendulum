@@ -590,6 +590,35 @@ test("two loops on one clone take up a dead loop's delivered stage: its record s
   assert.deepEqual([a.leftHere(new Map()), b.leftHere(new Map())], [[], []]);
 });
 
+test("a resume never starts beside a dead loop's ended stage whose end is not collected: it reads nothing and leaves the stage for the next tick's take-up (#1156)", async (tc) => {
+  const dir = mkdtempSync(join(tmpdir(), "resumeleft-"));
+  tc.after(() => endStagesUnder(dir));
+  const dev = join(dir, "dev");
+  const usageDir = join(dev, ".pendulum", "8", "usage-work-1");
+  mkdirSync(usageDir, { recursive: true });
+  const script = join(dir, "stage.mjs");
+  writeFileSync(script, `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(join(usageDir, "result.json"))}, JSON.stringify({ exit: "delivered" }));\n`);
+  // The loop that started it: a process of this machine that is gone.
+  const gone = spawn(process.execPath, ["-e", "setInterval(() => {}, 1 << 30)"]);
+  const loopRec = processRecord(gone.pid);
+  gone.kill("SIGKILL");
+  await once(gone, "exit");
+  const card = { holder: holderId(machineIdentity(), gone.pid), loop: loopRec, issue: 8, stage: "work", pr: null, release: "v9.9.9", started: Date.now(), stageTmp: mkdtempSync(join(dir, "tmp-")), log: join(usageDir, "stage.log") };
+  const host = await launchStage({ script, env: { ...process.env }, usageDir, prefix: "[#8 work]", payload: { card } });
+  await host.gone;
+  // Any GitHub read (its PR, its issue) or start goes through the repository: none is reached.
+  const reached = [];
+  const loop = Object.assign(Object.create(Local.prototype), { dev, children: new Set(), holder: holderId(), opts: {} });
+  Object.defineProperty(loop, "repo", { get: () => (reached.push("repo"), { full: "o/r", owner: "o", name: "r" }) });
+  loop.withLease = async () => (reached.push("lease"), { exit: "skipped" });
+  loop.runObjective = async () => (reached.push("work"), { exit: "skipped" });
+  assert.equal(liveStage(loop.ws(8)), null, "its process is gone, so liveStage refuses nothing");
+  assert.deepEqual(await loop.resume(8), { exit: "skipped" });
+  assert.deepEqual(reached, [], "no read, lease or work pass beside it");
+  const [t, ...more] = loop.leftHere(new Map());
+  assert.deepEqual([t?.issue, t?.collect, more.length], [8, false, 0], "the stage stays for the next tick's take-up");
+});
+
 test("takeUp: a stage this loop cannot take up again (another holder's lease) is stopped, its end collected once as a stopped stage's; its host named it and owned its temp directory before it started (#1125)", async (tc) => {
   const dir = mkdtempSync(join(tmpdir(), "refused-"));
   tc.after(() => endStagesUnder(dir));
