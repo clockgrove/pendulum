@@ -657,13 +657,21 @@ export async function configureGit(checkout, { appSlug, botId, login, id, protec
 set -e
 protected=(${rules.map((r) => JSON.stringify(r)).join(" ")})
 bad=""
+# In a merge, a protected path the index holds exactly as MERGE_HEAD does (same blob and mode, or absent from both) is
+# the merged branch's change, not the agent's: the push guard's rule (checkout.mjs stageChanges).
+merging=""
+if git rev-parse -q --verify MERGE_HEAD >/dev/null; then merging=1; fi
+hit() {
+  if [ -n "$merging" ] && git --literal-pathspecs diff --cached --quiet MERGE_HEAD -- "$1"; then return 0; fi
+  bad="$bad $1"
+}
 while IFS= read -r f; do
   for p in "\${protected[@]}"; do
     r="\${p#\${p%%[!/]*}}"
     case "$p" in
-      */) [[ "$f" == "$r"* ]] && bad="$bad $f" ;;
-      /*) [[ "$f" == "$r" ]] && bad="$bad $f" ;;
-      *) [[ "$f" == "$p" || "$f" == */"$p" ]] && bad="$bad $f" ;;
+      */) [[ "$f" == "$r"* ]] && hit "$f" ;;
+      /*) [[ "$f" == "$r" ]] && hit "$f" ;;
+      *) [[ "$f" == "$p" || "$f" == */"$p" ]] && hit "$f" ;;
     esac
   done
 done < <(git diff --cached --name-only)
