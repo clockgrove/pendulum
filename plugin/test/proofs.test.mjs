@@ -53,6 +53,16 @@ test("#1179: a command the stage runs itself is no Question and goes back to nob
   assert.equal(stands([{ entry: "1", by: "unrun", command: "npm run soak" }, ...local.slice(1)], LOCAL_ROUTE).kind, "plan");
 });
 
+test("#1189: a command the stage runs that reaches a host its sandbox does not allow is the plan-time Question; an allowed host, or a session with no sandbox list, asks nothing; hosts that are no host names go back to the agent", () => {
+  const SANDBOXED = proofFacts({ validation: ["npm test"], ciChecks: ["quality"], withChecks: true, hosts: ["github.com", "*.example.org"] });
+  const live = (hosts) => [{ entry: "2", by: "stage", command: "node scripts/reach.mjs", hosts }];
+  const out = unprovable(planProofsIn(plan(live(["Example.com", "api.example.org"]))), ENTRIES, SANDBOXED);
+  assert.deepEqual(out.map((u) => [u.entry, u.why, u.hosts]), [["2", "hosts", ["example.com"]]]);
+  assert.deepEqual([asked(live(["api.example.org", "github.com"]), SANDBOXED), asked(live(["example.com"]), LOCAL_ROUTE), asked([{ entry: "2", by: "stage", command: "npm run soak" }], SANDBOXED)], [[], [], []]);
+  const stands = (proofs) => planExit({ ledger: null, planText: plan(proofs), entries: ENTRIES, claim: ["i1"], exit: "delivered", facts: SANDBOXED });
+  assert.deepEqual([stands(live(["https://example.com/"])).kind, stands(live(["localhost"])).kind], ["plan", "plan"]);
+});
+
 test("#1145: a proof that runs only after the merge is a plan-time Question; a protected-path hand-over is none, as the diff is none", () => {
   assert.deepEqual(asked([{ entry: "1", by: "after-merge" }], LOCAL_ROUTE), [["1", "after-merge"]]);
   // A route that protects the path the hand-over names: the proof stands whatever the protected list holds.
