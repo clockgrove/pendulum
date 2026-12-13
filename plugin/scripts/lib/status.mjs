@@ -9,7 +9,7 @@
 
 import { Budget, BudgetStop, githubReads, pagedReads } from "./report.mjs";
 import { drive } from "./steps.mjs";
-import { STATE_LABELS, blockCauseOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, openBlockersOf, rebaseTally, setSelf, spendParts } from "./logic.mjs";
+import { STATE_LABELS, blockCauseOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, noBlockersCounted, openBlockersOf, rebaseTally, setSelf, spendParts } from "./logic.mjs";
 import { pendulumOwn } from "./finish-card.mjs";
 import { DRAFT_LABEL } from "./stop.mjs";
 import { LOCAL_LABEL, workflowEnv } from "./local.mjs";
@@ -556,8 +556,8 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf }) {
     }
     if (o.state === "Queued") {
       const i = byNumber.get(n) ?? {};
-      const counted = i.issue_dependencies_summary?.blocked_by;
-      if (counted === 0) f.blockers = [];
+      // The listing's summary decides only "no blocker at all"; its open count lags a just-added one (#1157).
+      if (noBlockersCounted(i)) f.blockers = [];
       else {
         // GitHub's relations only; refused (no issue dependencies, or a token that may not read them) they are unknown,
         // with the cause and the fix the dispatcher names (logic.mjs dependenciesRefused).
@@ -567,7 +567,9 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf }) {
             return d ? { unknown: `${d.cause}; ${d.fix}` } : undefined;
           },
         });
-        f.blockers = unread(rel) ? rel : openBlockersOf({ blockedBy: (rel || []).map((x) => ({ number: x.number, state: x.state, repo: issueRepo(x) })) }, repo.full).names;
+        // A counted blocker the list left out (one the token may not see) holds the Objective, as in the dispatcher.
+        const open = unread(rel) ? null : openBlockersOf({ issue_dependencies_summary: i.issue_dependencies_summary, blockedBy: (rel || []).map((x) => ({ number: x.number, state: x.state, repo: issueRepo(x) })) }, repo.full);
+        f.blockers = !open ? rel : open.names.length || !open.unseen ? open.names : { unknown: `${open.unseen} blocking issue${open.unseen === 1 ? "" : "s"} whose state was not read` };
       }
       if (!f.blockers?.length && !unread(f.blockers)) {
         max ??= yield* maxConcurrentRead(repo, budget);

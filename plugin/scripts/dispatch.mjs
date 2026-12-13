@@ -19,7 +19,7 @@ import { log, mask, parseArgs, resolveInputs, setOutput } from "./lib/inputs.mjs
 import { clockText, whenText } from "./lib/clock.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
-import { branchIssue, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, doneRecord, doneTidies, launchedSince, marker, missedAnswer, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, sandboxRecord, isSelf, selectReady, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
+import { branchIssue, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, sandboxRecord, isSelf, selectReady, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
 import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
 import { FINISH_RETRY_MS, lateThreadCard, lateThreadPrs, objectiveRecords, ownCard, pendulumOwn, postFinishCard } from "./lib/finish-card.mjs";
@@ -735,16 +735,16 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // Read with the job token where there is one (#1023), authors checked with the App's.
   const spend = todaysSpend(repo, inputs, { token: reads.token, authors: opts, fallback: reads === opts ? null : opts, now, cache: opts.cache });
 
-  // Blocking: GitHub's count of open blockers in the listing when it carries one (logic.mjs openBlockersOf), which needs no
-  // read (#895); else REST relations. Only GitHub's dependency data blocks, never the issue's text. Recorded per issue; a
+  // Blocking: an issue the listing's dependency summary counts no blocker on needs no read (#895); any other's REST
+  // relations decide, since the summary's open count lags a just-added dependency (#1157, logic.mjs noBlockersCounted,
+  // openBlockersOf). Only GitHub's dependency data blocks, never the issue's text. Recorded per issue; a
   // few read at a time, so the reads beside them stay clear of GitHub's secondary rate limit. Relations not read are
   // unknown, never none (logic.mjs relationFacts): rate limited, the issue waits for the next tick; refused (no issue
   // dependencies on this host, or a token that may not read them), it waits with the cause and the fix named, and
   // doctor's `issue dependencies` row FAILs with the same.
   let relationSource = "none";
-  const counted = (i) => Number.isInteger(i.issue_dependencies_summary?.blocked_by);
-  if (wanted.some(counted)) relationSource = "issue dependency counts";
-  await pooled(wanted.filter((i) => !counted(i)), RELATION_READS, async (issue) => {
+  if (wanted.some(noBlockersCounted)) relationSource = "issue dependency counts";
+  await pooled(wanted.filter((i) => !noBlockersCounted(i)), RELATION_READS, async (issue) => {
     // A rate limit is this tick's to skip (a retry wake follows), not the client's to wait out.
     const read = await blockedByRelations(repo, issue.number, { ...opts, noRateWait: true }).then(
       (relations) => ({ relations }),
@@ -2400,17 +2400,16 @@ export function firedByWake(eventName, payload) {
 }
 
 /**
- * Whether a run is worth its reads: every event but an issue closing is. A closed issue is when it was an Objective, or
- * when it blocks one by GitHub's own count in the payload (`issue_dependencies_summary.blocking`). That count is
- * GitHub's issue dependencies, which the dispatcher reads (blockedByRelations) wherever the payload carries it; a payload
- * with no such count tells nothing, so the run goes ahead.
+ * Whether a run is worth its reads: every event but an issue closing is. A closed issue is when it was an Objective, and
+ * otherwise unless GitHub's own count in the payload says it blocks no issue at all
+ * (`issue_dependencies_summary.total_blocking` 0). Its `blocking`, the open ones, is counted a moment after a
+ * dependency is added (#1157), so it never decides. A payload with no such count tells nothing, so the run goes ahead.
  */
 export function closedIssueTicks(eventName, payload, { objectiveLabel }) {
   if (eventName !== "issues" || payload?.action !== "closed") return true;
   const issue = payload.issue || {};
   if ((issue.labels || []).some((l) => (typeof l === "string" ? l : l?.name) === objectiveLabel)) return true;
-  const summary = issue.issue_dependencies_summary;
-  return !summary || typeof summary.blocking !== "number" || summary.blocking > 0;
+  return issue.issue_dependencies_summary?.total_blocking !== 0;
 }
 
 /**
