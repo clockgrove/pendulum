@@ -15,6 +15,7 @@ import { awaitUsage } from "./collect.mjs";
 import { parseUsageText, stageOf } from "../../plugin/scripts/lib/cost-join.mjs";
 import { finishMarker, readSummary } from "../../plugin/scripts/lib/finish-card.mjs";
 import { findingClass, issueRepo, ledgerOfComment, marker } from "../../plugin/scripts/lib/logic.mjs";
+import { followUpsFiled } from "../../plugin/scripts/lib/finding-check.mjs";
 import { passKind } from "../../plugin/scripts/lib/usage.mjs";
 import { ledgerIn } from "../../plugin/scripts/lib/ledger.mjs";
 import { parseYaml, workflowEvents } from "../../plugin/scripts/lib/yaml.mjs";
@@ -1179,12 +1180,10 @@ export const SCENARIOS = [
       // Each finding's class from its review-finding record (logic.mjs findingClass), and whether its thread is resolved.
       const findings = [];
       for (const r of roots) findings.push({ id: r.id, cls: findingClass({ body: r.body }), resolved: !!(await c.thread(pr.number, r.id))?.isResolved });
-      // The Objective's follow-ups record: each follow-up finding filed, with the issue it is in (finding-check.mjs followUpSteps).
-      const record = (await c.issueComments(n)).find((x) => x.user?.type === "Bot" && x.body.startsWith(marker(n, "follow-ups")));
-      const filedIn = new Map(record ? [...record.body.matchAll(new RegExp(`<!-- pendulum:${n}:follow-up-filed:(\\d+):(\\d+) -->`, "g"))].map((m) => [Number(m[1]), Number(m[2])]) : []);
+      // The Objective's follow-ups record: each follow-up finding filed, with the issue it is in. The sweep closes those issues.
+      const filedIn = followUpsOf(await c.issueComments(n), n);
       const listed = new Set(filedIn.keys());
-      // Each recorded finding is an entry of the issue the record names; the sweep closes those issues.
-      for (const num of filedIn.values()) c.opened.issues.add(num);
+      // Each recorded finding is an entry of the issue the record names.
       for (const [id, num] of filedIn) {
         const body = (await ghApi(`repos/${c.repo}/issues/${num}`))?.body ?? "";
         if (!body.includes(marker(n, "follow-up-finding", id))) return c.fail(`follow-up finding ${id} is recorded as filed in #${num}, which does not list it`);
@@ -1192,7 +1191,7 @@ export const SCENARIOS = [
       const blocking = findings.filter((x) => x.cls === "blocking");
       const follow = findings.filter((x) => x.cls === "follow-up");
       // A follow-up finding that holds: open, and never filed.
-      const holding = follow.filter((x) => !x.resolved && !listed.has(x.id));
+      const holding = follow.filter((x) => !x.resolved && !listed.has(String(x.id)));
       Object.assign(c.evidence, { findings: findings.length, blocking: blocking.length, followUp: follow.length, listed: listed.size });
       if (end === "blocked") {
         if (!blocking.some((x) => !x.resolved)) return c.fail(`#${n} Blocked under safety-only with no open blocking finding (${findings.length} finding(s), ${blocking.length} blocking)`);
@@ -1203,7 +1202,7 @@ export const SCENARIOS = [
       if (await c.blockMarks(n)) return c.fail(`a Blocked notice was written on #${n}`);
       if (!findings.length) return c.notExercised("the reviewer raised no line finding");
       if (!listed.size) return c.notExercised(`none of the ${findings.length} finding(s) was a follow-up to file`);
-      const unresolved = [...listed].filter((id) => findings.some((x) => x.id === id && !x.resolved));
+      const unresolved = [...listed].filter((id) => findings.some((x) => String(x.id) === id && !x.resolved));
       if (unresolved.length) return c.fail(`filed follow-up finding(s) ${unresolved.join(", ")} left with their threads open`);
       return c.pass(`${listed.size} follow-up finding(s) of #${n} filed in ${[...new Set(filedIn.values())].map((x) => `#${x}`).join(", ")} with their threads resolved; merged with no Block`);
     },
@@ -2339,8 +2338,9 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
 
   /**
    * Leaves scratch as it was found: an aborted run first cancels the runs on its own branches started since it began; then each PR
-   * and issue this run opened (c.opened: its filed Objectives, its own PRs, the pendulum/<issue> PRs it found) that is
-   * still open is closed, and the scenario's branches go. Nothing else is touched. Returns what it closed.
+   * and issue this run opened (c.opened: its filed Objectives, its own PRs, the pendulum/<issue> PRs it found, and the
+   * follow-up issues Pendulum filed for its Objectives, read from each one's follow-ups record) that is still open is
+   * closed, and the scenario's branches go. Nothing else is touched. Returns what it closed.
    */
   c.sweep = async (aborted) => {
     const closed = [];
@@ -2354,6 +2354,8 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
           for (const r of runs) await c.api(`repos/${repo}/actions/runs/${r.id}/cancel`, { method: "POST", cleanup: true }).catch(() => {});
         }
     }
+    // The issues Pendulum filed for this run's Objectives' follow-up findings are this run's too (followUpsOf).
+    for (const n of [...c.opened.issues]) for (const num of followUpsOf(await c.issueComments(n).catch(() => []), n).values()) c.opened.issues.add(num);
     for (const n of c.opened.prs) {
       const p = await c.pull(n).catch(() => null);
       if (p?.state !== "open") continue;
@@ -2393,6 +2395,17 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
     return { issues: o.issues.length, prs: o.prs.length };
   };
   return c;
+}
+
+/**
+ * Each follow-up finding Pendulum filed for Objective `n`, by id, with the issue it is in (#1170, the safety-only review
+ * policy): the `follow-up-filed` markers of Pendulum's follow-ups record among the Objective's `comments` (a Bot's comment
+ * that starts with its `follow-ups` marker; finding-check.mjs followUpSteps writes it, followUpsFiled reads it). Empty
+ * when there is none.
+ */
+export function followUpsOf(comments, n) {
+  const record = (comments ?? []).find((x) => x.user?.type === "Bot" && String(x.body ?? "").startsWith(marker(n, "follow-ups")));
+  return followUpsFiled(record?.body, n);
 }
 
 /**

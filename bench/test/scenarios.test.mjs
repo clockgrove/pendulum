@@ -3,7 +3,8 @@
 import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { doctorRefusal, jobsSince, leftOpenCounts, openNumbers, pinLabel, pinRefs, releasePlan, releaseRefusal, repinWorkflow, rulesetBody, runsFrom, scenarioRepoAllowed, SCRATCH_SET, unpushed, windowTest } from "../lib/scenarios.mjs";
+import { followUpSteps } from "../../plugin/scripts/lib/finding-check.mjs";
+import { doctorRefusal, followUpsOf, jobsSince, leftOpenCounts, openNumbers, pinLabel, pinRefs, releasePlan, releaseRefusal, repinWorkflow, rulesetBody, runsFrom, scenarioRepoAllowed, SCRATCH_SET, unpushed, windowTest } from "../lib/scenarios.mjs";
 
 test("the ruleset body drops only merge_queue, keeps the rest as read, and never empties a field the read left out", () => {
   const queue = { type: "merge_queue", parameters: { merge_method: "SQUASH", min_entries_to_merge_wait_minutes: 5 } };
@@ -153,6 +154,23 @@ test("a release check refuses a repository doctor finds not ready, naming each F
 test("a run's own issue it just closed is not left open, though the open list still names it", () => {
   const opened = { issues: new Set([455]), prs: new Set([456]) };
   assert.deepEqual(leftOpenCounts({ opened, ownOpen: { issues: [], prs: [] }, listed: { issues: [455, 12], prs: [] } }), { issues: 1, prs: 0 });
+});
+
+test("#1171: every scenario's sweep takes the follow-up issues Pendulum filed for its Objective from Pendulum's own follow-ups record, not a person's copy or another Objective's", () => {
+  // The record as Pendulum writes it (finding-check.mjs followUpSteps), for one follow-up finding filed in #147.
+  const steps = followUpSteps({ issue: 143, prNumber: 150, repoFull: "o/scratch", findings: [{ id: 501, path: "src/a.mjs", line: 3, body: "**Class: follow-up.** The error case is untested." }] });
+  const answers = { "objective-comments": [], objective: { number: 143, created_at: "2026-12-12T00:00:00Z" }, issues: [], issue: { number: 147, html_url: "https://github.com/o/scratch/issues/147" } };
+  let record = null;
+  for (let s = steps.next(); !s.done && record === null; ) {
+    if (s.value.write === "objective-comment") record = s.value.body;
+    else s = steps.next(answers[s.value.read ?? s.value.write]);
+  }
+  const pendulum = { user: { type: "Bot" }, body: record };
+  const person = { user: { type: "User" }, body: record };
+  assert.deepEqual([...followUpsOf([person, pendulum], 143)], [["501", 147]]);
+  assert.equal(followUpsOf([person], 143).size, 0);
+  assert.equal(followUpsOf([pendulum], 144).size, 0);
+  assert.equal(followUpsOf([], 143).size, 0);
 });
 
 test("an item GitHub's open list still returns after it closed is not open: its own state decides", async () => {
