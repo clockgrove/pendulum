@@ -1869,8 +1869,9 @@ export function liveActivity(progress, { harness, model, tick = null, drift = nu
  * - `checksOnlyFirst`: the first pass reads the required checks only, the commands not run again (a head the worker
  *   handed off ran them). `onRead(state)`: each reading of the checks as awaitChecks makes it. `signal` (an AbortSignal)
  *   ends the checks' wait: the loop returns `{aborted: true}` at once, nothing more read (the stage ended without it).
- * `regeneration` (checkout.mjs openRegeneration, with a `regenerate` command): the regeneration check, first on every
- *   pass, before the commands and before any push for the checks: its red is the pass's red, like a failed command's.
+ * `regeneration` (checkout.mjs openRegeneration, with a `regenerate` command): the regeneration check, on every pass
+ *   before any push for the checks and before the commands but the first `regeneration.after` of them, which run before
+ *   it where the pass runs the commands (#1177): its red is the pass's red, like a failed command's.
  * `baseRuns` (base-runs.mjs openBaseRuns): the stage's reading of the default branch for a red of the commands (#1103).
  *   Each failing command is run on the default branch's head before any fix pass, once per head (the stage's own
  *   results, and the machine's record of that head in local mode); a red every failing command shares there, the same
@@ -1998,11 +1999,15 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   };
   // The commands' run on the checkout's head, marked as theirs (`ofCommands`: the regeneration check's red has the same
   // shape) and timed (`tookMs`: what their run on the default branch's head needs of the stage's time, commandsBase).
-  const runCommands = async () => {
+  // `part`: the commands after the regeneration check, with `before`, the run of those before it (its results first).
+  const runCommands = async (part = commands, before = null) => {
     const from = Date.now();
-    const r = await runValidation(checkout, commands, { timeoutMs: Math.max(1000, remainingMs(deadlineAt)), env, keepDir: usageDir });
-    return { ...r, ofCommands: true, tookMs: Date.now() - from };
+    const r = await runValidation(checkout, part, { timeoutMs: Math.max(1000, remainingMs(deadlineAt)), env, keepDir: usageDir });
+    return { ...r, results: [...(before?.results ?? []), ...r.results], ofCommands: true, tookMs: (before?.tookMs ?? 0) + Date.now() - from };
   };
+  // The commands the repository lists before its `regenerate` command (openRegeneration `after`): on a pass that runs the
+  // commands, they run before the regeneration check, so a red of theirs needs no regeneration first (#1177).
+  const beforeRegeneration = regeneration?.after ? commands.slice(0, regeneration.after) : [];
   const validate = async () => {
     // The CI wait's step (progress-card.mjs): its end and its outcome are set on it as the wait returns.
     let waitStep = null;
@@ -2031,6 +2036,10 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     // fix run in $PENDULUM_IN/checks/ and is kept whole in `usageDir` (checkout.mjs keepOutput); the prompt carries
     // each one's tail, its failure lines first (failure-lines.mjs).
     if (!byChecks || commandsNow) await begin();
+    // The commands listed before the regeneration check, where this pass runs the commands; the rest run after it.
+    const first = (!byChecks || commandsNow) && beforeRegeneration.length ? await runCommands(beforeRegeneration) : null;
+    if (first && !first.green) return first;
+    const afterRegeneration = () => (first ? runCommands(commands.slice(beforeRegeneration.length), first) : runCommands());
     // The regeneration check (checkout.mjs openRegeneration): on a head whose change touches a declared generated path
     // and that it has not passed yet; null when it has nothing to check.
     if (regeneration) {
@@ -2041,7 +2050,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       }
     }
     if (!byChecks) {
-      const plain = await runCommands();
+      const plain = await afterRegeneration();
       return plain.green ? ((await handoverRun()) ?? plain) : plain;
     }
     // The checks run on the head Pendulum pushed (outbox.mjs); a refused push ends the loop, and the stage Blocks. The
@@ -2050,7 +2059,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     if (outbox && !(await outbox.push())) return { green: false, pushRefused: outbox.error };
     const sha = outbox ? outbox.expected() : (await git(checkout, ["rev-parse", "HEAD"])).stdout.trim();
     if (commandsNow) {
-      const local = await runCommands();
+      const local = await afterRegeneration();
       if (!local.green) return local;
     }
     // The hand-over with its change applied, before the head is handed off or its checks awaited: not on a first pass
@@ -2749,7 +2758,7 @@ export async function workValidation(args, { cross = null, paths = null, recurFi
     // Beside a harness, the rounds of commands wait for it to end (`owed`).
     const later = beside ? rounds.filter((r) => r.commands?.length || r.handover) : [];
     for (const r of rounds.filter((x) => !later.includes(x))) {
-      const own = r.handover ? { checks: null, handoverAlone: true } : { commands: r.commands ?? [], checks: r.checks ?? null, handoverLeg: null };
+      const own = r.handover ? { checks: null, handoverAlone: true } : { commands: r.commands ?? [], checks: r.checks ?? null, handoverLeg: null, regeneration: args.regeneration && { ...args.regeneration, after: 0 } };
       const c = add(await validationLoop({ ...args, spentUsd: spent(), ...own, label: r.label, handOff: false, checksOnlyFirst: false, handed, returnAfterFix: true, recurOnFirst: true }));
       if (c.fixed) continue next;
       if (!c.green) return c;

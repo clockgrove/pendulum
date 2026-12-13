@@ -923,7 +923,7 @@ async function main() {
   // The declared paths a conflict pass of this stage took the default branch's side of: checked though the head no
   // longer differs from the default branch there.
   let regenerateMet = [];
-  const regeneration = inputs.regenerate ? openRegeneration({ command: inputs.regenerate, generated: (paths) => outbox.generated(paths, regenerateAt()), touched: () => outbox.touched(regenerateAt()), also: () => regenerateMet }) : null;
+  const regeneration = inputs.regenerate ? openRegeneration({ command: inputs.regenerate, generated: (paths) => outbox.generated(paths, regenerateAt()), touched: () => outbox.touched(regenerateAt()), also: () => regenerateMet, after: inputs.regenerateAfter }) : null;
   // Only the dispatcher's send-back (its rebase marker on the PR) means "rebase and nothing else";
   // a relabel after a Question or Blocked exit brings new decisions and runs the harness.
   // Pendulum's own marker only (isSelf): a writer's pasted one is no send-back.
