@@ -26,6 +26,7 @@ import { FINISH_RETRY_MS, lateThreadCard, lateThreadPrs, objectiveRecords, ownCa
 import { drive } from "./lib/steps.mjs";
 import { waitOf, waitState } from "./lib/third-party-review.mjs";
 import { baseWaitState, orderWaitOf, resumeBaseWait } from "./lib/base-wait.mjs";
+import { endUpdates } from "./lib/updates.mjs";
 import { applyExit, checkHungMs, hangsOn, hungChecks, objectiveDecisions, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers } from "./lib/session.mjs";
 import { backend } from "./lib/backend.mjs";
 import { STOP_LABELS, announceStarts, endDrive, objectiveOfPr, orderGate, orderReleases, orderSiblings, prFinder, siblingTrials, tendedHere } from "./lib/overlap.mjs";
@@ -893,6 +894,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           continue;
         }
         restarted.push(n);
+        // The restart closed its PR unmerged: the issue's line on Pendulum's updates of it, if any, says so (updates.mjs).
+        if (r.pr) await endUpdates(repo, n, { prNumber: r.pr }, opts, { log });
         issue.labels = (issue.labels || []).filter((l) => (typeof l === "string" ? l : l.name) !== RESTART_LABEL);
         await reread(issue, { openPr: null });
         log(`  #${n}: restarted from its current text${r.pr ? `; PR #${r.pr} closed` : ""}${r.head ? `; pendulum/${n} deleted at ${r.head.slice(0, 7)}` : ""}`);
@@ -1675,7 +1678,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           try {
             // Its update-branch goes through the merge order, as every branch update does (act.mjs ordered).
             const order = () => ordered(repo, issue.number, { pr: prFact(pr), autoMerge: !!inputs.autoMerge, queue }, { prData: pr, merge: { queue, strict, trials: trialsOfPr, memo, tends: tendedHere, objectiveLabel: inputs.objectiveLabel } }, "merge", opts);
-            const back = await resumeBaseWait({ repo, pr, wait: baseWait, state: baseWaiting, opts, actionsToken: inputs.githubToken || token, ordered: order });
+            const back = await resumeBaseWait({ repo, issue: issue.number, pr, wait: baseWait, state: baseWaiting, opts, actionsToken: inputs.githubToken || token, ordered: order, notify: inputs.notify });
             if (!back.resumed) {
               log(`  #${issue.number}: PR #${open.number}: still waiting: ${back.why}`);
               // Held by the merge order: a holder that stops later this tick wakes it (orderReleases); unread, a retry.
@@ -2158,6 +2161,9 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         };
         const r = await drive(doneSteps({ number, labels, due, closed, local: backend().name === "local", asPerson: backend().trigger.asPerson, now }), step);
         if (r.finished) finished.push(number);
+        // A closed issue's PRs: a line on Pendulum's updates of one still open says it merged (the merge queue's, with no pass of
+        // Pendulum's on it) or was closed unmerged (updates.mjs).
+        if (due) await endUpdates(repo, number, { comments: closedComments.get(number) ?? null }, opts, { log });
         // Tidied once: the record says so (reconcile.mjs: a closed issue whose last record is `finished` needs nothing).
         if (due && (r.finished || r.done)) await writeExit(repo, number, { kind: "finished", stage: "dispatch", reason: r.finished ? "finished" : "tidied with no finish card" }, opts).then(() => closed && finishedSeen.add(closeKey(repo, closed))).catch((e) => log(`  #${number}: finished record: ${String(e?.message || e).slice(0, 120)}`));
         if (r.done) done.push(number);
