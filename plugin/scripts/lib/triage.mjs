@@ -96,7 +96,9 @@ let offSaid = false;
  * changed files, the named ones, the silent step and the log's key lines) sits in one fence between random-tag markers,
  * as data written by the pull request, the repository and its CI, never instructions; the repository, the pull request's
  * number and its head are Pendulum's own and stay outside. `goal` (triageGoal; a command's red only, commandBase): the
- * Objective the pull request works on, in the fence too, in at most the room the log has (FAILURE_WINDOW).
+ * Objective the pull request works on, in the fence too, in at most the room the log has (FAILURE_WINDOW). No held
+ * secret (inputs.mjs redactSecrets) goes in it: a job's log masks only the secrets GitHub registered, and a command's
+ * output on the local route none.
  */
 export function triageInput({ repo, prNumber, sha, job, step = "", excerpt, files = [], mentions = null, maxFiles = 60, silent = null, goal = null, tag = randomBytes(8).toString("hex") }) {
   const adds = files.reduce((n, f) => n + (f.additions || 0), 0);
@@ -105,7 +107,7 @@ export function triageInput({ repo, prNumber, sha, job, step = "", excerpt, file
   const more = files.length > maxFiles ? `\n… and ${files.length - maxFiles} more files` : "";
   const named = [...(mentions?.files || []), ...(mentions?.tests || []).map((t) => `test "${t}"`)].slice(0, maxFiles);
   const aim = goal ? [goal.title || "(no title)", ...(goal.entries?.length ? goal.entries.map((e) => `- ${e}`) : ["(its issue lists no acceptance entries)"])].join("\n") : "";
-  return [
+  return redactSecrets([
     `Repository: ${repo}`,
     `Pull request: #${prNumber}, head ${String(sha).slice(0, 12)}`,
     "",
@@ -132,7 +134,7 @@ export function triageInput({ repo, prNumber, sha, job, step = "", excerpt, file
     "Log of the failing job (key lines):",
     excerpt,
     `<<<END ${tag}>>>`,
-  ].join("\n");
+  ].join("\n"));
 }
 
 /** The most characters of a step's name or exit line a triage question shows (failureSignature's `line` is cut the same). */
@@ -1946,8 +1948,8 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
   // (changeMentions) and the Objective's goal (`goal`, triageGoal): the question a failing job is (TRIAGE_QUESTION),
   // and where the failure is (SITE_QUESTION), which the annotations tell of a job. The commands run on the checkout's
   // head, which the PR on GitHub may not have yet: `touched`, the paths the branch's change touches as Pendulum's
-  // mirror has it (outbox.mjs touched), are changed files too, by name. What is asked is the command's own output: no
-  // held secret (inputs.mjs redactSecrets) goes in it. Only an answer at the floor counts: no answer, or any other,
+  // mirror has it (outbox.mjs touched), are changed files too, by name. What is asked is the command's own output, with
+  // no held secret in it (triageInput). Only an answer at the floor counts: no answer, or any other,
   // sends the red to the default branch, as a job with no verdict is probed. {ok, why}.
   // A failure read as in a file the PR changes, or as one the Objective sets out to fix, makes the command the change's
   // own from then on (`own` in the triage record, by pull request: commandOwn reads it in this stage and every later
@@ -1971,7 +1973,7 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
     const mentions = changeMentions({ lines }, changedNames(files));
     // One question's answer at the floor, or null: {verdict, confidence, floor}.
     const read = function* (question) {
-      const input = redactSecrets(triageInput({ repo: repo.full, prNumber, sha, job: command, excerpt: window, files, mentions, goal: goal || { title: "", entries: [] } }));
+      const input = triageInput({ repo: repo.full, prNumber, sha, job: command, excerpt: window, files, mentions, goal: goal || { title: "", entries: [] } });
       const v = yield { await: Promise.resolve().then(() => ask.decide(input, question)).catch(() => ({ verdict: null, confidence: null, error: "vendor" })) };
       const verdict = question.choices.some((c) => c.value === v?.verdict) ? v.verdict : null;
       const confidence = verdict && typeof v?.confidence === "number" ? v.confidence : null;

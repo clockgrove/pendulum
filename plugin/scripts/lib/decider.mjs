@@ -10,7 +10,7 @@ import { dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { GATEWAY, openVendor, roundCallUsd } from "./adapters/decider.mjs";
 import { bookDecisionSpend } from "./decision-spend.mjs";
-import { log, mask } from "./inputs.mjs";
+import { log, mask, redactSecrets } from "./inputs.mjs";
 import { gatewayKeyFile, keyDirExposedBy } from "./local.mjs";
 
 /**
@@ -221,13 +221,17 @@ const answerOf = (a) => {
  * only): the drift reserve pays it (harness.mjs carveDriftReserve), and once what is left of the reserve is under one
  * decision call's own cap (harness.mjs DECISION_RUN `maxUsd`) it is not asked on either route: it answers `budget` at
  * once, said once per stage. Every other call runs. An essential call's unreadable answer (`no_answer`) is asked once
- * more, on any route (askedAgain), the second call counted as the first; the drift advisory's never is.
+ * more, on any route (askedAgain), the second call counted as the first; the drift advisory's never is. Every input
+ * has each held secret (inputs.mjs holdSecrets: a worker secret's value, a token) taken out before any route sees it.
  * `decider` stands in for the vendor (tests). The vendor module opens at the first question.
  */
 export function openDecider(options = {}) {
   const d = routedDecider(options);
+  if (d.off) return d;
   // The drift advisory never Blocks: a second call would only spend its reserve faster.
-  return d.off || options.essential === false ? d : { ...d, decide: askedAgain(d) };
+  const ask = options.essential === false ? d.decide : askedAgain(d);
+  // The one way to a decision model, so no input reaches one with a held secret in it, whoever built it (#1123).
+  return { ...d, decide: (input, question, opts) => ask(redactSecrets(input), question, opts) };
 }
 
 /**
