@@ -1,17 +1,18 @@
 // Where each acceptance entry is proved (#1107). The plan stage states it in plan.json's `proofs`, once per entry, as
 // structure (ledger.mjs parsePlan reads the shape; revise keeps it on the plan ledger): a command Pendulum runs on the
-// pushed head, a required check, the PR's diff, a maintainer decision that places the proof elsewhere, a run only
-// after the merge, the hand-over of a change on a protected path, or a command no stage here runs. A proof names only
-// what this stage runs, as the task card lists it (#1136): a `command` one of its validation commands, a `check` one of
-// its required checks, a `decision` one a maintainer made about that entry. One that names anything else is the plan's
-// own wording, put back to the agent with these facts at its exit (misnamed, ledger.mjs planExit), never a Question. A
-// hand-over proves its entry as the diff proves a document (#1145): its patch is validated, posted and read by the
-// reviewer, and owed until applied (#1118). Only an entry no stage here can prove whatever the plan says (after the
-// merge, or a command the plan states no listed command or check runs; a proof that needs a handed-over change to run,
-// a workflow's job, is one of these) is a Question on the issue at the plan, before any code, never a Block after the
-// work (logic.mjs unprovenBlocked stays the backstop at delivery). Its answer is judged by the
-// plan-answer check (plan-answer.mjs), as a repository's is. Whether a stated proof is faithful to the entry's words is
-// the reviewer's to judge; nothing here reads them. Pure: no read, no write.
+// pushed head, a required check, a command the stage runs itself in its sandbox (#1179), the PR's diff, a maintainer
+// decision that places the proof elsewhere, a run only after the merge, the hand-over of a change on a protected path,
+// or a command no stage here runs, with what it needs. A proof names only what this stage runs, as the task card lists
+// it (#1136): a `command` one of its validation commands, a `check` one of its required checks, a `decision` one a
+// maintainer made about that entry. One that names anything else is the plan's own wording, put back to the agent with
+// these facts at its exit (misnamed, ledger.mjs planExit), never a Question. A hand-over proves its entry as the diff
+// proves a document (#1145): its patch is validated, posted and read by the reviewer, and owed until applied (#1118).
+// Only an entry no stage here can prove whatever the plan says (after the merge, or a command the plan states the stage
+// cannot run: it needs a handed-over change, a workflow's job, or a host or tool the sandbox cannot reach, or it is not
+// on the default branch yet) is a Question on the issue at the plan, before any code, never a Block after the work
+// (logic.mjs unprovenBlocked stays the backstop at delivery). Its answer is judged by the plan-answer check
+// (plan-answer.mjs), as a repository's is. Whether a stated proof is faithful to the entry's words is the reviewer's to
+// judge; nothing here reads them. Pure: no read, no write.
 import { createHash } from "node:crypto";
 import { clip, commandText, entryKey, entryLabel } from "./logic.mjs";
 import { noDecider } from "./one-repo.mjs";
@@ -37,15 +38,26 @@ export const entryQuestion = (entry) => `no stage here can prove acceptance entr
  *  - command: `command`, one of the validation commands Pendulum runs on the pushed head here, exactly as the task card
  *    lists it;
  *  - check: `check`, one of the required checks on the PR's head, exactly as the task card lists it;
+ *  - stage: `command`, a command the stage itself runs in its sandbox and records the output of (one of the
+ *    repository's own scripts, a package script, a single test file), though Pendulum does not run it as validation;
+ *    one it then cannot run is `unproven` in its exit record, which holds the delivery (logic.mjs unprovenBlocked);
  *  - diff: the PR's diff itself shows it (a document, a file's contents), read by the reviewer;
  *  - decision: `decision`, the key of the maintainer decision the task card names for the entry, which answered
  *    Pendulum's Question about it;
  *  - after-merge: its proof runs only after the merge (a run on the default branch, a deploy);
  *  - handover: `paths`, the protected paths whose change Pendulum hands over rather than pushes, shows it: the hand-over's
  *    patch, as the diff shows a document;
- *  - unrun: `command` proves it, and the plan states that no command or check the task card lists runs it.
+ *  - unrun: `command` proves it, and the plan states that no stage here can run it: `needs`, one of UNRUN_NEEDS.
  */
-export const PROOF_BY = Object.freeze(["command", "check", "diff", "decision", "after-merge", "handover", "unrun"]);
+export const PROOF_BY = Object.freeze(["command", "check", "stage", "diff", "decision", "after-merge", "handover", "unrun"]);
+
+/**
+ * Why no stage here can run an `unrun` proof's command (#1179): `protected-path`, it needs a change on a protected path
+ * (a workflow's job) that Pendulum hands over; `unreachable`, a host or tool the stage's sandbox cannot reach;
+ * `missing`, the command is not on the default branch yet and this Objective does not add it (`addedBy`, the issue or
+ * PR number that adds it, when one does).
+ */
+export const UNRUN_NEEDS = Object.freeze(["protected-path", "unreachable", "missing"]);
 
 /**
  * What a stage of this repository runs to prove an entry, from its settings: `commands`, the validation commands
@@ -87,7 +99,8 @@ export function misnamedWhy(proof, facts) {
 
 /**
  * Why no stage with `facts` (proofFacts) can prove an entry by `proof`, whatever its plan says, or null: `{why}`, the
- * proof's `by`. A run only after the merge, and a command the plan states no listed command or check runs (`unrun`).
+ * proof's `by`. A run only after the merge, and a command the plan states the stage cannot run (`unrun`); a command the
+ * stage runs itself (`stage`) is no Question.
  * A hand-over stops nothing (#1145): the work runs and its patch, validated with the change applied, posted and read by
  * the reviewer, proves the entry as the diff does; a proof that needs the handed-over change to run is stated as one of
  * the two. A proof misnamedWhy puts back to the agent is no Question; an entry a maintainer decision answered
@@ -143,7 +156,7 @@ const whole = (xs) => xs.map((x) => `\`${x}\``).join(", ");
 export function proofRule(facts) {
   const commands = facts.commands.length ? `a \`"by": "command"\` proof names one of ${whole(facts.commands)}` : `no proof is \`"by": "command"\` (${facts.checks.length ? "Pendulum runs no command here: the required checks are its validation" : "this repository lists no validation command"})`;
   const checks = facts.checks.length ? `a \`"by": "check"\` proof names one of the required checks ${whole(facts.checks)}` : `no proof is \`"by": "check"\` (there is no required check)`;
-  return `Here ${commands}, and ${checks}, exactly as written: these are the only commands and checks a proof names. An entry one of them proves (a required check whose job runs the test command the entry names, say) is proved by it; an entry none of them proves is \`"by": "unrun"\` with \`"command"\`, the command that proves it, and Pendulum asks a person about it`;
+  return `Here ${commands}, and ${checks}, exactly as written: these are the only commands and checks a \`"command"\` or \`"check"\` proof names. An entry one of them proves (a required check whose job runs the test command the entry names, say) is proved by it. An entry none of them proves, whose command you run in your sandbox (one of the repository's scripts, a package script, a single test file, one this Objective adds), is \`"by": "stage"\` with \`"command"\`: you run it and record its output. Only one whose command you cannot run here is \`"by": "unrun"\` with \`"command"\` and \`"needs"\`: \`"protected-path"\` (it needs a handed-over change, a workflow's job), \`"unreachable"\` (a host or tool your sandbox cannot reach) or \`"missing"\` (it is not on the default branch and this Objective does not add it; \`"addedBy"\`: the number of the issue or PR that adds it, if one does); Pendulum asks a person about it`;
 }
 
 /**
@@ -168,8 +181,13 @@ export function misnamedText(list, facts) {
  */
 export function proofQuestion(list, facts) {
   if (!list?.length) return "";
+  const needs = {
+    "protected-path": () => "needs a change on a protected path, which Pendulum hands over, before it can run",
+    unreachable: () => "needs a host or tool this stage's sandbox cannot reach",
+    missing: (p) => `is not on the default branch yet (${p.addedBy ? `added by #${p.addedBy}` : "nothing adds it"})`,
+  };
   const why = {
-    unrun: (u) => `its proof is the command ${tick(u.proof.command)}, which its plan states neither Pendulum nor a required check runs here`,
+    unrun: (u) => `its proof is the command ${tick(u.proof.command)}, which ${needs[u.proof.needs](u.proof)}`,
     "after-merge": () => "its proof runs only after the merge",
   };
   const one = (u) => `${u.entry} ("${clip(u.text, NAMED_CLIP)}"): ${why[u.why](u)}`;

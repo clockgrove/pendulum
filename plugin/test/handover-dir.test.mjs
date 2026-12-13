@@ -153,12 +153,14 @@ test("hand-over dir: main changed the file since: a clean merge is laid merged, 
   git(r.work, "pull", "-q", "--no-rebase", "origin", "main");
   git(r.work, "push", "-q", "origin", "HEAD:pendulum/7");
   const clash = await stage(r, published);
-  assert.deepEqual([clash.laid.laid, clash.laid.conflict], [false, "conflicts with pendulum/7's change to .github/workflows/ci.yml"]);
+  // Named by the commit that changed the line, main's, which pendulum/7 only merged (#1181).
+  const met = git(r.origin, "rev-parse", "main").slice(0, 12);
+  assert.deepEqual([clash.laid.laid, clash.laid.conflict], [false, `conflicts with commit ${met}'s change to .github/workflows/ci.yml`]);
   assert.equal(readFileSync(join(clash.dir, ci), "utf8"), lines({ 3: "step 3, main", 25: "step 25, main" }), "B, untouched");
   const handed = inFiles({ issue: 7, issueTitle: "t", issueBody: "b", handover: published, handoverConflict: clash.laid.conflict });
-  assert.match(handed[HANDOVER_CONFLICT_FILE], /^The hand-over Pendulum published \(`\$PENDULUM_IN\/handover\.patch`\) conflicts with pendulum\/7's change to \.github\/workflows\/ci\.yml, so it is not in `\$PENDULUM_HANDOVER`.*Redo the change there/);
+  assert.match(handed[HANDOVER_CONFLICT_FILE], /^The hand-over Pendulum published \(`\$PENDULUM_IN\/handover\.patch`\) conflicts with commit [0-9a-f]{12}'s change to \.github\/workflows\/ci\.yml, so it is not in `\$PENDULUM_HANDOVER`.*Redo the change there/);
   assert.equal(await clash.checker.now(), undefined, "not redone: never silently dropped");
-  assert.equal(clash.checker.refused(), "the hand-over ($PENDULUM_HANDOVER) leaves undone the published hand-over of .github/workflows/ci.yml, which conflicts with pendulum/7: redo it under $PENDULUM_HANDOVER, or someone who can write takes the pendulum:handover label off the issue to drop it; Pendulum did not publish it");
+  assert.equal(clash.checker.refused(), `the hand-over ($PENDULUM_HANDOVER) leaves undone the published hand-over of .github/workflows/ci.yml, not laid since the published one conflicts with commit ${met}'s change to .github/workflows/ci.yml: redo it under $PENDULUM_HANDOVER, or someone who can write takes the pendulum:handover label off the issue to drop it; Pendulum did not publish it`);
   put(clash.dir, ci, lines({ 3: "step 3, main", 25: "step 25, cached and main" }));
   assert.match((await clash.checker.now()).patch, /^-step 25, main\n\+step 25, cached and main$/m, "redone against B");
 });
@@ -253,7 +255,7 @@ test("hand-over dir: a conflict redone for only some of its files is refused, na
   assert.deepEqual(s.laid.pending, [".github/workflows/ci.yml", "CODEOWNERS"]);
   put(s.dir, ci, lines({ 25: "step 25, cached and main" }));
   assert.equal(await s.checker.now(), undefined, "CODEOWNERS would be dropped unsaid");
-  assert.match(s.checker.refused(), /leaves undone the published hand-over of CODEOWNERS, which conflicts with pendulum\/7: redo it/);
+  assert.match(s.checker.refused(), /leaves undone the published hand-over of CODEOWNERS, not laid since the published one conflicts with commit [0-9a-f]{12}'s change to \.github\/workflows\/ci\.yml: redo it/);
   put(s.dir, "CODEOWNERS", "* @acme/infra\n");
   assert.deepEqual((await s.publish()).files, [".github/workflows/ci.yml", "CODEOWNERS"]);
   assert.equal(await s.publish(), undefined, "once published, no conflict is pending");

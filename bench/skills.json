@@ -12,9 +12,9 @@
           "words": 22
         },
         "reference.md": {
-          "sha256": "9db80ca8a2faa71a1311b9efe3f47c62421370f3fdc0f55f3d6806d2914955e9",
+          "sha256": "e9e586aaf9e3ef04e2174ec29a88647e960b2b8fd78767b4cdc8cab38ba43e41",
           "lines": 23,
-          "words": 1297
+          "words": 1355
         }
       }
     },
@@ -72,7 +72,7 @@
       }
     },
     "pendulum-objective-plan": {
-      "sha256": "408e2254722dbac11601a93ad9f415d400afc5464367ea25a131cdd7c811cfdc",
+      "sha256": "12e22270fb097d406371a5a13c2b3291ea6afb560ddcded88c5cf1f03e84979a",
       "lines": 43,
       "words": 700,
       "files": {
@@ -84,7 +84,7 @@
       }
     },
     "pendulum-prove-acceptance": {
-      "sha256": "93aa0a739e8062a39717dcd26cde122799bc8e6f1609fb41e71c3b8f36ff7f55",
+      "sha256": "03b36c2c48e68024035d8fb698e14127d0cad5a8e11dc3d2486972e6b57b36a5",
       "lines": 42,
       "words": 700,
       "files": {
