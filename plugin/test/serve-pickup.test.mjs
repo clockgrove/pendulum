@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Local, SERVE_RECORD, deadHereHolder, holderId, inheritedHolder, liveStage, localServeStatus, machineIdentity, switchStep } from "../scripts/local.mjs";
-import { processRecord } from "../scripts/lib/proc.mjs";
+import { processRecord, sameProcess } from "../scripts/lib/proc.mjs";
 import { STAGE_FORMAT, STAGE_RECORD, launchStage } from "../scripts/stage-host.mjs";
 import { committedWorkflowNow } from "../scripts/lib/local.mjs";
 import { DOWNGRADE_LINE, checkoutProblem, markInUse, pendulumBuild, pinDecision, pruneReleases, releaseCheckout, releasesDir, runningPendulum, startProblem } from "../scripts/lib/release.mjs";
@@ -374,6 +374,22 @@ test("inheritedHolder: the holder handed on by restartOn is kept only when it na
 });
 
 /**
+ * End every stand-in stage's host still running under `dir`, with its group: a test that fails midway leaves no process
+ * holding the test runner's output open.
+ */
+function endStagesUnder(dir) {
+  for (const f of readdirSync(dir, { recursive: true }).map(String)) {
+    if (!f.endsWith(STAGE_RECORD) && !f.endsWith(`${STAGE_RECORD}.collecting`)) continue;
+    try {
+      const rec = JSON.parse(readFileSync(join(dir, f), "utf8"));
+      if (sameProcess(rec) === true) process.kill(-rec.pid, "SIGKILL");
+    } catch {
+      // gone meanwhile
+    }
+  }
+}
+
+/**
  * A serve as it runs v0.9.30 in a test process, its stages from `plugin` under `dir`: `before.mjs <dev> <mode>` starts
  * #8's work stage (worker.mjs, a stand-in that counts its runs in FAKE_RAN, waits for the file FAKE_GO and leaves a
  * delivered result), then, as the stage runs in its own process, switches to the pinned v9.9.9 (mode "0", or "1": the
@@ -396,8 +412,9 @@ function serveWithStage(dir) {
   return { plugin, before };
 }
 
-test("restartOn with a stage in flight: the stage runs on, in its own process, on the release it began on; serve started again in the same process takes it up and collects its end once, whether it ended before the take-up or after (#1125)", { skip: typeof process.execve !== "function" && "this Node has no process.execve" }, async () => {
+test("restartOn with a stage in flight: the stage runs on, in its own process, on the release it began on; serve started again in the same process takes it up and collects its end once, whether it ended before the take-up or after (#1125)", { skip: typeof process.execve !== "function" && "this Node has no process.execve" }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "takeup-"));
+  t.after(() => endStagesUnder(dir));
   const { plugin, before } = serveWithStage(dir);
   // v9.9.9's serve: it takes up what this loop left running (leftHere) and collects it.
   const fx = pendulumRepo();
@@ -443,8 +460,9 @@ test("restartOn with a stage in flight: the stage runs on, in its own process, o
   }
 });
 
-test("a serve whose process is gone leaves its stage running: the next serve here collects its end once, when it ends, under no lease of its own (#1125)", async () => {
+test("a serve whose process is gone leaves its stage running: the next serve here collects its end once, when it ends, under no lease of its own (#1125)", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "orphan-"));
+  t.after(() => endStagesUnder(dir));
   const { plugin, before } = serveWithStage(dir);
   const dev = mkdtempSync(join(dir, "dev-"));
   const go = join(dev, "go");
@@ -485,8 +503,9 @@ test("a serve whose process is gone leaves its stage running: the next serve her
   assert.equal(readFileSync(ran, "utf8"), "ran\n", "the stage ran once");
 });
 
-test("takeUp: a stage this loop cannot take up again (another holder's lease) is stopped, its end collected once as a stopped stage's; its host named it and owned its temp directory before it started (#1125)", async () => {
+test("takeUp: a stage this loop cannot take up again (another holder's lease) is stopped, its end collected once as a stopped stage's; its host named it and owned its temp directory before it started (#1125)", async (tc) => {
   const dir = mkdtempSync(join(tmpdir(), "refused-"));
+  tc.after(() => endStagesUnder(dir));
   const dev = join(dir, "dev");
   const usageDir = join(dev, ".pendulum", "8", "usage-work-2026-12-12T00-00-00-000Z");
   mkdirSync(usageDir, { recursive: true });
