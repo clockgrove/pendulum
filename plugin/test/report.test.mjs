@@ -1370,7 +1370,7 @@ test("status: needs an owner on the evidence alone, owners and linked PRs, a par
   assert.deepEqual([refused.children.length, refused.unknown, refused.unknownWhy], [0, 4, "unreadable (HTTP 403)"]);
   // A budget stop before the issue types and list: every section unknown, never "None.", and the command exits STOPPED_EXIT.
   const stopped = renderStatus((await status(1)).value);
-  assert.equal(stopped.match(/^unknown \(not read: stopped at --max-calls 1 before issue types/gm)?.length, 5, stopped);
+  assert.equal(stopped.match(/^unknown \(not read: stopped at --max-calls 1 before issue types/gm)?.length, 6, stopped);
   assert.ok(!stopped.includes("None."));
   const src = readFileSync(join(import.meta.dirname, "..", "scripts", "local.mjs"), "utf8");
   assert.match(src.slice(src.indexOf("export async function statusCommand(")), /return view\.stoppedAt === null \? 0 : STOPPED_EXIT;\n\}/);

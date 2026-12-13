@@ -16,7 +16,8 @@ export const refusal = (status, more = {}) => Object.assign(new Error(`HTTP ${st
  * - `timeline`, the issue's (`onTimeline`, called as it is read); `checks`, `required`, `records`; `threads`: each merged
  *   PR's review threads (github.mjs threadsOf's), by number, none when not given;
  * - `blockers`: each blocking issue's answer by `repo#number` (an issue, or a refusal); one not there is a 404;
- * - `fail`: by step name (`read` or `write`), the refusal thrown in at that step.
+ * - `fail`: by step name (`read` or `write`), the refusal thrown in at that step;
+ * - `owed`: owed.mjs's reads of an owed hand-over, a function of the step.
  * Returns {result, steps}: postFinishCard's answer and each step as it was yielded.
  */
 export async function cardSteps(issue, w, o = {}) {
@@ -26,6 +27,8 @@ export async function cardSteps(issue, w, o = {}) {
     steps.push(s);
     const fail = w.fail?.[s.read ?? s.write];
     if (fail) throw fail;
+    // owed.mjs's reads of an owed hand-over (`owed`: head, pulls, graphql, standing), answered by `w.owed(step)`.
+    if (s.owed) return w.owed ? w.owed(s) : null;
     switch (s.read) {
       case "branch":
         return w.branch ?? [];

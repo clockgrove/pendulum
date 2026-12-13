@@ -10,7 +10,8 @@
 // of Pendulum's, first, pointing to that comment. Before any code, a plan with a Needs-Handover line gets a notice in
 // the same comment; the issue's prose never does: a path named in passing is no need.
 // Pure text here; handoff.mjs posts it, outbox.mjs checks it, local.mjs applies it.
-import { WORKFLOWS_DIR, marker, protectedTouched } from "./logic.mjs";
+import { createHash } from "node:crypto";
+import { WORKFLOWS_DIR, lastRecord, marker, protectedTouched, recordLine } from "./logic.mjs";
 import { keyedLines } from "./one-repo.mjs";
 
 export { WORKFLOWS_DIR };
@@ -150,9 +151,10 @@ const SIGNAL = (issue) => `The hand-over is this comment of Pendulum's with the 
  *  - `patch` with no `pr`: the whole change is the hand-over, and there is no PR
  *  - `pr` with no `patch`: the PR carries none (an earlier notice or hand-over no longer holds)
  * The patch sits in a fenced block longer than any backtick run in it; the steps name a fixed command, and the by-hand
- * steps quote every value they carry.
+ * steps quote every value they carry. `validation` (handoverValidated): what the repository's validation said with the
+ * patch applied, a line before the patch and its record (HANDOVER_VALIDATED) after it.
  */
-export function handoverText({ issue, named = [], pr = null, patch = null, files = null, defaultBranch = "main" }) {
+export function handoverText({ issue, named = [], pr = null, patch = null, files = null, defaultBranch = "main", validation = null }) {
   if (!patch && pr) return `Pendulum: PR #${pr} carries no hand-over.`;
   if (!patch) return `Pendulum: this Objective's plan needs a change to ${list(named)}. ${why(named)} So the worker hands that part over: Pendulum posts the exact change here for a person to apply after the PR merges, and the Objective's other outcomes land as usual. To have Pendulum build on that change instead, stop this Objective, land that part yourself and start it again.`;
   const body = patch.endsWith("\n") ? patch : `${patch}\n`;
@@ -173,9 +175,35 @@ export function handoverText({ issue, named = [], pr = null, patch = null, files
     `3. Save the patch below as \`${HANDOVER_FILE}\`, then \`git apply --index ${HANDOVER_FILE}\`; \`git diff --cached\` must be what you read.`,
     `4. \`git commit -m ${shellQuote(`#${issue}: the change Pendulum handed over`)}\`, \`git push -u origin HEAD\`, and open a pull request.`,
     "",
+    ...(validation ? [validationText(validation), ""] : []),
     `${fence}diff`,
     body + fence,
+    ...(validation ? [recordLine(HANDOVER_VALIDATED, validation)] : []),
   ].join("\n");
+}
+
+/** The record name of a hand-over's validation in Pendulum's comment (handoverText). */
+export const HANDOVER_VALIDATED = "handover-validated";
+/** A patch's id in a validation record: sha256 of its text, so a record is read back only for the patch it was made for. */
+export const patchId = (patch) => createHash("sha256").update(String(patch ?? "")).digest("hex");
+
+/**
+ * A validation record (#1105) for `patch`, as a stage made it: `head`, the branch head the patch was applied to (null
+ * when none was validated); `passed`, the validation commands that passed with it applied; `skipped`, why none ran.
+ */
+export const handoverValidated = (patch, { head = null, passed = [], skipped = null }) => ({ patch: patchId(patch), head, passed, ...(skipped ? { skipped } : {}) });
+
+/** The validation record Pendulum's comment text carries for `patch` (handoverValidated), or null: none, or one made for another patch. */
+export function validationOf(text, patch) {
+  const v = lastRecord(text, HANDOVER_VALIDATED);
+  return v && v.patch === patchId(patch) && Array.isArray(v.passed) ? v : null;
+}
+
+/** The validation line of a hand-over comment: the commands that passed with it applied and on which head, or why none ran. */
+function validationText(v) {
+  if (v.skipped) return `**Not validated with it applied:** ${v.skipped}.`;
+  const cmds = v.passed.map((c) => `\`${String(c).split("`").join("'")}\``).join(", ");
+  return `**Validated:** with this change applied to the branch at ${v.head ? `\`${String(v.head).slice(0, 12)}\`` : "its head"}, the repository's validation passed: ${cmds}.`;
 }
 
 /**
