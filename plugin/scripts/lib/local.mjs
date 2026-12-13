@@ -471,16 +471,16 @@ export function prepareProtectedPaths(clone) {
   return made;
 }
 
-// What PREPARE_CLONE and PROTECT_TREES make in a tree (CommonJS, with `fs`, `path`, P and H in scope): each absent path
-// the sandboxes write-protect there, and nothing else. Where .git is a directory, .git/commondir as `.` (the clone's own
-// .git, as git reads no commondir), .git/info/attributes empty and .git/hooks; then every SRT_PROTECTED and
-// HARNESS_CONFIG directory and `dirs` (within the tree), and each SRT_PROTECTED file empty (.mcp.json with no server) and
-// listed in the tree's .git/info/exclude so git status stays clean. A sandboxed command may have planted links anywhere
-// in the tree, so nothing is followed: every directory on the way is lstat-checked as a real one (realDirIn) and made one
-// component at a time, a file is only created (O_CREAT|O_EXCL|O_NOFOLLOW), and .git/info/exclude is appended to only
-// as a regular file with one link, opened with O_NOFOLLOW; anything else there is left alone (the files stay unlisted).
-// Nothing there is replaced or removed.
-const MAKE_PROTECTED = String.raw`
+// Placing a file in a tree a sandboxed command may have planted links in (CommonJS, with `fs` and `path` in scope):
+// nothing is followed. realDirIn: every directory on the way lstat-checked as a real one and made one component at a
+// time. newFileIn: a file only created (O_CREAT|O_EXCL|O_NOFOLLOW). fileAs: the file holds `body` (and `mode`, when
+// given), written in place, and only when it differs, where it is a regular file with one link; replaced only where
+// something else is there. In place, because a running sandbox in the same tree may bind that path read-only (#1135):
+// removing it detaches that bind in every sandbox (the kernel drops mounts on an unlinked path), and the sandbox then
+// sees the new file writable, or one starting meanwhile fails on the missing path. Anything else there (a link, a
+// directory, a file with more than one link) is replaced: Pendulum never leaves it so, and no sandbox that binds the
+// path read-only can make it so.
+export const TREE_FILES = String.raw`
 function realDirIn(root, rel) {
   const top = fs.lstatSync(root, { throwIfNoEntry: false });
   if (!top || !top.isDirectory()) return false;
@@ -494,14 +494,59 @@ function realDirIn(root, rel) {
   }
   return true;
 }
-function newFileIn(root, rel, body) {
+function newFileIn(root, rel, body, mode) {
   const F = fs.constants;
   if (!realDirIn(root, path.dirname(rel))) return false;
   let fd;
-  try { fd = fs.openSync(path.join(root, rel), F.O_WRONLY | F.O_CREAT | F.O_EXCL | F.O_NOFOLLOW, 0o644); } catch { return false; }
-  try { fs.writeSync(fd, body); } finally { fs.closeSync(fd); }
+  try { fd = fs.openSync(path.join(root, rel), F.O_WRONLY | F.O_CREAT | F.O_EXCL | F.O_NOFOLLOW, mode ?? 0o644); } catch { return false; }
+  try { fs.writeSync(fd, body); if (mode !== undefined) fs.fchmodSync(fd, mode); } finally { fs.closeSync(fd); }
   return true;
 }
+function fileAs(root, rel, body, mode) {
+  const F = fs.constants;
+  if (!realDirIn(root, path.dirname(rel))) return false;
+  const p = path.join(root, rel);
+  const want = Buffer.from(body);
+  const open = (flags) => { try { return fs.openSync(p, flags | F.O_NOFOLLOW | F.O_NONBLOCK); } catch (e) { return e.code === "ENOENT" ? null : undefined; } };
+  const r = open(F.O_RDONLY);
+  if (r === null) return newFileIn(root, rel, want, mode);
+  let same = null;
+  if (typeof r === "number") {
+    try {
+      const st = fs.fstatSync(r);
+      if (st.isFile() && st.nlink === 1) {
+        same = st;
+        if (fs.readFileSync(r).equals(want)) { if (mode !== undefined && (st.mode & 0o7777) !== mode) fs.fchmodSync(r, mode); return true; }
+      }
+    } finally { fs.closeSync(r); }
+  }
+  // Written in place only where the file opened for writing is the one just read.
+  const w = same ? open(F.O_WRONLY) : undefined;
+  if (typeof w === "number") {
+    try {
+      const st = fs.fstatSync(w);
+      if (st.dev === same.dev && st.ino === same.ino) {
+        fs.writeSync(w, want, 0, want.length, 0);
+        fs.ftruncateSync(w, want.length);
+        if (mode !== undefined && (st.mode & 0o7777) !== mode) fs.fchmodSync(w, mode);
+        return true;
+      }
+    } finally { fs.closeSync(w); }
+  }
+  fs.rmSync(p, { recursive: true, force: true });
+  return newFileIn(root, rel, want, mode);
+}
+`;
+
+// What PREPARE_CLONE and PROTECT_TREES make in a tree (CommonJS, with `fs`, `path`, P and H in scope): each absent path
+// the sandboxes write-protect there, and nothing else. Where .git is a directory, .git/commondir as `.` (the clone's own
+// .git, as git reads no commondir), .git/info/attributes empty and .git/hooks; then every SRT_PROTECTED and
+// HARNESS_CONFIG directory and `dirs` (within the tree), and each SRT_PROTECTED file empty (.mcp.json with no server) and
+// listed in the tree's .git/info/exclude so git status stays clean, through TREE_FILES. .git/info/exclude is appended to
+// only as a regular file with one link, opened with O_NOFOLLOW; anything else there is left alone (the files stay
+// unlisted). Nothing there is replaced or removed.
+const MAKE_PROTECTED = String.raw`
+${TREE_FILES}
 function makeProtected(clone, dirs) {
   const F = fs.constants;
   const gst = fs.lstatSync(path.join(clone, ".git"), { throwIfNoEntry: false });
@@ -530,8 +575,10 @@ function makeProtected(clone, dirs) {
 // The same, run inside the clone's own sandbox (backend.mjs sandbox.git), so Pendulum's process writes nothing in the
 // clone between stages, where the agent may have planted a symlink. CommonJS for `node -e`: argv is the clone, "1" to
 // clear first ("fresh" at a stage's start: see below), the stale git locks to remove as JSON (prepareClone), then more
-// directories to make (the package caches that live in the clone). Always: .git/commondir is
-// `.`, the clone's own .git, and .git/info/attributes and .git/hooks exist (made empty where absent: MAKE_PROTECTED). Clearing, before a harness
+// directories to make (the package caches that live in the clone). Always: .git/commondir is `.`, the clone's own .git
+// (written in place, and only when it differs: TREE_FILES fileAs), and .git/info/attributes and .git/hooks exist (made
+// empty where absent: MAKE_PROTECTED). Nothing a sandbox binds read-only (gitGuards, harnessConfigPaths) is removed:
+// what the clear sweeps and checks out lies inside those directories, whose binds hold. Clearing, before a harness
 // starts: the git directory back to the clone's own (GIT_REPOINT removed, gitlinks HEAD lacks dropped, no submodule
 // checked out: each gitlink's .git and .git/modules removed, then checked: exit 3 when git would still read another
 // directory), HARNESS_EXEC_CONFIG back to HEAD (a tracked file restored, anything else removed, never followed through a
@@ -546,7 +593,7 @@ const P = ${JSON.stringify(SRT_PROTECTED)}, H = ${JSON.stringify(HARNESS_CONFIG)
 const refuse = (why) => { process.stderr.write("refusing to start the harness: " + why + "\n"); process.exit(3); };
 const dotgit = path.join(clone, ".git");
 const gst = fs.lstatSync(dotgit, { throwIfNoEntry: false });
-if (gst && gst.isDirectory()) { fs.rmSync(path.join(dotgit, "commondir"), { recursive: true, force: true }); if (!newFileIn(clone, ".git/commondir", ".\n")) throw new Error(".git/commondir could not be made"); newFileIn(clone, ".git/info/attributes", ""); }
+if (gst && gst.isDirectory()) { if (!fileAs(clone, ".git/commondir", ".\n")) throw new Error(".git/commondir could not be made"); newFileIn(clone, ".git/info/attributes", ""); }
 const realParents = (x) => { for (let p = path.dirname(x); p !== "."; p = path.dirname(p)) { const st = fs.lstatSync(path.join(clone, p), { throwIfNoEntry: false }); if (st && !st.isDirectory()) return false; } return true; };
 const removed = [];
 for (const rel of JSON.parse(lockArg || "[]")) {
@@ -741,9 +788,10 @@ export async function clearHarnessConfig(clone, run, { tmp, srt = false } = {}) 
  */
 export function readOnlyRules({ srt = false } = {}) {
   const dirs = srt ? [...SRT_PROTECTED.dirs, ...HARNESS_CONFIG.dirs] : HARNESS_CONFIG.dirs;
-  const files = srt ? [...SRT_PROTECTED.files, ...HARNESS_CONFIG.files] : HARNESS_CONFIG.files;
-  return [...new Set([...dirs.map((d) => `/${d}/`), ...files.map((f) => `/${f}`)])];
+  return [...new Set([...dirs.map((d) => `/${d}/`), ...readOnlyFiles({ srt }).map((f) => `/${f}`)])];
 }
+/** The files among readOnlyRules, each of which a sandbox binds read-only by its own path. */
+const readOnlyFiles = ({ srt = false } = {}) => (srt ? [...SRT_PROTECTED.files, ...HARNESS_CONFIG.files] : HARNESS_CONFIG.files);
 
 /**
  * A worker branch meeting a default branch that changed a path the agent's sandbox keeps read-only (#928): `rebase`, the
@@ -791,7 +839,8 @@ export function restoreCwd(clone, env = process.env) {
  * commit it is on now: a file that differs from HEAD in the working tree or the index (the old bytes a HEAD the agent
  * moved in its sandbox left) checked out from HEAD, and one the index has but HEAD lacks taken out of the index, its
  * file left (a file setup wrote and staged stays as an untracked one). Never from a saved base: always the HEAD of the
- * moment, so a merge or rebase of the default branch is kept (#869). Untracked files stay, as the stage-start clean
+ * moment, so a merge or rebase of the default branch is kept (#869). A file a sandbox binds by its own path is written in
+ * place instead (#1135), so another lane's running sandbox keeps its bind. Untracked files stay, as the stage-start clean
  * leaves them there (prepareClone): what the setup command or Pendulum's plugin wrote, and also a file a HEAD move
  * deleted that the sandbox could not remove. `run(argv, {cwd})` runs one command in the clone's git sandbox (backend.mjs
  * sandbox.git), never a harness's, which cannot write these paths; `cwd` from restoreCwd. Git LFS files come back as
@@ -819,13 +868,52 @@ export async function restoreToHead(clone, run, { cwd, srt = false } = {}) {
   const tracked = protectedTouched([...new Set([...(await changed()), ...(await changed("--cached"))])], rules);
   if (!tracked.length) return none;
   const exact = (...a) => must("--literal-pathspecs", ...a);
-  const inHead = new Set((await exact("ls-tree", "-r", "-z", "--name-only", "HEAD", "--", ...tracked)).split("\0").filter(Boolean));
+  // ls-tree's entries: "<mode> <type> <oid>\t<path>".
+  const inHead = new Map(
+    (await exact("ls-tree", "-r", "-z", "HEAD", "--", ...tracked))
+      .split("\0")
+      .filter(Boolean)
+      .map((l) => {
+        const [mode, , oid] = l.slice(0, l.indexOf("\t")).split(" ");
+        return [l.slice(l.indexOf("\t") + 1), { mode, oid }];
+      }),
+  );
   const restored = tracked.filter((p) => inHead.has(p));
   const unstaged = tracked.filter((p) => !inHead.has(p));
-  if (restored.length) await exact("checkout", "-q", "HEAD", "--", ...restored);
+  // A path a sandbox binds read-only by its own name (a file rule: .mcp.json, .gitmodules, srt's dotfiles) is written in
+  // place where HEAD has a regular file there (#1135): git's checkout removes and recreates a file, which would detach
+  // that bind in another lane's running sandbox. A file under a read-only directory is checked out: that directory's
+  // bind still covers it.
+  const bound = new Set(readOnlyFiles({ srt }));
+  const inPlace = restored.filter((p) => bound.has(p) && REGULAR_MODES.includes(inHead.get(p).mode));
+  const checkedOut = restored.filter((p) => !inPlace.includes(p));
+  if (checkedOut.length) await exact("checkout", "-q", "HEAD", "--", ...checkedOut);
+  if (inPlace.length) {
+    await exact("reset", "-q", "HEAD", "--", ...inPlace);
+    const r = await run([process.execPath, "-e", RESTORE_IN_PLACE, clone, JSON.stringify(inPlace.map((p) => ({ path: p, ...inHead.get(p) })))], cwd ? { cwd } : {});
+    if (r.code !== 0) throw commandFailed("the read-only files could not be written back as HEAD has them", r);
+  }
   if (unstaged.length) await exact("rm", "-q", "--cached", "-f", "--ignore-unmatch", "--", ...unstaged);
   return { restored, unstaged };
 }
+
+const REGULAR_MODES = ["100644", "100755"];
+
+// restoreToHead's in-place writes, in the clone's git sandbox. CommonJS for `node -e`: argv is the clone and the files as
+// JSON ({path, mode, oid}: HEAD's entry). Each blob as a checkout would write it (git cat-file --filters: the clone's
+// attributes and filters, no Git LFS smudge), put in place (TREE_FILES fileAs), the executable bit as HEAD has it.
+const RESTORE_IN_PLACE = String.raw`
+const fs = require("fs"), path = require("path"), cp = require("child_process");
+const [clone, list] = process.argv.slice(1);
+const NS = ${JSON.stringify(SKIP_SMUDGE_ENV)};
+for (const e of JSON.parse(list)) {
+  const body = cp.execFileSync("git", ["-C", clone, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "cat-file", "--filters", "--path=" + e.path, e.oid], { stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...NS } });
+  const st = fs.lstatSync(path.join(clone, e.path), { throwIfNoEntry: false });
+  const x = e.mode === "100755";
+  const mode = st && st.isFile() && ((st.mode & 0o111) !== 0) === x ? undefined : x ? 0o755 : 0o644;
+  if (!fileAs(clone, e.path, body, mode)) process.exit(3);
+}
+${TREE_FILES}`;
 
 /**
  * HARNESS_GIT_ENV with `submodule.<name>.ignore=all` for each name: a .gitmodules `ignore` setting would otherwise
