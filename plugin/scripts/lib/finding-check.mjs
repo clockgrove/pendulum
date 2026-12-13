@@ -30,7 +30,7 @@ import { fileIssue, getIssue, listComments, listReviewComments, postReply, recor
 import { metaOf } from "./issue-meta.mjs";
 import { parseReplies, sanitize } from "./handoff.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
-import { CODE_SCANNING, acceptanceEntries, commandText, dependencyFile, findingAsks, findingDecision, handledReply, isBodyFindingId, isSelf, marker, promptDiff, selfLogin, splitFinding, trustedAuthor } from "./logic.mjs";
+import { CODE_SCANNING, acceptanceEntries, commandText, dependencyFile, findingDecision, handledReply, isBodyFindingId, isSelf, marker, promptDiff, selfLogin, splitFinding, trustedAuthor } from "./logic.mjs";
 import { runValidation } from "./checkout.mjs";
 import { backend } from "./backend.mjs";
 import { USAGE_LIMIT, runHarness, scrubbedEnv } from "./harness.mjs";
@@ -39,31 +39,6 @@ import { simpleCommand } from "./shell.mjs";
 import { shellQuote } from "./handover.mjs";
 import { hunksOf, newLine } from "./kept.mjs";
 import { drive } from "./steps.mjs";
-
-/**
- * What a follow-up finding whose only ask is a test (logic.mjs findingAsks, #776) has said of it in the re-check, outside
- * the fenced data, followed by Pendulum's own facts on the test the answer named (testFactLines).
- */
-export const TEST_ONLY_NOTE = "This finding asks only for a test or guard. A test that guards code that was already correct passes on the old code too, so passing without the change is no evidence against the fix; judge whether the test the answer added or extended now covers what the finding asked for.";
-
-/**
- * Pendulum's own facts on the test a test-only finding's answer named (#776), as the re-check states them outside the
- * fenced data, from `facts` ({before, head, titleAbsent, headGreen}, namedTestRunner's): whether the test's title was in
- * no tracked file on the commit the finding was raised on (`git grep` over the whole tree: true, false, or null for no
- * title or not read), and whether its command passed on the head (true, or null when it was not run to the end). None
- * of the reply's text goes in a line: the test itself is shown as data.
- */
-export function testFactLines({ before, head, titleAbsent = null, headGreen = null } = {}) {
-  const own = "Pendulum's own check, not the author's word:";
-  const title =
-    titleAbsent === true
-      ? `${own} the title the answer gives its named test (shown below) was in no tracked file on ${short(before)}, the commit the finding was raised on (git grep over the whole tree).`
-      : titleAbsent === false
-        ? `${own} the title the answer gives its named test (shown below) was already in a tracked file on ${short(before)}, the commit the finding was raised on.`
-        : `${own} whether the named test's title was in the tree on ${short(before) || "the commit the finding was raised on"} is not known (the answer gave no title, or it could not be read).`;
-  const green = headGreen === true ? `${own} the named test's command passed on the head, ${short(head)}.` : `${own} the named test's command was not run to the end on the head, so whether it passes there is not known.`;
-  return [title, green];
-}
 
 /**
  * The re-check's verdicts (#815): `fixed`, `answered` and `deferred` (#1092: to the open plan items it names, which
@@ -236,10 +211,7 @@ const itemLines = (items) => items.map((i) => `${i.id}: ${i.text} (acceptance ${
 /**
  * One finding's part of the re-check (#815), the shape the #802 replay's reviewer arm was given (bench/finding-replay.mjs):
  * who raised it (raisedBy), where and when, on which commit, a code scanning alert's note that no decision settles it;
- * for a follow-up finding whose only ask is a test (`finding.asks`, #776), TEST_ONLY_NOTE and, when its answer named a
- * test (`finding.testFacts`: {test, before, head, titleAbsent, headGreen}), Pendulum's own facts on it (testFactLines),
- * with the test as the answer gave it in a fenced part; the finding (its body names the acceptance entry or rule), the
- * reply, the finding's place then and now (`finding.place`, #721, placeParts; no part at all without one), what the PR changed in
+ * the finding (its body names the acceptance entry or rule), the reply, the finding's place then and now (`finding.place`, #721, placeParts; no part at all without one), what the PR changed in
  * the finding's own file since it was raised (`diff`, ownChange), and, for a reply that says its fix is in
  * the PR body only, what the body changed since the finding was raised (`bodyDiff`, #584: its diff, "" for none, null
  * when that could not be read; no part at all when undefined). `data(title, text)` fences a part.
@@ -252,8 +224,6 @@ function findingPart({ finding, reply, diff, bodyDiff }, data) {
   return [
     `${raisedBy(finding)}, at ${findingPlace(finding)}${finding.raisedAt ? `, ${when(finding.raisedAt)}` : ""}${from ? `, on commit ${short(from)}` : ""}.${codeScanning(finding) ? " It is a code scanning alert: only a fix settles it, never a maintainer's decision, a rule or an argument." : ""}`,
     "",
-    ...(finding.asks === "test" ? [TEST_ONLY_NOTE, ...(finding.testFacts ? testFactLines(finding.testFacts) : []), ""] : []),
-    ...(finding.asks === "test" && finding.testFacts?.test ? data("The test the answer named (its command, arguments and title, as the answer gives them):", JSON.stringify(finding.testFacts.test)) : []),
     ...data("The finding:", cut(finding.body, INPUT_CAPS.finding)),
     ...data(`The author's reply${bodyDiff === undefined ? "" : " (it says the fix is in the pull request's body, its description)"}:`, cut(reply, INPUT_CAPS.reply)),
     ...(finding.place && finding.path ? placeParts(finding.path, finding.place, data) : []),
@@ -301,7 +271,7 @@ export function findingInput({ repo, prNumber, finding, reply, diff, bodyDiff, h
  * the PR from it to `head`, the default branch's changes left out, session.mjs answerDiff; null when it could not be
  * made), each shown once, cut as the reviewer's own prompt cuts the PR's diff (logic.mjs promptDiff); the parts every
  * finding shares (contextParts); then each finding of `items` under its id (findingPart: {id, from, path, line,
- * raisedLine, body, asks?, testFacts?, from?, writer?, raisedAt?, reply, place?, diff, bodyDiff?}). On a split part
+ * raisedLine, body, from?, writer?, raisedAt?, reply, place?, diff, bodyDiff?}). On a split part
  * that is not the last (`split`, splitItems, #1092), `deferred` names the open plan items that deliver what a finding
  * asks. Every part is fenced by markers with one random tag; no held secret goes in it.
  */
@@ -526,10 +496,7 @@ export const redOnHead = ({ head, run, code, output, headGreen }) =>
  *   command failed on the arguments the reply gave it (one that takes none, or not these), not on the test.
  * Returns `{fixed: true, head, before, run}` (fails without the fix, passes with it), `{failed: true, head, run, code,
  * output}` (fails on the head; `output`, runValidation's), `{passes: true, before, run}` (passes without the fix too: no evidence), or `{unchecked: why}`
- * (the reply then goes to the reviewer's re-check, checkAnswers). With `asks` "test" (a test-only finding, logic.mjs findingAsks,
- * #776), a result that goes to the re-check also carries `facts` ({test, before, head, titleAbsent, headGreen}:
- * testFactLines), Pendulum's own: whether the test's `name` is in no tracked file on `before` (`git grep -F` over the whole
- * tree) and whether the command passed on the head. The reasons for `unchecked`:
+ * (the reply then goes to the reviewer's re-check, checkAnswers). The reasons for `unchecked`:
  * not a validation command, no test argument, a red on a head known green, a `before` not known green, a dependency manifest or lockfile changed
  * since `before` (dependencyFile),
  * a checkout not at the head or not clean, a run that timed out or changed tracked files, a `before` the checkout lacks,
@@ -570,13 +537,7 @@ export function namedTestRunner({ checkout, commands = [], env = process.env, he
     if (r.failed?.timedOut) return { unchecked: `\`${line}\` timed out` };
     return { green: !!r.green, code: r.failed?.code ?? 0, output: r.failed?.output ?? "" };
   };
-  // Whether a test's title is in no tracked file on `before` (#776): true, false, or null for no title or no read.
-  const titleAbsent = async (name, before) => {
-    if (!name || !before) return null;
-    const r = await git(["grep", "-q", "-F", "-e", name, before, "--"]);
-    return r.code === 1 ? true : r.code === 0 ? false : null;
-  };
-  const once = async (test, before, seen) => {
+  return async (test, { before = null } = {}) => {
     if (broken) return { unchecked: broken };
     if (!known.has(test.command)) return { unchecked: `it names \`${test.command}\`, which is not one of the repository's validation commands` };
     if (!simpleCommand(test.command)) return { unchecked: `\`${test.command}\` is not one simple command, so a test's arguments would not be its own` };
@@ -589,11 +550,7 @@ export function namedTestRunner({ checkout, commands = [], env = process.env, he
     // With the fix: the head as the stage pushed it.
     const after = await run(line);
     if (!after.unchecked && !(await atHead())) {
-      if (!after.green) {
-        seen.headGreen = false;
-        return redOnHead({ head, run: line, code: after.code, output: after.output, headGreen: await greenOf(head) });
-      }
-      seen.headGreen = true;
+      if (!after.green) return redOnHead({ head, run: line, code: after.code, output: after.output, headGreen: await greenOf(head) });
     } else {
       const left = await back();
       return { unchecked: after.unchecked || left || "the test changed tracked files" };
@@ -614,13 +571,6 @@ export function namedTestRunner({ checkout, commands = [], env = process.env, he
     const left = await back();
     if (without.unchecked || left) return { unchecked: without.unchecked || left };
     return without.green ? { passes: true, before, run: line } : { fixed: true, head, before, run: line };
-  };
-  return async (test, { before = null, asks = null } = {}) => {
-    const seen = { headGreen: null };
-    const r = await once(test, before, seen);
-    // A test-only finding's answer the re-check judges carries Pendulum's own facts on its test (#776).
-    if (asks !== "test" || r.fixed || r.failed) return r;
-    return { ...r, facts: { test, before, head, titleAbsent: await titleAbsent(test.name, before), headGreen: seen.headGreen } };
   };
 }
 
@@ -750,10 +700,7 @@ export const FOUND = Object.freeze({ testFailed: "test-failed", notFixed: "not-f
  *   fix and with it (`runTest`, namedTestRunner, from `raisedOn`, else `since`): the exact check. Failing without the fix
  *   and passing with it resolves the finding; failing on the head leaves it open (`test-failed`) with no re-check.
  *   A test that passes without the fix too, or cannot be checked (no `runTest`, or namedTestRunner's `unchecked`), is no
- *   evidence: the reply goes to the reviewer's re-check as below, and the Block's note says so too (`not-checkable`). A
- *   follow-up finding whose only ask is a test (logic.mjs findingAsks, #776) always goes there too, unless its test fails
- *   without the fix and passes with it or fails on the head: its part carries TEST_ONLY_NOTE and Pendulum's own facts
- *   on the test (testFactLines), which the reviewer weighs.
+ *   evidence: the reply goes to the reviewer's re-check as below, and the Block's note says so too (`not-checkable`).
  * - Every other reply goes to the reviewer's re-check (`check`, openFindingCheck: one session for all of them): `fixed`
  *   or `answered` resolves the finding, with the reviewer's reason as its evidence; `unresolved` leaves it open
  *   (`not-fixed`); no verdict (the session errored, or its answer or the finding's entry could not be read) holds it, to
@@ -840,18 +787,15 @@ export async function judgeAnswers({ repoFull, prNumber, findings = [], repliesT
   // the reviewer's re-check judges that reply as any other, its note kept for the Block (`pre`).
   const tested = answered.filter((f) => replies.get(String(f.id)).test);
   const pre = new Map();
-  // Pendulum's own facts on a test-only finding's named test (#776), for its question.
-  const facts = new Map();
   for (const f of tested) {
     const test = replies.get(String(f.id)).test;
-    const r = runTest ? await Promise.resolve(runTest(test, { before: f.raisedOn || since, asks: findingAsks(f) })).catch((e) => ({ unchecked: `the test could not be run (${String(e?.message || e).slice(0, 120)})` })) : { unchecked: "no test can be run where this check runs" };
+    const r = runTest ? await Promise.resolve(runTest(test, { before: f.raisedOn || since })).catch((e) => ({ unchecked: `the test could not be run (${String(e?.message || e).slice(0, 120)})` })) : { unchecked: "no test can be run where this check runs" };
     const id = String(f.id);
     if (r.fixed) how.set(id, "fixed-test");
     if (r.fixed) judgedAs.push({ id: f.id, verdict: "fixed", tested: true });
     if (r.fixed) yes.set(id, `the test this answer names fails without the fix and passes with it: \`${r.run}\`, by the repository's validation command \`${test.command}\`, failed on the tree of ${short(r.before)} (where the finding was raised, the test's own files as the head has them) and passed on ${short(r.head)}.`);
     else if (r.failed) found.push({ id: f.id, kind: FOUND.testFailed, note: `test failed: \`${r.run}\` exited ${r.code} on ${short(r.head)}`, test: { run: r.run, code: r.code, output: failedTail(r.output) } });
     else pre.set(id, r.passes ? `not evidence: \`${r.run}\` passes without the fix too, on the tree of ${short(r.before)}` : `not checkable: ${r.unchecked}`);
-    if (r.facts) facts.set(id, r.facts);
     log(`finding check: ${findingPlace(f)} (comment ${f.id}): ${r.fixed ? `the named test fails without the fix and passes with it: ${r.run}` : r.failed ? found.at(-1).note : `${pre.get(id)}; the reviewer's re-check judges the reply`}`);
   }
   if (tested.length) {
@@ -890,7 +834,7 @@ export async function judgeAnswers({ repoFull, prNumber, findings = [], repliesT
     };
     const places = new Map();
     for (const f of judged) places.set(String(f.id), await placeOf(f));
-    const items = judged.map((f) => ({ id: f.id, path: f.path ?? null, line: f.line ?? f.original_line ?? null, raisedLine: f.raisedLine ?? f.line ?? null, raisedFrom: f.raisedOn || since || null, body: f.body, ...(findingAsks(f) ? { asks: findingAsks(f) } : {}), ...(facts.has(String(f.id)) ? { testFacts: facts.get(String(f.id)) } : {}), ...(f.writer ? { writer: f.writer } : f.from ? { from: f.from } : {}), ...(f.raisedAt ? { raisedAt: f.raisedAt } : {}), ...(places.get(String(f.id)) ? { place: places.get(String(f.id)) } : {}), reply: replies.get(String(f.id)).body, fixed: !!replies.get(String(f.id)).fixed, diff: diffs.get(f.raisedOn || since) ?? null, ...(inBody(f) ? { bodyDiff: bodies.get(f.raisedAt ?? null) ?? null } : {}) }));
+    const items = judged.map((f) => ({ id: f.id, path: f.path ?? null, line: f.line ?? f.original_line ?? null, raisedLine: f.raisedLine ?? f.line ?? null, raisedFrom: f.raisedOn || since || null, body: f.body, ...(f.writer ? { writer: f.writer } : f.from ? { from: f.from } : {}), ...(f.raisedAt ? { raisedAt: f.raisedAt } : {}), ...(places.get(String(f.id)) ? { place: places.get(String(f.id)) } : {}), reply: replies.get(String(f.id)).body, fixed: !!replies.get(String(f.id)).fixed, diff: diffs.get(f.raisedOn || since) ?? null, ...(inBody(f) ? { bodyDiff: bodies.get(f.raisedAt ?? null) ?? null } : {}) }));
     // On a split part that is not the last, the plan items it claims and those open for later parts (#1092).
     const split = splitItems(part);
     const verdicts = await check.judge(items, { repo: repoFull, prNumber, head, diffs, issue: issueBody, rules, decisions, handover, split });

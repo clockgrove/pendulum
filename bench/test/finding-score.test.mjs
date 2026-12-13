@@ -93,7 +93,7 @@ test("the gold panel's majority flags split votes and gives none on a tie", () =
   assert.deepEqual(majority([true, false, null]), { gold: null, split: true, votes: 2 });
 });
 
-test("#962: a finding posted before the review-finding record reads its class and ask from its old class line, at the start of its body only", () => {
+test("#962: a finding posted before the review-finding record reads its class from its old class line (an old ask beside it included), at the start of its body only", () => {
   const read = ["**Class: follow-up · asks: test.** Add a test.", "**Class: blocking.** Fix it.", "**Class: follow-up.** Later.", "Quoted:\n**Class: follow-up.**", undefined].map(historyClass);
-  assert.deepEqual(read, [{ class: "follow-up", asks: "test" }, { class: "blocking" }, { class: "follow-up" }, null, null]);
+  assert.deepEqual(read, [{ class: "follow-up" }, { class: "blocking" }, { class: "follow-up" }, null, null]);
 });

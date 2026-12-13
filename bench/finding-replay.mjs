@@ -61,7 +61,7 @@ import { ghApi } from "./lib/gh.mjs";
 import { decide, extraSpend, falseHoldCost, historyClass, majority, meanHoldCost, meanScores, scoreArms, stability } from "./lib/finding-score.mjs";
 import { findingInput, judgeAnswers, openFindingCheck } from "../plugin/scripts/lib/finding-check.mjs";
 import { answerDiff, bodyAt, bodyChanges, fileAt, lineMoves } from "../plugin/scripts/lib/session.mjs";
-import { findingAsks, findingLine, findingMark, findingsOf, maintainerDecisions, protectedPaths } from "../plugin/scripts/lib/logic.mjs";
+import { findingLine, findingMark, findingsOf, maintainerDecisions, protectedPaths } from "../plugin/scripts/lib/logic.mjs";
 import { credentialPaths, harnessInstall, harnessOuterSettings, ownLogin, pinGitDir, readGitPin, srtSettings, stageLogin, workflowEnv } from "../plugin/scripts/lib/local.mjs";
 import { whichSync } from "../plugin/scripts/lib/proc.mjs";
 import { CLAUDE_PROBE_SCRIPT, runHarness, scrubbedEnv } from "../plugin/scripts/lib/harness.mjs";
@@ -249,7 +249,7 @@ async function verdictsOf(full) {
         }
         taken.add(Number(id));
         const settled = settledThen(v, floorOf(floor));
-        out.push({ repo: full, issue, pr: rec.pr, stage: c.id, findingId: Number(id), from: rec.items.find((x) => Number(x.id) === Number(id))?.from ?? null, place: v.place, verdict: v.verdict, confidence: v.confidence, floor, settled, matched: how, checkAt: new Date(checkAt).toISOString(), resolvedAt: exact?.created_at ?? null, logShas: before, namedTests: lines.some((l) => l.t <= checkAt + 60_000 && /named test\(s\)/.test(l.text) && /judged by the decision model/.test(l.text)), stageLedger: stage.ledger });
+        out.push({ repo: full, issue, pr: rec.pr, stage: c.id, findingId: Number(id), from: rec.items.find((x) => Number(x.id) === Number(id))?.from ?? null, place: v.place, verdict: v.verdict, confidence: v.confidence, floor, settled, matched: how, checkAt: new Date(checkAt).toISOString(), resolvedAt: exact?.created_at ?? null, logShas: before, stageLedger: stage.ledger });
       }
     }
   }
@@ -351,12 +351,9 @@ async function rebuild(j, { full, comments, prOf, git, prCache, issueCache }) {
     bodyDiffOf = bodyChanges(git, async () => (h && then !== null ? { ...h, now: then } : h));
   }
   // A finding posted before #962 has no review-finding record, only its class line (finding-score.mjs historyClass): the
-  // check is given today's form of it, that class as the record, so its class and ask are not lost.
+  // check is given today's form of it, that class as the record, so its class is not lost.
   const hist = findingMark(root) ? null : historyClass(root.body);
   const own = hist ? { ...root, body: `${findingLine(hist)}\n${root.body}` } : root;
-  // A test-only finding's answer may have named a test (replies.json `test`), which Pendulum never posts: its facts
-  // (finding-check.mjs testFactLines) cannot be rebuilt, so the question here lacks them when the stage judged one.
-  if (findingAsks({ ...own, ...(j.from ? { from: j.from } : {}) }) === "test" && j.namedTests) approximate.push("test facts: the answer's named test is only in replies.json, which is not on GitHub");
   // As session.mjs openFindings shapes it: a finding of a reviewer outside Pendulum (a bot, code scanning) carries `from`.
   const finding = { ...own, ...(j.from ? { from: j.from } : {}), raisedOn: root.original_commit_id, ...(Number.isInteger(root.original_line) ? { raisedLine: root.original_line } : {}), raisedAt: root.created_at };
   const repliesText = JSON.stringify([{ id: j.findingId, body: replyText, fixed: prBody || /^(fixed|restored|done)\b/i.test(replyText), ...(prBody ? { pr_body: true } : {}) }]);

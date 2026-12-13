@@ -32,7 +32,7 @@
   "plugin/scripts/lib/fsafe.mjs": 1,
   "plugin/scripts/lib/gateway-relay.mjs": 29,
   "plugin/scripts/lib/github.mjs": 29,
-  "plugin/scripts/lib/handoff.mjs": 6,
+  "plugin/scripts/lib/handoff.mjs": 5,
   "plugin/scripts/lib/handover.mjs": 13,
   "plugin/scripts/lib/harness.mjs": 14,
   "plugin/scripts/lib/holds.mjs": 30,

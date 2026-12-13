@@ -13,14 +13,14 @@
 // `cost`: each arm's dollars for this decision, when it ran.
 
 /**
- * A historical finding's class and ask, `{class, asks?}`, from the class line Pendulum's reviewer opened its body with
- * before #962 (`**Class: follow-up · asks: test.** …`); null without one. It lives here, and nowhere in plugin/,
+ * A historical finding's class, `{class}`, from the class line Pendulum's reviewer opened its body with before #962
+ * (`**Class: follow-up.** …`, which then could carry ` · asks: test` before its period); null without one. It lives here, and nowhere in plugin/,
  * because the replay's input is history, written before the hidden review-finding record existed; finding-replay.mjs
  * reads it only for a finding that has no record.
  */
 export function historyClass(body) {
-  const m = /^\*\*Class: (blocking|follow-up)(?: · asks: (test))?\.\*\*/.exec(String(body ?? ""));
-  return m ? { class: m[1], ...(m[1] === "follow-up" && m[2] ? { asks: m[2] } : {}) } : null;
+  const m = /^\*\*Class: (blocking|follow-up)(?: · asks: test)?\.\*\*/.exec(String(body ?? ""));
+  return m ? { class: m[1] } : null;
 }
 
 /** Round to 4 places, so a scorecard diff is stable. */

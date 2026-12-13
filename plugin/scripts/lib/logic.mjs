@@ -1986,7 +1986,7 @@ const shownPath = (p) => String(p ?? "").replace(/[`\r\n]/g, "'");
 const findingAt = (path, line) => (path ? `\`${shownPath(path)}\`${Number.isInteger(line) ? ` line ${line}` : ""}` : "the PR as a whole (no file named)");
 /**
  * The record line Pendulum's reviewer's finding starts with (`<!-- pendulum:review-finding {...} -->`), what Pendulum
- * decides on later: `class` and `asks` under the safety-only policy (handoff.mjs reviewPost; findingClass, findingAsks),
+ * decides on later: `class` under the safety-only policy (handoff.mjs reviewPost; findingClass),
  * `entry`, the acceptance entry a first-pass finding is about (the next review's open findings), `decision`, the
  * trusted writer decision it carries out (findingDecision), and, on a finding fitComments moved to a line GitHub takes, the `path` and `line` it was raised on (`path` null for
  * the PR as a whole; findingPath). The reviewer's own text is sanitised (`<!--` escaped), so only Pendulum writes it.
@@ -3184,15 +3184,12 @@ export const JOB_TOKEN_LOGIN = "github-actions[bot]";
 export const SAFETY_ONLY = "safety-only";
 /** A finding's classes under SAFETY_ONLY: security, data safety or state safety, and everything else. */
 export const FINDING_CLASSES = Object.freeze(["blocking", "follow-up"]);
-/** What a `follow-up` finding may say it asks for alone, beside its class (#776): `test`, a missing test and nothing else. */
-export const FINDING_ASKS = Object.freeze(["test"]);
 /**
  * The class line Pendulum writes into each of its reviewer's findings under SAFETY_ONLY (handoff.mjs reviewPost), before
- * the finding's text: `**Class: blocking.** <reason>` or `**Class: follow-up.** <reason>`, and for a follow-up finding
- * whose only ask is a test (`asks`, FINDING_ASKS), `**Class: follow-up · asks: test.** <reason>`. It is for people:
- * the class and the ask Pendulum decides on are the finding's record (findingLine), written before it.
+ * the finding's text: `**Class: blocking.** <reason>` or `**Class: follow-up.** <reason>`. It is for people: the class
+ * Pendulum decides on is the finding's record (findingLine), written before it.
  */
-export const classLine = (cls, reason = "", { asks = null } = {}) => `**Class: ${cls}${FINDING_ASKS.includes(asks) ? ` · asks: ${asks}` : ""}.**${reason ? ` ${reason}` : ""}`;
+export const classLine = (cls, reason = "") => `**Class: ${cls}.**${reason ? ` ${reason}` : ""}`;
 
 /**
  * An open finding's class under SAFETY_ONLY (`c`, as session.mjs unaddressedReviewComments lists it, which tells
@@ -3208,17 +3205,6 @@ export function findingClass(c, { thirdParty = [] } = {}) {
   if (from) return thirdParty.map(loginKey).includes(from) || c?.fromType === "Bot" ? "follow-up" : "blocking";
   const cls = findingMark(c)?.class;
   return FINDING_CLASSES.includes(cls) ? cls : "blocking";
-}
-
-/**
- * What a finding asks for alone (#776): `test` when its record (findingLine) is of class `follow-up` and `asks` `test`,
- * else null. A `blocking` finding is never test-only, and only Pendulum's own reviewer's finding carries one: code
- * scanning's, a person's and a reviewer's outside Pendulum (`from`, `writer`) never do, whatever their text says.
- */
-export function findingAsks(c) {
-  if (c?.from || c?.writer) return null;
-  const mark = findingMark(c);
-  return mark?.class === "follow-up" && FINDING_ASKS.includes(mark.asks) ? mark.asks : null;
 }
 
 /**

@@ -11,7 +11,7 @@ import { backend } from "./backend.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { addLabels, collaboratorPermission, closingIssues, createPr, findPr, getPr, listComments, postReply, removeLabel, rest, updatePr, upsertComment } from "./github.mjs";
 import { HANDOVER_FILE, HANDOVER_LABEL, closedHarnessText, handoverLine, handoverMarker, handoverOf, handoverRefusedReason, handoverText, handoverValidated, patchFiles, patchId, rebaseHandoverText, validationOf, withoutHandoverLine } from "./handover.mjs";
-import { FINDING_ASKS, FINDING_CLASSES, SAFETY_ONLY, acceptanceEntries, classLine, decisionsSection, entryKey, findingLine, findingMark, isBodyFindingId, isSelf, marker, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
+import { FINDING_CLASSES, SAFETY_ONLY, acceptanceEntries, classLine, decisionsSection, entryKey, findingLine, findingMark, isBodyFindingId, isSelf, marker, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
 import { cutOffStands, refusalFields } from "./usage.mjs";
 import { exec } from "./proc.mjs";
 import { exitsOf, mergedPartsOf } from "./reconcile.mjs";
@@ -63,18 +63,15 @@ const judgedLine = (a, { deferred = false, by = null, open = false } = {}) => {
 };
 
 /**
- * A finding under the safety-only policy: `record`, its record's values (logic.mjs findingLine: the class and, when the reviewer
- * gave a `follow-up` finding `"asks": "test"`, that ask: its only ask is a test, #776; logic.mjs FINDING_ASKS), and
- * `text`, its class line first (logic.mjs classLine), from the class and reason the reviewer gave it, one line and cut at
- * 300 characters; a finding with no class it names is `blocking`.
+ * A finding under the safety-only policy: `record`, its record's values (logic.mjs findingLine: the class), and `text`,
+ * its class line first (logic.mjs classLine), from the class and reason the reviewer gave it, one line and cut at 300
+ * characters; a finding with no class it names is `blocking`.
  */
 const classed = (c) => {
   const cls = FINDING_CLASSES.includes(c.class) ? c.class : null;
   const reason = typeof c.reason === "string" ? c.reason.replace(/\s+/g, " ").trim().slice(0, 300) : "";
-  // Only a follow-up finding is test-only: a blocking one never carries `asks`.
-  const asks = cls === "follow-up" && FINDING_ASKS.includes(c.asks) ? c.asks : null;
-  const text = `${cls ? classLine(cls, reason, { asks }) : classLine("blocking", "The reviewer gave this finding no class, so it is taken as blocking.")}\n\n${c.body}`;
-  return { record: { class: cls ?? "blocking", ...(asks ? { asks } : {}) }, text };
+  const text = `${cls ? classLine(cls, reason) : classLine("blocking", "The reviewer gave this finding no class, so it is taken as blocking.")}\n\n${c.body}`;
+  return { record: { class: cls ?? "blocking" }, text };
 };
 
 /** The ids of the issue's acceptance entries (acceptanceEntries) that a parsed answer (parseReview) does not judge. */
@@ -185,9 +182,9 @@ export function noReviewReason(recs, reviewOf) {
  * first pass was posted before the Objective was labelled a foundation one; it judges no entry. `since`: the head
  * Pendulum's review covered when this pass read only the commits written after it (review.mjs, #350); the body says so.
  * Each line comment Pendulum decides on later starts with its record (logic.mjs findingLine).
- * `policy` (inputs.mjs reviewPolicySetting): under `safety-only` the record holds its class (and ask, which
- * findingClass and findingAsks read) and the text starts with its class line: the class and reason the reviewer gave
- * it (`class`, `reason`), else `blocking`; the comment
+ * `policy` (inputs.mjs reviewPolicySetting): under `safety-only` the record holds its class (which findingClass
+ * reads) and the text starts with its class line: the class and reason the reviewer gave it (`class`, `reason`), else
+ * `blocking`; the comment
  * Pendulum adds for an entry judged not met is `blocking`, since an unmet acceptance entry holds the merge. A comment
  * whose `decision` is exactly the key of a writer's line comment among `decisions` (`line:<id>`) records it as its
  * `decision` (logic.mjs findingDecision, #780); a first-pass comment naming an entry records it as its `entry`.
@@ -223,7 +220,7 @@ export function reviewPost({ issue, review, diff, entries = [], ok = true, defer
   // next review's `open` reads. A foundation comment carries none: it covers no not-met judgment.
   const firstPass = new Set([...own(review?.comments), ...unmet]);
   // The finding's record (logic.mjs findingLine) is its first line, Pendulum's own and never sanitised: under
-  // safety-only its class and ask; on a first-pass finding naming an entry, that entry; on one carrying out a trusted
+  // safety-only its class; on a first-pass finding naming an entry, that entry; on one carrying out a trusted
   // writer decision, its key. A finding with nothing to record has no record line.
   const posted = (c) => {
     const cls = policy === SAFETY_ONLY ? classed(c) : null;
@@ -293,20 +290,16 @@ export const prFooter = (issue, splitPart) => `${splitPart ? "Refs" : "Closes"} 
 export const TEST_ARGS = Object.freeze({ count: 20, chars: 500, command: 2000 });
 
 /**
- * The test a reply that says `fixed` names, as replies.json gives it: `{command, args, name?}`, `command` the validation
- * command that runs it as the task card lists it, `args` what that command is given to run only it, and `name` the
- * title of a test the answer added, as its file writes it (#776: the finding check reads whether a file it names held
- * that title when the finding was raised, namedTestRunner). Null when there is none or it is not that shape
- * (a string, a list of strings, each within TEST_ARGS and with no NUL; a `name` that is not one such string of one
- * line is left out).
+ * The test a reply that says `fixed` names, as replies.json gives it: `{command, args}`, `command` the validation
+ * command that runs it as the task card lists it, and `args` what that command is given to run only it. Null when
+ * there is none or it is not that shape (a string, a list of strings, each within TEST_ARGS and with no NUL).
  */
 export function namedTest(test) {
   if (!test || typeof test !== "object" || Array.isArray(test)) return null;
-  const { command, args = [], name } = test;
+  const { command, args = [] } = test;
   const ok = (s, max) => typeof s === "string" && s.length <= max && !s.includes("\0");
   if (!ok(command, TEST_ARGS.command) || !command.trim() || !Array.isArray(args) || args.length > TEST_ARGS.count || !args.every((a) => ok(a, TEST_ARGS.chars))) return null;
-  const title = ok(name, TEST_ARGS.chars) && name.trim() && !/[\r\n]/.test(name) ? name.trim() : null;
-  return { command: command.trim(), args: [...args], ...(title ? { name: title } : {}) };
+  return { command: command.trim(), args: [...args] };
 }
 
 /**
