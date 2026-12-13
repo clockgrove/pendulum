@@ -4051,11 +4051,11 @@ export function launchEvent(name, payload = {}, { issue = null, repoFull = "" } 
     return { kind: "review", issue: n, pr: pr.number ?? null, at: isoOrNull(pr.updated_at), sha: pr.head?.sha ?? null, ready: payload.action === "ready_for_review", human: payload.sender?.type !== "Bot", draft: !!pr.draft };
   }
   if (name === "repository_dispatch") {
-    // A stage in a sandbox asks the launcher for fresh tokens, for a cross-OS CI run (cross-os.mjs launcherRelay) or for
-    // its next step (stage.mjs): only Pendulum sends these.
+    // A stage in a sandbox asks the launcher for fresh tokens, for a cross-OS CI run (cross-os.mjs launcherRelay), for a
+    // dispatcher tick (base-wait.mjs baseCheckTick) or for its next step (stage.mjs): only Pendulum sends these.
     const p = payload.client_payload || {};
     if (payload.action !== "pendulum-stage") return { skip: `repository_dispatch ${payload.action}` };
-    if (!Number.isSafeInteger(p.issue) || p.issue < 1 || typeof p.claim !== "string" || !["token", "cross-os", "ended"].includes(p.want)) return { skip: "a stage event without its issue, claim or want" };
+    if (!Number.isSafeInteger(p.issue) || p.issue < 1 || typeof p.claim !== "string" || !["token", "cross-os", "tick", "ended"].includes(p.want)) return { skip: "a stage event without its issue, claim or want" };
     // `ask`: when a request was made, naming that one request; absent on an end.
     const ask = p.want !== "ended" && Number.isSafeInteger(p.ask) && p.ask > 0 ? p.ask : null;
     if (p.want !== "cross-os") return { kind: "stage", issue: p.issue, claim: p.claim, want: p.want, ask, sender: payload.sender ?? null, at: null };
@@ -4424,6 +4424,8 @@ export function launchDecision({ ev, state, record = null, trusted = false, from
     if (!fromSelf) return { skip: "a stage event Pendulum did not send" };
     if (!record || record.claim !== ev.claim) return { skip: "not the claim the sandbox record carries" };
     if (ev.want === "token") return record.state === "running" ? { token: true } : { skip: `no stage runs (${record.state})` };
+    // A base check that ends some Objective's wait on the default branch's red (base-wait.mjs baseCheckTick): its tick now.
+    if (ev.want === "tick") return { tick: "its stage's check of the default branch's head ends a wait on that branch's red" };
     // Only a running work or review stage validates heads, so only it asks for a dispatched run (cross-OS CI's, a path
     // check's: the review stage validates path checks too): one whose lease still holds.
     if (ev.want === "cross-os") return (record.stage === "work" || record.stage === "review") && stageHolds(record, now, staleMs) ? { crossOs: true } : { skip: `no work or review stage runs (${record.stage ?? "none"}, ${record.state}${record.state === "running" ? ", its lease ran out" : ""})` };

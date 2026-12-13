@@ -183,6 +183,9 @@ test("stage lifecycle: the lease, a stage's own requests, the next stage when on
   assert.deepEqual(launchDecision({ ev, state: "Running", record: ended, fromSelf: true, runningSince: "2026-11-08T09:00:00Z" }), { stop: true }, "work already started in this stint: stop, the dispatcher decides the rest");
   const token = { ...ev, want: "token" };
   assert.deepEqual(launchDecision({ ev: token, state: "Running", record: { state: "running", claim: "abc", leaseUntil: "2026-11-08T12:05:00Z" }, fromSelf: true, now }), { token: true }, "a token request is answered for the stage holding the lease");
+  const tick = launchEvent("repository_dispatch", { action: "pendulum-stage", client_payload: { issue: 9, claim: "abc", want: "tick" } });
+  assert.ok(launchDecision({ ev: tick, state: "In review", record: { state: "running", claim: "abc" }, fromSelf: true }).tick, "#1124: a base check that ends a wait ticks the dispatcher through its launcher");
+  assert.ok(launchDecision({ ev: tick, state: "In review", record: { state: "running", claim: "abc" }, fromSelf: false }).skip);
 
   const swept = { kind: "swept", issue: 9 };
   assert.match(launchDecision({ ev: swept, state: "Running", runningSince: null }).skip, /unknown time/, "fails closed");

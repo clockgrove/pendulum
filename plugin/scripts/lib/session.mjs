@@ -110,7 +110,7 @@ import { cacheSummary, clampTotal, copilotSessionTotal, cutOffStands, markUnknow
 import { CANCELLED, ENDED_EARLY, cachedAnnotations, cachedJob, checkCancel, checkSources, checksNotStarted, failureSignature, mergeTriage, notStartedJobs, notStartedReason, redCancels, unplacedCancelReason, refusedRerunCause, refusedRerunText, triageMarker } from "./triage.mjs";
 import { GOALS } from "./drift.mjs";
 import { exactJudge, redNames, sameRed, signed } from "./fix-progress.mjs";
-import { baseWaitFor, baseWaitRecord } from "./base-wait.mjs";
+import { baseCheckRecord, baseWaitFor, baseWaitRecord } from "./base-wait.mjs";
 import { BASE_PROBE_MS, allOnBase, baseFailureReason, baseWaitOf, commandNames, commandWindow, commandsDetail, evidenceText, lastGreenHead, leadJobs, redDetail, sameKeptOut, undecidedOnBase } from "./reds.mjs";
 import { HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, parseOnto, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ledgerCut, ledgerOfComment, planAskedMarker, planDecidedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText } from "./logic.mjs";
 
@@ -4705,7 +4705,8 @@ export function* rebaseSeen({ issue, pr }, now = Date.now()) {
   // The PR's third-party wait record (third-party-review.mjs waitOf), read from the same comments.
   // Its account-wait record (account-wait.mjs): a review waiting on two account labels.
   // Its base-wait record (base-wait.mjs, #727): a stage that ended waiting for the default branch to pass a check again.
-  return { effective: pushed.length, recent, already: markers.some(here), since, record, stuck, wait: waitOf(listed, issue), accountWait: accountWaitOf(listed, issue), baseWait: baseWaitRecord(listed, issue) };
+  // Its base-check record (#1124): a check of the default branch's head its stage runs for every Objective waiting on it.
+  return { effective: pushed.length, recent, already: markers.some(here), since, record, stuck, wait: waitOf(listed, issue), accountWait: accountWaitOf(listed, issue), baseWait: baseWaitRecord(listed, issue), baseCheck: baseCheckRecord(listed, issue) };
 }
 
 /**
