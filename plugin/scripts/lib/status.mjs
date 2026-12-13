@@ -8,12 +8,13 @@
 
 import { Budget, BudgetStop, githubReads, pagedReads } from "./report.mjs";
 import { drive } from "./steps.mjs";
-import { STATE_LABELS, blockCauseOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, marker as pendulumMarker, openBlockersOf, rebaseTally, setSelf, spendParts } from "./logic.mjs";
+import { STATE_LABELS, blockCauseOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, openBlockersOf, rebaseTally, setSelf, spendParts } from "./logic.mjs";
 import { pendulumOwn } from "./finish-card.mjs";
 import { DRAFT_LABEL } from "./stop.mjs";
 import { LOCAL_LABEL, workflowEnv } from "./local.mjs";
 import { issueTypesOf, metaOf, metaProblems } from "./issue-meta.mjs";
 import { WAIT_KINDS, overlapOf } from "./overlap.mjs";
+import { sendBacksOf } from "./updates.mjs";
 import { labeledAtIn, openIssuesOf, statusChecks } from "./github.mjs";
 import { DEFAULTS, settingLayers } from "./inputs.mjs";
 
@@ -164,14 +165,12 @@ export function progressNowOf(comments, number, own) {
 
 /**
  * The newest send-back's count on a PR, from its notice of Pendulum's own (`own`) among the PR's `comments`
- * (session.mjs rebaseNotice's `sendback` record): `{n, limit}`, the n-th send-back of the `rebase_limit` window; null
+ * (session.mjs rebaseNotice's `sendback` record, updates.mjs sendBacksOf): `{n, limit}`, the n-th send-back of the `rebase_limit` window; null
  * when none records it.
  */
 export function sendBackOf(comments, number, own) {
-  const prefix = pendulumMarker(number, "rebase").replace(/ -->$/, ":");
-  const c = newestOwn(comments, own, (b) => b.startsWith(prefix) && !!lastRecord(b, "sendback"));
-  const r = c ? lastRecord(c.body, "sendback") : null;
-  return Number.isInteger(r?.n) && Number.isInteger(r?.limit) ? { n: r.n, limit: r.limit } : null;
+  const r = sendBacksOf(comments, number, own).at(-1);
+  return r ? { n: r.n, limit: r.limit } : null;
 }
 
 /** The label of the Question state (logic.mjs STATE_LABELS); its last `labeled` event dates the current Question. */

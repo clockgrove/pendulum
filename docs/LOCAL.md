@@ -98,7 +98,7 @@ pendulum token set                                # save the local token
 
 An Objective labelled `pendulum:local` runs in the local loop, and the Action leaves it alone.
 The Action's review job still starts when the local loop labels the PR `pendulum:review`; it ends at once and writes nothing on the issue.
-Where no Action runs, `serve` and `run` also take unlabelled Objectives and add `pendulum:local` as they start them.
+Where no Action runs, `serve` and `run` take unlabelled Objectives and add `pendulum:local` as they start them.
 Pendulum marks each label it adds with a comment, so the scorer counts it as Pendulum's, not yours.
 
 An Action runs when GitHub lists `.github/workflows/pendulum.yml` as active; a failed read changes nothing.
@@ -188,7 +188,7 @@ Each event is one JSON line on stdout, `{"event", "issue", "title", "url", "at",
 Name issues to wait on those only; `--on blocked,question,merged,drained` filters the kinds.
 It exits 0 after the first read with events, or keeps going with `--follow`.
 `--timeout S` ends with a `timeout` line, exit 3; any other failure prints an `error` line, exit 1.
-Run it again with `--since <cursor>` to miss nothing and repeat nothing; `--since` also takes a time with its zone.
+Run it again with `--since <cursor>` to miss nothing and repeat nothing; `--since` takes a time with its zone.
 A cursor more than ten pages back gets a `gap` line: older events may be missing.
 Its 30-second conditional reads cost no rate limit while nothing changes.
 
@@ -247,7 +247,7 @@ The state label and Project card are drawn from those and decide nothing.
 
 Each stage writes its dollars into its progress comment, so `daily_usd` counts local and Actions spend together.
 Once the UTC day's spend reaches `daily_usd`, no new stage starts until the next day; running stages, reviews and answer passes go on.
-A `--here` run writes no spend and is not counted.
+A `--here` run writes no spend and is not counted: its Delivery comment is no stage.
 
 Each figure says how it is billed:
 - "API-equivalent at list prices, on the subscription": a claude.ai login, `CLAUDE_CODE_OAUTH_TOKEN`, or a Codex ChatGPT login.
@@ -306,7 +306,7 @@ A hold lasts at most eight days.
 It does so only when the branch, restart record, stage history and issue text still match the pause; otherwise it starts fresh and says why.
 Claude Code resumes its session on another account too.
 Codex resumes its thread only on the same login; on another it starts a fresh thread on the kept clone, as Copilot always does.
-Review stages, fix passes and rebase send-backs always start fresh.
+Review stages, fix passes and rebase send-backs start fresh.
 The first call of a resumed long session can cost far more than earlier calls, because the prompt cache has expired.
 
 **Re-checking a hold.** A provider can lift a limit early.
@@ -343,7 +343,7 @@ Every Pendulum loop on a machine shares one stage budget; each stage doing work 
 - **Saturated** means CPU pressure (PSI `some` avg60) at least `cpu_psi`%, or without PSI (macOS) a 1-minute load per thread at least `load`.
   It also means memory pressure (PSI `some` avg10) at least `memory_psi`%, or under `available_gb` GB available (Linux only).
   A saturated machine starts nothing new, resumes included.
-- **No loop starves:** a loop holding no slot always starts one stage, budget full or machine saturated.
+- **No loop starves:** a loop holding no slot starts one stage, budget full or machine saturated.
 - The tick line says what holds starts; `pendulum doctor` prints the budget, limits, slot holders and load.
 
 ### Settings and repins while `serve` runs
@@ -388,7 +388,7 @@ Every pass that changes an Objective first takes its lease: one comment under `<
 
 Local mode reads the `env:` block of `.github/workflows/pendulum.yml` on the default branch, never the working tree.
 The repository's `PENDULUM_*` variables override it, as on the Action (INSTALL.md, Settings in layers).
-`serve` prints each setting that is set and its layer at start; `--verbose` also lists the defaults.
+`serve` prints each setting that is set and its layer at start; `--verbose` lists the defaults.
 
 - A variable may lower a cap, so `serve` starts no stage until it has read them, or until GitHub answers 403 or 404 (the workflow's values stand).
 - A branch's workflow cannot widen what a stage may do on your machine.
@@ -541,7 +541,7 @@ No credential of yours is in its environment unless you pass one (`PENDULUM_LOCA
 
 - The harness CLI (Claude Code, Codex or Copilot) runs on its own login.
   Every command the model runs goes through the harness's own sandbox: bubblewrap on Linux and WSL2, Seatbelt on macOS.
-- On Linux the whole harness also runs inside an outer `srt` sandbox ([The outer sandbox on Linux](#the-outer-sandbox-on-linux)).
+- On Linux the whole harness runs inside an outer `srt` sandbox ([The outer sandbox on Linux](#the-outer-sandbox-on-linux)).
   Copilot runs locally only there, because its own sandbox applies its file policy best-effort.
 - Pendulum's own commands (setup, install, validation) run in `srt` with the model's reach, because they run on a tree the model edited.
 

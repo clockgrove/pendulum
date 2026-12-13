@@ -13,7 +13,7 @@
 import { getCommit, getIssue, githubNow, listComments, listReviews, onDefaultBranch, rest } from "./github.mjs";
 import { backend } from "./backend.mjs";
 import { planOf } from "./handoff.mjs";
-import { REVIEW_LABEL, STATE_LABELS, isPendulumAppBot, learnPendulumApp, marker, selfLogin, trustedAuthor, updateBranchHead } from "./logic.mjs";
+import { REVIEW_LABEL, STATE_LABELS, isPendulumAppBot, learnPendulumApp, marker, markerRecord, movedIn, movedLine, movesUnion, selfLogin, trustedAuthor, updateBranchHead } from "./logic.mjs";
 import { exitsOf, leaseOf, recordAuthor } from "./reconcile.mjs";
 import { DRAFT_LABEL } from "./activation.mjs";
 import { RESTART_LABEL } from "./stop.mjs";
@@ -255,13 +255,21 @@ export function overlapOf(comments, n, own = (x) => (selfLogin() ? recordAuthor(
   const c = (comments || []).find((x) => own(x) && (x.body || "").startsWith(prefix));
   if (!c) return null;
   const kind = /^([a-z]+)(?:-(\d+))?(?:-(\d+))?(?:-(\d+))?(?:-([0-9a-f]{40}))? -->/.exec(c.body.slice(prefix.length));
-  return { id: c.id, body: c.body, kind: kind?.[1] ?? null, on: kind?.[2] ? Number(kind[2]) : null, since: kind?.[3] ? Number(kind[3]) * 1000 : null, pr: kind?.[4] ? Number(kind[4]) : null, head: kind?.[5] ?? null, url: c.html_url ?? null };
+  return { id: c.id, body: c.body, stored: c.stored ?? c.body, kind: kind?.[1] ?? null, on: kind?.[2] ? Number(kind[2]) : null, since: kind?.[3] ? Number(kind[3]) * 1000 : null, pr: kind?.[4] ? Number(kind[4]) : null, head: kind?.[5] ?? null, url: c.html_url ?? null };
 }
+
+/**
+ * Issue `n`'s overlap comment as `kind` and `text`, replacing `old` (overlapOf): the record of GitHub's update-branch
+ * calls that `old` carries (logic.mjs movedIn, recordMove) goes on with it, whatever the note now says.
+ */
+/** The body of `old` (overlapOf) as GitHub has it, which a write compares with: withWrites may pass on a fuller copy. */
+const storedOf = (old) => old?.stored ?? old?.body;
+export const noteBody = (n, kind, text, old) => withMoves(`${overlapMarker(n, kind)}\n${text}`, movedIn(old?.body));
 
 /** Write issue `n`'s overlap comment as `kind` and `text` over `old` (overlapOf), unless it already says exactly that. */
 async function say(repo, n, old, kind, text, opts, log) {
-  const body = `${overlapMarker(n, kind)}\n${text}`;
-  if (old?.body === body) return;
+  const body = noteBody(n, kind, text, old);
+  if (storedOf(old) === body) return;
   const c = await rest(old ? `repos/${repo.full}/issues/comments/${old.id}` : `repos/${repo.full}/issues/${n}/comments`, { ...opts, method: old ? "PATCH" : "POST", body: { body } }).catch((e) => log(`  #${n}: overlap comment: ${String(e.message).slice(0, 120)}`));
   commentCache.delete(`${repo.full}#${n}`);
   if (c?.id) written.set(`${repo.full}#${n}`, c);
@@ -271,12 +279,49 @@ async function say(repo, n, old, kind, text, opts, log) {
 // This process's own overlap notes as written, by issue: a read made before the write (a tick's comments, read once at
 // its start) is given them in place of the old one (withWrites), so a later PR of the same tick reads what was decided.
 const written = new Map();
-const withWrites = (repo, n, comments) => {
-  const c = written.get(`${repo.full}#${n}`);
+/** A comment's `body` with its `moved` record (logic.mjs movedLine) replaced by one of `moves`, or none for no moves. */
+const withMoves = (body, moves) => {
+  const kept = String(body ?? "").split("\n").filter((l) => !markerRecord(l, "moved")).join("\n");
+  return moves.length ? `${kept}\n${movedLine(moves)}` : kept;
+};
+/**
+ * `comments` as read, with this process's own note `c` (as written) laid over issue `n`'s note they hold, unless
+ * GitHub's is strictly newer by `updated_at` (another process wrote it since: a stage's, another loop's). Either way the
+ * copy passed on carries every move recorded on either (logic.mjs movesUnion): GitHub's `updated_at` is to the second,
+ * so a write in the same second as this process's own can lose the tie, and its record must not go with it.
+ */
+export const laidOver = (c, comments, n) => {
   if (!c || !comments) return comments;
   const old = overlapOf(comments, n);
-  return [...comments.filter((x) => x.id !== c.id && x.id !== old?.id), c];
+  const read = comments.find((x) => x.id === old?.id) ?? null;
+  const newer = Date.parse(read?.updated_at) > Date.parse(c.updated_at);
+  const note = newer ? read : c;
+  const moves = movesUnion(movedIn(read?.body), movedIn(c.body));
+  // `stored`: the body as GitHub has it, which a write compares with (say, orderNote), so the union is written back.
+  const merged = movesUnion(movedIn(note.body)).length === moves.length ? note : { ...note, body: withMoves(note.body, moves), stored: note.body };
+  return [...comments.filter((x) => x.id !== c.id && x.id !== old?.id), merged];
 };
+const withWrites = (repo, n, comments) => laidOver(written.get(`${repo.full}#${n}`), comments, n);
+/**
+ * The overlap note `old` (overlapOf) with `move` added to its `moved` record, each move once and as movedIn reads it
+ * back, so the note's next rewrite finds the record unchanged (recordMove).
+ */
+export const movedNote = (old, move) => withMoves(old.body, movesUnion(movedIn(old.body), movedIn(movedLine([move]))));
+/**
+ * Record `move` (logic.mjs movedIn: GitHub's update-branch of Objective `n`'s PR, which the dispatcher asked) on the
+ * issue's overlap note, read fresh, as Pendulum's record of it (#1127, updates.mjs): the note the merge order's gate
+ * keeps before every branch update (act.mjs ordered). True once written; false when there is no note of Pendulum's own
+ * to carry it (without `auto_merge` no gate writes one), and nothing is written.
+ */
+export async function recordMove(repo, n, move, opts) {
+  const old = overlapOf(withWrites(repo, n, await listComments(repo, n, { ...opts, fresh: true })), n);
+  if (!old) return false;
+  const c = await rest(`repos/${repo.full}/issues/comments/${old.id}`, { ...opts, method: "PATCH", body: { body: movedNote(old, move) } });
+  commentCache.delete(`${repo.full}#${n}`);
+  if (c?.id) written.set(`${repo.full}#${n}`, c);
+  return true;
+}
+
 // How many times this process ended a note that said Pendulum drives a PR (orderReleases): a PR held this tick may go now.
 let released = 0;
 /** How many order notes this process has ended (say): the dispatcher arms a retry wake when it ended one while a PR waited. */
@@ -337,6 +382,16 @@ const readFiles = (repo, issue, opts, prOf, log) =>
 
 /** The overlap note's kinds that say the Objective waits in the merge order (orderNote); `pendulum status` reads them. */
 export const WAIT_KINDS = Object.freeze(["rebasewait", "mergewait", "turnwait"]);
+
+/**
+ * The sibling Objective `issue`'s own overlap note among `comments` says it waits for in the merge order (WAIT_KINDS):
+ * `{issue, pr}` (that sibling and its PR), or null. Read before an update the order lets go (act.mjs), it is what the
+ * PR waited for until then (updates.mjs).
+ */
+export const orderWaitOn = (comments, issue) => {
+  const w = overlapOf(comments, issue);
+  return WAIT_KINDS.includes(w?.kind) && w.on ? { issue: w.on, pr: w.pr ?? null } : null;
+};
 
 /**
  * The overlap note's kinds that record Pendulum driving the Objective's PR at the head the note names (orderNote):
@@ -555,7 +610,7 @@ export function orderNote({ issue, prNumber, head, hold, kind = "merge", old = n
   const same = old?.kind === k && old.on === on && old.pr === pr && old.head === head && Number.isFinite(old.since) && !endedSince(last, old.since);
   const mark = `${k}-${on}-${Math.floor((same ? old.since : now) / 1000)}-${pr}-${head}`;
   const text = hold ? orderWaitText(k, hold, prNumber) : driveText(k, prNumber);
-  return old?.body === `${overlapMarker(issue, mark)}\n${text}` ? null : { kind: mark, text, old };
+  return storedOf(old) === noteBody(issue, mark, text, old) ? null : { kind: mark, text, old };
 }
 
 /** The note that ends a DRIVE_KINDS note `old` on issue `issue` (pure): `{kind, text, old}`, or null when `old` says no such thing. */
