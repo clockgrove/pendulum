@@ -281,6 +281,12 @@ export function foundationPrompt({ issue, issueTitle, issueBody, prBody, diff, h
 export class InstallBlocked extends Error {}
 
 /**
+ * The Block on the push of an answer pass that left the rebase Pendulum started unfinished (`left`: why): the provider's
+ * (`outage`) when runHarness gave the pass up as cut off (usage.mjs cutOffStands), else the work's (cause null).
+ */
+export const rebaseStop = (rec, left, branch) => ({ reason: `${left}; ${branch} was not pushed`, cause: cutOffStands(rec) ? "outage" : null });
+
+/**
  * Whether a review stage ends waiting on its head's required checks (#908): only while its checks pass is only waiting
  * for them (`waiting`, reviewOverlap), with no red held (`heldRed`) and nothing to answer (`answer`). With something to
  * answer it never does, whatever its budget: a spent cap is the stage's Block, not a wait a fresh stage would end.
@@ -2972,7 +2978,10 @@ async function main() {
       // in progress, pushes nothing, so a half-rebased checkout never replaces the PR's branch.
       if (rebaseFor === "started") {
         const left = crashed(rec) || rec.timedOut || rec.budgetExceeded || rec.refusal ? "the answer pass ended before it finished the rebase Pendulum started" : await outbox.rebaseLeft({ from: answerFrom, onto: outbox.base });
-        if (left) outbox.block(`${left}; ${branch} was not pushed`);
+        if (left) {
+          const stop = rebaseStop(rec, left, branch);
+          outbox.block(stop.reason, { cause: stop.cause });
+        }
       }
       if (!(await outbox.push())) log(`push refused: ${outbox.error}`);
       const pushed = !outbox.failed;
