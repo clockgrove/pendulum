@@ -12,13 +12,13 @@
 // hears the end there, and a loop that took the stage up after a switch watches for the exit record.
 //   node scripts/stage-host.mjs launch|host <usage-dir> <log prefix> <stage script> [stage args...]
 import { spawn } from "node:child_process";
-import { closeSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { noticeMinter, serveNotices } from "./lib/app-token.mjs";
 import { appendOwn } from "./lib/fsafe.mjs";
 import { holdSecrets, redactSecrets } from "./lib/inputs.mjs";
-import { processRecord } from "./lib/proc.mjs";
+import { processRecord, sameProcess } from "./lib/proc.mjs";
 
 const HOST = fileURLToPath(import.meta.url);
 /** The file a stage's host writes in its usage directory once the stage's process has ended: {code, signal}. */
@@ -92,8 +92,11 @@ export function launchStage({ script, args = [], env, usageDir, prefix, payload 
     const settle = () => {
       if (!read || !exited) return;
       const pid = Number(out.trim());
-      if (exited.code === 0 && Number.isInteger(pid) && pid > 1) resolve({ pid, gone });
-      else reject(new Error(`the stage's host did not start (${exited.signal ?? `exit ${exited.code}`})`));
+      if (exited.code === 0 && Number.isInteger(pid) && pid > 1) return resolve({ pid, gone });
+      // A host that named its stage and is gone ran no stage: its record and exit record go, so no loop takes it for
+      // one (local.mjs leftHere). One that still runs keeps its record: the loop watches for its end.
+      dropDeadRecord(usageDir);
+      reject(new Error(`the stage's host did not start (${exited.signal ?? `exit ${exited.code}`})`));
     };
     hop.stdout.on("data", (b) => (out += b));
     hop.stdout.on("end", () => {
@@ -114,6 +117,18 @@ export function launchStage({ script, args = [], env, usageDir, prefix, payload 
       settle();
     });
   });
+}
+
+/** Remove the stage record in `usageDir`, and its exit record, when it names a host that is gone. */
+function dropDeadRecord(usageDir) {
+  let rec = null;
+  try {
+    rec = JSON.parse(readFileSync(join(usageDir, STAGE_RECORD), "utf8"));
+  } catch {
+    return;
+  }
+  if (sameProcess(rec) !== false) return;
+  for (const f of [STAGE_RECORD, STAGE_EXIT]) rmSync(join(usageDir, f), { force: true });
 }
 
 /**
@@ -157,8 +172,15 @@ function host([usageDir, prefix, script, ...args]) {
   const card = payload.card ?? {};
   // Named before the stage starts, so no start on this machine runs a second stage beside it (local.mjs liveStage) and
   // a loop of this checkout collects its end; its temp directory is this process's while it runs (fsafe.mjs sweepOwned).
-  writeWhole(join(usageDir, STAGE_RECORD), JSON.stringify({ ...processRecord(process.pid), format: STAGE_FORMAT, ...card }));
-  if (card.stageTmp) writeWhole(`${card.stageTmp}.pid`, `${process.pid}\n`);
+  try {
+    writeWhole(join(usageDir, STAGE_RECORD), JSON.stringify({ ...processRecord(process.pid), format: STAGE_FORMAT, ...card }));
+    if (card.stageTmp) writeWhole(`${card.stageTmp}.pid`, `${process.pid}\n`);
+  } catch (e) {
+    // No stage runs: nothing names one (launchStage drops what a host killed here leaves).
+    rmSync(join(usageDir, STAGE_RECORD), { force: true });
+    process.stderr.write(`[pendulum] the stage's host could not name its stage: ${String(e?.message || e).slice(0, 200)}\n`);
+    process.exit(1);
+  }
   // The loop's terminal or log may be gone (a closed terminal): the stage's log file still gets every line.
   for (const s of [process.stdout, process.stderr]) s.on("error", () => {});
   const write = (s) => {

@@ -513,11 +513,12 @@ test("takeUp: a stage this loop cannot take up again (another holder's lease) is
   writeFileSync(`${stageTmp}.pid`, `${process.pid}\n`);
   // The stand-in stage: it notes whether its record was there when it started, then runs until it is stopped.
   const script = join(dir, "stage.mjs");
-  writeFileSync(script, `import { existsSync, writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(join(dir, "seen.json"))}, JSON.stringify(existsSync(${JSON.stringify(join(usageDir, STAGE_RECORD))})));\nsetInterval(() => {}, 1 << 30);\n`);
+  writeFileSync(script, `import { existsSync, renameSync, writeFileSync } from "node:fs";\nconst seen = ${JSON.stringify(join(dir, "seen.json"))};\nwriteFileSync(\`\${seen}.part\`, JSON.stringify(existsSync(${JSON.stringify(join(usageDir, STAGE_RECORD))})));\nrenameSync(\`\${seen}.part\`, seen);\nsetInterval(() => {}, 1 << 30);\n`);
   const holder = holderId();
   const card = { holder, loop: processRecord(process.pid), issue: 8, stage: "work", pr: null, release: "v9.9.9", started: Date.now(), stageTmp, log: join(usageDir, "stage.log"), harness: "claude", account: null, hold: null, pinned: false, pin: null, reviewer: null, reviewerHold: null };
   const host = await launchStage({ script, env: { ...process.env }, usageDir, prefix: "[#8 work]", payload: { card } });
   assert.equal(readFileSync(`${stageTmp}.pid`, "utf8"), `${host.pid}\n`, "its temp directory is its host's while it runs");
+  // Written whole (renamed into place): there once it has its content.
   const seen = join(dir, "seen.json");
   await new Promise((r) => {
     const w = watch(dir, () => existsSync(seen) && (w.close(), r()));
@@ -539,6 +540,25 @@ test("takeUp: a stage this loop cannot take up again (another holder's lease) is
   assert.deepEqual({ code: end.code, signal: end.signal, stage: end.stage }, { code: null, signal: "SIGTERM", stage: "work" });
   assert.deepEqual(loop.leftHere(new Map()), []);
   assert.equal(existsSync(stageTmp), false);
+});
+
+test("launchStage: a host that fails before its stage starts leaves no record, so no loop takes it up (#1125)", async (tc) => {
+  const dir = mkdtempSync(join(tmpdir(), "nohost-"));
+  tc.after(() => endStagesUnder(dir));
+  const dev = join(dir, "dev");
+  const usageDir = join(dev, ".pendulum", "8", "usage-work-1");
+  mkdirSync(usageDir, { recursive: true });
+  const ran = join(dir, "ran");
+  const script = join(dir, "stage.mjs");
+  writeFileSync(script, `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(ran)}, "ran");\n`);
+  const holder = holderId();
+  // Its temp directory's owner file cannot be written (in life: a full disk).
+  const card = { holder, loop: processRecord(process.pid), issue: 8, stage: "work", pr: null, release: "v9.9.9", started: Date.now(), stageTmp: join(dir, "none", "t"), log: join(usageDir, "stage.log") };
+  await assert.rejects(launchStage({ script, env: { ...process.env }, usageDir, prefix: "[#8 work]", payload: { card } }));
+  assert.equal(existsSync(join(usageDir, STAGE_RECORD)), false);
+  const loop = Object.assign(Object.create(Local.prototype), { dev, children: new Set(), holder });
+  assert.deepEqual(loop.leftHere(new Map()), []);
+  assert.equal(existsSync(ran), false, "no stage ran");
 });
 
 test("leftHere: another release's stage (its record's form) is neither taken up nor collected; liveStage drops its record once its process is gone (#1125)", () => {

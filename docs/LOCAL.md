@@ -141,6 +141,7 @@ A picked Objective whose stage has not begun goes back to Queued.
 A second signal more than a second after the first exits at once.
 Machine sleep or shutdown pauses the same way.
 A `serve` killed outright leaves its stages running; the next `serve` collects their ends, then resumes them.
+Stage hosts hold `serve`'s output: a pipe on it stays open until its stages end.
 
 The next `serve` here resumes paused Objectives first; `pendulum run <issue>` resumes one the same way.
 Running work restarts with a fresh pass. An interrupted local Codex pass can recover its committed source ([Each Objective's clone](#each-objectives-clone)); validation runs again.
@@ -171,7 +172,7 @@ An Objective that ends with a Question or a Block waits for a trusted answer, as
 - **Marking the PR ready,** for a Question its draft PR asks; the next tick reviews it.
 
 A trusted Draft removal wins over marking the PR ready ([Blocked and Question](USAGE.md#blocked-and-question)).
-Marking a plan-time Question's PR ready starts a review that can merge the partial work, so answer that one on the issue.
+Marking a plan-time Question's PR ready starts a review that can merge partial work; answer that one on the issue.
 
 ### Waiting on the queue
 
@@ -179,7 +180,7 @@ A session supervising the queue leaves source work to the assigned worker.
 A pick or Running label can precede work; its stage start or lease confirms a start.
 
 `pendulum wait` is for such an agent: in the background, it exits when something needs a look.
-It reads GitHub, seeing every route's Objectives, with the local token or your `gh` login.
+It reads every route's Objectives on GitHub with the local token or your `gh` login.
 
 Each event is one JSON line on stdout, `{"event", "issue", "title", "url", "at", "cursor"}`; logs go to stderr.
 - `blocked`, `question` and `in-review` when Pendulum sets that state label;
@@ -190,7 +191,7 @@ Each event is one JSON line on stdout, `{"event", "issue", "title", "url", "at",
 Name issues to wait on those only; `--on blocked,question,merged,handover,drained` filters the kinds.
 It exits 0 after the first read with events, or keeps going with `--follow`.
 `--timeout S` ends with a `timeout` line, exit 3; other failures, an `error` line, exit 1.
-Rerun with `--since <cursor>` to miss and repeat nothing; it also takes a zoned time.
+Rerun with `--since <cursor>` to miss and repeat nothing, or a zoned time.
 A cursor more than ten pages back gets a `gap` line: older events may be missing.
 Its 30-second conditional reads cost no rate limit while nothing changes.
 
@@ -298,7 +299,7 @@ A pass that ends on its subscription's usage limit is no crash, and no other mod
 - No reported reset Blocks with External cause `provider-quota`, unless automatic choice picked the account.
 
 **The hold.** The limit holds the account until the reset: no `serve` on the machine starts a stage on it.
-With one account per harness, that stops the whole harness.
+With one account per harness, that stops the harness.
 The paused Objective resumes after the reset, when the hold is released, or when it moves to a free account.
 `serve` renews its lease hourly meanwhile, so the claim pause never Blocks it.
 A provider that refuses again past its stated reset holds the account 2, 5, 10, then 15 more minutes per pause in a row.
@@ -329,7 +330,7 @@ A name with nothing held exits 1, naming the held ones.
 ### What a start finds left over
 
 Each stage records its process and its harness's (pid, start time, run tag) in its usage directory.
-Before a new start, a harness that a dead stage of the same Objective left running is killed, only when the start time and run tag still match.
+Before a new start, a harness that a dead stage of the same Objective left running is killed, only if its start time and run tag still match.
 A stage still running here is not run twice: `run` refuses and `serve` skips it, naming the pid.
 When the start time is unreadable, it refuses too and names the record file; delete it once you have checked the pid.
 
@@ -379,7 +380,7 @@ Every pass that changes an Objective first takes its lease: one comment under `<
   - `transient` resumes it; the `PENDULUM_LOCAL_LAPSE_MAX`-th lapse in a row (3) Blocks.
   - With no verdict, or no Vercel AI Gateway key, it resumes once, and a second such end in a row Blocks.
   - The Block (cause `pendulum`) names the stage, its exit code or signal, the check's verdict and its log's path here (home shown as `~`).
-- **The loop is away:** a `pendulum:local` Objective whose lease expired waits `claim_pause_hours` (a day) for `serve` on that machine, then Blocks with cause `setup`.
+- **The loop is away:** a `pendulum:local` Objective whose lease expired waits `claim_pause_hours` (a day) for its machine's `serve`, then Blocks with cause `setup`.
   An owed review counts its day from the later of its delivery and its last `pendulum:review` label.
 - **A reviewed PR** waiting on checks or the merge queue has no local deadline.
   The Action leaves `pendulum:local` PRs to `serve`; without one they wait.
@@ -468,7 +469,7 @@ It must be a regular file of yours, with one link, writable by no one else.
 - **The pause notice:** a usage-limit pause posts one comment on the issue, updated in place.
   It names the account, its reset and window (Claude Code's `five_hour` or `seven_day`, Codex's `codex/primary`), and each free account with its label.
 
-**Moving an Objective.** Apply `pendulum:account:<name>`, from any GitHub client, to pin every stage of the Objective to that account.
+**Moving an Objective.** Apply `pendulum:account:<name>`, from any GitHub client, to pin all the Objective's stages to that account.
 - A paused Objective resumes on it at once if the account is free; a running stage finishes where it started.
 - Removing the label returns it to the default account.
 - Pendulum acts on the label only when its last applier can push or is a maintainer the workflow names.
@@ -478,7 +479,7 @@ It must be a regular file of yours, with one link, writable by no one else.
 
 **Automatic choice** (`PENDULUM_LOCAL_AUTO_ACCOUNT=1`) picks the account for each unlabelled stage among unheld accounts:
 1. the account the Objective's last stage here paused on, where its session carries over;
-2. the account its last stage ran on while that stage's prompt cache is warm;
+2. the account its last stage ran on while its prompt cache is warm;
 3. otherwise unmeasured accounts first, then the most quota left, then accounts that report no quota (API keys, Copilot).
 
 Within a group: fewest starts since the account's last reading, then most quota left, then oldest last limit, then oldest last start, then first declared.
@@ -518,7 +519,7 @@ That needs `socat` and `bwrap`, but no `PENDULUM_LOCAL_DOMAINS` entry.
 Any other secret reaches the harness as it is; add its provider's host to `PENDULUM_LOCAL_DOMAINS`.
 
 Only the worker's harness gets them, never setup, install, validation or the reviewer.
-A secret also named in `PENDULUM_LOCAL_ENV` is withheld, because that would hand it to every command.
+A secret also named in `PENDULUM_LOCAL_ENV` is withheld: that would hand it to every command.
 Use a dedicated key with its own budget; Pendulum's own `vercel-ai-gateway-key` is refused.
 
 ## Databases
@@ -538,7 +539,7 @@ The check detects only a `package.json` depending on `pg`, `pg-native`, `pg-prom
 
 ## How the sandbox protects you
 
-Every command a stage runs on your machine runs in a sandbox that limits what it reads, writes and reaches.
+Every command a stage runs here is sandboxed, limiting what it reads, writes and reaches.
 No credential of yours is in its environment unless you pass one (`PENDULUM_LOCAL_ENV`, [Worker secrets](#worker-secrets)).
 
 ### What runs where
@@ -676,7 +677,7 @@ A broken rule Blocks the stage (`sandbox`).
   - Move the token file to `~/.config/pendulum/tokens/OWNER/NEW-NAME`.
   - A workflow with `PENDULUM_PROJECT` still finds the board by node id.
     Without it, rename the board `Pendulum: NEW-NAME` first, then run `setup --apply project,workflow`; the other order creates a second, empty board.
-- No sandbox may create a unix socket, so a suite that needs one cannot run locally; leave it to the required checks.
+- No sandbox may create a unix socket, so a suite needing one cannot run locally; leave it to the required checks.
   A server on `127.0.0.1` works, because each sandbox has its own loopback.
 - `/tmp` is read-only in the sandboxes; temp files go to `$TMPDIR`.
   Turborepo's strict mode drops `TMPDIR` unless `turbo.json` lists it in `globalPassThroughEnv`.
