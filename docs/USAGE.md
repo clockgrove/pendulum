@@ -247,7 +247,7 @@ Without `auto_merge`, each conflicting PR goes back at once. Each rebase's progr
 ## Questions before any code
 
 - **Another repository:** the plan needs a change there, or the issue has a `Pendulum-Repository:` line. Split the Objective and resume through Draft, or, for a plan's need, comment how to work here alone.
-- **An unprovable entry:** its planned proof runs only after the merge, needs a hand-over, or is a command nothing here runs. Rewrite it and resume through Draft, or comment where its proof is accepted.
+- **An unprovable entry:** its planned proof runs only after the merge or is a command nothing here runs; a hand-over proves itself. Rewrite it and resume through Draft, or comment where its proof is accepted.
 
 Accepted answers ([answer check](#blocked-and-question)) are recorded, never asked again.
 

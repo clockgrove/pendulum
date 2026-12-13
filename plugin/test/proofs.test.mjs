@@ -4,18 +4,18 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { PENDULUM_PROTECTED, acceptanceEntries, decideExit, parseExitRecord, planDecidedMarker, planDecidedOf, protectedPaths } from "../scripts/lib/logic.mjs";
+import { PENDULUM_PROTECTED, acceptanceEntries, decideExit, parseExitRecord, planDecidedMarker, planDecidedOf } from "../scripts/lib/logic.mjs";
 import { planExit, planExitAsked, planProofsIn } from "../scripts/lib/ledger.mjs";
 import { judgedAnswers, recordedAnswers } from "../scripts/lib/plan-answer.mjs";
 import { askKey, decidedEntries, lateQuestion, misnamed, planQuestion, proofFacts, proofQuestion, reaskedUnprovable, unprovable } from "../scripts/lib/proofs.mjs";
 
 const ENTRIES = [{ id: "1", text: "Each default-branch run of the build uploads a report of each test file's seconds." }, { id: "2", text: "A script compares two such reports." }, { id: "3", text: "The existing tests pass with the new name." }];
 // The Action route with a required check: Pendulum runs no validation command itself, whatever the list holds.
-const CHECKS_ROUTE = proofFacts({ validation: ["serial: npm run lint", "npm test", "npm run test:integration"], ciChecks: ["quality"], withChecks: false, protectedList: PENDULUM_PROTECTED });
+const CHECKS_ROUTE = proofFacts({ validation: ["serial: npm run lint", "npm test", "npm run test:integration"], ciChecks: ["quality"], withChecks: false });
 // The local route: its sandbox's validation commands run beside the required check.
-const LOCAL_ROUTE = proofFacts({ validation: ["serial: npm run lint", "npm test"], ciChecks: ["quality"], withChecks: true, protectedList: protectedPaths(["scripts/budget.json"]) });
+const LOCAL_ROUTE = proofFacts({ validation: ["serial: npm run lint", "npm test"], ciChecks: ["quality"], withChecks: true });
 const plan = (proofs, items = [{ id: "i1", text: "do it", acceptance: ["1", "2", "3"] }]) => JSON.stringify({ items, proofs });
-const asked = (proofs, facts, entries = ENTRIES, items = undefined) => unprovable(planProofsIn(plan(proofs, items)), entries, facts).map((u) => [u.entry, u.why, ...(u.paths ? [u.paths] : [])]);
+const asked = (proofs, facts, entries = ENTRIES, items = undefined) => unprovable(planProofsIn(plan(proofs, items)), entries, facts).map((u) => [u.entry, u.why]);
 const sentBack = (proofs, facts) => misnamed(planProofsIn(plan(proofs)), ENTRIES, facts).map((u) => [u.entry, u.why]);
 
 test("#1136: on a route whose required checks are its validation, a proof naming the test command goes back to the agent at its exit, again while it fixes something, and stands once it names the check", async () => {
@@ -43,10 +43,12 @@ test("#1136: a command is a plan-time Question only when the plan states no list
   assert.deepEqual([asked([{ entry: "3", by: "unrun", command: "npm test" }], LOCAL_ROUTE), sentBack([{ entry: "3", by: "unrun", command: "npm test" }], LOCAL_ROUTE)], [[], [["3", "unrun"]]]);
 });
 
-test("a proof that runs only after the merge, or needs a change on a protected path, is a plan-time Question; a hand-over of no protected path is none", () => {
+test("#1145: a proof that runs only after the merge is a plan-time Question; a protected-path hand-over is none, as the diff is none", () => {
   assert.deepEqual(asked([{ entry: "1", by: "after-merge" }], LOCAL_ROUTE), [["1", "after-merge"]]);
-  assert.deepEqual(asked([{ entry: "1", by: "handover", paths: [".github/workflows/build.yml", "scripts/report.mjs"] }], LOCAL_ROUTE), [["1", "handover", [".github/workflows/build.yml"]]]);
-  assert.deepEqual(asked([{ entry: "1", by: "handover", paths: ["scripts/report.mjs"] }], LOCAL_ROUTE), []);
+  // A route that protects the path the hand-over names: the proof stands whatever the protected list holds.
+  const GUARDED = { ...LOCAL_ROUTE, protectedList: PENDULUM_PROTECTED };
+  const form = [{ entry: "1", by: "handover", paths: [".github/ISSUE_TEMPLATE/report.yml"] }];
+  assert.deepEqual([asked(form, GUARDED), sentBack(form, GUARDED), planQuestion(planProofsIn(plan(form)), ENTRIES, GUARDED)], [[], [], ""]);
 });
 
 test("a command Pendulum runs here, a required check or the diff proves an entry; a check that is not required, or a decision no answer recorded for that entry, goes back to the agent", () => {
@@ -64,7 +66,7 @@ test("only the entries a plan item not yet done serves are this stage's: one a m
 });
 
 test("an entry asked about as after-merge, once a maintainer decision answers the Question, is provable on the rerun whatever its plan still says; the answer is recorded and never judged again", async () => {
-  const facts = (decided) => proofFacts({ validation: ["npm test"], ciChecks: ["quality"], withChecks: true, protectedList: PENDULUM_PROTECTED, decided });
+  const facts = (decided) => proofFacts({ validation: ["npm test"], ciChecks: ["quality"], withChecks: true, decided });
   const again = [{ entry: "1", by: "after-merge" }];
   assert.deepEqual(asked(again, facts([])), [["1", "after-merge"]], "control: unanswered, it is asked");
   const askedAt = { [askKey(ENTRIES[0])]: "2026-12-12T10:00:00Z" };
