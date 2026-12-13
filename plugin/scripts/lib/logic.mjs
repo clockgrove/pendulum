@@ -1105,16 +1105,19 @@ export function usageLimitReason(r, { waited = false } = {}) {
 const openQuestion = (record) => ({ exit: "question", reason: record?.questions?.length ? `question: ${clip(record.questions[0])}` : "an assumption would change a public contract or a recorded decision" });
 
 /**
- * A worker's own Block: its reason, shortened, the hosts its sandbox denied and the variables its shell lacked when it
- * named them. The entries its record lists unproven that hold (heldUnproven, with `ciChecks` and `answered` as
+ * A worker's own Block: its reason, shortened, then the error each held unproven entry's command failed with (#1180, the
+ * first UNPROVEN_NAMED that quote one), the hosts its sandbox denied and the variables its shell lacked when it named
+ * them. The entries its record lists unproven that hold (heldUnproven, with `ciChecks` and `answered` as
  * unprovenBlocked takes them) are its `unprovenEntries`, as on the unproven-entry hold, so a misnamed proof of one goes
  * back to the agent and, restated as one no stage here can run, becomes the plan-time Question (#1139: ledger.mjs
  * planExit `held`, proofs.mjs lateQuestion). `ownBlock` beside them marks the Block as the worker's, whose reason that
  * Question keeps.
  */
 const workerBlocked = (record, ciChecks = [], answered = []) => {
-  const held = heldUnproven(record, ciChecks, answered).map((u) => u.entry);
-  return { exit: "blocked", reason: `worker blocked: ${clip(record.reason || "no reason given")}`, cause: record.deniedHosts?.length || record.missingSecrets?.length ? "setup" : "work", ...(record.deniedHosts?.length ? { deniedHosts: record.deniedHosts } : {}), ...(record.missingSecrets?.length ? { missingSecrets: record.missingSecrets } : {}), ...(held.length ? { unprovenEntries: held, ownBlock: true } : {}) };
+  const heldList = heldUnproven(record, ciChecks, answered);
+  const held = heldList.map((u) => u.entry);
+  const errors = heldList.filter((u) => u.error).slice(0, UNPROVEN_NAMED).map((u) => `; "${clip(u.entry, UNPROVEN_CLIP)}" failed with \`${u.error}\``).join("");
+  return { exit: "blocked", reason: `worker blocked: ${clip(record.reason || "no reason given")}${errors}`, cause: record.deniedHosts?.length || record.missingSecrets?.length ? "setup" : "work", ...(record.deniedHosts?.length ? { deniedHosts: record.deniedHosts } : {}), ...(record.missingSecrets?.length ? { missingSecrets: record.missingSecrets } : {}), ...(held.length ? { unprovenEntries: held, ownBlock: true } : {}) };
 };
 
 /**
