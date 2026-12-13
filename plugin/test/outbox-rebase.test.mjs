@@ -772,7 +772,7 @@ test("#1182 review: main's edit to a file the branch moved survives the send-bac
   assert.equal(readFileSync(join(t.r.work, "lib.txt"), "utf8"), lines("main's line 5"));
 });
 
-test("#1197: a block the branch moves up, its later copy deleted, is kept with no question beside main's edits; a result with both copies is not", async () => {
+test("#1197: a block the branch moves up, its later copy deleted, is kept with no question beside main's edits; a result with both copies or an edited copy is not", async () => {
   // The branch drops `helper`, adds `later` and a new `helper` higher up, and deletes `later` below: two removals and one
   // addition. Main inserts a call just above `helper` (Pendulum's own rebase conflicts) and another `);` elsewhere.
   const filler = (k) => Array.from({ length: 8 }, (_, i) => `use(${k + i});`);
@@ -799,4 +799,7 @@ test("#1197: a block the branch moves up, its later copy deleted, is kept with n
   const both = await left([...right.slice(0, -(last.length + mainCall.length + 1)), ...later, ...last, ...mainCall, "close();"]);
   assert.notEqual(both.why, "");
   assert.deepEqual(both.lost.map((h) => [h.path, h.at, h.of]), [["src/run.js", 3, 3]]);
+  // An edited copy of the later block left at its place is not its removal.
+  const edited = await left([...right.slice(0, -(last.length + mainCall.length + 1)), 'const later = build("c", "d");', ...last, ...mainCall, "close();"]);
+  assert.deepEqual(edited.lost.map((h) => [h.path, h.at, h.of]), [["src/run.js", 3, 3]]);
 });

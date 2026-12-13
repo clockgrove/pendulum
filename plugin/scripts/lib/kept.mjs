@@ -170,7 +170,10 @@ export function removedAtPlace(hunk, mine, toHead, onMain = []) {
   const subs = mine.filter((m) => (m.count ? m.from >= hunk.from && m.from + m.count - 1 <= end : m.from >= hunk.from - 1 && m.from <= end));
   if (!subs.length || subs.some((m) => !m.count || m.toCount)) return false;
   const gone = subs.flatMap((m) => Array.from({ length: m.count }, (_, i) => m.from + i));
-  return allChanged(gone, toHead) && !gone.some((g) => onMain.some((m) => m.count > 0 && g >= m.from && g < m.from + m.count));
+  if (!allChanged(gone, toHead) || gone.some((g) => onMain.some((m) => m.count > 0 && g >= m.from && g < m.from + m.count))) return false;
+  // What the head puts in their place is lines the default branch or the branch added, never an edited copy of them.
+  const brought = new Set([...onMain, ...mine].flatMap(addedOf));
+  return toHead.filter((m) => m.count > 0 && gone.some((g) => g >= m.from && g < m.from + m.count)).every((m) => addedOf(m).every((l) => !l.trim() || brought.has(l)));
 }
 
 /**
@@ -179,7 +182,8 @@ export function removedAtPlace(hunk, mine, toHead, onMain = []) {
  * branch moved away from where the hunk removed it is still there), and git's merge of that hunk alone into `head` clean
  * and changing nothing (sentences.mjs holdsChange, at sentence grain too for a `prose` file), or, for a hunk that only
  * removes lines, those lines gone from their place (removedAtPlace, #1197: a block the branch moved keeps its removal
- * where the default branch edited the lines beside it).
+ * where the default branch edited the lines beside it), and what replaces them in the head lines the default branch or
+ * the branch added.
  */
 export async function hunkHeld({ head, before, after, hunk, dir, prose = false, ours = null, mine = [], toHead = [], onMain = [] }) {
   if (!linesGone(removedOf(hunk), after, head, before, ours)) return false;
