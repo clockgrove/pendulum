@@ -2,9 +2,9 @@
 // written in (git-excluded, never committed), the repository's validation and
 // setup commands, and the commit guard for protected paths.
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, constants as FS, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import * as fsp from "node:fs/promises";
 import { putFiles, readAgentTree } from "./handoff.mjs";
-import { shellQuote } from "./handover.mjs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,7 +13,7 @@ import { scrubbedEnv } from "./harness.mjs";
 import { backend } from "./backend.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { AGENT_MODELS, validationGroups } from "./logic.mjs";
-import { noReplace, noSmudge, serverBase } from "./lfs.mjs";
+import { includedOids, lfsRoutedGrep, noReplace, noSmudge, serverBase } from "./lfs.mjs";
 import { parseYaml } from "./yaml.mjs";
 import { log } from "./inputs.mjs";
 import { failureLines, withFailureLines } from "./failure-lines.mjs";
@@ -357,7 +357,7 @@ export function keepOutput(dir, command, output) {
  * $PENDULUM_IN/checks/) and the failure's own lines picked from the whole output (`lines`, failure-lines.mjs), which
  * `full` and the log carry before the tail. With `keepDir` (the stage's usage directory) a failure's whole output, up to
  * KEPT_OUTPUT_CHARS, is kept there in a file named for the command (`kept`, its path); the log names it. GITHUB_SHA is the
- * HEAD under test. `quiet`: no command's output is echoed as it runs (runOnBase: the base's run is not the stage's red).
+ * HEAD under test. `quiet`: no command's output is echoed as it runs (scratchRun: a scratch tree's run is not the stage's red).
  */
 export async function runValidation(checkout, commands, opts = {}) {
   const results = [];
@@ -390,37 +390,276 @@ export async function runValidation(checkout, commands, opts = {}) {
   return { green: true, results, failed: null, failures: [], head };
 }
 
+/** What a command of the hand-over's validation is called (scratchRun `handover`): the command, with the hand-over applied. */
+export const withHandover = (command) => `${command} (with the hand-over applied)`;
+
+/** Git's settings on each of scratchRun's calls: no hook, no fsmonitor, no signing, no background maintenance. */
+const SCRATCH_GIT = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "commit.gpgsign=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "advice.detachedHead=false"];
+/** The identity of the commit scratchRun makes of a hand-over. */
+const SCRATCH_WHO = ["GIT_AUTHOR_NAME=Pendulum", "GIT_AUTHOR_EMAIL=pendulum@users.noreply.github.com", "GIT_COMMITTER_NAME=Pendulum", "GIT_COMMITTER_EMAIL=pendulum@users.noreply.github.com"];
+
 /**
- * The validation `commands` run on `sha`, a commit of the default branch the checkout has (#1103: whether a command's
- * red is the default branch's, base-runs.mjs). They run in a scratch clone of the checkout at that commit (`git clone
- * --shared`: no object copied; Git LFS files left as pointers), under the commands' own temp directory, and the clone is
- * made, installed (`install` with `tools`, as installDeps runs the stage's own) and removed in the commands' own
- * sandbox: Pendulum runs no git on the host in the agent's checkout, and the checkout's working tree is never moved (a
- * reviewer may be reading it). The repository's `setup` is not run again there: it prepares the machine (its
- * toolchain), and on Actions never runs in the tree the commands run in, so the scratch tree, on the same machine in
- * the same stage, has what the checkout has of it. A commit that routes files through Git LFS is never given here
- * (base-runs.mjs openBaseRuns). The commands run together, as one
- * group, as the failures of one group did on the head. Resolves {results} (runValidation's, one per command), or
- * {skipped} with why nothing can be said of the commit: no clone of it, or an install that failed there. `timeoutMs`
- * bounds all of it.
+ * The validation `commands` run on commit `sha` of the checkout (null: its HEAD) in a scratch tree, never in the
+ * checkout: a `git clone --shared` of it (no object copied) under the commands' own temp directory, installed (`install`
+ * with `tools`, as installDeps runs the stage's own), run in and removed. Pendulum's git on the checkout itself (its
+ * HEAD and git directory read, the clone made from it) runs in the sandbox Pendulum's git work on the checkout runs in
+ * (backend.mjs sandbox.git); everything in the scratch tree, whose content is the branch's or the default branch's, in
+ * the commands' own (sandbox.command). Each git call runs with SCRATCH_GIT's settings. The checkout is neither written
+ * nor moved (a reviewer may be reading it). The repository's `setup` is not run again there: it prepares the machine (its
+ * toolchain), and on Actions never runs in the tree the commands run in, so the scratch tree, on the same machine in the
+ * same stage, has what the checkout has of it.
+ * Its two uses:
+ * - the default branch's head (#1103, base-runs.mjs openBaseRuns): whether a command's red is the default branch's;
+ * - a hand-over on the checkout's head (#1105, `handover`: handoff.mjs handoverChecker toValidate, `kept`: {path: {mode,
+ *   bytes} | null}): its files committed onto `sha` in the clone's own object store with git's plumbing (hash-object,
+ *   update-index, write-tree, commit-tree), so nothing is written through a work tree and no link is followed, and
+ *   git's path checks refuse a `..` or `.git` path; with a fixed identity and time (`sha`'s own), so one head and one
+ *   hand-over always make one commit. Each command is named withHandover.
+ * The commit is checked out into the clone's empty work tree with its Git LFS files as pointers; when `sha` routes files
+ * through Git LFS, each object they need is copied in from the checkout's own store (scratchMedia: verified, never
+ * linked, the store only read), or, with `media` (openScratchMedia), taken from the stage's one verified copy, which
+ * the clone's store links to and no sandbox may write; then laid by `git lfs checkout`, which reads only the clone's
+ * store and never downloads. The commands run as runValidation
+ * runs them (`quiet`: their output not echoed as they run; `keepDir`: where it is kept). `timeoutMs` bounds all of it
+ * but the removal, which ends when rm does. Resolves runValidation's result with `base` (`sha`) and `head` (the commit
+ * the commands ran on); or {skipped} with why none ran: no clone, a hand-over git refused, an install that failed, or
+ * Git LFS media that could not be laid (`media`: the paths whose object the checkout's store lacks, if that is why; the
+ * tree would hold pointers where the checkout holds the media).
  */
-export async function runOnBase(checkout, { sha, commands, install = null, tools = [], env = process.env, timeoutMs } = {}) {
+export async function scratchRun(checkout, { sha = null, commands, handover = null, install = null, tools = [], media = null, env = process.env, timeoutMs, keepDir = null, quiet = true } = {}) {
   const started = Date.now();
   const left = () => (timeoutMs ? Math.max(1000, timeoutMs - (Date.now() - started)) : timeoutMs);
-  const at = String(sha).slice(0, 7);
-  const tree = join(env.TMPDIR || tmpdir(), `pendulum-base-${at}-${randomBytes(6).toString("hex")}`);
+  const gitEnv = scrubbedEnv(env);
+  const { sandbox } = backend(gitEnv);
+  const run = (profile, inner, { input } = {}) => {
+    let launch;
+    try {
+      launch = profile(inner, gitEnv);
+    } catch (e) {
+      return Promise.resolve({ code: null, stdout: "", stderr: String(e?.message || e) });
+    }
+    return exec(...launch, { env: gitEnv, input, timeoutMs: left() }).catch((e) => ({ code: null, stdout: "", stderr: String(e?.message || e) }));
+  };
+  const onCheckout = (args) => run(sandbox.git, ["git", ...SCRATCH_GIT, ...args]);
+  const said = (r) => (r.timedOut ? "timed out" : `${r.stderr || ""}\n${r.stdout || ""}`.trim().split("\n").filter(Boolean).at(-1)?.slice(0, 160) || `exited ${r.code}`);
+  await holdIfStopped();
+  const read = await onCheckout(["-C", resolve(checkout), "rev-parse", "--absolute-git-dir", `${sha || "HEAD"}^{commit}`]);
+  const [gitDir, commit] = read.code === 0 ? read.stdout.trim().split("\n") : [];
+  if (!gitDir || !commit) return { skipped: `the checkout's ${sha ? sha.slice(0, 7) : "HEAD"} could not be read (git: ${said(read)})` };
+  sha = commit;
+  const at = sha.slice(0, 7);
+  const tree = join(env.TMPDIR || tmpdir(), `pendulum-scratch-${at}-${randomBytes(6).toString("hex")}`);
+  const inTree = (args, { vars = [], input } = {}) => run(sandbox.command, ["env", ...vars, "git", ...SCRATCH_GIT, "-C", tree, ...args], { input });
   try {
-    const made = await sh(checkout, `git clone -q --shared --no-checkout . ${shellQuote(tree)} && GIT_LFS_SKIP_SMUDGE=1 git -C ${shellQuote(tree)} -c advice.detachedHead=false checkout -q --detach ${shellQuote(sha)}`, { env, timeoutMs: left(), echo: false });
-    if (!made.ok) return { skipped: `no scratch clone of the checkout at ${at} (git ${made.timedOut ? "timed out" : `exited ${made.code}`})` };
+    const made = await onCheckout(["clone", "-q", "--shared", "--no-checkout", "--", resolve(checkout), tree]);
+    if (made.code !== 0) return { skipped: `no scratch clone of the checkout at ${at} (git: ${said(made)})` };
+    let head = sha;
+    if (handover) {
+      const laid = await layHandover(inTree, sha, handover.kept || {}, join(tree, ".git", "pendulum-handover.index"));
+      if (laid.problem) return { skipped: `the hand-over could not be laid onto ${at}: ${laid.problem}` };
+      head = laid.commit;
+    }
+    const routed = (await inTree(lfsRoutedGrep(sha))).code === 0;
+    const laidMedia = routed ? await scratchMedia(inTree, (inner, o) => run(sandbox.command, inner, o), { head, gitDir, into: join(tree, ".git"), media }) : {};
+    if (laidMedia.problem) return { skipped: laidMedia.problem, media: laidMedia.lacking ?? [] };
+    const out = await inTree(["checkout", "-q", "--detach", head], { vars: ["GIT_LFS_SKIP_SMUDGE=1"] });
+    if (out.code !== 0) return { skipped: `no checkout of ${head.slice(0, 7)} in the scratch clone (git: ${said(out)})` };
+    if (laidMedia.files) {
+      const laid = await inTree(["lfs", "checkout"]);
+      if (laid.code !== 0) return { skipped: `the Git LFS files of ${head.slice(0, 7)} could not be laid in the scratch clone (git lfs: ${said(laid)})` };
+    }
     if (install) {
       const i = await installDeps(tree, install, { env, timeoutMs: left(), tools });
-      if (!i.ok) return { skipped: `the install failed on ${at}` };
+      if (!i.ok) return { skipped: `the install failed on ${head.slice(0, 7)}` };
     }
-    return { results: (await runValidation(tree, commands, { env, timeoutMs: left(), quiet: true })).results };
+    const r = await runValidation(tree, commands, { env, timeoutMs: left(), quiet, keepDir });
+    if (!handover) return { ...r, base: sha, head };
+    const named = (x) => ({ ...x, command: withHandover(x.command), plain: x.command });
+    return { ...r, results: r.results.map(named), failures: r.failures.map(named), failed: r.failed ? named(r.failed) : null, base: sha, head };
   } finally {
-    await sh(checkout, `rm -rf ${shellQuote(tree)}`, { env, timeoutMs: left(), echo: false }).catch(() => null);
+    // A directory a command left read-only is made writable first (chmod -R follows no link), so it goes too.
+    const gone = await exec(...sandbox.command(["sh", "-c", 'rm -rf -- "$1" 2>/dev/null || { chmod -R u+w -- "$1"; rm -rf -- "$1"; }', "sh", tree], gitEnv), { env: gitEnv }).catch((e) => ({ code: null, stderr: String(e?.message || e) }));
+    if (gone.code !== 0) log(`the scratch clone ${tree} was not removed: ${said(gone)}`);
   }
 }
+
+const HEX = new Set("0123456789abcdef");
+
+/**
+ * The scratch clone (its git directory `into`) set up for commit `head`'s Git LFS files: git-lfs's filter in its own
+ * config (`git lfs install --local --skip-repo`: no hook; `git lfs checkout` needs it, and the commands' git then reads
+ * the files as a clone with Git LFS installed does), and the objects those files need copied from the checkout's store
+ * (`gitDir`'s `lfs/objects`) into the scratch clone's own, in the commands' sandbox (`run`), or, with `media`, into the
+ * stage's copy (openScratchMedia `ensure`), which the clone's store then links to: each a regular file there,
+ * never a link, copied (never linked: git-lfs itself would hard-link an alternate's object, and a write to the scratch
+ * tree's copy would then change the checkout's), and kept only when its SHA-256 is its name. The store is only read.
+ * Only the files the commit's `.lfsconfig` fetches (lfs.mjs includedOids) need theirs: another whose object the store
+ * lacks stays a pointer, as in the checkout. {files: how many, pointers: how many stay pointers}, or {problem} naming
+ * the fetched files whose object the store lacks (or holds damaged: `lacking`, their paths), or what git-lfs said.
+ */
+async function scratchMedia(inTree, run, { head, gitDir, into, media = null }) {
+  const said = (r) => `${r.stderr || ""}\n${r.stdout || ""}`.trim().split("\n").filter(Boolean).at(-1)?.slice(0, 160) || `exited ${r.code}`;
+  // git-lfs reads a repository's alternates, not those of its alternates (as outbox.mjs sharedGit says): the ones the
+  // checkout itself borrows are named in the scratch clone's too.
+  const borrow = await run(["sh", "-c", 'a="$1/objects/info/alternates"; if [ -f "$a" ] && [ ! -L "$a" ]; then cat -- "$a" >> "$2/objects/info/alternates"; fi', "sh", gitDir, into]);
+  if (borrow.code !== 0) return { problem: `the scratch clone could not borrow the checkout's own alternates (${said(borrow)})` };
+  const filter = await inTree(["lfs", "install", "--local", "--skip-repo"]);
+  if (filter.code !== 0) return { problem: `Git LFS could not be set up in the scratch clone (git lfs: ${said(filter)})` };
+  const listed = await inTree(["lfs", "ls-files", "--long", head]);
+  if (listed.code !== 0) return { problem: `the Git LFS files of ${head.slice(0, 7)} could not be listed (git lfs: ${said(listed)})` };
+  // `<oid> <*|-> <path>`, one per file.
+  const files = listed.stdout.split("\n").filter(Boolean).map((l) => ({ oid: l.slice(0, 64), path: l.slice(67) }));
+  if (files.some((f) => f.oid.length !== 64 || [...f.oid].some((c) => !HEX.has(c)))) return { problem: `git lfs listed what is no object id for ${head.slice(0, 7)}` };
+  const oids = [...new Set(files.map((f) => f.oid))];
+  if (!oids.length) return { files: 0 };
+  // Only what the commit's own `.lfsconfig` fetches must be here (lfs.mjs includedOids, as the checkout got it: outbox.mjs
+  // pointersOf); a file it leaves out stays a pointer, as in the checkout, unless the checkout's store holds it anyway
+  // (fetched on request). Every object present is taken, so git-lfs never reaches the checkout's store itself.
+  const included = await includedOids((args) => inTree(args), head);
+  const needed = (lacking) => files.filter((f) => lacking.has(f.oid) && (!included || included.has(f.oid)));
+  if (media) {
+    // The stage's one verified copy (openScratchMedia), read-only to the sandbox: each object in the scratch clone's
+    // store is a link to it, the store itself the clone's own (a command's `git add` writes a new object there).
+    const lacking = new Set(await media.ensure(join(gitDir, "lfs", "objects"), oids));
+    if (needed(lacking).length) return lackingOf(needed(lacking), head);
+    const present = oids.filter((o) => !lacking.has(o));
+    const link = 'while IFS= read -r r; do d="$1/lfs/objects/$r"; [ -d "${d%/*}" ] || mkdir -p -- "${d%/*}" || exit 1; ln -s -- "$2/$r" "$d" || exit 1; done';
+    const linked = await run(["sh", "-c", link, "sh", into, media.objects], { input: present.map((o) => `${o.slice(0, 2)}/${o.slice(2, 4)}/${o}\n`).join("") });
+    if (linked.code !== 0) return { problem: `the scratch clone could not take the stage's copy of the Git LFS objects (${said(linked)})` };
+    return { files: files.length, pointers: files.filter((f) => lacking.has(f.oid)).length };
+  }
+  const copy = 'while IFS= read -r r; do o=${r##*/}; s="$1/$r"; d="$2/$r"; if [ -f "$s" ] && [ ! -L "$s" ]; then mkdir -p "${d%/*}" && cp -- "$s" "$d.part" && h=$( (sha256sum || shasum -a 256) < "$d.part" 2>/dev/null) && [ "${h%% *}" = "$o" ] && mv -- "$d.part" "$d" && continue; rm -f -- "$d.part"; fi; printf "%s\\n" "$o"; done';
+  const r = await run(["sh", "-c", copy, "sh", join(gitDir, "lfs", "objects"), join(into, "lfs", "objects")], { input: oids.map((o) => `${o.slice(0, 2)}/${o.slice(2, 4)}/${o}\n`).join("") });
+  if (r.code !== 0) return { problem: `the Git LFS objects of ${head.slice(0, 7)} could not be copied from the checkout's store (${said(r)})` };
+  const lacking = new Set(r.stdout.split("\n").filter(Boolean));
+  if (needed(lacking).length) return lackingOf(needed(lacking), head);
+  return { files: files.length, pointers: files.filter((f) => lacking.has(f.oid)).length };
+}
+
+/** scratchMedia's {lacking, problem} for the files (`missed`) whose object the checkout's store lacks. */
+function lackingOf(missed, head) {
+  const named = missed.map((f) => `${f.path} (${f.oid.slice(0, 12)})`);
+  return { lacking: missed.map((f) => f.path), problem: `the checkout's Git LFS store lacks the media of ${named.length} file(s) of ${head.slice(0, 7)}: ${named.slice(0, 5).join(", ")}${named.length > 5 ? `, and ${named.length - 5} more` : ""}` };
+}
+
+/**
+ * A stage's one verified copy of the Git LFS objects its scratch runs need (scratchRun `media`), in `dir`, a directory
+ * of Pendulum's own that no sandbox may write but the commands' sandbox may read (local mode: under the stage's private
+ * temp directory, which srt opens to no write). `ensure(store, oids)` copies each object not yet here from the
+ * checkout's store (`store`, its `lfs/objects`), read on the host without following a link and kept, read-only, only
+ * when its SHA-256 is its name; it returns the oids the store lacks (or holds damaged). Each object is copied and hashed
+ * once per stage: every scratch tree after the first links its store to `objects`.
+ */
+export function openScratchMedia(dir) {
+  const objects = join(dir, "objects");
+  // Each oid's copy, kept or in flight: two scratch runs at once share one copy, and a failed one is tried again later.
+  const copies = new Map();
+  const copyOne = async (src, oid) => {
+    const at = join(objects, oid.slice(0, 2), oid.slice(2, 4));
+    const part = join(at, `${oid}.${randomBytes(6).toString("hex")}.part`);
+    let from;
+    try {
+      from = await fsp.open(join(src, oid.slice(0, 2), oid.slice(2, 4), oid), FS.O_RDONLY | FS.O_NOFOLLOW | FS.O_NONBLOCK);
+    } catch {
+      return false;
+    }
+    try {
+      if (!(await from.stat()).isFile()) return false;
+      await fsp.mkdir(at, { recursive: true, mode: 0o755 });
+      const hash = createHash("sha256");
+      const to = await fsp.open(part, "w", 0o644);
+      try {
+        const buf = Buffer.alloc(1 << 20);
+        for (let n; (n = (await from.read(buf, 0, buf.length, null)).bytesRead) > 0; ) {
+          hash.update(buf.subarray(0, n));
+          await to.write(buf, 0, n);
+        }
+      } finally {
+        await to.close();
+      }
+      if (hash.digest("hex") !== oid) {
+        await fsp.rm(part, { force: true });
+        return false;
+      }
+      await fsp.chmod(part, 0o444);
+      await fsp.rename(part, join(at, oid));
+      return true;
+    } finally {
+      await from.close();
+    }
+  };
+  return {
+    objects,
+    async ensure(store, oids) {
+      await fsp.mkdir(objects, { recursive: true, mode: 0o755 });
+      const lacking = [];
+      for (const oid of oids) {
+        if (!copies.has(oid)) {
+          const copy = copyOne(store, oid).catch(() => false);
+          copies.set(oid, copy);
+          copy.then((ok) => ok || copies.delete(oid));
+        }
+        if (!(await copies.get(oid))) lacking.push(oid);
+      }
+      return lacking;
+    },
+  };
+}
+
+/**
+ * scratchRun's commit of a hand-over: `kept`'s files on commit `sha` in the scratch clone (`inTree`: git there), built in
+ * its own index file (`index`) so the clone's work tree and index stay empty for the checkout of it. {commit}, or
+ * {problem}: a file that is no regular one, a path that is no plain relative one, or what git refused.
+ */
+async function layHandover(inTree, sha, kept, index) {
+  const files = Object.entries(kept);
+  if (files.some(([, e]) => e && e.mode !== "100644" && e.mode !== "100755")) return { problem: "it holds a file that is no regular one" };
+  if (files.some(([f]) => f.split("/").some((p) => !p || p === "." || p === ".."))) return { problem: "it names a path that is no plain relative one" };
+  const said = (r) => `${r.stderr || ""}\n${r.stdout || ""}`.trim().split("\n").filter(Boolean).at(-1)?.slice(0, 160) || `exited ${r.code}`;
+  const ix = { vars: [`GIT_INDEX_FILE=${index}`] };
+  const ct = await inTree(["log", "-1", "--format=%ct", sha]);
+  if (ct.code !== 0 || !ct.stdout.trim()) return { problem: `git log: ${said(ct)}` };
+  const read = await inTree(["read-tree", sha], ix);
+  if (read.code !== 0) return { problem: `git read-tree: ${said(read)}` };
+  const removes = files.filter(([, e]) => !e).map(([f]) => f);
+  const removed = removes.length ? await inTree(["update-index", "--force-remove", "--", ...removes], ix) : { code: 0 };
+  if (removed.code !== 0) return { problem: `git update-index: ${said(removed)}` };
+  const want = new Map();
+  for (const [f, e] of files.filter(([, e]) => e)) {
+    const blob = await inTree(["hash-object", "-w", "--no-filters", "--stdin"], { input: e.bytes });
+    if (blob.code !== 0) return { problem: `git hash-object: ${said(blob)}` };
+    want.set(f, `${e.mode} ${blob.stdout.trim()}`);
+  }
+  const added = want.size ? await inTree(["update-index", "--add", "-z", "--index-info"], { ...ix, input: [...want].map(([f, e]) => `${e}\t${f}\0`).join("") }) : { code: 0 };
+  if (added.code !== 0) return { problem: `git update-index: ${said(added)}` };
+  // What the index holds now at each path, read back: a path git would not take (it skips one its path checks refuse,
+  // such as one under .git) is named, so no hand-over is validated without a file of its own.
+  const listed = await inTree(["--literal-pathspecs", "ls-files", "-s", "-z", "--", ...files.map(([f]) => f)], ix);
+  if (listed.code !== 0) return { problem: `git ls-files: ${said(listed)}` };
+  const held = new Map(listed.stdout.split("\0").filter(Boolean).map((l) => [l.slice(l.indexOf("\t") + 1), l.slice(0, l.indexOf("\t")).split(" ").slice(0, 2).join(" ")]));
+  const missed = files.map(([f]) => f).filter((f) => (want.has(f) ? held.get(f) !== want.get(f) : held.has(f)));
+  if (missed.length) return { problem: `git would not lay ${missed.join(", ")}` };
+  const tree = await inTree(["write-tree"], ix);
+  if (tree.code !== 0) return { problem: `git write-tree: ${said(tree)}` };
+  const when = `@${ct.stdout.trim()} +0000`;
+  const commit = await inTree(["commit-tree", tree.stdout.trim(), "-p", sha, "-m", "The hand-over, applied to validate it"], { vars: [...SCRATCH_WHO, `GIT_AUTHOR_DATE=${when}`, `GIT_COMMITTER_DATE=${when}`] });
+  if (commit.code !== 0) return { problem: `git commit-tree: ${said(commit)}` };
+  return { commit: commit.stdout.trim() };
+}
+
+/**
+ * The checkout's working tree as a tree object (ignored files no part of it; with `tracked`, only the files git
+ * tracks, as they are now), written through a scratch index in the sandbox Pendulum's git work runs in; "" when it
+ * could not be. The index is copied with its own mtime (cp -p): git then
+ * re-reads, rather than trusts the stat of, an entry written in the same second as the index, so a same-size rewrite on
+ * a reused inode is never taken for no change (#1035).
+ */
+export async function worktreeTree(checkout, env = process.env, { tracked = false } = {}) {
+  const gitEnv = scrubbedEnv(env);
+  const r = await exec(...backend(gitEnv).sandbox.git(["sh", "-c", 'set -e; d="$(git -C "$1" rev-parse --absolute-git-dir)"; i="$d/pendulum-regenerate.index"; trap \'rm -f "$i"\' EXIT; if [ -f "$d/index" ]; then cp -p "$d/index" "$i"; fi; GIT_INDEX_FILE="$i" git -C "$1" add "$2"; GIT_INDEX_FILE="$i" git -C "$1" write-tree', "sh", checkout, tracked ? "-u" : "-A"], gitEnv), { env: gitEnv, maxBytes: 64 * 1024 * 1024 }).catch(() => ({ code: null, stdout: "" }));
+  return r.code === 0 ? r.stdout.trim() : "";
+}
+
 
 /**
  * The regeneration check's one run (openRegeneration): the repository's `regenerate` command run from the checkout's
@@ -439,12 +678,7 @@ export async function runRegeneration(checkout, command, { generated, paths = []
   const gitEnv = scrubbedEnv(env);
   const inBox = (inner, input) => exec(...backend(gitEnv).sandbox.git(inner, gitEnv), { env: gitEnv, input, maxBytes: 64 * 1024 * 1024 }).catch((e) => ({ code: null, stdout: "", stderr: String(e?.message || e) }));
   const git = (args) => inBox(["git", "-C", checkout, ...args]);
-  // The index is copied with its own mtime (cp -p): git then re-reads, rather than trusts the stat of, an entry written
-  // in the same second as the index, so a same-size rewrite on a reused inode is never taken for no change (#1035).
-  const snapshot = async () => {
-    const r = await inBox(["sh", "-c", 'set -e; d="$(git -C "$1" rev-parse --absolute-git-dir)"; i="$d/pendulum-regenerate.index"; trap \'rm -f "$i"\' EXIT; if [ -f "$d/index" ]; then cp -p "$d/index" "$i"; fi; GIT_INDEX_FILE="$i" git -C "$1" add -A; GIT_INDEX_FILE="$i" git -C "$1" write-tree', "sh", checkout]);
-    return r.code === 0 ? r.stdout.trim() : "";
-  };
+  const snapshot = () => worktreeTree(checkout, env);
   const names = async (a, b, extra = []) => {
     const r = await git(["diff", "--name-only", "--no-renames", "-z", ...extra, a, b]);
     return r.code === 0 ? r.stdout.split("\0").filter(Boolean) : null;

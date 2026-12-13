@@ -21,6 +21,7 @@ import { parseYaml, workflowEvents } from "../../plugin/scripts/lib/yaml.mjs";
 import { HANDOVER_LABEL, handoverMarker, handoverOf } from "../../plugin/scripts/lib/handover.mjs";
 import { PROBE_STOP_KEY } from "../../plugin/scripts/lib/probe.mjs";
 import { checksWaitOf, exitsOf, leaseMarker } from "../../plugin/scripts/lib/reconcile.mjs";
+import { movesOf, updateLinesOf } from "../../plugin/scripts/lib/updates.mjs";
 
 const run = promisify(execFile);
 const WORKFLOW = "pendulum.yml";
@@ -603,15 +604,15 @@ export const SCENARIOS = [
   {
     name: "behind-no-queue",
     shared: true,
-    covers: [...STATE, "plugin/scripts/lib/github.mjs"],
-    issues: "#744",
+    covers: [...STATE, "plugin/scripts/lib/github.mjs", "plugin/scripts/lib/updates.mjs"],
+    issues: "#744, #1127",
     minutes: 45,
-    proves: "with no merge queue and strict required checks, a reviewed PR that falls behind main merges after Pendulum updates its branch: no Block and no second worker run",
+    proves: "with no merge queue and strict required checks, a reviewed PR that falls behind main merges after Pendulum updates its branch: no Block and no second worker run; Pendulum records that update on the issue's merge-order note, and with it the only one, no line on the issue says the PR goes round",
     cost: "one small Objective (a work and a review stage); the direct README PR's CI run",
     changes: "removes the ruleset's merge_queue rule and turns allow_auto_merge on (Clockgrove's shape); both restored on exit",
     dropsQueue: true,
     bases: ["digitalRoot"],
-    steps: ["save the ruleset and allow_auto_merge; drop merge_queue, turn auto-merge on", "open a direct README PR and wait for its check", "file the Objective; when its PR opens, merge the direct PR so the Objective's PR is behind main", "wait for the Objective to end; assert merged, no Block, one work job", "restore the ruleset and the setting; sweep"],
+    steps: ["save the ruleset and allow_auto_merge; drop merge_queue, turn auto-merge on", "open a direct README PR and wait for its check", "file the Objective; when its PR opens, merge the direct PR so the Objective's PR is behind main", "wait for the Objective to end; assert merged, no Block, one work job, Pendulum's record of the update on the issue's merge-order note, and with one update no updates line on the issue", "restore the ruleset and the setting; sweep"],
     objectives: ([fn]) => [mathObjective(fn, "the digital root of an integer (the sum of the decimal digits of its absolute value, repeated until one digit remains)", `\`${fn}(0)\` returns 0, \`${fn}(9)\` returns 9, \`${fn}(38)\` returns 2 and \`${fn}(-493193)\` returns 2 (the sign is ignored)`)],
     async run(c) {
       const [o] = this.objectives(c.names);
@@ -645,7 +646,16 @@ export const SCENARIOS = [
       if (p.head.sha === behind.head.sha || !update) return c.fail(`PR #${pr.number} merged without a merge of main (${mainSha.slice(0, 8)}) into its branch after it read behind at ${behind.head.sha.slice(0, 8)}`);
       if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${f.number}`);
       if (works.length !== 1) return c.fail(`${works.length} work jobs ran for #${f.number}: the behind PR went back to the worker`);
-      return c.pass(`fell behind, branch updated, merged with no Block and one work job`);
+      // Pendulum's own record of that update on the issue (updates.mjs movesOf); with one move, no line on the issue.
+      const bot = (x) => x.user?.type === "Bot";
+      const onIssue = await c.issueComments(f.number);
+      const moves = movesOf(onIssue, f.number, bot).filter((m) => m.pr === pr.number);
+      const lines = updateLinesOf(onIssue, f.number, null, bot);
+      c.evidence.moves = moves.map((m) => m.how);
+      c.evidence.updateLines = lines.length;
+      if (!moves.some((m) => m.how === "update")) return c.fail(`#${f.number} carries no record of Pendulum's update of PR #${pr.number}'s branch`);
+      if (moves.length === 1 && lines.length) return c.fail(`#${f.number} carries a line on PR #${pr.number} going round after one update`);
+      return c.pass(`fell behind, branch updated and recorded on the issue, merged with no Block and one work job`);
     },
   },
   {
@@ -1197,7 +1207,7 @@ export const SCENARIOS = [
     proves: "an Objective that needs a file under .github/ that runs nothing (an issue form) is not Blocked: Pendulum hands the file over in its comment with the pendulum:handover label, the Objective's own PR is reviewed and merges, and the hand-over, applied by a person as a PR of their own, merges too",
     cost: "one small Objective (a work and a review stage); the hand-over PR's CI and queue run",
     changes: `merges a PR of the operator's adding the handed-over issue form under .github/ISSUE_TEMPLATE/ (what \`pendulum handover <issue> --push\` opens); takes ${HANDOVER_LABEL} off the issue`,
-    covers: ["plugin/scripts/lib/handover.mjs", "plugin/scripts/lib/outbox.mjs", "plugin/scripts/lib/handoff.mjs", "plugin/scripts/lib/one-repo.mjs", "plugin/scripts/lib/finding-check.mjs", "plugin/scripts/worker.mjs", "plugin/scripts/review.mjs", "plugin/skills/pendulum-handover/"],
+    covers: ["plugin/scripts/lib/handover.mjs", "plugin/scripts/lib/owed.mjs", "plugin/scripts/lib/outbox.mjs", "plugin/scripts/lib/handoff.mjs", "plugin/scripts/lib/one-repo.mjs", "plugin/scripts/lib/finding-check.mjs", "plugin/scripts/worker.mjs", "plugin/scripts/review.mjs", "plugin/skills/pendulum-handover/"],
     bases: ["oddDigitCount"],
     steps: ["file the Objective (a math function and an issue form under .github/ISSUE_TEMPLATE/)", "wait for its PR to merge; assert no Block, the hand-over comment with a patch and the label", "apply the patch as the operator on pendulum-handover/<issue>, open its PR (Refs), merge it through the queue, take the label off", `assert the issue form is on main and the issue closed`, "sweep"],
     objectives: ([fn]) => [{

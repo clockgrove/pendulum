@@ -15,7 +15,7 @@ import { restoreCwd, restoreToHead } from "./local.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { stageChanges } from "./checkout.mjs";
 import { LOCK_STALL_MS, lfsStoreDir, openLfsStore } from "./lfs-store.mjs";
-import { LEGACY_POINTER_HEAD, LFS_FETCH_WARN_BYTES, LFS_REQUEST_CEILING, fetchDeclaration, fetchListed, lfsBatch, lfsEndpoint, lfsPinArgs, lfsPinConfig, lfsRefusal, lfsVersion, localMediaCapMb, noReplace, noSmudge, plainLfsBlobs, POINTER_HEAD } from "./lfs.mjs";
+import { LEGACY_POINTER_HEAD, LFS_FETCH_WARN_BYTES, lfsRoutedGrep, LFS_REQUEST_CEILING, fetchListed, includedOids, lfsBatch, lfsEndpoint, lfsPinArgs, lfsPinConfig, lfsRefusal, lfsVersion, localMediaCapMb, noReplace, noSmudge, plainLfsBlobs, POINTER_HEAD } from "./lfs.mjs";
 import { WORKFLOWS_DIR, WORKSPACE_FILES, fenceDecidable, fixScopeReason, fixScopeRefused, membershipOnly, protectedReason, protectedTouched, pushRefusal, guardCovers, guardLinks, scriptsChanged, settingsFile, setupGuard, setupGuardReason, workflowScopeReason, workflowScopeRefused, workspaceDeclarations, workspaceLockDirs } from "./logic.mjs";
 import { agentUser, exec, runnerCommand, sudoEnv } from "./proc.mjs";
 import { RETRY } from "./github.mjs";
@@ -419,6 +419,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     errorCause: null,
     // The fence check (fence-check.mjs openFenceCheck), set by the stage once its decider exists; null: none asked.
     fenceCheck: null,
+    // Called after a push that moved the branch onto the default branch, with `{from, to, onto, how}` (box.push); set by
+    // the stage (updates.mjs moveRecorder). Null: none recorded.
+    onMoved: null,
     // The Git LFS refusal check (lfs.mjs openLfsCheck), set by the stage beside the fence check; null: none asked.
     lfsCheck: null,
     lfsRefused: false,
@@ -1402,9 +1405,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   };
 
   /** Whether a .gitattributes in `rev`'s tree routes any path through Git LFS (comment lines aside). */
-  const routedAt = async (rev) => !!rev && (await git(["grep", "-q", "-I", "-E", "-e", "^[[:space:]]*[^#[:space:]].*filter=lfs", rev, "--", ":(glob)**/.gitattributes"])).code === 0;
-  /** routedAt for a stage's reading of the default branch (base-runs.mjs openBaseRuns `routed`). */
-  box.routed = routedAt;
+  const routedAt = async (rev) => !!rev && (await git(lfsRoutedGrep(rev))).code === 0;
 
   /**
    * The commits whose Git LFS media a git in the checkout can check out this stage: `head`, the default branch as the
@@ -1467,9 +1468,20 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   };
 
   /**
+   * The Git LFS objects commit `sha`'s `.lfsconfig` fetches, brought into the checkout's store (handOver, no `git lfs
+   * checkout`, the task card's left-out count untouched) for a scratch run on it (base-runs.mjs `store`): a warning, or
+   * "" when they arrived or `sha` routes nothing through Git LFS.
+   */
+  box.lfsStore = async (sha, { timeoutMs } = {}) => {
+    if (!(await routedAt(sha))) return "";
+    if (!(await lfsVersion())) return `${sha.slice(0, 7)} routes files through Git LFS and git-lfs is not installed here`;
+    return handOver([sha], { timeoutMs, checkout: false, leftOut: false });
+  };
+
+  /**
    * What a default Git LFS fetch brings at `rev`, as the repository declares it in the `.lfsconfig` of that commit
    * (#1074): the object ids of the files `lfs.fetchinclude` and `lfs.fetchexclude` keep, or null when it declares
-   * neither (every file is kept). The same two reads doctor's figure makes (lfs.mjs fetchDeclaration, fetchListed):
+   * neither (every file is kept). The same two reads doctor's figure makes (lfs.mjs includedOids):
    * the file from the commit in the mirror, never from a working tree, and only those two keys of it, which can
    * narrow the download or leave it whole and nothing else (the endpoint stays pinned, lfsPinArgs); the paths matched
    * by git-lfs itself, not by a copy of its rules. Null too when git-lfs could not list them: the download stays whole.
@@ -1479,9 +1491,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     if (inclusions.has(rev)) return inclusions.get(rev);
     // A command that cannot start (a value past the system's argument limit) is a read that failed: the set stays whole.
     const mirrored = (args) => git(args, { maxBytes: readMaxBytes }).catch(() => ({ code: 1, stdout: "" }));
-    const declared = await fetchDeclaration(mirrored, rev);
-    const files = declared.include || declared.exclude ? await fetchListed(mirrored, rev, declared) : null;
-    const ids = files ? new Set(files.map((f) => f.oid)) : null;
+    const ids = await includedOids(mirrored, rev);
     inclusions.set(rev, ids);
     return ids;
   };
@@ -1711,7 +1721,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * known (the bytes this stage must download or wait for, after the declaration; 0 when nothing is missing), every
    * PROGRESS_MS while they arrive, counted object by object, and once at the end. A warning, or "".
    */
-  const handOver = (revs, { timeoutMs, checkout: co = true, onProgress = null } = {}) => {
+  const handOver = (revs, { timeoutMs, checkout: co = true, onProgress = null, leftOut = true } = {}) => {
     // Counted from the call: a wait behind an agent's request (oneAtATime) spends this hand-over's time, not more.
     const until = Math.min(deadlineAt, Number.isFinite(timeoutMs) ? Date.now() + timeoutMs : Infinity);
     return oneAtATime(async () => {
@@ -1720,7 +1730,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       if (over()) return co ? `${NO_TIME}; ${NO_CHECKOUT}` : NO_TIME;
       const wanted = await pointersOf(revs);
       // What the repository's declaration left out of this checkout (#1074): the task card names the on-demand fetch.
-      box.lfsLeftOut = wanted.left.files ? wanted.left : null;
+      if (leftOut) box.lfsLeftOut = wanted.left.files ? wanted.left : null;
       return (await bring([...wanted.found.values()], { until, checkout: co, onProgress, warnings: wanted.warning ? [wanted.warning] : [] })).warning;
     });
   };
@@ -1946,24 +1956,25 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       if (!(await has(now))) tip = (await git(["rev-parse", "--verify", "-q", "refs/pendulum/default-now^{commit}"])).stdout.trim();
     }
     if (!SHA.test(tip)) return { head };
+    // From here on every answer names that head (`tip`): what the push measures a move onto the default branch against.
     const mb = (await git(["merge-base", head, tip])).stdout.trim();
     // Nothing to merge (the branch already has the default), or nothing of the branch's own to merge it into: a merge
     // there would be Pendulum's alone, a commit whose tree is the default branch's.
-    if (!SHA.test(mb) || mb === tip || mb === head) return { head };
+    if (!SHA.test(mb) || mb === tip || mb === head) return { head, tip };
     const paths = (await names([mb, tip]).catch(() => [])).filter((f) => f.startsWith(WORKFLOWS_DIR));
-    if (!paths.length) return { head };
+    if (!paths.length) return { head, tip };
     // From here on the mirror's default branch is the one GitHub has now: the bundle, media and scope checks count from it.
     await must(["update-ref", `refs/remotes/origin/${defaultBranch}`, tip]);
     base = tip;
     box.base = tip;
     const m = await git(["merge-tree", "--write-tree", head, tip]);
-    if (m.code === 1) return { head, conflict: { default: tip, paths } };
+    if (m.code === 1) return { head, tip, conflict: { default: tip, paths } };
     const tree = m.code === 0 ? m.stdout.split("\n")[0].trim() : "";
-    if (!SHA.test(tree)) return { head };
+    if (!SHA.test(tree)) return { head, tip };
     const { name, email } = box.author;
     const who = { GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email };
     const sha = await must(["commit-tree", tree, "-p", head, "-p", tip, "-m", `Merge ${defaultBranch} into ${branch}\n\n${defaultBranch} changed ${paths.join(", ")} since this branch's base.`], { env: { ...gitEnv(), ...who } });
-    return { head: sha, merged: { default: tip, paths } };
+    return { head: sha, tip, merged: { default: tip, paths } };
   };
 
   /**
@@ -2013,9 +2024,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
 
   /**
    * The worker's hand-over of protected paths as Pendulum publishes it (checkHandover), checked against the tree of the
-   * branch as GitHub has it (the default branch's when there is none): {ok: true, patch, files} or {ok: false, problem}.
+   * branch as GitHub has it (the default branch's when there is none): {ok: true, patch, files} or {ok: false, problem};
+   * with `keep`, the result's files' bytes too (`kept`), for the validation that applies it (handoff.mjs handoverLeg).
    */
-  box.handover = async (patch) => checkHandover(git, { patch, tree: expected || base, index: join(scratch, `handover-${Date.now()}.index`), against: expected ? branch : defaultBranch, protectedList });
+  box.handover = async (patch, { keep = false } = {}) => checkHandover(git, { patch, tree: expected || base, index: join(scratch, `handover-${Date.now()}.index`), against: expected ? branch : defaultBranch, protectedList, keep });
 
   /** The stage's hand-over directory laid on the branch as GitHub has it (handoverLay), the published hand-over on it. */
   box.handoverLay = async (published, { applied = false } = {}) => handoverLay(git, { tree: expected || base, published, applied, index: join(scratch, `handover-${Date.now()}.index`), against: expected ? branch : defaultBranch, protectedList });
@@ -2370,6 +2382,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     box.conflict = null;
     box.synced = true;
     box.lfsWarning = "";
+    // GitHub's head before this push: what a move onto the default branch is read against (movedOnto).
+    const before = expected;
     let head;
     try {
       // `sha`: a commit Pendulum made in the mirror itself (its own rebase); else the agent's HEAD, as a bundle.
@@ -2540,7 +2554,29 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     // made (`sha`, its rebase) leaves the checkout to the caller, which re-points it.
     if ((caught.merged || onto) && !sha) await sync(head, agentHead);
     else unsynced = null;
+    // A push that moved the branch onto the default branch (#1127): the stage records it (`box.onMoved`), whoever made the
+    // move: Pendulum's rebase in the mirror (`sha`), its catch-up merge, or the pass's own rebase or merge.
+    if (before && box.onMoved) {
+      const move = await movedOnto(before, head, caught.tip || base).catch(() => null);
+      if (move) await Promise.resolve(box.onMoved({ ...move, how: sha ? "rebase" : caught.merged ? "merge" : "pass" })).catch((e) => log(`the branch's move onto ${defaultBranch} was not recorded: ${String(e?.message || e).slice(0, 120)}`));
+    }
     return true;
+  };
+
+  /**
+   * Whether the push from `from` to `to` moved the branch onto the default branch: the newest default-branch commit each
+   * holds (its merge base with `tip`, GitHub's default head as catchUp read it at this push, else the one Pendulum last
+   * fetched) is a later one after it. `{from, to, onto}` (`onto` that commit), or null for a push that left the branch
+   * where it forked.
+   */
+  const movedOnto = async (from, to, tip) => {
+    const forkOf = async (rev) => {
+      const r = await git(["merge-base", rev, tip]);
+      return r.code === 0 ? r.stdout.trim() : null;
+    };
+    const [was, now] = [await forkOf(from), await forkOf(to)];
+    if (!was || !now || was === now) return null;
+    return (await git(["merge-base", "--is-ancestor", was, now])).code === 0 ? { from, to, onto: now } : null;
   };
 
   /** Whether `sha` is a catch-up merge (catchUp) this outbox made and pushed: Pendulum's own commit, never the agent's. */
@@ -2956,6 +2992,94 @@ async function blobBytes(run, ids) {
   return out;
 }
 
+/**
+ * The parsed sections of a hand-over's text as git reads them, in a scratch git (scratchGit): handoverSections, then git's
+ * own read of the text (`apply --summary`, `apply --numstat`) naming exactly those sections, each once. {sections} or
+ * {problem}.
+ */
+async function readSections(run, text, { hash, protectedList }) {
+  const parsed = handoverSections(text, { hash, protectedList });
+  if (parsed.problem) return parsed;
+  if ((await run(["apply", "--summary", "-"], { input: text })).code !== 0) return { problem: "is no patch git can read" };
+  // git reads exactly the sections parsed, each once: nothing else in the text is a patch to it.
+  const read = await run(["apply", "--numstat", "-z", "-"], { input: text });
+  const named = read.stdout.split("\0").filter(Boolean).map((l) => l.replace(/^[-\d]+\t[-\d]+\t/, ""));
+  if (read.code !== 0 || named.join("\0") !== parsed.sections.map((x) => x.path).join("\0")) return { problem: `has more patch in it than its sections; ${HANDOVER_RECIPE}` };
+  return parsed;
+}
+
+/**
+ * One section's outcome on `treeId` (checkHandover's rule, decided on exact blobs): {set: entry} (`mode id`, "" for a
+ * deletion) for the change to make, {landed: true} when the tree has it already, {clash} (the refusal) when it conflicts
+ * with the tree's own change, or {problem} when the section itself cannot be checked.
+ */
+async function sectionOutcome(scratch, x, { treeId, against }) {
+  const { dir, run, entry } = scratch;
+  const f = x.path;
+  const clash = { clash: { ok: false, problem: `conflicts with ${against}'s change to ${f}` } };
+  // A change of type, named as one: a file where `tree` has a directory, or one under a file of its.
+  const dirAt = async () => (await run(["ls-tree", "-r", "-z", "--name-only", treeId, "--", f])).stdout.split("\0").some((p) => p.startsWith(`${f}/`));
+  // A mode alone is decided on the mode `tree` gives the file: landed, to change, or something else there.
+  if (x.modeOnly) {
+    const [tm, tb] = ((await entry(f, { treeish: treeId })) || " ").split(" ");
+    if (!tb) return clash;
+    if (tm === x.oldMode) return { set: `${x.newMode} ${tb}` };
+    return tm === x.newMode ? { landed: true } : clash;
+  }
+  const side = join(dir, "side");
+  rmSync(side, { force: true });
+  if ((await run(["read-tree", "--empty"], { at: side })).code !== 0) return { problem: "could not be checked: git could not make a scratch index" };
+  if (!x.creates) {
+    if ((await run(["cat-file", "-t", x.pre])).stdout.trim() !== "blob") return { problem: `starts ${f} from blob ${x.pre.slice(0, 12)}, which this repository does not have (a shallow clone lacks it); ${HANDOVER_RECIPE}` };
+    if ((await run(["update-index", "--add", "--cacheinfo", `${x.oldMode},${x.pre},${f}`], { at: side })).code !== 0) return { problem: `could not be checked: git could not stage the pre-image of ${f}` };
+  }
+  if ((await run(["apply", "--cached", "-"], { at: side, input: x.text })).code !== 0) return { problem: `does not apply to its own pre-image of ${f}; ${HANDOVER_RECIPE}` };
+  const held = (await run(["ls-files", "-z"], { at: side })).stdout.split("\0").filter(Boolean);
+  if (held.join("\0") !== (x.deletes ? "" : f)) return { problem: `has more patch in its section for ${f} than ${f}; ${HANDOVER_RECIPE}` };
+  const O = x.creates ? "" : `${x.oldMode} ${x.pre}`;
+  const P = await entry(f, { at: side });
+  if (P === null || (P && P.split(" ")[0] !== x.newMode)) return { problem: `does not apply to its own pre-image of ${f}; ${HANDOVER_RECIPE}` };
+  const T = await entry(f, { treeish: treeId });
+  if (T === null && (await dirAt())) return { clash: { ok: false, problem: `turns ${f}, a directory on ${against}, into a file: a person makes that change of type by hand` } };
+  if (T === P) return { landed: true };
+  if (T === O) return { set: P };
+  if (!O || !P || !T) return clash;
+  const [[om, ob], [tm, tb], [pm, pb]] = [O, T, P].map((e) => e.split(" "));
+  const mode = tm === om ? pm : pm === om ? tm : tm === pm ? tm : null;
+  if (!mode) return clash;
+  let blob = tb === ob ? pb : pb === ob ? tb : tb === pb ? tb : null;
+  if (!blob) {
+    const files = [];
+    for (const [name, id] of [["t", tb], ["o", ob], ["p", pb]]) {
+      // Bytes as git holds them: nothing is decoded here, so a byte that is no UTF-8 stays that byte.
+      const content = await run(["cat-file", "blob", id], { bytes: true });
+      if (content.code !== 0) return { problem: `could not be checked: git could not read ${f}` };
+      writeFileSync(join(dir, name), content.stdout);
+      files.push(join(dir, name));
+    }
+    const merged = await run(["merge-file", "-p", "--", ...files], { bytes: true });
+    if (merged.code !== 0) return clash;
+    const written = await run(["hash-object", "-w", "--stdin"], { input: merged.stdout });
+    if (written.code !== 0) return { problem: `could not be checked: git could not write ${f}` };
+    blob = written.stdout.trim();
+  }
+  // A result `tree` has already (the change landed, and the file changed again elsewhere since) is no change to make.
+  return `${mode} ${blob}` === T ? { landed: true } : { set: `${mode} ${blob}` };
+}
+
+/**
+ * `outcomes` ([path, entry]) placed in the scratch index on `treeId`: "" once all are, else the path git could not
+ * place (a change of type: a file where the tree has a directory, or one under its file).
+ */
+async function placeOutcomes(run, treeId, outcomes) {
+  if ((await run(["read-tree", treeId])).code !== 0) return null;
+  for (const [f, e] of outcomes) {
+    const set = e ? ["update-index", "--add", "--cacheinfo", `${e.replace(" ", ",")},${f}`] : ["update-index", "--force-remove", "--", f];
+    if ((await run(set)).code !== 0) return f;
+  }
+  return "";
+}
+
 export async function checkHandover(git, { patch, tree, index, against, protectedList, keep = false }) {
   const text = String(patch ?? "");
   const before = patchTextProblem(text);
@@ -2964,75 +3088,20 @@ export async function checkHandover(git, { patch, tree, index, against, protecte
   if (scratch.problem) return { ok: false, problem: scratch.problem };
   const { dir, run, entry, treeId } = scratch;
   try {
-    const parsed = handoverSections(text, { hash: treeId.length, protectedList });
+    const parsed = await readSections(run, text, { hash: treeId.length, protectedList });
     if (parsed.problem) return { ok: false, problem: parsed.problem };
-    if ((await run(["apply", "--summary", "-"], { input: text })).code !== 0) return { ok: false, problem: "is no patch git can read" };
-    // git reads exactly the sections parsed, each once: nothing else in the text is a patch to it.
-    const read = await run(["apply", "--numstat", "-z", "-"], { input: text });
-    const named = read.stdout.split("\0").filter(Boolean).map((l) => l.replace(/^[-\d]+\t[-\d]+\t/, ""));
-    if (read.code !== 0 || named.join("\0") !== parsed.sections.map((x) => x.path).join("\0")) return { ok: false, problem: `has more patch in it than its sections; ${HANDOVER_RECIPE}` };
     const outcomes = [];
-    // A change of type, named as one: a file where `tree` has a directory, or one under a file of its.
-    const dirAt = async (f) => (await run(["ls-tree", "-r", "-z", "--name-only", treeId, "--", f])).stdout.split("\0").some((p) => p.startsWith(`${f}/`));
-    const intoFile = (f) => ({ ok: false, problem: `turns ${f}, a directory on ${against}, into a file: a person makes that change of type by hand` });
     for (const x of parsed.sections) {
-      const f = x.path;
-      const clash = { ok: false, problem: `conflicts with ${against}'s change to ${f}` };
-      // A mode alone is decided on the mode `tree` gives the file: landed, to change, or something else there.
-      if (x.modeOnly) {
-        const [tm, tb] = ((await entry(f, { treeish: treeId })) || " ").split(" ");
-        if (!tb) return clash;
-        if (tm === x.oldMode) outcomes.push([f, `${x.newMode} ${tb}`]);
-        else if (tm !== x.newMode) return clash;
-        continue;
-      }
-      const side = join(dir, "side");
-      rmSync(side, { force: true });
-      if ((await run(["read-tree", "--empty"], { at: side })).code !== 0) return { ok: false, problem: "could not be checked: git could not make a scratch index" };
-      if (!x.creates) {
-        if ((await run(["cat-file", "-t", x.pre])).stdout.trim() !== "blob") return { ok: false, problem: `starts ${f} from blob ${x.pre.slice(0, 12)}, which this repository does not have (a shallow clone lacks it); ${HANDOVER_RECIPE}` };
-        if ((await run(["update-index", "--add", "--cacheinfo", `${x.oldMode},${x.pre},${f}`], { at: side })).code !== 0) return { ok: false, problem: `could not be checked: git could not stage the pre-image of ${f}` };
-      }
-      if ((await run(["apply", "--cached", "-"], { at: side, input: x.text })).code !== 0) return { ok: false, problem: `does not apply to its own pre-image of ${f}; ${HANDOVER_RECIPE}` };
-      const held = (await run(["ls-files", "-z"], { at: side })).stdout.split("\0").filter(Boolean);
-      if (held.join("\0") !== (x.deletes ? "" : f)) return { ok: false, problem: `has more patch in its section for ${f} than ${f}; ${HANDOVER_RECIPE}` };
-      const O = x.creates ? "" : `${x.oldMode} ${x.pre}`;
-      const P = await entry(f, { at: side });
-      if (P === null || (P && P.split(" ")[0] !== x.newMode)) return { ok: false, problem: `does not apply to its own pre-image of ${f}; ${HANDOVER_RECIPE}` };
-      const T = await entry(f, { treeish: treeId });
-      if (T === null && (await dirAt(f))) return intoFile(f);
-      if (T === P) continue;
-      if (T === O) {
-        outcomes.push([f, P]);
-        continue;
-      }
-      if (!O || !P || !T) return clash;
-      const [[om, ob], [tm, tb], [pm, pb]] = [O, T, P].map((e) => e.split(" "));
-      const mode = tm === om ? pm : pm === om ? tm : tm === pm ? tm : null;
-      if (!mode) return clash;
-      let blob = tb === ob ? pb : pb === ob ? tb : tb === pb ? tb : null;
-      if (!blob) {
-        const files = [];
-        for (const [name, id] of [["t", tb], ["o", ob], ["p", pb]]) {
-          // Bytes as git holds them: nothing is decoded here, so a byte that is no UTF-8 stays that byte.
-          const content = await run(["cat-file", "blob", id], { bytes: true });
-          if (content.code !== 0) return { ok: false, problem: `could not be checked: git could not read ${f}` };
-          writeFileSync(join(dir, name), content.stdout);
-          files.push(join(dir, name));
-        }
-        const merged = await run(["merge-file", "-p", "--", ...files], { bytes: true });
-        if (merged.code !== 0) return clash;
-        const written = await run(["hash-object", "-w", "--stdin"], { input: merged.stdout });
-        if (written.code !== 0) return { ok: false, problem: `could not be checked: git could not write ${f}` };
-        blob = written.stdout.trim();
-      }
-      outcomes.push([f, `${mode} ${blob}`]);
+      const o = await sectionOutcome(scratch, x, { treeId, against });
+      if (o.problem) return { ok: false, problem: o.problem };
+      if (o.clash) return o.clash;
+      if (o.set !== undefined) outcomes.push([x.path, o.set]);
     }
-    if ((await run(["read-tree", treeId])).code !== 0) return { ok: false, problem: "could not be checked: git could not read the tree to apply it to" };
-    for (const [f, e] of outcomes) {
-      const set = e ? ["update-index", "--add", "--cacheinfo", `${e.replace(" ", ",")},${f}`] : ["update-index", "--force-remove", "--", f];
-      // One git cannot place is a change of type: a file where `tree` has a directory, or one under its file.
-      if ((await run(set)).code !== 0) return (await dirAt(f)) ? intoFile(f) : { ok: false, problem: `puts ${f} under a path ${against} has as a file: a person makes that change of type by hand` };
+    const unplaced = await placeOutcomes(run, treeId, outcomes);
+    if (unplaced === null) return { ok: false, problem: "could not be checked: git could not read the tree to apply it to" };
+    if (unplaced) {
+      const isDir = (await run(["ls-tree", "-r", "-z", "--name-only", treeId, "--", unplaced])).stdout.split("\0").some((p) => p.startsWith(`${unplaced}/`));
+      return isDir ? { ok: false, problem: `turns ${unplaced}, a directory on ${against}, into a file: a person makes that change of type by hand` } : { ok: false, problem: `puts ${unplaced} under a path ${against} has as a file: a person makes that change of type by hand` };
     }
     const result = (await run(["write-tree"])).stdout.trim();
     if (!/^[0-9a-f]{40,64}$/.test(result)) return { ok: false, problem: "could not be checked: git could not write the result" };
@@ -3061,6 +3130,57 @@ export async function checkHandover(git, { patch, tree, index, against, protecte
   } finally {
     scratch.done();
   }
+}
+
+/**
+ * Where a hand-over Pendulum published stands on `tree` (the default branch's head, #1102), decided as checkHandover
+ * decides each file, on exact blobs, but for every file rather than up to the first conflict: {kind, landed, pending,
+ * conflicts} with each file's path in one of the three lists. `applied`: the tree has every change already (each file
+ * `landed`), so nothing is owed whatever the label says; `applies`: no file conflicts, and `pending` are those it still
+ * changes; `stale`: `conflicts` are the files where the tree's own change clashes with it (or a change of type), so it
+ * needs re-deriving, never pushing as it is. {kind: "unknown", why} when it cannot be checked (its text, or a pre-image
+ * blob `git`'s repository lacks). The text is Pendulum's own comment's, so any path is taken (no protected list here:
+ * the paths are those its sections name). Nothing is written to `git`'s repository.
+ */
+export async function handoverStanding(git, { patch, tree, index }) {
+  const text = String(patch ?? "");
+  const textProblem = patchTextProblem(text);
+  if (textProblem) return { kind: "unknown", why: `the hand-over ${textProblem}` };
+  const scratch = await scratchGit(git, { tree, index });
+  if (scratch.problem) return { kind: "unknown", why: `the hand-over ${scratch.problem}` };
+  const { run, treeId } = scratch;
+  try {
+    const parsed = await readSections(run, text, { hash: treeId.length, protectedList: patchFiles(text) });
+    if (parsed.problem) return { kind: "unknown", why: `the hand-over ${parsed.problem}` };
+    const out = { landed: [], pending: [], conflicts: [] };
+    const outcomes = [];
+    for (const x of parsed.sections) {
+      const o = await sectionOutcome(scratch, x, { treeId, against: "the default branch" });
+      if (o.problem) return { kind: "unknown", why: `the hand-over ${o.problem}` };
+      if (o.clash) out.conflicts.push(x.path);
+      else if (o.landed) out.landed.push(x.path);
+      else outcomes.push([x.path, o.set]);
+    }
+    // Each change left placed on the tree one at a time: one git cannot place is a change of type, so a conflict.
+    for (const one of outcomes) {
+      const unplaced = await placeOutcomes(run, treeId, [one]);
+      if (unplaced === null) return { kind: "unknown", why: "the hand-over could not be checked: git could not read the tree to apply it to" };
+      (unplaced ? out.conflicts : out.pending).push(one[0]);
+    }
+    return { kind: out.conflicts.length ? "stale" : out.pending.length ? "applies" : "applied", ...out };
+  } finally {
+    scratch.done();
+  }
+}
+
+/**
+ * The blobs a hand-over's text starts each file from ({path, pre}: `pre` the pre-image's id, null for a file it
+ * creates), read as checkHandover reads its sections (handoverSections), for a reader that must fetch them before it can
+ * check the text (owed.mjs); null when the text is not in that form. `hash`: the repository's id length (40 or 64).
+ */
+export function handoverPreImages(patch, hash = 40) {
+  const parsed = handoverSections(String(patch ?? ""), { hash, protectedList: patchFiles(String(patch ?? "")) });
+  return parsed.problem ? null : parsed.sections.map((x) => ({ path: x.path, pre: x.creates || x.modeOnly ? null : x.pre }));
 }
 
 /**

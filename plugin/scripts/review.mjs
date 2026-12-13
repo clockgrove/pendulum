@@ -18,7 +18,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dropOwned, privateTmp } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
-import { AGENT_DIRS, PLUGIN_ROOT, branchIdentity, installCommand, installDeps, installPlugin, installTools, openRegeneration, runnerFileEnv, runSetup } from "./lib/checkout.mjs";
+import { AGENT_DIRS, PLUGIN_ROOT, branchIdentity, installCommand, installDeps, installPlugin, installTools, openScratchMedia, openRegeneration, runnerFileEnv, runSetup } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, setStageBilling, srtBack, stageLimits, startFloorUsd, subscriptionCredential } from "./lib/harness.mjs";
 import { ReadCache, keepStageReads, mirrorComments, addLabels, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, removeLabel, repoOf, resolvePendulumThreads, rest, transientError } from "./lib/github.mjs";
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
@@ -36,7 +36,7 @@ import { accountGate, authorGate, choiceGate, planGate } from "./lib/objective-t
 import { stageStart } from "./lib/objective-cap.mjs";
 import { REVIEWER_ACCOUNT_ENV, chosenInputs, ranWith, reviewerStageEnv, stageAccountName } from "./lib/choice.mjs";
 import { credentialChecks } from "./doctor.mjs";
-import { exitFromOut, handoverChecker, handoverPosted, handoverRebase, noReviewReason, openHandoff, postNote, postReplies, publishPr, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewMissed, reviewPost, reviewRerun, reviewRetry, reviewsCover } from "./lib/handoff.mjs";
+import { exitFromOut, handoverChecker, heldRefusal, handoverPosted, handoverRebase, noReviewReason, openHandoff, postNote, postReplies, publishPr, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewMissed, reviewPost, reviewRerun, reviewRetry, reviewsCover } from "./lib/handoff.mjs";
 import { TRIAGE_MODEL, confidenceFloor, openTriage, triageKey, triageGoal } from "./lib/triage.mjs";
 import { deciderKind, openDecider, settleDecisionCosts } from "./lib/decider.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -49,6 +49,7 @@ import { openFenceCheck } from "./lib/fence-check.mjs";
 import { openLfsCheck } from "./lib/lfs.mjs";
 import { hunksOf } from "./lib/kept.mjs";
 import { drive } from "./lib/steps.mjs";
+import { moveRecorder } from "./lib/updates.mjs";
 import { beginStage, endLease, endStage, keepLease } from "./lib/act.mjs";
 import { claimOf, partBrief } from "./lib/ledger.mjs";
 import { recordedAnswers } from "./lib/plan-answer.mjs";
@@ -444,12 +445,16 @@ export function reviewValidation({ inputs, outbox, dispatch }) {
 
 /**
  * The review stage's last holds on its exit `decision`, in order: a spent max_usd (`overBudget`) Blocks with the cap's
- * own reason and cause (`cap()`); then path checks' commands still owed (`owed`, never run beside a harness) hold a
- * delivered exit, unless it applied maintainers' decisions, whose next review validates the head (#1106).
+ * own reason and cause (`cap()`); then rounds of commands still owed (`owed`, never run beside a harness: path checks',
+ * a hand-over's validation) hold a delivered exit, unless it applied maintainers' decisions, whose next review validates
+ * the head (#1106).
  */
 export function capOrOwedExit(decision, { overBudget, cap, owed, applyingDecisions }) {
   if (overBudget && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", ...cap() });
-  if (owed && decision.exit === "delivered" && !applyingDecisions) Object.assign(decision, { exit: "blocked", reason: `the path checks' commands on ${String(owed.head).slice(0, 7)} never ran, so the PR does not merge`, cause: "pendulum" });
+  if (!owed || decision.exit !== "delivered" || applyingDecisions) return decision;
+  const rounds = owed.rounds ?? [];
+  const what = [...(rounds.some((r) => r.handover) ? ["the hand-over's validation"] : []), ...(!rounds.length || rounds.some((r) => !r.handover) ? ["the path checks' commands"] : [])].join(" and ");
+  Object.assign(decision, { exit: "blocked", reason: `${what} on ${String(owed.head).slice(0, 7)} never ran, so the PR does not merge`, cause: "pendulum" });
   return decision;
 }
 
@@ -1869,6 +1874,9 @@ async function main() {
   const outbox = await openOutbox({ branch, defaultBranch, checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, seed: access.agent ? join(pendulumTree, ".git") : null, local: backend().name === "local", sandboxed: true, srt, protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [checkout] }, deadlineAt, base: tmp.pendulum, recordDir: usageDir });
   // Before each push, the issue once more: a stopped or restarted Objective pushes nothing (stop.mjs confirmRunning).
   outbox.beforePush = () => beforeExit?.();
+  // Each move of the PR's branch onto the default branch this stage pushes (Pendulum's rebase before the answer pass, a
+  // pass's own rebase, Pendulum's merge as it pushes) goes on its progress comment and is counted (#1127, updates.mjs).
+  outbox.onMoved = moveRecorder({ repo, issue, branch: defaultBranch, progress, prOf: () => pr?.number ?? null, notify: inputs.notify, log }, token);
   const identity = await gitIdentity(app, keeper.getter);
   // Pendulum's own commits (its rebases, its merge of a default branch that changed a workflow file) carry its identity.
   const botWho = commitAuthor(identity);
@@ -1919,6 +1927,10 @@ async function main() {
   // Which install runs is read from Pendulum's own checkout when the agent has a clone of its own.
   const installTree = access.agent ? pendulumTree : checkout;
   const install = installCommand(installTree, inputs.install);
+  // What a scratch tree of the checkout gets (checkout.mjs scratchRun: a hand-over's validation, a run on the default
+  // branch's head): the stage's install and, in local mode, one verified copy of the Git LFS objects it needs, in the
+  // stage's private temp directory, which srt opens to no write (on a runner the agent uid could not read it there).
+  const scratch = { install, tools: installTools(installTree, inputs.install), media: backend().name === "local" ? openScratchMedia(join(tmp.pendulum, "scratch-media")) : null };
   // The install (#909): the reviewer reads the diff and needs none. It runs once, before the first step that runs the
   // repository's code (`installed()`: Pendulum's validation, an answer or fix pass, the finding check's named test), so a
   // review that merges with none of them installs nothing. Where the backend keeps each run apart (local mode) it starts
@@ -2044,9 +2056,10 @@ async function main() {
   const part = partBrief(ledgerNow, claimOf(exitsNow, pr.number), { parts: mergedPartsOf(exitsNow).filter((n) => n !== pr.number).length });
   // A PR GitHub would read as closing anything but this Objective's issue Blocks the stage (handoff.mjs closingChecked).
   let publishRefused = "";
-  // The answer pass may change the hand-over too (handoff.mjs handoverChecker); one that cannot go out Blocks.
-  const handover = handoverChecker(io.handover, outbox, io.handoverKept);
-  const publish = async (current) => publishPr(repo, { branch, base: defaultBranch, issue, prText: io.files()["pr.md"], splitPart, pr: current, handover: await handover.now(), written: handover.written() }, token).catch((e) => {
+  // The answer pass may change the hand-over too (handoff.mjs handoverChecker); one that cannot go out Blocks. A new
+  // one goes out only once validated with its change applied (#1105): every publish holds back one not yet validated.
+  const handover = handoverChecker(io.handover, outbox, io.handoverKept, io.handoverBuilt);
+  const publish = async (current) => publishPr(repo, { branch, base: defaultBranch, issue, prText: io.files()["pr.md"], splitPart, pr: current, handover: await handover.now({ hold: true }), written: handover.written() }, token).catch((e) => {
     log(`PR body: ${e.message.slice(0, 160)}`);
     if (e.code === "closing-refs") publishRefused = e.message;
     return e.pr || current;
@@ -2097,7 +2110,7 @@ async function main() {
   const stageProgress = openProgressCheck({ inputs, stage: decisionStage });
   // The stage's reading of the default branch's head for a red of the commands (#1103, lib/base-runs.mjs), for each of
   // its validation loops: a command is run there once a stage.
-  const baseRuns = openBaseRuns({ checkout, branch: defaultBranch, head: () => outbox.base, routed: (sha) => outbox.routed(sha), install, tools: installTools(installTree, inputs.install), file: process.env.PENDULUM_LOCAL_BASE_RUNS || null });
+  const baseRuns = openBaseRuns({ checkout, branch: defaultBranch, head: () => outbox.base, install, tools: scratch.tools, media: scratch.media, store: (sha, o) => outbox.lfsStore?.(sha, o), file: process.env.PENDULUM_LOCAL_BASE_RUNS || null });
   // The failures this stage's fix passes were given (their failure lines and output's end): what the answer gate asks
   // whether the passes' commits only answer, with the review's findings (answerGate).
   const fixTexts = [];
@@ -2115,10 +2128,10 @@ async function main() {
     records.push(...pre.usage);
     if (pre.usage.length) fixTexts.push(...(pre.given ?? []), pre.lastOutput);
     passes += pre.passes;
-    if (pre.usage.length) {
-      await outbox.push();
-      pr = await publish(pr);
-    }
+    // A hand-over validated here goes out now with its record (#1105), fix passes or not.
+    const handoverNews = await handover.news();
+    if (pre.usage.length) await outbox.push();
+    if (pre.usage.length || handoverNews) pr = await publish(pr);
     if (pre.conflict) {
       // Not red: the PR conflicts after a sibling merged. Unlabelled and In review, the dispatcher sends it back for a rebase.
       const reason = `PR #${pr.number} conflicts with ${defaultBranch} after a sibling merged; the dispatcher sends it back for a rebase`;
@@ -2210,7 +2223,7 @@ async function main() {
   if (!marks.validated) {
     await installed();
     log(`head ${pr.head.sha.slice(0, 7)} has no validation marker${marks.handedOff ? " (handed off with its required checks running)" : ""}; running Pendulum's validation ${inputs.ciChecks.length && (!alreadyReviewed || answerBeside) ? `beside the ${answerBeside ? "answer pass" : "review"}` : "before the review"}`);
-    const preArgs = { usageDir, regeneration, baseRuns, onPhase: progress, progress, checks: inputs.ciChecks.length ? { repo, issue, prNumber: pr.number, names: inputs.ciChecks, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall } : null, outbox, checkout, commands: inputs.validationRun, harness: inputs.harness, model: inputs.model, effort: inputs.effort, maxUsd: passCap(), spentUsd: 0, session, taskCard, env: passEnv, deadlineAt, eventsFile, label: "pre-review-validation", io, triage: openTriage({ inputs, repo, issue, prNumber: pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress: Object.assign((l, step) => (preOverlap ? preOverlap.phase(l, step) : progress(l, step)), progress), stage: decisionStage, goal: triageGoal(issueData) }), drift, progressCheck: stageProgress, checksOnlyFirst: marks.handedOff };
+    const preArgs = { usageDir, regeneration, baseRuns, onPhase: progress, progress, checks: inputs.ciChecks.length ? { repo, issue, prNumber: pr.number, names: inputs.ciChecks, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall } : null, outbox, checkout, commands: inputs.validationRun, harness: inputs.harness, model: inputs.model, effort: inputs.effort, maxUsd: passCap(), spentUsd: 0, session, taskCard, env: passEnv, deadlineAt, eventsFile, label: "pre-review-validation", io, triage: openTriage({ inputs, repo, issue, prNumber: pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress: Object.assign((l, step) => (preOverlap ? preOverlap.phase(l, step) : progress(l, step)), progress), stage: decisionStage, goal: triageGoal(issueData) }), drift, progressCheck: stageProgress, checksOnlyFirst: marks.handedOff, handoverLeg: handover, scratch };
     let pre;
     if (preArgs.checks && (!alreadyReviewed || answerBeside)) {
       overlap = preOverlap = reviewOverlap({ run: (more) => validate({ ...preArgs, ...more }, { beside: true }), progress, head: () => outbox.expected() || pr.head.sha, conflicted: async () => (await getPr(repo, pr.number, token)).mergeable_state === "dirty" });
@@ -3016,16 +3029,16 @@ async function main() {
     if (!validating) passes += besideHeldPasses;
     if (validating || owing) await installed();
     const validation = validating || owing
-      ? await validate({ usageDir, regeneration, baseRuns, onPhase: progress, progress, checks: inputs.ciChecks.length ? { repo, issue, prNumber: pr.number, names: inputs.ciChecks, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall } : null, outbox, checkout, commands: inputs.validationRun, harness: inputs.harness, model: inputs.model, effort: inputs.effort, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard, env: passEnv, deadlineAt, eventsFile, label: "review-validation", io, triage: openTriage({ inputs, repo, issue, prNumber: pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress, stage: decisionStage, goal: triageGoal(issueData) }), drift, progressCheck: stageProgress }, validating ? {} : owedNow)
+      ? await validate({ usageDir, regeneration, baseRuns, onPhase: progress, progress, checks: inputs.ciChecks.length ? { repo, issue, prNumber: pr.number, names: inputs.ciChecks, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall } : null, outbox, checkout, commands: inputs.validationRun, harness: inputs.harness, model: inputs.model, effort: inputs.effort, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard, env: passEnv, deadlineAt, eventsFile, label: "review-validation", io, triage: openTriage({ inputs, repo, issue, prNumber: pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress, stage: decisionStage, goal: triageGoal(issueData) }), drift, progressCheck: stageProgress, handoverLeg: handover, scratch }, validating ? {} : owedNow)
       : { green: true, passes: 0, usage: [] };
     if (validating || owing) owedRounds = null;
     records.push(...validation.usage);
     passes += validation.passes;
     if (validation.usage.length) fixTexts.push(...(validation.given ?? []), validation.lastOutput);
-    if (validation.usage.length) {
-      if (!(await outbox.push())) log(`push refused: ${outbox.error}`);
-      if (!outbox.failed) pr = await publish(pr);
-    }
+    // A hand-over validated here goes out now with its record (#1105), fix passes or not.
+    const handoverNews = (validating || owing) && (await handover.news());
+    if (validation.usage.length && !(await outbox.push())) log(`push refused: ${outbox.error}`);
+    if ((validation.usage.length || handoverNews) && !outbox.failed) pr = await publish(pr);
     if ((validating || owing) && validation.green && !outbox.failed) validatedHead = outbox.expected() || pr.head.sha;
     // A validation fix pass that put back toolchain files and asked a Question (holdScope): its exit record is the answer's.
     if (validation.question) answerRecord = exitFromOut(io.files()) || answerRecord;
@@ -3095,7 +3108,7 @@ async function main() {
       pushCause: outbox.failed ? outbox.errorCause : null,
       lfsRefused: outbox.lfsRefused,
       lfsQuota: outbox.errorKind === "lfs-quota",
-      handoverRefused: handover.refused(),
+      handoverRefused: handover.refused() || heldRefusal(handover, { validated: (validating || owing) && validation.green }),
     };
     const decision = decideExit(exitArgs);
     if (publishRefused && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", reason: publishRefused, cause: "work" });

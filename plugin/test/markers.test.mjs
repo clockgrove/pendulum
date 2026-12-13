@@ -21,6 +21,7 @@ const OWNERS = {
   hold: ["lib/route-holds.mjs"],
   image: ["lib/image.mjs"],
   lease: ["lib/reconcile.mjs"],
+  moved: ["lib/logic.mjs", "lib/overlap.mjs"],
   ledger: ["lib/logic.mjs"],
   now: ["lib/progress-card.mjs", "lib/status.mjs"],
   posted: ["lib/logic.mjs", "lib/session.mjs"],
@@ -38,11 +39,12 @@ const OWNERS = {
   restart: ["lib/logic.mjs", "lib/stop.mjs"],
   "review-finding": ["lib/logic.mjs"],
   sandbox: ["lib/logic.mjs"],
-  sendback: ["lib/session.mjs", "lib/status.mjs"],
+  sendback: ["lib/session.mjs", "lib/updates.mjs"],
   spend: ["lib/cost-join.mjs", "lib/logic.mjs"],
   stage: ["lib/progress-card.mjs", "lib/status.mjs"],
   triage: ["lib/triage.mjs"],
   tz: ["lib/clock.mjs", "local.mjs"],
+  updated: ["lib/updates.mjs"],
 };
 
 test("every fixed hidden marker is used only by its owners", () => {

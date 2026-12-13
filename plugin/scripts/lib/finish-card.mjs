@@ -22,6 +22,8 @@ import { stageHarnessOf } from "./cost-join.mjs";
 import { addTokens, isAnswer, isFix, stagePassFigures, zeroTokens } from "./pass-figures.mjs";
 import { checkRuns, getPr, listComments, listReviewComments, ownRunArtifact, primeSelf, requiredCheckSpecs, rest, reviewThreads, transientError, updatePr } from "./github.mjs";
 import { drive } from "./steps.mjs";
+import { HANDOVER_LABEL } from "./handover.mjs";
+import { headSteps, owedAsk, owedIo, owedSteps } from "./owed.mjs";
 import { RUNNING_LABEL, STATE_LABELS, answerPassThread, blockCauseOf, bodyFindings, decisionSpendEntries, isPlaceholder, isSelf, firstPostedAt, lastRecord, ledgerOfComment, marker, githubWriter, recordLine, rebaseCostOf, restartedAt, selfLogin, spendParts } from "./logic.mjs";
 import { pendulumNotice } from "./answer-check.mjs";
 import { sanitize } from "./handoff.mjs";
@@ -813,6 +815,25 @@ function actionLines(d) {
 }
 
 /**
+ * A merged card's next step when the Objective's hand-over (owed.mjs owedOf: `d.handover`) is still owed: the change to
+ * protected paths a person applies, who (someone who can push to them, `@notify` once), how, and where it stands on the
+ * default branch's head; none without one.
+ */
+function handoverLines(d) {
+  const o = d.handover;
+  if (d.end !== "merged" || !o) return [];
+  const files = o.files.map((f) => `\`${f}\``).join(", ");
+  const s = o.standing ?? {};
+  const stands = s.kind === "stale" ? `It no longer applies to the default branch as it is: it conflicts there in ${s.conflicts.map((f) => `\`${f}\``).join(", ")}, so it needs deriving again.` : s.kind === "applies" ? "It applies to the default branch as it is." : `Whether it applies to the default branch is unknown: ${s.why ?? "not checked"}.`;
+  const who = d.notify ? `@${d.notify}, or anyone who can push to protected paths` : "Someone who can push to protected paths";
+  return [
+    `> **Next step: the hand-over.** The change to protected paths (${files}) is not in yet: Pendulum never pushes there.${o.comment ? ` [Its hand-over](${o.comment}).` : ""}`,
+    ">",
+    `> **Who:** ${who}: \`${o.command}\` shows it, then \`${o.command} --push\` opens its PR. ${stands}`,
+  ];
+}
+
+/**
  * The review threads the answer pass takes (logic.mjs answerPassThread) still open on merged PRs (`pulls`: each
  * {pr, threads}, github.mjs reviewThreads'), each {pr, author, path, line, url}: one too late for its answer round
  * (#885), at the merge or after it.
@@ -1218,7 +1239,7 @@ export function renderFinishCard(d, { log = true, list = true, chart = true } = 
   const t = finishTotals(d);
   const costs = costRows(d);
   const parts = [finishBlock(d)];
-  const act = actionLines(d);
+  const act = [...actionLines(d), ...handoverLines(d)];
   if (act.length) parts.push(act.join("\n"));
   parts.push(summary(d));
   if (d.end === "merged") parts.push(unansweredBlock(d));
@@ -1650,14 +1671,15 @@ export function* recordSteps(n, want) {
  * only when there is such a stage. A failed read or write throws. Its reads and writes are finishCardSteps', made on
  * GitHub (cardIo).
  */
-export async function postFinishCard(repo, issue, opts, { records = async () => [], label = OBJECTIVE, prBody = true, appId = null, log = () => {}, end = null } = {}) {
+export async function postFinishCard(repo, issue, opts, { records = async () => [], label = OBJECTIVE, prBody = true, appId = null, log = () => {}, end = null, notify = "" } = {}) {
   if (!selfLogin()) await primeSelf(opts);
   if (!selfLogin()) return "no self";
-  return drive(finishCardSteps(repo, issue, { label, prBody, appId, log, end }), cardIo(repo, issue.number, opts, records));
+  return drive(finishCardSteps(repo, issue, { label, prBody, appId, log, end, notify }), cardIo(repo, issue.number, opts, records));
 }
 
 /** finishCardSteps' steps made on GitHub for Objective `n` (postFinishCard); `records(n, want)` reads the usage records. */
 const cardIo = (repo, n, opts, records) => async (step) => {
+  if (step.owed) return owedIo(repo, opts)(step);
   switch (step.read ?? step.write) {
     case "branch":
       return (await rest(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${n}`)}&sort=created&direction=desc&per_page=20`, opts)) || [];
@@ -1698,11 +1720,11 @@ const cardIo = (repo, n, opts, records) => async (step) => {
  * postFinishCard's reads and writes as steps (steps.mjs), once Pendulum's own login is known: `{read}` branch (the
  * branch's PRs, newest first), comments, timeline ({number}), pull ({number}: {pr, timeline, reviews,
  * reviewComments}), checks ({sha}), threads ({number}: a merged PR's review threads, github.mjs reviewThreads), required (the required checks), blockers ({blockers}: each {issue} or {error}),
- * records ({want}) and pr ({number}); `{write}` pr-body ({number, body}), post ({body}), edit ({id, body}) and delete
- * ({id}). Each is answered with GitHub's data, or its failure thrown in. Every decision of the card's write is here:
+ * records ({want}) and pr ({number}); for a merge with the hand-over label on, owed.mjs's `{owed}` steps (owedAsk);
+ * `{write}` pr-body ({number, body}), post ({body}), edit ({id, body}) and delete ({id}). Each is answered with GitHub's data, or its failure thrown in. Every decision of the card's write is here:
  * what is read, whether a card there stands, and what is written, in which order. Returns postFinishCard's answer.
  */
-export function* finishCardSteps(repo, issue, { label = OBJECTIVE, prBody = true, appId = null, log = () => {}, end = null } = {}) {
+export function* finishCardSteps(repo, issue, { label = OBJECTIVE, prBody = true, appId = null, log = () => {}, end = null, notify = "" } = {}) {
   const n = issue.number;
   const branch = yield { read: "branch" };
   // How the run ended: a Block or a Question applied; else, closed, merged when the newest PR on its branch merged.
@@ -1777,6 +1799,19 @@ export function* finishCardSteps(repo, issue, { label = OBJECTIVE, prBody = true
   const d = finishData({ repo: repo.full, issue, timeline, comments, pulls, checks, required, records: want.length ? yield { read: "records", want } : [], blockers, label, mine, pushed, end: ending });
   if (!d) return "nothing ran";
   if (!merged && !d.stages.length && !d.prs.length) return "nothing ran";
+  // A merge whose hand-over is still owed (owed.mjs: the label on, Pendulum's hand-over, nothing applied it) names it as
+  // the next step, and the person to do it (`notify`) once: the card is written once for a merge.
+  const labelled = (issue.labels || []).some((l) => (typeof l === "string" ? l : l?.name) === HANDOVER_LABEL);
+  // A read that failed leaves the card without it: `pendulum status` still lists it.
+  if (merged && labelled) {
+    let owed = null;
+    try {
+      owed = yield* owedSteps(repo, issue, { comments, own: mine, head: yield* headSteps(owedAsk), ask: owedAsk });
+    } catch {
+      owed = null;
+    }
+    if (owed && !owed.waitsFor) Object.assign(d, { handover: owed, notify: String(notify || "").trim() || null });
+  }
   const body = finishCardBody(d);
   // Read again just before the write: a card another writer wrote meanwhile decides as one there from the start.
   const now = cardsOf(yield { read: "comments" });

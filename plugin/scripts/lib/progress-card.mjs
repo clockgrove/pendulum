@@ -66,7 +66,7 @@ const SECTION_MODEL_MAX = 9;
 const CHART_WIDTH = 900;
 
 /** The stage's name in its headline, by its kind (a work stage that only rebases is a Rebase). */
-const STAGE_NAMES = Object.freeze({ work: "Work", review: "Review", merge: "Merge check" });
+const STAGE_NAMES = Object.freeze({ work: "Work", review: "Review", merge: "Merge check", deliver: "Delivery" });
 
 const count = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : 0);
 const sha7 = (v) => (typeof v === "string" && /^[0-9a-f]{7,64}$/.test(v) ? v.slice(0, 7) : null);
