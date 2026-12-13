@@ -45,7 +45,7 @@ test("#1103: a new default-branch head has no record, so the command runs there,
 });
 
 
-test("#1130: a scratch run of a commit that routes files through Git LFS has their media from the checkout's store, read once per stage; a file whose object the store lacks is named and nothing runs", async (t) => {
+test("#1130: a scratch run of a commit that routes files through Git LFS has their media from the checkout's store, read once per stage; a file its .lfsconfig fetches whose object the store lacks is named and nothing runs; one it does not fetch stays a pointer", async (t) => {
   if (!(await lfsVersion())) return t.skip("git-lfs is not installed");
   const root = mkdtempSync(join(tmpdir(), "scratch-lfs-"));
   const work = join(root, "work");
@@ -78,4 +78,17 @@ test("#1130: a scratch run of a commit that routes files through Git LFS has the
   assert.deepEqual([lacking.media, lacking.results], [["assets/a.png"], undefined]);
   // The store only read; the scratch trees gone.
   assert.deepEqual([readdirSync(join(object, "..")), readdirSync(env.TMPDIR)], [[], []]);
+  // A file the commit's .lfsconfig does not fetch, whose object the store lacks as the checkout's does, stays a
+  // pointer there and the commands run; one it fetches is still named.
+  writeFileSync(join(work, ".lfsconfig"), "[lfs]\n\tfetchinclude = docs/**\n");
+  git("add", "-A");
+  git("commit", "-q", "-m", "declare");
+  const declared = git("rev-parse", "HEAD");
+  const pointer = `head -1 assets/a.png | grep -qx '${POINTER_HEAD}' && git diff --quiet`;
+  const left = await scratchRun(work, { sha: declared, commands: [pointer], env, timeoutMs: 60_000, media: openScratchMedia(join(root, "media-2")) });
+  writeFileSync(join(work, ".lfsconfig"), "[lfs]\n\tfetchinclude = assets/**\n");
+  git("add", "-A");
+  git("commit", "-q", "-m", "fetch");
+  const fetched = await scratchRun(work, { sha: git("rev-parse", "HEAD"), commands: ["true"], env, timeoutMs: 60_000 });
+  assert.deepEqual([left.green, fetched.media], [true, ["assets/a.png"]]);
 });

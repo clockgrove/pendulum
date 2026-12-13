@@ -13,7 +13,7 @@ import { scrubbedEnv } from "./harness.mjs";
 import { backend } from "./backend.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { AGENT_MODELS, validationGroups } from "./logic.mjs";
-import { lfsRoutedGrep, noReplace, noSmudge, serverBase } from "./lfs.mjs";
+import { includedOids, lfsRoutedGrep, noReplace, noSmudge, serverBase } from "./lfs.mjs";
 import { parseYaml } from "./yaml.mjs";
 import { log } from "./inputs.mjs";
 import { failureLines, withFailureLines } from "./failure-lines.mjs";
@@ -493,8 +493,9 @@ const HEX = new Set("0123456789abcdef");
  * stage's copy (openScratchMedia `ensure`), which the clone's store then links to: each a regular file there,
  * never a link, copied (never linked: git-lfs itself would hard-link an alternate's object, and a write to the scratch
  * tree's copy would then change the checkout's), and kept only when its SHA-256 is its name. The store is only read.
- * {files: how many}, or {problem} naming the files whose object the store lacks (or holds damaged: `lacking`, their
- * paths), or what git-lfs said.
+ * Only the files the commit's `.lfsconfig` fetches (lfs.mjs includedOids) need theirs: another whose object the store
+ * lacks stays a pointer, as in the checkout. {files: how many, pointers: how many stay pointers}, or {problem} naming
+ * the fetched files whose object the store lacks (or holds damaged: `lacking`, their paths), or what git-lfs said.
  */
 async function scratchMedia(inTree, run, { head, gitDir, into, media = null }) {
   const said = (r) => `${r.stderr || ""}\n${r.stdout || ""}`.trim().split("\n").filter(Boolean).at(-1)?.slice(0, 160) || `exited ${r.code}`;
@@ -511,28 +512,32 @@ async function scratchMedia(inTree, run, { head, gitDir, into, media = null }) {
   if (files.some((f) => f.oid.length !== 64 || [...f.oid].some((c) => !HEX.has(c)))) return { problem: `git lfs listed what is no object id for ${head.slice(0, 7)}` };
   const oids = [...new Set(files.map((f) => f.oid))];
   if (!oids.length) return { files: 0 };
+  // Only what the commit's own `.lfsconfig` fetches must be here (lfs.mjs includedOids, as the checkout got it: outbox.mjs
+  // pointersOf); a file it leaves out stays a pointer, as in the checkout, unless the checkout's store holds it anyway
+  // (fetched on request). Every object present is taken, so git-lfs never reaches the checkout's store itself.
+  const included = await includedOids((args) => inTree(args), head);
+  const needed = (lacking) => files.filter((f) => lacking.has(f.oid) && (!included || included.has(f.oid)));
   if (media) {
     // The stage's one verified copy (openScratchMedia), read-only to the sandbox: each object in the scratch clone's
     // store is a link to it, the store itself the clone's own (a command's `git add` writes a new object there).
     const lacking = new Set(await media.ensure(join(gitDir, "lfs", "objects"), oids));
-    if (!lacking.size) {
-      const link = 'while IFS= read -r r; do d="$1/lfs/objects/$r"; [ -d "${d%/*}" ] || mkdir -p -- "${d%/*}" || exit 1; ln -s -- "$2/$r" "$d" || exit 1; done';
-      const linked = await run(["sh", "-c", link, "sh", into, media.objects], { input: oids.map((o) => `${o.slice(0, 2)}/${o.slice(2, 4)}/${o}\n`).join("") });
-      if (linked.code !== 0) return { problem: `the scratch clone could not take the stage's copy of the Git LFS objects (${said(linked)})` };
-      return { files: files.length };
-    }
-    return lackingOf(files, lacking, head);
+    if (needed(lacking).length) return lackingOf(needed(lacking), head);
+    const present = oids.filter((o) => !lacking.has(o));
+    const link = 'while IFS= read -r r; do d="$1/lfs/objects/$r"; [ -d "${d%/*}" ] || mkdir -p -- "${d%/*}" || exit 1; ln -s -- "$2/$r" "$d" || exit 1; done';
+    const linked = await run(["sh", "-c", link, "sh", into, media.objects], { input: present.map((o) => `${o.slice(0, 2)}/${o.slice(2, 4)}/${o}\n`).join("") });
+    if (linked.code !== 0) return { problem: `the scratch clone could not take the stage's copy of the Git LFS objects (${said(linked)})` };
+    return { files: files.length, pointers: files.filter((f) => lacking.has(f.oid)).length };
   }
   const copy = 'while IFS= read -r r; do o=${r##*/}; s="$1/$r"; d="$2/$r"; if [ -f "$s" ] && [ ! -L "$s" ]; then mkdir -p "${d%/*}" && cp -- "$s" "$d.part" && h=$( (sha256sum || shasum -a 256) < "$d.part" 2>/dev/null) && [ "${h%% *}" = "$o" ] && mv -- "$d.part" "$d" && continue; rm -f -- "$d.part"; fi; printf "%s\\n" "$o"; done';
   const r = await run(["sh", "-c", copy, "sh", join(gitDir, "lfs", "objects"), join(into, "lfs", "objects")], { input: oids.map((o) => `${o.slice(0, 2)}/${o.slice(2, 4)}/${o}\n`).join("") });
   if (r.code !== 0) return { problem: `the Git LFS objects of ${head.slice(0, 7)} could not be copied from the checkout's store (${said(r)})` };
   const lacking = new Set(r.stdout.split("\n").filter(Boolean));
-  return lacking.size ? lackingOf(files, lacking, head) : { files: files.length };
+  if (needed(lacking).length) return lackingOf(needed(lacking), head);
+  return { files: files.length, pointers: files.filter((f) => lacking.has(f.oid)).length };
 }
 
-/** scratchMedia's {lacking, problem} for the files whose object (`lacking`, oids) the checkout's store lacks. */
-function lackingOf(files, lacking, head) {
-  const missed = files.filter((f) => lacking.has(f.oid));
+/** scratchMedia's {lacking, problem} for the files (`missed`) whose object the checkout's store lacks. */
+function lackingOf(missed, head) {
   const named = missed.map((f) => `${f.path} (${f.oid.slice(0, 12)})`);
   return { lacking: missed.map((f) => f.path), problem: `the checkout's Git LFS store lacks the media of ${named.length} file(s) of ${head.slice(0, 7)}: ${named.slice(0, 5).join(", ")}${named.length > 5 ? `, and ${named.length - 5} more` : ""}` };
 }
@@ -547,10 +552,11 @@ function lackingOf(files, lacking, head) {
  */
 export function openScratchMedia(dir) {
   const objects = join(dir, "objects");
-  const kept = new Set();
+  // Each oid's copy, kept or in flight: two scratch runs at once share one copy, and a failed one is tried again later.
+  const copies = new Map();
   const copyOne = async (src, oid) => {
     const at = join(objects, oid.slice(0, 2), oid.slice(2, 4));
-    const part = join(at, `${oid}.part`);
+    const part = join(at, `${oid}.${randomBytes(6).toString("hex")}.part`);
     let from;
     try {
       from = await fsp.open(join(src, oid.slice(0, 2), oid.slice(2, 4), oid), FS.O_RDONLY | FS.O_NOFOLLOW | FS.O_NONBLOCK);
@@ -588,9 +594,12 @@ export function openScratchMedia(dir) {
       await fsp.mkdir(objects, { recursive: true, mode: 0o755 });
       const lacking = [];
       for (const oid of oids) {
-        if (kept.has(oid)) continue;
-        if (await copyOne(store, oid).catch(() => false)) kept.add(oid);
-        else lacking.push(oid);
+        if (!copies.has(oid)) {
+          const copy = copyOne(store, oid).catch(() => false);
+          copies.set(oid, copy);
+          copy.then((ok) => ok || copies.delete(oid));
+        }
+        if (!(await copies.get(oid))) lacking.push(oid);
       }
       return lacking;
     },

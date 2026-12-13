@@ -592,14 +592,14 @@ Each gap is a FAIL row with its fix, and doctor exits 1:
 On Linux srt refuses a Unix socket silently: it shows only as a failed command.
 A first setup runs the probe once at its end.
 `serve` reruns it in the background when its inputs (lockfiles, commands, hosts, secrets) change.
-Work starts meanwhile; a sandbox gap stops it, Blocked naming the gap, and new work waits for the inputs to change.
+Work starts meanwhile; a sandbox gap stops it, Blocked naming it; new work waits for the inputs to change.
 Reviews never wait; resumed work meets a found gap too.
 
 ### Pendulum moves Git LFS media
 
 - **Download:** what the commit's `.lfsconfig` includes (`lfs.fetchinclude`, `lfs.fetchexclude`); others stay pointers, fetched on request (`$PENDULUM_LFS/pendulum-lfs`). `~/.cache/pendulum/lfs` keeps them for every stage; deleting it is safe.
 - **Upload:** the harness only commits; Pendulum's push checks each new object against its pointer and uploads it to the repository's LFS endpoint, whatever `.lfsconfig` says.
-- **Scratch clones** (hand-over validation, base runs) link to one checked copy per stage that no sandbox writes.
+- **Scratch clones** (hand-over validation, base runs) link to one checked per-stage copy no sandbox writes; unfetched files stay pointers.
 
 ### No harness loads code-running configuration from the clone
 

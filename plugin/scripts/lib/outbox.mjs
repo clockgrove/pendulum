@@ -15,7 +15,7 @@ import { restoreCwd, restoreToHead } from "./local.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { stageChanges } from "./checkout.mjs";
 import { LOCK_STALL_MS, lfsStoreDir, openLfsStore } from "./lfs-store.mjs";
-import { LEGACY_POINTER_HEAD, LFS_FETCH_WARN_BYTES, lfsRoutedGrep, LFS_REQUEST_CEILING, fetchDeclaration, fetchListed, lfsBatch, lfsEndpoint, lfsPinArgs, lfsPinConfig, lfsRefusal, lfsVersion, localMediaCapMb, noReplace, noSmudge, plainLfsBlobs, POINTER_HEAD } from "./lfs.mjs";
+import { LEGACY_POINTER_HEAD, LFS_FETCH_WARN_BYTES, lfsRoutedGrep, LFS_REQUEST_CEILING, fetchListed, includedOids, lfsBatch, lfsEndpoint, lfsPinArgs, lfsPinConfig, lfsRefusal, lfsVersion, localMediaCapMb, noReplace, noSmudge, plainLfsBlobs, POINTER_HEAD } from "./lfs.mjs";
 import { WORKFLOWS_DIR, WORKSPACE_FILES, fenceDecidable, fixScopeReason, fixScopeRefused, membershipOnly, protectedReason, protectedTouched, pushRefusal, guardCovers, guardLinks, scriptsChanged, settingsFile, setupGuard, setupGuardReason, workflowScopeReason, workflowScopeRefused, workspaceDeclarations, workspaceLockDirs } from "./logic.mjs";
 import { agentUser, exec, runnerCommand, sudoEnv } from "./proc.mjs";
 import { RETRY } from "./github.mjs";
@@ -1465,9 +1465,20 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   };
 
   /**
+   * The Git LFS objects commit `sha`'s `.lfsconfig` fetches, brought into the checkout's store (handOver, no `git lfs
+   * checkout`, the task card's left-out count untouched) for a scratch run on it (base-runs.mjs `store`): a warning, or
+   * "" when they arrived or `sha` routes nothing through Git LFS.
+   */
+  box.lfsStore = async (sha, { timeoutMs } = {}) => {
+    if (!(await routedAt(sha))) return "";
+    if (!(await lfsVersion())) return `${sha.slice(0, 7)} routes files through Git LFS and git-lfs is not installed here`;
+    return handOver([sha], { timeoutMs, checkout: false, leftOut: false });
+  };
+
+  /**
    * What a default Git LFS fetch brings at `rev`, as the repository declares it in the `.lfsconfig` of that commit
    * (#1074): the object ids of the files `lfs.fetchinclude` and `lfs.fetchexclude` keep, or null when it declares
-   * neither (every file is kept). The same two reads doctor's figure makes (lfs.mjs fetchDeclaration, fetchListed):
+   * neither (every file is kept). The same two reads doctor's figure makes (lfs.mjs includedOids):
    * the file from the commit in the mirror, never from a working tree, and only those two keys of it, which can
    * narrow the download or leave it whole and nothing else (the endpoint stays pinned, lfsPinArgs); the paths matched
    * by git-lfs itself, not by a copy of its rules. Null too when git-lfs could not list them: the download stays whole.
@@ -1477,9 +1488,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     if (inclusions.has(rev)) return inclusions.get(rev);
     // A command that cannot start (a value past the system's argument limit) is a read that failed: the set stays whole.
     const mirrored = (args) => git(args, { maxBytes: readMaxBytes }).catch(() => ({ code: 1, stdout: "" }));
-    const declared = await fetchDeclaration(mirrored, rev);
-    const files = declared.include || declared.exclude ? await fetchListed(mirrored, rev, declared) : null;
-    const ids = files ? new Set(files.map((f) => f.oid)) : null;
+    const ids = await includedOids(mirrored, rev);
     inclusions.set(rev, ids);
     return ids;
   };
@@ -1709,7 +1718,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * known (the bytes this stage must download or wait for, after the declaration; 0 when nothing is missing), every
    * PROGRESS_MS while they arrive, counted object by object, and once at the end. A warning, or "".
    */
-  const handOver = (revs, { timeoutMs, checkout: co = true, onProgress = null } = {}) => {
+  const handOver = (revs, { timeoutMs, checkout: co = true, onProgress = null, leftOut = true } = {}) => {
     // Counted from the call: a wait behind an agent's request (oneAtATime) spends this hand-over's time, not more.
     const until = Math.min(deadlineAt, Number.isFinite(timeoutMs) ? Date.now() + timeoutMs : Infinity);
     return oneAtATime(async () => {
@@ -1718,7 +1727,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       if (over()) return co ? `${NO_TIME}; ${NO_CHECKOUT}` : NO_TIME;
       const wanted = await pointersOf(revs);
       // What the repository's declaration left out of this checkout (#1074): the task card names the on-demand fetch.
-      box.lfsLeftOut = wanted.left.files ? wanted.left : null;
+      if (leftOut) box.lfsLeftOut = wanted.left.files ? wanted.left : null;
       return (await bring([...wanted.found.values()], { until, checkout: co, onProgress, warnings: wanted.warning ? [wanted.warning] : [] })).warning;
     });
   };

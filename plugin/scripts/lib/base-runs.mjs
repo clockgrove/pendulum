@@ -85,17 +85,24 @@ export async function baseRunsOf({ sha, commands, memo = new Map(), file = null,
  * default branch's name, and `of({commands, env, timeoutMs, onRun})`, baseRunsOf on the default branch's head as Pendulum's
  * mirror has it now (`head()`: outbox.mjs box.base), with the stage's install (`install`, `tools`: checkout.mjs
  * installCommand, installTools), its Git LFS copy (`media`: checkout.mjs openScratchMedia) and the machine's record
- * (`file`, null where no stage shares a disk: each stage runs the base itself). Null from `of` when the mirror names no commit. A head whose Git LFS media the checkout's store lacks
- * is not run (checkout.mjs scratchRun `skipped`), and nothing is said of it.
+ * (`file`, null where no stage shares a disk: each stage runs the base itself). Null from `of` when the mirror names no
+ * commit. Before a run, `store(sha, {timeoutMs})` (outbox.mjs box.lfsStore) brings the Git LFS objects that head's
+ * `.lfsconfig` fetches into the checkout's store; a head whose fetched media the store still lacks is not run
+ * (checkout.mjs scratchRun `skipped`), and nothing is said of it.
  */
-export function openBaseRuns({ checkout, branch, head, install = null, tools = [], media = null, file = null, run = scratchRun }) {
+export function openBaseRuns({ checkout, branch, head, install = null, tools = [], media = null, store = null, file = null, run = scratchRun }) {
   const memo = new Map();
   return {
     branch,
     of: async ({ commands, env, timeoutMs, onRun = null }) => {
       const sha = head();
       if (!sha) return null;
-      return baseRunsOf({ sha, commands, memo, file, onRun, run: (missing) => run(checkout, { sha, commands: missing, install, tools, media, env, timeoutMs }) });
+      const runOn = async (missing) => {
+        // A failed hand-over leaves the objects missing, which the run then names.
+        if (store) await Promise.resolve().then(() => store(sha, { timeoutMs })).catch(() => "");
+        return run(checkout, { sha, commands: missing, install, tools, media, env, timeoutMs });
+      };
+      return baseRunsOf({ sha, commands, memo, file, onRun, run: runOn });
     },
   };
 }

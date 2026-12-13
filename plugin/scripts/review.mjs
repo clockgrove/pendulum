@@ -2106,7 +2106,7 @@ async function main() {
   const stageProgress = openProgressCheck({ inputs, stage: decisionStage });
   // The stage's reading of the default branch's head for a red of the commands (#1103, lib/base-runs.mjs), for each of
   // its validation loops: a command is run there once a stage.
-  const baseRuns = openBaseRuns({ checkout, branch: defaultBranch, head: () => outbox.base, install, tools: scratch.tools, media: scratch.media, file: process.env.PENDULUM_LOCAL_BASE_RUNS || null });
+  const baseRuns = openBaseRuns({ checkout, branch: defaultBranch, head: () => outbox.base, install, tools: scratch.tools, media: scratch.media, store: (sha, o) => outbox.lfsStore?.(sha, o), file: process.env.PENDULUM_LOCAL_BASE_RUNS || null });
   // The failures this stage's fix passes were given (their failure lines and output's end): what the answer gate asks
   // whether the passes' commits only answer, with the review's findings (answerGate).
   const fixTexts = [];

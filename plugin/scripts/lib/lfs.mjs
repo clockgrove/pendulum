@@ -83,6 +83,18 @@ export async function fetchListed(git, rev, { include = "", exclude = "" } = {})
 }
 
 /**
+ * The object ids of the Git LFS files a default fetch of `rev` brings, as the `.lfsconfig` at that commit declares them
+ * (#1074; fetchDeclaration, fetchListed): a Set, or null when it declares neither key (every file) or when git-lfs could
+ * not list them (the set stays whole). `git(args)` runs git in a repository holding `rev`. What a stage's checkout
+ * receives (outbox.mjs pointersOf) and what a scratch clone of it must hold (checkout.mjs scratchRun).
+ */
+export async function includedOids(git, rev) {
+  const declared = await fetchDeclaration(git, rev);
+  const files = declared.include || declared.exclude ? await fetchListed(git, rev, declared) : null;
+  return files ? new Set(files.map((f) => f.oid)) : null;
+}
+
+/**
  * The Git LFS files a default fetch of `rev` brings (#1074): the pointers in its tree that the `.lfsconfig` at that
  * commit includes (`lfs.fetchinclude`, `lfs.fetchexclude`; neither set: all of them). Read from the tree alone, with
  * nothing downloaded: the declaration by git (`git config --blob`, so a working tree's own copy never counts), the
