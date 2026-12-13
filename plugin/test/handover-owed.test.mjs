@@ -17,7 +17,7 @@ import { statusReads } from "../scripts/lib/status.mjs";
 import { handoverLine as waitLine, waitSteps } from "../scripts/lib/wait.mjs";
 import { HANDOVER_HELD, handoverChecker, heldRefusal } from "../scripts/lib/handoff.mjs";
 import { hereValidates } from "../scripts/local.mjs";
-import { HANDOVER_RED, validationLoop, workValidation } from "../scripts/lib/session.mjs";
+import { HANDOVER_RED, validateHandover, validationLoop, workValidation } from "../scripts/lib/session.mjs";
 import { setSelf } from "../scripts/lib/logic.mjs";
 import { driveWith } from "./fixtures/report-read.mjs";
 import { stepsOf } from "./fixtures/steps.mjs";
@@ -295,6 +295,26 @@ console.log(JSON.stringify({ type: "result", sessionId: "s1", exitCode: 0, usage
   assert.deepEqual(recorded, [["one two\n", { head, passed: [budget] }]]);
   // The checkout as it was: its HEAD, its files, nothing staged or changed, no protected path touched.
   assert.deepEqual([sh(work, "rev-parse", "HEAD"), readFileSync(join(work, skill), "utf8"), sh(work, "status", "--porcelain"), readdirSync(stageEnv.TMPDIR).filter((n) => n !== "pendulum-state")], [head, "one two three\n", "", []]);
+});
+
+test("#1133: a hand-over whose validation commands' sandbox did not start is no red and is not recorded: the stage ends stuck on Pendulum's cause", async () => {
+  const root = mkdtempSync(join(tmpdir(), "handover-start-"));
+  const work = join(root, "work");
+  const skill = ".agents/skills/tutor/SKILL.md";
+  execFileSync("git", ["init", "-q", "-b", "main", work], { env });
+  mkdirSync(join(work, ".agents", "skills", "tutor"), { recursive: true });
+  writeFileSync(join(work, skill), "one\n");
+  sh(work, "add", "-A");
+  sh(work, "commit", "-q", "-m", "base");
+  // A stand-in for srt: Pendulum's git and setup run; a validation command (the one whose start is marked) never starts.
+  mkdirSync(join(root, "bin"));
+  writeFileSync(join(root, "bin", "srt"), `#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done; shift\nfor a; do case "$a" in */starts/*) exit 1;; esac; done\nexec "$@"\n`, { mode: 0o755 });
+  const stageEnv = { ...env, PATH: `${join(root, "bin")}:${process.env.PATH}`, TMPDIR: mkdtempSync(join(root, "tmp-")), PENDULUM_LOCAL_SRT: join(root, "srt", "srt.json"), PENDULUM_LOCAL_SRT_GIT: join(root, "srt", "srt-git.json") };
+  mkdirSync(join(root, "srt"));
+  const recorded = [];
+  const h = { text: "two\n", patch: "two\n", files: [skill], kept: { [skill]: { mode: "100644", bytes: Buffer.from("two\n") } } };
+  const r = await validateHandover(work, ["true"], h, { record: (text, fields) => recorded.push([text, fields]) }, { env: stageEnv, timeoutMs: 60_000 });
+  assert.deepEqual([Object.keys(r), typeof r.problem, recorded], [["problem"], "string", []]);
 });
 
 test("#1105: beside a harness no hand-over's command runs: its validation is an owed round, run once nothing runs beside it, and no other round runs it again", async () => {

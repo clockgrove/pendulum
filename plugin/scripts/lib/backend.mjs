@@ -3,7 +3,11 @@
 // Two backends implement them: `actions`, a hosted runner (the default), and `local`, a developer's box
 // (lib/local.mjs). A stage asks backend() rather than testing for local mode itself, so a third backend is one
 // more entry here.
-import { GitRefusal, checkGitState, clearHarnessConfig, gitDirChanged, pinGitState, hasLocalLabel, isLocal, localSandbox, srtConfined } from "./local.mjs";
+import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { closeSync, constants as fsConstants, mkdirSync, openSync, readSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { GitRefusal, checkGitState, clearHarnessConfig, gitDirChanged, pinGitState, hasLocalLabel, isLocal, localSandbox, protectTrees, restoreCwd, srtConfined } from "./local.mjs";
 import { agentUser, asAgent, exec, reapAgent } from "./proc.mjs";
 import { ROUTES, deniedHostsFix } from "./logic.mjs";
 import { input } from "./inputs.mjs";
@@ -81,6 +85,10 @@ const ACTIONS = {
     },
     /** After an agent run, every process the agent uid left behind is killed. */
     reap: () => reapAgent(),
+    /** No command's start is marked here (checkout.mjs sh): the agent uid's commands start as any process does. */
+    startMark: () => null,
+    /** Nothing is made before commands run side by side: no sandbox here makes a mount point per command. */
+    beforeGroup: async () => {},
     /**
      * Not every agent run of a stage ends alone: the reap after a run in the main lane kills the main lane's runs (proc.mjs
      * laneReap), so the install never runs beside the reviewer here (review.mjs).
@@ -138,12 +146,14 @@ const LOCAL = {
      * with PENDULUM_LOCAL_DB=1 validation gets a fresh Postgres inside it (plugin/bin/pendulum-db). `--` ends srt's own
      * options (srt has a -c of its own). A writable directory swapped for a symlink is refused first.
      */
-    command: (inner, env, { probe = null } = {}) => {
+    command: (inner, env, { probe = null, started = null } = {}) => {
       if (!env.PENDULUM_LOCAL_SRT) return [inner[0], inner.slice(1)];
       localSandbox(env);
       // srt points TMPDIR at /tmp/claude, writable in every srt sandbox on the box; the stage's own one goes back in.
       const tmp = env.TMPDIR ? ["env", `TMPDIR=${env.TMPDIR}`] : [];
-      const rest = [...tmp, ...(env.PENDULUM_LOCAL_DB === "1" && env.PENDULUM_DB_WRAP === "1" ? ["pendulum-db"] : []), ...inner];
+      // `started` (startMark's FIFO): the sandbox's first process sends it one byte, then runs the command.
+      const mark = started ? ["sh", "-c", 'printf 1 >> "$0" && exec "$@"', started] : [];
+      const rest = [...tmp, ...mark, ...(env.PENDULUM_LOCAL_DB === "1" && env.PENDULUM_DB_WRAP === "1" ? ["pendulum-db"] : []), ...inner];
       // The sandbox probe (lib/probe.mjs): the same settings through srt's library, its violations written to `probe`.
       if (probe) return [process.execPath, [PROBE_SRT, env.PENDULUM_LOCAL_SRT, probe, "--", ...rest]];
       return ["srt", ["-s", env.PENDULUM_LOCAL_SRT, "--", ...rest]];
@@ -187,6 +197,29 @@ const LOCAL = {
     outer: (env) => env.PENDULUM_LOCAL_SRT_HARNESS || null,
     /** The harness's process group is killed when it exits (proc.mjs exec `group`); nothing else is left to reap. */
     reap: async () => {},
+    /**
+     * How a sandboxed command shows that it started (startMark), or null without srt. srt exits with the command's own
+     * status, and with bubblewrap's 1 when the sandbox fails to start, so the status cannot tell the two apart (checkout.mjs
+     * sh). `path` (`command`'s `started`): a FIFO beside the srt settings, a directory no sandbox may write, which this
+     * process holds open for reading before the command starts; the sandbox's first process writes one byte to it.
+     * `started()`, after the command ended: whether that byte came, never throwing; the FIFO is then gone. A byte sent
+     * cannot be taken back by the command, nor the FIFO moved or replaced from a sandbox; one that cannot be made (no
+     * mkfifo) is no mark, and the command's failure is read as its own. Linux only (`platform`): the race that leaves a
+     * sandbox unstarted is bubblewrap's, and macOS's Seatbelt profile lets no command write the FIFO, so there every
+     * failure is the command's own.
+     */
+    startMark: (env, platform = process.platform) => (env.PENDULUM_LOCAL_SRT && platform === "linux" ? fifoMark(join(dirname(env.PENDULUM_LOCAL_SRT), "starts")) : null),
+    /**
+     * Before commands start side by side in `tree` (checkout.mjs runValidation, #1133): every absent path their sandboxes
+     * write-protect there and in the clone made first (local.mjs protectTrees), so no srt makes a mount point that another
+     * srt's sandbox could lose as it starts. In Pendulum's git sandbox, started outside both (restoreCwd): srt's own denies
+     * are relative to its working directory, and would cover the paths it makes.
+     */
+    beforeGroup: async (tree, env) => {
+      if (!env.PENDULUM_LOCAL_SRT) return;
+      const trees = [...new Set([tree, localSandbox(env)?.clone].filter(Boolean))];
+      await protectTrees(trees, (inner) => exec(...LOCAL.sandbox.git(inner, env), { env, cwd: ownCwd(env, trees) }));
+    },
     /** Each harness run ends alone (its own process group) and nothing is reaped after it: two may overlap (#906). */
     apart: true,
     /** A foundation Objective's two review passes run at once (#906): every run here is apart. */
@@ -213,6 +246,53 @@ const LOCAL = {
 };
 
 export const BACKENDS = { actions: ACTIONS, local: LOCAL };
+
+/** A start mark (LOCAL.sandbox.startMark) in `dir`: a fresh FIFO held open for reading, or null when none can be made. */
+function fifoMark(dir) {
+  const path = join(dir, randomBytes(8).toString("hex"));
+  let fd;
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    execFileSync("mkfifo", ["-m", "600", path], { stdio: "ignore" });
+    // Non-blocking: the open returns with no writer yet, and the read below never waits on one.
+    fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
+  } catch {
+    rmSync(path, { force: true });
+    return null;
+  }
+  return {
+    path,
+    started: () => {
+      try {
+        return readSync(fd, Buffer.alloc(1), 0, 1, null) === 1;
+      } catch {
+        // EAGAIN: a writer still has it open and sent nothing
+        return false;
+      } finally {
+        closeSync(fd);
+        rmSync(path, { force: true });
+      }
+    },
+  };
+}
+
+/**
+ * Where the git sandbox that makes the protected paths (beforeGroup) starts: srt's own denies are relative to its working
+ * directory, and its scan reads every file below it. An empty directory beside the srt settings, which no sandbox may
+ * write and which holds no tree; else one restoreCwd finds.
+ */
+function ownCwd(env, trees) {
+  const dir = join(dirname(env.PENDULUM_LOCAL_SRT_GIT || env.PENDULUM_LOCAL_SRT), "cwd");
+  if (!trees.some((t) => dir === t || dir.startsWith(`${t}/`) || t.startsWith(`${dir}/`))) {
+    try {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      return dir;
+    } catch {
+      // not made: restoreCwd's
+    }
+  }
+  return restoreCwd(trees, env);
+}
 
 /**
  * The backend this process runs as: local when PENDULUM_LOCAL=1 (local.mjs sets it), else the Action's runner. Local

@@ -566,6 +566,7 @@ export function namedTestRunner({ checkout, commands = [], env = process.env, he
     if (cap < minMs) return { unchecked: "too little of the stage's time is left to run it" };
     const r = await runValidation(checkout, [line], { timeoutMs: cap, env }).catch((e) => ({ error: String(e?.message || e).slice(0, 160) }));
     if (r.error) return { unchecked: `\`${line}\` could not start (${r.error})` };
+    if (r.sandboxStart?.length) return { unchecked: `\`${line}\` did not start: its sandbox failed to start` };
     if (r.failed?.timedOut) return { unchecked: `\`${line}\` timed out` };
     return { green: !!r.green, code: r.failed?.code ?? 0, output: r.failed?.output ?? "" };
   };

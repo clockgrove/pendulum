@@ -432,7 +432,12 @@ export function prepareProtectedPaths(clone) {
   if (lstatSync(join(clone, ".git"), { throwIfNoEntry: false })?.isDirectory()) {
     rmSync(join(clone, ".git", "commondir"), { recursive: true, force: true });
     writeFileSync(join(clone, ".git", "commondir"), ".\n", { flag: "wx" });
-    // .git/info/attributes made empty where absent, so every sandbox protects a real file (gitGuards).
+    // .git/hooks and .git/info/attributes made where absent, so every sandbox protects a real path (gitGuards).
+    try {
+      mkdirSync(join(clone, ".git", "hooks"));
+    } catch {
+      // there already (or something else is there: the sandboxes protect it as it is)
+    }
     try {
       mkdirSync(join(clone, ".git", "info"), { recursive: true });
       writeFileSync(join(clone, ".git", "info", "attributes"), "", { flag: "wx" });
@@ -466,11 +471,67 @@ export function prepareProtectedPaths(clone) {
   return made;
 }
 
+// What PREPARE_CLONE and PROTECT_TREES make in a tree (CommonJS, with `fs`, `path`, P and H in scope): each absent path
+// the sandboxes write-protect there, and nothing else. Where .git is a directory, .git/commondir as `.` (the clone's own
+// .git, as git reads no commondir), .git/info/attributes empty and .git/hooks; then every SRT_PROTECTED and
+// HARNESS_CONFIG directory and `dirs` (within the tree), and each SRT_PROTECTED file empty (.mcp.json with no server) and
+// listed in the tree's .git/info/exclude so git status stays clean. A sandboxed command may have planted links anywhere
+// in the tree, so nothing is followed: every directory on the way is lstat-checked as a real one (realDirIn) and made one
+// component at a time, a file is only created (O_CREAT|O_EXCL|O_NOFOLLOW), and .git/info/exclude is appended to only
+// as a regular file with one link, opened with O_NOFOLLOW; anything else there is left alone (the files stay unlisted).
+// Nothing there is replaced or removed.
+const MAKE_PROTECTED = String.raw`
+function realDirIn(root, rel) {
+  const top = fs.lstatSync(root, { throwIfNoEntry: false });
+  if (!top || !top.isDirectory()) return false;
+  let at = root;
+  for (const part of rel.split("/").filter((x) => x && x !== ".")) {
+    if (part === "..") return false;
+    at = path.join(at, part);
+    let st = fs.lstatSync(at, { throwIfNoEntry: false });
+    if (!st) { try { fs.mkdirSync(at); } catch {} st = fs.lstatSync(at, { throwIfNoEntry: false }); }
+    if (!st || !st.isDirectory()) return false;
+  }
+  return true;
+}
+function newFileIn(root, rel, body) {
+  const F = fs.constants;
+  if (!realDirIn(root, path.dirname(rel))) return false;
+  let fd;
+  try { fd = fs.openSync(path.join(root, rel), F.O_WRONLY | F.O_CREAT | F.O_EXCL | F.O_NOFOLLOW, 0o644); } catch { return false; }
+  try { fs.writeSync(fd, body); } finally { fs.closeSync(fd); }
+  return true;
+}
+function makeProtected(clone, dirs) {
+  const F = fs.constants;
+  const gst = fs.lstatSync(path.join(clone, ".git"), { throwIfNoEntry: false });
+  const git = !!gst && gst.isDirectory();
+  if (git) { newFileIn(clone, ".git/commondir", ".\n"); newFileIn(clone, ".git/info/attributes", ""); realDirIn(clone, ".git/hooks"); }
+  for (const d of [...P.dirs, ...H.dirs]) realDirIn(clone, d);
+  for (const d of dirs) { const rel = path.relative(clone, d); if (rel && !path.isAbsolute(rel) && !rel.split(path.sep).includes("..")) realDirIn(clone, rel); }
+  const made = P.files.filter((f) => newFileIn(clone, f, f === ".mcp.json" ? '{"mcpServers":{}}\n' : ""));
+  if (!made.length || !git || !realDirIn(clone, ".git/info")) return;
+  let fd;
+  try {
+    fd = fs.openSync(path.join(clone, ".git", "info", "exclude"), F.O_RDWR | F.O_APPEND | F.O_CREAT | F.O_NOFOLLOW, 0o644);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.nlink !== 1) return;
+    const have = fs.readFileSync(fd, "utf8").split("\n");
+    const add = made.map((f) => "/" + f).filter((l) => !have.includes(l));
+    if (add.length) fs.writeSync(fd, (have.length && have.at(-1) !== "" ? "\n" : "") + "# Pendulum: srt's protected paths, made empty so the sandbox protects a real path\n" + add.join("\n") + "\n");
+  } catch {
+    // a link or anything else in its place: left as it is
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+`;
+
 // The same, run inside the clone's own sandbox (backend.mjs sandbox.git), so Pendulum's process writes nothing in the
 // clone between stages, where the agent may have planted a symlink. CommonJS for `node -e`: argv is the clone, "1" to
 // clear first ("fresh" at a stage's start: see below), the stale git locks to remove as JSON (prepareClone), then more
 // directories to make (the package caches that live in the clone). Always: .git/commondir is
-// `.`, the clone's own .git, and .git/info/attributes exists (made empty where absent). Clearing, before a harness
+// `.`, the clone's own .git, and .git/info/attributes and .git/hooks exist (made empty where absent: MAKE_PROTECTED). Clearing, before a harness
 // starts: the git directory back to the clone's own (GIT_REPOINT removed, gitlinks HEAD lacks dropped, no submodule
 // checked out: each gitlink's .git and .git/modules removed, then checked: exit 3 when git would still read another
 // directory), HARNESS_EXEC_CONFIG back to HEAD (a tracked file restored, anything else removed, never followed through a
@@ -485,7 +546,7 @@ const P = ${JSON.stringify(SRT_PROTECTED)}, H = ${JSON.stringify(HARNESS_CONFIG)
 const refuse = (why) => { process.stderr.write("refusing to start the harness: " + why + "\n"); process.exit(3); };
 const dotgit = path.join(clone, ".git");
 const gst = fs.lstatSync(dotgit, { throwIfNoEntry: false });
-if (gst && gst.isDirectory()) { fs.rmSync(path.join(dotgit, "commondir"), { recursive: true, force: true }); fs.writeFileSync(path.join(dotgit, "commondir"), ".\n", { flag: "wx" }); try { fs.mkdirSync(path.join(dotgit, "info"), { recursive: true }); fs.writeFileSync(path.join(dotgit, "info", "attributes"), "", { flag: "wx" }); } catch {} }
+if (gst && gst.isDirectory()) { fs.rmSync(path.join(dotgit, "commondir"), { recursive: true, force: true }); if (!newFileIn(clone, ".git/commondir", ".\n")) throw new Error(".git/commondir could not be made"); newFileIn(clone, ".git/info/attributes", ""); }
 const realParents = (x) => { for (let p = path.dirname(x); p !== "."; p = path.dirname(p)) { const st = fs.lstatSync(path.join(clone, p), { throwIfNoEntry: false }); if (st && !st.isDirectory()) return false; } return true; };
 const removed = [];
 for (const rel of JSON.parse(lockArg || "[]")) {
@@ -536,18 +597,9 @@ if ((clear === "fresh" || clear === "fresh-strict") && gst && gst.isDirectory())
     if (clear === "fresh-strict") process.exit(4);
   }
 }
-for (const d of [...P.dirs, ...H.dirs].map((d) => path.join(clone, d)).concat(dirs)) { try { fs.mkdirSync(d, { recursive: true }); } catch {} }
-const made = [];
-for (const f of P.files) { try { fs.writeFileSync(path.join(clone, f), f === ".mcp.json" ? '{"mcpServers":{}}\n' : "", { flag: "wx" }); made.push(f); } catch {} }
-if (made.length) {
-  const ex = path.join(clone, ".git", "info", "exclude");
-  fs.mkdirSync(path.dirname(ex), { recursive: true });
-  const have = fs.existsSync(ex) ? fs.readFileSync(ex, "utf8").split("\n") : [];
-  const add = made.map((f) => "/" + f).filter((l) => !have.includes(l));
-  if (add.length) fs.appendFileSync(ex, (have.length && have.at(-1) !== "" ? "\n" : "") + "# Pendulum: srt's protected paths, made empty so the sandbox protects a real path\n" + add.join("\n") + "\n");
-}
+makeProtected(clone, dirs);
 process.stdout.write(JSON.stringify({ submodules: names, locks: removed }));
-`;
+${MAKE_PROTECTED}`;
 
 /**
  * prepareProtectedPaths and the clone's package-cache directories, in the clone's own sandbox (`run` gives the command).
@@ -566,6 +618,29 @@ export async function prepareClone(clone, dirs, run, { clear = false, fresh = fa
   } catch {
     return { submodules: [], locks: [] };
   }
+}
+
+// MAKE_PROTECTED alone, in each tree named on its command line. CommonJS for `node -e`.
+const PROTECT_TREES = String.raw`
+const fs = require("fs"), path = require("path");
+const P = ${JSON.stringify(SRT_PROTECTED)}, H = ${JSON.stringify(HARNESS_CONFIG)};
+for (const tree of process.argv.slice(1)) makeProtected(tree, []);
+${MAKE_PROTECTED}`;
+
+/**
+ * Every absent path the sandboxes write-protect in `trees` made, and nothing that is there touched (MAKE_PROTECTED), in
+ * one sandboxed run (`run(argv)`: Pendulum's git sandbox, backend.mjs beforeGroup). For a tree commands are about to
+ * run in side by side (#1133): srt (0.0.83 linux-sandbox-utils.js mountPointFor) has bubblewrap make a mount point on the
+ * host for each absent deny path a command's sandbox has, in the clone or the working directory, and removes it when
+ * that command's srt exits (cleanupBwrapMountPoints, run on exit); its deferral while another sandbox is live counts
+ * the sandboxes of one srt process only. Another srt starting meanwhile takes the mount point for the path itself and
+ * binds it, and bubblewrap then fails to start its command once the first srt has removed it ("Can't find source
+ * path"). Once each path is there, no srt makes or removes anything, and each binds the real path read-only, as strong
+ * a deny as the mount point was. A failure throws with the exit alone (commandFailed).
+ */
+export async function protectTrees(trees, run) {
+  const r = await run([process.execPath, "-e", PROTECT_TREES, ...trees]);
+  if (r.code !== 0) throw commandFailed("the sandboxes' protected paths could not be made", r, { exitCode: r.code ?? r.signal ?? null });
 }
 
 /**
@@ -694,11 +769,12 @@ export const srtConfined = (harness, env = process.env) => harness === "claude" 
  * Where a restore's sandboxed git starts: srt applies its own write denies (.mcp.json, .vscode/, .claude/agents/, ...)
  * relative to its process's directory (on macOS at any depth below it), so never the clone, a directory inside it or
  * one above it: the stage's TMPDIR (the agent's own temp directory on a runner), else the system's. Undefined when
- * neither qualifies; one this process cannot read (the agent's home on a runner is 700) does not. Never throws.
+ * neither qualifies; one this process cannot read (the agent's home on a runner is 700) does not. `clone` may be a list
+ * of trees, none of which the directory may be in, be or hold. Never throws.
  */
 export function restoreCwd(clone, env = process.env) {
-  const c = resolve(clone);
-  const near = (d) => d === c || d.startsWith(`${c}/`) || c.startsWith(`${d.replace(/\/+$/, "")}/`);
+  const cs = [clone].flat().map((c) => resolve(c));
+  const near = (d) => cs.some((c) => d === c || d.startsWith(`${c}/`) || c.startsWith(`${d.replace(/\/+$/, "")}/`));
   const isDir = (d) => {
     try {
       return statSync(d).isDirectory();

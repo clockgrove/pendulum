@@ -92,3 +92,13 @@ test("#1130: a scratch run of a commit that routes files through Git LFS has the
   const fetched = await scratchRun(work, { sha: git("rev-parse", "HEAD"), commands: ["true"], env, timeoutMs: 60_000 });
   assert.deepEqual([left.green, fetched.media], [true, ["assets/a.png"]]);
 });
+
+test("#1133: a base run whose sandbox did not start is not kept, so the stage's next red runs it again; another skip is kept", async () => {
+  const memo = new Map();
+  const ran = [];
+  const of = (made) => baseRunsOf({ sha: A, commands: ["npm test"], memo, run: async (commands) => (ran.push(commands), made) });
+  await of({ skipped: "the sandbox did not start `npm test`", sandboxStart: ["npm test"] });
+  await of({ skipped: "the install failed" });
+  await of({ skipped: "the install failed" });
+  assert.equal(ran.length, 2);
+});

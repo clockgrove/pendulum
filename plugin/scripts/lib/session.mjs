@@ -9,7 +9,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { backend, spendInProgress, stageRoute } from "./backend.mjs";
-import { runValidation, scratchRun } from "./checkout.mjs";
+import { runValidation, sandboxStartStuck, scratchRun } from "./checkout.mjs";
 import { withFailureLines } from "./failure-lines.mjs";
 import { planExitAsked } from "./ledger.mjs";
 import { EXIT_ASK_MIN_MS, SESSION_TOTALS_FILE, copilotCreditUsd, decisionSpend, finalText, reservedSpend, openPasses, passesRunning, runHarness, seedSessionTotal, setStageBilling, stagePasses, stageSpendNow, stageSpendSoFar, UsageLimitReached } from "./harness.mjs";
@@ -2413,7 +2413,8 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   };
   for (;;) {
     passes += 1;
-    const v = await validate();
+    // A pass whose only failures are sandboxes that did not start ends stuck (#1133): no red of the work's.
+    const v = sandboxStartStuck(await validate());
     if (v.aborted || signal?.aborted) return { green: false, aborted: true, passes: passes - 1, lastOutput: "", usage };
     // Each check's result on the head, as the checks name it (cross-os.mjs legsLine), once per pass that read them.
     if (lastRead && checks?.resultLine && onPhase) await onPhase(checks.resultLine(lastRead.sha, lastRead.runs), { step: "ci", sha: lastRead.sha, [checks.flag || "crossOs"]: true, result: checks.resultLine(lastRead.sha, lastRead.runs) });
@@ -2618,7 +2619,8 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
  * outcome recorded on `leg` (`record`): {} when it passed, when its red is not its own (the commands that failed fail
  * the same in a scratch clone of the head without it), or when the head's Git LFS media could not be laid (the record
  * says why); {red} (runValidation's shape, `handover: true`) for a red of its own; {problem} when the scratch clone
- * could not be made ready otherwise (no command ran). `timeoutMs` bounds both runs.
+ * could not be made ready otherwise or a sandbox did not start a command (#1133), with or without the hand-over: the
+ * stage then ends stuck on Pendulum's cause, and the hand-over is never posted unvalidated for it. `timeoutMs` bounds both runs.
  */
 export async function validateHandover(checkout, commands, h, leg, { env, timeoutMs, keepDir = null, install = null, tools = [], media = null, label = "hand-over validation" }) {
   const started = Date.now();

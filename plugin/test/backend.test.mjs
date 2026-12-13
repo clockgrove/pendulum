@@ -588,6 +588,66 @@ test("the pre-start clear for Codex or Copilot outside srt leaves .vscode/ to th
   rmSync(root, { recursive: true, force: true });
 });
 
+test("a sandboxed command's start is marked on Linux only: on macOS its failure stays its own red (#1133)", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const dir = mkdtempSync(join(tmpdir(), "start-mark-"));
+  const env = { PENDULUM_LOCAL_SRT: join(dir, "srt.json") };
+  assert.equal(BACKENDS.local.sandbox.startMark(env, "darwin"), null);
+  const mark = BACKENDS.local.sandbox.startMark(env, "linux");
+  assert.equal(mark.started(), false, "Linux: a mark no sandbox wrote to");
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("before commands start side by side, every absent path their sandboxes write-protect in the tree is made, and none there is changed (#1133)", async () => {
+  const { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { execFileSync } = await import("node:child_process");
+  const { runValidation } = await import("../scripts/lib/checkout.mjs");
+  const { SRT_PROTECTED, gitGuards, harnessConfigPaths } = await import("../scripts/lib/local.mjs");
+  const root = mkdtempSync(join(tmpdir(), "protect-"));
+  const tree = join(root, "tree");
+  execFileSync("git", ["init", "-q", tree]);
+  rmSync(join(tree, ".git", "hooks"), { recursive: true, force: true });
+  writeFileSync(join(tree, ".bashrc"), "keep\n");
+  // srt that runs its command as it is: what each sandbox would bind is then on the host to look at.
+  mkdirSync(join(root, "bin"));
+  writeFileSync(join(root, "bin", "srt"), '#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done; shift; exec "$@"\n', { mode: 0o755 });
+  const env = { PATH: `${join(root, "bin")}:${process.env.PATH}`, HOME: process.env.HOME, TMPDIR: root, PENDULUM_LOCAL_SRT: join(root, "srt.json"), PENDULUM_LOCAL_SRT_GIT: join(root, "srt-git.json") };
+  const v = await runValidation(tree, ["true", "true"], { env, timeoutMs: 60_000, quiet: true });
+  assert.equal(v.green, true);
+  const absent = [...gitGuards(tree), ...harnessConfigPaths(tree), ...[...SRT_PROTECTED.dirs, ...SRT_PROTECTED.files].map((p) => join(tree, p))].filter((p) => !existsSync(p));
+  assert.deepEqual(absent, []);
+  assert.equal(readFileSync(join(tree, ".bashrc"), "utf8"), "keep\n");
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("making the protected paths follows no link a sandboxed command planted in the tree (#1133)", async () => {
+  const { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { execFileSync } = await import("node:child_process");
+  const { exec } = await import("../scripts/lib/proc.mjs");
+  const { protectTrees } = await import("../scripts/lib/local.mjs");
+  const root = mkdtempSync(join(tmpdir(), "planted-"));
+  const tree = join(root, "tree");
+  execFileSync("git", ["init", "-q", tree]);
+  // Another repository's .git/config, which the command's sandbox may not write, behind the tree's exclude; a folder of
+  // another tree behind its .github.
+  writeFileSync(join(root, "config"), "[core]\n");
+  mkdirSync(join(root, "elsewhere"));
+  rmSync(join(tree, ".git", "info", "exclude"), { force: true });
+  symlinkSync(join(root, "config"), join(tree, ".git", "info", "exclude"));
+  symlinkSync(join(root, "elsewhere"), join(tree, ".github"));
+  await protectTrees([tree], (inner) => exec(inner[0], inner.slice(1)));
+  assert.equal(readFileSync(join(root, "config"), "utf8"), "[core]\n");
+  assert.deepEqual(readdirSync(join(root, "elsewhere")), []);
+  assert.equal(readFileSync(join(tree, ".bashrc"), "utf8"), "", "the rest is made all the same");
+  rmSync(root, { recursive: true, force: true });
+});
+
 test("the read-only restore treats only an unborn HEAD as nothing to restore; a sandbox that failed to run throws (#869)", async () => {
   const { mkdtempSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
