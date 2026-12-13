@@ -782,9 +782,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * its merge base with `onto`, one at `from`) that `onto` does not have is put back exactly as the branch has it, where
    * the head the pass left has it otherwise or not at all: no conflict of the default branch's touches it, so the pass
    * had nothing of it to resolve, and it is never a hunk for the decision model. A file the pass renamed past a name the
-   * default branch added (renamedIn, #673) stays where the pass put it. One commit of Pendulum's (`box.author`) on that
-   * head, the checkout put on it. The paths put back, [] for none; nothing is done while a rebase or merge is in
-   * progress, or on a head that does not contain `onto`, which the check stops anyway.
+   * default branch added (renamedIn, #673) stays where the pass put it. A file the branch moved is not one it adds: git
+   * pairs the rename as the rebase does, which carries the default branch's edits of it to the new name. One commit of
+   * Pendulum's (`box.author`) on that head, the checkout put on it. The paths put back, [] for none; nothing is done
+   * while a rebase or merge is in progress, or on a head that does not contain `onto`, which the check stops anyway.
    */
   box.keepAdded = async ({ from, onto }) => {
     const busy = await box.inProgress();
@@ -792,7 +793,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     const head = await take();
     if ((await git(["merge-base", "--is-ancestor", onto, head])).code !== 0) return [];
     const old = await must(["merge-base", from, onto]);
-    const added = (await must(["diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", old, from])).split("\0").filter(Boolean);
+    const added = (await must(["diff", "--name-only", "-M", "--diff-filter=A", "-z", old, from])).split("\0").filter(Boolean);
     const off = [];
     for (const p of added) {
       if (await treeEntry(onto, p)) continue;

@@ -753,3 +753,21 @@ test("#1182: a file the branch adds that main does not have goes out as the bran
   assert.equal(await t.box.push(), true, t.box.error);
   assert.equal(execFileSync("git", ["-C", t.r.origin, "show", "pendulum/1:test/a.test.mjs"], { encoding: "utf8" }), `${added}\n`);
 });
+
+test("#1182 review: main's edit to a file the branch moved survives the send-back, never put back as the branch had it", async () => {
+  const lines = (edit) => `${Array.from({ length: 10 }, (_, i) => (i === 4 && edit ? edit : `line ${i + 1}`)).join("\n")}\n`;
+  const t = await sentBack({
+    base: { "old/lib.txt": lines(), "app.txt": "a\n" },
+    commits: [(cwd, r) => r.run(cwd, "mv", "old/lib.txt", "lib.txt"), { "app.txt": "branch\n" }],
+    main: { "old/lib.txt": lines("main's line 5"), "app.txt": "main\n" },
+  });
+  assert.throws(() => t.go("rebase", "-q", "origin/main"));
+  writeFileSync(join(t.r.work, "app.txt"), "branch and main\n");
+  t.go("add", "app.txt");
+  t.go("-c", "core.editor=true", "rebase", "--continue");
+  assert.equal(readFileSync(join(t.r.work, "lib.txt"), "utf8"), lines("main's line 5"), "the rebase carries main's edit to the new name");
+  t.box.author = { name: "pendulum", email: "f@f" };
+  const { sendBackGuard } = await import("../scripts/worker.mjs");
+  assert.equal(await sendBackGuard({ outbox: t.box, onto: { from: t.from, base: t.onto, files: ["app.txt"] }, defaultBranch: "main", judge: fakeJudge().judge }), "");
+  assert.equal(readFileSync(join(t.r.work, "lib.txt"), "utf8"), lines("main's line 5"));
+});
