@@ -49,6 +49,7 @@ import { openFenceCheck } from "./lib/fence-check.mjs";
 import { openLfsCheck } from "./lib/lfs.mjs";
 import { hunksOf } from "./lib/kept.mjs";
 import { drive } from "./lib/steps.mjs";
+import { moveRecorder } from "./lib/updates.mjs";
 import { beginStage, endLease, endStage, keepLease } from "./lib/act.mjs";
 import { claimOf, partBrief } from "./lib/ledger.mjs";
 import { recordedAnswers } from "./lib/plan-answer.mjs";
@@ -1873,6 +1874,9 @@ async function main() {
   const outbox = await openOutbox({ branch, defaultBranch, checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, seed: access.agent ? join(pendulumTree, ".git") : null, local: backend().name === "local", sandboxed: true, srt, protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [checkout] }, deadlineAt, base: tmp.pendulum, recordDir: usageDir });
   // Before each push, the issue once more: a stopped or restarted Objective pushes nothing (stop.mjs confirmRunning).
   outbox.beforePush = () => beforeExit?.();
+  // Each move of the PR's branch onto the default branch this stage pushes (Pendulum's rebase before the answer pass, a
+  // pass's own rebase, Pendulum's merge as it pushes) goes on its progress comment and is counted (#1127, updates.mjs).
+  outbox.onMoved = moveRecorder({ repo, issue, branch: defaultBranch, progress, prOf: () => pr?.number ?? null, notify: inputs.notify, log }, token);
   const identity = await gitIdentity(app, keeper.getter);
   // Pendulum's own commits (its rebases, its merge of a default branch that changed a workflow file) carry its identity.
   const botWho = commitAuthor(identity);

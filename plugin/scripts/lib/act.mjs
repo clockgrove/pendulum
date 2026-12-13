@@ -8,7 +8,8 @@ import { STATES, prFact, project, readFacts, reconcile, releaseLease, renewLease
 import { applyExit, mergeBlockReason, mergeReadyOne, rebaseBlock, rebaseNotice } from "./session.mjs";
 import { bookLedger } from "./handoff.mjs";
 import { REBASE_LIMIT } from "./logic.mjs";
-import { orderGate, orderWaitReason } from "./overlap.mjs";
+import { orderGate, orderWaitOn, orderWaitReason } from "./overlap.mjs";
+import { branchUpdated, endUpdates } from "./updates.mjs";
 
 /** The actions that start each stage. A send-back is a work stage's (its rebase); an answer pass is the stage its decision names. */
 const STARTS = { work: new Set(["start work", "send back"]), review: new Set(["start review"]) };
@@ -129,7 +130,10 @@ export async function endLease(repo, issue, who, opts, { env = process.env } = {
  *  - "next part": the merged part's branch deleted and its merge recorded as followed, so the next part starts.
  *  - "finish": the Objective's issue closed when its last PR's merge left it open.
  * A merge followed (a next part, a finish, the split's cap) books its claim on the plan ledger first (`decision.books`,
- * handoff.mjs bookLedger): only a merge books, and a booking written twice changes nothing.
+ * handoff.mjs bookLedger): only a merge books, and a booking written twice changes nothing. It also ends the issue's
+ * line on Pendulum's updates of that PR, and each branch update is recorded and counted with the PR's other moves onto
+ * the default branch (a send-back's rebase is recorded by the stage that makes it): from the second with no merge
+ * between, that line says so (updates.mjs). Neither decides anything.
  * Returns `{action, state, how, report, applied, retry}`: the action finally taken and the state it leaves; `how`, the
  * merge call's answer; `applied`, a Block's `{exit, reason}`; `retry`, GitHub failed for now and the next pass tries;
  * `sendBack`, a send-back's `{n, limit}` (which of the rebase_limit window's send-backs it is).
@@ -140,6 +144,8 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
   const { prData = null, notify = "", stage = "dispatch" } = ctx;
   const out = { action: decision.action, state: decision.state, why: decision.why };
   if (decision.followed && decision.books?.length) await bookLedger(repo, issue, decision.followed, decision.books, opts);
+  // A merged PR's merge followed: the issue's line on Pendulum's updates of it, if any, says it merged (updates.mjs).
+  if (decision.followed) await endUpdates(repo, issue, { prNumber: decision.followed, mergedAt: facts.pr?.number === decision.followed ? (facts.pr.mergedAt ?? null) : null }, opts, { log });
   const again = (next, more = {}) => act(repo, issue, next, reconcile(next), ctx, opts).then((r) => ({ ...r, ...more }));
   switch (decision.action) {
     case "merge": {
@@ -165,6 +171,8 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
       try {
         await updatePrBranch(repo, facts.pr.number, opts);
         log(`  #${issue}: PR #${facts.pr.number} was behind its base; branch updated by GitHub`);
+        // Recorded and counted with Pendulum's other moves of the PR; from the second with no merge between, the issue says so.
+        await branchUpdated(repo, issue, { prNumber: facts.pr.number, branch: prData?.base?.ref, on: "behind", from: prData?.head?.sha ?? facts.pr.head ?? null, after: waitedFor(facts, issue) }, opts, { log, notify });
         return { ...out, updated: true };
       } catch (e) {
         if (transientError(e)) {
@@ -180,7 +188,10 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
       if (ctx.deferSendBack) return { ...out, dirty: true };
       const held = await ordered(repo, issue, facts, ctx, "rebase", opts);
       if (held) return { ...out, ...held };
-      if (!ctx.rebase?.already && prData) await prComment(repo, facts.pr.number, rebaseNotice(issue, prData, ctx.rebase?.recent ?? 0, ctx.rebaseLimit), opts);
+      if (!ctx.rebase?.already && prData) {
+        // Its record names what the rebase waited on, which the rebase stage's record of its move carries (updates.mjs moveRecorder).
+        await prComment(repo, facts.pr.number, rebaseNotice(issue, prData, ctx.rebase?.recent ?? 0, ctx.rebaseLimit, waitedFor(facts, issue)), opts);
+      }
       // Which send-back of the rebase_limit window this is, as its notice says (serve's tick line names it).
       return { ...out, sentBack: true, sendBack: { n: (ctx.rebase?.recent ?? 0) + 1, limit: ctx.rebaseLimit ?? REBASE_LIMIT } };
     }
@@ -208,6 +219,13 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
       return out;
   }
 }
+
+/**
+ * The sibling the merge order held Objective `issue`'s PR for until this pass let it go, from Pendulum's own overlap
+ * note in the issue's comments as the pass read them (`facts.read.comments`, before its gate rewrote the note):
+ * `{issue, pr}`, or null. What an update waited on (updates.mjs); it decides nothing.
+ */
+const waitedFor = (facts, issue) => orderWaitOn(facts.read?.comments ?? null, issue);
 
 /**
  * The merge order before a branch update (`kind` "merge": a sibling ahead that conflicts holds it, and where the default
