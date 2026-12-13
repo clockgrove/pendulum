@@ -243,7 +243,7 @@ test("worker: a send-back's conflict pass ended by a cap mid-rebase pushes nothi
   assert.equal(decideExit({ harness: { ok: false, timedOut: true }, pr, commits: 0, unresolved, pushRejected: box.error !== unresolved ? box.error : "" }).reason, "time cap reached");
   // The worker calls the guard for every send-back conflict, caps or not.
   const src = readFileSync(join(import.meta.dirname, "..", "scripts", "worker.mjs"), "utf8");
-  assert.match(src, /\n {2}const keptCheck = rebaseOnto \? openKeptCheck\(\{ inputs, stage: decisionStage \}\) : null;\n {2}const unresolved = await sendBackGuard\(\{ outbox, onto: rebaseOnto, defaultBranch, judge: keptCheck\?\.judge \?\? null, progress, limited: keptCheck\?\.limited \?\? null, issue, regenerate: rebaseRegenerate && \{ \.\.\.rebaseRegenerate, check: regenerateFirst \}, correct \}\);\n {2}let pushed = await outbox\.push\(\);/);
+  assert.match(src, /\n {2}const keptCheck = rebaseOnto \? openKeptCheck\(\{ inputs, stage: decisionStage \}\) : null;\n {2}const unresolved = await sendBackGuard\(\{ outbox, onto: rebaseOnto, defaultBranch, judge: keptCheck\?\.judge \?\? null, progress, limited: keptCheck\?\.limited \?\? null, issue, regenerate: rebaseRegenerate && \{ \.\.\.rebaseRegenerate, check: regenerateFirst \}, correct, rejoin: rerunnable\(\) \? rejoin : null \}\);\n {2}let pushed = await outbox\.push\(\);/);
 });
 
 /**
@@ -648,6 +648,46 @@ test("#452: in local mode a conflict pass the check cannot pass is kept on a bra
   assert.equal(t.r.run(t.r.origin, "rev-parse", `${pushed}^{tree}`), t.r.run(t.r.work, "rev-parse", `${head}^{tree}`));
 });
 
+
+test("#1200: a conflict pass that commits plan work and never rebases gets the rebase started on what it left; resolved, its commit goes out on main; left again, it Blocks and its commit is kept", async () => {
+  const { sendBackGuard } = await import("../scripts/worker.mjs");
+  const sendBack = async (resolve) => {
+    const t = await sentBack({ base: { "app.txt": "base\n" }, commits: [{ "app.txt": "branch\n" }], main: { "app.txt": "main\n" }, outbox: { local: true } });
+    // The worker does a plan item instead of the rebase.
+    t.r.put(t.r.work, "plan.txt", "plan item\n");
+    t.go("commit", "-q", "-m", "plan item");
+    const left = t.r.run(t.r.work, "rev-parse", "HEAD");
+    const runs = [];
+    const rejoin = async (how) => {
+      runs.push(how);
+      if (resolve) {
+        writeFileSync(join(t.r.work, "app.txt"), "branch and main\n");
+        t.go("add", "app.txt");
+        t.go("-c", "core.editor=true", "rebase", "--continue");
+      }
+      return true;
+    };
+    const why = await sendBackGuard({ outbox: t.box, onto: { from: t.from, base: t.onto, files: ["app.txt"] }, defaultBranch: "main", judge: fakeJudge().judge, issue: 1, rejoin });
+    return { t, why, runs, left };
+  };
+  // Resolved: Pendulum started the rebase in the checkout, one pass ran on it, and the branch goes out on main with both
+  // the branch's commit and the plan work.
+  const ok = await sendBack(true);
+  assert.equal(ok.why, "");
+  assert.deepEqual(ok.runs, [{ started: true, merge: false }]);
+  assert.equal(await ok.t.box.push(), true, ok.t.box.error);
+  const pushed = ok.t.r.run(ok.t.r.origin, "rev-parse", "pendulum/1");
+  assert.equal(ok.t.r.run(ok.t.r.origin, "merge-base", "--is-ancestor", ok.t.onto, pushed), "");
+  assert.equal(ok.t.r.run(ok.t.r.origin, "show", `${pushed}:plan.txt`), "plan item");
+  assert.equal(ok.t.r.run(ok.t.r.origin, "show", `${pushed}:app.txt`), "branch and main");
+  // Left mid-rebase again: Blocked, nothing pushed, and the plan work kept on the clone's conflict-pass branch.
+  const stuck = await sendBack(false);
+  assert.ok(stuck.why);
+  assert.equal(stuck.runs.length, 1);
+  assert.equal(await stuck.t.box.push(), false);
+  assert.equal(stuck.t.r.run(stuck.t.r.origin, "rev-parse", "pendulum/1"), stuck.t.from);
+  assert.equal(stuck.t.r.run(stuck.t.r.work, "rev-parse", "pendulum/1-conflict-pass"), stuck.left);
+});
 
 test("outbox: a binary file the conflict left is decided exactly, never by the decision model (#362)", async () => {
   const bin = (t) => Buffer.concat([Buffer.from([0, 1, 2]), Buffer.from(t)]);
