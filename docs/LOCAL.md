@@ -140,10 +140,10 @@ Each stage kills its harness's process group and writes its spend so far.
 A picked Objective whose stage has not begun goes back to Queued.
 A second signal more than a second after the first exits at once.
 Machine sleep or shutdown pauses the same way.
-A `serve` killed outright leaves its stages running; the next `serve` goes on from each one's exit.
-Stage hosts hold `serve`'s output: a pipe on it stays open until its stages end.
+A `serve` killed outright leaves its stages running; the next goes on from their exits, resuming stopped or exitless ones as paused.
+Stage hosts keep a pipe on `serve`'s output open until their stages end.
 
-The next `serve` here resumes paused Objectives first; `pendulum run <issue>` resumes one the same way.
+The next `serve` here resumes paused Objectives first, as does `pendulum run <issue>`.
 Running work restarts with a fresh pass. An interrupted local Codex pass can recover its committed source ([Each Objective's clone](#each-objectives-clone)); validation runs again.
 Other machines and the Action leave a paused Objective alone until the dispatcher Blocks it after `claim_pause_hours` (a day).
 

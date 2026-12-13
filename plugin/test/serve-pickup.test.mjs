@@ -533,6 +533,63 @@ test("a dead loop's stage that ended with no exit record is collected under no l
   assert.deepEqual(loop.leftHere(new Map()), []);
 });
 
+test("two loops on one clone take up a dead loop's delivered stage: its record stays listed until the lease is one loop's, that loop goes on from its exit, and the stage's work runs once (#1156)", async (tc) => {
+  const dir = mkdtempSync(join(tmpdir(), "twoloops-"));
+  tc.after(() => endStagesUnder(dir));
+  const dev = join(dir, "dev");
+  const usageDir = join(dev, ".pendulum", "8", "usage-work-1");
+  mkdirSync(usageDir, { recursive: true });
+  const ran = join(dir, "ran");
+  const script = join(dir, "stage.mjs");
+  writeFileSync(script, `import { appendFileSync, writeFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(ran)}, "ran\\n");\nwriteFileSync(${JSON.stringify(join(usageDir, "result.json"))}, JSON.stringify({ exit: "delivered" }));\n`);
+  // The loop that started it: a process of this machine that is gone.
+  const gone = spawn(process.execPath, ["-e", "setInterval(() => {}, 1 << 30)"]);
+  const loopRec = processRecord(gone.pid);
+  gone.kill("SIGKILL");
+  await once(gone, "exit");
+  const card = { holder: holderId(machineIdentity(), gone.pid), loop: loopRec, issue: 8, stage: "work", pr: null, release: "v9.9.9", started: Date.now(), stageTmp: mkdtempSync(join(dir, "tmp-")), log: join(usageDir, "stage.log") };
+  const host = await launchStage({ script, env: { ...process.env }, usageDir, prefix: "[#8 work]", payload: { card } });
+  await host.gone;
+  // One lease for the Objective: the first loop to ask has it, once its write lands (`landed`); the other is refused,
+  // told who holds it, as withLease reads it back.
+  let holder = null;
+  let land;
+  let ask;
+  const landed = new Promise((r) => (land = r));
+  const asked = new Promise((r) => (ask = r));
+  const worked = [];
+  const loopOf = (first) => {
+    const loop = Object.assign(Object.create(Local.prototype), { dev, children: new Set(), holder: holderId() });
+    loop.withLease = async (issue, action, fn) => {
+      if (first) {
+        ask();
+        await landed;
+      }
+      if (holder) return { exit: "skipped", holder };
+      holder = loop.holder;
+      return fn();
+    };
+    loop.work = (issue, { left }) => (worked.push(loop.holder), loop.stage(issue, "work", "worker.mjs", [], { left }));
+    return loop;
+  };
+  const a = loopOf(true);
+  const b = loopOf(false);
+  const [t] = a.leftHere(new Map());
+  const taking = a.takeUp(t);
+  await asked;
+  // While the first loop's lease is on its way, the second still finds the stage to take up (its serve's tick holds the
+  // Objective, never resuming it afresh), and asks for the lease itself.
+  const [seen, ...more] = b.leftHere(new Map());
+  assert.deepEqual([seen?.issue, seen?.collect, more.length], [8, false, 0]);
+  const second = await b.takeUp(seen);
+  land();
+  const first = await taking;
+  assert.deepEqual([second.exit, first.exit], ["delivered", "skipped"], "the loop that has the lease goes on from its exit; the other leaves it");
+  assert.deepEqual(worked, [b.holder]);
+  assert.equal(readFileSync(ran, "utf8"), "ran\n", "the stage's work ran once");
+  assert.deepEqual([a.leftHere(new Map()), b.leftHere(new Map())], [[], []]);
+});
+
 test("takeUp: a stage this loop cannot take up again (another holder's lease) is stopped, its end collected once as a stopped stage's; its host named it and owned its temp directory before it started (#1125)", async (tc) => {
   const dir = mkdtempSync(join(tmpdir(), "refused-"));
   tc.after(() => endStagesUnder(dir));
