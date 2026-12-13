@@ -389,4 +389,12 @@ test("#1138: a file the hand-over carries as a Git LFS pointer whose object the 
   rmSync(object);
   const theirs = await validateHandover(work, ["true"], handed({ ".github/workflows/x.yml": "name: x\n" }), leg, opts);
   assert.deepEqual([theirs, recorded.length, typeof recorded[0]?.skipped], [{}, 1, "string"]);
+  // What must be laid is the checkout's own `.lfsconfig`'s, never the hand-over's: one that carries `.lfsconfig` and
+  // drops the head's fetchexclude still runs its commands, red with it.
+  writeFileSync(join(work, ".lfsconfig"), "[lfs]\n\tfetchexclude = a.png\n");
+  sh(work, "add", ".lfsconfig");
+  sh(work, "commit", "-q", "-m", "exclude");
+  const red = "test ! -f .github/workflows/x.yml";
+  const dropped = await validateHandover(work, [red], handed({ ".lfsconfig": "[lfs]\n", ".github/workflows/x.yml": "name: x\n" }), leg, opts);
+  assert.deepEqual([dropped.red?.handover, dropped.red?.failed?.plain, recorded.length], [true, red, 1]);
 });
