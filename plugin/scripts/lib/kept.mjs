@@ -198,8 +198,9 @@ export function keptInput({ path, moved = null, renames = [], hunks = [], of = h
  * The judge rebaseLeft asks, or null when there is no decider (decider.mjs openDecider: no gateway key and no
  * `stage`, or `decision_route` off; rebaseLeft then matches commits instead). judge(item) resolves {kept, why} for a
  * path's hunks, all or one (keptInput's fields), `lost` for a `lost` at the floor or more, and `unsure` for a `kept` or
- * `lost` under it: `why` says, when not kept, what the model answered; it never throws. An item with `main` asks MOOT_QUESTION about its one hunk instead and
- * resolves {moot, why}: `moot` only for a `moot` at the floor or more.
+ * `lost` under it or for no answer it could read (`no_answer`): `why` says, when not kept, what the model answered; it
+ * never throws. An item with `main` asks MOOT_QUESTION about its one hunk instead and resolves {moot, why}: `moot` only
+ * for a `moot` at the floor or more.
  */
 export function openKeptCheck({ inputs, env = process.env, stage = null, decider = null, min = null }) {
   // The one decision interface (decider.mjs): the gateway's `triage_model` with a key, else the stage's own harness.
@@ -232,6 +233,9 @@ export function openKeptCheck({ inputs, env = process.env, stage = null, decider
       const lost = sure && a.confidence >= floor;
       return { kept: false, lost, ...(lost ? {} : { unsure: true }), why: `the decision model (${model}) judged it lost${conf ? ` at ${conf}` : ""}${lost ? "" : `, under ${floor}`}` };
     }
+    // #1166: an answer it could not read is no judgement of the change: the worker is asked, as for a verdict under the
+    // floor, before anything Blocks on it.
+    if (a.error === "no_answer") return { kept: false, lost: false, unsure: true, why: `the decision model (${model}) gave no answer it could read (no_answer)` };
     return { kept: false, lost: false, why: `the decision model gave no answer (${a.error || "no_answer"})` };
   };
   // `limited()`: the stage harness's usage limit that stopped its questions (decider.mjs); the send-back then ends as a

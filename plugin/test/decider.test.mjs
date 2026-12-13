@@ -3,14 +3,15 @@
 // against the question's choices. Real code throughout: the harness is a fake CLI on PATH that logs what it was given.
 import "./temp.mjs";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { openDecider, settleDecisionCosts } from "../scripts/lib/decider.mjs";
 import { DECIDE_RETRY, NEVER_SENT, answerCost, gatewayDecider } from "../scripts/lib/adapters/decider-vercel-ai-gateway.mjs";
-import { decisionPrompt, parseAnswer } from "../scripts/lib/adapters/decider-harness.mjs";
-import { DECISION_RUN, DECISION_SH, carveDriftReserve, decisionLaunch, decisionSpend, driftReserve, passMaxUsd, runDecision, stagePasses, stageSpendNow } from "../scripts/lib/harness.mjs";
+import { answerSchema, decisionPrompt, parseAnswer } from "../scripts/lib/adapters/decider-harness.mjs";
+import { DECISION_RUN, DECISION_SCHEMA_FILE, DECISION_SH, carveDriftReserve, decisionLaunch, decisionSpend, driftReserve, passMaxUsd, runDecision, stagePasses, stageSpendNow } from "../scripts/lib/harness.mjs";
 import { cacheSummary } from "../scripts/lib/usage.mjs";
 import { TRIAGE_QUESTION } from "../scripts/lib/triage.mjs";
 import { DRIFT_QUESTION } from "../scripts/lib/drift.mjs";
@@ -26,8 +27,8 @@ const fixture = (name) => readFileSync(join(import.meta.dirname, "fixtures", nam
 const LIMIT_RUN = fixture("claude-2.1.323-usage-limit.jsonl");
 
 /**
- * The fake harness CLI: static code that reads what to do from `fake.json` beside it. It logs its argv, its stdin and
- * a few env names (one line at its start, one at its end), then prints `out` and exits `code`; `variants` ({arg, out,
+ * The fake harness CLI: static code that reads what to do from `fake.json` beside it. It logs its argv, its stdin, the
+ * file `--output-schema` names (Codex's) and a few env names (one line at its start, one at its end), then prints `out` and exits `code`; `variants` ({arg, out,
  * code}) answer instead when an argument holds `arg`. `echo`: first a Copilot user.message line holding the prompt.
  * `rollout`: text written as a Codex rollout of `thread` under $CODEX_HOME/sessions, `__NOW__` replaced by the time.
  */
@@ -38,7 +39,9 @@ const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, "fake.json"), "utf8"
 const prompt = fs.readFileSync(0, "utf8");
 const args = process.argv.slice(2);
 const e = process.env;
-fs.appendFileSync(cfg.log, JSON.stringify({ at: "start", t: Date.now(), args, prompt, cwd: process.cwd(), env: { MDS: e.CLAUDE_CODE_DISABLE_CLAUDE_MDS ?? null, MEMORY: e.CLAUDE_CODE_DISABLE_AUTO_MEMORY ?? null, TOKEN: e.CLAUDE_CODE_OAUTH_TOKEN ?? null, SHELL_SECRETS: e.PENDULUM_SHELL_SECRETS ?? null, ALLOW_ALL: e.COPILOT_ALLOW_ALL ?? null } }) + "\\n");
+const schemaAt = args.indexOf("--output-schema");
+const schema = schemaAt < 0 ? null : fs.readFileSync(path.resolve(args[schemaAt + 1]), "utf8");
+fs.appendFileSync(cfg.log, JSON.stringify({ at: "start", t: Date.now(), args, prompt, schema, cwd: process.cwd(), env: { MDS: e.CLAUDE_CODE_DISABLE_CLAUDE_MDS ?? null, MEMORY: e.CLAUDE_CODE_DISABLE_AUTO_MEMORY ?? null, TOKEN: e.CLAUDE_CODE_OAUTH_TOKEN ?? null, SHELL_SECRETS: e.PENDULUM_SHELL_SECRETS ?? null, ALLOW_ALL: e.COPILOT_ALLOW_ALL ?? null } }) + "\\n");
 const v = (cfg.variants || []).find((x) => args.some((a) => a.includes(x.arg))) || cfg;
 setTimeout(() => {
   if (cfg.rollout && e.CODEX_HOME) {
@@ -68,8 +71,20 @@ function fakeHarness(name, out, { code = 0, sleepMs = 0, echo = false, variants 
   return { bin, calls: () => lines().filter((l) => l.at === "start"), lines };
 }
 
-const claudeSays = (text, usd = 0.012) =>
-  [{ type: "system", subtype: "init", session_id: "11111111-1111-1111-1111-111111111111" }, { type: "result", subtype: "success", is_error: false, num_turns: 1, result: text, session_id: "11111111-1111-1111-1111-111111111111", total_cost_usd: usd, usage: { input_tokens: 900, output_tokens: 20, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } }].map((l) => JSON.stringify(l)).join("\n") + "\n";
+/**
+ * Claude Code's stream for one decision call: its result `text` and, as with --json-schema, `structured` (by default
+ * `text` read as JSON, as the CLI gives both when the model answered through its StructuredOutput tool; null: none).
+ */
+const claudeSays = (text, usd = 0.012, structured = structuredOf(text)) =>
+  [{ type: "system", subtype: "init", session_id: "11111111-1111-1111-1111-111111111111" }, { type: "result", subtype: "success", is_error: false, num_turns: 2, result: text, ...(structured ? { structured_output: structured } : {}), session_id: "11111111-1111-1111-1111-111111111111", total_cost_usd: usd, usage: { input_tokens: 900, output_tokens: 20, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } }].map((l) => JSON.stringify(l)).join("\n") + "\n";
+function structuredOf(text) {
+  try {
+    const v = JSON.parse(text);
+    return v && typeof v === "object" ? v : null;
+  } catch {
+    return null;
+  }
+}
 
 const jsonl = (events) => events.map((l) => JSON.stringify(l)).join("\n") + "\n";
 const codexSays = (text) => jsonl([{ type: "thread.started", thread_id: "01a1d3a0-5c1e-7b20-9f3a-2c4d6e8f0999" }, { type: "item.completed", item: { type: "agent_message", text } }, { type: "turn.completed", usage: { input_tokens: 800, cached_input_tokens: 0, output_tokens: 12 } }]);
@@ -149,6 +164,35 @@ test("#379: an answer that is not one JSON object naming one of the choices, wit
   assert.doesNotMatch(calls()[0].prompt, /Your previous reply to this question could not be read/);
   assert.match(calls()[1].prompt, /Your previous reply to this question could not be read/);
   assert.equal(logged.filter((l) => l.includes('an unreadable answer: "It looks flaky to me."')).length, 2, logged.join(""));
+});
+
+test("#1166: Claude Code and Codex hold a decision's answer to its schema through their own structured output, which is what is read; on a runner Codex's schema file is in the call's home", async () => {
+  // Claude Code: --json-schema with the answer schema; prose before the JSON in its result text does not matter, the
+  // result's structured_output is the answer.
+  const claude = fakeHarness("claude", claudeSays('Hunk removed isHarshad15; it is gone.\n\n{"choice":"kept","confidence":0.85}', 0.012, { choice: "kept", confidence: 0.85 }));
+  assert.deepEqual(await openDecider({ inputs: {}, env: {}, stage: stageOf(claude.bin, "claude").stage }).decide(INPUT, KEPT_QUESTION), { verdict: "kept", confidence: 0.85 });
+  const [c] = claude.calls();
+  assert.deepEqual(JSON.parse(c.args[c.args.indexOf("--json-schema") + 1]), answerSchema(KEPT_QUESTION));
+  // Codex: --output-schema names a file in the call's working directory holding the answer schema.
+  const codex = fakeHarness("codex", codexSays('{"choice":"looping","confidence":0.77}'));
+  assert.deepEqual(await openDecider({ inputs: {}, env: {}, stage: stageOf(codex.bin, "codex", { CODEX_HOME: mkdtempSync(join(tmpdir(), "pendulum-decider-codexhome-")) }).stage }).decide("activity", DRIFT_QUESTION), { verdict: "looping", confidence: 0.77 });
+  assert.deepEqual(JSON.parse(codex.calls()[0].schema), answerSchema(DRIFT_QUESTION));
+  // On a runner the schema rides in PENDULUM_DECISION_SCHEMA, which DECISION_SH writes into the call's home and unsets.
+  const agent = { user: "pendulum-agent", home: "/home/pendulum-agent", tmp: "/home/pendulum-agent/tmp", allow: new Set() };
+  setAgent(agent);
+  let run;
+  try {
+    run = decisionLaunch({ harness: "codex", prompt: "q", env: { PATH: "/usr/bin:/bin", CODEX_API_KEY: "sk-dummy-key" }, agent, schema: answerSchema(DRIFT_QUESTION) });
+  } finally {
+    setAgent(null);
+  }
+  const text = JSON.stringify(answerSchema(DRIFT_QUESTION));
+  assert.equal(run.env.PENDULUM_DECISION_SCHEMA, text);
+  assert.equal(run.args[run.args.indexOf("--output-schema") + 1], DECISION_SCHEMA_FILE);
+  const [home, file, left] = execFileSync("/bin/sh", ["-c", DECISION_SH, "pendulum-decision", "/bin/sh", "-c", `pwd; cat ${DECISION_SCHEMA_FILE}; echo; echo "\${PENDULUM_DECISION_SCHEMA-unset}"`], { env: { HOME: process.env.HOME, PATH: "/usr/bin:/bin", PENDULUM_DECISION_SCHEMA: text }, encoding: "utf8" }).trimEnd().split("\n");
+  rmSync(home, { recursive: true, force: true });
+  assert.equal(file, text);
+  assert.equal(left, "unset");
 });
 
 test("#878: an unreadable answer is logged redacted before it is cut, and no `##[` in a log line can reach the runner as a command", async () => {

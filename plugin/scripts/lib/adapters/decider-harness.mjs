@@ -1,9 +1,11 @@
 // The stage's own harness behind the decider contract (decider.mjs): with no gateway key, a typed question goes to the
 // harness the stage runs, on the login it runs on (a subscription, or the key it already has), as one short, read-only,
-// non-interactive call (harness.mjs runDecision: no tool, no file write, no session, a turn, dollar and time cap). The
-// question and its choices go in the prompt with a strict JSON Schema; the material to judge goes inside a fence whose
-// marker it cannot know. Only an answer that is exactly one JSON object naming one of the question's choices, with a
-// confidence from 0 to 1, is a verdict: anything else is no answer.
+// non-interactive call (harness.mjs runDecision: no tool but its structured output, no file write, no session, a turn,
+// dollar and time cap). The question and its choices go in the prompt with a strict JSON Schema; the material to judge
+// goes inside a fence whose marker it cannot know. The same schema goes to the CLI's own structured output where it has one (Claude Code's
+// --json-schema, Codex's --output-schema: harness.mjs decisionCommand), and the answer is read from that output alone;
+// Copilot has none, and its answer is its text. Only an answer that is exactly one JSON object naming one of the
+// question's choices, with a confidence from 0 to 1, is a verdict: anything else is no answer.
 import { randomBytes } from "node:crypto";
 import { DECIDER_ERRORS, errorOf } from "./decider.mjs";
 import { refusalCause } from "../usage.mjs";
@@ -62,6 +64,11 @@ export function parseAnswer(text, question) {
   } catch {
     return no("no_answer");
   }
+  return answerOf(v, question);
+}
+
+/** A parsed answer `v` (a harness's structured output, or parseAnswer's object) as {verdict, confidence} when it matches answerSchema, else no answer. */
+export function answerOf(v, question) {
   if (!v || typeof v !== "object" || Array.isArray(v)) return no("no_answer");
   if (Object.keys(v).some((k) => k !== "choice" && k !== "confidence")) return no("no_answer");
   if (!question.choices.some((c) => c.value === v.choice)) return no("no_answer");
@@ -133,7 +140,7 @@ export function harnessDecider({ harness, model = null, env = process.env, recor
     let rec;
     try {
       const h = await import("../harness.mjs");
-      rec = await h.runDecision({ harness, model, prompt: decisionPrompt(input, question, undefined, { again }), env: typeof env === "function" ? env() : env, effort, signal, reserve });
+      rec = await h.runDecision({ harness, model, prompt: decisionPrompt(input, question, undefined, { again }), env: typeof env === "function" ? env() : env, effort, signal, reserve, schema: answerSchema(question) });
       if (rec?.effortRefused) effort = null;
       if (rec?.earlier) keep(h, rec.earlier);
       if (rec && !rec.noRun) keep(h, rec);
@@ -144,7 +151,8 @@ export function harnessDecider({ harness, model = null, env = process.env, recor
     if (error === "rate_limited") limit ??= rec.refusal;
     if (error === "auth" || error === "rate_limited") quiet = error;
     if (error) return no(DECIDER_ERRORS.includes(error) ? error : "vendor");
-    const a = parseAnswer(rec.answer, question);
+    // A harness asked for structured output is read from it alone (runDecision `structured`); the text is only for the log.
+    const a = "structured" in rec ? answerOf(rec.structured, question) : parseAnswer(rec.answer, question);
     // What came back, so an unreadable answer can be told apart from an empty one in the log (#878): redacted before it is
     // cut, so a cut never leaves part of a held secret.
     if (a.error === "no_answer") log(`decision call (${harness}${model ? ` ${model}` : ""}): an unreadable answer: ${JSON.stringify(redactSecrets(String(rec.answer ?? "")).slice(0, 400))}`);
