@@ -9,7 +9,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { backend, spendInProgress, stageRoute } from "./backend.mjs";
-import { runValidation, sandboxStartStuck, scratchRun } from "./checkout.mjs";
+import { runValidation, sandboxStartStuck, scratchRun, withHandover } from "./checkout.mjs";
 import { withFailureLines } from "./failure-lines.mjs";
 import { planExitAsked } from "./ledger.mjs";
 import { EXIT_ASK_MIN_MS, SESSION_TOTALS_FILE, copilotCreditUsd, decisionSpend, finalText, reservedSpend, openPasses, passesRunning, runHarness, seedSessionTotal, setStageBilling, stagePasses, stageSpendNow, stageSpendSoFar, UsageLimitReached } from "./harness.mjs";
@@ -2620,7 +2620,8 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
  * its Git LFS copy), its
  * outcome recorded on `leg` (`record`): {} when it passed, when its red is not its own (the commands that failed fail
  * the same in a scratch clone of the head without it), or when the head's Git LFS media could not be laid (the record
- * says why); {red} (runValidation's shape, `handover: true`) for a red of its own; {problem} when the scratch clone
+ * says why); {red} (runValidation's shape, `handover: true`) for a red of its own, a file it carries whose Git LFS
+ * object the checkout's store lacks included (handoverMediaRed, #1138: never a skip); {problem} when the scratch clone
  * could not be made ready otherwise or a sandbox did not start a command (#1133), with or without the hand-over: the
  * stage then ends stuck on Pendulum's cause, and the hand-over is never posted unvalidated for it. `timeoutMs` bounds both runs.
  */
@@ -2628,6 +2629,10 @@ export async function validateHandover(checkout, commands, h, leg, { env, timeou
   const started = Date.now();
   const r = await scratchRun(checkout, { commands, handover: h, install, tools, media, env, timeoutMs, keepDir: keepDir ? join(keepDir, "with-handover") : null, quiet: false });
   if (r.media) {
+    // The media a file the hand-over itself carries lacks is its own red (#1138): never a skip it could opt out with.
+    const carried = new Set(h.files);
+    const own = r.media.filter((p) => carried.has(p));
+    if (own.length) return { red: handoverMediaRed(own, r.base) };
     leg.record(h.text, { skipped: r.skipped }, h.patch);
     return {};
   }
@@ -2647,6 +2652,17 @@ export async function validateHandover(checkout, commands, h, leg, { env, timeou
     return {};
   }
   return { red: { green: false, results: r.results, failed: failures[0], failures, head: r.base, handover: true } };
+}
+
+/**
+ * validateHandover's red when files the hand-over carries (`paths`) are Git LFS pointers whose object the checkout's
+ * store lacks (#1138): no command ran with it applied, so it is red on the checkout's head `head`, each file named
+ * (`media`). Its one failure has runValidation's shape, with Pendulum's own exit 1, as the regeneration check's has.
+ */
+function handoverMediaRed(paths, head) {
+  const output = `Pendulum: the hand-over carries ${paths.join(", ")} as Git LFS pointer(s) to objects the checkout's Git LFS store lacks, so no validation command could run with it applied. A hand-over carries no Git LFS object: point only to an object the branch already has, or leave the file out for a person to add.`;
+  const failed = { command: withHandover("its Git LFS media"), plain: null, ok: false, code: 1, timedOut: false, output, full: output };
+  return { green: false, results: [failed], failed, failures: [failed], head, handover: true, media: paths };
 }
 
 /** HANDOVER_RED when the whole change is the hand-over (no commit, no PR): it is fixed there alone. */

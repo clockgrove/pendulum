@@ -454,7 +454,7 @@ const SCRATCH_WHO = ["GIT_AUTHOR_NAME=Pendulum", "GIT_AUTHOR_EMAIL=pendulum@user
  * but the removal, which ends when rm does. Resolves runValidation's result with `base` (`sha`) and `head` (the commit
  * the commands ran on); or {skipped} with why none ran: no clone, a hand-over git refused, an install that failed, or
  * Git LFS media that could not be laid (`media`: the paths whose object the checkout's store lacks, if that is why; the
- * tree would hold pointers where the checkout holds the media), or a sandbox that did not start a command (`sandboxStart`:
+ * tree would hold pointers where the checkout holds the media; `base`: `sha`), or a sandbox that did not start a command (`sandboxStart`:
  * runValidation's, #1133), which says nothing of the commit.
  */
 export async function scratchRun(checkout, { sha = null, commands, handover = null, install = null, tools = [], media = null, env = process.env, timeoutMs, keepDir = null, quiet = true } = {}) {
@@ -491,8 +491,8 @@ export async function scratchRun(checkout, { sha = null, commands, handover = nu
       head = laid.commit;
     }
     const routed = (await inTree(lfsRoutedGrep(sha))).code === 0;
-    const laidMedia = routed ? await scratchMedia(inTree, (inner, o) => run(sandbox.command, inner, o), { head, gitDir, into: join(tree, ".git"), media }) : {};
-    if (laidMedia.problem) return { skipped: laidMedia.problem, media: laidMedia.lacking ?? [] };
+    const laidMedia = routed ? await scratchMedia(inTree, (inner, o) => run(sandbox.command, inner, o), { sha, head, gitDir, into: join(tree, ".git"), media }) : {};
+    if (laidMedia.problem) return { skipped: laidMedia.problem, media: laidMedia.lacking ?? [], base: sha };
     const out = await inTree(["checkout", "-q", "--detach", head], { vars: ["GIT_LFS_SKIP_SMUDGE=1"] });
     if (out.code !== 0) return { skipped: `no checkout of ${head.slice(0, 7)} in the scratch clone (git: ${said(out)})` };
     if (laidMedia.files) {
@@ -529,11 +529,12 @@ const HEX = new Set("0123456789abcdef");
  * stage's copy (openScratchMedia `ensure`), which the clone's store then links to: each a regular file there,
  * never a link, copied (never linked: git-lfs itself would hard-link an alternate's object, and a write to the scratch
  * tree's copy would then change the checkout's), and kept only when its SHA-256 is its name. The store is only read.
- * Only the files the commit's `.lfsconfig` fetches (lfs.mjs includedOids) need theirs: another whose object the store
- * lacks stays a pointer, as in the checkout. {files: how many, pointers: how many stay pointers}, or {problem} naming
- * the fetched files whose object the store lacks (or holds damaged: `lacking`, their paths), or what git-lfs said.
+ * Only the files the `.lfsconfig` of `sha` (the checkout's commit, without the hand-over) fetches (lfs.mjs includedOids)
+ * need theirs: another whose object the store lacks stays a pointer, as in the checkout. {files: how many, pointers: how
+ * many stay pointers}, or {problem} naming the fetched files whose object the store lacks (or holds damaged: `lacking`,
+ * their paths), or what git-lfs said.
  */
-async function scratchMedia(inTree, run, { head, gitDir, into, media = null }) {
+async function scratchMedia(inTree, run, { sha, head, gitDir, into, media = null }) {
   const said = (r) => `${r.stderr || ""}\n${r.stdout || ""}`.trim().split("\n").filter(Boolean).at(-1)?.slice(0, 160) || `exited ${r.code}`;
   // git-lfs reads a repository's alternates, not those of its alternates (as outbox.mjs sharedGit says): the ones the
   // checkout itself borrows are named in the scratch clone's too.
@@ -548,10 +549,11 @@ async function scratchMedia(inTree, run, { head, gitDir, into, media = null }) {
   if (files.some((f) => f.oid.length !== 64 || [...f.oid].some((c) => !HEX.has(c)))) return { problem: `git lfs listed what is no object id for ${head.slice(0, 7)}` };
   const oids = [...new Set(files.map((f) => f.oid))];
   if (!oids.length) return { files: 0 };
-  // Only what the commit's own `.lfsconfig` fetches must be here (lfs.mjs includedOids, as the checkout got it: outbox.mjs
-  // pointersOf); a file it leaves out stays a pointer, as in the checkout, unless the checkout's store holds it anyway
-  // (fetched on request). Every object present is taken, so git-lfs never reaches the checkout's store itself.
-  const included = await includedOids((args) => inTree(args), head);
+  // Only what the checkout's own `.lfsconfig` (at `sha`, never a hand-over's: #1138) fetches must be here (lfs.mjs
+  // includedOids, as the checkout got it: outbox.mjs pointersOf); a file it leaves out stays a pointer, as in the checkout,
+  // unless the checkout's store holds it anyway (fetched on request). Every object present is taken, so git-lfs never
+  // reaches the checkout's store itself.
+  const included = await includedOids((args) => inTree(args), head, sha);
   const needed = (lacking) => files.filter((f) => lacking.has(f.oid) && (!included || included.has(f.oid)));
   if (media) {
     // The stage's one verified copy (openScratchMedia), read-only to the sandbox: each object in the scratch clone's
