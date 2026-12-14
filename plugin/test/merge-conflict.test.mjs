@@ -1,5 +1,6 @@
 import "./temp.mjs";
-import { reconcile } from "../scripts/lib/reconcile.mjs";
+import { exitsBody, reconcile } from "../scripts/lib/reconcile.mjs";
+import { readRecoveryEpoch } from "../scripts/lib/stop.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
@@ -298,7 +299,7 @@ test("#331: another unresolved thread a ruleset or branch protection requires re
   });
 });
 
-test("#331: code scanning's review rounds at the merge are bounded per re-entry, counted in Pendulum's record; past the bound it Blocks naming each open alert", async () => {
+test("#331 #1190: code scanning's review rounds at the merge are bounded per re-entry, counted in Pendulum's record; past the bound a Question names each open alert", async () => {
   await asSelf(async () => {
     const one = await threadPass([alert("A1", 239)], null, { rounds: rounds(1) });
     assert.equal(one.value, "answer-threads");
@@ -306,9 +307,7 @@ test("#331: code scanning's review rounds at the merge are bounded per re-entry,
     assert.equal(answerRoundsOf([upserted("answer-rounds", record)], { issue: 2, prNumber: 12 }).rounds.length, 2, "the round taken is recorded");
     const report = {};
     const past = await threadPass([alert("A3", 260), alert("A4", 12)], null, { rounds: rounds(ANSWER_ROUNDS) }, { report });
-    assert.deepEqual([past.value, past.names.includes("rounds-record"), past.names.includes("label")], ["threads", false, false]);
-    assert.equal(mergeBlockReason("threads", report), "code scanning still has 2 open alert(s) on PR #12 after 2 answer rounds: packages/application/src/wake-triage-cases.ts:260; packages/application/src/wake-triage-cases.ts:12. Fix them on the branch or resolve them on the PR, then add `pendulum:draft` if it is missing, then remove it to resume");
-    assert.equal(mergeBlockCause("threads", report), "work");
+    assert.deepEqual([past.value, past.names.includes("rounds-record"), past.names.includes("label")], ["ask", false, false]);
     // The rounds unread or unrecorded: no round, no Block, next tick.
     assert.equal((await threadPass([alert("A1", 239)], null, { rounds: refusal(502) })).value, "pending");
     assert.equal((await threadPass([alert("A1", 239)], null, { "rounds-record": refusal(502) })).value, "pending");
@@ -319,7 +318,7 @@ test("#331: code scanning's review rounds at the merge are bounded per re-entry,
   });
 });
 
-test("#595 #885: a named reviewer's or an unlisted App's open thread goes to the answer pass within the rounds, under a rule or none; past them it Blocks naming it", async () => {
+test("#595 #885 #1190: a named reviewer's or an unlisted App's open thread goes to the answer pass within the rounds, under a rule or none; past them a Question names it", async () => {
   await asSelf(async () => {
     const greptile = { id: "PRRT_late", isResolved: false, path: "src/a.ts", line: 3, originalLine: 3, comments: { nodes: [reply("P2: missing check", { __typename: "Bot", login: "greptile-apps" })] } };
     const named = { thirdParty: ["greptile-apps[bot]"] };
@@ -333,8 +332,7 @@ test("#595 #885: a named reviewer's or an unlisted App's open thread goes to the
     thread.comments.nodes.push(reply("<!-- pendulum:2:reply:7041 -->\nNot a defect: flush() runs on close."));
     assert.deepEqual(((await threadPass([thread], "a ruleset")).names.includes("resolve")), false);
     const report = {};
-    assert.equal((await threadPass([thread], "a ruleset", { rounds: rounds(ANSWER_ROUNDS) }, { report })).value, "threads");
-    assert.equal(mergeBlockReason("threads", report), "1 review thread(s) still open on PR #12 after 2 answer rounds: chatgpt-codex-connector[bot] on src/store.ts:41. Fix them on the branch, or answer or resolve each on the PR, then add `pendulum:draft` if it is missing, then remove it to resume");
+    assert.equal((await threadPass([thread], "a ruleset", { rounds: rounds(ANSWER_ROUNDS) }, { report })).value, "ask");
     // No rule (#885, clockgrove/assetgrove#863: the Codex connector's P1 merged unanswered): the same answer round.
     assert.equal((await threadPass([thread], null)).value, "answer-threads");
   });
@@ -444,12 +442,49 @@ test("#331 #1190: under the safety-only review policy an App's thread opened whi
     const first = await app(0);
     assert.equal(first.value, "answer-threads");
     assert.deepEqual(first.asked.filter((s) => s.write && !["rounds-record", "unlabel", "label"].includes(s.write)), [], "nothing listed, filed or resolved");
-    assert.equal((await app(1)).value, "threads");
+    assert.equal((await app(1)).value, "ask");
     // Code scanning's alert: one late answer round under safety-only (two under all), then it holds the merge.
     const scan = (n, policy = "safety-only") => stepsOf(conversationSteps({ ...ctx, policy }, {}), inOrder({ threads: (s) => threadsOf([alert("A1", 239)], { issue: 2, thirdParty: s.thirdParty, unlisted: true }), rounds: rounds(n), "rounds-record": null, unlabel: null, label: null }, stepName));
     assert.equal((await scan(0)).value, "answer-threads");
-    assert.equal((await scan(1)).value, "threads");
+    assert.equal((await scan(1)).value, "ask");
     assert.equal((await scan(1, "all")).value, "answer-threads");
+  });
+});
+
+test("#1190: a thread opened while the PR waits to merge, still open past its late answer rounds, holds the merge with a Question on the PR, not a Block; only a person's answer and ready mark take it on", async () => {
+  await asSelf(async () => {
+    const thread = codexThread("PRRT_late", 9);
+    const report = {};
+    const past = await stepsOf(conversationSteps({ issue: 2, prNumber: 12, base: "main", policy: "safety-only" }, report), inOrder({ threads: (s) => threadsOf([thread], { issue: 2, thirdParty: s.thirdParty, unlisted: true }), rule: "a ruleset", rounds: rounds(1), "rounds-record": null, unlabel: null, label: null }, stepName));
+    assert.equal(past.value, "ask");
+    assert.deepEqual(past.asked.filter((s) => s.write), [], "no round taken, no label put back");
+    assert.equal(mergeBlockReason("ask", report), null, "no Block");
+    // Every route reads that answer as a Question on the PR (act.mjs "ask"), and the local follow ends on it.
+    const pass = passOf("ask", report);
+    assert.deepEqual([pass.action, pass.state, pass.applied.exit], ["ask", "Question", "question"]);
+    const follow = await followOf({ merge: (s) => (Object.assign(s.report, report), "ask") });
+    assert.deepEqual([follow.value, follow.names.slice(-2)], [false, ["merge", "flush"]]);
+    // Its record drafts the PR: no pass merges, reviews or asks again (an App commenting on every push included) until a
+    // person marks the PR ready, which is the answer pass; a later Question or Block is the person's to take on.
+    const base = { now: Date.now(), issue: { number: 2, open: true, objective: true, draft: false, restart: false }, lease: null, pr: { number: 12, state: "open", draft: true, head: HEAD, base: "clean", mergeableState: "clean", review: false }, holder: "box", go: null, answered: null, merge: null, rebase: null, queue: true, wait: null, lost: null, resume: false, autoMerge: true, maxParts: 5, pauseMs: 1 };
+    const exits = [{ kind: "delivered", stage: "review", pr: 12, at: later(-60) }, { kind: "question", stage: "dispatch", pr: 12, form: "pr", at: later(-30) }];
+    const drafted = reconcile({ ...base, exits });
+    assert.deepEqual([drafted.state, drafted.action], ["Question", "nothing"]);
+    const ready = reconcile({ ...base, exits, pr: { ...base.pr, draft: false } });
+    assert.deepEqual([ready.action, ready.stage, ready.answers], ["answer pass", "review", true]);
+  });
+});
+
+test("#1190: a Question its PR asks gives the answer rounds back once answered, as a Block and its resume does", async () => {
+  await asSelf(async () => {
+    const rec = rounds(ANSWER_ROUNDS);
+    const record = upserted("answer-rounds", answerRecordBody(2, 12, rec, ANSWER_ROUNDS));
+    const exits = (kind, extra = {}) => own(exitsBody(2, [{ kind: "delivered", stage: "review", pr: 12, at: later(-60) }, { kind, stage: "review", pr: 12, at: new Date(Date.now() - 500).toISOString(), ...extra }]), { id: 901 });
+    const since = (comments) => readRecoveryEpoch(repo, 2, "pendulum:objective", {}, { events: [], blocked: true, asked: true, comments });
+    const left = async (kind, extra) => answerRoundsOf([record], { issue: 2, prNumber: 12, since: await since([exits(kind, extra), record]) }).rounds.length;
+    assert.equal(await left("question", { form: "pr" }), 0, "the Question's answer starts the rounds over");
+    assert.equal(await left("blocked", { cause: "work" }), 0, "as a Block does");
+    assert.equal(await left("delivered"), ANSWER_ROUNDS, "a delivery gives none back");
   });
 });
 
@@ -468,7 +503,7 @@ function passOf(how, report = {}) {
   // The merge call says "behind" only where no merge queue updates the branch.
   if (how === "behind") facts.queue = false;
   const d = reconcile(facts);
-  return { action: d.action, state: d.state, why: d.why, how, report, ...(d.action === "block" ? { applied: { exit: "blocked", reason: facts.merge.reason, cause: d.cause } } : {}), ...(d.action === "send back" ? { sentBack: true } : {}), ...(d.action === "update branch" ? { updated: true } : {}) };
+  return { action: d.action, state: d.state, why: d.why, how, report, ...(d.action === "block" ? { applied: { exit: "blocked", reason: facts.merge.reason, cause: d.cause } } : {}), ...(d.action === "ask" ? { applied: { exit: "question", reason: d.reason } } : {}), ...(d.action === "send back" ? { sentBack: true } : {}), ...(d.action === "update branch" ? { updated: true } : {}) };
 }
 
 async function followOf(answers, { pollMs = 60_000, inputs = {} } = {}) {

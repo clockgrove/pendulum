@@ -5325,7 +5325,8 @@ const ROUNDS_RECORD = (issue) => `<!-- pendulum:${issue}:answer-rounds-record `;
 /**
  * Pendulum's record of the answer rounds on `prNumber`, on the issue (one comment, marker(issue, "answer-rounds"); a
  * record by Pendulum or someone who can push, since two routes can write it), as far as it counts since the Objective's
- * last activation, restart or Block, from the issue's timeline. `rounds` lists the times of each
+ * last activation, restart, Block or Question its PR asks (a person's answer and ready mark give the rounds back, as a
+ * resume after a Block does), from the issue's timeline. `rounds` lists the times of each
  * answer round started; `checks`, each review stage's finding check that left findings without a verdict
  * ({at, ids, error}) or, after one, judged them all ({at, ids: []}), oldest first; the newest may carry `tests`, the
  * named tests that failed on the findings it left open ({id, note, output}, #677), for the next answer pass (lastTests).
@@ -5333,12 +5334,12 @@ const ROUNDS_RECORD = (issue) => `<!-- pendulum:${issue}:answer-rounds-record `;
  */
 export async function readAnswerRounds(repo, { issue, prNumber, objectiveLabel }, opts) {
   const comments = await listComments(repo, issue, opts);
-  const since = await readRecoveryEpoch(repo, issue, objectiveLabel, opts, { states: ["pendulum:restart"], blocked: true, comments });
+  const since = await readRecoveryEpoch(repo, issue, objectiveLabel, opts, { states: ["pendulum:restart"], blocked: true, asked: true, comments });
   return answerRoundsOf(comments, { issue, prNumber, since });
 }
 
 /**
- * readAnswerRounds from the issue's `comments` as read and `since`, the Objective's last activation, restart or Block
+ * readAnswerRounds from the issue's `comments` as read and `since`, the Objective's last activation, restart, Block or PR Question
  * (stop.mjs recoveryEpoch; null for none): only what was recorded after it counts.
  */
 export function answerRoundsOf(comments, { issue, prNumber, since = null }) {
@@ -5564,7 +5565,8 @@ export function* queuedThreadSteps({ issue, prNumber, node, thirdParty = [] }) {
  * (`resolvedNow` counts them). The answer pass's, on every repository (logic.mjs answerPassThread, #885): code
  * scanning's open comment (unanswered, or answered and not resolved by the finding check), and a named reviewer's or an
  * unlisted one's that no person answered. Then the review label goes back on and this returns "answer-threads", within
- * the answer rounds per re-entry (answerRound); past them it Blocks ("threads") naming each one. Any other unresolved
+ * the answer rounds per re-entry (answerRound); past them it returns "ask", with `report.reason` the Question naming
+ * each one (the caller holds the merge with that Question on the PR: act.mjs). Any other unresolved
  * thread, when the base's rules require every conversation resolved (branch protection, or an active ruleset's
  * pull_request rule): a stranger's, github-actions[bot]'s, or one Pendulum could not resolve, returns "threads" at
  * once, before any answer round, with `report.reason` naming each open one: its author, file and line; it never reaches
@@ -5657,10 +5659,13 @@ export function* conversationSteps(ctx, report) {
       return "pending";
     }
     if (!round.taken) {
+      // Past the late rounds the thread holds the merge with a Question to the maintainer on the PR (#1190), as a finding
+      // the review stage could not settle does: the caller drafts the PR (act.mjs "ask"), and only a person's answer
+      // and ready mark start the next pass, so an App that comments on every push cannot loop it.
       report.reason = back.every(scanning)
-        ? `code scanning still has ${back.length} open alert(s) on PR #${prNumber} after ${round.rounds} answer rounds: ${listed(back.map(placeOf))}. Fix them on the branch or resolve them on the PR, then ${RESUME_OBJECTIVE}`
-        : `${back.length} review thread(s) still open on PR #${prNumber} after ${round.rounds} answer rounds: ${listed(back.map((t) => `${t.author} on ${placeOf(t)}`))}. Fix them on the branch, or answer or resolve each on the PR, then ${RESUME_OBJECTIVE}`;
-      return "threads";
+        ? `question: code scanning still has ${back.length} open alert(s) on PR #${prNumber} after ${round.rounds} answer round(s): ${listed(back.map(placeOf))}. Say in a comment on the PR or the issue how each is to be fixed`
+        : `question: ${back.length} review thread(s) still unsettled on PR #${prNumber} after ${round.rounds} answer round(s): ${listed(back.map((t) => `${t.author} on ${placeOf(t)}`))}. Decide each in a comment on the PR or the issue: fix it, or decline it with a reason`;
+      return "ask";
     }
     yield* relabelSteps();
     log(`#${issue}: ${back.length} review thread(s) open on PR #${prNumber} after its answer pass (${[...new Set(back.map((t) => t.author))].join(", ")}); the review runs again to answer them (round ${round.round} of ${round.bound})`);
@@ -5840,7 +5845,8 @@ export const mergeStepWrites = (s) => ("write" in s && s.write !== "overlap") ||
  * comment check this process can ask (comment-check.mjs openCommentCheck), did not read as asking nothing: the review
  * runs again to apply it),
  * "answer-threads" (a review thread the answer pass takes is open after it, code scanning's, or under a rule that
- * requires resolved conversations a named or unlisted reviewer's: the review runs again to answer it), "threads" (an
+ * requires resolved conversations a named or unlisted reviewer's: the review runs again to answer it), "ask" (such a
+ * thread still open past the answer rounds: `report.reason` the Question the caller asks on the PR, conversationSteps), "threads" (an
  * unresolved review conversation the base's rules require resolved and no answer pass takes, read before the merge or
  * after GitHub refused it: conversationSteps, `thirdParty` the named reviewers; the caller Blocks), "person-threads" (a
  * thread a person who can push started is unresolved, under any rule or none: a wait for that person, `report.reason`

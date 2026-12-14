@@ -3283,9 +3283,13 @@ async function main() {
           // Stopped since the stage's last read: nothing merged, and the stage ends as a stop does.
           if (end.how === "stopped") stoppedAtMerge = stopCause(await getIssue(repo, issue, token).catch(() => null), inputs.objectiveLabel) || "unlabeled";
           if (end.applied) {
+            // A Block, or the merge pass's Question on the PR (act.mjs "ask", #1190): the stage ends on it as applied.
             ended = end.applied;
-            lastApplied = appliedExit({ issue, pr, exit: "blocked", reason: end.applied.reason, cause: end.applied.cause }, end.applied);
-            Object.assign(decision, { exit: "blocked", cause: end.applied.cause, reason: end.applied.reason });
+            const meant = end.how === "ask" ? { exit: "question" } : { exit: "blocked", cause: end.applied.cause };
+            lastApplied = appliedExit({ issue, pr, reason: end.applied.reason, ...meant }, end.applied);
+            Object.assign(decision, { exit: end.applied.exit, reason: end.applied.reason });
+            if (end.applied.exit === "blocked") decision.cause = end.applied.cause;
+            else delete decision.cause;
           } else if (end.action !== "finish" && end.action !== "next part") decision.reason = end.why;
         } catch (e) {
           log(`merge: ${String(e.stderr || e.message).slice(0, 300)}`);
