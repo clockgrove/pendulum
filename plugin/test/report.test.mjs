@@ -884,7 +884,10 @@ test("report (#544): a merged Objective is read from its finish card's summary, 
   assert.ok(lists(period).includes("pendulum-usage-7"), "an Objective with no card is read by its stages");
   // A period that starts inside the card's run cannot use it, and --by account needs each stage's own record.
   assert.ok(lists(await report(w, { since: "2026-11-17T02:26:00Z" })).includes("pendulum-usage-3"));
-  assert.equal(artifactReads(await report(w, { issue: 3, by: "account" })).length, 4);
+  const acct = await report(w, { issue: 3, by: "account" });
+  assert.equal(artifactReads(acct).length, 4);
+  // Its time roll-up is its card's on both paths, as its clock is (#1224).
+  assert.deepEqual([byIssue(acct.json, 3).time, byIssue(card.json, 3).time], [s.time, s.time]);
 
   // A stage with no ledger in the card (a spend line with no ledger line, its record unread by the card): its stages are read.
   const lined = linedWorld();

@@ -1788,7 +1788,7 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
     const localRecs = local?.get(n) ?? new Map();
     // Each review stage's dollars and model, by its run key, for the findings it raised (#546).
     const reviewStages = new Map();
-    const row = { issue: n, title: typeof issue?.title === "string" ? issue.title : null, url: `https://github.com/${repo.full}/issues/${n}`, outcome: issue ? outcomeOf(issue, pulls, { pullsRead: source.pullsRead !== false && !source.pullsUnread?.has(n) }) : null, stages: { work: 0, rebase: 0, review: 0 }, reviewRounds: 0, passes: null, decisionRecords: null, cost: zeroCost(), tokens: zeroTokens(), modelMinutes: null, usdPerModelMinute: null, legacyStages: legacy.get(n) ?? 0, stageTimes: [], time: summary?.time ?? null };
+    const row = { issue: n, title: typeof issue?.title === "string" ? issue.title : null, url: `https://github.com/${repo.full}/issues/${n}`, outcome: issue ? outcomeOf(issue, pulls, { pullsRead: source.pullsRead !== false && !source.pullsUnread?.has(n) }) : null, stages: { work: 0, rebase: 0, review: 0 }, reviewRounds: 0, passes: null, decisionRecords: null, cost: zeroCost(), tokens: zeroTokens(), modelMinutes: null, usdPerModelMinute: null, legacyStages: legacy.get(n) ?? 0, stageTimes: [], time: null };
     const minutes = { priced: 0, passes: 0, usd: zeroCost(), unpriced: 0, all: 0, untimed: 0 };
     let ledgered = 0;
     let unledgered = 0;
@@ -2092,6 +2092,7 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
     // for that card or by an arm's label check). Such a card whose timeline the call budget left unread gives no clock
     // either (`timeline-unread`), nor one GitHub refused: never a short one.
     const card = lastCard(n, ownAll);
+    row.time = card?.time ?? null;
     const renamed = card?.clockWhy === "renamed" || !!read.renamed?.has(n);
     const unchecked = !renamed && !!card?.labelled && card.clockWhy === undefined && !read.timelines?.has(n);
     const started = renamed || unchecked ? null : card ? card.labelled : (read.started?.get(n) ?? null);
