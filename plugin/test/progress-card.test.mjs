@@ -267,6 +267,13 @@ test("#642: the queue row reports uncertainty while fixing and when blocked", ()
   assert.match(queueRow("fixing"), /the PR's own change; one fix/);
 });
 
+test("#1238: Run details name each role's model with its reasoning effort; a role at its harness's own effort names none", () => {
+  const started = at("2026-11-18T04:41:10Z");
+  const ran = { ...RAN, effort: "medium", subagentEffort: "high", reviewerEffort: null };
+  const { details } = render({ stage: "work", issue: 1, started, now: started + 1000, lines: [[started, "install", { step: "setup", end: started + 1000 }]], exit: "delivered", ran });
+  assert.equal(details.split("\n")[1], "- **Models:** worker Opus 5.5 at medium · sub-agents Sonnet 5.5 at high · reviewer Fable 5.2");
+});
+
 const SHORT_STAGE = (exit, step, extra = {}) => {
   const t0 = at("2026-11-17T22:10:00Z");
   const lines = [

@@ -352,8 +352,8 @@ Every Pendulum loop on a machine shares one stage budget; each stage doing work 
 
 Every three minutes `serve` rereads the default branch's workflow and the repository variables.
 These apply to stages started after the read:
-`PENDULUM_MAX_CONCURRENT`, `PENDULUM_LOCAL_MAX_CONCURRENT`, `PENDULUM_MODEL`, `PENDULUM_SUBAGENT_MODEL`, `PENDULUM_REVIEWER_MODEL`, `PENDULUM_EFFORT`, `PENDULUM_REVIEWER_EFFORT`, `PENDULUM_VALIDATION`, `PENDULUM_LOCAL_VALIDATION`, `PENDULUM_RESUME_POLICY`, `PENDULUM_PROMPT_CACHE_TTL`, `PENDULUM_REBASE_LIMIT`, `PENDULUM_GUESS_HOURS`, `PENDULUM_TIME_ZONE`, `PENDULUM_LOCAL_MEDIA_MAX_MB` and `PENDULUM_LOCAL_DOMAINS` (your shell's own hosts still added to it).
-Every other setting, and your shell's variables, wait for a restart; `serve` logs each change.
+`PENDULUM_MAX_CONCURRENT`, `PENDULUM_LOCAL_MAX_CONCURRENT`, `PENDULUM_MODEL`, `PENDULUM_SUBAGENT_MODEL`, `PENDULUM_SUBAGENT_EFFORT`, `PENDULUM_REVIEWER_MODEL`, `PENDULUM_EFFORT`, `PENDULUM_REVIEWER_EFFORT`, `PENDULUM_VALIDATION`, `PENDULUM_LOCAL_VALIDATION`, `PENDULUM_RESUME_POLICY`, `PENDULUM_PROMPT_CACHE_TTL`, `PENDULUM_REBASE_LIMIT`, `PENDULUM_GUESS_HOURS`, `PENDULUM_TIME_ZONE`, `PENDULUM_LOCAL_MEDIA_MAX_MB` and `PENDULUM_LOCAL_DOMAINS` (your shell's own hosts still added to it).
+Other settings, and your shell's variables, wait for a restart; `serve` logs each change.
 
 **Following a new pin.** A `serve` started from a clean checkout of a release tag follows a later pin (`uses: clockgrove/pendulum@<ref>`, a `vX.Y.Z` tag or full commit SHA).
 - It fetches only from `github.com/clockgrove/pendulum`, without your git config, into `~/.cache/pendulum/releases` (the newest three kept).
@@ -403,11 +403,11 @@ The repository's `PENDULUM_*` variables override it, as on the Action (INSTALL.m
 Local mode takes the Action's inputs as `PENDULUM_<INPUT>`, plus the settings below.
 It never takes a secret or a per-run name (`PENDULUM_MODE`, `PENDULUM_ISSUE`, `PENDULUM_PR`, `PENDULUM_VARS`, `PENDULUM_ACCOUNT`) from the workflow.
 `PENDULUM_LOCAL_TOKEN`, `PENDULUM_LOCAL_APP_ID`, `PENDULUM_LOCAL_APP_KEY` and `PENDULUM_LOCAL_AUTO_ACCOUNT` come only from your shell.
-Any other `PENDULUM_*` name is dropped from every stage and logged, and doctor warns.
+Any other `PENDULUM_*` name is dropped from stages and logged, and doctor warns.
 
 **Your shell wins** over the workflow and variables for these, except where noted:
 
-- **`PENDULUM_HARNESS`, `PENDULUM_MODEL`, `PENDULUM_SUBAGENT_MODEL`, `PENDULUM_REVIEWER_MODEL`, `PENDULUM_EFFORT`, `PENDULUM_REVIEWER_EFFORT`:** this machine's defaults.
+- **`PENDULUM_HARNESS`, `PENDULUM_MODEL`, `PENDULUM_SUBAGENT_MODEL`, `PENDULUM_SUBAGENT_EFFORT`, `PENDULUM_REVIEWER_MODEL`, `PENDULUM_EFFORT`, `PENDULUM_REVIEWER_EFFORT`:** this machine's defaults.
   Another harness drops the workflow's models for its own defaults.
   An Objective's harness and model labels override them ([USAGE.md](USAGE.md), Choose the harness and models).
 - **`PENDULUM_RESUME_POLICY`, `PENDULUM_COMPACTION_WINDOW`, `PENDULUM_PROMPT_CACHE_TTL`:** the session settings, as on the Action.

@@ -1896,7 +1896,7 @@ async function main() {
     await finish("blocked", lfs.reason);
     return;
   }
-  await installPlugin(checkout, PLUGIN_ROOT, { harness: inputs.harness, models: { subagent: inputs.subagentModel, reviewer: split ? inputs.workReviewerModel : inputs.reviewerModel }, env: childBase });
+  await installPlugin(checkout, PLUGIN_ROOT, { harness: inputs.harness, models: { subagent: inputs.subagentModel, subagentEffort: inputs.subagentEffort, reviewer: split ? inputs.workReviewerModel : inputs.reviewerModel }, env: childBase });
   // The reviewer's harness's own agents and skills (#1050), its model pinned in them, set up as its calls run.
   if (split) await installPlugin(checkout, PLUGIN_ROOT, { harness: inputs.reviewerHarness, models: { reviewer: inputs.reviewerModel }, env: scrubbedEnv(reviewerStageEnv(childBase, process.env)) });
   // What already listens on loopback is no service of the setup's: Claude Code's commands reach only what it starts.

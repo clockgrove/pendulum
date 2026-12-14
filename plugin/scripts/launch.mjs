@@ -37,7 +37,7 @@ import { installVercelSdk } from "./lib/adapters/vercel-sdk.mjs";
 import { PLUGIN_ROOT, pluginDigest } from "./lib/checkout.mjs";
 import { checksOn, findPr, findProject, getIssue, getPr, getRepo, graphql, listComments, primeWriters, projectStatuses, repoOf, requiredChecks, rest, upsertComment, verifyAuthors } from "./lib/github.mjs";
 import { CLI, CODEX_LOGIN_REFUSED } from "./lib/harness.mjs";
-import { DEFAULTS, RELAYED_SECRET_KEYS, SECRET_INPUTS, input, log, mask, parseArgs, resolveInputs, setOutput, workflowHarness } from "./lib/inputs.mjs";
+import { DEFAULTS, MODEL_SETTINGS, RELAYED_SECRET_KEYS, SECRET_INPUTS, input, log, mask, parseArgs, resolveInputs, setOutput, workflowHarness } from "./lib/inputs.mjs";
 import { clockText, whenText } from "./lib/clock.mjs";
 import { KEEP_LAUNCHES, MAX_FAILED_STARTS, QUOTA_WAIT_MS, START_RETRY_MAX_MS, TRANSIENT_START, settleStale, startBackoffMs, startFailures, startRetryAt, REVIEW_LABEL, SESSION_RESERVE_MS, dispatchLatency, quotaBackoff, pendulumSandboxId, failedSince, isSelf, launchDecision, launchEvent, marker, pickSandbox, pushAuthor, reviewRequestOf, sandboxMarkerLine, sandboxRecord, sandboxTags, setSelf, sessionCapEnv, stageDeadline, stageMinutes, stopwatch, timingLine, vendorBody, vendorLine, withLaunch } from "./lib/logic.mjs";
 import { vendorCard } from "./lib/card-kit.mjs";
@@ -425,8 +425,8 @@ export function stageEnvironment({ inputs, defaults = inputs, env = process.env,
   // choiceGate), so a label changed after this read is seen there. PENDULUM_STAGE_HARNESS: the harness this start prepared
   // the stage for (`inputs`, the labels' choice: its credential below, its CLI in the sandbox); a stage whose labels name
   // another by then Blocks.
-  Object.assign(out, { PENDULUM_HARNESS: defaults.harness, PENDULUM_STAGE_HARNESS: inputs.harness, PENDULUM_MODEL: defaults.model, PENDULUM_SUBAGENT_MODEL: defaults.subagentModel, PENDULUM_REVIEWER_MODEL: defaults.reviewerModel, PENDULUM_REVIEWER_EFFORT: defaults.reviewerEffort, PENDULUM_EFFORT: defaults.effort });
-  for (const k of ["PENDULUM_MODEL", "PENDULUM_SUBAGENT_MODEL", "PENDULUM_REVIEWER_MODEL", "PENDULUM_REVIEWER_EFFORT", "PENDULUM_EFFORT"]) if (!out[k]) delete out[k];
+  Object.assign(out, { PENDULUM_HARNESS: defaults.harness, PENDULUM_STAGE_HARNESS: inputs.harness, PENDULUM_MODEL: defaults.model, PENDULUM_SUBAGENT_MODEL: defaults.subagentModel, PENDULUM_SUBAGENT_EFFORT: defaults.subagentEffort, PENDULUM_REVIEWER_MODEL: defaults.reviewerModel, PENDULUM_REVIEWER_EFFORT: defaults.reviewerEffort, PENDULUM_EFFORT: defaults.effort });
+  for (const k of MODEL_SETTINGS) if (!out[k]) delete out[k];
   for (const k of GITHUB_CONTEXT) if (env[k]) out[k] = env[k];
   // Codex with both keys gets the gateway's only: the one it runs on (harness.mjs credentialEnv).
   const harnessKeys = (HARNESS_SECRETS[inputs.harness] || []).filter((k) => !(k === "codexApiKey" && inputs.codexVercelGatewayKey));

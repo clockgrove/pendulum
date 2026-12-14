@@ -13,7 +13,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { appPermissionsText, mintInstallationToken, noticeAppExtra } from "./lib/app-token.mjs";
-import { PLUGIN_ROOT, installChoice, installCommand } from "./lib/checkout.mjs";
+import { CLAUDE_EFFORTS, PLUGIN_ROOT, installChoice, installCommand } from "./lib/checkout.mjs";
 import { cloneManager, fillManager, layManager } from "./lib/pm-cache.mjs";
 import { CLI, VERCEL_GATEWAY_CODEX_URL, MODEL_SECRET_KEYS, claudeLocalCheck, codexGatewayOf, codexRunner, copilotRunner, copilotSandboxCheck, credentialEnv, harnessCommand, hasApiCredential, scrubbedEnv, subscriptionCredential } from "./lib/harness.mjs";
 import { TOOLCHAIN_RULE, claudeEnvText, localPackageManager, localToolchain, localTools, packageManagerOf, pinnedVersion, prepareCopilotHome, repositoryTools, stageCommands } from "./lib/copilot-runner.mjs";
@@ -196,12 +196,14 @@ export async function reviewerCredentialChecks({ inputs, probe = false, local, e
  * Objective's harness and model labels override for that Objective alone (lib/choice.mjs).
  */
 export function defaultsCheck(inputs) {
+  // #1238: Claude Code takes only its own efforts for an agent; any other is left out, so the sub-agents run at the session's.
+  if (inputs.harness === "claude" && inputs.subagentEffort && !CLAUDE_EFFORTS.includes(inputs.subagentEffort)) return WARN("defaults", `subagent_effort ${JSON.stringify(inputs.subagentEffort)} is not one Claude Code takes, so the sub-agents run at the session's effort`, `set subagent_effort to one of ${CLAUDE_EFFORTS.join(", ")}, or leave it empty`);
   const m = (v) => v || `${inputs.harness}'s own default`;
   // The reviewer's harness (#1050): the repository's reviewer_harness, else Pendulum's default where a subscription login
   // for it reaches the review stage; on another harness than the work's, the reviewer's model is that harness's own default.
   const rh = inputs.reviewerHarness || REVIEWER_HARNESS_DEFAULT;
   const reviewer = rh === inputs.harness ? `reviewer ${m(inputs.reviewerModel)}` : `reviewer on ${rh}${inputs.reviewerHarness ? "" : ` (Pendulum's default; on ${inputs.harness} where no ${rh} subscription login reaches the review)`} with ${rh}'s own default, its fix and answer passes on ${inputs.harness}`;
-  return PASS("defaults", `harness ${inputs.harness}, worker ${m(inputs.model)}, sub-agents ${m(inputs.subagentModel)}, ${reviewer}: the repository's defaults; an Objective overrides any of them for itself with a ${Object.values(CHOICE_PREFIXES).map((p) => `${p}<${p === CHOICE_PREFIXES.harness ? "name" : "id"}>`).join(", ")} label (docs/USAGE.md); one on another harness needs that harness's credential too, and Blocks naming it when it is missing`);
+  return PASS("defaults", `harness ${inputs.harness}, worker ${m(inputs.model)}, sub-agents ${m(inputs.subagentModel)}${inputs.subagentEffort ? ` at ${inputs.subagentEffort}` : ""}, ${reviewer}: the repository's defaults; an Objective overrides any of them for itself with a ${Object.values(CHOICE_PREFIXES).map((p) => `${p}<${p === CHOICE_PREFIXES.harness ? "name" : "id"}>`).join(", ")} label (docs/USAGE.md); one on another harness needs that harness's credential too, and Blocks naming it when it is missing`);
 }
 
 /**

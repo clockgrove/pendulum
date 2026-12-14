@@ -333,9 +333,11 @@ export function stageHarnessOf(body) {
   if (!line) return null;
   try {
     const v = JSON.parse(line[1]);
-    // The line's `models` and `labels` (logic.mjs harnessMarker): the Objective's three models and the labels that chose them.
+    // The line's `models`, `efforts` and `labels` (logic.mjs harnessMarker): the Objective's three models, their reasoning
+    // efforts and the labels that chose them.
     const str = (x) => (typeof x === "string" && x ? x : null);
-    const ran = v?.models && typeof v.models === "object" ? { ran: { worker: str(v.models.worker), subagent: str(v.models.subagent), reviewer: str(v.models.reviewer), labels: Array.isArray(v.labels) ? v.labels.filter((l) => typeof l === "string") : [] } } : {};
+    const e = v?.efforts && typeof v.efforts === "object" ? v.efforts : {};
+    const ran = v?.models && typeof v.models === "object" ? { ran: { worker: str(v.models.worker), subagent: str(v.models.subagent), reviewer: str(v.models.reviewer), effort: str(e.worker), subagentEffort: str(e.subagent), reviewerEffort: str(e.reviewer), labels: Array.isArray(v.labels) ? v.labels.filter((l) => typeof l === "string") : [] } } : {};
     // The local account the stage ran on (accounts.mjs), by name.
     const account = typeof v?.account === "string" && ACCOUNT.test(v.account) ? { account: v.account } : {};
     return HARNESSES.has(v?.harness) ? { harness: v.harness, model: str(v.model), ...ran, ...account } : null;

@@ -17,15 +17,17 @@ import { GATEWAY } from "./adapters/decider.mjs";
 
 /**
  * Per-harness model defaults (Kirk, Nov 3: Opus high worker, Sonnet implementers, Fable reviewer; Opus xhigh when Fable's
- * quota is out). `reviewer_effort` is passed on every reviewer call, since no harness applies its reviewer agent file's
+ * quota is out; Kirk, Dec 14: Codex's worker and sub-agents on gpt-6.3-astra at medium until its quota use is measured). `reviewer_effort` is passed on every reviewer call, since no harness applies its reviewer agent file's
  * effort to a run that only names that file: Codex's is its agent file's (agents/source.json, `high`). The Claude and
  * Copilot agent files declare none, so those reviewers keep their CLI's default (nothing passed) until a measured run
- * says otherwise; an owner sets one with reviewer_effort.
+ * says otherwise; an owner sets one with reviewer_effort. `subagent_effort` is pinned in the implementer's agent file
+ * (checkout.mjs pinEffort): Codex's is its agent file's (`medium`); Claude's and Copilot's declare none, so their
+ * sub-agents keep the CLI's default (Claude's: the session's effort); an owner sets one with subagent_effort.
  */
 export const MODEL_DEFAULTS = {
-  claude: { model: "claude-opus-5-5", subagent_model: "claude-sonnet-5-5", reviewer_model: "claude-fable-5-2", reviewer_fallback: "claude-opus-5-5", reviewer_fallback_effort: "xhigh", effort: "medium" },
-  codex: { model: "gpt-6.1-sol", subagent_model: "gpt-6.1-sol", reviewer_model: "gpt-6.3-astra", reviewer_effort: "high" },
-  copilot: { model: "", subagent_model: "", reviewer_model: "" },
+  claude: { model: "claude-opus-5-5", subagent_model: "claude-sonnet-5-5", subagent_effort: "", reviewer_model: "claude-fable-5-2", reviewer_fallback: "claude-opus-5-5", reviewer_fallback_effort: "xhigh", effort: "medium" },
+  codex: { model: "gpt-6.3-astra", effort: "medium", subagent_model: "gpt-6.3-astra", subagent_effort: "medium", reviewer_model: "gpt-6.3-astra", reviewer_effort: "high" },
+  copilot: { model: "", subagent_model: "", subagent_effort: "", reviewer_model: "" },
 };
 
 /** This plugin's version (its manifest), the tag the Action default and setup's fallback pin name. */
@@ -56,6 +58,7 @@ export const DEFAULTS = {
   publish_transcripts: "false", // true: a public repository's usage artifacts carry the transcript and the event stream readable (lib/seal.mjs); else sealed
   prompt_cache_ttl: "off", // off | auto | 1h | 5m: Claude's main-conversation cache TTL (harness.mjs promptCacheTtl)
   subagent_model: "",
+  subagent_effort: "", // empty: MODEL_DEFAULTS for the harness (the implementer sub-agents' effort, pinned in their agent file)
   reviewer_model: "",
   reviewer_effort: "", // empty: MODEL_DEFAULTS for the harness (the reviewer's effort, on every reviewer call)
   credential: "api", // api | plan (your own repository) | login (a developer's machine only)
@@ -248,7 +251,7 @@ export const WORKFLOW_ONLY_SETTINGS = new Set(
 /** The settings a repository variable of the same name sets over the workflow's env block (#284): caps, money, the harness, models, effort, validation, sweep, scheduling. */
 export const VARIABLE_SETTINGS = new Set([...WORKFLOW_SETTINGS].filter((k) => !WORKFLOW_ONLY_SETTINGS.has(k)));
 /** The worker's harness, models and effort: a layer that sets another harness drops the lower layers' (settingLayers). */
-export const MODEL_SETTINGS = ["PENDULUM_MODEL", "PENDULUM_SUBAGENT_MODEL", "PENDULUM_REVIEWER_MODEL", "PENDULUM_REVIEWER_EFFORT", "PENDULUM_EFFORT"];
+export const MODEL_SETTINGS = ["PENDULUM_MODEL", "PENDULUM_SUBAGENT_MODEL", "PENDULUM_SUBAGENT_EFFORT", "PENDULUM_REVIEWER_MODEL", "PENDULUM_REVIEWER_EFFORT", "PENDULUM_EFFORT"];
 /**
  * The settings this machine's own environment sets over the repository's in local mode (local.mjs baseEnv): the harness,
  * models and session settings, set to a non-empty value, and local mode's own settings (PENDULUM_LOCAL_*), set at all;
@@ -742,7 +745,7 @@ export function resolveInputs({ args = {}, env = process.env } = {}) {
   // The env block's models are for the env block's harness: a run that overrides the harness (workflow_dispatch's
   // `harness`) takes that harness's defaults, unless it names models of its own (a flag or `with:`).
   const envHarness = String(env.PENDULUM_HARNESS || "").trim().toLowerCase();
-  const own = envHarness && harness !== envHarness ? (n) => input(n, { args, env: Object.fromEntries(Object.entries(env).filter(([k]) => !/^PENDULUM_(MODEL|SUBAGENT_MODEL|REVIEWER_MODEL|REVIEWER_EFFORT|EFFORT)$/.test(k))), defaults: { ...DEFAULTS } }) : get;
+  const own = envHarness && harness !== envHarness ? (n) => input(n, { args, env: Object.fromEntries(Object.entries(env).filter(([k]) => !MODEL_SETTINGS.includes(k))), defaults: { ...DEFAULTS } }) : get;
   return {
     harness,
     // The reviewer's harness as the repository sets it (#1050): empty for Pendulum's default (choice.mjs reviewerHarnessOf).
@@ -755,6 +758,7 @@ export function resolveInputs({ args = {}, env = process.env } = {}) {
     publishTranscripts: get("publish_transcripts").trim().toLowerCase() === "true",
     promptCacheTtl: promptCacheSetting(get("prompt_cache_ttl")),
     subagentModel: own("subagent_model") || md.subagent_model || "",
+    subagentEffort: own("subagent_effort") || md.subagent_effort || "",
     reviewerModel: own("reviewer_model") || md.reviewer_model || own("model") || md.model || "",
     reviewerEffort: own("reviewer_effort") || md.reviewer_effort || "",
     reviewerFallback: md.reviewer_fallback ? { model: md.reviewer_fallback, effort: md.reviewer_fallback_effort } : null,

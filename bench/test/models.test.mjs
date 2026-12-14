@@ -4,7 +4,7 @@ import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { loadPrices } from "../lib/cost.mjs";
-import { accountUse, harnessCell, scoreObjective, stageHarnessOf } from "../lib/objective.mjs";
+import { accountUse, harnessCell, objectiveModels, scoreObjective, stageHarnessOf } from "../lib/objective.mjs";
 import { harnessMarker } from "../../plugin/scripts/lib/logic.mjs";
 import { localMerge } from "./fixtures/github.mjs";
 
@@ -12,9 +12,14 @@ const prices = loadPrices();
 const score = (c) => scoreObjective(c, { prices, now: "2031-03-05T00:00:00Z" });
 const ran = (worker, subagent, reviewer, labels = []) => ({ harness: "claude", worker, subagent, reviewer, labels });
 
-test("a stage's harness line carries the Objective's three models and its labels; an older line reads without them", () => {
-  const line = harnessMarker("claude", "claude-sonnet-5-5", ran("claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5-5", ["pendulum:model:claude-sonnet-5-5"]));
-  assert.deepEqual(stageHarnessOf(line), { harness: "claude", model: "claude-sonnet-5-5", ran: { worker: "claude-sonnet-5-5", subagent: "claude-haiku-5-5", reviewer: "claude-opus-5-5", labels: ["pendulum:model:claude-sonnet-5-5"] } });
+test("a stage's harness line carries the Objective's three models, their efforts and its labels; the row names each model with its effort; an older line reads without them", () => {
+  const efforts = { effort: "medium", subagentEffort: "high", reviewerEffort: null };
+  const line = harnessMarker("claude", "claude-sonnet-5-5", { ...ran("claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5-5", ["pendulum:model:claude-sonnet-5-5"]), ...efforts });
+  const read = stageHarnessOf(line);
+  assert.deepEqual(read, { harness: "claude", model: "claude-sonnet-5-5", ran: { worker: "claude-sonnet-5-5", subagent: "claude-haiku-5-5", reviewer: "claude-opus-5-5", ...efforts, labels: ["pendulum:model:claude-sonnet-5-5"] } });
+  // #1238: the scorecard's roll-up names the sub-agents' model and effort beside the worker's and the reviewer's.
+  const models = objectiveModels([{ artifact: "spend/work/1", ...read }, { artifact: "spend/review/2", ...read, ran: { ...read.ran, reviewerEffort: "xhigh" } }], null);
+  assert.equal(harnessCell({ harness: "claude", models }), "claude claude-sonnet-5-5 at medium; sub-agents claude-haiku-5-5 at high; reviewer claude-opus-5-5 at xhigh (by label: pendulum:model:claude-sonnet-5-5)");
   assert.deepEqual(stageHarnessOf(harnessMarker("codex", "gpt-6.1-sol")), { harness: "codex", model: "gpt-6.1-sol" });
 });
 
