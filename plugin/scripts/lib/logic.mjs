@@ -717,15 +717,21 @@ export function fenceDecidable(entry, { extra = [], unknown = [], protectedList 
  * what the fence check said of the files it was asked about (`<path>: <why>`, outbox.mjs box.fenceVerdict). `checks`:
  * whether a fence check can judge (a decider is on). The way to allow it works on the owner's first answer either way:
  * the plan's `Files:` lines always let a file in; with a decider, so does a maintainer's comment the fence check reads
- * (fenceDecidable's files only); with none, no comment can, and the reason says so.
+ * (fenceDecidable's files only); with none, no comment can, and the reason says so. `notOwn`: those of `all` refused
+ * because the pass, on a red outside the change, may change only the Objective's own files (outbox.mjs box.fence `ownOnly`).
  */
-export const fixScopeReason = (files, unknown = [], judged = [], { checks = false } = {}) => {
-  const named = `${files.slice(0, 5).join(", ")}${files.length > 5 ? ` and ${files.length - 5} more` : ""}`;
+export const fixScopeReason = (all, unknown = [], judged = [], { checks = false, notOwn = [] } = {}) => {
+  const list = (f) => `${f.slice(0, 5).join(", ")}${f.length > 5 ? ` and ${f.length - 5} more` : ""}`;
+  // A pass on a red outside the change (#1223, outbox.mjs box.fence `ownOnly`): the files that are not the Objective's own.
+  const own = notOwn.length ? `a fix pass for a red that triage read as in files this change does not touch changed ${list(notOwn)}, which neither the branch's change nor the plan's \`Files:\` lines include; Pendulum does not change files outside the Objective for a red it did not cause: fix it on the default branch, or list them on the plan's \`Files:\` lines and resume through Draft` : "";
+  const files = all.filter((f) => !notOwn.includes(f));
+  if (!files.length) return own;
+  const named = list(files);
   const listed = `answer in a maintainer comment that the plan must list ${named} on its \`Files:\` lines, and resume through Draft: the next work stage's plan lists them, which puts them in the fix passes' scope`;
   const allow = checks
     ? `to allow it, ${listed}; or, for a file setup and install neither name nor run, say in a maintainer comment why the fix needs that change and resume: the next fix pass's fence check reads the maintainers' comments`
     : `no decision model can judge such a change here (decision_route off, or no ${GATEWAY.label} key), so no comment lets it go by itself; to allow it, ${listed}`;
-  return `a fix pass changed ${named} (toolchain, lockfile or CI configuration), which neither the plan's \`Files:\` lines nor the review comments it answers list${judged.length ? `; the fence check: ${judged.slice(0, 3).join("; ")}${judged.length > 3 ? `; and ${judged.length - 3} more` : ""}` : ""}; ${allow}${unknown.length ? `. The setup or install command runs ${unknown.slice(0, 3).join(", ")}${unknown.length > 3 ? ` and ${unknown.length - 3} more` : ""}, which Pendulum cannot resolve to repository files, so every file counts as one it may run; name each file literally in the command, or move the command into a script file` : ""}`;
+  return `${own ? `${own}; and ` : ""}a fix pass changed ${named} (toolchain, lockfile or CI configuration), which neither the plan's \`Files:\` lines nor the review comments it answers list${judged.length ? `; the fence check: ${judged.slice(0, 3).join("; ")}${judged.length > 3 ? `; and ${judged.length - 3} more` : ""}` : ""}; ${allow}${unknown.length ? `. The setup or install command runs ${unknown.slice(0, 3).join(", ")}${unknown.length > 3 ? ` and ${unknown.length - 3} more` : ""}, which Pendulum cannot resolve to repository files, so every file counts as one it may run; name each file literally in the command, or move the command into a script file` : ""}`;
 };
 
 /**

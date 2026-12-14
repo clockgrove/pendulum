@@ -19,6 +19,10 @@
 // wait on (baseChecks `adopt`: their record moves to that head) while every one of theirs fails with the exit it had, or
 // go on at once when one passes, times out, exits otherwise or could not be run. A result that ends some wait ticks the
 // dispatcher there and then (baseCheckTick), so those go on in that tick, not at the cron backstop.
+// A red of the commands outside the change that passes on the default branch's head (#1223, `outside`) waits the same
+// way when a sibling Objective's stage fails it the same way (shared-reds.mjs, its record naming them: `shared`), or when
+// the Objective's own fix pass, fenced to its files, left it as it was: until that head moves, with no check of the new
+// head, since it passed there already.
 import { project } from "./reconcile.mjs";
 import { addLabels, checkRuns, listComments, markReady, objectiveLabeledAt, rest, transientError, updatePrBranch, workflowFile } from "./github.mjs";
 import { log } from "./inputs.mjs";
@@ -37,15 +41,20 @@ const newestFirst = (a, b) => String(b.completed_at).localeCompare(String(a.comp
 const SHA = /^[0-9a-f]{40,64}$/;
 
 /** A record's JSON as a comment's marker holds it: no `<` or `>`, so nothing in it ends the HTML comment. */
-const recordJson = (data) => JSON.stringify(data).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
+export const recordJson = (data) => JSON.stringify(data).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
 
 /**
  * The wait's record: the PR's head, the default branch and the sha its jobs failed on, the jobs (`commands`: they are
  * local validation commands, #1103, with `codes`, each one's exit on `sha`), then a line for people (`adopted`: the
- * wait moved to `sha` on another Objective's check of it, #1124, so the PR's head was not run against it).
+ * wait moved to `sha` on another Objective's check of it, #1124, so the PR's head was not run against it). `outside`:
+ * a red of the commands outside the change (#1223), `sha` the default branch's head it passes on and `codes` the exits on
+ * the PR's head; `shared` the other Objectives whose stages fail them the same way (shared-reds.mjs), none when this
+ * Objective's own fix pass, fenced to its files, left it as it was.
  */
-export function baseWaitBody(issue, { head, branch, sha, jobs, codes = null, commands = false, adopted = false }) {
-  const data = recordJson({ head, branch, sha, jobs: jobs.slice(0, JOBS_MAX), ...(commands ? { codes: codes ?? {}, commands: true } : {}) });
+export function baseWaitBody(issue, { head, branch, sha, jobs, codes = null, commands = false, adopted = false, outside = false, shared = [] }) {
+  const out = commands && outside;
+  const data = recordJson({ head, branch, sha, jobs: jobs.slice(0, JOBS_MAX), ...(commands ? { codes: codes ?? {}, commands: true } : {}), ...(out ? { outside: true, shared: shared ?? [] } : {}) });
+  if (out) return `${MARK(issue)}${data} -->\nPendulum: ${jobs.join(", ")} ${jobs.length > 1 ? "fail" : "fails"} on ${String(head).slice(0, 7)} in files this change does not touch, and not on \`${branch}\`${shared?.length ? `, the same way as in the stage of ${shared.map((n) => `#${n}`).join(", ")}, so no fix pass here` : `; its fix pass, fenced to this Objective's files, committed nothing`}. Waiting for \`${branch}\`'s head to move from ${String(sha).slice(0, 7)}; the review goes on by itself then, and runs ${jobs.length > 1 ? "them" : "it"} again.`;
   const until = commands ? `Waiting for \`${branch}\`'s head to move from that commit; the review goes on by itself then, and runs ${jobs.length > 1 ? "them" : "it"} again.` : `Waiting for ${jobs.length > 1 ? "them" : "it"} to pass on \`${branch}\`'s head; the review goes on by itself then.`;
   const how = adopted ? `still ${jobs.length > 1 ? "fail" : "fails"} with the same exit on \`${branch}\` (${String(sha).slice(0, 7)}), as Pendulum's one run there for every Objective waiting on this red found, so the red on ${String(head).slice(0, 7)} is still not this change's` : `${jobs.length > 1 ? "fail" : "fails"} the same way on \`${branch}\` (${String(sha).slice(0, 7)}), so the red on ${String(head).slice(0, 7)} is not this change's`;
   return `${MARK(issue)}${data} -->\nPendulum: ${jobs.join(", ")} ${how}. ${until}`;
@@ -55,7 +64,7 @@ export function baseWaitBody(issue, { head, branch, sha, jobs, codes = null, com
  * What a base wait waits for, as a stage's end and its progress say it: the jobs to pass on the default branch's head,
  * or, for local validation commands (`commands`, #1103), that head to move from the commit they fail on.
  */
-export const baseWaitFor = (wait) => (wait.commands ? `${wait.branch}'s head to move from ${String(wait.sha).slice(0, 7)}, where ${wait.jobs.join(", ")} ${wait.jobs.length > 1 ? "fail" : "fails"}` : `${wait.jobs.join(", ")} to pass on ${wait.branch}'s head`);
+export const baseWaitFor = (wait) => (wait.outside ? `${wait.branch}'s head to move from ${String(wait.sha).slice(0, 7)}, for ${wait.jobs.join(", ")}, red outside the change${wait.shared?.length ? ` and the same way in the stage of ${wait.shared.map((n) => `#${n}`).join(", ")}` : ""}` : wait.commands ? `${wait.branch}'s head to move from ${String(wait.sha).slice(0, 7)}, where ${wait.jobs.join(", ")} ${wait.jobs.length > 1 ? "fail" : "fails"}` : `${wait.jobs.join(", ")} to pass on ${wait.branch}'s head`);
 
 /**
  * The PR's newest base-wait record, by Pendulum itself or someone who can push (a local loop writes as its developer):
@@ -65,7 +74,9 @@ export function baseWaitRecord(comments, issue) {
   return newestRecord(comments, MARK(issue), (d, jobs, c) => {
     if (!isSha(d.head)) return null;
     const commands = d.commands === true;
-    return { id: c.id, head: d.head, branch: d.branch, sha: d.sha, jobs, ...(commands ? { codes: codesOf(d.codes, jobs) } : {}), commands, updatedAt: Date.parse(c.updated_at || c.created_at), own: isSelf(c) };
+    const outside = commands && d.outside === true;
+    const shared = outside && Array.isArray(d.shared) ? d.shared.filter((n) => Number.isSafeInteger(n) && n > 0) : [];
+    return { id: c.id, head: d.head, branch: d.branch, sha: d.sha, jobs, ...(commands ? { codes: codesOf(d.codes, jobs) } : {}), commands, ...(outside ? { outside, shared } : {}), updatedAt: Date.parse(c.updated_at || c.created_at), own: isSelf(c) };
   });
 }
 
@@ -76,7 +87,7 @@ const isSha = (s) => SHA.test(s || "");
  * record (JSON) naming a branch, a commit (`sha`) and at least one job: what `read(data, jobs, comment)` makes of it,
  * or, when that is null, the next one's. Null when none.
  */
-function newestRecord(comments, mark, read) {
+export function newestRecord(comments, mark, read) {
   for (const c of [...(comments || [])].reverse()) {
     const body = String(c?.body || "");
     if (!trustedAuthor(c) || !body.startsWith(mark)) continue;
@@ -224,6 +235,9 @@ export async function baseCheckTick({ repo, branch, route, actionsToken = null, 
  *  - {resume: "moved", tip, check: {jobs, codes}}: nothing says yet how `tip` runs them: this Objective's review goes on
  *    and its stage checks `tip` first, for the commands of every Objective waiting on that branch (`jobs`; `codes`, by
  *    command, the exits they had, null for one with none, so the stage knows which result ends a wait: baseCheckEnds).
+ *  A wait on a red outside the change (`outside`, #1223) is {waiting} on its `sha` and {resume: "moved", tip} on any
+ *    other head: it passes on the default branch's head, so no check there says it is fixed, and its exits are no run
+ *    of that head.
  * Nothing here is a timer: each answer is read again on the dispatcher's next tick.
  */
 export function baseChecks() {
@@ -239,7 +253,8 @@ export function baseChecks() {
       if (check?.runs) for (const [c, r] of check.runs) at(runs, key(check.branch, check.sha), () => new Map()).set(c, r);
       else if (check?.skipped) skips.set(key(check.branch, check.sha), check.skipped);
       else if (check && reviewing) go(key(check.branch, check.sha), issue, check.jobs);
-      if (!wait?.commands) return;
+      // A red outside the change (#1223) passed on its `sha`: its exits are its PR head's, never the default branch's.
+      if (!wait?.commands || wait.outside) return;
       const codes = wait.codes ?? {};
       const there = at(runs, key(wait.branch, wait.sha), () => new Map());
       for (const j of wait.jobs) if (Object.hasOwn(codes, j) && !there.has(j)) there.set(j, { ok: false, code: codes[j], timedOut: false });
@@ -251,7 +266,10 @@ export function baseChecks() {
     state(wait, tip) {
       const on = `${wait.branch}@${tip.slice(0, 7)}`;
       const names = wait.jobs.join(", ");
-      if (tip === wait.sha) return { waiting: true, why: `${wait.branch}'s head is still ${wait.sha.slice(0, 7)}, where ${names} ${wait.jobs.length > 1 ? "fail" : "fails"}` };
+      if (tip === wait.sha) return { waiting: true, why: `${wait.branch}'s head is still ${wait.sha.slice(0, 7)}, ${wait.outside ? `and ${names} ${wait.jobs.length > 1 ? "are" : "is"} red outside the change${wait.shared?.length ? ` and the same way in the stage of ${wait.shared.map((n) => `#${n}`).join(", ")}` : ""}` : `where ${names} ${wait.jobs.length > 1 ? "fail" : "fails"}`}` };
+      // A red outside the change (#1223) passes on the default branch's head alone, so no check of a new head says it is
+      // fixed: the stage that goes on runs the commands on the PR updated with it.
+      if (wait.outside) return { resume: "moved", tip, why: `${wait.branch}'s head moved to ${tip.slice(0, 7)}` };
       const k = key(wait.branch, tip);
       const there = runs.get(k);
       if (there && wait.jobs.every((j) => there.has(j))) {

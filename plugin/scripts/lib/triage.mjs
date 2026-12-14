@@ -1540,7 +1540,7 @@ export function triageLine({ sha, model, jobs, outcome, floor = confidenceFloor(
  * read against the default branch's head now ({ok, why}, #1103): not when its failure is read at the floor as in a
  * file the PR changes or as one the Objective (`goal`: triageGoal) sets out to fix (SITE_QUESTION), which makes the
  * command the change's own for the pull request, in the triage record; nor, for one fix pass, when it is read as
- * caused by the change (TRIAGE_QUESTION). `commandOwn(commands)`: those of `commands` recorded as the change's own, by
+ * caused by the change (TRIAGE_QUESTION); `outside` when it is read as in neither (SITE_QUESTION `elsewhere`, #1223). `commandOwn(commands)`: those of `commands` recorded as the change's own, by
  * this stage or an earlier one. `cache`: the Actions jobs, workflow files and check-run annotations it read (checkCancel,
  * cachedAnnotations), for the red's fix pass and Block to read through (reds.mjs redDetail, session.mjs validationLoop
  * and queueRedOf).
@@ -1999,7 +1999,9 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
     if (site?.verdict === "in_change") return yield* own(`triage read the failure of ${command} ${site.confidence.toFixed(2)} as in a file the PR changes (${site.floor.text})`);
     if (site?.verdict === "in_goal") return yield* own(`triage read the failure of ${command} ${site.confidence.toFixed(2)} as one the Objective sets out to fix (${site.floor.text})`);
     if (cause?.verdict === "change_caused") return { ok: false, why: `triage read ${command} ${cause.confidence.toFixed(2)} as caused by the change (${cause.floor.text}): its fix pass first` };
-    return { ok: true, why: "" };
+    // `outside`: the failure read at the floor as in files the PR does not change and no part of its goal (#1223): a fix
+    // pass on it may change only the Objective's own files, and the same red in a sibling's stage is shared.
+    return { ok: true, why: "", ...(site?.verdict === "elsewhere" ? { outside: true } : {}) };
   };
 
   // A fix pass that committed nothing left the red head as it was: its checks are not read again as a second red. The

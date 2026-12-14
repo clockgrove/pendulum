@@ -94,7 +94,7 @@ import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, hostAfterFailedLaunch, launchSt
 import { lapseFacts, lapseInput, openLapseCheck } from "./lib/lapse-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
 import { THIRD_PARTY_POLL_MS, waitOf, waitState } from "./lib/third-party-review.mjs";
-import { baseWaitRecord } from "./lib/base-wait.mjs";
+import { baseWaitFor, baseWaitRecord } from "./lib/base-wait.mjs";
 import { timelineOf } from "./lib/relaunch.mjs";
 import { AUTO_ACCOUNT_ENV, HARNESS_NAMES, STAGE_AUTO_ENV, accountEnv, accountLabels, accountPin, accountReason, accountToken, autoAccountSetting, chooseAccount, defaultAccount, harnessAccounts, implicitAccount, loadAccounts, pinLabelText, pinnedAccount, sandboxRoots, validAccountName } from "./lib/accounts.mjs";
 import { inheritSourceAttempt, lastStage } from "./lib/continue.mjs";
@@ -4062,7 +4062,7 @@ export class Local {
         const state = await waitState({ repo: this.repo, issue, pr, wait: waitOf(comments, issue), opts: this.opts, now: (this.clock ?? Date.now)(), reads });
         // A base failure's wait (base-wait.mjs, #727) is no third-party wait: it may last hours, so nothing here waits on it.
         const based = state ? null : baseWaitRecord(comments, issue);
-        if (based) log(`#${issue}: PR #${prNumber} waits for ${based.jobs.join(", ")} to pass on ${based.branch}'s head (a base failure, not this change's); serve or the Action's dispatcher resumes its review then, not this run`);
+        if (based) log(`#${issue}: PR #${prNumber} waits for ${baseWaitFor(based)} (${based.outside ? "a red outside the change" : "a base failure"}, not this change's); serve or the Action's dispatcher resumes its review then, not this run`);
         if (!state || state.stale) return false;
         if (state.resume) {
           const back = await gh.addLabels(this.repo, prNumber, [REVIEW_LABEL], this.opts).then(() => true, (e) => log(`#${issue}: the review label could not be put back (${String(e?.message || e).slice(0, 120)}); trying again`));
