@@ -7,7 +7,7 @@ import { appJwt, normalizePem } from "../scripts/lib/app-token.mjs";
 import { input, parseArgs, resolveInputs } from "../scripts/lib/inputs.mjs";
 import { CUT_OFF_BASIS, EXIT_PROMPT, findingLine, acceptanceEntries, bodyFindings, reviewBody, capReached, commandPaths, decideExit, exitValidation, validationOutweighs, deniedHostsFix, fenceDecidable, isHostName, diffLines, entryKey, fixScopeReason, fixScopeRefused, isPlaceholder, marker, parseExitRecord, parseFindings, parseReview, protectedPaths, setupPaths, snapComments, pushRefusal, toolchainFile, workflowScopeRefused, workspaceDeclarations } from "../scripts/lib/logic.mjs";
 import { noReviewReason, reviewMissed, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewPost, reviewProduced, reviewRetry } from "../scripts/lib/handoff.mjs";
-import { exitRecord, scopeRefusal } from "../scripts/lib/session.mjs";
+import { GITHUB_COMMENT_MAX, exitRecord, questionComments, scopeRefusal } from "../scripts/lib/session.mjs";
 import { settledOpen } from "../scripts/review.mjs";
 import { deliverExit } from "../scripts/local.mjs";
 import { plannedFiles } from "../scripts/lib/overlap.mjs";
@@ -78,10 +78,29 @@ test("#811: an unproven entry naming a listed required check as its check is pro
 test("question: the harness's exit record says so; the PR body is never read", () => {
   const green = { passes: 1, green: true };
   const record = { exit: "question", reason: "", questions: ["is this wire shape acceptable?"] };
-  assert.deepEqual(decideExit({ harness: ok, pr: pr(), commits: 1, validation: green, record }), { exit: "question", reason: "question: is this wire shape acceptable?" });
+  assert.deepEqual(decideExit({ harness: ok, pr: pr(), commits: 1, validation: green, record }), { exit: "question", reason: "question: is this wire shape acceptable?", question: "is this wire shape acceptable?" });
   assert.equal(decideExit({ harness: ok, pr: pr("## Assumptions\n1. QUESTION: does the API change?"), commits: 1, validation: green, record: { exit: "delivered", reason: "", questions: [] } }).exit, "delivered", "the word in the body decides nothing");
   assert.equal(decideExit({ harness: ok, pr: pr("1. Resolved (was a QUESTION)."), commits: 1, validation: green, record: null }).exit, "delivered");
   assert.equal(decideExit({ harness: ok, pr: pr(), commits: 1, validation: green, record, question: false }).exit, "delivered", "the review job's draft state overrides");
+});
+
+test("#1225: a worker's long Question, a backticked command in it, is whole in its Question comment; the reason stays the short form", () => {
+  const question = `Please run, outside the sandbox with the gateway key, at this branch's head b4193232: \`pnpm install --frozen-lockfile && VERCEL_AI_GATEWAY_API_KEY=<key> node scripts/prove-acceptance.mjs --entry 3 --out proofs/entry-3.json\`, then paste its last line here. ${"The run needs the live gateway. ".repeat(8)}`;
+  const record = parseExitRecord(JSON.stringify({ exit: "question", questions: [{ question, test: "access", existing: "the sandbox holds no gateway key" }] }));
+  const decision = decideExit({ harness: ok, pr: null, commits: 0, validation: null, record });
+  assert.ok(decision.reason.length < question.length, "the one-line places get the short form");
+  const comments = questionComments({ issue: 7, runId: "r1", stage: "work", reason: decision.reason, question: decision.question });
+  assert.equal(comments.length, 1);
+  assert.ok(comments[0].body.includes(question), comments[0].body);
+});
+
+test("#1225: a Question past GitHub's comment limit goes on across comments, each within it, the parts the whole question", () => {
+  const question = `run \`node scripts/replay.mjs --seed 42\` on each of these: ${Array.from({ length: 9000 }, (_, i) => `case-${i}`).join(" ")}`;
+  const comments = questionComments({ issue: 7, runId: "r1", at: "@dev ", stage: "work", reason: "question: run it", question, pr: { number: 8 } });
+  assert.ok(comments.length > 1);
+  for (const c of comments) assert.ok(c.mark.length + 1 + c.body.length <= GITHUB_COMMENT_MAX);
+  const part = (body) => body.slice(body.indexOf("\n```\n") + 5, body.lastIndexOf("\n```"));
+  assert.equal(comments.map((c) => part(c.body)).join(""), question);
 });
 
 test("parseExitRecord: the first JSON object with a known exit, from a file or a harness answer", () => {

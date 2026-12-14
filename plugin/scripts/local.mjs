@@ -62,7 +62,7 @@ import { passMaxUsd } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
 import { LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, previousKeyDirProblem, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
-import { JOB_TOKEN_LOGIN, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, parseReview, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp } from "./lib/logic.mjs";
+import { JOB_TOKEN_LOGIN, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, parseReview, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp } from "./lib/logic.mjs";
 import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, planExit, planIn, planRefusal, planProofsIn } from "./lib/ledger.mjs";
 import { askKey, decidedEntries, proofFacts, proofQuestion, unprovable } from "./lib/proofs.mjs";
@@ -6179,7 +6179,7 @@ async function deliverOn(issue, flags, card) {
     await addLabels(repo, pr.number, [REVIEW_LABEL], opts);
   }
   const fix = end.deniedHosts ? BACKENDS.local.sandbox.deniedFix(end.deniedHosts) : (end.fix ?? null);
-  const ended = { maxParts: inputs.maxParts, issue, pr, exit: end.exit, reason: end.reason, cause: end.cause, fix, next: end.next ?? null, notify: inputs.notify, stage: "work", delivers: plan.delivers };
+  const ended = { maxParts: inputs.maxParts, issue, pr, exit: end.exit, reason: end.reason, question: end.question ?? "", cause: end.cause, fix, next: end.next ?? null, notify: inputs.notify, stage: "work", delivers: plan.delivers };
   card.applied = appliedExit(ended, await applyExit(repo, ended, opts));
   log(`#${issue}: ${end.exit}; PR #${pr.number} ${pr.html_url}${replied ? `; ${replied} repl${replied === 1 ? "y" : "ies"} posted` : ""}`);
   return end.exit === "delivered" ? 0 : 1;
@@ -6189,7 +6189,7 @@ async function deliverOn(issue, flags, card) {
  * The exit `pendulum deliver` applies from the session's exit record: its own, except that one naming unproven
  * acceptance entries Blocks instead (logic.mjs unprovenBlocked, #792), so it never gets the ready mark or review label.
  */
-export const deliverExit = (record, ciChecks = [], answered = []) => unprovenBlocked(record, ciChecks, answered) ?? { exit: record.exit, reason: record.exit === "question" ? `question: ${clip(record.questions[0] || "")}` : record.reason, cause: "work" };
+export const deliverExit = (record, ciChecks = [], answered = []) => unprovenBlocked(record, ciChecks, answered) ?? { ...(record.exit === "question" ? openQuestion(record) : { exit: record.exit, reason: record.reason }), cause: "work" };
 
 /**
  * The session's replies (replies.json) on delivery, posted as the review stage's answer pass posts them: only to the open

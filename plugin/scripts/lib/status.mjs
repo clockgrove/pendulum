@@ -178,7 +178,7 @@ export function sendBackOf(comments, number, own) {
 
 /** The label of the Question state (logic.mjs STATE_LABELS); its last `labeled` event dates the current Question. */
 const QUESTION_LABEL = Object.keys(STATE_LABELS).find((l) => STATE_LABELS[l] === "Question");
-/** A Question notice's record (session.mjs questionNotice): `{stage, text}`, the stage that asked and the question. */
+/** A Question notice's record (session.mjs questionComments): `{stage, text}`, the stage that asked and the question's short form. */
 const questionRecord = (body) => lastRecord(body, "question");
 
 /**
