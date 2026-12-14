@@ -8,7 +8,7 @@ import { input, parseArgs, resolveInputs } from "../scripts/lib/inputs.mjs";
 import { CUT_OFF_BASIS, EXIT_PROMPT, findingLine, acceptanceEntries, bodyFindings, reviewBody, capReached, commandPaths, decideExit, exitValidation, validationOutweighs, deniedHostsFix, fenceDecidable, isHostName, diffLines, entryKey, fixScopeReason, fixScopeRefused, isPlaceholder, marker, parseExitRecord, parseFindings, parseReview, protectedPaths, setupPaths, snapComments, pushRefusal, toolchainFile, workflowScopeRefused, workspaceDeclarations } from "../scripts/lib/logic.mjs";
 import { noReviewReason, reviewMissed, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewPost, reviewProduced, reviewRetry } from "../scripts/lib/handoff.mjs";
 import { exitRecord, scopeRefusal } from "../scripts/lib/session.mjs";
-import { rebaseStop, settledOpen } from "../scripts/review.mjs";
+import { settledOpen } from "../scripts/review.mjs";
 import { deliverExit } from "../scripts/local.mjs";
 import { plannedFiles } from "../scripts/lib/overlap.mjs";
 
@@ -856,16 +856,6 @@ test("#1113: a send-back's conflict left unresolved by a pass cut off after its 
   assert.ok(cut.reason.startsWith(unresolved) && cut.reason.includes(cutOff.error), cut.reason);
   assert.deepEqual(exit({ ok: false, error: "killed by SIGKILL" }), { exit: "blocked", reason: unresolved, cause: "work" });
   assert.deepEqual(exit(null), { exit: "blocked", reason: unresolved, cause: "work" });
-});
-
-test("#1113: an answer pass cut off after its reruns that left Pendulum's rebase unfinished Blocks its push as an outage; any other keeps the work's", () => {
-  const left = "the answer pass ended before it finished the rebase Pendulum started";
-  const exit = (rec) => {
-    const stop = rebaseStop(rec, left, "fix-1");
-    return decideExit({ harness: { ok: true }, pr: pr(), commits: 2, pushRejected: stop.reason, pushCause: stop.cause });
-  };
-  assert.equal(exit({ ok: false, error: "the provider's last word", cutOff: { origin: "https://chatgpt.com", code: "retries_exhausted" }, lostToOutage: 2 }).cause, "outage");
-  assert.equal(exit({ ok: false, error: "killed by SIGKILL" }).cause, "work");
 });
 
 test("#1114: an exit record not asked because the pass before the ask was cut off Blocks as an outage, findings it left open included", () => {

@@ -1518,41 +1518,38 @@ async function main() {
   const unresolved = rebaseDraft ? await updateGuard({ outbox, draft: rebaseDraft, branch, defaultBranch, judge: keptCheck?.judge ?? null, progress, limited: keptCheck?.limited ?? null, issue, regenerate: inputs.regenerate ? { check: regenerateFirst } : null, again }) : "";
   let pushed = await outbox.push();
   // The default branch changed a workflow file during the run and the new branch conflicts with Pendulum's merge of it
-  // (outbox.mjs catchUp): GitHub would refuse the branch as it is, so the harness resolves the conflict once, as a
-  // send-back's conflict pass does, and Pendulum pushes again. A second conflict is refused there. A plan-time Question
-  // spends nothing on it: its draft just does not go up.
+  // (outbox.mjs catchUp): GitHub would refuse the branch as it is, so it goes through the conflict path a send-back's
+  // does (#1206): Pendulum's draft merge in the checkout, one pass on its conflicted files, the merge built and checked
+  // (update.mjs updateGuard), and Pendulum pushes again. A second conflict is refused there. A plan-time Question spends
+  // nothing on it: its draft just does not go up.
   const catchConflict = () => !pushed && !!outbox.conflict && !outbox.failed;
   if (catchConflict() && remainingMs(deadlineAt) <= 0) rec.timedOut = true;
   if (catchConflict() && !planNeeds && !rec.budgetExceeded && !rec.timedOut && !rec.refusal) {
-    log(`${defaultBranch} changed ${outbox.conflict.paths.join(", ")} during the run and ${branch} conflicts with it; the harness resolves the conflict`);
-    await progress(`conflict with ${defaultBranch}: harness ${inputs.harness} resolves it`, { step: "conflict", base: defaultBranch, model: inputs.model || null });
-    await outbox.feed();
-    // The default branch's Git LFS media is in the checkout's store already (outbox.mjs push), so the harness's own merge
-    // or rebase downloads nothing; what fell short is said here.
-    if (outbox.lfsWarning) log(`warning: ${outbox.lfsWarning}`);
-    const catchPrompt = conflictPassPrompt({ prompt, branch, defaultBranch, cause: `because ${defaultBranch} changed ${outbox.conflict.paths.join(", ")} during the run` });
-    const resume = session.canResume ? session.id : null;
-    const live = liveActivity(progress, { harness: inputs.harness, model: inputs.model, tick: () => io.tick() });
-    const pass = await runHarness({ onLine: live.onLine, onPass: live.onPass, onResume: live.onResume, harness: inputs.harness, model: inputs.model, effort: inputs.effort, prompt: resume ? catchPrompt.split("\n\n---\n\n").at(-1) : catchPrompt, freshPrompt: catchPrompt, maxUsd: budgetLeft(), resume, cwd: checkout, env: harnessEnv, timeoutMs: remainingMs(deadlineAt), eventsFile, label: "conflict" });
-    await live.finish();
-    records.push(pass);
-    if (pass.sessionId) session.id = pass.sessionId;
-    // The pass answers for the branch like the work pass: a cap it reached Blocks with that cap, a death or a rebase or
-    // merge it left in progress Blocks unpushed (the checkout's HEAD is then part of the work, not the branch).
-    if (pass.timedOut) rec.timedOut = true;
-    if (pass.budgetExceeded || (passCap() > 0 && sumSpend(records).usd >= passCap())) rec.budgetExceeded = true;
-    await io.collect();
-    // A provider's refusal of the pass Blocks the stage with it (decideExit), unpushed.
-    if (pass.refusal) rec.refusal = pass.refusal;
-    const busy = rec.timedOut || rec.budgetExceeded || rec.refusal || crashed(pass) ? { ops: [] } : await outbox.inProgress();
-    if (rec.timedOut || rec.budgetExceeded) log(`the conflict pass reached the ${rec.timedOut ? "time" : "dollar"} cap; ${branch} is not pushed`);
-    else if (rec.refusal) log(`the conflict pass was refused by the provider (${pass.error}); ${branch} is not pushed`);
-    // Cut off by its provider or the network after its reruns (usage.mjs cutOffStands): the provider's stop, not the work's.
-    else if (cutOffStands(pass)) outbox.block(`the conflict pass on ${branch}'s conflict with ${defaultBranch} did not finish: ${cutOffStop(pass).reason}; nothing was pushed`, { cause: "outage" });
-    else if (crashed(pass)) outbox.block(`the harness died resolving ${branch}'s conflict with ${defaultBranch} (exit ${pass.exitCode ?? "none"}${pass.signal ? `, ${pass.signal}` : ""}); nothing was pushed`);
-    else if (busy.code !== undefined) outbox.block(`after the conflict pass Pendulum could not check the checkout for a rebase or merge left in progress (exit ${busy.code}); ${branch} was not pushed`);
-    else if (busy.ops.length) outbox.block(`the conflict pass left a ${busy.ops.join(" and ")} in progress in the checkout; ${branch} was not pushed`);
-    else pushed = await outbox.push();
+    const cause = `because ${defaultBranch} changed ${outbox.conflict.paths.join(", ")} during the run`;
+    const draft = await outbox.draft({ from: outbox.head, onto: outbox.conflict.default }).catch((e) => ({ problem: String(e?.message || e) }));
+    const caught = draft.problem ? "" : draft.handover.length ? `in protected paths, which its agent never resolves: ${draft.handover.slice(0, 10).join(", ")}` : draft.person.length ? `where no edit of a text file resolves it: ${draft.person.slice(0, 10).map((x) => `${x.path} (${x.why})`).join(", ")}` : "";
+    if (draft.problem) outbox.block(`Pendulum could not merge ${defaultBranch} into ${branch} in its mirror: ${draft.problem.slice(0, 200)}; nothing was pushed`);
+    else if (caught) outbox.block(`merging ${defaultBranch} into ${branch} ${cause} conflicts ${caught}; nothing was pushed`);
+    else {
+      const on = await outbox.putOnFromMirror("draft", draft.sha);
+      if (on.warning) log(`warning: ${on.warning}`);
+      if (on.code !== 0) outbox.block(`the checkout could not be put on Pendulum's draft merge of ${defaultBranch}: ${on.error}; nothing was pushed`);
+      else {
+        let why = "";
+        if (draft.conflicts.length) {
+          log(`${defaultBranch} changed ${outbox.conflict.paths.join(", ")} during the run and ${branch} conflicts with it in ${conflictFiles(draft.conflicts)}; the harness resolves them`);
+          await progress(`conflict with ${defaultBranch}: harness ${inputs.harness} resolves it`, { step: "conflict", base: defaultBranch, model: inputs.model || null });
+          await conflictRerun(conflictBrief({ branch, defaultBranch, draft, cause }));
+          // Cut off by its provider or the network after its reruns (usage.mjs cutOffStands): the provider's stop, not the work's.
+          if (cutOffStands(conflictPass)) outbox.block((why = `the conflict pass on ${branch}'s conflict with ${defaultBranch} did not finish: ${cutOffStop(conflictPass).reason}; nothing was pushed`), { cause: "outage" });
+          else {
+            const caughtCheck = openKeptCheck({ inputs, stage: decisionStage });
+            why = await updateGuard({ outbox, draft, branch, defaultBranch, judge: caughtCheck?.judge ?? null, progress, limited: caughtCheck?.limited ?? null, issue, regenerate: inputs.regenerate ? { check: regenerateFirst } : null, again });
+          }
+        } else if (inputs.regenerate && draft.generated.length) why = await regenerateFirst(draft.generated);
+        if (!why) pushed = await outbox.push();
+      }
+    }
   }
   // A conflict no pass resolved, and no cap or plan-time Question to name: Blocked with it, not as a run that left no commits.
   if (catchConflict() && !planNeeds && !rec.timedOut && !rec.budgetExceeded && !rec.refusal) outbox.block(outbox.error);

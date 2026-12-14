@@ -23,10 +23,10 @@ import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, h
 import { ReadCache, keepStageReads, mirrorComments, addLabels, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, removeLabel, repoOf, resolvePendulumThreads, rest, transientError } from "./lib/github.mjs";
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { cutOffStands, refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
-import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, acceptanceEntries, capReached, copilotCount, costByPhase, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, diffPaths, findingClass, findingPath, marker, parseFindings, parseReview, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor, validationOutweighs } from "./lib/logic.mjs";
+import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, acceptanceEntries, capReached, conflictFiles, copilotCount, costByPhase, cutOffStop, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, diffPaths, findingClass, findingPath, marker, parseFindings, parseReview, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor, validationOutweighs } from "./lib/logic.mjs";
 import { SRT_GONE, agentUser, inLane } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
-import { openStageHosts, stageReadsFile, protectedRebase, refusalExit, srtConfined } from "./lib/local.mjs";
+import { openStageHosts, stageReadsFile, refusalExit, srtConfined } from "./lib/local.mjs";
 import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/network.mjs";
 import { openOutbox } from "./lib/outbox.mjs";
 import { allowAgentEnv } from "./lib/agent.mjs";
@@ -47,7 +47,8 @@ import { CALL_LOG, stageBlockCause, stageBlockReason } from "./lib/gateway-relay
 import { GOALS, openDrift } from "./lib/drift.mjs";
 import { openFenceCheck } from "./lib/fence-check.mjs";
 import { openLfsCheck } from "./lib/lfs.mjs";
-import { hunksOf } from "./lib/kept.mjs";
+import { hunksOf, openKeptCheck } from "./lib/kept.mjs";
+import { conflictBrief, updateGuard } from "./lib/update.mjs";
 import { drive } from "./lib/steps.mjs";
 import { moveRecorder } from "./lib/updates.mjs";
 import { beginStage, endLease, endStage, keepLease } from "./lib/act.mjs";
@@ -281,11 +282,6 @@ export function foundationPrompt({ issue, issueTitle, issueBody, prBody, diff, h
 /** An install a step of the review stage waited for, failed: the stage Blocks with its reason (cause setup, stage install). */
 export class InstallBlocked extends Error {}
 
-/**
- * The Block on the push of an answer pass that left the rebase Pendulum started unfinished (`left`: why): the provider's
- * (`outage`) when runHarness gave the pass up as cut off (usage.mjs cutOffStands), else the work's (cause null).
- */
-export const rebaseStop = (rec, left, branch) => ({ reason: `${left}; ${branch} was not pushed`, cause: cutOffStands(rec) ? "outage" : null });
 
 /**
  * Whether a review stage ends waiting on its head's required checks (#908): only while its checks pass is only waiting
@@ -1204,27 +1200,10 @@ export function coverAfter({ answerQuestion, answerFrom, answerTo, head, reviewe
 }
 
 /**
- * How the answer pass meets a default branch that changed a path the agent's sandbox keeps read-only (#1013, as #928 for
- * the work and conflict passes): `readOnly`, those paths (local.mjs protectedRebase `rebase`); `rebased`, the commit
- * Pendulum's mirror rebase made (outbox.mjs rebase; null when it conflicted); `handover`, the paths of its conflicts that
- * are a person's (protectedRebase `handover`). "none": the pass rebases itself, as ever; "rebased": that commit is pushed
- * and the checkout put on it, and the pass rebases nothing; "handover": the stage Blocks with the hand-over notice, the
- * conflict never the agent's; "started": Pendulum starts the rebase in the checkout, stopped on its conflicts, for the
- * pass to resolve and continue.
+ * The worker's prompt for the one pass that answers the review. The branch is up to date with the default branch before
+ * it (#1206: Pendulum's update, and its conflict pass when that conflicts), so the pass runs no git history command.
  */
-export function answerRebase({ readOnly = [], rebased = null, handover = [] }) {
-  if (!readOnly.length) return "none";
-  if (rebased) return "rebased";
-  return handover.length ? "handover" : "started";
-}
-
-/**
- * The worker's prompt for the one pass that answers the review. `rebase` (answerRebase): "rebased" when Pendulum rebased
- * the branch before the pass, "started" when it started the rebase in the checkout, stopped on its conflicts
- * (`defaultBranch` names the branch); otherwise the pass rebases itself. `merge` (#1182): the branch holds a merge commit
- * (outbox.mjs holdsMerge), so the update Pendulum started, or the pass's own, merges the default branch, never a rebase.
- */
-export function answerPrompt({ taskCard, prNumber, comments, decisions = [], afterPush = false, red = null, question = !red, namedTests = false, later = false, rebase = "none", defaultBranch = "main", merge = false }) {
+export function answerPrompt({ taskCard, prNumber, comments, decisions = [], afterPush = false, red = null, question = !red, namedTests = false, later = false }) {
   // A finding answered before and still open (the finding check read that answer as not resolving it) carries `earlier`;
   // one whose named test failed on the head carries `testFailed` ({note, output}, #677): the command, its exit code and
   // its output's tail, the output one JSON string, untrusted like any repository text.
@@ -1253,17 +1232,7 @@ export function answerPrompt({ taskCard, prNumber, comments, decisions = [], aft
       : question
         ? `A maintainer answered PR #${prNumber}'s question and marked it ready. Apply the decisions below to the branch: they are the specification where they differ from your assumptions. Update the Assumptions in \`$PENDULUM_OUT/pr.md\` (start from \`$PENDULUM_IN/pr.md\`) so no answered item starts with QUESTION: any more.${red ? ` ${redAsk}` : ""}`
         : `${redAsk} There are no reviewer comments to answer: write no replies.${recorded ? " Apply the maintainers' decisions below as well." : ""}`;
-  // The default branch changed files the agent's sandbox cannot write (#1013): Pendulum's rebase, never the agent's own.
-  const how =
-    rebase === "rebased"
-      ? `${ask} Pendulum has already rebased the branch onto origin/${defaultBranch}, since ${defaultBranch} changed files your sandbox cannot write: never fetch, pull or rebase it again. Run the validation commands, commit, write your exit record, and stop: Pendulum pushes the branch.`
-      : rebase === "started"
-        ? merge
-          ? `Pendulum has started \`git merge origin/${defaultBranch}\` in your checkout, and it stopped on conflicts: ${defaultBranch} changed files your sandbox cannot write, which Pendulum wrote for you. First resolve each conflict keeping both the default branch's change and this Objective's intent, \`git add\` it and run \`git commit --no-edit\`; never abort or restart it, and never fetch or pull. ${ask} Then run the validation commands, commit, write your exit record, and stop: Pendulum pushes the branch.`
-          : `Pendulum has started \`git rebase origin/${defaultBranch}\` in your checkout, and it stopped on conflicts: ${defaultBranch} changed files your sandbox cannot write, which Pendulum wrote for you. First resolve each conflict keeping both the default branch's change and this Objective's intent, \`git add\` it and run \`git rebase --continue\` until the rebase ends; never abort, skip or restart it, and never fetch or pull. ${ask} Then run the validation commands, commit, write your exit record, and stop: Pendulum pushes the branch.`
-        : merge
-          ? `${ask} Then merge the default branch as Pendulum fetched it into the branch (\`git merge origin/${defaultBranch}\`; never fetch or pull): the branch holds a merge commit that resolved earlier conflicts, so never rebase it. Run the validation commands, commit, write your exit record, and stop: Pendulum pushes the branch.`
-          : `${ask} Then rebase onto the default branch as Pendulum fetched it (never fetch or pull), run the validation commands, commit, write your exit record, and stop: Pendulum pushes the branch.`;
+  const how = `${ask} Never fetch, pull, rebase or merge: Pendulum keeps the branch up to date. Run the validation commands, commit, write your exit record, and stop: Pendulum pushes the branch.`;
   return [
     taskCard.trimEnd(),
     "",
@@ -2229,7 +2198,10 @@ async function main() {
   // A PR reviewed before its Objective was labelled a foundation one gets the foundation pass alone, as its own review.
   // The regeneration check (checkout.mjs openRegeneration): on every head this stage validates whose change touches a
   // declared generated path, as in the work stage.
-  const regeneration = inputs.regenerate ? openRegeneration({ command: inputs.regenerate, generated: (paths) => outbox.generated(paths), touched: () => outbox.touched(), after: inputs.regenerateAfter }) : null;
+  // The declared generated paths Pendulum's merge took the default branch's side of (#1206, the answer pass's update):
+  // the regeneration check runs on them.
+  let regenerateMet = [];
+  const regeneration = inputs.regenerate ? openRegeneration({ command: inputs.regenerate, generated: (paths) => outbox.generated(paths), touched: () => outbox.touched(), also: () => regenerateMet, after: inputs.regenerateAfter }) : null;
   const validate = reviewValidation({ inputs, outbox, dispatch: ({ workflow, checks, kind }) => crossOsChecks({ setting: { workflow, checks }, kind, repo, issue, prNumber: pr.number, branch, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall }) });
   const startHead = outbox.expected() || pr.head.sha;
   const scope = await reviewScope(outbox.git, { reviews, comments: marks.comments, issue, base: outbox.base, head: startHead, maxBytes: REVIEW_DIFF_BYTES });
@@ -2875,49 +2847,76 @@ async function main() {
     // The answer pass put back toolchain files its fix needs and asked a Question (holdScope): no validation pass follows.
     let heldQuestion = false;
     let jobRead = {};
-    // An answer pass on a branch whose base the default branch has moved past, changing a path the agent's sandbox keeps
-    // read-only (#1013, local.mjs protectedRebase): the agent's own rebase could not write it, so Pendulum rebases in its
-    // mirror first (answerRebase), as for the work pass (#928). Clean, exactly that commit is pushed and the checkout put
-    // on it: after the wait beside the pass ends (the push replaces the head it waits on), and before the head the answer
-    // starts from is read (answerFrom), so the rebase is no commit of the answer's. A conflict in a protected or read-only
-    // path Blocks with the hand-over notice; any other is the pass's, in a rebase Pendulum starts in the checkout (below).
-    let rebaseFor = "none";
-    // #1182: a branch holding a merge commit is merged with the default branch, never rebased (outbox.mjs holdsMerge).
-    const mergeUpdate = answering ? await outbox.holdsMerge().catch((e) => log(`merge commits on ${branch}: ${String(e?.message || e).slice(0, 120)}`) ?? false) : false;
-    if (answering) {
-      const { rebase: readOnly } = protectedRebase({ changed: await outbox.defaultChanged(), protectedList, srt });
-      const up = readOnly.length ? await outbox.update(botWho) : null;
-      const rebased = up?.sha ?? null;
-      const conflicts = up && !rebased ? [...up.draft.conflicts, ...up.draft.person.map((x) => x.path)] : [];
-      const paths = up && !rebased ? up.draft.handover : [];
-      rebaseFor = answerRebase({ readOnly, rebased, handover: paths });
-      const changedSaid = `${defaultBranch} changed ${readOnly.slice(0, 5).join(", ")}${readOnly.length > 5 ? ` and ${readOnly.length - 5} more` : ""}, which the agent's sandbox cannot write`;
-      if (rebaseFor === "rebased") {
-        await endBeside();
-        await outbox.push({ sha: rebased });
-        if (outbox.merged) log(`${defaultBranch} changed ${outbox.merged.paths.join(", ")} after the rebase: Pendulum merged ${defaultBranch}@${outbox.merged.default.slice(0, 7)} into ${branch} before pushing`);
-        if (outbox.failed) {
-          // Every later push is refused (outbox.mjs), so no answer pass is spent on work that cannot go up: the exit Blocks on it.
-          log(`${changedSaid}: Pendulum's rebase to ${rebased.slice(0, 7)} was refused (${outbox.error}); no answer pass`);
-          answering = false;
-        } else {
-          // Pointer files for its Git LFS media first, then the media handed over (outbox.mjs putOnFromMirror).
-          const moved = await outbox.putOnFromMirror("rebased", outbox.head || rebased);
-          if (moved.code !== 0) throw commandFailed(`the checkout could not be put on the rebased ${branch}`, { code: moved.code, stderr: moved.error });
-          if (moved.warning) log(`warning: ${moved.warning}`);
-          log(`${changedSaid}: rebased in Pendulum's mirror to ${rebased.slice(0, 7)} and pushed before the answer pass`);
-        }
-      } else if (rebaseFor === "handover") {
-        // A person's to resolve, never the agent's: the hand-over notice on the issue names the paths (worker.mjs protectedConflict).
-        await handoverRebase(repo, issue, { paths, defaultBranch }, token).catch((e) => log(`hand-over notice: ${String(e?.message || e).slice(0, 120)}`));
-        const reason = `rebasing ${branch} onto ${defaultBranch} conflicts in protected paths, which its agent never resolves: ${paths.slice(0, 10).join(", ")}`;
-        const fix = `Fix by rebasing \`${branch}\` onto \`origin/${defaultBranch}\` by hand, resolving those files, and pushing it.`;
+    // #1206: an answer pass on a branch the default branch has moved past. Pendulum brings the branch up to date first
+    // (outbox.mjs update), so the pass runs no git history command: clean, that commit is pushed and the checkout put on
+    // it; conflicting, a conflict pass resolves only the conflicted files of Pendulum's draft merge, which is built, checked
+    // (update.mjs updateGuard) and pushed before the answer pass; a conflict in a protected or read-only path, or one no
+    // edit of a text file resolves, Blocks for a person. All after the wait beside the pass ends (the push replaces the
+    // head it waits on), and before the head the answer starts from is read (answerFrom), so the update is no commit of
+    // the answer's.
+    if (answering && (await outbox.behind()) > 0) {
+      const up = await outbox.update(botWho);
+      const draft = up.draft;
+      const fix = `Fix by merging \`origin/${defaultBranch}\` into \`${branch}\` by hand, resolving the conflicts, and pushing it.`;
+      const blockWith = async (reason, cause = "work") => {
         log(reason);
         await dropLabel();
-        await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason, fix, cause: "work", notify: inputs.notify, stage: "review" }, token);
+        await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason, fix, cause, notify: inputs.notify, stage: "review" }, token);
         await finish("blocked", reason);
+      };
+      if (!up.sha && (draft.handover.length || draft.person.length)) {
+        // A person's to resolve, never the agent's: the hand-over notice on the issue names the paths (worker.mjs protectedConflict).
+        if (draft.handover.length) await handoverRebase(repo, issue, { paths: draft.handover, defaultBranch }, token).catch((e) => log(`hand-over notice: ${String(e?.message || e).slice(0, 120)}`));
+        await blockWith(draft.handover.length ? `merging ${defaultBranch} into ${branch} conflicts in protected paths, which its agent never resolves: ${draft.handover.slice(0, 10).join(", ")}` : `merging ${defaultBranch} into ${branch} conflicts where no edit of a text file resolves it: ${draft.person.slice(0, 10).map((x) => `${x.path} (${x.why})`).join(", ")}`);
         return;
-      } else if (rebaseFor === "started") log(`${changedSaid}, and the rebase conflicts in ${conflicts.slice(0, 5).join(", ")}: Pendulum starts it in the checkout for the answer pass`);
+      }
+      await endBeside();
+      if (up.sha) await outbox.push({ sha: up.sha });
+      else {
+        const on = await outbox.putOnFromMirror("draft", draft.sha);
+        if (on.code !== 0) throw commandFailed(`the checkout could not be put on Pendulum's draft merge of ${defaultBranch}`, { code: on.code, stderr: on.error });
+        if (on.warning) log(`warning: ${on.warning}`);
+        regenerateMet = draft.generated;
+        log(`${branch} conflicts with ${defaultBranch} in ${conflictFiles(draft.conflicts)}: a conflict pass resolves them before the answer pass`);
+        await progress(`conflict with ${defaultBranch}: harness ${inputs.harness} resolves it`, { step: "conflict", base: defaultBranch, model: inputs.model || null });
+        let last = null;
+        const conflictPass = async (brief) => {
+          const live = liveActivity(progress, { harness: inputs.harness, model: inputs.model, tick: io.tick });
+          last = await runHarness({ onLine: live.onLine, onPass: live.onPass, onResume: live.onResume, ...workerRun(inputs), prompt: brief, maxUsd: Math.max(0, passCap() - sumSpend(records).usd), cwd: checkout, env: passEnv, timeoutMs: remainingMs(deadlineAt), eventsFile, label: "conflict" });
+          mark(last, last);
+          await live.finish();
+          records.push(last);
+          if (last.sessionId) session.id = last.sessionId;
+          await io.collect();
+        };
+        const stopped = () => crashed(last) || last.timedOut || last.budgetExceeded || last.refusal;
+        await conflictPass(conflictBrief({ branch, defaultBranch, draft, cause: "since the PR's last push" }));
+        const keptCheck = openKeptCheck({ inputs, stage: decisionStage });
+        const again = async (brief) => {
+          if (stopped() || remainingMs(deadlineAt) <= 0) return false;
+          await conflictPass(brief);
+          return true;
+        };
+        const why = cutOffStands(last) ? `the conflict pass did not finish: ${cutOffStop(last).reason}` : await updateGuard({ outbox, draft, branch, defaultBranch, judge: keptCheck?.judge ?? null, progress, limited: keptCheck?.limited ?? null, issue, again });
+        if (why) {
+          const ended = last.timedOut ? "reached the time cap" : last.budgetExceeded ? "reached the dollar cap" : last.refusal ? `was refused by the provider (${refusalReason(last.refusal)})` : crashed(last) ? `died (exit ${last.exitCode ?? "none"})` : "";
+          await blockWith(ended ? `the conflict pass ${ended}: ${why}` : why, cutOffStands(last) ? "outage" : "work");
+          return;
+        }
+        await outbox.push();
+      }
+      if (outbox.merged) log(`${defaultBranch} changed ${outbox.merged.paths.join(", ")} after the update: Pendulum merged ${defaultBranch}@${outbox.merged.default.slice(0, 7)} into ${branch} before pushing`);
+      if (outbox.failed) {
+        // Every later push is refused (outbox.mjs), so no answer pass is spent on work that cannot go up: the exit Blocks on it.
+        log(`Pendulum's update of ${branch} with ${defaultBranch} was refused (${outbox.error}); no answer pass`);
+        answering = false;
+      } else if (up.sha) {
+        // Pointer files for its Git LFS media first, then the media handed over (outbox.mjs putOnFromMirror).
+        const moved = await outbox.putOnFromMirror("rebased", outbox.head || up.sha);
+        if (moved.code !== 0) throw commandFailed(`the checkout could not be put on the updated ${branch}`, { code: moved.code, stderr: moved.error });
+        if (moved.warning) log(`warning: ${moved.warning}`);
+        log(`${branch} updated with ${defaultBranch} in Pendulum's mirror to ${up.sha.slice(0, 7)} (${up.how}) and pushed before the answer pass`);
+      }
     }
     // The heads before and after the answer pass's own push (#350): commits it made applying maintainers' decisions are
     // new work, which gets a review pass before the merge (coverAfter).
@@ -2946,9 +2945,9 @@ async function main() {
           onResume: answerLive.onResume,
           ...workerRun(inputs),
           resume,
-          prompt: answerPrompt({ taskCard: resume ? "" : taskCard, prNumber: pr.number, comments, decisions: listed, afterPush: afterPush.length > 0, red, question: newDecisions.length > 0, namedTests: inputs.validation.length > 0, later: !!part && !part.last, rebase: rebaseFor, defaultBranch, merge: mergeUpdate }),
+          prompt: answerPrompt({ taskCard: resume ? "" : taskCard, prNumber: pr.number, comments, decisions: listed, afterPush: afterPush.length > 0, red, question: newDecisions.length > 0, namedTests: inputs.validation.length > 0, later: !!part && !part.last }),
           // A resume the provider refuses for the session alone runs fresh with the full card (harness.mjs runHarness).
-          ...(resume ? { freshPrompt: answerPrompt({ taskCard, prNumber: pr.number, comments, decisions: listedFor(null), afterPush: afterPush.length > 0, red, question: newDecisions.length > 0, namedTests: inputs.validation.length > 0, later: !!part && !part.last, rebase: rebaseFor, defaultBranch, merge: mergeUpdate }) } : {}),
+          ...(resume ? { freshPrompt: answerPrompt({ taskCard, prNumber: pr.number, comments, decisions: listedFor(null), afterPush: afterPush.length > 0, red, question: newDecisions.length > 0, namedTests: inputs.validation.length > 0, later: !!part && !part.last }) } : {}),
           maxUsd: Math.max(0, passCap() - sumSpend(records).usd),
           cwd: checkout,
           env: passEnv,
@@ -2967,17 +2966,7 @@ async function main() {
         return r?.code === 0 ? String(r.stdout).trim() : null;
       };
       const headBefore = queueFix ? await checkoutHead() : null;
-      // The rebase that conflicted outside the protected paths (#1013): started in the checkout by Pendulum's git sandbox,
-      // which can write the read-only paths, and stopped on its conflicts for the pass (outbox.mjs startRebase), once the
-      // fence has read the checkout's head; if it does not stop so, the pass rebases as ever.
-      // The install first, on the branch's own tree: never on one stopped mid-rebase with conflict markers in it.
       await installed();
-      if (rebaseFor === "started") {
-        const started = await outbox.startRebase({ merge: mergeUpdate });
-        if (started.warning) log(`warning: ${started.warning}`);
-        rebaseFor = started.started ? "started" : "none";
-        log(started.started ? "Pendulum started the rebase in the checkout, stopped on its conflicts for the answer pass" : "the rebase Pendulum started in the checkout did not stop on conflicts; the answer pass rebases as ever");
-      }
       let rec = await runHarness(answerArgs(resumeAnswer));
       // It ran fresh: the decisions it read are a fresh pass's.
       if (rec.resumeRefused) {
@@ -3014,16 +3003,6 @@ async function main() {
       // A refused push leaves GitHub without the answer: its pr.md and replies ("fixed") would describe work the branch lacks.
       const answered = queueFix ? await checkoutHead() : null;
       await endBeside();
-      // A rebase Pendulum started for this pass goes out only finished onto the base with the branch's commits kept
-      // (outbox.mjs rebaseLeft), as the worker's conflict pass checks (sendBackGuard): a pass that ended early, or left it
-      // in progress, pushes nothing, so a half-rebased checkout never replaces the PR's branch.
-      if (rebaseFor === "started") {
-        const left = crashed(rec) || rec.timedOut || rec.budgetExceeded || rec.refusal ? "the answer pass ended before it finished the rebase Pendulum started" : await outbox.rebaseLeft({ from: answerFrom, onto: outbox.base });
-        if (left) {
-          const stop = rebaseStop(rec, left, branch);
-          outbox.block(stop.reason, { cause: stop.cause });
-        }
-      }
       if (!(await outbox.push())) log(`push refused: ${outbox.error}`);
       const pushed = !outbox.failed;
       if (pushed) pr = await publish(pr);

@@ -293,3 +293,47 @@ test("#1206 T18: a conflicted file that holds marker-like lines of its own is de
   assert.equal(await box.push(), true, box.error);
   assert.equal(`${r.run(r.origin, "show", "pendulum/1:doc.txt")}\n`, doc("branch\nmain"));
 });
+
+test("#1206 T19: a new branch's catch-up conflict (the default branch changed a workflow file during the run) goes through Pendulum's draft and its check, and pushes a merge", async () => {
+  const r = repos();
+  r.put(r.work, "doc.txt", "a\nb\nc\n");
+  r.run(r.work, "commit", "-q", "-m", "base");
+  r.run(r.work, "push", "-q", "origin", "HEAD:main");
+  r.run(r.other, "pull", "-q", "origin", "main");
+  const box = await open(r);
+  r.put(r.work, "doc.txt", "a\nbranch\nc\n");
+  r.run(r.work, "commit", "-q", "-m", "c1");
+  r.put(r.other, "doc.txt", "a\nmain\nc\n");
+  r.put(r.other, ".github/workflows/ci.yml", "on: push\n");
+  r.run(r.other, "commit", "-q", "-m", "main");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  assert.equal(await box.push(), false);
+  assert.ok(box.conflict, "the catch-up merge conflicts");
+  // The worker's catch-up path: the draft from the head the push read and the default branch it conflicted with.
+  const draft = await box.draft({ from: box.head, onto: box.conflict.default });
+  assert.deepEqual(draft.conflicts, ["doc.txt"]);
+  assert.equal((await box.putOnFromMirror("draft", draft.sha)).code, 0);
+  writeFileSync(join(r.work, "doc.txt"), RESOLVED);
+  assert.equal(await updateGuard({ outbox: box, draft, branch: "pendulum/1", defaultBranch: "main", issue: 1 }), "");
+  assert.equal(await box.push(), true, box.error);
+  const head = r.run(r.origin, "rev-parse", "pendulum/1");
+  assert.deepEqual(r.run(r.origin, "rev-list", "--parents", "-n", "1", head).split(" ").slice(1), [draft.from, draft.onto]);
+  assert.equal(r.run(r.origin, "show", `${head}:doc.txt`), RESOLVED.trim());
+});
+
+test("#1206 T20: an answer pass on a PR the default branch conflicts with: Pendulum's update and conflict pass go first, then the answer's own commit goes on top, no force", async () => {
+  const t = await conflicted();
+  // The review stage's update before the answer pass: the conflict pass resolves and commits, the check holds, it is pushed.
+  t.resolve();
+  t.git("commit", "-q", "-am", "resolve");
+  assert.equal(await updateGuard({ outbox: t.box, draft: t.draft, branch: "pendulum/1", defaultBranch: "main", issue: 1 }), "");
+  assert.equal(await t.box.push(), true, t.box.error);
+  const merged = t.r.run(t.r.origin, "rev-parse", "pendulum/1");
+  // The answer pass is an ordinary pass on the merge.
+  t.r.put(t.r.work, "answer.txt", "the reviewer's fix\n");
+  t.git("commit", "-q", "-m", "answer");
+  assert.equal(await t.box.push(), true, t.box.error);
+  const head = t.r.run(t.r.origin, "rev-parse", "pendulum/1");
+  assert.equal(t.r.run(t.r.origin, "rev-parse", `${head}^`), merged);
+  assert.deepEqual(t.r.run(t.r.origin, "rev-list", "--parents", "-n", "1", merged).split(" ").slice(1), [t.from, t.onto]);
+});

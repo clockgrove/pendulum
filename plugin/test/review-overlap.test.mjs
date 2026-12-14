@@ -56,7 +56,7 @@ test("reviewOverlap: the reviewer starts at the first reading; a red found while
   assert.match(prompt, /## Red required checks\n\nCommand: CI job quality\nExit: 1\nWhole output: \$PENDULUM_IN\/checks\/1-CI-job-quality\.log/);
   // With no comment to answer, the pass is the red's alone.
   const alone = answerPrompt({ taskCard: "CARD", prNumber: 5, comments: [], red: { sha: r.held.sha, lines: redLines(r.held) } });
-  assert.match(alone, /^CARD\n\n---\n\nPendulum's validation found the required checks red[^\n]*There are no reviewer comments to answer: write no replies\. Then rebase/);
+  assert.match(alone, /^CARD\n\n---\n\nPendulum's validation found the required checks red[^\n]*There are no reviewer comments to answer: write no replies\. Never fetch, pull, rebase or merge/);
   assert.deepEqual(lines, [
     "reviewer m beside the required checks on aaaaaaa",
     "during the reviewer: pre-review-validation pass 1 red: required checks quality on aaaaaaa; handed to the answer pass with the review",
