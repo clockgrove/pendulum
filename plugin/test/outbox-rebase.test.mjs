@@ -266,7 +266,8 @@ test("#515: a long doc table both sides edited, over 32 KiB of the branch's diff
   assert.deepEqual(left.lost.map((h) => [h.path, h.side, h.at, h.of]), [["docs/models.md", "branch", 90, 120]]);
   const branchD = d.asked.filter((a) => a.side === "branch");
   const group = branchD.find((a) => a.hunks.length > 1 && a.hunks.includes(90)).hunks;
-  assert.deepEqual(branchD.filter((a) => a.hunks.length === 1).map((a) => a.hunks[0]), group);
+  const asks = (n) => branchD.filter((a) => a.hunks.includes(n)).length;
+  assert.deepEqual(Array.from({ length: 120 }, (_, i) => i + 1).filter((n) => asks(n) > 1), group);
 });
 
 test("#740: a hunk too large to ask about and a hunk main made moot are kept without a Block; a line of the large hunk dropped still Blocks", async () => {
@@ -475,4 +476,46 @@ test("#1206 T17: a resolution that keeps both sides and also rewords a line else
   assert.equal(await t.guard(judge), "");
   assert.deepEqual(asked.map((a) => a.side), ["branch"]);
   assert.equal(await t.box.push(), true, t.box.error);
+});
+
+/** #1235: a task map, one line per entry, each task named with its inputs in order, the last line of each without a comma. */
+const tasks = (...ts) => ["{", '  "tasks": {', ...ts.flatMap(([name, inputs], i) => [`    "${name}": {`, '      "inputs": [', ...inputs.map((x, k) => `        "${x}"${k < inputs.length - 1 ? "," : ""}`), "      ]", `    }${i < ts.length - 1 ? "," : ""}`]), "  }", "}", ""].join("\n");
+const taskA = ["a#check", ["src/**", "tests/**", "docs/**"]];
+const taskB = (...mid) => ["b#check", ["src/**", ...mid, "docs/**"]];
+
+test("#1235: both sides add the same task at different places, the branch's with an extra input; one task kept at main's place with it is asked about as holding every line, with where", async () => {
+  const t = await drafted({
+    base: { "turbo.json": tasks(taskA, taskB("ci.json")) },
+    commits: [{ "turbo.json": tasks(taskA, ["r#test", ["src/**", "data.json", "tests/**"]], taskB("data.json", "ci.json")) }],
+    main: { "turbo.json": tasks(taskA, taskB("infra/**"), ["r#test", ["src/**", "infra/**", "tests/**"]]) },
+  });
+  t.write({ "turbo.json": tasks(taskA, taskB("data.json", "infra/**"), ["r#test", ["src/**", "infra/**", "data.json", "tests/**"]]) });
+  const { asked, judge } = fakeJudge();
+  assert.equal((await t.kept(judge)).why, "");
+  // The branch's task is hunk 1: no line of it is missing, and the merge added its lines in the task at main's place
+  // (17 to 24, main's own input at 21 aside) and its extra input in b too (13).
+  const said = asked.map((a) => a.input).find((i) => i.includes("the branch's change"));
+  assert.ok(said.includes("The file holds every line hunk 1 adds as often as both sides' changes need.\n\nLines of the file, of those the merge added to the base, that are lines hunk 1 adds: 13, 17-20, 22-24.\n"), said);
+  assert.ok(!said.includes("does not hold as often"), said);
+});
+
+test("#1235: an input the branch adds that the resolution drops is not kept by the same line elsewhere; the question names it", async () => {
+  const t = await drafted({ base: { "turbo.json": tasks(taskA, taskB("ci.json")) }, commits: [{ "turbo.json": tasks(taskA, taskB("tests/**", "ci.json")) }], main: { "turbo.json": tasks(taskA, taskB("infra/**")) } });
+  t.write({ "turbo.json": tasks(taskA, taskB("infra/**")) });
+  const { asked, judge } = fakeJudge({}, "lost");
+  const left = await t.kept(judge);
+  assert.deepEqual(left.lost.map((h) => [h.path, h.side, h.at]), [["turbo.json", "branch", 1]]);
+  assert.match(asked[0].input, /that the file does not hold as often as both sides' changes need:\n<<<BEGIN [0-9a-f]{16}>>>\n {8}"tests\/\*\*",\n<<<END/);
+});
+
+test("#1235: two functions added at one place that share a line, the branch's kept without it, are asked about though the file holds every line", async () => {
+  // The count is met by main's copy of the shared line: it keeps no hunk, and the branch's is the model's to judge.
+  const fn = (name, ...body) => [`export function ${name}(x) {`, ...body, "}", ""];
+  const file = (...fns) => ["const K = 1;", "", ...fns.flat(), "// end", ""].join("\n");
+  const guard = "  if (!x) return null;";
+  const t = await drafted({ base: { "m.js": file() }, commits: [{ "m.js": file(fn("a", guard, "  return x.a;")) }], main: { "m.js": file(fn("b", guard, "  return x.b;")) } });
+  t.write({ "m.js": file(fn("a", "  return x.a;"), fn("b", guard, "  return x.b;")) });
+  const { asked, judge } = fakeJudge({}, "lost");
+  const left = await t.kept(judge);
+  assert.deepEqual([left.lost.map((h) => [h.path, h.side, h.at]), asked.some((a) => a.input.includes("The file holds every line hunk 1 adds"))], [[["m.js", "branch", 1]], true]);
 });
