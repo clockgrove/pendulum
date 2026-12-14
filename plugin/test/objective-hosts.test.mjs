@@ -149,6 +149,10 @@ test("local mode, the real path: one Objective's stage gets its hosts in every s
     assert.ok(JSON.parse(readFileSync(own.PENDULUM_LOCAL_SRT, "utf8")).network.allowedDomains.includes("huggingface.co"), "Pendulum's own commands (validation) in the stage");
     assert.deepEqual(JSON.parse(readFileSync(own.PENDULUM_LOCAL_SRT_GIT, "utf8")).network.allowedDomains, [], "Pendulum's git: no network still");
     if (own.PENDULUM_LOCAL_SRT_HARNESS) assert.ok(JSON.parse(readFileSync(own.PENDULUM_LOCAL_SRT_HARNESS, "utf8")).network.allowedDomains.includes("huggingface.co"), "the harness's outer sandbox");
+    // A reviewer in the same stage gets its own outer wrapper, never the stage's (#1215).
+    const reviewer = local.stageEnv(8, join(local.ws(8), "usage-work-8"), join(local.ws(8), "repo"), stageTmp, null, "claude", ["huggingface.co"], null, "reviewer");
+    const wrapper = (e) => e.PENDULUM_LOCAL_SRT_HARNESS && JSON.parse(readFileSync(e.PENDULUM_LOCAL_SRT_HARNESS, "utf8")).bwrapPath;
+    if (wrapper(own) && wrapper(reviewer)) assert.notEqual(wrapper(own), wrapper(reviewer), "one outer wrapper per role");
     const other = env(9, []);
     assert.equal(other.PENDULUM_STAGE_HOSTS, "");
     assert.deepEqual(JSON.parse(other.PENDULUM_LOCAL_SANDBOX).domains, [...LOCAL_DOMAINS, "pypi.org"], "another Objective on the same loop: the repository's list alone");

@@ -2225,8 +2225,9 @@ export class Local {
       // Claude Code's projects are read-only in it; the clone's own project links to a directory of the Objective's.
       const projectDir = harness === "claude" ? claudeProjectLink(clone, join(ws, "claude-project"), { ...host, ...extra }) : null;
       // The outer sandbox runs bwrap through Pendulum's wrapper (lib/local.mjs writeOuterBwrap: its socket filter, and
-      // Copilot's TUN device), in the usage directory, which no sandbox may write: srt runs it on the host.
-      const bwrapPath = writeOuterBwrap(harness, join(usageDir, "outer"));
+      // Copilot's TUN device), in the usage directory, which no sandbox may write: srt runs it on the host. One per role, so a
+      // reviewer on another harness never swaps the stage's wrapper for its own.
+      const bwrapPath = writeOuterBwrap(harness, join(usageDir, `outer${tag}`));
       writeFileSync(outerFile, JSON.stringify(harnessOuterSettings({ harness, domains, writable: [clone, ...addDirs, join(usageDir, "harness")], clone, env: { ...host, ...extra }, credentials, install: harnessInstall(whichSync(harness)), projectDir, bwrapPath, relaySocketDir: socketDir, ripgrep }), null, 2));
     }
     // Last on PATH, so nothing there can ever stand in for git, gh, srt or claude in Pendulum's own unsandboxed calls;
