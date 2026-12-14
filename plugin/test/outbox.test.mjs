@@ -10,6 +10,7 @@ import { POINTER_HEAD, lfsVersion } from "../scripts/lib/lfs.mjs";
 import { parsePointer } from "../scripts/lib/outbox.mjs";
 import { gitError } from "../scripts/lib/inputs.mjs";
 import { setupPaths } from "../scripts/lib/logic.mjs";
+import { blockedLine } from "../scripts/lib/session.mjs";
 import { open, quiet, repos } from "./fixtures/outbox.mjs";
 
 test("outbox: the branch goes from the agent's checkout through Pendulum's mirror to the remote, leased and read back", async () => {
@@ -930,4 +931,56 @@ test("#907 with required checks on the local route, the head is pushed before th
     delete process.env.PENDULUM_LOCAL;
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("#1234 a checkout rebased past Pendulum's push is refused with the reflog entries since that push, its head kept on a branch; the next stage starts on the pushed head", async () => {
+  const r = repos();
+  const box = await open(r, { sandboxed: true, local: true });
+  r.put(r.work, "app.txt", "v2\n");
+  r.run(r.work, "commit", "-q", "-m", "work");
+  assert.equal(await box.push(), true, box.error);
+  const pushed = r.run(r.work, "rev-parse", "HEAD");
+  r.put(r.other, "main.txt", "m\n");
+  r.run(r.other, "commit", "-q", "-m", "main moved");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  r.run(r.work, "fetch", "-q", "origin", "main");
+  r.run(r.work, "rebase", "-q", "origin/main");
+  const rewritten = r.run(r.work, "rev-parse", "HEAD");
+  // What git itself records since the checkout's head last held the push: the rebase's three entries, and before them the commit pushed.
+  const since = r.run(r.work, "reflog", "-4", "--format=%h %gd: %gs").split("\n");
+  assert.equal(await box.push(), false);
+  const listed = box.error.split("\n").filter((l) => l.startsWith("- "));
+  assert.deepEqual(listed, since.slice(0, 3).reverse().map((e) => `- \`\` ${e} \`\``));
+  assert.equal(r.run(r.origin, "rev-parse", "pendulum/1"), pushed, "nothing was pushed");
+  assert.equal(r.run(r.work, "rev-parse", "pendulum/1-rewritten"), rewritten);
+
+  // The resumed stage: its checkout put back on the branch as pushed, the rewritten head still on its branch.
+  const next = await open(r, { sandboxed: true, local: true });
+  await next.feed();
+  assert.equal((await next.putOn("refs/remotes/origin/pendulum/1")).code, 0);
+  assert.equal(r.run(r.work, "rev-parse", "HEAD"), pushed);
+  assert.equal(r.run(r.work, "rev-parse", "pendulum/1-rewritten"), rewritten);
+});
+
+test("#1234 a rebase left unfinished: the branch's unpushed tip is kept on a branch of its own, and the Block's tail is a paragraph after the list", async () => {
+  const r = repos();
+  const box = await open(r, { sandboxed: true, local: true });
+  r.put(r.work, "app.txt", "v2\n");
+  r.run(r.work, "commit", "-q", "-m", "work");
+  assert.equal(await box.push(), true, box.error);
+  r.put(r.work, "app.txt", "v3\n");
+  r.run(r.work, "commit", "-q", "-m", "unpushed");
+  const unpushed = r.run(r.work, "rev-parse", "HEAD");
+  r.put(r.other, "app.txt", "main\n");
+  r.run(r.other, "commit", "-q", "-m", "main moved");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  r.run(r.work, "fetch", "-q", "origin", "main");
+  // Stops on its conflict: HEAD detached on main, the agent's commits still only on pendulum/1.
+  assert.throws(() => r.run(r.work, "rebase", "-q", "origin/main"));
+  assert.equal(await box.push(), false);
+  assert.equal(r.run(r.work, "rev-parse", "pendulum/1-before-rewrite"), unpushed);
+  // The reflog's list ends the reason: what follows it in the Block starts a paragraph, not the last entry's line.
+  const paras = blockedLine({ issue: 1, pr: { number: 9 }, stage: "work", reason: box.error }).split("\n\n");
+  const last = paras.findLastIndex((p) => p.startsWith("- "));
+  assert.equal(paras[last], box.error.split("\n").at(-1));
 });
