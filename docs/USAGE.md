@@ -227,7 +227,7 @@ The card counts no human actions and no tests added.
 
 ## Siblings that touch the same files
 
-When two Objectives edit the same lines, the later to merge goes back to its worker to rebase (a merge past a merge commit); adjacent JSON keys and Markdown sections keep both sides. After `rebase_limit` rebases in 24 hours, it Blocks naming the files. Without a merge queue, a PR merely behind gets GitHub's update-branch, no worker run.
+When two Objectives edit the same lines, Pendulum merges the default branch into the later; its worker resolves only conflicted files, checked to keep both sides. Adjacent JSON keys and Markdown sections keep both. After `rebase_limit` rebases in 24 hours, it Blocks naming the files. Without a merge queue, a PR merely behind gets GitHub's update-branch, no worker run.
 
 An Objective's known files are its open PR's files and its plan's `Files:` lines; before its plan, it overlaps nothing. Two PRs conflict when a trial merge (`git merge-tree`) of both heads clashes; different lines do not.
 

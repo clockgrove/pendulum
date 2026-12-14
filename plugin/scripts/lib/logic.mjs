@@ -1388,8 +1388,8 @@ export function exitValidation(validation) {
  *  reviewUnaddressed: number (review pass: findings still open, session.mjs unaddressedReviewComments)
  *  pushRejected: why Pendulum's push was refused or rejected (outbox.mjs); any such push Blocks
  *  pushCause:  that Block's cause when not the work's (outbox.mjs errorCause: the fence check could not judge a file)
- *  unresolved: string, why what a send-back's conflict pass left is not the branch rebased onto its base (worker.mjs,
- *              outbox.mjs rebaseLeft): Blocked with it after the hard stops, as the work's, or as the provider's stop
+ *  unresolved: string, why the merge Pendulum built from a send-back's conflict pass does not go out (worker.mjs,
+ *              update.mjs updateGuard): Blocked with it after the hard stops, as the work's, or as the provider's stop
  *              when `conflictPass` (the record of the last pass that worked on the conflict) was cut off (cutOffStop)
  *  lfsRefused: boolean, the refusal was Git LFS's (quota, storage, cap, pointers)
  *  lfsQuota:   boolean, that refusal was GitHub's Git LFS quota or storage (outbox.mjs errorKind "lfs-quota")

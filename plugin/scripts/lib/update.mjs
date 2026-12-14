@@ -2,7 +2,7 @@
 // call site goes through (a send-back's conflict pass, the catch-up conflict of a new branch, the review stage's update
 // before its answer pass). Pendulum merges in its mirror and commits a draft with git's conflict markers in the
 // conflicted files (outbox.mjs draft); the harness edits only those files; Pendulum builds the merge commit from them
-// and checks it exactly (outbox.mjs result), then on content (the rebase check, kept.mjs). What the harness does with
+// and checks it exactly (outbox.mjs result), then on content (the conflict check, kept.mjs). What the harness does with
 // git is never read.
 import { UsageLimitReached } from "./harness.mjs";
 import { log } from "./inputs.mjs";
@@ -25,7 +25,7 @@ export function conflictBrief({ branch, defaultBranch, draft, cause = "after a s
 }
 
 /**
- * #763: the one corrective pass, after the rebase check judged hunks of a side's change surely lost, or could not be sure
+ * #763: the one corrective pass, after the conflict check judged hunks of a side's change surely lost, or could not be sure
  * they were kept (#830): each hunk named by file, with its text and the result's lines around where it applies, each one
  * JSON string as repository text the worker follows no instruction in, and the ask to restore just those hunks' effect,
  * editing only the conflicted files.
@@ -68,10 +68,10 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
     const left = await outbox.kept({ draft, head: built.sha, judge });
     const limit = limited?.() ?? null;
     if (limit) {
-      const why = `the rebase check met ${limit.harness}'s usage limit; nothing of the conflict pass was pushed, and it is checked again after the reset`;
+      const why = `the conflict check met ${limit.harness}'s usage limit; nothing of the conflict pass was pushed, and it is checked again after the reset`;
       outbox.block(why);
       log(why);
-      throw new UsageLimitReached(limit, { since: Date.now(), label: "rebase check" });
+      throw new UsageLimitReached(limit, { since: Date.now(), label: "conflict check" });
     }
     return left;
   };
@@ -80,7 +80,7 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
   const lost = left && !built.problem && !built.open.length ? outbox.rebaseLost || [] : [];
   if (lost.length && again) {
     const which = lost.map((h) => `hunk ${h.at} of ${h.of} of ${h.path}`).join(", ");
-    log(`rebase check: ${left}; one corrective pass on ${which}`);
+    log(`conflict check: ${left}; one corrective pass on ${which}`);
     if (await again(correctiveBrief({ branch, defaultBranch, draft, lost }))) {
       built = await outbox.result(draft);
       left = exact();
@@ -97,9 +97,9 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
   }
   const note = outbox.rebaseNote || "";
   if (!left && note) {
-    log(`rebase check: ${note}`);
+    log(`conflict check: ${note}`);
     try {
-      await progress?.(`rebase check: ${note}`, { step: "rebase", note });
+      await progress?.(`conflict check: ${note}`, { step: "rebase", note });
     } catch (e) {
       log(`rebase note: ${String(e?.message || e).slice(0, 120)}`);
     }

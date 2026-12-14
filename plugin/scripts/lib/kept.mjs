@@ -1,15 +1,15 @@
-// The rebase check's judgement (outbox.mjs rebaseLeft): when a send-back's conflict pass left a text file that is not
-// exactly the branch's version, a decision model is asked whether the effect of every hunk of the branch's change is
-// still in the file as the rebased branch has it, all the path's hunks in one question; unless that is a sure `kept`,
-// each hunk alone, which names the one not kept. The decision model sits behind the decider adapter
-// (adapters/decider.mjs, docs/ADAPTERS.md), with the key, the model setting and the confidence floor of red-check triage
-// (triage.mjs). Only the typed label and its confidence reach code: `kept` at the confidence floor (triage.mjs
-// confidenceFloor) or more keeps the hunks asked about; anything else does not, and a verdict under the floor goes back to
-// the worker once before it can Block (outbox.mjs keptLeft, box.rebaseLost). A hunk judged surely `lost` whose changed
-// lines the default branch changed or removed too (outbox.mjs keptLeft, on git's -U0 diff ranges) is asked once more,
-// with the default branch's change to those lines: `moot` at the floor or more keeps it. This runs in Pendulum's own process,
-// never in a harness. The hunks and the file are the worker's and the repository's text: they go in delimited, as data
-// the model is told not to follow.
+// The conflict check's judgement (outbox.mjs kept, #1206): when the merge Pendulum built from a conflict pass's files
+// holds a conflicted file that is not exactly one side's version, a decision model is asked whether the effect of every
+// hunk of that side's change (the branch's, then the default branch's) is still in the file as the merge has it, all the
+// path's hunks in one question; unless that is a sure `kept`, each hunk alone, which names the one not kept. The decision
+// model sits behind the decider adapter (adapters/decider.mjs, docs/ADAPTERS.md), with the key, the model setting and the
+// confidence floor of red-check triage (triage.mjs). Only the typed label and its confidence reach code: `kept` at the
+// confidence floor (triage.mjs confidenceFloor) or more keeps the hunks asked about; anything else does not, and a verdict
+// under the floor goes back to the worker once before it can Block (outbox.mjs keptOn, box.rebaseLost). A hunk judged
+// surely `lost` whose changed lines the other side changed or removed too (outbox.mjs keptOn, on git's -U0 diff ranges) is
+// asked once more, with the other side's change to those lines: `moot` at the floor or more keeps it. This runs in
+// Pendulum's own process, never in a harness. The hunks and the file are the worker's and the repository's text: they go
+// in delimited, as data the model is told not to follow.
 import { randomBytes } from "node:crypto";
 import { openDecider } from "./decider.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
@@ -221,8 +221,8 @@ export function keptInput({ path, side = "branch", hunks = [], of = hunks.length
 }
 
 /**
- * The judge rebaseLeft asks, or null when there is no decider (decider.mjs openDecider: no gateway key and no
- * `stage`, or `decision_route` off; rebaseLeft then matches commits instead). judge(item) resolves {kept, why} for a
+ * The judge the conflict check asks (outbox.mjs kept), or null when there is no decider (decider.mjs openDecider: no
+ * gateway key and no `stage`, or `decision_route` off; the exact checks of outbox.mjs result then stand alone). judge(item) resolves {kept, why} for a
  * path's hunks, all or one (keptInput's fields), `lost` for a `lost` at the floor or more, and `unsure` for a `kept` or
  * `lost` under it or for no answer it could read (`no_answer`): `why` says, when not kept, what the model answered; it
  * never throws. An item with `main` asks MOOT_QUESTION about its one hunk instead and resolves {moot, why}: `moot` only
@@ -238,13 +238,13 @@ export function openKeptCheck({ inputs, env = process.env, stage = null, decider
     try {
       a = await ask.decide(keptInput(item), item.main ? MOOT_QUESTION : KEPT_QUESTION);
     } catch (e) {
-      log(`rebase check (${model}): the decision model could not be asked: ${String(e?.message || e).slice(0, 160)}`);
+      log(`conflict check (${model}): the decision model could not be asked: ${String(e?.message || e).slice(0, 160)}`);
       a = { verdict: null, confidence: null, error: "vendor" };
     }
     const sure = typeof a.confidence === "number";
     const conf = sure ? a.confidence.toFixed(2) : "";
     const which = `${item.hunks?.length === 1 ? `hunk ${item.hunks[0].at}/${item.of ?? 1}` : `${item.hunks?.length ?? 0} hunk(s)`}${item.main ? " (moot?)" : ""}`;
-    log(`rebase check (${model}): ${item.path} ${which}: ${a.verdict ? `${a.verdict}${conf ? ` ${conf}` : ""}` : `no verdict (${a.error || "?"})`}`);
+    log(`conflict check (${model}): ${item.path} ${which}: ${a.verdict ? `${a.verdict}${conf ? ` ${conf}` : ""}` : `no verdict (${a.error || "?"})`}`);
     // The floor the verdict is read at: the one given, else who answered (triage.mjs confidenceFloor).
     const floor = min ?? confidenceFloor(inputs, ask).min;
     if (item.main) {
@@ -265,6 +265,6 @@ export function openKeptCheck({ inputs, env = process.env, stage = null, decider
     return { kept: false, lost: false, why: `the decision model gave no answer (${a.error || "no_answer"})` };
   };
   // `limited()`: the stage harness's usage limit that stopped its questions (decider.mjs); the send-back then ends as a
-  // pass meeting the limit does (worker.mjs sendBackGuard), never on a "not kept" its unanswered question would read as.
+  // pass meeting the limit does (update.mjs updateGuard), never on a "not kept" its unanswered question would read as.
   return { model, judge, limited: () => ask.limited?.() ?? null };
 }

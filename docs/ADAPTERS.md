@@ -50,7 +50,7 @@ Interface: `plugin/scripts/lib/decider.mjs`. Contract: `plugin/scripts/lib/adapt
 | Red-check triage | `lib/triage.mjs` | per failing CI job: rerun or fix; per red validation command: the change's own (never run on the default branch), the fix pass first, or the default branch first | every red goes to the fix pass |
 | Drift advisory | `lib/drift.mjs` | every two minutes while a worker runs | no drift check |
 | Answer gate | `review.mjs` `answerGate` | per part of what a review stage's answer or fix passes committed, with each finding's re-check verdict; a part read as more than asked, or undecided (`only_asked` under the floor), sends its files alone to a review pass | every such commit gets a review pass |
-| Rebase check | `lib/kept.mjs` | per file, then hunk, a send-back's conflict pass changed | checked by matching commits |
+| Conflict check | `lib/kept.mjs` | per conflicted file, then hunk, of each side's change | the exact checks only |
 | Answer check | `lib/answer-check.mjs` | per version of the newest writer comment on a Question | the comment resumes it unjudged |
 | Fix-progress check | `lib/fix-progress.mjs` | per red after a fix pass the exact checks cannot judge | a red matched only by its folded failure lines gets the next fix pass; any other ends the loop as Pendulum's |
 | Edit check | `lib/edit-check.mjs` | per distinct title and body edited after the plan | any edit makes the plan stale |
@@ -71,7 +71,7 @@ Triage and drift have their own gateway model settings; every other call uses tr
 To add a decision call: define the question (`type: "choice"`, `name`, `instructions`, `choices`), open a decider with the stage's shared `stage` object (as worker.mjs builds it), call `decide`, and act only on a verdict at the confidence floor.
 
 - **The floor** is `triage_min_confidence` while the gateway's triage model answers, else 0.7 (`triage.mjs` `confidenceFloor`). The fence check never goes under 0.7.
-- **No answer equals no decider** for triage, drift and the answer, edit and comment checks. The answer gate reads it as undecided. The rebase check gives `no_answer` the corrective pass; other codes Block naming the file. The fix-progress check reads no answer, and a verdict under the floor, as `off`; only `not_closer` at the floor Blocks as the work's.
+- **No answer equals no decider** for triage, drift and the answer, edit and comment checks. The answer gate reads it as undecided. The conflict check gives `no_answer` the corrective pass; other codes Block naming the file. The fix-progress check reads no answer, and a verdict under the floor, as `off`; only `not_closer` at the floor Blocks as the work's.
 - **Outside a stage** (dispatcher, launcher, `serve`) only the gateway answers. With no key the answer check waits for the work stage, and the lapse is resumed once (LOCAL.md, The lease and deadlines).
 - **One stage, one harness adapter:** deciders with the same `stage` share its concurrency cap, usage-limit stop and usage record.
 - **On `auto`, a gateway that refuses the key or credits** (`auth`, `billing`) hands the rest of the stage to the harness, logged once.
@@ -108,7 +108,7 @@ One short call per question on the stage's harness, model and login (`harness.mj
 - **The login.** Locally, the stage's account in its outer sandbox. On a runner, the agent user with the stage's credential, in its own home under the unit's private `/tmp`. No worker secret reaches it.
 - **Codex rollouts.** Off a runner the call reads a ChatGPT plan's usage limit from its rollout (`usage.mjs` `codexLimit`), then deletes it.
 - **Usage.** A stage's calls fold into one usage record labelled `decision`, counted in the stage's spend and `max_usd`. It is no pass: run counts and phase costs leave it out.
-- **A usage limit or refused credential** ends that stage's calls. The rebase check (`worker.mjs` `sendBackGuard`) and the fence check (`session.mjs` `holdScope`) then end the stage as a limited pass does, with nothing pushed (`session.mjs` `usageLimitExit`).
+- **A usage limit or refused credential** ends that stage's calls. The conflict check (`update.mjs` `updateGuard`) and the fence check (`session.mjs` `holdScope`) then end the stage as a limited pass does, with nothing pushed (`session.mjs` `usageLimitExit`).
 - **On a runner the call shares the agent's uid and PID namespace.** The reap after a pass kills it (lost as `vendor`, so the red goes to a fix pass), and a leftover worker process could kill it or fake a verdict. The most that buys is one CI rerun or one drift line; no secret is exposed.
 
 **The drift reserve** (`harness.mjs` `carveDriftReserve`, both routes). With a `max_usd` and a decider, the stage sets aside 10% of `max_usd`, at least $0.30, for the drift advisory. With `max_usd` at $0.30 or less there is none, and the advisory never runs. Passes get `max_usd` less the unspent reserve (`passMaxUsd`). The advisory runs only while one call's cap fits in the reserve, then answers `budget`. Essential calls run on the passes' share and can pass `max_usd` only once it is spent: by $0.30 a call on Claude Code or Copilot, by two minutes' spend a call on Codex, and a question asked again is two calls.

@@ -310,25 +310,27 @@ test("#379: decision spend is counted for the validation loop's budget, and the 
   assert.deepEqual(cacheSummary([work, decision, pass]), cacheSummary([work, pass]));
 });
 
-test("#379: a stage harness's usage limit in the rebase check ends the stage through UsageLimitReached: nothing pushed, never read as a change not kept", async () => {
-  const { sendBackGuard } = await import("../scripts/worker.mjs");
+test("#379: a stage harness's usage limit in the conflict check ends the stage through UsageLimitReached: nothing pushed, never read as a change not kept", async () => {
+  const { updateGuard } = await import("../scripts/lib/update.mjs");
   const { USAGE_LIMIT } = await import("../scripts/lib/harness.mjs");
   const { bin, calls } = fakeHarness("claude", LIMIT_RUN, { code: 1 });
   const check = openKeptCheck({ inputs: {}, env: {}, stage: stageOf(bin, "claude").stage });
   let blocked = null;
   let verdict = null;
-  // The outbox's rebaseLeft asks the judge about one hunk, as outbox.mjs keptLeft does, and reads its answer as not kept.
+  // The outbox's kept check asks the judge about one hunk, as outbox.mjs keptOn does, and reads its answer as not kept.
   const outbox = {
-    rebaseLeft: async ({ judge }) => {
+    result: async () => ({ sha: "m", open: [], unchanged: [], marked: [] }),
+    kept: async ({ judge }) => {
       verdict = await judge({ path: "src/a.ts", hunks: [{ at: 1, text: "@@ -1 +1 @@\n-x\n+a" }], file: "b\n" });
-      return verdict.kept ? null : `src/a.ts: ${verdict.why}`;
+      return verdict.kept ? "" : `src/a.ts: ${verdict.why}`;
     },
     block: (why) => (blocked = why),
   };
-  await assert.rejects(sendBackGuard({ outbox, onto: { from: "f", base: "b", files: ["src/a.ts"] }, defaultBranch: "main", judge: check.judge, limited: check.limited }), (e) => e.code === USAGE_LIMIT && e.refusal.code === "usage_limit_reached");
+  const draft = { from: "f", onto: "b", conflicts: ["src/a.ts"], generated: [] };
+  await assert.rejects(updateGuard({ outbox, draft, branch: "pendulum/1", defaultBranch: "main", judge: check.judge, limited: check.limited }), (e) => e.code === USAGE_LIMIT && e.refusal.code === "usage_limit_reached");
   assert.equal(calls().length, 1);
   assert.equal(verdict.kept, false);
-  assert.match(blocked, /^the rebase check met claude's usage limit; nothing of the send-back's conflict pass was pushed/);
+  assert.match(blocked, /^the conflict check met claude's usage limit; nothing of the conflict pass was pushed/);
   assert.doesNotMatch(blocked, /could not resolve the conflict/);
 });
 
