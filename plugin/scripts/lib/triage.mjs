@@ -15,7 +15,9 @@
 // annotations from the check-runs API on other files the PR changes); equal annotations never say the same failure (a
 // continue-on-error step, a problem matcher or the per-step cap annotates what did not fail the job). What structure
 // leaves open is a decision call given both logs' failure windows and both runs' annotations (openTriage `same`); with
-// no decider it is left unjudged. The log's text is input for the decision model, never a verdict.
+// no decider it is left unjudged. The log's text is input for the decision model, never a verdict: a job that failed in
+// its set-up or checkout is asked like any other; only again() and infra(), which ask no model, read such a job as
+// GitHub's side, on its steps and annotations alone (githubSide).
 // A required job GitHub never started (neverStarted: no step, no runner) is no question at all: the validation loop
 // Blocks on it before triage (session.mjs validationLoop), quoting GitHub's annotation.
 // The question goes through the one decision interface (decider.mjs, docs/ADAPTERS.md): the gateway's decision
@@ -552,15 +554,19 @@ export function isAggregate(run, failedRuns, required = []) {
 
 /**
  * The jobs triage asks the model about: every failing job except an aggregate of the others, which is one that is
- * structurally so (isAggregate) and whose own log has no failure line (`sigs`, by check-run id; a job whose signature
- * is not known is always asked). A queued real job that started after another failed has failure lines of its own.
- * Only triage's questions use this: the fix pass and the base-failure decision cover every failing job.
+ * structurally so (isAggregate) and whose job its workflow file says `needs` another failing job (`needs`, by check-run
+ * id: workflowJobs' `needs` on the run's own check suite; a job whose needs are not known is always asked). A real job
+ * queued until after another failed needs none of them. Only triage's questions use this: the fix pass and the
+ * base-failure decision cover every failing job.
  */
-export function jobsToTriage(failedRuns, required = [], sigs = new Map()) {
+export function jobsToTriage(failedRuns, required = [], needs = new Map()) {
   const runs = failedRuns || [];
-  const own = runs.filter((r) => !(isAggregate(r, runs, required) && sigs.has(r.id) && !sigs.get(r.id).lines.length));
+  const own = runs.filter((r) => !(isAggregate(r, runs, required) && needs.get(r.id)?.length > 0));
   return own.length ? own : [...runs];
 }
+
+/** The names of the failing runs of its own check suite that the job of failing run `r` needs (workflowJobs), from its workflow file `text`; null when its job is not found. */
+export const needsOf = (text, r, runs) => workflowJobs(text, (runs || []).filter((o) => o.suite != null && o.suite === r.suite)).needs.get(r.id) ?? null;
 
 // ------------------------------------------------------------------ jobs GitHub never started
 
@@ -619,41 +625,6 @@ export function setupFailure(job, workflow = null) {
   const stops = failed[0].number === 1 || (named.length > 0 && named.every((st) => (st["continue-on-error"] ?? false) === false));
   const afterFailure = new Set(written.filter((st) => typeof st.name === "string" && typeof st.if === "string" && /\b(?:always|failure)\(\)/.test(st.if)).map((st) => st.name));
   return stops && unpassed.slice(1).every((x) => x.conclusion === "failure" && (kind(x) || afterFailure.has(x.name))) ? kind(failed[0]) : null;
-}
-
-// What only the log says: whether the failed step's far side failed or could not be reached (an HTTP 5xx, a timeout,
-// a connection error), or the request itself was refused or names what is missing (a 4xx, an object that does not
-// exist, an invalid path, a submodule or .gitattributes problem: the change's or the repository's, never an outage).
-// The one place these words decide anything; serverSide reads only the failed step's lines.
-const SERVER_SIDE = [
-  /\bHTTP(?:\/[\d.]+)? 5\d\d\b/i,
-  /\[5\d\d\]/,
-  /\b5\d\d (?:Internal Server Error|Bad Gateway|Service Unavailable|Gateway Time-?out)\b/i,
-  /\bstatus(?: code)?:? 5\d\d\b/i,
-  /\btimed out\b|\bTimeout exceeded\b/i,
-  /\bE(?:TIMEDOUT|CONNRESET|CONNREFUSED|AI_AGAIN)\b/,
-  /\bCould not resolve host\b/i,
-  /\bconnection (?:reset|refused|timed out)\b/i,
-  /\bearly EOF\b|\bRPC failed\b|\bunexpected disconnect\b/i,
-  // GitHub's own timeout page (its LFS batch API's "Fatal error: We couldn't respond to your request in time").
-  /\bcouldn['’]t respond to your request in time\b/i,
-];
-const CLIENT_SIDE = [
-  /\bHTTP(?:\/[\d.]+)? 4\d\d\b/i,
-  /\[4\d\d\]/,
-  /\b4\d\d (?:Bad Request|Unauthorized|Forbidden|Not Found)\b/i,
-  /\bstatus(?: code)?:? 4\d\d\b/i,
-  /\bdoes not exist\b/i,
-  /\bnot found\b/i,
-  /\binvalid path\b/i,
-  /\bsubmodule\b/i,
-  /\.gitattributes\b/,
-];
-
-/** Whether a job log's failed step (failingStep) says a server or network failure and nothing of a refused or missing request. */
-export function serverSide(text) {
-  const lines = failingStep(cleanLog(text).split("\n").map((l) => l.trim()).filter(Boolean));
-  return lines.some((l) => SERVER_SIDE.some((re) => re.test(l))) && !lines.some((l) => CLIENT_SIDE.some((re) => re.test(l)));
 }
 
 /** GitHub's own words on a check run, to quote: its first failure annotation's message, on one line. */
@@ -1503,7 +1474,6 @@ export function triageLine({ sha, model, jobs, outcome, floor = confidenceFloor(
     if (j.notAsked) return `${j.name}: not read nor asked, ${j.notAsked} already sends the red to the fix pass`;
     if (j.after) return `${j.name}: ${j.cancel?.said ?? `cancelled after ${j.after} failed`}, not asked: that job decides`;
     if (j.cancel) return `${j.name}: ${j.cancel.said}, never a flake: no model asked, no rerun`;
-    if (j.infra) return `${j.name}: failed in its ${j.infra} step (${j.step}), no model asked [${sig}]`;
     return `${j.name}: ${j.verdict ?? `no verdict (${j.error || "?"})`}${typeof j.confidence === "number" ? ` ${j.confidence.toFixed(2)}` : ""} [${sig}]`;
   });
   return `triage of the red on ${String(sha).slice(0, 7)} (${model}, ${floor.text}): ${each.join("; ")} → ${outcome}`;
@@ -1520,8 +1490,8 @@ export function triageLine({ sha, model, jobs, outcome, floor = confidenceFloor(
  * `again({sha, failedRuns, until})`, with or without a key: the failed jobs rerun once on a head a fix pass left
  * unchanged, no model asked, unless the red reads as the change's (session.mjs validationLoop); returns {rerun,
  * ignoreIds} or why not ({already}, {refused}, {skipped}).
- * `infra({sha, failedRuns})`: whether every failed job failed on GitHub's side (set-up or checkout, a server or network
- * failure, annotated on nothing the PR changes).
+ * `infra({sha, failedRuns})`: whether every failed job failed on GitHub's side, on structure alone (set-up or checkout,
+ * annotated on no file, not read as the change's on that head).
  * `same(a, b)`: whether two failures of a job are the same failure, each {id, name, sig, step, spots, window | text,
  * label} (its check run's id, the job's name, its failure signature with its lines, its failed step's name, its failure
  * annotations, failureSpots, and its log's failure window, failureWindow, or the whole log, `text`, to read the window
@@ -1689,15 +1659,25 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
   };
   // A failing check run's failure annotations (failureSpots), read once per check run (`cache`).
   const spotsOf = (id) => spotSteps(id, cache);
-  // A job that failed on GitHub's side: only in its set-up or checkout (setupFailure), its failed step saying a server
-  // or network failure (serverSide), and GitHub annotating no failure of it on a file the PR changes (changedSpot).
-  // `r` its failing check run. Returns the kind, or null.
-  const githubSide = function* (sha, r, job, text, names) {
+  // A job that failed on GitHub's side, on structure alone (no model asked, no log read): only in its set-up or checkout
+  // (setupFailure), GitHub annotating no failure of it on any file (failureSpots: the runner's annotations on no file
+  // only; annotations that could not be read prove nothing), and no verdict of the decision model on this head reading it
+  // as the change's (red(), classify(): an answer already given, no new question). `r` its failing check run. Returns
+  // the kind, or null.
+  const githubSide = function* (sha, r, job) {
     // A cancelled job is no failure of GitHub's side, whatever its steps say (jobCancel).
     if (CANCELLED.includes(job?.conclusion)) return null;
     const step = failedStep(job);
-    if (!step || !serverSide(text) || changedSpot(yield* spotsOf(r.id), names)) return null;
+    if (!step || (asked.get(sha) || []).some((j) => j.name === r.name && j.verdict === "change_caused")) return null;
+    const spots = yield* spotsOf(r.id);
+    if (!Array.isArray(spots) || spots.length) return null;
     return setupFailure(job, step.number === 1 ? null : yield* workflowOf(sha, job));
+  };
+  // Whether triage reads failing run `r` (jobsToTriage) rather than leave it to the jobs it gathers: the workflow file
+  // of a structural aggregate (isAggregate) is read for its `needs` (needsOf, kept in `needs`), no other's.
+  const triaged = function* (sha, r, job, runs, required, needs) {
+    if (isAggregate(r, runs, required) && !needs.has(r.id)) needs.set(r.id, needsOf(yield* workflowOf(sha, job), r, runs));
+    return jobsToTriage(runs, required, needs).includes(r);
   };
 
   // Whether two failures of a job are the same failure (`same` above), each pair judged once.
@@ -1835,23 +1815,22 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
   };
 
   // Each failing job's question (red(), classify()), one job at a time: its Actions job, log, signature and failure
-  // annotations read, the model asked unless the failure failed on GitHub's side, GitHub annotates it on a file the PR
-  // changes (changedSpot), or it was already rerun once on the Objective. What its lines name of the PR (changeMentions)
-  // is part of the question, for the model to weigh. The jobs go in
-  // order, the required ones first and an aggregate of the others (isAggregate) last, and the asking stops at the first
+  // annotations read, the model asked unless GitHub annotates the failure on a file the PR changes (changedSpot) or it
+  // was already rerun once on the Objective; a failure in the job's set-up or checkout is asked like any other. What its
+  // lines name of the PR (changeMentions) is part of the question, for the model to weigh. The jobs go in order, the required ones first and an aggregate of the others (isAggregate) last, and the asking stops at the first
   // answer that decides the red for every reader of `asked` (decides: no verdict, or the change's at the floor; red(),
   // modelBase and again() all send such a red to the fix pass): the jobs after it are not read nor asked, and say so. An
   // answer below the floor decides no reader on its own, so the asking goes on past it. A job that is no Actions job
   // ends it too ({notActions}). Each job is a question of its own: equal annotations do not make two jobs' failures one
-  // (otherFailure). A structural aggregate whose own log
-  // has no failure line is left out (jobsToTriage). Returns {jobs, runIds} (the asked jobs' workflow runs), or
+  // (otherFailure). A structural aggregate whose job needs another failing job is left out, its log not read
+  // (jobsToTriage). Returns {jobs, runIds} (the asked jobs' workflow runs), or
   // {notActions}.
   const askJobs = function* ({ sha, failedRuns, required, seen }) {
     const { files, names } = yield* prNames(sha);
     const runs = failedRuns || [];
     const agg = (r) => isAggregate(r, runs, required);
     const order = [...runs.filter((r) => !agg(r) && required.includes(r.name)), ...runs.filter((r) => !agg(r) && !required.includes(r.name)), ...runs.filter(agg)];
-    const sigs = new Map();
+    const needs = new Map();
     const runIds = new Set();
     const jobs = [];
     let decided = null;
@@ -1872,9 +1851,8 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
         if (!cancel.after) decided = `${r.name}'s cancellation`;
         continue;
       }
+      if (!(yield* triaged(sha, r, job, runs, required, needs))) continue;
       const { text, sig } = yield* readJob(r);
-      sigs.set(r.id, sig);
-      if (!jobsToTriage(runs, required, sigs).includes(r)) continue;
       const one = yield* askJob({ sha, r, job, text, sig, names, files, seen });
       jobs.push(one);
       if (decides(one, floorNow().min)) decided = `${r.name}'s answer`;
@@ -1885,10 +1863,6 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
   const askJob = function* ({ sha, r, job, text, sig, names, files, seen }) {
     const step = failedStep(job)?.name || "";
     const spots = yield* spotsOf(r.id);
-    // GitHub's side (githubSide): no code of the change ran and the far side failed, so no model is asked and nothing
-    // a rerun could hide; rerun once on this head like a flake. Any other checkout failure is asked like any red.
-    const infra = yield* githubSide(sha, r, job, text, names);
-    if (infra) return { id: r.id, name: r.name, sig, repeat: "", step, infra, verdict: "flaky_or_infra", confidence: 1 };
     // A failure GitHub annotates on a file the PR changed could be the change's own intermittent defect: never rerun to green.
     const own = changedSpot(spots, names);
     if (own) return { id: r.id, name: r.name, sig, repeat: "", step, verdict: null, confidence: null, error: `GitHub annotates its failure on ${own.path}, which the PR changes` };
@@ -2040,7 +2014,7 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
       const step = failedStep(job)?.name || "";
       const repeat = yield* rerunBefore({ id: r.id, name: r.name, head: sha, sig, step, spots, window: () => failureWindow(text, job), label: `job ${r.id}, on the PR's head ${short}` }, seen);
       if (repeat) return { rerun: false, skipped: `the failure of ${r.name} was already rerun once on this Objective (${repeat})` };
-      if (!answered.has(r.name) && !(yield* githubSide(sha, r, job, text, names))) return { rerun: false, skipped: `${r.name} has no triage verdict and did not fail on GitHub's side` };
+      if (!answered.has(r.name) && !(yield* githubSide(sha, r, job))) return { rerun: false, skipped: `${r.name} has no triage verdict and did not fail on GitHub's side` };
       ran.push({ id: r.id, name: r.name, step });
     }
     const line = (outcome) => `triage: the fix pass committed nothing, so the red on ${short} is unchanged → ${outcome}`;
@@ -2053,22 +2027,21 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
     yield* record(line("failed jobs rerun once, no model asked"), { reruns: [sha], ran }, "rerun-unchanged");
     return { rerun: true, ignoreIds: new Set(failedRuns.map((r) => r.id)), jobs: failedRuns.map((r) => r.name) };
   };
-  // Whether every failed job failed on GitHub's side (githubSide): its set-up or checkout only, a server or network
-  // failure, annotated on no file the PR changes. Read one job at a time, up to the first that did not. A required
-  // aggregate of the others (isAggregate, on `required`) whose own log has no failure line is red only because they
-  // are, and goes with them (as in jobsToTriage).
+  // Whether every failed job failed on GitHub's side (githubSide): its set-up or checkout only, annotated on no file,
+  // and not read as the change's on this head; no model asked and no log read. Read one job at a time, up to the first
+  // that did not. A required aggregate whose job needs the others (jobsToTriage) is red only because they are, and goes
+  // with them.
   const infra = function* ({ sha, failedRuns = [], required = [] }) {
     if (!failedRuns.length) return false;
-    const { names } = yield* prNames(sha);
+    const needs = new Map();
     let read = 0;
     for (const r of failedRuns) {
       const job = yield* actionsJobOf(r);
       if (!job) return false;
       // A leg fail-fast stopped goes with the leg that failed (checkCancel).
       if ((yield* cancelOf(sha, r, job, failedRuns))?.after) continue;
-      const { text, sig } = yield* readJob(r);
-      if (isAggregate(r, failedRuns, required) && !sig.lines.length) continue;
-      if (!(yield* githubSide(sha, r, job, text, names))) return false;
+      if (!(yield* triaged(sha, r, job, failedRuns, required, needs))) continue;
+      if (!(yield* githubSide(sha, r, job))) return false;
       read += 1;
     }
     return read > 0;

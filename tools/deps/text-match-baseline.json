@@ -197,7 +197,7 @@
   "plugin/test/time-zone.test.mjs": 14,
   "plugin/test/token-refresh.test.mjs": 4,
   "plugin/test/transcripts.test.mjs": 10,
-  "plugin/test/triage.test.mjs": 39,
+  "plugin/test/triage.test.mjs": 38,
   "plugin/test/unknown-spend.test.mjs": 6,
   "plugin/test/untar.test.mjs": 4,
   "plugin/test/usage-limit.test.mjs": 5,

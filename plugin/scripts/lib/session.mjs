@@ -2258,7 +2258,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
         }
       }
       // Red again the same way, GitHub's side both times: every failed job, before the rerun and after, failed in its
-      // set-up or checkout on a server or network failure (triage.mjs infra). A head rerun once already shows its red
+      // set-up or checkout, annotated on no file (triage.mjs infra). A head rerun once already shows its red
       // after that rerun.
       const isInfra = async (runs) => !!runs?.length && !!(await triage?.infra?.({ sha, failedRuns: runs, required: checks.names }).catch(() => false));
       const unchanged = await drive(unchangedSteps(a, { sha, before, after: r.failedRuns }), (s) => isInfra(s.runs));
