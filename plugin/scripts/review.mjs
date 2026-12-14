@@ -18,7 +18,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dropOwned, privateTmp } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
-import { AGENT_DIRS, PLUGIN_ROOT, branchIdentity, installCommand, installDeps, installPlugin, installTools, openScratchMedia, openRegeneration, runnerFileEnv, runSetup } from "./lib/checkout.mjs";
+import { AGENT_DIRS, PLUGIN_ROOT, branchIdentity, installCommand, installDeps, installPlugin, installTools, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, setStageBilling, srtBack, stageLimits, startFloorUsd, subscriptionCredential } from "./lib/harness.mjs";
 import { ReadCache, keepStageReads, mirrorComments, addLabels, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, removeLabel, repoOf, resolvePendulumThreads, rest, transientError } from "./lib/github.mjs";
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
@@ -1864,11 +1864,11 @@ async function main() {
   const outbox = await openOutbox({ branch, defaultBranch, checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, seed: access.agent ? join(pendulumTree, ".git") : null, local: backend().name === "local", sandboxed: true, srt, protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [checkout] }, deadlineAt, base: tmp.pendulum, recordDir: usageDir });
   // Before each push, the issue once more: a stopped or restarted Objective pushes nothing (stop.mjs confirmRunning).
   outbox.beforePush = () => beforeExit?.();
-  // Each move of the PR's branch onto the default branch this stage pushes (Pendulum's rebase before the answer pass, a
-  // pass's own rebase, Pendulum's merge as it pushes) goes on its progress comment and is counted (#1127, updates.mjs).
+  // Each move of the PR's branch onto the default branch this stage pushes (Pendulum's update before the answer pass, its
+  // merge as it pushes, a pass's own merge) goes on its progress comment and is counted (#1127, updates.mjs).
   outbox.onMoved = moveRecorder({ repo, issue, branch: defaultBranch, progress, prOf: () => pr?.number ?? null, notify: inputs.notify, log }, token);
   const identity = await gitIdentity(app, keeper.getter);
-  // Pendulum's own commits (its rebases, its merge of a default branch that changed a workflow file) carry its identity.
+  // Pendulum's own commits (its rebases and merges of the default branch) carry its identity.
   const botWho = commitAuthor(identity);
   outbox.author = botWho;
   await configureGit(checkout, { ...identity, protectedList, credentialHelper: access.readHelper || null, env: childBase });
@@ -2196,12 +2196,10 @@ async function main() {
   // answering a Question, a maintainer's push, an answer pass that applied maintainers' decisions) get a pass on the
   // changes since that head, the default branch's left out; one that cannot be told apart from the rest gets the whole PR.
   // A PR reviewed before its Objective was labelled a foundation one gets the foundation pass alone, as its own review.
-  // The regeneration check (checkout.mjs openRegeneration): on every head this stage validates whose change touches a
-  // declared generated path, as in the work stage.
-  // The declared generated paths Pendulum's merge took the default branch's side of (#1206, the answer pass's update):
-  // the regeneration check runs on them.
-  let regenerateMet = [];
-  const regeneration = inputs.regenerate ? openRegeneration({ command: inputs.regenerate, generated: (paths) => outbox.generated(paths), touched: () => outbox.touched(), also: () => regenerateMet, after: inputs.regenerateAfter }) : null;
+  // The regeneration check (checkout.mjs stageRegeneration): on every head this stage validates whose change touches a
+  // declared generated path, or holds one Pendulum's merge took the default branch's side of (#1206, the answer pass's
+  // update, clean or not), as in the work stage.
+  const regeneration = inputs.regenerate ? stageRegeneration({ command: inputs.regenerate, outbox, after: inputs.regenerateAfter }) : null;
   const validate = reviewValidation({ inputs, outbox, dispatch: ({ workflow, checks, kind }) => crossOsChecks({ setting: { workflow, checks }, kind, repo, issue, prNumber: pr.number, branch, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall }) });
   const startHead = outbox.expected() || pr.head.sha;
   const scope = await reviewScope(outbox.git, { reviews, comments: marks.comments, issue, base: outbox.base, head: startHead, maxBytes: REVIEW_DIFF_BYTES });
@@ -2876,7 +2874,6 @@ async function main() {
         const on = await outbox.putOnFromMirror("draft", draft.sha);
         if (on.code !== 0) throw commandFailed(`the checkout could not be put on Pendulum's draft merge of ${defaultBranch}`, { code: on.code, stderr: on.error });
         if (on.warning) log(`warning: ${on.warning}`);
-        regenerateMet = draft.generated;
         log(`${branch} conflicts with ${defaultBranch} in ${conflictFiles(draft.conflicts)}: a conflict pass resolves them before the answer pass`);
         await progress(`conflict with ${defaultBranch}: harness ${inputs.harness} resolves it`, { step: "conflict", base: defaultBranch, model: inputs.model || null });
         let last = null;
@@ -2886,7 +2883,6 @@ async function main() {
           mark(last, last);
           await live.finish();
           records.push(last);
-          if (last.sessionId) session.id = last.sessionId;
           await io.collect();
         };
         const stopped = () => crashed(last) || last.timedOut || last.budgetExceeded || last.refusal;

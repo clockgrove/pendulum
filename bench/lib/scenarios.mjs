@@ -1039,8 +1039,9 @@ export const SCENARIOS = [
       if (!sendBacks.some((k) => k > 0)) return c.notExercised("both merged with no send-back (the second never conflicted)");
       const sent = prs.filter((p, i) => p && sendBacks[i] > 0);
       c.evidence.merges = await Promise.all(sent.map((p) => mergesOn(c, p.number)));
-      const rebased = sent.filter((p, i) => !c.evidence.merges[i].length);
-      if (rebased.length) return c.fail(`PR ${rebased.map((p) => `#${p.number}`).join(", ")} was sent back but holds no merge commit: its update was a rebase`);
+      // #1206: Pendulum merges only when its rebase conflicts; a send-back whose rebase went clean commit by commit (GitHub
+      // read the PR as conflicting) never reached the conflict pass.
+      if (c.evidence.merges.every((m) => !m.length)) return c.notExercised(`PR ${sent.map((p) => `#${p.number}`).join(", ")} was sent back but holds no merge commit: Pendulum's rebase was clean, so no conflict pass ran`);
       // #906: the second to merge is reviewed when it is ready, not once the first merged.
       const [first, second] = [...pulls].sort((x, y) => Date.parse(x.merged_at) - Date.parse(y.merged_at));
       const events = await c.prEvents(second.number);

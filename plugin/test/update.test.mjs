@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { openRegeneration } from "../scripts/lib/checkout.mjs";
+import { installDeps, stageRegeneration } from "../scripts/lib/checkout.mjs";
 import { configureGit } from "../scripts/lib/session.mjs";
 import { updateGuard } from "../scripts/lib/update.mjs";
 import { open, quiet, repos } from "./fixtures/outbox.mjs";
@@ -223,7 +223,7 @@ test("#1206 T23: a pass killed mid-edit Blocks on its cap with nothing pushed, a
   assert.equal(decideExit({ harness: { ok: false, timedOut: true }, pr, commits: 0, unresolved: why }).reason, "time cap reached");
 });
 
-test("#1206 T24: a conflict only in a declared generated path runs no pass: the merge takes main's side, and the regeneration check runs on it", async () => {
+test("#1206 T24: a conflict only in a declared generated path runs no pass: the merge takes main's side, and the stage's regeneration check runs on it at whichever update made it", async () => {
   // golden.json is what gen.sh writes from a.txt and b.txt; the branch changes a.txt, main b.txt.
   const golden = (a, b) => `{"a":"${a}","b":"${b}"}\n`;
   const gen = `printf '{"a":"%s","b":"%s"}\\n' "$(cat a.txt)" "$(cat b.txt)" > golden.json\n`;
@@ -244,9 +244,11 @@ test("#1206 T24: a conflict only in a declared generated path runs no pass: the 
   assert.ok(up.sha, "no conflict is left for a pass");
   assert.deepEqual([up.draft.conflicts, up.draft.generated], [[], ["golden.json"]]);
   assert.equal((await box.git(["show", `${up.sha}:golden.json`])).stdout, golden("a0", "b1"), "main's side");
+  // The update a send-back, a work pass or an answer pass makes, pushed as the stages push it.
+  assert.equal(await box.push({ sha: up.sha }), true, box.error);
   assert.equal((await box.putOnFromMirror("merged", up.sha)).code, 0);
   const env = { ...process.env, ...quiet };
-  const stage = (command) => openRegeneration({ command, generated: (paths) => box.generated(paths), touched: () => box.touched(box.base), also: () => up.draft.generated }).check(r.work, { env, echo: false });
+  const stage = (command) => stageRegeneration({ command, outbox: box }).check(r.work, { env, echo: false });
   const stale = await stage("sh gen.sh");
   assert.ok(stale.green === false && stale.failed.output.includes("golden.json"), stale.failed?.output);
   r.run(r.work, "commit", "-q", "-am", "regenerate");
@@ -294,6 +296,58 @@ test("#1206 T18: a conflicted file that holds marker-like lines of its own is de
   assert.equal(`${r.run(r.origin, "show", "pendulum/1:doc.txt")}\n`, doc("branch\nmain"));
 });
 
+test("#1206: a conflict in a CRLF text file goes to the conflict pass, and its CRLF markers count as Pendulum's", async () => {
+  const r = repos();
+  r.put(r.work, "w.txt", "a\r\nb\r\nc\r\n");
+  r.run(r.work, "commit", "-q", "-m", "base");
+  r.run(r.work, "push", "-q", "origin", "HEAD:main");
+  r.run(r.other, "pull", "-q", "origin", "main");
+  r.put(r.work, "w.txt", "a\r\nbranch\r\nc\r\n");
+  r.run(r.work, "commit", "-q", "-m", "c1");
+  r.run(r.work, "push", "-q", "origin", "HEAD:pendulum/1");
+  r.put(r.other, "w.txt", "a\r\nmain\r\nc\r\n");
+  r.run(r.other, "commit", "-q", "-m", "main");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  const box = await open(r);
+  const { sha, draft } = await box.update({ name: "pendulum", email: "p@p" });
+  assert.deepEqual([sha, draft.conflicts, draft.person], [null, ["w.txt"], []]);
+  assert.equal((await box.putOnFromMirror("draft", draft.sha)).code, 0);
+  // A pass that leaves the file as the draft has it, or keeps one CRLF marker line, is found unresolved.
+  const left = readFileSync(join(r.work, "w.txt"), "utf8");
+  writeFileSync(join(r.work, "w.txt"), left.replace("=======\r\n", "").replace(/^>>>>>>> .*\r\n/m, ""));
+  assert.deepEqual((await box.result(draft)).marked, ["w.txt"]);
+  writeFileSync(join(r.work, "w.txt"), "a\r\nbranch\r\nmain\r\nc\r\n");
+  assert.equal(await updateGuard({ outbox: box, draft, branch: "pendulum/1", defaultBranch: "main", issue: 1 }), "");
+  assert.equal(await box.push(), true, box.error);
+});
+
+test("#1206: a send-back whose conflict is in a manifest installs on the branch's own tree, then its conflict pass resolves the manifest on the draft", async () => {
+  const pkg = (version) => `${JSON.stringify({ name: "app", version, private: true }, null, 2)}\n`;
+  const r = repos();
+  r.put(r.work, "package.json", pkg("1.0.0"));
+  r.run(r.work, "commit", "-q", "-m", "base");
+  r.run(r.work, "push", "-q", "origin", "HEAD:main");
+  r.run(r.other, "pull", "-q", "origin", "main");
+  r.put(r.work, "package.json", pkg("1.1.0"));
+  r.run(r.work, "commit", "-q", "-m", "c1");
+  r.run(r.work, "push", "-q", "origin", "HEAD:pendulum/1");
+  r.put(r.other, "package.json", pkg("2.0.0"));
+  r.run(r.other, "commit", "-q", "-m", "main");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  const box = await open(r);
+  const up = await box.update({ name: "pendulum", email: "p@p" });
+  assert.deepEqual([up.sha, up.draft.conflicts], [null, ["package.json"]], "both sides changed one key: no JSON merge settles it");
+  // The install reads the manifest, as every package manager does first (worker.mjs step 4, before the draft).
+  const install = `node -e 'JSON.parse(require("fs").readFileSync("package.json", "utf8"))'`;
+  const env = { ...process.env, ...quiet };
+  assert.equal((await installDeps(r.work, install, { env })).ok, true, "the branch's own tree installs");
+  assert.equal((await box.putOnFromMirror("draft", up.draft.sha)).code, 0);
+  assert.equal((await installDeps(r.work, install, { env })).ok, false, "the draft, with its markers, would not");
+  writeFileSync(join(r.work, "package.json"), pkg("2.1.0"));
+  assert.equal(await updateGuard({ outbox: box, draft: up.draft, branch: "pendulum/1", defaultBranch: "main", issue: 1 }), "");
+  assert.equal(await box.push(), true, box.error);
+});
+
 test("#1206 T19: a new branch's catch-up conflict (the default branch changed a workflow file during the run) goes through Pendulum's draft and its check, and pushes a merge", async () => {
   const r = repos();
   r.put(r.work, "doc.txt", "a\nb\nc\n");
@@ -323,6 +377,8 @@ test("#1206 T19: a new branch's catch-up conflict (the default branch changed a 
 
 test("#1206 T20: an answer pass on a PR the default branch conflicts with: Pendulum's update and conflict pass go first, then the answer's own commit goes on top, no force", async () => {
   const t = await conflicted();
+  const moved = [];
+  t.box.onMoved = (m) => moved.push(m.how);
   // The review stage's update before the answer pass: the conflict pass resolves and commits, the check holds, it is pushed.
   t.resolve();
   t.git("commit", "-q", "-am", "resolve");
@@ -336,6 +392,7 @@ test("#1206 T20: an answer pass on a PR the default branch conflicts with: Pendu
   const head = t.r.run(t.r.origin, "rev-parse", "pendulum/1");
   assert.equal(t.r.run(t.r.origin, "rev-parse", `${head}^`), merged);
   assert.deepEqual(t.r.run(t.r.origin, "rev-list", "--parents", "-n", "1", merged).split(" ").slice(1), [t.from, t.onto]);
+  assert.deepEqual(moved, ["resolved"], "the move is recorded as Pendulum's merge its conflict pass resolved");
 });
 
 /** An ordinary pass on a PR's branch main has moved past and conflicts with, in a sandboxed checkout: `pass(git)`, then Pendulum's push. */

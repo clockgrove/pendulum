@@ -17,7 +17,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dropOwned, privateTmp, writeOwn } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
-import { PLUGIN_ROOT, branchIdentity, installChoice, installCommand, installDeps, installPlugin, installTools, openScratchMedia, runnerFileEnv, openRegeneration, runSetup, worktreeTree } from "./lib/checkout.mjs";
+import { PLUGIN_ROOT, branchIdentity, installChoice, installCommand, installDeps, installPlugin, installTools, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration, worktreeTree } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits } from "./lib/harness.mjs";
 import { ReadCache, keepStageReads, mirrorComments, addLabels, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, prComment, primeWriters, markReady, removeLabel, repoOf, rest } from "./lib/github.mjs";
 import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
@@ -697,7 +697,7 @@ async function main() {
   }
   const { base, resumed } = outbox;
   const identity = await gitIdentity(app, keeper.getter);
-  // Pendulum's own commits (its rebases, its merge of a default branch that changed a workflow file) carry its identity.
+  // Pendulum's own commits (its rebases and merges of the default branch) carry its identity.
   const botWho = commitAuthor(identity);
   outbox.author = botWho;
   await configureGit(checkout, { ...identity, protectedList, credentialHelper: access.readHelper || null, env: childBase });
@@ -768,13 +768,11 @@ async function main() {
   let rebasedTo = null;
   // The default branch's head a conflicting rebase was made onto, and the files that conflicted.
   let rebaseOnto = null;
-  // The stage's regeneration check (checkout.mjs openRegeneration): on every head it validates whose change touches a
-  // declared generated path, read against the base a conflicting rebase was onto, else the default branch as fetched.
+  // The stage's regeneration check (checkout.mjs stageRegeneration): on every head it validates whose change touches a
+  // declared generated path, or holds one a merge Pendulum made this stage took the default branch's side of, read
+  // against the base a send-back's conflicting merge was onto, else the default branch as fetched.
   const regenerateAt = () => rebaseOnto?.base || outbox.base;
-  // The declared paths a conflict pass of this stage took the default branch's side of: checked though the head no
-  // longer differs from the default branch there.
-  let regenerateMet = [];
-  const regeneration = inputs.regenerate ? openRegeneration({ command: inputs.regenerate, generated: (paths) => outbox.generated(paths, regenerateAt()), touched: () => outbox.touched(regenerateAt()), also: () => regenerateMet, after: inputs.regenerateAfter }) : null;
+  const regeneration = inputs.regenerate ? stageRegeneration({ command: inputs.regenerate, outbox, at: regenerateAt, after: inputs.regenerateAfter }) : null;
   // Only the dispatcher's send-back (its rebase marker on the PR) means "rebase and nothing else";
   // a relabel after a Question or Blocked exit brings new decisions and runs the harness.
   // Pendulum's own marker only (isSelf): a writer's pasted one is no send-back.
@@ -783,8 +781,9 @@ async function main() {
   const prComments = openPr ? await listComments(repo, openPr.number, token).catch(() => []) : [];
   const sentBack = prComments.some((c) => isSelf(c) && (c.body || "").includes(marker(issue, "rebase").replace(/ -->$/, "")));
   // Each move of the PR's branch onto the default branch this stage pushes goes on its progress comment and is counted
-  // (#1127, updates.mjs moveRecorder): a send-back's rebase answered what its notice's record names; any other move (a pass's
-  // own rebase, Pendulum's rebase before the pass or its merge as it pushes) the default branch the PR had fallen behind.
+  // (#1127, updates.mjs moveRecorder): a send-back's update answered what its notice's record names; any other move
+  // (Pendulum's update before the pass, its merge as it pushes, a pass's own merge) the default branch the PR had fallen
+  // behind.
   const sendBack = sentBack ? (sendBacksOf(prComments, issue).at(-1) ?? null) : null;
   outbox.onMoved = moveRecorder({ repo, issue, branch: defaultBranch, progress, prOf: () => pr?.number ?? openPr?.number ?? null, waited: () => (rebaseMode ? sendBack : null), notify: inputs.notify, log }, token);
   // A plan made again needs the harness: no rebase-only stage for it. A continued pause was no send-back: it goes on.
@@ -813,7 +812,8 @@ async function main() {
     return true;
   };
   // A send-back's update (#1206): Pendulum's clean rebase, else its merge (outbox.mjs update); the merge's conflicts
-  // left in a draft for the conflict pass (`rebaseDraft`), the checkout put on it.
+  // left in a draft for the conflict pass (`rebaseDraft`), the checkout put on it once setup and the install have run on
+  // the branch's own tree (step 4), never on one with conflict markers in a manifest.
   let rebaseDraft = null;
   if (openPr && sentBack && planned.state !== "replan" && !continued) {
     const behind = await outbox.behind();
@@ -826,17 +826,12 @@ async function main() {
       rebaseStage = { conflict: rebaseConflict };
       // Its card is a Rebase's from its next write on; posted at the stage's start (#1072), it named no kind before.
       progress.rebaseStage();
-      // The declared generated paths the merge took the default branch's side of: the regeneration check runs on them.
-      regenerateMet = up.draft?.generated ?? [];
       // Validation runs on it.
       if (rebasedTo) await takeRebase(rebasedTo);
       log(`rebase mode: ${behind} commit(s) behind ${defaultBranch}; ${rebaseConflict ? `Pendulum's merge conflicts in ${conflictFiles(up.draft.conflicts)}, the harness resolves them` : `${up.how === "rebase" ? "rebased" : "merged"} cleanly to ${rebasedTo.slice(0, 7)} in Pendulum's mirror, no harness run`}`);
       if (rebaseConflict && (await protectedConflict(up.draft))) return;
       if (rebaseConflict) {
         rebaseDraft = up.draft;
-        const on = await outbox.putOnFromMirror("draft", rebaseDraft.sha);
-        if (on.code !== 0) throw commandFailed(`the checkout could not be put on Pendulum's draft merge of ${defaultBranch}`, { code: on.code, stderr: on.error });
-        if (on.warning) log(`warning: ${on.warning}`);
         // The record of this rebase on the PR (logic.mjs ontoRecord): once this pass pushes, the dispatcher reads the
         // same conflict on the same base as no progress, and a new base as a new send-back.
         rebaseOnto = { from: rebaseDraft.from, base: rebaseDraft.onto, files: rebaseDraft.conflicts };
@@ -938,6 +933,13 @@ async function main() {
       await progress("install failed on the kept checkout; the continued pass finishes it", { step: "setup", installFailed: true });
       installNote = ended.note;
     }
+  }
+
+  // A send-back's conflict pass runs on Pendulum's draft merge: the checkout goes on it now, after setup and the install.
+  if (rebaseDraft) {
+    const on = await outbox.putOnFromMirror("draft", rebaseDraft.sha);
+    if (on.code !== 0) throw commandFailed(`the checkout could not be put on Pendulum's draft merge of ${defaultBranch}`, { code: on.code, stderr: on.error });
+    if (on.warning) log(`warning: ${on.warning}`);
   }
 
   // 5. The prompt, the hand-off and the harness.
@@ -1071,7 +1073,7 @@ async function main() {
   // A continued pause: its resumed session is told where it stands and the new hand-off folders; a fresh session on the
   // kept checkout gets the task card and what the checkout holds (lib/continue.mjs).
   const workPrompt = continued ? keptPrompt(prompt, { note: installNote }) : recovered ? `${prompt}\n\nThe interrupted work pass committed candidate source ${recovered.head} (tree ${recovered.tree}). This checkout has that clean commit. Continue from it. No command result carried over; run the required validation before delivery.` : prompt;
-  const resumedPrompt = continued ? continuePrompt(io.dirs, { note: installNote }) : conflictPrompt.split("\n\n---\n\n").at(-1);
+  const resumedPrompt = continued ? continuePrompt(io.dirs, { note: installNote }) : conflictPrompt;
   // The plan's Needs-Handover lines (handover.mjs plannedHandovers): the hand-over notice goes on the issue as the plan
   // is written, once, unless one is there already.
   let handoverNoticed = false;
@@ -1277,7 +1279,6 @@ async function main() {
   // The conflict pass's generated files, before the push: the regeneration check on those paths, its red handed to fix
   // passes as a validation red is; still red, the pass is unresolved and nothing goes out.
   const regenerateFirst = async (met) => {
-    regenerateMet = met;
     const g = await validationLoop({ onPhase: progress, progress, outbox, checkout, commands: [], checks: null, regeneration, harness: inputs.harness, effort: inputs.effort, model: inputs.model, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard: prompt, env: harnessEnv, deadlineAt, eventsFile, io, drift, progressCheck: openProgressCheck({ inputs, stage: decisionStage }) });
     records.push(...g.usage);
     passes += g.passes || 0;

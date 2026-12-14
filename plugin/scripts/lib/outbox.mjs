@@ -85,6 +85,11 @@ export const JUDGE_AT_ONCE = 4;
 export const JUDGE_MAX_MS = 3 * 60_000;
 /** Up to `n` names joined, and how many more. */
 const listed = (xs, n = 5) => `${xs.slice(0, n).join(", ")}${xs.length > n ? ` and ${xs.length - n} more` : ""}`;
+/**
+ * #1206: whether `text` holds one of `marks` (Pendulum's own marker lines) as a whole line. git writes a marker with the
+ * file's own line ending, so a CRLF file's line is compared with its one trailing carriage return dropped.
+ */
+const holdsMark = (text, marks) => String(text).split("\n").some((l) => marks.includes(l.endsWith("\r") ? l.slice(0, -1) : l));
 
 /** The git `git merge-tree --merge-base` needs. */
 export const MERGE_BASE_GIT = [2, 40];
@@ -438,6 +443,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     merged: null,
     conflict: null,
     synced: true,
+    // #1206: the declared generated paths a merge Pendulum made this stage took the default branch's side of (box.draft):
+    // the stage's regeneration check (checkout.mjs stageRegeneration) runs on them though the head no longer changes them.
+    generatedMet: [],
     // Why the last push's Git LFS hand-over (its catch-up merge, or the default branch it conflicts with) fell short, or "".
     lfsWarning: "",
   };
@@ -530,8 +538,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   /**
    * Put the agent's checkout on the Objective's branch at `ref` (a ref feed handed over), exactly as that commit has it.
    * Local mode keeps one clone per Objective between stages and runs, so a resumed run meets what an earlier one left
-   * there: changed or staged files, untracked files the branch now tracks, a rebase, merge or cherry-pick it stopped. That
-   * is Pendulum's own working copy and nothing in it was pushed, so it is discarded (a rebase or cherry-pick quit, the
+   * there: changed or staged files, untracked files the branch now tracks, a rebase, merge or cherry-pick a pass started
+   * and left (Pendulum starts none in the checkout, #1206). That is Pendulum's own working copy and nothing in it was pushed, so it is discarded (a rebase or cherry-pick quit, the
    * checkout forced, which ends a merge) rather than refusing the switch. Untracked files out of the branch's way stay
    * (local.mjs prepareClone clears them at stage start). Git LFS files are left as pointers (lfs.mjs noSmudge): the caller hands the media over next (lfsSetup, lfsHandOver).
    * Returns {code, error}: error is git's own cause (gitError), "" on success.
@@ -1126,9 +1134,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * #1206: Pendulum's merge of `onto` (the default branch's head) into `from` (the branch's head), computed in its mirror
    * by git merge-tree: no worktree, no hooks, nothing in progress anywhere. Each conflicted path is decided on git's
    * stages: one `onto` declares generated (GENERATED_ATTR) takes `onto`'s side (none: removed), and the regeneration check
-   * runs on it (`generated`); one that merges clean by structure (fineMerge) takes that merge (`settled`); a regular text
-   * file whose merged blob holds Pendulum's own marker lines (`<<<<<<< <from>`, `>>>>>>> <onto>`: git's, labelled with the
-   * two commit ids) is left for the conflict pass (`conflicts`), as is a text file one side deleted and the other changed,
+   * runs on it (`generated`, kept in box.generatedMet once the merge is committed); one that merges clean by structure
+   * (fineMerge) takes that merge (`settled`); a regular text file whose merged blob holds Pendulum's own marker lines
+   * (`<<<<<<< <from>`, `>>>>>>> <onto>`: git's, labelled with the two commit ids, in the file's own line ending: holdsMark)
+   * is left for the conflict pass (`conflicts`), as is a text file one side deleted and the other changed,
    * written with those marker lines around the side that kept it. A protected or read-only path (local.mjs
    * conflictHandover) is a hand-over (`handover`); any other (binary, a Git LFS pointer, a symlink or submodule, a
    * conflict git writes without markers) is a person's (`person`, each {path, why}). With neither, the merged tree is
@@ -1191,7 +1200,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       }
       const merged = await treeEntry(tree, p);
       const now = merged && regularEntry(merged) ? await blob(merged) : null;
-      if (now !== null && now.split("\n").some((l) => marks.includes(l))) {
+      if (now !== null && holdsMark(now, marks)) {
         out.conflicts.push(p);
         continue;
       }
@@ -1220,6 +1229,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     } finally {
       rmSync(index, { force: true });
     }
+    for (const p of out.generated) if (!box.generatedMet.includes(p)) box.generatedMet.push(p);
     if (out.settled.length) log(`merge: git's merge at sentence grain or of JSON values resolved the conflicts in ${listed(out.settled)}`);
     return out;
   };
@@ -1246,6 +1256,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * the draft's marker lines. {sha, open: the paths that do not (`unchanged`, `marked`)} or {problem} when it cannot be
    * built or read.
    */
+  // The last merge box.result built: a push whose head holds it records its move as that merge's (box.onMoved `resolved`).
+  let builtMerge = "";
   box.result = async (draft) => {
     const { from, onto, conflicts } = draft;
     const { name, email } = box.author;
@@ -1263,6 +1275,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       return { problem: `the merge Pendulum built could not be read: ${e.message}` };
     }
     if (head !== sha) return { problem: `the checkout's head is ${head.slice(0, 7)}, not the merge Pendulum built (${sha.slice(0, 7)})` };
+    builtMerge = sha;
     const parents = (await must(["rev-list", "--parents", "-n", "1", sha])).split(" ").slice(1);
     if (parents.join(" ") !== `${from} ${onto}`) return { problem: `the merge Pendulum built has parents ${parents.map((x) => x.slice(0, 7)).join(", ")}, not ${from.slice(0, 7)} and ${onto.slice(0, 7)}` };
     const outside = (await names([draft.sha, sha])).filter((p) => !conflicts.includes(p));
@@ -1276,7 +1289,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       else if (now && !regularEntry(now)) marked.push(p);
       else if (now) {
         const text = await git(["cat-file", "blob", now.split(" ")[1]], { maxBytes: readMaxBytes });
-        if (text.code !== 0 || text.truncated || String(text.stdout).split("\n").some((l) => marks.includes(l))) marked.push(p);
+        if (text.code !== 0 || text.truncated || holdsMark(text.stdout, marks)) marked.push(p);
       }
     }
     return { sha, open: [...unchanged, ...marked].sort(), unchanged, marked };
@@ -1298,8 +1311,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
 
   /**
    * The commits whose Git LFS media a git in the checkout can check out this stage: `head`, the default branch as the
-   * checkout has it (`base`: a rebase or merge the harness runs, in a conflict pass or on its own, goes onto it), and the
-   * branch's commits on GitHub beyond the default branch (a rebase replays each one). With all their objects in the
+   * checkout has it (`base`: the side Pendulum's draft merge brings in, which a conflict pass's checkout is put on, #1206),
+   * and the branch's commits on GitHub beyond the default branch (any git in the checkout may check one out). With all their objects in the
    * checkout's store, no git there ever needs an LFS download, Pendulum's own or the harness's (#76).
    */
   /** The head the checkout's Git LFS media was last set up from (lfsSetup, lfsHandOver): what lfsOnRequest reads. */
@@ -2274,7 +2287,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     const before = expected;
     let head;
     try {
-      // `sha`: a commit Pendulum made in the mirror itself (its own rebase); else the agent's HEAD, as a bundle.
+      // `sha`: a commit Pendulum made in the mirror itself (its own update: a rebase or a clean merge); else the agent's
+      // HEAD, as a bundle.
       if (sha) {
         await must(["update-ref", "refs/heads/incoming", sha]);
         await must(["symbolic-ref", "HEAD", "refs/heads/incoming"]);
@@ -2305,11 +2319,11 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     // out, so the run reads as one that left no commits; never a branch that is only some older default-branch commit.
     if (!expected && (await git(["merge-base", "--is-ancestor", head, base])).code === 0) return true;
     // Pendulum's merge of a default branch that changed a workflow file (catchUp). A new branch that conflicts with it is
-    // not pushed: the caller hands the conflict to the harness (the conflict prompt) and pushes again; a second conflict
-    // is refused. An existing branch goes as it is, and its PR's conflict takes the send-back path.
+    // not pushed: the caller puts the checkout on Pendulum's draft merge, a conflict pass resolves its conflicted files and
+    // the merge Pendulum builds from them is pushed (#1206, update.mjs updateGuard); a second conflict is refused. An existing branch goes as it is, and its PR's conflict takes the send-back path.
     const caught = await catchUp(head).catch(() => ({ head }));
-    // The default branch moved and the checkout cannot take Pendulum's merge: the harness merges or rebases onto it
-    // itself (the conflict pass), so its media is in the checkout's store first.
+    // The default branch moved and the checkout cannot take Pendulum's merge: the conflict pass's checkout is put on
+    // Pendulum's draft merge of it, so its media is in the checkout's store first.
     if (caught.conflict) box.lfsWarning = (await box.lfsHandOver(null).catch(() => ({ warning: "Git LFS objects could not be handed to the checkout" }))).warning;
     if (caught.conflict && !expected) {
       const why = `${branch} conflicts with ${defaultBranch}, which changed ${caught.conflict.paths.join(", ")} since the branch's base; GitHub refuses a branch carrying an older workflow file from this token, so it was not pushed`;
@@ -2447,10 +2461,16 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     if ((caught.merged || onto) && !sha) await sync(head, agentHead);
     else unsynced = null;
     // A push that moved the branch onto the default branch (#1127): the stage records it (`box.onMoved`), whoever made the
-    // move: Pendulum's rebase in the mirror (`sha`), its catch-up merge, or the pass's own rebase or merge.
+    // move, read from git: Pendulum's own update pushed as `sha` (its rebase, or its clean merge: two parents), its
+    // catch-up merge, the merge it built from a conflict pass's files (box.result, on the head pushed), or a pass's own.
     if (before && box.onMoved) {
       const move = await movedOnto(before, head, caught.tip || base).catch(() => null);
-      if (move) await Promise.resolve(box.onMoved({ ...move, how: sha ? "rebase" : caught.merged ? "merge" : "pass" })).catch((e) => log(`the branch's move onto ${defaultBranch} was not recorded: ${String(e?.message || e).slice(0, 120)}`));
+      const how = async () => {
+        if (sha) return (await must(["rev-list", "--parents", "-n", "1", sha])).split(" ").length > 2 ? "merge" : "rebase";
+        if (caught.merged) return "merge";
+        return builtMerge && (await git(["merge-base", "--is-ancestor", builtMerge, head])).code === 0 ? "resolved" : "pass";
+      };
+      if (move) await how().then((h) => box.onMoved({ ...move, how: h })).catch((e) => log(`the branch's move onto ${defaultBranch} was not recorded: ${String(e?.message || e).slice(0, 120)}`));
     }
     return true;
   };
