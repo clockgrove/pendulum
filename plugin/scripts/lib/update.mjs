@@ -32,7 +32,7 @@ export function conflictBrief({ branch, defaultBranch, draft, cause = "after a s
  */
 export function correctiveBrief({ branch, defaultBranch, draft, lost }) {
   const item = (h) => {
-    const what = h.side === "main" ? "the default branch's change" : h.merged ? "what merging the branch's change into the file would still change" : "the branch's change";
+    const what = h.side === "main" ? "the default branch's change" : "the branch's change";
     const around = h.view ? (h.view.lines ? `lines ${h.view.lines.from} to ${h.view.lines.to} of its ${h.view.lines.total}` : "the whole file") : null;
     return [`- File ${JSON.stringify(h.path)}, hunk ${h.at} of ${h.of} (${h.header}) of ${what}: ${JSON.stringify(h.text)}`, around ? `  The file now, ${around}: ${JSON.stringify(h.view.file)}` : "  The file is not in the merge now."].join("\n");
   };
@@ -47,9 +47,9 @@ export function correctiveBrief({ branch, defaultBranch, draft, lost }) {
  * checkout is on the merge Pendulum built (outbox.mjs result) and it keeps both sides. In order:
  * - the result built and checked exactly (outbox.mjs result): a file left unresolved (unchanged from the draft or holding
  *   its marker lines) gets one more pass (`again`) on the same checkout, then names the files;
- * - the rebase check on content (outbox.mjs rebaseLeft, `judge`: kept.mjs openKeptCheck, null with no decider); hunks it
- *   judged surely lost or under its floor (#763, #830) get the one corrective pass (correctiveBrief), and the result is
- *   built and checked again; `limited()`: the stage harness's usage limit that stopped its questions, which throws
+ * - the check on content of both sides' change to the conflicted files (outbox.mjs kept, `judge`: kept.mjs
+ *   openKeptCheck, null with no decider); hunks it judged surely lost or under its floor (#763, #830) get the one
+ *   corrective pass (correctiveBrief), and the result is built and checked again; `limited()`: the stage harness's usage limit that stopped its questions, which throws
  *   UsageLimitReached with nothing pushed;
  * - the regeneration check (`regenerate.check(paths)`) on the declared generated paths the draft took the default
  *   branch's side of.
@@ -65,7 +65,7 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
   if (!built.problem && built.open.length && again && (await again(conflictBrief({ branch, defaultBranch, draft, open: built.open })))) built = await outbox.result(draft);
   const exact = () => built.problem || (built.open.length ? unresolvedWhy(built) : "");
   const check = async () => {
-    const left = await outbox.rebaseLeft({ from, onto, judge, regenerate: true });
+    const left = await outbox.kept({ draft, head: built.sha, judge });
     const limit = limited?.() ?? null;
     if (limit) {
       const why = `the rebase check met ${limit.harness}'s usage limit; nothing of the conflict pass was pushed, and it is checked again after the reset`;

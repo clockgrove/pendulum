@@ -271,3 +271,25 @@ test("#1206 T25: a conflict in a protected path is a hand-over, never a pass's",
   assert.equal(up.sha, null);
   assert.deepEqual([up.draft.handover, up.draft.conflicts, up.draft.sha], [[".github/workflows/ci.yml"], [], ""]);
 });
+
+test("#1206 T18: a conflicted file that holds marker-like lines of its own is delivered: only Pendulum's own marker lines count", async () => {
+  const r = repos();
+  const doc = (mid) => `${["# How to resolve", "<<<<<<< HEAD", "ours", "=======", "theirs", ">>>>>>> topic", "", "a", mid, "c"].join("\n")}\n`;
+  r.put(r.work, "doc.txt", doc("b"));
+  r.run(r.work, "commit", "-q", "-m", "base");
+  r.run(r.work, "push", "-q", "origin", "HEAD:main");
+  r.run(r.other, "pull", "-q", "origin", "main");
+  r.put(r.work, "doc.txt", doc("branch"));
+  r.run(r.work, "commit", "-q", "-m", "c1");
+  r.run(r.work, "push", "-q", "origin", "HEAD:pendulum/1");
+  r.put(r.other, "doc.txt", doc("main"));
+  r.run(r.other, "commit", "-q", "-m", "main");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  const box = await open(r);
+  const { draft } = await box.update({ name: "pendulum", email: "p@p" });
+  assert.equal((await box.putOnFromMirror("draft", draft.sha)).code, 0);
+  writeFileSync(join(r.work, "doc.txt"), doc("branch\nmain"));
+  assert.equal(await updateGuard({ outbox: box, draft, branch: "pendulum/1", defaultBranch: "main", issue: 1 }), "");
+  assert.equal(await box.push(), true, box.error);
+  assert.equal(`${r.run(r.origin, "show", "pendulum/1:doc.txt")}\n`, doc("branch\nmain"));
+});
