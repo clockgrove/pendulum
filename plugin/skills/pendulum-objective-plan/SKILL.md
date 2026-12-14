@@ -10,9 +10,9 @@ Read the whole issue (`$PENDULUM_IN/issue.md`), the recorded decisions (`$PENDUL
 
 ## The plan
 
-Write the plan to `$PENDULUM_OUT/plan.md` before code and edit it as the work moves. On a rerun, start from `$PENDULUM_IN/plan.md` and `plan.json`. plan.md holds, in order:
+Write the plan to `$PENDULUM_OUT/plan.md` before code and keep it current. On a rerun, start from `$PENDULUM_IN/plan.md` and `plan.json`. plan.md holds, in order:
 
-1. **Goal in your own words.** Two or three sentences; where they disagree, the issue wins.
+1. **Goal in your own words.** Two or three sentences; the issue wins any disagreement.
 2. **Checklist.** Ordered items, each with an id (`i1`), small enough for one implementer sub-agent and naming the files it owns on a line `Files: src/a.ts, test/a.test.ts` (Pendulum orders Objectives sharing files by them); an item that changes no file has none. Items touching the same file are one item or run in sequence. Mark each item done as it lands.
 3. **Assumptions.** Every one, numbered: a default you chose, a behaviour left unsaid, a library, an invented name.
 4. **Design note.** Answer the repository's design checklist, if any. Search the repository, not memory, for the consumers of each contract, invariant, error code, schema or shared test fixture the plan changes; list each in a checklist item's `Files:`. For each new stored record, loop, retry or job, answer: who may write it; its bound or deadline, and what happens there (does a retry reschedule itself?); the sibling module that already does that job (`path:line`), and whether the plan follows it. A gap the issue leaves is an Assumption; the Question rule applies.
@@ -23,15 +23,15 @@ Where the issue admits several readings, take the simplest that satisfies every 
 
 ## The Question rule
 
-An assumption is not yours to make silently when it changes or removes an existing public contract (an exported type, an HTTP or CLI surface, a schema, a documented behaviour, a wire format) so that a use that works on the base commit breaks or behaves differently, contradicts a recorded decision, or grants new access (a permission, a credential, a service newly reachable from outside). Start that item with `QUESTION:` under Assumptions (the marker counts only as the item's first word), take the simplest reading anyway, and finish everything else. pendulum-deliver-pr asks it in the PR, which stays a draft until a human answers. Any other addition that leaves every existing use working (a new command, endpoint, export, file or optional field) is an assumption, never a Question, and so is a reversible choice the issue leaves open. Raise one only when a test is met.
+An assumption is not yours to make silently when it changes or removes an existing public contract (an exported type, an HTTP or CLI surface, a schema, a documented behaviour, a wire format) so that a use that works on the base commit breaks or behaves differently, contradicts a recorded decision, or grants new access (a permission, a credential, a service newly reachable from outside). Start that item with `QUESTION:` under Assumptions (it counts only as the item's first word), take the simplest reading anyway, and finish everything else. pendulum-deliver-pr asks it in the PR, which stays a draft until a human answers. Any other addition that leaves every existing use working (a new command, endpoint, export, file or optional field) is an assumption, never a Question, and so is a reversible choice the issue leaves open. Raise one only when a test is met.
 
 ## Beyond this stage
 
-An Objective works in one repository; for a change in another, do not work around it: add the line `Needs-Repository: OWNER/NAME` and why. Delete the line once a recorded decision takes that change out of scope.
+An Objective works in one repository; for a change in another, do not work around it: add the line `Needs-Repository: OWNER/NAME` and why. Delete it once a recorded decision takes that change out of scope.
 
 Pendulum never pushes a protected path: for each file there the plan changes, add the line `Needs-Handover: <path>` and why, and hand the change over (pendulum-deliver-pr); the hand-over proves what it shows.
 
-Proofs name the task card's commands and checks, or a command you run here (`stage`). Another repository's change, or a proof you cannot run (`unrun`), is a plan-time Question: state it so, write a `question` exit record and stop before code.
+Proofs name the task card's commands and checks, or a command you run here (`stage`, listing its `hosts`, `[]` for none). Another repository's change, or a proof you cannot run (`unrun`), is a plan-time Question: state it so, write a `question` exit record and stop before code.
 
 ## Mechanism the base lacks
 
