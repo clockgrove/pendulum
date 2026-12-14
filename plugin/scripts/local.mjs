@@ -60,7 +60,7 @@ import { GATEWAY_ORIGIN, RELAYED_NAMES } from "./lib/gateway-relay.mjs";
 import { passMaxUsd } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
-import { LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, previousKeyDirProblem, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeBwrapTun, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
+import { LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, previousKeyDirProblem, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
 import { JOB_TOKEN_LOGIN, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, parseReview, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp } from "./lib/logic.mjs";
 import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, planExit, planIn, planRefusal, planProofsIn } from "./lib/ledger.mjs";
@@ -2140,10 +2140,29 @@ export class Local {
     const linked = harness === "copilot" ? [] : ownLoginProblems(harness, host);
     if (linked.length) throw Object.assign(new Error(`the ${harness} login this stage runs on leads into another login: ${linked.map((l) => `${l.path} -> ${l.real}`).join(", ")}`), { code: "login-link" });
     const credentials = credentialPaths(homedir(), host, { own: harness === "copilot" ? null : stageLogin(harness, host) });
+    const base = accountEnv(this.baseEnv(), account);
+    // The stage runs on its own harness's login folder alone (lib/local.mjs stageLogin): the other harness's variable stays out.
+    for (const [h, k] of [["claude", "CLAUDE_CONFIG_DIR"], ["codex", "CODEX_HOME"]]) if (h !== harness) delete base[k];
+    // A stage that relays the gateway key (lib/worker-relay.mjs): its socket's directory, made here so the sandboxes
+    // written below name it (the outer one reaches it, Pendulum's commands never), and handed to the stage, from this
+    // loop alone. A private one when the per-user directory is refused; none when /tmp itself is refused, and the stage
+    // then Blocks naming why. Removed when the stage ends (stage()), or by a later loop's reap when this one dies with it
+    // (reapSocketDirs).
+    delete base[RELAY_SOCKET_DIR_ENV];
+    let socketDir = null;
+    if (relaysGatewayKey(script, base)) {
+      try {
+        const m = handSocketDir(usageDir);
+        socketDir = base[RELAY_SOCKET_DIR_ENV] = m.dir;
+        if (m.refused) log(`#${issue}: the gateway relay's socket goes in a private directory: ${m.refused}`);
+      } catch (e) {
+        log(`#${issue}: no directory for the gateway relay's socket: ${String(e?.message || e).slice(0, 200)}`);
+      }
+    }
     // A repository's tests may bind a unix socket under TMPDIR, as on a CI runner (#1211). Linux: through Pendulum's
     // bubblewrap wrapper (lib/local.mjs writeBwrapSockets), in the usage directory, which no sandbox may write.
     const socketBwrap = platform() === "linux" ? writeBwrapSockets(join(usageDir, "sockets")) : null;
-    writeFileSync(srtFile, JSON.stringify(srtSettings({ domains, writable: [clone, ...caches, stageTmp], clone, env: host, credentials, readOnly: [usageDir], ripgrep, sockets: [stageTmp], bwrapPath: socketBwrap, hide: [dirname(stageTmp), dirname(relaySocketDir(usageDir))] }), null, 2));
+    writeFileSync(srtFile, JSON.stringify(srtSettings({ domains, writable: [clone, ...caches, stageTmp], clone, env: host, credentials, readOnly: [usageDir], ripgrep, sockets: [stageTmp], bwrapPath: socketBwrap, hide: [dirname(stageTmp), dirname(relaySocketDir(usageDir)), ...(socketDir ? [socketDir] : [])] }), null, 2));
     // Pendulum's own git work on the clone (backend.mjs sandbox.git): the clone writable, its .git included; no network.
     const srtGitFile = join(sandboxDir, `srt-git${tag}-${basename(usageDir)}.json`);
     writeFileSync(srtGitFile, JSON.stringify(srtSettings({ domains: [], writable: [clone, stageTmp], credentials, readOnly: [usageDir] }), null, 2));
@@ -2162,24 +2181,6 @@ export class Local {
     if (lfs && realpathSync(lfs).startsWith(`${homedir()}/`)) {
       copyFileSync(lfs, join(binDir, "git-lfs"));
       chmodSync(join(binDir, "git-lfs"), 0o755);
-    }
-    const base = accountEnv(this.baseEnv(), account);
-    // The stage runs on its own harness's login folder alone (lib/local.mjs stageLogin): the other harness's variable stays out.
-    for (const [h, k] of [["claude", "CLAUDE_CONFIG_DIR"], ["codex", "CODEX_HOME"]]) if (h !== harness) delete base[k];
-    // A stage that relays the gateway key (lib/worker-relay.mjs): its socket's directory, made here so the outer sandbox
-    // written below names it, and handed to the stage, from this loop alone. A private one when the per-user directory is
-    // refused; none when /tmp itself is refused, and the stage then Blocks naming why. Removed when the stage ends
-    // (stage()), or by a later loop's reap when this one dies with it (reapSocketDirs).
-    delete base[RELAY_SOCKET_DIR_ENV];
-    let socketDir = null;
-    if (relaysGatewayKey(script, base)) {
-      try {
-        const m = handSocketDir(usageDir);
-        socketDir = base[RELAY_SOCKET_DIR_ENV] = m.dir;
-        if (m.refused) log(`#${issue}: the gateway relay's socket goes in a private directory: ${m.refused}`);
-      } catch (e) {
-        log(`#${issue}: no directory for the gateway relay's socket: ${String(e?.message || e).slice(0, 200)}`);
-      }
     }
     const addDirs = [...caches, stageTmp];
     // Linux: the stage's node (#111), the repository's package manager (#137) and the tools its own commands run (#371) for
@@ -2223,9 +2224,9 @@ export class Local {
       ensureHarnessHomes(harness, { ...host, ...extra });
       // Claude Code's projects are read-only in it; the clone's own project links to a directory of the Objective's.
       const projectDir = harness === "claude" ? claudeProjectLink(clone, join(ws, "claude-project"), { ...host, ...extra }) : null;
-      // Copilot's outer sandbox runs bwrap through Pendulum's wrapper (lib/local.mjs bwrapTunScript), in the usage directory,
-      // which no sandbox may write: srt runs it on the host.
-      const bwrapPath = harness === "copilot" ? writeBwrapTun(join(usageDir, "outer")) : null;
+      // The outer sandbox runs bwrap through Pendulum's wrapper (lib/local.mjs writeOuterBwrap: its socket filter, and
+      // Copilot's TUN device), in the usage directory, which no sandbox may write: srt runs it on the host.
+      const bwrapPath = writeOuterBwrap(harness, join(usageDir, "outer"));
       writeFileSync(outerFile, JSON.stringify(harnessOuterSettings({ harness, domains, writable: [clone, ...addDirs, join(usageDir, "harness")], clone, env: { ...host, ...extra }, credentials, install: harnessInstall(whichSync(harness)), projectDir, bwrapPath, relaySocketDir: socketDir, ripgrep }), null, 2));
     }
     // Last on PATH, so nothing there can ever stand in for git, gh, srt or claude in Pendulum's own unsandboxed calls;

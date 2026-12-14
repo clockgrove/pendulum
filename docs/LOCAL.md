@@ -621,11 +621,11 @@ Each harness runs git on the host, outside its command sandbox.
 
 ### The outer sandbox on Linux
 
-On Linux the whole harness process runs in `srt`, so what it runs on the host cannot:
+On Linux the whole harness runs in `srt`, so what it runs on the host cannot:
 - read the credential stores or any other harness login;
 - write outside the clone, the stage's directories and the harness's own state;
 - reach hosts beyond the sandboxes' list and the harness's API hosts;
-- reach the host's unix sockets (buses, container daemons, X and WSL sockets, ssh and gpg agents).
+- reach the host's unix sockets (buses, container daemons, X and WSL sockets, ssh and gpg agents) or a VM's host (AF_VSOCK).
 
 macOS has no outer sandbox, because Seatbelt cannot nest.
 In the harness's own state, only what a run needs is writable; settings, hooks, MCP servers, plugins, skills and other projects are read-only.

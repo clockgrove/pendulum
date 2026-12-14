@@ -62,7 +62,7 @@ import { decide, extraSpend, falseHoldCost, historyClass, majority, meanHoldCost
 import { findingInput, judgeAnswers, openFindingCheck } from "../plugin/scripts/lib/finding-check.mjs";
 import { answerDiff, bodyAt, bodyChanges, fileAt, lineMoves } from "../plugin/scripts/lib/session.mjs";
 import { findingLine, findingMark, findingsOf, maintainerDecisions, protectedPaths } from "../plugin/scripts/lib/logic.mjs";
-import { credentialPaths, harnessInstall, harnessOuterSettings, ownLogin, pinGitDir, readGitPin, srtSettings, stageLogin, workflowEnv } from "../plugin/scripts/lib/local.mjs";
+import { credentialPaths, harnessInstall, harnessOuterSettings, ownLogin, pinGitDir, readGitPin, srtSettings, stageLogin, workflowEnv, writeOuterBwrap } from "../plugin/scripts/lib/local.mjs";
 import { whichSync } from "../plugin/scripts/lib/proc.mjs";
 import { CLAUDE_PROBE_SCRIPT, runHarness, scrubbedEnv } from "../plugin/scripts/lib/harness.mjs";
 import { MODEL_DEFAULTS, resolveInputs } from "../plugin/scripts/lib/inputs.mjs";
@@ -640,7 +640,7 @@ function judgeEnv({ root, tree, home, tmp }) {
   // `harness` folder, the one part of it the harness may write.
   const usage = join(root, "usage");
   mkdirSync(join(usage, "harness"), { recursive: true });
-  const outer = harnessOuterSettings({ harness: "claude", domains: [], writable: [tree, home, tmp, join(usage, "harness")], clone: tree, home: realHome, env: loginEnv, credentials, readOnly: [usage], install });
+  const outer = harnessOuterSettings({ harness: "claude", domains: [], writable: [tree, home, tmp, join(usage, "harness")], clone: tree, home: realHome, env: loginEnv, credentials, readOnly: [usage], install, bwrapPath: writeOuterBwrap("claude", join(sandboxDir, "outer")) });
   // The login's folder shows its login alone (lib/local.mjs ownLogin: `.credentials.json` and `.claude.json`): every other
   // entry there (history.jsonl, projects, jobs, file-history, backups, sessions...) is denied, by name as it stands when
   // the job starts. The folder itself stays the real one, so a token refresh (written beside the file, then renamed)
