@@ -3,12 +3,15 @@
 // input. So once one is green, Pendulum records it here, and a later check on the same tree runs nothing: in another
 // stage of the Objective (each stage is a process of its own, whose memo dies with it), or in another Objective whose
 // head has the same tree. A record is keyed by the repository, the tree, the regeneration command, the declared
-// generated paths the check removed before the command, and Pendulum's version, so another tree, a changed command, a
-// change that touches other generated paths or a new Pendulum release runs the command again.
+// generated paths the check removed before the command, the stage's setup (its setup and install commands and the
+// toolchain local mode gave its commands, as serve resolved it) and Pendulum's version, so another tree, a changed
+// command, a change that touches other generated paths, a changed setup or toolchain, or a new Pendulum release runs the
+// command again.
 //
 // Where: PENDULUM_LOCAL_REGENERATED, a folder beside the Objectives' directories that `pendulum serve` hands every
 // stage on the machine, outside every directory a sandbox may write; the tree recorded is the one Pendulum read in its
-// own mirror, and a check is recorded only when the checkout the command ran in was that tree whole when it ended. A
+// own mirror, and a check is recorded only when the checkout the command ran in was that tree whole when it ended, as
+// git reads it through a fresh index (checkout.mjs worktreeTree `fresh`), never through the checkout's own. A
 // file a sandbox or another user could have made (a link, another owner, group or world write bits, a second hard link)
 // is not read. GitHub Actions keeps none: a runner shares no disk between jobs, and what outlives a job there (the
 // Actions cache, artifacts) any workflow run on the repository may write, so a record there could be forged; each
@@ -18,6 +21,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { join } from "node:path";
+import { backend } from "./backend.mjs";
 import { writeNew } from "./fsafe.mjs";
 import { PENDULUM_VERSION, log } from "./inputs.mjs";
 
@@ -29,12 +33,13 @@ const MAX_BYTES = 64 * 1024;
 
 /**
  * The record of `dir` for repository `repo` (`owner/name`): `has({tree, command, paths})`, whether a green check on that
- * tree with that command and those removed paths is recorded under this Pendulum version; `keep(...)` records one. Null
- * with no `dir`. A record that cannot be read is none; one that cannot be written costs the next check a run.
+ * tree with that command and those removed paths is recorded under this Pendulum version and this `setup` (any JSON
+ * value: stageRegenerated's); `keep(...)` records one. Null with no `dir`. A record that cannot be read is none; one that
+ * cannot be written costs the next check a run.
  */
-export function openRegenerated(dir, repo, { version = PENDULUM_VERSION, uid = process.getuid?.() } = {}) {
+export function openRegenerated(dir, repo, { setup = null, version = PENDULUM_VERSION, uid = process.getuid?.() } = {}) {
   if (!dir || !repo) return null;
-  const what = ({ tree, command, paths }) => ({ repo, tree, command, paths: [...paths].sort(), version });
+  const what = ({ tree, command, paths }) => ({ repo, tree, command, paths: [...paths].sort(), setup, version });
   const name = (w) => `${createHash("sha256").update(JSON.stringify(w)).digest("hex")}.json`;
   return {
     has(key) {
@@ -63,4 +68,21 @@ export function openRegenerated(dir, repo, { version = PENDULUM_VERSION, uid = p
       }
     },
   };
+}
+
+/**
+ * A stage's record (worker.mjs, review.mjs): local mode's, under PENDULUM_LOCAL_REGENERATED, its setup the stage's setup
+ * command (`inputs.setup`: PENDULUM_LOCAL_SETUP as serve hands it), its install setting and the toolchain serve resolved
+ * for its commands (PENDULUM_LOCAL_SANDBOX `toolchain`: the node's real path, npm, the package manager and the tools
+ * linked; null where serve resolves none); null on a runner, which keeps no record.
+ */
+export function stageRegenerated({ env = process.env, repo, inputs }) {
+  if (backend(env).name !== "local") return null;
+  let toolchain = null;
+  try {
+    toolchain = JSON.parse(env.PENDULUM_LOCAL_SANDBOX || "{}").toolchain ?? null;
+  } catch {
+    // unreadable: the harness refuses on it by itself
+  }
+  return openRegenerated(env.PENDULUM_LOCAL_REGENERATED, repo, { setup: { command: inputs.setup || "", install: inputs.install || "", toolchain } });
 }

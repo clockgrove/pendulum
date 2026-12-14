@@ -690,11 +690,15 @@ async function layHandover(inTree, sha, kept, index) {
  * tracks, as they are now), written through a scratch index in the sandbox Pendulum's git work runs in; "" when it
  * could not be. The index is copied with its own mtime (cp -p): git then
  * re-reads, rather than trusts the stat of, an entry written in the same second as the index, so a same-size rewrite on
- * a reused inode is never taken for no change (#1035).
+ * a reused inode is never taken for no change (#1035). With `fresh`, the scratch index is HEAD's tree read anew
+ * (read-tree HEAD), carrying no flag or stat data of the checkout's own index, which the agent may write: an entry
+ * marked skip-worktree or assume-unchanged there is not re-read from disk, so its tree would be HEAD's whatever the file
+ * holds. Entries read from a tree have no stat data, so git hashes every tracked file from disk (#1222).
  */
-export async function worktreeTree(checkout, env = process.env, { tracked = false } = {}) {
+export async function worktreeTree(checkout, env = process.env, { tracked = false, fresh = false } = {}) {
   const gitEnv = scrubbedEnv(env);
-  const r = await exec(...backend(gitEnv).sandbox.git(["sh", "-c", 'set -e; d="$(git -C "$1" rev-parse --absolute-git-dir)"; i="$d/pendulum-regenerate.index"; trap \'rm -f "$i"\' EXIT; if [ -f "$d/index" ]; then cp -p "$d/index" "$i"; fi; GIT_INDEX_FILE="$i" git -C "$1" add "$2"; GIT_INDEX_FILE="$i" git -C "$1" write-tree', "sh", checkout, tracked ? "-u" : "-A"], gitEnv), { env: gitEnv, maxBytes: 64 * 1024 * 1024 }).catch(() => ({ code: null, stdout: "" }));
+  const fill = fresh ? 'GIT_INDEX_FILE="$i" git -C "$1" read-tree HEAD' : 'if [ -f "$d/index" ]; then cp -p "$d/index" "$i"; fi';
+  const r = await exec(...backend(gitEnv).sandbox.git(["sh", "-c", `set -e; d="$(git -C "$1" rev-parse --absolute-git-dir)"; i="$d/pendulum-regenerate.index"; trap 'rm -f "$i"' EXIT; rm -f "$i"; ${fill}; GIT_INDEX_FILE="$i" git -C "$1" add "$2"; GIT_INDEX_FILE="$i" git -C "$1" write-tree`, "sh", checkout, tracked ? "-u" : "-A"], gitEnv), { env: gitEnv, maxBytes: 64 * 1024 * 1024 }).catch(() => ({ code: null, stdout: "" }));
   return r.code === 0 ? r.stdout.trim() : "";
 }
 
@@ -775,7 +779,7 @@ export async function regenerationPaths(changed, conflicts, generated) {
  * the one it last passed on; null otherwise. `record` (regenerated.mjs openRegenerated, local mode; null on a runner):
  * the machine's record of greens by tree (#1222). A head whose tree (`touched()`'s `tree`, read in Pendulum's mirror)
  * has a recorded green with this command and these paths runs nothing; a green is recorded when the checkout the
- * command left is that head's tree whole.
+ * command left is that head's tree whole, read through a fresh index (worktreeTree `fresh`).
  * So a head a conflict pass, a fix pass or an answer pass made is checked before its validation, whatever stage it is
  * and however the stage before it ended. `also()`: paths counted with the change's (the declared paths a merge Pendulum
  * made this stage took the default branch's side of, which the head no longer changes). A change that cannot be read is a
@@ -803,7 +807,8 @@ export function openRegeneration({ command, generated, touched, also = () => [],
     log(`regeneration: the branch's change touches ${paths.length} declared generated path(s); running \`${command}\``);
     const r = await runRegeneration(checkout, command, { ...opts, generated, paths });
     if (r.green) passed = r.head;
-    if (r.green && key && r.head === change.head && r.tree === change.tree) record?.keep(key);
+    // Recorded only when the checkout is the head's tree as git reads it afresh (worktreeTree `fresh`), never as its own index says.
+    if (record && r.green && key && r.head === change.head && r.tree === change.tree && (await worktreeTree(checkout, opts.env, { fresh: true })) === change.tree) record.keep(key);
     return r;
   };
   return { command, check, after };

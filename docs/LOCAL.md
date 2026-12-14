@@ -218,7 +218,7 @@ Package caches start as a copy of `.pendulum/seed/`, which each fetch-only first
 Installed dependencies carry over between stages.
 Unpushed work that carries over:
 - a work pass paused on a usage limit ([A harness's usage limit](#a-harnesss-usage-limit));
-- committed source from a cancelled or interrupted ordinary Codex work pass. The next local Codex work stage keeps it in a private Git bundle, restoring it only when the Objective branch, remote head, default-branch head, restart, run and issue text all match. Committed generated changes, uncommitted source, a branch switch, a Git operation in progress, or a protected or setup-file change prevents recovery; uncommitted generated output is discarded. A second interrupted setup keeps it. A send-back rebases the published branch, the source bundled. Recovery validates nothing; the normal push checks still run;
+- committed source from a cancelled or interrupted ordinary Codex work pass. The next local Codex work stage keeps it in a private Git bundle, restoring it only when the Objective branch, remote head, default-branch head, restart, run and issue text all match. Committed generated changes, uncommitted source, a branch switch, a Git operation in progress, or a protected or setup-file change prevents recovery; uncommitted generated output is discarded. A second interrupted setup keeps it. A send-back rebases the published branch, the source bundled. Recovery validates nothing; push checks still run;
 - a conflict pass the conflict check stopped, kept as a merge on branch `pendulum/<issue>-conflict-pass`; its Block names the sha.
 
 Otherwise each stage starts on the branch as GitHub has it, without leftovers or stale git locks.
@@ -423,7 +423,7 @@ Any other `PENDULUM_*` name is dropped from every stage and logged, and doctor w
 - **`PENDULUM_TIME_ZONE`:** the zone for visible times (INSTALL.md, Time zone); the repository's setting wins over your shell's.
 - **`PENDULUM_LOCAL_APP_ID`, `PENDULUM_LOCAL_APP_KEY`:** the Pendulum App's id and private-key path.
   Blocked and Question notices then post as the App, so their @mention reaches `PENDULUM_NOTIFY` even when that is you.
-  The key must be a real file under `~/.config/pendulum`, mode 600, one hard link, inside no harness home; move the `.pem` there rather than copy it.
+  The key must be a real file under `~/.config/pendulum`, mode 600, one hard link, inside no harness home; move, not copy, the `.pem` there.
   Only `run` or `serve` and each stage's host hold it; a stage gets an issues-only token over IPC.
   The App must be installed on the repository.
   The key can mint whatever the App's installations grant; an App with only Issues read and write, installed only on the repositories you run locally, narrows it.
@@ -434,17 +434,18 @@ Any other `PENDULUM_*` name is dropped from every stage and logged, and doctor w
 - **`PENDULUM_LOCAL_OUTAGE_HOURS`:** how long an Objective stays paused on one outage before `serve` Blocks it; 12, above 0, at most 720.
   Keep it under `claim_pause_hours` (INSTALL.md) so the `outage` Block comes first.
 - **`PENDULUM_LOCAL_MAX_CONCURRENT`:** this loop's stages at once, under the machine's budget ([One machine, one budget](#one-machine-one-budget)).
-  `max_concurrent` still caps the repository as a whole.
+  `max_concurrent` still caps the whole repository.
 - **`PENDULUM_LOCAL_LAPSE_MAX`:** the lapse in a row that Blocks a transient one; 2 to 10, default 3.
 - **`PENDULUM_LOCAL_TOKEN_PROBE_MAX`:** the most other public repositories the token check probes; 1 to 1000, default 100.
 - **`PENDULUM_LOCAL_MEDIA_MAX_MB`:** the most Git LFS media a branch may add; default 500.
 
 **Validation order.**
-- With required checks, the work stage pushes first, runs the commands while CI runs on that head, and hands off once they pass; the review stage waits for the checks without rerunning the commands.
+- With required checks, the work stage pushes first, runs the commands while CI runs on that head, and hands off once they pass; the review stage only waits for the checks.
 - Commands run together, each in its own sandbox. Prefix a command with `serial:` to run it alone, in its place in the order.
-  Quote the whole value in YAML (`PENDULUM_VALIDATION: 'pnpm build, serial: pnpm test'`): an unquoted `: ` breaks the workflow.
+  Quote the value in YAML (`PENDULUM_VALIDATION: 'pnpm build, serial: pnpm test'`): an unquoted `: ` breaks the workflow.
 - A failed command's whole output goes to the usage directory's `validation-<command>.log`, named in stage.log and the Block; its failure lines are logged and lead each tail.
 - A red command runs once on the default branch's head (`.pendulum/base-runs.json`); the same failure there waits until that head moves. It skips Git LFS repositories and reds in the Objective's change or goal.
+- `.pendulum/regenerated/` keeps green regeneration checks; deleting it reruns them.
 
 ## Accounts
 

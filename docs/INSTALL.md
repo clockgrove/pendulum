@@ -88,7 +88,7 @@ A generated file (a golden file, a snapshot) changed on both sides cannot be mer
 The command runs from the repository root with a validation command's environment. It must exit 0, write every declared file in place every time, and change no undeclared path. Pendulum deletes the declared files the branch touches before running it.
 
 - **Conflicts:** Pendulum's merge of the default branch takes the default branch's side of each declared path, and the regeneration check runs the command on the merge.
-- **Regeneration check:** whenever the branch touches a declared path, Pendulum runs the command before validating a new tree; listed among the `validation` commands, it runs in that place instead. Only commands that read no declared path belong before it; one that does goes red whenever the branch's generated files are stale. It is green only if the command rewrites those files, changes nothing else, and leaves every declared path as committed. Otherwise it is a validation red naming the paths.
+- **Regeneration check:** whenever the branch touches a declared path, Pendulum runs the command before validating each new head (locally, each new tree, command or setup); listed among the `validation` commands, it runs in that place instead. Only commands that read no declared path belong before it; one that does goes red on stale generated files. It is green only if the command keeps the rules above and leaves every declared path as committed; otherwise, a validation red names the paths.
 
 An undeclared conflicting file is judged like any text file; a hunk over 64 KiB Blocks, naming this fix. Doctor's `regenerate` row checks the command and warns when the command and the declared paths do not come as a pair.
 

@@ -29,7 +29,7 @@ import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, stageReadsFile, refusalExit, srtConfined } from "./lib/local.mjs";
 import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/network.mjs";
 import { openOutbox } from "./lib/outbox.mjs";
-import { openRegenerated } from "./lib/regenerated.mjs";
+import { stageRegenerated } from "./lib/regenerated.mjs";
 import { allowAgentEnv } from "./lib/agent.mjs";
 import { reviewerAccountRefusal, routeInputs, routeStageAccount, stageMoves } from "./lib/accounts.mjs";
 import { harnessLimits, routeLimits } from "./lib/route-holds.mjs";
@@ -2190,7 +2190,7 @@ async function main() {
   // The regeneration check (checkout.mjs stageRegeneration): on every head this stage validates whose change touches a
   // declared generated path, or holds one Pendulum's merge took the default branch's side of (#1206, the answer pass's
   // update, clean or not), as in the work stage, with local mode's record of greens by tree (regenerated.mjs, #1222).
-  const regeneration = inputs.regenerate ? stageRegeneration({ command: inputs.regenerate, outbox, after: inputs.regenerateAfter, record: backend().name === "local" ? openRegenerated(process.env.PENDULUM_LOCAL_REGENERATED, repo.full) : null }) : null;
+  const regeneration = inputs.regenerate ? stageRegeneration({ command: inputs.regenerate, outbox, after: inputs.regenerateAfter, record: stageRegenerated({ repo: repo.full, inputs }) }) : null;
   const validate = reviewValidation({ inputs, outbox, dispatch: ({ workflow, checks, kind }) => crossOsChecks({ setting: { workflow, checks }, kind, repo, issue, prNumber: pr.number, branch, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall }) });
   const startHead = outbox.expected() || pr.head.sha;
   const scope = await reviewScope(outbox.git, { reviews, comments: marks.comments, issue, base: outbox.base, head: startHead, maxBytes: REVIEW_DIFF_BYTES });
