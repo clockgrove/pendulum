@@ -80,7 +80,7 @@ export const DEFAULTS = {
   ci_checks: "",
   third_party_reviewers: "", // reviewer logins outside Pendulum (`greptile-apps[bot]`) whose review the review stage waits for and answers (lib/third-party-review.mjs); empty: none
   third_party_wait_minutes: "20", // how long the review stage waits for their review of the head (lib/third-party-review.mjs)
-  review_policy: "all", // all | safety-only: which review findings can hold a merge (reviewPolicySetting, session.mjs openFindingsExit)
+  review_policy: "all", // all | safety-only: what Pendulum's reviewer raises, and the answer rounds (reviewPolicySetting)
   cross_os_workflow: "", // the repository's CI workflow file the work stage runs on the branch for its macOS and Windows legs (lib/cross-os.mjs); empty: off
   cross_os_checks: "", // the check names of those legs, one per line; empty: off
   cross_os_wait_minutes: "60", // how long the work stage waits for those legs on a head (lib/cross-os.mjs)
@@ -786,7 +786,7 @@ export function resolveInputs({ args = {}, env = process.env } = {}) {
     ciChecks: list(get("ci_checks")),
     thirdPartyReviewers: list(get("third_party_reviewers")),
     thirdPartyWaitMs: ((m) => (m <= THIRD_PARTY_WAIT_MAX_MINUTES ? m : 20))(above0(get("third_party_wait_minutes"), 20)) * 60_000,
-    // Which review findings can hold a merge (reviewPolicySetting): `all`, or `safety-only`.
+    // What Pendulum's reviewer raises, and the answer rounds (reviewPolicySetting): `all`, or `safety-only`.
     reviewPolicy: reviewPolicySetting(get("review_policy")),
     // Cross-OS CI (lib/cross-os.mjs crossOs): the workflow file as given, its legs' check names one per line (a matrix
     // leg's name holds commas), and the wait on a head.
@@ -874,10 +874,10 @@ export function triageFloorSetting({ args = {}, env = process.env } = {}) {
 }
 
 /**
- * `review_policy` as one of its values: `all` (every finding holds the merge until it is settled, within the answer
- * rounds), or `safety-only` (one answer round, for the `blocking` findings alone, which are all that can hold the merge;
- * the `follow-up` ones get no answer pass: they are kept on the Objective's follow-ups list and their threads resolved,
- * review.mjs answerList, session.mjs openFindingsExit). Anything else is refused with a line and reads as `all`.
+ * `review_policy` as one of its values: `all` (the reviewer raises any finding, with ANSWER_ROUNDS answer rounds), or
+ * `safety-only` (it raises only security, data safety and state safety findings and acceptance gaps, review.mjs
+ * SAFETY_BRIEF, with one answer round). Under both, every finding raised holds the merge until it is settled on its PR
+ * (session.mjs openFindingsExit, #1190). Anything else is refused with a line and reads as `all`.
  */
 export const REVIEW_POLICY_VALUES = ["all", "safety-only"];
 export function reviewPolicySetting(value) {

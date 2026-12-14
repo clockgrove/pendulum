@@ -23,7 +23,7 @@ import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, h
 import { ReadCache, keepStageReads, mirrorComments, addLabels, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, removeLabel, repoOf, resolvePendulumThreads, rest, transientError } from "./lib/github.mjs";
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { cutOffStands, refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
-import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, acceptanceEntries, capReached, conflictFiles, copilotCount, costByPhase, cutOffStop, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, diffPaths, findingClass, findingPath, marker, parseFindings, parseReview, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor, validationOutweighs } from "./lib/logic.mjs";
+import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, acceptanceEntries, capReached, conflictFiles, copilotCount, costByPhase, cutOffStop, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, diffPaths, findingPath, marker, parseFindings, parseReview, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor, validationOutweighs } from "./lib/logic.mjs";
 import { SRT_GONE, agentUser, inLane } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, stageReadsFile, refusalExit, srtConfined } from "./lib/local.mjs";
@@ -58,7 +58,7 @@ import { decidedEntries } from "./lib/proofs.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
 import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { openProgressCheck } from "./lib/fix-progress.mjs";
-import { RECHECK_VERDICTS, answerFedHandled, checkAnswers, followUpsText, listedFindings, namedTestRunner, openFindingCheck } from "./lib/finding-check.mjs";
+import { RECHECK_VERDICTS, answerFedHandled, checkAnswers, listedFindings, namedTestRunner, openFindingCheck } from "./lib/finding-check.mjs";
 import {
   TASK_CARD_TEMPLATE,
   applyExit as applyExitNow,
@@ -162,12 +162,11 @@ export const sinceBrief = (since, { judge = true, scoped = null } = {}) =>
   `Pendulum's reviewer already reviewed this PR at ${since.slice(0, 7)}, and commits were written after that review. This pass reviews those changes: the diff below is the PR's head against that reviewed head's change replayed on the current default branch, so neither the code reviewed then nor the default branch's changes are in it.${scoped ? ` It holds only the changes to ${scoped.doubted.length === 1 ? "the file" : `the ${scoped.doubted.length} files`} Pendulum's answer gate could not read as only what the review's findings and the failing checks asked (${listed(scoped.doubted, 20)}).${scoped.rest.length ? ` The rest of what was written since was read as that answer and is not in it: ${listed(scoped.rest, 20)}; read those files in the checkout where a defect crosses into them.` : ""}` : ""} Comment only on what this diff adds or changes; read the rest of the PR in the checkout as you need to${judge ? ", and still judge every acceptance entry on the PR as it now stands" : ""}.`;
 
 /**
- * What a reviewer pass is told under the safety-only review policy (inputs.mjs reviewPolicySetting): the class and reason
- * each comment carries, which Pendulum writes into the comment as its record and its class line (handoff.mjs reviewPost;
- * logic.mjs findingLine, which findingClass reads).
+ * What a reviewer pass is told under the safety-only review policy (inputs.mjs reviewPolicySetting): what it raises.
+ * The policy limits only that: every comment raised is settled on the PR before the merge (#1190).
  */
-export const CLASS_BRIEF =
-  'This repository\'s review policy is safety-only: give every comment a `class` and a one-sentence `reason`. The class is `"blocking"` when the finding is about security, data safety or state safety: an authorization gap, data loss, a duplicate effect, a broken invariant on stored state. It is `"follow-up"` for everything else (a missing case, a test, docs, wording, structure). Only a blocking finding can hold the merge or gets an answer pass; a follow-up one is kept on the Objective\'s follow-ups list for later work and does not hold the merge. A comment about one of the issue\'s acceptance entries (one it shows unmet, or one it names) carries that entry\'s id in `entry` and is blocking whatever else it is about: an acceptance gap is never a follow-up. A comment with no class is taken as blocking.';
+export const SAFETY_BRIEF =
+  "This repository's review policy is safety-only: comment only on a finding about security, data safety or state safety (an authorization gap, data loss, a duplicate effect, a broken invariant on stored state), or on an acceptance entry the PR leaves unmet. Raise nothing else: no missing case, test, docs, wording or structure finding. Every comment you raise holds the merge until it is settled on the PR, fixed or declined with a reason.";
 
 /**
  * What the finding check reads each answer against (finding-check.mjs checkAnswers), in Pendulum's mirror (`git`, the
@@ -211,16 +210,14 @@ export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, har
   return [
     `You are the Pendulum reviewer for the pull request on issue #${issue}: ${issueTitle}.${harness === "codex" ? ` Act as the reviewer agent defined in ${agentFile} and` : ""} Follow the $pendulum-review-pr skill (in .claude/skills/pendulum-review-pr and .agents/skills/pendulum-review-pr) exactly. Read the repository as you need to.`,
     "Do NOT post anything to GitHub yourself: the job posts your findings. Your final message must be only a JSON object of this shape, with no prose around it:",
-    policy === SAFETY_ONLY
-      ? '```json\n{"acceptance": [{"entry": "2", "met": true, "path": "src/file.ts", "line": 40, "evidence": "..."}], "comments": [{"path": "src/file.ts", "line": 42, "entry": "2", "class": "blocking", "reason": "...", "body": "acceptance 2: ..."}]}\n```'
-      : '```json\n{"acceptance": [{"entry": "2", "met": true, "path": "src/file.ts", "line": 40, "evidence": "..."}], "comments": [{"path": "src/file.ts", "line": 42, "entry": "2", "body": "acceptance 2: ..."}]}\n```',
+    '```json\n{"acceptance": [{"entry": "2", "met": true, "path": "src/file.ts", "line": 40, "evidence": "..."}], "comments": [{"path": "src/file.ts", "line": 42, "entry": "2", "body": "acceptance 2: ..."}]}\n```',
     "`acceptance` has one judgment for every acceptance entry: `met` is true only when the diff and the repository show the entry holds, `path` and `line` point at the code that shows it, and `evidence` says how in a sentence. Where an entry says behaviour stays as it was, read what the diff removes or changes in that behaviour before you judge it. Every entry judged not met also gets a comment carrying its `entry`, with one exception: where a maintainer's decision recorded below assigns the entry to someone or something outside this PR (the owner after the merge, another issue), judge it `\"met\": false, \"decision\": \"<key>\"` with that decision's key exactly as its heading shows it and write no comment for it, as the pendulum-review-pr reference says under \"Entries a decision assigns elsewhere\". A comment on a recorded decision the code does not carry out adds `\"decision\": \"<key>\"`, that decision's key exactly as its heading shows it. `comments` may be empty. `line` is a line number on the new side of the diff.",
     entries.length
       ? `The issue's acceptance entries, by the ids to use (the full text is in the issue below):\n${entries.map((e) => `- ${e.id}: ${brief(e.text)}`).join("\n")}`
       : "Name each acceptance entry the issue states by its own label, or by its position when it has none.",
     ...(part ? [splitPartBrief(part)] : []),
     ...(since ? [sinceBrief(since, { scoped })] : []),
-    ...(policy === SAFETY_ONLY ? [CLASS_BRIEF] : []),
+    ...(policy === SAFETY_ONLY ? [SAFETY_BRIEF] : []),
     ...(lfsLeftOut?.files ? [lfsCardNote(lfsLeftOut).trim()] : []),
     "",
     "## Issue",
@@ -259,12 +256,10 @@ export function foundationPrompt({ issue, issueTitle, issueBody, prBody, diff, h
   return [
     `You are the Pendulum reviewer's foundation pass for the pull request on issue #${issue}: ${issueTitle}. The Objective is labelled \`pendulum:foundation\`: later work builds on what it adds.${harness === "codex" ? ` Act as the reviewer agent defined in ${agentFile} and` : ""} Follow the $pendulum-review-pr skill (in .claude/skills/pendulum-review-pr and .agents/skills/pendulum-review-pr), its reference.md section "Foundation review", exactly. Another pass reviews the rest of the PR and judges the acceptance entries; this pass does neither.`,
     "Read the repository as you need to: the callers are in the checkout, on the PR's head. Do NOT post anything to GitHub yourself: the job posts your findings with the other pass's. Your final message must be only a JSON object of this shape, with no prose around it:",
-    policy === SAFETY_ONLY
-      ? '```json\n{"comments": [{"path": "src/errors.ts", "line": 12, "entry": "foundation", "class": "blocking", "reason": "...", "body": "foundation review: ..."}]}\n```'
-      : '```json\n{"comments": [{"path": "src/errors.ts", "line": 12, "entry": "foundation", "body": "foundation review: ..."}]}\n```',
+    '```json\n{"comments": [{"path": "src/errors.ts", "line": 12, "entry": "foundation", "body": "foundation review: ..."}]}\n```',
     "`comments` may be empty. `line` is a line number on the new side of the diff, on the contract or fixture the finding concerns; a caller outside the diff is named in the body as `path:line`. `entry` is the acceptance entry the finding falls under, else `foundation`.",
     ...(since ? [sinceBrief(since, { judge: false, scoped })] : []),
-    ...(policy === SAFETY_ONLY ? [CLASS_BRIEF] : []),
+    ...(policy === SAFETY_ONLY ? [SAFETY_BRIEF] : []),
     "",
     "## Issue",
     issueBody || "(no body)",
@@ -743,18 +738,11 @@ export function* headMovedSteps(own) {
 export const settledOpen = (open, unjudged) => open.filter((c) => !unjudged.some((id) => String(id) === String(c.id)));
 
 /**
- * The open review comments of an answer round, split (#1170). `answer`, those the answer pass gets: every open one, but
+ * The open review comments an answer round's answer pass gets: every open one, under every review policy (#1190), but
  * after a first review that found nothing (its placeholder) only the third-party reviewers' and code scanning's
- * (`from`); a later pass that found nothing leaves the earlier reviews' open findings to answer. Under the safety-only
- * review policy (`policy`) only the `blocking` ones (logic.mjs findingClass, `thirdParty` the named reviewers): `filed`
- * holds the `follow-up` ones, which no answer pass takes, so none breeds another round; the stage's exit keeps them on
- * the Objective's follow-ups list and resolves their threads (session.mjs openFindingsExit).
+ * (`from`); a later pass that found nothing leaves the earlier reviews' open findings to answer.
  */
-export function answerList(open, { placeholder, first, policy = "all", thirdParty = [] }) {
-  const taken = open.filter((c) => !(placeholder && first) || c.from);
-  const filed = policy === SAFETY_ONLY ? taken.filter((c) => findingClass(c, { thirdParty }) === "follow-up") : [];
-  return { answer: taken.filter((c) => !filed.includes(c)), filed };
-}
+export const answerList = (open, { placeholder, first }) => open.filter((c) => !(placeholder && first) || c.from);
 
 /**
  * The most the answer gate gives the decision model in one question (answerInput: a part of the diff written since the
@@ -1114,25 +1102,25 @@ export async function answerCovered(mgit, { base, from, head, comments = [], che
  * (answerCovered), and what the stage covers (coverAfter). `answering`: this stage's review read commits an earlier gate
  * held; its own answer is gated too, and held a second time it is a person's (coverAfter `block`). Under the
  * safety-only review policy (`policy`) what the stage wrote gets no gate, so no review pass, unless it touches a file a
- * `blocking` finding among `comments` names (blockingWritten; `thirdParty`, the named reviewers). `verdicts`: the finding
+ * finding among `comments` names (findingWritten). `verdicts`: the finding
  * check's on this stage's answers (answerGate). `{gate, cover}`.
  */
-export async function answerSettle(mgit, { base, reviewedAt, head, answerQuestion = false, answerFrom, answerTo, answering = false, comments = [], checks = [], verdicts = [], generated = null, ask = null, spent = null, deadlineAt = Infinity, policy = "all", thirdParty = [] }) {
+export async function answerSettle(mgit, { base, reviewedAt, head, answerQuestion = false, answerFrom, answerTo, answering = false, comments = [], checks = [], verdicts = [], generated = null, ask = null, spent = null, deadlineAt = Infinity, policy = "all" }) {
   // An answer that applied decisions is reviewed anyway: the gate is on what this stage wrote before it.
   const upTo = answerQuestion && answerTo && answerTo !== answerFrom ? answerFrom : head;
-  const gated = upTo && upTo !== reviewedAt && (policy !== SAFETY_ONLY || (await blockingWritten(mgit, { base, from: reviewedAt, head: upTo, comments, thirdParty })));
+  const gated = upTo && upTo !== reviewedAt && (policy !== SAFETY_ONLY || (await findingWritten(mgit, { base, from: reviewedAt, head: upTo, comments })));
   const gate = gated ? await answerCovered(mgit, { base, from: reviewedAt, head: upTo, comments, checks, verdicts, generated, ask, spent, deadlineAt }) : null;
   return { gate, cover: coverAfter({ answerQuestion, answerFrom, answerTo, head, reviewedAt, gate, answering }) };
 }
 
 /**
  * Whether what was written from `from` to `head` (session.mjs writtenSince, the default branch's changes left out)
- * touches a file a `blocking` finding among `comments` names (logic.mjs findingClass), where the reviewer raised it
- * (logic.mjs findingPath); true when one names no file, or what was written cannot be counted.
+ * touches a file a finding among `comments` names, where the reviewer raised it (logic.mjs findingPath); true when one
+ * names no file, or what was written cannot be counted.
  */
-export async function blockingWritten(mgit, { base, from, head, comments = [], thirdParty = [] }) {
-  const paths = comments.filter((c) => findingClass(c, { thirdParty }) === "blocking").map(findingPath);
-  // A blocking finding on no file could be about anything written.
+export async function findingWritten(mgit, { base, from, head, comments = [] }) {
+  const paths = comments.map(findingPath);
+  // A finding on no file could be about anything written.
   if (paths.some((p) => !p)) return true;
   const named = new Set(paths.map((p) => String(p).replace(/^\.\//, "")));
   const w = await writtenSince(mgit, { base, from, head });
@@ -1226,7 +1214,7 @@ export function answerPrompt({ taskCard, prNumber, comments, decisions = [], aft
     ? `${red.queue ? `The merge queue's run of the required checks on its integrated commit ${String(red.sha || "").slice(0, 7)} (this PR on top of the default branch and the PRs queued ahead of it) failed${red.unsure ? `. ${red.unsure}` : " in this PR's own change"}, and Pendulum took the PR out of the queue.` : `Pendulum's validation found the required checks red on the head the reviewer read (${String(red.sha || "").slice(0, 7)}).`} Fix that cause in the code too (never weaken, skip or delete a test unless the issue asks) and update the Validation section of \`$PENDULUM_OUT/pr.md\`; the failures are below, each whole output in \`$PENDULUM_IN/checks/\`. A failing policy check is fixed by meeting it, never by removing, overriding or pinning away a dependency the change needs or by editing the policy.`
     : "";
   const ask = comments.length
-    ? `The reviewer has posted its one pass on PR #${prNumber} (the comments are below and in \`$PENDULUM_IN/review-comments.json\`). Load the $pendulum-deliver-pr skill's "Reviewer comments" section and handle each comment once: make the change and reply with the commit, or reply with a rebuttal naming the acceptance entry or repository rule. Write the replies to \`$PENDULUM_OUT/replies.json\` as [{"id": <comment id>, "body": "..."}], adding "fixed": true to a reply whose fix is in the code, or "fixed": true and "pr_body": true to one whose fix is in the PR body (pr.md)${later ? ', or "later": "<plan item id>" to one that leaves the finding to a plan item still open for a later part, which delivers what it asks' : ""}${namedTests ? ` and, when a test fails without the fix and passes with it, "test": {"command": "<one validation command, exactly as the task card lists it>", "args": ["<what makes it run only that test>"]}; Pendulum runs that test without the fix and with it before it spends another round on the finding` : ""}; Pendulum posts them.${untrusted}${recorded ? " Apply the maintainers' decisions below as well." : ""}${red ? ` ${redAsk}` : ""}`
+    ? `The reviewer has posted its one pass on PR #${prNumber} (the comments are below and in \`$PENDULUM_IN/review-comments.json\`). Load the $pendulum-deliver-pr skill's "Reviewer comments" section and handle each comment once: make the change and reply with the commit, or decline it with a one-line reason (the acceptance entry or repository rule that makes it wrong, what the code does that shows the defect is not there, or that it asks only for a preference). Settle every comment on this PR, never in another issue. Write the replies to \`$PENDULUM_OUT/replies.json\` as [{"id": <comment id>, "body": "..."}], adding "fixed": true to a reply whose fix is in the code, or "fixed": true and "pr_body": true to one whose fix is in the PR body (pr.md)${later ? ', or "later": "<plan item id>" to one that leaves the finding to a plan item still open for a later part, which delivers what it asks' : ""}${namedTests ? ` and, when a test fails without the fix and passes with it, "test": {"command": "<one validation command, exactly as the task card lists it>", "args": ["<what makes it run only that test>"]}; Pendulum runs that test without the fix and with it before it spends another round on the finding` : ""}; Pendulum posts them.${untrusted}${recorded ? " Apply the maintainers' decisions below as well." : ""}${red ? ` ${redAsk}` : ""}`
     : afterPush
       ? `A maintainer commented on PR #${prNumber} after the last pass read the decisions (new or edited comments). Apply the decisions below to the branch: they are the specification where they differ from the code or your assumptions. If a decision asks for nothing to change, change nothing for it.${red ? ` ${redAsk}` : ""}`
       : question
@@ -2584,9 +2572,9 @@ async function main() {
         )
       : [];
   const post = !alreadyReviewed
-    ? reviewPost({ issue, review: reviewOf(answer), diff, entries, ok: answer.ok, deferred: part?.deferred ?? [], foundation: found?.review ?? null, since: sinceReviewed, decisions, open: openFindings, policy: inputs.reviewPolicy })
+    ? reviewPost({ issue, review: reviewOf(answer), diff, entries, ok: answer.ok, deferred: part?.deferred ?? [], foundation: found?.review ?? null, since: sinceReviewed, decisions, open: openFindings })
     : found
-      ? reviewPost({ issue, review: null, diff, entries, foundation: found.review, policy: inputs.reviewPolicy })
+      ? reviewPost({ issue, review: null, diff, entries, foundation: found.review })
       : null;
   if (post?.unjudged.length) log(`reviewer left ${post.unjudged.length} of ${entries.length} acceptance entr${entries.length === 1 ? "y" : "ies"} unjudged: ${post.unjudged.join(", ")}`);
   const comments = post ? post.comments : [];
@@ -2616,8 +2604,6 @@ async function main() {
   // Where it starts: on a covered PR the head it was found covered at (the fix passes before the answer pass are the
   // stage's own), else the head the review went up on.
   let reviewedAt = alreadyReviewed ? startHead : (postedAt ?? read.head);
-  // The named reviewers outside Pendulum, as the safety-only review policy classes their findings (logic.mjs findingClass).
-  const thirdPartyNames = answeredReviewers(inputs.thirdPartyReviewers);
   // The head a later answer round of this stage starts from (#911), which becomes `reviewedAt`: its review covers what
   // came before, as a stage started on that head finds (scope.covered). Null in the stage's first round.
   let roundBase = null;
@@ -2626,7 +2612,7 @@ async function main() {
   const settleCover = async ({ answerQuestion = false, answerFrom, answerTo, comments: answered }) => {
     const head = outbox.failed ? null : outbox.expected();
     const answering = !roundBase && !!scope.answer && !alreadyReviewed;
-    const { gate, cover: c } = await answerSettle(outbox.git, { base: outbox.base, reviewedAt, head, answerQuestion, answerFrom, answerTo, answering, comments: answered, checks: [...fixTexts, ...(heldRed ? [heldRed.tail] : [])], verdicts: checkVerdicts, generated: (paths) => outbox.generated(paths), ask: answerAsk, spent: answerSpent, deadlineAt, policy: inputs.reviewPolicy, thirdParty: thirdPartyNames });
+    const { gate, cover: c } = await answerSettle(outbox.git, { base: outbox.base, reviewedAt, head, answerQuestion, answerFrom, answerTo, answering, comments: answered, checks: [...fixTexts, ...(heldRed ? [heldRed.tail] : [])], verdicts: checkVerdicts, generated: (paths) => outbox.generated(paths), ask: answerAsk, spent: answerSpent, deadlineAt, policy: inputs.reviewPolicy });
     // The doubt the record kept (recordCovered) is the one the reason and the log name: one not recorded reads as all of it.
     if (c.record) {
       const kept = await recordCovered(repo, pr.number, issue, c.record, token, { answer: c.answer, doubted: c.doubted ?? null }).catch((e) => (log(`covered record: ${String(e?.message || e).slice(0, 120)}`), null));
@@ -2744,13 +2730,8 @@ async function main() {
       await judgeAnswers(again, againReplies(again));
     }
     const held = new Set([...unjudged.map((u) => String(u.id)), ...(lastCheck.judgeOnly ? again.map((c) => String(c.id)) : [])]);
-    const taken = answerList(again.length ? await unaddressedReviewComments(repo, pr.number, reviewerLogin, { ...token, reviewIds: await pendulumReviewIds(), thirdParty, decided }) : listedOpen, { placeholder, first: scope.first, policy: inputs.reviewPolicy, thirdParty: thirdPartyNames });
-    const toAnswer = taken.answer.filter((c) => !held.has(String(c.id)));
-    // Under the safety-only policy the follow-up findings go to the Objective's follow-ups list at the exit (openFindingsExit), never
-    // to the answer pass (#1170).
-    const toFile = taken.filed.filter((c) => !held.has(String(c.id)));
-    if (toFile.length) log(`review policy safety-only: ${toFile.length} follow-up finding(s) go to the Objective's follow-ups list at this round's exit, not answered`);
-    if (again.length) await progress.findings({ items: listedFindings([...toAnswer, ...toFile]), listed: true });
+    const toAnswer = answerList(again.length ? await unaddressedReviewComments(repo, pr.number, reviewerLogin, { ...token, reviewIds: await pendulumReviewIds(), thirdParty, decided }) : listedOpen, { placeholder, first: scope.first }).filter((c) => !held.has(String(c.id)));
+    if (again.length) await progress.findings({ items: listedFindings(toAnswer), listed: true });
     // A Question answered (a person marked the PR ready): the answer pass applies the decisions even with no comment open.
     const answerQuestion = newDecisions.length > 0 || afterPush.length > 0;
     // The checks the reviewer ran beside (on a head already reviewed, those the answer pass starts beside), still going
@@ -3113,7 +3094,7 @@ async function main() {
     pr = after.pr;
     // A named reviewer's comment counts only when the answer pass was given it (third-party-review.mjs exitUnaddressed).
     // And one whose answer the finding check is still to judge.
-    const stillOpen = exitUnaddressed(await unaddressedReviewComments(repo, pr.number, reviewerLogin, { ...token, reviewIds: await pendulumReviewIds(), thirdParty, decided }), [...toAnswer.map((c) => c.id), ...toFile.map((c) => c.id), ...again.map((c) => c.id), ...unjudged.map((u) => u.id)]);
+    const stillOpen = exitUnaddressed(await unaddressedReviewComments(repo, pr.number, reviewerLogin, { ...token, reviewIds: await pendulumReviewIds(), thirdParty, decided }), [...toAnswer.map((c) => c.id), ...again.map((c) => c.id), ...unjudged.map((u) => u.id)]);
     // The answer pass's own result counts: one that failed while applying maintainers' decisions Blocks even on green
     // validation (green proves the old code, not the change asked for); one that only answered findings is judged as
     // the worker's run is, where green validation outweighs a late harness error.
@@ -3210,10 +3191,8 @@ async function main() {
       await dropLabel();
     };
     // Findings still open after the answer pass (no answer, or one the finding check did not read as resolving them), with
-    // the rest of the exit delivered: another answer round within the bound, else the Block names them (session.mjs).
+    // the rest of the exit delivered: another answer round within the bound, else a Question holds the merge (session.mjs).
     // On a PR that conflicts (#677) the round goes to the send-back: delivered, the review after the rebase answers them.
-    // Under the safety-only review policy there is no other round: a `blocking` finding Blocks, and the follow-up ones,
-    // which no answer pass took, are kept on the Objective's follow-ups list, their threads resolved, while the PR goes on to merge.
     let heldFindings = "";
     if (decision.findingsOpen && !publishRefused && !overBudget && decideExit({ ...exitArgs, reviewUnaddressed: 0 }).exit === "delivered") {
       // The next round is this stage's own while what the last one took, in time and dollars, is left, and no
@@ -3221,7 +3200,7 @@ async function main() {
       const here = roundHere({ conflict, cover, overBudget, limited: !!findingCheck.limited(), thirdParty: (inputs.thirdPartyReviewers ?? []).length > 0, leftMs: remainingMs(deadlineAt), roundMs: Date.now() - roundAt, leftUsd: Number(passCap()) > 0 ? Number(passCap()) - sumSpend(records).usd : Infinity, roundUsd: sumSpend(records).usd - roundUsd });
       const stay = here && !(await unreadNow(repo, { issue, prNumber: pr.number, self: await progress.self() }, token, jobRead).then((r) => r?.unread?.length ?? 1, () => 1));
       if (!stay) await dropOnce();
-      await openFindingsExit(decision, { repo, issue, prNumber: pr.number, objectiveLabel: inputs.objectiveLabel, open: stillOpen, unjudged, found: checkFound, model: findingCheck.model, limit: findingCheck.limited(), stay, sendBack: conflict, policy: inputs.reviewPolicy, thirdParty: thirdPartyNames }, token);
+      await openFindingsExit(decision, { repo, issue, prNumber: pr.number, objectiveLabel: inputs.objectiveLabel, open: stillOpen, unjudged, found: checkFound, model: findingCheck.model, limit: findingCheck.limited(), stay, sendBack: conflict, policy: inputs.reviewPolicy }, token);
       // The exit put the label back itself (an answer with no verdict, for the next stage to judge): it stays on.
       if (decision.relabelled) labelDropped = true;
       if (decision.stay) {
@@ -3249,13 +3228,6 @@ async function main() {
       if (conflict && decision.exit === "delivered") heldFindings = decision.reason;
     }
     await dropOnce();
-    // The safety-only policy's count on the progress comment: the open findings this stage listed that were `blocking`, and
-    // the follow-up ones this stage listed, with the list's link.
-    if (inputs.reviewPolicy === SAFETY_ONLY) {
-      const blocking = listedOpen.filter((c) => findingClass(c, { thirdParty: thirdPartyNames }) === "blocking").length;
-      const left = decision.followUp;
-      await progress(`review policy safety-only: ${blocking} of ${listedOpen.length} open finding(s) blocking; ${left ? `${left.count} follow-up finding(s) ${followUpsText(left)}` : "no follow-up finding listed"}`, { step: "note" });
-    }
     // The finding check met the stage harness's usage limit with nothing else to answer: the stage ends as a pass meeting
     // it does (paused locally until the reset, held or Blocked `provider-quota` elsewhere), never the check's own Block.
     if (decision.usageLimit) throw new UsageLimitReached(decision.usageLimit, { since: Date.now(), label: "finding check" });

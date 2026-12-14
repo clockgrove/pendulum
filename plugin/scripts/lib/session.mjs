@@ -76,7 +76,7 @@ import { SHORT_DETAIL, progressBody, progressCard } from "./progress-card.mjs";
 import { carryDecisionSpend } from "./decision-spend.mjs";
 import { GATEWAY } from "./adapters/decider.mjs";
 import { RELAYED_NAMES } from "./gateway-relay.mjs";
-import { CUT_OFF_BASIS, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, cutOffStop, findingClass, movedLine, recordLine, activityLine, checksWaitLine, latestRuns, answersComment, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
+import { CUT_OFF_BASIS, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, cutOffStop, movedLine, recordLine, activityLine, checksWaitLine, latestRuns, answersComment, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
 import { REAP_NOW_MS, agentUser, atStop, exec, git, reapAgentNow, runnerCommand, trapStops } from "./proc.mjs";
 import { restSync } from "./rest-sync.mjs";
 import { OUTAGE, RATE_LIMIT_SPENT, givenUp, heldDuring, outageMet, outageOf, outageReason, serverDown, stopWaiting } from "./network.mjs";
@@ -89,7 +89,6 @@ import { accountWaitOf } from "./account-wait.mjs";
 import { MERGING_ANSWERS, TrialCap, gateSteps, orderIO, orderWaitReason, plannedFiles, readyAt, orderSettleSteps, siblingTrials } from "./overlap.mjs";
 import { EDITED_REASON, editedSincePlan } from "./objective-trust.mjs";
 import { versionKey } from "./answer-check.mjs";
-import { fileFollowUps, followUpsText } from "./finding-check.mjs";
 import { judgeUnread } from "./comment-check.mjs";
 import { TokenKeeper } from "./token-keeper.mjs";
 import { noticeFromParent } from "./app-token.mjs";
@@ -5431,7 +5430,7 @@ export const checkCause = (error) => (error === "auth" ? "setup" : error === "ra
  * could not be run, each named beside its finding in the reason).
  * - A finding with no answer, or one the finding check read as not resolving it: within the answer rounds
  *   (answerRound), the review label goes back on and the exit is delivered with `rerun`, so the next review stage's
- *   answer pass takes it, with its earlier answer; past the bound the Block stands, naming each one and how to clear it.
+ *   answer pass takes it, with its earlier answer; past the bound a Question holds the merge, naming each one (below).
  * - An answer with no verdict costs no answer round: the next stage judges it again with no worker pass, up to
  *   FINDING_CHECK_TRIES stages in a row, and then the stage Blocks naming the re-check's failure (its cause from the
  *   code) and the reviewer's model that ran it (`model`).
@@ -5440,59 +5439,32 @@ export const checkCause = (error) => (error === "auth" ? "setup" : error === "ra
  *   meeting the limit does (session.mjs usageLimitExit: paused or held, never this Block).
  * - A named test that failed on the head (`found`'s `test`, finding-check.mjs) goes in the record with the round
  *   (lastTests: its command, exit code and output's tail), so the next answer pass hears why it did not prove the fix
- *   (#677); past the bound the Block's detail gives the same.
+ *   (#677); past the bound the Question names each one's failure beside it.
  * - `sendBack`: the PR conflicts with the default branch, and the dispatcher sends it back for a rebase. Within the bounds
  *   the exit is delivered with no `rerun` and the review label stays off: the round is taken (or the check recorded) now,
- *   and the review after the rebase answers (or judges) them. Past a bound the Block stands as above.
- * - `policy` `safety-only` (inputs.mjs reviewPolicySetting): each finding is classed (logic.mjs findingClass, `thirdParty`
- *   the named reviewers). The `follow-up` ones, which no answer pass took (review.mjs answerList, #1170), are kept on
- *   the Objective's follow-ups list (moved to a sub-issue at its close) and each one's thread resolved with a reply
- *   naming it (finding-check.mjs fileFollowUps, #1190), recorded on `decision.followUp` ({url, count, deferred}); with
- *   no `blocking` one left the exit is delivered and the PR
- *   goes on to merge. A `blocking` one is handled as above, but with no answer round after the answer pass
- *   (answerRounds): one the check judged still open Blocks, naming it.
- * A record that cannot be read or written, or a label that cannot go back on, Blocks as any exit step does (exitStep);
- * so do follow-up findings that cannot be listed or resolved.
+ *   and the review after the rebase answers (or judges) them. Past a bound the exit is as above.
+ * - Every finding is settled on the PR under every review policy (#1190): `policy` (inputs.mjs reviewPolicySetting)
+ *   sets only the answer rounds (answerRounds). Past them, a finding the check judged still open holds the merge with a
+ *   Question to the maintainer on the PR (exit `question`: the PR a draft until a maintainer answers and marks it
+ *   ready, and the review's answer pass applies that answer), never moved anywhere off the PR.
+ * A record that cannot be read or written, or a label that cannot go back on, Blocks as any exit step does (exitStep).
  * Returns `decision`, changed.
  */
-export async function openFindingsExit(decision, { repo, issue, prNumber, objectiveLabel, open = [], unjudged = [], found = [], model = null, limit = null, sendBack = false, stay = false, policy = "all", thirdParty = [] }, opts) {
-  return drive(findingsExitSteps(decision, { issue, prNumber, open, unjudged, found, model, limit, sendBack, stay, policy, thirdParty }), (s) =>
-    s.write === "follow-ups"
-      ? fileFollowUps(repo, { issue, prNumber, findings: s.findings, thirdParty }, opts)
-      : s.read === "rounds"
-        ? readAnswerRounds(repo, { issue, prNumber, objectiveLabel }, opts)
-        : s.write === "record"
-          ? upsertComment(repo, issue, marker(issue, "answer-rounds"), s.body, opts)
-          : addLabels(repo, prNumber, [REVIEW_LABEL], opts),
+export async function openFindingsExit(decision, { repo, issue, prNumber, objectiveLabel, open = [], unjudged = [], found = [], model = null, limit = null, sendBack = false, stay = false, policy = "all" }, opts) {
+  return drive(findingsExitSteps(decision, { issue, prNumber, open, unjudged, found, model, limit, sendBack, stay, policy }), (s) =>
+    s.read === "rounds" ? readAnswerRounds(repo, { issue, prNumber, objectiveLabel }, opts) : s.write === "record" ? upsertComment(repo, issue, marker(issue, "answer-rounds"), s.body, opts) : addLabels(repo, prNumber, [REVIEW_LABEL], opts),
   );
 }
 
 /**
- * openFindingsExit's reads and writes as steps (steps.mjs), its whole decision: `{write: "follow-ups", findings}` (the
- * follow-up findings to keep on the Objective's follow-ups list and resolve: finding-check.mjs fileFollowUps), `{read: "rounds"}` (the answer rounds record:
+ * openFindingsExit's reads and writes as steps (steps.mjs), its whole decision: `{read: "rounds"}` (the answer rounds record:
  * readAnswerRounds), `{write: "record", body}` (that record, written whole: answerRecordBody) and `{write: "label"}`
  * (the review label back on, marked `decision.relabelled`; with `stay`, a round taken is marked `decision.stay` instead,
  * while an answer with no verdict still puts the label back for the next stage to judge it). A step that fails Blocks
  * as exitStep does. Returns `decision`, changed.
  */
-export function* findingsExitSteps(decision, { issue, prNumber, open = [], unjudged = [], found = [], model = null, limit = null, sendBack = false, stay = false, policy = "all", thirdParty = [], now = Date.now, note = log }) {
+export function* findingsExitSteps(decision, { issue, prNumber, open = [], unjudged = [], found = [], model = null, limit = null, sendBack = false, stay = false, policy = "all", now = Date.now, note = log }) {
   delete decision.findingsOpen;
-  if (policy === SAFETY_ONLY) {
-    const follow = open.filter((c) => findingClass(c, { thirdParty }) === "follow-up");
-    if (follow.length) {
-      const filed = yield* exitSteps(decision, `${follow.length} follow-up finding(s) on PR #${prNumber} could not be listed on the Objective and resolved`, { write: "follow-ups", findings: follow });
-      if (!filed) return decision;
-      decision.followUp = filed.value;
-      note(`#${issue}: ${follow.length} follow-up finding(s) on PR #${prNumber} are ${followUpsText(filed.value)}, their threads resolved`);
-    }
-    open = open.filter((c) => !follow.includes(c));
-    if (!open.length) {
-      Object.assign(decision, { exit: "delivered", reason: `${follow.length} follow-up finding(s) on PR #${prNumber} are ${followUpsText(decision.followUp)}, with no answer pass; no blocking finding is open, so the PR goes on` });
-      delete decision.cause;
-      note(decision.reason);
-      return decision;
-    }
-  }
   const read = yield* exitSteps(decision, `the answer rounds on PR #${prNumber} could not be read`, { read: "rounds" });
   if (!read) return decision;
   const rec = read.value;
@@ -5540,10 +5512,10 @@ export function* findingsExitSteps(decision, { issue, prNumber, open = [], unjud
   const round = answerRound(rec, { check, bound: answerRounds(policy), now: now() });
   if (round.taken && !(yield* exitSteps(decision, `the answer rounds on PR #${prNumber} could not be recorded`, { write: "record", body: answerRecordBody(issue, prNumber, round.record, round.bound) }))) return decision;
   if (!round.taken) {
-    // The named tests that failed, each with its output's tail, as the Block's detail (applyExit's Last output).
-    if (tests.length) decision.detail = tests.map((t) => `${placeOf(judged.find((c) => String(c.id) === String(t.id)) ?? {})}: ${t.note}\n${t.output}`).join("\n\n");
-    const after = policy === SAFETY_ONLY ? `blocking reviewer finding(s) still open on PR #${prNumber} after its answer round (review policy safety-only${decision.followUp ? `; ${decision.followUp.count} follow-up finding(s) ${followUpsText(decision.followUp)}` : ""})` : `reviewer finding(s) still open on PR #${prNumber} after ${round.rounds} answer round(s)`;
-    Object.assign(decision, { exit: "blocked", cause: "work", reason: `${judged.length} ${after}: ${where(judged)}. Fix them on the branch, or answer each on the PR: a reply by someone who can push in its thread, or resolve the thread (for a finding in the review body, a comment by someone who can push starting \`<!-- pendulum:${issue}:resolved:<finding id> -->\`); then ${RESUME_OBJECTIVE}` });
+    // Past the answer rounds an unsettled finding holds the merge with a Question on the PR (#1190): the maintainer
+    // decides each one (fix it, or decline it) and marks the PR ready; the review's answer pass applies that answer.
+    Object.assign(decision, { exit: "question", reason: `question: ${judged.length} reviewer finding(s) still unsettled on PR #${prNumber} after ${round.rounds} answer round(s): ${where(judged)}. Decide each in a comment on the PR or the issue: fix it, or decline it with a reason` });
+    delete decision.cause;
     return decision;
   }
   Object.assign(decision, { exit: "delivered", rerun: !sendBack, reason: `${judged.length} reviewer finding(s) still open after the answer pass (${where(judged)})${pending.length ? `, and ${pending.length} answer(s) still to be judged` : ""}; ${sendBack ? "the review after the rebase answers them" : "the review runs again to answer them"} (round ${round.round} of ${round.bound})` });
@@ -5604,15 +5576,11 @@ export function* queuedThreadSteps({ issue, prNumber, node, thirdParty = [] }) {
  * merges it once a person resolved each, with no worker run. Otherwise null: the merge goes
  * on. Unreadable threads, or an open thread whose opener's push access could not be read (reviewThreads `unverified`),
  * are "pending": a person's thread may be among them. Unreadable rules are null, and GitHub's own rule decides the
- * merge; an unreadable or unwritable round count is "pending". Under the safety-only review policy (`policy`), the open
- * threads whose finding is `follow-up` (logic.mjs findingClass: a named reviewer's, or an App's) are kept on the
- * Objective's follow-ups list and each thread resolved with a reply naming it (finding-check.mjs fileFollowUps), so none
- * holds the merge or takes an answer round (ones that cannot be listed: "pending");
- * the rest keep the route above, with one answer round (answerRounds `late`).
+ * merge; an unreadable or unwritable round count is "pending". The review policy (`policy`) sets only how many answer
+ * rounds there are (answerRounds `late`): under every policy a raised finding is settled on the PR (#1190).
  * As steps (steps.mjs) of the merge pass (mergeSteps): `{read: "threads", thirdParty}` (github.mjs reviewThreads, with
  * `unlisted`), `{read: "rule", base}` (github.mjs resolutionRule, read once and only when a thread needs it), `{write:
- * "resolve", id}`, `{read: "line-comments"}` and `{write: "follow-ups", findings, thirdParty}` (finding-check.mjs
- * fileFollowUps), `{read: "rounds"}` (readAnswerRounds) and `{write: "rounds-record", body}` (the answer rounds record), the
+ * "resolve", id}`, `{read: "rounds"}` (readAnswerRounds) and `{write: "rounds-record", body}` (the answer rounds record), the
  * review label's `{write: "unlabel"}` and `{write: "label"}`, and personWaitSteps'.
  */
 export function* conversationSteps(ctx, report) {
@@ -5663,27 +5631,6 @@ export function* conversationSteps(ctx, report) {
     return "pending";
   }
   const scanning = (t) => t.author === CODE_SCANNING;
-  if (policy === SAFETY_ONLY) {
-    const named = answeredReviewers(thirdParty);
-    const follow = open.filter((t) => (t.by === "named" || t.by === "unlisted") && findingClass({ from: t.author, fromType: t.authorType, ...(t.writer ? { writer: t.author } : {}) }, { thirdParty: named }) === "follow-up");
-    if (follow.length) {
-      try {
-        const byId = new Map((yield { read: "line-comments" }).map((c) => [String(c.id), c]));
-        const all = [...byId.values()];
-        const findings = follow.map((t) => {
-          const reply = all.filter((c) => String(c.in_reply_to_id) === String(t.rootId) && pendulumReply(c)).at(-1);
-          const root = byId.get(String(t.rootId));
-          return { id: t.rootId, path: t.path, line: t.line, body: root?.body ?? "", from: t.author, fromType: t.authorType, ...(root?.html_url ? { html_url: root.html_url } : {}), ...(reply ? { earlier: answerText(reply.body) } : {}) };
-        });
-        yield { write: "follow-ups", findings, thirdParty: named };
-      } catch (e) {
-        log(`#${issue}: ${follow.length} follow-up thread(s) on PR #${prNumber} could not be listed on the Objective and resolved (${errCode(e)}); next tick`);
-        return "pending";
-      }
-      ctx.resolvedNow = (ctx.resolvedNow || 0) + follow.length;
-      open.splice(0, open.length, ...open.filter((t) => !follow.includes(t)));
-    }
-  }
   // The answer pass's, on every repository (logic.mjs answerPassThread, #885): code scanning's, a named or unlisted
   // reviewer's that no person answered (Pendulum's own answer the finding check did not resolve included), but a
   // person's thread whose answer the finding check already judged settled (its verdict in the thread, #752): only a
@@ -6038,10 +5985,6 @@ export async function mergeReadyOne(repo, ctx, opts) {
         return resolutionRule(repo, s.base, opts);
       case "resolve":
         return resolveThread(s.id, opts);
-      case "line-comments":
-        return listReviewComments(repo, prNumber, opts);
-      case "follow-ups":
-        return fileFollowUps(repo, { issue, prNumber, findings: s.findings, thirdParty: s.thirdParty }, opts);
       case "rounds":
         return readAnswerRounds(repo, { issue, prNumber, objectiveLabel }, opts);
       case "rounds-record":

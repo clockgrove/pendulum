@@ -4,9 +4,7 @@
 // one source of truth. Each work-stage delivery claims the item ids it delivers (exit.json `delivers`), recorded on its
 // exit record; only the PR's merge books that claim. What is left is the plan's items less the booked and dropped ones,
 // less the claim at hand: that one computation decides whether the Objective is finished, the next part, Closes versus
-// Refs, max_parts, and the entries the reviewer defers. An item may also name review follow-ups of the Objective's list
-// (follow-ups.mjs, #1190) it settles; every open one of an earlier part's is named by an item or declined (planExit).
-// Pure: no read, no write.
+// Refs, max_parts, and the entries the reviewer defers. Pure: no read, no write.
 import { entryKey, idList, isHostName, marker, ownRecord, pendulumAppId, restartedAt, selfLogin, trustedAuthor } from "./logic.mjs";
 import { PROOF_BY, UNRUN_NEEDS, misnamed, misnamedText } from "./proofs.mjs";
 
@@ -64,10 +62,8 @@ export const NO_LEDGER = "its plan comment holds no plan ledger, so what is left
 export const NO_LEDGER_FIX = "Fix by restarting it: apply `pendulum:restart` (on a held Objective, then remove `pendulum:draft`); the restarted run plans it again and writes the ledger.";
 
 /**
- * plan.json's text as the harness wrote it: `{items: [{id, text, acceptance: [entry ids], followUps?: [follow-up ids],
- * done?: PR}], drop: [{id, reason}], declines: [{id, reason}], proofs: [{entry, by, ...}]}`, checked for shape only (the
- * entries, the follow-ups list and the ledger are revise's and planExit's). `followUps`: the review follow-ups of the
- * Objective's list (follow-ups.mjs) the item settles; `declines`: the ones the plan declines, each with its reason. `done`: the
+ * plan.json's text as the harness wrote it: `{items: [{id, text, acceptance: [entry ids], done?: PR}], drop: [{id,
+ * reason}], proofs: [{entry, by, ...}]}`, checked for shape only (the entries and the ledger are revise's). `done`: the
  * merged PR of this Objective that already delivered the item (a restarted run's plan; revise verifies it). `proofs`:
  * where each acceptance entry is proved (proofOf; proofs.mjs decides what this repository can prove). `{error}` when it
  * is not that shape.
@@ -87,21 +83,13 @@ export function parsePlan(text) {
     if (typeof i.text !== "string" || !line(i.text)) return { error: `item ${i.id} has no text` };
     const acceptance = Array.isArray(i.acceptance) ? [...new Set(i.acceptance.filter((a) => typeof a === "string" || Number.isInteger(a)).map(line).filter(Boolean))] : [];
     if (i.done !== undefined && i.done !== null && !(Number.isInteger(i.done) && i.done > 0)) return { error: `item ${i.id} has a \`done\` that is no PR number` };
-    if (i.followUps !== undefined && !(Array.isArray(i.followUps) && i.followUps.every((f) => typeof f === "string" && f))) return { error: `item ${i.id} has a \`followUps\` that is not a list of follow-up ids` };
-    const followUps = [...new Set(i.followUps ?? [])];
-    items.push({ id: i.id, text: line(i.text), acceptance, ...(followUps.length ? { followUps } : {}), ...(i.done ? { done: i.done } : {}) });
+    items.push({ id: i.id, text: line(i.text), acceptance, ...(i.done ? { done: i.done } : {}) });
   }
   const drop = [];
   for (const d of Array.isArray(v.drop) ? v.drop : []) {
     if (!d || typeof d.id !== "string" || !d.id) return { error: "plan.json has a `drop` entry with no item id" };
     if (typeof d.reason !== "string" || !line(d.reason)) return { error: `plan.json drops item ${d.id} with no reason` };
     drop.push({ id: d.id, reason: line(d.reason) });
-  }
-  const declines = [];
-  for (const d of Array.isArray(v.declines) ? v.declines : []) {
-    if (!d || typeof d.id !== "string" || !d.id) return { error: "plan.json has a `declines` entry with no follow-up id" };
-    if (typeof d.reason !== "string" || !line(d.reason)) return { error: `plan.json declines follow-up ${d.id} with no reason` };
-    declines.push({ id: d.id, reason: line(d.reason) });
   }
   if (v.proofs !== undefined && !Array.isArray(v.proofs)) return { error: "plan.json's `proofs` is not a list" };
   const proofs = [];
@@ -110,7 +98,7 @@ export function parsePlan(text) {
     if (r.error) return r;
     proofs.push(r);
   }
-  return { items, drop, declines, proofs };
+  return { items, drop, proofs };
 }
 
 /**
@@ -124,8 +112,8 @@ export const planProofsIn = (text) => {
 
 /** The entries an item names, as one comparable value: each by its key (logic.mjs entryKey), as a set. */
 const names = (list) => [...new Set(list.map(entryKey))].sort().join("\u0000");
-/** Whether a plan item says what the ledger's does: its text, the same entries however they are written or ordered, and the same follow-ups. */
-const same = (a, b) => a.text === b.text && names(a.acceptance) === names(b.acceptance) && [...new Set(a.followUps ?? [])].sort().join("\u0000") === [...new Set(b.followUps ?? [])].sort().join("\u0000");
+/** Whether a plan item says what the ledger's does: its text, and the same entries however they are written or ordered. */
+const same = (a, b) => a.text === b.text && names(a.acceptance) === names(b.acceptance);
 
 /**
  * Why `done` (a plan item's claim that merged PR `n` already delivered it) cannot stand, or "": the PR must be merged
@@ -189,12 +177,12 @@ export function revise(ledger, plan, entries = [], { at = new Date().toISOString
       continue;
     }
     if (!same(old, now)) changed.push(old.id);
-    items.push({ id: old.id, text: now.text, acceptance: same(old, now) ? old.acceptance : now.acceptance, ...(now.followUps ? { followUps: now.followUps } : {}), ...(now.done ? { done: now.done } : {}) });
+    items.push({ id: old.id, text: now.text, acceptance: same(old, now) ? old.acceptance : now.acceptance, ...(now.done ? { done: now.done } : {}) });
   }
   for (const d of plan.drop) if (!byId.has(d.id)) return { error: `plan.json drops item ${d.id}, which the plan does not have` };
   for (const i of plan.items) {
     if (byId.has(i.id)) continue;
-    items.push({ id: i.id, text: i.text, acceptance: i.acceptance, ...(i.followUps ? { followUps: i.followUps } : {}), ...(i.done ? { done: i.done } : {}) });
+    items.push({ id: i.id, text: i.text, acceptance: i.acceptance, ...(i.done ? { done: i.done } : {}) });
     added.push(i.id);
   }
   // An open item names entries the issue has, each by its id there; a booked one keeps what it was booked with.
@@ -202,7 +190,7 @@ export function revise(ledger, plan, entries = [], { at = new Date().toISOString
     if (i.pr || i.dropped) continue;
     const unknown = i.acceptance.find((a) => !keys.has(entryKey(a)));
     if (unknown !== undefined) return { error: keys.size ? `item ${i.id} names acceptance entry ${unknown}, which the issue does not have (its entries: ${[...keys.values()].join(", ")})` : `item ${i.id} names acceptance entry ${unknown}, but the issue has no Acceptance entries: give each item \`"acceptance": []\`` };
-    if (keys.size && !i.acceptance.length && !i.followUps?.length) return { error: `item ${i.id} serves no acceptance entry and settles no follow-up` };
+    if (keys.size && !i.acceptance.length) return { error: `item ${i.id} serves no acceptance entry` };
     i.acceptance = [...new Set(i.acceptance.map((a) => keys.get(entryKey(a))))];
     if (i.done) {
       const fault = doneFault(i.id, i.done, { issue, merged, followed });
@@ -269,30 +257,6 @@ export function claimFault(ledger, claim) {
 export const book = (ledger, pr, claim = []) => ({ ...ledger, items: ledger.items.map((i) => (!i.pr && !i.dropped && claim.includes(i.id) ? { ...i, pr } : i)) });
 
 /**
- * Why the plan's settling of the Objective's review follow-ups cannot stand (#1190), or "": `open`, the follow-ups list's
- * items neither declined nor moved to a sub-issue (follow-ups.mjs followUpsOpen); `ledger`, the plan as it now stands;
- * `declines`, plan.json's (parsePlan); `pr`, this part's PR. Each open item an earlier part's review raised (its `pr` is
- * not this one's: this part's own come after its plan) is named by a live item's `followUps` or declined; an open plan
- * item names, and the plan declines, only open items, and never one both.
- */
-export function followUpsFault(ledger, declines = [], open = [], pr = null) {
-  const ids = new Set(open.map((i) => i.id));
-  const live = (ledger?.items ?? []).filter((i) => !i.dropped);
-  const named = new Set(live.flatMap((i) => i.followUps ?? []));
-  for (const i of live) {
-    const stray = i.pr ? undefined : (i.followUps ?? []).find((f) => !ids.has(f));
-    if (stray !== undefined) return `item ${i.id} names follow-up ${stray}, which is not open on the Objective's follow-ups list`;
-  }
-  for (const d of declines) {
-    if (!ids.has(d.id)) return `plan.json declines follow-up ${d.id}, which is not open on the Objective's follow-ups list`;
-    if (named.has(d.id)) return `plan.json declines follow-up ${d.id}, which a plan item also names`;
-  }
-  const declined = new Set(declines.map((d) => d.id));
-  const left = open.filter((i) => i.pr !== pr && !named.has(i.id) && !declined.has(i.id)).map((i) => i.id);
-  return left.length ? `review follow-up(s) ${left.join(", ")} of an earlier part (in $PENDULUM_IN/follow-ups.json) ${left.length === 1 ? "is" : "are"} neither named in a plan item's \`followUps\` nor declined under \`declines\` with a reason` : "";
-}
-
-/**
  * What a work stage's exit leaves of the plan, from what it holds: the plan comment's `ledger` (null for none), the
  * plan.json the harness wrote (`planText`, null for none), the issue's acceptance `entries`, the exit record's `claim`
  * (`delivers`), the `exit` kind, the merged parts so far (`parts`), whether this exit must claim (`claims`: a delivery,
@@ -305,11 +269,9 @@ export function followUpsFault(ledger, declines = [], open = [], pr = null) {
  * `key`, the fault whole (planExitAsked compares them). A Blocked exit keeps its own reason: what of its plan and claim
  * stands is kept, and nothing else Blocks it. Only its unproven-entry hold (`held`, decideExit's `unprovenEntries`) is
  * checked against `facts`: a proof of a held entry that names what this stage does not run is still the plan's fault,
- * so a restated `unrun` turns the hold into the plan-time Question (proofs.mjs lateQuestion). `followUps`: the
- * Objective's open review follow-ups (follow-ups.mjs followUpsOpen), which a claiming exit's plan settles
- * (followUpsFault, a "plan" fault); the plan's `declines` come back as `declines`, for the caller to record on the list.
+ * so a restated `unrun` turns the hold into the plan-time Question (proofs.mjs lateQuestion).
  */
-export function planExit({ ledger = null, planText = null, entries = [], claim, exit, parts = 0, claims = true, at, pr = null, issue = null, merged = {}, followed = [], facts = null, held = [], followUps = [] }) {
+export function planExit({ ledger = null, planText = null, entries = [], claim, exit, parts = 0, claims = true, at, pr = null, issue = null, merged = {}, followed = [], facts = null, held = [] }) {
   const blocked = exit === "blocked";
   if (!ledger && parts > 0) return { ledger: null, write: false, delivers: null, fault: blocked ? "" : NO_LEDGER, fix: NO_LEDGER_FIX };
   let next = ledger;
@@ -317,10 +279,8 @@ export function planExit({ ledger = null, planText = null, entries = [], claim, 
   let fault = "";
   let key = "";
   let off = [];
-  let declines = [];
   if (planText !== null && planText !== undefined) {
     const parsed = parsePlan(planText);
-    declines = parsed.declines ?? [];
     const r = parsed.error ? parsed : revise(ledger, parsed, entries, { at, pr, issue, merged, followed });
     if (r.error) [fault, key] = [`the plan (plan.json) cannot stand: ${r.error}`, r.error];
     else {
@@ -329,9 +289,6 @@ export function planExit({ ledger = null, planText = null, entries = [], claim, 
       off = facts ? misnamed(parsed, entries, facts).filter((u) => !blocked || holds.has(entryKey(u.entry))) : [];
     }
   } else if (!ledger) fault = key = "the plan (plan.json) cannot stand: the stage wrote no $PENDULUM_OUT/plan.json";
-  // The review follow-ups an earlier part left are this plan's to settle (#1190), as its entries are.
-  const unsettled = !fault && next && claims && !blocked ? followUpsFault(next, declines, followUps, pr) : "";
-  if (unsettled) [fault, key] = [`the plan (plan.json) cannot stand: ${unsettled}`, unsettled];
   // A proof that names what this stage does not run is the plan's to fix, as a shape fault is (#1136).
   const misfault = off.length ? { fault: `the plan (plan.json) cannot stand: ${misnamedText(off, facts)}`, fix: null, kind: "plan", key: JSON.stringify(off) } : null;
   if (misfault && !blocked) [fault, key] = [misfault.fault, misfault.key];
@@ -341,7 +298,7 @@ export function planExit({ ledger = null, planText = null, entries = [], claim, 
   if (blocked) return { ledger: fault ? ledger : next, write: !fault && write, delivers: fault ? null : delivers, fault: "", fix: null, ...misfault };
   if (fault) return { ledger, write: false, delivers: null, fault, fix: null, kind: "plan", key };
   if (claimed) return { ledger, write: false, delivers: null, fault: claimed, fix: null, kind: "claim", key: claimed, items: next.items.filter((i) => !i.pr && !i.dropped) };
-  return { ledger: next, write, delivers, fault: "", fix: null, declines };
+  return { ledger: next, write, delivers, fault: "", fix: null };
 }
 
 /** The file Pendulum hands every stage beside issue.md (#858): the issue's acceptance entries as the ledger reads them. */
@@ -405,7 +362,7 @@ export function ledgerIn(body) {
   if (!m) return null;
   try {
     const v = JSON.parse(m[1]);
-    const ok = (i) => i && typeof i.id === "string" && typeof i.text === "string" && Array.isArray(i.acceptance) && (i.pr === undefined || Number.isInteger(i.pr)) && (i.dropped === undefined || typeof i.dropped === "string") && (i.followUps === undefined || (Array.isArray(i.followUps) && i.followUps.every((f) => typeof f === "string")));
+    const ok = (i) => i && typeof i.id === "string" && typeof i.text === "string" && Array.isArray(i.acceptance) && (i.pr === undefined || Number.isInteger(i.pr)) && (i.dropped === undefined || typeof i.dropped === "string");
     if (!Array.isArray(v?.items) || !v.items.every(ok)) return null;
     const proof = (p) => p && typeof p.entry === "string" && PROOF_BY.includes(p.by);
     return { items: v.items, revisions: Array.isArray(v.revisions) ? v.revisions : [], proofs: Array.isArray(v.proofs) ? v.proofs.filter(proof) : [] };
@@ -458,7 +415,7 @@ export const ledgerAt = (body) => {
  * $PENDULUM_IN/plan.json for a later stage, from the ledger: its live items (a booked one `done` by the PR that
  * delivered it), the dropped ones with their reasons, and each entry's proof. Written back as it stands, it changes nothing.
  */
-export const planIn = (ledger) => `${JSON.stringify({ items: ledger.items.filter((i) => !i.dropped).map((i) => ({ id: i.id, text: i.text, acceptance: i.acceptance, ...(i.followUps?.length ? { followUps: i.followUps } : {}), ...(i.pr ? { done: i.pr } : {}) })), dropped: ledger.items.filter((i) => i.dropped).map((i) => ({ id: i.id, text: i.text, reason: i.dropped })), proofs: ledger.proofs ?? [] }, null, 2)}\n`;
+export const planIn = (ledger) => `${JSON.stringify({ items: ledger.items.filter((i) => !i.dropped).map((i) => ({ id: i.id, text: i.text, acceptance: i.acceptance, ...(i.pr ? { done: i.pr } : {}) })), dropped: ledger.items.filter((i) => i.dropped).map((i) => ({ id: i.id, text: i.text, reason: i.dropped })), proofs: ledger.proofs ?? [] }, null, 2)}\n`;
 
 /**
  * What the reviewer is told of PR `pr`'s part (review.mjs splitPartBrief), from the ledger and the PR's `claim`: null for
