@@ -337,3 +337,40 @@ test("#1206 T20: an answer pass on a PR the default branch conflicts with: Pendu
   assert.equal(t.r.run(t.r.origin, "rev-parse", `${head}^`), merged);
   assert.deepEqual(t.r.run(t.r.origin, "rev-list", "--parents", "-n", "1", merged).split(" ").slice(1), [t.from, t.onto]);
 });
+
+/** An ordinary pass on a PR's branch main has moved past and conflicts with, in a sandboxed checkout: `pass(git)`, then Pendulum's push. */
+async function ordinary(pass) {
+  const r = repos();
+  r.put(r.work, "doc.txt", "a\nb\nc\n");
+  r.run(r.work, "commit", "-q", "-m", "base");
+  r.run(r.work, "push", "-q", "origin", "HEAD:main");
+  r.run(r.other, "pull", "-q", "origin", "main");
+  r.put(r.work, "doc.txt", "a\nbranch\nc\n");
+  r.run(r.work, "commit", "-q", "-m", "c1");
+  r.run(r.work, "push", "-q", "origin", "HEAD:pendulum/1");
+  r.put(r.other, "doc.txt", "a\nmain\nc\n");
+  r.run(r.other, "commit", "-q", "-m", "main");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  const box = await open(r, { sandboxed: true });
+  const before = r.run(r.origin, "rev-parse", "pendulum/1");
+  const git = (...a) => execFileSync("git", ["-C", r.work, "-c", "user.email=w@w", "-c", "user.name=w", ...a], { encoding: "utf8", env: { ...process.env, ...quiet, GIT_EDITOR: "true" }, stdio: "pipe" });
+  await pass({ r, git });
+  return { pushed: await box.push(), moved: r.run(r.origin, "rev-parse", "pendulum/1") !== before };
+}
+
+test("#1206 T21, T22: an ordinary pass's push is refused when the agent rewrote the branch's history (a rebase left half done, an amend), and an ordinary commit on top goes", async () => {
+  const halfRebased = await ordinary(async ({ r, git }) => {
+    git("fetch", "-q", "origin", "main");
+    r.put(r.work, "new.txt", "work\n");
+    git("commit", "-q", "-m", "work");
+    assert.throws(() => git("rebase", "-q", "origin/main"));
+  });
+  assert.deepEqual(halfRebased, { pushed: false, moved: false });
+  const amended = await ordinary(async ({ git }) => git("commit", "-q", "--amend", "-m", "c1, reworded"));
+  assert.deepEqual(amended, { pushed: false, moved: false });
+  const onTop = await ordinary(async ({ r, git }) => {
+    r.put(r.work, "new.txt", "work\n");
+    git("commit", "-q", "-m", "work");
+  });
+  assert.deepEqual(onTop, { pushed: true, moved: true });
+});

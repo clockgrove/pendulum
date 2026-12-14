@@ -2647,17 +2647,6 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   box.behind = async () => (expected ? Number(await must(["rev-list", "--count", `${expected}..${base}`])) || 0 : 0);
 
   /**
-   * The paths the default branch changed since the Objective's branch (as GitHub has it) forked from it (#928): what a
-   * rebase onto it brings. [] for a new branch, or one that already has the default branch.
-   */
-  box.defaultChanged = async () => {
-    if (!expected) return [];
-    const mb = (await git(["merge-base", expected, base])).stdout.trim();
-    if (!SHA.test(mb) || mb === base) return [];
-    return names([mb, base]);
-  };
-
-  /**
    * The LFS objects the new commits point to, copied from the agent's store into the mirror's and checked by sha256.
    * `clash`: the oids two of those pointers give different sizes (an object has one size; the push refuses them).
    */
@@ -3012,6 +3001,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       await must(["symbolic-ref", "HEAD", "refs/heads/incoming"]);
     }
     box.head = head;
+    // #1206: only Pendulum rewrites the branch's history (its own update, pushed as `sha`); an agent's head in a sandboxed
+    // checkout that does not contain the branch as Pendulum last pushed it (a rebase, amend, reset or squash of its own,
+    // finished or not) is refused, and the branch on GitHub stays as it is.
+    if (!sha && sandboxed && expected && head !== expected && (await git(["merge-base", "--is-ancestor", expected, head])).code !== 0) return refuse(`the checkout's head ${head.slice(0, 7)} does not contain ${branch} as Pendulum last pushed it (${expected.slice(0, 7)}): its history was rewritten in the checkout, which only Pendulum does; nothing was pushed`);
     if (head === expected) {
       // Nothing new beyond Pendulum's unsynced merge: the checkout is offered it again.
       if (onto) await sync(head, agentHead);

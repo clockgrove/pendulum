@@ -1291,7 +1291,7 @@ export async function handoverUpFront(repo, issue, { named }, opts) {
 }
 
 /**
- * The hand-over notice for a rebase that conflicts in protected paths (#928, handover.mjs rebaseHandoverText), on the
+ * The hand-over notice for a merge that conflicts in protected paths (#928, handover.mjs rebaseHandoverText), on the
  * issue: written unless a hand-over patch is posted there, which stands.
  */
 export async function handoverRebase(repo, issue, { paths, defaultBranch }, opts) {

@@ -794,19 +794,6 @@ export function readOnlyRules({ srt = false } = {}) {
 const readOnlyFiles = ({ srt = false } = {}) => (srt ? [...SRT_PROTECTED.files, ...HARNESS_CONFIG.files] : HARNESS_CONFIG.files);
 
 /**
- * A worker branch meeting a default branch that changed a path the agent's sandbox keeps read-only (#928): `rebase`, the
- * paths of `changed` (what the default branch changed since the branch's base) the agent's own git cannot write
- * (readOnlyRules, `srt` as srtConfined says), so its rebase there fails and Pendulum rebases in its mirror before the
- * pass; `handover`, the paths of `conflicts` (where that rebase of Pendulum's conflicted) that are a person's to resolve,
- * never the agent's: a protected path (`protectedList`, the commit guard's) or one it cannot write. A conflict anywhere
- * else goes to the harness.
- */
-export function protectedRebase({ changed = [], conflicts = [], protectedList = [], srt = false }) {
-  const readOnly = readOnlyRules({ srt });
-  return { rebase: protectedTouched(changed, readOnly), handover: protectedTouched(conflicts, [...protectedList, ...readOnly]) };
-}
-
-/**
  * #1206: the paths of `conflicts` (where Pendulum's merge of the default branch conflicts, outbox.mjs draft) that are a
  * person's to resolve, never the agent's: a protected path (`protectedList`, the commit guard's) or one the agent's
  * sandbox keeps read-only (readOnlyRules, `srt` as srtConfined says). Any other conflict is the conflict pass's.

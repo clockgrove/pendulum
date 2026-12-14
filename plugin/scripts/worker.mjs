@@ -40,7 +40,7 @@ import { stageStart } from "./lib/objective-cap.mjs";
 import { ranWith } from "./lib/choice.mjs";
 import { SRT_GONE, agentUser, exec } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
-import { openStageHosts, stageReadsFile, prepareClone, protectedRebase, refusalExit, srtConfined } from "./lib/local.mjs";
+import { openStageHosts, stageReadsFile, prepareClone, refusalExit, srtConfined } from "./lib/local.mjs";
 import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/network.mjs";
 import { beginStage, endLease, keepLease } from "./lib/act.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
@@ -84,26 +84,6 @@ import { GATEWAY } from "./lib/adapters/decider.mjs";
  * agent's sandbox cannot write (#928, outbox.mjs startRebase): the pass resolves and continues it. `merge` (#1182): the
  * branch holds a merge commit (outbox.mjs holdsMerge), so the pass merges the default branch and never rebases.
  */
-/**
- * What a work pass on a branch whose base the default branch moved past starts from (#928, #1013), given the read-only
- * paths the default branch changed (`readOnly`, local.mjs protectedRebase `rebase`), Pendulum's mirror rebase (`rebased`,
- * its sha, or null when it conflicted) and the conflicts in protected or read-only paths (`handover`): "none" (no such
- * path changed: as ever), "rebased" (the pass starts on Pendulum's rebase), "handover" (a person's: the stage Blocks), or
- * "held" (the pass goes on from the branch's base and is told not to rebase: heldRebaseNote).
- */
-export const workPassRebase = ({ readOnly = [], rebased = null, handover = [] }) => (!readOnly.length ? "none" : rebased ? "rebased" : handover.length ? "handover" : "held");
-
-/**
- * A work pass that goes on from its branch's base (#1013): the default branch changed `paths` the agent's sandbox cannot
- * write, and Pendulum's own rebase conflicts in `conflicts`, so the agent's rebase (pendulum-deliver-pr) could neither
- * write those paths nor be left to it. The task card, then that the pass does not rebase: the send-back the conflict
- * brings has Pendulum start the rebase in the checkout for its conflict pass (conflictPassPrompt `started`).
- */
-export function heldRebaseNote(prompt, { defaultBranch, paths = [], conflicts = [] }) {
-  const named = (list) => list.slice(0, 5).join(", ") + (list.length > 5 ? ` and ${list.length - 5} more` : "");
-  return `${prompt.trimEnd()}\n\n---\n\nDo not rebase in this pass: ${defaultBranch} changed ${named(paths)}, which your sandbox cannot write, and Pendulum's rebase of this branch conflicts in ${named(conflicts)}. Skip the rebase step of the $pendulum-deliver-pr skill and never rebase, fetch or pull: deliver the branch on its current base. Pendulum rebases it afterwards, with those conflicts left for a conflict pass.`;
-}
-
 export function conflictPassPrompt({ prompt, branch, defaultBranch, cause = "after a sibling merged", regenerate = null, started = false, merge = false, wrote = true }) {
   // `wrote`: Pendulum started it because the default branch changed files the agent's sandbox cannot write (#928); false
   // when it started it on what a pass left off the default branch (#1200, sendBackGuard `rejoin`).
@@ -985,7 +965,6 @@ async function main() {
     if (moved.code !== 0) throw commandFailed(`the checkout could not be put on the rebased ${branch}`, { code: moved.code, stderr: moved.error });
     if (moved.warning) log(`warning: ${moved.warning}`);
   };
-  const srt = srtConfined(inputs.harness, process.env);
   // A conflict of Pendulum's merge in a protected path, or one the agent's sandbox cannot write (#928): a person's to
   // resolve, never the agent's. The hand-over notice on the issue names the paths, and the stage Blocks. So does a
   // conflict no pass can resolve by editing text (outbox.mjs draft `person`: a binary file, a symlink, a rename).
@@ -1034,29 +1013,18 @@ async function main() {
   }
   // The mirror has said: a stage that is no send-back's rebase is a Work stage from its next write (#1072).
   if (!rebaseMode) progress.kindPending(false);
-  // A work pass on a branch whose base the default branch has moved past, changing a path the agent's sandbox keeps
-  // read-only (#928, local.mjs protectedRebase): the agent's own rebase (pendulum-deliver-pr) could not write it, so
-  // Pendulum rebases in its mirror first, and the pass starts on the rebased branch. A conflict outside the protected
-  // paths is left as before: the send-back it brings gets the rebase started in the checkout for its conflict pass
-  // (below). Not on a continued pass's kept checkout or a restored source.
-  // `held`: that rebase conflicted outside those paths, so the pass goes on from the branch's base and is told not to
-  // rebase it (heldRebaseNote, #1013): its own rebase could not write them either.
-  let held = null;
-  if (!rebaseMode && resumed && !continued && !entry?.source) {
-    const { rebase: paths } = protectedRebase({ changed: await outbox.defaultChanged(), protectedList, srt });
-    if (paths.length) {
-      const up = await outbox.update(botWho);
-      const sha = up.sha;
-      const how = workPassRebase({ readOnly: paths, rebased: sha, handover: sha ? [] : up.draft.handover });
-      if (how === "rebased") {
-        await takeRebase(sha);
-        log(`${defaultBranch} changed ${paths.slice(0, 5).join(", ")}${paths.length > 5 ? ` and ${paths.length - 5} more` : ""}, which the agent's sandbox cannot write: rebased in Pendulum's mirror to ${sha.slice(0, 7)} before the pass`);
-      } else if (how === "handover" && (await protectedConflict(up.draft))) return;
-      else {
-        held = { paths, conflicts: [...up.draft.conflicts, ...up.draft.person.map((x) => x.path)] };
-        log(`${defaultBranch} changed ${paths.slice(0, 5).join(", ")}, which the agent's sandbox cannot write, and the rebase conflicts in ${held.conflicts.slice(0, 5).join(", ")}: the pass goes on from the branch's base, told not to rebase, and the send-back that conflict brings starts that rebase for its conflict pass`);
-      }
-    }
+  // #1206: a work pass on a branch the default branch has moved past starts on it brought up to date by Pendulum
+  // (outbox.mjs update, pushed), never by the agent, which runs no git history command. A conflict is left for the
+  // send-back it brings, whose conflict pass resolves it, and the pass goes on from the branch's base; one in a protected
+  // or read-only path, or one no edit of a text file resolves, is a person's (protectedConflict). Not on a continued
+  // pass's kept checkout or a restored source.
+  if (!rebaseMode && resumed && !continued && !entry?.source && (await outbox.behind()) > 0) {
+    const up = await outbox.update(botWho);
+    if (up.sha) {
+      await takeRebase(up.sha);
+      log(`${branch} updated with ${defaultBranch} in Pendulum's mirror to ${up.sha.slice(0, 7)} (${up.how}) before the pass`);
+    } else if (await protectedConflict(up.draft)) return;
+    else log(`${branch} conflicts with ${defaultBranch} in ${conflictFiles(up.draft.conflicts)}: the pass goes on from the branch's base, and the send-back that conflict brings resolves it`);
   }
   const recovered = await restoreWorkSource(entry?.source, rebaseMode, async (head) => {
     const moved = await outbox.putOnFromMirror("qualification-source", head);
@@ -1269,7 +1237,7 @@ async function main() {
   const conflictPrompt = rebaseDraft ? conflictBrief({ branch, defaultBranch, draft: rebaseDraft }) : "";
   // A continued pause: its resumed session is told where it stands and the new hand-off folders; a fresh session on the
   // kept checkout gets the task card and what the checkout holds (lib/continue.mjs).
-  const workPrompt = held ? heldRebaseNote(prompt, { defaultBranch, ...held }) : continued ? keptPrompt(prompt, { note: installNote }) : recovered ? `${prompt}\n\nThe interrupted work pass committed candidate source ${recovered.head} (tree ${recovered.tree}). This checkout has that clean commit. Continue from it. No command result carried over; run the required validation before delivery.` : prompt;
+  const workPrompt = continued ? keptPrompt(prompt, { note: installNote }) : recovered ? `${prompt}\n\nThe interrupted work pass committed candidate source ${recovered.head} (tree ${recovered.tree}). This checkout has that clean commit. Continue from it. No command result carried over; run the required validation before delivery.` : prompt;
   const resumedPrompt = continued ? continuePrompt(io.dirs, { note: installNote }) : conflictPrompt.split("\n\n---\n\n").at(-1);
   // The plan's Needs-Handover lines (handover.mjs plannedHandovers): the hand-over notice goes on the issue as the plan
   // is written, once, unless one is there already.
