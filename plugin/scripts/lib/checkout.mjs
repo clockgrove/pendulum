@@ -709,7 +709,7 @@ export async function worktreeTree(checkout, env = process.env, { tracked = fals
  * else is a red with runValidation's shape, its output naming the paths: one of `paths` the command did not write
  * (put back as HEAD has it, a Git LFS file as its pointer), a path outside the declared ones, a declared file not committed as written (the command's
  * output stays in the checkout for the fix pass). The checkout's tree before and after is a tree object written through
- * a scratch index (ignored files are no part of it).
+ * a scratch index (ignored files are no part of it); a green carries the one after (`tree`).
  */
 export async function runRegeneration(checkout, command, { generated, paths = [], ...opts } = {}) {
   const env = opts.env || process.env;
@@ -757,7 +757,7 @@ export async function runRegeneration(checkout, command, { generated, paths = []
     stale.length ? `regeneration: ${stale.length} generated file(s) are not committed as the command writes them on this tree: ${stale.join(", ")}. The command's output is in the checkout: commit those files as it left them` : "",
   ].filter(Boolean);
   if (why.length) return red({ ...r, code: 1 }, why.join("\n"));
-  return { green: true, results: [{ command, ...r, full: "" }], failed: null, failures: [], head: await headNow() };
+  return { green: true, results: [{ command, ...r, full: "" }], failed: null, failures: [], head: await headNow(), tree: after };
 }
 
 /** The generated paths a change touches or the rebase met, using only the base's declarations. */
@@ -772,14 +772,17 @@ export async function regenerationPaths(changed, conflicts, generated) {
  * Whether it runs is read from git alone, in every stage: `check(checkout, opts)` runs the command (runRegeneration)
  * when the branch's change (`touched()`: outbox.mjs box.touched, the agent's HEAD against the default branch, read in
  * Pendulum's mirror) touches a path the default branch declares generated (`generated(paths)`), and that head is not
- * the one it last passed on; null otherwise.
+ * the one it last passed on; null otherwise. `record` (regenerated.mjs openRegenerated, local mode; null on a runner):
+ * the machine's record of greens by tree (#1222). A head whose tree (`touched()`'s `tree`, read in Pendulum's mirror)
+ * has a recorded green with this command and these paths runs nothing; a green is recorded when the checkout the
+ * command left is that head's tree whole.
  * So a head a conflict pass, a fix pass or an answer pass made is checked before its validation, whatever stage it is
  * and however the stage before it ended. `also()`: paths counted with the change's (the declared paths a merge Pendulum
  * made this stage took the default branch's side of, which the head no longer changes). A change that cannot be read is a
  * red, never a pass. `after` (inputs.mjs regenerateAfter): how many of the validation commands run before it on a pass
  * that runs them, the ones the repository lists before its `regenerate` command (#1177); 0: it runs first.
  */
-export function openRegeneration({ command, generated, touched, also = () => [], after = 0 }) {
+export function openRegeneration({ command, generated, touched, also = () => [], after = 0, record = null }) {
   let passed = "";
   const check = async (checkout, opts = {}) => {
     const change = await touched();
@@ -791,9 +794,16 @@ export function openRegeneration({ command, generated, touched, also = () => [],
     if (change.head === passed) return null;
     const paths = await regenerationPaths(change.paths, also(), generated);
     if (!paths.length) return null;
+    const key = change.tree ? { tree: change.tree, command, paths } : null;
+    if (key && record?.has(key)) {
+      log(`regeneration: tree ${change.tree.slice(0, 7)} has a recorded green of \`${command}\`; not running it again`);
+      passed = change.head;
+      return null;
+    }
     log(`regeneration: the branch's change touches ${paths.length} declared generated path(s); running \`${command}\``);
     const r = await runRegeneration(checkout, command, { ...opts, generated, paths });
     if (r.green) passed = r.head;
+    if (r.green && key && r.head === change.head && r.tree === change.tree) record?.keep(key);
     return r;
   };
   return { command, check, after };
@@ -805,8 +815,8 @@ export function openRegeneration({ command, generated, touched, also = () => [],
  * this stage took the default branch's side of (outbox.mjs draft, `generatedMet`), whichever update made it: a
  * send-back's, a work pass's, an answer pass's or a catch-up's.
  */
-export function stageRegeneration({ command, outbox, at = () => outbox.base, after = 0 }) {
-  return openRegeneration({ command, generated: (paths) => outbox.generated(paths, at()), touched: () => outbox.touched(at()), also: () => outbox.generatedMet, after });
+export function stageRegeneration({ command, outbox, at = () => outbox.base, after = 0, record = null }) {
+  return openRegeneration({ command, generated: (paths) => outbox.generated(paths, at()), touched: () => outbox.touched(at()), also: () => outbox.generatedMet, after, record });
 }
 
 // Run by `node` in the checkout's sandbox (installDeps), as Pendulum's other commands on the agent's tree are.
