@@ -3689,8 +3689,12 @@ export function undraftedBlock(pr, error, reason) {
  * push or an edit (objective-trust.mjs AUTHOR_FIX: an untrusted author is fixed by no edit), and whether to resume or
  * restart (nextStep; `next` defaults to the cause's, nextOf).
  */
-export const blockedLine = ({ issue, pr = null, stage, reason, fix = null, delivered = false, cause = "pendulum", next = null }) =>
-  `Blocked (${stage}): ${reason}${pr || /[.!?]$/.test(reason) ? "" : "."}${pr ? (delivered ? ` — PR #${pr.number} was delivered; it is a draft until this is fixed.` : ` — PR #${pr.number} is a draft with what exists.`) : ""} ${fix || `Fix by pushing to \`pendulum/${issue}\` or editing the issue.`}\n\n${nextStep({ issue, pr, delivered, next: next || nextOf(cause) })}`;
+export const blockedLine = ({ issue, pr = null, stage, reason, fix = null, delivered = false, cause = "pendulum", next = null }) => {
+  // A reason that ends in a list (#1234: the checkout's reflog) keeps the rest in a paragraph of its own.
+  const listed = reason.includes("\n");
+  const draft = pr ? (delivered ? `PR #${pr.number} was delivered; it is a draft until this is fixed.` : `PR #${pr.number} is a draft with what exists.`) : "";
+  return `Blocked (${stage}): ${reason}${pr || listed || /[.!?]$/.test(reason) ? "" : "."}${draft ? (listed ? `\n\n${draft}` : ` — ${draft}`) : ""}${listed ? "\n\n" : " "}${fix || `Fix by pushing to \`pendulum/${issue}\` or editing the issue.`}\n\n${nextStep({ issue, pr, delivered, next: next || nextOf(cause) })}`;
+};
 
 /**
  * The Block doctor's FAIL rows (doctor.mjs: name, detail, fix) make, cause `setup`: the reason names each failing check

@@ -218,7 +218,7 @@ Installed dependencies carry over between stages.
 Unpushed work that carries over:
 - a work pass paused on a usage limit ([A harness's usage limit](#a-harnesss-usage-limit));
 - committed source from a cancelled or interrupted ordinary Codex work pass. The next local Codex work stage keeps it in a private Git bundle, restoring it only when the Objective branch, remote head, default-branch head, restart, run and issue text all match. Committed generated changes, uncommitted source, a branch switch, a Git operation in progress, or a protected or setup-file change prevents recovery; uncommitted generated output is discarded. A second interrupted setup keeps it. A send-back rebases the published branch, the source bundled. Recovery validates nothing; push checks still run;
-- a conflict pass the conflict check stopped, kept as a merge on branch `pendulum/<issue>-conflict-pass`; its Block names the sha.
+- on a branch its Block names: a stopped conflict pass's merge (`pendulum/<issue>-conflict-pass`), or history rewritten past Pendulum's push (`pendulum/<issue>-rewritten`).
 
 Otherwise each stage starts on the branch as GitHub has it, without leftovers or stale git locks.
 
