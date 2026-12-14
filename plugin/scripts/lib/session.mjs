@@ -76,7 +76,7 @@ import { SHORT_DETAIL, progressBody, progressCard } from "./progress-card.mjs";
 import { carryDecisionSpend } from "./decision-spend.mjs";
 import { GATEWAY } from "./adapters/decider.mjs";
 import { RELAYED_NAMES } from "./gateway-relay.mjs";
-import { CUT_OFF_BASIS, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, cutOffStop, movedLine, recordLine, activityLine, checksWaitLine, latestRuns, answersComment, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
+import { CUT_OFF_BASIS, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, cutOffStop, movedLine, recordLine, activityLine, checksWaitLine, latestRuns, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
 import { REAP_NOW_MS, agentUser, atStop, exec, git, reapAgentNow, runnerCommand, trapStops } from "./proc.mjs";
 import { restSync } from "./rest-sync.mjs";
 import { OUTAGE, RATE_LIMIT_SPENT, givenUp, heldDuring, outageMet, outageOf, outageReason, serverDown, stopWaiting } from "./network.mjs";
@@ -833,11 +833,11 @@ export function buildPrompt({ templatePath, issue, issueTitle, issueBody, maxUsd
  * thread (reviewThreads `judged`, #752) or its thread is resolved, never by a reply, with `writer` its author and no
  * `from` (writerComment) when it is among the kept decisions (`decided`, their keys, whose authors' write access was
  * checked), else as an App's, `from` its author. One is
- * answered when a person answered it (a reply by someone who can push but one of Pendulum's marked comments, its answer or
- * the finding check's evidence, on the reviewer's comment: logic.mjs personAnswer, since the pendulum-review-pr skill forbids the reviewer replying; logic.mjs answersComment on a named
- * reviewer's, never on code scanning's), or when its thread is resolved: the finding check's yes on Pendulum's own
- * answer (logic.mjs pendulumReply; finding-check.mjs) resolves it, as a person may, so an answer the check read as not
- * resolving the finding, or did not judge, leaves the finding open. `reviewIds` (Pendulum's own reviews on the PR) decides which roots are the reviewer's by structure, which
+ * answered only when its thread is resolved: the finding check's yes on Pendulum's own answer (logic.mjs pendulumReply;
+ * finding-check.mjs) resolves it, as a person may, so an answer the check read as not resolving the finding, or did not
+ * judge, leaves the finding open, and so does a thread a person reopened. A person's reply in its thread answers nothing
+ * (#1218): each one (by someone who can push, none of Pendulum's marked comments: logic.mjs personAnswer) rides on the
+ * finding as `replied` ({by, body}), that person's decision on it for the next answer pass. `reviewIds` (Pendulum's own reviews on the PR) decides which roots are the reviewer's by structure, which
  * also holds in local mode, where reviewer and developer are one login; with no ids and no `reviewerLogin`, the ids are
  * those of the marked reviews it reads itself. Findings GitHub took in no line (postReview set
  * them out in the body of Pendulum's own review, under markers) are listed too, each with the id `r<review id>-<n>`: one
@@ -863,7 +863,6 @@ export async function unaddressedReviewComments(repo, prNumber, reviewerLogin, {
  */
 export function* openFindings(reviewerLogin, { reviewIds = null, thirdParty = [], decided = new Set() } = {}) {
   const comments = yield { read: "lineComments" };
-  const byId = new Map(comments.map((c) => [c.id, c]));
   // Pendulum's own reviews (its marker at the start, by Pendulum or someone who can push); a failed read throws.
   const reviews = yield { read: "reviews" };
   const marked = reviews.filter((r) => REVIEW_AT_START.test(r.body || "") && trustedAuthor(r));
@@ -887,12 +886,15 @@ export function* openFindings(reviewerLogin, { reviewIds = null, thirdParty = []
   const writerIds = new Set(theirs.filter((c) => threads.get(c.id)?.writer).map((c) => c.id));
   const ourIds = new Set(roots.map((c) => c.id));
   const replies = comments.filter((c) => c.in_reply_to_id);
-  // A person's answer, as ever; Pendulum's own answer, its latest per comment (the finding check's to judge).
-  const byPerson = new Set(replies.filter((c) => !writerIds.has(c.in_reply_to_id) && (ourIds.has(c.in_reply_to_id) ? personAnswer(c) : answersComment(byId.get(c.in_reply_to_id)?.user?.login, c))).map((c) => c.in_reply_to_id));
+  // Pendulum's own answer, its latest per comment (the finding check's to judge).
   const answer = new Map(replies.filter(pendulumReply).map((c) => [c.in_reply_to_id, c.body]));
+  // A person's reply in a finding's thread (logic.mjs personAnswer) answers nothing (#1218): only the finding check's yes
+  // settles the finding. It is that person's decision on it, which the next answer pass gets with the finding.
+  const personReplies = new Map();
+  for (const c of replies.filter(personAnswer)) personReplies.set(c.in_reply_to_id, [...(personReplies.get(c.in_reply_to_id) || []), { by: c.user?.login ?? null, body: String(c.body ?? "") }]);
   // A writer's thread the finding check judged settled (its verdict in the thread, #752) is answered for the stage, though
   // only a person resolves it: the merge pass waits for that (conversationSteps).
-  const candidates = [...roots, ...theirs].filter((c) => !byPerson.has(c.id) && !(writerIds.has(c.id) && threads.get(c.id)?.judged));
+  const candidates = [...roots, ...theirs].filter((c) => !(writerIds.has(c.id) && threads.get(c.id)?.judged));
   // A resolved thread is an answered finding: resolved on the finding check's yes, or by a person.
   const resolved = new Set([...threads.values()].filter((t) => t.resolved).map((t) => t.rootId));
   // `raisedOn`: the commit the finding was raised on, from which the finding check reads what changed since, and
@@ -900,7 +902,7 @@ export function* openFindings(reviewerLogin, { reviewIds = null, thirdParty = []
   // `raisedAt`: when it was raised, which the finding check sets beside the decisions' times.
   // `earlierPrBody`: that answer said its fix is in the PR body (its marker's `:pr_body`, handoff.mjs postReplies, #584);
   // `earlierLater`: the later plan item that answer named (its marker's `:later:<item>`, #1006).
-  const earlier = (c) => ({ ...(c.original_commit_id ? { raisedOn: c.original_commit_id, ...(Number.isInteger(c.original_line) ? { raisedLine: c.original_line } : {}) } : {}), ...(c.created_at ? { raisedAt: c.created_at } : {}), ...(answer.has(c.id) ? earlierOf(answer.get(c.id)) : {}) });
+  const earlier = (c) => ({ ...(c.original_commit_id ? { raisedOn: c.original_commit_id, ...(Number.isInteger(c.original_line) ? { raisedLine: c.original_line } : {}) } : {}), ...(c.created_at ? { raisedAt: c.created_at } : {}), ...(answer.has(c.id) ? earlierOf(answer.get(c.id)) : {}), ...(personReplies.has(c.id) ? { replied: personReplies.get(c.id) } : {}) });
   // A writer's line comment among the kept decisions (`decided`, their keys: write access checked per author) is a
   // maintainer's decision (`writer`, no `from`); any other, an author association that can be read-only included, is
   // untrusted review input like an App's.
@@ -5560,12 +5562,12 @@ export function* queuedThreadSteps({ issue, prNumber, node, thirdParty = [] }) {
 }
 
 /**
- * The PR's review conversations just before a merge (#331), on every route's merge pass. Answered threads Pendulum
- * handles (its reviewer's, the named reviewers' and code scanning's: answeredReviewers, `thirdParty` the named ones; and
- * those of the reviewers nobody named that the answer pass takes: reviewThreads "unlisted", #595) are resolved now
- * (`resolvedNow` counts them). The answer pass's, on every repository (logic.mjs answerPassThread, #885): code
- * scanning's open comment (unanswered, or answered and not resolved by the finding check), and a named reviewer's or an
- * unlisted one's that no person answered. Then the review label goes back on and this returns "answer-threads", within
+ * The PR's review conversations just before a merge (#331), on every route's merge pass. Pendulum's own threads that
+ * hold no finding (its placeholder: reviewThreads `noFinding`) are resolved now (`resolvedNow` counts them); no thread
+ * that holds a finding is, a person's reply in it or not (#1218). The answer pass's, on every repository (logic.mjs
+ * answerPassThread, #885): an open finding's thread, Pendulum's reviewer's (one a maintainer reopened), code scanning's,
+ * a named reviewer's (`thirdParty`: answeredReviewers) or an unlisted one's (#595), that the finding check has not
+ * resolved. Then the review label goes back on and this returns "answer-threads", within
  * the answer rounds per re-entry (answerRound); past them it returns "ask", with `report.reason` the Question naming
  * each one (the caller holds the merge with that Question on the PR: act.mjs). Any other unresolved
  * thread, when the base's rules require every conversation resolved (branch protection, or an active ruleset's
@@ -5611,12 +5613,14 @@ export function* conversationSteps(ctx, report) {
   const open = [];
   for (const t of read) {
     if (t.resolved) continue;
-    if (t.by && t.answered) {
+    // Only Pendulum's no-finding thread is resolved here: a finding's thread, a person's reply in it or not, is the
+    // answer pass's and the finding check's (#1218).
+    if (t.noFinding) {
       let done = true;
       try {
         yield { write: "resolve", id: t.id };
       } catch (e) {
-        log(`#${issue}: an answered review thread on PR #${prNumber} could not be resolved (${errCode(e)})`);
+        log(`#${issue}: a review thread with no finding on PR #${prNumber} could not be resolved (${errCode(e)})`);
         done = false;
       }
       if (done) {
@@ -5634,10 +5638,9 @@ export function* conversationSteps(ctx, report) {
     return "pending";
   }
   const scanning = (t) => t.author === CODE_SCANNING;
-  // The answer pass's, on every repository (logic.mjs answerPassThread, #885): code scanning's, a named or unlisted
-  // reviewer's that no person answered (Pendulum's own answer the finding check did not resolve included), but a
-  // person's thread whose answer the finding check already judged settled (its verdict in the thread, #752): only a
-  // person resolves that.
+  // The answer pass's, on every repository (logic.mjs answerPassThread, #885): an open finding's thread, Pendulum's
+  // reviewer's, code scanning's, a named or unlisted reviewer's, but a person's thread whose answer the finding check
+  // already judged settled (its verdict in the thread, #752): only a person resolves that.
   const back = open.filter(answerPassThread);
   // A thread a person who can push started (#752) that no answer round takes: the merge waits for a person to resolve
   // it, whatever the base's rules, and it is no stranger's.
@@ -5673,7 +5676,7 @@ export function* conversationSteps(ctx, report) {
     return "answer-threads";
   }
   if (rule && open.some((t) => !waits.includes(t))) {
-    const what = (t) => `${t.author ?? "a deleted account"} on ${placeOf(t)}${t.answered ? " (answered; Pendulum could not resolve it)" : ""}`;
+    const what = (t) => `${t.author ?? "a deleted account"} on ${placeOf(t)}${t.noFinding ? " (no finding; Pendulum could not resolve it)" : ""}`;
     report.reason = `PR #${prNumber} cannot merge: ${rule} on ${base} requires every review conversation resolved, and ${open.length} ${open.length === 1 ? "is" : "are"} open: ${listed(open.map(what))}. Answer or resolve each on the PR, then ${RESUME_OBJECTIVE}`;
     return "threads";
   }

@@ -243,7 +243,7 @@ env:
 
 With no setting:
 
-- **Code scanning** alerts on a PR's lines go to the answer pass, and Pendulum resolves each thread it answered. An alert after the answer pass sends the PR back to review, at most twice, then the Objective Blocks.
+- **Code scanning** alerts on a PR's lines go to the answer pass, and Pendulum resolves each thread its check settles. An alert after the answer pass sends the PR back to review, at most twice, then the Objective Blocks.
 - **Other reviewers' threads** reach the answer pass before merge:
   - Any GitHub App's thread is answered like a named reviewer's, as untrusted input. One that arrives while the PR waits in the merge queue takes it out of the queue for that answer; one that arrives after the merge, within 48 hours of the close, is named on the finish card.
   - A thread from someone who can push is answered as their decision, and settles only by Pendulum's checked answer or a person resolving it.

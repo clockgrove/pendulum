@@ -364,7 +364,7 @@ test("finish card: the Done pass's card for each closed Objective Pendulum ran, 
 });
 
 test("finish card (#885): an App's review thread still open on the merged PR is named on the card, linked; one that lands after the merge is written into the card that stands, and nothing else on it changes", async () => {
-  const thread = (rootId, answered) => ({ id: `T${rootId}`, rootId, resolved: false, author: "chatgpt-codex-connector[bot]", path: "src/store.ts", line: 41, by: "unlisted", writer: false, judged: false, answered });
+  const thread = (rootId, resolved) => ({ id: `T${rootId}`, rootId, resolved, author: "chatgpt-codex-connector[bot]", path: "src/store.ts", line: 41, by: "unlisted", writer: false, judged: false, noFinding: false });
   const three = await card3(world3([], { threads: { 4: [thread(7041, false), thread(7042, true)] } }));
   const body = written(three.steps);
   assert.deepEqual([body.includes("pull/4#discussion_r7041"), body.includes("#discussion_r7042")], [true, false]);

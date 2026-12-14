@@ -12,12 +12,12 @@
 // errored, or an answer that cannot be read, holds every finding it covered, and an entry that cannot be read holds its
 // finding.
 // Only that test or the re-check's `fixed` or `answered` resolves the finding's thread, with that evidence posted in
-// it, which is what marks it answered (session.mjs unaddressedReviewComments, github.mjs reviewThreads); a thread a
+// it, which is what marks it answered (session.mjs unaddressedReviewComments), and the only resolve of a finding's thread (#1218); a thread a
 // person who can push started is never resolved here (#752): the evidence goes up in it under the judged marker, which
 // settles the finding for the stage, and the thread stays open until a person resolves it, the merge waiting until then
 // (session.mjs conversationSteps); a test failing on the head or an `unresolved` leaves it open for the next answer
 // round within the bound, named with what was found, and a held finding (no verdict) for a check again in the next
-// stage, with no worker pass (session.mjs openFindingsExit). A person's answer is never judged here. Every finding
+// stage, with no worker pass (session.mjs openFindingsExit). A person's reply in a thread is no answer: it reaches the check as that person's recorded decision. Every finding
 // raised, under every review policy, is settled so on its PR (#1190); one still open past the answer rounds holds the
 // merge with a Question to the maintainer.
 // The finding, the reply, the file around the finding (#721), the diffs, the hand-over patch, the rules and the decisions
@@ -87,7 +87,7 @@ export function decisionsText(decisions) {
   return live.length ? live.map(decisionText).join("\n\n") : "(none recorded)";
 }
 
-/** Whether a finding is code scanning's: only a fix settles a security alert, never an answer (as logic.mjs answersComment). */
+/** Whether a finding is code scanning's: only a fix settles a security alert, never an answer, a person's included. */
 const codeScanning = (f) => String(f?.from ?? "").toLowerCase() === CODE_SCANNING;
 
 /** Where a finding is, as the logs and Blocks name it. */
