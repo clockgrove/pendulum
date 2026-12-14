@@ -9,9 +9,11 @@
 // surely `lost` whose changed lines the other side changed or removed too (outbox.mjs keptOn, on git's -U0 diff ranges) is
 // asked once more, with the other side's change to those lines: `moot` at the floor or more keeps it. This runs in
 // Pendulum's own process, never in a harness. The hunks and the file are the worker's and the repository's text: they go
-// in delimited, as data the model is told not to follow. Before any question (#1235), a hunk whose added lines the merged
-// file holds as often as both sides need, wherever they are, is kept on that count (linesHeld); a hunk asked about is
-// shown the lines it adds that are missing and where the rest are.
+// in delimited, as data the model is told not to follow. Before any question (#1235), a hunk is kept when the merged file
+// holds its added lines as often as both sides need (linesHeld), each of its changes holding a line the other side added
+// too sits in one stretch with that side's lines and its own (blocksShared: the block may be at the other side's place),
+// and each change of only its own lines is added at its own place (ownAtPlace); a hunk asked about is shown the lines it
+// adds that are missing and where the rest are.
 import { randomBytes } from "node:crypto";
 import { openDecider } from "./decider.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
@@ -155,6 +157,57 @@ export function linesHeld(added, counts) {
   const want = added.filter((l) => l.trim());
   const moved = [...new Set(want)].some((l) => want.filter((x) => x === l).length > counts.n("after", l) - counts.n("before", l));
   return want.length > 0 && !moved && !linesMissing(added, counts).length;
+}
+
+/**
+ * #1235: whether each of `runs` (the lines of each change within one hunk, in order) that leans on the other side's copies (it has a line the other side added
+ * too, which linesMissing counts once) is one block with them in `head`: the run also has a line the other side did not
+ * add, and `head` holds the run's lines, blank ones aside, in one stretch whose other lines are blank or lines the other
+ * side added. The same line added by both sides in two places (an entry in two lists) is two lines in a merge; only the
+ * same block, holding this side's own lines, is one.
+ */
+export function blocksShared(runs, { n }, head) {
+  const shared = (l) => n("other", l) > n("before", l);
+  const file = String(head ?? "").split("\n");
+  return runs.every((run) => {
+    const want = run.filter((l) => l.trim());
+    if (!want.some(shared)) return true;
+    if (want.every(shared)) return false;
+    return file.some((first, i) => {
+      if (!want.includes(first)) return false;
+      const left = new Map();
+      for (const l of want) left.set(l, (left.get(l) || 0) + 1);
+      let open = want.length;
+      for (let j = i; j < file.length && open; j++) {
+        const l = file[j];
+        if (left.get(l)) {
+          left.set(l, left.get(l) - 1);
+          open--;
+        } else if (l.trim() && !shared(l)) break;
+      }
+      return open === 0;
+    });
+  });
+}
+
+/**
+ * #1235: whether each of `subs` (the `-U0` changes of one hunk, from the base) whose added lines are all this side's
+ * own (the other side added none of them, `counts`, lineCounts) has them at its own place: the head's `-U0` changes
+ * from the same base (`toHead`, hunksOf) that touch the base lines or the gap the change touches add each of them, as
+ * often as the change does. A line only this side added has one place to be; the same line elsewhere (an entry put in
+ * another list) is not its change. A change holding a line the other side added too is blocksShared's: its block may
+ * sit at the other side's place.
+ */
+export function ownAtPlace(subs, { n }, toHead) {
+  // Doubled base coordinates: line k is 2k, the gap after it 2k+1; a change of lines spans the gaps either side.
+  const span = (m) => (m.count ? [2 * m.from - 1, 2 * (m.from + m.count - 1) + 1] : [2 * m.from + 1, 2 * m.from + 1]);
+  return subs.every((m) => {
+    const want = addedOf(m).filter((l) => l.trim());
+    if (!want.length || want.some((l) => n("other", l) > n("before", l))) return true;
+    const [lo, hi] = span(m);
+    const there = toHead.filter((t) => { const [a, b] = span(t); return a <= hi && lo <= b; }).flatMap(addedOf);
+    return [...new Set(want)].every((l) => there.filter((x) => x === l).length >= want.filter((x) => x === l).length);
+  });
 }
 
 /** #1235: the numbers of the lines of `head` (a file's text) that are one of `lines` (exact lines), in order. */

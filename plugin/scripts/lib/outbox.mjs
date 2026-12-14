@@ -24,7 +24,7 @@ import { NetworkDown, OUTAGE, downFor, gitProxyEnv, networkBack, originOf, stopp
 import { commandFailed, gitError, heldSecrets, log, logName, redactSecrets, secretForms } from "./inputs.mjs";
 import { untarAsAgent } from "./untar.mjs";
 import { entriesProblem, patchFiles, patchTextProblem, rawEntries } from "./handover.mjs";
-import { addedOf, allChanged, hunkHeld, hunkPart, hunkView, hunksOf, keptInput, lineCounts, linesAt, linesGone, linesHeld, linesMissing, removedOf, sameLines } from "./kept.mjs";
+import { addedOf, allChanged, blocksShared, hunkHeld, hunkPart, hunkView, hunksOf, keptInput, lineCounts, linesAt, linesGone, linesHeld, linesMissing, ownAtPlace, removedOf, sameLines } from "./kept.mjs";
 import { PROSE_ATTRS, isProse, proseAttrs, sentenceMerge } from "./sentences.mjs";
 import { jsonMerge } from "./json-merge.mjs";
 import { GATEWAY } from "./adapters/decider.mjs";
@@ -705,8 +705,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * no question; the rest go to `judge` (kept.mjs) in questions of at most JUDGE_PATH_MAX_BYTES (groups of hunks, then each
    * alone where a group is not kept, #515), JUDGE_AT_ONCE at a time and JUDGE_MAX_PATHS paths and `maxMs` in all, with the
    * moot question (#740) where the other side changed every line a hunk surely lost changes. Before any question (#1235),
-   * a hunk is kept when the result holds each line it adds as often as both sides need, wherever it is, and none it
-   * removes (kept.mjs linesHeld, linesGone: exact lines); a hunk asked about is shown the lines it adds that are
+   * a hunk is kept when the result holds each line it adds as often as both sides need and none it removes (kept.mjs
+   * linesHeld, linesGone: exact lines), each of its changes holding a line the other side added too is one stretch in
+   * the result with only that side's lines between (blocksShared), and each change of only its own lines is added at its
+   * own place in the base (ownAtPlace, on the -U0 diffs); a hunk asked about is shown the lines it adds that are
    * missing and where the rest are, and a hunk too large to ask about is not judged. A hunk of the default branch's
    * change is also held when the branch changed every line it changes (kept.mjs sameLines: the Objective's version of
    * those lines stands). {why, lost, note}: `why` names each path not kept, "" when every
@@ -910,18 +912,24 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
           for (const h of hunks) h.held = await hunkHeld({ head: text, before, after: a, hunk: h.raw, dir: scratch, prose, ours, mine, toHead, onMain });
           // #1206: a hunk of the default branch's change is also held when the branch changed every line it changes (the
           // Objective's version of those lines stands), or when it only removes lines and the result holds none of them
-          // more often than both sides' files need (kept.mjs linesGone: exact lines).
-          if (side === "main") for (const h of hunks) h.held ||= sameLines(h.raw, mine, onMain) || (!addedOf(h.raw).some((l) => l.trim()) && linesGone(removedOf(h.raw), a, text, before, otherText));
+          // more often than the branch's file does (kept.mjs linesGone: exact lines).
+          if (side === "main") for (const h of hunks) h.held ||= sameLines(h.raw, mine, onMain) || (!addedOf(h.raw).some((l) => l.trim()) && linesGone(removedOf(h.raw), a, text));
           // #1235: a hunk that adds lines is kept, with no question, when the result holds each of them as often as both
-          // sides need wherever it is, each a copy the change adds rather than moves (kept.mjs linesHeld: a block the
-          // other side added too, kept once at the other side's place with this side's lines in it), and none it removes
-          // (linesGone). Else its missing lines (linesMissing) and where the rest are go with its question; the missing
-          // lines only while its question still fits JUDGE_PATH_MAX_BYTES.
+          // sides need, each a copy the change adds rather than moves (kept.mjs linesHeld), and none it removes
+          // (linesGone); each of its changes holding a line the other side added too is one stretch with that side's
+          // lines (blocksShared: a block both added, kept once at the other side's place with this side's lines in it);
+          // and each change of only its own lines is added where it was, by the head's -U0 diff (ownAtPlace). Else its
+          // missing lines (linesMissing) and where the rest are go with its question; the missing lines only while its
+          // question still fits JUDGE_PATH_MAX_BYTES.
           const counts = otherText === null ? null : lineCounts({ before, after: a, other: otherText, head: text });
           if (counts)
             for (const h of hunks.filter((x) => !x.held && addedOf(x.raw).some((l) => l.trim()))) {
               const added = addedOf(h.raw);
-              if (linesHeld(added, counts) && linesGone(removedOf(h.raw), a, text, before, otherText)) {
+              // Each change within the hunk (its -U0 changes within its old lines); a hunk from no line (a file the base
+              // did not have) is every change.
+              const end = h.raw.from + h.raw.count - 1;
+              const subs = h.raw.count ? mine.filter((m) => (m.count ? m.from >= h.raw.from && m.from + m.count - 1 <= end : m.from >= h.raw.from - 1 && m.from <= end)) : mine;
+              if (linesHeld(added, counts) && blocksShared(subs.map(addedOf), counts, text) && ownAtPlace(subs, counts, toHead) && linesGone(removedOf(h.raw), a, text)) {
                 h.held = true;
                 continue;
               }

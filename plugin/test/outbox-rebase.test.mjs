@@ -502,3 +502,33 @@ test("#1235: an input the branch adds that the resolution drops is not kept by t
   assert.deepEqual(left.lost.map((h) => [h.path, h.side, h.at]), [["turbo.json", "branch", 1]]);
   assert.match(asked[0].input, /that the file does not hold as often as both sides' changes need:\n<<<BEGIN [0-9a-f]{16}>>>\n {8}"tests\/\*\*",\n<<<END/);
 });
+
+/** #1235: three tasks a, b and c, each with its inputs between `src/**` and `docs/**`. */
+const [pA, pB, pC] = ["a", "b", "c"].map((t) => (...x) => [`${t}#check`, ["src/**", ...x, "docs/**"]]);
+
+test("#1235: an input the branch adds to one task, which main adds to another, is not kept by main's copy; the question names it", async () => {
+  // Main's copy in c is not the branch's in b: in one shape the result drops it, in the other it keeps the branch's
+  // other new input in b and drops this one.
+  for (const [mine, kept] of [[["tests/**", "ci.json"], ["infra/**"]], [["data.json", "tests/**", "ci.json"], ["data.json", "infra/**"]]]) {
+    const t = await drafted({ base: { "turbo.json": tasks(pA(), pB("ci.json"), pC()) }, commits: [{ "turbo.json": tasks(pA(), pB(...mine), pC()) }], main: { "turbo.json": tasks(pA(), pB("infra/**"), pC("tests/**")) } });
+    t.write({ "turbo.json": tasks(pA(), pB(...kept), pC("tests/**")) });
+    const { asked, judge } = fakeJudge({}, "lost");
+    const left = await t.kept(judge);
+    assert.deepEqual([left.lost.filter((h) => h.side === "branch").map((h) => [h.path, h.at]), asked.length > 0], [[["turbo.json", 1]], true]);
+  }
+});
+
+test("#1235: a line main removes that the result keeps is not excused by the branch adding it elsewhere", async () => {
+  const t = await drafted({ base: { "turbo.json": tasks(pA("tests/**"), pB("ci.json"), pC()) }, commits: [{ "turbo.json": tasks(pA("tests/**"), pB("tests/**", "ci.json"), pC()) }], main: { "turbo.json": tasks(pA(), pB("infra/**"), pC()) } });
+  t.write({ "turbo.json": tasks(pA("tests/**"), pB("infra/**"), pC()) });
+  const left = await t.kept(fakeJudge({}, "lost").judge);
+  assert.ok(left.lost.some((h) => h.path === "turbo.json" && h.side === "main" && h.at === 1), JSON.stringify(left.lost));
+});
+
+test("#1235: an input only the branch adds, which the result puts in another task, is asked about and named", async () => {
+  const t = await drafted({ base: { "turbo.json": tasks(pA(), pB("ci.json"), pC()) }, commits: [{ "turbo.json": tasks(pA(), pB("data.json", "ci.json"), pC()) }], main: { "turbo.json": tasks(pA(), pB("infra/**"), pC()) } });
+  t.write({ "turbo.json": tasks(pA("data.json"), pB("infra/**"), pC()) });
+  const { asked, judge } = fakeJudge({}, "lost");
+  const left = await t.kept(judge);
+  assert.deepEqual([left.lost.map((h) => [h.path, h.side, h.at]), asked.length > 0], [[["turbo.json", "branch", 1]], true]);
+});
