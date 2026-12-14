@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { credentialChecks, dependenciesVerdict, doctorArgs, expressionShape, jobTokenCheck, linuxRunner, nodeCheck, ownedTickCheck, reviewGuardCheck, srtCheck, srtVersion, workflowJobDiffs, workflowText } from "../scripts/doctor.mjs";
+import { credentialChecks, dependenciesVerdict, doctorArgs, expressionShape, jobTokenCheck, linuxRunner, mergeTickCheck, nodeCheck, ownedTickCheck, reviewGuardCheck, srtCheck, srtVersion, workflowJobDiffs, workflowText } from "../scripts/doctor.mjs";
 import { parseYaml } from "../scripts/lib/yaml.mjs";
 import { POINTER_HEAD, defaultFetch, lfsVersion } from "../scripts/lib/lfs.mjs";
 import { LFS_FETCH_WARN_BYTES, lfsFetchCheck } from "../scripts/doctor.mjs";
@@ -177,6 +177,12 @@ test("doctor's dispatcher ticks row compares the workflow's parsed jobs with thi
   assert.equal(ownedTickCheck(respaced, {}, { job: false, version: "1.2.3" }).status, "PASS", "the same if: written another way");
   const dropped = shipped.replace("github.event.action == 'closed' || ", "");
   assert.deepEqual(workflowJobDiffs(parseYaml(dropped), parseYaml(shipped)).ticks, ["the dispatch job's if condition"]);
+});
+
+test("#1227: doctor's dispatcher ticks and merge ticks rows pass the local route's render, which has workflow_dispatch alone", async () => {
+  const { renderWorkflow } = await import("../scripts/setup.mjs");
+  const local = renderWorkflow(readFileSync(join(import.meta.dirname, "..", "workflow-template.yml"), "utf8"), { harness: "claude", runs_on: "ubuntu-latest", action: { raw: "clockgrove/pendulum@v1.2.3" }, ci_workflow: "Quality", maintainer_ids: { raw: "42" }, route: "local" });
+  assert.deepEqual([Object.keys(parseYaml(local).on), ownedTickCheck(local, {}, { job: false, version: "1.2.3" }).status, mergeTickCheck(local, {}, { job: false }).status], [["workflow_dispatch"], "PASS", "PASS"]);
 });
 
 test("doctor's dispatcher ticks row reads a commit pin's release from setup's `# vX.Y.Z`, and never FAILs a pin with none (#966)", async () => {

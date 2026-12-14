@@ -118,6 +118,7 @@ export const DEFAULTS = {
   drift_model: "", // empty: drift.mjs DRIFT_MODEL (the drift advisory, on with vercel_ai_gateway_key)
   github_token: "",
   app_token: "",
+  route: "", // `local` (localRoute): every Objective is a local serve's and the Action takes none; empty: the Action takes those without pendulum:local
   sandbox: "", // empty: the runner is the sandbox (work and review jobs); `vercel`: launcher jobs start a cloud sandbox
   vercel_token: "",
   vercel_team_id: "",
@@ -165,6 +166,11 @@ export function localBound(name, value) {
   if (/^\d+$/.test(v) && Number(v) >= b.min && Number(v) <= b.max) return { value: Number(v), problem: null };
   return { value: b.fallback, problem: `${name} ${JSON.stringify(v)} is not a whole number from ${b.min} to ${b.max}; using ${b.fallback}` };
 }
+/**
+ * Whether a `route` setting's value (the workflow's PENDULUM_ROUTE) is the local route (#1227): every Objective runs on
+ * a local serve, which takes those without pendulum:local too, and the Action takes none; the workflow has no event trigger.
+ */
+export const localRoute = (value) => String(value ?? "").trim().toLowerCase() === "local";
 /** DEFAULTS keys that are no input of the Action (action.yml): Pendulum's own, or a run's argument. */
 const NOT_INPUTS = ["action", "objective_label", "repo"];
 /**
@@ -232,7 +238,7 @@ export function workflowSettings(wf = {}) {
  */
 export const WORKFLOW_ONLY_SETTINGS = new Set(
   [
-    ...["CREDENTIAL", "AUTO_MERGE", "NOTIFY", "MAINTAINERS", "PROTECTED_PATHS", "ALLOWED_DOMAINS", "LOCAL_DOMAINS", "WORKER_SECRETS", "LOCAL_ENV", "SANDBOX", "HARNESS_VERSION", "HARNESS_MIN_AGE_DAYS", "SETUP", "INSTALL", "BUDGET_COMMAND", "REGENERATE", "LOCAL_SETUP", "LOCAL_DB"],
+    ...["CREDENTIAL", "AUTO_MERGE", "NOTIFY", "MAINTAINERS", "PROTECTED_PATHS", "ALLOWED_DOMAINS", "LOCAL_DOMAINS", "WORKER_SECRETS", "LOCAL_ENV", "ROUTE", "SANDBOX", "HARNESS_VERSION", "HARNESS_MIN_AGE_DAYS", "SETUP", "INSTALL", "BUDGET_COMMAND", "REGENERATE", "LOCAL_SETUP", "LOCAL_DB"],
     ...["THIRD_PARTY_REVIEWERS", "THIRD_PARTY_WAIT_MINUTES", "REVIEW_POLICY", "CI_CHECKS", "PG_BIN", "NODE_VERSION", "PROJECT"],
     ...["CROSS_OS_WORKFLOW", "CROSS_OS_CHECKS", "CROSS_OS_WAIT_MINUTES", "PATH_CHECKS"],
     ...["APP_ID", "ANTHROPIC_OIDC_EXCHANGE_URL", "VERCEL_TEAM_ID", "VERCEL_PROJECT_ID", "IMAGE_OWED"],
@@ -823,6 +829,7 @@ export function resolveInputs({ args = {}, env = process.env } = {}) {
     driftModel: get("drift_model").trim(),
     githubToken: get("github_token") || env.GITHUB_TOKEN || "",
     appToken: get("app_token") || env.PENDULUM_APP_TOKEN || "",
+    route: get("route").trim().toLowerCase(),
     sandbox: get("sandbox").trim().toLowerCase(),
     // The sandbox vendor's credentials (docs/ADAPTERS.md), for the launcher only; never in a child's environment.
     vercelToken: get("vercel_token"),

@@ -1,17 +1,28 @@
 # Pendulum: unattended Objectives. Written by `/pendulum setup`; edit the env block, not the jobs.
+# {{^route}}
 # Triggers: cron, manual (one issue), a new pendulum:objective label or its removal, the review job's own last step,
-# pull_request when the Pendulum App labels a PR pendulum:review, and a review submitted on a Pendulum PR. Never from a fork: the Objective text (a writer) and the label (a
-# maintainer) are the only inputs. PENDULUM_AUTO_MERGE (below) decides the merge: true merges the reviewed head
+# pull_request when the Pendulum App labels a PR pendulum:review, and a review submitted on a Pendulum PR.
+# {{/route}}
+# {{#route}}
+# Triggers: manual only; on the local route a local `pendulum serve` runs every Objective.
+# {{/route}}
+# Never from a fork: the Objective text (a writer) and the label (a maintainer) are the only inputs. PENDULUM_AUTO_MERGE (below) decides the merge: true merges the reviewed head
 # with no human read, gated by your CI workflow's checks on that exact head (and the merge queue's commit), the
 # comment-only reviewer pass and the queue's own re-run; false leaves a ready-for-review PR.
 name: pendulum
 on:
+  # {{#route}}
+  # The local route (PENDULUM_ROUTE below): every Objective runs on a local `pendulum serve`, which polls GitHub itself,
+  # so no event starts this workflow, and a manual run of it takes no Objective. Nothing runs while no serve runs.
+  # {{/route}}
+  # {{^route}}
   schedule:
     - cron: "*/10 * * * *" # the dispatcher's backstop: GitHub fires a schedule late or not at all under load
     # {{#sandbox}}
     - cron: "41 10 * * *" # the nightly image build's backstop (an owed build runs on the UTC day's first dispatcher tick)
     - cron: "17 * * * *" # the sweep's hourly backstop (the sweep job; it arms its own wakes for what it left)
     # {{/sandbox}}
+  # {{/route}}
   workflow_dispatch:
     inputs:
       issue: { description: Objective issue number (empty runs the dispatcher), required: false }
@@ -24,6 +35,7 @@ on:
       image: { description: "true builds the sandbox image from the default branch now", required: false }
       sweep: { description: "true runs the sandbox sweep now", required: false }
       # {{/sandbox}}
+  # {{^route}}
   issues: # a new Objective dispatches at once (labelled at creation, or labelled later); pendulum:objective removed: the dispatcher leaves a stopped Objective's PR a draft; pendulum:restart: the dispatcher restarts it; pendulum:draft applied: a stop, removed: a start; closed: an Objective blocked by that issue is ready now
     # {{^sandbox}}
     types: [opened, labeled, unlabeled, closed] # a pendulum:account:<name> label put on or taken off ends an account wait
@@ -50,6 +62,7 @@ on:
     workflows:
       - {{ci_workflow}}
     types: [completed]
+  # {{/route}}
 # Several accounts of a harness (docs/INSTALL.md, Several accounts), in the env block below; set them with setup's
 # --add-account, --remove-account or --accounts and --auto-account, which also name each account's secrets in the jobs:
 #   PENDULUM_ACCOUNTS: '{"claude": ["claude", "claude-2"]}'  each account its own secrets
@@ -81,6 +94,9 @@ env:
   # {{#project}}
   PENDULUM_PROJECT: {{project}} # the Pendulum board's node id (setup records it with the board)
   # {{/project}}
+  # {{#route}}
+  PENDULUM_ROUTE: {{route}} # every Objective runs on a local serve, and no event starts this workflow (docs/INSTALL.md, Where Pendulum runs); re-run setup to change
+  # {{/route}}
   # {{#sandbox}}
   PENDULUM_SANDBOX: {{sandbox}} # each stage runs in the Objective's cloud sandbox, started by a launch job; re-run setup to change
   PENDULUM_SANDBOX_VCPUS: {{sandbox_vcpus}} # the sandbox's size (2 GB of memory per vCPU on Vercel); set it from your own capacity test
