@@ -483,13 +483,14 @@ const tasks = (...ts) => ["{", '  "tasks": {', ...ts.flatMap(([name, inputs], i)
 const taskA = ["a#check", ["src/**", "tests/**", "docs/**"]];
 const taskB = (...mid) => ["b#check", ["src/**", ...mid, "docs/**"]];
 
-test("#1235: both sides add the same task at different places, the branch's with an extra input; one task kept at main's place with it is asked about as holding every line, with where", async () => {
+test("#1235, #1240: both sides add the same task at different places, the branch's with an extra input; one task kept at main's place with it is asked about as holding every line, with where and the file's lines there", async () => {
   const t = await drafted({
     base: { "turbo.json": tasks(taskA, taskB("ci.json")) },
     commits: [{ "turbo.json": tasks(taskA, ["r#test", ["src/**", "data.json", "tests/**"]], taskB("data.json", "ci.json")) }],
     main: { "turbo.json": tasks(taskA, taskB("infra/**"), ["r#test", ["src/**", "infra/**", "tests/**"]]) },
   });
-  t.write({ "turbo.json": tasks(taskA, taskB("data.json", "infra/**"), ["r#test", ["src/**", "infra/**", "data.json", "tests/**"]]) });
+  const merged = tasks(taskA, taskB("data.json", "infra/**"), ["r#test", ["src/**", "infra/**", "data.json", "tests/**"]]);
+  t.write({ "turbo.json": merged });
   const { asked, judge } = fakeJudge();
   assert.equal((await t.kept(judge)).why, "");
   // The branch's task is hunk 1: no line of it is missing, and the merge added its lines in the task at main's place
@@ -497,6 +498,11 @@ test("#1235: both sides add the same task at different places, the branch's with
   const said = asked.map((a) => a.input).find((i) => i.includes("the branch's change"));
   assert.ok(said.includes("The file holds every line hunk 1 adds as often as both sides' changes need.\n\nLines of the file, of those the merge added to the base, that are lines hunk 1 adds: 13, 17-20, 22-24.\n"), said);
   assert.ok(!said.includes("does not hold as often"), said);
+  // #1240: and the file's lines there, beside the hunk: each run of the task at main's place with the lines before and
+  // after it (the lone 13 is no place).
+  const tag = /<<<BEGIN ([0-9a-f]{16})>>>/.exec(said)[1];
+  const place = (from, to) => `Lines ${from} to ${to} of the file, where the merge added lines hunk 1 adds:\n<<<BEGIN ${tag}>>>\n${merged.split("\n").slice(from - 1, to).join("\n")}\n<<<END ${tag}>>>\n`;
+  assert.ok(said.slice(0, said.indexOf("The whole file")).includes(`${place(5, 23)}\n${place(10, 27)}`), said);
 });
 
 test("#1235: an input the branch adds that the resolution drops is not kept by the same line elsewhere; the question names it", async () => {
