@@ -16,7 +16,8 @@ pendulum report [--since DATE] [--until DATE] [--issue N[,N...] | --label NAME |
   - Someone who can push is the owner, or a member or collaborator with write, maintain or admin permission (one call per login). A permission not read (`author-unchecked`) or unreadable (`author-unverifiable`) is never trusted.
   - A stage comment by another login that can push, or through another App, is a stage of unknown cost (`unattributed`), its decision-spend lines decision calls of unknown cost. Anyone else's markers, `github-actions[bot]`'s included, count nothing.
   - `source.trusted` lists the trusted logins and App, and the `--self` logins refused, with why.
-- **Before the rename.** A stage from before Clockgrove Factory became Pendulum (a progress comment headed `<!-- factory:<n>:progress:<work|review>:<key> -->`; `factory:objective` or `factory:running` label events, as GitHub keeps a renamed label's old name) is never read: no dollars, tokens, passes or clock start. Each such comment is listed under `legacy-records` in `source.missing` and counted in its row's `legacyStages`; the report is partial (`source.complete` false) but exits 0.
+- **Before the rename.** A stage recorded before Clockgrove Factory became Pendulum has a progress comment headed `<!-- factory:<n>:progress:<work|review>:<key> -->`, and an issue labelled then has `factory:objective` or `factory:running` label events (GitHub keeps a renamed label's old name on its events). The report reads none of them: no dollars, tokens, passes or start of the clock.
+  Each is listed under `legacy-records` in `source.missing` and counted in its row's `legacyStages`; the report is partial (`source.complete` false) but exits 0.
 
 ## Compare two arms
 
@@ -93,7 +94,7 @@ Each `objectives` row holds:
 - `blockedNotices`: Pendulum's Blocked notices in the period (a repeated Block updates its one notice).
 - `running`: whether the issue carried the Running label when read.
 - `stageTimes`: `{stage, key, time}` per attributed stage, `time` as in [Where a stage's time went](#where-a-stages-time-went).
-- `time`: its finish card summary's [roll-up](#where-an-objectives-time-went); null when not read from one.
+- `time`: its finish card summary's [roll-up](#where-an-objectives-time-went), else null.
 
 `source.missing` lists `{code, count, counts, issues, text}` for each thing not read or not recorded. `count` is in the code's own unit; `counts` is `{objectives, stages}`, each null where the code concerns neither.
 
@@ -184,7 +185,7 @@ Each work stage records its wall time in parts, `time`, from its harness stream 
 
 ## Where an Objective's time went
 
-The finish card splits the Objective's clock into `parts` (`plugin/scripts/lib/objective-time.mjs`), each moment in the first that covers it, so they add up to `wallMs`:
+The finish card splits the clock into `parts` (`plugin/scripts/lib/objective-time.mjs`), each moment in the first covering it, adding up to `wallMs`:
 
 1. A harness pass by ledger label: `build` (work), `conflict`, `review`, `answer`, `fix`.
 2. In a stage: `validation` (a command running), `checks` (waiting on GitHub's checks), else `stage`.
@@ -192,7 +193,7 @@ The finish card splits the Objective's clock into `parts` (`plugin/scripts/lib/o
 4. From an exit record to the next stage: `blocked`, `onHold`, `checks`, `defaultBranch`, `outsideReview`, `ready` (a review stage delivered: merge order, other PRs), `queued` (a work stage delivered).
 5. Else `between`.
 
-Each progress comment's `<!-- pendulum:steps {...} -->`, rewritten at every write, holds `commands` (`{command, ms: [start, end], ok}`), `waits` (`[start, end]`) and `fixes` (`{at, check}`), oldest dropped past 8,000 characters (`more`). The roll-up adds `commands` (`{command, runs, failed, ms}`; side-by-side runs overlap), `fixes` (`{stage, check, ms}`), `rounds` (`{pr, reviews}`) and `unsplit` (stages with no steps line).
+Each progress comment's `<!-- pendulum:steps {...} -->` (rewritten each write) holds `commands` (`{command, ms: [start, end], ok}`), `waits` (`[start, end]`) and `fixes` (`{at, check}`), oldest dropped past 8,000 characters (`more`). The roll-up adds `commands` (`{command, runs, failed, ms}`; side-by-side runs overlap), `fixes` (`{stage, check, ms}`), `rounds` (`{pr, reviews}`) and `unsplit` (stages with no steps line).
 
 ## The per-pass ledger
 
@@ -242,7 +243,7 @@ A stage records its faults at its end in its usage record (`faults`) and progres
 
 - `repeated`: per kind, `stages`, `objectives`, `first`, `last`, `unjudged`; `unrecorded`: stages with no faults line.
 - `reds`: in more than one Objective.
-- `daily`: per UTC `day`, each red in two or more of that day's stages, with `stages` and `objectives`.
+- `daily`: per UTC `day`, each red in two or more of its stages: `stages`, `objectives`.
 - `pendulumBlocks`: Blocks in the period with exit cause `pendulum`; `uncaused`: with none.
 - `updates`: PRs Pendulum moved onto the default branch again with no merge between ([USAGE.md](USAGE.md#the-merge-order)), the last move in the period: `issue`, `pr`, `updates`, `first`, `last`, `merged`, `closed`.
 
