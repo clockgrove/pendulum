@@ -5,7 +5,10 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { FILE_CAP, MAX_PARTS, checkFile, exitFromOut, handoffDirs, inFiles, parsePrText, parseReplies, prFooter, readOut, reviewerIn, sanitize, writeIn } from "../scripts/lib/handoff.mjs";
+import { FILE_CAP, MAX_PARTS, checkFile, exitFromOut, handoffDirs, inFiles, parsePrText, parseReplies, planTicker, prFooter, readOut, reviewerIn, sanitize, writeIn } from "../scripts/lib/handoff.mjs";
+import { planProofsIn } from "../scripts/lib/ledger.mjs";
+import { proofFacts, unprovable } from "../scripts/lib/proofs.mjs";
+import { liveActivity } from "../scripts/lib/session.mjs";
 import { reviewerCall } from "../scripts/review.mjs";
 
 test("sanitize: harness text opens no HTML comment, closes no issue, mentions no one and starts no bot command; idempotent", () => {
@@ -76,6 +79,30 @@ test("hand-off files: read only as regular files under the cap, never through a 
   assert.equal(readFileSync(join(dirs.in, "issue.md"), "utf8"), "# #7: T\n\nB\n");
   assert.equal(readFileSync(join(dirs.in, checkFile(0, "required checks quality on abc1234")), "utf8"), "boom");
   assert.deepEqual(readdirSync(dirs.in).sort(), ["acceptance.json", "base.txt", "checks", "decisions.md", "issue.md", "review-comments.json"]);
+});
+
+test("#1203: a plan.json one tool call writes is read as that call ends, with no clock: a proof reaching a host the sandbox denies stops the harness before its next call", async () => {
+  const env = { PATH: process.env.PATH };
+  const dirs = await handoffDirs(env, mkdtempSync(join(tmpdir(), "pendulum-tick-")));
+  const facts = proofFacts({ validation: ["npm test"], ciChecks: [], withChecks: true, hosts: ["github.com"] });
+  const entries = [{ id: "1", text: "A script reports each test file's seconds." }];
+  const stop = new AbortController();
+  // The worker's plan-time check on the tick (worker.mjs): an entry no stage here can prove stops the harness.
+  const onPlan = (_md, planJson) => {
+    if (unprovable(planProofsIn(planJson), entries, facts).length) stop.abort();
+  };
+  const tick = planTicker({ read: async () => (await readOut(dirs, env)).files });
+  let read = null;
+  const live = liveActivity(null, { harness: "claude", model: "claude-opus-5-5", tick: () => (read = tick(onPlan)) });
+  const line = (e) => live.onLine(JSON.stringify(e));
+  const call = (id, name, input) => line({ type: "assistant", message: { content: [{ type: "tool_use", id, name, input }] } });
+  call("w1", "Write", { file_path: join(dirs.out, "plan.json") });
+  assert.equal(read, null, "a call's start reads nothing: what it writes is not there yet");
+  writeFileSync(join(dirs.out, "plan.md"), "## Goal\nreport seconds");
+  writeFileSync(join(dirs.out, "plan.json"), JSON.stringify({ items: [{ id: "i1", text: "add it", acceptance: ["1"] }], proofs: [{ entry: "1", by: "stage", command: "node scripts/seconds.mjs", hosts: ["example.com"] }] }));
+  line({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "w1", content: "written" }] } });
+  await read;
+  assert.equal(stop.signal.aborted, true, "stopped before the harness's first code call");
 });
 
 test("#634: a reviewer call starts with $PENDULUM_IN/decisions.md holding every trusted decision under its key, those its prompt cuts for length included", async () => {

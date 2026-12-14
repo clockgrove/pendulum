@@ -89,7 +89,8 @@ const decidedOf = (proof, facts) => (facts.decided || []).some((d) => entryKey(d
  * Why `proof` (one of plan.json's, as parsePlan reads it) names what a stage with `facts` (proofFacts) does not run,
  * though the plan could name it so, or null: its `by`. A command not among the facts' commands, a check not among its
  * required checks, a `decision` for an entry no maintainer decision answered (only the plan-answer check's judgment
- * records one, whichever comment it cites), and an `unrun` command Pendulum runs here. The plan's wording, never the
+ * records one, whichever comment it cites), an `unrun` command Pendulum runs here, and a `stage` proof with no `hosts`
+ * (`no-hosts`, #1203). The plan's wording, never the
  * issue's: put back to the agent (ledger.mjs planExit), never a Question. An entry a decision answered names nothing amiss.
  */
 export function misnamedWhy(proof, facts) {
@@ -98,6 +99,8 @@ export function misnamedWhy(proof, facts) {
   if (proof.by === "check") return facts.checks.includes(proof.check) ? null : "check";
   if (proof.by === "decision") return "decision";
   if (proof.by === "unrun") return facts.commands.includes(proof.command) ? "unrun" : null;
+  // #1203: a stage proof states its hosts, `[]` for none; one left out is never read as reaching no host.
+  if (proof.by === "stage") return Array.isArray(proof.hosts) ? null : "no-hosts";
   return null;
 }
 
@@ -179,6 +182,7 @@ export function misnamedText(list, facts) {
     check: (u) => `its proof names the check ${tick(u.proof.check)}, not a required check here`,
     decision: (u) => `its proof cites decision ${tick(u.proof.decision)}, but no maintainer decision answered Pendulum's Question about this entry`,
     unrun: (u) => `its proof says no stage here runs ${tick(u.proof.command)}, but Pendulum runs it here as a validation command`,
+    "no-hosts": () => "its proof is by stage and names no `hosts` list (each host beyond this machine its command reaches; `[]` for none)",
   };
   return `${list.map((u) => `entry ${u.entry}: ${why[u.why](u)}`).join("; ")}. ${proofRule(facts)}`;
 }

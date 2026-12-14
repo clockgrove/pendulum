@@ -31,8 +31,8 @@ const line = (s) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, TEXT_MA
  * One proof of plan.json's `proofs` (proofs.mjs PROOF_BY), checked for shape: `{entry, by}` and the field its `by`
  * needs (`command` for `command`, `stage` and `unrun`, `check`, `decision`, `paths`; `unrun`'s `needs`, one of
  * UNRUN_NEEDS, and with `missing` its optional `addedBy`, an issue or PR number; `stage`'s `hosts`, host names, #1189,
- * required, an empty list meaning none, #1203: a stage proof that leaves them out is a plan fault put back to the agent,
- * never one silently read as reaching no host), else `{error}`.
+ * kept whole so `[]` stands as none; one with no `hosts` parses, and proofs.mjs misnamedWhy puts it back to the agent,
+ * #1203, so the plan's other proofs are still read), else `{error}`.
  */
 function proofOf(p) {
   if (!p || typeof p !== "object" || Array.isArray(p)) return { error: "plan.json has a proof that is not an object" };
@@ -46,9 +46,8 @@ function proofOf(p) {
     if (!paths.length) return { error: `the proof of entry ${entry} is by handover and names no \`paths\`` };
     return { entry, by: p.by, paths };
   }
-  if (p.by === "stage") {
-    if (!Array.isArray(p.hosts)) return { error: `the proof of entry ${entry} is by stage and names no \`hosts\` list (each host beyond this machine its command reaches; \`[]\` for none)` };
-    const hosts = p.hosts.every((h) => typeof h === "string") ? [...new Set(p.hosts.map((h) => h.trim().toLowerCase()))] : null;
+  if (p.by === "stage" && p.hosts !== undefined && p.hosts !== null) {
+    const hosts = Array.isArray(p.hosts) && p.hosts.every((h) => typeof h === "string") ? [...new Set(p.hosts.map((h) => h.trim().toLowerCase()))] : null;
     if (!hosts?.every(isHostName)) return { error: `the proof of entry ${entry} has \`hosts\` that are not host names (no scheme, port or path)` };
     return { entry, by: p.by, command: line(p.command), hosts };
   }

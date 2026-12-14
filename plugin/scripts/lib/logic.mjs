@@ -1592,7 +1592,9 @@ export function costByPhase(records) {
  * work of its own running has not ended the pass (#920): the session stays open on it (harness.mjs, #440) and wakes when
  * it finishes, so the snapshot says `waiting` and names it (`waitingOn`) until the next turn or the pass's end. Its
  * background work is Claude Code's last live set of tasks (`background_tasks_changed`), else the tasks started in the
- * background, or moved there, with no notification yet, as harness.mjs decides it.
+ * background, or moved there, with no notification yet, as harness.mjs decides it. feed(line) returns true when the line
+ * ends a tool call (a Claude tool result, a Codex command, file change, MCP or web search item completed, a Copilot tool
+ * execution complete): the event the hand-off's read of $PENDULUM_OUT runs on (session.mjs liveActivity, #1203).
  */
 export function harnessActivity(now = () => Date.now()) {
   const s = { startedAt: now(), lastEventAt: null, events: 0, turns: 0, toolCalls: 0, lastTool: null, subagents: new Map(), tokens: { input: 0, output: 0, written: 0 }, usd: null, ended: false, waiting: false, live: null, lastText: "" };
@@ -1629,6 +1631,7 @@ export function harnessActivity(now = () => Date.now()) {
     }
     s.events += 1;
     s.lastEventAt = now();
+    let toolEnded = false;
     if (e.type === "system" && e.subtype === "init" && typeof e.claude_code_version === "string") claudeVersion = e.claude_code_version;
     // Where Claude Code's key came from (usage.mjs passBilling): what the line's dollars are.
     if (e.type === "system" && e.subtype === "init" && typeof e.apiKeySource === "string" && e.apiKeySource.length <= 60) s.apiKeySource = e.apiKeySource;
@@ -1657,7 +1660,11 @@ export function harnessActivity(now = () => Date.now()) {
         s.tokens.written += u.cache_creation_input_tokens || 0;
       }
     } else if (e.type === "user" && Array.isArray(e.message?.content)) {
-      for (const c of e.message.content) if (c?.type === "tool_result") open.delete(c.tool_use_id);
+      for (const c of e.message.content) {
+        if (c?.type !== "tool_result") continue;
+        open.delete(c.tool_use_id);
+        toolEnded = true;
+      }
     } else if (e.type === "system" && e.subtype === "background_tasks_changed" && Array.isArray(e.tasks)) {
       s.live = e.tasks;
     } else if (e.type === "system" && e.subtype === "task_updated" && e.patch?.is_backgrounded === true && s.subagents.has(e.task_id)) {
@@ -1703,11 +1710,16 @@ export function harnessActivity(now = () => Date.now()) {
       if (e.item.id && (e.item.type === "command_execution" || e.item.type === "mcp_tool_call")) open.add(e.item.id);
     } else if (e.type === "item.completed" && e.item) {
       open.delete(e.item.id);
+      toolEnded = CODEX_TOOL_ITEMS.has(e.item.type);
       if (e.item.type === "agent_message" && e.item.text) s.lastText = brief(e.item.text);
     }
     // Copilot
     else if (e.type === "tool.execution_start" && e.data?.toolCallId) open.add(e.data.toolCallId);
-    else if (e.type === "tool.execution_complete" && e.data) open.delete(e.data.toolCallId);
+    else if (e.type === "tool.execution_complete" && e.data) {
+      open.delete(e.data.toolCallId);
+      toolEnded = true;
+    }
+    return toolEnded;
   };
   const snapshot = () => {
     const t = now();
@@ -1733,6 +1745,9 @@ export function harnessActivity(now = () => Date.now()) {
   };
   return { feed, snapshot, since, passStart, passEnd, open: () => open.size + [...s.subagents.values()].filter((a) => !a.done && a.kind === "command").length };
 }
+
+/** The Codex items that are a tool call (harnessActivity): its others are the agent's own words, reasoning and errors. */
+const CODEX_TOOL_ITEMS = new Set(["command_execution", "file_change", "mcp_tool_call", "web_search"]);
 
 /** What a waiting pass waits on (harnessActivity `waitingOn`): each piece of background work, its words and minutes. */
 export function waitingText(snap) {

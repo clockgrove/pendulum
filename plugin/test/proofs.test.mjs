@@ -69,6 +69,11 @@ test("#1203: a stage proof that leaves out `hosts` goes back to the agent at its
   let planText = plan(proofs({}));
   const check = () => planExit({ ledger: null, planText, entries: ENTRIES, claim: ["i1"], exit: "delivered", facts: SANDBOXED });
   assert.deepEqual([check().kind, asked(proofs({}), SANDBOXED)], ["plan", []]);
+  // The left-out list hides no other proof: an `unrun` entry beside it is still asked, and on the unproven-entry hold it
+  // still goes back to the agent with the pass's ledger written.
+  assert.deepEqual(asked([{ entry: "1", by: "unrun", command: "npm run e2e", needs: "protected-path" }, ...proofs({}).slice(1)], SANDBOXED), [["1", "unrun"]]);
+  const hold = planExit({ ledger: null, planText, entries: ENTRIES, claim: ["i1"], exit: "blocked", facts: SANDBOXED, held: ["2"] });
+  assert.deepEqual([hold.kind, hold.write], ["plan", true]);
   let reasked = false;
   const end = await planExitAsked(check, ENTRIES, async () => {
     planText = plan(proofs({ hosts: ["example.com"] }));

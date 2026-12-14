@@ -1465,11 +1465,53 @@ export const exitFromOut = (files) => (typeof files?.["exit.json"] === "string" 
 // ------------------------------------------------------------------ one stage
 
 /**
+ * A stage's tick (openHandoff `tick`, #1203), run once per harness tool call that ends (session.mjs liveActivity), never
+ * on a clock: `tick(onPlan)` reads $PENDULUM_OUT once (`read`, its files), hands the plan.md there to `seen` and, with
+ * the plan.json beside it (null for none), to `onPlan`, then `sync`s the plan comment to it. At most one read is in
+ * flight; a tick asked meanwhile runs one more once it ends (the last asked `onPlan`), so the read after the call that
+ * wrote plan.json is never dropped. Returns the promise of the read that serves it, which never rejects.
+ */
+export function planTicker({ read, seen = () => {}, sync = async () => {} }) {
+  let running = null;
+  let queued = null;
+  const once = (onPlan) =>
+    read()
+      .then((files) => {
+        if (typeof files["plan.md"] === "string") {
+          seen(files["plan.md"]);
+          onPlan?.(files["plan.md"], typeof files[PLAN_FILE] === "string" ? files[PLAN_FILE] : null);
+        }
+        return sync(files["plan.md"]);
+      })
+      .catch(() => {});
+  const tick = (onPlan = null) => {
+    if (!running) {
+      running = once(onPlan).finally(() => {
+        running = null;
+      });
+      return running;
+    }
+    if (queued) {
+      queued.onPlan = onPlan;
+      return queued.done;
+    }
+    const q = { onPlan };
+    queued = q;
+    q.done = running.then(() => {
+      queued = null;
+      return tick(q.onPlan);
+    });
+    return q.done;
+  };
+  return tick;
+}
+
+/**
  * A stage's hand-off: its directories, the harness's env additions, and the reads and renders a stage makes.
  * `render()` hands the checkout the default branch and writes $PENDULUM_IN from GitHub as it stands (call it
- * before every harness pass); `collect()` reads $PENDULUM_OUT after one and keeps the plan comment current; `tick()` does
- * the plan part at most every two minutes while a harness runs, handing the plan.md and plan.json it read to `onPlan`; `beforeFix()`
- * renders with a validation pass's failures. `record` (planTextMarker): the Objective text this stage works from, written
+ * before every harness pass); `collect()` reads $PENDULUM_OUT after one and keeps the plan comment current; `tick()`
+ * (planTicker) does the plan part once per harness tool call while a harness runs, handing the plan.md and plan.json it
+ * read to `onPlan`; `beforeFix()` renders with a validation pass's failures. `record` (planTextMarker): the Objective text this stage works from, written
  * with the plan comment; a plan comment recorded from other text is not handed to the harness (the plan is made again).
  */
 export async function openHandoff({ repo, issue, issueData, env, opts, outbox, branch, record = null }) {
@@ -1481,8 +1523,6 @@ export async function openHandoff({ repo, issue, issueData, env, opts, outbox, b
   let decisions = [];
   let reviewComments = [];
   let prNumber = null;
-  let ticking = null;
-  let lastTick = Date.now();
   let plan = null;
   // plan.md as last read from $PENDULUM_OUT (the drift advisory's plan, before the plan comment catches up).
   let planOut = null;
@@ -1510,6 +1550,13 @@ export async function openHandoff({ repo, issue, issueData, env, opts, outbox, b
     await syncPlan(files["plan.md"]).catch((e) => log(`plan comment: ${e.message.slice(0, 120)}`));
     return files;
   };
+  const tick = planTicker({
+    read: async () => (await readOut(dirs, env)).files,
+    seen: (text) => {
+      planOut = text;
+    },
+    sync: syncPlan,
+  });
   return {
     dirs,
     env: dirs.env,
@@ -1564,26 +1611,7 @@ export async function openHandoff({ repo, issue, issueData, env, opts, outbox, b
     scope: () => ({ plan: plan || "", decisions }),
     // The output as Pendulum holds it in memory; never a file a command could have swapped.
     beforeFix: (failures, { diff = null } = {}) => render({ checks: failures.map((f) => ({ name: f.command, output: f.full || f.output })), diff }),
-    /**
-     * `onPlan` (optional): called with the plan.md this stage's harness has written, when it has written one, and the
-     * plan.json beside it (null for none).
-     */
-    tick(onPlan = null) {
-      if (ticking || Date.now() - lastTick < 120_000) return;
-      lastTick = Date.now();
-      ticking = readOut(dirs, env)
-        .then((r) => {
-          if (typeof r.files["plan.md"] === "string") {
-            planOut = r.files["plan.md"];
-            onPlan?.(planOut, typeof r.files[PLAN_FILE] === "string" ? r.files[PLAN_FILE] : null);
-          }
-          return syncPlan(r.files["plan.md"]);
-        })
-        .catch(() => {})
-        .finally(() => {
-          ticking = null;
-        });
-    },
+    tick,
     clear: (names) => clearOut(dirs, names, env),
   };
 }
