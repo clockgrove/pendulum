@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { baseChecks, baseWaitBody, baseWaitRecord } from "../scripts/lib/base-wait.mjs";
 import { setSelf } from "../scripts/lib/logic.mjs";
 import { validationLoop } from "../scripts/lib/session.mjs";
-import { noticeAt, noticeBody, noticeRecord, sharedWith, sightingBody, sightingRecord } from "../scripts/lib/shared-reds.mjs";
+import { noticeAt, noticeBody, noticeRecord, sharedWith, sightingBody, sightingRecord, takenDown } from "../scripts/lib/shared-reds.mjs";
 import { open, quiet, repos } from "./fixtures/outbox.mjs";
 
 // #1223: one test file over its runner's per-file budget fails `npm test` in two Objectives' stages, in files neither
@@ -56,6 +56,22 @@ test("#1223: a red outside the change that a sibling's stage met the same way st
   const later = noticeAt({ issue: 3, jobs: [red], found: [1, 2], read: [{ issue: 1, pr: 101, comments: onFirst }], sightings });
   assert.deepEqual([later.issue, later.existing?.id, later.objectives], [1, 50, [1, 2, 3]], "the same notice, edited");
   assert.deepEqual(noticeRecord(onFirst, 1).jobs, [red]);
+});
+
+test("#1223: a stage whose validation passes takes its sighting and notice down, so a later red it shares gets a new notice, which pings, not an edit of the old", () => {
+  setSelf("pendulum[bot]");
+  const failed = (line) => [{ command: "npm test", code: 1, ok: false, output: `${line}\n`, lines: [line] }];
+  const notice = said(11, noticeBody(1, { branch: "main", sha: MAIN, jobs: ["npm test"], objectives: [1, 2], lines: ["not ok 1 - x"], notify: "owner" }));
+  const person = { id: 12, body: "looking at it", user: { login: "someone" }, created_at: "2026-12-13T10:00:00Z" };
+  const onFirst = [said(10, sightingBody(1, { branch: "main", sha: MAIN, failures: failed("not ok 1 - x") })), notice, person];
+  // #1 goes green: both of its records come down, a person's comment stays.
+  const kept = onFirst.filter((c) => !takenDown(onFirst, 1).includes(c.id));
+  assert.deepEqual(kept, [person]);
+  // Later, another red of the same command hits #1 and #3: the notice is a new comment.
+  const again = said(20, sightingBody(1, { branch: "main", sha: MAIN, failures: failed("not ok 2 - y") }));
+  const sightings = [{ ...sightingRecord([again], 1), issue: 1, pr: 101 }];
+  const at = noticeAt({ issue: 3, jobs: ["npm test"], found: [1], read: [{ issue: 3, pr: 103, comments: [] }, { issue: 1, pr: 101, comments: [...kept, again] }], sightings });
+  assert.deepEqual([at.pr, at.existing, at.objectives], [101, null, [1, 3]]);
 });
 
 test("#1223: the stages waiting on a shared red go on when the default branch's head moves, with no check of the new head and no person", () => {

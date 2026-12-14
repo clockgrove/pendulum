@@ -2348,14 +2348,19 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     return read;
   };
   // A red of the commands outside the change and not the default branch's (#1223, shared-reds.mjs): shared when a
-  // sibling Objective's stage met it the same way. Null when nothing can say so (no `sharedReds`, no same-failure check,
-  // no reading against the default branch's head), or it is this Objective's alone.
+  // sibling Objective's stage met it the same way; this Objective's alone that an earlier stage's fix pass, fenced to its
+  // own files, left as it was (its sighting `left`), when no red was handed to this loop. Null when nothing can say so
+  // (no `sharedReds`, no same-failure check, no reading against the default branch's head), or it is this Objective's
+  // alone and not left so.
   const sharedRed = async (v, based) => {
     const same = triage?.off ? null : (triage?.same ?? null);
     if (!sharedReds || !same || !based?.sha || !allOutside(v)) return null;
     const found = await sharedReds.share({ failures: v.failures, branch: based.branch, sha: based.sha, same });
-    if (!found?.with?.length) return null;
     const jobs = v.failures.map((f) => f.command);
+    if (!found?.with?.length) {
+      if (!found?.left || handed) return null;
+      return { reason: `red outside the change: ${jobs.join(", ")} ${jobs.length > 1 ? "fail" : "fails"} the same way as when an earlier fix pass, fenced to the Objective's own files, committed nothing, in files this change does not touch, and not on ${based.branch}@${String(based.sha).slice(0, 7)}; not this change's`, wait: outsideWait(v, based, []) };
+    }
     return { reason: `shared red: ${jobs.join(", ")} ${jobs.length > 1 ? "fail" : "fails"} the same way in the stage of ${found.with.map((n) => `#${n}`).join(", ")} (${found.said.join("; ")}), in files neither change touches, and not on ${based.branch}@${String(based.sha).slice(0, 7)}; not this change's`, wait: outsideWait(v, based, found.with) };
   };
   // The wait of a red outside the change (#1223, base-wait.mjs `outside`): the default branch's head it does not fail
@@ -2604,8 +2609,9 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       if (onPhase) await onPhase(`${label} pass ${passes} red: ${unjudged.why}; no fix run`, { step: redStep, red: "unjudged" });
       return { green: false, passes, lastOutput: failed.output.slice(-6000), command: failed.command, usage, stalled: unjudged.why, stalledCause: unjudged.cause };
     }
-    // A red outside the change that a sibling Objective's stage met the same way (#1223): no fix pass here or there; the
-    // stage ends waiting for the default branch's head to move, as a base failure of the commands does.
+    // A red outside the change that a sibling Objective's stage met the same way, or that an earlier fix pass of this
+    // Objective's left as it was (#1223): no fix pass; the stage ends waiting for the default branch's head to move, as a
+    // base failure of the commands does.
     const shared = await sharedRed(v, based);
     if (shared) {
       log(`${label} pass ${passes} red: ${shared.reason}`);
@@ -2637,6 +2643,8 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     // as a shared red does, its sighting kept for a sibling that meets it: no Block for a person to resume.
     if (handed?.outside?.length && handed.head === shape.head && allOutside(v) && based?.sha && !caught) {
       const wait = outsideWait(v, based, []);
+      // Told once (shared-reds.mjs left): the notice names it, and its sighting keeps a later stage from another fix pass.
+      if (sharedReds) await sharedReds.left({ failures: v.failures, branch: based.branch, sha: based.sha });
       const reason = `red outside the change: ${wait.jobs.join(", ")} ${wait.jobs.length > 1 ? "fail" : "fails"} in files this change does not touch, not on ${based.branch}@${String(based.sha).slice(0, 7)}, and its fix pass, fenced to the Objective's own files, committed nothing; not this change's`;
       log(`${label} pass ${passes} red: ${reason}`);
       if (onPhase) await onPhase(`${label} pass ${passes} red: ${reason}; no further fix run: ${baseWaitText(wait)}`, { step: redStep, red: "base", ...baseWaitStep(wait) });

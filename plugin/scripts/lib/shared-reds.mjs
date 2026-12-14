@@ -8,8 +8,11 @@
 // the stage starts no fix pass and ends waiting for the default branch's head to move (base-wait.mjs, its record's
 // `shared`), and the operator is told once: one comment, on the PR of the first Objective that saw it, names the
 // commands, their failure lines and every Objective the red hit, edited as more meet it. The sibling, at its next red,
-// finds this stage's sighting the same way. A stage whose validation passes takes its sighting down. Nothing here reads
-// a red's text to decide: the same-failure check does, and the rest is the records' fields.
+// finds this stage's sighting the same way. A red that is this Objective's alone, which its one fix pass fenced to its
+// own files left as it was, is marked on its sighting (`left`) and told once, in the same notice naming this Objective
+// alone: the stage ends waiting for the default branch's head to move, and a later stage meeting the same red starts no
+// fix pass for it. A stage whose validation passes takes its sighting and its notice down, so a later red is noticed
+// afresh. Nothing here reads a red's text to decide: the same-failure check does, and the rest is the records' fields.
 import { FAILURE_LINES } from "./failure-lines.mjs";
 import { listComments, rest } from "./github.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
@@ -32,21 +35,22 @@ const sideOf = (f) => {
 /**
  * A sighting of a red outside the change (`failures`, runValidation's failing commands) on Objective `issue`'s PR: the
  * default branch `branch` and its head `sha` when the stage read the red against it, each command's exit (`codes`) and
- * printed failure (`sides`), then a line for people.
+ * printed failure (`sides`), whether this Objective's fix pass, fenced to its own files, left it as it was (`left`), then
+ * a line for people.
  */
-export function sightingBody(issue, { branch, sha, failures }) {
+export function sightingBody(issue, { branch, sha, failures, left = false }) {
   const jobs = failures.map((f) => f.command);
-  const data = recordJson({ branch, sha, jobs, codes: Object.fromEntries(failures.map((f) => [f.command, f.code ?? null])), sides: Object.fromEntries(failures.map((f) => [f.command, sideOf(f)])) });
+  const data = recordJson({ branch, sha, jobs, codes: Object.fromEntries(failures.map((f) => [f.command, f.code ?? null])), sides: Object.fromEntries(failures.map((f) => [f.command, sideOf(f)])), left: !!left });
   return `${SIGHT_MARK(issue)}${data} -->\nPendulum: ${jobs.join(", ")} ${jobs.length > 1 ? "fail" : "fails"} here in files this change does not touch, and not on \`${branch}\` (${String(sha).slice(0, 7)}); kept so that another Objective's stage meeting the same red knows it is shared.`;
 }
 
-/** The PR's newest sighting (sightingBody), by Pendulum itself or someone who can push: {id, branch, sha, jobs, codes, sides, at, own}, or null. */
+/** The PR's newest sighting (sightingBody), by Pendulum itself or someone who can push: {id, branch, sha, jobs, codes, sides, left, at, own}, or null. */
 export function sightingRecord(comments, issue) {
   return newestRecord(comments, SIGHT_MARK(issue), (d, jobs, c) => {
     const codes = d.codes && typeof d.codes === "object" ? d.codes : {};
     const sides = d.sides && typeof d.sides === "object" ? d.sides : {};
     const side = (j) => ({ window: String(sides[j]?.window ?? ""), lines: Array.isArray(sides[j]?.lines) ? sides[j].lines.map(String) : [] });
-    return { id: c.id, branch: d.branch, sha: d.sha, jobs, codes: Object.fromEntries(jobs.map((j) => [j, Number.isInteger(codes[j]) ? codes[j] : null])), sides: Object.fromEntries(jobs.map((j) => [j, side(j)])), at: Date.parse(c.created_at), own: isSelf(c) };
+    return { id: c.id, branch: d.branch, sha: d.sha, jobs, codes: Object.fromEntries(jobs.map((j) => [j, Number.isInteger(codes[j]) ? codes[j] : null])), sides: Object.fromEntries(jobs.map((j) => [j, side(j)])), left: d.left === true, at: Date.parse(c.created_at), own: isSelf(c) };
   });
 }
 
@@ -79,6 +83,16 @@ export async function sharedWith({ failures, sightings, same }) {
 }
 
 /**
+ * Whether the red in hand (`failures`) is the one this Objective's earlier sighting (`prev`, sightingRecord's, on its PR
+ * `issue`) marks `left`: its fix pass, fenced to the Objective's own files, left it as it was. The same rule as a
+ * sibling's (sharedWith): every command with the same exit, judged the same failure by `same`.
+ */
+export async function leftBefore({ issue, prev, failures, same }) {
+  if (!prev?.left) return false;
+  return (await sharedWith({ failures, sightings: [{ ...prev, issue }], same })).with.length > 0;
+}
+
+/**
  * The one notice of a shared red, on the PR of Objective `issue`: the default branch and its head, the commands
  * (`jobs`), every Objective the red hit (`objectives`), the failure lines of the first command (`lines`, as its runner
  * printed them, naming the failing file) and the mention (`notify`).
@@ -87,9 +101,13 @@ export function noticeBody(issue, { branch, sha, jobs, objectives, lines = [], n
   const data = recordJson({ branch, sha, jobs, objectives });
   // Quoted as an indented code block, which no text in a line can end.
   const quoted = lines.slice(0, FAILURE_LINES.lines).map((l) => `    ${redactSecrets(String(l))}`);
+  const fail = jobs.length > 1 ? "fail" : "fails";
+  const named = jobs.map((j) => `\`${j}\``).join(", ");
   return [
     `${NOTICE_MARK(issue)}${data} -->`,
-    `Pendulum: ${jobs.map((j) => `\`${j}\``).join(", ")} ${jobs.length > 1 ? "fail" : "fails"} the same way in the stages of ${objectives.map((n) => `#${n}`).join(", ")}, in files none of their changes touch, and not on \`${branch}\`. None of them gets a fix pass for it: each waits for \`${branch}\`'s head to move, then runs its validation again.`,
+    objectives.length > 1
+      ? `Pendulum: ${named} ${fail} the same way in the stages of ${objectives.map((n) => `#${n}`).join(", ")}, in files none of their changes touch, and not on \`${branch}\`. None of them gets a fix pass for it: each waits for \`${branch}\`'s head to move, then runs its validation again.`
+      : `Pendulum: ${named} ${fail} in the stage of #${objectives[0]}, in files its change does not touch, and not on \`${branch}\`; its one fix pass, fenced to its own files, left it as it was. It gets no other fix pass for it: it waits for \`${branch}\`'s head to move, then runs its validation again.`,
     ...(quoted.length ? ["", ...quoted] : []),
     "",
     `Fix it on \`${branch}\`.${notify ? ` @${notify}` : ""}`,
@@ -118,12 +136,23 @@ export function noticeAt({ issue, jobs, found, read, sightings }) {
   return { issue: first.issue, pr: first.pr, existing: null, objectives: [...hit].sort((a, b) => a - b) };
 }
 
+/** The failure lines a notice quotes: the first failing command's, as its runner printed them. */
+const linesOf = (failures) => (failures[0].lines?.length ? failures[0].lines : (commandRun(failures[0]).lines ?? []));
+
+/** What a stage whose validation passes takes down from its PR's `comments` (pure): each sighting and notice of its own, by id. */
+export function takenDown(comments, issue) {
+  return (comments || []).flatMap((c) => [sightingRecord([c], issue), noticeRecord([c], issue)]).filter((r) => r?.own).map((r) => r.id);
+}
+
 /**
  * The stage's side of shared reds for Objective `issue`'s PR `prNumber` (validationLoop `sharedReds`).
- * share({failures, branch, sha, same}): keeps this red's sighting on the PR, reads the other open Objective PRs and
- * decides (sharedWith); a shared red writes or edits the one notice (noticeAt). Resolves {with, said, notice?}; a read
- * or a write that fails is logged and resolves {with: []}, so the red goes to its fix pass. clear(): takes down this
- * PR's sighting, once the stage's validation passes. `token`: the stage's token, or a function giving it as it is now.
+ * share({failures, branch, sha, same}): keeps this red's sighting on the PR, its `left` kept when the red is the one its
+ * earlier sighting marked so (leftBefore), reads the other open Objective PRs and decides (sharedWith); a shared red
+ * writes or edits the one notice (noticeAt). Resolves {with, said, left, notice?}; a read or a write that fails is logged
+ * and resolves {with: []}, so the red goes to its fix pass. left({failures, branch, sha}): marks this red's sighting
+ * `left` and writes the notice on this PR naming this Objective, unless its notice of the same commands stands.
+ * clear(): takes down this PR's sighting and notice (takenDown), once the stage's validation passes. `token`: the
+ * stage's token, or a function giving it as it is now.
  */
 export function openSharedReds({ repo, issue, prNumber, token, notify = "" }) {
   const auth = () => ({ token: typeof token === "function" ? token() : token });
@@ -132,31 +161,45 @@ export function openSharedReds({ repo, issue, prNumber, token, notify = "" }) {
     async share({ failures, branch, sha, same }) {
       try {
         const mine = await listComments(repo, prNumber, auth());
-        await put(sightingRecord(mine, issue), prNumber, sightingBody(issue, { branch, sha, failures }));
+        const prev = sightingRecord(mine, issue);
+        const left = await leftBefore({ issue, prev, failures, same });
+        await put(prev, prNumber, sightingBody(issue, { branch, sha, failures, left }));
         const others = (await openPrsOf(repo, auth())).filter((x) => x.issue !== issue);
         const read = [{ issue, pr: prNumber, comments: mine }, ...(await Promise.all(others.map(async (x) => ({ issue: x.issue, pr: x.pr.number, comments: await listComments(repo, x.pr.number, auth()).catch(() => []) }))))];
         const sightings = read.slice(1).flatMap((x) => {
           const s = sightingRecord(x.comments, x.issue);
           return s ? [{ ...s, issue: x.issue, pr: x.pr }] : [];
         });
-        const found = await sharedWith({ failures, sightings, same });
+        const found = { ...(await sharedWith({ failures, sightings, same })), left };
         if (!found.with.length) return found;
         const jobs = failures.map((f) => f.command);
         const at = noticeAt({ issue, jobs, found: found.with, read, sightings });
-        const lines = failures[0].lines?.length ? failures[0].lines : (commandRun(failures[0]).lines ?? []);
-        await put(at.existing, at.pr, noticeBody(at.issue, { branch, sha, jobs, objectives: at.objectives, lines, notify }));
+        await put(at.existing, at.pr, noticeBody(at.issue, { branch, sha, jobs, objectives: at.objectives, lines: linesOf(failures), notify }));
         return { ...found, notice: { issue: at.issue, pr: at.pr } };
       } catch (e) {
         log(`shared red: the sightings on the open Objective PRs could not be read or written (${String(e?.message || e).slice(0, 160)}); the red goes to its fix pass`);
         return { with: [], said: [] };
       }
     },
+    async left({ failures, branch, sha }) {
+      try {
+        const mine = await listComments(repo, prNumber, auth());
+        await put(sightingRecord(mine, issue), prNumber, sightingBody(issue, { branch, sha, failures, left: true }));
+        const jobs = failures.map((f) => f.command);
+        const n = noticeRecord(mine, issue);
+        if (n && n.jobs.length === jobs.length && jobs.every((j) => n.jobs.includes(j))) return;
+        // A new comment, never an edit of another red's notice: GitHub notifies the mention on a new one only.
+        await put(null, prNumber, noticeBody(issue, { branch, sha, jobs, objectives: [issue], lines: linesOf(failures), notify }));
+      } catch (e) {
+        log(`shared red: the sighting or notice on PR #${prNumber} could not be written (${String(e?.message || e).slice(0, 160)})`);
+      }
+    },
     async clear() {
-      const s = await listComments(repo, prNumber, auth()).then(
-        (c) => sightingRecord(c, issue),
-        () => null,
+      const ids = await listComments(repo, prNumber, auth()).then(
+        (c) => takenDown(c, issue),
+        () => [],
       );
-      if (s?.own) await rest(`repos/${repo.full}/issues/comments/${s.id}`, { ...auth(), method: "DELETE" }).catch((e) => log(`shared red: the sighting on PR #${prNumber} could not be taken down (${String(e?.message || e).slice(0, 120)})`));
+      for (const id of ids) await rest(`repos/${repo.full}/issues/comments/${id}`, { ...auth(), method: "DELETE" }).catch((e) => log(`shared red: a record on PR #${prNumber} could not be taken down (${String(e?.message || e).slice(0, 120)})`));
     },
   };
 }
