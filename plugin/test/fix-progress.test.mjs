@@ -247,3 +247,15 @@ test("validation loop: the stage harness's usage limit in the progress question 
     rmSync(bin, { recursive: true, force: true });
   }
 });
+
+test("#1223: a red outside the change whose fix pass, fenced to the Objective's files, commits nothing ends waiting for the default branch's head to move, never a Block of the work's", async () => {
+  // Triage reads the failure as in no file the PR changes and no part of the Objective; main's head passes it.
+  const triage = { same: async () => ({ same: false, said: "different_failure 0.9", exact: false }), commandBase: async () => ({ ok: true, why: "", outside: true }), commandOwn: async () => [] };
+  const main = "a".repeat(40);
+  const baseRuns = { branch: "main", of: async ({ commands }) => ({ sha: main, runs: new Map(commands.map((c) => [c, { ok: true, code: 0, timedOut: false }])), ran: commands, skipped: null }) };
+  const r = await commandsLoop({ commands: [needs("fixed")], steps: [{}], more: { triage, baseRuns } });
+  assert.equal(r.calls, 1, "one fix pass, and no more");
+  assert.equal(r.result.stalled, undefined);
+  const command = r.result.command;
+  assert.deepEqual(r.result.baseWait, { branch: "main", sha: main, jobs: [command], codes: { [command]: 1 }, commands: true, outside: true, shared: [] });
+});
