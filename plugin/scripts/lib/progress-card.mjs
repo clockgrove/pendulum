@@ -29,7 +29,8 @@ export const ROWS = Object.freeze({
   conflict: ["Resolved a conflict", "resolving a conflict"],
   drift: ["Drift advisory", "checking for drift"],
   ci: ["Waited for CI", "waiting for CI"],
-  commands: ["Ran your checks", "running your checks"],
+  proven: ["Used CI's result", "reading CI's result"],
+  commands: ["Validated locally", "validating locally"],
   crossOs: ["Waited for cross-OS CI", "waiting for cross-OS CI"],
   pathChecks: ["Ran path checks", "running path checks"],
   flake: ["Flake check", "checking for a flake"],
@@ -108,8 +109,9 @@ const baseWaitFields = (s) => (Array.isArray(s.waitJobs) ? { waitJobs: s.waitJob
  */
 export function stepOf(step, t, line = "") {
   const s = step && typeof step === "object" && Object.hasOwn(ROW_OF, step.step) ? step : { step: "note" };
-  // A CI step of checks the stage ran itself (session.mjs validationLoop's `dispatched` flag, workValidation's path checks).
-  const kind = s.step === "ci" && s.crossOs === true ? "crossOs" : s.step === "ci" && s.pathCheck === true ? "pathChecks" : s.step === "work" && s.rebase === true ? "rebased" : ROW_OF[s.step];
+  // A CI step of checks the stage ran itself (session.mjs validationLoop's `dispatched` flag, workValidation's path checks),
+  // or the required checks' result already green on the head, used as its validation (`proven`, #1222).
+  const kind = s.step === "ci" && s.crossOs === true ? "crossOs" : s.step === "ci" && s.pathCheck === true ? "pathChecks" : s.step === "ci" && s.proven === true ? "proven" : s.step === "work" && s.rebase === true ? "rebased" : ROW_OF[s.step];
   // `aside`: a line the stage wrote beside a step that runs (a drift advisory mid-pass, a CI result while the reviewer
   // runs), never the Now row itself.
   const e = { kind, t, start: time(s.start) ?? t, end: time(s.end), sha: sha7(s.sha), pass: s.pass !== false, aside: s.aside === true };
@@ -146,6 +148,8 @@ export function stepOf(step, t, line = "") {
     case "commands":
       // `red`: a red of the commands that is the default branch's, or could not be judged (#1103); it is no run of them.
       Object.assign(e, { commands: count(s.commands), red: code(s.red), counts: !s.red, ...baseWaitFields(s) });
+      // One command the stage ran on the machine (#1221, session.mjs validationLoop localStep): a row of its own.
+      Object.assign(e, { command: clean(s.command, 200), regeneration: s.regeneration === true, outcome: code(s.outcome) });
       break;
     case "triage":
       Object.assign(e, { outcome: code(s.outcome), jobs: Array.isArray(s.jobs) ? s.jobs.map((j) => clean(j, 100)).filter(Boolean).slice(0, 10) : [], counts: true });
@@ -262,7 +266,8 @@ export function progressData({ stage, subject = null, issue, started, now, lines
   }
   let lastKind = null;
   for (const e of steps) {
-    if (e !== current && !began.includes(e)) rowFor(e.kind, e.t, !e.aside && lastKind !== e.kind).events.push(e);
+    // Each step of local validation (#1221: a command run on the machine, a red of the commands) is a row of its own.
+    if (e !== current && !began.includes(e)) rowFor(e.kind, e.t, !e.aside && (lastKind !== e.kind || e.kind === "commands")).events.push(e);
     if (!e.aside) lastKind = e.kind;
   }
   // A CI wait runs from the line that began its round (`begin`: the validation pass that waits) to the checks' result,
@@ -390,9 +395,16 @@ function rowDetail(r, { at, max, data }) {
       }
       break;
     }
+    case "proven": {
+      const sha = last((e) => e.sha)?.sha;
+      w.push(`already passed${sha ? ` on \`${sha}\`` : ""}; nothing run on the machine`);
+      break;
+    }
     case "commands": {
       const n = last((e) => e.commands)?.commands;
       if (n) w.push(many(n, "command"));
+      const outcome = last((e) => e.command)?.outcome;
+      if (outcome) w.push({ passed: "passed", failed: "failed", "timed-out": "timed out" }[outcome] ?? "");
       // The red's end when the default branch shares it (#1103), in the CI row's words.
       const red = last((e) => e.red);
       if (red?.red === "base") w.push(BASE_RED(red));
@@ -508,6 +520,8 @@ function rowName(r) {
     const n = ev.reduce((a, e) => a + e.count, 0);
     base = `Read ${many(n, "new comment")}`;
   }
+  const command = r.kind === "commands" ? ev.find((e) => e.command) : null;
+  if (command) base = `${name}: ${command.regeneration ? "regeneration " : ""}${codeSpan(command.command)}`;
   const shown = COUNTED.has(r.kind) || r.kind === "judge" ? r.count : 0;
   return `${base}${shown > 1 || (r.kind === "judge" && shown) ? ` ×${shown}` : ""}${r.model && ["build", "rebased", "conflict", "review", "answer"].includes(r.kind) ? ` · ${modelName(r.model)}` : ""}`;
 }
@@ -591,7 +605,7 @@ function nowWords(d) {
   const c = d.current;
   // The stage's first step names itself: its checkout is prepared, with the Git LFS download's size once known (#1072).
   const lfs = c.checkout ? lfsWords(c) : null;
-  const doing = c.checkout ? `preparing the checkout${lfs ? ` · downloading Git LFS files, ${lfs}` : ""}` : ROWS[c.kind][1];
+  const doing = c.checkout ? `preparing the checkout${lfs ? ` · downloading Git LFS files, ${lfs}` : ""}` : c.command ? `${ROWS[c.kind][1]}: ${c.regeneration ? "regeneration " : ""}${codeSpan(c.command)}` : ROWS[c.kind][1];
   const model = d.snapNow?.model ? modelName(d.snapNow.model) : c.model ? modelName(c.model) : null;
   const s = d.snapNow?.snap;
   // What the step's agent last reported (its run's activity snapshot), else how long the step has run. An ended run's

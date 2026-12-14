@@ -386,7 +386,15 @@ export async function runValidation(checkout, commands, opts = {}) {
     if (group.length > 1) await backend(gitEnv).sandbox.beforeGroup(checkout, gitEnv).catch((e) => log(`validation: the sandboxes' protected paths were not made before the group: ${String(e?.message || e).slice(0, 200)}`));
     // Interleaved live output from several commands helps no one; a group's commands report as each ends.
     // Commands of one group run side by side: the agent's leftovers are reaped once the whole group is done.
-    const runs = await Promise.all(group.map((command) => sh(checkout, command, { ...shOpts, extraEnv, echo: group.length === 1 && !opts.quiet, reap: false })));
+    // `onCommand(command)` (optional): called as each command starts; what it returns is called with its result.
+    const runs = await Promise.all(
+      group.map(async (command) => {
+        const ended = await opts.onCommand?.(command);
+        const r = await sh(checkout, command, { ...shOpts, onCommand: undefined, extraEnv, echo: group.length === 1 && !opts.quiet, reap: false });
+        ended?.(r);
+        return r;
+      }),
+    );
     await backend(shOpts.env || process.env).sandbox.reap();
     const done = runs.map((r, i) => {
       if (r.ok) return { command: group[i], ...r, output: r.output.slice(-20_000), full: "" };
@@ -778,6 +786,7 @@ export async function regenerationPaths(changed, conflicts, generated) {
  * made this stage took the default branch's side of, which the head no longer changes). A change that cannot be read is a
  * red, never a pass. `after` (inputs.mjs regenerateAfter): how many of the validation commands run before it on a pass
  * that runs them, the ones the repository lists before its `regenerate` command (#1177); 0: it runs first.
+ * `opts.onCommand(command)` (optional), as runValidation's: called as the command starts, what it returns with its result.
  */
 export function openRegeneration({ command, generated, touched, also = () => [], after = 0 }) {
   let passed = "";
@@ -792,7 +801,10 @@ export function openRegeneration({ command, generated, touched, also = () => [],
     const paths = await regenerationPaths(change.paths, also(), generated);
     if (!paths.length) return null;
     log(`regeneration: the branch's change touches ${paths.length} declared generated path(s); running \`${command}\``);
-    const r = await runRegeneration(checkout, command, { ...opts, generated, paths });
+    const { onCommand, ...rest } = opts;
+    const ended = await onCommand?.(command);
+    const r = await runRegeneration(checkout, command, { ...rest, generated, paths });
+    ended?.(r);
     if (r.green) passed = r.head;
     return r;
   };
