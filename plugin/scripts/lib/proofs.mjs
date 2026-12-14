@@ -239,7 +239,10 @@ export function lateQuestion(decision, late, facts, ownFix = null) {
   const held = decision.unprovenEntries ?? [];
   if (decision.exit === "blocked" && !(held.length && held.every((e) => keys.has(entryKey(e))))) return null;
   const own = decision.exit === "blocked" && decision.ownBlock;
-  return { exit: "question", reason: [decision.exit === "question" || own ? decision.reason : "", proofQuestion(late, facts), own ? ownFix : ""].filter(Boolean).join("; ") };
+  const asked = proofQuestion(late, facts);
+  const join = (first) => [decision.exit === "question" || own ? first : "", asked, own ? ownFix : ""].filter(Boolean).join("; ");
+  // `question`: the same Question whole (logic.mjs openQuestion), which its comment holds; `reason` keeps the short form.
+  return { exit: "question", reason: join(decision.reason), question: join(decision.question || decision.reason) };
 }
 
 /** The plan-time Question for a plan (planProofsIn) against the issue's `entries` and `facts`, or "": every route asks it so. */

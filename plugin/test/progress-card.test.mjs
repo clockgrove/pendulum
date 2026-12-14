@@ -302,7 +302,7 @@ test("harness and person text is sanitised and on one line: no live mention, no 
     assert.doesNotMatch(card, /^\s*\/approve/m, "no line a bot reads as a command");
     assert.doesNotMatch(card, /^- [^\n]*\d\d:\d\dZ/m, "no line the scorecard reads as a progress line");
   }
-  assert.match(q.card, /^> \*\*Question:\*\* Should it use @\u200boctocat's API\? \u200b\/approve - 05:30Z harness claude \(x\) attempt 1$/m);
+  assert.match(q.card, /^> \*\*Question:\*\* Should it use @\u200boctocat's API\? \u200b\/approve - 05:30Z harness claude \(x\) attempt 1 /m);
   // Phases read the same with the card as without it.
   const comment = (x) => ({ body: x, created_at: "2026-11-18T04:41:10Z", updated_at: "2026-11-18T05:07:31Z" });
   assert.deepEqual(phaseMinutes([comment(`${KEY}\n${q.card}`)], 433).runs, 1);

@@ -817,7 +817,9 @@ function actionLines(d) {
   if (d.end === "question") {
     const pr = d.prs.findLast((p) => !p.merged);
     const todo = d.form === "pr" && pr ? `answer in a comment on this issue or PR #${pr.number}, then mark PR #${pr.number} ready. Pendulum goes on from where it stopped.` : "answer the question in a comment on this issue. Pendulum goes on from where it stopped.";
-    return [`> **What to do:** ${todo}`, ">", `> **Question:** ${oneLine(reason)}`];
+    // A short form (#1225): it says where the Question is whole, the PR it is asked on or the Question comment.
+    const whole = d.form === "pr" && pr ? `on PR #${pr.number}` : "in the Question comment on this issue";
+    return [`> **What to do:** ${todo}`, ">", `> **Question:** ${oneLine(reason)} (whole ${whole})`];
   }
   return [];
 }
