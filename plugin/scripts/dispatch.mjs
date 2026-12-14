@@ -25,7 +25,7 @@ import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
 import { FINISH_RETRY_MS, lateThreadCard, lateThreadPrs, objectiveRecords, ownCard, pendulumOwn, postFinishCard } from "./lib/finish-card.mjs";
 import { drive } from "./lib/steps.mjs";
 import { waitOf, waitState } from "./lib/third-party-review.mjs";
-import { openRedIssues } from "./lib/red-hold.mjs";
+import { redIssuesCited } from "./lib/red-hold.mjs";
 import { adoptBaseWait, baseChecks, baseWaitState, orderWaitOf, resumeBaseWait } from "./lib/base-wait.mjs";
 import { endUpdates } from "./lib/updates.mjs";
 import { applyExit, checkHungMs, hangsOn, hungChecks, objectiveDecisions, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers } from "./lib/session.mjs";
@@ -1534,10 +1534,11 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // Whether the default branch requires up-to-date branches (github.mjs strictUpToDate), read once a tick with no merge
   // queue: the merge order's turns. Unread, each merge pass and branch update reads it again itself.
   const strict = queue ? false : await strictUpToDate(repo, reads).catch(() => undefined);
-  // The open issues that say the default branch is red (#1242, red-hold.mjs), read at the tick's first merge pass that
-  // asks and then kept for the tick; a failed read is made again by the next pass that asks.
+  // The open issues that say the default branch is red (#1242, red-hold.mjs), each with what cites it, read at the tick's
+  // first merge pass that asks and then kept for the tick: one timeline read per red issue a tick, not one per PR. A
+  // failed read is made again by the next pass that asks.
   let redsTick = null;
-  const redIssues = () => (redsTick ??= openRedIssues(repo, inputs.redLabels, opts).catch((e) => ((redsTick = null), Promise.reject(e))));
+  const redIssues = () => (redsTick ??= redIssuesCited(repo, inputs.redLabels, opts).catch((e) => ((redsTick = null), Promise.reject(e))));
   // The merge order's reads of this tick (overlap.mjs orderIO `memo`): the one listing of open PRs, the issues as listed,
   // and each Objective's comments as its facts read them; what the tick writes is laid over them.
   const listedBy = new Map(listed.map((i) => [i.number, i]));

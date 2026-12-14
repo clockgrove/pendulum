@@ -1664,14 +1664,18 @@ export function* resolutionSteps() {
   return rules.some((r) => r?.type === "pull_request" && r.parameters?.required_review_thread_resolution === true) ? "a ruleset" : null;
 }
 
-/** The issue numbers GitHub parsed as closed by this PR (its closing references), as GitHub will act on them. */
+/**
+ * The issues GitHub parsed as closed by this PR (its closing references), as GitHub will act on them: an issue of this
+ * repository as its number, one of another as `owner/name#number`, so no number of another repository's reads as one here.
+ */
 export async function closingIssues(repo, number, opts) {
   const data = await graphql(
-    `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { closingIssuesReferences(first: 50) { nodes { number } } } } }`,
+    `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { closingIssuesReferences(first: 50) { nodes { number repository { nameWithOwner } } } } } }`,
     { owner: repo.owner, name: repo.name, number },
     opts,
   );
-  return (data?.repository?.pullRequest?.closingIssuesReferences?.nodes || []).map((n) => n.number);
+  const own = String(repo.full).toLowerCase();
+  return (data?.repository?.pullRequest?.closingIssuesReferences?.nodes || []).map((n) => (String(n.repository?.nameWithOwner).toLowerCase() === own ? n.number : `${n.repository?.nameWithOwner}#${n.number}`));
 }
 
 /** Every check-run on a commit (Actions jobs and other apps' checks). */

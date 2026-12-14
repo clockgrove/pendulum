@@ -4,11 +4,14 @@
 // not reference that issue: the PR waits ("red-wait"), and a progress comment on its Objective names the issue. A PR
 // that references it still merges, so a fix is never held by its own red. "References" is GitHub's own record, never the
 // text: the PR closes the issue (its closingIssuesReferences), or the PR or its Objective's issue cites it (a
-// cross-reference on the red issue's timeline from this repository), or the Objective is the red issue itself. Nothing
-// is recorded for the wait: every merge pass reads the open red issues again, so the pass after the issue closes (the
-// dispatcher's tick its `issues: closed` event starts, or `serve`'s next one) enqueues the PR with no step of a person's.
+// cross-reference on the red issue's timeline from this repository), or the Objective is the red issue itself. The
+// notes Pendulum writes on an Objective or a PR name another issue (this wait's red issue, a sibling Objective) as a
+// code span (logic.mjs quietRef), so none of them reads as that citation. Nothing is recorded for the wait: every merge
+// pass reads the open red issues again, so the pass after the issue closes (the dispatcher's tick its `issues: closed`
+// event starts, or `serve`'s next one) enqueues the PR with no step of a person's.
 // A PR already in the merge queue stays there. With no labels named, nothing here runs.
-import { graphql, listIssuesByLabel } from "./github.mjs";
+import { closingIssues, graphql, listIssuesByLabel } from "./github.mjs";
+import { quietRef } from "./logic.mjs";
 
 /**
  * The open issues carrying one of `labels` (the red labels, as set): `[{number, labels}]`, `labels` the red ones it
@@ -26,57 +29,53 @@ export async function openRedIssues(repo, labels, opts) {
   return [...found.values()].sort((a, b) => a.number - b.number);
 }
 
-/** Every node of a paged GraphQL connection: `at(data)` the connection in one page's answer, read until it has no next page. */
-async function pagedNodes(query, variables, at, opts) {
-  const out = [];
-  let after = null;
-  for (;;) {
-    const got = at(await graphql(query, { ...variables, after }, opts));
-    out.push(...(got?.nodes || []).filter(Boolean));
-    if (!got?.pageInfo?.hasNextPage || !got.pageInfo.endCursor) return out;
-    after = got.pageInfo.endCursor;
+/**
+ * The open red issues (openRedIssues) with what cites each: `cited`, the issues and PRs of this repository that
+ * cross-reference it (its timeline's CrossReferencedEvent sources). One timeline read per red issue, the same for every
+ * PR: a dispatcher tick reads them once for all its merge passes (dispatch.mjs `redIssues`).
+ */
+export async function redIssuesCited(repo, labels, opts) {
+  const red = await openRedIssues(repo, labels, opts);
+  for (const r of red) {
+    const events = [];
+    let after = null;
+    for (;;) {
+      const got = (
+        await graphql(
+          `query($owner: String!, $name: String!, $n: Int!, $after: String) { repository(owner: $owner, name: $name) { issue(number: $n) { timelineItems(itemTypes: [CROSS_REFERENCED_EVENT], first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { ... on CrossReferencedEvent { isCrossRepository source { ... on Issue { number } ... on PullRequest { number } } } } } } } }`,
+          { owner: repo.owner, name: repo.name, n: r.number, after },
+          opts,
+        )
+      )?.repository?.issue?.timelineItems;
+      events.push(...(got?.nodes || []).filter(Boolean));
+      if (!got?.pageInfo?.hasNextPage || !got.pageInfo.endCursor) break;
+      after = got.pageInfo.endCursor;
+    }
+    r.cited = events.filter((e) => e.isCrossRepository === false && Number.isInteger(e.source?.number)).map((e) => e.source.number);
   }
+  return red;
 }
 
-/**
- * What GitHub records of PR `prNumber`'s references to the red issues `numbers`: `closes`, the issues of this repository
- * the PR closes (its closingIssuesReferences, keywords and links made by hand alike), and `cited`, per red issue, the
- * issues and PRs of this repository that cross-reference it (its timeline's CrossReferencedEvent sources).
- */
-export async function redReferences(repo, { prNumber, numbers }, opts) {
-  const vars = { owner: repo.owner, name: repo.name };
-  const own = String(repo.full).toLowerCase();
-  const closing = await pagedNodes(
-    `query($owner: String!, $name: String!, $n: Int!, $after: String) { repository(owner: $owner, name: $name) { pullRequest(number: $n) { closingIssuesReferences(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { number repository { nameWithOwner } } } } } }`,
-    { ...vars, n: Number(prNumber) },
-    (d) => d?.repository?.pullRequest?.closingIssuesReferences,
-    opts,
-  );
-  const cited = {};
-  for (const n of numbers) {
-    const events = await pagedNodes(
-      `query($owner: String!, $name: String!, $n: Int!, $after: String) { repository(owner: $owner, name: $name) { issue(number: $n) { timelineItems(itemTypes: [CROSS_REFERENCED_EVENT], first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { ... on CrossReferencedEvent { isCrossRepository source { ... on Issue { number } ... on PullRequest { number } } } } } } } }`,
-      { ...vars, n: Number(n) },
-      (d) => d?.repository?.issue?.timelineItems,
-      opts,
-    );
-    cited[n] = events.filter((e) => e.isCrossRepository === false && Number.isInteger(e.source?.number)).map((e) => e.source.number);
-  }
-  return { closes: closing.filter((c) => String(c.repository?.nameWithOwner).toLowerCase() === own).map((c) => c.number), cited };
-}
+/** The issues of this repository PR `prNumber` closes (github.mjs closingIssues: its closingIssuesReferences, keywords and links made by hand alike). */
+export const redCloses = (repo, prNumber, opts) => closingIssues(repo, Number(prNumber), opts);
 
 /**
- * The red issues (`red`, openRedIssues) that hold Objective `issue`'s PR `prNumber`: each one it does not reference. It
- * references one it is (the Objective is the red issue), closes (`refs.closes`), or that it or its Objective's issue
- * cites (`refs.cited[number]`, redReferences). Pure.
+ * The red issues (`red`, redIssuesCited) that hold Objective `issue`'s PR `prNumber`: each one it does not reference.
+ * It references one it is (the Objective is the red issue), closes (`closes`, redCloses), or that it or its Objective's
+ * issue cites (the red issue's `cited`). Pure.
  */
-export function redHolds({ red, issue, prNumber, refs }) {
+export function redHolds({ red, issue, prNumber, closes = [] }) {
   const by = (n) => [Number(issue), Number(prNumber)].includes(Number(n));
-  return red.filter((r) => !by(r.number) && !(refs?.closes || []).includes(r.number) && !(refs?.cited?.[r.number] || []).some(by));
+  return red.filter((r) => !by(r.number) && !closes.includes(r.number) && !(r.cited || []).some(by));
 }
 
-/** What the merge pass says of a wait on the red issues `holding` (redHolds), for PR `prNumber`: one line naming each and its labels. */
+/**
+ * What the merge pass says of a wait on the red issues `holding` (redHolds), for PR `prNumber`: one line naming each and
+ * its labels. It goes on the Objective's issue (a progress line, the review stage's card), so each red issue is named as
+ * a code span (quietRef): a linked `#n` there is a cross-reference from the Objective, which is the citation that lifts
+ * the hold, and the next pass would merge the PR while the red issue is open.
+ */
 export function redWaitReason(holding, prNumber) {
-  const named = holding.map((r) => `#${r.number} (${r.labels.map((l) => `\`${l}\``).join(", ")})`).join(", ");
+  const named = holding.map((r) => `${quietRef(r.number)} (${r.labels.map((l) => `\`${l}\``).join(", ")})`).join(", ");
   return `waiting for the default branch: ${named} ${holding.length === 1 ? "says" : "say"} it is red, so PR #${Number(prNumber)} is not enqueued until ${holding.length === 1 ? "it closes" : "they close"}; a PR that closes or cites ${holding.length === 1 ? "it" : "them"} still merges`;
 }

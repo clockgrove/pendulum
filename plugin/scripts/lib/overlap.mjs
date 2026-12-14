@@ -13,7 +13,7 @@
 import { getCommit, getIssue, githubNow, listComments, listReviews, onDefaultBranch, rest } from "./github.mjs";
 import { backend } from "./backend.mjs";
 import { planOf } from "./handoff.mjs";
-import { REVIEW_LABEL, STATE_LABELS, isPendulumAppBot, learnPendulumApp, marker, markerRecord, movedIn, movedLine, movesUnion, selfLogin, trustedAuthor, updateBranchHead } from "./logic.mjs";
+import { REVIEW_LABEL, STATE_LABELS, isPendulumAppBot, learnPendulumApp, marker, markerRecord, movedIn, movedLine, movesUnion, quietRef, selfLogin, trustedAuthor, updateBranchHead } from "./logic.mjs";
 import { exitsOf, leaseOf, recordAuthor } from "./reconcile.mjs";
 import { DRAFT_LABEL } from "./activation.mjs";
 import { RESTART_LABEL } from "./stop.mjs";
@@ -110,13 +110,13 @@ const list = (paths, max = 5) => `${paths.slice(0, max).map((p) => `\`${safePath
  * merges, so the merge order holds a PR whose change conflicts with one ahead of it.
  */
 export function besideNote(n, hold = false) {
-  const each = n.with.map((o) => `#${o.number} (${list(o.shared, 3)})`).join("; ");
+  const each = n.with.map((o) => `${quietRef(o.number)} (${list(o.shared, 3)})`).join("; ");
   const wait = hold ? " Each is reviewed when it is ready; where their changes conflict, the one that became ready second waits to merge until the first merges, then rebases once and its review covers only that rebase's change." : "";
   return `Pendulum: this Objective starts beside ${each}, which change some of the same files. Whichever merges second rebases onto the other when they conflict; each rebase and its cost show in that stage's progress comment.${wait}`;
 }
 
 /** The overlap comment's text once a waiting Objective's wait is over. */
-export const clearedNote = (on) => `Pendulum: this Objective no longer waits for #${on}.`;
+export const clearedNote = (on) => `Pendulum: this Objective no longer waits for ${quietRef(on)}.`;
 
 /** The note that replaces an order note `old` (overlapOf, a DRIVE_KINDS one) once Pendulum no longer drives the PR: `{kind, text}`. */
 const clearedOf = (n, old) => (WAIT_KINDS.includes(old.kind) ? { kind: `cleared-${old.on}`, text: clearedNote(old.on) } : { kind: `cleared-${n}`, text: `Pendulum: no stage of this Objective runs and Pendulum is not merging its PR now, so no other PR waits for it in the merge order.` });
@@ -579,18 +579,18 @@ export function* orderSteps({ issue, prNumber, head, ready = undefined, turns = 
 
 /** What a trial merge found (`hold.files`), after the sibling a wait names. */
 const found = (hold) => (hold.files?.length ? `: a trial merge of the two heads conflicts in ${hold.files.length} file(s) (${list(hold.files, 5)})` : "");
-const stops = (on) => `once #${on} merges, or Pendulum stops driving it: it Blocks, asks a Question, goes to Draft, restarts, closes, or waits on a person or the default branch`;
+const stops = (on) => `once ${quietRef(on)} merges, or Pendulum stops driving it: it Blocks, asks a Question, goes to Draft, restarts, closes, or waits on a person or the default branch`;
 
 /** The overlap note's text for a wait of kind `k` (WAIT_KINDS) on `hold` (orderSteps), for PR `prNumber`. */
 export function orderWaitText(k, hold, prNumber) {
-  const them = `#${hold.on} (PR #${hold.pr})`;
+  const them = `${quietRef(hold.on)} (PR #${hold.pr})`;
   if (k === "turnwait") return `Pendulum: PR #${prNumber} is ready and waits its turn: the default branch requires up-to-date branches and has no merge queue, so Pendulum's PRs merge one at a time, the one ready first first. ${them} was ready first; this PR merges ${stops(hold.on)}.`;
   if (k === "rebasewait") return `Pendulum: PR #${prNumber} conflicts with the default branch, and its rebase waits for ${them}, which was ready first${found(hold)}. Rebased now, it would need another rebase once that one merged; it goes back for its rebase ${stops(hold.on)}.`;
   return `Pendulum: PR #${prNumber} is ready, and its merge waits for ${them}, which was ready first${found(hold)}. It merges ${stops(hold.on)}; a conflict that merge leaves sends it back for one rebase.`;
 }
 
 /** The merge order's wait in a log line or a merge pass's reason (`kind` "merge" or "rebase"). */
-export const orderWaitReason = (hold, kind = "merge") => (hold.why === "turn" ? `it waits its turn behind #${hold.on} (PR #${hold.pr}), ready first: the default branch requires up-to-date branches and has no merge queue` : `its ${kind === "rebase" ? "rebase" : "merge"} waits for #${hold.on} (PR #${hold.pr}), ready first${found({ ...hold, files: hold.files?.slice(0, 3) })}`);
+export const orderWaitReason = (hold, kind = "merge") => (hold.why === "turn" ? `it waits its turn behind ${quietRef(hold.on)} (PR #${hold.pr}), ready first: the default branch requires up-to-date branches and has no merge queue` : `its ${kind === "rebase" ? "rebase" : "merge"} waits for ${quietRef(hold.on)} (PR #${hold.pr}), ready first${found({ ...hold, files: hold.files?.slice(0, 3) })}`);
 
 /** The text of a note that says Pendulum drives the PR, with nothing ahead of it (`merging`, `rebasing`). */
 const driveText = (k, prNumber) =>

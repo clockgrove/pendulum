@@ -2968,9 +2968,17 @@ export function updateBranchHead(commit, recorded, secondOnDefault) {
   return parents.length === 2 && parents[0] === recorded && !!secondOnDefault && commit?.commit?.verification?.verified === true && commit?.committer?.login === "web-flow";
 }
 
+/**
+ * Another issue `n` as Pendulum names it in what it writes on an Objective or its PR: a code span, which GitHub neither
+ * links nor records as a reference on `n`'s timeline. A linked `#n` there would be a cross-reference from the Objective
+ * or the PR, and that is what lifts a red issue's hold on the PR (red-hold.mjs, #1242): Pendulum's own note naming a
+ * red issue, or a sibling Objective that is one, would release the PR it holds.
+ */
+export const quietRef = (n) => `\`#${Number(n)}\``;
+
 // ---------------------------------------------------------------- markers
 
-export const marker = (issue, kind, id = "") => `<!-- pendulum:${issue}:${kind}${id ? `:${id}` : ""} -->`;
+export const marker =(issue, kind, id = "") => `<!-- pendulum:${issue}:${kind}${id ? `:${id}` : ""} -->`;
 
 /**
  * A record line: `<!-- pendulum:<name> {...} -->`, the value `v` as JSON on one line (no `<` or `>` in it, so no text

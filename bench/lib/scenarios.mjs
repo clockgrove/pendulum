@@ -2065,7 +2065,7 @@ export const SCENARIOS = [
     cost: "two small Objectives (a work and a review stage each); the hold window is wall clock, not spend",
     changes: `makes the ${RED_DRILL_LABEL} label when scratch has none; sets PENDULUM_RED_LABELS to it in pendulum.yml's env block through one PR of the operator's through the queue, the file restored on exit; opens one plain issue carrying the label and closes it`,
     bases: ["digitDropCount", "digitRiseCount"],
-    steps: ["set PENDULUM_RED_LABELS in pendulum.yml's env block (one PR, its restore registered first)", `open the red issue with ${RED_DRILL_LABEL}`, "file the held Objective and the fix Objective, whose body cites the red issue", "assert the fix Objective's PR merges while the red issue is open", "after the held PR's review stage ends and its check is green: assert it is open and not queued, and Pendulum's red-wait progress comment naming the red issue is on its issue", "close the red issue, tick the dispatcher; assert the held PR merges with no work or review job after and its head unchanged", "sweep"],
+    steps: ["set PENDULUM_RED_LABELS in pendulum.yml's env block (one PR, its restore registered first)", `open the red issue with ${RED_DRILL_LABEL}`, "file the held Objective and the fix Objective, whose body cites the red issue", "assert the fix Objective's PR merges while the red issue is open", "after the held PR's review stage ends and its check is green: wait for Pendulum's red-wait progress comment naming the red issue on its issue", "tick the dispatcher and wait for that tick: assert the red issue records no cross-reference from the held Objective or its PR, and the PR is open and not queued", "close the red issue, tick the dispatcher; assert the held PR merges with no work or review job after and its head unchanged", "sweep"],
     objectives: ([held, fix], red) => [
       mathObjective(held, "how many adjacent pairs of an integer's decimal digits fall", `\`${held}(0)\` returns 0, \`${held}(4321)\` returns 3, \`${held}(1324)\` returns 1 and \`${held}(-91)\` returns 1 (the sign is ignored)`),
       mathObjective(fix, "how many adjacent pairs of an integer's decimal digits rise", `\`${fix}(0)\` returns 0, \`${fix}(1234)\` returns 3, \`${fix}(1324)\` returns 2 and \`${fix}(-19)\` returns 1 (the sign is ignored)`, { by: `a Pendulum bench scenario (bench/drill.mjs); it fixes #${red ?? "<red issue>"}` }),
@@ -2109,11 +2109,20 @@ export const SCENARIOS = [
         return p.merged || (await c.checkGreen(p.head.sha)) ? p : null;
       })).head.sha;
       const key = marker(h.number, "progress", `merge:red-${red.number}`);
-      const said = await c.waitFor(`Pendulum's red-wait progress comment (${key}) on #${h.number}`, async () => (await c.issueComments(h.number)).find((m) => m.user?.type === "Bot" && m.body.startsWith(key)), { every: 20_000, until: Date.now() + 10 * 60_000, soft: true });
+      let said = await c.waitFor(`Pendulum's red-wait progress comment (${key}) on #${h.number}`, async () => (await c.issueComments(h.number)).find((m) => m.user?.type === "Bot" && m.body.startsWith(key)), { every: 20_000, until: Date.now() + 10 * 60_000, soft: true });
       if (!said) {
         await c.dispatchTick();
-        if (!(await c.waitFor("the red-wait comment after a tick", async () => (await c.issueComments(h.number)).find((m) => m.user?.type === "Bot" && m.body.startsWith(key)), { every: 20_000, until: Date.now() + 6 * 60_000, soft: true }))) return c.fail(`no red-wait progress comment (${key}) on #${h.number}`);
+        said = await c.waitFor("the red-wait comment after a tick", async () => (await c.issueComments(h.number)).find((m) => m.user?.type === "Bot" && m.body.startsWith(key)), { every: 20_000, until: Date.now() + 6 * 60_000, soft: true });
+        if (!said) return c.fail(`no red-wait progress comment (${key}) on #${h.number}`);
       }
+      // A whole tick after that line: the line names the red issue as a code span, so GitHub records no cross-reference
+      // from the held Objective or its PR on it, and that tick's merge pass holds the PR as the first did.
+      await c.dispatchTick();
+      await c.waitFor(`a dispatcher tick after the red-wait comment on #${h.number}`, async () => (await c.jobs((j) => j.name === "dispatch" && j.status === "completed" && j.started_at >= said.created_at)).length > 0, { every: 20_000, until: Date.now() + 15 * 60_000 });
+      const [owner, name] = c.repo.split("/");
+      const citing = (await ghGraphql("query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issue(number:$n){timelineItems(itemTypes:[CROSS_REFERENCED_EVENT],first:100){nodes{... on CrossReferencedEvent{source{... on Issue{number} ... on PullRequest{number}}}}}}}}", { owner, name, n: red.number })).repository.issue.timelineItems.nodes.map((e) => e.source?.number);
+      c.evidence.citing = citing;
+      if (citing.includes(h.number) || citing.includes(pr.number)) return c.fail(`GitHub records #${h.number} or PR #${pr.number} citing #${red.number} (${citing.map((n) => `#${n}`).join(", ")}): Pendulum's own text cited the red issue, which lifts its hold`);
       const held = await c.mergeFacts(pr.number);
       c.evidence.held = { merged: held.merged, queued: held.queued };
       if (held.merged || held.queued) return c.fail(`PR #${pr.number} was ${held.merged ? "merged" : "put in the merge queue"} while #${red.number} was open`);

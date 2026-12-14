@@ -187,7 +187,7 @@ Code lands with no human read. The gate is your CI's checks on the reviewed head
 - **A red merge-queue run caused by the PR** gets a fix pass before any Block, and more while each makes progress. So your CI can run the full suite only in the queue. Without a decider, a queue failure that is neither GitHub's side nor the default branch's gets the fix pass too.
 - **A flaky or unreadable queue red** is enqueued again once. The same failure after its fix pass Blocks, naming the job and its first failing line.
 - **Hold a ready PR** with `pendulum:hold` on the Objective or its PR: it stays out of the merge queue (a queued one comes out) while other passes go on; the progress comment says `held for maintainer` and who. Removal enqueues it next pass. A PR you dequeue by hand stays out until re-enqueued or a new head is pushed.
-- **A red default branch holds merges:** an open issue carrying a label `PENDULUM_RED_LABELS` (file) names holds every PR that, like its Objective, neither closes nor cites it, as the progress comment says, until it closes. Doctor's `red labels` row shows both.
+- **A red default branch holds merges:** an open issue carrying a label `PENDULUM_RED_LABELS` (file) names holds every PR that, like its Objective, neither closes nor cites it (any linking comment counts), as the progress comment says, until it closes. Doctor's `red labels` row shows both.
 
 ### Review policy
 

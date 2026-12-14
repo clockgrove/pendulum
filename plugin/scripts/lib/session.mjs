@@ -87,7 +87,7 @@ import { proofFacts, proofsNote } from "./proofs.mjs";
 import { closesWith, exitsOf, ledgerOf, partCap, settle as settleState, writeExit } from "./reconcile.mjs";
 import { CODE_SCANNING, answeredReviewers, namedReviewer, thirdPartyComment, waitOf, writerComment } from "./third-party-review.mjs";
 import { accountWaitOf } from "./account-wait.mjs";
-import { openRedIssues, redHolds, redReferences, redWaitReason } from "./red-hold.mjs";
+import { redCloses, redHolds, redIssuesCited, redWaitReason } from "./red-hold.mjs";
 import { MERGING_ANSWERS, TrialCap, gateSteps, orderIO, orderWaitReason, plannedFiles, readyAt, orderSettleSteps, siblingTrials } from "./overlap.mjs";
 import { EDITED_REASON, editedSincePlan } from "./objective-trust.mjs";
 import { versionKey } from "./answer-check.mjs";
@@ -113,7 +113,7 @@ import { GOALS } from "./drift.mjs";
 import { exactJudge, redNames, sameRed, signed } from "./fix-progress.mjs";
 import { baseCheckRecord, baseWaitFor, baseWaitRecord } from "./base-wait.mjs";
 import { BASE_PROBE_MS, allOnBase, baseFailureReason, baseWaitOf, commandNames, commandWindow, commandsDetail, evidenceText, flakyRerun, lastGreenHead, leadJobs, redDetail, sameKeptOut, undecidedOnBase } from "./reds.mjs";
-import { EDIT_CODE, HOLD_CODE, HOLD_LABEL, HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, parseOnto, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ledgerCut, ledgerOfComment, planAskedMarker, planDecidedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText } from "./logic.mjs";
+import { EDIT_CODE, HOLD_CODE, HOLD_LABEL, quietRef, HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, parseOnto, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ledgerCut, ledgerOfComment, planAskedMarker, planDecidedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText } from "./logic.mjs";
 
 export const TASK_CARD_TEMPLATE = (pluginRoot) => join(pluginRoot, "templates", "task-card.md");
 
@@ -2426,7 +2426,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       if (!found?.left || handed) return null;
       return { reason: `red outside the change: ${jobs.join(", ")} ${jobs.length > 1 ? "fail" : "fails"} the same way as when an earlier fix pass, fenced to the Objective's own files, committed nothing, in files this change does not touch, and not on ${based.branch}@${String(based.sha).slice(0, 7)}; not this change's`, wait: outsideWait(v, based, []) };
     }
-    return { reason: `shared red: ${jobs.join(", ")} ${jobs.length > 1 ? "fail" : "fails"} the same way in the stage of ${found.with.map((n) => `#${n}`).join(", ")} (${found.said.join("; ")}), in files neither change touches, and not on ${based.branch}@${String(based.sha).slice(0, 7)}; not this change's`, wait: outsideWait(v, based, found.with) };
+    return { reason: `shared red: ${jobs.join(", ")} ${jobs.length > 1 ? "fail" : "fails"} the same way in the stage of ${found.with.map(quietRef).join(", ")} (${found.said.join("; ")}), in files neither change touches, and not on ${based.branch}@${String(based.sha).slice(0, 7)}; not this change's`, wait: outsideWait(v, based, found.with) };
   };
   // The wait of a red outside the change (#1223, base-wait.mjs `outside`): the default branch's head it does not fail
   // on, the commands with their exits on this head, and the sibling Objectives whose stages fail them the same way
@@ -5914,10 +5914,11 @@ function* heldSteps({ issue, prNumber, report, label = null, removal = null }) {
 
 /**
  * Whether open red issues hold the PR (#1242, red-hold.mjs), with `redLabels` the repository's red labels (none: null at
- * once, no read): `{read: "reds"}` the open issues carrying one, then, when there are any, `{read: "red-refs", numbers}`
- * GitHub's record of the PR's references to them. Those it does not reference (redHolds) hold it: "red-wait", said once
- * per set of them on the issue (personWaitSteps), `report.reason` naming them and `report.red` their numbers. Either read
- * failing merges nothing now: "pending", and the next pass reads again. Null when nothing holds it.
+ * once, no read): `{read: "reds"}` the open issues carrying one, each with what cites it (redIssuesCited), then, when one
+ * is neither the Objective nor cited by it or the PR, `{read: "red-closes"}` the issues the PR closes. Those it does not
+ * reference (redHolds) hold it: "red-wait", said once per set of them on the issue (personWaitSteps), `report.reason`
+ * naming them and `report.red` their numbers. Either read failing merges nothing now: "pending", and the next pass reads
+ * again. Null when nothing holds it.
  */
 function* redWaitSteps({ issue, prNumber, report, redLabels }) {
   if (!redLabels?.length) return null;
@@ -5925,7 +5926,8 @@ function* redWaitSteps({ issue, prNumber, report, redLabels }) {
   try {
     const red = yield { read: "reds" };
     if (!red.length) return null;
-    holding = redHolds({ red, issue, prNumber, refs: yield { read: "red-refs", numbers: red.map((r) => r.number) } });
+    holding = redHolds({ red, issue, prNumber });
+    if (holding.length) holding = redHolds({ red: holding, issue, prNumber, closes: yield { read: "red-closes" } });
     if (holding.length < red.length) log(`#${issue}: PR #${prNumber} references ${red.filter((r) => !holding.includes(r)).map((r) => `#${r.number}`).join(", ")}, the default branch's red, so that red does not hold it`);
   } catch (e) {
     log(`#${issue}: the issues that say the default branch is red could not be read before PR #${prNumber}'s merge (${errCode(e)}); next try`);
@@ -6135,9 +6137,9 @@ export async function mergeReadyOne(repo, ctx, opts) {
         return listTimeline(repo, prNumber, opts);
       case "reds":
         // The caller's read of this tick (the dispatcher reads them once for every PR), else read here.
-        return redIssues ? redIssues() : openRedIssues(repo, redLabels, opts);
-      case "red-refs":
-        return redReferences(repo, { prNumber, numbers: s.numbers }, opts);
+        return redIssues ? redIssues() : redIssuesCited(repo, redLabels, opts);
+      case "red-closes":
+        return redCloses(repo, prNumber, opts);
       case "draft-hold":
         return readDraftActivationHold(repo, issue, objectiveLabel, opts, s.events);
       case "recorded":
@@ -6253,8 +6255,8 @@ export async function mergeReadyOne(repo, ctx, opts) {
  * mergeReadyOne's reads and writes as steps (steps.mjs), its whole decision, with mergeReadyOne's options but those of
  * its reads (`actionsToken`, `cache`, `editCheck`, `commentCheck`). Each step is a read (`{read}`), a write (`{write}`)
  * or a wait (`{wait: ms}`, before a read again), named for the call it makes: "pr" (getPr), "issue" (unless `issueData`),
- * "timeline" (unless `issueEvents`), "pr-timeline" (the PR's, when it carries HOLD_LABEL), "reds" and "red-refs"
- * (red-hold.mjs openRedIssues, unless the caller's `redIssues`, and redReferences of `numbers`), "draft-hold" (stop.mjs
+ * "timeline" (unless `issueEvents`), "pr-timeline" (the PR's, when it carries HOLD_LABEL), "reds" and "red-closes"
+ * (red-hold.mjs redIssuesCited, unless the caller's `redIssues`, and redCloses), "draft-hold" (stop.mjs
  * readDraftActivationHold, with `events`), "removal-record" (takeOutSteps' record before each dequeue), "recorded"
  * (recordedMergeable), "in-queue" (inMergeQueue), "queue-checks" (requiredCheckSpecs), "queue-timeout"
  * (queueTimeoutMin, unless `queueTimeout`), "entry" (queueEntryState, `gate` and `hungMs`), "edit" (objective-trust.mjs
