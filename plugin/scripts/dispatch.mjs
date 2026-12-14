@@ -1856,7 +1856,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         if (done.report?.watch) queueWatch.push(open.number);
         if (done.report?.retry) retry(`#${n}'s hung queue step`);
         if (how === "order-wait") log(`  #${n}: ${done.report?.reason ?? `PR #${open.number} waits in the merge order`}`);
-        else if (how && !["lease", "not-recorded", "pending", "queue-wait", "in-queue", "not-open", "held", "person-threads", "stopped"].includes(how)) log(`  #${n}: PR #${open.number} ${how}`);
+        // A Question the merge pass asked (act.mjs "ask") is said where it is applied.
+        else if (how && !["lease", "not-recorded", "pending", "queue-wait", "in-queue", "not-open", "held", "person-threads", "stopped", "ask"].includes(how)) log(`  #${n}: PR #${open.number} ${how}`);
         if (done.action === "next part") nextParts.push(n);
         if (done.action === "finish") issue.state = "closed";
         statuses[n] = done.state;

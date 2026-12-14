@@ -191,14 +191,13 @@ Code lands with no human read. The gate is your CI's checks on the reviewed head
 
 ### Review policy
 
-`PENDULUM_REVIEW_POLICY: all` (the default): every finding holds the merge until it is settled, within two more answer rounds, each run by the review stage itself while the last round's time and dollars remain. Settled means fixed, answered by an acceptance entry, rule, maintainer's decision or open later plan item (as the reviewer's re-check reads it), or resolved by a person. A decider then reads the answer's commits with each finding's re-check verdict; only files it doubts (beyond the findings, or under its confidence floor) get a second review.
+`PENDULUM_REVIEW_POLICY: all` (the default): every finding holds the merge until it is settled, within two more answer rounds, each run by the review stage itself while the last round's time and dollars remain. Settled means fixed, declined with a reason the reviewer's re-check accepts (the finding is not real, or only a preference), answered by an acceptance entry, rule, maintainer's decision or open later plan item, or resolved by a person. One still unsettled after the last round, or a thread opened while the PR waits to merge and open after its round, holds the merge with a Question on the PR: answer in a comment, then mark the PR ready, which gives the rounds back. A decider then reads the answer's commits with each finding's re-check verdict; only files it doubts (beyond the findings, or under its confidence floor) get a second review.
 
 `PENDULUM_REVIEW_POLICY: safety-only` gives one review round and one answer round. Set it in the workflow's `env:` block or as `review_policy` under `with:`, never as a repository variable: it gates a merge.
 
-- **Classes:** the reviewer classes each finding `blocking` (an authorization gap, data loss, a duplicate effect, a broken invariant on stored state) or `follow-up`, shown as the comment's opening `**Class: <class>.** <reason>`; Pendulum reads a hidden record.
-- **Pendulum's reviewer's finding with no class or naming an acceptance entry,** a code scanning alert and your line comment are `blocking`. A third-party reviewer's finding is `follow-up`.
-- **Only `blocking` findings get the answer round;** one open after it Blocks. `follow-up` findings go on the Objective's list; later parts fix or decline them, and the close moves the rest to a `P2` sub-issue.
-- **The answer pass's commits get no second review** unless they touch a file a `blocking` finding was raised on.
+- **The reviewer raises only** security, data safety and state safety findings (an authorization gap, data loss, a duplicate effect, a broken invariant on stored state) and unmet acceptance entries.
+- **Every finding raised,** a third-party reviewer's included, is settled on its PR as under `all`.
+- **The answer pass's commits get no second review** unless they touch a file a finding was raised on.
 
 ## The finish card
 

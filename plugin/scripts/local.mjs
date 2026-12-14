@@ -64,8 +64,6 @@ import { LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, mar
 import { JOB_TOKEN_LOGIN, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, parseReview, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp } from "./lib/logic.mjs";
 import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, planExit, planIn, planRefusal, planProofsIn } from "./lib/ledger.mjs";
-import { FOLLOW_UPS_FILE, followUpsInFile, followUpsOpen } from "./lib/follow-ups.mjs";
-import { declineFollowUps } from "./lib/finding-check.mjs";
 import { askKey, decidedEntries, proofFacts, proofQuestion, unprovable } from "./lib/proofs.mjs";
 import { applyExit, appliedExit, endStep, validateHandover, latestCommit, deadline as stageDeadline, remainingMs, noticePost, servedSilent, reviewerSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
 import { checkHandover, handoverBuild, handoverLay, openOutbox, scratchHistory } from "./lib/outbox.mjs";
@@ -267,6 +265,7 @@ export function* followSteps({ issue, prNumber, pollMs = 60_000, inputs, now = D
         log(`#${issue}: PR #${prNumber} merged; Done`);
         return true;
       }
+      // A Block or the merge pass's Question on the PR (act.mjs "ask"), applied by the pass: only a person takes it on.
       if (m.applied) return false;
       if (how === "stopped") {
         log(`#${issue}: the Objective was stopped; PR #${prNumber} is not merged`);
@@ -5750,8 +5749,7 @@ export const givenChanged = (given, issue, issueData) => given !== null && settl
  * body read with their author, last editor and latest title renamer, only when each can push or is a pinned maintainer. Otherwise nothing is
  * written, the reason and its fix go to stderr, and the exit code is 1: the body never reaches the session. Without
  * --out, also acceptance.json beside it (the acceptance entries by id, as the worker writes it), and plan.md: the plan comment, only when the plan was made from this text (else none, and an
- * earlier one is removed), plan.json, the plan ledger (ledger.mjs planIn) whenever the plan comment holds one, and
- * follow-ups.json, the Objective's open review follow-ups (follow-ups.mjs) when it has some.
+ * earlier one is removed), and plan.json, the plan ledger (ledger.mjs planIn) whenever the plan comment holds one.
  * Writes nothing to GitHub.
  */
 async function issueForSession(issue, flags) {
@@ -5767,7 +5765,6 @@ async function issueForSession(issue, flags) {
   const ledgerFile = flags.out ? null : join(dirname(file), PLAN_FILE);
   if (planFile) rmSync(planFile, { force: true });
   if (ledgerFile) rmSync(ledgerFile, { force: true });
-  if (ledgerFile) rmSync(join(dirname(file), FOLLOW_UPS_FILE), { force: true });
   // An edit since the plan is judged by the edit check on the gateway alone (a session has no stage harness here).
   const { posted, state } = planFile ? await planStateNow(clone.repo, issue, t, clone.opts, {}, () => openEditCheck({ inputs })) : {};
   // The edit check's call, outside any stage: the CLI's decisions comment (decision-spend.mjs).
@@ -5785,9 +5782,6 @@ async function issueForSession(issue, flags) {
   if (!planFile) return 0;
   // The ledger whatever the text: its booked items stand after any edit, and the session revises it (ledger.mjs revise).
   if (posted?.ledger) writeFileSync(ledgerFile, planIn(posted.ledger));
-  // The Objective's open review follow-ups its plan settles (#1190), as a work stage gets them.
-  const followUps = followUpsOpen(await listComments(clone.repo, issue, clone.opts), issue);
-  if (followUps.length) writeFileSync(join(dirname(file), FOLLOW_UPS_FILE), followUpsInFile(followUps));
   const plan = state === "same" ? (posted.text ?? null) : null;
   if (plan !== null) writeFileSync(planFile, plan);
   log(plan !== null ? `#${issue}: its plan in ${planFile}` : state === "unplanned" ? `#${issue}: no plan yet` : `#${issue}: the plan comment was not made from this text, so no plan.md: plan from the issue`);
@@ -6092,7 +6086,7 @@ async function deliverOn(issue, flags, card) {
   const comments = await listComments(repo, issue, opts);
   const priorExits = exitsOf(comments, issue).records ?? [];
   const planJson = files[PLAN_FILE] ?? null;
-  const plan = planExit({ ledger: planOf(comments, issue)?.ledger ?? null, planText: planJson, entries, claim: record.delivers, exit: end.exit, parts: mergedPartsOf(priorExits).length, pr: asking?.number ?? null, issue, merged: await donePrs(repo, planJson, opts), followed: mergedPartsOf(priorExits), facts, held: end.unprovenEntries, followUps: followUpsOpen(comments, issue) });
+  const plan = planExit({ ledger: planOf(comments, issue)?.ledger ?? null, planText: planJson, entries, claim: record.delivers, exit: end.exit, parts: mergedPartsOf(priorExits).length, pr: asking?.number ?? null, issue, merged: await donePrs(repo, planJson, opts), followed: mergedPartsOf(priorExits), facts, held: end.unprovenEntries });
   if (plan.fault && !plan.fix) throw new Error(`nothing was delivered: ${faultText(plan, entries)} Fix plan.json, or "delivers" in exit.json, in ${out}, naming entries and items only by these ids, then run deliver again.`);
   // Pendulum's push (lib/outbox.mjs): checked in its own mirror (protected paths, Git LFS), leased, read back.
   const tmp = privateTmp({ ...process.env });
@@ -6166,8 +6160,6 @@ async function deliverOn(issue, flags, card) {
   let pr = await publishPr(repo, { branch, base: defaultBranch, issue, issueTitle: issueData.title, prText: files["pr.md"], splitPart: !closes, pr: open, handover, written: (v) => { held = v; } }, opts);
   if (handover === undefined || held === handover) dropSessionHandover(dir, issue);
   else log(`#${issue}: the hand-over comment was not written; ${sessionHandoverDir(dir)} is kept: run \`pendulum deliver\` again to send it`);
-  // The review follow-ups the plan declined, with its reasons, on the Objective's follow-ups list (#1190), as on every route.
-  if (plan.declines?.length) await declineFollowUps(repo, { issue, prNumber: pr.number, declines: plan.declines }, opts);
   const replied = await deliverReplies(repo, pr.number, issue, files["replies.json"], opts);
   await postNote(repo, issue, files["note.md"], opts);
   if (end.exit === "delivered") {
@@ -6620,10 +6612,9 @@ export async function applyHandover({ dir, issue, repoFull, trusted, defaultBran
  * Objective (`foundation`, foundationTrusted) the file also holds the foundation pass, `"foundation": {"comments": [...]}`,
  * posted as the review job posts it; a file without it, or with it on any other Objective, is refused. Nothing is
  * posted then, so the user fixes the file and runs the command again; a review carrying the marker would stop the
- * Action's own reviewer pass. `policy`: the workflow's review policy, under which each comment gets its class line as
- * the review job's does (handoff.mjs reviewPost).
+ * Action's own reviewer pass.
  */
-export function reviewPostFor({ issue, text, file, diff, entries, foundation = false, policy = "all" }) {
+export function reviewPostFor({ issue, text, file, diff, entries, foundation = false }) {
   // The file as one JSON object, read once, each pass taken from it by its key in any order; text that is not one JSON
   // value (a fenced block, prose around it) is read as the review job reads an answer, and holds no foundation pass.
   let whole;
@@ -6638,7 +6629,7 @@ export function reviewPostFor({ issue, text, file, diff, entries, foundation = f
   const pass = whole && typeof whole === "object" && !Array.isArray(whole) ? whole.foundation : undefined;
   if (foundation && !Array.isArray(pass?.comments)) throw new Error(`${file} holds no foundation pass ("foundation": {"comments": [...]}), which #${issue}'s pendulum:foundation label asks for; nothing posted`);
   if (!foundation && pass !== undefined) throw new Error(`${file} holds a foundation pass, but #${issue} is not a foundation Objective (no trusted pendulum:foundation label); nothing posted`);
-  return reviewPost({ issue, review, diff, entries, foundation: foundation ? { comments: pass.comments, acceptance: null, parsed: true } : null, policy });
+  return reviewPost({ issue, review, diff, entries, foundation: foundation ? { comments: pass.comments, acceptance: null, parsed: true } : null });
 }
 
 /**
@@ -6681,7 +6672,7 @@ async function postFindings(prNumber, file, flags) {
   } finally {
     dropOwned(tmp.pendulum);
   }
-  const post = reviewPostFor({ issue, text: readFileSync(file, "utf8"), file, diff, entries: acceptanceEntries(trusted.issueData.body), foundation: found.foundation, policy: inputs.reviewPolicy });
+  const post = reviewPostFor({ issue, text: readFileSync(file, "utf8"), file, diff, entries: acceptanceEntries(trusted.issueData.body), foundation: found.foundation });
   const { comments } = post;
   const posted = await postReview(repo, prNumber, { body: post.body, comments, commitId: pr.head.sha }, opts);
   log(`PR #${prNumber}: review posted with ${comments.length} comment(s)${posted.moved ? `; ${posted.moved} moved to a line GitHub takes` : ""}${posted.inBody ? `; ${posted.inBody} in the review body${posted.retried ? ` (GitHub answered ${posted.retried} to the line comments)` : " (no line GitHub can take)"}` : ""}`);

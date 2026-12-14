@@ -3,10 +3,7 @@
 import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { followUpSteps } from "../../plugin/scripts/lib/finding-check.mjs";
-import { ledgerLine } from "../../plugin/scripts/lib/ledger.mjs";
-import { marker, setSelf } from "../../plugin/scripts/lib/logic.mjs";
-import { doctorRefusal, followUpsOf, jobsSince, leftOpenCounts, openNumbers, pinLabel, pinRefs, releasePlan, releaseRefusal, repinWorkflow, rulesetBody, runsFrom, scenarioRepoAllowed, SCRATCH_SET, unpushed, windowTest } from "../lib/scenarios.mjs";
+import { doctorRefusal, jobsSince, leftOpenCounts, openNumbers, pinLabel, pinRefs, releasePlan, releaseRefusal, repinWorkflow, rulesetBody, runsFrom, scenarioRepoAllowed, SCRATCH_SET, unpushed, windowTest } from "../lib/scenarios.mjs";
 
 test("the ruleset body drops only merge_queue, keeps the rest as read, and never empties a field the read left out", () => {
   const queue = { type: "merge_queue", parameters: { merge_method: "SQUASH", min_entries_to_merge_wait_minutes: 5 } };
@@ -156,30 +153,6 @@ test("a release check refuses a repository doctor finds not ready, naming each F
 test("a run's own issue it just closed is not left open, though the open list still names it", () => {
   const opened = { issues: new Set([455]), prs: new Set([456]) };
   assert.deepEqual(leftOpenCounts({ opened, ownOpen: { issues: [], prs: [] }, listed: { issues: [455, 12], prs: [] } }), { issues: 1, prs: 0 });
-});
-
-test("#1190: every scenario's sweep takes the sub-issues Pendulum moved its Objective's follow-ups to from Pendulum's own follow-ups list, not a person's copy or another Objective's", () => {
-  // The list as Pendulum writes it (finding-check.mjs followUpSteps) at the close of Objective 143: PR #150's merge books
-  // its one plan item, so its follow-up moves to sub-issue #147.
-  const plan = { id: 1, user: { login: "pendulum[bot]", type: "Bot" }, created_at: "2026-12-12T00:00:00Z", body: `${marker(143, "plan")}\n${ledgerLine({ items: [{ id: "i1", text: "a", acceptance: [], pr: 150 }] })}` };
-  setSelf("pendulum[bot]");
-  let record = null;
-  try {
-    const steps = followUpSteps({ issue: 143, prNumber: 150, repoFull: "o/scratch", findings: [{ id: 501, path: "src/a.mjs", line: 3, body: "**Class: follow-up.** The error case is untested." }] });
-    const answers = { "objective-comments": [plan], objective: { number: 143, created_at: "2026-12-12T00:00:00Z" }, issues: [], issue: { number: 147, id: 14700 }, "sub-issues": [], "sub-issue": null };
-    for (let s = steps.next(); !s.done && record === null; ) {
-      if (s.value.write === "objective-comment") record = s.value.body;
-      else s = steps.next(answers[s.value.read ?? s.value.write]);
-    }
-  } finally {
-    setSelf(null);
-  }
-  const pendulum = { user: { type: "Bot" }, body: record };
-  const person = { user: { type: "User" }, body: record };
-  assert.deepEqual(followUpsOf([person, pendulum], 143).map((i) => [i.id, i.deferred]), [["501", 147]]);
-  assert.equal(followUpsOf([person], 143).length, 0);
-  assert.equal(followUpsOf([pendulum], 144).length, 0);
-  assert.equal(followUpsOf([], 143).length, 0);
 });
 
 test("an item GitHub's open list still returns after it closed is not open: its own state decides", async () => {
