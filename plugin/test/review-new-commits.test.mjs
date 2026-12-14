@@ -219,8 +219,8 @@ test("#350: a clean pass on new commits leaves the earlier review's unanswered f
     };
     const open = (await findingsOf(gh, SELF, { reviewIds: new Set([1, 2]), thirdParty: [] })).result;
     assert.deepEqual(open.map((c) => c.id), [11]);
-    assert.deepEqual(answerList(open, { placeholder: true, first: false }).answer.map((c) => c.id), [11], "the earlier finding is still answered");
-    assert.deepEqual(answerList(open, { placeholder: true, first: true }).answer, [], "a clean first review has nothing of Pendulum's to answer");
+    assert.deepEqual(answerList(open, { placeholder: true, first: false }).map((c) => c.id), [11], "the earlier finding is still answered");
+    assert.deepEqual(answerList(open, { placeholder: true, first: true }), [], "a clean first review has nothing of Pendulum's to answer");
   } finally {
     setSelf(null);
   }
@@ -502,7 +502,7 @@ test("#350: the worker's rebase keeps the review only for a rebase of the covere
   // #367: the gate asks triage's decision model about what the stage wrote since the head its review read.
   assert.match(src, /const answerAsk = answerDecider\(\{ inputs, stage: decisionStage \}\);/);
   assert.match(src, /const said = answerGateLine\(gate\?\.review \? \{ \.\.\.gate, doubted: c\.doubted\?\.paths \?\? null \} : gate, answerAsk\);\n\s+if \(said\) log\(said\);/, "the line names the doubt the record kept");
-  assert.match(src, /await answerSettle\(outbox\.git, \{ base: outbox\.base, reviewedAt, head, answerQuestion, answerFrom, answerTo, answering, comments: answered, checks: \[\.\.\.fixTexts, \.\.\.\(heldRed \? \[heldRed\.tail\] : \[\]\)\], verdicts: checkVerdicts, generated: \(paths\) => outbox\.generated\(paths\), ask: answerAsk, spent: answerSpent, deadlineAt, policy: inputs\.reviewPolicy, thirdParty: thirdPartyNames \}\)/);
+  assert.match(src, /await answerSettle\(outbox\.git, \{ base: outbox\.base, reviewedAt, head, answerQuestion, answerFrom, answerTo, answering, comments: answered, checks: \[\.\.\.fixTexts, \.\.\.\(heldRed \? \[heldRed\.tail\] : \[\]\)\], verdicts: checkVerdicts, generated: \(paths\) => outbox\.generated\(paths\), ask: answerAsk, spent: answerSpent, deadlineAt, policy: inputs\.reviewPolicy \}\)/);
   assert.match(src, /const answerSpent = \(\) => \(over\(\) \? `known \$\$\{sumSpend\(records\)\.usd\.toFixed\(2\)\} of \$\$\{Number\(passCap\(\)\)\.toFixed\(2\)\}` : ""\);/, "the stage's own cap, in known dollars");
   assert.match(src, /const covering = conflict \? null : coverExit\(decision, cover, \{ reviewedAt, answerFrom, prNumber: pr\.number \}\);/);
   assert.match(src, /fixTexts\.push\(\.\.\.\(pre\.given \?\? \[\]\), pre\.lastOutput\)/);

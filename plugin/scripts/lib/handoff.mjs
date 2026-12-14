@@ -11,11 +11,10 @@ import { backend } from "./backend.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { addLabels, collaboratorPermission, closingIssues, createPr, findPr, getPr, listComments, postReply, removeLabel, rest, updatePr, upsertComment } from "./github.mjs";
 import { HANDOVER_FILE, HANDOVER_LABEL, closedHarnessText, handoverBranch, handoverLine, handoverMarker, handoverOf, handoverRefusedReason, handoverText, handoverValidated, patchFiles, patchId, rebaseHandoverText, validationOf, withoutHandoverLine } from "./handover.mjs";
-import { FINDING_CLASSES, SAFETY_ONLY, acceptanceEntries, classLine, decisionsSection, entryKey, findingLine, findingMark, isBodyFindingId, isSelf, marker, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
+import { acceptanceEntries, decisionsSection, entryKey, findingLine, findingMark, isBodyFindingId, isSelf, marker, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
 import { cutOffStands, refusalFields } from "./usage.mjs";
 import { exec } from "./proc.mjs";
 import { exitsOf, mergedPartsOf } from "./reconcile.mjs";
-import { FOLLOW_UPS_FILE, followUpsInFile, followUpsOpen } from "./follow-ups.mjs";
 import { ENTRIES_FILE, ITEM_ID, NO_LEDGER, PLAN_FILE, book, doneIn, entriesIn, ledgerAt, ledgerIn, ledgerLine, planHomeIn, planIn, planRefusal } from "./ledger.mjs";
 import { commandFailed, log } from "./inputs.mjs";
 import { handoverLineMarker, markedLine, withoutMarkedLine } from "./handover.mjs";
@@ -61,20 +60,6 @@ const judgedLine = (a, { deferred = false, by = null, open = false } = {}) => {
   const how = a.met ? "met" : by ? `not met; assigned by ${by.author}'s decision${by.url ? ` ${by.url}` : ""}` : deferred ? "deferred to a later part" : open ? "not met; its finding is already open on this PR" : "not met";
   const text = sanitize(`${a.entry}: ${how}${a.evidence ? ` (${a.evidence})` : ""}`).replace(/\s+/g, " ").trim();
   return `- ${text.length > 300 ? `${text.slice(0, 299)}…` : text}`;
-};
-
-/**
- * A finding under the safety-only policy: `record`, its record's values (logic.mjs findingLine: the class), and `text`,
- * its class line first (logic.mjs classLine), from the class and reason the reviewer gave it, one line and cut at 300
- * characters; a finding with no class it names is `blocking`. So is one whose `entry` is one of the issue's acceptance
- * entries (`keys`, by logic.mjs entryKey), whatever class it was given (#1190): an acceptance gap is never a follow-up.
- */
-const classed = (c, keys) => {
-  const gap = keys.has(entryKey(c.entry)) && c.class !== "blocking" ? entryKey(c.entry) : "";
-  const cls = gap ? "blocking" : FINDING_CLASSES.includes(c.class) ? c.class : null;
-  const reason = gap ? `It is about acceptance entry ${sanitize(String(c.entry)).replace(/\s+/g, " ").trim().slice(0, 40)}, and an acceptance gap holds the merge under every review policy.` : typeof c.reason === "string" ? c.reason.replace(/\s+/g, " ").trim().slice(0, 300) : "";
-  const text = `${cls ? classLine(cls, reason) : classLine("blocking", "The reviewer gave this finding no class, so it is taken as blocking.")}\n\n${c.body}`;
-  return { record: { class: cls ?? "blocking" }, text };
 };
 
 /** The ids of the issue's acceptance entries (acceptanceEntries) that a parsed answer (parseReview) does not judge. */
@@ -185,14 +170,10 @@ export function noReviewReason(recs, reviewOf) {
  * first pass was posted before the Objective was labelled a foundation one; it judges no entry. `since`: the head
  * Pendulum's review covered when this pass read only the commits written after it (review.mjs, #350); the body says so.
  * Each line comment Pendulum decides on later starts with its record (logic.mjs findingLine).
- * `policy` (inputs.mjs reviewPolicySetting): under `safety-only` the record holds its class (which findingClass
- * reads) and the text starts with its class line: the class and reason the reviewer gave it (`class`, `reason`), else
- * `blocking`, and `blocking` for a comment whose `entry` is one of `entries` (classed); the comment
- * Pendulum adds for an entry judged not met is `blocking`, since an unmet acceptance entry holds the merge. A comment
- * whose `decision` is exactly the key of a writer's line comment among `decisions` (`line:<id>`) records it as its
+ * A comment whose `decision` is exactly the key of a writer's line comment among `decisions` (`line:<id>`) records it as its
  * `decision` (logic.mjs findingDecision, #780); a first-pass comment naming an entry records it as its `entry`.
  */
-export function reviewPost({ issue, review, diff, entries = [], ok = true, deferred = [], foundation = null, since = null, decisions = [], open = [], policy = "all" }) {
+export function reviewPost({ issue, review, diff, entries = [], ok = true, deferred = [], foundation = null, since = null, decisions = [], open = [] }) {
   if (!ok) throw new Error("no review to post: the reviewer call failed");
   if (!review && !foundation) throw new Error("no review to post: no pass answered");
   if (review?.parsed === false) throw new Error("no review to post: the reviewer's answer held no findings JSON");
@@ -214,7 +195,7 @@ export function reviewPost({ issue, review, diff, entries = [], ok = true, defer
   const isDeferred = (a) => !a.met && a.deferred === true && later.has(entryKey(a.entry));
   // No comment is added for an entry judged deferred that Pendulum deferred (a later part delivers it),
   // for one a trusted decision assigns elsewhere, or for one whose finding is already open on the PR.
-  const unmet = judged.filter((a) => !a.met && !isDeferred(a) && !assignedBy(a) && !commented.has(entryKey(a.entry)) && !openEntries.has(entryKey(a.entry))).map((a) => ({ path: a.path ?? undefined, line: a.line, class: "blocking", reason: "An acceptance entry is not met.", entry: a.entry, body: `acceptance ${a.entry.replace(/^\s*acceptance\s+/i, "")}: not met.${a.evidence ? ` ${a.evidence}` : ""}` }));
+  const unmet = judged.filter((a) => !a.met && !isDeferred(a) && !assignedBy(a) && !commented.has(entryKey(a.entry)) && !openEntries.has(entryKey(a.entry))).map((a) => ({ path: a.path ?? undefined, line: a.line, entry: a.entry, body: `acceptance ${a.entry.replace(/^\s*acceptance\s+/i, "")}: not met.${a.evidence ? ` ${a.evidence}` : ""}` }));
   // A comment on a writer's line comment the code does not carry out names that trusted decision's key (`line:<id>`) in
   // `decision`: its record (findingLine `decision`) lets the finding check reply in the writer's own thread once it is answered
   // (finding-check.mjs, logic.mjs findingDecision, #780). Any other key, or one no trusted decision has, adds nothing.
@@ -222,16 +203,13 @@ export function reviewPost({ issue, review, diff, entries = [], ok = true, defer
   // A first-pass comment that names an entry, and each one Pendulum adds, carries that entry in its record, which the
   // next review's `open` reads. A foundation comment carries none: it covers no not-met judgment.
   const firstPass = new Set([...own(review?.comments), ...unmet]);
-  // The issue's acceptance entries, by key: a comment naming one is blocking under the safety-only policy (classed).
-  const issueKeys = new Set((entries || []).map((e) => entryKey(e.id)).filter(Boolean));
-  // The finding's record (logic.mjs findingLine) is its first line, Pendulum's own and never sanitised: under
-  // safety-only its class; on a first-pass finding naming an entry, that entry; on one carrying out a trusted
-  // writer decision, its key. A finding with nothing to record has no record line.
+  // The finding's record (logic.mjs findingLine) is its first line, Pendulum's own and never sanitised: on a first-pass
+  // finding naming an entry, that entry; on one carrying out a trusted writer decision, its key. A finding with nothing
+  // to record has no record line.
   const posted = (c) => {
-    const cls = policy === SAFETY_ONLY ? classed(c, issueKeys) : null;
     const entry = firstPass.has(c) ? entryKey(c.entry) : "";
-    const record = { ...(cls?.record ?? {}), ...(entry ? { entry } : {}), ...decidedBy(c) };
-    return `${Object.keys(record).length ? `${findingLine(record)}\n` : ""}${sanitize(cls ? cls.text : c.body)}`;
+    const record = { ...(entry ? { entry } : {}), ...decidedBy(c) };
+    return `${Object.keys(record).length ? `${findingLine(record)}\n` : ""}${sanitize(c.body)}`;
   };
   const comments = snapComments(
     [...raw, ...unmet].map((c) => ({ path: c.path, line: c.line, body: typeof c.body === "string" ? posted(c) : c.body })),
@@ -690,12 +668,11 @@ export const checkFile = (i, name) => `checks/${i + 1}-${String(name).replace(/[
 /**
  * The files of $PENDULUM_IN: the issue, its acceptance entries by the ids the plan ledger names them by (acceptance.json,
  * ledger.mjs entriesIn), the maintainers' decisions (all of them, uncut), the plan comment and the PR as
- * they stand (Pendulum's hand-over line left out), the plan ledger as plan.json (ledger.mjs planIn), the Objective's open
- * review follow-ups its plan settles (follow-ups.json, follow-ups.mjs followUpsInFile; only when there are some), the hand-over Pendulum published (handover.patch) and why it could not be laid in $PENDULUM_HANDOVER (handover-conflict.md), the review comments to answer, the failed checks' whole
+ * they stand (Pendulum's hand-over line left out), the plan ledger as plan.json (ledger.mjs planIn), the hand-over Pendulum published (handover.patch) and why it could not be laid in $PENDULUM_HANDOVER (handover-conflict.md), the review comments to answer, the failed checks' whole
  * logs, the diff since the last green head, the merged parts of a split Objective, and the default branch's commit
  * Pendulum fetched.
  */
-export function inFiles({ issue, issueTitle, issueBody, decisions = [], plan = null, ledger = null, followUps = [], pr = null, handover = null, handoverConflict = null, reviewComments = [], checks = [], diff = null, parts = [], base = "" }) {
+export function inFiles({ issue, issueTitle, issueBody, decisions = [], plan = null, ledger = null, pr = null, handover = null, handoverConflict = null, reviewComments = [], checks = [], diff = null, parts = [], base = "" }) {
   const files = {
     "issue.md": `# #${issue}: ${issueTitle || ""}\n\n${issueBody || "(no body)"}\n`,
     [ENTRIES_FILE]: entriesIn(acceptanceEntries(issueBody)),
@@ -705,7 +682,6 @@ export function inFiles({ issue, issueTitle, issueBody, decisions = [], plan = n
   };
   if (plan !== null) files["plan.md"] = plan;
   if (ledger) files[PLAN_FILE] = planIn(ledger);
-  if (followUps.length) files[FOLLOW_UPS_FILE] = followUpsInFile(followUps);
   if (pr) files["pr.md"] = `${pr.title || ""}\n\n${withoutMarkedLine(withoutHandoverLine(pr.body || "", issue), pathChecksLineMarker(issue))}\n`;
   if (handover) files[HANDOVER_FILE] = handover;
   if (handover && handoverConflict) files[HANDOVER_CONFLICT_FILE] = handoverConflictText(handoverConflict);
@@ -938,9 +914,9 @@ const CELL_MAX = 120;
  */
 export function ledgerSection(ledger, { table = true } = {}) {
   const cell = (t) => sanitize(String(t), { max: CELL_MAX }).replace(/\s+/g, " ").replace(/[\\|]/g, (c) => `\\${c}`);
-  const row = (i) => `| ${i.dropped ? `~~${cell(i.id)}~~` : cell(i.id)} | ${cell(i.text)} | ${cell([...i.acceptance, ...(i.followUps ?? []).map((f) => `follow-up ${f}`)].join(", "))} | ${i.pr ? `#${i.pr}` : i.dropped ? `dropped: ${cell(i.dropped)}` : "open"} |`;
+  const row = (i) => `| ${i.dropped ? `~~${cell(i.id)}~~` : cell(i.id)} | ${cell(i.text)} | ${cell(i.acceptance.join(", "))} | ${i.pr ? `#${i.pr}` : i.dropped ? `dropped: ${cell(i.dropped)}` : "open"} |`;
   const rev = (r, n) => `${n + 1}. ${cell(String(r.at ?? "").slice(0, 10))}${r.pr ? ` (PR #${r.pr})` : ""}: ${[r.added?.length ? `added ${cell(r.added.join(", "))}` : "", r.changed?.length ? `changed ${cell(r.changed.join(", "))}` : "", r.done?.length ? `found done ${cell(r.done.join(", "))}` : "", ...(r.dropped || []).map((d) => `dropped ${cell(d.id)} (${cell(d.reason)})`)].filter(Boolean).join("; ")}`;
-  const intro = "Pendulum's record of the plan: each item, the acceptance entries it serves and the review follow-ups it settles, and the merged PR that delivered it. Only a merge books an item; what is open is what is left.";
+  const intro = "Pendulum's record of the plan: each item, the acceptance entries it serves, and the merged PR that delivered it. Only a merge books an item; what is open is what is left.";
   if (!table) return [ledgerLine(ledger), "### Plan ledger", "", `${intro} The table is left out: it would not fit this comment.`].join("\n");
   return [ledgerLine(ledger), "### Plan ledger", "", intro, "", "| Item | What | Serves | Delivered by |", "| --- | --- | --- | --- |", ...ledger.items.map(row), "", "Revisions:", ...(ledger.revisions || []).map(rev)].join("\n");
 }
@@ -1539,7 +1515,7 @@ export async function openHandoff({ repo, issue, issueData, env, opts, outbox, b
     // Once a stage: the branch's protected files, the published hand-over laid onto them; a later pass keeps its edits.
     // Pending only while unapplied: one a person has applied (took the label off) is history, laid no more.
     if (!laid) laid = await prepareHandover(outbox, dirs.handover, handover, env, { applied: !!handover && (await handoverApplied(repo, issue, opts)) });
-    await writeIn(dirs, inFiles({ issue, issueTitle: issueData.title, issueBody: issueData.body, decisions, plan, ledger: posted?.ledger ?? null, followUps: comments ? followUpsOpen(comments, issue) : [], pr, handover: laid.applied ? null : handover, handoverConflict: laid.conflict, reviewComments, checks, diff, parts, base }), env);
+    await writeIn(dirs, inFiles({ issue, issueTitle: issueData.title, issueBody: issueData.body, decisions, plan, ledger: posted?.ledger ?? null, pr, handover: laid.applied ? null : handover, handoverConflict: laid.conflict, reviewComments, checks, diff, parts, base }), env);
   };
   const collect = async () => {
     const r = await readOut(dirs, env);

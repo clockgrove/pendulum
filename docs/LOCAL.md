@@ -675,7 +675,7 @@ A broken rule Blocks the stage (`sandbox`).
   - Move the token file to `~/.config/pendulum/tokens/OWNER/NEW-NAME`.
   - A workflow with `PENDULUM_PROJECT` still finds the board by node id.
     Without it, rename the board `Pendulum: NEW-NAME` first, then run `setup --apply project,workflow`; the other order creates a second, empty board.
-- No sandbox may create a unix socket (on Linux, a plain failure), so a suite needing one belongs in required checks.
+- Validation, setup and install commands may bind unix sockets under `$TMPDIR`; the harness's own commands may not (on Linux, a plain failure).
   Playwright's headless shell (`chromium_headless_shell`, its `headless: true` default) runs, but not full Chrome, which needs one; Claude Code's and Copilot's commands cannot see `~/.cache/ms-playwright`.
   A `127.0.0.1` server works: each sandbox owns its loopback.
 - `/tmp` is read-only in the sandboxes; temp files go to `$TMPDIR`.

@@ -1196,9 +1196,8 @@ export async function ensureLabel(repo, name, color, description, opts) {
 
 /**
  * File one issue on `repo` (#918): its `labels` (its one priority among them, issue-meta.mjs PRIORITIES), each made first
- * where the repository lacks it, and its native `type` when given. Every issue Pendulum files goes through here
- * (`pendulum file-issue`, the follow-up findings of a review round: finding-check.mjs fileFollowUps). Returns GitHub's
- * answer, the issue as filed.
+ * where the repository lacks it, and its native `type` when given (`pendulum file-issue`). Returns GitHub's answer,
+ * the issue as filed.
  */
 export async function fileIssue(repo, { title, body, labels = [], type = null }, opts) {
   for (const name of labels) await ensureLabel(repo, name, "ededed", "", opts);
@@ -1231,12 +1230,8 @@ export function* recordIssueSteps({ label, title }, { actions = process.env.GITH
   return null;
 }
 
-/**
- * The read of a recordIssueSteps step, and of finding-check.mjs followUpSteps' earlier filings: the issues `creator`
- * opened, oldest first, with `label` when given, updated `since` (an ISO time) when given; every page when `every` (by
- * default, only when no label narrows it).
- */
-export const recordIssueRead = (repo, opts) => ({ creator, label, since = null, every = !label }) => rest(`repos/${repo.full}/issues?creator=${encodeURIComponent(creator)}&state=all&sort=created&direction=asc&per_page=100${label ? `&labels=${encodeURIComponent(label)}` : ""}${since ? `&since=${encodeURIComponent(since)}` : ""}`, { ...opts, paginate: every });
+/** The read of a recordIssueSteps step. */
+export const recordIssueRead = (repo, opts) => ({ creator, label }) => rest(`repos/${repo.full}/issues?creator=${encodeURIComponent(creator)}&state=all&sort=created&direction=asc&per_page=100${label ? `&labels=${encodeURIComponent(label)}` : ""}`, { ...opts, paginate: !label });
 
 /**
  * Open one of Pendulum's own record issues (findRecordIssue): `label` made when absent, the issue opened with `title` and
@@ -1513,8 +1508,7 @@ export function* postReviewSteps({ number, body, comments, note = log }) {
 }
 
 /**
- * The PR's review threads as Pendulum sorts them, each `{id, rootId, resolved, author, authorType, path, line, by, answered}`
- * (`authorType` the root comment author's GraphQL type: Bot for an App), and
+ * The PR's review threads as Pendulum sorts them, each `{id, rootId, resolved, author, path, line, by, answered}`, and
  * `writer` and `judged` on an unlisted one's, and `unverified` on one whose opener is a member or collaborator whose push
  * access no read settled (logic.mjs unverifiedMember: the read failed or was past its bound), read with `unlisted`: `rootId` the root comment's REST id, `author` the root comment's, named as REST names it (an App's `<slug>[bot]`; GraphQL
  * names a Bot without the suffix), `line` the current line, else the original one. `by` is "ours" for a thread Pendulum's
@@ -1579,7 +1573,7 @@ export function threadsOf(nodes, { issue, thirdParty = [], unlisted = false }) {
     const unverified = unlisted && !!root && !ours && !theirs && !other && unverifiedMember(opener);
     const replies = comments.slice(1).map((c) => asRest(c.author, c.authorAssociation, c.body));
     const answered = ours ? isPlaceholder(root.body) || replies.some(personAnswer) : theirs || (other && !writer) ? replies.some((r) => answersComment(author, r)) : false;
-    return { id: t.id, rootId: root?.databaseId ?? null, resolved: !!t.isResolved, author, authorType: root?.author?.__typename ?? null, path: t.path ?? null, line: t.line ?? t.originalLine ?? null, by: ours ? "ours" : theirs ? "named" : other ? "unlisted" : null, ...(other ? { writer, judged: writer && replies.some(judgedReply) } : {}), ...(unverified ? { unverified } : {}), answered };
+    return { id: t.id, rootId: root?.databaseId ?? null, resolved: !!t.isResolved, author, path: t.path ?? null, line: t.line ?? t.originalLine ?? null, by: ours ? "ours" : theirs ? "named" : other ? "unlisted" : null, ...(other ? { writer, judged: writer && replies.some(judgedReply) } : {}), ...(unverified ? { unverified } : {}), answered };
   });
 }
 /** The most pages of 100 review threads reviewThreads reads. */

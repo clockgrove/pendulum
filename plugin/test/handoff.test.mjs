@@ -103,6 +103,11 @@ test("#1203: a plan.json one tool call writes is read as that call ends, with no
   line({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "w1", content: "written" }] } });
   await read;
   assert.equal(stop.signal.aborted, true, "stopped before the harness's first code call");
+  // Codex: a sub-agent call's end reads too, as a command's does.
+  let ticks = 0;
+  const codex = liveActivity(null, { harness: "codex", model: "gpt-5.5", tick: () => ticks++ });
+  codex.onLine(JSON.stringify({ type: "item.completed", item: { id: "c1", type: "collab_tool_call" } }));
+  assert.equal(ticks, 1, "a Codex sub-agent call ends a tool call");
 });
 
 test("#634: a reviewer call starts with $PENDULUM_IN/decisions.md holding every trusted decision under its key, those its prompt cuts for length included", async () => {

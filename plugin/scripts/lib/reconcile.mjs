@@ -32,8 +32,8 @@ export const PROJECTION = Object.freeze({
 export const STATE_LABELS = Object.freeze(Object.values(PROJECTION).map((p) => p.label).filter(Boolean));
 
 /** The actions `reconcile` names. The ones in WRITES change the Objective, so their pass takes the lease first. */
-export const ACTIONS = Object.freeze(["start work", "start review", "answer pass", "update branch", "send back", "merge", "next part", "finish", "block", "stop", "restart", "wait", "nothing"]);
-const WRITES = new Set(["start work", "start review", "answer pass", "update branch", "send back", "merge", "next part", "finish", "block", "stop", "restart"]);
+export const ACTIONS = Object.freeze(["start work", "start review", "answer pass", "update branch", "send back", "merge", "next part", "finish", "block", "ask", "stop", "restart", "wait", "nothing"]);
+const WRITES = new Set(["start work", "start review", "answer pass", "update branch", "send back", "merge", "next part", "finish", "block", "ask", "stop", "restart"]);
 export const writes = (action) => WRITES.has(action);
 
 // ------------------------------------------------------------- records' trust
@@ -501,6 +501,9 @@ export const exitsRetire = (issue) => [EXITS(issue), marker(issue, "restarted-ex
 /** When the Objective was last Blocked, from its exit records (the newest `blocked` one's time), or null. */
 export const lastBlockAt = (exits) => (exits || []).findLast((x) => x.kind === "blocked")?.at ?? null;
 
+/** When the Objective last asked a Question its PR carries (form `pr`: answered by a person's ready mark), from its exit records, or null. */
+export const lastAskedAt = (exits) => (exits || []).findLast((x) => x.kind === "question" && x.form === "pr")?.at ?? null;
+
 /** The exits that end a run of the Objective's stages: what starts after one (a pick, an answer pass, a next part) is a new run. */
 const RUN_ENDS = new Set(["question", "blocked", "stopped", "cancelled", "followed", "answered", "finished"]);
 
@@ -734,7 +737,7 @@ const MERGE_WAITS = { lease: "lease", pending: "checks", "not-recorded": "review
 /**
  * The Objective's state and next action from its facts (factsOf). Pure: no read, no write, no clock but `facts.now`.
  * Returns `{state, action, why}` and, with the action: a Block's `cause` and `reason`; a wait's `event` and `until`
- * (ms, when only time ends it); a start's `stage`, and `resumes` (the wait it ends) when it takes a waiting stage up
+ * (ms, when only time ends it); an ask's `reason` (the Question the merge pass holds the PR with); a start's `stage`, and `resumes` (the wait it ends) when it takes a waiting stage up
  * again; `followed`, the merged PR a next part, a finish or a cap follows, and `books`, the plan items its merge books
  * (its claim, ledger.mjs claimOf); a Block's `fix` and `next` when it has its own; `closes`, for a merge, whether the
  * PR closes the Objective; `answers`, a ready mark on a Question's PR (questionReady).
@@ -929,6 +932,8 @@ function inReview(f, last) {
   const how = f.merge?.how ?? null;
   if (how === "merged") return { state: "Done", action: "wait", event: "merged", why: `PR #${pr.number} merged; the facts are read again` };
   if (MERGE_REVIEWS.has(how)) return { state, action: "start review", stage: "review", why: `the merge pass sent PR #${pr.number} back to its review (${how})` };
+  // A review thread still open past its answer rounds holds the merge with a Question on the PR (#1190), never a Block.
+  if (how === "ask") return { state: "Question", action: "ask", reason: f.merge.reason ?? null, why: `the merge pass holds PR #${pr.number} with a Question: review threads are still open past its answer rounds` };
   if (how in mergeBlocks) return { state: "Blocked", action: "block", cause: mergeBlocks[how] ?? f.merge.report?.cause ?? "pendulum", reason: f.merge.reason ?? null, why: `the merge pass cannot merge PR #${pr.number} (${how})` };
   if (how in MERGE_WAITS) return { state, action: "wait", event: MERGE_WAITS[how], why: f.merge.reason || `PR #${pr.number}: ${how}` };
   // Behind or conflicting: GitHub updates a branch that is only behind; a conflict goes back to a worker for a rebase,

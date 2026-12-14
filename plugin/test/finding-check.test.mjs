@@ -8,13 +8,11 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { FOLLOW_UP_PRIORITY, FOUND, RECHECK_LABEL, answerFedSteps, checkAnswers, checkSteps, followUpSteps, handledDue, findingInput, judgeAnswers, listedFindings, namedTestRunner, openFindingCheck, parseRecheck, recheckPrompt, redOnHead, recheckResults } from "../scripts/lib/finding-check.mjs";
+import { FOUND, RECHECK_LABEL, answerFedSteps, checkAnswers, checkSteps, handledDue, findingInput, judgeAnswers, listedFindings, namedTestRunner, openFindingCheck, parseRecheck, recheckPrompt, redOnHead, recheckResults } from "../scripts/lib/finding-check.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { resolveSteps, threadsOf } from "../scripts/lib/github.mjs";
 import { parseReplies, replyOf, reviewPost } from "../scripts/lib/handoff.mjs";
-import { bodyFindings, classLine, decideExit, findingClass, findingDecision, findingLine, findingMark, findingPath, findingsOf, handledReply, maintainerDecisions, marker, recordLine, reviewBody, setMaintainers, setSelf, setVerified, setWriters } from "../scripts/lib/logic.mjs";
-import { followUpsIn } from "../scripts/lib/follow-ups.mjs";
-import { ledgerLine } from "../scripts/lib/ledger.mjs";
+import { decideExit, findingDecision, findingsOf, handledReply, maintainerDecisions, marker, setMaintainers, setSelf, setVerified, setWriters } from "../scripts/lib/logic.mjs";
 import { openOutbox } from "../scripts/lib/outbox.mjs";
 import { exec } from "../scripts/lib/proc.mjs";
 import { ANSWER_ROUNDS, FINDING_CHECK_TRIES, answerDiff, answerRoundsOf, bodyChanges, checkCause, checkState, decisionWriter, findingsExitSteps, lastTests, nextRoundAt, progressReporter } from "../scripts/lib/session.mjs";
@@ -22,9 +20,8 @@ import { lastBlockAt } from "../scripts/lib/reconcile.mjs";
 import { recoveryEpoch } from "../scripts/lib/stop.mjs";
 import { buildReport } from "../scripts/lib/report.mjs";
 import { CODE_SCANNING, answeredReviewers } from "../scripts/lib/third-party-review.mjs";
-import { answerList, answerPrompt, findingReads } from "../scripts/review.mjs";
+import { answerPrompt, findingReads } from "../scripts/review.mjs";
 import { findingsOf as openOf, refusal, runSteps, threadNodes } from "./fixtures/review-steps.mjs";
-import { inOrder, stepsOf } from "./fixtures/steps.mjs";
 import { USAGE_LIMIT } from "../scripts/lib/harness.mjs";
 import { passKind } from "../scripts/lib/usage.mjs";
 
@@ -381,15 +378,15 @@ const exitFor = (n) => decideExit({ harness: { ok: true }, pr: { exists: true },
 const roundsOf = (record, since = null) => answerRoundsOf(record ? [{ id: 1, user: app, author_association: "NONE", body: `${marker(7, "answer-rounds")}\n${record}` }] : [], { issue: 7, prNumber: 12, since });
 /**
  * The review stage's exit with findings open (session.mjs findingsExitSteps; openFindingsExit's options `o`) on PR 12,
- * the answer rounds record's body `record`; `filed`, what listing the follow-up findings gives. Returns {result, steps, names,
+ * the answer rounds record's body `record`. Returns {result, steps, names,
  * record}: `record`, the record's body as the exit wrote it (or as it was).
  */
-async function exitOn(record, o, { since = null, filed = null } = {}) {
-  const r = await runSteps(findingsExitSteps(o.decision ?? exitFor(o.open?.length ?? 0), { issue: 7, prNumber: 12, ...o }), { rounds: roundsOf(record, since), "follow-ups": filed });
+async function exitOn(record, o, { since = null } = {}) {
+  const r = await runSteps(findingsExitSteps(o.decision ?? exitFor(o.open?.length ?? 0), { issue: 7, prNumber: 12, ...o }), { rounds: roundsOf(record, since) });
   return { ...r, record: r.steps.find((s) => s.write === "record")?.body ?? record };
 }
 
-test("#368: findings still open after the answer pass get another answer round within the bound, then the Block names them and how to clear them", () =>
+test("#368: findings still open after the answer pass get another answer round within the bound, then a Question names them (#1190)", () =>
   asPendulum(async () => {
     const open = [{ id: 200, path: "src/b.ts", line: 9 }, { id: "r1-1", path: "src/c.ts", line: 4 }];
     let record = null;
@@ -402,7 +399,7 @@ test("#368: findings still open after the answer pass get another answer round w
     assert.ok(record.startsWith(marker(7, "answer-rounds-record").replace(/ -->$/, " ")), "one record on the issue, written whole");
     assert.equal(answerRoundsOf([{ id: 2, user: { login: "mallory", type: "User" }, author_association: "NONE", body: `${marker(7, "answer-rounds")}\n${record}` }], { issue: 7, prNumber: 12 }).rounds.length, 0, "a pasted record counts nothing");
     const d = await exitOn(record, { open });
-    assert.deepEqual(d.result, { exit: "blocked", cause: "work", reason: "2 reviewer finding(s) still open on PR #12 after 2 answer round(s): src/b.ts:9; src/c.ts:4. Fix them on the branch, or answer each on the PR: a reply by someone who can push in its thread, or resolve the thread (for a finding in the review body, a comment by someone who can push starting `<!-- pendulum:7:resolved:<finding id> -->`); then add `pendulum:draft` if it is missing, then remove it to resume" });
+    assert.deepEqual([d.result.exit, d.result.cause], ["question", undefined], "past the rounds the findings hold the merge with a Question on the PR");
     assert.deepEqual(d.names, ["rounds"], "no third round: nothing recorded, no label");
     // The rounds count from the Objective's last re-entry (stop.mjs recoveryEpoch): only a writer's Draft removal starts it over.
     const at = Date.now();
@@ -412,7 +409,7 @@ test("#368: findings still open after the answer pass get another answer round w
     // Its last Block, from the exit records (reconcile.mjs lastBlockAt): the count starts over there too.
     let blocked = null;
     const since = () => recoveryEpoch(events, 7, "pendulum:objective", writer, { states: ["pendulum:restart"], blockedAt: blocked });
-    assert.equal((await exitOn(record, { open }, { since: await since() })).result.exit, "blocked", "an unauthorized Draft removal cannot reset exhausted rounds");
+    assert.equal((await exitOn(record, { open }, { since: await since() })).result.exit, "question", "an unauthorized Draft removal cannot reset exhausted rounds");
     events.push(toggle("labeled", "pendulum:draft", "kirk", 3000), toggle("unlabeled", "pendulum:draft", "kirk", 4000));
     assert.equal(await since(), events.at(-1).created_at);
     assert.equal((await exitOn(record, { open }, { since: await since() })).result.rerun, true, "trusted Draft removal starts the answer round count over");
@@ -441,7 +438,7 @@ test("#595: answer rounds taken in one millisecond (a fast runner) still count a
       record = d.record;
     }
     assert.equal(roundsOf(record).rounds.length, ANSWER_ROUNDS);
-    assert.equal((await exitOn(record, { open, now: () => now })).result.exit, "blocked", "no third round");
+    assert.equal((await exitOn(record, { open, now: () => now })).result.exit, "question", "no third round");
   }));
 
 test("#368: an answer the re-check held with no verdict costs no answer round: the next stage judges it again with no worker pass, and the second stage in a row Blocks naming the re-check's failure", () =>
@@ -643,7 +640,7 @@ test("#474: in local mode, where Pendulum posts as the developer, the developer'
   assert.equal(exit.exit, "delivered");
 });
 
-test("#474: the same decision text from a commenter without write access settles nothing: it never reaches the check's decisions, and the stage Blocks past the answer rounds", async () => {
+test("#474: the same decision text from a commenter without write access settles nothing: it never reaches the check's decisions, and past the answer rounds a Question holds the merge", async () => {
   const { steps, decisions, input, out, open, exit } = await decisionAfterRounds({ login: "drive-by", type: "User", id: 77 });
   assert.deepEqual(decisions.map((d) => [d.author, d.key]), [["owner-kim", "comment:900"]], "only the writer's comment is a decision");
   // The check gets the writers' decisions only; the drive-by's text reaches it only inside the reply, which settles nothing.
@@ -654,8 +651,8 @@ test("#474: the same decision text from a commenter without write access settles
   assert.deepEqual(out, { resolved: [], open: [100], unjudged: [], found: [{ id: 100, kind: "not-fixed", note: `judged not resolved by ${WHO}: Read at the head.` }], outcomes: [{ id: 100, outcome: "not-fixed" }], verdicts: [{ id: 100, verdict: "unresolved" }] });
   assert.deepEqual(steps, [], "nothing read or written on GitHub");
   assert.deepEqual(open.map((c) => c.id), [100]);
-  assert.equal(exit.exit, "blocked");
-  assert.match(exit.reason, new RegExp(`^1 reviewer finding\\(s\\) still open on PR #12 after ${ANSWER_ROUNDS} answer round\\(s\\): docs/review\\.md:88\\.`));
+  assert.equal(exit.exit, "question");
+  assert.match(exit.reason, new RegExp(`^question: 1 reviewer finding\\(s\\) still unsettled on PR #12 after ${ANSWER_ROUNDS} answer round\\(s\\): docs/review\\.md:88\\. `));
   // The author's permission unknown (no read yet): objectiveDecisions reads it; one in this window's reads, or on the
   // writer list, or pinned, needs none.
   setWriters(REPO.full, []);
@@ -795,7 +792,7 @@ test("#516: a named test that fails without the fix and passes with it resolves 
   assert.doesNotMatch(answerPrompt({ taskCard: "", prNumber: 12, comments }), /"test"/);
 });
 
-test("#516: a named test that fails on the head keeps the finding open with no re-check, and the Block past the rounds names it", async () => {
+test("#516: a named test that fails on the head keeps the finding open with no re-check, and the Question past the rounds names it", async () => {
   const repo = testRepo();
   await asPendulum(async () => {
     const lineComments = [raisedOn(repo.before, 200, "src/store.mjs", 9, "AGENTS.md rule 3: FINDING-B, a second store")];
@@ -816,10 +813,9 @@ test("#516: a named test that fails on the head keeps the finding open with no r
       assert.equal(d.result.reason, `1 reviewer finding(s) still open after the answer pass (src/store.mjs:9 (${note})); the review runs again to answer them (round ${round} of ${ANSWER_ROUNDS})`);
       record = d.record;
     }
-    const blocked = (await exitOn(record, { open, found: r.result.found })).result;
-    assert.equal(blocked.exit, "blocked");
-    assert.ok(blocked.reason.startsWith(`1 reviewer finding(s) still open on PR #12 after 2 answer round(s): src/store.mjs:9 (${note}). Fix them`), blocked.reason);
-    assert.match(blocked.detail, /^src\/store\.mjs:9: test failed: /, "the failed test's output is the Block's detail");
+    const asked = (await exitOn(record, { open, found: r.result.found })).result;
+    assert.equal(asked.exit, "question");
+    assert.ok(asked.reason.startsWith(`question: 1 reviewer finding(s) still unsettled on PR #12 after 2 answer round(s): src/store.mjs:9 (${note}).`), asked.reason);
   });
 });
 
@@ -832,7 +828,7 @@ test("#677: a finding left open as test-failed on a PR that conflicts goes to th
     const { result: out } = await checked(w, { findings: await list(w), repliesText: replies, check: sure("fixed").check, runTest, diffOf });
     // The review stage's exit: open findings and a conflict (review.mjs passes `sendBack: conflict`).
     assert.match(reviewSrc, /if \(decision\.findingsOpen && !publishRefused && !overBudget && decideExit\(/);
-    assert.match(reviewSrc, /openFindingsExit\(decision, \{[^\n]*sendBack: conflict, policy: inputs\.reviewPolicy, thirdParty: thirdPartyNames \}/);
+    assert.match(reviewSrc, /openFindingsExit\(decision, \{[^\n]*sendBack: conflict, policy: inputs\.reviewPolicy \}/);
     const d = await exitOn(null, { open: await list(w), found: out.found, sendBack: true });
     assert.deepEqual(d.result, { exit: "delivered", rerun: false, reason: `1 reviewer finding(s) still open after the answer pass (src/store.mjs:9 (test failed: \`node scripts/test.mjs test/store.test.mjs\` exited 1 on f8f8118)); the review after the rebase answers them (round 1 of ${ANSWER_ROUNDS})` });
     assert.deepEqual(d.names, ["rounds", "record"], "no review label: the dispatcher's send-back rebases it first");
@@ -1001,7 +997,7 @@ test("#546: the real finding check writes each finding's outcome into the review
   assert.ok(posted > reviewSrc.indexOf("const posted = await postReview("), "the posted review is recorded");
   const listedAt = reviewSrc.indexOf("await progress.findings({ pr: pr.number, items: listedFindings(listedOpen), listed: true });");
   assert.ok(listedAt > reviewSrc.indexOf("const listedOpen = await unaddressedReviewComments(") && listedAt < reviewSrc.indexOf("await judgeAnswers(again,"), "the listed findings are recorded before any check");
-  assert.match(reviewSrc, /if \(again\.length\) await progress\.findings\(\{ items: listedFindings\(\[\.\.\.toAnswer, \.\.\.toFile\]\), listed: true \}\);/);
+  assert.match(reviewSrc, /if \(again\.length\) await progress\.findings\(\{ items: listedFindings\(toAnswer\), listed: true \}\);/);
   assert.match(reviewSrc, /const r = await checkAnswers\(\{[^\n]*opts: token, progress \}\)/);
 });
 
@@ -1104,14 +1100,6 @@ test("#705: an answer that fixed the finding in the hand-over patch is judged on
     assert.deepEqual(r.result.resolved, [100]);
   }));
 
-test("#962: a finding's class is its record's; the class line people read does not decide it", () => {
-  const recorded = { body: `${findingLine({ class: "follow-up" })}\n**Class: reworded.** Anything.\n\nA missing test.` };
-  const lineOnly = { body: `${classLine("follow-up", "A missing test.")}\n\nA missing test.` };
-  // Set out in a review body (no line takes it), the finding keeps its record.
-  const [inBody] = bodyFindings(reviewBody("head", [{ path: "a.ts", line: 1, body: recorded.body }]));
-  assert.deepEqual([findingClass(recorded), findingClass(lineOnly), findingClass(inBody)], ["follow-up", "blocking", "follow-up"]);
-});
-
 test("#780: a writer's line comment taken as a decision gets one handled reply in its own thread, left open: from the reviewer's finding on its file with the link, the commit and the verdict, or from the answer pass with the commit; whichever posts first, the other edits or keeps it", () => {
   const writerId = 4779801284;
   const decision = { key: `line:${writerId}`, author: "owner", kind: "line", body: "src/math.mjs:432: Please add a one-line JSDoc comment." };
@@ -1209,147 +1197,12 @@ test("#752 #780: a finding in a thread a writer started gets the verdict there u
     { writers: ["kirk"] },
   ));
 
-test("review_policy safety-only: a PR whose open findings are follow-up goes on, with them on the Objective's follow-ups list; an open blocking finding Blocks naming it", async () => {
-  // Pendulum's reviewer posts as the owner's own login (local mode): its findings are told by its review's marker, and
-  // each one's class by the record its review put first (reviewPost, logic.mjs findingLine); one with none is blocking.
-  const by = (c) => ({ ...c, user: OWNER, author_association: "OWNER" });
-  const review = by({ id: 1, body: "<!-- pendulum:7:review -->\nPendulum reviewer: one comment-only pass." });
-  const diff = `diff --git a/src/b.ts b/src/b.ts\n--- a/src/b.ts\n+++ b/src/b.ts\n@@ -1,0 +1,10 @@\n${Array.from({ length: 10 }, (_, i) => `+line ${i}`).join("\n")}\n`;
-  const comments = [
-    { path: "src/b.ts", line: 9, class: "follow-up", reason: "A missing case, no safety risk.", body: "FOLLOW: the empty list is not handled." },
-    { path: "src/b.ts", line: 4, body: "BLOCK: the token is written to the log." },
-    { path: "src/b.ts", line: 7, class: "follow-up", reason: "Wording.", body: "FOLLOW-2: the message is unclear." },
-    { path: "src/z.ts", line: 3, class: "blocking", reason: "Data loss.", body: "the write drops rows." },
-  ];
-  const posted = reviewPost({ issue: 7, review: { parsed: true, acceptance: [{ entry: "1", met: false, path: "src/b.ts", line: 2, evidence: "" }], comments }, diff, policy: "safety-only" }).comments;
-  // A blocking finding moved to a line GitHub takes still names the file it was raised on; an unmet entry's is blocking and records its entry.
-  assert.deepEqual([posted[3].path, findingPath(posted[3])], ["src/b.ts", "src/z.ts"]);
-  assert.deepEqual(findingMark(posted[4]), { class: "blocking", entry: "1" });
-  const [follow, blocking] = posted.map((c, i) => by({ ...root(200 + i, c.path, c.line, c.body) }));
-  const answer = (id, text) => by({ id: id + 1000, in_reply_to_id: id, body: `${marker(7, "reply", id)}\n${text}` });
-  const thirdParty = answeredReviewers([]);
-  const ctx = { policy: "safety-only", thirdParty };
-  await asPendulum(
-    async () => {
-      const lineComments = [follow, answer(200, "Left as is: the caller never passes an empty list.")];
-      const w = pr({ reviews: [review], lineComments });
-      // A follow-up finding still open: no answer round, the finding is listed.
-      const open = await list(w);
-      const filed = { url: "https://github.test/acme/app/issues/7#issuecomment-900", count: 1, deferred: [] };
-      const d = await exitOn(null, { ...ctx, open, found: [{ id: 200, kind: "not-fixed", note: "judged not resolved" }] }, { filed });
-      assert.deepEqual([d.result.exit, d.result.rerun, d.result.followUp], ["delivered", undefined, filed]);
-      assert.deepEqual(d.names, ["follow-ups"], "no answer round read or taken, no review label");
-      assert.deepEqual(d.steps[0].findings.map((f) => f.id), [200]);
-      // Under `all` the same finding holds the PR for another answer round.
-      const all = await exitOn(null, { ...ctx, policy: "all", open, found: [{ id: 200, kind: "not-fixed", note: "judged not resolved" }] });
-      assert.deepEqual([all.result.exit, all.result.rerun, all.names], ["delivered", true, ["rounds", "record", "label"]]);
-      // A blocking finding still open after the answer round Blocks at once, naming it.
-      const left = await list(pr({ reviews: [review], lineComments: [follow, blocking, answer(201, "Fixed.")], resolved: [200] }));
-      assert.deepEqual(left.map((c) => c.id), [201]);
-      assert.equal(findingClass(left[0], { thirdParty }), "blocking");
-      const b = await exitOn(null, { ...ctx, open: left });
-      assert.deepEqual([b.result.exit, b.result.cause, b.names], ["blocked", "work", ["rounds"]]);
-      assert.match(b.result.reason, /^1 blocking reviewer finding\(s\) still open on PR #12 after its answer round \(review policy safety-only\): src\/b\.ts:4\. /);
-      // Follow-up findings that cannot be listed Block the stage.
-      const unfiled = await runSteps(findingsExitSteps(exitFor(1), { issue: 7, prNumber: 12, open, ...ctx }), { "follow-ups": refusal(403) });
-      assert.deepEqual([unfiled.result.exit, unfiled.result.cause], ["blocked", "pendulum"]);
-    },
-    { self: "owner-kim", writers: ["owner-kim"] },
-  );
-});
-
-test("#1190: two reviews of one Objective update its one follow-ups list in place: no issue per PR, no item twice, each thread replied to naming the list and resolved", () =>
+test("#1190: under safety-only every open finding, an App's included, is settled on the PR: one still open after its answer round holds the merge with a Question, and nothing is listed or filed off it", () =>
   asPendulum(async () => {
-    const follow = (id, line) => ({ id, path: "src/b.ts", line, body: `${findingLine({ class: "follow-up" })}\n**Class: follow-up.** A missing case.\n\nThe empty list is not handled.` });
-    const open = [follow(200, 9), { id: 202, path: "src/c.ts", line: 3, from: "coderabbitai[bot]", fromType: "Bot", body: "Consider a guard here." }, { id: "r1-2", path: "src/d.ts", line: 4, body: `${findingLine({ class: "follow-up" })}\nIn the review body.` }];
-    const ctx = { policy: "safety-only", thirdParty: answeredReviewers([]) };
-    // The answer pass gets none of them; the exit lists them and goes on to merge.
-    const taken = answerList(open, { placeholder: false, first: false, ...ctx });
-    assert.deepEqual([taken.answer, taken.filed.map((f) => f.id)], [[], [200, 202, "r1-2"]]);
-    const url = "https://github.com/acme/app/issues/7#issuecomment-900";
-    const d = await exitOn(null, { ...ctx, open: taken.filed }, { filed: { url, count: 3, deferred: [] } });
-    assert.deepEqual([d.result.exit, d.result.rerun, d.names], ["delivered", undefined, ["follow-ups"]]);
-    // The first review: the list posted on the Objective, no issue filed (PR #12 is a part that leaves plan items).
-    const key = (s) => s.read ?? s.write;
-    const plan = { id: 50, user: app, author_association: "NONE", created_at: "2026-12-01T00:00:00Z", body: `${marker(7, "plan")}\nThe plan.\n\n${ledgerLine({ items: [{ id: "i1", text: "a", acceptance: [] }, { id: "i2", text: "b", acceptance: [] }] })}` };
-    const threads = [200, 202].map((id) => ({ rootId: id, id: `T${id}`, resolved: false }));
-    const run = await stepsOf(followUpSteps({ issue: 7, prNumber: 12, repoFull: REPO.full, findings: taken.filed }), inOrder({ "objective-comments": [[plan]], "objective-comment": { id: 900, html_url: url }, threads: [threads], reply: null, resolve: null, comment: null }, key));
-    assert.deepEqual(run.asked.filter((s) => s.write === "issue"), [], "no issue for the round");
-    const posted = run.asked.find((s) => s.write === "objective-comment");
-    assert.equal(posted.id, null, "the list posted, none being there");
-    assert.deepEqual(followUpsIn(posted.body).map((i) => [i.id, i.pr, i.deferred ?? null]), [["200", 12, null], ["202", 12, null], ["r1-2", 12, null]]);
-    assert.deepEqual(run.asked.filter((s) => s.write === "reply").map((r) => [r.id, r.body.startsWith(marker(7, "resolved", r.id)), r.body.includes(url)]), [[200, true, true], [202, true, true]]);
-    assert.deepEqual(run.asked.filter((s) => s.write === "resolve").map((s) => s.thread), ["T200", "T202"]);
-    assert.ok(run.asked.find((s) => s.write === "comment").body.startsWith(marker(7, "resolved", "r1-2")));
-    assert.deepEqual(run.value, { url, count: 3, deferred: [] });
-    // The second review: one finding again and one new; the list is edited in place and holds each once. A pasted copy
-    // of the list by anyone else is not read.
-    const ours = { id: 900, html_url: url, user: app, author_association: "NONE", created_at: "2026-12-02T00:00:00Z", body: posted.body };
-    const pasted = { ...ours, id: 901, user: { login: "mallory", type: "User" } };
-    const later = { id: 203, path: "src/e.ts", line: 2, from: "coderabbitai[bot]", fromType: "Bot", body: "Another guard." };
-    const again = await stepsOf(followUpSteps({ issue: 7, prNumber: 13, repoFull: REPO.full, findings: [open[0], later] }), inOrder({ "objective-comments": [[plan, pasted, ours]], "objective-comment": { id: 900, html_url: url }, threads: [[{ rootId: 200, id: "T200", resolved: true }, { rootId: 203, id: "T203", resolved: false }]], reply: null, resolve: null }, key));
-    const edited = again.asked.filter((s) => s.write === "objective-comment");
-    assert.deepEqual(edited.map((s) => s.id), [900], "Pendulum's own list, edited");
-    assert.deepEqual(followUpsIn(edited[0].body).map((i) => [i.id, i.pr]), [["200", 12], ["202", 12], ["r1-2", 12], ["203", 13]]);
-    assert.deepEqual(again.asked.filter((s) => s.write === "reply").map((r) => r.id), [203]);
-    // Nothing new: the list is not written.
-    const none = await stepsOf(followUpSteps({ issue: 7, prNumber: 13, repoFull: REPO.full, findings: [later] }), inOrder({ "objective-comments": [[plan, { ...ours, body: edited[0].body }]], threads: [[{ rootId: 203, id: "T203", resolved: true }]] }, key));
-    assert.deepEqual(none.asked.map(key), ["objective-comments", "threads"]);
+    const open = [{ id: 200, path: "src/b.ts", line: 9, body: "The empty list is not handled." }, { id: 202, path: "src/c.ts", line: 3, from: "coderabbitai[bot]", body: "Consider a guard here." }];
+    const d = await exitOn(null, { open, policy: "safety-only", found: [{ id: 200, kind: "not-fixed", note: "judged not resolved" }] });
+    assert.deepEqual([d.result.exit, d.result.cause, d.names], ["question", undefined, ["rounds"]], "no answer round past the one answer pass: nothing listed, filed or resolved");
   }));
-
-test("#1190: at the close, the follow-ups no plan item settles move to one sub-issue of the Objective, of its type and P2, linked once and recorded on the list", () =>
-  asPendulum(async () => {
-    const key = (s) => s.read ?? s.write;
-    // Every plan item booked or claimed by PR #14: its merge closes the Objective. Item i2 settles follow-up 200.
-    const plan = { id: 50, user: app, author_association: "NONE", created_at: "2026-12-01T00:00:00Z", body: `${marker(7, "plan")}\nThe plan.\n\n${ledgerLine({ items: [{ id: "i1", text: "a", acceptance: [], pr: 12 }, { id: "i2", text: "b", acceptance: [], followUps: ["200"], pr: 13 }] })}` };
-    const item = (id, pr, more = {}) => ({ id, pr, url: `https://github.com/acme/app/pull/${pr}#discussion_r${id}`, place: "src/b.ts:9", by: null, text: "A case.", ...more });
-    const list = { id: 900, html_url: "https://github.com/acme/app/issues/7#issuecomment-900", user: app, author_association: "NONE", created_at: "2026-12-02T00:00:00Z", body: `${marker(7, "follow-ups")}\n${recordLine("follow-ups-list", { items: [item("200", 12), item("201", 12, { declined: { reason: "Out of scope.", pr: 13 } })] })}` };
-    const finding = { id: 300, path: "src/c.ts", line: 3, body: `${findingLine({ class: "follow-up" })}\nA missing test.` };
-    const objective = { number: 7, type: { name: "Feature" }, labels: [{ name: "P1" }], created_at: "2026-12-01T00:00:00Z" };
-    const run = await stepsOf(followUpSteps({ issue: 7, prNumber: 14, repoFull: REPO.full, findings: [finding] }), inOrder({ "objective-comments": [[plan, list]], objective, issues: [[]], issue: { number: 31, id: 3100 }, "sub-issues": [[]], "sub-issue": null, "objective-comment": { id: 900, html_url: list.html_url }, threads: [[{ rootId: 300, id: "T300", resolved: false }]], reply: null, resolve: null }, key));
-    const filed = run.asked.filter((s) => s.write === "issue");
-    assert.equal(filed.length, 1);
-    assert.deepEqual([filed[0].type, filed[0].labels, filed[0].body.includes(marker(7, "follow-up-finding", "300")), filed[0].body.includes(marker(7, "follow-up-finding", "200"))], ["Feature", [FOLLOW_UP_PRIORITY], true, false], "only what no plan item settles moves");
-    assert.deepEqual(run.asked.filter((s) => s.write === "sub-issue").map((s) => s.child), [3100], "linked under the Objective by its id");
-    const after = followUpsIn(run.asked.find((s) => s.write === "objective-comment").body);
-    assert.deepEqual(after.map((i) => [i.id, i.deferred ?? null, i.declined?.reason ?? null]), [["200", null, null], ["201", null, "Out of scope."], ["300", 31, null]]);
-    assert.deepEqual(run.value.deferred, [31]);
-    // A retry after the sub-issue was filed but its answer was lost: Pendulum's own issue naming the item is its filing,
-    // nothing is filed again, and one already under the Objective is not linked again.
-    const lost = { number: 31, id: 3100, user: app, body: filed[0].body };
-    const retry = await stepsOf(followUpSteps({ issue: 7, prNumber: 14, repoFull: REPO.full, findings: [finding] }), inOrder({ "objective-comments": [[plan, list]], objective, issues: [[lost]], "sub-issues": [[31]], "objective-comment": { id: 900 }, threads: [[{ rootId: 300, id: "T300", resolved: true }]] }, key));
-    assert.deepEqual(retry.asked.filter((s) => s.write === "issue" || s.write === "sub-issue"), []);
-    assert.deepEqual(followUpsIn(retry.asked.find((s) => s.write === "objective-comment").body).find((i) => i.id === "300").deferred, 31);
-    // A second round of the close: its new item joins the open sub-issue the list names, so the close keeps one.
-    const moved = { ...list, body: run.asked.find((s) => s.write === "objective-comment").body };
-    const next = { ...finding, id: 301 };
-    const second = await stepsOf(followUpSteps({ issue: 7, prNumber: 14, repoFull: REPO.full, findings: [next] }), inOrder({ "objective-comments": [[plan, moved]], objective, issues: [[{ ...lost, state: "open" }]], "issue-edit": null, "sub-issues": [[31]], "objective-comment": { id: 900 }, threads: [[{ rootId: 301, id: "T301", resolved: false }]], reply: null, resolve: null }, key));
-    assert.deepEqual(second.asked.filter((s) => s.write === "issue" || s.write === "sub-issue"), []);
-    const edit = second.asked.filter((s) => s.write === "issue-edit");
-    assert.deepEqual(edit.map((s) => [s.number, ["300", "301"].map((id) => s.body.includes(marker(7, "follow-up-finding", id)))]), [[31, [true, true]]]);
-    assert.equal(followUpsIn(second.asked.find((s) => s.write === "objective-comment").body).find((i) => i.id === "301").deferred, 31);
-  }));
-
-test("#1190: under safety-only a finding of Pendulum's reviewer naming an acceptance entry is blocking whatever class it was given, so the answer pass takes it", () => {
-  const diff = `diff --git a/src/b.ts b/src/b.ts\n--- a/src/b.ts\n+++ b/src/b.ts\n@@ -1,0 +1,10 @@\n${Array.from({ length: 10 }, (_, i) => `+line ${i}`).join("\n")}\n`;
-  const comments = [{ path: "src/b.ts", line: 4, entry: "2", class: "follow-up", reason: "A missing case.", body: "acceptance 2: the reminder never fires." }, { path: "src/b.ts", line: 6, class: "follow-up", reason: "Wording.", body: "The message is unclear." }];
-  const posted = reviewPost({ issue: 7, review: { parsed: true, acceptance: [{ entry: "1", met: true }, { entry: "2", met: true }], comments }, diff, entries: [{ id: "1", text: "a" }, { id: "2", text: "b" }], policy: "safety-only" }).comments;
-  assert.deepEqual(posted.map((c) => findingMark(c)), [{ class: "blocking", entry: "2" }, { class: "follow-up" }]);
-  const open = posted.map((c, i) => ({ id: 400 + i, ...c }));
-  const taken = answerList(open, { placeholder: false, first: false, policy: "safety-only", thirdParty: answeredReviewers([]) });
-  assert.deepEqual([taken.answer.map((c) => c.id), taken.filed.map((c) => c.id)], [[400], [401]]);
-});
-
-test("#1170: under safety-only a round with one blocking and two follow-up findings gives the answer pass the blocking one alone; with the policy unset it gets all three", () => {
-  const follow = (id) => ({ id, path: "src/b.ts", line: id - 190, body: `${findingLine({ class: "follow-up" })}\nA missing case.` });
-  const blocking = { id: 201, path: "src/b.ts", line: 4, body: `${findingLine({ class: "blocking" })}\nThe token is written to the log.` };
-  const open = [follow(200), blocking, follow(202)];
-  const thirdParty = answeredReviewers([]);
-  const taken = answerList(open, { placeholder: false, first: false, policy: "safety-only", thirdParty });
-  assert.deepEqual([taken.answer.map((c) => c.id), taken.filed.map((c) => c.id)], [[201], [200, 202]]);
-  const all = answerList(open, { placeholder: false, first: false, policy: "all", thirdParty });
-  assert.deepEqual([all.answer.map((c) => c.id), all.filed], [[200, 201, 202], []]);
-});
 
 test("#927: a named test's command red on a head where the full validation passed is unchecked (its arguments failed), not a failed fix", () => {
   const red = { head: "f8f8118f8f8118", run: "pnpm test test/store.test.mjs", code: 1, output: "unknown option" };

@@ -4,7 +4,7 @@
 // module is the rest of it: the cause read from the issue, the running stage's own stop (its watch on its issue, the
 // abort every harness pass of the stage listens to, its claim on the exit), and the tidy that leaves the Objective
 // stopped (its PR a draft without the review label, its state label off, its card back in Queued).
-import { exitsOf, exitsRetire, lastBlockAt, project as draw } from "./reconcile.mjs";
+import { exitsOf, exitsRetire, lastAskedAt, lastBlockAt, project as draw } from "./reconcile.mjs";
 import { collaboratorPermission, dequeuePr, findPr, findProject, getIssue, getPr, labeledAtIn, listComments, listTimeline, mergeQueueEntry, removeLabel, rest, setDraft, upsertComment } from "./github.mjs";
 import { DRAFT_LABEL, activationEvents, latestDraftEvent } from "./activation.mjs";
 import { log } from "./inputs.mjs";
@@ -133,11 +133,15 @@ export async function recoveryEpoch(events, n, label, trusted, { states = [], bl
 
 /**
  * recoveryEpoch on issue `n` of `repo`, its timeline read unless given (`events`), its actors' write access read
- * (labelTrust). With `blocked`, its last Block counts too, read from its exit records (its `comments`, read unless given).
+ * (labelTrust). With `blocked`, its last Block counts too, and with `asked` its last Question its PR asks (reconcile.mjs
+ * lastAskedAt: only a person's answer and ready mark take it on, as only a person's resume takes a Block on), both read
+ * from its exit records (its `comments`, read unless given).
  */
-export async function readRecoveryEpoch(repo, n, label, opts, { states = [], events = undefined, blocked = false, comments = undefined } = {}) {
-  const [timeline, records] = await Promise.all([events === undefined ? listTimeline(repo, n, opts) : events, blocked ? (comments ?? listComments(repo, n, opts)) : null]);
-  return recoveryEpoch(timeline, n, label, labelTrust(repo, opts), { states, blockedAt: blocked ? lastBlockAt(exitsOf(records, n).records ?? []) : null });
+export async function readRecoveryEpoch(repo, n, label, opts, { states = [], events = undefined, blocked = false, asked = false, comments = undefined } = {}) {
+  const [timeline, records] = await Promise.all([events === undefined ? listTimeline(repo, n, opts) : events, blocked || asked ? (comments ?? listComments(repo, n, opts)) : null]);
+  const exits = blocked || asked ? (exitsOf(records, n).records ?? []) : [];
+  const at = [blocked ? lastBlockAt(exits) : null, asked ? lastAskedAt(exits) : null].filter((x) => Number.isFinite(Date.parse(x))).sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1) ?? null;
+  return recoveryEpoch(timeline, n, label, labelTrust(repo, opts), { states, blockedAt: at });
 }
 
 /**

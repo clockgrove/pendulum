@@ -127,6 +127,8 @@ export async function endLease(repo, issue, who, opts, { env = process.env } = {
  *    review stage's end: the dispatcher's next pass sends it back).
  * A hold by the merge order is a wait: `{action: "wait", held}`, `held` the hold (overlap.mjs orderSteps).
  *  - "block": the Block, with its exit record (session.mjs applyExit).
+ *  - "ask": the merge pass's Question on the PR (session.mjs conversationSteps "ask"): the PR drafted, its exit record
+ *    (applyExit), and the review request to `notify`; only a maintainer's answer and ready mark take it on.
  *  - "next part": the merged part's branch deleted and its merge recorded as followed, so the next part starts.
  *  - "finish": the Objective's issue closed when its last PR's merge left it open.
  * A merge followed (a next part, a finish, the split's cap) books its claim on the plan ledger first (`decision.books`,
@@ -135,7 +137,7 @@ export async function endLease(repo, issue, who, opts, { env = process.env } = {
  * the default branch (a send-back's rebase is recorded by the stage that makes it): from the second with no merge
  * between, that line says so (updates.mjs). Neither decides anything.
  * Returns `{action, state, how, report, applied, retry}`: the action finally taken and the state it leaves; `how`, the
- * merge call's answer; `applied`, a Block's `{exit, reason}`; `retry`, GitHub failed for now and the next pass tries;
+ * merge call's answer; `applied`, a Block's or a Question's `{exit, reason}`; `retry`, GitHub failed for now and the next pass tries;
  * `sendBack`, a send-back's `{n, limit}` (which of the rebase_limit window's send-backs it is).
  * `ctx`: `prData` (the PR as GitHub returned it), `notify`, `stage`, `rebase` (`{recent, already, stuck, record,
  * since}`, session.mjs rebaseMarkers), `rebaseLimit`, `merge`, `deferSendBack`.
@@ -200,6 +202,13 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
         ? await applyExit(repo, { maxParts: facts.maxParts, ...rebaseBlock({ issue, pr: prData, why: decision.rebase, record: ctx.rebase?.stuck || ctx.rebase?.record, since: ctx.rebase?.since, notify, stage, limit: ctx.rebaseLimit }) }, opts)
         : await applyExit(repo, { maxParts: facts.maxParts, issue, pr: decision.followed ? null : prData, exit: "blocked", reason: decision.reason ?? facts.merge?.reason ?? decision.why, cause: decision.cause, followed: decision.followed ?? null, fix: decision.fix ?? null, next: decision.next ?? null, notify, stage }, opts);
       return { ...out, state: "Blocked", applied: { ...applied, cause: decision.cause } };
+    }
+    case "ask": {
+      // A Question on the PR (#1190): the PR a draft until a maintainer answers and marks it ready, so the next pass is
+      // a person's. A PR GitHub would not draft Blocks instead (applyExit).
+      const applied = await applyExit(repo, { maxParts: facts.maxParts, issue, pr: prData ?? { number: facts.pr.number }, exit: "question", reason: decision.reason ?? facts.merge?.reason ?? decision.why, notify, stage }, opts);
+      log(`  #${issue}: ${applied.exit === "question" ? "Question" : "Blocked"}: ${applied.reason}`);
+      return applied.exit === "question" ? { ...out, state: "Question", applied } : { ...out, state: "Blocked", applied: { ...applied, cause: "pendulum" } };
     }
     case "next part":
       await rest(`repos/${repo.full}/git/refs/heads/${encodeURIComponent(`pendulum/${issue}`).replace(/%2F/g, "/")}`, { ...opts, method: "DELETE" }).catch((e) => {

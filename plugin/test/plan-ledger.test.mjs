@@ -78,18 +78,6 @@ test("plan revision: a part adds items and drops open ones with a reason; a book
   assert.match(revised({ items: PLAN.items, drop: [{ id: "i2", reason: "" }] }).fault, /drops item i2 with no reason/);
 });
 
-test("#1190: a later part's plan settles each open review follow-up of an earlier part, by an item that names it or a decline with a reason; one left out cannot stand", () => {
-  const was = first();
-  // Follow-ups 200 and 201 from part 1's PR #40; 300 from this part's own PR #41, raised after its plan.
-  const open = [{ id: "200", pr: 40 }, { id: "201", pr: 40 }, { id: "300", pr: 41 }];
-  const revised = (plan) => planExit({ ledger: was, planText: text(plan), entries: ENTRIES, claim: ["i2", "f1"], exit: "delivered", parts: 1, at: "2026-12-05T00:00:00Z", pr: 41, followUps: open });
-  const settled = revised({ items: [...PLAN.items, { id: "f1", text: "handle the empty list", acceptance: [], followUps: ["200"] }], declines: [{ id: "201", reason: "The caller never passes one." }] });
-  assert.deepEqual([settled.fault, settled.declines], ["", [{ id: "201", reason: "The caller never passes one." }]]);
-  assert.deepEqual(settled.ledger.items.find((i) => i.id === "f1").followUps, ["200"], "the ledger names the item that settles it");
-  const left = revised({ items: [...PLAN.items, { id: "f1", text: "handle the empty list", acceptance: [], followUps: ["200"] }] });
-  assert.deepEqual([left.kind, left.fault.includes("201"), left.fault.includes("300")], ["plan", true, false]);
-});
-
 test("the plan comment shows the ledger below the plan: its text stays the plan, and the reviewer is told the claim and the deferred entries", () => {
   setSelf("pendulum[bot]");
   const ledger = first();

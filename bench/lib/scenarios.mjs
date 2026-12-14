@@ -14,8 +14,7 @@ import { findFile, ghApi, ghGraphql } from "./gh.mjs";
 import { awaitUsage } from "./collect.mjs";
 import { parseUsageText, stageOf } from "../../plugin/scripts/lib/cost-join.mjs";
 import { finishMarker, readSummary } from "../../plugin/scripts/lib/finish-card.mjs";
-import { HOLD_LABEL, findingClass, issueRepo, ledgerOfComment, marker } from "../../plugin/scripts/lib/logic.mjs";
-import { followUpsIn } from "../../plugin/scripts/lib/follow-ups.mjs";
+import { HOLD_LABEL, issueRepo, ledgerOfComment, marker } from "../../plugin/scripts/lib/logic.mjs";
 import { passKind } from "../../plugin/scripts/lib/usage.mjs";
 import { ledgerIn } from "../../plugin/scripts/lib/ledger.mjs";
 import { parseYaml, workflowEvents } from "../../plugin/scripts/lib/yaml.mjs";
@@ -1196,17 +1195,16 @@ export const SCENARIOS = [
     shared: true,
     // Never selected for a release check (selectScenarios); it runs by hand with --scenario. Why (Kirk, 2026-12-04): no
     // Objective text can force a reviewer finding, so a run may not exercise it, and the decision it proves is pure
-    // steps, tested with plain values: plugin/test/finding-check.test.mjs "#1170" and "#1190" (review.mjs answerList,
-    // session.mjs findingsExitSteps, finding-check.mjs followUpSteps), plugin/test/plan-ledger.test.mjs "#1190" (ledger.mjs
-    // planExit) and plugin/test/merge-conflict.test.mjs "#331: conversationSteps under the safety-only review policy".
+    // steps, tested with plain values: plugin/test/finding-check.test.mjs "#1190" (session.mjs findingsExitSteps) and
+    // plugin/test/merge-conflict.test.mjs "#331 #1190" (session.mjs conversationSteps).
     selectable: false,
-    proves: "under the safety-only review policy the answer pass takes only blocking findings; a follow-up finding never holds the merge: it is kept on the Objective's follow-ups list, its thread resolved, and the PR merges with no Block; at the close (this one-PR Objective's merge) what is open on the list moves to a sub-issue linked under the Objective that names it; only a blocking (safety) finding Blocks",
-    unreliable: "Pendulum's reviewer is a model, so no Objective text can force a finding. This Objective leaves its error case untested on the issue's own say, which reviewers flag as a follow-up the answer round cannot settle by a change; a run whose reviewer raised no finding, or whose findings the answer round settled, is NOT EXERCISED.",
+    proves: "under the safety-only review policy every finding raised is settled on its PR before the merge, as under the default: at the merge each one's thread is resolved (fixed, or declined with a reason the re-check accepted) and the Objective has no sub-issue; a finding still unsettled after the answer round holds the merge with a Question, its thread open and the PR a draft",
+    unreliable: "Pendulum's reviewer is a model, so no Objective text can force a finding. This Objective leaves its error case untested on the issue's own say, which a reviewer may flag; a run whose reviewer raised no finding is NOT EXERCISED.",
     cost: "one small Objective (a work stage, a review stage with one answer round and the finding check)",
     changes: "commits PENDULUM_REVIEW_POLICY: safety-only into the env block of scratch's .github/workflows/pendulum.yml on main through a PR of the operator's and the queue (review_policy is workflow-only: a repository variable does nothing); a restore PR puts back the exact previous file on every exit. Run alone: the policy reaches every Objective on scratch meanwhile",
-    covers: ["plugin/scripts/review.mjs", "plugin/scripts/lib/finding-check.mjs", "plugin/scripts/lib/follow-ups.mjs", "plugin/scripts/lib/session.mjs", "plugin/scripts/lib/handoff.mjs", "plugin/scripts/lib/third-party-review.mjs", "plugin/scripts/lib/logic.mjs", "plugin/scripts/lib/inputs.mjs", "plugin/agents/"],
+    covers: ["plugin/scripts/review.mjs", "plugin/scripts/lib/finding-check.mjs", "plugin/scripts/lib/session.mjs", "plugin/scripts/lib/handoff.mjs", "plugin/scripts/lib/third-party-review.mjs", "plugin/scripts/lib/logic.mjs", "plugin/scripts/lib/inputs.mjs", "plugin/agents/"],
     bases: ["digitSpread"],
-    steps: ["unless scratch's pendulum.yml already sets safety-only: commit PENDULUM_REVIEW_POLICY: safety-only into its env block on main (a direct PR through the queue), its restore registered first; fail as cannot run if that cannot be made", "file the Objective; wait for it to end", "merged: assert each follow-up finding is on the Objective's follow-ups list with its thread resolved, and moved at the close to a sub-issue of the Objective that names it", "Blocked: assert a blocking (safety) finding's thread is open and every follow-up finding was listed or resolved, so none of them held it", "restore pendulum.yml; sweep"],
+    steps: ["unless scratch's pendulum.yml already sets safety-only: commit PENDULUM_REVIEW_POLICY: safety-only into its env block on main (a direct PR through the queue), its restore registered first; fail as cannot run if that cannot be made", "file the Objective; wait for it to end", "merged: assert every finding's thread is resolved and the Objective has no sub-issue", "a Question: assert a finding's thread is still open and the PR is a draft", "restore pendulum.yml; sweep"],
     objectives: ([fn]) => [{
       fn,
       title: `Add ${fn}(n) in its own module`,
@@ -1241,39 +1239,23 @@ export const SCENARIOS = [
       if (!pr) return c.fail(`#${n} ended ${end} with no PR`);
       const p = await c.pull(pr.number);
       const roots = (await ghApi(`repos/${c.repo}/pulls/${pr.number}/comments?per_page=100`, { paginate: true })).filter((x) => !x.in_reply_to_id && x.user?.type === "Bot");
-      // Each finding's class from its review-finding record (logic.mjs findingClass), and whether its thread is resolved.
+      // Each finding, and whether its thread is resolved.
       const findings = [];
-      for (const r of roots) findings.push({ id: r.id, cls: findingClass({ body: r.body }), resolved: !!(await c.thread(pr.number, r.id))?.isResolved });
-      // The Objective's follow-ups list: each follow-up finding, and the sub-issue the close moved it to. The sweep closes those.
-      const items = followUpsOf(await c.issueComments(n), n);
-      const listed = new Set(items.map((i) => i.id));
-      // Each item moved at the close is an entry of a sub-issue of the Objective.
-      const moved = [...new Set(items.map((i) => i.deferred).filter(Boolean))];
-      const under = moved.length ? new Set((await ghApi(`repos/${c.repo}/issues/${n}/sub_issues?per_page=100`, { paginate: true })).map((i) => i.number)) : new Set();
-      for (const i of items.filter((x) => x.deferred)) {
-        if (!under.has(i.deferred)) return c.fail(`follow-up ${i.id} moved to #${i.deferred}, which is no sub-issue of #${n}`);
-        const body = (await ghApi(`repos/${c.repo}/issues/${i.deferred}`))?.body ?? "";
-        if (!body.includes(marker(n, "follow-up-finding", i.id))) return c.fail(`follow-up ${i.id} is recorded as moved to #${i.deferred}, which does not list it`);
-      }
-      const blocking = findings.filter((x) => x.cls === "blocking");
-      const follow = findings.filter((x) => x.cls === "follow-up");
-      // A follow-up finding that holds: open, and never listed.
-      const holding = follow.filter((x) => !x.resolved && !listed.has(String(x.id)));
-      Object.assign(c.evidence, { findings: findings.length, blocking: blocking.length, followUp: follow.length, listed: listed.size });
-      if (end === "blocked") {
-        if (!blocking.some((x) => !x.resolved)) return c.fail(`#${n} Blocked under safety-only with no open blocking finding (${findings.length} finding(s), ${blocking.length} blocking)`);
-        if (holding.length) return c.fail(`#${n} Blocked with follow-up finding(s) ${holding.map((x) => x.id).join(", ")} still open and unlisted: a follow-up finding held the merge`);
-        return c.pass(`an open blocking finding Blocked #${n}; its ${follow.length} follow-up finding(s) were listed or resolved, none holding`);
+      for (const r of roots) findings.push({ id: r.id, resolved: !!(await c.thread(pr.number, r.id))?.isResolved });
+      const open = findings.filter((x) => !x.resolved).map((x) => x.id);
+      // No finding leaves the PR: nothing is filed under the Objective.
+      const subs = (await ghApi(`repos/${c.repo}/issues/${n}/sub_issues?per_page=100`, { paginate: true })).map((i) => i.number);
+      Object.assign(c.evidence, { findings: findings.length, open: open.length, subIssues: subs });
+      if (subs.length) return c.fail(`#${n} has sub-issue(s) ${subs.map((x) => `#${x}`).join(", ")}: a finding left its PR`);
+      if (end === "question") {
+        if (!open.length) return c.fail(`#${n} ended with a Question and no finding open on PR #${pr.number}`);
+        if (!p.draft) return c.fail(`#${n}'s Question left PR #${pr.number} out of draft`);
+        return c.pass(`finding(s) ${open.join(", ")} still unsettled after the answer round held PR #${pr.number} with a Question, its thread open`);
       }
       if (end !== "closed" || !p.merged) return c.fail(`the Objective ended ${end}${p.merged ? "" : `, PR #${pr.number} not merged`}`);
-      if (await c.blockMarks(n)) return c.fail(`a Blocked notice was written on #${n}`);
       if (!findings.length) return c.notExercised("the reviewer raised no line finding");
-      if (!listed.size) return c.notExercised(`none of the ${findings.length} finding(s) was a follow-up to list`);
-      const unresolved = [...listed].filter((id) => findings.some((x) => String(x.id) === id && !x.resolved));
-      if (unresolved.length) return c.fail(`listed follow-up finding(s) ${unresolved.join(", ")} left with their threads open`);
-      const open = items.filter((i) => !i.deferred && !i.declined).map((i) => i.id);
-      if (open.length) return c.fail(`#${n} closed with follow-up(s) ${open.join(", ")} still open on its list`);
-      return c.pass(`${listed.size} follow-up finding(s) of #${n} listed with their threads resolved and moved at its close to sub-issue ${moved.map((x) => `#${x}`).join(", ")}; merged with no Block`);
+      if (open.length) return c.fail(`PR #${pr.number} merged with finding(s) ${open.join(", ")} unsettled, their threads open`);
+      return c.pass(`${findings.length} finding(s) of #${n} settled on PR #${pr.number}, every thread resolved, before it merged; nothing filed off it`);
     },
   },
   {
@@ -2516,9 +2498,8 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
 
   /**
    * Leaves scratch as it was found: an aborted run first cancels the runs on its own branches started since it began; then each PR
-   * and issue this run opened (c.opened: its filed Objectives, its own PRs, the pendulum/<issue> PRs it found, and the
-   * sub-issues Pendulum moved its Objectives' follow-ups to, read from each one's follow-ups list) that is still open is
-   * closed, and the scenario's branches go. Nothing else is touched. Returns what it closed.
+   * and issue this run opened (c.opened: its filed Objectives, its own PRs, the pendulum/<issue> PRs it found) that is
+   * still open is closed, and the scenario's branches go. Nothing else is touched. Returns what it closed.
    */
   c.sweep = async (aborted) => {
     const closed = [];
@@ -2532,8 +2513,6 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
           for (const r of runs) await c.api(`repos/${repo}/actions/runs/${r.id}/cancel`, { method: "POST", cleanup: true }).catch(() => {});
         }
     }
-    // The sub-issues the close of this run's Objectives moved their follow-ups to are this run's too (followUpsOf).
-    for (const n of [...c.opened.issues]) for (const i of followUpsOf(await c.issueComments(n).catch(() => []), n)) if (i.deferred) c.opened.issues.add(i.deferred);
     for (const n of c.opened.prs) {
       const p = await c.pull(n).catch(() => null);
       if (p?.state !== "open") continue;
@@ -2573,17 +2552,6 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
     return { issues: o.issues.length, prs: o.prs.length };
   };
   return c;
-}
-
-/**
- * The items of Objective `n`'s review follow-ups list (#1190, the safety-only review policy), each with the sub-issue the
- * close moved it to (`deferred`), if any: Pendulum's follow-ups comment among the Objective's `comments` (a Bot's comment
- * that starts with its `follow-ups` marker; finding-check.mjs followUpSteps writes it, follow-ups.mjs followUpsIn reads
- * it). Empty when there is none.
- */
-export function followUpsOf(comments, n) {
-  const record = (comments ?? []).find((x) => x.user?.type === "Bot" && String(x.body ?? "").startsWith(marker(n, "follow-ups")));
-  return followUpsIn(record?.body);
 }
 
 /**

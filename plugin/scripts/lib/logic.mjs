@@ -1747,7 +1747,7 @@ export function harnessActivity(now = () => Date.now()) {
 }
 
 /** The Codex items that are a tool call (harnessActivity): its others are the agent's own words, reasoning and errors. */
-const CODEX_TOOL_ITEMS = new Set(["command_execution", "file_change", "mcp_tool_call", "web_search"]);
+const CODEX_TOOL_ITEMS = new Set(["command_execution", "file_change", "mcp_tool_call", "collab_tool_call", "web_search"]);
 
 /** What a waiting pass waits on (harnessActivity `waitingOn`): each piece of background work, its words and minutes. */
 export function waitingText(snap) {
@@ -2018,7 +2018,7 @@ const shownPath = (p) => String(p ?? "").replace(/[`\r\n]/g, "'");
 const findingAt = (path, line) => (path ? `\`${shownPath(path)}\`${Number.isInteger(line) ? ` line ${line}` : ""}` : "the PR as a whole (no file named)");
 /**
  * The record line Pendulum's reviewer's finding starts with (`<!-- pendulum:review-finding {...} -->`), what Pendulum
- * decides on later: `class` under the safety-only policy (handoff.mjs reviewPost; findingClass),
+ * decides on later:
  * `entry`, the acceptance entry a first-pass finding is about (the next review's open findings), `decision`, the
  * trusted writer decision it carries out (findingDecision), and, on a finding fitComments moved to a line GitHub takes, the `path` and `line` it was raised on (`path` null for
  * the PR as a whole; findingPath). The reviewer's own text is sanitised (`<!--` escaped), so only Pendulum writes it.
@@ -2140,7 +2140,7 @@ const markerJson = (v) => JSON.stringify(v).replace(/</g, "\\u003c").replace(/>/
 /**
  * A review's body with the comments that cannot be line comments set out under it, each under its file and line and
  * after a marker (bodyFindings reads them back, so the answer pass gets them and they count until answered). A `<!--`
- * in a comment is escaped so no text in the body reads as a marker; the finding's record (findingLine: its class, ask,
+ * in a comment is escaped so no text in the body reads as a marker; the finding's record (findingLine: its
  * entry and decision) is written again by Pendulum as its first line, so the next review reads it. Past `max`, a finding keeps its marker and place
  * but not its text; past `hard`, the rest are one marker that says how many were cut, itself a finding to answer.
  * Pendulum's placeholder goes in as plain text: it is no finding.
@@ -2154,7 +2154,7 @@ export function reviewBody(body, comments, max = REVIEW_BODY_MAX, hard = max + 5
   for (let i = 0; i < aside.length; i += 1) {
     const c = aside[i];
     const at = c?.at || { path: c?.path, line: Number.isInteger(c?.line) ? c.line : null };
-    // The finding's own record (findingLine: its class, ask, entry and decision) stays the first line of its text as
+    // The finding's own record (findingLine: its entry and decision) stays the first line of its text as
     // bodyFindings reads it, written again by Pendulum; the marker before it names its file and line, so the record's
     // own place (where fitComments moved it from) is left out.
     const { mark, text } = splitFinding(c?.at?.body ?? c?.body);
@@ -3226,38 +3226,12 @@ export const answerPassThread = (t) => !!t && !t.resolved && !t.answered && !t.j
 export const JOB_TOKEN_LOGIN = "github-actions[bot]";
 
 /**
- * The review policy under which only `blocking` findings hold a merge (inputs.mjs reviewPolicySetting, `safety-only`):
- * one answer round, for the `blocking` findings alone (review.mjs answerList); the `follow-up` ones are kept on the
- * Objective's follow-ups list and their threads resolved with a reply naming it (session.mjs openFindingsExit,
- * finding-check.mjs fileFollowUps), so a follow-up never costs a work or review round of its own: a later part's plan
- * settles it, and at the close it moves to a sub-issue (#1190).
+ * The review policy under which Pendulum's reviewer raises only findings about security, data safety or state safety,
+ * and acceptance gaps (inputs.mjs reviewPolicySetting, `safety-only`; review.mjs SAFETY_BRIEF), with one answer round
+ * (session.mjs answerRounds). It limits what is raised, never what may go unsettled: every finding raised, by any
+ * reviewer, is settled on its PR before the merge, as under the default policy (#1190).
  */
 export const SAFETY_ONLY = "safety-only";
-/** A finding's classes under SAFETY_ONLY: security, data safety or state safety, and everything else. */
-export const FINDING_CLASSES = Object.freeze(["blocking", "follow-up"]);
-/**
- * The class line Pendulum writes into each of its reviewer's findings under SAFETY_ONLY (handoff.mjs reviewPost), before
- * the finding's text: `**Class: blocking.** <reason>` or `**Class: follow-up.** <reason>`. It is for people: the class
- * Pendulum decides on is the finding's record (findingLine), written before it.
- */
-export const classLine = (cls, reason = "") => `**Class: ${cls}.**${reason ? ` ${reason}` : ""}`;
-
-/**
- * An open finding's class under SAFETY_ONLY (`c`, as session.mjs unaddressedReviewComments lists it, which tells
- * Pendulum's reviewer's findings from anyone else's by the marker on Pendulum's own reviews, never by login). Code
- * scanning's alert, and a person's line comment (a writer's, `writer`; or another person's, `from` an author whose
- * `fromType`, GitHub's user type, is not Bot), are `blocking`. A third-party reviewer's (`from` one of the named
- * reviewers, `thirdParty`, or another App's: `fromType` Bot) is `follow-up`. Pendulum's own reviewer's is the `class` of
- * its record (findingLine, its body's first line), and `blocking` when it has none (handoff.mjs reviewPost records
- * `blocking` for one naming an acceptance entry, #1190).
- */
-export function findingClass(c, { thirdParty = [] } = {}) {
-  const from = loginKey(c?.from);
-  if (from === CODE_SCANNING || c?.writer) return "blocking";
-  if (from) return thirdParty.map(loginKey).includes(from) || c?.fromType === "Bot" ? "follow-up" : "blocking";
-  const cls = findingMark(c)?.class;
-  return FINDING_CLASSES.includes(cls) ? cls : "blocking";
-}
 
 /**
  * Whether the answer pass may take a review thread `item` (its root comment) opened, from a reviewer nobody named, when

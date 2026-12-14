@@ -92,7 +92,7 @@ test("review diff: a comment GitHub cannot place (no patch, or a line outside th
 
 test("#962: a moved finding's file is its record's, whatever its note says; one on the PR as a whole names none", () => {
   const files = [{ filename: "src/a.ts", status: "modified", changes: 1, patch: "@@ -1,1 +1,1 @@\n-x\n+y" }];
-  const [moved, whole] = fitToFiles([{ path: "src/z.ts", line: 3, body: `${findingLine({ class: "blocking" })}\nthe write drops rows` }, { path: null, line: null, body: "no file" }], files).inline;
+  const [moved, whole] = fitToFiles([{ path: "src/z.ts", line: 3, body: `${findingLine({ entry: "1" })}\nthe write drops rows` }, { path: null, line: null, body: "no file" }], files).inline;
   const reworded = (c) => ({ ...c, body: c.body.replace("**Finding on", "**Raised on") });
   assert.deepEqual([moved.path, findingPath(reworded(moved)), whole.path, findingPath(reworded(whole))], ["src/a.ts", "src/z.ts", "src/a.ts", null]);
 });
