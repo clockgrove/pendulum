@@ -8,6 +8,8 @@
 //                          [--ci-checks "Quality,Tests"] [--merge-queue false] [--harness claude] [--out .github/workflows/pendulum.yml]
 //                          [--action clockgrove/pendulum@vX.Y.Z]   (default: the latest Pendulum release)   the `uses:` the workflow calls (a path inside the repo works: owner/repo/dir@ref)
 //                          [--sandbox vercel [--ci-workflow NAME]]   stages run in a cloud sandbox, started by launch jobs (docs/ADAPTERS.md)
+//                          [--route local]   every Objective runs on a local serve (PENDULUM_ROUTE): the workflow keeps workflow_dispatch
+//                                                                    alone of its triggers and the Action takes no Objective; `--route=` clears it
 //                          [--runs-on RUNNER] [--ci-workflow NAME]   the work and review jobs' runner (Linux); default: the Linux runner
 //                                                                    of the CI workflow's (NAME, else the one on pull_request) job that runs
 //                                                                    setup or validation, else a required check's, else ubuntu-latest.
@@ -56,7 +58,7 @@ import { probeRows } from "./lib/probe.mjs";
 import { exec, whichSync } from "./lib/proc.mjs";
 import { COLUMNS, createProject, ensureLabel, ensureRuleset, findProjectSteps, getRepo, graphql, listRulesets, projectRead, projectTitle, repoOf, requiredChecks, rest } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
-import { DEFAULTS, PENDULUM_VERSION, SECRET_INPUTS, VARIABLE_SETTINGS, mask, parseArgs, resolveInputs, validationRun } from "./lib/inputs.mjs";
+import { DEFAULTS, PENDULUM_VERSION, localRoute, SECRET_INPUTS, VARIABLE_SETTINGS, mask, parseArgs, resolveInputs, validationRun } from "./lib/inputs.mjs";
 import { ADAPTERS } from "./lib/adapters/sandbox.mjs";
 import { parseMaintainer, protectedPaths, unprotectedFiles } from "./lib/logic.mjs";
 import { ciRunner, ciWorkflowTriggers, neededSecrets, pinRow, secretReferences, runnerLabels, setupRuns, unreadableRunners } from "./doctor.mjs";
@@ -85,23 +87,24 @@ export const maintainerIds = (entries) => [...new Set((entries || []).map((e) =>
 /**
  * Render workflow-template.yml: `{{key}}` from inputs, with the script default when empty. A section between the comment
  * lines `# {{#key}}` and `# {{/key}}` is kept only when `key` has a value, one between `# {{^key}}` and `# {{/key}}` only
- * when it has none; the comment lines themselves go. So the file holds one route (runner jobs, or launch jobs), never both.
+ * when it has none; the comment lines themselves go. Sections nest: a line is kept only when every section around it is.
+ * So the file holds one route (runner jobs, launch jobs, or the local route's triggers), never two.
  */
 export function renderWorkflow(template, values) {
   const out = [];
-  let keep = true;
+  const open = [];
   for (const line of template.split("\n")) {
-    const open = /^\s*# \{\{([#^])([a-zA-Z0-9_]+)\}\}\s*$/.exec(line);
-    if (open) {
-      const has = values[open[2]] !== undefined && values[open[2]] !== null && values[open[2]] !== "";
-      keep = open[1] === "#" ? has : !has;
+    const section = /^\s*# \{\{([#^])([a-zA-Z0-9_]+)\}\}\s*$/.exec(line);
+    if (section) {
+      const has = values[section[2]] !== undefined && values[section[2]] !== null && values[section[2]] !== "";
+      open.push(section[1] === "#" ? has : !has);
       continue;
     }
     if (/^\s*# \{\{\/[a-zA-Z0-9_]+\}\}\s*$/.test(line)) {
-      keep = true;
+      open.pop();
       continue;
     }
-    if (keep) out.push(line);
+    if (open.every(Boolean)) out.push(line);
   }
   return out.join("\n").replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_, key) => {
     let v = values[key];
@@ -355,8 +358,8 @@ export function templateEnvInputs(template) {
   return map;
 }
 
-/** Every env key the template writes on either route (runner jobs or launch jobs), a board's id included. */
-const templateEnvKeys = (template) => new Set(Object.keys(parseYaml(renderWorkflow(template, { sandbox: "vercel", project: "PVT_x", action: "clockgrove/pendulum@v0.0.0" })).env || {}));
+/** Every env key the template writes on any route (runner jobs, launch jobs, the local route), a board's id included. */
+const templateEnvKeys = (template) => new Set(Object.keys(parseYaml(renderWorkflow(template, { sandbox: "vercel", route: "local", project: "PVT_x", action: "clockgrove/pendulum@v0.0.0" })).env || {}));
 
 /** The numeric ids in a launch gate's `fromJSON('[...]')` lists (the maintainer ids; the association list holds none). */
 export function gateIds(expr) {
@@ -669,6 +672,7 @@ export function accountsNote({ inputs, before, acc, oldText = "", newText = "" }
  */
 export function workflowText({ template, inputs, args, explicit = args, before = null, latest, notify, runsOn = null, ciWorkflow, defaultBranch = "", protectedPaths: protectedList = inputs.protectedAdditions, actionPin: pin = null }) {
   const sandbox = String(args.sandbox || "").trim().toLowerCase();
+  const route = workflowRoute(args);
   // The accounts the file declares (PENDULUM_ACCOUNTS, only the file sets it), as an accounts option changes them: the
   // jobs name their secrets.
   const acc = accountSettings({ before, explicit, harness: inputs.harness });
@@ -707,6 +711,7 @@ export function workflowText({ template, inputs, args, explicit = args, before =
     project: String(args.project || "").trim(),
     // `@SHA # TAG` when the Action is pinned to a commit (actionUses); a YAML comment, so written as it is.
     action: { raw: actionUses({ action: workflowAction({ explicit, before, latest }), explicit, before, pin }) },
+    route,
     sandbox,
     sandbox_vcpus: String(args.sandbox_vcpus || "").trim() || "2",
     // workflow_run's list: the CI workflow first (workflowSettings reads it as the first entry), then every other
@@ -726,6 +731,19 @@ export function workflowText({ template, inputs, args, explicit = args, before =
     rendered_accounts: routeAccountsText(acc.accounts),
   };
   return withFileEnv(accountCredentials(renderWorkflow(template, values), declared), { template, before, explicit, set: acc.set });
+}
+
+/**
+ * The route the workflow states (#1227), from --route or the existing file's PENDULUM_ROUTE (keptArgs): `local`, where
+ * every Objective runs on a local serve and the file keeps workflow_dispatch alone of its triggers, or "" (the Action
+ * takes the Objectives without pendulum:local). Throws on any other value, and on the local route beside a cloud
+ * sandbox, whose launch jobs are the Action's.
+ */
+export function workflowRoute(args) {
+  const route = String(args.route || "").trim().toLowerCase();
+  if (route && !localRoute(route)) throw new Error(`--route ${route}: \`local\`, or \`--route=\` for the Action's route`);
+  if (route && String(args.sandbox || "").trim()) throw new Error(`--route local: the workflow sets a cloud sandbox (PENDULUM_SANDBOX ${String(args.sandbox).trim()}), whose stages the Action launches; clear it with --sandbox= first`);
+  return route;
 }
 
 /**
@@ -955,7 +973,8 @@ async function applyWorkflow({ inputs, args, explicit, before, template, checkou
       ? `; WARNING: no repository file found in the setup command to protect; with a sandbox setup runs as root into every stage's image, so add the files it runs to --protected-paths`
       : "";
   const report = settingsReport(before, workflowSettings(text), explicit).map((l) => `\n  ${l}`).join("");
-  return `wrote ${out}${runner ? `; ${runner.note}` : ""}${added}; commit it on the default branch to start the cron (through a pull request once the ruleset is on: direct pushes to a protected branch are refused)${accounts ? `\n  ${accounts}` : ""}${report}`;
+  const start = localRoute(args.route) ? "where serve reads it: on the local route no event starts it, so nothing runs while no serve does" : "to start the cron";
+  return `wrote ${out}${runner ? `; ${runner.note}` : ""}${added}; commit it on the default branch ${start} (through a pull request once the ruleset is on: direct pushes to a protected branch are refused)${accounts ? `\n  ${accounts}` : ""}${report}`;
 }
 
 /**
@@ -1294,6 +1313,8 @@ async function main() {
     }
   }
   const args = { ...keptArgs(before, explicit, template), ...explicit };
+  // A route the workflow cannot take is refused before any step applies.
+  if (steps.includes("workflow")) workflowRoute(args);
   const inputs = resolveInputs({ args });
   // No --repo (nor GITHUB_REPOSITORY): the clone's origin, as `pendulum serve` finds it.
   const repo = repoOf(inputs.repo || cloneRepo(checkout));
@@ -1341,7 +1362,7 @@ async function main() {
     project: `create the Pendulum Project (v2) with Status ${COLUMNS.join(", ")} and link it, or add missing columns (none on a repository a user owns: no GitHub App can move its cards)`,
     protection: `create or update the "pendulum" ruleset on the default branch (a merge queue where GitHub offers one, required checks ${checksText}, no deletion or force push) and set squash commits to take the PR's title and body; runs as your gh login (needs admin), not the App`,
     "default-token": null,
-    workflow: `write ${args.out || ".github/workflows/pendulum.yml"} from workflow-template.yml${args.preset ? ` with the ${args.preset} preset (${Object.entries(PRESETS[args.preset]).map(([k, v]) => `${k} ${v}`).join(", ")}; a flag beside it wins)${presetNote}` : ""}${args.sandbox ? ` with launch jobs for the ${args.sandbox} sandbox (secrets VERCEL_TOKEN, VERCEL_TEAM_ID, VERCEL_PROJECT_ID)` : ""}${before ? `, keeping the settings the existing file states unless a flag gives one` : ""}${accountsLine ? `; ${accountsLine}` : ""}`,
+    workflow: `write ${args.out || ".github/workflows/pendulum.yml"} from workflow-template.yml${args.preset ? ` with the ${args.preset} preset (${Object.entries(PRESETS[args.preset]).map(([k, v]) => `${k} ${v}`).join(", ")}; a flag beside it wins)${presetNote}` : ""}${args.sandbox ? ` with launch jobs for the ${args.sandbox} sandbox (secrets VERCEL_TOKEN, VERCEL_TEAM_ID, VERCEL_PROJECT_ID)` : ""}${localRoute(args.route) ? " on the local route (PENDULUM_ROUTE local: workflow_dispatch alone of its triggers; every Objective runs on a local serve)" : ""}${before ? `, keeping the settings the existing file states unless a flag gives one` : ""}${accountsLine ? `; ${accountsLine}` : ""}`,
   };
   if (!yes) {
     // The default token's line reads which workflows the change reaches, as the user's own gh login (it needs admin).

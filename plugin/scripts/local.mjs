@@ -9,8 +9,9 @@
 //   node scripts/local.mjs doctor [--json] [--probe] [--verbose] | token set | --version   (readiness check, saving the local token, the release)
 // Without --repo, the repository is the clone's origin remote (lib/local.mjs cloneRepo).
 // Routing: an Objective labelled pendulum:local is the local loop's and the Actions path leaves it alone;
-// serve takes only those unless --all (PENDULUM_LOCAL_ALL=1). Where no Action runs (GitHub lists no active pendulum.yml
-// workflow), serve labels each Objective it picks pendulum:local first. A lease comment with a heartbeat marks one in flight.
+// serve takes only those unless --all (PENDULUM_LOCAL_ALL=1). Where no Action runs (the workflow's PENDULUM_ROUTE is
+// local, or GitHub lists no active pendulum.yml workflow), serve labels each Objective it picks pendulum:local first.
+// A lease comment with a heartbeat marks one in flight.
 // Needs git, gh, the harness CLI (claude or codex logged in; copilot with a Copilot Requests token in
 // COPILOT_GITHUB_TOKEN or ~/.config/pendulum/copilot-token, plus slirp4netns and iptables on Linux), srt 0.0.83
 // or newer (npm i -g @anthropic-ai/sandbox-runtime@latest), ripgrep and, on Linux and WSL2, bubblewrap and socat; and a
@@ -52,7 +53,7 @@ import { filePlanSteps, planLabels, planProblems, releasePlanSteps } from "./lib
 import { PRIORITIES, issueTypesOf, metaOf, metaProblems } from "./lib/issue-meta.mjs";
 import { act } from "./lib/act.mjs";
 import { LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, mergedPartsOf, holds as holdsLease, leaseOf, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
-import { MODEL_DEFAULTS, PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, heldSecrets, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers } from "./lib/inputs.mjs";
+import { MODEL_DEFAULTS, PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, localRoute, heldSecrets, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers } from "./lib/inputs.mjs";
 import { clockText, logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
 import { localSecretValues, openWorkerSecrets, packShellSecrets, parseSecretValues, parseWorkerSecrets, takeShellSecrets } from "./lib/worker-secrets.mjs";
 import { RELAY_SOCKET_DIR_ENV, closeWorkerRelay, dropSocketDir, handSocketDir, localRelayDir, relaySocketDir, openWorkerRelay, readSocketDirRecord } from "./lib/worker-relay.mjs";
@@ -870,11 +871,12 @@ export const heldHere = ({ starts, pending, running }) => ({ ...starts, ...Objec
  * validation runs, how a session resumes and its cache, whether hand-offs wait for siblings, how many rebases a PR
  * gets, how long a usage limit with no reset passes its account over, the zone visible times are written in, and the
  * hosts every stage's sandboxes allow (PENDULUM_LOCAL_DOMAINS, #846: read through domains() and baseEnv() as each stage
- * is set up, with this shell's own list still added to it), and the Git LFS media a branch may add (#993). One this shell sets (inputs.mjs machineSettings) keeps the
- * shell's value whatever the repository says. What a stage may receive (secrets, PENDULUM_LOCAL_ENV), spend, protect or
+ * is set up, with this shell's own list still added to it), the Git LFS media a branch may add (#993), and whether it takes
+ * the Objectives without pendulum:local (PENDULUM_ROUTE, actionState). One this shell sets (inputs.mjs machineSettings)
+ * keeps the shell's value whatever the repository says. What a stage may receive (secrets, PENDULUM_LOCAL_ENV), spend, protect or
  * be set up with, and the harness, are taken only when serve starts.
  */
-export const HOT_SETTINGS = ["PENDULUM_MAX_CONCURRENT", "PENDULUM_LOCAL_MAX_CONCURRENT", "PENDULUM_MODEL", "PENDULUM_SUBAGENT_MODEL", "PENDULUM_REVIEWER_MODEL", "PENDULUM_EFFORT", "PENDULUM_REVIEWER_EFFORT", "PENDULUM_VALIDATION", "PENDULUM_LOCAL_VALIDATION", "PENDULUM_RESUME_POLICY", "PENDULUM_PROMPT_CACHE_TTL", "PENDULUM_REBASE_LIMIT", "PENDULUM_GUESS_HOURS", "PENDULUM_TIME_ZONE", "PENDULUM_LOCAL_DOMAINS", "PENDULUM_LOCAL_MEDIA_MAX_MB"];
+export const HOT_SETTINGS = ["PENDULUM_MAX_CONCURRENT", "PENDULUM_LOCAL_MAX_CONCURRENT", "PENDULUM_MODEL", "PENDULUM_SUBAGENT_MODEL", "PENDULUM_REVIEWER_MODEL", "PENDULUM_EFFORT", "PENDULUM_REVIEWER_EFFORT", "PENDULUM_VALIDATION", "PENDULUM_LOCAL_VALIDATION", "PENDULUM_RESUME_POLICY", "PENDULUM_PROMPT_CACHE_TTL", "PENDULUM_REBASE_LIMIT", "PENDULUM_GUESS_HOURS", "PENDULUM_TIME_ZONE", "PENDULUM_LOCAL_DOMAINS", "PENDULUM_LOCAL_MEDIA_MAX_MB", "PENDULUM_ROUTE"];
 
 // The zone this shell set when serve started (inputs.mjs MACHINE_FALLBACK_SETTINGS), before takeZone wrote the repository's.
 const SHELL_ZONE = process.env.PENDULUM_TIME_ZONE;
@@ -1344,21 +1346,24 @@ export function unroutedLine(numbers, action) {
   const shown = numbers.slice(0, 10).map((x) => `#${x}`).join(", ") + (n > 10 ? ` and ${n - 10} more` : "");
   const head = `${n} queued Objective${n === 1 ? "" : "s"} without ${LOCAL_LABEL} (${shown})`;
   if (action !== "live") return `${head}: this loop takes only Objectives labelled ${LOCAL_LABEL}, and whether an Action runs them could not be read; add ${LOCAL_LABEL} to one to run it on this machine`;
-  return `${head} ${n === 1 ? "is" : "are"} the Action's: its pendulum.yml workflow is active. To run one on this machine instead, add ${LOCAL_LABEL} to it. (serve --all is for a repository whose Action should not run Objectives: with the Action active, both would race for every Objective without ${LOCAL_LABEL})`;
+  return `${head} ${n === 1 ? "is" : "are"} the Action's: its pendulum.yml workflow is active. To run one on this machine instead, add ${LOCAL_LABEL} to it. (For a repository whose Action should run none, setup.mjs --apply workflow --route local sets the local route; serve --all with the Action active would race it for every Objective without ${LOCAL_LABEL})`;
 }
 
 /**
- * Whether GitHub's Action runs Objectives in `repo` (#455), from the repository's workflow list (one read): "live" when
- * it lists .github/workflows/pendulum.yml as active, "none" when it lists it disabled or deleted, or answers with the
- * whole list and no such workflow; null for anything else (a failed read, a 404 or 403 a token without Actions read
- * gets, a list cut short, an unknown state): unknown, which changes nothing.
+ * Whether GitHub's Action runs Objectives in `repo` (#455): "none" on the local route (`route`, the workflow's
+ * PENDULUM_ROUTE, #1227), where the Action takes no Objective, with no read; else from the repository's workflow list
+ * (one read): "live" when it lists .github/workflows/pendulum.yml as active, "none" when it lists it disabled or
+ * deleted, or answers with the whole list and no such workflow; null for anything else (a failed read, a 404 or 403 a
+ * token without Actions read gets, a list cut short, an unknown state): unknown, which changes nothing.
  */
-export async function readActionState(repo, opts) {
-  return actionStateOf(await rest(`repos/${repo.full}/actions/workflows?per_page=100`, { ...opts, noRateWait: true }).catch(() => null));
+export async function readActionState(repo, opts, { route = "" } = {}) {
+  if (localRoute(route)) return actionStateOf(null, { route });
+  return actionStateOf(await rest(`repos/${repo.full}/actions/workflows?per_page=100`, { ...opts, noRateWait: true }).catch(() => null), { route });
 }
 
-/** readActionState's answer from the repository's workflow `list` as GitHub answers it (null when unread). */
-export function actionStateOf(list) {
+/** readActionState's answer from the route and the repository's workflow `list` as GitHub answers it (null when unread). */
+export function actionStateOf(list, { route = "" } = {}) {
+  if (localRoute(route)) return "none";
   if (!list || !Array.isArray(list.workflows)) return null;
   const w = list.workflows.find((x) => x?.path === ".github/workflows/pendulum.yml");
   if (!w) return Number(list.total_count) === list.workflows.length ? "none" : null;
@@ -1423,19 +1428,22 @@ export class Local {
    */
   async actionState() {
     const every = this.settingsEveryMs ?? SETTINGS_EVERY_MS;
-    if (this.actionReadAt !== undefined && Date.now() - this.actionReadAt < every) return this.action ?? null;
-    this.actionReadAt = Date.now();
-    const now = await readActionState(this.repo, this.opts ?? { token: this.token });
+    // The local route is the workflow's own word (refreshSettings keeps it current): no read, and none kept past it.
+    const route = localRoute(this.wf?.PENDULUM_ROUTE);
+    if (!route && this.actionReadAt !== undefined && Date.now() - this.actionReadAt < every) return this.action ?? null;
+    this.actionReadAt = route ? undefined : Date.now();
+    const now = await readActionState(this.repo, this.opts ?? { token: this.token }, { route: this.wf?.PENDULUM_ROUTE });
     if (now === null) {
       if (this.action === undefined && !this.actionUnreadSaid) log(`whether GitHub's Action runs Objectives in ${this.repoFull} could not be read (its pendulum.yml workflow): this loop takes only those labelled ${LOCAL_LABEL} until it can`);
       this.actionUnreadSaid = true;
       return this.action ?? null;
     }
-    if (now !== this.action) {
-      if (now === "none") log(`no Action runs Objectives in ${this.repoFull} (no active pendulum.yml workflow): this loop takes the Objectives without ${LOCAL_LABEL} too, and labels each ${LOCAL_LABEL} as it picks it`);
+    if (now !== this.action || route !== this.actionRoute) {
+      if (now === "none") log(`no Action runs Objectives in ${this.repoFull} (${route ? "the workflow's PENDULUM_ROUTE is local" : "no active pendulum.yml workflow"}): this loop takes the Objectives without ${LOCAL_LABEL} too, and labels each ${LOCAL_LABEL} as it picks it`);
       else if (this.action === "none") log(`GitHub's Action runs Objectives in ${this.repoFull} now (its pendulum.yml workflow is active): it takes the Objectives without ${LOCAL_LABEL}; those labelled ${LOCAL_LABEL} stay this machine's`);
     }
     this.action = now;
+    this.actionRoute = route;
     return now;
   }
 
