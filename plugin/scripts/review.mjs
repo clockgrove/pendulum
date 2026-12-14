@@ -459,6 +459,19 @@ export function capOrOwedExit(decision, { overBudget, cap, owed, applyingDecisio
 }
 
 /**
+ * How a review round's validation of head `sha` uses its required checks (#1222), from the repository's
+ * `review_validation` (`inputs.reviewValidation`) and the checks' reading on that head (`read(sha)`, checksOn): with
+ * `checks` and required checks, `checksAlone` (validationLoop: no command runs on the machine beside the checks) and,
+ * when they are all green on it already, `proven` ({sha}: their result is the round's validation). Otherwise, with
+ * `local` or no required checks, neither, and nothing is read: the round validates as the work stage does.
+ */
+export async function reviewChecksProof({ inputs, sha, read }) {
+  if (inputs.reviewValidation !== "checks" || !inputs.ciChecks.length) return { proven: null, checksAlone: false };
+  const green = !!(await Promise.resolve().then(() => read(sha)).catch(() => null))?.green;
+  return { proven: green ? { sha } : null, checksAlone: true };
+}
+
+/**
  * Whether the head the answer pass ran beside gets the validated marker (besideMarker): the wait's own end (`end`) green
  * with nothing owed; with no end read, the required checks (`checks()`, checksOn) green, unless path checks are set
  * (`paths`), which only the wait's end covers (#1106).
@@ -2223,12 +2236,12 @@ async function main() {
   }
   if (!marks.validated) {
     await installed();
-    // A head whose required checks are already green, as its check runs and commit statuses say (#1222): their result
-    // is the pass's validation, so no command runs on the machine for it (validationLoop `proven`). Unread, or not all
-    // green yet, it is validated as before.
-    const proven = inputs.ciChecks.length && (await checksOn(repo, startHead, inputs.ciChecks, token).catch(() => null))?.green ? { sha: startHead } : null;
+    // With review_validation `checks` (#1222, reviewChecksProof): a head whose required checks are already green, as
+    // its check runs and commit statuses say, takes their result as its validation (validationLoop `proven`); one they
+    // have not reported on waits for them, with no command run on the machine beside them (`checksAlone`).
+    const { proven, checksAlone } = await reviewChecksProof({ inputs, sha: startHead, read: (sha) => checksOn(repo, sha, inputs.ciChecks, token) });
     log(`head ${pr.head.sha.slice(0, 7)} has no validation marker${marks.handedOff ? " (handed off with its required checks running)" : ""}; ${proven ? "its required checks are green on it, so their result is its validation" : `running Pendulum's validation ${inputs.ciChecks.length && (!alreadyReviewed || answerBeside) ? `beside the ${answerBeside ? "answer pass" : "review"}` : "before the review"}`}`);
-    const preArgs = { usageDir, regeneration, baseRuns, onPhase: progress, progress, checks: inputs.ciChecks.length ? { repo, issue, prNumber: pr.number, names: inputs.ciChecks, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall } : null, outbox, checkout, commands: inputs.validationRun, harness: inputs.harness, model: inputs.model, effort: inputs.effort, maxUsd: passCap(), spentUsd: 0, session, taskCard, env: passEnv, deadlineAt, eventsFile, label: "pre-review-validation", io, triage: openTriage({ inputs, repo, issue, prNumber: pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress: Object.assign((l, step) => (preOverlap ? preOverlap.phase(l, step) : progress(l, step)), progress), stage: decisionStage, goal: triageGoal(issueData) }), drift, progressCheck: stageProgress, checksOnlyFirst: marks.handedOff, handoverLeg: handover, scratch, proven };
+    const preArgs = { usageDir, regeneration, baseRuns, onPhase: progress, progress, checks: inputs.ciChecks.length ? { repo, issue, prNumber: pr.number, names: inputs.ciChecks, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall } : null, outbox, checkout, commands: inputs.validationRun, harness: inputs.harness, model: inputs.model, effort: inputs.effort, maxUsd: passCap(), spentUsd: 0, session, taskCard, env: passEnv, deadlineAt, eventsFile, label: "pre-review-validation", io, triage: openTriage({ inputs, repo, issue, prNumber: pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress: Object.assign((l, step) => (preOverlap ? preOverlap.phase(l, step) : progress(l, step)), progress), stage: decisionStage, goal: triageGoal(issueData) }), drift, progressCheck: stageProgress, checksOnlyFirst: marks.handedOff, handoverLeg: handover, scratch, proven, checksAlone };
     let pre;
     if (preArgs.checks && (!alreadyReviewed || answerBeside)) {
       overlap = preOverlap = reviewOverlap({ run: (more) => validate({ ...preArgs, ...more }, { beside: true }), progress, head: () => outbox.expected() || pr.head.sha, conflicted: async () => (await getPr(repo, pr.number, token)).mergeable_state === "dirty" });
@@ -3048,12 +3061,12 @@ async function main() {
     const owedNow = owing && owedRounds.head === (outbox.expected() || pr.head.sha) ? { owed: owedRounds } : {};
     if (!validating) passes += besideHeldPasses;
     if (validating || owing) await installed();
-    // The head the answer pass left, when its required checks are already green on it (#1222, validationLoop `proven`):
-    // one it pushed has not reported yet, so it is validated as before.
+    // The head the answer pass left, as reviewChecksProof reads it (#1222): one it pushed has not reported yet, so it
+    // waits for its checks, or with review_validation `local` is validated as the work stage does.
     const leftHead = outbox.expected() || pr.head.sha;
-    const provenLeft = validating && inputs.ciChecks.length && (await checksOn(repo, leftHead, inputs.ciChecks, token).catch(() => null))?.green ? { sha: leftHead } : null;
+    const left = validating || owing ? await reviewChecksProof({ inputs, sha: leftHead, read: (sha) => checksOn(repo, sha, inputs.ciChecks, token) }) : { proven: null, checksAlone: false };
     const validation = validating || owing
-      ? await validate({ usageDir, regeneration, baseRuns, onPhase: progress, progress, checks: inputs.ciChecks.length ? { repo, issue, prNumber: pr.number, names: inputs.ciChecks, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall } : null, outbox, checkout, commands: inputs.validationRun, harness: inputs.harness, model: inputs.model, effort: inputs.effort, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard, env: passEnv, deadlineAt, eventsFile, label: "review-validation", io, triage: openTriage({ inputs, repo, issue, prNumber: pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress, stage: decisionStage, goal: triageGoal(issueData) }), drift, progressCheck: stageProgress, handoverLeg: handover, scratch, proven: provenLeft }, validating ? {} : owedNow)
+      ? await validate({ usageDir, regeneration, baseRuns, onPhase: progress, progress, checks: inputs.ciChecks.length ? { repo, issue, prNumber: pr.number, names: inputs.ciChecks, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall } : null, outbox, checkout, commands: inputs.validationRun, harness: inputs.harness, model: inputs.model, effort: inputs.effort, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard, env: passEnv, deadlineAt, eventsFile, label: "review-validation", io, triage: openTriage({ inputs, repo, issue, prNumber: pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress, stage: decisionStage, goal: triageGoal(issueData) }), drift, progressCheck: stageProgress, handoverLeg: handover, scratch, ...left }, validating ? {} : owedNow)
       : { green: true, passes: 0, usage: [] };
     if (validating || owing) owedRounds = null;
     records.push(...validation.usage);

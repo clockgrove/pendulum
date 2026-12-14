@@ -1886,6 +1886,9 @@ export function liveActivity(progress, { harness, model, tick = null, drift = nu
  *   commit. A pass on that very head (the checkout's HEAD, and the one pushed) runs no command and no regeneration
  *   check and waits for nothing: the checks' result is its validation. Any other head, such as one a fix pass made, is
  *   validated as before. Only for the required checks themselves (no `checks.request` or `checks.select`).
+ * `checksAlone` (review.mjs reviewChecksProof, #1222): a review round whose required checks are its validation. No pass
+ *   runs the commands on the machine beside the checks, on any head (a fix pass's included): it waits for them, and their
+ *   red goes to the fix pass. The regeneration check and a hand-over's validation run as before.
  * Each command a pass runs on the machine, the regeneration check's included, is a step of its own (`commands` with
  *   `command`, its span and `outcome`), apart from the CI wait, whose step begins only once they end (#1221).
  */
@@ -1896,7 +1899,7 @@ export async function validationLoop(args) {
 }
 
 /** validationLoop's passes; `kept.paths` is set at each red to its failed commands' kept output files. */
-async function validationPasses({ kept, usageDir = null, checkout, commands, harness, model, effort = null, maxUsd, spentUsd = 0, session, taskCard, env, deadlineAt, eventsFile, label = "validation", progressCheck = null, onPhase = null, checks = null, outbox = null, progress = null, io = null, triage = null, drift = null, handOff = false, holdRed = null, checksOnlyFirst = false, onRead = null, signal = null, handed: handedIn = null, returnAfterFix = false, recurOnFirst = false, regeneration = null, baseRuns = null, handoverLeg = null, handoverOnly = false, handoverAlone = false, scratch = null, proven = null }) {
+async function validationPasses({ kept, usageDir = null, checkout, commands, harness, model, effort = null, maxUsd, spentUsd = 0, session, taskCard, env, deadlineAt, eventsFile, label = "validation", progressCheck = null, onPhase = null, checks = null, outbox = null, progress = null, io = null, triage = null, drift = null, handOff = false, holdRed = null, checksOnlyFirst = false, onRead = null, signal = null, handed: handedIn = null, returnAfterFix = false, recurOnFirst = false, regeneration = null, baseRuns = null, handoverLeg = null, handoverOnly = false, handoverAlone = false, scratch = null, proven = null, checksAlone = false }) {
   // The decision calls' spend during this loop (triage and the rest: decisionSpend) is taken off what is left too; the
   // drift advisory's is not, since its reserve is no part of `maxUsd` here (harness.mjs passMaxUsd).
   const passDecisions = () => decisionSpend() - reservedSpend();
@@ -2070,8 +2073,9 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       }
       return { green: true, results: [], fromChecks: true, sha: provenOn, failedRuns: [], runs: [], waitedMs: 0, failed: null };
     }
-    // The commands on this pass: not on a first pass that reads the checks only (checksOnlyFirst).
-    const commandsNow = localFirst && !(checksOnlyFirst && passes === 1);
+    // The commands on this pass: not on a first pass that reads the checks only (checksOnlyFirst), nor on any pass of a
+    // review round whose required checks are its validation (`checksAlone`, #1222).
+    const commandsNow = localFirst && !checksAlone && !(checksOnlyFirst && passes === 1);
     // The read-only paths as the head under test has them (outbox.mjs restoreReadOnly, #869), when anything here reads
     // the working tree: a HEAD the agent's sandbox moved (its rebase or merge of the default branch) leaves their old
     // bytes, which no fix pass can write, so a red they caused would loop. One that cannot be put back is no red of the
@@ -2831,7 +2835,7 @@ export async function workValidation(args, { cross = null, paths = null, recurFi
     // Beside a harness, the rounds of commands wait for it to end (`owed`).
     const later = beside ? rounds.filter((r) => r.commands?.length || r.handover) : [];
     for (const r of rounds.filter((x) => !later.includes(x))) {
-      const own = r.handover ? { checks: null, handoverAlone: true } : { commands: r.commands ?? [], checks: r.checks ?? null, handoverLeg: null, regeneration: args.regeneration && { ...args.regeneration, after: 0 }, proven: null };
+      const own = r.handover ? { checks: null, handoverAlone: true } : { commands: r.commands ?? [], checks: r.checks ?? null, handoverLeg: null, regeneration: args.regeneration && { ...args.regeneration, after: 0 }, proven: null, checksAlone: false };
       const c = add(await validationLoop({ ...args, spentUsd: spent(), ...own, label: r.label, handOff: false, checksOnlyFirst: false, handed, returnAfterFix: true, recurOnFirst: true }));
       if (c.fixed) continue next;
       if (!c.green) return c;

@@ -440,7 +440,7 @@ Any other `PENDULUM_*` name is dropped from every stage and logged, and doctor w
 - **`PENDULUM_LOCAL_MEDIA_MAX_MB`:** the most Git LFS media a branch may add; default 500.
 
 **Validation order.**
-- With required checks, the work stage pushes, runs the commands while CI runs, and hands off once they pass; the review stage waits for the checks without rerunning them; a head already green runs nothing.
+- With required checks, the work stage pushes, runs the commands while CI runs, and hands off once they pass. The review stage only awaits the checks; `PENDULUM_REVIEW_VALIDATION: local` runs the commands too, each round.
 - Commands run together, each in its own sandbox; a `serial:` prefix runs one alone, in its place in the order.
   Quote the whole YAML value (`PENDULUM_VALIDATION: 'pnpm build, serial: pnpm test'`): an unquoted `: ` breaks it.
 - A failed command's whole output goes to the usage directory's `validation-<command>.log`, named in stage.log and the Block; its failure lines lead each tail.

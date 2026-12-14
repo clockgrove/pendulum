@@ -205,6 +205,17 @@ export function defaultsCheck(inputs) {
 }
 
 /**
+ * Which `review_validation` is in force (#1222, review.mjs reviewChecksProof), and what it means for a review round's
+ * validation given the required checks (`ci_checks`): a PASS either way, since both are the owner's choice.
+ */
+export function reviewValidationCheck(inputs) {
+  const setting = `PENDULUM_REVIEW_VALIDATION is ${inputs.reviewValidation}${inputs.reviewValidation === "checks" ? " (the default)" : ""}`;
+  if (!inputs.ciChecks.length) return PASS("review validation", `${setting}; with no required checks (ci_checks) a review round validates as the work stage does`);
+  if (inputs.reviewValidation === "local") return PASS("review validation", `${setting}: every review round runs the validation commands on the machine where the work stage would (local mode), beside the required checks`);
+  return PASS("review validation", `${setting}: a review round takes the required checks' result as its validation; a head they are green on runs nothing, and one they have not reported on waits for them with no validation command run on the machine (set it to local to run them every round)`);
+}
+
+/**
  * The zone visible times are written in (#586, lib/clock.mjs timeZone), from the repository's settings as a stage reads
  * them (`settings`): a PASS naming it and where each route takes it when no Objective's own zone line names one; a WARN
  * when PENDULUM_TIME_ZONE names no IANA zone, which every route then ignores.
@@ -2976,7 +2987,7 @@ async function main() {
   }
   const varsToken = ownToken || token;
   const { wf, committed, env, stage, inputs, layers, listed, checks: source } = await doctorSettings({ args, checkout, repo, token, varsToken, committed: found, local });
-  const results = [defaultsCheck(inputs), ...(previous ? [FAIL("key folder", previous, `mv ${join(homedir(), ".config", PREVIOUS_NAME)} ${pendulumKeyDir(homedir())}`)] : []), ...(linked ? [linked] : []), ...source, ...settingsRows(layers, { verbose: !!args.verbose }), timeZoneCheck(stage), ...ownerLimitChecks({ inputs, local, stage })];
+  const results = [defaultsCheck(inputs), ...(previous ? [FAIL("key folder", previous, `mv ${join(homedir(), ".config", PREVIOUS_NAME)} ${pendulumKeyDir(homedir())}`)] : []), ...(linked ? [linked] : []), ...source, ...settingsRows(layers, { verbose: !!args.verbose }), timeZoneCheck(stage), reviewValidationCheck(inputs), ...ownerLimitChecks({ inputs, local, stage })];
   results.push(...(await credentialChecks({ inputs, probe: !!args.probe, local })));
   results.push(...(await reviewerCredentialChecks({ inputs, probe: !!args.probe, local })));
   results.push(...workerSecretChecks({ inputs, env }));

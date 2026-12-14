@@ -13,7 +13,7 @@ What Pendulum adds, and how to set it up, check, tune, upgrade or remove it. [US
 
 ## Where Pendulum runs
 
-GitHub holds every Objective's state on every route: the branch, the PR, the issue's comments and labels, the board and the usage artifact.
+GitHub holds every Objective's state on every route: branch, PR, issue comments and labels, board, usage artifact.
 
 - **Actions (the default):** each job runs on a fresh GitHub-hosted runner, or on your own (`--runs-on`), and is discarded. On your own runner Pendulum installs no system packages, only the harness CLI (`npm install -g` into the job's Node.js), and creates a `pendulum-agent` user, adds it to `/etc/cron.deny` and `/etc/at.deny`, and sets the runner's home and temp directory to mode 700. These outlast the job.
 - **Local mode:** the same worker and reviewer on your machine, through `pendulum serve` or `pendulum run <issue>`, every command sandboxed. The Action leaves an Objective labelled `pendulum:local` alone. See [LOCAL.md](LOCAL.md).
@@ -63,7 +63,7 @@ In a session in your repository's clone, ask to set up Pendulum (`/pendulum:pend
    - It opens a page on `127.0.0.1` (`$BROWSER` when set) that sends GitHub a pre-filled App ([App Manifest flow](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest)): `Pendulum (<repo>)`, private, webhook off, the permissions above. A user-owned repository's App gets no projects permission; labels carry the state.
    - Click Create. Setup checks the App GitHub made, saves the secrets through `gh secret set` on standard input, and never prints or writes the key. It sets the `PENDULUM_APP_ID` variable and a copy in `~/.config/pendulum/repos/OWNER/NAME.json`. Then install the App on this repository only.
    - `--secret-scope org` saves organization secrets shared with this repository; it needs an owner's `gh` login with `admin:org`.
-   - If the browser cannot reach `127.0.0.1` (SSH, WSL without localhost forwarding), paste the address from its error page into setup's terminal and press Enter; setup waits 30 minutes for it.
+   - If the browser cannot reach `127.0.0.1` (SSH, WSL without localhost forwarding), paste the address from its error page into setup's terminal; setup waits 30 minutes.
    - The step needs github.com. On GitHub Enterprise Server, create the App by hand.
 
    By hand: create an App at `https://github.com/settings/apps/new` (or `/organizations/<org>/settings/apps/new`) with webhooks off and the permissions above. Projects is an Organization permission in the App's settings; the rest are Repository permissions. Install it on this repository only, then run `gh secret set PENDULUM_APP_ID`, `gh secret set PENDULUM_APP_PRIVATE_KEY < key.pem` and `gh variable set PENDULUM_APP_ID --body <id>`.
@@ -72,7 +72,7 @@ In a session in your repository's clone, ask to set up Pendulum (`/pendulum:pend
 
 ## Validation commands
 
-`validation` (`PENDULUM_VALIDATION`, setup's `--validation`) lists the repository's validation commands, comma- or newline-separated. The task card names them; the agent runs only the tests its change touches. Without `ci_checks`, and in local mode, Pendulum runs them itself, all at the same time. Mark a command `serial:` to run it alone, after the ones before it (`'pnpm build, serial: pnpm test'`, quoted in YAML). Local mode prefers `PENDULUM_LOCAL_VALIDATION`.
+`validation` (`PENDULUM_VALIDATION`, setup's `--validation`) lists the repository's validation commands, comma- or newline-separated. The task card names them; the agent runs only the tests its change touches. Without `ci_checks`, and in local mode, Pendulum runs them itself, all at the same time. A review round instead takes green or pending `ci_checks` as validation (`review_validation: checks`, default); `local` also runs the commands each round; doctor names which. Mark a command `serial:` to run it alone, after the ones before it (`'pnpm build, serial: pnpm test'`, quoted in YAML). Local mode prefers `PENDULUM_LOCAL_VALIDATION`.
 
 `budget_command` (`PENDULUM_BUDGET_COMMAND`) is the test-budget command. Pendulum runs it after the validation commands, and a red goes to the fix pass.
 
@@ -85,12 +85,12 @@ A generated file (a golden file, a snapshot) changed on both sides cannot be mer
 1. **Declare the paths** in `.gitattributes` on the default branch: `test/golden/*.json pendulum-generated`. Only the default branch's attributes count.
 2. **Set the command** as `regenerate` (`PENDULUM_REGENERATE`, setup's `--regenerate`), such as `npm run goldens:write`. Workflow file only.
 
-The command runs from the repository root with a validation command's environment. It must exit 0, write every declared file in place every time, and change no undeclared path. Pendulum deletes the declared files the branch touches before running it.
+The command runs from the repository root like a validation command. It must exit 0, write every declared file in place each time, and change no other path. Pendulum first deletes the declared files the branch touches.
 
 - **Conflicts:** Pendulum's merge of the default branch takes the default branch's side of each declared path, and the regeneration check runs the command on the merge.
 - **Regeneration check:** whenever the branch touches a declared path, Pendulum runs the command before validating a new head; listed among the `validation` commands, it runs in that place instead. Only commands that read no declared path belong before it; one that does goes red whenever the branch's generated files are stale. It is green only if the command rewrites those files, changes nothing else, and leaves every declared path as committed. Otherwise it is a validation red naming the paths.
 
-An undeclared conflicting file is judged like any text file; a hunk over 64 KiB Blocks, naming this fix. Doctor's `regenerate` row checks the command and warns when the command and the declared paths do not come as a pair.
+An undeclared conflicting file is judged as text; a hunk over 64 KiB Blocks, naming this fix. Doctor's `regenerate` row checks the command and warns when the command and declared paths do not come as a pair.
 
 ## Path checks
 
@@ -102,7 +102,7 @@ A check CI runs only after merge can run before delivery on a change to the path
     nightly: {workflow: nightly.yml, checks: [db tests]}
 ```
 
-Once a head's other validation passes, the work and review stages run the checks its changed paths name, a command as a validation command (never beside a review harness) and a workflow as [cross-OS legs](#cross-os-ci). A red goes to the fix pass; the progress comment and PR body name each check, passed or not needed. A path-check workflow runs the branch's code with that workflow's secrets, which post-merge workflows often hold and PR CI does not. An undeclared name, a value naming none, or an unreadable setting Blocks; doctor flags these, and checks no path names.
+Once a head's other validation passes, the work and review stages run the checks its changed paths name, a command as a validation command (never beside a review harness) and a workflow as [cross-OS legs](#cross-os-ci). A red goes to the fix pass; the progress comment and PR body name each check, passed or not needed. A path-check workflow runs the branch's code with that workflow's secrets, which PR CI often lacks. An undeclared name, a value naming none, or an unreadable setting Blocks; doctor flags these, and checks no path names.
 
 ## Claude on your subscription
 

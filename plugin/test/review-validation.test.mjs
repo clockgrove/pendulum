@@ -8,6 +8,8 @@ import { test } from "node:test";
 import { openBaseRuns } from "../scripts/lib/base-runs.mjs";
 import { progressData } from "../scripts/lib/progress-card.mjs";
 import { validationLoop } from "../scripts/lib/session.mjs";
+import { reviewValidationSetting } from "../scripts/lib/inputs.mjs";
+import { reviewChecksProof } from "../scripts/review.mjs";
 import { quiet } from "./fixtures/outbox.mjs";
 
 // A review stage's validation of a head (session.mjs validationLoop): a head whose required checks are already green
@@ -37,9 +39,43 @@ test("#1222: a head whose required checks are already green runs no validation c
   process.env.PENDULUM_LOCAL = "1";
   let regenerated = 0;
   const regeneration = { after: 0, check: async () => ((regenerated += 1), null) };
+  const steps = [];
   try {
-    const v = await validationLoop(loopArgs(c.dir, c.local, { commands: ["echo ran >> ran.log; exit 1"], regeneration, checks: required, proven: { sha: c.head } }));
-    assert.deepEqual([v.green, v.sha, c.lines("ran.log"), regenerated], [true, c.head, [], 0]);
+    const v = await validationLoop(loopArgs(c.dir, c.local, { commands: ["echo ran >> ran.log; exit 1"], regeneration, checks: required, proven: { sha: c.head }, onPhase: async (_, step) => steps.push(step) }));
+    assert.deepEqual([v.green, v.sha, c.lines("ran.log"), regenerated, steps.some((s) => s?.proven === true)], [true, c.head, [], 0, true]);
+  } finally {
+    delete process.env.PENDULUM_LOCAL;
+    c.done();
+  }
+});
+
+test("#1222: review_validation local runs the validation commands on a head whose checks are green; checks, the default, runs none", async () => {
+  const outcomes = [];
+  for (const value of ["", "local"]) {
+    const c = checkout();
+    process.env.PENDULUM_LOCAL = "1";
+    try {
+      const inputs = { reviewValidation: reviewValidationSetting(value), ciChecks: required.names };
+      const proof = await reviewChecksProof({ inputs, sha: c.head, read: async () => ({ green: true }) });
+      const v = await validationLoop(loopArgs(c.dir, c.local, { commands: ["echo ran >> ran.log; exit 1"], checks: required, ...proof }));
+      outcomes.push([value, v.green, c.lines("ran.log")]);
+    } finally {
+      delete process.env.PENDULUM_LOCAL;
+      c.done();
+    }
+  }
+  assert.deepEqual(outcomes, [["", true, []], ["local", false, ["ran"]]]);
+});
+
+test("#1222: with review_validation checks, a head whose required checks have not reported goes to them and runs no command on the machine", async () => {
+  const c = checkout();
+  process.env.PENDULUM_LOCAL = "1";
+  // A request refused ends the round once it reaches the checks, before any read of GitHub.
+  const checks = { ...required, request: async () => ({ refused: { reason: "not dispatched", cause: "setup" } }) };
+  try {
+    const proof = await reviewChecksProof({ inputs: { reviewValidation: reviewValidationSetting(""), ciChecks: required.names }, sha: c.head, read: async () => ({ green: false }) });
+    const v = await validationLoop(loopArgs(c.dir, c.local, { commands: ["echo ran >> ran.log"], checks, ...proof }));
+    assert.deepEqual([v.green, c.lines("ran.log")], [false, []]);
   } finally {
     delete process.env.PENDULUM_LOCAL;
     c.done();
