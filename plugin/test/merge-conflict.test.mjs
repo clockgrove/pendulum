@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ANSWER_ROUNDS, answerRecordBody, answerRoundsOf, conversationSteps, mergeBlockCause, mergeBlockReason, personWaitKey, queueConflictSteps, rebaseBlock, requeueRecords, rebaseNotice, rebaseSeen } from "../scripts/lib/session.mjs";
-import { REBASE_LIMIT, blockMarker, doneTidies, marker, ontoRecord, queueRetry, setSelf, setVerified, setWriters, staleDecision } from "../scripts/lib/logic.mjs";
+import { PLACEHOLDER_MARKER, REBASE_LIMIT, blockMarker, doneTidies, marker, ontoRecord, queueRetry, setSelf, setVerified, setWriters, staleDecision } from "../scripts/lib/logic.mjs";
 import { Local, followSteps, mergeEnd, runExit } from "../scripts/local.mjs";
 import { threadsOf } from "../scripts/lib/github.mjs";
 import { TrialUnread } from "../scripts/lib/outbox.mjs";
@@ -184,10 +184,11 @@ test("#760: a merge refused while another pass merges the PR is read again for a
     assert.match(mergeBlockReason("refused", twice), /^GitHub refused the merge twice \(HTTP 405\), 9 s apart, with the PR open/);
     assert.equal(refused.names.at(-1), "pr-settled", "read once more after the second refusal");
 
-    // Threads this pass resolved may not count yet at GitHub's merge check: once more after a moment, with no settle reads.
-    setWriters("o/r", ["kirk"]);
-    const answered = codexThread("PRRT_answered", 9, [reply("Keep it.", kirk, "OWNER")]);
-    const resolvedNow = await threadPass([answered], "a ruleset", { merge: [refusal(405), "merged"], "pr-settled": open, wait: null }, { queue: false });
+    // Threads this pass resolved (Pendulum's no-finding one) may not count yet at GitHub's merge check: once more after a
+    // moment, with no settle reads.
+    const pendulum = { __typename: "Bot", login: "pendulum-app" };
+    const none = { id: "PRRT_none", isResolved: false, path: "src/store.ts", line: 9, originalLine: 9, comments: { nodes: [{ body: `${PLACEHOLDER_MARKER}\nNothing line-tied.`, authorAssociation: "NONE", author: pendulum, pullRequestReview: { body: `${marker(2, "review")}\nPendulum's review`, authorAssociation: "NONE", author: pendulum } }] } };
+    const resolvedNow = await threadPass([none], "a ruleset", { merge: [refusal(405), "merged"], "pr-settled": open, wait: null }, { queue: false });
     assert.equal(resolvedNow.value, "merged");
     assert.deepEqual(resolvedNow.names.slice(-6), ["merge", "pr-settled", "threads", "resolve", "wait", "merge"]);
     assert.equal(resolvedNow.asked.find((s) => "wait" in s).wait, 5_000);
@@ -366,7 +367,7 @@ test("#885: an App's thread that opened while the PR waits in the merge queue ta
   });
 });
 
-test("#595 #752 #885: a writer's thread goes to the answer pass and one a writer answered is resolved; a stranger's and github-actions[bot]'s Block at once under the rule, and hold nothing with none", async () => {
+test("#595 #752 #885 #1218: a writer's thread, and an App's or Pendulum's one a writer replied in, go to the answer pass, never resolved on a reply; a stranger's and github-actions[bot]'s Block at once under the rule, and hold nothing with none", async () => {
   await asSelf(async () => {
     setWriters("o/r", ["kirk"]);
     // A writer's own thread with their own follow-up: no reply settles it, only the finding check's yes.
@@ -374,7 +375,7 @@ test("#595 #752 #885: a writer's thread goes to the answer pass and one a writer
     const answered = codexThread("PRRT_answered", 9, [reply("Keep it: decided on the issue.", kirk, "OWNER")]);
     const both = await threadPass([writer, answered], "a ruleset");
     assert.equal(both.value, "answer-threads");
-    assert.deepEqual(both.asked.filter((s) => s.write === "resolve").map((s) => s.id), ["PRRT_answered"], "a writer's answer resolves the App's thread, never the writer's own");
+    assert.deepEqual(both.asked.filter((s) => s.write === "resolve").map((s) => s.id), [], "a writer's reply resolves neither the App's thread nor the writer's own");
     // A stranger's thread, and the job token's (any workflow posts as it), never go to a model: Blocked, named, no round.
     const actions = { id: "PRRT_actions", isResolved: false, path: "src/b.ts", line: 7, originalLine: 7, comments: { nodes: [reply("lint: unused import", { __typename: "Bot", login: "github-actions" })] } };
     const report = {};
@@ -390,9 +391,13 @@ test("#595 #752 #885: a writer's thread goes to the answer pass and one a writer
     const pendulum = { __typename: "Bot", login: "pendulum-app" };
     const ours = { id: "PRRT_ours_open", isResolved: false, path: "src/store.ts", line: 41, originalLine: 41, comments: { nodes: [{ body: "acceptance 1: a second store", authorAssociation: "NONE", author: pendulum, pullRequestReview: { body: `${marker(2, "review")}\nPendulum's review`, authorAssociation: "NONE", author: pendulum } }] } };
     assert.equal((await threadPass([ours, codeql.thread], "a ruleset")).value, "answer-threads");
-    // No rule: the writer's thread still goes to the answer pass and the answered App's is resolved; the stranger's holds nothing.
+    // Pendulum's finding a maintainer reopened and replied in: its answer round, no resolve, with no rule too (#1218).
+    const reopened = { ...ours, comments: { nodes: [...ours.comments.nodes, reply("Reopened: fix it on this PR.", kirk, "OWNER")] } };
+    const again = await threadPass([reopened], null);
+    assert.deepEqual([again.value, again.names.includes("resolve")], ["answer-threads", false]);
+    // No rule: the writer's thread and the App's a writer replied in still go to the answer pass; the stranger's holds nothing.
     const none = await threadPass([writer, codexThread("PRRT_answered2", 9, [reply("Keep it.", kirk, "OWNER")]), personThread], null);
-    assert.deepEqual([none.value, none.names.includes("resolve"), none.names.includes("merge")], ["answer-threads", true, false]);
+    assert.deepEqual([none.value, none.names.includes("resolve"), none.names.includes("merge")], ["answer-threads", false, false]);
     assert.equal((await threadPass([personThread], null)).value, "queued");
   });
 });

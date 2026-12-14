@@ -86,10 +86,11 @@ test("unread decisions: what no pass read, or edited after the version read; Pen
   const comments = [
     { kind: "comment", id: 1, user: dev, author_association: "OWNER", created_at: at(1), body: "Keep the bound." },
     { kind: "comment", id: 2, user: dev, author_association: "OWNER", created_at: at(2), updated_at: at(30), body: "Use the new name (edited)." },
-    // Local mode: Pendulum's review, its inline finding and the worker's reply all post as the developer's login.
+    // Local mode: Pendulum's review, its inline finding and the worker's reply (under its marker) all post as the
+    // developer's login.
     { kind: "review", id: 70, user: dev, author_association: "OWNER", created_at: at(3), body: "<!-- pendulum:5:review -->\nPendulum reviewer: one pass." },
     { kind: "line", id: 71, pull_request_review_id: 70, user: dev, author_association: "OWNER", created_at: at(3), body: "a.js:4: acceptance 1: off by one." },
-    { kind: "line", id: 72, pull_request_review_id: 99, in_reply_to_id: 71, user: dev, author_association: "OWNER", created_at: at(4), body: "a.js:4: Fixed in abc123." },
+    { kind: "line", id: 72, pull_request_review_id: 99, in_reply_to_id: 71, user: dev, author_association: "OWNER", created_at: at(4), body: "a.js:4: <!-- pendulum:5:reply:71 -->\nFixed in abc123." },
     // A different maintainer's reply in that thread is their word, and so is a line comment in a review of their own.
     { kind: "line", id: 73, pull_request_review_id: 98, in_reply_to_id: 71, user: { login: "maria", type: "User" }, author_association: "MEMBER", created_at: at(5), body: "a.js:4: No, keep it inclusive." },
     { kind: "line", id: 74, pull_request_review_id: 97, user: dev, author_association: "OWNER", created_at: at(6), body: "b.js:9: This regressed the export." },

@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { CLOCK_SKEW_MS, STEP_BASELINE_RUNS, answerableReviewer, answersComment, evaluateChecks, judgedReply, latestRuns, unverifiedMember, personAnswer, gateStarted, filesDiff, issueRepo, fitToFiles, isPlaceholder, isSelf, marker, parseWake, pooled, reviewBody, reviewComment, selfLogin, setMaintainers, setSelf, setWriters, spendOf, decisionSpendOf, trustedAuthor, unpatchedFiles, writersRepo } from "./logic.mjs";
+import { CLOCK_SKEW_MS, STEP_BASELINE_RUNS, answerableReviewer, evaluateChecks, judgedReply, latestRuns, unverifiedMember, gateStarted, filesDiff, issueRepo, fitToFiles, isPlaceholder, isSelf, marker, parseWake, pooled, reviewBody, reviewComment, selfLogin, setMaintainers, setSelf, setWriters, spendOf, decisionSpendOf, trustedAuthor, unpatchedFiles, writersRepo } from "./logic.mjs";
 import { AUTHOR_READS_MAX, VERIFIED_TTL_MS, setReadFailed, setVerified, takeAuthorRead, unverifiedAuthors, writersListed } from "./logic.mjs";
 import { addBilling } from "./usage.mjs";
 import { parseYaml } from "./yaml.mjs";
@@ -1508,7 +1508,7 @@ export function* postReviewSteps({ number, body, comments, note = log }) {
 }
 
 /**
- * The PR's review threads as Pendulum sorts them, each `{id, rootId, resolved, author, path, line, by, answered}`, and
+ * The PR's review threads as Pendulum sorts them, each `{id, rootId, resolved, author, path, line, by, noFinding}`, and
  * `writer` and `judged` on an unlisted one's, and `unverified` on one whose opener is a member or collaborator whose push
  * access no read settled (logic.mjs unverifiedMember: the read failed or was past its bound), read with `unlisted`: `rootId` the root comment's REST id, `author` the root comment's, named as REST names it (an App's `<slug>[bot]`; GraphQL
  * names a Bot without the suffix), `line` the current line, else the original one. `by` is "ours" for a thread Pendulum's
@@ -1518,13 +1518,12 @@ export function* postReviewSteps({ number, body, comments, note = log }) {
  * answerableReviewer: someone who can push, `writer` true, or an App but github-actions[bot]), which it takes on every
  * repository (#595, #885), else null. This is the one classification of a thread:
  * the answer pass's list (session.mjs unaddressedReviewComments) and the merge pass both read it, since REST and GraphQL
- * name some Apps differently (Copilot's reviewer is `Copilot` in REST). `answered` is a person's answer, as the answer
- * pass's list judges it: ours once a person's answer exists (logic.mjs personAnswer: by someone who can push, and none of
- * Pendulum's marked comments, its answer or the finding check's evidence) or the root is Pendulum's placeholder; named
- * and an unlisted App's once a person's reply answers it (logic.mjs answersComment); a writer's never: a thread a person
+ * name some Apps differently (Copilot's reviewer is `Copilot` in REST). `noFinding`: the root is Pendulum's placeholder,
+ * which holds no finding to settle (#1218). Every other thread holds a finding, which no reply settles, a person's
+ * included: a person's reply is their decision for the next answer pass (session.mjs openFindings), and Pendulum's own
+ * answer is the finding check's to judge (finding-check.mjs): only its yes resolves the thread (#1190). A thread a person
  * who can push started (`writer`) is settled for the review stage by the finding check's yes, its verdict posted in the
- * thread (`judged`: logic.mjs judgedReply, #752), and resolved only by a person; Pendulum never resolves it. Pendulum's
- * own answer is the finding check's to judge (finding-check.mjs): only its yes resolves the thread.
+ * thread (`judged`: logic.mjs judgedReply, #752), and resolved only by a person; Pendulum never resolves it.
  */
 export async function reviewThreads(repo, number, issue, opts, { thirdParty = [], unlisted = false } = {}) {
   const nodes = [];
@@ -1572,8 +1571,9 @@ export function threadsOf(nodes, { issue, thirdParty = [], unlisted = false }) {
     // A member or collaborator whose push access no read settled (logic.mjs unverifiedMember): maybe a person's thread.
     const unverified = unlisted && !!root && !ours && !theirs && !other && unverifiedMember(opener);
     const replies = comments.slice(1).map((c) => asRest(c.author, c.authorAssociation, c.body));
-    const answered = ours ? isPlaceholder(root.body) || replies.some(personAnswer) : theirs || (other && !writer) ? replies.some((r) => answersComment(author, r)) : false;
-    return { id: t.id, rootId: root?.databaseId ?? null, resolved: !!t.isResolved, author, path: t.path ?? null, line: t.line ?? t.originalLine ?? null, by: ours ? "ours" : theirs ? "named" : other ? "unlisted" : null, ...(other ? { writer, judged: writer && replies.some(judgedReply) } : {}), ...(unverified ? { unverified } : {}), answered };
+    // Only Pendulum's placeholder holds no finding (#1218): no reply, a person's included, settles a finding's thread.
+    const noFinding = ours && isPlaceholder(root.body);
+    return { id: t.id, rootId: root?.databaseId ?? null, resolved: !!t.isResolved, author, path: t.path ?? null, line: t.line ?? t.originalLine ?? null, by: ours ? "ours" : theirs ? "named" : other ? "unlisted" : null, ...(other ? { writer, judged: writer && replies.some(judgedReply) } : {}), ...(unverified ? { unverified } : {}), noFinding };
   });
 }
 /** The most pages of 100 review threads reviewThreads reads. */
@@ -1616,24 +1616,23 @@ export async function resolveThread(id, opts) {
 }
 
 /**
- * Resolve the review threads Pendulum handles (reviewThreads: its own reviewer's, those of the reviewers in
- * `thirdParty`, and those of the reviewers nobody named that the answer pass takes, #885) that a person answered or that
- * hold Pendulum's placeholder, so a rule that requires resolved conversations can merge; they stay visible on the PR. A
- * thread Pendulum's own answer is in is resolved by the finding check's yes (finding-check.mjs), never here. Returns the
- * number resolved.
+ * Resolve Pendulum's own review threads that hold its placeholder (reviewThreads `noFinding`), so a rule that requires
+ * resolved conversations can merge; they stay visible on the PR. A thread that holds a finding, its own reviewer's or
+ * any other reviewer's, is resolved only by the finding check's yes (finding-check.mjs), never here and never on a
+ * person's reply (#1218, #1190). Returns the number resolved.
  */
-export async function resolvePendulumThreads(repo, number, issue, opts, { thirdParty = [] } = {}) {
-  return drive(resolveSteps(), (s) => (s.read === "threads" ? reviewThreads(repo, number, issue, opts, { thirdParty, unlisted: true }) : resolveThread(s.id, opts)));
+export async function resolvePendulumThreads(repo, number, issue, opts) {
+  return drive(resolveSteps(), (s) => (s.read === "threads" ? reviewThreads(repo, number, issue, opts) : resolveThread(s.id, opts)));
 }
 
 /**
- * resolvePendulumThreads' reads and writes as steps (steps.mjs): `{read: "threads"}` (reviewThreads, with `unlisted`)
- * and `{write: "resolve", id}` for each thread it resolves. Returns the number resolved.
+ * resolvePendulumThreads' reads and writes as steps (steps.mjs): `{read: "threads"}` (reviewThreads) and `{write:
+ * "resolve", id}` for each thread it resolves. Returns the number resolved.
  */
 export function* resolveSteps() {
   let resolved = 0;
   for (const t of yield { read: "threads" }) {
-    if (t.resolved || !t.by || !t.answered) continue;
+    if (t.resolved || !t.noFinding) continue;
     yield { write: "resolve", id: t.id };
     resolved += 1;
   }

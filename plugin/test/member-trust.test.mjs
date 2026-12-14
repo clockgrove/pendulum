@@ -46,7 +46,7 @@ test("#605: a read-only MEMBER's review body with Pendulum's marker is not Pendu
     assert.deepEqual(mine.names, ["lineComments", "reviews", "comments"]);
   }));
 
-test("#605: a read-only MEMBER's thread is not a writer's: their review is not Pendulum's and their reply answers nothing; a writer's reply does", () =>
+test("#605 #1218: a read-only MEMBER's review is not Pendulum's; no reply settles Pendulum's finding, a writer's included", () =>
   trusting(() => {
     const review = (author, association) => ({ body: `${marker(7, "review")}\nPendulum's review`, authorAssociation: association, author });
     const root = (by) => ({ databaseId: 100, body: "acceptance 1: a finding", authorAssociation: "NONE", author: { __typename: "Bot", login: "pendulum-app" }, pullRequestReview: by });
@@ -62,8 +62,8 @@ test("#605: a read-only MEMBER's thread is not a writer's: their review is not P
     assert.deepEqual(unverifiedAuthors(REPO.full, authors), [], "read once: the answers count for the window");
     const byId = Object.fromEntries(threadsOf(nodes, { issue: 7 }).map((t) => [t.id, t]));
     assert.equal(byId.T_forged.by, null, "a review a read-only member wrote with Pendulum's marker opens no thread of Pendulum's");
-    assert.deepEqual([byId.T_viewer.by, byId.T_viewer.answered], ["ours", false], "a read-only member's reply answers nothing");
-    assert.deepEqual([byId.T_dev.by, byId.T_dev.answered], ["ours", true], "a member who can write answers");
+    assert.deepEqual([byId.T_viewer.by, byId.T_viewer.noFinding], ["ours", false], "a read-only member's reply answers nothing");
+    assert.deepEqual([byId.T_dev.by, byId.T_dev.noFinding], ["ours", false], "nor does a writer's: only the finding check settles it");
   }));
 
 test("#605: a failed permission read fails closed and is not read again for a minute, so a flapping login costs the readers nothing meanwhile", (t) =>

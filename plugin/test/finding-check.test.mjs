@@ -1,6 +1,7 @@
-// #368, #815: a reviewer finding counts as answered only when the finding check (a named test, or the reviewer's
-// re-check of its own finding) reads Pendulum's answer as resolving it, or a person answered it. Unresolved, or no
-// verdict (the re-check held it), keeps it open for another answer round within the bound.
+// #368, #815, #1218: a reviewer finding counts as answered only when the finding check (a named test, or the reviewer's
+// re-check of its own finding) reads Pendulum's answer as resolving it, or a person resolved its thread; a person's reply
+// is their decision for the next answer pass, never an answer. Unresolved, or no verdict (the re-check held it), keeps it
+// open for another answer round within the bound.
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -12,7 +13,7 @@ import { FOUND, RECHECK_LABEL, answerFedSteps, checkAnswers, checkSteps, handled
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { resolveSteps, threadsOf } from "../scripts/lib/github.mjs";
 import { parseReplies, replyOf, reviewPost } from "../scripts/lib/handoff.mjs";
-import { decideExit, findingDecision, findingsOf, handledReply, maintainerDecisions, marker, setMaintainers, setSelf, setVerified, setWriters } from "../scripts/lib/logic.mjs";
+import { PLACEHOLDER_MARKER, decideExit, findingDecision, findingsOf, handledReply, maintainerDecisions, marker, setMaintainers, setSelf, setVerified, setWriters } from "../scripts/lib/logic.mjs";
 import { openOutbox } from "../scripts/lib/outbox.mjs";
 import { exec } from "../scripts/lib/proc.mjs";
 import { ANSWER_ROUNDS, FINDING_CHECK_TRIES, answerDiff, answerRoundsOf, bodyChanges, checkCause, checkState, decisionWriter, findingsExitSteps, lastTests, nextRoundAt, progressReporter } from "../scripts/lib/session.mjs";
@@ -357,18 +358,19 @@ test("#721: a finding's question shows its place as numbered windows, then on th
   assert.match(asked[1], /The same place now: docs\/gone\.md at \w{7}, the pull request's head:\n<<<BEGIN t>>>\n\(the file is deleted at the head\)\n<<<END t>>>/);
 });
 
-test("#368: only a reply by someone who can push answers Pendulum's finding; a stranger's does not", () =>
+test("#368 #1218: no reply answers Pendulum's finding; only a reply by someone who can push rides on it, as their decision", () =>
   asPendulum(
     async () => {
       const stranger = { id: 150, in_reply_to_id: 100, user: { login: "mallory", type: "User" }, author_association: "NONE", body: "looks fine to me" };
       const lineComments = [root(100, "src/a.ts", 5, "FINDING-A"), stranger];
-      assert.deepEqual((await list(pr({ lineComments }))).map((c) => c.id), [100]);
-      // #605: an organization member whose permission reads as read-only answers nothing either.
+      const open = async () => (await list(pr({ lineComments }))).map((c) => [c.id, c.replied ?? null]);
+      assert.deepEqual(await open(), [[100, null]]);
+      // #605: an organization member whose permission reads as read-only is no maintainer either.
       setVerified(REPO.full, "viewer", false);
       lineComments.push({ id: 152, in_reply_to_id: 100, user: { login: "viewer", type: "User" }, author_association: "MEMBER", body: "Fine as is." });
-      assert.deepEqual((await list(pr({ lineComments }))).map((c) => c.id), [100]);
+      assert.deepEqual(await open(), [[100, null]]);
       lineComments.push({ id: 151, in_reply_to_id: 100, user: { login: "kirk", type: "User" }, author_association: "MEMBER", body: "Keep it: decided." });
-      assert.deepEqual(await list(pr({ lineComments })), []);
+      assert.deepEqual(await open(), [[100, [{ by: "kirk", body: "Keep it: decided." }]]]);
     },
     { writers: ["kirk"] },
   ));
@@ -867,14 +869,53 @@ test("#516: Pendulum's evidence is never a person's answer: a thread a maintaine
       const after = [...both, ...evidenceComments(second.steps).map((c) => ({ ...c, id: c.id + 10 }))];
       assert.deepEqual((await list(pr({ lineComments: after }))).map((c) => c.id), [100, 200]);
       assert.deepEqual((await runSteps(resolveSteps(), { threads: () => threadsOf(pr({ lineComments: after }).threads, { issue: 7, unlisted: true }) })).names, ["threads"]);
-      // A maintainer's own reply still answers.
-      after.push({ id: 999, in_reply_to_id: 200, user: { login: "kirk", type: "User" }, author_association: "MEMBER", body: "Checked: fixed." });
-      assert.deepEqual((await list(pr({ lineComments: after }))).map((c) => c.id), [100]);
       // A reply that cannot go up leaves the finding open too; one already resolved gets no evidence and counts as settled.
       const noReply = await checked(pr({ lineComments: both }), { findings: (await list(pr({ lineComments: both }))).filter((c) => c.id === 200), repliesText: replies2, check: sure("fixed").check, diffOf }, { fail: { reply: refusal(403) } });
       assert.deepEqual([noReply.result.open, noReply.names], [[200], ["threads", "reply"]]);
       const done = await checked(pr({ lineComments: both, resolved: [200] }), { findings: (await list(pr({ lineComments: both }))).filter((c) => c.id === 200), repliesText: replies2, check: sure("fixed").check, diffOf });
       assert.deepEqual([done.result.resolved, done.names], [[200], ["threads"]]);
+    },
+    { writers: ["kirk"] },
+  ));
+
+test("#1218: a maintainer's reply leaves Pendulum's finding thread open after the stage, and the next answer pass takes it with that reply as their decision; a no-finding thread is still resolved", () =>
+  asPendulum(
+    async () => {
+      const kirk = { login: "kirk", type: "User" };
+      const said = "Reopened: fix it on this PR";
+      const lineComments = [root(100, "src/a.ts", 5, "FINDING-A"), { id: 151, in_reply_to_id: 100, pull_request_review_id: 98, path: "src/a.ts", user: kirk, author_association: "MEMBER", body: said }, root(400, "src/b.ts", 1, `${PLACEHOLDER_MARKER}\nNothing line-tied.`)];
+      const w = pr({ lineComments });
+      // The review stage's resolve pass (github.mjs resolvePendulumThreads): only the placeholder's thread.
+      const done = await runSteps(resolveSteps(), { threads: () => threadsOf(w.threads, { issue: 7, unlisted: true }) });
+      assert.deepEqual(done.steps.filter((x) => x.write === "resolve").map((x) => x.id), ["T400"]);
+      // The next answer pass's list: the finding, with the reply on it; the prompt carries the reply.
+      const open = await list(w);
+      assert.deepEqual(open.map((c) => [c.id, c.replied]), [[100, [{ by: "kirk", body: said }]]]);
+      assert.ok(answerPrompt({ taskCard: "", prNumber: 12, comments: open }).includes(JSON.stringify(said)));
+      // The reply is a recorded decision, in local mode too, where the reviewer posts as the developer's login.
+      for (const reviewer of [app, kirk]) {
+        const review = { ...REVIEW, kind: "review", user: reviewer, created_at: "2026-12-14T09:00:00Z" };
+        const lines = [{ ...root(100, "src/a.ts", 5, "src/a.ts:5: FINDING-A"), user: reviewer, created_at: "2026-12-14T09:00:00Z" }, { ...lineComments[1], body: `src/a.ts:5: ${said}`, created_at: "2026-12-14T10:00:00Z" }, { id: 152, in_reply_to_id: 100, pull_request_review_id: 97, user: reviewer, author_association: "MEMBER", created_at: "2026-12-14T09:30:00Z", body: `src/a.ts:5: ${replyOf(7, { id: 100, body: "Fixed in abc1234." }).body}` }].map((c) => ({ ...c, kind: "line" }));
+        assert.deepEqual(maintainerDecisions([review, ...lines]).map((d) => d.key), ["line:151"]);
+      }
+    },
+    { writers: ["kirk"] },
+  ));
+
+test("#1218: a thread a maintainer reopened is resolved on the finding check's yes and left open on its no", () =>
+  asPendulum(
+    async () => {
+      const first = JSON.stringify([{ id: 100, body: "Fixed in abc1234." }]);
+      const evidence = { id: 60_000, in_reply_to_id: 100, user: app, author_association: "NONE", body: `${marker(7, "resolved", "100")}\nPendulum: judged fixed. The finding is resolved.` };
+      const reopen = { id: 151, in_reply_to_id: 100, user: { login: "kirk", type: "User" }, author_association: "MEMBER", body: "Reopened: still unfixed on the head." };
+      const w = pr({ lineComments: [root(100, "src/a.ts", 5, "FINDING-A"), ...ourReplies(first, [100]), evidence, reopen] });
+      const findings = await list(w);
+      assert.deepEqual(findings.map((c) => [c.id, c.earlier, c.replied?.length]), [[100, "Fixed in abc1234.", 1]]);
+      const again = JSON.stringify([{ id: 100, body: "Fixed in def5678: the guard now covers it." }]);
+      const yes = await checked(w, { findings, repliesText: again, check: sure("fixed").check, diffOf });
+      assert.deepEqual([yes.result.resolved, resolvedBy(yes.steps)], [[100], ["T100"]]);
+      const no = await checked(w, { findings, repliesText: again, check: sure("unresolved").check, diffOf });
+      assert.deepEqual([no.result.open, resolvedBy(no.steps)], [[100], []]);
     },
     { writers: ["kirk"] },
   ));

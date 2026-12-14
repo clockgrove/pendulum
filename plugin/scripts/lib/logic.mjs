@@ -3214,13 +3214,15 @@ export const CODE_SCANNING = "github-advanced-security[bot]";
 
 /**
  * Whether a review thread (github.mjs reviewThreads, read with `unlisted`) is the answer pass's to take (#885): open,
- * and code scanning's, a named reviewer's, or an unlisted one's (an App's, or a writer's: someone who can push), that no
- * person answered and, for a writer's, that the finding check has not judged settled. On every repository: whether the
- * base's rules require resolved conversations decides only what a stranger's thread does (session.mjs
- * conversationSteps). The merge pass sends such a thread to the answer pass before a merge, and takes a queued PR that
- * has one out of the queue; one still open when the PR merged is named on the finish card.
+ * holding a finding (not Pendulum's placeholder), and Pendulum's reviewer's (one a maintainer reopened, #1218), code
+ * scanning's, a named reviewer's, or an unlisted one's (an App's, or a writer's: someone who can push), that, for a
+ * writer's, the finding check has not judged settled. A person's reply in it never takes it off: only the finding check
+ * settles a finding (#1190). On every repository: whether the base's rules require resolved conversations decides only
+ * what a stranger's thread does (session.mjs conversationSteps). The merge pass sends such a thread to the answer pass
+ * before a merge, and takes a queued PR that has one out of the queue; one still open when the PR merged is named on
+ * the finish card.
  */
-export const answerPassThread = (t) => !!t && !t.resolved && !t.answered && !t.judged && (t.author === CODE_SCANNING || t.by === "named" || t.by === "unlisted");
+export const answerPassThread = (t) => !!t && !t.resolved && !t.noFinding && !t.judged && (t.author === CODE_SCANNING || t.by === "ours" || t.by === "named" || t.by === "unlisted");
 
 /** The login of a workflow's own job token: any workflow run in the repository posts as it. */
 export const JOB_TOKEN_LOGIN = "github-actions[bot]";
@@ -3311,19 +3313,13 @@ export function handledReply({ issue, writerId, decision, answerUrl = null, comm
 // Any of Pendulum's marked comments: a marker of an Objective's at the start.
 const MARKED_AT_START = /^<!-- pendulum:\d+:/;
 /**
- * Whether `reply` is a person's answer in a review thread: by someone who can push (trustedAuthor), and not one of
+ * Whether `reply` is a person's reply in a review thread: by someone who can push (trustedAuthor), and not one of
  * Pendulum's marked comments (its answer, or the evidence the finding check posts before it resolves a thread,
- * finding-check.mjs), which never answers a finding. A thread a person reopens after Pendulum resolved it is open again.
+ * finding-check.mjs). It never answers a finding (#1218): it is that person's decision on it, for the next answer pass
+ * (session.mjs openFindings `replied`); only the finding check settles the finding. A thread a person reopens after
+ * Pendulum resolved it is open again.
  */
 export const personAnswer = (reply) => trustedAuthor(reply) && !MARKED_AT_START.test(String(reply?.body ?? ""));
-
-/**
- * Whether a person's `reply` answers the line comment that a named reviewer or code scanning (`rootLogin`) opened, the
- * same on every side (the answer pass's list, the threads Pendulum resolves, the merge pass): a reply by someone who can
- * push (trustedAuthor) that is not Pendulum's own answer (pendulumReply). Never on code scanning's comment: a person's
- * "looking into it" leaves a security finding to the answer pass, and never lets Pendulum resolve it.
- */
-export const answersComment = (rootLogin, reply) => personAnswer(reply) && loginKey(rootLogin) !== CODE_SCANNING;
 
 /**
  * Candidate decisions on an Objective: comments on its issue and PR by a person (never a bot, never a Pendulum marker
@@ -3359,17 +3355,12 @@ export function maintainerDecisions(comments) {
   const all = comments || [];
   // A restart (stop.mjs restartObjective) starts from the issue's current text: what was said before it is no decision.
   const since = Date.parse(restartedAt(all));
-  // Pendulum's own review threads: inline comments of a review whose body carries the review marker, and replies in
-  // those threads by the review's own author. In local mode the reviewer and the worker post as the developer's login,
-  // with no bot type to tell them apart; a reply by anyone else in the thread is still a decision.
-  const pendulumReviews = new Map(all.filter((c) => c?.kind === "review" && REVIEW_BODY.test(c.body || "") && trustedAuthor(c)).map((r) => [r.id, loginKey(r.user?.login)]));
-  const lines = new Map(all.filter((c) => c?.kind === "line").map((c) => [c.id, c]));
-  const pendulumThread = (c) => {
-    if (c?.kind !== "line") return false;
-    if (pendulumReviews.has(c.pull_request_review_id)) return true;
-    const root = lines.get(c.in_reply_to_id);
-    return !!root && pendulumReviews.has(root.pull_request_review_id) && pendulumReviews.get(root.pull_request_review_id) === loginKey(c.user?.login);
-  };
+  // Pendulum's reviewer's own inline comments: those of a review whose body carries the review marker. A reply in its
+  // thread is Pendulum's only under its marker (its answer, the finding check's evidence), which no decision carries; any
+  // other reply is a person's decision on the finding (#1218), in local mode too, where reviewer, worker and developer
+  // post as one login.
+  const pendulumReviews = new Set(all.filter((c) => c?.kind === "review" && REVIEW_BODY.test(c.body || "") && trustedAuthor(c)).map((r) => r.id));
+  const pendulumThread = (c) => c?.kind === "line" && pendulumReviews.has(c.pull_request_review_id);
   // Each review's state (APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED), its body empty or not: an inline comment
   // carries the state of the review it was posted in.
   const reviewStates = new Map(all.filter((c) => c?.kind === "review").map((r) => [r.id, r.state ?? null]));
