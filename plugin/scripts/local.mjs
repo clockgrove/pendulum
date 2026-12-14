@@ -2288,6 +2288,8 @@ export class Local {
       // This machine's record of how the validation commands ran on the default branch's head (lib/base-runs.mjs, #1103):
       // one file beside the Objectives' directories, which every stage here reads and no sandbox may write.
       PENDULUM_LOCAL_BASE_RUNS: join(dirname(ws), "base-runs.json"),
+      // This machine's record of green regeneration checks by tree (lib/regenerated.mjs, #1222), beside it.
+      PENDULUM_LOCAL_REGENERATED: join(dirname(ws), "regenerated"),
       // Pendulum's own temp directory (its mirror and bundles) under the Objective's directory, which no sandbox may write
       // (fsafe.mjs privateTmp).
       PENDULUM_PRIVATE_DIR: join(ws, ".private"),
