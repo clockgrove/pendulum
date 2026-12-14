@@ -13,7 +13,7 @@ What Pendulum adds, and how to set it up, check, tune, upgrade or remove it. [US
 
 ## Where Pendulum runs
 
-GitHub holds every Objective's state on every route: the branch, the PR, the issue's comments and labels, the board and the usage artifact.
+GitHub holds every Objective's state on every route: branch, PR, issue comments and labels, board, usage artifact.
 
 - **Actions (the default):** each job runs on a fresh GitHub-hosted runner, or on your own (`--runs-on`), and is discarded. On your own runner Pendulum installs no system packages, only the harness CLI (`npm install -g` into the job's Node.js), and creates a `pendulum-agent` user, adds it to `/etc/cron.deny` and `/etc/at.deny`, and sets the runner's home and temp directory to mode 700. These outlast the job.
 - **Local mode:** the same worker and reviewer on your machine, through `pendulum serve` or `pendulum run <issue>`, every command sandboxed. The Action leaves an Objective labelled `pendulum:local` alone. Setup's `--route local` (`PENDULUM_ROUTE: local`) leaves the workflow only `workflow_dispatch`: Actions starts no runs and `serve` takes every Objective, with no fallback: nothing runs while no `serve` does. See [LOCAL.md](LOCAL.md).
@@ -63,7 +63,7 @@ In a session in your repository's clone, ask to set up Pendulum (`/pendulum:pend
    - It opens a page on `127.0.0.1` (`$BROWSER` when set) that sends GitHub a pre-filled App ([App Manifest flow](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest)): `Pendulum (<repo>)`, private, webhook off, the permissions above. A user-owned repository's App gets no projects permission; labels carry the state.
    - Click Create. Setup checks the App GitHub made, saves the secrets through `gh secret set` on standard input, and never prints or writes the key. It sets the `PENDULUM_APP_ID` variable and a copy in `~/.config/pendulum/repos/OWNER/NAME.json`. Then install the App on this repository only.
    - `--secret-scope org` saves organization secrets shared with this repository; it needs an owner's `gh` login with `admin:org`.
-   - If the browser cannot reach `127.0.0.1` (SSH, WSL without localhost forwarding), paste the address from its error page into setup's terminal and press Enter; setup waits 30 minutes for it.
+   - If the browser cannot reach `127.0.0.1` (SSH, WSL without localhost forwarding), paste the address from its error page into setup's terminal; setup waits 30 minutes.
    - The step needs github.com. On GitHub Enterprise Server, create the App by hand.
 
    By hand: create an App at `https://github.com/settings/apps/new` (or `/organizations/<org>/settings/apps/new`) with webhooks off and the permissions above. Projects is an Organization permission in the App's settings; the rest are Repository permissions. Install it on this repository only, then run `gh secret set PENDULUM_APP_ID`, `gh secret set PENDULUM_APP_PRIVATE_KEY < key.pem` and `gh variable set PENDULUM_APP_ID --body <id>`.
@@ -72,7 +72,7 @@ In a session in your repository's clone, ask to set up Pendulum (`/pendulum:pend
 
 ## Validation commands
 
-`validation` (`PENDULUM_VALIDATION`, setup's `--validation`) lists the repository's validation commands, comma- or newline-separated. The task card names them; the agent runs only the tests its change touches. Without `ci_checks`, and in local mode, Pendulum runs them itself, all at the same time. Mark a command `serial:` to run it alone, after the ones before it (`'pnpm build, serial: pnpm test'`, quoted in YAML). Local mode prefers `PENDULUM_LOCAL_VALIDATION`.
+`validation` (`PENDULUM_VALIDATION`, setup's `--validation`) lists the repository's validation commands, comma- or newline-separated. The task card names them; the agent runs only the tests its change touches. Without `ci_checks`, and in local mode, Pendulum runs them itself, all at once. A review round instead takes green or pending `ci_checks` as validation (`review_validation: checks`, default); `local` also runs the commands each round; doctor names which. Mark a command `serial:` to run it alone, after the ones before it (`'pnpm build, serial: pnpm test'`, quoted in YAML). Local mode prefers `PENDULUM_LOCAL_VALIDATION`.
 
 `budget_command` (`PENDULUM_BUDGET_COMMAND`) is the test-budget command. Pendulum runs it after the validation commands, and a red goes to the fix pass.
 
@@ -85,12 +85,12 @@ A generated file (a golden file, a snapshot) changed on both sides cannot be mer
 1. **Declare the paths** in `.gitattributes` on the default branch: `test/golden/*.json pendulum-generated`. Only the default branch's attributes count.
 2. **Set the command** as `regenerate` (`PENDULUM_REGENERATE`, setup's `--regenerate`), such as `npm run goldens:write`. Workflow file only.
 
-The command runs from the repository root with a validation command's environment. It must exit 0, write every declared file in place every time, and change no undeclared path. Pendulum deletes the declared files the branch touches before running it.
+The command runs from the repository root like a validation command. It must exit 0, write every declared file in place each time, and change no other path. Pendulum first deletes the declared files the branch touches.
 
 - **Conflicts:** Pendulum's merge of the default branch takes the default branch's side of each declared path, and the regeneration check runs the command on the merge.
 - **Regeneration check:** whenever the branch touches a declared path, Pendulum runs the command before validating each new head (locally, each new tree, command or setup); listed among the `validation` commands, it runs in that place instead. Only commands that read no declared path belong before it; one that does goes red on stale generated files. It is green only if the command keeps the rules above and leaves every declared path as committed; otherwise, a validation red names the paths.
 
-An undeclared conflicting file is judged like any text file; a hunk over 64 KiB Blocks, naming this fix. Doctor's `regenerate` row checks the command and warns when the command and the declared paths do not come as a pair.
+An undeclared conflicting file is judged as text; a hunk over 64 KiB Blocks, naming this fix. Doctor's `regenerate` row checks the command and warns when the command and declared paths do not come as a pair.
 
 ## Path checks
 
@@ -102,7 +102,7 @@ A check CI runs only after merge can run before delivery on a change to the path
     nightly: {workflow: nightly.yml, checks: [db tests]}
 ```
 
-Once a head's other validation passes, the work and review stages run the checks its changed paths name, a command as a validation command (never beside a review harness) and a workflow as [cross-OS legs](#cross-os-ci). A red goes to the fix pass; the progress comment and PR body name each check, passed or not needed. A path-check workflow runs the branch's code with that workflow's secrets, which post-merge workflows often hold and PR CI does not. An undeclared name, a value naming none, or an unreadable setting Blocks; doctor flags these, and checks no path names.
+Once a head's other validation passes, the work and review stages run the checks its changed paths name, a command as a validation command (never beside a review harness) and a workflow as [cross-OS legs](#cross-os-ci). A red goes to the fix pass; the progress comment and PR body name each check, passed or not needed. A path-check workflow runs the branch's code with that workflow's secrets, which PR CI often lacks. An undeclared name, a value naming none, or an unreadable setting Blocks; doctor flags these, and checks no path names.
 
 ## Claude on your subscription
 
@@ -207,7 +207,7 @@ Each layer overrides the one before it:
 3. Repository variables named `PENDULUM_<NAME>`, such as `gh variable set PENDULUM_MAX_CONCURRENT --body 6`. Anyone who can push, or a token with Variables write, can set them with no review.
 4. In local mode, the machine's environment ([LOCAL.md](LOCAL.md#configuration)).
 
-These settings are workflow file only, because they steer trust, money, merges, network reach, publishing or setup: `PENDULUM_CREDENTIAL`, `PENDULUM_AUTO_MERGE`, `PENDULUM_PUBLISH_TRANSCRIPTS`, `PENDULUM_NOTIFY`, `PENDULUM_MAINTAINERS`, `PENDULUM_THIRD_PARTY_REVIEWERS`, `PENDULUM_THIRD_PARTY_WAIT_MINUTES`, `PENDULUM_REVIEW_POLICY`, `PENDULUM_CI_CHECKS`, `PENDULUM_CROSS_OS_WORKFLOW`, `PENDULUM_CROSS_OS_CHECKS`, `PENDULUM_CROSS_OS_WAIT_MINUTES`, `PENDULUM_PATH_CHECKS`, `PENDULUM_PROTECTED_PATHS`, `PENDULUM_ALLOWED_DOMAINS`, `PENDULUM_LOCAL_DOMAINS`, `PENDULUM_WORKER_SECRETS`, `PENDULUM_LOCAL_ENV`, `PENDULUM_ROUTE`, `PENDULUM_SANDBOX`, `PENDULUM_HARNESS_VERSION`, `PENDULUM_HARNESS_MIN_AGE_DAYS`, `PENDULUM_SETUP`, `PENDULUM_INSTALL`, `PENDULUM_BUDGET_COMMAND`, `PENDULUM_REGENERATE`, `PENDULUM_LOCAL_SETUP`, `PENDULUM_LOCAL_DB`, `PENDULUM_PG_BIN`, `PENDULUM_NODE_VERSION`, `PENDULUM_PROJECT`, `PENDULUM_APP_ID`, `PENDULUM_ANTHROPIC_OIDC_EXCHANGE_URL`, `PENDULUM_VERCEL_TEAM_ID`, `PENDULUM_VERCEL_PROJECT_ID`, `PENDULUM_IMAGE_OWED`. `PENDULUM_ACCOUNTS` and `PENDULUM_AUTO_ACCOUNT` are read from the workflow file alone too.
+These are workflow file only, because they steer trust, money, merges, network reach, publishing or setup: `PENDULUM_CREDENTIAL`, `PENDULUM_AUTO_MERGE`, `PENDULUM_PUBLISH_TRANSCRIPTS`, `PENDULUM_NOTIFY`, `PENDULUM_MAINTAINERS`, `PENDULUM_THIRD_PARTY_REVIEWERS`, `PENDULUM_THIRD_PARTY_WAIT_MINUTES`, `PENDULUM_REVIEW_POLICY`, `PENDULUM_REVIEW_VALIDATION`, `PENDULUM_CI_CHECKS`, `PENDULUM_CROSS_OS_WORKFLOW`, `PENDULUM_CROSS_OS_CHECKS`, `PENDULUM_CROSS_OS_WAIT_MINUTES`, `PENDULUM_PATH_CHECKS`, `PENDULUM_PROTECTED_PATHS`, `PENDULUM_ALLOWED_DOMAINS`, `PENDULUM_LOCAL_DOMAINS`, `PENDULUM_WORKER_SECRETS`, `PENDULUM_LOCAL_ENV`, `PENDULUM_ROUTE`, `PENDULUM_SANDBOX`, `PENDULUM_HARNESS_VERSION`, `PENDULUM_HARNESS_MIN_AGE_DAYS`, `PENDULUM_SETUP`, `PENDULUM_INSTALL`, `PENDULUM_BUDGET_COMMAND`, `PENDULUM_REGENERATE`, `PENDULUM_LOCAL_SETUP`, `PENDULUM_LOCAL_DB`, `PENDULUM_PG_BIN`, `PENDULUM_NODE_VERSION`, `PENDULUM_PROJECT`, `PENDULUM_APP_ID`, `PENDULUM_ANTHROPIC_OIDC_EXCHANGE_URL`, `PENDULUM_VERCEL_TEAM_ID`, `PENDULUM_VERCEL_PROJECT_ID`, `PENDULUM_IMAGE_OWED`. `PENDULUM_ACCOUNTS` and `PENDULUM_AUTO_ACCOUNT` are read from the workflow file alone too.
 
 The job log, `serve` and doctor name and ignore a variable that sets one of these, names no setting, or holds a value Pendulum would not take (a non-numeric cap, an unknown harness).
 

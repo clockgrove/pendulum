@@ -81,6 +81,7 @@ export const DEFAULTS = {
   third_party_reviewers: "", // reviewer logins outside Pendulum (`greptile-apps[bot]`) whose review the review stage waits for and answers (lib/third-party-review.mjs); empty: none
   third_party_wait_minutes: "20", // how long the review stage waits for their review of the head (lib/third-party-review.mjs)
   review_policy: "all", // all | safety-only: what Pendulum's reviewer raises, and the answer rounds (reviewPolicySetting)
+  review_validation: "checks", // checks | local: whether a review round's required checks are its validation (reviewValidationSetting, #1222)
   cross_os_workflow: "", // the repository's CI workflow file the work stage runs on the branch for its macOS and Windows legs (lib/cross-os.mjs); empty: off
   cross_os_checks: "", // the check names of those legs, one per line; empty: off
   cross_os_wait_minutes: "60", // how long the work stage waits for those legs on a head (lib/cross-os.mjs)
@@ -238,7 +239,7 @@ export function workflowSettings(wf = {}) {
 export const WORKFLOW_ONLY_SETTINGS = new Set(
   [
     ...["CREDENTIAL", "AUTO_MERGE", "NOTIFY", "MAINTAINERS", "PROTECTED_PATHS", "ALLOWED_DOMAINS", "LOCAL_DOMAINS", "WORKER_SECRETS", "LOCAL_ENV", "ROUTE", "SANDBOX", "HARNESS_VERSION", "HARNESS_MIN_AGE_DAYS", "SETUP", "INSTALL", "BUDGET_COMMAND", "REGENERATE", "LOCAL_SETUP", "LOCAL_DB"],
-    ...["THIRD_PARTY_REVIEWERS", "THIRD_PARTY_WAIT_MINUTES", "REVIEW_POLICY", "CI_CHECKS", "PG_BIN", "NODE_VERSION", "PROJECT"],
+    ...["THIRD_PARTY_REVIEWERS", "THIRD_PARTY_WAIT_MINUTES", "REVIEW_POLICY", "REVIEW_VALIDATION", "CI_CHECKS", "PG_BIN", "NODE_VERSION", "PROJECT"],
     ...["CROSS_OS_WORKFLOW", "CROSS_OS_CHECKS", "CROSS_OS_WAIT_MINUTES", "PATH_CHECKS"],
     ...["APP_ID", "ANTHROPIC_OIDC_EXCHANGE_URL", "VERCEL_TEAM_ID", "VERCEL_PROJECT_ID", "IMAGE_OWED"],
     ...["PUBLISH_TRANSCRIPTS"],
@@ -386,6 +387,7 @@ const VALUE_RULES = (() => {
     ...Object.fromEntries(Object.entries(LOCAL_BOUNDS).map(([k, b]) => [k, [(v) => localBound(k, v).problem === null, `a whole number from ${b.min} to ${b.max}`]])),
     PENDULUM_RESUME_POLICY: oneOf("fresh", "fix-passes"),
     PENDULUM_REVIEW_POLICY: oneOf("all", "safety-only"),
+    PENDULUM_REVIEW_VALIDATION: oneOf("checks", "local"),
     PENDULUM_DECISION_ROUTE: oneOf("auto", "gateway", "off"),
     PENDULUM_PROMPT_CACHE_TTL: oneOf("off", "auto", "1h", "5m"),
     PENDULUM_IMAGE_REFRESH: oneOf("merge", "nightly"),
@@ -794,6 +796,8 @@ export function resolveInputs({ args = {}, env = process.env } = {}) {
     thirdPartyWaitMs: ((m) => (m <= THIRD_PARTY_WAIT_MAX_MINUTES ? m : 20))(above0(get("third_party_wait_minutes"), 20)) * 60_000,
     // What Pendulum's reviewer raises, and the answer rounds (reviewPolicySetting): `all`, or `safety-only`.
     reviewPolicy: reviewPolicySetting(get("review_policy")),
+    // Whether the review stage's rounds take the required checks' result as their validation (reviewValidationSetting).
+    reviewValidation: reviewValidationSetting(get("review_validation")),
     // Cross-OS CI (lib/cross-os.mjs crossOs): the workflow file as given, its legs' check names one per line (a matrix
     // leg's name holds commas), and the wait on a head.
     crossOsWorkflow: get("cross_os_workflow").trim(),
@@ -893,6 +897,22 @@ export function reviewPolicySetting(value) {
   if (REVIEW_POLICY_VALUES.includes(v)) return v;
   log(`review_policy ${JSON.stringify(v.slice(0, 40))} is not one of ${REVIEW_POLICY_VALUES.join(", ")}; using all`);
   return "all";
+}
+
+/**
+ * `review_validation` as one of its values (#1222): `checks` (the default), a review round with required checks takes
+ * their result as its validation: a head they are green on runs nothing, and one they have not reported on waits for
+ * them with no validation command run on this machine beside them (review.mjs reviewChecksProof); `local`, every round
+ * runs the repository's validation commands too, as the work stage does. Anything else is refused with a line and reads
+ * as `checks`.
+ */
+export const REVIEW_VALIDATION_VALUES = ["checks", "local"];
+export function reviewValidationSetting(value) {
+  const v = String(value ?? "").trim().toLowerCase();
+  if (!v) return "checks";
+  if (REVIEW_VALIDATION_VALUES.includes(v)) return v;
+  log(`review_validation ${JSON.stringify(v.slice(0, 40))} is not one of ${REVIEW_VALIDATION_VALUES.join(", ")}; using checks`);
+  return "checks";
 }
 
 /** `prompt_cache_ttl` as one of its four values; anything else is refused with a warning and reads as `off`. */

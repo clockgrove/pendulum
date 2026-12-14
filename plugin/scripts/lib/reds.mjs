@@ -426,20 +426,21 @@ export const commandSide = (command, run, label) => ({ name: command, step: "", 
  * `same`, the check a required check's base failure gets): the base's run is one independent red beside the head's
  * (baseMatch, need 1). With no such check, a red there with the same exit is not called the same: the scratch clone the
  * base runs in can fail a command for its own reasons (base-runs.mjs), and nothing else would tell that from the
- * change's own red, so it goes to the fix pass as before. `there` on a command that is not the base's says why. The commands after the first that is the change's are not judged: the red goes to its fix pass.
+ * change's own red, so it goes to the fix pass as before. `there` on a command that is not the base's says why, and
+ * `passes` is true on one whose run there passed. The commands after the first that is the change's are not judged: the red goes to its fix pass.
  */
 export async function commandsDetail({ failures, base, branch, same = null }) {
   const at = `${branch}@${String(base.sha).slice(0, 7)}`;
   const jobs = [];
   let ours = false;
   for (const f of failures) {
-    const job = { name: f.command, id: null, aggregate: false, base: null, baseUndecided: null, there: null };
+    const job = { name: f.command, id: null, aggregate: false, base: null, baseUndecided: null, there: null, passes: false };
     jobs.push(job);
     if (ours) continue;
     const head = commandRun(f);
     const there = base.runs.get(f.command) ?? null;
     if (!there) job.there = `not run on ${at}`;
-    else if (there.ok) job.there = `passes on ${at}`;
+    else if (there.ok) (job.there = `passes on ${at}`), (job.passes = true);
     else if (head.timedOut || there.timedOut) job.there = `timed out ${there.timedOut ? `on ${at}` : "on the branch"}`;
     else if (there.code !== head.code) job.there = `exits ${there.code} on ${at}, ${head.code} on the branch`;
     else if (!same) job.there = `fails on ${at} too, with no same-failure check to say whether the same way`;
@@ -454,6 +455,18 @@ export async function commandsDetail({ failures, base, branch, same = null }) {
     ours = !job.base && !job.baseUndecided;
   }
   return { branch, sha: base.sha, commands: true, truncated: false, jobs };
+}
+
+/**
+ * The commands to rerun once on the head before any fix pass (#1221), or null: every failing command of a red of the
+ * commands (commandsDetail's `read`, with `flaky`: the commands triage read as a flake or infrastructure at its floor,
+ * triage.mjs commandBase) passes on the default branch's head and is in `flaky`, and no such rerun was made on `head`
+ * (`rerun`, the heads rerun so far). A rerun that is red again goes to its fix pass as any red.
+ */
+export function flakyRerun(read, { head, rerun = new Set() } = {}) {
+  if (!read?.commands || !head || rerun.has(head) || !read.jobs?.length) return null;
+  const flaky = new Set(read.flaky ?? []);
+  return read.jobs.every((j) => j.passes && flaky.has(j.name)) ? read.jobs.map((j) => j.name) : null;
 }
 
 /** The workflow file a check suite's run came from, at that run's head: "" when GitHub names none (not an Actions suite). */

@@ -77,7 +77,7 @@ import { SHORT_DETAIL, progressBody, progressCard } from "./progress-card.mjs";
 import { carryDecisionSpend } from "./decision-spend.mjs";
 import { GATEWAY } from "./adapters/decider.mjs";
 import { RELAYED_NAMES } from "./gateway-relay.mjs";
-import { CUT_OFF_BASIS, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, cutOffStop, movedLine, recordLine, activityLine, checksWaitLine, latestRuns, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
+import { CUT_OFF_BASIS, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, commandText, cutOffStop, movedLine, recordLine, activityLine, checksWaitLine, latestRuns, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
 import { REAP_NOW_MS, agentUser, atStop, exec, git, reapAgentNow, runnerCommand, trapStops } from "./proc.mjs";
 import { restSync } from "./rest-sync.mjs";
 import { OUTAGE, RATE_LIMIT_SPENT, givenUp, heldDuring, outageMet, outageOf, outageReason, serverDown, stopWaiting } from "./network.mjs";
@@ -111,7 +111,7 @@ import { CANCELLED, ENDED_EARLY, cachedAnnotations, cachedJob, checkCancel, chec
 import { GOALS } from "./drift.mjs";
 import { exactJudge, redNames, sameRed, signed } from "./fix-progress.mjs";
 import { baseCheckRecord, baseWaitFor, baseWaitRecord } from "./base-wait.mjs";
-import { BASE_PROBE_MS, allOnBase, baseFailureReason, baseWaitOf, commandNames, commandWindow, commandsDetail, evidenceText, lastGreenHead, leadJobs, redDetail, sameKeptOut, undecidedOnBase } from "./reds.mjs";
+import { BASE_PROBE_MS, allOnBase, baseFailureReason, baseWaitOf, commandNames, commandWindow, commandsDetail, evidenceText, flakyRerun, lastGreenHead, leadJobs, redDetail, sameKeptOut, undecidedOnBase } from "./reds.mjs";
 import { EDIT_CODE, HOLD_CODE, HOLD_LABEL, HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, parseOnto, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ledgerCut, ledgerOfComment, planAskedMarker, planDecidedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText } from "./logic.mjs";
 
 export const TASK_CARD_TEMPLATE = (pluginRoot) => join(pluginRoot, "templates", "task-card.md");
@@ -1886,7 +1886,19 @@ export function liveActivity(progress, { harness, model, tick = null, drift = nu
  *   Each failing command is run on the default branch's head before any fix pass, once per head (the stage's own
  *   results, and the machine's record of that head in local mode); a red every failing command shares there, the same
  *   failure as the required checks' base failure is judged, ends the loop as a base failure does (`baseFailure`,
- *   `baseWait` with `commands`): no fix pass. Without it a command's red goes to its fix pass.
+ *   `baseWait` with `commands`): no fix pass. Without it a command's red goes to its fix pass. A red every failing
+ *   command of which triage reads as a flake or infrastructure at its floor (triage.mjs commandBase `flaky`) and which
+ *   passes there is rerun once on the head before any fix pass (#1221, flakyRerun): only the commands that failed and
+ *   those that had not run, never one that passed on it.
+ * `proven` ({sha}: review.mjs reads it from the head's check runs, #1222): the required checks already green on that
+ *   commit. A pass on that very head (the checkout's HEAD, and the one pushed) runs no command and no regeneration
+ *   check and waits for nothing: the checks' result is its validation. Any other head, such as one a fix pass made, is
+ *   validated as before. Only for the required checks themselves (no `checks.request` or `checks.select`).
+ * `checksAlone` (review.mjs reviewChecksProof, #1222): a review round whose required checks are its validation. No pass
+ *   runs the commands on the machine beside the checks, on any head (a fix pass's included): it waits for them, and their
+ *   red goes to the fix pass. The regeneration check and a hand-over's validation run as before.
+ * Each command a pass runs on the machine, the regeneration check's included, is a step of its own (`commands` with
+ *   `command`, its span and `outcome`), apart from the CI wait, whose step begins only once they end (#1221).
  */
 export async function validationLoop(args) {
   const kept = { paths: [] };
@@ -1895,7 +1907,7 @@ export async function validationLoop(args) {
 }
 
 /** validationLoop's passes; `kept.paths` is set at each red to its failed commands' kept output files. */
-async function validationPasses({ kept, usageDir = null, checkout, commands, harness, model, effort = null, maxUsd, spentUsd = 0, session, taskCard, env, deadlineAt, eventsFile, label = "validation", progressCheck = null, onPhase = null, checks = null, outbox = null, progress = null, io = null, triage = null, drift = null, handOff = false, holdRed = null, checksOnlyFirst = false, onRead = null, signal = null, handed: handedIn = null, returnAfterFix = false, recurOnFirst = false, regeneration = null, baseRuns = null, sharedReds = null, handoverLeg = null, handoverOnly = false, handoverAlone = false, scratch = null }) {
+async function validationPasses({ kept, usageDir = null, checkout, commands, harness, model, effort = null, maxUsd, spentUsd = 0, session, taskCard, env, deadlineAt, eventsFile, label = "validation", progressCheck = null, onPhase = null, checks = null, outbox = null, progress = null, io = null, triage = null, drift = null, handOff = false, holdRed = null, checksOnlyFirst = false, onRead = null, signal = null, handed: handedIn = null, returnAfterFix = false, recurOnFirst = false, regeneration = null, baseRuns = null, sharedReds = null, handoverLeg = null, handoverOnly = false, handoverAlone = false, scratch = null, proven = null, checksAlone = false }) {
   // The decision calls' spend during this loop (triage and the rest: decisionSpend) is taken off what is left too; the
   // drift advisory's is not, since its reserve is no part of `maxUsd` here (harness.mjs passMaxUsd).
   const passDecisions = () => decisionSpend() - reservedSpend();
@@ -1980,7 +1992,15 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   const begin = async (sha = null) => {
     if (sha && sha === redHead) return;
     log(`${label} pass ${passes}: ${byChecks ? `${checks.what || "required checks"} ${checks.names.join(checks.request ? "; " : ", ")}` : `${commands.length} command(s)`}`);
-    if (onPhase) await onPhase(`${label} pass ${passes} (${byChecks ? checks.what || "required checks" : `${commands.length} commands`})`, byChecks ? { step: "ci", begin: true, ...dispatched } : { step: "commands", commands: commands.length });
+    // The commands' pass line is only in the full log: each command's own step is its row (localStep).
+    if (onPhase) await onPhase(`${label} pass ${passes} (${byChecks ? checks.what || "required checks" : `${commands.length} commands`})`, byChecks ? { step: "ci", begin: true, ...dispatched } : { step: "commands", commands: commands.length, logOnly: true });
+  };
+  // The head this pass validates when the required checks are already green on it (`proven`, #1222): the checkout's
+  // HEAD and the head pushed, both that commit; null otherwise, or when the pass hands its checks off.
+  const provenHead = async () => {
+    if (!byChecks || handOff || checks.request || checks.select || !proven?.sha) return null;
+    const head = await checkoutHead();
+    return head && head === proven.sha && (!outbox || outbox.expected() === head) ? head : null;
   };
   /**
    * The hand-over's validation on this pass (#1105): null when there is none to validate, it passed (recorded), or its
@@ -2010,11 +2030,27 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   // The commands' run on the checkout's head, marked as theirs (`ofCommands`: the regeneration check's red has the same
   // shape) and timed (`tookMs`: what their run on the default branch's head needs of the stage's time, commandsBase).
   // `part`: the commands after the regeneration check, with `before`, the run of those before it (its results first).
+  // A pass's rerun of a flaky red (flakyRerun, #1221): the commands that passed on its head are not run again (`skip`).
   const runCommands = async (part = commands, before = null) => {
     const from = Date.now();
-    const r = await runValidation(checkout, part, { timeoutMs: Math.max(1000, remainingMs(deadlineAt)), env, keepDir: usageDir });
+    const r = await runValidation(checkout, skipNow ? part.filter((c) => !skipNow.has(commandText(c))) : part, { timeoutMs: Math.max(1000, remainingMs(deadlineAt)), env, keepDir: usageDir, onCommand: localStep });
     return { ...r, results: [...(before?.results ?? []), ...r.results], ofCommands: true, tookMs: (before?.tookMs ?? 0) + Date.now() - from };
   };
+  // Each command the pass runs on the machine, the regeneration check's included, as a step of its own (#1221): its row
+  // says the command and its own time, and no CI wait's row covers it. Returns what ends the step with the run's result.
+  const localStep = async (command, { regeneration: regen = false } = {}) => {
+    const step = { step: "commands", command, span: true, start: Date.now(), ...(regen ? { regeneration: true } : {}) };
+    if (onPhase) await onPhase(`${label} pass ${passes}: ${regen ? "regeneration check" : "running"} \`${command}\` on this machine`, step);
+    return (r) => {
+      step.end = Date.now();
+      step.outcome = r?.ok || r?.green ? "passed" : r?.timedOut ? "timed-out" : "failed";
+    };
+  };
+  // The flaky red's rerun owed on the next pass (flakyRerun, #1221): its head and the commands that passed on it; and
+  // the pass's own `skip`, those commands when the pass runs on that head; and every head whose red was rerun so.
+  let rerunOwed = null;
+  let skipNow = null;
+  const rerunHeads = new Set();
   // The commands the repository lists before its `regenerate` command (openRegeneration `after`): on a pass that runs the
   // commands, they run before the regeneration check, so a red of theirs needs no regeneration first (#1177).
   const beforeRegeneration = regeneration?.after ? commands.slice(0, regeneration.after) : [];
@@ -2027,8 +2063,27 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       await begin();
       return (await handoverRun()) ?? { green: true, results: [], failed: null, failures: [], head: null };
     }
-    // The commands on this pass: not on a first pass that reads the checks only (checksOnlyFirst).
-    const commandsNow = localFirst && !(checksOnlyFirst && passes === 1);
+    // The flaky red's rerun owed to this pass (#1221): the commands that passed on its head are not run again on it.
+    const owed = rerunOwed;
+    rerunOwed = null;
+    skipNow = owed && (await checkoutHead()) === owed.head ? owed.passed : null;
+    // A head whose required checks are already green (#1222): their result is the pass's validation, so nothing runs
+    // on the machine and nothing is waited for; a hand-over is still validated with its change applied, which no check
+    // ever ran on.
+    const provenOn = await provenHead();
+    if (provenOn) {
+      const said = `${label} pass ${passes}: ${checks.names.join(", ")} already green on ${provenOn.slice(0, 7)}; their result is this pass's validation, so no command runs on this machine`;
+      log(said);
+      if (onPhase) await onPhase(said, { step: "ci", sha: provenOn, outcome: "passed", proven: true });
+      if (!(checksOnlyFirst && passes === 1)) {
+        const ho = await handoverRun();
+        if (ho) return ho;
+      }
+      return { green: true, results: [], fromChecks: true, sha: provenOn, failedRuns: [], runs: [], waitedMs: 0, failed: null };
+    }
+    // The commands on this pass: not on a first pass that reads the checks only (checksOnlyFirst), nor on any pass of a
+    // review round whose required checks are its validation (`checksAlone`, #1222).
+    const commandsNow = localFirst && !checksAlone && !(checksOnlyFirst && passes === 1);
     // The read-only paths as the head under test has them (outbox.mjs restoreReadOnly, #869), when anything here reads
     // the working tree: a HEAD the agent's sandbox moved (its rebase or merge of the default branch) leaves their old
     // bytes, which no fix pass can write, so a red they caused would loop. One that cannot be put back is no red of the
@@ -2045,7 +2100,8 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     // A spent deadline is a 1 s cap, never 0 (exec reads 0 as no limit at all). A failed command's output reaches the
     // fix run in $PENDULUM_IN/checks/ and is kept whole in `usageDir` (checkout.mjs keepOutput); the prompt carries
     // each one's tail, its failure lines first (failure-lines.mjs).
-    if (!byChecks || commandsNow) await begin();
+    if (!byChecks) await begin();
+    else if (commandsNow) log(`${label} pass ${passes}: ${commands.length} command(s) on this machine, then ${checks.what || "required checks"} ${checks.names.join(", ")}`);
     // The commands listed before the regeneration check, where this pass runs the commands; the rest run after it.
     const first = (!byChecks || commandsNow) && beforeRegeneration.length ? await runCommands(beforeRegeneration) : null;
     if (first && !first.green) return first;
@@ -2053,7 +2109,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     // The regeneration check (checkout.mjs openRegeneration): on a head whose change touches a declared generated path
     // and that it has not passed yet; null when it has nothing to check.
     if (regeneration) {
-      const g = await regeneration.check(checkout, { timeoutMs: Math.max(1000, remainingMs(deadlineAt)), env });
+      const g = await regeneration.check(checkout, { timeoutMs: Math.max(1000, remainingMs(deadlineAt)), env, onCommand: (c) => localStep(c, { regeneration: true }) });
       if (g && !g.green) {
         if (byChecks && !commandsNow) await begin();
         return g;
@@ -2080,7 +2136,8 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     }
     // Handed off: the checks on this head are the review stage's to wait for, beside its reviewer.
     if (handOff) return { handedOff: sha, ranCommands: commandsNow, command: `required checks ${checks.names.join(", ")} on ${sha.slice(0, 7)}` };
-    if (!commandsNow) await begin(sha);
+    // The CI round begins once the commands on the machine end: its wait's row covers only the wait (#1221).
+    await begin(commandsNow ? null : sha);
     // Checks the stage asks GitHub to run on this head itself (cross-os.mjs: a workflow dispatched on the branch), once per
     // head; one refused is no red, and the stage Blocks with its reason.
     if (checks.request) {
@@ -2326,9 +2383,12 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     const own = triage.commandOwn ? await Promise.resolve().then(() => triage.commandOwn(names)).catch(() => []) : [];
     if (own.length) return none(`triage read ${own.join(", ")} as the change's own on this pull request`);
     const touched = triage.commandBase ? ((await outbox?.touched?.().catch(() => null))?.paths ?? []) : [];
+    // The commands triage read as a flake or infrastructure at its floor (flakyRerun, #1221).
+    const flaky = [];
     for (const f of v.failures) {
       const ask = triage.commandBase ? async () => {
         const a = await triage.commandBase({ sha: v.sha || v.head || "", command: f.command, touched, window: commandWindow(f), lines: commandNames(f) });
+        if (a?.flaky) flaky.push(f.command);
         if (a?.outside) outsideNow.add(f.command);
         return a;
       } : null;
@@ -2349,7 +2409,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     if (base.skipped) return none(base.skipped);
     const read = await commandsDetail({ failures: v.failures, base, branch: baseRuns.branch, same });
     for (const j of read.jobs) if (j.there) log(`${label} pass ${passes}: ${j.name} ${j.there}`);
-    return read;
+    return { ...read, flaky };
   };
   // A red of the commands outside the change and not the default branch's (#1223, shared-reds.mjs): shared when a
   // sibling Objective's stage met it the same way; this Objective's alone that an earlier stage's fix pass, fenced to its
@@ -2613,6 +2673,18 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       if (onPhase) await onPhase(`${label} pass ${passes} red: ${unjudged.why}; no fix run`, { step: redStep, red: "unjudged" });
       return { green: false, passes, lastOutput: failed.output.slice(-6000), command: failed.command, usage, stalled: unjudged.why, stalledCause: unjudged.cause };
     }
+    // A red triage reads as a flake whose every failing command passes on the default branch (#1221): those commands
+    // are rerun once on this head, with any that had not run, before any fix pass; the rerun is no pass of its own.
+    const rerun = flakyRerun(based, { head: v.head, rerun: rerunHeads });
+    if (rerun) {
+      rerunHeads.add(v.head);
+      rerunOwed = { head: v.head, passed: new Set((v.results || []).filter((r) => r.ok).map((r) => r.command)) };
+      const said = `${label} pass ${passes} red: triage read ${rerun.join(", ")} as a flake, and ${rerun.length > 1 ? "they pass" : "it passes"} on ${based.branch}: rerunning ${rerun.length > 1 ? "them" : "it"} once on ${v.head.slice(0, 7)}, no fix pass`;
+      log(said);
+      if (onPhase) await onPhase(said, { step: "triage", outcome: "flake-rerun", jobs: rerun });
+      passes -= 1;
+      continue;
+    }
     // A red outside the change that a sibling Objective's stage met the same way, or that an earlier fix pass of this
     // Objective's left as it was (#1223): no fix pass; the stage ends waiting for the default branch's head to move, as a
     // base failure of the commands does.
@@ -2829,7 +2901,7 @@ export async function workValidation(args, { cross = null, paths = null, recurFi
     // Beside a harness, the rounds of commands wait for it to end (`owed`).
     const later = beside ? rounds.filter((r) => r.commands?.length || r.handover) : [];
     for (const r of rounds.filter((x) => !later.includes(x))) {
-      const own = r.handover ? { checks: null, handoverAlone: true } : { commands: r.commands ?? [], checks: r.checks ?? null, handoverLeg: null, regeneration: args.regeneration && { ...args.regeneration, after: 0 } };
+      const own = r.handover ? { checks: null, handoverAlone: true } : { commands: r.commands ?? [], checks: r.checks ?? null, handoverLeg: null, regeneration: args.regeneration && { ...args.regeneration, after: 0 }, proven: null, checksAlone: false };
       const c = add(await validationLoop({ ...args, spentUsd: spent(), ...own, label: r.label, handOff: false, checksOnlyFirst: false, handed, returnAfterFix: true, recurOnFirst: true }));
       if (c.fixed) continue next;
       if (!c.green) return c;
