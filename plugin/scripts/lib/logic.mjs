@@ -2978,7 +2978,7 @@ export const quietRef = (n) => `\`#${Number(n)}\``;
 
 // ---------------------------------------------------------------- markers
 
-export const marker =(issue, kind, id = "") => `<!-- pendulum:${issue}:${kind}${id ? `:${id}` : ""} -->`;
+export const marker = (issue, kind, id = "") => `<!-- pendulum:${issue}:${kind}${id ? `:${id}` : ""} -->`;
 
 /**
  * A record line: `<!-- pendulum:<name> {...} -->`, the value `v` as JSON on one line (no `<` or `>` in it, so no text
