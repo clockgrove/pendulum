@@ -29,6 +29,8 @@ import { pendulumNotice } from "./answer-check.mjs";
 import { sanitize } from "./handoff.mjs";
 import { goNoted } from "./stop.mjs";
 import { timeRead } from "./stage-time.mjs";
+import { TIME_PARTS, objectiveTime, stepsOf, timeRollupRead } from "./objective-time.mjs";
+import { exitRecordsIn } from "./reconcile.mjs";
 import { BASIS, BASIS_NOTE, COLORS, basisText, billingBasis, billingWords, causeSentences, cellCost, centsOf, costChart, costText, dollars, durationText, ganttChart, kindsOf, many, modelId, modelName, plainText, tableCell } from "./card-kit.mjs";
 
 // The shared look's helpers this module has always exported (card-kit.mjs holds them now).
@@ -253,7 +255,9 @@ export function objectiveStages({ issue: n, comments = [], records = [], mine = 
     const pause = pauseOf(line, rec);
     // Its wall time in parts (#686): its spend line's, else its usage record's; null for none.
     const time = timeRead(from.time);
-    const s = { stage, rebase: !!rebase, conflict: !!rebase?.conflict, part: partOf(firstPostedAt(c)), at: firstPostedAt(c), start: firstPostedAt(c), end: endOf(c), model: stageModel(c.body) ?? ledgerModel(c.body) ?? (record?.byok === true ? null : modelId(record?.model)), harness, usd, unknown, why, byBilling: billingRead(from.usdByBilling), byPass: passRead(from.usdByPass), rerun: rerunRead(from.rerun), judgeOnly: from.judgeOnly === true, sandbox: null, ledger, version, tokens, key, ...(num(from.workerKeyUsd) ? { keyUsd: num(from.workerKeyUsd) } : {}), ...(time ? { time } : {}), ...(from.noPass === true ? { noPass: true } : {}), ...(pause ? { pause } : {}) };
+    // Its steps line (#1224, objective-time.mjs): its validation commands, checks waits and fix steps; null for none.
+    const steps = stepsOf(c.body);
+    const s = { stage, rebase: !!rebase, conflict: !!rebase?.conflict, part: partOf(firstPostedAt(c)), at: firstPostedAt(c), start: firstPostedAt(c), end: endOf(c), model: stageModel(c.body) ?? ledgerModel(c.body) ?? (record?.byok === true ? null : modelId(record?.model)), harness, usd, unknown, why, byBilling: billingRead(from.usdByBilling), byPass: passRead(from.usdByPass), rerun: rerunRead(from.rerun), judgeOnly: from.judgeOnly === true, sandbox: null, ledger, version, tokens, key, ...(num(from.workerKeyUsd) ? { keyUsd: num(from.workerKeyUsd) } : {}), ...(time ? { time } : {}), ...(from.noPass === true ? { noPass: true } : {}), ...(pause ? { pause } : {}), steps };
     stages.push(s);
     byKey.set(`${stage}:${key}`, s);
   }
@@ -613,6 +617,8 @@ export function finishData({ repo, issue, timeline = [], comments = [], pulls = 
   const startKind = start?.label.name === DRAFT_LABEL ? "draft" : start?.label.name === label ? "objective" : start ? "running" : null;
   const sum = (k) => shown.reduce((s, p) => s + (Number.isInteger(p.pr[k]) ? p.pr[k] : 0), 0);
   const holds = apart([...blockedWaits({ repo, timeline, blockers, started, stages }), ...holdsOf(n, own.filter((c) => inRun(noticeAt(c))), stages)]);
+  // The Objective's exit records in its run (reconcile.mjs): what each stage's end says it waited on until the next.
+  const exits = own.filter((c) => String(c.body || "").split("\n", 1)[0] === marker(n, "exits")).flatMap((c) => exitRecordsIn(c.body)).filter((r) => inRun(r.at));
   const closer = (timeline || []).filter((e) => e.event === "closed").sort((a, b) => ms(a.created_at) - ms(b.created_at)).at(-1)?.actor?.login;
   return {
     repo,
@@ -654,6 +660,8 @@ export function finishData({ repo, issue, timeline = [], comments = [], pulls = 
     unanswered,
     // The zone its filer's machine recorded in its body (clock.mjs objectiveZone), null with none: the card's times only.
     zone: objectiveZone(issue.body),
+    // Where its wall clock went (#1224, objective-time.mjs), each moment once; null with no wall clock (finishTotals).
+    time: clockRenamed(timeline) || (!start && latestDraftEvent(timeline) !== null) ? null : objectiveTime({ started, ended: endAt, stages, holds, queue, exits }),
   };
 }
 
@@ -1176,6 +1184,44 @@ function timeLines(rows) {
     });
 }
 
+/** Each part of the time roll-up as the card names it (objective-time.mjs TIME_PARTS). */
+export const TIME_PART_WORDS = Object.freeze({
+  build: "Building the change",
+  conflict: "Resolving conflicts",
+  review: "Model review",
+  answer: "Answering the review",
+  fix: "Fixing CI",
+  validation: "Running your checks on the machine",
+  checks: "Waiting for CI",
+  stage: "Other stage steps (setup, AI judge calls, writing records)",
+  blocked: "Blocked",
+  onHold: "On hold (paused, a Question, stopped)",
+  blockedBy: "Blocked by other issues",
+  mergeQueue: "In the merge queue",
+  defaultBranch: "Waiting for the default branch's checks",
+  outsideReview: "Waiting for an outside reviewer",
+  ready: "Ready, waiting to merge (merge order, other PRs)",
+  queued: "Waiting for its review to start",
+  between: "Between stages, no record says why",
+});
+
+/**
+ * Where the wall clock went (#1224): a row per part that took any time (each moment in one part, so they add up to the
+ * clock), then each validation command's own time, each fix pass with the check it fixed, and the review rounds per PR.
+ * Empty with no roll-up.
+ */
+function timeSection(time) {
+  if (!time || !time.wallMs) return "";
+  const share = (n) => `${Math.round((n * 100) / time.wallMs)}%`;
+  const rows = TIME_PARTS.filter((p) => time.parts[p] > 0).map((p) => `| ${TIME_PART_WORDS[p]} | ${durationText(time.parts[p])} | ${share(time.parts[p])} |`);
+  const lines = [];
+  if (time.commands.length) lines.push(`- **Your checks, each command's own time** (side by side ones overlap): ${time.commands.map((c) => `${codeSpan(c.command)} ${durationText(c.ms)} over ${many(c.runs, "run")}${c.failed ? `, ${c.failed} failed` : ""}`).join("; ")}`);
+  if (time.fixes.length) lines.push(`- **Fix passes:** ${time.fixes.map((f) => `${durationText(f.ms)} for ${f.check ? codeSpan(f.check) : "a check no step named"}`).join("; ")}`);
+  if (time.rounds.length) lines.push(`- **Review rounds:** ${time.rounds.map((r) => `PR #${r.pr} ${r.reviews}`).join(", ")}`);
+  if (time.unsplit) lines.push(`- ${many(time.unsplit, "stage")} recorded no steps, so ${time.unsplit === 1 ? "its" : "their"} checks and CI waits are in ${TIME_PART_WORDS.stage}.`);
+  return ["**Where the time went** (each moment in one row; they add up to the wall clock)", "", "| Part | Took | Share |", "| :-- | --: | --: |", ...rows, ...(lines.length ? ["", ...lines] : [])].join("\n");
+}
+
 /** How overhead is counted, for Run details. */
 const OVERHEAD_NOTE = "Each item comes from a stage's own record, never a guess. A stage is in the part after the PRs merged before it started; its runs are split by the kinds its spend record names. Overhead is a rebase after other PRs merged (its rebase line), a catch-up run after the default branch changed a workflow, the runs a stage records it ran again after a Block, and a review that records it was started only to judge answers already made (all of it but answering the review and fixing CI). Anything else stays in its stage, as that stage.";
 
@@ -1248,6 +1294,8 @@ export function renderFinishCard(d, { log = true, list = true, chart = true } = 
   if (timeline) parts.push(`**Timeline** (${zoneName(d)})`, timeline);
   const { table, folded } = stageTable(d, t, rows, costs);
   parts.push(table);
+  const spent = timeSection(d.time);
+  if (spent) parts.push(spent);
   const where = spendBreakdown(d);
   let drawn = false;
   if (where.shown) {
@@ -1348,6 +1396,8 @@ export function finishSummary(d) {
     stages: d.stages.map((s, i) => ({ kind: s.kind, key: s.key ?? null, part: s.part, model: s.model, harness: s.harness, version: s.version ?? null, ms: s.start ? ms(s.end) - ms(s.start) : null, ...money({ ...s, cents: rows[i].cents }), why: s.why, sandbox: s.sandbox, churn: s.churn.map((c) => c.row), tokens: s.tokens ?? zeroTokens(), passes: Array.isArray(s.ledger) ? stagePassFigures(s.ledger) : null, ...(s.time ? { time: s.time } : {}), ...(s.noPass ? { noPass: true } : {}), ...(s.unattributed ? { unattributed: true } : {}) })),
     asked: b.asked.map((r) => ({ part: r.part ?? null, what: r.what ?? "sandbox", ...money(r) })),
     churn: b.churn.map((r) => ({ row: r.row, stages: r.stages, ...money(r) })),
+    // Where the wall clock went (#1224, objective-time.mjs objectiveTime), each moment once; null with no clock.
+    time: d.time ?? null,
     // An end other than a merge (#589): its kind and time; `merged` is then null, so no reader takes it for a merge.
     ...(d.end && d.end !== "merged" ? { end: d.end, ended: d.ended } : {}),
   };
@@ -1565,6 +1615,8 @@ export function readSummary(body, n) {
     stages,
     asked,
     churn,
+    // Where the wall clock went (#1224): null on a card with none, or a broken one.
+    time: timeRollupRead(v.time),
   };
 }
 

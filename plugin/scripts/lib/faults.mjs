@@ -266,6 +266,8 @@ export function faultsOf(body) {
 // ------------------------------------------------------------------ the report's section
 
 const byTime = (a, b) => Date.parse(a) - Date.parse(b);
+/** A time's UTC date (YYYY-MM-DD), null for none. */
+const dayOf = (t) => (Number.isFinite(Date.parse(t)) ? new Date(Date.parse(t)).toISOString().slice(0, 10) : null);
 
 /**
  * The report's `faults` section, from records alone:
@@ -275,13 +277,16 @@ const byTime = (a, b) => Date.parse(a) - Date.parse(b);
  *   (updates.mjs updateLineRecord).
  * `repeated`: each fault kind with the stages and Objectives that recorded it, first and last, and the stages that could
  * not judge it; `unrecorded` the stages with no faults record. `reds`: each red identity recorded in more than one
- * Objective. `pendulumBlocks`: Blocks whose recorded cause is `pendulum`, and `uncaused` those that record none.
+ * Objective. `daily` (#1224): per UTC day a stage started, each red identity recorded by two or more of that day's
+ * stages, `{day, command, check, step, path, title, stages, objectives}` (`path` the failing file its runner annotated,
+ * null for none), oldest day first, then most stages. `pendulumBlocks`: Blocks whose recorded cause is `pendulum`, and `uncaused` those that record none.
  * `updates`: the PRs Pendulum updated again with no merge between (its update-branch calls and its rebases alike), whose
  * last update was in the period: `{issue, pr, updates, first, last, merged, closed}` (`closed`: closed unmerged). Each list largest first.
  */
 export function faultsSection({ stages = [], exits = [], updates = [], inPeriod = () => true } = {}) {
   const kinds = new Map(FAULT_KINDS.map((k) => [k, { kind: k, stages: 0, objectives: new Set(), first: null, last: null, unjudged: 0 }]));
   const reds = new Map();
+  const daily = new Map();
   let unrecorded = 0;
   const at = (row, t) => {
     if (!row.first || byTime(t, row.first) < 0) row.first = t;
@@ -307,6 +312,11 @@ export function faultsSection({ stages = [], exits = [], updates = [], inPeriod 
       row.objectives.add(s.issue);
       at(row, s.at);
       reds.set(key, row);
+      const day = dayOf(s.at);
+      const today = daily.get(`${day}\u0000${key}`) ?? { day, ...r, stages: 0, objectives: new Set() };
+      today.stages += 1;
+      today.objectives.add(s.issue);
+      daily.set(`${day}\u0000${key}`, today);
     }
   }
   const out = (row) => ({ ...row, objectives: [...row.objectives].sort((a, b) => a - b) });
@@ -314,6 +324,7 @@ export function faultsSection({ stages = [], exits = [], updates = [], inPeriod 
   return {
     repeated: { rankBy: "stages", items: [...kinds.values()].filter((r) => r.stages || r.unjudged).map(out).sort((a, b) => b.stages - a.stages || b.unjudged - a.unjudged), unrecorded },
     reds: { rankBy: "objectives", items: [...reds.values()].filter((r) => r.objectives.size > 1).map(out).sort((a, b) => b.objectives.length - a.objectives.length || b.stages - a.stages) },
+    daily: { rankBy: "stages", items: [...daily.values()].filter((r) => r.day && r.stages > 1).map(out).sort((a, b) => a.day.localeCompare(b.day) || b.stages - a.stages) },
     pendulumBlocks: { rankBy: "at", items: blocks.filter((b) => b.cause === "pendulum").map(({ cause, ...b }) => b).sort((a, b) => byTime(a.at, b.at)), uncaused: blocks.filter((b) => b.cause === null).length },
     updates: { rankBy: "updates", items: updates.filter(({ record }) => record.count > 1 && inPeriod(record.last)).map(({ issue, record }) => ({ issue, pr: record.pr, updates: record.count, first: record.first, last: record.last, merged: record.merged, closed: record.closed })).sort((a, b) => b.updates - a.updates || byTime(a.last, b.last)) },
   };

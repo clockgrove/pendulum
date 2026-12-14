@@ -1788,7 +1788,7 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
     const localRecs = local?.get(n) ?? new Map();
     // Each review stage's dollars and model, by its run key, for the findings it raised (#546).
     const reviewStages = new Map();
-    const row = { issue: n, title: typeof issue?.title === "string" ? issue.title : null, url: `https://github.com/${repo.full}/issues/${n}`, outcome: issue ? outcomeOf(issue, pulls, { pullsRead: source.pullsRead !== false && !source.pullsUnread?.has(n) }) : null, stages: { work: 0, rebase: 0, review: 0 }, reviewRounds: 0, passes: null, decisionRecords: null, cost: zeroCost(), tokens: zeroTokens(), modelMinutes: null, usdPerModelMinute: null, legacyStages: legacy.get(n) ?? 0, stageTimes: [] };
+    const row = { issue: n, title: typeof issue?.title === "string" ? issue.title : null, url: `https://github.com/${repo.full}/issues/${n}`, outcome: issue ? outcomeOf(issue, pulls, { pullsRead: source.pullsRead !== false && !source.pullsUnread?.has(n) }) : null, stages: { work: 0, rebase: 0, review: 0 }, reviewRounds: 0, passes: null, decisionRecords: null, cost: zeroCost(), tokens: zeroTokens(), modelMinutes: null, usdPerModelMinute: null, legacyStages: legacy.get(n) ?? 0, stageTimes: [], time: summary?.time ?? null };
     const minutes = { priced: 0, passes: 0, usd: zeroCost(), unpriced: 0, all: 0, untimed: 0 };
     let ledgered = 0;
     let unledgered = 0;
@@ -2805,6 +2805,7 @@ export function renderReport(r) {
   if (fs.repeated.unrecorded) out[out.length - 1] += `; ${fs.repeated.unrecorded} stage(s) with no faults record`;
   const redName = (x) => (x.command ? `\`${x.command}\`` : [x.check, x.step, x.path, x.title].filter(Boolean).map((v) => `\`${v}\``).join(" / "));
   list("Validation reds in more than one Objective", fs.reds.items, (x) => `${redName(x)}: ${issues(x.objectives)} (${x.stages} stage(s), first ${x.first}, last ${x.last})`);
+  list("Validation reds in two or more stages of one day (UTC)", fs.daily.items, (x) => `${x.day} ${redName(x)}${x.command && x.path ? ` \`${x.path}\`` : ""}: ${x.stages} stage(s) of ${issues(x.objectives)}`);
   list("Blocks whose recorded cause is Pendulum's", fs.pendulumBlocks.items, (x) => `#${x.issue} ${x.stage ?? "stage not recorded"} at ${x.at}${x.pr ? ` (PR #${x.pr})` : ""}`);
   if (fs.pendulumBlocks.uncaused) out[out.length - 1] += `; ${fs.pendulumBlocks.uncaused} Block(s) record no cause`;
   list("PRs Pendulum updated again with no merge between", fs.updates.items, (x) => `#${x.issue} PR #${x.pr}: ${x.updates} updates, first ${x.first}, last ${x.last}, ${x.merged ? `merged ${x.merged}` : x.closed ? `closed unmerged ${x.closed}` : "open"}`);

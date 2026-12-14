@@ -1,23 +1,22 @@
 # The cost report
 
-`pendulum report` reads Pendulum's own records for a period or a set of Objectives and prints every figure precomputed: JSON with `--json` (the schema below), else Markdown. The [`/pendulum:pendulum-report`](../plugin/skills/pendulum-report/SKILL.md) skill presents the JSON as you ask, and never derives a dollar figure itself.
+`pendulum report` reads Pendulum's own records for a period or a set of Objectives and prints every figure precomputed: JSON with `--json` (the schema below), else Markdown. The [`/pendulum:pendulum-report`](../plugin/skills/pendulum-report/SKILL.md) skill presents the JSON as you ask, never deriving a dollar figure.
 
 ```sh
 pendulum report [--since DATE] [--until DATE] [--issue N[,N...] | --label NAME | --parent N | --compare A,B | --compare-label A --compare-label B] [--json] [--max-calls N] [--by account] [--rates MODEL[,MODEL...]] [--app ID] [--self LOGIN]... [--repo OWNER/NAME]
 ```
 
-- **Scope.** `--since` and `--until` give a period (a date, or a time with its zone; `--until` is exclusive): every Objective with a stage that started in it. `--issue`, `--label` and `--parent` (its sub-issues) give a set, read whole unless a period is also given. With neither, the period is the 30 days before `--until` (or now), from that day's UTC midnight (`scope.defaultPeriod`). A decision-spend line counts when its UTC day starts in the period.
-- **Reads.** Every marker the report needs is in issue comments. `--issue` reads each issue's comments; otherwise one paged repository-wide read. An Objective whose issue predates the period has its thread read back to the period's start, so consecutive periods add up. The issues and the PRs on `pendulum/<n>` branches give outcomes. Nothing is written.
-- **Summaries.** A merged Objective is read from its finish card's summary alone when four things hold. The card is Pendulum's own, every stage in it has per-pass figures, its run lies in the period, and no stage comment changed after the card. With `--by account` or `--rates`, stages are always read.
-- **Usage artifacts** are read only for a stage whose comment lacks its dollars (no spend line), its ledger, or its model. A spend line's dollars win, so nothing counts twice. An artifact from a fork's run, or naming no repository id, is never read (`artifact-foreign`). Downloads use `gh run download` and are cached by artifact id under `$XDG_CACHE_HOME` (else `~/.cache`; `~/Library/Caches` on macOS), in `pendulum/artifacts/<API host>/<owner>/<name>/`. Run in a clone, the report reads local mode's records in `<clone>/.pendulum/<n>/`.
-- **Budget.** It prints its planned GitHub API calls to stderr first. It stops at `--max-calls` (300 by default), prints what it read with `source.complete` false, and exits 3. What it did not read is runs of unknown cost for `stopped`, and an Objective with unread PRs has outcome null.
+- **Scope.** `--since` and `--until` give a period (a date, or a time with its zone; `--until` exclusive): every Objective with a stage that started in it. `--issue`, `--label` and `--parent` (its sub-issues) give a set, read whole unless a period is also given. With neither, the period is the 30 days before `--until` (or now), from that day's UTC midnight (`scope.defaultPeriod`). A decision-spend line counts when its UTC day starts in the period.
+- **Reads.** Every marker the report needs is in issue comments: `--issue` reads each issue's, otherwise one paged repository-wide read. An Objective whose issue predates the period has its thread read back to the period's start, so consecutive periods add up. The issues and the PRs on `pendulum/<n>` branches give outcomes. Nothing is written.
+- **Summaries.** A merged Objective is read from its finish card's summary alone when the card is Pendulum's own, every stage in it has per-pass figures, its run lies in the period, and no stage comment changed after it. With `--by account` or `--rates`, stages are always read.
+- **Usage artifacts** are read only for a stage whose comment lacks its dollars (no spend line), ledger or model; a spend line's dollars win. One from a fork's run, or naming no repository id, is never read (`artifact-foreign`). Downloads (`gh run download`) are cached by artifact id under `$XDG_CACHE_HOME` (else `~/.cache`; `~/Library/Caches` on macOS) in `pendulum/artifacts/<API host>/<owner>/<name>/`. In a clone, local mode's records in `<clone>/.pendulum/<n>/` are read.
+- **Budget.** It prints its planned GitHub API calls to stderr, stops at `--max-calls` (300 by default), prints what it read with `source.complete` false, and exits 3. What it did not read is runs of unknown cost for `stopped`; an Objective with unread PRs has outcome null.
 - **Token.** Local mode's saved token, else your `gh` login.
 - **Trust.** A marker counts only from Pendulum's own login (the token's), a `--self` login on a comment by someone who can push, or Pendulum's App. The App id comes from `--app`, else the repository variable `PENDULUM_APP_ID`, else its local copy (`~/.config/pendulum/repos/OWNER/NAME.json`), else `PENDULUM_LOCAL_APP_ID`. No name or slug stands in for the id. Without one, `source.missing` says `app-unreadable` or `app-not-given`; set it with `gh variable set PENDULUM_APP_ID --repo OWNER/NAME --body <id>`.
-  - Someone who can push is the owner, or a member or collaborator whose permission reads write, maintain or admin (one call per login). A permission not read (`author-unchecked`) or unreadable (`author-unverifiable`) is never trusted.
-  - A stage comment by another login that can push, or through another App, is a stage of unknown cost (`unattributed`); its decision-spend lines are decision calls of unknown cost. Anyone else's markers, `github-actions[bot]`'s included, count nothing.
+  - Someone who can push is the owner, or a member or collaborator with write, maintain or admin permission (one call per login). A permission not read (`author-unchecked`) or unreadable (`author-unverifiable`) is never trusted.
+  - A stage comment by another login that can push, or through another App, is a stage of unknown cost (`unattributed`), its decision-spend lines decision calls of unknown cost. Anyone else's markers, `github-actions[bot]`'s included, count nothing.
   - `source.trusted` lists the trusted logins and App, and the `--self` logins refused, with why.
-- **Before the rename.** A stage recorded before Clockgrove Factory became Pendulum has a progress comment headed `<!-- factory:<n>:progress:<work|review>:<key> -->`, and an issue labelled then has `factory:objective` or `factory:running` label events (GitHub keeps a renamed label's old name on its events). The report reads none of them: no dollars, tokens, passes or start of the clock.
-  Each such comment in scope is listed under `legacy-records` in `source.missing`, and each Objective row counts them in `legacyStages`. The report is then partial (`source.complete` false) but exits 0.
+- **Before the rename.** A stage from before Clockgrove Factory became Pendulum (a progress comment headed `<!-- factory:<n>:progress:<work|review>:<key> -->`; `factory:objective` or `factory:running` label events, as GitHub keeps a renamed label's old name) is never read: no dollars, tokens, passes or clock start. Each such comment is listed under `legacy-records` in `source.missing` and counted in its row's `legacyStages`; the report is partial (`source.complete` false) but exits 0.
 
 ## Compare two arms
 
@@ -28,33 +27,33 @@ pendulum report --compare sonnet,opus          # pendulum:experiment:sonnet agai
 pendulum report --compare-label wave-6 --compare-label wave-7   # any two labels
 ```
 
-- **Arms.** Each arm is every issue with its label, read whole; `--since` and `--until` are refused. An issue in both arms is in neither (`comparison.inBoth`).
-- **Who applied the label.** The label counts only when its last applier, by the issue's timeline, can push or is a named maintainer. A label applied by anyone else, a bot or an App is `untrusted` (`label-untrusted`); one whose applier's permission cannot be read is `unverifiable` (`label-unverifiable`).
+- **Arms.** Each arm is every issue with its label, read whole (`--since` and `--until` refused). An issue in both arms is in neither (`comparison.inBoth`).
+- **Who applied the label.** It counts only when its last applier (the issue's timeline) can push or is a named maintainer; anyone else's, a bot's or an App's is `untrusted` (`label-untrusted`), an unreadable applier's permission `unverifiable` (`label-unverifiable`).
 - **Per arm:** n and outcomes; then, over merged Objectives, the median and p25..p75 of dollars per billing kind, model minutes, wall clock, review rounds and fix passes; and runs of unknown cost with reasons. Medians interpolate between the closest ranks.
-- **Left out** (`leftOut`): a merged Objective with a run of unknown cost from every dollar measure; one missing a measure from that one; one with `legacyStages` from all, listed in `legacy`. A kind's median counts an Objective billed at another kind as $0.
-- **No claims:** no difference between arms, no significance test, no total across kinds. Every measure carries its n. `totals`, `breakdowns`, `objectives` and `hotSpots` cover both arms together.
+- **Left out** (`leftOut`): a merged Objective with a run of unknown cost from every dollar measure, one missing a measure from that one, one with `legacyStages` from all (listed in `legacy`). A kind's median counts an Objective billed at another kind as $0.
+- **No claims:** no difference between arms, significance test or total across kinds; every measure carries its n. `totals`, `breakdowns`, `objectives` and `hotSpots` cover both arms together.
 
 ## Rate ratios
 
-`--rates` names candidate models (`--rates gpt-6.1-terra,gpt-6-luna`). For each recorded model, the report gives each candidate's published rates over the model's own, weighed on the model's recorded token mix: one unitless ratio.
+`--rates` names candidate models (`--rates gpt-6.1-terra,gpt-6-luna`). For each recorded model, each candidate's published rates over the model's own, weighed on its recorded token mix: one unitless ratio.
 
-- **One vendor.** Both rates come from one vendor's published table; two vendors are never compared (`other-vendor`). Pendulum holds one table, OpenAI's (`plugin/scripts/lib/codex-prices.json`). Claude Code reports its own dollars, so Claude models have no table and get no ratio (`no-rate-table`). A candidate equal to the model is `same-model`.
-- **The mix.** A model's tokens across its stages, split by pass where passes ran on several models; a Codex sub-agent thread goes under its own model. A stage whose pass models are not recorded gives no ratio (`pass-models`, `sub-agents`), nor does a stage reporting no tokens (`no-tokens`).
-- **The weighing** follows the cost join: uncached input, cache reads, cache writes and output each at their rate, and requests over `longContextAbove` at long-context rates. An unknown long-context share gives no ratio (`long-context`); an ended promotional rate gives `price-ended`.
-- **No dollars:** the report never says what another model would have cost.
+- **One vendor.** Both rates come from one vendor's published table (`other-vendor` otherwise). Pendulum holds OpenAI's (`plugin/scripts/lib/codex-prices.json`); Claude Code reports its own dollars, so Claude models get no ratio (`no-rate-table`). A candidate equal to the model is `same-model`.
+- **The mix.** A model's tokens across its stages, split by pass where passes ran on several models; a Codex sub-agent thread is under its own model. A stage whose pass models are not recorded (`pass-models`, `sub-agents`), or reporting no tokens (`no-tokens`), gives no ratio.
+- **The weighing** follows the cost join: uncached input, cache reads, cache writes and output each at their rate, requests over `longContextAbove` at long-context rates. An unknown long-context share gives no ratio (`long-context`), nor an ended promotional rate (`price-ended`).
+- **No dollars:** never what another model would have cost.
 
 ## Rules
 
-- **Dollars** are vendor-reported (Claude Code's `total_cost_usd`, Copilot's AI credits, the Vercel AI Gateway's cost, the sandbox vendor's usage at list rates), or API-reported tokens at the published rate (the Codex price table), or unknown. Nothing is estimated. The report and the scorer share one cost join (`plugin/scripts/lib/cost-join.mjs`), counting each stage once.
+- **Dollars** are vendor-reported (Claude Code's `total_cost_usd`, Copilot's AI credits, the Vercel AI Gateway's cost, the sandbox vendor's usage at list rates), API-reported tokens at the published rate (the Codex price table), or unknown; never estimated. The report and the scorer share one cost join (`plugin/scripts/lib/cost-join.mjs`), counting each stage once.
 - **Totals stay split by billing kind** and are never added together: `api` (billed per use on a key), `subscription` (API-equivalent, on a subscription), `credits` (Copilot AI credits, billed to the seat), `unknown` (billing not recorded) and `sandbox` (the cloud sandbox vendor).
-- **Unreported spend** is a count of runs of unknown cost with reasons, never $0.
-- **Runs still in flight** read `running` while the Objective carries `pendulum:running` and the spend line is on its newest stage comment; afterwards, `unreported`.
-- **Hot spots** and **faults** are ranked by exact counts and ratios; nothing is flagged against a threshold.
-- **Privacy:** no reason, Block text, task card, transcript or credential is in the report, nor an account without `--by account`.
+- **Unreported spend** is runs of unknown cost with reasons, never $0.
+- **Runs in flight** read `running` while the Objective carries `pendulum:running` and the spend line is on its newest stage comment; then `unreported`.
+- **Hot spots** and **faults** are ranked by exact counts and ratios, never flagged against a threshold.
+- **Privacy:** no reason, Block text, task card, transcript or credential is in the report; an account only with `--by account`.
 
 ## Schema
 
-The JSON's `schema` is `pendulum-report/2`. Renaming, removing or retyping a field, or changing what it measures, makes a new version; adding one does not. Dollars are USD, rounded to a millionth.
+The JSON's `schema` is `pendulum-report/2`. Renaming, removing or retyping a field, or changing what it measures, makes a new version; adding one does not. Dollars are USD to a millionth.
 
 - A **cost** is `{usd: {api, subscription, credits, unknown, sandbox}, unknownRuns, unknownDecisionCalls, unknownUnsplitRuns, unknownWhy}`: known dollars per kind (0 for none), runs of unknown cost, the decision calls among them (`unknownDecisionCalls`), the runs no record classes either way (`unknownUnsplitRuns`), and reason codes.
 - A **pass** is a harness pass (work, review, answer, fix or conflict). A decision record (a stage's decision calls, one ledger entry) is no pass; `decisionRecords` counts them.
@@ -68,10 +67,10 @@ The JSON's `schema` is `pendulum-report/2`. Renaming, removing or retyping a fie
 | `words` | The label for each cost kind, to use exactly |
 | `totals` | `objectives`, `stages`, `passes`, `decisionRecords`, `cost`, `tokens`; `asked` and `churn` (the Objectives' rows summed); `perMerged` ([Per merged Objective](#per-merged-objective)) |
 | `unknown` | `runs`, `decisionCalls`, `unsplitRuns`; `stages` (stages with unknown cost); `reasons` (`{code, stages, runs, text}`; `runs` null when a stage gives the code beside another); `items` (`{issue, stage, runs, decisionCalls, unsplitRuns, why}` per stage; `stage` null for an Objective's unread comments) |
-| `breakdowns` | Rows `{key, stages, cost, tokens}` (`key` null where no record names it), each breakdown covering the totals. `stage`: `work`, `rebase`, `review`, `decisions` (decision calls outside a stage). `pass`: by ledger label without its count (`work-2` is `work`), with `passes`, `decisionRecords` and `modelMinutes` in place of `stages`, `spendLineStages` for stages with no ledger booked by their spend line's `usdByPass`, a `worker-key` row (no passes) for what the worker's own commands spent on the relayed worker key, taken out of its pass's row (so a stage split between a subscription and that key names it), and a last null-key row for dollars no pass names (never negative). `model`: by the model each pass ran on ([Dollars by model](#dollars-by-model)), with `basis` and `usdPerModelMinute`. `harness`; `version` (the Pendulum release that ran the stage); `route` (`actions`, `local`, `sandbox` from the spend line, `decisions`, or null when not recorded); `day` (the UTC date each stage started, oldest first); `account` only with `--by account` |
+| `breakdowns` | Rows `{key, stages, cost, tokens}` (`key` null where no record names it), each covering the totals. `stage`: `work`, `rebase`, `review`, `decisions` (decision calls outside a stage). `pass`: by ledger label without its count (`work-2` is `work`), with `passes`, `decisionRecords` and `modelMinutes` for `stages`, `spendLineStages` (stages with no ledger, booked by their spend line's `usdByPass`), a `worker-key` row (no passes): the worker's own commands' spend on the relayed worker key, out of its pass's row, and a last null-key row for dollars no pass names (never negative). `model`: by the model each pass ran on ([Dollars by model](#dollars-by-model)), with `basis` and `usdPerModelMinute`. `harness`; `version` (the release that ran the stage); `route` (`actions`, `local`, `sandbox` from the spend line, `decisions`, or null); `day` (each stage's UTC start date, oldest first); `account` only with `--by account` |
 | `findings` | `outcomes` (the outcome codes, in order), `totals`, `byReviewer`, `byStage` ([Review findings](#review-findings)) |
 | `objectives` | One row per Objective, below |
-| `hotSpots` | Each `{rankBy, items}`, largest first: `reviewLoops` (`issue`, `reviews`, `reviewerPasses`), `answerAndFixPasses` (`unrecorded`: Objectives with no ledger), `cacheWriteShare` (per pass label), `costPerModelMinute` (`model`, `billing`, `usd`, `pricedMinutes`, `pricedPasses`, `usdPerModelMinute`), `blockedOrUnmergedSpend` (Objectives that ended Blocked or closed unmerged, with `stages` and `cost`), `blockedStages` (stages whose spend line records `exit` `blocked`: `stages`, `keys`, `cost`; `unrecorded`: Objectives with a stage that does not say) |
+| `hotSpots` | Each `{rankBy, items}`, largest first: `reviewLoops` (`issue`, `reviews`, `reviewerPasses`), `answerAndFixPasses` (`unrecorded`: Objectives with no ledger), `cacheWriteShare` (per pass label), `costPerModelMinute` (`model`, `billing`, `usd`, `pricedMinutes`, `pricedPasses`, `usdPerModelMinute`), `blockedOrUnmergedSpend` (Objectives ended Blocked or closed unmerged: `stages`, `cost`), `blockedStages` (stages whose spend line records `exit` `blocked`: `stages`, `keys`, `cost`; `unrecorded`: Objectives with a stage that does not say) |
 | `faults` | Each `{rankBy, items}`: [Faults](#faults) |
 | `comparison` | Null without `--compare` or `--compare-label`. Else `inBoth` and two `arms`: `label`, `experiment`, `n`, `outcomes`, `merged`; `usdPerMerged` (per kind), `modelMinutes`, `wallMinutes`, `reviewRounds`, `fixPasses`, each `{median, p25, p75, n, leftOut}`; `findings`, `unknown`, `untrusted`, `unverifiable`, `unchecked`, `legacy`, and per-Objective `objectives` |
 | `rates` | Null without `--rates`. Else `words`, `usable` (false when no ratio could be weighed), `candidates`, `basis`, `tables` (`{vendor, file, date}`), `items` (`{model, rateOf, candidate, candidateRateOf, vendor, mix, long, ratio}`) and `skipped` (`{model, candidate, why, text}`) |
@@ -80,27 +79,28 @@ The JSON's `schema` is `pendulum-report/2`. Renaming, removing or retyping a fie
 Each `objectives` row holds:
 
 - `issue`, `title`, `url`.
-- `outcome`: `blocked` or `question` by state label; `open` while the issue is open; `merged` when the newest PR on `pendulum/<n>` from the repository itself merged; else `closed-unmerged`; null when not read.
+- `outcome`: `blocked` or `question` by state label; `open` while the issue is open; `merged` when the newest PR on `pendulum/<n>` from the repository merged; else `closed-unmerged`; null unread.
 - `stages` (`work`, `rebase`, `review` counts) and `reviewRounds` (review stages that ran a pass).
 - `passes` (`total`, `answer`, `fix`) and `decisionRecords`, null unless every stage has a ledger.
 - `cost` and `tokens`.
-- `modelMinutes`: to a hundredth; null unless every stage has its ledger, none is unattributed, and every harness pass has its start and end.
-- `usdPerModelMinute`: per billing kind, `{usd, pricedMinutes, pricedPasses, usdPerModelMinute}` over timed passes whose dollars were all reported. `unpricedPasses` counts the timed passes left.
+- `modelMinutes`: to a hundredth; null unless every stage has its ledger, none is unattributed, and every harness pass has its times.
+- `usdPerModelMinute`: per billing kind, `{usd, pricedMinutes, pricedPasses, usdPerModelMinute}` over timed passes with all dollars reported; `unpricedPasses` counts the rest.
 - `legacyStages`: its unread stages from before the rename (0 for none).
 - `findings`: its review findings; null with no findings record.
 - `asked`, `churn`: [Where the dollars went](#where-the-dollars-went).
 - `started` (first activation), `merged` (its last merge), `wallMinutes` between them, and `clockWhy` when any is null: `not-merged`, `outcome-unread`, `no-card`, `no-label`, `renamed`, or `timeline-unread`.
 - `route`: one route, `mixed`, or null when not recorded.
-- `blockedNotices`: Pendulum's Blocked notices in the period. A repeated Block updates its one notice, so it counts once.
+- `blockedNotices`: Pendulum's Blocked notices in the period (a repeated Block updates its one notice).
 - `running`: whether the issue carried the Running label when read.
 - `stageTimes`: `{stage, key, time}` per attributed stage, `time` as in [Where a stage's time went](#where-a-stages-time-went).
+- `time`: its finish card summary's [roll-up](#where-an-objectives-time-went); null when not read from one.
 
 `source.missing` lists `{code, count, counts, issues, text}` for each thing not read or not recorded. `count` is in the code's own unit; `counts` is `{objectives, stages}`, each null where the code concerns neither.
 
 | Code | Meaning |
 | --- | --- |
 | `stopped` | The call budget ended the reads |
-| `comments-stopped` | An Objective's comments were not all read; the rest are runs of unknown cost |
+| `comments-stopped` | An Objective's comments not all read; the rest are runs of unknown cost |
 | `stopped-before-records`, `ledger-stopped`, `model-stopped` | Usage records, ledgers or models the budget did not reach (`ledger-stopped` lists `stages`) |
 | `legacy-records` | Stages from before the rename, unread |
 | `app-unreadable`, `app-not-given` | No App id: the variable gave 403, or is not set |
@@ -111,22 +111,22 @@ Each `objectives` row holds:
 | `in-both-arms` | Issues in both arms |
 | `no-record` | A stage with no spend line and no usage record read |
 | `no-ledger`, `no-model`, `no-version`, `route-unrecorded` | Stages with no recorded ledger, model, Pendulum release or route |
-| `ledger-overruns` | Stages whose passes name more than the stage's own figure (lists `stages`); the excess goes to the pass breakdown's null row |
+| `ledger-overruns` | Stages whose passes name more than the stage's own figure (lists `stages`), the excess in the pass breakdown's null row |
 | `issue-unread` | Issues that could not be read |
 | `no-link` | Paged reads that ended on a full first page with no `Link` header |
-| `artifact-foreign`, `artifact-expired`, `artifact-failed`, `artifacts-unreadable` | Usage artifacts from forks, expired, failed to download, or not readable by the token |
+| `artifact-foreign`, `artifact-expired`, `artifact-failed`, `artifacts-unreadable` | Usage artifacts from forks, expired, failed to download, or unreadable by the token |
 
 ## Where the dollars went
 
-Each Objective's `asked` and `churn` are its finish card's breakdown ([USAGE.md](USAGE.md#the-finish-card)), by the card's rules. Each stage's figures come from its spend and rebase lines. A stage with no spend line stays whole under its own kind, so a merged Objective reads the same from its summary as from its stages.
+Each Objective's `asked` and `churn` are its finish card's breakdown ([USAGE.md](USAGE.md#the-finish-card)), from each stage's spend and rebase lines. A stage with no spend line stays whole under its own kind, so a merged Objective reads the same from its summary as from its stages.
 
 - `asked`: `{what, usd, unknownRuns}`, `what` one of `work`, `review`, `answer`, `fix`, `decision` (decision calls inside a stage) or `sandbox` (the cloud sandbox vendor).
 - `churn`: the overhead Pendulum caused, `{row, stages, usd, unknownRuns}`, `row` one of `rebase-conflict`, `rebase-clean`, `catch-up`, `judge`, `block`.
-- The rows add up to the Objective's stage dollars. Decision calls outside a stage and runs the budget stopped are in neither. Reasons for unknown runs are per stage, in `unknown.items`.
+- The rows add up to the Objective's stage dollars; decision calls outside a stage and runs the budget stopped are in neither. Reasons for unknown runs are per stage, in `unknown.items`.
 
 ## Per merged Objective
 
-`totals.perMerged` measures the Objectives merged in the period (their merge at or after `--since`, before `--until`; with no period, every merged Objective of the set). Each counts with all its stages, even those outside the period, so its figures may exceed its row's.
+`totals.perMerged` measures the Objectives merged in the period (at or after `--since`, before `--until`; with no period, every merged one of the set), each with all its stages, even those outside the period, so its figures may exceed its row's.
 
 It holds `n`, then `usd` (per kind, over those with no run of unknown cost), `reviewRounds`, `fixPasses` and `wallMinutes`, each `{median, p25, p75, n, leftOut}`, `leftOut` the count it leaves out. `perMerged.leftOut` lists `{issue, why}`, `why` a list of:
 
@@ -139,12 +139,12 @@ It holds `n`, then `usd` (per kind, over those with no run of unknown cost), `re
 
 ## The finish card's summary
 
-Each finish card ([USAGE.md](USAGE.md#the-finish-card)) carries one hidden line under its `<!-- pendulum:<n>:finish -->` marker: `<!-- pendulum:<n>:summary {...} -->`, one-line JSON with `<` and `>` escaped. It holds the card's figures and each stage's per-pass figures, computed by the report's own code.
+Each finish card ([USAGE.md](USAGE.md#the-finish-card)) carries one hidden line under its `<!-- pendulum:<n>:finish -->` marker: `<!-- pendulum:<n>:summary {...} -->`, one-line JSON with `<` and `>` escaped, holding the card's figures and each stage's per-pass figures, computed by the report's own code.
 
-- `v` is its version, `1`. For an unknown version, or a figure that does not parse, a reader reads the stages instead.
+- `v` is its version, `1`. For an unknown version, or a figure that does not parse, a reader reads the stages.
 - Dollars are to a millionth, `cents` are the card's whole cents, times are ISO, and `ms` and `wallMs` are milliseconds.
 - The report reads it only from a merged card with at least one stage. A card for another end writes `merged` null, `end` (`blocked`, `question`, `closed`) and `ended`.
-- A line over 30,000 characters is written with every stage's `passes` null. If still over, or if the comment passes GitHub's 65,536 characters, the card has no summary.
+- A line over 30,000 characters is written with every stage's `passes` null; still over, or past GitHub's 65,536 characters for the comment, the card has no summary.
 
 | Field | What it holds |
 | --- | --- |
@@ -162,10 +162,11 @@ Each finish card ([USAGE.md](USAGE.md#the-finish-card)) carries one hidden line 
 | `stages[].passes` | Null with no ledger; else per pass kind, in order of first pass: `kind`, `passes`, `cost`, `tokens`, `minutes`, `harnessMinutes` (without decision records; omitted when equal), `untimed`, `cache` (`{passes, written, input}`), `priced` (`{minutes, passes, cost}`) and `unpriced`. Empty fields are omitted |
 | `asked` | `{part, what, usd, cents, unknown, byBilling}` |
 | `churn` | `{row, stages, usd, cents, unknown, byBilling}` |
+| `time` | The [roll-up](#where-an-objectives-time-went), or null with no clock |
 
 ## Where a stage's time went
 
-Each work stage (not a review) records its wall time in parts, `time`, from its harness stream (`events.jsonl`) when it ends (`plugin/scripts/lib/stage-time.mjs`). It appears, in milliseconds, in the usage record, spend line, finish card and `objectives[].stageTimes`.
+Each work stage records its wall time in parts, `time`, from its harness stream (`events.jsonl`) at its end (`plugin/scripts/lib/stage-time.mjs`), in milliseconds, in the usage record, spend line, finish card and `objectives[].stageTimes`.
 
 | Field | What it holds |
 | --- | --- |
@@ -179,31 +180,43 @@ Each work stage (not a review) records its wall time in parts, `time`, from its 
 | `overlapMs` | The part of `subagentModelMs` that overlapped other model time |
 | `slowest` | The three slowest main-session commands: `{command, ms}`, `command` its first 80 characters |
 
-`modelMs`, `toolMs`, `subagentWaitMs`, `idleMs` and `otherMs` add up to `passMs`. Codex's stream has no event times, so a Codex stage has `passMs` alone and every other field null: not recorded, never zero. Copilot's stream records no background tasks, so its between-turn time is `otherMs`. A stage with no harness pass has no `time`.
+`modelMs`, `toolMs`, `subagentWaitMs`, `idleMs` and `otherMs` add up to `passMs`. Codex's stream has no event times: a Codex stage has `passMs` alone, every other field null (not recorded, never zero). Copilot's stream records no background tasks, so its between-turn time is `otherMs`. A stage with no harness pass has no `time`.
+
+## Where an Objective's time went
+
+The finish card splits the Objective's clock into `parts` (`plugin/scripts/lib/objective-time.mjs`), each moment in the first that covers it, so they add up to `wallMs`:
+
+1. A harness pass by ledger label: `build` (work), `conflict`, `review`, `answer`, `fix`.
+2. In a stage: `validation` (a command running), `checks` (waiting on GitHub's checks), else `stage`.
+3. The card's waits: `blocked`, `onHold` (paused, a Question), `blockedBy`; `mergeQueue`.
+4. From an exit record to the next stage: `blocked`, `onHold`, `checks`, `defaultBranch`, `outsideReview`, `ready` (a review stage delivered: merge order, other PRs), `queued` (a work stage delivered).
+5. Else `between`.
+
+Each progress comment's `<!-- pendulum:steps {...} -->`, rewritten at every write, holds `commands` (`{command, ms: [start, end], ok}`), `waits` (`[start, end]`) and `fixes` (`{at, check}`), oldest dropped past 8,000 characters (`more`). The roll-up adds `commands` (`{command, runs, failed, ms}`; side-by-side runs overlap), `fixes` (`{stage, check, ms}`), `rounds` (`{pr, reviews}`) and `unsplit` (stages with no steps line).
 
 ## The per-pass ledger
 
 Each stage's usage record (`result.json`, in the Actions artifact `pendulum-usage-<n>[-review]` or local mode's `<clone>/.pendulum/<n>/usage-*/`) carries `ledger`: one entry per harness pass and decision record. Its fields are `label`, `decision`, `calls`, `model`, `effort`, `started`, `ended`, `usd`, `usdUnknown`, `usdUnknownWhy`, `billing`, `usdByBilling`, `workerKeyUsd`, `tokens`, `resumed` and `firstCache`. The record's dollars are its passes' sums, plus any relayed-key spend outside every pass (`workerKeyUsd`). The artifact is kept 90 days.
 
-Every stage on every route also writes its ledger into its progress comment, on the line after the spend line: `<!-- pendulum:ledger {...} -->`. It holds numbers and labels only, under short keys: `v` (release), `m` (model), `b` (billing), and `p`, one entry per pass with the usage ledger's figures.
+Every stage also writes its ledger into its progress comment, after the spend line: `<!-- pendulum:ledger {...} -->`, numbers and labels only: `v` (release), `m` (model), `b` (billing), and `p`, one entry per pass with the usage ledger's figures.
 
-- **Models:** a model is written only when the harness line already names it, so an id the harness resolved itself (a Bedrock ARN names an AWS account) never reaches the comment. A stage whose harness line names no model (Copilot at its default) writes its model from its usage record.
-- **Size:** a line over 6,000 characters, or one that would take the comment past 60,000, is replaced by `{"cut": N}`. The usage record stays that stage's ledger.
+- **Models:** a model is written only when the harness line names it, so an id the harness resolved itself (a Bedrock ARN names an AWS account) never reaches the comment. A stage whose harness line names none (Copilot at its default) writes its usage record's.
+- **Size:** a line over 6,000 characters, or taking the comment past 60,000, is replaced by `{"cut": N}`; the usage record stays that stage's ledger.
 - **Use:** the report reads the line for passes, tokens, model and release; never for dollars, which always come from the spend line.
 
 ### Dollars by model
 
-`breakdowns.model` books each stage's dollars, unknown runs and tokens by the model each pass ran on (`basis.pass`), where its ledger line (or local record in this clone) names it. A review stage's review pass goes under the reviewer's model; its answer and fix passes under the worker's.
+`breakdowns.model` books each stage's dollars, unknown runs and tokens by the model each pass ran on (`basis.pass`), where its ledger line (or local record in this clone) names it: a review stage's review pass under the reviewer's model, its answer and fix passes under the worker's.
 
-- **Claude per-model usage:** where a local record holds Claude Code's per-model usage, matching the ledger's harness passes exactly, the stage is booked by it, so sub-agent models get their own rows.
-- **Unpublished names:** a model name counts only if the stage's harness line publishes it. A self-resolved name (a Bedrock ARN, an alias such as `opus`) is never a row.
-- **By stage:** what no pass names stays under the stage's own model (`basis.stage`). So does a whole stage with no usable ledger, or whose passes exceed its own figures.
-- **Counts:** a stage counts once, under its own model, so a row's dollars may include other stages' passes. Dollars over a row's `stages` are no cost per stage.
+- **Claude per-model usage:** a local record's Claude Code per-model usage that matches the ledger's harness passes exactly books the stage, so sub-agent models get their own rows.
+- **Unpublished names:** a model name counts only if the stage's harness line publishes it; a self-resolved name (a Bedrock ARN, an alias such as `opus`) is never a row.
+- **By stage:** what no pass names stays under the stage's own model (`basis.stage`), as does a whole stage with no usable ledger, or whose passes exceed its own figures.
+- **Counts:** a stage counts once, under its own model, so a row's dollars may include other stages' passes: dollars over `stages` are no cost per stage.
 - **Model names:** an OpenAI model is named by the Codex price table's id, after prefix and alias (`openai/gpt-6.1-sol` is `gpt-6.1-sol`). A Copilot catalog name for a Claude model maps to its Anthropic API id via `plugin/scripts/lib/claude-models.json` (`claude-sonnet-5.5` is `claude-sonnet-5-5`).
 
 ## Review findings
 
-Each review stage records how every finding ended in its progress comment's findings line, `<!-- pendulum:findings {...} -->`. It holds `pr`, `reviews` (the reviews its reviewer posted) and `items`, each `{id, outcome, review, from, listed}`. `from` names a reviewer outside Pendulum, such as code scanning. `listed` is true for a finding marked `open` with no check of its own. The line is at most 8,000 characters; `more` counts findings that did not fit. The finding check (`plugin/scripts/lib/finding-check.mjs`) writes each outcome from the branch it took, never from a reply's words.
+Each review stage records how every finding ended in its progress comment's `<!-- pendulum:findings {...} -->`: `pr`, `reviews` (its reviewer's reviews) and `items`, each `{id, outcome, review, from, listed}`. `from` names an outside reviewer, such as code scanning; `listed` is true for an `open` finding with no check of its own. Past 8,000 characters, `more` counts findings left out. The finding check (`plugin/scripts/lib/finding-check.mjs`) writes each outcome from the branch it took, never from a reply's words.
 
 | Outcome | When |
 | --- | --- |
@@ -215,9 +228,9 @@ Each review stage records how every finding ended in its progress comment's find
 | `not-checkable` | No verdict and no deciding test: the answer stands unjudged |
 | `open` | No answer from Pendulum in that stage, or its resolution could not be posted |
 
-Pendulum never resolves a thread started by a person who can push: a `fixed-*`, `answered` or `deferred` outcome there means judged, thread still open.
+Pendulum never resolves a thread a person who can push started: there `fixed-*`, `answered` or `deferred` means judged, thread open.
 
-The report reads findings lines only from Pendulum's own review progress comments. A finding's outcome is the latest recorded before `--until`. It counts in the period when the stage that raised it started there.
+The report reads findings lines only from Pendulum's own review progress comments. A finding's outcome is the latest recorded before `--until`; it counts in the period when the stage that raised it started there.
 
 - `totals` and each Objective's `findings`: `findings`, `outcomes` (a count per code), `reviewStages` (review stages with a findings record), `cost` (those stages' dollars) and `unnamed` (findings counted but not named).
 - `byReviewer`: `{key, outside, findings, outcomes, reviewStages, cost}`. `key` is the reviewer model, or an outside reviewer's login (`outside` true; its `reviewStages` and `cost` null).
@@ -225,12 +238,13 @@ The report reads findings lines only from Pendulum's own review progress comment
 
 ## Faults
 
-At its end a stage records its faults in its usage record (`faults`) and progress comment (`<!-- pendulum:faults {...} -->`): `kinds` (`sandbox-start`: the sandbox failed to start a command), `unjudged`, `failed` (a count) and `reds`. Pendulum's commands mark their start (never a red); the decision model judges a harness's failed commands at triage's floor; no answer is `unjudged`. A red is its command, or its check, failed step and annotated tests (`path`, `title`), never its text.
+A stage records its faults at its end in its usage record (`faults`) and progress comment (`<!-- pendulum:faults {...} -->`): `kinds` (`sandbox-start`: the sandbox failed to start a command), `unjudged`, `failed` (a count) and `reds`. Pendulum's commands mark their start (never a red); the decision model judges a harness's failed commands at triage's floor (no answer: `unjudged`). A red is its command, or its check, failed step and annotated tests (`path`, `title`), never its text.
 
 - `repeated`: per kind, `stages`, `objectives`, `first`, `last`, `unjudged`; `unrecorded`: stages with no faults line.
 - `reds`: in more than one Objective.
+- `daily`: per UTC `day`, each red in two or more of that day's stages, with `stages` and `objectives`.
 - `pendulumBlocks`: Blocks in the period with exit cause `pendulum`; `uncaused`: with none.
-- `updates`: PRs Pendulum moved onto the default branch again with no merge between ([USAGE.md](USAGE.md#the-merge-order)), last move in the period: `issue`, `pr`, `updates`, `first`, `last`, `merged`, `closed`.
+- `updates`: PRs Pendulum moved onto the default branch again with no merge between ([USAGE.md](USAGE.md#the-merge-order)), the last move in the period: `issue`, `pr`, `updates`, `first`, `last`, `merged`, `closed`.
 
 ## The context report
 
@@ -238,6 +252,6 @@ At its end a stage records its faults in its usage record (`faults`) and progres
 pendulum report --context [--since DATE] [--until DATE] [--issue N[,N...]] [--artifacts] [--json]
 ```
 
-`--context` reads the sessions saved beside usage records, one model call at a time: this clone's own (`.pendulum/<n>/usage-*`) with no GitHub call, and with `--artifacts` the Action's usage artifacts too, each downloaded once, within `--max-calls`. Per harness and model it gives the calls and their context, the bill by component (cache reads, first reads, first calls, uncached rereads, output, long-context premium) and by what each call was for, and the size of tool outputs. The same counts come by stage, thread and model, and for sub-agents by agent type, copied context and model, with their share of each stage kind's dollars. A call counts once, by its own time.
+`--context` reads the sessions saved beside usage records, one model call at a time: this clone's own (`.pendulum/<n>/usage-*`) with no GitHub call, and with `--artifacts` the Action's usage artifacts, each downloaded once, within `--max-calls`. Per harness and model: the calls and their context, the bill by component (cache reads, first reads, first calls, uncached rereads, output, long-context premium) and by what each call was for, and tool output sizes. The same by stage, thread and model, and for sub-agents by agent type, copied context and model, with their share of each stage kind's dollars. A call counts once, by its own time.
 
-Every figure is in tokens. Dollars are beside them for Codex alone, each call at its own model's rates in `codex-prices.json`. Claude Code reports dollars per run, not per call, and Pendulum holds no Claude price table, so its calls have none; `source.reported` gives what Claude Code reported for the records read. Sealed sessions (a public repository's artifacts) are counted and never opened; Copilot's saved sessions are not read yet. The JSON's fields (schema `pendulum-context/1`): [context.md](../plugin/skills/pendulum-report/context.md).
+Every figure is in tokens, with dollars beside them for Codex alone, each call at its model's rates in `codex-prices.json`. Claude Code reports dollars per run, not per call, and Pendulum holds no Claude price table, so its calls have none; `source.reported` gives what Claude Code reported for the records read. Sealed sessions (a public repository's artifacts) are counted, never opened; Copilot's saved sessions are not read yet. The JSON's fields (schema `pendulum-context/1`): [context.md](../plugin/skills/pendulum-report/context.md).

@@ -18,6 +18,7 @@ import { parseYaml } from "./yaml.mjs";
 import { log } from "./inputs.mjs";
 import { failureLines, withFailureLines } from "./failure-lines.mjs";
 import { noteFault } from "./faults.mjs";
+import { noteCommandRun } from "./objective-time.mjs";
 import { NetworkDown, OUTAGE, downFor, githubOrigin, machineDown, machineKey, minutesText, networkBack, pastKeys, stepCutOff, stoppedWaiting, waitingOutages } from "./network.mjs";
 import { isSandboxHost } from "./local.mjs";
 import { prepareClaudeHome, preparePendulumHome, runnerLayout } from "./claude-runner.mjs";
@@ -298,6 +299,17 @@ export async function sh(checkout, command, { timeoutMs, env = process.env, extr
 }
 
 /**
+ * A validation command's run (sh), noted with its start and end for the stage's steps line (objective-time.mjs
+ * noteCommandRun); one whose sandbox never started it is no run.
+ */
+async function timedSh(checkout, command, opts) {
+  const start = Date.now();
+  const r = await sh(checkout, command, opts);
+  if (r.started !== false) noteCommandRun(command, start, Date.now(), r.ok);
+  return r;
+}
+
+/**
  * The commit identity a child of the job sees. The job runs on the dispatching event (an issue
  * on main, a pull_request merge ref), so its GITHUB_SHA and GITHUB_REF name a commit the checkout
  * is not on; a repository's own CI scripts that assert HEAD equals GITHUB_SHA would fail for
@@ -386,7 +398,8 @@ export async function runValidation(checkout, commands, opts = {}) {
     if (group.length > 1) await backend(gitEnv).sandbox.beforeGroup(checkout, gitEnv).catch((e) => log(`validation: the sandboxes' protected paths were not made before the group: ${String(e?.message || e).slice(0, 200)}`));
     // Interleaved live output from several commands helps no one; a group's commands report as each ends.
     // Commands of one group run side by side: the agent's leftovers are reaped once the whole group is done.
-    const runs = await Promise.all(group.map((command) => sh(checkout, command, { ...shOpts, extraEnv, echo: group.length === 1 && !opts.quiet, reap: false })));
+    // Each command's own start and end (objective-time.mjs noteCommandRun): the Objective's time roll-up reads them.
+    const runs = await Promise.all(group.map((command) => timedSh(checkout, command, { ...shOpts, extraEnv, echo: group.length === 1 && !opts.quiet, reap: false })));
     await backend(shOpts.env || process.env).sandbox.reap();
     const done = runs.map((r, i) => {
       if (r.ok) return { command: group[i], ...r, output: r.output.slice(-20_000), full: "" };
@@ -733,7 +746,7 @@ export async function runRegeneration(checkout, command, { generated, paths = []
   const before = await snapshot();
   if (!before) return red(null, "regeneration: Pendulum could not read the checkout's tree before the command");
   // A validation command's environment (runValidation): the HEAD under test, and a throwaway database where one is set up.
-  const r = await sh(checkout, command, { ...opts, extraEnv: { ...(opts.extraEnv || {}), ...(start ? { GITHUB_SHA: start } : {}), PENDULUM_DB_WRAP: "1" } });
+  const r = await timedSh(checkout, command, { ...opts, extraEnv: { ...(opts.extraEnv || {}), ...(start ? { GITHUB_SHA: start } : {}), PENDULUM_DB_WRAP: "1" } });
   const after = await snapshot();
   // A path of `paths` the command left unwritten goes back as HEAD has it, whatever the command's end.
   const unwritten = after ? await names("HEAD", after, ["--diff-filter=D"]) : null;

@@ -68,6 +68,7 @@ import {
   failedStep,
 } from "./github.mjs";
 import { checkReds, commandReds, noteRed } from "./faults.mjs";
+import { stageCommandRuns, stepsMarker, stepsRecord } from "./objective-time.mjs";
 import { input, log, redactSecrets, secretForms, setOutput, commandFailed } from "./inputs.mjs";
 import { RESUME_OBJECTIVE } from "./activation.mjs";
 import { endCard } from "./finish-card.mjs";
@@ -1103,8 +1104,8 @@ export const stageProgressRun = (env = process.env) => (/^[A-Za-z0-9-]{1,60}$/.t
  * logic.mjs ledgerMarker: written only beside a spend line), rebase, decisions read, triage, plan-time asks and, on a
  * review stage, its findings record (logic.mjs findingsMarker, #546).
  */
-export const progressTail = ({ harness = null, model = "", ran = null, spend = null, spendParts = null, ledger = null, faults = null, rebase = null, moves = [], read = null, triage = null, asked = null, decided = null, findings = null } = {}) =>
-  `${harness ? `\n${harnessMarker(harness, model, ran)}` : ""}${spend === null ? "" : `\n${spendMarker(spend, spendParts)}${ledger ? `\n${ledger}` : ""}${faults ? `\n${faults}` : ""}`}${rebase ? `\n${rebaseCostMarker(rebase)}` : ""}${moves.length ? `\n${movedLine(moves)}` : ""}${read ? `\n${decisionsReadMarker(read)}` : ""}${triage ? `\n${triageMarker(triage)}` : ""}${asked ? `\n${planAskedMarker(asked)}` : ""}${decided ? `\n${planDecidedMarker(decided)}` : ""}${findings ? `\n${findingsMarker(findings)}` : ""}`;
+export const progressTail = ({ harness = null, model = "", ran = null, spend = null, spendParts = null, ledger = null, faults = null, rebase = null, moves = [], read = null, triage = null, asked = null, decided = null, findings = null, steps = null } = {}) =>
+  `${harness ? `\n${harnessMarker(harness, model, ran)}` : ""}${spend === null ? "" : `\n${spendMarker(spend, spendParts)}${ledger ? `\n${ledger}` : ""}${faults ? `\n${faults}` : ""}`}${rebase ? `\n${rebaseCostMarker(rebase)}` : ""}${moves.length ? `\n${movedLine(moves)}` : ""}${read ? `\n${decisionsReadMarker(read)}` : ""}${triage ? `\n${triageMarker(triage)}` : ""}${asked ? `\n${planAskedMarker(asked)}` : ""}${decided ? `\n${planDecidedMarker(decided)}` : ""}${findings ? `\n${findingsMarker(findings)}` : ""}${steps ? `\n${steps}` : ""}`;
 /** The progress comment's line naming the hosts an Objective's host labels open (choice.mjs ranWith `hosts`), or "". */
 export const hostsLine = (hosts = []) => (Array.isArray(hosts) && hosts.length ? `Network: this Objective's sandboxes also reach ${hosts.map((h) => `\`${h}\``).join(", ")} (its \`pendulum:host:\` labels).` : "");
 /**
@@ -1362,7 +1363,10 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
       return `Pendulum ${stage} ${where}: started ${clock(started)}, ${Math.round((now - started) / 60000)} min at the last line.\n${hosts ? `${hosts}\n` : ""}${kept.join("\n")}`;
     };
     // The marker lines after Run details, unchanged, then the carried decision-spend text.
-    const tailOf = (l) => `${moved && firstPosted ? `\n${recordLine("posted", { at: firstPosted })}` : ""}${progressTail({ harness, model, ran, ...interim, ledger: l, faults, rebase, moves, read, triage, asked, decided, findings })}${carried}`;
+    // The stage's steps line (#1224, objective-time.mjs): its validation commands, checks waits and fix steps so far, on
+    // every write, so the Objective's time roll-up reads a running stage too. A merge pass's record runs nothing.
+    const steps = live ? stepsMarker(stepsRecord(lines, stageCommandRuns(), started)) : null;
+    const tailOf = (l) => `${moved && firstPosted ? `\n${recordLine("posted", { at: firstPosted })}` : ""}${progressTail({ harness, model, ran, ...interim, ledger: l, faults, rebase, moves, read, triage, asked, decided, findings, steps })}${carried}`;
     const own = spend === null ? null : ledger;
     // The AI runs that ended: the ledger line's once the stage has written it, else this process's passes so far.
     const passes = (own && ledgerOfComment(own)?.ledger) || (passesOf ? passesOf() : []);
