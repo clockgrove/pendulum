@@ -20,7 +20,7 @@ import { failureLines, withFailureLines } from "./failure-lines.mjs";
 import { noteFault } from "./faults.mjs";
 import { noteCommandRun } from "./objective-time.mjs";
 import { NetworkDown, OUTAGE, downFor, githubOrigin, machineDown, machineKey, minutesText, networkBack, pastKeys, stepCutOff, stoppedWaiting, waitingOutages } from "./network.mjs";
-import { isSandboxHost } from "./local.mjs";
+import { isSandboxHost, restoreCwd } from "./local.mjs";
 import { prepareClaudeHome, preparePendulumHome, runnerLayout } from "./claude-runner.mjs";
 import { CODEX_RUNNER_HOME, codexRunnerRoles } from "./codex-runner.mjs";
 import { CODEX_ROLES, CODEX_ROLE_SOURCE, codexRoleFiles } from "./codex-roles.mjs";
@@ -66,12 +66,15 @@ export const agentModel = (role, models = {}) => (Object.hasOwn(AGENT_MODELS, ro
  * Copy the plugin's skills to .agents/skills and .claude/skills, mirror the
  * repository's own .agents/skills into .claude/skills (Claude Code reads only the
  * latter; Codex and Copilot read .agents/skills), and write the active harness's
- * agent definitions, without overwriting a repository file of the same name (an
- * adopter's override wins). `models` rewrites the pinned model lines from the
- * job's subagent_model / reviewer_model inputs when given. Everything written is
- * added to .git/info/exclude so the worker cannot commit it. All of it is done in the
- * agent's sandbox (backend.mjs sandbox.git, handoff.mjs putFiles), never by Pendulum on
- * the host. Returns the paths written.
+ * agent definitions. A skill directory or agent file the repository tracks is its
+ * override, whole, and is left as it is. Every other one there is Pendulum's own,
+ * from this install or an earlier one (named in .git/info/exclude), and is replaced
+ * whole, so a checkout an older Pendulum made runs this release's skills and keeps
+ * none it dropped. `models` rewrites the pinned model lines from the job's
+ * subagent_model / reviewer_model inputs when given. Everything written is listed
+ * in .git/info/exclude so the worker cannot commit it. All of it is done in the
+ * agent's sandbox (backend.mjs sandbox.git, handoff.mjs putFiles), never by Pendulum
+ * on the host. Returns the paths written.
  */
 export async function installPlugin(checkout, pluginRoot = PLUGIN_ROOT, { harness = null, models = {}, env = process.env } = {}) {
   const files = {};
@@ -95,16 +98,45 @@ export async function installPlugin(checkout, pluginRoot = PLUGIN_ROOT, { harnes
       files[join(dir, file)] = { text: model ? pinModel(text, h, model) : text };
     }
   }
-  const inSandbox = (script, args = []) => exec(...backend(env).sandbox.git(["sh", "-c", script, "sh", ...args], env), { cwd: checkout, env });
-  // A skill directory or agent file the repository already has is its override, whole: none of the plugin's go into it.
-  const tops = [...new Set(Object.keys(files).map((f) => f.split("/").slice(0, 3).join("/")))];
-  const overridden = (await inSandbox('cd "$1" && shift && for d in "$@"; do [ -e "$d" ] || [ -L "$d" ] && printf "%s\n" "$d"; done; true', [checkout, ...tops])).stdout.split("\n").filter(Boolean);
-  for (const f of Object.keys(files)) if (overridden.some((d) => f === d || f.startsWith(`${d}/`))) delete files[f];
+  // Started outside the clone (restoreCwd): srt write-protects .claude/agents and the like below its start directory.
+  const inSandbox = (script, args = [], input = undefined) => exec(...backend(env).sandbox.git(["sh", "-c", script, "sh", ...args], env), { cwd: restoreCwd(checkout, env), env, input });
+  const top = (f) => f.split("/").slice(0, 3).join("/");
+  const [shared, claudeSkills] = SKILL_DIRS;
+  // The directories this install writes, and what the repository tracks in them: its overrides.
+  const dirs = [...SKILL_DIRS, ...Object.entries(AGENT_DIRS).flatMap(([h, d]) => (!harness || h === harness ? [d] : []))];
+  const ls = await inSandbox('cd "$1" && shift && git ls-files -z -- "$@"', [checkout, ...new Set(dirs.map((d) => d.split("/")[0]))]);
+  if (ls.code !== 0) throw new Error(`git ls-files failed in ${checkout}: ${String(ls.stderr).trim().slice(0, 200)}`);
+  const tracked = ls.stdout.split("\0").filter(Boolean);
+  const theirs = (t) => tracked.some((p) => p === t || p.startsWith(`${t}/`) || t.startsWith(`${p}/`));
+  // The repository's own skills (a tracked .agents/skills/<name>/SKILL.md), mirrored unless it tracks .claude/skills/<name> too.
+  const mirror = [...new Set(tracked.map((p) => p.split("/")).filter((p) => p.length === 4 && `${p[0]}/${p[1]}` === shared && p[3] === "SKILL.md").map((p) => p[2]))].filter((n) => !theirs(`${claudeSkills}/${n}`));
+  const mirrored = mirror.map((n) => `${claudeSkills}/${n}`);
+  for (const f of Object.keys(files)) if (theirs(top(f)) || mirrored.includes(top(f))) delete files[f];
+  // What an earlier install wrote in those directories, by Pendulum's own record of it.
+  const exclude = (await inSandbox('cd "$1" && cat "$(git rev-parse --git-path info/exclude)" 2>/dev/null; true', [checkout])).stdout.split("\n").filter(Boolean);
+  // A line installPlugin writes: "/" then a directory of `dirs` and one name in it.
+  const ours = (line) => {
+    const [lead, ...parts] = line.split("/");
+    return lead === "" && parts.length === 3 && dirs.includes(`${parts[0]}/${parts[1]}`) && ![".", "..", ""].includes(parts[2]);
+  };
+  const recorded = exclude.filter(ours).map((l) => l.slice(1));
+  const clear = [...new Set([...Object.keys(files).map(top), ...mirrored, ...recorded])].filter((t) => !theirs(t));
+  // Removed whole before writing; never one under a link, which is not Pendulum's to write through.
+  const cleared = await inSandbox('cd "$1" && shift && for d in "$@"; do a="${d%/*}"; if [ -L "$a" ] || [ -L "${a%/*}" ]; then printf "%s\\n" "$d"; else rm -rf -- "$d" || exit 1; fi; done', [checkout, ...clear]);
+  if (cleared.code !== 0) throw new Error(`Pendulum's earlier skills and agents could not be removed from ${checkout}: ${String(cleared.stderr).trim().slice(0, 200)}`);
+  const linked = new Set(cleared.stdout.split("\n").filter(Boolean));
+  for (const f of Object.keys(files)) if (linked.has(top(f))) delete files[f];
   const wrote = await putFiles(checkout, files, env);
-  // The repository's own .agents/skills mirrored into .claude/skills.
-  const mirrored = (await inSandbox('cd "$1/.agents/skills" 2>/dev/null || exit 0; for d in */; do d="${d%/}"; [ -f "$d/SKILL.md" ] && [ ! -e "../../.claude/skills/$d" ] && [ ! -L "$d" ] && mkdir -p ../../.claude/skills && cp -R "$d" "../../.claude/skills/$d" && printf ".claude/skills/%s\n" "$d"; done; true', [checkout])).stdout.split("\n").filter(Boolean);
-  const written = [...new Set([...wrote.map((f) => f.split("/").slice(0, 3).join("/")), ...mirrored])];
-  await excludeFromGit(checkout, written, env);
+  const copied = (await inSandbox('cd "$1" && s="$2" c="$3" && shift 3 && for d in "$@"; do [ -d "$s/$d" ] && [ ! -L "$s/$d" ] && mkdir -p "$c" && cp -R "$s/$d" "$c/$d" && printf "%s/%s\\n" "$c" "$d"; done; true', [checkout, shared, claudeSkills, ...mirror.filter((n) => !linked.has(`${claudeSkills}/${n}`))])).stdout.split("\n").filter(Boolean);
+  const written = [...new Set([...wrote.map(top), ...copied])];
+  // The record: what was written added, what was removed and not written again dropped.
+  const gone = new Set(clear.filter((t) => !linked.has(t) && !written.includes(t)).map((t) => `/${t}`));
+  const kept = exclude.filter((l) => !gone.has(l));
+  const text = [...kept, ...written.map((t) => `/${t}`).filter((l) => !kept.includes(l))].map((l) => `${l}\n`).join("");
+  if (text !== exclude.map((l) => `${l}\n`).join("")) {
+    const w = await inSandbox('cd "$1" && f="$(git rev-parse --git-path info/exclude)" && mkdir -p "${f%/*}" && cat > "$f.pendulum" && mv "$f.pendulum" "$f"', [checkout], text);
+    if (w.code !== 0) throw new Error(`info/exclude could not be written in ${checkout}: ${String(w.stderr).trim().slice(0, 200)}`);
+  }
   const local = backend(env).sandbox.harness(env);
   if (harness === "claude" && local?.claudeDir) await claudePlugin(checkout, local.claudeDir, env);
   // Codex's roles for this stage, in the usage directory as well (codexRoles).
@@ -239,12 +271,6 @@ export function pinModel(text, harness, model) {
   front = /^model:/m.test(front) ? front.replace(/^model:.*$/m, `model: ${JSON.stringify(model)}`) : `${front}\nmodel: ${JSON.stringify(model)}`;
   if (harness === "copilot" && !/^model-policy:/m.test(front)) front += "\nmodel-policy: required";
   return text.replace(fm[0], `---\n${front}\n---`);
-}
-
-/** Append paths to .git/info/exclude (local, never committed), in the agent's sandbox. */
-export async function excludeFromGit(checkout, paths, env = process.env) {
-  if (!paths.length) return;
-  await exec(...backend(env).sandbox.git(["sh", "-c", 'f="$1/.git/info/exclude"; shift; mkdir -p "${f%/*}"; for p in "$@"; do grep -qxF "$p" "$f" 2>/dev/null || printf "%s\n" "$p" >> "$f"; done', "sh", checkout, ...paths.map((p) => `/${p}`)], env), { env });
 }
 
 /**
