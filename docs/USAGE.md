@@ -29,7 +29,7 @@ An Objective is a feature or an epic, delivered as one or more PRs. A quick fix 
 - **Say what you have decided.** Otherwise the worker takes the simplest reading that meets every entry, recorded as an assumption.
 - **File it as someone who can push.** Its author, last editor and latest title renamer must each be able to push, or be maintainers the workflow names. Otherwise the run Blocks before any model reads the text. The author is checked on every run, so another person's issue needs refiling.
 - **Keep it to one repository** ([Questions before any code](#questions-before-any-code)).
-- **To run it locally,** label it `pendulum:local`. With no active `pendulum.yml` workflow, `pendulum serve` takes every Objective and labels it so ([LOCAL.md](LOCAL.md), Routing).
+- **To run it locally,** label it `pendulum:local`. With no Action running Objectives, `pendulum serve` takes every Objective and labels it so ([LOCAL.md](LOCAL.md), Routing).
 
 ```markdown
 ## Goal

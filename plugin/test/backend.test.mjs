@@ -4,6 +4,8 @@ import { existsSync } from "node:fs";
 import { test } from "node:test";
 import { BACKENDS } from "../scripts/lib/backend.mjs";
 import { setSelf, setVerified, setWriters, trustedAuthor } from "../scripts/lib/logic.mjs";
+import { actionStateOf, takeRoute } from "../scripts/local.mjs";
+import { adoptableBy } from "../scripts/dispatch.mjs";
 
 test("sandbox and gate: local wraps Pendulum's commands in srt (and pendulum-db for validation), notes TMPDIR, runs commands first", async () => {
   const inner = ["bash", "-eo", "pipefail", "-c", "npm test"];
@@ -768,4 +770,22 @@ test("#928, #1206 conflictHandover: a conflict of Pendulum's merge in a protecte
 test("#909: pnpm before 12 is pointed at the agent's store too (npm_config_store_dir)", async () => {
   const { storeEnv } = await import("../scripts/lib/agent.mjs");
   assert.equal(storeEnv("/a").npm_config_store_dir, "/a/.store/pnpm");
+});
+
+test("#1227: on the local route serve takes an unlabelled Objective without --all though GitHub lists pendulum.yml active, and the Action takes none", () => {
+  // GitHub lists a workflow with no event trigger as active all the same.
+  const listed = { total_count: 1, workflows: [{ path: ".github/workflows/pendulum.yml", state: "active" }] };
+  const issue = { number: 7, labels: [{ name: "pendulum:objective" }] };
+  const serveTakes = (route) => adoptableBy(issue, { adopt: actionStateOf(listed, { route }) === "none", named: null, state: "Queued" });
+  assert.deepEqual([serveTakes("local"), BACKENDS.actions.trigger.routes(issue, { PENDULUM_ROUTE: "local" })], [true, false]);
+  assert.deepEqual([serveTakes(""), BACKENDS.actions.trigger.routes(issue, {})], [false, true]);
+  // Past Queued too (In review, a Question, Blocked): the loop routes every Objective on the local route, so none is stranded.
+  const inReview = { number: 8, labels: [{ name: "pendulum:objective" }, { name: "pendulum:in-review" }] };
+  assert.deepEqual([BACKENDS.local.trigger.routes(inReview, { PENDULUM_ROUTE: "local" }), BACKENDS.local.trigger.routes(inReview, {})], [true, false]);
+  // Serve's own env follows the workflow's route, a hot switch included; a shell value never stands.
+  const env = { PENDULUM_ROUTE: "local" };
+  takeRoute({}, env);
+  assert.equal(env.PENDULUM_ROUTE, undefined);
+  takeRoute({ PENDULUM_ROUTE: "local" }, env);
+  assert.equal(env.PENDULUM_ROUTE, "local");
 });

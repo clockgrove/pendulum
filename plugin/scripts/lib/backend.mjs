@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { GitRefusal, checkGitState, clearHarnessConfig, gitDirChanged, pinGitState, hasLocalLabel, isLocal, localSandbox, protectTrees, restoreCwd, srtConfined } from "./local.mjs";
 import { agentUser, asAgent, exec, reapAgent } from "./proc.mjs";
 import { ROUTES, deniedHostsFix } from "./logic.mjs";
-import { input } from "./inputs.mjs";
+import { input, localRoute } from "./inputs.mjs";
 import { openedStageHosts, runnerDomains } from "./local.mjs";
 import { fileURLToPath } from "node:url";
 
@@ -52,8 +52,8 @@ const ACTIONS = {
    */
   hosts: (env = process.env) => runnerDomains(input("allowed_domains", { env }), openedStageHosts()),
   trigger: {
-    /** The Action takes every Objective not routed to a local loop. */
-    routes: (issue) => !hasLocalLabel(issue),
+    /** The Action takes every Objective not routed to a local loop: none on the local route (the workflow's PENDULUM_ROUTE). */
+    routes: (issue, env = process.env) => !hasLocalLabel(issue) && !localRoute(input("route", { env })),
     /**
      * The sweep's bookkeeping (stale Running, Done) covers every route's Objectives: the Action acts as its App, a
      * machine the scorer never counts as a person.
@@ -127,8 +127,8 @@ const LOCAL = {
   /** The hosts this stage's sandboxes allow, as serve resolved them for it (PENDULUM_LOCAL_SANDBOX `domains`). */
   hosts: (env = process.env) => sandboxDomains(env),
   trigger: {
-    /** A local loop takes the Objectives labelled pendulum:local, or every one with PENDULUM_LOCAL_ALL=1. */
-    routes: (issue, env = process.env) => env.PENDULUM_LOCAL_ALL === "1" || hasLocalLabel(issue),
+    /** A local loop takes the Objectives labelled pendulum:local, or every one with PENDULUM_LOCAL_ALL=1 or on the local route (PENDULUM_ROUTE, #1227: the Action takes none). */
+    routes: (issue, env = process.env) => env.PENDULUM_LOCAL_ALL === "1" || hasLocalLabel(issue) || localRoute(env.PENDULUM_ROUTE),
     /** A local loop acts as its developer, so its sweep touches only the Objectives it routes (#2668). */
     tends: (issue, env = process.env) => LOCAL.trigger.routes(issue, env),
     /**

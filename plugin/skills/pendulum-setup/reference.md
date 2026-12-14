@@ -32,6 +32,7 @@ A first setup asks only the harness and its credential, the caps and auto-merge 
 | `--runs-on` | the CI's Linux runner | no | The work and review jobs' runner. |
 | `--preset first-run` | none | no | `max_usd` 5, `max_concurrent` 1, `auto_merge` false; `daily_usd` stays at its own value ($100 by default); a flag beside it wins. A `PENDULUM_MAX_USD` or `PENDULUM_MAX_CONCURRENT` repository variable sets its value over the preset: setup warns of one. |
 | `--sandbox vercel` | none | no | The cloud-sandbox jobs instead of runner jobs (Cloud sandbox, below). |
+| `--route local` | none | no | Every Objective runs on a local `pendulum serve`, which takes those without `pendulum:local` too: the workflow keeps `workflow_dispatch` alone of its triggers (`PENDULUM_ROUTE: local`), so Actions starts no runs, and nothing runs while no serve does. A re-render keeps it; `--route=` goes back to the Action. Not with `--sandbox`. |
 
 Raising the first-run preset later: `gh variable set PENDULUM_MAX_USD --body 25` and `gh variable set PENDULUM_MAX_CONCURRENT --body 3`, or a re-render with `--max-usd 25 --max-concurrent 3`; auto-merge only by a re-render with `--auto-merge true`.
 

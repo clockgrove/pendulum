@@ -188,6 +188,9 @@ inputs:
   copilot_github_token:
     description: 'A fine-grained token with only the Copilot Requests permission, from a user with a Copilot seat, for the Copilot harness; it bills that seat. Passed to the harness process only; doctor checks it cannot write to the repository. Required for Copilot: the job token is never used.'
     required: false
+  route:
+    description: '`local`: every Objective runs on a local `pendulum serve`, which takes those without the `pendulum:local` label too, and this Action''s dispatcher takes none (the workflow setup renders for it has no event trigger). Empty (default): the Action takes every Objective without `pendulum:local`. Set in the workflow file only.'
+    required: false
   sandbox:
     description: 'The cloud-sandbox vendor the launch jobs start stages in (docs/ADAPTERS.md): `vercel`. Empty (default) runs Objectives on the runner, in the work and review jobs.'
     required: false
@@ -599,6 +602,7 @@ runs:
         PENDULUM_INPUT_GITHUB_TOKEN: ${{ inputs.github_token || github.token }}
         # The repository's variables (lib/inputs.mjs applyVariables lays them over the env block, then drops this).
         PENDULUM_INPUT_VARS: ${{ inputs.vars }}
+        PENDULUM_INPUT_ROUTE: ${{ inputs.route }}
         PENDULUM_INPUT_SANDBOX: ${{ inputs.sandbox }}
         PENDULUM_INPUT_VERCEL_TOKEN: ${{ inputs.vercel_token }}
         PENDULUM_INPUT_VERCEL_TEAM_ID: ${{ inputs.vercel_team_id }}

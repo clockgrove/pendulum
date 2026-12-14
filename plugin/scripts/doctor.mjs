@@ -22,7 +22,7 @@ import { preparePendulumHome, realRoots, runnerLaunch } from "./lib/claude-runne
 import { CODEX_RUNNER_HOME, CONFINEMENT_PROBE, DECOY_LAUNCH, PROBE_MARKER, offListHost, resetCodexState } from "./lib/codex-runner.mjs";
 import { randomBytes } from "node:crypto";
 import { COLUMNS, blockedByRelations, collaboratorPermission, findProject, getRepo, ghLoginToken, listRulesets, repoOf, rest, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
-import { APP_ID_VARIABLE, UNION_LOCAL_SETTINGS, unionList, valueProblem, appIdVariable, PENDULUM_VERSION, validationRun, GUESS_MAX_HOURS, guessHoursMs, timeZoneName, localLimits, machineSettings, input, mask, logTo, readFlags, resolveInputs, workflowDriftLines, workflowSettings, appliedLayers, ignoredLines, layerLines, organizationVariablesLine, settingLayers, workflowHarness } from "./lib/inputs.mjs";
+import { APP_ID_VARIABLE, UNION_LOCAL_SETTINGS, localRoute, unionList, valueProblem, appIdVariable, PENDULUM_VERSION, validationRun, GUESS_MAX_HOURS, guessHoursMs, timeZoneName, localLimits, machineSettings, input, mask, logTo, readFlags, resolveInputs, workflowDriftLines, workflowSettings, appliedLayers, ignoredLines, layerLines, organizationVariablesLine, settingLayers, workflowHarness } from "./lib/inputs.mjs";
 import { machineZone } from "./lib/clock.mjs";
 import { REVIEW_LABEL, commandRefs, commandText, dependenciesRefused, parseMaintainer, protectedPaths, refusalReason, selfLogin, setupGuard, unprotectedFiles } from "./lib/logic.mjs";
 import { SAFE_PATH, agentUser, exec, onPath, whichSync } from "./lib/proc.mjs";
@@ -901,8 +901,9 @@ export async function githubChecks({ inputs, repo, token, app, notice = false, e
   // Without the queue a single Objective still merges once its required checks are green; what is lost is the integrated
   // re-run that catches a conflict after a sibling merges, so concurrent Objectives need it.
   out.push(queue ? PASS("merge queue", `on for ${branch}`) : checks.length ? WARN("merge queue", `no merge_queue rule on ${branch}; required checks gate merges, but concurrent Objectives are not re-tested on the integrated head`, repoData.owner?.type === "User" ? "GitHub offers no merge queue on a repository a user owns; keep max_concurrent low, or move it to an organization" : "node scripts/setup.mjs --apply protection (or Settings > Rules)") : FAIL("merge queue", `no merge_queue rule on ${branch}`, "node scripts/setup.mjs --apply protection (or Settings > Rules)"));
-  // Only a merge queue drops PRs: without one, the dequeued run never fires and the policy is not read.
-  if (queue) out.push(...approvalPolicyCheck(await rest(`repos/${repo.full}/actions/permissions/fork-pr-contributor-approval`, { token: inputs.githubToken || token }).catch((e) => ({ error: e.status || "error" }))));
+  // Only a merge queue drops PRs: without one, the dequeued run never fires and the policy is not read; nor on the local
+  // route, whose workflow GitHub starts on no event (serve's own ticks watch the queue).
+  if (queue && !localRoute(workflowValue(text, "PENDULUM_ROUTE"))) out.push(...approvalPolicyCheck(await rest(`repos/${repo.full}/actions/permissions/fork-pr-contributor-approval`, { token: inputs.githubToken || token }).catch((e) => ({ error: e.status || "error" }))));
   out.push(checks.length ? PASS("required checks", checks.join(", ")) : FAIL("required checks", `none required on ${branch}`, "require the CI workflow's checks: setup --apply protection --ci-checks <names>"));
   // The merge queue squashes with the repository's defaults: the branch's commit messages would land on the default
   // branch, where a closing keyword in one closes that issue. Pendulum's own merge sets its message itself.
@@ -1419,6 +1420,8 @@ export function mergeTickCheck(text, env = process.env, { job = !!env.GITHUB_ACT
   } catch {
     return WARN("merge ticks", "the workflow file could not be parsed here", "re-run setup --apply workflow");
   }
+  // The local route (#1227) has no event trigger: serve runs the merge pass and the queue watch itself, at each tick.
+  if (localRoute(doc?.env?.PENDULUM_ROUTE)) return PASS("merge ticks", "the local route: serve's own ticks run the merge pass and watch the queue");
   const on = doc?.on ?? doc?.true ?? {};
   const types = on?.pull_request?.types;
   const jobs = doc?.jobs && typeof doc.jobs === "object" ? doc.jobs : {};
@@ -1455,7 +1458,8 @@ export function varsInputCheck(text) {
 
 /**
  * Whether the installed workflow carries the dispatcher's own ticks (workflow-template.yml): its triggers and jobs as
- * this release's renderWorkflow renders them for the same route (the file's PENDULUM_SANDBOX), compared on structure by
+ * this release's renderWorkflow renders them for the same route (the file's PENDULUM_SANDBOX and PENDULUM_ROUTE: the
+ * local route's file has workflow_dispatch alone, #1227), compared on structure by
  * workflowJobDiffs. A workflow rendered before a tick (any issue closing, the wake job, the launch jobs' tick on a failed
  * or deferred launch, the sweep's own wakes, the owed image build, an App's review on a Pendulum PR) leaves that wait to
  * GitHub's cron, which fires late or not at all: FAIL from a person's doctor run, WARN inside a run (as mergeTickCheck)
@@ -1472,7 +1476,8 @@ export function ownedTickCheck(text, env = process.env, { job = !!env.GITHUB_ACT
   }
   if (pluginVersionCheck(text, version)?.status === "WARN") return null;
   const sandbox = String(doc?.env?.PENDULUM_SANDBOX ?? "").trim();
-  const { ticks, other } = workflowJobDiffs(doc, parseYaml(renderWorkflow(template, { sandbox, maintainer_ids: { raw: "" } })));
+  const route = localRoute(doc?.env?.PENDULUM_ROUTE) ? "local" : "";
+  const { ticks, other } = workflowJobDiffs(doc, parseYaml(renderWorkflow(template, { sandbox, route, maintainer_ids: { raw: "" } })));
   const fix = "re-render with pendulum-setup (setup --apply workflow) and commit the result";
   if (ticks.length) {
     const unknown = pinnedRelease(text) ? "" : " (its Action pin names no release, so it may be another release's render)";
@@ -1480,6 +1485,7 @@ export function ownedTickCheck(text, env = process.env, { job = !!env.GITHUB_ACT
     return (job || unknown ? WARN : FAIL)("dispatcher ticks", `the workflow's ticks differ from this release's render in ${ticks.join(", ")}${unknown}: an Objective whose start failed or was deferred, whose blocker closed, or whose stage died, a review waiting for a third-party reviewer, a sandbox left to sweep or an image build an earlier day left, may stall until GitHub's cron fires, often hours late${also}`, fix);
   }
   if (other.length) return WARN("dispatcher ticks", `every tick is this release's, but the workflow differs from its render in ${other.join(", ")}: rendered by an older or other release`, fix);
+  if (route) return PASS("dispatcher ticks", "the triggers and jobs are this release's render for the local route: workflow_dispatch alone, and serve's own ticks run every wait");
   return PASS("dispatcher ticks", `the triggers and jobs are this release's render${sandbox ? " (sandbox route)" : ""}: a closed issue, a failed launch and the waits only time ends tick the dispatcher on time`);
 }
 

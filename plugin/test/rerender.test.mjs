@@ -99,6 +99,13 @@ test("#821: a re-render keeps each env line the file states, its inline comment 
   assert.equal(now[now.indexOf('  PENDULUM_AUTO_MERGE: "true"') + 1], "  PENDULUM_PUBLISH_TRANSCRIPTS: \"false\" # true: on a public repository the usage artifacts carry the agent's event stream and sessions readable by anyone signed in to GitHub; false seals them (docs/PRIVACY.md)");
 });
 
+test("#1227: --route local over an existing file leaves workflow_dispatch its only trigger, and a re-render that moves the pin keeps the route", () => {
+  const triggers = (text) => [Object.keys(parseYaml(text).on), parseYaml(text).env.PENDULUM_ROUTE];
+  const local = render({ route: "local" }, { text: render({}).text }).text;
+  assert.deepEqual(triggers(local), [["workflow_dispatch"], "local"]);
+  assert.deepEqual(triggers(render({ action: "clockgrove/pendulum@v0.7.122" }, { text: local, actionPin: { sha: "a".repeat(40), tag: "v0.7.122" } }).text), [["workflow_dispatch"], "local"]);
+});
+
 test("#821: a file pinned to a commit stays pinned: --action's tag is written as its commit with the tag beside it on every uses: line, and the file's other workflow_run entries stay", () => {
   const sha = "a".repeat(40);
   const text = scratch((t) => t.replaceAll("clockgrove/pendulum@v0.7.106", `clockgrove/pendulum@${"b".repeat(40)} # v0.7.106`).replace("      - Quality\n", "      - Quality\n      - Browser\n      - Live\n"));

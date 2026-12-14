@@ -101,12 +101,11 @@ The Action's review job still starts when the local loop labels the PR `pendulum
 Where no Action runs, `serve` and `run` take unlabelled Objectives and add `pendulum:local` as they start them.
 Pendulum marks each label it adds with a comment, so the scorer counts it as Pendulum's, not yours.
 
-An Action runs when GitHub lists `.github/workflows/pendulum.yml` as active; a failed read changes nothing.
+An Action runs when GitHub lists `.github/workflows/pendulum.yml` as active and its `PENDULUM_ROUTE` is not `local` (setup's `--route local`); a failed read changes nothing.
 A workflow that has run only from another branch also lists as active, so the loop leaves unlabelled Objectives to the Action.
 `serve` checks at start and every few minutes, and says how many queued Objectives it leaves the Action.
 
-`--all` (or `PENDULUM_LOCAL_ALL=1`) takes every Objective even with the Action active.
-Use it only where the Action runs no Objectives, or both routes race for each unlabelled one.
+`--all` (or `PENDULUM_LOCAL_ALL=1`) takes every Objective even with the Action active, where both race for each unlabelled one.
 
 Objectives the loop takes run here even when the workflow sets a cloud sandbox (`PENDULUM_SANDBOX`).
 
