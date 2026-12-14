@@ -5,10 +5,11 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { decideExit } from "../scripts/lib/logic.mjs";
+import { decideExit, setSelf } from "../scripts/lib/logic.mjs";
 import { PROGRESS_QUESTION, exactJudge, linesMatch, openProgressCheck, progressInput, redProgress } from "../scripts/lib/fix-progress.mjs";
 import { resolveInputs } from "../scripts/lib/inputs.mjs";
 import { validationLoop } from "../scripts/lib/session.mjs";
+import { leftBefore, sightingBody, sightingRecord } from "../scripts/lib/shared-reds.mjs";
 import { openBaseRuns } from "../scripts/lib/base-runs.mjs";
 import { drive } from "../scripts/lib/steps.mjs";
 import { triageSteps } from "../scripts/lib/triage.mjs";
@@ -246,4 +247,32 @@ test("validation loop: the stage harness's usage limit in the progress question 
   } finally {
     rmSync(bin, { recursive: true, force: true });
   }
+});
+
+test("#1223: a red outside the change gets one fix pass, fenced to the Objective's files, in total: it commits nothing, the stage ends waiting for the default branch's head to move, and a later stage on the same red starts none", async () => {
+  // Triage reads the failure as in no file the PR changes and no part of the Objective; main's head passes it.
+  const triage = { same: async (a, b) => ({ same: a.name === b.name, said: "same_failure 0.9", exact: false }), commandBase: async () => ({ ok: true, why: "", outside: true }), commandOwn: async () => [] };
+  const main = "a".repeat(40);
+  const baseRuns = { branch: "main", of: async ({ commands }) => ({ sha: main, runs: new Map(commands.map((c) => [c, { ok: true, code: 0, timedOut: false }])), ran: commands, skipped: null }) };
+  // The Objective's PR, as plain comments: its sighting, kept as shared-reds.mjs keeps it; no sibling has one.
+  const pr = [];
+  const sharedReds = {
+    share: async ({ failures, branch, sha, same }) => {
+      const left = await leftBefore({ issue: 7, prev: sightingRecord(pr, 7), failures, same });
+      pr.push({ id: pr.length + 1, body: sightingBody(7, { branch, sha, failures, left }), user: { login: "pendulum[bot]" }, created_at: "2026-12-13T10:00:00Z" });
+      return { with: [], said: [], left };
+    },
+    left: async ({ failures, branch, sha }) => pr.push({ id: pr.length + 1, body: sightingBody(7, { branch, sha, failures, left: true }), user: { login: "pendulum[bot]" }, created_at: "2026-12-13T10:00:00Z" }),
+    clear: async () => {},
+  };
+  setSelf("pendulum[bot]");
+  const wait = (command) => ({ branch: "main", sha: main, jobs: [command], codes: { [command]: 1 }, commands: true, outside: true, shared: [] });
+  const r = await commandsLoop({ commands: [needs("fixed")], steps: [{}], more: { triage, baseRuns, sharedReds } });
+  assert.equal(r.calls, 1, "one fix pass, and no more");
+  assert.equal(r.result.stalled, undefined);
+  assert.deepEqual(r.result.baseWait, wait(r.result.command));
+  // The stage that goes on once main's head moved meets the same red: no fix pass, the same wait.
+  const again = await commandsLoop({ commands: [needs("fixed")], steps: [{}], more: { triage, baseRuns, sharedReds } });
+  assert.equal(again.calls, 0, "no fix pass");
+  assert.deepEqual(again.result.baseWait, wait(again.result.command));
 });

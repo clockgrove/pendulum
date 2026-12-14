@@ -2032,9 +2032,12 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * later push is refused, never let through unchecked. `lead` (the failing checks' lead lines), `comments` (the review
    * comments the pass answers, [{path, line, body}]) and `decisions` (the maintainers' decisions, [{author, at, body}])
    * are this pass's, data for the fence check's question (fenceJudged): each call replaces them. They never widen the
-   * scope themselves; only the fence check's yes lets a file they ask for go.
+   * scope themselves; only the fence check's yes lets a file they ask for go. `ownOnly` (this pass's, #1223: its red is
+   * outside the change, session.mjs validationLoop) fences the pass to the Objective's own files: what the branch changes
+   * now, as the agent's head has it, and the scope's; any other file it changes is refused (box.outside), and no fence
+   * check lets it go.
    */
-  box.fence = async ({ plan = "", planFiles = [], files = [], lead = "", comments = [], decisions = [] } = {}) => {
+  box.fence = async ({ plan = "", planFiles = [], files = [], lead = "", comments = [], decisions = [], ownOnly = false } = {}) => {
     if (!fence) {
       const since = await take().catch(() => expected || base);
       try {
@@ -2049,6 +2052,11 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     fence.lead = typeof lead === "string" ? lead : "";
     fence.comments = Array.isArray(comments) ? comments : [];
     fence.decisions = Array.isArray(decisions) ? decisions.map((d) => ({ author: d?.author ?? null, at: d?.seen ?? d?.at ?? null, body: d?.body ?? "" })) : [];
+    fence.own = null;
+    if (ownOnly) {
+      const head = await take().catch(() => expected || base);
+      fence.own = new Set([...(await names([`${base}...${head}`])), ...fence.scoped]);
+    }
   };
   box.fenced = () => !!fence;
   box.fenceStart = () => fence?.since ?? null;
@@ -2128,7 +2136,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * ([] unfenced). What the fence check said of them is box.fenceVerdict().
    */
   box.outside = async ({ head = null } = {}) => {
-    verdict = { judged: [], told: [], undecided: [], cause: null, limited: null };
+    verdict = { judged: [], told: [], undecided: [], cause: null, limited: null, notOwn: [] };
     if (!fence) return [];
     if (fence.broken) throw new Error(fence.broken);
     const h = head || (await take());
@@ -2138,7 +2146,11 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     const own = new Set(await names([`${base}...${h}`]));
     const mine = since.filter((f) => own.has(f));
     const moved = await scriptsMoved(mine, fence.since, h, toolchain.scripts ?? []);
-    return fenceJudged([...(await outsideFiles(mine, h)), ...moved], h);
+    const judged = await fenceJudged([...(await outsideFiles(mine, h)), ...moved], h);
+    // A pass fenced to the Objective's own files (`ownOnly`): every other file it changed stays refused.
+    if (!fence.own) return judged;
+    verdict.notOwn = mine.filter((f) => !fence.own.has(f));
+    return [...new Set([...judged, ...verdict.notOwn])];
   };
 
   // The fence check's verdicts in this stage: a yes by file, diff and what the question was given (the failure lines, the
@@ -2150,7 +2162,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   const allowed = new Set();
   const denied = new Map();
   const denials = new Map();
-  let verdict = { judged: [], told: [], undecided: [], cause: null, limited: null };
+  let verdict = { judged: [], told: [], undecided: [], cause: null, limited: null, notOwn: [] };
   const fenceChecks = () => !!box.fenceCheck?.judge && !box.fenceCheck.off;
   box.fenceVerdict = () => ({ ...verdict, checks: fenceChecks() });
   const hashOf = (...parts) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
@@ -2390,7 +2402,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     }
     // A refusal that stands only because the fence check gave no answer on every file still refused is Pendulum's (or its
     // vendor's outage), not the work's.
-    if (outside.length) return refuse(fixScopeReason(outside, toolchain.unresolved, verdict.judged, { checks: fenceChecks() }), { kind: "fix-scope", cause: undecidedCause(outside) });
+    if (outside.length) return refuse(fixScopeReason(outside, toolchain.unresolved, verdict.judged, { checks: fenceChecks(), notOwn: verdict.notOwn }), { kind: "fix-scope", cause: undecidedCause(outside) });
     const plain = await plainLfsBlobs(mirror, base, { source: "HEAD", env: gitEnv() }).catch(() => []);
     if (plain.length) return refuse(`committed as plain git blobs though .gitattributes routes them to Git LFS: ${plain.slice(0, 5).join(", ")}`, { lfs: true });
     const media = await lfsMedia(head);

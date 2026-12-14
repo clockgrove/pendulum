@@ -170,7 +170,7 @@ When Pendulum needs you, the Objective goes to one of two states. Neither holds 
 - **Blocked:** fix what the comment names, then resume through Draft. Restart only when the work must be redone: it discards the PR, its review and the branch's commits. For red CI, the quoted output lists red required checks first.
 - **A work pass blocked with no cause** (no commit, question, host or note) gets one fresh session first.
 - **Red checks a fix pass could not change:** one fresh worker session gets the failing output, once per head, when `max_usd` and time allow. A Block naming both passes means both failed: fix the branch, then resume.
-- **A red the default branch shares** waits for it, with no Block (commands: until it moves; one stage checks each new head for all; not the Objective's change or goal, nor Git LFS media it lacks).
+- **A red the default branch shares** waits for it, with no Block; so, told once, does a red outside the change that a sibling shares or a fix pass on its files leaves.
 - **Lost to the network:** a pass cut off from its provider reruns at most twice. With its exit record written, green validation on an open PR delivers its work; else it Blocks (`outage`). On Actions and the cloud sandbox, a stage whose runner lost its network, could not install sandbox tools or vanished is relaunched, at most twice per start, then Blocks. Each relaunch spends within `max_usd`: one start can spend three times it. A stage cancelled on Actions Blocks without relaunch. A work job failing before Pendulum's first step is relaunched once, then Blocks (`setup`). Local mode pauses and resumes instead ([LOCAL.md](LOCAL.md)).
 - **Question on the PR:** comment the decision on the issue or PR, then mark the PR ready. The review job applies it. With no answer since the question, the PR goes back to a Question.
 - **Question on the issue:** comment there; the next tick requeues it with your answer.
@@ -205,24 +205,24 @@ When a run ends, Pendulum posts one text-only summary on the issue:
 
 - **Headline:** how it ended (✅ merged, ⛔ Blocked, ❓ Question, ⏹️ closed without merging), how long it worked and waited, and its cost. The next lines give the PRs, what the dollars are, runs of unknown cost, and time waited per cause (another issue, a usage limit, an outage, you).
 - **A Blocked card** adds what to do; **a Question card** adds the question and how to answer.
-- **Body:** who did what, a Mermaid timeline, the stage table, where the money went, and Run details.
+- **Body:** who did what, a Mermaid timeline, the stage table, where the time went ([REPORT.md](REPORT.md#where-an-objectives-time-went)) and the money went, and Run details.
 - **A hidden summary line** under its marker, which `pendulum report` reads ([REPORT.md](REPORT.md#the-finish-cards-summary)).
 
-On Actions and the cloud sandbox, the merged PR's body gets the card's headline; a local loop leaves it alone.
+On Actions and the cloud sandbox, the merged PR's body gets the card's headline; a local loop does not.
 
-**One card per Objective,** rewritten whenever the run ends again. A merged card is final. For a closed Objective, the Done pass writes the card on one route only: `pendulum serve` for a `pendulum:local` Objective, the Action otherwise. A closed Objective with no stage and no PR gets no card.
+**One card per Objective,** rewritten whenever the run ends again; a merged card is final. For a closed Objective, the Done pass writes the card on one route only: `pendulum serve` for a `pendulum:local` Objective, the Action otherwise. A closed Objective with no stage and no PR gets no card.
 
 **Every figure comes from a record, never an estimate.** The card trusts markers only on Pendulum's own comments: its login on this route, or its App matched by id (`app_id`, or `PENDULUM_LOCAL_APP_ID`). A stage comment by anyone else who can push, or through another App, is a run of unknown cost, and the total says "+ unknown".
 
 - **Clock:** from the first activation (usually the removal of `pendulum:draft`) to the merge, Block, Question or close.
 - **Waits:** from a Blocked or Question notice to the next stage; a stage paused on a usage limit or outage, to the next stage; and another issue's blocked-by relation before the first stage, to its close or removal. No time counts in two waits; a gap with no record is never a wait.
-- **Stage time:** Run details splits each work stage's harness time by kind, with the three slowest commands ([REPORT.md](REPORT.md#where-a-stages-time-went)).
+- **Stage time:** Run details splits each work stage's harness time by kind, with its three slowest commands ([REPORT.md](REPORT.md#where-a-stages-time-went)).
 - **Stage names:** "Plan + build" ("Build" with no plan), "Part 2", "Rebase", "Work" or "Review", numbered when repeated. Past 20 rows, like stages in a row fold into one ("Review ×3").
-- **Dollars:** each stage's spend line, else its own run's usage artifact (`pendulum-usage-<issue>`, `-review`), never a fork's. A stage with neither is unknown. Rows round to cents that add up to the total. CI minutes are not included.
+- **Dollars:** each stage's spend line, else its own run's usage artifact (`pendulum-usage-<issue>`, `-review`), never a fork's; with neither, unknown. Rows round to cents that add up to the total. CI minutes are not included.
 - **Where the money went:** shown for a split Objective, any overhead, or any answer or fix pass. One table is what the issue asked for (work, review, answering, fixing CI, AI judge calls); the other is overhead Pendulum caused (rebases after other merges, catch-up passes, reruns after a Block, review stages that only judged answers).
 - **The change:** commits, lines and files from the merged PRs. **CI checks:** each check's latest completed run on the commit that gated the merge.
 
-The card counts no human actions and no tests added.
+The card counts no human actions or tests added.
 
 ## Siblings that touch the same files
 

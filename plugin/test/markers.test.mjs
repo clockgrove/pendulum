@@ -42,6 +42,7 @@ const OWNERS = {
   sendback: ["lib/session.mjs", "lib/updates.mjs"],
   spend: ["lib/cost-join.mjs", "lib/logic.mjs"],
   stage: ["lib/progress-card.mjs", "lib/status.mjs"],
+  steps: ["lib/objective-time.mjs"],
   triage: ["lib/triage.mjs"],
   tz: ["lib/clock.mjs", "local.mjs"],
   updated: ["lib/updates.mjs"],

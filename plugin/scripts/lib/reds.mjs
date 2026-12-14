@@ -413,7 +413,7 @@ export function commandNames(r) {
 }
 
 /** A command's failed run (commandRun) as the same-failure check takes a side: the command as the job; a command has no failed step and no annotation. */
-const commandSide = (command, run, label) => ({ name: command, step: "", spots: null, window: run.window ?? "", sig: { lines: run.lines ?? [] }, label });
+export const commandSide = (command, run, label) => ({ name: command, step: "", spots: null, window: run.window ?? "", sig: { lines: run.lines ?? [] }, label });
 
 /**
  * A red the local validation commands found (#1103), read against the same commands run on the default branch's head:
@@ -454,7 +454,7 @@ export async function commandsDetail({ failures, base, branch, same = null }) {
     }
     ours = !job.base && !job.baseUndecided;
   }
-  return { branch, commands: true, truncated: false, jobs };
+  return { branch, sha: base.sha, commands: true, truncated: false, jobs };
 }
 
 /**

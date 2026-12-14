@@ -68,6 +68,7 @@ import {
   failedStep,
 } from "./github.mjs";
 import { checkReds, commandReds, noteRed } from "./faults.mjs";
+import { stageCommandRuns, stepsMarker, stepsRecord } from "./objective-time.mjs";
 import { input, log, redactSecrets, secretForms, setOutput, commandFailed } from "./inputs.mjs";
 import { RESUME_OBJECTIVE } from "./activation.mjs";
 import { endCard } from "./finish-card.mjs";
@@ -1021,12 +1022,15 @@ export async function holdScope({ outbox, session, harness, model, effort = null
   log(`${label}: outside the fix pass's scope: ${out.slice(0, 10).join(", ")}`);
   const left = maxUsd > 0 ? Math.max(0, maxUsd - spentUsd) : 0;
   if (remainingMs(deadlineAt) > 120_000 && !(maxUsd > 0 && left <= 0)) {
-    if (progress) await progress(`${label}: ${out.length} toolchain file(s) outside the plan's files; one turn to put them back`, { step: "scope", files: out.length });
+    const notOwn = verdict?.notOwn ?? [];
+    if (progress) await progress(`${label}: ${out.length} ${notOwn.length ? "file(s) outside the Objective's own" : "toolchain file(s) outside the plan's files"}; one turn to put them back`, { step: "scope", files: out.length });
     const since = outbox.fenceStart();
     // What the fence check said, without the model's confidence: the worker is told the verdict, never how near it was.
     const told = verdict?.told ?? [];
     const ask = [
-      `Pendulum will not push this: it changes ${out.join(", ")}, toolchain, lockfile or CI configuration that neither the plan's \`Files:\` lines nor the review comments you answer list.${told.length ? ` Pendulum's fence check: ${told.join("; ")}.` : ""}`,
+      notOwn.length
+        ? `Pendulum will not push this: for a red in files your change does not touch, it changes ${notOwn.join(", ")}, which neither your branch's change nor the plan's \`Files:\` lines include.${out.length > notOwn.length ? ` It also changes ${out.filter((f) => !notOwn.includes(f)).join(", ")}, toolchain, lockfile or CI configuration outside the plan's files.` : ""}`
+        : `Pendulum will not push this: it changes ${out.join(", ")}, toolchain, lockfile or CI configuration that neither the plan's \`Files:\` lines nor the review comments you answer list.${told.length ? ` Pendulum's fence check: ${told.join("; ")}.` : ""}`,
       `Put each of those files back as it was at ${since} (\`git checkout ${since} -- <file>\`, or \`git rm\` a file that commit lacks) and commit; keep the rest of the fix. If the fix cannot work without that change, put the files back anyway, say so in \`$PENDULUM_OUT/pr.md\`, and your exit record asks that Question, naming each file and why. Change nothing else.`,
     ].join("\n\n");
     const resume = session?.canResume ? session.id : null;
@@ -1039,7 +1043,7 @@ export async function holdScope({ outbox, session, harness, model, effort = null
     if (rec.sessionId && session) session.id = rec.sessionId;
     if (maxUsd > 0 && sumSpend([rec]).usd >= left) rec.budgetExceeded = true;
     const after = await read();
-    return { usage, ...scopeTurnResult({ first: first.out, out: after.out, verdict: after.verdict, rec, exitBefore, exitNow: io?.files?.()?.["exit.json"] }) };
+    return { usage, ...scopeTurnResult({ first: first.out, out: after.out, verdict: after.verdict, rec, exitBefore, exitNow: io?.files?.()?.["exit.json"], firstNotOwn: notOwn }) };
   }
   return { usage, ...scopeRefusal(out, verdict) };
 }
@@ -1051,7 +1055,7 @@ export async function holdScope({ outbox, session, harness, model, effort = null
  */
 export function scopeRefusal(out, verdict = null) {
   const cause = verdict?.cause && out.length && out.every((p) => (verdict.undecided ?? []).includes(p)) ? verdict.cause : null;
-  return { refused: fixScopeReason(out, [], verdict?.judged ?? [], { checks: !!verdict?.checks }), ...(cause ? { cause } : {}) };
+  return { refused: fixScopeReason(out, [], verdict?.judged ?? [], { checks: !!verdict?.checks, notOwn: verdict?.notOwn ?? [] }), ...(cause ? { cause } : {}) };
 }
 
 /**
@@ -1059,14 +1063,15 @@ export function scopeRefusal(out, verdict = null) {
  * reading them) with the fence check's `verdict` on them, `rec` its run, `exitBefore`/`exitNow` the exit record's text
  * before and after it. Still outside: refused (scopeRefusal). A cap or a crash: that record. All put back with a
  * Question this turn wrote (not one left from before it): refused naming the files the fix needs, with question, so the
- * caller stops the stage and the Question reaches the exit. All put back and no Question: nothing.
+ * caller stops the stage and the Question reaches the exit (`firstNotOwn`: those of `first` outside the Objective's own
+ * files, outbox.mjs box.fence `ownOnly`). All put back and no Question: nothing.
  */
-export function scopeTurnResult({ first, out, verdict = null, rec, exitBefore, exitNow }) {
+export function scopeTurnResult({ first, out, verdict = null, rec, exitBefore, exitNow, firstNotOwn = [] }) {
   if (out instanceof Error) return { refused: `the fix pass's changes could not be read: ${out.message.slice(0, 160)}` };
   if (rec.timedOut || rec.budgetExceeded || rec.refusal || crashed(rec)) return { harness: crashed(rec) ? { ...rec, died: 1 } : rec, ...(out.length ? scopeRefusal(out, verdict) : {}) };
   if (out.length) return scopeRefusal(out, verdict);
   const asks = typeof exitNow === "string" && exitNow !== exitBefore && parseExitRecord(exitNow)?.exit === "question";
-  return asks ? { refused: fixScopeReason(first, [], [], { checks: !!verdict?.checks }), question: true } : {};
+  return asks ? { refused: fixScopeReason(first, [], [], { checks: !!verdict?.checks, notOwn: firstNotOwn }), question: true } : {};
 }
 
 /**
@@ -1103,8 +1108,8 @@ export const stageProgressRun = (env = process.env) => (/^[A-Za-z0-9-]{1,60}$/.t
  * logic.mjs ledgerMarker: written only beside a spend line), rebase, decisions read, triage, plan-time asks and, on a
  * review stage, its findings record (logic.mjs findingsMarker, #546).
  */
-export const progressTail = ({ harness = null, model = "", ran = null, spend = null, spendParts = null, ledger = null, faults = null, rebase = null, moves = [], read = null, triage = null, asked = null, decided = null, findings = null } = {}) =>
-  `${harness ? `\n${harnessMarker(harness, model, ran)}` : ""}${spend === null ? "" : `\n${spendMarker(spend, spendParts)}${ledger ? `\n${ledger}` : ""}${faults ? `\n${faults}` : ""}`}${rebase ? `\n${rebaseCostMarker(rebase)}` : ""}${moves.length ? `\n${movedLine(moves)}` : ""}${read ? `\n${decisionsReadMarker(read)}` : ""}${triage ? `\n${triageMarker(triage)}` : ""}${asked ? `\n${planAskedMarker(asked)}` : ""}${decided ? `\n${planDecidedMarker(decided)}` : ""}${findings ? `\n${findingsMarker(findings)}` : ""}`;
+export const progressTail = ({ harness = null, model = "", ran = null, spend = null, spendParts = null, ledger = null, faults = null, rebase = null, moves = [], read = null, triage = null, asked = null, decided = null, findings = null, steps = null } = {}) =>
+  `${harness ? `\n${harnessMarker(harness, model, ran)}` : ""}${spend === null ? "" : `\n${spendMarker(spend, spendParts)}${ledger ? `\n${ledger}` : ""}${faults ? `\n${faults}` : ""}`}${rebase ? `\n${rebaseCostMarker(rebase)}` : ""}${moves.length ? `\n${movedLine(moves)}` : ""}${read ? `\n${decisionsReadMarker(read)}` : ""}${triage ? `\n${triageMarker(triage)}` : ""}${asked ? `\n${planAskedMarker(asked)}` : ""}${decided ? `\n${planDecidedMarker(decided)}` : ""}${findings ? `\n${findingsMarker(findings)}` : ""}${steps ? `\n${steps}` : ""}`;
 /** The progress comment's line naming the hosts an Objective's host labels open (choice.mjs ranWith `hosts`), or "". */
 export const hostsLine = (hosts = []) => (Array.isArray(hosts) && hosts.length ? `Network: this Objective's sandboxes also reach ${hosts.map((h) => `\`${h}\``).join(", ")} (its \`pendulum:host:\` labels).` : "");
 /**
@@ -1362,7 +1367,10 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
       return `Pendulum ${stage} ${where}: started ${clock(started)}, ${Math.round((now - started) / 60000)} min at the last line.\n${hosts ? `${hosts}\n` : ""}${kept.join("\n")}`;
     };
     // The marker lines after Run details, unchanged, then the carried decision-spend text.
-    const tailOf = (l) => `${moved && firstPosted ? `\n${recordLine("posted", { at: firstPosted })}` : ""}${progressTail({ harness, model, ran, ...interim, ledger: l, faults, rebase, moves, read, triage, asked, decided, findings })}${carried}`;
+    // The stage's steps line (#1224, objective-time.mjs): its validation commands, checks waits and fix steps so far, on
+    // every write, so the Objective's time roll-up reads a running stage too. A merge pass's record runs nothing.
+    const steps = live ? stepsMarker(stepsRecord(lines, stageCommandRuns(), started)) : null;
+    const tailOf = (l) => `${moved && firstPosted ? `\n${recordLine("posted", { at: firstPosted })}` : ""}${progressTail({ harness, model, ran, ...interim, ledger: l, faults, rebase, moves, read, triage, asked, decided, findings, steps })}${carried}`;
     const own = spend === null ? null : ledger;
     // The AI runs that ended: the ledger line's once the stage has written it, else this process's passes so far.
     const passes = (own && ledgerOfComment(own)?.ledger) || (passesOf ? passesOf() : []);
@@ -1899,7 +1907,7 @@ export async function validationLoop(args) {
 }
 
 /** validationLoop's passes; `kept.paths` is set at each red to its failed commands' kept output files. */
-async function validationPasses({ kept, usageDir = null, checkout, commands, harness, model, effort = null, maxUsd, spentUsd = 0, session, taskCard, env, deadlineAt, eventsFile, label = "validation", progressCheck = null, onPhase = null, checks = null, outbox = null, progress = null, io = null, triage = null, drift = null, handOff = false, holdRed = null, checksOnlyFirst = false, onRead = null, signal = null, handed: handedIn = null, returnAfterFix = false, recurOnFirst = false, regeneration = null, baseRuns = null, handoverLeg = null, handoverOnly = false, handoverAlone = false, scratch = null, proven = null, checksAlone = false }) {
+async function validationPasses({ kept, usageDir = null, checkout, commands, harness, model, effort = null, maxUsd, spentUsd = 0, session, taskCard, env, deadlineAt, eventsFile, label = "validation", progressCheck = null, onPhase = null, checks = null, outbox = null, progress = null, io = null, triage = null, drift = null, handOff = false, holdRed = null, checksOnlyFirst = false, onRead = null, signal = null, handed: handedIn = null, returnAfterFix = false, recurOnFirst = false, regeneration = null, baseRuns = null, sharedReds = null, handoverLeg = null, handoverOnly = false, handoverAlone = false, scratch = null, proven = null, checksAlone = false }) {
   // The decision calls' spend during this loop (triage and the rest: decisionSpend) is taken off what is left too; the
   // drift advisory's is not, since its reserve is no part of `maxUsd` here (harness.mjs passMaxUsd).
   const passDecisions = () => decisionSpend() - reservedSpend();
@@ -2342,6 +2350,10 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     }) : null;
     return { detail, ...redOfDetail(detail, { failures: v.failures, failed, refusal: v.refusal }) };
   };
+  // The failing commands of the red in hand that triage read as outside the change (#1223, triage.mjs commandBase
+  // `outside`): a fix pass on a red that is all such may change only the Objective's own files, and the red may be shared.
+  const outsideNow = new Set();
+  const allOutside = (v) => !!v.ofCommands && !!v.failures?.length && v.failures.every((f) => outsideNow.has(f.command));
   // A red of the commands read against the default branch's head (#1103, reds.mjs commandsDetail): each failing
   // command's run there (`baseRuns`: this stage's own, the machine's record of that head, else run now, once), judged
   // by the required checks' same-failure check (triage's `same`). Null when nothing is read: no `baseRuns`, a red that
@@ -2377,8 +2389,11 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       const ask = triage.commandBase ? async () => {
         const a = await triage.commandBase({ sha: v.sha || v.head || "", command: f.command, touched, window: commandWindow(f), lines: commandNames(f) });
         if (a?.flaky) flaky.push(f.command);
+        if (a?.outside) outsideNow.add(f.command);
         return a;
       } : null;
+      // A command of a red the stage saw before is not asked again: what triage read of it then stands (redShape `outside`).
+      if ([handed, ...seen].some((r) => r?.outside?.includes(f.command))) outsideNow.add(f.command);
       const mine = await probeDeferral({ run: { name: f.command }, seen: [handed, ...seen], ask });
       if (mine) return none(mine);
     }
@@ -2396,6 +2411,26 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     for (const j of read.jobs) if (j.there) log(`${label} pass ${passes}: ${j.name} ${j.there}`);
     return { ...read, flaky };
   };
+  // A red of the commands outside the change and not the default branch's (#1223, shared-reds.mjs): shared when a
+  // sibling Objective's stage met it the same way; this Objective's alone that an earlier stage's fix pass, fenced to its
+  // own files, left as it was (its sighting `left`), when no red was handed to this loop. Null when nothing can say so
+  // (no `sharedReds`, no same-failure check, no reading against the default branch's head), or it is this Objective's
+  // alone and not left so.
+  const sharedRed = async (v, based) => {
+    const same = triage?.off ? null : (triage?.same ?? null);
+    if (!sharedReds || !same || !based?.sha || !allOutside(v)) return null;
+    const found = await sharedReds.share({ failures: v.failures, branch: based.branch, sha: based.sha, same });
+    const jobs = v.failures.map((f) => f.command);
+    if (!found?.with?.length) {
+      if (!found?.left || handed) return null;
+      return { reason: `red outside the change: ${jobs.join(", ")} ${jobs.length > 1 ? "fail" : "fails"} the same way as when an earlier fix pass, fenced to the Objective's own files, committed nothing, in files this change does not touch, and not on ${based.branch}@${String(based.sha).slice(0, 7)}; not this change's`, wait: outsideWait(v, based, []) };
+    }
+    return { reason: `shared red: ${jobs.join(", ")} ${jobs.length > 1 ? "fail" : "fails"} the same way in the stage of ${found.with.map((n) => `#${n}`).join(", ")} (${found.said.join("; ")}), in files neither change touches, and not on ${based.branch}@${String(based.sha).slice(0, 7)}; not this change's`, wait: outsideWait(v, based, found.with) };
+  };
+  // The wait of a red outside the change (#1223, base-wait.mjs `outside`): the default branch's head it does not fail
+  // on, the commands with their exits on this head, and the sibling Objectives whose stages fail them the same way
+  // (`shared`; none when this Objective's own fix pass, fenced to its files, left it as it was).
+  const outsideWait = (v, based, shared) => ({ branch: based.branch, sha: based.sha, jobs: v.failures.map((f) => f.command), codes: Object.fromEntries(v.failures.map((f) => [f.command, f.code ?? null])), commands: true, outside: true, shared });
   // A red's part of a fix pass's ask: each failing command or job, its exit, its whole output's file, the evidence and
   // its tail (one 6000-character window shared by the failures; each full log is on disk), and the diff since the PR's
   // last green head.
@@ -2414,7 +2449,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       : failures.map((f) => ({ name: f.command, sig: failureSignature(f.command, f.full || f.output || "") }));
     const passed = v.fromChecks ? (v.runs || []).filter((r) => r.conclusion === "success").map((r) => r.name) : (v.results || []).filter((r) => r.ok).map((r) => r.command);
     const head = v.sha || v.head || "";
-    return { head, at: `${label} pass ${passes}${head ? ` on ${head.slice(0, 7)}` : ""}`, jobs, passed, lead: lead || failureLead(jobs.map((j) => ({ name: j.name, line: j.sig?.line, lines: j.sig?.lines }))) };
+    return { head, at: `${label} pass ${passes}${head ? ` on ${head.slice(0, 7)}` : ""}`, jobs, passed, lead: lead || failureLead(jobs.map((j) => ({ name: j.name, line: j.sig?.line, lines: j.sig?.lines }))), ...(!v.fromChecks && outsideNow.size ? { outside: [...outsideNow] } : {}) };
   };
   // What the fix pass between two reds committed, as each of its own commits' --stat: the first-parent line from `from` to
   // `to`, merges left out, so a catch-up merge of Pendulum's own brings in nothing of the default branch (null when it
@@ -2460,7 +2495,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
           "",
           fixClosing,
         ].join("\n")
-      : [`Pendulum's validation pass ${red.passes} failed on the branch you delivered${red.failures.length > 1 ? ` (${red.failures.length} commands)` : ""}.`, ...(red.handover ? ["", handoverOnly ? HANDOVER_ONLY_RED : HANDOVER_RED] : []), ...failureText(red), "", fixClosing].join("\n");
+      : [`Pendulum's validation pass ${red.passes} failed on the branch you delivered${red.failures.length > 1 ? ` (${red.failures.length} commands)` : ""}.`, ...(red.handover ? ["", handoverOnly ? HANDOVER_ONLY_RED : HANDOVER_RED] : []), ...(red.outside ? ["", OUTSIDE_RED] : []), ...failureText(red), "", fixClosing].join("\n");
     const resume = !fresh && session.canResume ? session.id : null;
     const full = `${taskCard}\n\n---\n\n${ask}`;
     const left = maxUsd > 0 ? Math.max(0, maxUsd - spentUsd - sumSpend(usage).usd - (passDecisions() - decisionsAtStart)) : 0;
@@ -2606,7 +2641,11 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     }
     last = v;
     // `sha`: the head the required checks were green on (the caller's validated marker goes on it), when they were read.
-    if (v.green) return { green: true, passes, lastOutput: "", usage, sha: v.sha ?? null, given, handed };
+    if (v.green) {
+      // Green: no red of this Objective's stands for a sibling to share (#1223).
+      if (sharedReds) await sharedReds.clear();
+      return { green: true, passes, lastOutput: "", usage, sha: v.sha ?? null, given, handed };
+    }
     const failed = v.failed;
     kept.paths = (v.failures || []).map((f) => f.kept).filter(Boolean);
     const { detail, failures, lead, tail } = await redOf(v);
@@ -2615,6 +2654,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     noteRed(v.fromChecks ? await checkReds((v.failedRuns || []).filter((r) => !(detail?.jobs || []).find((j) => j.id === r.id)?.aggregate), { stepOf: async (r) => failedStep(await cachedJob(checks.repo, r.id, { actionsToken: checks.actionsToken || checks.token, cache: cancelReads }))?.name ?? null, annotationsOf: (r) => cachedAnnotations(checks.repo, r.id, { token: checks.token, cache: cancelReads }) }) : commandReds(failures));
     // The red as the default branch has it: the required checks' own reading (`detail`), or the commands' against the
     // default branch's head (commandsBase, #1103). The fix pass is handed `detail` alone.
+    outsideNow.clear();
     const based = detail ?? (await commandsBase(v));
     // The row the red's end goes on (progress-card.mjs): the commands' own when no required check is read.
     const redStep = byChecks ? "ci" : "commands";
@@ -2645,6 +2685,15 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       passes -= 1;
       continue;
     }
+    // A red outside the change that a sibling Objective's stage met the same way, or that an earlier fix pass of this
+    // Objective's left as it was (#1223): no fix pass; the stage ends waiting for the default branch's head to move, as a
+    // base failure of the commands does.
+    const shared = await sharedRed(v, based);
+    if (shared) {
+      log(`${label} pass ${passes} red: ${shared.reason}`);
+      if (onPhase) await onPhase(`${label} pass ${passes} red: ${shared.reason}; no fix run: ${baseWaitText(shared.wait)}`, { step: redStep, red: "base", ...baseWaitStep(shared.wait) });
+      return { green: false, passes, lastOutput: failed.output.slice(-6000), command: failed.command, usage, baseFailure: shared.reason, baseWait: shared.wait };
+    }
     lastLead = lead;
     log(`${label} pass ${passes} red: ${failures.map((f) => `${f.command}${f.timedOut ? " (timed out)" : ""}`).join("; ")}`);
     // The head validated (the checks' or the checkout's), and whether it is a merge Pendulum made and pushed itself (the
@@ -2665,9 +2714,21 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     if (judged?.limited) throw new UsageLimitReached(judged.limited, { since: Date.now(), label: "fix-progress check" });
     if (judged) log(`${label} pass ${passes}: the fix pass before it ${judged.unknown ? "may have made progress" : judged.progress ? "made progress" : "made no progress"}: ${judged.why}`);
     if (judged) progressUnknown = judged.unknown ? `${judged.why}; failing: ${redNames(shape).join(", ") || failed.command}` : "";
+    // A red outside the change that its fix pass, fenced to the Objective's own files, left as it was: the pass committed
+    // nothing (#1223). It is not this change's to fix, so the stage ends waiting for the default branch's head to move,
+    // as a shared red does, its sighting kept for a sibling that meets it: no Block for a person to resume.
+    if (handed?.outside?.length && handed.head === shape.head && allOutside(v) && based?.sha && !caught) {
+      const wait = outsideWait(v, based, []);
+      // Told once (shared-reds.mjs left): the notice names it, and its sighting keeps a later stage from another fix pass.
+      if (sharedReds) await sharedReds.left({ failures: v.failures, branch: based.branch, sha: based.sha });
+      const reason = `red outside the change: ${wait.jobs.join(", ")} ${wait.jobs.length > 1 ? "fail" : "fails"} in files this change does not touch, not on ${based.branch}@${String(based.sha).slice(0, 7)}, and its fix pass, fenced to the Objective's own files, committed nothing; not this change's`;
+      log(`${label} pass ${passes} red: ${reason}`);
+      if (onPhase) await onPhase(`${label} pass ${passes} red: ${reason}; no further fix run: ${baseWaitText(wait)}`, { step: redStep, red: "base", ...baseWaitStep(wait) });
+      return { green: false, passes, lastOutput: failed.output.slice(-6000), command: failed.command, usage, baseFailure: reason, baseWait: wait };
+    }
     if (judged && !judged.progress) {
       const first = String(shape.lead).split("\n")[0].replace(/^--- /, "");
-      stalled = `the fix pass before it ${judged.undecided ? "could not be judged for progress" : "made no progress"}: ${judged.why}; failing: ${redNames(shape).join(", ") || failed.command}${first ? ` (${first})` : ""}`;
+      stalled = `the fix pass before it ${judged.undecided ? "could not be judged for progress" : "made no progress"}: ${judged.why}; failing: ${redNames(shape).join(", ") || failed.command}${first ? ` (${first})` : ""}${handed?.outside?.length ? `; triage read ${handed.outside.join(", ")} as failing in files this change does not touch, which its fix passes may not change: fix it on the default branch, or list the files on the plan's \`Files:\` lines, and resume` : ""}`;
       // An unmade judgement (the decider gave no answer) is Pendulum's, or its vendor's outage, never the work's.
       if (judged.undecided) stalledCause = judged.cause || "pendulum";
       if (onPhase) await onPhase(`${label} pass ${passes} red: ${stalled}`, { step: "fix", why: "no-progress", pass: false });
@@ -2689,9 +2750,11 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     const scope = io?.scope?.() ?? { plan: "", decisions: [] };
     // The failing checks' lead lines and the maintainers' decisions go to the fence check's question (fence-check.mjs); a
     // command's red with no job lines, its output's end.
-    const fenced = { plan: scope.plan, planFiles: plannedFiles(scope.plan), decisions: scope.decisions ?? [], lead: lead || failures.map((f) => `--- ${f.command}\n${withFailureLines(f.lines, f.output, 2000)}`).join("\n") };
+    // A red outside the change (#1223) fences the pass to the Objective's own files: its diff and the plan's.
+    const outside = allOutside(v);
+    const fenced = { plan: scope.plan, planFiles: plannedFiles(scope.plan), decisions: scope.decisions ?? [], lead: lead || failures.map((f) => `--- ${f.command}\n${withFailureLines(f.lines, f.output, 2000)}`).join("\n"), ownOnly: outside };
     if (outbox?.fence) await outbox.fence(fenced).catch((e) => log(`fix-pass scope not set: ${String(e?.message || e).slice(0, 160)}`));
-    lastFix = { passes, sha: v.sha, failures, detail, tail, command: failed.command, checksMs: v.waitedMs ?? 0, rec: null, handover: !!v.handover };
+    lastFix = { passes, sha: v.sha, failures, detail, tail, command: failed.command, checksMs: v.waitedMs ?? 0, rec: null, handover: !!v.handover, outside };
     given.push(tail);
     const ended = await fixPass(lastFix);
     if (ended) return ended;
@@ -2750,6 +2813,9 @@ function handoverMediaRed(paths, head) {
   const failed = { command: withHandover("its Git LFS media"), plain: null, ok: false, code: 1, timedOut: false, output, full: output };
   return { green: false, results: [failed], failed, failures: [failed], head, handover: true, media: paths };
 }
+
+/** A fix pass's word on a red triage read as outside the change (#1223): what it may change, and what Pendulum refuses. */
+export const OUTSIDE_RED = "Pendulum's triage read this failure as in files your change does not touch, and as no part of your Objective. Fix it only through the files your branch already changes or your plan's `Files:` lines list: Pendulum refuses to push a change to any other file for it. If your change did not cause it, commit nothing and say so.";
 
 /** HANDOVER_RED when the whole change is the hand-over (no commit, no PR): it is fixed there alone. */
 export const HANDOVER_ONLY_RED = "These commands failed with your hand-over applied (the files under `$PENDULUM_HANDOVER`, laid onto the branch in a scratch clone), and the whole change is that hand-over: fix it there alone, and change no file in the checkout (nothing else goes out, so such a change Blocks the stage). Pendulum posts the hand-over only once the repository's validation passes with it applied.";
@@ -4982,7 +5048,7 @@ export const queueRedClass = (job) => (job?.sig?.id ? `sig:${job.sig.id}` : `job
  */
 export const baseWaitText = (wait) => (wait ? `the stage waits, holding no slot, for ${baseWaitFor(wait)}${wait.commands ? "" : ` (failing on ${wait.branch}@${String(wait.sha).slice(0, 7)})`}, then goes on by itself` : "handed back");
 /** The same wait's fields on its progress step (progress-card.mjs: the waiting line). */
-export const baseWaitStep = (wait) => (wait ? { waitJobs: wait.jobs, base: wait.branch, baseSha: wait.sha, ...(wait.commands ? { waitCommands: true } : {}) } : {});
+export const baseWaitStep = (wait) => (wait ? { waitJobs: wait.jobs, base: wait.branch, baseSha: wait.sha, ...(wait.commands ? { waitCommands: true } : {}), ...(wait.outside ? { waitOutside: true, waitShared: wait.shared ?? [] } : {}) } : {});
 
 /**
  * The same-failure judge of redDetail's steady rule on a red on `sha` (reds.mjs baseMatch): triage.mjs openTriage

@@ -200,6 +200,28 @@ test("faults: a validation red in several Objectives is named by its check, fail
   ]);
 });
 
+test("faults (#1224): a red seen in two or more stages of one UTC day is listed for that day with its failing file, its count and its Objectives", async () => {
+  const test1 = { check: "tests", step: "Run the tests", path: "test/scaffold.journey.test.ts", title: "scaffolds a world" };
+  const local = { command: "pnpm test" };
+  const red = (...reds) => ({ faults: { kinds: [], unjudged: [], failed: 0, reds } });
+  const comments = [
+    // Day one: the check's red in three stages of two Objectives, the command's in two stages of one; another red once.
+    stage(70, "work", "a1", "2026-12-12T01:00:00Z", red(test1, local)),
+    stage(70, "review", "a2", "2026-12-12T03:00:00Z", red(test1, local)),
+    stage(71, "work", "b1", "2026-12-12T23:59:00Z", red(test1, { ...test1, path: "test/other.test.ts" })),
+    // Day two: each once, in a stage of a third Objective: on no list, though the same reds as the day before.
+    stage(72, "work", "c1", "2026-12-13T00:01:00Z", red(test1, local)),
+  ];
+  const { json: r } = await report(world(comments, [70, 71, 72]), "2026-12-12", "2026-12-14");
+  assert.deepEqual(r.faults.daily, {
+    rankBy: "stages",
+    items: [
+      { day: "2026-12-12", command: null, ...test1, stages: 3, objectives: [70, 71] },
+      { day: "2026-12-12", command: "pnpm test", check: null, step: null, path: null, title: null, stages: 2, objectives: [70] },
+    ],
+  });
+});
+
 test("faults: Blocks whose exit record names Pendulum's cause are listed with their stage and PR", async () => {
   const comments = [
     stage(60, "work", "w1", "2026-12-11T01:00:00Z", { faults: { kinds: [], unjudged: [], failed: 0, reds: [] } }),
