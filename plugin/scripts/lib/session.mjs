@@ -87,6 +87,7 @@ import { proofFacts, proofsNote } from "./proofs.mjs";
 import { closesWith, exitsOf, ledgerOf, partCap, settle as settleState, writeExit } from "./reconcile.mjs";
 import { CODE_SCANNING, answeredReviewers, namedReviewer, thirdPartyComment, waitOf, writerComment } from "./third-party-review.mjs";
 import { accountWaitOf } from "./account-wait.mjs";
+import { redCloses, redHolds, redIssuesCited, redWaitReason } from "./red-hold.mjs";
 import { MERGING_ANSWERS, TrialCap, gateSteps, orderIO, orderWaitReason, plannedFiles, readyAt, orderSettleSteps, siblingTrials } from "./overlap.mjs";
 import { EDITED_REASON, editedSincePlan } from "./objective-trust.mjs";
 import { versionKey } from "./answer-check.mjs";
@@ -112,7 +113,7 @@ import { GOALS } from "./drift.mjs";
 import { exactJudge, redNames, sameRed, signed } from "./fix-progress.mjs";
 import { baseCheckRecord, baseWaitFor, baseWaitRecord } from "./base-wait.mjs";
 import { BASE_PROBE_MS, allOnBase, baseFailureReason, baseWaitOf, commandNames, commandWindow, commandsDetail, evidenceText, flakyRerun, lastGreenHead, leadJobs, redDetail, sameKeptOut, undecidedOnBase } from "./reds.mjs";
-import { EDIT_CODE, HOLD_CODE, HOLD_LABEL, HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, parseOnto, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ledgerCut, ledgerOfComment, planAskedMarker, planDecidedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText } from "./logic.mjs";
+import { EDIT_CODE, HOLD_CODE, HOLD_LABEL, quietRef, HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, parseOnto, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ledgerCut, ledgerOfComment, planAskedMarker, planDecidedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText } from "./logic.mjs";
 
 export const TASK_CARD_TEMPLATE = (pluginRoot) => join(pluginRoot, "templates", "task-card.md");
 
@@ -2425,7 +2426,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       if (!found?.left || handed) return null;
       return { reason: `red outside the change: ${jobs.join(", ")} ${jobs.length > 1 ? "fail" : "fails"} the same way as when an earlier fix pass, fenced to the Objective's own files, committed nothing, in files this change does not touch, and not on ${based.branch}@${String(based.sha).slice(0, 7)}; not this change's`, wait: outsideWait(v, based, []) };
     }
-    return { reason: `shared red: ${jobs.join(", ")} ${jobs.length > 1 ? "fail" : "fails"} the same way in the stage of ${found.with.map((n) => `#${n}`).join(", ")} (${found.said.join("; ")}), in files neither change touches, and not on ${based.branch}@${String(based.sha).slice(0, 7)}; not this change's`, wait: outsideWait(v, based, found.with) };
+    return { reason: `shared red: ${jobs.join(", ")} ${jobs.length > 1 ? "fail" : "fails"} the same way in the stage of ${found.with.map(quietRef).join(", ")} (${found.said.join("; ")}), in files neither change touches, and not on ${based.branch}@${String(based.sha).slice(0, 7)}; not this change's`, wait: outsideWait(v, based, found.with) };
   };
   // The wait of a red outside the change (#1223, base-wait.mjs `outside`): the default branch's head it does not fail
   // on, the commands with their exits on this head, and the sibling Objectives whose stages fail them the same way
@@ -5911,6 +5912,34 @@ function* heldSteps({ issue, prNumber, report, label = null, removal = null }) {
   return "held";
 }
 
+/**
+ * Whether open red issues hold the PR (#1242, red-hold.mjs), with `redLabels` the repository's red labels (none: null at
+ * once, no read): `{read: "reds"}` the open issues carrying one, each with what cites it (redIssuesCited), then, when one
+ * is neither the Objective nor cited by it or the PR, `{read: "red-closes"}` the issues the PR closes. Those it does not
+ * reference (redHolds) hold it: "red-wait", said once per set of them on the issue (personWaitSteps), `report.reason`
+ * naming them and `report.red` their numbers. Either read failing merges nothing now: "pending", and the next pass reads
+ * again. Null when nothing holds it.
+ */
+function* redWaitSteps({ issue, prNumber, report, redLabels }) {
+  if (!redLabels?.length) return null;
+  let holding;
+  try {
+    const red = yield { read: "reds" };
+    if (!red.length) return null;
+    holding = redHolds({ red, issue, prNumber });
+    if (holding.length) holding = redHolds({ red: holding, issue, prNumber, closes: yield { read: "red-closes" } });
+    if (holding.length < red.length) log(`#${issue}: PR #${prNumber} references ${red.filter((r) => !holding.includes(r)).map((r) => `#${r.number}`).join(", ")}, the default branch's red, so that red does not hold it`);
+  } catch (e) {
+    log(`#${issue}: the issues that say the default branch is red could not be read before PR #${prNumber}'s merge (${errCode(e)}); next try`);
+    return "pending";
+  }
+  if (!holding.length) return null;
+  report.reason = redWaitReason(holding, prNumber);
+  report.red = holding.map((r) => r.number);
+  yield* personWaitSteps(issue, mergeWaitKey(issue, `red-${report.red.join("-")}`), `#${issue}: ${report.reason}`, report.reason);
+  return "red-wait";
+}
+
 /** The review label off (a failure to take it off is no matter) and back on: the review stage runs again. */
 function* relabelSteps() {
   try {
@@ -5929,8 +5958,9 @@ export const personWaitKey = (issue, waits) => mergeWaitKey(issue, `threads-${wa
 
 /**
  * The merge pass's wait for a person, said once per wait (`{runId, key}`, mergeWaitKey): the threads a person started
- * (conversationSteps, #752, personWaitKey) or a maintainer's hold (heldSteps, #1194). `logLine` in the log and `line` on
- * a progress comment of the merge pass's own on the issue (stage `merge`) under that key, so a dispatcher tick or a poll
+ * (conversationSteps, #752, personWaitKey), a maintainer's hold (heldSteps, #1194) or a red default branch (redWaitSteps,
+ * #1242). `logLine` in the log and `line` on a progress comment of the merge pass's own on the issue (stage `merge`)
+ * under that key, so a dispatcher tick or a poll
  * that finds the same wait says nothing. Steps: `{read: "comments"}` (the issue's), then `{write: "progress", runId,
  * line}`. A read or write that fails says the wait in the log; the wait holds either way.
  */
@@ -6063,6 +6093,8 @@ export const mergeStepWrites = (s) => ("write" in s && s.write !== "overlap") ||
  * "held" (#1194: a maintainer holds it with HOLD_LABEL on the PR or the issue, which takes a queued PR out and enqueues
  * or merges nothing until it comes off; or a person took it out of the queue by hand, and it stays out until they
  * enqueue it again or it gets a new head or re-enters; said on the issue as "held for maintainer", `report.reason`),
+ * "red-wait" (#1242: an open issue carrying one of `redLabels` says the default branch is red, and the PR does not
+ * reference it: nothing is enqueued or merged until it closes; red-hold.mjs, `report.reason` and `report.red`),
  * or "stopped" (its Objective is stopped or waits for its restart, read first, from `issueData` when the caller has it: nothing merges; the stop's
  * tidy takes the PR out of the queue; an issue that cannot be read is "pending"). In the
  * queue, an entry whose merge_group commit started no check run within `stall.queueMs`, or whose required check started
@@ -6080,7 +6112,7 @@ export const mergeStepWrites = (s) => ("write" in s && s.write !== "overlap") ||
  * who opens a thread on a queued PR and wants it held takes it out, which reads as a person's hold ("held").
  */
 export async function mergeReadyOne(repo, ctx, opts) {
-  const { issue, prNumber, checkNames = null, report = {}, actionsToken = null, cache = {}, stall = STALL_DEFAULTS, objectiveLabel = "pendulum:objective", editCheck = null, commentCheck = null, lease = null } = ctx;
+  const { issue, prNumber, checkNames = null, report = {}, actionsToken = null, cache = {}, stall = STALL_DEFAULTS, objectiveLabel = "pendulum:objective", editCheck = null, commentCheck = null, lease = null, redLabels = [], redIssues = null } = ctx;
   // The trial merges of a PR the queue took out for a conflict (queueConflictSteps), opened at the first one.
   let trials = null;
   // The merge order's own reads and its note (overlap.mjs orderIO); its trial merges are this call's.
@@ -6103,6 +6135,11 @@ export async function mergeReadyOne(repo, ctx, opts) {
         return listTimeline(repo, issue, opts);
       case "pr-timeline":
         return listTimeline(repo, prNumber, opts);
+      case "reds":
+        // The caller's read of this tick (the dispatcher reads them once for every PR), else read here.
+        return redIssues ? redIssues() : redIssuesCited(repo, redLabels, opts);
+      case "red-closes":
+        return redCloses(repo, prNumber, opts);
       case "draft-hold":
         return readDraftActivationHold(repo, issue, objectiveLabel, opts, s.events);
       case "recorded":
@@ -6218,7 +6255,8 @@ export async function mergeReadyOne(repo, ctx, opts) {
  * mergeReadyOne's reads and writes as steps (steps.mjs), its whole decision, with mergeReadyOne's options but those of
  * its reads (`actionsToken`, `cache`, `editCheck`, `commentCheck`). Each step is a read (`{read}`), a write (`{write}`)
  * or a wait (`{wait: ms}`, before a read again), named for the call it makes: "pr" (getPr), "issue" (unless `issueData`),
- * "timeline" (unless `issueEvents`), "pr-timeline" (the PR's, when it carries HOLD_LABEL), "draft-hold" (stop.mjs
+ * "timeline" (unless `issueEvents`), "pr-timeline" (the PR's, when it carries HOLD_LABEL), "reds" and "red-closes"
+ * (red-hold.mjs redIssuesCited, unless the caller's `redIssues`, and redCloses), "draft-hold" (stop.mjs
  * readDraftActivationHold, with `events`), "removal-record" (takeOutSteps' record before each dequeue), "recorded"
  * (recordedMergeable), "in-queue" (inMergeQueue), "queue-checks" (requiredCheckSpecs), "queue-timeout"
  * (queueTimeoutMin, unless `queueTimeout`), "entry" (queueEntryState, `gate` and `hungMs`), "edit" (objective-trust.mjs
@@ -6246,7 +6284,7 @@ export function* mergeSteps(args) {
   return how;
 }
 
-function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict = undefined, checkNames = null, report = {}, hungMs = null, queueTimeout = undefined, stall = STALL_DEFAULTS, objectiveLabel = "pendulum:objective", issueData = null, issueEvents = undefined, thirdParty = [], reviewPolicy = "all" }) {
+function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict = undefined, checkNames = null, report = {}, hungMs = null, queueTimeout = undefined, stall = STALL_DEFAULTS, objectiveLabel = "pendulum:objective", issueData = null, issueEvents = undefined, thirdParty = [], reviewPolicy = "all", redLabels = [] }) {
   const pr = yield { read: "pr" };
   if (pr.state !== "open" || pr.draft) return "not-open";
   report.prHead = pr.head?.sha ?? null;
@@ -6593,6 +6631,10 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
   // off, before the merge order's gate, so a held PR never says Pendulum is merging it.
   const label = yield* holdLabelSteps({ issue, prNumber, pr, issueNow, events });
   if (label) return yield* heldSteps({ issue, prNumber, report, label });
+  // A red default branch (#1242, red-hold.mjs): an open issue carrying a red label holds the enqueue or merge of every PR
+  // that does not reference it, before the merge order's gate, so a held PR holds no sibling in that order.
+  const red = yield* redWaitSteps({ issue, prNumber, report, redLabels });
+  if (red) return red;
   // The merge order (overlap.mjs orderSteps, #1101): a sibling's PR ready before this one that still moves and that this
   // head conflicts with holds the merge, and the enqueue, until it merges or stops; where the default branch requires
   // up-to-date branches and has no merge queue (`strict`, read from its rules), any such sibling holds it: its turn.

@@ -16,7 +16,7 @@
 import { FAILURE_LINES } from "./failure-lines.mjs";
 import { listComments, rest } from "./github.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
-import { isSelf } from "./logic.mjs";
+import { isSelf, quietRef } from "./logic.mjs";
 import { openPrsOf } from "./overlap.mjs";
 import { commandRun, commandSide } from "./reds.mjs";
 import { newestRecord, recordJson } from "./base-wait.mjs";
@@ -75,7 +75,7 @@ export async function sharedWith({ failures, sightings, same }) {
       if (!j?.same) continue;
       found = true;
       hit.add(s.issue);
-      said.push(`${f.command}: #${s.issue}, ${j.said}`);
+      said.push(`${f.command}: ${quietRef(s.issue)}, ${j.said}`);
     }
     if (!found) return { with: [], said: [] };
   }
@@ -106,8 +106,8 @@ export function noticeBody(issue, { branch, sha, jobs, objectives, lines = [], n
   return [
     `${NOTICE_MARK(issue)}${data} -->`,
     objectives.length > 1
-      ? `Pendulum: ${named} ${fail} the same way in the stages of ${objectives.map((n) => `#${n}`).join(", ")}, in files none of their changes touch, and not on \`${branch}\`. None of them gets a fix pass for it: each waits for \`${branch}\`'s head to move, then runs its validation again.`
-      : `Pendulum: ${named} ${fail} in the stage of #${objectives[0]}, in files its change does not touch, and not on \`${branch}\`; its one fix pass, fenced to its own files, left it as it was. It gets no other fix pass for it: it waits for \`${branch}\`'s head to move, then runs its validation again.`,
+      ? `Pendulum: ${named} ${fail} the same way in the stages of ${objectives.map(quietRef).join(", ")}, in files none of their changes touch, and not on \`${branch}\`. None of them gets a fix pass for it: each waits for \`${branch}\`'s head to move, then runs its validation again.`
+      : `Pendulum: ${named} ${fail} in the stage of ${quietRef(objectives[0])}, in files its change does not touch, and not on \`${branch}\`; its one fix pass, fenced to its own files, left it as it was. It gets no other fix pass for it: it waits for \`${branch}\`'s head to move, then runs its validation again.`,
     ...(quoted.length ? ["", ...quoted] : []),
     "",
     `Fix it on \`${branch}\`.${notify ? ` @${notify}` : ""}`,

@@ -46,6 +46,7 @@ import { deciderKind } from "./lib/decider.mjs";
 import { GATEWAY } from "./lib/adapters/decider.mjs";
 import { GENERATED_ATTR, MERGE_BASE_GIT, gitAtLeast, gitVersion } from "./lib/outbox.mjs";
 import { HOLDS_LABEL, HOLDS_TITLE } from "./lib/route-holds.mjs";
+import { openRedIssues } from "./lib/red-hold.mjs";
 import { publishOn, sealKey, sealKeyProblem, transcriptPolicy } from "./lib/seal.mjs";
 import { Lexer, Parser } from "../vendor/@actions/expressions/dist/index.js";
 import { forEachChild, parse as parseShell } from "../vendor/unbash/dist/parser.js";
@@ -215,6 +216,21 @@ export function reviewValidationCheck(inputs) {
   if (!inputs.ciChecks.length) return PASS("review validation", `${setting}; with no required checks (ci_checks) a review round validates as the work stage does`);
   if (inputs.reviewValidation === "local") return PASS("review validation", `${setting}: every review round runs the validation commands on the machine where the work stage would (local mode), beside the required checks`);
   return PASS("review validation", `${setting}: a review round takes the required checks' result as its validation; a head they are green on runs nothing, and one they have not reported on waits for them with no validation command run on the machine (set it to local to run them every round)`);
+}
+
+/**
+ * The red labels (`red_labels`, #1242, lib/red-hold.mjs) and the open issues carrying one (`red`, openRedIssues; `error`
+ * when they could not be read): a PASS naming the setting when none is open (or none is set), a WARN naming each open
+ * one, which holds every merge whose PR does not close or cite it, or naming the failed read.
+ */
+export function redLabelsVerdict({ labels = [], red = [], error = null }) {
+  if (!labels.length) return PASS("red labels", "PENDULUM_RED_LABELS is empty: merges never wait on an issue that says the default branch is red");
+  const set = `PENDULUM_RED_LABELS is ${labels.map((l) => `\`${l}\``).join(", ")}`;
+  if (error) return WARN("red labels", `${set}, but the open issues carrying them could not be read (${error}), and a merge pass that cannot read them merges nothing`, "give the token Issues read on the repository");
+  if (!red.length) return PASS("red labels", `${set}; no open issue carries one, so merges go on`);
+  const one = red.length === 1;
+  const named = red.map((r) => `#${r.number} (${r.labels.join(", ")})`).join(", ");
+  return WARN("red labels", `${set}; ${named} ${one ? "is" : "are"} open and ${one ? "holds" : "hold"} every merge whose PR does not close or cite ${one ? "it" : "them"}`, `fix the default branch and close ${red.map((r) => `#${r.number}`).join(", ")}: the waiting PRs enqueue on the next tick`);
 }
 
 /**
@@ -892,6 +908,11 @@ export async function githubChecks({ inputs, repo, token, app, notice = false, e
   const sealRow = local ? null : sealKeyCheck({ appPrivateKey: inputs.appPrivateKey, repoFull: repo.full });
   if (sealRow) out.push(sealRow);
   out.push(...(await workflowTokenChecks({ repo, token: inputs.githubToken || token, memo: workflowReads })));
+  // The red labels (#1242): in a job or local mode the run's own setting, else the workflow file's; and the open issues
+  // that carry one, each holding every merge whose PR does not reference it.
+  const redLabels = job || local ? inputs.redLabels : resolveInputs({ env: { PENDULUM_RED_LABELS: workflowValue(text, "PENDULUM_RED_LABELS") } }).redLabels;
+  const red = redLabels.length ? await openRedIssues(repo, redLabels, { token }).then((list) => ({ list }), (e) => ({ error: e.status ? `HTTP ${e.status}` : "unread" })) : { list: [] };
+  out.push(redLabelsVerdict({ labels: redLabels, red: red.list, error: red.error }));
 
   const rulesets = await listRulesets(repo, { token });
   let queue = false;

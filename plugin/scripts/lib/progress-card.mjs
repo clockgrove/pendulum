@@ -18,7 +18,7 @@ import { RESUME_OBJECTIVE } from "./activation.mjs";
 import { AGENTS, BASIS_NOTE, codeSpan, basisText, causeSentences, causesShort, cellCost, centsOf, durationText, ganttChart, kindsOf, many, minutesText, modelId, modelName, moneyText, plainText, stateBadge, stateWords, tableCell } from "./card-kit.mjs";
 import { passKind } from "./usage.mjs";
 import { sanitize } from "./handoff.mjs";
-import { recordLine, waitingText } from "./logic.mjs";
+import { quietRef, recordLine, waitingText } from "./logic.mjs";
 
 /** The rows' words: [name, what the Now row says]. */
 export const ROWS = Object.freeze({
@@ -341,7 +341,7 @@ export function progressData({ stage, subject = null, issue, started, now, lines
 }
 
 /** A red the default branch shares (#727; a local command's, #1103), as its row says it: `e` its step. */
-const BASE_RED = (e) => (e.waitOutside ? `fails in files this change does not touch${e.waitShared?.length ? `, the same way in ${e.waitShared.map((n) => `#${n}`).join(", ")}` : ""}; waiting for the default branch's head to move` : e.waitJobs?.length ? `fails the same way on the default branch; not this change: waiting for ${e.waitCommands ? "that branch's head to move" : "it to pass there"}` : "fails the same way on the default branch; not this change");
+const BASE_RED = (e) => (e.waitOutside ? `fails in files this change does not touch${e.waitShared?.length ? `, the same way in ${e.waitShared.map(quietRef).join(", ")}` : ""}; waiting for the default branch's head to move` : e.waitJobs?.length ? `fails the same way on the default branch; not this change: waiting for ${e.waitCommands ? "that branch's head to move" : "it to pass there"}` : "fails the same way on the default branch; not this change");
 const UNJUDGED_RED = "could not tell whether the default branch fails the same way";
 
 /** What a row's events say, in one clause (at most `max` characters), the stage's own words cut, never rewritten. */
@@ -711,7 +711,7 @@ function actionLines(d, atZ) {
   if (d.exit === "waiting") {
     const b = [...eventsOf(d, "ci"), ...eventsOf(d, "commands")].findLast((e) => e.red === "base" && e.waitJobs?.length);
     // A red outside the change (#1223): it passes on the default branch, so its head moving ends the wait.
-    if (b?.waitOutside) return [`> **What to do:** nothing here; ${b.waitJobs.map((j) => codeSpan(j)).join(", ")} ${b.waitJobs.length > 1 ? "fail" : "fails"} in files this change does not touch${b.waitShared?.length ? `, the same way in ${b.waitShared.map((n) => `#${n}`).join(", ")}` : ""}: fix ${b.waitJobs.length > 1 ? "them" : "it"} on ${b.base ? codeSpan(b.base) : "the default branch"}. Pendulum goes on by itself when that branch's head moves.`];
+    if (b?.waitOutside) return [`> **What to do:** nothing here; ${b.waitJobs.map((j) => codeSpan(j)).join(", ")} ${b.waitJobs.length > 1 ? "fail" : "fails"} in files this change does not touch${b.waitShared?.length ? `, the same way in ${b.waitShared.map(quietRef).join(", ")}` : ""}: fix ${b.waitJobs.length > 1 ? "them" : "it"} on ${b.base ? codeSpan(b.base) : "the default branch"}. Pendulum goes on by itself when that branch's head moves.`];
     // Local validation commands (#1103): no check says when they pass on the default branch, so its head moving ends the wait.
     if (b?.waitCommands) return [`> **What to do:** nothing here; ${b.waitJobs.map((j) => codeSpan(j)).join(", ")} ${b.waitJobs.length > 1 ? "fail" : "fails"} the same way on ${b.base ? codeSpan(b.base) : "the default branch"} (at ${b.baseSha ? codeSpan(b.baseSha) : "its head"}), so not this change's: fix ${b.waitJobs.length > 1 ? "them" : "it"} there. Pendulum goes on by itself when that branch's head moves.`];
     if (b) return [`> **What to do:** nothing; waiting for ${b.waitJobs.map((j) => codeSpan(j)).join(", ")} to pass on ${b.base ? codeSpan(b.base) : "the default branch"}'s head (failing there at ${b.baseSha ? codeSpan(b.baseSha) : "its last run"}, so not this change's). Pendulum goes on by itself then.`];

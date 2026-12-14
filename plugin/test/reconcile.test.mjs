@@ -110,6 +110,7 @@ test("a merge attempt's answer is a fact: one rule says which answers wait, whic
   assert.deepEqual([after("queued").action, after("queued").event], ["wait", "queue"]);
   assert.deepEqual([after("order-wait").action, after("order-wait").event], ["wait", "order"], "a sibling ahead in the merge order: a wait, never a send-back or a Block");
   assert.deepEqual([after("person-threads").action, after("person-threads").event], ["wait", "person"]);
+  assert.deepEqual([after("red-wait").action, after("red-wait").event], ["wait", "red"], "#1242: a red default branch holds it: a wait, never a merge again in the same pass");
   assert.equal(after("re-review").action, "start review");
   assert.deepEqual([after("red").action, after("red").cause], ["block", "work"]);
   assert.deepEqual([after("dropped", { cause: "infrastructure" }).action, after("dropped", { cause: "infrastructure" }).cause], ["block", "infrastructure"]);

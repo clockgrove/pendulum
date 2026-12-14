@@ -25,6 +25,7 @@ import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
 import { FINISH_RETRY_MS, lateThreadCard, lateThreadPrs, objectiveRecords, ownCard, pendulumOwn, postFinishCard } from "./lib/finish-card.mjs";
 import { drive } from "./lib/steps.mjs";
 import { waitOf, waitState } from "./lib/third-party-review.mjs";
+import { redIssuesCited } from "./lib/red-hold.mjs";
 import { adoptBaseWait, baseChecks, baseWaitState, orderWaitOf, resumeBaseWait } from "./lib/base-wait.mjs";
 import { endUpdates } from "./lib/updates.mjs";
 import { applyExit, checkHungMs, hangsOn, hungChecks, objectiveDecisions, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers } from "./lib/session.mjs";
@@ -1533,6 +1534,11 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // Whether the default branch requires up-to-date branches (github.mjs strictUpToDate), read once a tick with no merge
   // queue: the merge order's turns. Unread, each merge pass and branch update reads it again itself.
   const strict = queue ? false : await strictUpToDate(repo, reads).catch(() => undefined);
+  // The open issues that say the default branch is red (#1242, red-hold.mjs), each with what cites it, read at the tick's
+  // first merge pass that asks and then kept for the tick: one timeline read per red issue a tick, not one per PR. A
+  // failed read is made again by the next pass that asks.
+  let redsTick = null;
+  const redIssues = () => (redsTick ??= redIssuesCited(repo, inputs.redLabels, opts).catch((e) => ((redsTick = null), Promise.reject(e))));
   // The merge order's reads of this tick (overlap.mjs orderIO `memo`): the one listing of open PRs, the issues as listed,
   // and each Objective's comments as its facts read them; what the tick writes is laid over them.
   const listedBy = new Map(listed.map((i) => [i.number, i]));
@@ -1838,7 +1844,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           queueTimeout = await queueTimeoutMin(repo, opts);
           hungMs = queueHungMs(queueTimeout);
         }
-        const ctx = { prData: pr, notify: inputs.notify, stage: "dispatch", rebase: { recent, already, stuck, record, since }, rebaseLimit: inputs.rebaseLimit, merge: { queue, strict, trials: trialsOfPr, memo, tends: tendedHere, checkNames: inputs.ciChecks, hungMs, queueTimeout, actionsToken: backend().name === "local" ? null : inputs.githubToken || null, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, issueData: issue, issueEvents: timelines[n], thirdParty: inputs.thirdPartyReviewers, reviewPolicy: inputs.reviewPolicy, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) } };
+        const ctx = { prData: pr, notify: inputs.notify, stage: "dispatch", rebase: { recent, already, stuck, record, since }, rebaseLimit: inputs.rebaseLimit, merge: { queue, strict, trials: trialsOfPr, memo, tends: tendedHere, checkNames: inputs.ciChecks, hungMs, queueTimeout, actionsToken: backend().name === "local" ? null : inputs.githubToken || null, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, issueData: issue, issueEvents: timelines[n], thirdParty: inputs.thirdPartyReviewers, reviewPolicy: inputs.reviewPolicy, redLabels: inputs.redLabels, redIssues, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) } };
         // The merge takes the lease only when its call comes to a write (reconcile.mjs lazyLease): a reviewed PR that
         // waits (its checks, the merge queue, a person) is read under none, so a waiting PR writes nothing a tick.
         const lazy = d.action === "merge" ? lazyLease(repo, n, { ...me, action: "merge" }, opts) : null;
@@ -1856,6 +1862,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         if (done.report?.watch) queueWatch.push(open.number);
         if (done.report?.retry) retry(`#${n}'s hung queue step`);
         if (how === "order-wait") log(`  #${n}: ${done.report?.reason ?? `PR #${open.number} waits in the merge order`}`);
+        else if (how === "red-wait") log(`  #${n}: ${done.report?.reason}`);
         // A Question the merge pass asked (act.mjs "ask") is said where it is applied.
         else if (how && !["lease", "not-recorded", "pending", "queue-wait", "in-queue", "not-open", "held", "person-threads", "stopped", "ask"].includes(how)) log(`  #${n}: PR #${open.number} ${how}`);
         if (done.action === "next part") nextParts.push(n);

@@ -137,6 +137,9 @@ inputs:
   third_party_wait_minutes:
     description: How long, in minutes, the review stage waits for each of `third_party_reviewers` to review the head, from the wait's record on the PR; 20 when empty, at most 1440 (24 hours), and a larger value reads as 20. The wait ends as soon as every one has posted its review of that head. Set in the workflow file only, since it gates a merge.
     required: false
+  red_labels:
+    description: 'The labels that mean the default branch is red, comma-separated (`ci-red,nightly-red`). While an open issue carries one, Pendulum enqueues or merges no Objective PR that does not reference that issue (closes it, or it or its Objective cites it, as GitHub records it), and the progress comment names the issue; the pass after it closes enqueues them. A PR already queued stays. Empty: merges never wait on such an issue. Set in the workflow file only, since it gates a merge.'
+    required: false
   review_policy:
     description: '`all` (the default): the reviewer raises any finding, and every finding holds the merge until it is settled on its PR (fixed, or declined with a reason the re-check accepts), within the answer rounds; one still unsettled after them, or a review thread opened while the PR waits to merge and still open after its answer round, holds the merge with a Question on the PR, and the maintainer''s answer with the PR marked ready gives the rounds back. `safety-only`: one review round and one answer round, and the reviewer raises only security, data safety and state safety findings (an authorization gap, data loss, a duplicate effect, a broken invariant on stored state) and unmet acceptance entries; every finding raised, a third-party reviewer''s included, is settled the same way. Set in the workflow file only, since it gates a merge.'
     required: false
@@ -586,6 +589,7 @@ runs:
         PENDULUM_INPUT_CI_CHECKS: ${{ inputs.ci_checks }}
         PENDULUM_INPUT_THIRD_PARTY_REVIEWERS: ${{ inputs.third_party_reviewers }}
         PENDULUM_INPUT_THIRD_PARTY_WAIT_MINUTES: ${{ inputs.third_party_wait_minutes }}
+        PENDULUM_INPUT_RED_LABELS: ${{ inputs.red_labels }}
         PENDULUM_INPUT_REVIEW_POLICY: ${{ inputs.review_policy }}
         PENDULUM_INPUT_REVIEW_VALIDATION: ${{ inputs.review_validation }}
         PENDULUM_INPUT_CROSS_OS_WORKFLOW: ${{ inputs.cross_os_workflow }}
