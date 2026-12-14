@@ -862,7 +862,7 @@ async function main() {
     log(`restored committed source ${head} from the interrupted work pass; validation must run again`);
   });
   if (entry?.source && rebaseMode) log(`kept interrupted source ${entry.source.head} privately while the dispatcher rebases the published branch`);
-  const written = await installPlugin(checkout, PLUGIN_ROOT, { harness: inputs.harness, models: { subagent: inputs.subagentModel, reviewer: inputs.reviewerModel }, env: childBase });
+  const written = await installPlugin(checkout, PLUGIN_ROOT, { harness: inputs.harness, models: { subagent: inputs.subagentModel, subagentEffort: inputs.subagentEffort, reviewer: inputs.reviewerModel }, env: childBase });
   log(`plugin written into the checkout: ${written.length} path(s), git-excluded`);
   await holdIfStopped();
 

@@ -465,7 +465,7 @@ export function envLines(text) {
 }
 
 /** Inputs that hold a harness's models: a re-render that moves to another harness takes that harness's defaults. */
-const MODEL_INPUTS = new Set(["model", "subagent_model", "reviewer_model", "reviewer_effort", "effort"]);
+const MODEL_INPUTS = new Set(["model", "subagent_model", "subagent_effort", "reviewer_model", "reviewer_effort", "effort"]);
 
 /** Whether --harness names another harness than the existing file's PENDULUM_HARNESS. */
 const harnessMoved = (before, explicit) => Boolean(before) && explicit.harness !== undefined && String(explicit.harness).trim().toLowerCase() !== String(before.env.PENDULUM_HARNESS || "").trim().toLowerCase();

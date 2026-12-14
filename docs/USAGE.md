@@ -122,7 +122,7 @@ While a stage runs, its progress comment is edited in place. [Issue #52](https:/
 - **What to do:** added for a Blocked, Question, paused or waiting stage.
 - **Step table:** each step (Built the change, Validated locally per command, Waited for CI, Fixed CI, Reviewed the change, and so on) with time and cost. Consecutive steps of one kind fold into one row (×N); `—` means no AI ran. The last row is the step in progress, live.
 - **At the end:** a Total row and a collapsed timeline chart.
-- **Run details** (collapsed): models, session, the reviewer's re-check verdicts, the unknown-cost runs, and the **Full log**.
+- **Run details** (collapsed): each role's model and effort, session, the reviewer's re-check verdicts, the unknown-cost runs, and the **Full log**.
 - **Times** are in the Objective's zone ([INSTALL.md](INSTALL.md#time-zone)).
 
 Every 30 minutes Pendulum checks each running harness; one silent for that window is killed as hung, and retried once, only when:

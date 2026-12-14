@@ -23,7 +23,7 @@ import { NetworkDown, OUTAGE, downFor, githubOrigin, machineDown, machineKey, mi
 import { isSandboxHost } from "./local.mjs";
 import { prepareClaudeHome, preparePendulumHome, runnerLayout } from "./claude-runner.mjs";
 import { CODEX_RUNNER_HOME, codexRunnerRoles } from "./codex-runner.mjs";
-import { CODEX_ROLES, CODEX_ROLE_SOURCE, codexRoleFiles } from "./codex-roles.mjs";
+import { CODEX_ROLES, CODEX_ROLE_SOURCE, codexRoleFields, codexRoleFiles, codexRoleText } from "./codex-roles.mjs";
 import { copilotRunnerLayout, prepareCopilotHome } from "./copilot-runner.mjs";
 
 /** The plugin root: these scripts live in it (plugin/scripts/lib), beside skills/, agents/ and templates/; PENDULUM_PLUGIN_ROOT overrides. */
@@ -61,6 +61,8 @@ const AGENT_SOURCE = { claude: "agents/claude", codex: "agents/codex", copilot: 
  * FOUNDATION_AGENT) on the reviewer model, so both passes of a review run on the one the labels or workflow choose.
  */
 export const agentModel = (role, models = {}) => (Object.hasOwn(AGENT_MODELS, role) ? models[AGENT_MODELS[role].model] : null) || null;
+/** The reasoning effort an agent definition is pinned to (`models.subagentEffort` for the implementer), or null to keep its file's own. */
+export const agentEffort = (role, models = {}) => (Object.hasOwn(AGENT_MODELS, role) && AGENT_MODELS[role].effort ? models[AGENT_MODELS[role].effort] : null) || null;
 
 /**
  * Copy the plugin's skills to .agents/skills and .claude/skills, mirror the
@@ -68,7 +70,7 @@ export const agentModel = (role, models = {}) => (Object.hasOwn(AGENT_MODELS, ro
  * latter; Codex and Copilot read .agents/skills), and write the active harness's
  * agent definitions, without overwriting a repository file of the same name (an
  * adopter's override wins). `models` rewrites the pinned model lines from the
- * job's subagent_model / reviewer_model inputs when given. Everything written is
+ * job's subagent_model / reviewer_model inputs, and the implementer's effort from subagent_effort, when given. Everything written is
  * added to .git/info/exclude so the worker cannot commit it. All of it is done in the
  * agent's sandbox (backend.mjs sandbox.git, handoff.mjs putFiles), never by Pendulum on
  * the host. Returns the paths written.
@@ -92,7 +94,7 @@ export async function installPlugin(checkout, pluginRoot = PLUGIN_ROOT, { harnes
       const role = file.replace(/\..*$/, "");
       const model = agentModel(role, models);
       const text = readFileSync(join(src, file), "utf8");
-      files[join(dir, file)] = { text: model ? pinModel(text, h, model) : text };
+      files[join(dir, file)] = { text: pinEffort(model ? pinModel(text, h, model) : text, h, agentEffort(role, models)) };
     }
   }
   const inSandbox = (script, args = []) => exec(...backend(env).sandbox.git(["sh", "-c", script, "sh", ...args], env), { cwd: checkout, env });
@@ -216,6 +218,7 @@ export function agentDefinition(text, fallbackName) {
   if (list(fm.tools)) definition.tools = list(fm.tools);
   if (list(fm.disallowedTools)) definition.disallowedTools = list(fm.disallowedTools);
   if (typeof fm.model === "string") definition.model = fm.model;
+  if (typeof fm.effort === "string") definition.effort = fm.effort;
   return { name, definition };
 }
 
@@ -239,6 +242,29 @@ export function pinModel(text, harness, model) {
   front = /^model:/m.test(front) ? front.replace(/^model:.*$/m, `model: ${JSON.stringify(model)}`) : `${front}\nmodel: ${JSON.stringify(model)}`;
   if (harness === "copilot" && !/^model-policy:/m.test(front)) front += "\nmodel-policy: required";
   return text.replace(fm[0], `---\n${front}\n---`);
+}
+
+/**
+ * Pin an agent definition's reasoning effort in its harness's own field: Codex's `model_reasoning_effort` (the role file
+ * written again from its fields, codex-roles.mjs), Claude Code's `effort` and Copilot's `reasoning-effort` front matter.
+ * No effort leaves the file as it is.
+ */
+export function pinEffort(text, harness, effort) {
+  if (!effort) return text;
+  if (harness === "codex") {
+    const f = codexRoleFields(text);
+    return f?.name ? codexRoleText(f.name, { ...f, model_reasoning_effort: effort }) : text;
+  }
+  const lines = String(text).split("\n");
+  const end = lines[0] === "---" ? lines.indexOf("---", 1) : -1;
+  if (end < 0) return text;
+  const key = harness === "copilot" ? "reasoning-effort" : "effort";
+  const keyOf = (line) => (line.indexOf(":") > 0 ? line.slice(0, line.indexOf(":")) : null);
+  const pinned = `${key}: ${JSON.stringify(effort)}`;
+  const at = lines.findIndex((line, i) => i > 0 && i < end && keyOf(line) === key);
+  if (at > 0) lines[at] = pinned;
+  else lines.splice(end, 0, pinned);
+  return lines.join("\n");
 }
 
 /** Append paths to .git/info/exclude (local, never committed), in the agent's sandbox. */

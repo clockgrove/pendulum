@@ -188,10 +188,10 @@ export function reviewerStageEnv(base, from = base) {
 }
 
 /** The inputs an Objective's choice sets (inputs.mjs resolveInputs): its harness, and the models and efforts that go with it. */
-export const CHOSEN_FIELDS = ["harness", "model", "effort", "subagentModel", "reviewerModel", "reviewerEffort", "reviewerFallback", "reviewerHarness", "reviewerFrom", "workReviewerModel"];
+export const CHOSEN_FIELDS = ["harness", "model", "effort", "subagentModel", "subagentEffort", "reviewerModel", "reviewerEffort", "reviewerFallback", "reviewerHarness", "reviewerFrom", "workReviewerModel"];
 
 /** The settings that belong to a harness: a switch of harness takes the new one's own defaults for each. */
-const HARNESS_BOUND = ["model", "subagent_model", "reviewer_model", "reviewer_effort", "effort"];
+const HARNESS_BOUND = ["model", "subagent_model", "subagent_effort", "reviewer_model", "reviewer_effort", "effort"];
 const FIELD = { model: "model", subagent_model: "subagentModel", reviewer_model: "reviewerModel" };
 
 /**
@@ -393,7 +393,7 @@ export const preparedHarnesses = (prepared) => [...new Set(String(prepared ?? ""
  */
 export const ranWith = (inputs, labels = [], account = null) => {
   const h = hostsOf(labels);
-  return { harness: inputs.harness, ...(inputs.reviewerHarness && inputs.reviewerHarness !== inputs.harness ? { reviewerHarness: inputs.reviewerHarness } : {}), worker: inputs.model || null, subagent: inputs.subagentModel || null, reviewer: inputs.reviewerModel || null, labels: choiceLabels(labels), hosts: h.ok ? h.hosts : [], effort: inputs.effort || null, reviewerEffort: inputs.reviewerEffort || null, ...(stageAccountName(account) ? { account } : {}) };
+  return { harness: inputs.harness, ...(inputs.reviewerHarness && inputs.reviewerHarness !== inputs.harness ? { reviewerHarness: inputs.reviewerHarness } : {}), worker: inputs.model || null, subagent: inputs.subagentModel || null, reviewer: inputs.reviewerModel || null, labels: choiceLabels(labels), hosts: h.ok ? h.hosts : [], effort: inputs.effort || null, subagentEffort: inputs.subagentEffort || null, reviewerEffort: inputs.reviewerEffort || null, ...(stageAccountName(account) ? { account } : {}) };
 };
 /**
  * The three models of a stage's `ran` (ranWith), each as `seen` has it where `seen` has the role (usage.mjs copilotRan:

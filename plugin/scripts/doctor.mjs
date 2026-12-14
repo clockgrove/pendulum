@@ -201,7 +201,7 @@ export function defaultsCheck(inputs) {
   // for it reaches the review stage; on another harness than the work's, the reviewer's model is that harness's own default.
   const rh = inputs.reviewerHarness || REVIEWER_HARNESS_DEFAULT;
   const reviewer = rh === inputs.harness ? `reviewer ${m(inputs.reviewerModel)}` : `reviewer on ${rh}${inputs.reviewerHarness ? "" : ` (Pendulum's default; on ${inputs.harness} where no ${rh} subscription login reaches the review)`} with ${rh}'s own default, its fix and answer passes on ${inputs.harness}`;
-  return PASS("defaults", `harness ${inputs.harness}, worker ${m(inputs.model)}, sub-agents ${m(inputs.subagentModel)}, ${reviewer}: the repository's defaults; an Objective overrides any of them for itself with a ${Object.values(CHOICE_PREFIXES).map((p) => `${p}<${p === CHOICE_PREFIXES.harness ? "name" : "id"}>`).join(", ")} label (docs/USAGE.md); one on another harness needs that harness's credential too, and Blocks naming it when it is missing`);
+  return PASS("defaults", `harness ${inputs.harness}, worker ${m(inputs.model)}, sub-agents ${m(inputs.subagentModel)}${inputs.subagentEffort ? ` at ${inputs.subagentEffort}` : ""}, ${reviewer}: the repository's defaults; an Objective overrides any of them for itself with a ${Object.values(CHOICE_PREFIXES).map((p) => `${p}<${p === CHOICE_PREFIXES.harness ? "name" : "id"}>`).join(", ")} label (docs/USAGE.md); one on another harness needs that harness's credential too, and Blocks naming it when it is missing`);
 }
 
 /**

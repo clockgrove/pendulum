@@ -1073,10 +1073,12 @@ export function blockPrOf(body) {
 
 /**
  * The model each Pendulum agent file is pinned to (checkout.mjs agentModel): the stage's `subagent` or `reviewer` model,
- * with the label and the variable that choose it (choice.mjs CHOICE_PREFIXES, docs/USAGE.md).
+ * with the label and the variable that choose it (choice.mjs CHOICE_PREFIXES, docs/USAGE.md); and the implementer's
+ * reasoning effort (`effort`, checkout.mjs agentEffort): the stage's `subagentEffort`. The reviewer's effort is passed on
+ * each reviewer call instead (inputs.mjs MODEL_DEFAULTS).
  */
 export const AGENT_MODELS = Object.freeze({
-  implementer: Object.freeze({ model: "subagent", what: "sub-agent", label: "pendulum:subagent-model:", variable: "PENDULUM_SUBAGENT_MODEL" }),
+  implementer: Object.freeze({ model: "subagent", effort: "subagentEffort", what: "sub-agent", label: "pendulum:subagent-model:", variable: "PENDULUM_SUBAGENT_MODEL" }),
   reviewer: Object.freeze({ model: "reviewer", what: "reviewer", label: "pendulum:reviewer-model:", variable: "PENDULUM_REVIEWER_MODEL" }),
   "foundation-reviewer": Object.freeze({ model: "reviewer", what: "reviewer", label: "pendulum:reviewer-model:", variable: "PENDULUM_REVIEWER_MODEL" }),
 });
@@ -3715,13 +3717,14 @@ export function stageSpendLine(usage) {
  */
 /**
  * The progress comment's harness line: the stage's harness and its own model (the worker's, or the reviewer's), and with
- * `ran` (choice.mjs ranWith) the Objective's three models (`models`, null for a harness default), the reviewer's harness
+ * `ran` (choice.mjs ranWith) the Objective's three models (`models`, null for a harness default) and their reasoning
+ * efforts (`efforts`, null for the harness's own; none when all three are), the reviewer's harness
  * where it is not the work's (`reviewerHarness`, #1050), the harness, model and
  * host labels that chose them (`labels`, none on the repository's defaults), when its host labels open any, those
  * hosts (`hosts`), and in local mode the account's name (`account`).
  */
 export const harnessMarker = (harness, model = "", ran = null) =>
-  `<!-- pendulum:harness ${JSON.stringify({ harness, ...(model ? { model } : {}), ...(ran ? { models: { worker: ran.worker ?? null, subagent: ran.subagent ?? null, reviewer: ran.reviewer ?? null }, ...(ran.reviewerHarness ? { reviewerHarness: ran.reviewerHarness } : {}), labels: ran.labels ?? [], ...(ran.hosts?.length ? { hosts: ran.hosts } : {}) } : {}), ...(ran?.account ? { account: ran.account } : {}) })} -->`;
+  `<!-- pendulum:harness ${JSON.stringify({ harness, ...(model ? { model } : {}), ...(ran ? { models: { worker: ran.worker ?? null, subagent: ran.subagent ?? null, reviewer: ran.reviewer ?? null }, ...(ran.effort || ran.subagentEffort || ran.reviewerEffort ? { efforts: { worker: ran.effort || null, subagent: ran.subagentEffort || null, reviewer: ran.reviewerEffort || null } } : {}), ...(ran.reviewerHarness ? { reviewerHarness: ran.reviewerHarness } : {}), labels: ran.labels ?? [], ...(ran.hosts?.length ? { hosts: ran.hosts } : {}) } : {}), ...(ran?.account ? { account: ran.account } : {}) })} -->`;
 const SPEND = /^<!-- pendulum:spend (\{[^\n]*\}) -->$/m;
 /**
  * What a progress comment's spend line records, as sumSpend's `{usd, unknown, byBilling}`: its known dollars (the total,

@@ -158,7 +158,7 @@ A repository variable may set every input in this section except those marked "F
 | Cap | Default | What it caps |
 | --- | --- | --- |
 | `max_usd` | $25 | One job. Claude Code and Copilot enforce it inside the run; Codex is checked after each run. |
-| `daily_usd` | $100 | New work stages and relaunches: once the UTC day's spend reaches it, the dispatcher starts none until the next UTC day. Running stages, review stages and answer passes go on, so a day can end above it. |
+| `daily_usd` | $100 | New work stages and relaunches: once the UTC day's spend reaches it, the dispatcher starts none until UTC midnight. Running stages, reviews and answers go on, so a day can end above it. |
 | `max_objective_usd` | none | One Objective, all stages and parts, since its last restart or reopening. Each stage checks it before any pass; once reached, the Objective Blocks (cause `max-objective-usd`). Raise it, then resume through Draft ([USAGE.md](USAGE.md#an-objectives-lifecycle)). |
 | `max_concurrent` | 3 | Worker jobs at once. |
 | `timeout_minutes` | 240 | One stage's wall clock. |
@@ -179,7 +179,7 @@ The caps count every figure whatever its billing.
 | Input | What it does |
 | --- | --- |
 | `effort` | The worker's effort level. Claude Code is pinned to `medium` so a CLI default change cannot move cost. |
-| `reviewer_effort` | The reviewer's effort. Codex defaults to `high`; Claude Code and Copilot to the CLI's default. A missed Claude review reruns on `claude-opus-5-5` at `xhigh`. |
+| `subagent_effort`, `reviewer_effort` | The sub-agents' and reviewer's effort. Codex defaults to `medium` and `high`; Claude Code and Copilot to the CLI's. A missed Claude review reruns on `claude-opus-5-5` at `xhigh`. |
 | `compaction_window` | Tokens at which sessions compact; Claude Code and Codex only. Default: `action.yml`. |
 | `decision_route` | Who answers decision calls such as red-check triage and the drift advisory. `auto`: the Vercel AI Gateway with `vercel_ai_gateway_key`, else the stage's own harness and credential. `gateway`: the gateway only. `off`: none; each check uses its fixed rule. Caps, costs and each check's rule: [ADAPTERS.md](ADAPTERS.md#decision-model). |
 | `toolchain_paths` | Extra paths a fix pass treats as toolchain, like lockfiles: changed only when the plan's `Files:` lines or a review comment's file list them, or the fence check judges the change part of the fix. Comma-separated; a trailing `/` is a directory from the root; a file name matches at any depth unless it starts with `/`. |
