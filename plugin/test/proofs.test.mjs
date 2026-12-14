@@ -44,7 +44,7 @@ test("#1136: a command is a plan-time Question only when the plan states no list
 });
 
 test("#1179: a command the stage runs itself is no Question and goes back to nobody; only one the plan says it cannot run, with what it needs, is asked, and a plan that says neither goes back to the agent", () => {
-  const local = [{ entry: "1", by: "stage", command: "npm run soak" }, { entry: "2", by: "stage", command: "node --test test/replay.test.mjs" }, { entry: "3", by: "check", check: "quality" }];
+  const local = [{ entry: "1", by: "stage", command: "npm run soak", hosts: [] }, { entry: "2", by: "stage", command: "node --test test/replay.test.mjs", hosts: [] }, { entry: "3", by: "check", check: "quality" }];
   const stands = (proofs, facts) => planExit({ ledger: null, planText: plan(proofs), entries: ENTRIES, claim: ["i1"], exit: "delivered", facts });
   assert.deepEqual([asked(local, CHECKS_ROUTE), stands(local, CHECKS_ROUTE).fault, asked(local, LOCAL_ROUTE), stands(local, LOCAL_ROUTE).fault], [[], "", [], ""]);
   const missing = [{ entry: "1", by: "unrun", command: "npm run soak", needs: "missing", addedBy: 12 }, { entry: "2", by: "unrun", command: "npm run e2e", needs: "protected-path" }];
@@ -58,9 +58,31 @@ test("#1189: a command the stage runs that reaches a host its sandbox does not a
   const live = (hosts) => [{ entry: "2", by: "stage", command: "node scripts/reach.mjs", hosts }];
   const out = unprovable(planProofsIn(plan(live(["Example.com", "api.example.org"]))), ENTRIES, SANDBOXED);
   assert.deepEqual(out.map((u) => [u.entry, u.why, u.hosts]), [["2", "hosts", ["example.com"]]]);
-  assert.deepEqual([asked(live(["api.example.org", "github.com"]), SANDBOXED), asked(live(["example.com"]), LOCAL_ROUTE), asked([{ entry: "2", by: "stage", command: "npm run soak" }], SANDBOXED)], [[], [], []]);
+  assert.deepEqual([asked(live(["api.example.org", "github.com"]), SANDBOXED), asked(live(["example.com"]), LOCAL_ROUTE), asked([{ entry: "2", by: "stage", command: "npm run soak", hosts: [] }], SANDBOXED)], [[], [], []]);
   const stands = (proofs) => planExit({ ledger: null, planText: plan(proofs), entries: ENTRIES, claim: ["i1"], exit: "delivered", facts: SANDBOXED });
   assert.deepEqual([stands(live(["https://example.com/"])).kind, stands(live(["localhost"])).kind], ["plan", "plan"]);
+});
+
+test("#1203: a stage proof that leaves out `hosts` goes back to the agent at its exit, never stands as reaching none; once it names a host the sandbox denies, that is the plan-time Question", async () => {
+  const SANDBOXED = proofFacts({ validation: ["npm test"], ciChecks: ["quality"], withChecks: true, hosts: ["github.com"] });
+  const proofs = (live) => [{ entry: "1", by: "diff" }, { entry: "2", by: "stage", command: "node scripts/reach.mjs", ...live }, { entry: "3", by: "check", check: "quality" }];
+  let planText = plan(proofs({}));
+  const check = () => planExit({ ledger: null, planText, entries: ENTRIES, claim: ["i1"], exit: "delivered", facts: SANDBOXED });
+  assert.deepEqual([check().kind, asked(proofs({}), SANDBOXED)], ["plan", []]);
+  // The left-out list hides no other proof: an `unrun` entry beside it is still asked, and on the unproven-entry hold it
+  // still goes back to the agent with the pass's ledger written.
+  assert.deepEqual(asked([{ entry: "1", by: "unrun", command: "npm run e2e", needs: "protected-path" }, ...proofs({}).slice(1)], SANDBOXED), [["1", "unrun"]]);
+  const hold = planExit({ ledger: null, planText, entries: ENTRIES, claim: ["i1"], exit: "blocked", facts: SANDBOXED, held: ["2"] });
+  assert.deepEqual([hold.kind, hold.write], ["plan", true]);
+  let reasked = false;
+  const end = await planExitAsked(check, ENTRIES, async () => {
+    planText = plan(proofs({ hosts: ["example.com"] }));
+    reasked = true;
+    return true;
+  });
+  const late = reaskedUnprovable({ reasked, end, plan: planProofsIn(planText), entries: ENTRIES, facts: SANDBOXED });
+  assert.deepEqual([end.fault, late.map((u) => [u.entry, u.why, u.hosts])], ["", [["2", "hosts", ["example.com"]]]]);
+  assert.equal(planExit({ ledger: null, planText: plan(proofs({ hosts: [] })), entries: ENTRIES, claim: ["i1"], exit: "delivered", facts: SANDBOXED }).fault, "", "`[]`: a command that reaches no host stands");
 });
 
 test("#1145: a proof that runs only after the merge is a plan-time Question; a protected-path hand-over is none, as the diff is none", () => {

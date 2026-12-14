@@ -40,7 +40,8 @@ export const entryQuestion = (entry) => `no stage here can prove acceptance entr
  *  - check: `check`, one of the required checks on the PR's head, exactly as the task card lists it;
  *  - stage: `command`, a command the stage itself runs in its sandbox and records the output of (one of the
  *    repository's own scripts, a package script, a single test file), though Pendulum does not run it as validation,
- *    and `hosts`, each host beyond this machine it reaches (#1189: one the sandbox does not allow makes it unprovable);
+ *    and `hosts`, each host beyond this machine it reaches, `[]` for none (#1189: one the sandbox does not allow makes
+ *    it unprovable; #1203: required, so a plan that leaves them out goes back to the agent);
  *    one it then cannot run is `unproven` in its exit record, which holds the delivery (logic.mjs unprovenBlocked);
  *  - diff: the PR's diff itself shows it (a document, a file's contents), read by the reviewer;
  *  - decision: `decision`, the key of the maintainer decision the task card names for the entry, which answered
@@ -88,7 +89,8 @@ const decidedOf = (proof, facts) => (facts.decided || []).some((d) => entryKey(d
  * Why `proof` (one of plan.json's, as parsePlan reads it) names what a stage with `facts` (proofFacts) does not run,
  * though the plan could name it so, or null: its `by`. A command not among the facts' commands, a check not among its
  * required checks, a `decision` for an entry no maintainer decision answered (only the plan-answer check's judgment
- * records one, whichever comment it cites), and an `unrun` command Pendulum runs here. The plan's wording, never the
+ * records one, whichever comment it cites), an `unrun` command Pendulum runs here, and a `stage` proof with no `hosts`
+ * (`no-hosts`, #1203). The plan's wording, never the
  * issue's: put back to the agent (ledger.mjs planExit), never a Question. An entry a decision answered names nothing amiss.
  */
 export function misnamedWhy(proof, facts) {
@@ -97,6 +99,8 @@ export function misnamedWhy(proof, facts) {
   if (proof.by === "check") return facts.checks.includes(proof.check) ? null : "check";
   if (proof.by === "decision") return "decision";
   if (proof.by === "unrun") return facts.commands.includes(proof.command) ? "unrun" : null;
+  // #1203: a stage proof states its hosts, `[]` for none; one left out is never read as reaching no host.
+  if (proof.by === "stage") return Array.isArray(proof.hosts) ? null : "no-hosts";
   return null;
 }
 
@@ -165,7 +169,7 @@ const whole = (xs) => xs.map((x) => `\`${x}\``).join(", ");
 export function proofRule(facts) {
   const commands = facts.commands.length ? `a \`"by": "command"\` proof names one of ${whole(facts.commands)}` : `no proof is \`"by": "command"\` (${facts.checks.length ? "Pendulum runs no command here: the required checks are its validation" : "this repository lists no validation command"})`;
   const checks = facts.checks.length ? `a \`"by": "check"\` proof names one of the required checks ${whole(facts.checks)}` : `no proof is \`"by": "check"\` (there is no required check)`;
-  return `Here ${commands}, and ${checks}, exactly as written: these are the only commands and checks a \`"command"\` or \`"check"\` proof names. An entry one of them proves (a required check whose job runs the test command the entry names, say) is proved by it. An entry none of them proves, whose command you run in your sandbox (one of the repository's scripts, a package script, a single test file, one this Objective adds), is \`"by": "stage"\` with \`"command"\`: you run it and record its output; its \`"hosts"\` names each host beyond this machine the command reaches, and Pendulum asks a person about one your sandbox does not allow. Only one whose command you cannot run here is \`"by": "unrun"\` with \`"command"\` and \`"needs"\`: \`"protected-path"\` (it needs a handed-over change, a workflow's job), \`"unreachable"\` (a tool your sandbox cannot reach; a host is a \`"stage"\` proof's \`"hosts"\`) or \`"missing"\` (it is not on the default branch and this Objective does not add it; \`"addedBy"\`: the number of the issue or PR that adds it, if one does); Pendulum asks a person about it`;
+  return `Here ${commands}, and ${checks}, exactly as written: these are the only commands and checks a \`"command"\` or \`"check"\` proof names. An entry one of them proves (a required check whose job runs the test command the entry names, say) is proved by it. An entry none of them proves, whose command you run in your sandbox (one of the repository's scripts, a package script, a single test file, one this Objective adds), is \`"by": "stage"\` with \`"command"\`: you run it and record its output; its \`"hosts"\` names each host beyond this machine the command reaches, \`[]\` for none (never left out), and Pendulum asks a person about one your sandbox does not allow. Only one whose command you cannot run here is \`"by": "unrun"\` with \`"command"\` and \`"needs"\`: \`"protected-path"\` (it needs a handed-over change, a workflow's job), \`"unreachable"\` (a tool your sandbox cannot reach; a host is a \`"stage"\` proof's \`"hosts"\`) or \`"missing"\` (it is not on the default branch and this Objective does not add it; \`"addedBy"\`: the number of the issue or PR that adds it, if one does); Pendulum asks a person about it`;
 }
 
 /**
@@ -178,6 +182,7 @@ export function misnamedText(list, facts) {
     check: (u) => `its proof names the check ${tick(u.proof.check)}, not a required check here`,
     decision: (u) => `its proof cites decision ${tick(u.proof.decision)}, but no maintainer decision answered Pendulum's Question about this entry`,
     unrun: (u) => `its proof says no stage here runs ${tick(u.proof.command)}, but Pendulum runs it here as a validation command`,
+    "no-hosts": () => "its proof is by stage and names no `hosts` list (each host beyond this machine its command reaches; `[]` for none)",
   };
   return `${list.map((u) => `entry ${u.entry}: ${why[u.why](u)}`).join("; ")}. ${proofRule(facts)}`;
 }

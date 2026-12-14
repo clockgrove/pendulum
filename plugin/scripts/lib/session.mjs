@@ -1809,14 +1809,15 @@ export function liveActivity(progress, { harness, model, tick = null, drift = nu
   // The passes started so far (onPass).
   let passes = 0;
   const onLine = (line) => {
-    tracker.feed(line);
+    // A line that ends a harness tool call (the tracker's event) reads $PENDULUM_OUT once (handoff.mjs tick): what the
+    // call wrote, plan.json included, is read while the harness composes its next call, never on a clock (#1203).
+    const toolEnded = tracker.feed(line);
     // The drift advisory's watcher (drift.mjs), when on: its own checkpoint clock, never in the run's way.
     drift?.feed(line);
     // A pass's own end line writes nothing: its record is not booked until the harness exits, so the comment would show
     // it finished with its cost not counted. Its end (onPass), once the record is booked, writes it.
     if (!tracker.snapshot().ended) say(false);
-    // The hand-off's own throttle (at most every two minutes): the plan comment follows plan.md while the harness works.
-    tick?.();
+    if (toolEnded) tick?.();
   };
   say(true);
   // A pass that streams nothing for a while (a background command) still has its line written (progress.heartbeat).
