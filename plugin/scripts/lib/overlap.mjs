@@ -409,12 +409,13 @@ export const DRIVE_KINDS = Object.freeze(["merging", "rebasing", ...WAIT_KINDS])
  */
 export const MERGING_ANSWERS = Object.freeze(["queued", "in-queue", "queue-wait", "order-wait", "behind"]);
 /**
- * The merge pass's answers that wait on a person (a person took the PR out of the queue; a thread a person started):
- * Pendulum no longer drives the PR, and nothing else says so (no label, no stage, no exit record), so the pass ends its
- * note. Every other answer leaves the note to what follows it: a Block or a stop is a label, a review again the review
+ * The merge pass's answers that wait on a person (a person took the PR out of the queue; a thread a person started; a
+ * red default branch's issue, #1242, which a person's fix closes): Pendulum no longer drives the PR, and nothing else
+ * says so (no label, no stage, no exit record), so the pass ends its note, and no sibling (the red's own fix among them)
+ * waits for it in the merge order. Every other answer leaves the note to what follows it: a Block or a stop is a label, a review again the review
  * label and its stage, a fix pass its stage and exit record, a conflict the send-back's note (act.mjs).
  */
-const PERSON_ANSWERS = new Set(["held", "person-threads"]);
+const PERSON_ANSWERS = new Set(["held", "person-threads", "red-wait"]);
 
 /** The exit records (reconcile.mjs EXIT_KINDS) after which Pendulum still drives the Objective: any other one (paused, waiting, blocked, ...) ends what came before it. */
 const GOING_EXITS = new Set(["delivered", "answered", "followed"]);

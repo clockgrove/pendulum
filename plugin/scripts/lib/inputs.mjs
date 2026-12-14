@@ -83,6 +83,7 @@ export const DEFAULTS = {
   ci_checks: "",
   third_party_reviewers: "", // reviewer logins outside Pendulum (`greptile-apps[bot]`) whose review the review stage waits for and answers (lib/third-party-review.mjs); empty: none
   third_party_wait_minutes: "20", // how long the review stage waits for their review of the head (lib/third-party-review.mjs)
+  red_labels: "", // the labels that mean the default branch is red: while an open issue carries one, merges wait (lib/red-hold.mjs); empty: none
   review_policy: "all", // all | safety-only: what Pendulum's reviewer raises, and the answer rounds (reviewPolicySetting)
   review_validation: "checks", // checks | local: whether a review round's required checks are its validation (reviewValidationSetting, #1222)
   cross_os_workflow: "", // the repository's CI workflow file the work stage runs on the branch for its macOS and Windows legs (lib/cross-os.mjs); empty: off
@@ -242,7 +243,7 @@ export function workflowSettings(wf = {}) {
 export const WORKFLOW_ONLY_SETTINGS = new Set(
   [
     ...["CREDENTIAL", "AUTO_MERGE", "NOTIFY", "MAINTAINERS", "PROTECTED_PATHS", "ALLOWED_DOMAINS", "LOCAL_DOMAINS", "WORKER_SECRETS", "LOCAL_ENV", "ROUTE", "SANDBOX", "HARNESS_VERSION", "HARNESS_MIN_AGE_DAYS", "SETUP", "INSTALL", "BUDGET_COMMAND", "REGENERATE", "LOCAL_SETUP", "LOCAL_DB"],
-    ...["THIRD_PARTY_REVIEWERS", "THIRD_PARTY_WAIT_MINUTES", "REVIEW_POLICY", "REVIEW_VALIDATION", "CI_CHECKS", "PG_BIN", "NODE_VERSION", "PROJECT"],
+    ...["THIRD_PARTY_REVIEWERS", "THIRD_PARTY_WAIT_MINUTES", "RED_LABELS", "REVIEW_POLICY", "REVIEW_VALIDATION", "CI_CHECKS", "PG_BIN", "NODE_VERSION", "PROJECT"],
     ...["CROSS_OS_WORKFLOW", "CROSS_OS_CHECKS", "CROSS_OS_WAIT_MINUTES", "PATH_CHECKS"],
     ...["APP_ID", "ANTHROPIC_OIDC_EXCHANGE_URL", "VERCEL_TEAM_ID", "VERCEL_PROJECT_ID", "IMAGE_OWED"],
     ...["PUBLISH_TRANSCRIPTS"],
@@ -797,6 +798,8 @@ export function resolveInputs({ args = {}, env = process.env } = {}) {
     toolchainPaths: list(get("toolchain_paths")),
     ciChecks: list(get("ci_checks")),
     thirdPartyReviewers: list(get("third_party_reviewers")),
+    // The labels that mean the default branch is red (lib/red-hold.mjs): while an open issue carries one, merges wait.
+    redLabels: list(get("red_labels")),
     thirdPartyWaitMs: ((m) => (m <= THIRD_PARTY_WAIT_MAX_MINUTES ? m : 20))(above0(get("third_party_wait_minutes"), 20)) * 60_000,
     // What Pendulum's reviewer raises, and the answer rounds (reviewPolicySetting): `all`, or `safety-only`.
     reviewPolicy: reviewPolicySetting(get("review_policy")),

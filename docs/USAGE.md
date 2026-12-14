@@ -101,7 +101,7 @@ Sandboxes reach GitHub, the npm and Yarn registries, and the repository's `allow
 - **It opens the host to this Objective's sandboxes alone,** on every route and stage.
 - **Who applied it counts,** as for a model label. An untrusted label Blocks before any spend.
 - **A host name only:** `example.com`, or `*.` and a name. No scheme, port, path, IP address or `localhost`. The 50-character label cap leaves 36 for the host; put a longer one in the repository setting.
-- **The check is on the name alone.** `*.` is refused over a public suffix (`*.co.uk`, `*.github.io`) or a top-level name; a name resolving to a loopback or link-local address is not. In local mode, anyone who can push can open a host from your machine. Apply the narrowest host.
+- **The check is on the name alone.** `*.` is refused over a public suffix (`*.co.uk`, `*.github.io`) or a top-level name; a name resolving to a loopback or link-local address is not. In local mode, anyone who can push can open a host from your machine.
 - **Adding, removing or changing one after the plan is an edit.**
 - **See them** on the progress comment's Network line, the usage record's `ran.hosts`, and doctor's `objective hosts` line.
 
@@ -112,11 +112,10 @@ Tag each Objective with its arm, such as `pendulum:experiment:sonnet` and `pendu
 - **The label only tags** and is never an edit; set the arm's model or setting yourself.
 - **Who applied it counts,** as for a model label; the report lists untrusted ones outside the arm.
 - **A name** is letters, digits, `.`, `_` and `-`, up to 30 characters. An Objective with both arms' labels is in neither.
-- **Any two labels** compare too: `pendulum report --compare-label wave-6 --compare-label wave-7`.
 
 ## What you see on the issue
 
-While a stage runs, its progress comment is edited in place. [Issue #52](https://github.com/clockgrove/pendulum-scratch/issues/52) and [PR #53](https://github.com/clockgrove/pendulum-scratch/pull/53) show one full run, from the issue to the finish card.
+While a stage runs, its progress comment is edited in place. [Issue #52](https://github.com/clockgrove/pendulum-scratch/issues/52) and [PR #53](https://github.com/clockgrove/pendulum-scratch/pull/53) show one full run.
 
 - **Headline:** the state (⏳ running, ✅ delivered, ⛔ Blocked, ❓ Question, ⏸️ paused or waiting, ⏹️ stopped), stage, PR, elapsed time and cost. The second line says what the dollars are (API-equivalent, not billed; billed to your API key; or Copilot AI credits, billed to your seat) and counts runs of unknown cost, never shown as $0. A finish card also names what the worker's Vercel AI Gateway calls spent on your worker key.
 - **What to do:** added for a Blocked, Question, paused or waiting stage.
@@ -136,11 +135,11 @@ The state labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, 
 
 Where a skill is named, ask your agent in plain words and confirm its proposed change.
 
-- **Draft.** File with both labels, even to start at once. While Draft is on, no route runs it. "Let's keep working on Pendulum Objective #12" loads the draft to refine.
+- **Draft.** File with both labels, even to start at once. While Draft is on, no route runs it.
 - **Start.** Remove `pendulum:draft`, keeping `pendulum:objective`; applying `pendulum:objective` without Draft also starts it. The dispatcher starts it at its next tick with capacity. "Start Pendulum Objective #12" checks readiness, then removes Draft on your yes.
 - **Edit.** Free until the first work stage reads the issue; after the plan, see [Edit an Objective](#edit-an-objective).
 - **Restart.** Apply `pendulum:restart` to start over from the issue's current text, in any state (the pendulum-restart skill). A running stage stops first. The dispatcher writes a restart record naming what it discards, deletes `pendulum/<issue>`, closes the earlier PR, and queues the Objective from the default branch. `git push origin <sha>:refs/heads/pendulum/<issue>` restores the branch from the commit the record names. Earlier comments do not feed the new run. When a ruleset prevents deleting the branch, it Blocks instead and discards nothing. On a held Objective, the restart waits for Draft's removal.
-- **Stop.** Add `pendulum:draft`, or close the issue (the pendulum-stop skill). Your other Objectives keep running.
+- **Stop.** Add `pendulum:draft`, or close the issue (the pendulum-stop skill).
   - **Running:** the stage reads its issue once a minute, records its spend and exits, normally within two minutes, with `exit: stopped`. Its PR becomes a draft without `pendulum:review`, and its card returns to Queued. If the stage died first, the dispatcher tidies it ten minutes after the stop.
   - **In review, no stage running:** at the next tick the dispatcher takes the PR out of the merge queue and makes it a draft.
   - **Queued, Blocked or Question:** Draft holds it at once.
@@ -188,6 +187,7 @@ Code lands with no human read. The gate is your CI's checks on the reviewed head
 - **A red merge-queue run caused by the PR** gets a fix pass before any Block, and more while each makes progress. So your CI can run the full suite only in the queue. Without a decider, a queue failure that is neither GitHub's side nor the default branch's gets the fix pass too.
 - **A flaky or unreadable queue red** is enqueued again once. The same failure after its fix pass Blocks, naming the job and its first failing line.
 - **Hold a ready PR** with `pendulum:hold` on the Objective or its PR: it stays out of the merge queue (a queued one comes out) while other passes go on; the progress comment says `held for maintainer` and who. Removal enqueues it next pass. A PR you dequeue by hand stays out until re-enqueued or a new head is pushed.
+- **A red default branch holds merges:** an open issue carrying a label `PENDULUM_RED_LABELS` (file) names holds every PR that, like its Objective, neither closes nor cites it, as the progress comment says, until it closes. Doctor's `red labels` row shows both.
 
 ### Review policy
 
@@ -214,7 +214,7 @@ On Actions and the cloud sandbox, the merged PR's body gets the card's headline;
 
 **Every figure comes from a record, never an estimate.** The card trusts markers only on Pendulum's own comments: its login on this route, or its App matched by id (`app_id`, or `PENDULUM_LOCAL_APP_ID`). A stage comment by anyone else who can push, or through another App, is a run of unknown cost, and the total says "+ unknown".
 
-- **Clock:** from the first activation (usually the removal of `pendulum:draft`) to the merge, Block, Question or close.
+- **Clock:** from the first activation (usually Draft's removal) to the merge, Block, Question or close.
 - **Waits:** from a Blocked or Question notice to the next stage; a stage paused on a usage limit or outage, to the next stage; and another issue's blocked-by relation before the first stage, to its close or removal. No time counts in two waits; a gap with no record is never a wait.
 - **Stage time:** Run details splits each work stage's harness time by kind, with its three slowest commands ([REPORT.md](REPORT.md#where-a-stages-time-went)).
 - **Stage names:** "Plan + build" ("Build" with no plan), "Part 2", "Rebase", "Work" or "Review", numbered when repeated. Past 20 rows, like stages in a row fold into one ("Review ×3").
@@ -253,7 +253,7 @@ Accepted answers ([answer check](#blocked-and-question)) are recorded, never ask
 
 ## Changes to protected paths
 
-Pendulum never pushes to a protected path, on any route: `.github/`, `CODEOWNERS`, `.agents/skills/`, `.claude/`, `.codex/` and your `protected_paths`. The worker never commits there; under `.github/workflows/` its token lacks Workflows permission too. An Objective's change there (a workflow, an issue form, `dependabot.yml`, a skill) is handed over; the rest lands.
+Pendulum never pushes to a protected path: `.github/`, `CODEOWNERS`, `.agents/skills/`, `.claude/`, `.codex/` and your `protected_paths`. The worker never commits there; under `.github/workflows/` its token lacks Workflows permission too. An Objective's change there (a workflow, an issue form, `dependabot.yml`, a skill) is handed over; the rest lands.
 
 - **Before any code,** a plan's `Needs-Handover:` line gets a comment. A later need shows up in the PR.
 - **The hand-over** is Pendulum's issue comment holding the exact change, labelled `pendulum:handover`; the PR's first line points to it. Only readable text: a binary file, a symlink or a patch over 30,000 characters Blocks the stage.
