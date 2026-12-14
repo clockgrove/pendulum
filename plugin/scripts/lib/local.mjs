@@ -1799,14 +1799,88 @@ export function copilotTmpdir(local, env = {}) {
   return t;
 }
 
-/** Settings for `srt`, which runs Pendulum's own shell commands (setup, install, validation) on a model-edited tree. */
-export function srtSettings({ domains = LOCAL_DOMAINS, writable = [], clone = null, home = homedir(), env = process.env, credentials = credentialPaths(home, env), readOnly = [], ripgrep = null } = {}) {
+/**
+ * Settings for `srt`, which runs Pendulum's own shell commands (setup, install, validation) on a model-edited tree.
+ * `sockets`: the directories those commands may bind a unix socket in, as a test suite on a CI runner does (#1211). macOS
+ * allows exactly those paths. On Linux srt can only allow every unix socket or none, so there it takes `bwrapPath`
+ * (writeBwrapSockets, null on an architecture it cannot filter, which keeps them refused), and the host's sockets are
+ * unreadable as in the outer sandbox (hostSockets), and so is each of `hide` (where other stages make sockets after this
+ * one starts: their temp directories, the gateway relays) but `sockets`: a socket is bound only where the command may
+ * write, and reached only where it may read. The network is unchanged: its own network namespace and srt's proxy.
+ */
+export function srtSettings({ domains = LOCAL_DOMAINS, writable = [], clone = null, home = homedir(), env = process.env, credentials = credentialPaths(home, env), readOnly = [], ripgrep = null, sockets = [], bwrapPath = null, hide = [], platform = osPlatform() } = {}) {
+  const mac = sockets.length > 0 && platform === "darwin";
+  const linux = sockets.length > 0 && platform === "linux" && !!bwrapPath;
   return {
-    network: { allowedDomains: [...new Set(domains)], deniedDomains: [] },
-    filesystem: { denyRead: [...credentials, "/proc"], allowWrite: writable, denyWrite: [...(clone ? [...gitGuards(clone), ...harnessConfigPaths(clone)] : []), ...readOnly, ...SHARED_TMP, ...pendulumCodeDirs(home)] },
+    network: { allowedDomains: [...new Set(domains)], deniedDomains: [], ...(mac ? { allowUnixSockets: sockets } : {}), ...(linux ? { allowAllUnixSockets: true } : {}) },
+    filesystem: { denyRead: [...credentials, "/proc", ...(linux ? [...hostSockets(env, undefined, { keep: writable }), ...hide] : [])], ...(linux ? { allowRead: sockets } : {}), allowWrite: writable, denyWrite: [...(clone ? [...gitGuards(clone), ...harnessConfigPaths(clone)] : []), ...readOnly, ...SHARED_TMP, ...pendulumCodeDirs(home)] },
+    ...(linux ? { bwrapPath } : {}),
     // Linux: the scan that leaves a nested checkout's .git writable (nestedGitScanScript).
     ...(ripgrep ? { ripgrep: { command: ripgrep } } : {}),
   };
+}
+
+/**
+ * Linux: the seccomp program for a command sandbox that allows unix sockets (srtSettings `sockets`), as bubblewrap's
+ * --seccomp reads it (classic BPF). srt's own filter, which allowAllUnixSockets turns off, also refuses AF_VSOCK, which
+ * on a VM such as WSL2 reaches the host's services past every Linux sandbox (checked: srt 0.0.83 on WSL2 connects to
+ * the host's port 50000 with it off), and io_uring, which can make a socket without socket(2). This refuses both again
+ * (EPERM), and kills a process making a call in another ABI (x32, 32-bit compat: socketcall). Null on an architecture
+ * without its numbers.
+ */
+export function socketFilter(arch = process.arch) {
+  const t = { x64: { audit: 0xc000003e, socket: 41, x32: true }, arm64: { audit: 0xc00000b7, socket: 198, x32: false } }[arch];
+  if (!t) return null;
+  const [LD, JEQ, JGE, RET] = [0x20, 0x15, 0x35, 0x06];
+  const [AF_VSOCK, IO_URING_FIRST, IO_URING_END] = [40, 425, 428];
+  // [label?, code, k, jt, jf]: seccomp_data's arch is at 4, its call number at 0, its first argument at 16.
+  const prog = [
+    [null, LD, 4],
+    [null, JEQ, t.audit, 0, "kill"],
+    [null, LD, 0],
+    ...(t.x32 ? [[null, JGE, 0x40000000, "kill", 0]] : []),
+    [null, JGE, IO_URING_FIRST, 0, "socket"],
+    [null, JGE, IO_URING_END, "socket", "deny"],
+    ["socket", JEQ, t.socket, 0, "allow"],
+    [null, LD, 16],
+    [null, JEQ, AF_VSOCK, "deny", "allow"],
+    ["allow", RET, 0x7fff0000],
+    ["deny", RET, 0x00050001],
+    ["kill", RET, 0x80000000],
+  ];
+  const at = new Map(prog.map(([label], i) => [label, i]));
+  return Buffer.concat(
+    prog.map(([, code, k, jt = 0, jf = 0], i) => {
+      const to = (j) => (typeof j === "string" ? at.get(j) - i - 1 : j);
+      const b = Buffer.alloc(8);
+      b.writeUInt16LE(code, 0);
+      b.writeUInt8(to(jt), 2);
+      b.writeUInt8(to(jf), 3);
+      b.writeUInt32LE(k >>> 0, 4);
+      return b;
+    }),
+  );
+}
+
+/** bubblewrap with `filter` (socketFilter's file) on its fd 8; srt passes its long argument lists on fd 9. */
+export const bwrapSocketsScript = (realBwrap, filter) => `#!/bin/sh
+# Pendulum: bubblewrap for a command sandbox that allows unix sockets, with the seccomp program beside it (local.mjs).
+exec ${JSON.stringify(realBwrap)} --seccomp 8 "$@" 8<${JSON.stringify(filter)}
+`;
+
+/**
+ * The wrapper and its program written in `dir` (made owner-only), for srtSettings `bwrapPath`; null without bubblewrap
+ * or a program for this architecture. `dir` must be one no sandbox may write, since srt runs the wrapper on the host.
+ */
+export function writeBwrapSockets(dir, bwrap = whichPath("bwrap", process.env), arch = process.arch) {
+  const filter = socketFilter(arch);
+  if (!filter || !bwrap) return null;
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const f = join(dir, "sockets.bpf");
+  writeFileSync(f, filter, { mode: 0o644 });
+  const p = join(dir, "bwrap");
+  writeFileSync(p, bwrapSocketsScript(realpathSync(bwrap), f), { mode: 0o755 });
+  return p;
 }
 
 /**
