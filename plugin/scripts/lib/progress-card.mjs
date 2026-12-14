@@ -703,7 +703,9 @@ function actionLines(d, atZ) {
   }
   if (d.exit === "question") {
     const todo = s?.form === "pr" && s.pr ? `answer in a comment on this issue or PR #${s.pr}, then mark PR #${s.pr} ready. Pendulum goes on from where it stopped.` : "answer the question in a comment on this issue. Pendulum goes on from where it stopped.";
-    return [`> **What to do:** ${todo}`, ">", `> **Question:** ${plainText(clip((clean(s?.reason, 2000) ?? "").replace(/^question:\s*/i, ""), 300))}`];
+    // A short form (#1225): it says where the Question is whole, the PR it is asked on or the Question comment.
+    const whole = s?.form === "pr" && s.pr ? `on PR #${s.pr}` : "in the Question comment on this issue";
+    return [`> **What to do:** ${todo}`, ">", `> **Question:** ${plainText(clip((clean(s?.reason, 2000) ?? "").replace(/^question:\s*/i, ""), 300))} (whole ${whole})`];
   }
   if (d.exit === "paused") return [`> **What to do:** nothing; Pendulum goes on when the usage limit resets${s?.resetAt ? ` at ${atZ(s.resetAt)}` : ""}.`];
   if (d.exit === "waiting") {
