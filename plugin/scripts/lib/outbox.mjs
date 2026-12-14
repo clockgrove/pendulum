@@ -594,12 +594,15 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * The paths the branch's change touches, read in Pendulum's mirror: the agent's HEAD taken into it (take), against its
    * merge base with `rev` (the default branch as fetched, by default). {head, paths}; null when it cannot be read. The
    * checkout's own view of the default branch plays no part (one that could not take a merge of it, `synced` false).
+   * `tree`: the head's tree, "" when it cannot be read.
    */
   box.touched = async (rev = base) => {
     const head = await take().catch(() => "");
     if (!head) return null;
     const r = await git(["diff", "--name-only", "--no-renames", "-z", `${rev}...${head}`]);
-    return r.code === 0 ? { head, paths: r.stdout.split("\0").filter(Boolean) } : null;
+    if (r.code !== 0) return null;
+    const t = await git(["rev-parse", "--verify", "-q", `${head}^{tree}`]);
+    return { head, tree: t.code === 0 ? t.stdout.trim() : "", paths: r.stdout.split("\0").filter(Boolean) };
   };
 
   /** Save only committed source for a fresh validation; all agent reads run inside its sandbox. No push or passing receipt. */

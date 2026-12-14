@@ -30,6 +30,7 @@ import { baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
 import { openBaseRuns } from "./lib/base-runs.mjs";
 import { DRAFT_LABEL, RESTART_LABEL, claimExit, draftActivationHold, goTrust, labelTrust, objectiveReader, commitExit, confirmRunning, holdIfStopped, parked, stopCause, watchObjective, stageStopSignal, stageStopped } from "./lib/stop.mjs";
 import { openOutbox } from "./lib/outbox.mjs";
+import { stageRegenerated } from "./lib/regenerated.mjs";
 import { moveRecorder, sendBacksOf } from "./lib/updates.mjs";
 import { allowAgentEnv, keepStore } from "./lib/agent.mjs";
 import { jobChecks } from "./doctor.mjs";
@@ -770,7 +771,8 @@ async function main() {
   // declared generated path, or holds one a merge Pendulum made this stage took the default branch's side of, read
   // against the base a send-back's conflicting merge was onto, else the default branch as fetched.
   const regenerateAt = () => rebaseOnto?.base || outbox.base;
-  const regeneration = inputs.regenerate ? stageRegeneration({ command: inputs.regenerate, outbox, at: regenerateAt, after: inputs.regenerateAfter }) : null;
+  // Local mode keeps the machine's record of greens by tree (regenerated.mjs, #1222); a runner keeps none.
+  const regeneration = inputs.regenerate ? stageRegeneration({ command: inputs.regenerate, outbox, at: regenerateAt, after: inputs.regenerateAfter, record: stageRegenerated({ repo: repo.full, inputs }) }) : null;
   // Only the dispatcher's send-back (its rebase marker on the PR) means "rebase and nothing else";
   // a relabel after a Question or Blocked exit brings new decisions and runs the harness.
   // Pendulum's own marker only (isSelf): a writer's pasted one is no send-back.
