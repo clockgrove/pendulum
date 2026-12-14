@@ -929,7 +929,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
                 h.landed = linesAt(rest, toHead);
                 h.places = placesOf(h.landed, text);
               }
-              if (frame + cost(h) > JUDGE_PATH_MAX_BYTES) [h.missing, h.landed, h.places] = [undefined, undefined, undefined];
+              // Over the size: the file's lines go first, then the counts and line numbers (#1240 re-check).
+              if (frame + cost(h) > JUDGE_PATH_MAX_BYTES) h.places = undefined;
+              if (frame + cost(h) > JUDGE_PATH_MAX_BYTES) [h.missing, h.landed] = [undefined, undefined];
             }
         }
       }
