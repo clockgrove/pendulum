@@ -127,8 +127,8 @@ const LOCAL = {
   /** The hosts this stage's sandboxes allow, as serve resolved them for it (PENDULUM_LOCAL_SANDBOX `domains`). */
   hosts: (env = process.env) => sandboxDomains(env),
   trigger: {
-    /** A local loop takes the Objectives labelled pendulum:local, or every one with PENDULUM_LOCAL_ALL=1. */
-    routes: (issue, env = process.env) => env.PENDULUM_LOCAL_ALL === "1" || hasLocalLabel(issue),
+    /** A local loop takes the Objectives labelled pendulum:local, or every one with PENDULUM_LOCAL_ALL=1 or on the local route (PENDULUM_ROUTE, #1227: the Action takes none). */
+    routes: (issue, env = process.env) => env.PENDULUM_LOCAL_ALL === "1" || hasLocalLabel(issue) || localRoute(env.PENDULUM_ROUTE),
     /** A local loop acts as its developer, so its sweep touches only the Objectives it routes (#2668). */
     tends: (issue, env = process.env) => LOCAL.trigger.routes(issue, env),
     /**

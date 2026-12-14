@@ -892,6 +892,15 @@ export function takeZone(wf, env = process.env, shell = SHELL_ZONE) {
 }
 
 /**
+ * The repository's route (PENDULUM_ROUTE, #1227) in serve's own env, which its in-process dispatch reads to route an
+ * Objective (backend.mjs LOCAL.trigger.routes); workflow-only, so a shell value never stands.
+ */
+export function takeRoute(wf, env = process.env) {
+  if (localRoute(wf?.PENDULUM_ROUTE)) env.PENDULUM_ROUTE = "local";
+  else delete env.PENDULUM_ROUTE;
+}
+
+/**
  * What changed between two sets of the repository's settings (settingLayers's values), one `NAME: old → new` each, in
  * name order, with the layer the new value comes from when `layers` (settingLayers's `from`) is given; one this shell
  * sets (inputs.mjs machineSettings: a PENDULUM_LOCAL_* name, the harness, models and session settings) says that the
@@ -1418,6 +1427,7 @@ export class Local {
     this.workflowWf = wf.kept;
     this.wf = wf.kept;
     takeZone(this.wf);
+    takeRoute(this.wf);
     this.token = localToken(this.repoFull);
   }
 
@@ -1554,6 +1564,7 @@ export class Local {
     const layers = settingLayers({ workflow: this.workflowWf, variables: this.variables || {} });
     this.wf = layers.values;
     takeZone(this.wf);
+    takeRoute(this.wf);
     this.from = layers.from;
     this.ignoredKey = ignoredLines(layers).join("\n");
   }
@@ -4862,6 +4873,7 @@ export class Local {
     log(`${hotLead.text}; each stage that starts from now on runs with them, and stages in flight keep theirs: ${changes.join("; ")}`);
     this.wf = hot;
     takeZone(this.wf);
+    takeRoute(this.wf);
     this.from = hotFrom;
   }
 
