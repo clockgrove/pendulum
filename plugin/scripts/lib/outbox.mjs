@@ -1109,9 +1109,16 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     const name = `${branch}-rewritten`;
     const kept = local ? await box.agentGit(["-c", "core.hooksPath=/dev/null", "branch", "-f", name, agentHead]).catch((e) => ({ code: null, stderr: String(e?.message || e) })) : null;
     if (kept && kept.code !== 0) log(`the checkout's head could not be kept on ${name}: ${gitError(kept.stderr) || `exit ${kept.code}`}`);
+    // A rebase left unfinished leaves HEAD detached and the agent's unpushed commits on the branch itself, which the next
+    // stage's putOn resets: that tip is kept too, on a branch of its own, when it is neither the head kept nor the push.
+    const tip = local ? (await box.agentGit(["rev-parse", "-q", "--verify", `refs/heads/${branch}^{commit}`]).catch(() => null))?.stdout?.trim() : "";
+    const tipName = `${branch}-before-rewrite`;
+    const tipKept = tip && tip !== agentHead && tip !== expected ? await box.agentGit(["-c", "core.hooksPath=/dev/null", "branch", "-f", tipName, tip]).catch((e) => ({ code: null, stderr: String(e?.message || e) })) : null;
+    if (tipKept && tipKept.code !== 0) log(`${branch}'s tip could not be kept on ${tipName}: ${gitError(tipKept.stderr) || `exit ${tipKept.code}`}`);
+    const tipLine = tipKept?.code === 0 ? ` ${branch} itself held ${tip.slice(0, 7)}, kept on the branch \`${tipName}\`.` : "";
     const keep = kept?.code === 0 ? ` That head, ${agentHead.slice(0, 7)}, is kept on the branch \`${name}\` of the Objective's clone; the next stage puts the checkout back on ${branch} as pushed (${pushed}).` : ` The next stage starts from ${branch} as pushed (${pushed}); the checkout's commits since were not pushed${local ? "" : " and are not kept"}.`;
     const why = !lines.includes("+") ? ` The checkout's reflog has no entry whose head holds ${pushed}, so it names no command.` : entries.length ? ` The checkout's reflog since its head last held ${pushed}, oldest first:\n\n${entries.map((e) => `- \`\` ${e} \`\``).join("\n")}` : "";
-    return `the checkout's head ${head.slice(0, 7)} does not contain ${branch} as Pendulum last pushed it (${pushed}): its history was rewritten in the checkout, which only Pendulum does; nothing was pushed.${keep}${why}`;
+    return `the checkout's head ${head.slice(0, 7)} does not contain ${branch} as Pendulum last pushed it (${pushed}): its history was rewritten in the checkout, which only Pendulum does; nothing was pushed.${keep}${tipLine}${why}`;
   };
 
   /** Refuse every later push with `reason` (fixed text): the caller found the branch must not go out as it stands. `cause`: its Block's when not the work's (`errorCause`). */

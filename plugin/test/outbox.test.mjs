@@ -10,6 +10,7 @@ import { POINTER_HEAD, lfsVersion } from "../scripts/lib/lfs.mjs";
 import { parsePointer } from "../scripts/lib/outbox.mjs";
 import { gitError } from "../scripts/lib/inputs.mjs";
 import { setupPaths } from "../scripts/lib/logic.mjs";
+import { blockedLine } from "../scripts/lib/session.mjs";
 import { open, quiet, repos } from "./fixtures/outbox.mjs";
 
 test("outbox: the branch goes from the agent's checkout through Pendulum's mirror to the remote, leased and read back", async () => {
@@ -959,4 +960,27 @@ test("#1234 a checkout rebased past Pendulum's push is refused with the reflog e
   assert.equal((await next.putOn("refs/remotes/origin/pendulum/1")).code, 0);
   assert.equal(r.run(r.work, "rev-parse", "HEAD"), pushed);
   assert.equal(r.run(r.work, "rev-parse", "pendulum/1-rewritten"), rewritten);
+});
+
+test("#1234 a rebase left unfinished: the branch's unpushed tip is kept on a branch of its own, and the Block's tail is a paragraph after the list", async () => {
+  const r = repos();
+  const box = await open(r, { sandboxed: true, local: true });
+  r.put(r.work, "app.txt", "v2\n");
+  r.run(r.work, "commit", "-q", "-m", "work");
+  assert.equal(await box.push(), true, box.error);
+  r.put(r.work, "app.txt", "v3\n");
+  r.run(r.work, "commit", "-q", "-m", "unpushed");
+  const unpushed = r.run(r.work, "rev-parse", "HEAD");
+  r.put(r.other, "app.txt", "main\n");
+  r.run(r.other, "commit", "-q", "-m", "main moved");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  r.run(r.work, "fetch", "-q", "origin", "main");
+  // Stops on its conflict: HEAD detached on main, the agent's commits still only on pendulum/1.
+  assert.throws(() => r.run(r.work, "rebase", "-q", "origin/main"));
+  assert.equal(await box.push(), false);
+  assert.equal(r.run(r.work, "rev-parse", "pendulum/1-before-rewrite"), unpushed);
+  // The reflog's list ends the reason: what follows it in the Block starts a paragraph, not the last entry's line.
+  const paras = blockedLine({ issue: 1, pr: { number: 9 }, stage: "work", reason: box.error }).split("\n\n");
+  const last = paras.findLastIndex((p) => p.startsWith("- "));
+  assert.equal(paras[last], box.error.split("\n").at(-1));
 });
