@@ -298,13 +298,13 @@ test("report: --json keeps its schema: every field the documented shape names, o
   assert.deepEqual(keys(r.breakdowns.stage[0]), ["cost", "key", "stages", "tokens"]);
   assert.deepEqual(keys(r.breakdowns.pass[0]), ["cost", "decisionRecords", "key", "modelMinutes", "passes", "spendLineStages", "tokens"]);
   assert.deepEqual(keys(r.breakdowns.model[0]), ["basis", "cost", "key", "stages", "tokens", "usdPerModelMinute"]);
-  assert.deepEqual(keys(r.objectives.find((o) => o.issue === 3)), ["asked", "blockedNotices", "churn", "clockWhy", "cost", "decisionRecords", "findings", "issue", "legacyStages", "merged", "modelMinutes", "outcome", "passes", "reviewRounds", "route", "running", "stageTimes", "stages", "started", "title", "tokens", "unpricedPasses", "url", "usdPerModelMinute", "wallMinutes"]);
+  assert.deepEqual(keys(r.objectives.find((o) => o.issue === 3)), ["asked", "blockedNotices", "churn", "clockWhy", "cost", "decisionRecords", "findings", "issue", "legacyStages", "merged", "modelMinutes", "outcome", "passes", "reviewRounds", "route", "running", "stageTimes", "stages", "started", "time", "title", "tokens", "unpricedPasses", "url", "usdPerModelMinute", "wallMinutes"]);
   assert.deepEqual(keys(r.hotSpots.reviewLoops.items[0]), ["issue", "reviewerPasses", "reviews"]);
   assert.deepEqual(keys(r.hotSpots.costPerModelMinute.items[0]), ["billing", "model", "pricedMinutes", "pricedPasses", "usd", "usdPerModelMinute"]);
   assert.deepEqual(keys(r.hotSpots), ["answerAndFixPasses", "blockedOrUnmergedSpend", "blockedStages", "cacheWriteShare", "costPerModelMinute", "reviewLoops"]);
   assert.ok(Array.isArray(r.hotSpots.blockedStages.unrecorded));
   for (const h of Object.values(r.hotSpots)) assert.ok(typeof h.rankBy === "string" && Array.isArray(h.items));
-  assert.deepEqual(keys(r.faults), ["pendulumBlocks", "reds", "repeated", "updates"]);
+  assert.deepEqual(keys(r.faults), ["daily", "pendulumBlocks", "reds", "repeated", "updates"]);
   for (const h of Object.values(r.faults)) assert.ok(typeof h.rankBy === "string" && Array.isArray(h.items));
   assert.deepEqual(keys(r.source), ["calls", "complete", "maxCalls", "missing", "read", "stoppedAt", "trusted"]);
   assert.deepEqual(keys(r.source.trusted), ["app", "appFrom", "appWhy", "logins", "refused"]);
@@ -814,11 +814,11 @@ const artifactReads = (x) => x.steps.filter((s) => s.read === "artifacts" || s.r
 const figures = (r) => ({ totals: r.totals, unknown: r.unknown, breakdowns: r.breakdowns, objectives: r.objectives, hotSpots: r.hotSpots, findings: r.findings, missing: r.source.missing });
 /**
  * figures() less what only a finish card records (#570): an Objective's clock (the scorer's start, from its card's summary,
- * and the wall clock to its merge), for comparing a world with a card to the same world without one.
+ * the wall clock to its merge, and where that clock went), for comparing a world with a card to the same world without one.
  */
 const clockless = (r) => {
   const f = structuredClone(figures(r));
-  for (const o of f.objectives) for (const k of ["started", "wallMinutes", "clockWhy"]) delete o[k];
+  for (const o of f.objectives) for (const k of ["started", "wallMinutes", "clockWhy", "time"]) delete o[k];
   delete f.totals.perMerged.wallMinutes;
   f.totals.perMerged.leftOut = f.totals.perMerged.leftOut.map((x) => ({ ...x, why: x.why.filter((w) => w !== "no-clock") })).filter((x) => x.why.length);
   return f;
@@ -884,7 +884,10 @@ test("report (#544): a merged Objective is read from its finish card's summary, 
   assert.ok(lists(period).includes("pendulum-usage-7"), "an Objective with no card is read by its stages");
   // A period that starts inside the card's run cannot use it, and --by account needs each stage's own record.
   assert.ok(lists(await report(w, { since: "2026-11-17T02:26:00Z" })).includes("pendulum-usage-3"));
-  assert.equal(artifactReads(await report(w, { issue: 3, by: "account" })).length, 4);
+  const acct = await report(w, { issue: 3, by: "account" });
+  assert.equal(artifactReads(acct).length, 4);
+  // Its time roll-up is its card's on both paths, as its clock is (#1224).
+  assert.deepEqual([byIssue(acct.json, 3).time, byIssue(card.json, 3).time], [s.time, s.time]);
 
   // A stage with no ledger in the card (a spend line with no ledger line, its record unread by the card): its stages are read.
   const lined = linedWorld();

@@ -135,13 +135,15 @@ const OLD_LOG = [
   "- 9:07 PM PST<!-- 05:07Z --> finding check, the reviewer's re-check (claude-fable-5-2): 1 of 1 answer(s) resolve their findings",
   "- 9:07 PM PST<!-- 05:07Z --> exit: delivered; usd 3.10318 (review 1.59, answer 1.51)",
 ].join("\n");
-/** Its marker lines, after the Full log, unchanged. */
+/** Its marker lines, after the Full log, unchanged, then the steps line the stage now writes last. */
 const OLD_TAIL = [
   '<!-- pendulum:harness {"harness":"claude","model":"claude-fable-5-2","models":{"worker":"claude-opus-5-5","subagent":"claude-sonnet-5-5","reviewer":"claude-fable-5-2"},"labels":[]} -->',
   `<!-- pendulum:spend ${JSON.stringify({ usd: 3.10318, ...SPEND })} -->`,
   LEDGER,
   "<!-- pendulum:decisions-read {} -->",
   `<!-- pendulum:findings ${JSON.stringify(FINDINGS)} -->`,
+  // The steps line (#1224): its two waits on CI, each from its line to its end.
+  '<!-- pendulum:steps {"commands":[],"waits":[[1794976870000,1794977240000],[1794978330000,1794978420000]],"fixes":[]} -->',
 ].join("\n");
 const OLD_435 = `${OLD_LOG}\n${OLD_TAIL}`;
 const KEY = "<!-- pendulum:433:progress:review:1794976879130 -->";
