@@ -54,7 +54,7 @@ export function thirdPartyReviewers(names = [], own = []) {
 export { CODE_SCANNING };
 
 /**
- * The reviewers outside Pendulum whose line comments the answer pass handles and whose answered threads Pendulum resolves:
+ * The reviewers outside Pendulum whose line comments the answer pass handles and whose threads the finding check settles:
  * the named ones (`names`, thirdPartyReviewers) and code scanning.
  */
 export const answeredReviewers = (names = []) => [...new Set([...thirdPartyReviewers(names).logins, CODE_SCANNING])];
