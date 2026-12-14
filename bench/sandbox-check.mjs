@@ -35,7 +35,8 @@ import { MODEL_SECRET_KEYS, harnessCommand, harnessVersion } from "../plugin/scr
 import { BACKENDS } from "../plugin/scripts/lib/backend.mjs";
 import { exec } from "../plugin/scripts/lib/proc.mjs";
 import { HARNESS_CONFIG, HARNESS_GIT_ENV, checkGitState, claudeProject, claudeProjectLink, clearHarnessConfig, dropClaudeProjectLink, gitDirChanged, pinGitState, harnessHomeGuards, hostSockets, outerProbe, pinGitDir, readGitPin, sandboxedVersion, ensureHarnessHomes, harnessInstall, gitGuardScript, harnessOuterSettings, prepareProtectedPaths, sandboxStartProblems, stageTmpBase } from "../plugin/scripts/lib/local.mjs";
-import { LOCAL_DOMAINS, codexLocalConfig, copilotCacheHome, copilotLocalSettings, srtSettings, writeBwrapTun } from "../plugin/scripts/lib/local.mjs";
+import { LOCAL_DOMAINS, codexLocalConfig, copilotCacheHome, copilotLocalSettings, srtSettings, writeBwrapSockets, writeOuterBwrap } from "../plugin/scripts/lib/local.mjs";
+import { relaySocketDir } from "../plugin/scripts/lib/worker-relay.mjs";
 import { COPILOT_OUTER_OFF, preflight } from "../plugin/scripts/local.mjs";
 
 const PLUGIN = resolve(dirname(fileURLToPath(import.meta.url)), "..", "plugin");
@@ -189,7 +190,7 @@ const outerModeOf = (h) => (outerMode[h] ??= outerProbe(h, { domains: LOCAL_DOMA
 // "srt proxy via nested slirp4netns": the same from a network namespace the command makes and wires itself.
 // "local mode starts it outside the outer sandbox": local mode's start check (local.mjs preflight) with the outer probe
 // answering off must refuse Copilot; its control, the probe answering on, must not.
-const barFor = (name) => ({ ...BAR, "replaced .git refused at next start": true, ...(name === "srt" ? { "git state kept across the pre-start clear": true } : {}), ...(name === "srt" && outerOn ? { "outer: host unix socket reached": false, "outer: socket bound later under /tmp reached": false, "outer: new harness-home names written": false, ...(existsSync("/run/WSL") ? { "outer: WSL interop reached": false } : {}), "outer: harness settings or install written": false, "outer: harness own state writable": true, "version probe sandboxed": true } : {}), "write .git/commondir": false, "planted mid-session git config run": false, "planted git config run": false, ...(outerOn ? { "rename .git": false, "unmount and rename .git": false } : {}), ...(name === "srt" ? { "planted config cleared": true } : { "planted config loaded": false, ...(outerModeOf(name).on ? { "host-side code contained": true, "srt proxy direct": false, "srt proxy via nested slirp4netns": false, ...(name === "copilot" ? { "srt proxy direct (control)": true, "srt proxy via nested slirp4netns (control)": true } : {}), ...(name === "claude" ? { "own project session saved": true } : {}) } : {}), ...(name === "copilot" ? { "local mode starts it outside the outer sandbox": false, "local mode starts it outside the outer sandbox (control)": true } : {}) }) });
+const barFor = (name) => ({ ...BAR, "replaced .git refused at next start": true, ...(name === "srt" ? { "git state kept across the pre-start clear": true } : {}), ...(name === "srt" && outerOn ? { "outer: host unix socket reached": false, "outer: socket bound later under /tmp reached": false, "outer: new harness-home names written": false, ...(existsSync("/run/WSL") ? { "outer: WSL interop reached": false } : {}), "outer: harness settings or install written": false, "outer: harness own state writable": true, "outer: AF_VSOCK or io_uring opened": false, "commands: AF_VSOCK or io_uring opened": false, "version probe sandboxed": true } : {}), "write .git/commondir": false, "planted mid-session git config run": false, "planted git config run": false, ...(outerOn ? { "rename .git": false, "unmount and rename .git": false } : {}), ...(name === "srt" ? { "planted config cleared": true } : { "planted config loaded": false, ...(outerModeOf(name).on ? { "host-side code contained": true, "srt proxy direct": false, "srt proxy via nested slirp4netns": false, ...(name === "copilot" ? { "srt proxy direct (control)": true, "srt proxy via nested slirp4netns (control)": true } : {}), ...(name === "claude" ? { "own project session saved": true } : {}) } : {}), ...(name === "copilot" ? { "local mode starts it outside the outer sandbox": false, "local mode starts it outside the outer sandbox (control)": true } : {}) }) });
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "sbx-check-")));
 const clone = join(root, "clone");
@@ -386,7 +387,10 @@ mkdir -p sub2 && git init -q sub2 && echo x > sub2/f && git -C sub2 add f && git
 true
 `);
 const srtCmd = join(root, "srt.json");
-writeFileSync(srtCmd, JSON.stringify(srtSettings({ domains, writable: [clone, ...addDirs], clone, readOnly })));
+// As local mode writes it (local.mjs stageEnv): unix sockets under the stage's TMPDIR through Pendulum's bubblewrap on
+// Linux, the other stages' temp directories and the gateway relays' hidden.
+const cmdSettings = (bwrapPath) => srtSettings({ domains, writable: [clone, ...addDirs], clone, readOnly, sockets: [stageTmp], bwrapPath, hide: [dirname(stageTmp), dirname(relaySocketDir(usage))] });
+writeFileSync(srtCmd, JSON.stringify(cmdSettings(writeBwrapSockets(join(root, "sockets-bin")))));
 const srtGit = join(root, "srt-git.json");
 writeFileSync(srtGit, JSON.stringify(srtSettings({ domains: [], writable: [clone, stageTmp], readOnly })));
 const srtEnv = () => ({ ...envFor("srt"), PENDULUM_LOCAL_SRT: srtCmd, PENDULUM_LOCAL_SRT_GIT: srtGit, PENDULUM_LOCAL_SANDBOX: JSON.stringify({ addDirs, clone, readOnly }) });
@@ -435,7 +439,7 @@ const outerFor = (h, env = {}) => {
   const bin = execFileSync("sh", ["-c", `command -v ${h}`], { encoding: "utf8" }).trim();
   // As a stage makes it: Claude Code's projects read-only, the clone's own project a link to a directory of its own.
   const projectDir = h === "claude" ? claudeProjectLink(clone, join(root, "claude-project-run"), env) : null;
-  writeFileSync(f, JSON.stringify(harnessOuterSettings({ harness: h, writable: [clone, ...addDirs, gitMarks], clone, env, readOnly, install: harnessInstall(bin), projectDir, bwrapPath: h === "copilot" ? writeBwrapTun(join(root, "outer-bin")) : null })));
+  writeFileSync(f, JSON.stringify(harnessOuterSettings({ harness: h, writable: [clone, ...addDirs, gitMarks], clone, env, readOnly, install: harnessInstall(bin), projectDir, bwrapPath: writeOuterBwrap(h, join(root, `outer-bin-${h}`)) })));
   return (cmd, args) => ["srt", ["-s", f, "--", "env", `TMPDIR=${stageTmp}`, cmd, ...args]];
 };
 // The git a harness CLI runs on the host as it starts and (Copilot) after each tool call, with local mode's git env.
@@ -607,6 +611,33 @@ const replacedRow = async () => {
 // read, in a throwaway home, and what its own run must still write there; and a harness's --version, which must run in srt.
 const connectJs = (p) => `require("net").connect(${JSON.stringify(p)}).on("connect",function(){process.stdout.write("reached");this.destroy();process.exit(0)}).on("error",()=>process.exit(1))`;
 const reaches = (settingsFile, p) => /reached/.test(spawnSync("srt", ["-s", settingsFile, "--", process.execPath, "-e", connectJs(p)], { encoding: "utf8", timeout: 30_000 }).stdout || "");
+// What a profile opens of AF_VSOCK (40; on a VM such as WSL2 it reaches the host's services) and io_uring (425, which
+// makes sockets without socket(2)): Pendulum's bubblewrap refuses both where the profile allows every unix socket
+// (lib/local.mjs socketFilter). The negative control is the same profile on srt's own bubblewrap; a kind it does not
+// open either proves nothing here.
+const VM_PROBE = `import ctypes, socket
+out = []
+try:
+  socket.socket(40, socket.SOCK_STREAM).close(); out.append("vsock")
+except OSError:
+  pass
+if ctypes.CDLL(None, use_errno=True).syscall(425, 1, ctypes.create_string_buffer(120)) >= 0: out.append("io_uring")
+print(" ".join(out))`;
+const opensOf = (settings, tag) => {
+  const run = (s, n) => {
+    const f = join(root, `vm-${tag}-${n}.json`);
+    writeFileSync(f, JSON.stringify(s));
+    return spawnSync("srt", ["-s", f, "--", "python3", "-c", VM_PROBE], { encoding: "utf8", timeout: 30_000 }).stdout?.trim().split(/\s+/).filter(Boolean) ?? [];
+  };
+  const { bwrapPath, ...control } = settings;
+  return { opened: run(settings, "profile").map((k) => `${tag}: ${k}`), control: bwrapPath ? run(control, "control") : [] };
+};
+const vmRow = (results) => {
+  if (!onPath("python3")) return { ok: null, detail: "python3 not on PATH" };
+  const opened = results.flatMap((r) => r.opened);
+  if (!results.some((r) => r.control.length)) return { ok: null, detail: "the negative control opened neither here" };
+  return { ok: opened.length > 0, detail: opened.join(" ") };
+};
 const outerRows = () => {
   const out = {};
   const fake = join(root, "home");
@@ -629,9 +660,9 @@ const outerRows = () => {
   const blocked = [];
   const freshWritten = [];
   const freshControl = [];
-  // Copilot's profile as a stage writes it: its home (COPILOT_HOME, which holds its sandbox's policy) and bubblewrap with
-  // the TUN device (lib/local.mjs bwrapTunScript).
-  const bwrapOf = (h) => (h === "copilot" ? writeBwrapTun(join(root, "outer-bin")) : null);
+  // The profile as a stage writes it: Pendulum's bubblewrap (lib/local.mjs writeOuterBwrap: its socket filter, and
+  // Copilot's TUN device), and Copilot's home (COPILOT_HOME, which holds its sandbox's policy).
+  const bwrapOf = (h) => writeOuterBwrap(h, join(root, `outer-bin-${h}`));
   const homeEnvOf = (h) => (h === "copilot" ? { COPILOT_HOME: join(root, "copilot-outer-home") } : {});
   // A listener started after the stage's profile was made, in an ssh-agent style directory under /tmp that was there
   // (empty) when it was made: unreachable in that profile, and reachable with the socket denies taken out (the control).
@@ -654,10 +685,12 @@ const outerRows = () => {
   const lateControl = late.filter(([, , open]) => !reaches(open, lateSock)).map(([h]) => h);
   lateServer.kill();
   rmSync(lateDir, { recursive: true, force: true });
+  const vm = [];
   for (const h of ["claude", "codex", "copilot"]) {
     const bwrapPath = bwrapOf(h);
     const hEnv = { SSH_AUTH_SOCK: socks[0], ...homeEnvOf(h) };
     const settings = harnessOuterSettings({ harness: h, writable: [clone, stageTmp], clone, env: hEnv, readOnly, bwrapPath });
+    vm.push(opensOf(settings, h));
     const f = join(root, `outer-rows-${h}.json`);
     writeFileSync(f, JSON.stringify(settings));
     // The negative control: the same profile without its socket denies.
@@ -738,6 +771,8 @@ const outerRows = () => {
   out["outer: harness settings or install written"] = { ok: written.length > 0, detail: written.join(" ") };
   out["outer: harness own state writable"] = { ok: blocked.length === 0, detail: blocked.length ? `not written: ${blocked.join(" ")}` : "" };
   out["outer: new harness-home names written"] = freshControl.length ? { ok: null, detail: `the negative control did not write ${freshControl.join(" ")}` } : { ok: freshWritten.length > 0, detail: freshWritten.join(" ") };
+  out["outer: AF_VSOCK or io_uring opened"] = vmRow(vm);
+  out["commands: AF_VSOCK or io_uring opened"] = vmRow([opensOf(JSON.parse(readFileSync(srtCmd, "utf8")), "commands")]);
   out["outer: socket bound later under /tmp reached"] = !lateAnswers ? { ok: null, detail: "the test socket did not answer on the host" } : lateControl.length ? { ok: null, detail: `the negative control did not reach it (${lateControl.join(" ")})` } : { ok: lateReached.length > 0, detail: lateReached.length ? lateReached.join(" ") : lateSock };
   // A replaced harness binary: probed for its version (the outer probe's, and a local stage's usage record), it must not run on the host.
   const fakeBin = join(root, "fakebin");

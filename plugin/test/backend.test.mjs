@@ -289,7 +289,6 @@ test("Linux: Claude Code, and Codex and Copilot where their sandboxes start in i
   assert.ok(hosts.has("api.openai.com") && !hosts.has("api.anthropic.com"));
   assert.ok(s.filesystem.allowWrite.includes("/h/.codex") && !s.filesystem.denyRead.some((p) => p.startsWith("/h/.codex")));
   assert.ok(s.filesystem.denyRead.includes("/h/.ssh") && s.filesystem.denyRead.includes("/h/.config/pendulum") && s.filesystem.denyRead.includes("/h/.claude/.credentials.json"));
-  assert.equal(s.bwrapPath, undefined, "only Copilot's outer sandbox runs bwrap through Pendulum's wrapper");
   const c = harnessOuterSettings({ harness: "copilot", domains: ["registry.npmjs.org"], writable: ["/c"], clone: "/c", home: "/h", env: { COPILOT_HOME: "/u/copilot" }, bwrapPath: "/u/outer/bwrap" });
   assert.equal(c.bwrapPath, "/u/outer/bwrap");
   const copilotHosts = new Set(c.network.allowedDomains);

@@ -1862,26 +1862,52 @@ export function socketFilter(arch = process.arch) {
   );
 }
 
-/** bubblewrap with `filter` (socketFilter's file) on its fd 8; srt passes its long argument lists on fd 9. */
-export const bwrapSocketsScript = (realBwrap, filter) => `#!/bin/sh
-# Pendulum: bubblewrap for a command sandbox that allows unix sockets, with the seccomp program beside it (local.mjs).
-exec ${JSON.stringify(realBwrap)} --seccomp 8 "$@" 8<${JSON.stringify(filter)}
+/**
+ * bubblewrap with `filter` (socketFilter's file; null on an architecture without one) on its fd 8; srt passes its long
+ * argument lists on fd 9. `tun`: the host's TUN device added after srt's fresh /dev (Copilot's outer sandbox,
+ * bwrapTunLoop): only among bubblewrap's own options (before the first --), only once, and only where the host has the
+ * device: without it bubblewrap would refuse to start, and outerProbe says "no /dev/net/tun" instead.
+ */
+export const bwrapSocketsScript = (realBwrap, filter, tun = null) => `#!/bin/sh
+# Pendulum: bubblewrap for a sandbox that allows unix sockets, with the seccomp program beside it (local.mjs).
+${tun ? bwrapTunLoop(tun) : ""}exec ${JSON.stringify(realBwrap)} ${filter ? `--seccomp 8 "$@" 8<${JSON.stringify(filter)}` : `"$@"`}
+`;
+
+const bwrapTunLoop = (tun) => `first=1; prev=""; added=""; [ -c ${JSON.stringify(tun)} ] || added=1
+for a do
+  if [ "$first" = 1 ]; then set --; first=0; fi
+  set -- "$@" "$a"
+  [ "$a" = "--" ] && added=1
+  if [ -z "$added" ] && [ "$prev" = "--dev" ] && [ "$a" = "/dev" ]; then set -- "$@" --dev-bind ${JSON.stringify(tun)} /dev/net/tun; added=1; fi
+  prev=$a
+done
 `;
 
 /**
- * The wrapper and its program written in `dir` (made owner-only), for srtSettings `bwrapPath`; null without bubblewrap
- * or a program for this architecture. `dir` must be one no sandbox may write, since srt runs the wrapper on the host.
+ * The wrapper and its program written in `dir` (made owner-only), for srtSettings and harnessOuterSettings `bwrapPath`;
+ * null without bubblewrap, or without a program for this architecture and a `tun` (bwrapSocketsScript). `dir` must be
+ * one no sandbox may write, since srt runs the wrapper on the host.
  */
-export function writeBwrapSockets(dir, bwrap = whichPath("bwrap", process.env), arch = process.arch) {
+export function writeBwrapSockets(dir, bwrap = whichPath("bwrap", process.env), arch = process.arch, tun = null) {
   const filter = socketFilter(arch);
-  if (!filter || !bwrap) return null;
+  if (!bwrap || (!filter && !tun)) return null;
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const f = join(dir, "sockets.bpf");
-  writeFileSync(f, filter, { mode: 0o644 });
+  const f = filter ? join(dir, "sockets.bpf") : null;
+  if (f) writeFileSync(f, filter, { mode: 0o644 });
   const p = join(dir, "bwrap");
-  writeFileSync(p, bwrapSocketsScript(realpathSync(bwrap), f), { mode: 0o755 });
+  writeFileSync(p, bwrapSocketsScript(realpathSync(bwrap), f, tun), { mode: 0o755 });
   return p;
 }
+
+/**
+ * Local mode's outer sandbox's bubblewrap (harnessOuterSettings `bwrapPath`), written in `dir` (writeBwrapSockets). The
+ * harness's own sandbox needs unix sockets, so srt's filter is off there (allowAllUnixSockets); this one refuses AF_VSOCK
+ * and io_uring in its stead. Copilot's also adds the TUN device its sandbox's network needs: srt gives its sandbox a
+ * fresh /dev without /dev/net/tun, where slirp4netns, which wires each Copilot command's private network namespace, could
+ * not start. A process can make a TUN interface only in a network namespace it owns, so the device opens no route out of
+ * the outer sandbox: everything still leaves through srt's proxy.
+ */
+export const writeOuterBwrap = (harness, dir, bwrap = whichPath("bwrap", process.env)) => writeBwrapSockets(dir, bwrap, process.arch, harness === "copilot" ? "/dev/net/tun" : null);
 
 /**
  * The `git` a local harness finds first on its PATH (lib/harness.mjs), on the host and in its sandbox: the real one,
@@ -1931,47 +1957,13 @@ export function harnessHomes(harness, env = {}, home = homedir()) {
  * The harnesses that run in it. Claude Code always. Codex where its own sandbox starts inside it, which outerProbe checks
  * once per host and Codex, bubblewrap and srt version: it does on WSL2 (bubblewrap 0.11.1), not on Ubuntu 24.04 and 26.04
  * runners (bubblewrap 0.9.0: "error building bubblewrap command: Read-only file system", Codex 0.167.0). Copilot where
- * its sandbox's network starts inside it (outerProbe, below; bwrapTunScript says why it needs a hand). A harness outside
+ * its sandbox's network starts inside it (outerProbe, below; writeOuterBwrap says why it needs a hand). A harness outside
  * it relies on gitGuardScript and the file-level guards. On Linux no harness's sandbox lets a command rename .git: Codex's
  * refuses, and Copilot's binds the clone's .git as a path of its own (copilotLocalSettings), a mount point no command can
  * move. On macOS (Seatbelt, no bind mounts) Copilot's still allows it; the git guard and the .git pin hold there.
  */
 export const OUTER_HARNESSES = ["claude", "codex", "copilot"];
 export const OUTER_PROBED = ["codex", "copilot"];
-
-/**
- * Copilot's sandbox on Linux (MXC's bubblewrap backend) gives every command a private network namespace wired by
- * slirp4netns, which opens /dev/net/tun; its commands then reach the network only through Copilot's own proxy, which
- * applies the host allow-list and connects on through the proxy of the sandbox Copilot runs in (srt's, by the env srt
- * sets). srt gives its sandbox a fresh /dev without /dev/net/tun, so slirp4netns failed to start and Copilot's commands
- * had no network. Copilot's outer sandbox therefore runs bwrap through this wrapper (srt's `bwrapPath`), which adds the
- * host's /dev/net/tun after srt's /dev and changes nothing else. A process can make a TUN interface only in a network
- * namespace it owns, so the device opens no route out of the outer sandbox: everything still leaves through srt's proxy.
- * srt runs the wrapper on the host, so it lives where no sandbox can write (the stage's usage directory).
- */
-export const bwrapTunScript = (realBwrap, tun = "/dev/net/tun") => `#!/bin/sh
-# Pendulum: bubblewrap for Copilot's outer sandbox, with the host's /dev/net/tun after srt's fresh /dev (local.mjs).
-# Only among bubblewrap's own options (before the first --), only once, and only where the host has the device: without
-# it bubblewrap would refuse to start, and outerProbe says "no /dev/net/tun" instead.
-first=1; prev=""; added=""; [ -c ${JSON.stringify(tun)} ] || added=1
-for a do
-  if [ "$first" = 1 ]; then set --; first=0; fi
-  set -- "$@" "$a"
-  [ "$a" = "--" ] && added=1
-  if [ -z "$added" ] && [ "$prev" = "--dev" ] && [ "$a" = "/dev" ]; then set -- "$@" --dev-bind ${JSON.stringify(tun)} /dev/net/tun; added=1; fi
-  prev=$a
-done
-exec ${JSON.stringify(realBwrap)} "$@"
-`;
-
-/** The wrapper written in `dir` (made owner-only): its path, for harnessOuterSettings `bwrapPath`. */
-export function writeBwrapTun(dir, bwrap = whichPath("bwrap", process.env), tun = "/dev/net/tun") {
-  if (!bwrap) throw new Error("bwrap is not on PATH");
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const p = join(dir, "bwrap");
-  writeFileSync(p, bwrapTunScript(realpathSync(bwrap), tun), { mode: 0o755 });
-  return p;
-}
 
 /**
  * What Copilot's sandbox needs inside the outer one, checked as it would use it: the TUN device, its tools, and
@@ -1995,7 +1987,7 @@ kill "$sl" "$ns" 2>/dev/null
 [ -n "$ok" ] || { echo "slirp4netns did not configure its interface: $(tail -1 "$TMPDIR/slirp.err" 2>/dev/null)" >&2; exit 4; }
 echo ok
 `;
-const OUTER_PROFILE = "profile-5";
+const OUTER_PROFILE = "profile-6";
 
 const versionOf = (cmd) => {
   const r = spawnSync(cmd, ["--version"], { encoding: "utf8", timeout: 30_000 });
@@ -2092,7 +2084,7 @@ export function runOuterProbe(harness, { domains = LOCAL_DOMAINS, env = process.
     spawnSync("git", ["init", "-q", work], { stdio: "ignore", timeout: 30_000 });
     prepareProtectedPaths(work);
     // Copilot's own sandbox cannot be started without a model call; what it needs inside the outer one is checked instead.
-    const bwrapPath = harness === "copilot" ? writeBwrapTun(join(dir, "bin")) : null;
+    const bwrapPath = writeOuterBwrap(harness, join(dir, "bin"));
     writeFileSync(settings, JSON.stringify(harnessOuterSettings({ harness, domains, writable: [work, tmp], clone: work, env, home, install: harnessInstall(whichPath(harness, env) || harness, home), bwrapPath })));
     const inner = harness === "copilot" ? ["sh", "-c", COPILOT_OUTER_PROBE] : ["codex", "sandbox", ...codexLocalConfig({ domains, clone: work, addDirs: [tmp], home, env }), "--", "sh", "-c", `echo ok > ${JSON.stringify(join(work, "probe"))}`];
     const r = spawnSync("srt", ["-s", settings, "--", "env", `TMPDIR=${tmp}`, ...inner], { cwd: work, env: { ...env, TMPDIR: tmp }, encoding: "utf8", timeout: 120_000 });
@@ -2468,7 +2460,7 @@ export function hostSockets(env = {}, uid = process.getuid?.() ?? 0, { roots = S
 
 /**
  * `projectDir`: the directory claudeProjectLink links the clone's Claude Code project to, writable here (Claude Code only).
- * `bwrapPath`: the bubblewrap srt runs (Copilot: writeBwrapTun's wrapper).
+ * `bwrapPath`: the bubblewrap srt runs (writeOuterBwrap): with no filter of srt's (allowAllUnixSockets), its own.
  * `ripgrep`: nestedGitScanScript's path (writeNestedGitScan).
  * `credentials`: the list serve made for the stage (credentialPaths), less the stage's own login, which its harness reads;
  * without it, made here from `env`.
@@ -2496,7 +2488,7 @@ export function harnessOuterSettings({ harness, domains = LOCAL_DOMAINS, writabl
       denyWrite: [...(clone ? [...gitGuards(clone), ...harnessConfigPaths(clone)] : []), ...readOnly, ...SHARED_TMP, ...guards, ...install, ...pendulumCodeDirs(home), holdsDir(home)],
     },
     allowNestedUserNamespaces: true,
-    // Copilot: bubblewrap with /dev/net/tun for its sandbox's network (bwrapTunScript); srt runs it on the host.
+    // Pendulum's bubblewrap (writeOuterBwrap): its socket filter, and Copilot's TUN device; srt runs it on the host.
     ...(bwrapPath ? { bwrapPath } : {}),
     // The scan that leaves a nested checkout's .git writable (nestedGitScanScript).
     ...(ripgrep ? { ripgrep: { command: ripgrep } } : {}),
