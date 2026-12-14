@@ -1113,8 +1113,16 @@ export function usageLimitReason(r, { waited = false } = {}) {
   return `${why}; not run again on another model, since every model of the subscription draws on the same limit. Resume through Draft ${reset ? "after the reset" : "once the limit has reset"}.`;
 }
 
-/** A Question from the worker's exit record: its first question, else the generic line. */
-const openQuestion = (record) => ({ exit: "question", reason: record?.questions?.length ? `question: ${clip(record.questions[0])}` : "an assumption would change a public contract or a recorded decision" });
+/**
+ * A Question from the worker's exit record: `reason`, its first question cut short (clip) for the one-line places (the
+ * exit line, the cards), and `question`, every question it asks whole, which the Question comment holds (session.mjs
+ * questionComments); else the generic line.
+ */
+export const openQuestion = (record) => {
+  const qs = record?.questions ?? [];
+  if (!qs.length) return { exit: "question", reason: "an assumption would change a public contract or a recorded decision" };
+  return { exit: "question", reason: `question: ${clip(qs[0])}`, question: qs.length === 1 ? qs[0] : qs.map((q, i) => `${i + 1}. ${q}`).join("\n\n") };
+};
 
 /**
  * A worker's own Block: its reason, shortened, then the error each held unproven entry's command failed with (#1180, the
@@ -4513,7 +4521,7 @@ export function checksResume(record, { headSha, checksDone, now = Date.now(), gr
 /**
  * Where a Question is answered (#344): `issue` when it was asked on the issue (`askOnIssue`: the plan-time Question) or
  * has no PR, where a maintainer's comment answers it; else `pr`, where the answer is a comment and then the PR marked
- * ready. applyExit chooses the notice's text by it (session.mjs questionNotice) and writes it into the notice's marker
+ * ready. applyExit chooses the notice's text by it (session.mjs questionComments) and writes it into the notice's marker
  * (questionMarker), and the dispatcher resumes on a comment only a Question of form `issue` (questionFormOf), so the
  * notice and the resume never disagree.
  */

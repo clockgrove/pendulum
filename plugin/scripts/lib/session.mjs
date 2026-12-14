@@ -3482,23 +3482,57 @@ export async function noticePost({ notice, token, what, post }) {
 }
 
 /**
- * The Question comment on the issue (applyExit). A question the PR body holds is answered on the issue or the PR, then
+ * The Question comment on the issue (applyExit), as the comments that carry it: `[{mark, body}]`, each within GitHub's
+ * limit with its marker line (GITHUB_COMMENT_MAX). A question the PR body holds is answered on the issue or the PR, then
  * the PR marked ready: the review job applies the answer. One asked on the issue (`askOnIssue`: the plan-time Question,
  * one-repo.mjs) is answered on the issue only, where a maintainer's comment or the re-applied label reruns the worker;
  * marking the PR ready would start the review, which merges the part done so far without the work the run stopped before.
+ * The comment holds the Question whole (#1225): `question` (logic.mjs openQuestion's, when `reason` is its short form),
+ * else `reason`, sanitised (handoff.mjs sanitize) and never cut. Past one comment's room, it goes on in the comments
+ * after the first, under their own marker (`question-part`), each part in a code block so every character reads as
+ * written; the first says how many.
  */
-export function questionNotice({ at = "", stage = "work", reason, pr = null, askOnIssue = false }) {
-  const why = String(reason || "").replace(/^question:\s*/i, "");
+export function questionComments({ issue, runId, at = "", stage = "work", reason, question = "", pr = null, askOnIssue = false }) {
+  const form = questionForm({ pr, askOnIssue });
+  const strip = (t) => String(t || "").replace(/^question:\s*/i, "");
+  const whole = strip(sanitize(question || reason, { max: Infinity }));
   const how = questionAnswer({ pr, askOnIssue });
-  // Its record last: the stage and the question, which `pendulum status` reads (status.mjs questionOf).
-  const record = `\n${recordLine("question", { stage, text: why })}`;
-  if (questionForm({ pr, askOnIssue }) === "pr") return `${at}Question (${stage}): ${why} — ${how}${record}`;
-  if (askOnIssue) return `${at}Question (${stage}): ${why.replace(/[.\s]+$/, "")}.${how ? ` ${how}` : ""}${record}`;
-  return `${at}Question (${stage}): ${why} ${how}${record}`;
+  // Its record last: the stage and the short form, which `pendulum status` reads (status.mjs questionOf) beside the comment's link.
+  const record = `\n${recordLine("question", { stage, text: strip(reason) })}`;
+  const tail = `${how ? `\n\n${how}` : ""}${record}`;
+  const first = questionMarker(issue, { stage, runId, form });
+  const fits = (mark, body) => mark.length + 1 + body.length <= GITHUB_COMMENT_MAX;
+  const one = `${at}Question (${stage}): ${whole}${tail}`;
+  if (fits(first, one)) return [{ mark: first, body: one }];
+  // A fence longer than any run of backticks in the question, so no part closes its code block early.
+  let run = 0;
+  let longest = 0;
+  for (const c of whole) longest = Math.max(longest, (run = c === "`" ? run + 1 : 0));
+  const fence = "`".repeat(Math.max(3, longest + 1));
+  const block = (part) => `\n\n${fence}\n${part}\n${fence}`;
+  const partMark = (i) => marker(issue, "question-part", `${stage}:${runId}:${i}`);
+  const head = (i, n) => (i === 1 ? `${at}Question (${stage}), whole across ${n} comments, part 1 of ${n}:` : `Question (${stage}), part ${i} of ${n}:`);
+  // The room each part has: the comment's limit less its frame at the largest count, grown until the count holds.
+  for (let n = 2; ; n += 1) {
+    const frame = Math.max(first.length + 1 + head(1, n).length + block("").length + tail.length, partMark(n).length + 1 + head(n, n).length + block("").length);
+    const room = GITHUB_COMMENT_MAX - frame;
+    const parts = [];
+    for (let at0 = 0; at0 < whole.length; ) {
+      let end = Math.min(whole.length, at0 + room);
+      // Never between the two halves of a surrogate pair.
+      const unit = whole.charCodeAt(end - 1);
+      if (end < whole.length && unit >= 0xd800 && unit <= 0xdbff) end -= 1;
+      parts.push(whole.slice(at0, end));
+      at0 = end;
+    }
+    if (parts.length > n) continue;
+    const total = parts.length;
+    return parts.map((part, k) => (k === 0 ? { mark: first, body: `${head(1, total)}${block(part)}${tail}` } : { mark: partMark(k + 1), body: `${head(k + 1, total)}${block(part)}` }));
+  }
 }
 
 /**
- * How a Question is answered, as its notice says it (questionNotice) and the progress comment's card repeats it: the
+ * How a Question is answered, as its notice says it (questionComments) and the progress comment's card repeats it: the
  * form (logic.mjs questionForm) decides the instruction, as it decides what resumes the Objective. "" for a question
  * asked on the issue with no PR (its notice says where already).
  */
@@ -3610,11 +3644,13 @@ export async function stateCard(repo, issue, { exit, reason, form = null, next =
   await endCard(repo, issue, { token }, { exit, reason, form, next, appId: input("app_id") || process.env.PENDULUM_LOCAL_APP_ID || process.env.PENDULUM_NOTICE_APP_ID || null, log, timeoutMs: STATE_CARD_MS }).catch((e) => log(`#${issue}: the ${exit} card was not written (${String(e?.message || e).slice(0, 120)})`));
 }
 
-export async function applyExit(repo, { issue, pr, exit, reason, detail = "", notify, stage = "work", key = null, askOnIssue = false, fix = null, cause = "pendulum", next = null, card = true, delivers = null, followed = null, maxParts }, { token, notice = null, holder = undefined }) {
+export async function applyExit(repo, { issue, pr, exit, reason, question = "", detail = "", notify, stage = "work", key = null, askOnIssue = false, fix = null, cause = "pendulum", next = null, card = true, delivers = null, followed = null, maxParts }, { token, notice = null, holder = undefined }) {
   // The split's cap the drawn state reads (reconcile.mjs partCap): checked first, so no exit is half written without it.
   partCap(maxParts);
   // The reason and the output can carry the harness's words (its exit record, a command's output): published as
-  // Pendulum, they are sanitised like every other harness text (handoff.mjs sanitize).
+  // Pendulum, they are sanitised like every other harness text (handoff.mjs sanitize). A Question's comment holds it
+  // whole (questionComments, which sanitises it uncut): `question`, else the reason as given.
+  question = question || reason || "";
   reason = sanitize(reason || "", { max: 2000 });
   detail = sanitize(detail || "", { max: 4000 });
   const at = notify ? `@${notify} ` : "";
@@ -3658,8 +3694,14 @@ export async function applyExit(repo, { issue, pr, exit, reason, detail = "", no
     // does not hold), and when GitHub refuses a review request to the PR's own author, who is the operator in local
     // mode: then the App's comment says it.
     if (form === "issue" || (notice && notify && pr.user?.login?.toLowerCase() === notify.toLowerCase())) {
-      const body = questionNotice({ at, stage, reason, pr, askOnIssue });
-      await postNotice("Question notice", (o) => upsertComment(repo, issue, questionMarker(issue, { stage, runId, form }), body, o)).catch((e) => log(`Question notice: ${e.message.slice(0, 120)}`));
+      // In order: a question past one comment goes on in the comments after the first.
+      for (const { mark, body } of questionComments({ issue, runId, at, stage, reason, question, pr, askOnIssue })) {
+        const posted = await postNotice("Question notice", (o) => upsertComment(repo, issue, mark, body, o)).then(
+          () => true,
+          (e) => log(`Question notice: ${e.message.slice(0, 120)}`),
+        );
+        if (!posted) break;
+      }
     }
     if (card) await stateCard(repo, issue, { exit, reason, form, cause: null }, { token });
     return { exit, reason };
@@ -5577,6 +5619,7 @@ export function* findingsExitSteps(decision, { issue, prNumber, open = [], unjud
     // decides each one (fix it, or decline it) and marks the PR ready; the review's answer pass applies that answer.
     Object.assign(decision, { exit: "question", reason: `question: ${judged.length} reviewer finding(s) still unsettled on PR #${prNumber} after ${round.rounds} answer round(s): ${where(judged)}. Decide each in a comment on the PR or the issue: fix it, or decline it with a reason` });
     delete decision.cause;
+    delete decision.question;
     return decision;
   }
   Object.assign(decision, { exit: "delivered", rerun: !sendBack, reason: `${judged.length} reviewer finding(s) still open after the answer pass (${where(judged)})${pending.length ? `, and ${pending.length} answer(s) still to be judged` : ""}; ${sendBack ? "the review after the rebase answers them" : "the review runs again to answer them"} (round ${round.round} of ${round.bound})` });

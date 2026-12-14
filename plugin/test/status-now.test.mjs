@@ -6,8 +6,11 @@ import { test } from "node:test";
 import { blockedReasonOf, nowOf, nowText, progressNowOf, questionOf, sendBackOf } from "../scripts/lib/status.mjs";
 import { progressBody, progressCard } from "../scripts/lib/progress-card.mjs";
 import { orderNote, overlapMarker, overlapOf } from "../scripts/lib/overlap.mjs";
-import { blockMarker, questionMarker, rebaseCostMarker } from "../scripts/lib/logic.mjs";
-import { questionNotice, rebaseNotice } from "../scripts/lib/session.mjs";
+import { blockMarker, rebaseCostMarker } from "../scripts/lib/logic.mjs";
+import { questionComments, rebaseNotice } from "../scripts/lib/session.mjs";
+
+/** Issue 7's Question comment as applyExit posts it: its marker line, then its body. */
+const questionComment = (o) => questionComments({ issue: 7, ...o }).map((c) => `${c.mark}\n${c.body}`)[0];
 
 const ME = { login: "pendulum-dev", type: "User" };
 const own = (c) => c.user === ME;
@@ -68,14 +71,14 @@ test("queued: an open dependency holds it, else max_concurrent when the reposito
 });
 
 test("question: the newest notice of Pendulum's own, its words after the operator's mention, and where it is answered", () => {
-  const body = `${questionMarker(7, { stage: "work", runId: "r9", form: "pr" })}\n${questionNotice({ at: "@operator ", stage: "work", reason: "which locale is the default?", pr: { number: 8 } })}`;
+  const body = questionComment({ runId: "r9", at: "@operator ", stage: "work", reason: "which locale is the default?", pr: { number: 8 } });
   const comments = [{ user: ME, html_url: "q1", created_at: "2026-12-10T07:00:00Z", body }];
   const q = nowOf({ state: "Question", question: questionOf(comments, 7, own, "2026-12-10T06:59:00Z") });
   assert.deepEqual([q.kind, q.stage, q.text.startsWith("which locale is the default?"), q.form, q.url], ["question", "work", true, "pr", "q1"]);
 });
 
 test("question: an earlier Question's notice, from before the label went on again, never stands in for the current one", () => {
-  const body = `${questionMarker(7, { stage: "work", runId: "r1", form: "issue" })}\n${questionNotice({ stage: "work", reason: "which port?" })}`;
+  const body = questionComment({ runId: "r1", stage: "work", reason: "which port?" });
   assert.equal(questionOf([{ user: ME, html_url: "q0", created_at: "2026-12-10T05:00:00Z", body }], 7, own, "2026-12-10T06:00:00Z"), null);
 });
 
@@ -107,8 +110,8 @@ test("#962: a running stage's step and its start are its Now row's record, with 
 });
 
 test("#962: a Question notice's stage and question are its record's, whatever its line says", () => {
-  const notice = questionNotice({ stage: "review", reason: "which port?" }).replace("Question (review):", "Asked in review:");
-  const comments = [{ user: ME, html_url: "q2", created_at: "2026-12-10T07:00:00Z", body: `${questionMarker(7, { stage: "review", runId: "r2", form: "issue" })}\n${notice}` }];
+  const notice = questionComment({ runId: "r2", stage: "review", reason: "which port?" }).replace("Question (review):", "Asked in review:");
+  const comments = [{ user: ME, html_url: "q2", created_at: "2026-12-10T07:00:00Z", body: notice }];
   const q = questionOf(comments, 7, own, "2026-12-10T06:59:00Z");
   assert.deepEqual([q.stage, q.text], ["review", "which port?"]);
 });

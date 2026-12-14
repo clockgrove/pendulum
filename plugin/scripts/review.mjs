@@ -3165,11 +3165,13 @@ async function main() {
         const reds = [heldRed, besideEnd?.held].filter(Boolean);
         for (const red of reds) {
           const names = (red.failures || []).map((f) => f.command).join(", ");
-          decision.reason += `; the required checks on ${String(red.sha || "").slice(0, 7)} are red${names ? ` (${names})` : ""}: they get their fix pass once the answer is applied`;
+          const note = `; the required checks on ${String(red.sha || "").slice(0, 7)} are red${names ? ` (${names})` : ""}: they get their fix pass once the answer is applied`;
+          decision.reason += note;
+          if (decision.question) decision.question += note;
         }
       }
       await dropLabel();
-      asked = await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "question", reason: decision.reason, notify: inputs.notify, stage: "review", cause: decision.cause }, token);
+      asked = await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "question", reason: decision.reason, question: decision.question ?? "", notify: inputs.notify, stage: "review", cause: decision.cause }, token);
     }
     // What this stage's review covers as it ends (#350, coverAfter): its own answer and fix passes, unless the answer pass
     // applied maintainers' decisions in new commits, which get a review pass before any merge. With the Question already
@@ -3323,7 +3325,7 @@ async function main() {
     // A Block that came from an outage (a merge-path step that met it) ends the stage on that outage instead (session.mjs
     // outageFirst, outageExit); with its label already off, serve's resume runs the review again (local.mjs resume).
     outageFirst(decision);
-    const applied = asked ?? (ended?.exit === decision.exit ? ended : null) ?? (await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: decision.exit, reason: decision.reason, detail: decision.exit === "blocked" ? (decision.detail ?? validation.lastOutput) : "", notify: inputs.notify, stage: "review", fix, cause: decision.cause }, token));
+    const applied = asked ?? (ended?.exit === decision.exit ? ended : null) ?? (await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: decision.exit, reason: decision.reason, question: decision.question ?? "", detail: decision.exit === "blocked" ? (decision.detail ?? validation.lastOutput) : "", notify: inputs.notify, stage: "review", fix, cause: decision.cause }, token));
     await finish(applied?.exit ?? decision.exit, applied?.exit === decision.exit ? decision.reason : (applied?.reason ?? decision.reason));
     return;
   }
