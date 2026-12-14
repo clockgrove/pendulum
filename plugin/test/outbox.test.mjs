@@ -931,3 +931,32 @@ test("#907 with required checks on the local route, the head is pushed before th
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("#1234 a checkout rebased past Pendulum's push is refused with the reflog entries since that push, its head kept on a branch; the next stage starts on the pushed head", async () => {
+  const r = repos();
+  const box = await open(r, { sandboxed: true, local: true });
+  r.put(r.work, "app.txt", "v2\n");
+  r.run(r.work, "commit", "-q", "-m", "work");
+  assert.equal(await box.push(), true, box.error);
+  const pushed = r.run(r.work, "rev-parse", "HEAD");
+  r.put(r.other, "main.txt", "m\n");
+  r.run(r.other, "commit", "-q", "-m", "main moved");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  r.run(r.work, "fetch", "-q", "origin", "main");
+  r.run(r.work, "rebase", "-q", "origin/main");
+  const rewritten = r.run(r.work, "rev-parse", "HEAD");
+  // What git itself records since the checkout's head last held the push: the rebase's three entries, and before them the commit pushed.
+  const since = r.run(r.work, "reflog", "-4", "--format=%h %gd: %gs").split("\n");
+  assert.equal(await box.push(), false);
+  const listed = box.error.split("\n").filter((l) => l.startsWith("- "));
+  assert.deepEqual(listed, since.slice(0, 3).reverse().map((e) => `- \`\` ${e} \`\``));
+  assert.equal(r.run(r.origin, "rev-parse", "pendulum/1"), pushed, "nothing was pushed");
+  assert.equal(r.run(r.work, "rev-parse", "pendulum/1-rewritten"), rewritten);
+
+  // The resumed stage: its checkout put back on the branch as pushed, the rewritten head still on its branch.
+  const next = await open(r, { sandboxed: true, local: true });
+  await next.feed();
+  assert.equal((await next.putOn("refs/remotes/origin/pendulum/1")).code, 0);
+  assert.equal(r.run(r.work, "rev-parse", "HEAD"), pushed);
+  assert.equal(r.run(r.work, "rev-parse", "pendulum/1-rewritten"), rewritten);
+});

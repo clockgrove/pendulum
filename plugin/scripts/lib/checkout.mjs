@@ -20,7 +20,7 @@ import { failureLines, withFailureLines } from "./failure-lines.mjs";
 import { noteFault } from "./faults.mjs";
 import { noteCommandRun } from "./objective-time.mjs";
 import { NetworkDown, OUTAGE, downFor, githubOrigin, machineDown, machineKey, minutesText, networkBack, pastKeys, stepCutOff, stoppedWaiting, waitingOutages } from "./network.mjs";
-import { isSandboxHost } from "./local.mjs";
+import { isSandboxHost, restoreCwd } from "./local.mjs";
 import { prepareClaudeHome, preparePendulumHome, runnerLayout } from "./claude-runner.mjs";
 import { CODEX_RUNNER_HOME, codexRunnerRoles } from "./codex-runner.mjs";
 import { CODEX_ROLES, CODEX_ROLE_SOURCE, codexRoleFiles } from "./codex-roles.mjs";
@@ -98,7 +98,8 @@ export async function installPlugin(checkout, pluginRoot = PLUGIN_ROOT, { harnes
       files[join(dir, file)] = { text: model ? pinModel(text, h, model) : text };
     }
   }
-  const inSandbox = (script, args = [], input = undefined) => exec(...backend(env).sandbox.git(["sh", "-c", script, "sh", ...args], env), { cwd: checkout, env, input });
+  // Started outside the clone (restoreCwd): srt write-protects .claude/agents and the like below its start directory.
+  const inSandbox = (script, args = [], input = undefined) => exec(...backend(env).sandbox.git(["sh", "-c", script, "sh", ...args], env), { cwd: restoreCwd(checkout, env), env, input });
   const top = (f) => f.split("/").slice(0, 3).join("/");
   const [shared, claudeSkills] = SKILL_DIRS;
   // The directories this install writes, and what the repository tracks in them: its overrides.
@@ -112,7 +113,7 @@ export async function installPlugin(checkout, pluginRoot = PLUGIN_ROOT, { harnes
   const mirrored = mirror.map((n) => `${claudeSkills}/${n}`);
   for (const f of Object.keys(files)) if (theirs(top(f)) || mirrored.includes(top(f))) delete files[f];
   // What an earlier install wrote in those directories, by Pendulum's own record of it.
-  const exclude = (await inSandbox('cat "$1/.git/info/exclude" 2>/dev/null; true', [checkout])).stdout.split("\n").filter(Boolean);
+  const exclude = (await inSandbox('cd "$1" && cat "$(git rev-parse --git-path info/exclude)" 2>/dev/null; true', [checkout])).stdout.split("\n").filter(Boolean);
   // A line installPlugin writes: "/" then a directory of `dirs` and one name in it.
   const ours = (line) => {
     const [lead, ...parts] = line.split("/");
@@ -133,8 +134,8 @@ export async function installPlugin(checkout, pluginRoot = PLUGIN_ROOT, { harnes
   const kept = exclude.filter((l) => !gone.has(l));
   const text = [...kept, ...written.map((t) => `/${t}`).filter((l) => !kept.includes(l))].map((l) => `${l}\n`).join("");
   if (text !== exclude.map((l) => `${l}\n`).join("")) {
-    const w = await inSandbox('f="$1/.git/info/exclude" && mkdir -p "${f%/*}" && cat > "$f.pendulum" && mv "$f.pendulum" "$f"', [checkout], text);
-    if (w.code !== 0) throw new Error(`.git/info/exclude could not be written in ${checkout}: ${String(w.stderr).trim().slice(0, 200)}`);
+    const w = await inSandbox('cd "$1" && f="$(git rev-parse --git-path info/exclude)" && mkdir -p "${f%/*}" && cat > "$f.pendulum" && mv "$f.pendulum" "$f"', [checkout], text);
+    if (w.code !== 0) throw new Error(`info/exclude could not be written in ${checkout}: ${String(w.stderr).trim().slice(0, 200)}`);
   }
   const local = backend(env).sandbox.harness(env);
   if (harness === "claude" && local?.claudeDir) await claudePlugin(checkout, local.claudeDir, env);

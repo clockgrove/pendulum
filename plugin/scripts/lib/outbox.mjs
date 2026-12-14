@@ -1092,6 +1092,28 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     return r?.code === 0;
   };
 
+  /**
+   * #1234: why a push from a checkout whose head `head` no longer holds the branch as Pendulum last pushed it (#1206) is
+   * refused, with the cause shown rather than guessed: the checkout's own reflog entries, as git writes them, made after
+   * the newest one whose head still held that push, oldest first (none listed when no entry holds it). Locally the
+   * agent's head `agentHead` is kept on the branch `<branch>-rewritten` of the Objective's clone, which the next stage's
+   * putOn leaves alone as it puts the checkout back on the branch as pushed; an Actions runner keeps nothing.
+   */
+  const rewrittenRefusal = async (head, agentHead) => {
+    const pushed = expected.slice(0, 7);
+    const script = 'cd "$1" || exit 1; git reflog show --format="%H %h %gd: %gs" HEAD | while read -r h line; do if git merge-base --is-ancestor "$2" "$h" 2>/dev/null; then echo +; break; fi; printf -- "-%s\\n" "$line"; done';
+    const r = await exec(...backend(agentGitEnv).sandbox.git(["sh", "-c", script, "sh", checkout, expected], agentGitEnv), { env: agentGitEnv }).catch(() => ({ code: null, stdout: "" }));
+    const lines = String(r.stdout || "").split("\n");
+    // The agent wrote the commit subjects in them: a held secret's value never goes out in the Block.
+    const entries = redactSecrets(lines.filter((l) => l.startsWith("-")).map((l) => l.slice(1)).reverse());
+    const name = `${branch}-rewritten`;
+    const kept = local ? await box.agentGit(["-c", "core.hooksPath=/dev/null", "branch", "-f", name, agentHead]).catch((e) => ({ code: null, stderr: String(e?.message || e) })) : null;
+    if (kept && kept.code !== 0) log(`the checkout's head could not be kept on ${name}: ${gitError(kept.stderr) || `exit ${kept.code}`}`);
+    const keep = kept?.code === 0 ? ` That head, ${agentHead.slice(0, 7)}, is kept on the branch \`${name}\` of the Objective's clone; the next stage puts the checkout back on ${branch} as pushed (${pushed}).` : ` The next stage starts from ${branch} as pushed (${pushed}); the checkout's commits since were not pushed${local ? "" : " and are not kept"}.`;
+    const why = !lines.includes("+") ? ` The checkout's reflog has no entry whose head holds ${pushed}, so it names no command.` : entries.length ? ` The checkout's reflog since its head last held ${pushed}, oldest first:\n\n${entries.map((e) => `- \`\` ${e} \`\``).join("\n")}` : "";
+    return `the checkout's head ${head.slice(0, 7)} does not contain ${branch} as Pendulum last pushed it (${pushed}): its history was rewritten in the checkout, which only Pendulum does; nothing was pushed.${keep}${why}`;
+  };
+
   /** Refuse every later push with `reason` (fixed text): the caller found the branch must not go out as it stands. `cause`: its Block's when not the work's (`errorCause`). */
   box.block = (reason, { cause = null } = {}) => refuse(reason, { cause });
 
@@ -2324,7 +2346,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     // #1206: only Pendulum rewrites the branch's history (its own update, pushed as `sha`); an agent's head in a sandboxed
     // checkout that does not contain the branch as Pendulum last pushed it (a rebase, amend, reset or squash of its own,
     // finished or not) is refused, and the branch on GitHub stays as it is.
-    if (!sha && sandboxed && expected && head !== expected && (await git(["merge-base", "--is-ancestor", expected, head])).code !== 0) return refuse(`the checkout's head ${head.slice(0, 7)} does not contain ${branch} as Pendulum last pushed it (${expected.slice(0, 7)}): its history was rewritten in the checkout, which only Pendulum does; nothing was pushed`);
+    if (!sha && sandboxed && expected && head !== expected && (await git(["merge-base", "--is-ancestor", expected, head])).code !== 0) return refuse(await rewrittenRefusal(head, agentHead));
     if (head === expected) {
       // Nothing new beyond Pendulum's unsynced merge: the checkout is offered it again.
       if (onto) await sync(head, agentHead);
