@@ -24,7 +24,7 @@ import { NetworkDown, OUTAGE, downFor, gitProxyEnv, networkBack, originOf, stopp
 import { commandFailed, gitError, heldSecrets, log, logName, redactSecrets, secretForms } from "./inputs.mjs";
 import { untarAsAgent } from "./untar.mjs";
 import { entriesProblem, patchFiles, patchTextProblem, rawEntries } from "./handover.mjs";
-import { addedOf, allChanged, blocksShared, hunkHeld, hunkPart, hunkView, hunksOf, keptInput, lineCounts, linesAt, linesGone, linesHeld, linesMissing, ownAtPlace, removedOf, sameLines } from "./kept.mjs";
+import { addedOf, allChanged, hunkHeld, hunkPart, hunkView, hunksOf, keptInput, lineCounts, linesAt, linesGone, linesHeld, linesMissing, removedOf, sameLines } from "./kept.mjs";
 import { PROSE_ATTRS, isProse, proseAttrs, sentenceMerge } from "./sentences.mjs";
 import { jsonMerge } from "./json-merge.mjs";
 import { GATEWAY } from "./adapters/decider.mjs";
@@ -65,9 +65,8 @@ export const JUDGE_MAX_BYTES = 32 * 1024;
 export const JUDGE_VIEW_LINES = 60;
 /**
  * The most of a path's hunks and its file (or their views) asked about in one question: more goes in groups of hunks
- * packed in order up to it; a hunk whose own question (the hunk with the file or its view) is over it is kept when the
- * head's file holds every line it adds as often as both sides need and none it removes (kept.mjs linesHeld,
- * linesGone), else not judged.
+ * packed in order up to it; a hunk whose own question (the hunk with the file or its view) is over it is kept when it
+ * only adds lines and the head's file holds them all (kept.mjs linesHeld), else not judged.
  */
 export const JUDGE_PATH_MAX_BYTES = 64 * 1024;
 /** The options of every `-U0` diff the conflict check reads ranges from: no hunks joined, one fixed algorithm. */
@@ -704,15 +703,11 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * in the result already (kept.mjs hunkHeld, at sentence grain in a prose file, #830; a moved block, #1197) is kept with
    * no question; the rest go to `judge` (kept.mjs) in questions of at most JUDGE_PATH_MAX_BYTES (groups of hunks, then each
    * alone where a group is not kept, #515), JUDGE_AT_ONCE at a time and JUDGE_MAX_PATHS paths and `maxMs` in all, with the
-   * moot question (#740) where the other side changed every line a hunk surely lost changes. Before any question (#1235),
-   * a hunk is kept when the result holds each line it adds as often as both sides need and none it removes (kept.mjs
-   * linesHeld, linesGone: exact lines), each of its changes holding a line the other side added too is one stretch in
-   * the result with only that side's lines between (blocksShared), and each change is added at one place in the base
-   * (ownAtPlace, on the -U0 diffs): its own, or for a change holding a line the other side added too, the place of one of
-   * that side's changes adding a line of it; a hunk asked about is shown the lines it adds that are missing and where
-   * the rest are, and a hunk too large to ask about is not judged. A hunk of the default branch's
-   * change is also held when the branch changed every line it changes (kept.mjs sameLines: the Objective's version of
-   * those lines stands). {why, lost, note}: `why` names each path not kept, "" when every
+   * moot question (#740) where the other side changed every line a hunk surely lost changes; a hunk too large to ask
+   * about is kept only on its exact lines (linesHeld, linesGone). A hunk asked about that adds lines is shown (#1235)
+   * which of them the result holds fewer times than both sides need, or that it holds them all, and where it adds them (kept.mjs
+   * linesMissing, linesAt): information in the question, which keeps no hunk. A hunk of the default branch's change is also held when
+   * the branch changed every line it changes (kept.mjs sameLines: the Objective's version of those lines stands). {why, lost, note}: `why` names each path not kept, "" when every
    * one is; `lost` (#763) every hunk judged surely lost or under the floor when each path named is named for one, each
    * {path, side, at, of, header, text, view}, else []; `note` the hunks the model judged moot, for the progress comment.
    */
@@ -872,6 +867,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         sure.push({ p, h, said, of, file: text });
         return said;
       };
+      // A hunk no question can hold is kept when it removes no line and the head's file holds each line it adds at least
+      // as many times as the branch's file does (#740, linesHeld, exact lines, no model); any other such hunk leaves the
+      // path not kept, each named, and the others are not asked.
       let after;
       const afterText = async () => {
         if (after === undefined) {
@@ -912,41 +910,31 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
           const [mine, toHead, onMain] = [await ranges(change.before, change.after), await ranges(change.before, now), main ? await ranges(main.base, main.ours) : []];
           for (const h of hunks) h.held = await hunkHeld({ head: text, before, after: a, hunk: h.raw, dir: scratch, prose, ours, mine, toHead, onMain });
           // #1206: a hunk of the default branch's change is also held when the branch changed every line it changes (the
-          // Objective's version of those lines stands), or when it only removes lines and the result holds none of them
-          // more often than the branch's file does (kept.mjs linesGone: exact lines).
-          if (side === "main") for (const h of hunks) h.held ||= sameLines(h.raw, mine, onMain) || (!addedOf(h.raw).some((l) => l.trim()) && linesGone(removedOf(h.raw), a, text));
-          // #1235: a hunk that adds lines is kept, with no question, when the result holds each of them as often as both
-          // sides need, each a copy the change adds rather than moves (kept.mjs linesHeld), and none it removes
-          // (linesGone); each of its changes holding a line the other side added too is one stretch with that side's
-          // lines (blocksShared: a block both added, kept once at the other side's place with this side's lines in it);
-          // and each change is added at one place, by the head's -U0 diff (ownAtPlace): where it was, or for a change
-          // holding a line the other side added too, where one of that side's changes adding a line of it was (`onMain`,
-          // the other side's -U0 diff on either side), so a block added in two places is not vouched for by its other
-          // copy. Else its missing lines (linesMissing) and where the rest are go with its question; the missing lines
-          // only while its question still fits JUDGE_PATH_MAX_BYTES.
+          // Objective's version of those lines stands), or when the result holds every line it adds and none it removes
+          // more often than the default branch's file does (kept.mjs linesHeld, linesGone: exact lines).
+          if (side === "main") for (const h of hunks) h.held ||= sameLines(h.raw, mine, onMain) || ((!addedOf(h.raw).some((l) => l.trim()) || linesHeld(addedOf(h.raw), a, text)) && linesGone(removedOf(h.raw), a, text));
+          // #1235: a hunk that adds lines and is not in the result at its own place is the model's, as every such hunk is:
+          // its question also says which of its added lines the result holds fewer times than both sides need
+          // (linesMissing: [] says it holds them all, as when a block both sides added is kept once at the other side's
+          // place) and where the result's change from the base adds the rest (linesAt, on the -U0 diff). Counts of exact lines keep no hunk: they cannot tell
+          // this side's copy of a line from the other side's. A question the counts would put over JUDGE_PATH_MAX_BYTES
+          // goes without them.
           const counts = otherText === null ? null : lineCounts({ before, after: a, other: otherText, head: text });
           if (counts)
-            for (const h of hunks.filter((x) => !x.held && addedOf(x.raw).some((l) => l.trim()))) {
+            for (const h of hunks.filter((x) => !x.held && !x.over && addedOf(x.raw).some((l) => l.trim()))) {
               const added = addedOf(h.raw);
-              // Each change within the hunk (its -U0 changes within its old lines); a hunk from no line (a file the base
-              // did not have) is every change.
-              const end = h.raw.from + h.raw.count - 1;
-              const subs = h.raw.count ? mine.filter((m) => (m.count ? m.from >= h.raw.from && m.from + m.count - 1 <= end : m.from >= h.raw.from - 1 && m.from <= end)) : mine;
-              if (linesHeld(added, counts) && blocksShared(subs.map(addedOf), counts, text) && ownAtPlace(subs, counts, toHead, onMain) && linesGone(removedOf(h.raw), a, text)) {
-                h.held = true;
-                continue;
-              }
-              const missing = linesMissing(added, counts);
-              const rest = added.filter((l) => l.trim() && !missing.includes(l));
-              if (rest.length) h.landed = linesAt(rest, text);
-              h.missing = missing;
-              if (frame + cost(h) > JUDGE_PATH_MAX_BYTES) h.missing = [];
+              h.missing = linesMissing(added, counts);
+              const rest = added.filter((l) => l.trim() && !h.missing.includes(l));
+              if (rest.length) h.landed = linesAt(rest, toHead);
+              if (frame + cost(h) > JUDGE_PATH_MAX_BYTES) [h.missing, h.landed] = [undefined, undefined];
             }
         }
       }
-      // A hunk no question can hold and the result does not hold on its exact lines leaves the path not kept, each named,
-      // and the others are not asked.
-      const unjudged = hunks.filter((h) => h.over && !h.held);
+      const unjudged = [];
+      for (const h of hunks.filter((x) => x.over && !x.held)) {
+        const a = removedOf(h.raw).length ? null : await afterText();
+        if (a === null || !linesHeld(addedOf(h.raw), a, text)) unjudged.push(h);
+      }
       if (unjudged.length) return unjudged.map((h) => named(h, h.over)).join(", ");
       const open = hunks.filter((h) => !h.over && !h.held);
       if (!open.length) return "";
