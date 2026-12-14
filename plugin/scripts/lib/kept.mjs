@@ -12,8 +12,9 @@
 // in delimited, as data the model is told not to follow. Before any question (#1235), a hunk is kept when the merged file
 // holds its added lines as often as both sides need (linesHeld), each of its changes holding a line the other side added
 // too sits in one stretch with that side's lines and its own (blocksShared: the block may be at the other side's place),
-// and each change of only its own lines is added at its own place (ownAtPlace); a hunk asked about is shown the lines it
-// adds that are missing and where the rest are.
+// and each change is added at one place (ownAtPlace): its own, or for a change holding a line the other side added too,
+// the place of one of that side's changes adding a line of it; a hunk asked about is shown the lines it adds that are
+// missing and where the rest are.
 import { randomBytes } from "node:crypto";
 import { openDecider } from "./decider.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
@@ -191,22 +192,27 @@ export function blocksShared(runs, { n }, head) {
 }
 
 /**
- * #1235: whether each of `subs` (the `-U0` changes of one hunk, from the base) whose added lines are all this side's
- * own (the other side added none of them, `counts`, lineCounts) has them at its own place: the head's `-U0` changes
- * from the same base (`toHead`, hunksOf) that touch the base lines or the gap the change touches add each of them, as
- * often as the change does. A line only this side added has one place to be; the same line elsewhere (an entry put in
- * another list) is not its change. A change holding a line the other side added too is blocksShared's: its block may
- * sit at the other side's place.
+ * #1235: whether each of `subs` (the `-U0` changes of one hunk, from the base) has its added lines, blank ones aside,
+ * at a place of its own, on diff ranges alone: the head's `-U0` changes from the same base (`toHead`, hunksOf) that
+ * touch one place add each of them, as often as the change does. A change whose added lines are all this side's own
+ * (the other side added none of them, `counts`, lineCounts) has one place, the base lines or the gap it touches: the
+ * same line elsewhere (an entry put in another list) is not its change. A change holding a line the other side added
+ * too (blocksShared) may also be at the place of one of the other side's changes (`theirs`, its `-U0` changes from the
+ * base) that adds a line of it: the block both added, kept once there. Its lines found as a stretch anywhere else (the
+ * same block this side added in a second place) are another change's.
  */
-export function ownAtPlace(subs, { n }, toHead) {
+export function ownAtPlace(subs, { n }, toHead, theirs = []) {
   // Doubled base coordinates: line k is 2k, the gap after it 2k+1; a change of lines spans the gaps either side.
   const span = (m) => (m.count ? [2 * m.from - 1, 2 * (m.from + m.count - 1) + 1] : [2 * m.from + 1, 2 * m.from + 1]);
   return subs.every((m) => {
     const want = addedOf(m).filter((l) => l.trim());
-    if (!want.length || want.some((l) => n("other", l) > n("before", l))) return true;
-    const [lo, hi] = span(m);
-    const there = toHead.filter((t) => { const [a, b] = span(t); return a <= hi && lo <= b; }).flatMap(addedOf);
-    return [...new Set(want)].every((l) => there.filter((x) => x === l).length >= want.filter((x) => x === l).length);
+    if (!want.length) return true;
+    const places = want.some((l) => n("other", l) > n("before", l)) ? [m, ...theirs.filter((t) => addedOf(t).some((l) => l.trim() && want.includes(l)))] : [m];
+    return places.some((at) => {
+      const [lo, hi] = span(at);
+      const there = toHead.filter((t) => { const [a, b] = span(t); return a <= hi && lo <= b; }).flatMap(addedOf);
+      return [...new Set(want)].every((l) => there.filter((x) => x === l).length >= want.filter((x) => x === l).length);
+    });
   });
 }
 

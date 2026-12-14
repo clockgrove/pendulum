@@ -532,3 +532,17 @@ test("#1235: an input only the branch adds, which the result puts in another tas
   const left = await t.kept(judge);
   assert.deepEqual([left.lost.map((h) => [h.path, h.side, h.at]), asked.length > 0], [[["turbo.json", "branch", 1]], true]);
 });
+
+test("#1235: a pair of inputs one side adds to two tasks, one of them added by the other side to a third, is not kept in the task that lost that one by the pair whole in the other", async () => {
+  // The pair whole in one task is that task's change; the other task's needs its own place, or the other side's.
+  const pair = ["tests/**", "data.json"];
+  for (const [side, branch, main, result] of [
+    ["branch", tasks(pA(...pair), pB(...pair, "ci.json"), pC()), tasks(pA(), pB("infra/**"), pC("tests/**")), tasks(pA(...pair), pB("data.json", "infra/**"), pC("tests/**"))],
+    ["main", tasks(pA(), pB("tests/**", "ci.json"), pC()), tasks(pA(...pair), pB("infra/**"), pC(...pair)), tasks(pA(...pair), pB("tests/**", "infra/**"), pC("data.json"))],
+  ]) {
+    const t = await drafted({ base: { "turbo.json": tasks(pA(), pB("ci.json"), pC()) }, commits: [{ "turbo.json": branch }], main: { "turbo.json": main } });
+    t.write({ "turbo.json": result });
+    const left = await t.kept(fakeJudge({}, "lost").judge);
+    assert.ok(left.lost.some((h) => h.path === "turbo.json" && h.side === side), `${side}: ${JSON.stringify(left.lost.map((h) => [h.side, h.at]))}`);
+  }
+});

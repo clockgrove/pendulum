@@ -707,9 +707,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * moot question (#740) where the other side changed every line a hunk surely lost changes. Before any question (#1235),
    * a hunk is kept when the result holds each line it adds as often as both sides need and none it removes (kept.mjs
    * linesHeld, linesGone: exact lines), each of its changes holding a line the other side added too is one stretch in
-   * the result with only that side's lines between (blocksShared), and each change of only its own lines is added at its
-   * own place in the base (ownAtPlace, on the -U0 diffs); a hunk asked about is shown the lines it adds that are
-   * missing and where the rest are, and a hunk too large to ask about is not judged. A hunk of the default branch's
+   * the result with only that side's lines between (blocksShared), and each change is added at one place in the base
+   * (ownAtPlace, on the -U0 diffs): its own, or for a change holding a line the other side added too, the place of one of
+   * that side's changes adding a line of it; a hunk asked about is shown the lines it adds that are missing and where
+   * the rest are, and a hunk too large to ask about is not judged. A hunk of the default branch's
    * change is also held when the branch changed every line it changes (kept.mjs sameLines: the Objective's version of
    * those lines stands). {why, lost, note}: `why` names each path not kept, "" when every
    * one is; `lost` (#763) every hunk judged surely lost or under the floor when each path named is named for one, each
@@ -918,9 +919,11 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
           // sides need, each a copy the change adds rather than moves (kept.mjs linesHeld), and none it removes
           // (linesGone); each of its changes holding a line the other side added too is one stretch with that side's
           // lines (blocksShared: a block both added, kept once at the other side's place with this side's lines in it);
-          // and each change of only its own lines is added where it was, by the head's -U0 diff (ownAtPlace). Else its
-          // missing lines (linesMissing) and where the rest are go with its question; the missing lines only while its
-          // question still fits JUDGE_PATH_MAX_BYTES.
+          // and each change is added at one place, by the head's -U0 diff (ownAtPlace): where it was, or for a change
+          // holding a line the other side added too, where one of that side's changes adding a line of it was (`onMain`,
+          // the other side's -U0 diff on either side), so a block added in two places is not vouched for by its other
+          // copy. Else its missing lines (linesMissing) and where the rest are go with its question; the missing lines
+          // only while its question still fits JUDGE_PATH_MAX_BYTES.
           const counts = otherText === null ? null : lineCounts({ before, after: a, other: otherText, head: text });
           if (counts)
             for (const h of hunks.filter((x) => !x.held && addedOf(x.raw).some((l) => l.trim()))) {
@@ -929,7 +932,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
               // did not have) is every change.
               const end = h.raw.from + h.raw.count - 1;
               const subs = h.raw.count ? mine.filter((m) => (m.count ? m.from >= h.raw.from && m.from + m.count - 1 <= end : m.from >= h.raw.from - 1 && m.from <= end)) : mine;
-              if (linesHeld(added, counts) && blocksShared(subs.map(addedOf), counts, text) && ownAtPlace(subs, counts, toHead) && linesGone(removedOf(h.raw), a, text)) {
+              if (linesHeld(added, counts) && blocksShared(subs.map(addedOf), counts, text) && ownAtPlace(subs, counts, toHead, onMain) && linesGone(removedOf(h.raw), a, text)) {
                 h.held = true;
                 continue;
               }
