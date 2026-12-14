@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { agentEffort, agentModel, claudePluginFiles, pinEffort, pinModel } from "../scripts/lib/checkout.mjs";
+import { CLAUDE_EFFORTS, agentDefinition, agentEffort, agentModel, claudePluginFiles, pinEffort, pinModel } from "../scripts/lib/checkout.mjs";
 import { chosenInputs } from "../scripts/lib/choice.mjs";
 import { CODEX_ROLE_FILES, codexRoleFields, codexRoleFiles } from "../scripts/lib/codex-roles.mjs";
 import { resolveInputs } from "../scripts/lib/inputs.mjs";
@@ -51,4 +51,13 @@ test("#1238 the sub-agents' effort belongs to its harness: another harness's lab
   assert.deepEqual([effort(env, {}), effort(env, { harness: "claude" }), effort(env, { harness: "codex" })], ["high", "high", "medium"]);
   assert.equal(effort({ ...env, PENDULUM_INPUT_SUBAGENT_EFFORT: "max" }, { harness: "codex" }), "medium", "a `with:` value goes too");
   assert.equal(resolveInputs({ args: { harness: "codex" }, env }).subagentEffort, "medium", "a run that overrides the harness");
+});
+
+test("#1238 Claude: an effort Claude Code would refuse at start is left out of the agent, and doctor names it", async () => {
+  const { defaultsCheck } = await import("../scripts/doctor.mjs");
+  const text = readFileSync(join(AGENTS, FILE.claude), "utf8");
+  const effortOf = (e) => agentDefinition(pinEffort(text, "claude", e), "implementer").definition.effort;
+  assert.deepEqual(["High", "minimal", ...CLAUDE_EFFORTS].map(effortOf), [undefined, undefined, ...CLAUDE_EFFORTS]);
+  const status = (e) => defaultsCheck({ harness: "claude", model: "", subagentModel: "", subagentEffort: e, reviewerModel: "", reviewerHarness: "claude" }).status;
+  assert.deepEqual([status("High"), status("high"), status("")], ["WARN", "PASS", "PASS"]);
 });

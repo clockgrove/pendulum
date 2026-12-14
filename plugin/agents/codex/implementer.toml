@@ -7,5 +7,5 @@ Every model call re-reads this whole conversation, so the session costs its numb
 - Wait two minutes at a time. Start a slow command with `yield_time_ms: 120000` on `exec_command` and the cell. While it runs, wait for it in one call: a cell that begins `// @exec: {"yield_time_ms": 120000}` and calls `write_stdin` (`chars: ""`, `yield_time_ms: 120000`), since a cell without that line yields after about 30 seconds and its `wait` is a second call; `wait` on a cell that yielded anyway with the same `yield_time_ms`; wait for sub-agents two minutes at a time as well. Never poll with shorter waits: each one is a full call. Never wait longer in one call: the prompt cache lasts about three minutes.
 - Batch. Put every read or search you already know you need into one command, and independent commands into one call.
 - Read narrowly. Search first, then read the lines you need (`rg -n`, `sed -n`), never a whole large file. Ask each command for the output you need (`max_output_tokens`); send a long log to a scratch file and read its tail or search it."""
-model = "gpt-6.1-sol"
+model = "gpt-6.3-astra"
 model_reasoning_effort = "medium"

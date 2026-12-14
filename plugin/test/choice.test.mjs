@@ -32,8 +32,8 @@ test("chosenInputs: no label is the defaults; a harness label takes that harness
   // The reviewer's own harness (#1050, reviewer-harness.test.mjs) aside: `ready` false keeps it on the work harness.
   assert.deepEqual(pick(chosenInputs({ env: ENV, ready: () => false }).inputs), pick(resolveInputs({ env: ENV })), "an issue with no label runs on the defaults, as today");
   const codex = chosenInputs({ env: { ...ENV, PENDULUM_EFFORT: "high" }, choice: { harness: "codex" } }).inputs;
-  assert.deepEqual(pick(codex), { harness: "codex", model: "gpt-6.1-sol", subagentModel: "gpt-6.1-sol", reviewerModel: "gpt-6.3-astra" });
-  assert.equal(codex.effort, "", "the env block's effort is its own harness's");
+  assert.deepEqual(pick(codex), { harness: "codex", model: "gpt-6.3-astra", subagentModel: "gpt-6.3-astra", reviewerModel: "gpt-6.3-astra" });
+  assert.equal(codex.effort, "medium", "the env block's effort is its own harness's: Codex's default");
   assert.equal(codex.reviewerEffort, "high", "Codex's own reviewer effort");
   const sonnet = chosenInputs({ env: ENV, choice: { model: "claude-sonnet-5-5" }, ready: () => false }).inputs;
   assert.deepEqual(pick(sonnet), { harness: "claude", model: "claude-sonnet-5-5", subagentModel: "claude-sonnet-5-5", reviewerModel: "claude-fable-5-2" });
@@ -109,7 +109,7 @@ test("the usage record names the models the stage ran on and the labels that cho
   const inputs = chosenInputs({ env: ENV, choice: { harness: "codex", model: "gpt-6.1-terra" } }).inputs;
   const r = writeUsage(dir, { harness: inputs.harness, model: inputs.model, records: [], passes: 0, exit: "blocked", reason: "x", credentialBasis: null, ran: ranWith(inputs, ["pendulum:harness:codex", "pendulum:model:gpt-6.1-terra"]) });
   const stored = JSON.parse(readFileSync(join(dir, "result.json"), "utf8"));
-  assert.deepEqual(stored.ran, { worker: "gpt-6.1-terra", subagent: "gpt-6.1-sol", reviewer: "gpt-6.3-astra", labels: ["pendulum:harness:codex", "pendulum:model:gpt-6.1-terra"], hosts: [], effort: null, subagentEffort: "medium", reviewerEffort: "high", pendulum: PENDULUM_VERSION });
+  assert.deepEqual(stored.ran, { worker: "gpt-6.1-terra", subagent: "gpt-6.3-astra", reviewer: "gpt-6.3-astra", labels: ["pendulum:harness:codex", "pendulum:model:gpt-6.1-terra"], hosts: [], effort: "medium", subagentEffort: "medium", reviewerEffort: "high", pendulum: PENDULUM_VERSION });
   assert.deepEqual(r.ran, stored.ran);
 });
 

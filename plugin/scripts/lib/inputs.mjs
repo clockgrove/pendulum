@@ -17,7 +17,7 @@ import { GATEWAY } from "./adapters/decider.mjs";
 
 /**
  * Per-harness model defaults (Kirk, Nov 3: Opus high worker, Sonnet implementers, Fable reviewer; Opus xhigh when Fable's
- * quota is out). `reviewer_effort` is passed on every reviewer call, since no harness applies its reviewer agent file's
+ * quota is out; Kirk, Dec 14: Codex's worker and sub-agents on gpt-6.3-astra at medium until its quota use is measured). `reviewer_effort` is passed on every reviewer call, since no harness applies its reviewer agent file's
  * effort to a run that only names that file: Codex's is its agent file's (agents/source.json, `high`). The Claude and
  * Copilot agent files declare none, so those reviewers keep their CLI's default (nothing passed) until a measured run
  * says otherwise; an owner sets one with reviewer_effort. `subagent_effort` is pinned in the implementer's agent file
@@ -26,7 +26,7 @@ import { GATEWAY } from "./adapters/decider.mjs";
  */
 export const MODEL_DEFAULTS = {
   claude: { model: "claude-opus-5-5", subagent_model: "claude-sonnet-5-5", subagent_effort: "", reviewer_model: "claude-fable-5-2", reviewer_fallback: "claude-opus-5-5", reviewer_fallback_effort: "xhigh", effort: "medium" },
-  codex: { model: "gpt-6.1-sol", subagent_model: "gpt-6.1-sol", subagent_effort: "medium", reviewer_model: "gpt-6.3-astra", reviewer_effort: "high" },
+  codex: { model: "gpt-6.3-astra", effort: "medium", subagent_model: "gpt-6.3-astra", subagent_effort: "medium", reviewer_model: "gpt-6.3-astra", reviewer_effort: "high" },
   copilot: { model: "", subagent_model: "", subagent_effort: "", reviewer_model: "" },
 };
 

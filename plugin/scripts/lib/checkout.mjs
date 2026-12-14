@@ -52,6 +52,8 @@ export const ACTION_ROOT = PLUGIN_ROOT;
 
 /** Where each harness reads skills and agents from, relative to the checkout. */
 export const SKILL_DIRS = [".agents/skills", ".claude/skills"];
+/** The efforts Claude Code takes for an agent (its --agents schema, CLI 2.1.346); any other stops it at start. */
+export const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 export const AGENT_DIRS = { claude: ".claude/agents", codex: ".codex/agents", copilot: ".github/agents" };
 const AGENT_SOURCE = { claude: "agents/claude", codex: "agents/codex", copilot: "agents/copilot" };
 
@@ -251,7 +253,8 @@ export function agentDefinition(text, fallbackName) {
   if (list(fm.tools)) definition.tools = list(fm.tools);
   if (list(fm.disallowedTools)) definition.disallowedTools = list(fm.disallowedTools);
   if (typeof fm.model === "string") definition.model = fm.model;
-  if (typeof fm.effort === "string") definition.effort = fm.effort;
+  // Claude Code refuses an --agents file with any other effort, and the whole stage with it (#1238): one outside the list is left out.
+  if (CLAUDE_EFFORTS.includes(fm.effort)) definition.effort = fm.effort;
   return { name, definition };
 }
 
