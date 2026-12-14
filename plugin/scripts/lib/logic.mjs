@@ -1388,8 +1388,8 @@ export function exitValidation(validation) {
  *  reviewUnaddressed: number (review pass: findings still open, session.mjs unaddressedReviewComments)
  *  pushRejected: why Pendulum's push was refused or rejected (outbox.mjs); any such push Blocks
  *  pushCause:  that Block's cause when not the work's (outbox.mjs errorCause: the fence check could not judge a file)
- *  unresolved: string, why what a send-back's conflict pass left is not the branch rebased onto its base (worker.mjs,
- *              outbox.mjs rebaseLeft): Blocked with it after the hard stops, as the work's, or as the provider's stop
+ *  unresolved: string, why the merge Pendulum built from a send-back's conflict pass does not go out (worker.mjs,
+ *              update.mjs updateGuard): Blocked with it after the hard stops, as the work's, or as the provider's stop
  *              when `conflictPass` (the record of the last pass that worked on the conflict) was cut off (cutOffStop)
  *  lfsRefused: boolean, the refusal was Git LFS's (quota, storage, cap, pointers)
  *  lfsQuota:   boolean, that refusal was GitHub's Git LFS quota or storage (outbox.mjs errorKind "lfs-quota")
@@ -2968,12 +2968,12 @@ export const lastRecord = (body, name) => String(body ?? "").split("\n").map((l)
  * one record line, `moved`, on the comment Pendulum already keeps where each was made: a stage's progress comment for
  * what that stage pushed (outbox.mjs box.onMoved), the issue's merge-order note (overlap.mjs recordMove) for GitHub's
  * update-branch, which the dispatcher asks. Each `{at, pr, how, on, from, to, after}`: `how` (MOVE_HOW) GitHub's
- * update-branch, Pendulum's rebase in its mirror, its merge of the default branch as it pushed, or a pass's own rebase
- * or merge that Pendulum pushed; `on` (MOVE_ON) what the PR waited on that the move answered: the default branch it had
+ * update-branch, Pendulum's rebase in its mirror, its clean merge of the default branch (its update, or as it pushed),
+ * its merge whose conflicts a conflict pass resolved (#1206), or a pass's own rebase or merge that Pendulum pushed; `on` (MOVE_ON) what the PR waited on that the move answered: the default branch it had
  * fallen behind, a conflict with it, or the default branch's own red; `from`/`to` the heads before and after (`to` null
  * for an update-branch, which GitHub makes); `after` the sibling the merge order held it for until then, or null.
  */
-export const MOVE_HOW = Object.freeze(["update", "rebase", "merge", "pass"]);
+export const MOVE_HOW = Object.freeze(["update", "rebase", "merge", "resolved", "pass"]);
 export const MOVE_ON = Object.freeze(["behind", "conflict", "base"]);
 /** How many moves one comment's record keeps, the newest: GitHub's comment size bounds it. */
 const MOVED_MAX = 60;

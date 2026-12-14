@@ -759,7 +759,7 @@ test("outbox: rebase mode puts the checkout on Pendulum's rebase with the defaul
   assert.equal(r.run(r.work, "status", "--porcelain", "--untracked-files=no"), "");
 });
 
-test("outbox: the rebase Pendulum starts in the checkout stops on its conflict with the default branch's new media in place (#928)", async (t) => {
+test("outbox: the checkout put on Pendulum's draft merge has the default branch's new media in place (#928, #1206)", async (t) => {
   if (!(await lfsVersion())) return t.skip("git-lfs is not installed");
   const r = repos();
   const { media } = await lfsCheckout(r);
@@ -768,14 +768,16 @@ test("outbox: the rebase Pendulum starts in the checkout stops on its conflict w
   await box.feed();
   assert.deepEqual(await box.putOn("refs/remotes/origin/pendulum/1"), { code: 0, error: "" });
   assert.equal((await box.lfsSetup(box.expected())).warning, "");
-  // The default branch gains media and changes the branch's line: the rebase stops on app.txt.
+  // The default branch gains media and changes the branch's line: the merge conflicts on app.txt.
   const bytes = media("main", "assets/b.bin");
   r.put(r.other, "app.txt", "main\n");
   r.run(r.other, "commit", "-q", "-m", "main's line");
   r.run(r.other, "push", "-q", "origin", "HEAD:main");
   await box.refresh();
   await box.feed();
-  assert.deepEqual(await box.startRebase(), { started: true, warning: "" });
+  const up = await box.update({ name: "pendulum", email: "p@p" });
+  assert.deepEqual([up.sha, up.draft.conflicts], [null, ["app.txt"]]);
+  assert.deepEqual(await box.putOnFromMirror("draft", up.draft.sha), { code: 0, error: "", warning: "" });
   assert.deepEqual(readFileSync(join(r.work, "assets/b.bin")), bytes);
 });
 

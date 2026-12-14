@@ -774,8 +774,8 @@ export async function regenerationPaths(changed, conflicts, generated) {
  * Pendulum's mirror) touches a path the default branch declares generated (`generated(paths)`), and that head is not
  * the one it last passed on; null otherwise.
  * So a head a conflict pass, a fix pass or an answer pass made is checked before its validation, whatever stage it is
- * and however the stage before it ended. `also()`: paths counted with the change's (the declared paths a conflict pass
- * of this stage took the default branch's side of, which the head no longer changes). A change that cannot be read is a
+ * and however the stage before it ended. `also()`: paths counted with the change's (the declared paths a merge Pendulum
+ * made this stage took the default branch's side of, which the head no longer changes). A change that cannot be read is a
  * red, never a pass. `after` (inputs.mjs regenerateAfter): how many of the validation commands run before it on a pass
  * that runs them, the ones the repository lists before its `regenerate` command (#1177); 0: it runs first.
  */
@@ -797,6 +797,16 @@ export function openRegeneration({ command, generated, touched, also = () => [],
     return r;
   };
   return { command, check, after };
+}
+
+/**
+ * #1206: the regeneration check a stage opens on its `outbox` (worker.mjs, review.mjs): the change read against `at()`
+ * (the default branch as fetched, unless the stage says), counting every declared generated path a merge Pendulum made
+ * this stage took the default branch's side of (outbox.mjs draft, `generatedMet`), whichever update made it: a
+ * send-back's, a work pass's, an answer pass's or a catch-up's.
+ */
+export function stageRegeneration({ command, outbox, at = () => outbox.base, after = 0 }) {
+  return openRegeneration({ command, generated: (paths) => outbox.generated(paths, at()), touched: () => outbox.touched(at()), also: () => outbox.generatedMet, after });
 }
 
 // Run by `node` in the checkout's sandbox (installDeps), as Pendulum's other commands on the agent's tree are.

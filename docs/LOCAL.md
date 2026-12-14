@@ -62,7 +62,7 @@ Elsewhere, macOS included, local mode refuses `PENDULUM_HARNESS=copilot`.
    - Its `~/.config/pendulum` must be no symlink and inside no harness home (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME` or another login folder); otherwise `serve` refuses to start.
    - Triage's rerun needs the token's Actions write; with read only, every red goes to the fix pass.
    - `PENDULUM_TRIAGE_MODEL`, `PENDULUM_DRIFT_MODEL` and `PENDULUM_DECISION_ROUTE` work as on the Action (INSTALL.md).
-     The rebase check's content judgement needs git 2.40 or later.
+     The conflict check needs git 2.40 or later.
 5. Run `pendulum serve` from a clone of the repository, or `/pendulum:pendulum-serve` in a session.
    `pendulum` is the plugin's `bin/`, on PATH in Claude Code; elsewhere run `node <pendulum>/plugin/bin/pendulum serve`.
    Its first start creates the `pendulum:local` label.
@@ -219,7 +219,7 @@ Installed dependencies carry over between stages.
 Unpushed work that carries over:
 - a work pass paused on a usage limit ([A harness's usage limit](#a-harnesss-usage-limit));
 - committed source from a cancelled or interrupted ordinary Codex work pass. The next local Codex work stage keeps it in a private Git bundle, restoring it only when the Objective branch, remote head, default-branch head, restart, run and issue text all match. Committed generated changes, uncommitted source, a branch switch, a Git operation in progress, or a protected or setup-file change prevents recovery; uncommitted generated output is discarded. A second interrupted setup keeps it. A send-back rebases the published branch, the source bundled. Recovery validates nothing; the normal push checks still run;
-- a conflict pass the rebase check stopped, kept on branch `pendulum/<issue>-conflict-pass`; its Block gives the sha and, for a rebase, the push.
+- a conflict pass the conflict check stopped, kept as a merge on branch `pendulum/<issue>-conflict-pass`; its Block names the sha.
 
 Otherwise each stage starts on the branch as GitHub has it, without leftovers or stale git locks.
 

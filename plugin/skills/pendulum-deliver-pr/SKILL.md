@@ -1,14 +1,14 @@
 ---
 name: pendulum-deliver-pr
-description: "Internal: the last stage of a Pendulum worker run on an Objective, after pendulum-prove-acceptance, loaded only when a Pendulum task card or answer pass names it. Rebases on the default branch, writes the one PR's title and body, answers each reviewer comment once, writes the exit record and stops; Pendulum pushes, opens the PR and posts the replies."
+description: "Internal: the last stage of a Pendulum worker run on an Objective, after pendulum-prove-acceptance, loaded only when a Pendulum task card or answer pass names it. Writes the one PR's title and body, answers each reviewer comment once, writes the exit record and stops; Pendulum pushes, opens the PR and posts the replies."
 user-invocable: false
 ---
 
 # Deliver the PR
 
-## Rebase, then write the PR
+## Write the PR
 
-Rebase `pendulum/<issue>` onto `origin/<default branch>`: Pendulum fetched it before this pass, and `$PENDULUM_IN/base.txt` names its commit. Resolve conflicts in favour of the default branch's structure and your change's intent; re-run the tests the conflict touches after any non-trivial conflict. When `git log --merges origin/<default branch>..HEAD` lists a commit (a merge that resolved earlier conflicts), merge `origin/<default branch>` instead and never rebase, which would meet those conflicts again. When the pass says not to rebase, skip this rebase: Pendulum rebases the branch afterwards.
+Never rebase, merge, amend or reset past a commit, and never fetch or pull: Pendulum keeps the branch up to date with the default branch, and its push refuses a branch whose history was rewritten.
 
 Write the one PR to `$PENDULUM_OUT/pr.md`: its first line is the title, `#<issue>: <goal in a few words>`; the rest is the body. On a rerun, start from `$PENDULUM_IN/pr.md`. Write no `Closes`, `Fixes` or `Resolves` line, no @-mention and no HTML comment: Pendulum links the issue itself and neutralises them.
 

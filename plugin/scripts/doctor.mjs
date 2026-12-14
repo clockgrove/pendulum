@@ -701,7 +701,7 @@ export function deciderCheck({ inputs, env = process.env, home = homedir() }) {
   const harness = inputs.harness ? `the stage's own harness (${inputs.harness})` : "the stage's own harness";
   // On Copilot each such call is a prompt of its own: one premium request, billed to the seat as AI credits (#565).
   const copilot = inputs.harness === "copilot";
-  const text = `${harness} on its login, one short call with no tools per question (triage, drift, the answer gate, the rebase check, the answer check, the fix-progress check, the edit check, the fence check, the comment check, the plan-answer check): no Vercel AI Gateway key (${kind.code})${copilot ? "; on Copilot each call costs one premium request, billed to the seat as AI credits" : ""}`;
+  const text = `${harness} on its login, one short call with no tools per question (triage, drift, the answer gate, the conflict check, the answer check, the fix-progress check, the edit check, the fence check, the comment check, the plan-answer check): no Vercel AI Gateway key (${kind.code})${copilot ? "; on Copilot each call costs one premium request, billed to the seat as AI credits" : ""}`;
   if (kind.code !== "no-key") return WARN("decision calls", text, "fix ~/.config/pendulum/vercel-ai-gateway-key as docs/LOCAL.md says (a regular file, chmod 600, in a ~/.config/pendulum no harness can read), or remove it");
   // Pendulum's own key, never a worker secret: the worker's keys are the worker's.
   const ownKey = env.GITHUB_ACTIONS ? "the workflow's `vercel_ai_gateway_key` input (the repository secret PENDULUM_VERCEL_AI_GATEWAY_KEY)" : "~/.config/pendulum/vercel-ai-gateway-key as docs/LOCAL.md says";

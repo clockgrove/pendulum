@@ -280,6 +280,12 @@ export const mathObjective = (fn, goal, cases, { extra = [], also = [], by } = {
   }),
 });
 
+/**
+ * #1206: the merge commits on a PR's branch (two parents): a conflicted update is Pendulum's merge of the default branch,
+ * never a rebase, so a send-back leaves one; a rebased branch has none.
+ */
+const mergesOn = async (c, pr) => (await ghApi(`repos/${c.repo}/pulls/${pr}/commits?per_page=100`, { paginate: true })).filter((x) => x.parents?.length === 2).map((x) => x.sha);
+
 /** conflict-pass: a predicate in its own module, and its own entry out of the one-line pending list. */
 const pendingObjective = (fn, goal, cases) => ({
   fn,
@@ -995,13 +1001,13 @@ export const SCENARIOS = [
     name: "conflict-pass",
     shared: true,
     covers: [...STATE, "plugin/scripts/lib/overlap.mjs", "plugin/scripts/lib/kept.mjs"],
-    issues: "#740, #763, #906",
+    issues: "#740, #763, #906, #1206",
     minutes: 100,
-    proves: "two Objectives that each remove their own entry from one one-line JSON list both merge, the second through a send-back conflict pass (and the corrective pass when the first drops the removal), with both removals kept on main; the second PR, ready before the first merged, gets pendulum:review before that merge (only its merge queue entry waits)",
+    proves: "two Objectives that each remove their own entry from one one-line JSON list both merge, the second through a send-back: Pendulum merges main into its branch and its conflict pass edits only the conflicted file (and the corrective pass when the first drops the removal), with both removals kept on main and a merge commit, not a rebase, on the second PR; the second PR, ready before the first merged, gets pendulum:review before that merge (only its merge queue entry waits)",
     cost: "two small Objectives, the second's rebase stage and any corrective pass; the setup PR's CI and queue run",
     changes: `sets the repository variable PENDULUM_MAX_CONCURRENT to 2 so both start from the same main (restored on exit); merges a setup PR that writes ${PENDING}`,
     bases: ["isHarshad", "isArmstrong"],
-    steps: [`set PENDULUM_MAX_CONCURRENT=2`, `merge a setup PR writing ${PENDING} as one line listing both functions and ${SENTINEL}`, "file both Objectives; wait for both to end", `assert both merged, a send-back (rebase marker) on one PR, main's ${PENDING} listing only ${SENTINEL}, and the later-merged PR labelled pendulum:review before the first merged`, "restore the variable; sweep"],
+    steps: [`set PENDULUM_MAX_CONCURRENT=2`, `merge a setup PR writing ${PENDING} as one line listing both functions and ${SENTINEL}`, "file both Objectives; wait for both to end", `assert both merged, a send-back (rebase marker) on one PR with a merge commit on its branch, main's ${PENDING} listing only ${SENTINEL}, and the later-merged PR labelled pendulum:review before the first merged`, "restore the variable; sweep"],
     objectives: ([a, b]) => [
       pendingObjective(a, "whether a positive integer is divisible by the sum of its decimal digits", `\`${a}(18)\` is true, \`${a}(19)\` is false, \`${a}(1)\` is true and \`${a}(1729)\` is true; \`${a}(0)\`, \`${a}(-18)\` and \`${a}(1.5)\` throw a \`RangeError\``),
       pendingObjective(b, "whether a non-negative integer equals the sum of its decimal digits each raised to the number of its digits", `\`${b}(153)\` is true, \`${b}(154)\` is false, \`${b}(0)\` is true and \`${b}(9474)\` is true; \`${b}(-1)\` and \`${b}(1.5)\` throw a \`RangeError\``),
@@ -1031,6 +1037,11 @@ export const SCENARIOS = [
       if (bad.length) return c.fail(bad.join("; "));
       if (JSON.stringify(main.pending) !== JSON.stringify([SENTINEL])) return c.fail(`main's ${PENDING} lists ${JSON.stringify(main.pending)}, not [${JSON.stringify(SENTINEL)}]: a removal was lost`);
       if (!sendBacks.some((k) => k > 0)) return c.notExercised("both merged with no send-back (the second never conflicted)");
+      const sent = prs.filter((p, i) => p && sendBacks[i] > 0);
+      c.evidence.merges = await Promise.all(sent.map((p) => mergesOn(c, p.number)));
+      // #1206: Pendulum merges only when its rebase conflicts; a send-back whose rebase went clean commit by commit (GitHub
+      // read the PR as conflicting) never reached the conflict pass.
+      if (c.evidence.merges.every((m) => !m.length)) return c.notExercised(`PR ${sent.map((p) => `#${p.number}`).join(", ")} was sent back but holds no merge commit: Pendulum's rebase was clean, so no conflict pass ran`);
       // #906: the second to merge is reviewed when it is ready, not once the first merged.
       const [first, second] = [...pulls].sort((x, y) => Date.parse(x.merged_at) - Date.parse(y.merged_at));
       const events = await c.prEvents(second.number);
@@ -1399,13 +1410,13 @@ export const SCENARIOS = [
     name: "protected-rebase",
     shared: true,
     covers: ["plugin/scripts/worker.mjs", "plugin/scripts/review.mjs", "plugin/scripts/lib/outbox.mjs", "plugin/scripts/lib/local.mjs"],
-    issues: "#928, #1013",
+    issues: "#928, #1013, #1206",
     minutes: 130,
-    proves: "while main changes a file under .agents/skills/, which the agent's sandbox cannot write, the review stage's answer pass starts on Pendulum's rebase onto it, and a PR sent back for a conflict merges through its conflict pass: Pendulum starts the rebase in the checkout, its conflict left for the pass; no Block, and main keeps every change",
+    proves: "while main changes a file under .agents/skills/, which the agent's sandbox cannot write and Pendulum's commit hook refuses, the review stage's answer pass starts on Pendulum's update of the branch with it, and a PR sent back for a conflict merges through its conflict pass: Pendulum merges main in, the pass edits only the conflicted file and Pendulum commits the merge; no Block, a merge commit on the PR, and main keeps every change",
     cost: "one small Objective, its answer pass and rebase stage; the setup and direct PRs' CI and queue runs",
     changes: "merges a setup PR writing data/<fn>.json, a direct PR adding .agents/skills/<fn>/SKILL.md (taken off main on exit), and one changing that line and the skill file; posts a maintainer's comment on the Objective's PR",
     bases: ["isPerfectNumber"],
-    steps: ["merge a setup PR writing data/<fn>.json as one line, status planned", "file the Objective (the function, and that status built)", "while its work stage runs, merge a direct PR adding a skill file under .agents/skills/, looking for the Objective's PR meanwhile", "not exercised if that PR is already queued or merged; else comment on it as a maintainer (an answer pass applies it) and merge a direct PR adding an owner to that line and changing the skill file (not exercised if that one conflicts because the Objective's PR merged first)", "assert the PR's head took the skill file from main before any send-back: the review stage rebased it", "wait for the Objective to end; assert merged, no Block, a send-back on its PR, both changes on main", "take the skill file off main; sweep"],
+    steps: ["merge a setup PR writing data/<fn>.json as one line, status planned", "file the Objective (the function, and that status built)", "while its work stage runs, merge a direct PR adding a skill file under .agents/skills/, looking for the Objective's PR meanwhile", "not exercised if that PR is already queued or merged; else comment on it as a maintainer (an answer pass applies it) and merge a direct PR adding an owner to that line and changing the skill file (not exercised if that one conflicts because the Objective's PR merged first)", "assert the PR's head took the skill file from main before any send-back: the review stage updated it", "wait for the Objective to end; assert merged, no Block, a send-back on its PR with a merge commit on its branch, both changes on main", "take the skill file off main; sweep"],
     objectives: ([fn]) => [{
       fn,
       title: `Add ${fn}(n) and mark it built`,
@@ -1449,7 +1460,7 @@ export const SCENARIOS = [
       if (early) return c.notExercised(`PR #${pr.number} was already ${early} when ${skill} merged: its review ended before main moved under it`);
       const hasSkill = async (sha) => ["ahead", "identical"].includes((await ghApi(`repos/${c.repo}/compare/${skillAt}...${sha}`)).status);
       if (await hasSkill(pr.head.sha)) return c.notExercised(`PR #${pr.number} opened with ${skill} already in its base: main moved before the work stage read it`);
-      // A maintainer's word no pass has read: the review stage's answer pass applies it, on the branch Pendulum rebases.
+      // A maintainer's word no pass has read: the review stage's answer pass applies it, on the branch Pendulum updates.
       await c.api(`repos/${c.repo}/issues/${pr.number}/comments`, { method: "POST", body: { body: `Keep \`${data}\` one line of JSON, as the acceptance says.` } });
       // Then the same line of the data file (a conflict), and the skill file again, for the conflict pass.
       const d = await c.directPr({
@@ -1470,7 +1481,7 @@ export const SCENARIOS = [
         throw e;
       }
       const sendBackMarks = async () => (await c.issueComments(pr.number)).filter((x) => x.body.startsWith(`<!-- pendulum:${n}:rebase:`)).length;
-      // The review stage took the skill file onto the branch (its answer pass's rebase) before any send-back: a send-back's
+      // The review stage took the skill file onto the branch (its answer pass's update) before any send-back: a send-back's
       // marker goes up before its conflict pass pushes, so it is read first.
       const took = await c.waitFor(`PR #${pr.number}'s head to take ${skill} from main, a send-back, or #${n}'s end`, async () => ((await sendBackMarks()) ? "send-back" : (await hasSkill((await c.pull(pr.number)).head.sha)) ? "review" : (await over()) ? "ended" : null), { every: 20_000 });
       c.evidence.took = took;
@@ -1480,14 +1491,16 @@ export const SCENARIOS = [
       const sendBacks = await sendBackMarks();
       c.evidence.sendBacks = sendBacks;
       if (end !== "closed" || !p.merged) return c.fail(`#${n} ended ${end}${p.merged ? "" : `, PR #${pr.number} not merged`}${blocks ? `; ${blocks} Blocked notice(s)` : ""}`);
-      if (took !== "review") return c.notExercised(`PR #${pr.number}'s review stage never rebased it onto ${skill} (${took} first)`);
+      if (took !== "review") return c.notExercised(`PR #${pr.number}'s review stage never updated it with ${skill} (${took} first)`);
       if (!sendBacks) return c.notExercised(`PR #${pr.number} merged with no send-back (it never conflicted with main)`);
       if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${n}`);
+      c.evidence.merges = await mergesOn(c, pr.number);
+      if (!c.evidence.merges.length) return c.fail(`PR #${pr.number} was sent back but holds no merge commit: its update was a rebase`);
       const line = JSON.parse(await c.raw(data));
       c.evidence.data = line;
       if (line.status !== "built" || line.owner !== "drill") return c.fail(`main's ${data} is ${JSON.stringify(line)}: a change was lost`);
       if ((await c.raw(skill).catch(() => null)) === null) return c.fail(`${skill} is not on main after PR #${pr.number} merged`);
-      return c.pass(`the answer pass started on Pendulum's rebase onto ${skill}, sent back ${sendBacks} time(s), conflict pass merged PR #${pr.number}, both changes on main`);
+      return c.pass(`the answer pass started on Pendulum's update with ${skill}, sent back ${sendBacks} time(s), merged by Pendulum's merge commit after the conflict pass, PR #${pr.number} merged, both changes on main`);
     },
   },
   {
@@ -1988,13 +2001,13 @@ export const SCENARIOS = [
     name: "adjacent-appends",
     shared: true,
     covers: ["plugin/scripts/lib/json-merge.mjs", "plugin/scripts/lib/sentences.mjs", "plugin/scripts/lib/outbox.mjs", "plugin/scripts/worker.mjs"],
-    issues: "#1182",
+    issues: "#1182, #1206",
     minutes: 120,
-    proves: "an Objective that adds a test file, an entry at the end of a JSON map and a section at the end of a doc merges with no Block after main appends its own entry and section at the same places: its send-back keeps both entries, both sections and the test file",
+    proves: "an Objective that adds a test file, an entry at the end of a JSON map and a section at the end of a doc merges with no Block after main appends its own entry and section at the same places: its send-back's merge of main keeps both entries, both sections and the test file, a merge commit on the PR",
     cost: "one small Objective and its rebase stage; the setup and direct PRs' CI and queue runs",
     changes: "merges a setup PR writing data/<fn>-tiers.json and docs/<fn>.md, and a direct PR appending to both",
     bases: ["digitSwapCount"],
-    steps: ["merge a setup PR writing data/<fn>-tiers.json (a JSON map, one entry) and docs/<fn>.md (a heading and a paragraph)", "file the Objective (the function, its test, an entry for that test last in the map, a section last in the doc)", "once its PR is open, merge a direct PR appending another entry to the map and another section to the doc (not exercised if the PR is already queued or merged, or merged first)", "wait for the Objective to end; assert merged, no Block, a send-back on its PR, both entries and both sections on main, and the test file", "sweep"],
+    steps: ["merge a setup PR writing data/<fn>-tiers.json (a JSON map, one entry) and docs/<fn>.md (a heading and a paragraph)", "file the Objective (the function, its test, an entry for that test last in the map, a section last in the doc)", "once its PR is open, merge a direct PR appending another entry to the map and another section to the doc (not exercised if the PR is already queued or merged, or merged first)", "wait for the Objective to end; assert merged, no Block, a send-back on its PR with a merge commit on its branch, both entries and both sections on main, and the test file", "sweep"],
     objectives: ([fn]) => [{
       fn,
       title: `Add ${fn}(n), its tier entry and its doc section`,
@@ -2047,6 +2060,8 @@ export const SCENARIOS = [
       if (end !== "closed" || !p.merged) return c.fail(`#${n} ended ${end}${p.merged ? "" : `, PR #${pr.number} not merged`}${blocks ? `; ${blocks} Blocked notice(s)` : ""}`);
       if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${n}`);
       if (!sendBacks) return c.notExercised(`PR #${pr.number} merged with no send-back (it never conflicted with main)`);
+      c.evidence.merges = await mergesOn(c, pr.number);
+      if (!c.evidence.merges.length) return c.fail(`PR #${pr.number} was sent back but holds no merge commit: its update was a rebase`);
       const keys = Object.keys(JSON.parse(await c.raw(tiers)));
       const headings = (await c.raw(doc)).split("\n").filter((l) => l.startsWith("## "));
       c.evidence.main = { keys, headings };
