@@ -3,10 +3,10 @@
 // input. So once one is green, Pendulum records it here, and a later check on the same tree runs nothing: in another
 // stage of the Objective (each stage is a process of its own, whose memo dies with it), or in another Objective whose
 // head has the same tree. A record is keyed by the repository, the tree, the regeneration command, the declared
-// generated paths the check removed before the command, the stage's setup (its setup and install commands and the
-// toolchain local mode gave its commands, as serve resolved it) and Pendulum's version, so another tree, a changed
-// command, a change that touches other generated paths, a changed setup or toolchain, or a new Pendulum release runs the
-// command again.
+// generated paths the check removed before the command, the stage's setup (its setup and install commands) and
+// Pendulum's version, so another tree, a changed command, a change that touches other generated paths, a changed setup,
+// or a new Pendulum release runs the command again. A toolchain changed on the machine is not in the key (its links are
+// per stage, and differ by harness): deleting the folder reruns every check (docs/LOCAL.md).
 //
 // Where: PENDULUM_LOCAL_REGENERATED, a folder beside the Objectives' directories that `pendulum serve` hands every
 // stage on the machine, outside every directory a sandbox may write; the tree recorded is the one Pendulum read in its
@@ -72,17 +72,10 @@ export function openRegenerated(dir, repo, { setup = null, version = PENDULUM_VE
 
 /**
  * A stage's record (worker.mjs, review.mjs): local mode's, under PENDULUM_LOCAL_REGENERATED, its setup the stage's setup
- * command (`inputs.setup`: PENDULUM_LOCAL_SETUP as serve hands it), its install setting and the toolchain serve resolved
- * for its commands (PENDULUM_LOCAL_SANDBOX `toolchain`: the node's real path, npm, the package manager and the tools
- * linked; null where serve resolves none); null on a runner, which keeps no record.
+ * command (`inputs.setup`: PENDULUM_LOCAL_SETUP as serve hands it) and its install setting, so every stage and harness
+ * on the machine shares it; null on a runner, which keeps no record.
  */
 export function stageRegenerated({ env = process.env, repo, inputs }) {
   if (backend(env).name !== "local") return null;
-  let toolchain = null;
-  try {
-    toolchain = JSON.parse(env.PENDULUM_LOCAL_SANDBOX || "{}").toolchain ?? null;
-  } catch {
-    // unreadable: the harness refuses on it by itself
-  }
-  return openRegenerated(env.PENDULUM_LOCAL_REGENERATED, repo, { setup: { command: inputs.setup || "", install: inputs.install || "", toolchain } });
+  return openRegenerated(env.PENDULUM_LOCAL_REGENERATED, repo, { setup: { command: inputs.setup || "", install: inputs.install || "" } });
 }

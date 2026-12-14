@@ -4,7 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { stageRegeneration } from "../scripts/lib/checkout.mjs";
-import { openRegenerated } from "../scripts/lib/regenerated.mjs";
+import { openRegenerated, stageRegenerated } from "../scripts/lib/regenerated.mjs";
 import { open, quiet, repos } from "./fixtures/outbox.mjs";
 
 // #1222: the default branch declares golden.txt generated (gen.sh writes it from src.txt); the branch changes both, so
@@ -55,6 +55,14 @@ test("#1222: a changed regeneration command runs on a tree another command's gre
   const { stage } = await branch();
   assert.equal(await stage(), 1);
   assert.equal(await stage("echo changed >> runs.log && sh gen.sh"), 2);
+});
+
+test("#1222: two stages with their own usage folders and harnesses share one record through the stage's setup", () => {
+  const dir = join(repos().root, "shared");
+  const env = (usage, harness) => ({ PENDULUM_LOCAL_REGENERATED: dir, PENDULUM_LOCAL_SANDBOX: JSON.stringify({ toolchain: harness === "codex" ? null : { tools: { uv: `${usage}/toolbin/uv` } } }) });
+  const key = { tree: "a".repeat(40), command: "sh gen.sh", paths: ["golden.txt"] };
+  stageRegenerated({ env: env("/u/usage-work-1", "claude"), repo: "o/r", inputs: { setup: "npm ci" } }).keep(key);
+  assert.equal(stageRegenerated({ env: env("/u/usage-review-2", "codex"), repo: "o/r", inputs: { setup: "npm ci" } }).has(key), true);
 });
 
 test("#1222: a changed setup runs the regeneration command on a tree another setup's green was recorded on", async () => {
