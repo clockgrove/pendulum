@@ -73,7 +73,7 @@ test("#414: a fenced toolchain change the fence check judges part of the fix goe
   r.commit({ "web/yarn.lock": "# pinned below the fix\n" }, "relock");
   const before = execFileSync("git", ["-C", r.origin, "rev-parse", "pendulum/1"], { encoding: "utf8" }).trim();
   assert.equal(await box.push(), false);
-  assert.match(box.error, /^a fix pass changed web\/yarn\.lock \(toolchain, lockfile or CI configuration\), which neither the plan.s `Files:` lines nor the review comments it answers list; the fence check: web\/yarn\.lock: judged to weaken or sidestep the check at 0\.95/);
+  assert.match(box.error, /^a fix pass changed web\/yarn\.lock \(toolchain, lockfile or CI configuration\), which neither the plan.s files nor the review comments it answers list; the fence check: web\/yarn\.lock: judged to weaken or sidestep the check at 0\.95/);
   assert.equal(box.errorCause, null);
   assert.deepEqual(box.fenceVerdict().told, ["web/yarn.lock: judged to weaken or sidestep the check"], "the worker is told the verdict, not the confidence");
   assert.equal(execFileSync("git", ["-C", r.origin, "rev-parse", "pendulum/1"], { encoding: "utf8" }).trim(), before);

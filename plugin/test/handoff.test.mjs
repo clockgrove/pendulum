@@ -99,7 +99,7 @@ test("#1203: a plan.json one tool call writes is read as that call ends, with no
   call("w1", "Write", { file_path: join(dirs.out, "plan.json") });
   assert.equal(read, null, "a call's start reads nothing: what it writes is not there yet");
   writeFileSync(join(dirs.out, "plan.md"), "## Goal\nreport seconds");
-  writeFileSync(join(dirs.out, "plan.json"), JSON.stringify({ items: [{ id: "i1", text: "add it", acceptance: ["1"] }], proofs: [{ entry: "1", by: "stage", command: "node scripts/seconds.mjs", hosts: ["example.com"] }] }));
+  writeFileSync(join(dirs.out, "plan.json"), JSON.stringify({ items: [{ id: "i1", text: "add it", acceptance: ["1"], files: ["scripts/seconds.mjs"] }], proofs: [{ entry: "1", by: "stage", command: "node scripts/seconds.mjs", hosts: ["example.com"] }] }));
   line({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "w1", content: "written" }] } });
   await read;
   assert.equal(stop.signal.aborted, true, "stopped before the harness's first code call");

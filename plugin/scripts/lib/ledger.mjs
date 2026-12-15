@@ -5,8 +5,18 @@
 // exit record; only the PR's merge books that claim. What is left is the plan's items less the booked and dropped ones,
 // less the claim at hand: that one computation decides whether the Objective is finished, the next part, Closes versus
 // Refs, max_parts, and the entries the reviewer defers. Pure: no read, no write.
-import { entryKey, idList, isHostName, marker, ownRecord, pendulumAppId, restartedAt, selfLogin, trustedAuthor } from "./logic.mjs";
+import { entryKey, idList, isHostName, marker, markerRecord, ownRecord, pendulumAppId, recordLine, restartedAt, selfLogin, trustedAuthor } from "./logic.mjs";
 import { PROOF_BY, UNRUN_NEEDS, misnamed, misnamedText } from "./proofs.mjs";
+
+/** The most characters of a path an item's `files` names: past it, no path of a repository's. */
+const PATH_MAX = 300;
+/**
+ * Whether `p` is a path a plan item's `files` may name: a string naming one file from the repository's root, as git
+ * and GitHub's file listings write it. Not absolute, no empty, `.` or `..` segment (so no trailing `/`, a directory,
+ * and no `scheme://` URL), no backslash, no glob wildcard (`*`, `?`) and no white space around it. `[`, `]` and `:`
+ * are literal, as in a route file's name (`app/[slug]/page.tsx`): the overlap and the fence compare paths exactly.
+ */
+export const planPath = (p) => typeof p === "string" && p.length <= PATH_MAX && p.trim() === p && !p.split("/").some((s) => !s || s === "." || s === "..") && ![..."\\*?"].some((c) => p.includes(c));
 
 /** The file the plan stage writes beside plan.md, and the one Pendulum hands a later stage from the ledger. */
 export const PLAN_FILE = "plan.json";
@@ -23,6 +33,12 @@ const TEXT_MAX = 300;
  * fill about a third of it. A plan past that is an Objective to split.
  */
 export const ITEMS_MAX = 60;
+/**
+ * The bytes the plan comment's record lines (ledgerLine and planFilesLine) may take: GitHub's 65,536-character limit on
+ * a comment, less 1024 for the marker line and 1024 for the ledger's heading and note (handoff.mjs withLedger). Items'
+ * `files` have no count of their own: a plan whose records pass this is an Objective to split (revise).
+ */
+const RECORDS_ROOM = 65_536 - 2048;
 export const REVISIONS_MAX = 20;
 const line = (s) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, TEXT_MAX);
 /**
@@ -63,8 +79,10 @@ export const NO_LEDGER = "its plan comment holds no plan ledger, so what is left
 export const NO_LEDGER_FIX = "Fix by restarting it: apply `pendulum:restart` (on a held Objective, then remove `pendulum:draft`); the restarted run plans it again and writes the ledger.";
 
 /**
- * plan.json's text as the harness wrote it: `{items: [{id, text, acceptance: [entry ids], done?: PR}], drop: [{id,
- * reason}], proofs: [{entry, by, ...}]}`, checked for shape only (the entries and the ledger are revise's). `done`: the
+ * plan.json's text as the harness wrote it: `{items: [{id, text, acceptance: [entry ids], files: [paths], done?: PR}],
+ * drop: [{id, reason}], proofs: [{entry, by, ...}]}`, checked for shape only (the entries and the ledger are revise's).
+ * `files`: the files the item changes (planPath each; [] for none), which the overlap and the fix-pass fence read
+ * (planJsonFiles); revise requires it of every open item. `done`: the
  * merged PR of this Objective that already delivered the item (a restarted run's plan; revise verifies it). `proofs`:
  * where each acceptance entry is proved (proofOf; proofs.mjs decides what this repository can prove). `{error}` when it
  * is not that shape.
@@ -84,7 +102,10 @@ export function parsePlan(text) {
     if (typeof i.text !== "string" || !line(i.text)) return { error: `item ${i.id} has no text` };
     const acceptance = Array.isArray(i.acceptance) ? [...new Set(i.acceptance.filter((a) => typeof a === "string" || Number.isInteger(a)).map(line).filter(Boolean))] : [];
     if (i.done !== undefined && i.done !== null && !(Number.isInteger(i.done) && i.done > 0)) return { error: `item ${i.id} has a \`done\` that is no PR number` };
-    items.push({ id: i.id, text: line(i.text), acceptance, ...(i.done ? { done: i.done } : {}) });
+    if (i.files !== undefined && !Array.isArray(i.files)) return { error: `item ${i.id} has a \`files\` that is not a list` };
+    const odd = (i.files ?? []).find((f) => !planPath(f));
+    if (odd !== undefined) return { error: `item ${i.id} names ${JSON.stringify(odd).slice(0, 60)} in \`files\`, which is no file path from the repository's root (no ./, .., leading /, trailing /, backslash, * or ?)` };
+    items.push({ id: i.id, text: line(i.text), acceptance, ...(i.files ? { files: [...new Set(i.files)] } : {}), ...(i.done ? { done: i.done } : {}) });
   }
   const drop = [];
   for (const d of Array.isArray(v.drop) ? v.drop : []) {
@@ -109,6 +130,15 @@ export function parsePlan(text) {
 export const planProofsIn = (text) => {
   const plan = parsePlan(text);
   return { items: plan.items ?? [], proofs: plan.proofs ?? [] };
+};
+
+/**
+ * The files a plan.json text's open items name (parsePlan `files`; an item marked `done` is delivered), in order, once
+ * each; null when it does not parse, so a caller keeps what it had.
+ */
+export const planJsonFiles = (text) => {
+  const plan = parsePlan(text);
+  return plan.error ? null : [...new Set(plan.items.filter((i) => !i.done).flatMap((i) => i.files ?? []))];
 };
 
 /** The entries an item names, as one comparable value: each by its key (logic.mjs entryKey), as a set. */
@@ -139,10 +169,11 @@ export const doneIn = (text) => {
  * revision), against the issue's acceptance `entries` (logic.mjs acceptanceEntries; [] when the issue has no Acceptance
  * section, so no entry can be checked). An item the ledger has comes back unchanged when a merge booked it, may change
  * while open, and leaves only by `drop` with a reason; a booked item is never dropped; a dropped id never comes back. A
- * new id is an added item. Every live item names only entries the issue has (none when it has no Acceptance section);
+ * new id is an added item. Every open item lists its `files`. Every live item names only entries the issue has (none when it has no Acceptance section);
  * when it has some, every live item serves one, every entry is served by a live item and has one proof (`proofs`,
  * kept as the plan states them). An open item marked `done`
- * (doneFault: `issue`, `merged`, `followed`) is booked to that PR at once. At most ITEMS_MAX live items. The revision
+ * (doneFault: `issue`, `merged`, `followed`) is booked to that PR at once. At most ITEMS_MAX live items, and records
+ * that fit RECORDS_ROOM. The revision
  * (what was added, changed, found done and dropped, `at`, by `pr`) is recorded when anything changed; the newest
  * REVISIONS_MAX are kept. Returns `{ledger, changed}` or `{error}`.
  */
@@ -178,12 +209,12 @@ export function revise(ledger, plan, entries = [], { at = new Date().toISOString
       continue;
     }
     if (!same(old, now)) changed.push(old.id);
-    items.push({ id: old.id, text: now.text, acceptance: same(old, now) ? old.acceptance : now.acceptance, ...(now.done ? { done: now.done } : {}) });
+    items.push({ id: old.id, text: now.text, acceptance: same(old, now) ? old.acceptance : now.acceptance, ...(now.files ? { files: now.files } : {}), ...(now.done ? { done: now.done } : {}) });
   }
   for (const d of plan.drop) if (!byId.has(d.id)) return { error: `plan.json drops item ${d.id}, which the plan does not have` };
   for (const i of plan.items) {
     if (byId.has(i.id)) continue;
-    items.push({ id: i.id, text: i.text, acceptance: i.acceptance, ...(i.done ? { done: i.done } : {}) });
+    items.push({ id: i.id, text: i.text, acceptance: i.acceptance, ...(i.files ? { files: i.files } : {}), ...(i.done ? { done: i.done } : {}) });
     added.push(i.id);
   }
   // An open item names entries the issue has, each by its id there; a booked one keeps what it was booked with.
@@ -200,6 +231,8 @@ export function revise(ledger, plan, entries = [], { at = new Date().toISOString
       done.push(i.id);
     }
     delete i.done;
+    // What it changes, as a list Pendulum reads: the overlap and the fix-pass fence never read the plan's prose.
+    if (!i.pr && !i.files) return { error: `item ${i.id} has no \`files\` list: name each file it changes from the repository's root, [] for none` };
   }
   if (keys.size) {
     const served = new Set(items.filter((i) => !i.dropped).flatMap((i) => i.acceptance.map(entryKey)));
@@ -224,9 +257,17 @@ export function revise(ledger, plan, entries = [], { at = new Date().toISOString
   const revisions = [...(ledger?.revisions ?? [])];
   const any = added.length || changed.length || dropped.length || done.length;
   if (any) revisions.push({ at, ...(Number.isInteger(pr) && pr > 0 ? { pr } : {}), ...(added.length ? { added } : {}), ...(changed.length ? { changed } : {}), ...(done.length ? { done } : {}), ...(dropped.length ? { dropped } : {}) });
-  // A change of proofs alone is written, with no revision: the revisions record what is delivered and what is left.
+  // A change of proofs or of an open item's files alone is written, with no revision: the revisions record what is
+  // delivered and what is left.
   const reproved = JSON.stringify(proofs) !== JSON.stringify(ledger?.proofs ?? []);
-  return { ledger: { items, revisions: revisions.slice(-REVISIONS_MAX), proofs }, changed: !!any || reproved };
+  const refiled = items.some((i) => JSON.stringify(i.files ?? null) !== JSON.stringify(byId.get(i.id)?.files ?? null));
+  const next = { items, revisions: revisions.slice(-REVISIONS_MAX), proofs };
+  // The ledger line and the files line must fit the plan comment: past it, no write of the plan could stand. The files
+  // line is what the comment writes (planJsonFiles: plan.json's items not marked done), a booked item included when the
+  // session took its `done` off.
+  const open = [...new Set(plan.items.filter((i) => !i.done).flatMap((i) => i.files ?? []))];
+  if (Buffer.byteLength(ledgerLine(next)) + Buffer.byteLength(planFilesLine(open)) > RECORDS_ROOM) return { error: `the plan's items name more files than the plan comment can record (${RECORDS_ROOM} bytes with the ledger): split the Objective into smaller ones` };
+  return { ledger: next, changed: !!any || reproved || refiled };
 }
 
 /** The ledger's open items' ids: neither booked by a merge nor dropped. */
@@ -363,7 +404,7 @@ export function ledgerIn(body) {
   if (!m) return null;
   try {
     const v = JSON.parse(m[1]);
-    const ok = (i) => i && typeof i.id === "string" && typeof i.text === "string" && Array.isArray(i.acceptance) && (i.pr === undefined || Number.isInteger(i.pr)) && (i.dropped === undefined || typeof i.dropped === "string");
+    const ok = (i) => i && typeof i.id === "string" && typeof i.text === "string" && Array.isArray(i.acceptance) && (i.pr === undefined || Number.isInteger(i.pr)) && (i.dropped === undefined || typeof i.dropped === "string") && (i.files === undefined || (Array.isArray(i.files) && i.files.every(planPath)));
     if (!Array.isArray(v?.items) || !v.items.every(ok)) return null;
     const proof = (p) => p && typeof p.entry === "string" && PROOF_BY.includes(p.by);
     return { items: v.items, revisions: Array.isArray(v.revisions) ? v.revisions : [], proofs: Array.isArray(v.proofs) ? v.proofs.filter(proof) : [] };
@@ -371,6 +412,28 @@ export function ledgerIn(body) {
     return null;
   }
 }
+
+/**
+ * The plan comment's record line (logic.mjs recordLine) of the files its plan's open items name (planJsonFiles),
+ * Pendulum's own, written from plan.json while a stage runs, before the ledger is: the overlap (overlap.mjs knownFiles)
+ * and the fix-pass fence (outbox.mjs fence) read it, never the plan's prose.
+ */
+export const planFilesLine = (files) => recordLine("plan-files", { files });
+/** The index of the first of `body`'s lines that is the files record (planFilesLine), or -1. */
+const filesLineAt = (body) => String(body ?? "").split("\n").findIndex((l) => markerRecord(l, "plan-files"));
+
+/** The files a plan comment's body records (planFilesLine), or null: no record, or one that holds no list of paths. */
+export function planFilesOf(body) {
+  const at = filesLineAt(body);
+  const files = at < 0 ? null : markerRecord(String(body).split("\n")[at], "plan-files")?.files;
+  return Array.isArray(files) && files.every(planPath) ? files : null;
+}
+
+/** Where the files record starts in a plan comment's body (planFilesLine), or -1. */
+export const planFilesAt = (body) => {
+  const at = filesLineAt(body);
+  return at < 0 ? -1 : String(body).split("\n").slice(0, at).reduce((n, l) => n + l.length + 1, 0);
+};
 
 /** The comments since the Objective's last restart (logic.mjs restartedAt) that carry its plan marker on their first line. */
 const planComments = (comments, issue) => {
@@ -413,10 +476,10 @@ export const ledgerAt = (body) => {
 };
 
 /**
- * $PENDULUM_IN/plan.json for a later stage, from the ledger: its live items (a booked one `done` by the PR that
+ * $PENDULUM_IN/plan.json for a later stage, from the ledger: its live items with their files (a booked one `done` by the PR that
  * delivered it), the dropped ones with their reasons, and each entry's proof. Written back as it stands, it changes nothing.
  */
-export const planIn = (ledger) => `${JSON.stringify({ items: ledger.items.filter((i) => !i.dropped).map((i) => ({ id: i.id, text: i.text, acceptance: i.acceptance, ...(i.pr ? { done: i.pr } : {}) })), dropped: ledger.items.filter((i) => i.dropped).map((i) => ({ id: i.id, text: i.text, reason: i.dropped })), proofs: ledger.proofs ?? [] }, null, 2)}\n`;
+export const planIn = (ledger) => `${JSON.stringify({ items: ledger.items.filter((i) => !i.dropped).map((i) => ({ id: i.id, text: i.text, acceptance: i.acceptance, ...(i.files ? { files: i.files } : {}), ...(i.pr ? { done: i.pr } : {}) })), dropped: ledger.items.filter((i) => i.dropped).map((i) => ({ id: i.id, text: i.text, reason: i.dropped })), proofs: ledger.proofs ?? [] }, null, 2)}\n`;
 
 /**
  * What the reviewer is told of PR `pr`'s part (review.mjs splitPartBrief), from the ledger and the PR's `claim`: null for
