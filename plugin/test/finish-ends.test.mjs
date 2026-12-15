@@ -258,7 +258,7 @@ test("finish card (#614): blocked by an issue, then paused on a usage limit (a r
   const [h, min, sec] = [3600_000, 60_000, 1000];
   assert.deepEqual([t.wall, t.waited, t.worked], [21 * h + 45 * min + 49 * sec, 12 * h + 36 * min + 17 * sec + 6 * h + 55 * min + 17 * sec, 2 * h + 14 * min + 15 * sec]);
   const md = card(F.blockedThenPaused);
-  assert.ok(md.startsWith("### ✅ Merged · 2 h 14 min working, 19 h 31 min waiting · $15.33\nIssue #421 → PR #443 · Nov 17, 12:34 PM – Nov 18, 10:20 AM PST · API-equivalent, not billed\nWaited 12 h 36 min blocked by #420 and 6 h 55 min on a usage limit; 21 h 45 min from the label to the merge.\n\n"), md.slice(0, 400));
+  assert.ok(md.startsWith("### ✅ Merged · 2 h 14 min working, 19 h 31 min waiting · $15.33\nIssue #421 → PR #443 · Nov 17, 12:34 PM – Nov 18, 10:20 AM PST · on your subscription; the dollars are what the API would charge\nWaited 12 h 36 min blocked by #420 and 6 h 55 min on a usage limit; 21 h 45 min from the label to the merge.\n\n"), md.slice(0, 400));
   assert.doesNotMatch(md, /Merged in /, "never the whole span as the time it took");
   // The timeline: each wait a grey bar; the paused review amber with its word.
   assert.match(md, /section On hold 1\n {4}12h 36m :done, 2026-11-17T12:34:26, 2026-11-18T01:10:43\n {4}section Build\n/);

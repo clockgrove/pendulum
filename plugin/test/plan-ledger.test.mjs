@@ -101,6 +101,8 @@ test("the plan comment shows the ledger below the plan: its text stays the plan,
   assert.equal(posted.text, "## Plan\n- [x] i1");
   assert.deepEqual(posted.ledger, ledger);
   assert.match(body, /\n\| i1 \| do i1 \| 1 \| #40 \|\n\| i2 \| do i2 \| 2 \| open \|\n/);
+  // A revision names its PR last: GitHub shows a reference in a list with the PR's title, which would split the line.
+  assert.equal(body.split("\n").at(-1), "1. 2026-12-04: added i1, i2, i3 (PR #40)");
   // Part 2 claims i2: entry B, served only by i3, a later part's, is deferred; entry 1 was delivered by #40.
   const part = partBrief(ledger, ["i2"], { parts: 1 });
   assert.deepEqual([part.number, part.last, part.claimed.map((i) => i.id), part.deferred], [2, false, ["i2"], ["B"]]);

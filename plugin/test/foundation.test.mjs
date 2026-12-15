@@ -126,10 +126,10 @@ test("a session's review: post-review takes the foundation pass under `foundatio
   const first = '"acceptance": [{"entry": "A", "met": true}], "comments": []';
   const both = reviewPostFor({ issue: 7, text: `{${first}, "foundation": {"comments": [{"path": "src/new.ts", "line": 2, "entry": "foundation", "body": "foundation review: z"}]}}`, file: "f.json", diff, entries, foundation: true });
   assert.deepEqual([both.placeholder, both.comments.map((c) => c.body)], [false, ["foundation review: z"]]);
-  assert.match(both.body, /review of two passes, 1 comment\(s\); the foundation pass [^\n]* raised 1\./);
+  assert.match(both.body, /^1 finding, a comment on its line\. The foundation pass [^\n]* raised 1 of these findings\.$/m);
   assert.throws(() => reviewPostFor({ issue: 7, text: `{${first}}`, file: "f.json", diff, entries, foundation: true }), /f\.json holds no foundation pass \("foundation": \{"comments": \[\.\.\.\]\}\), which #7's pendulum:foundation label asks for; nothing posted/);
   assert.throws(() => reviewPostFor({ issue: 7, text: `{${first}, "foundation": {"comments": []}}`, file: "f.json", diff, entries }), /#7 is not a foundation Objective/);
-  assert.match(reviewPostFor({ issue: 7, text: `{${first}}`, file: "f.json", diff, entries }).body, /one comment-only pass/, "any other Objective: as before");
+  assert.match(reviewPostFor({ issue: 7, text: `{${first}}`, file: "f.json", diff, entries }).body, /^<!-- pendulum:7:review -->\nNo findings\.\n/, "any other Objective: as before");
   // The file is one JSON object: a fenced block or prose around it is no answer.
   for (const text of [`\`\`\`json\n{${first}}\n\`\`\``, `Here it is: {${first}}`]) assert.throws(() => reviewPostFor({ issue: 7, text, file: "f.json", diff, entries }), /f\.json holds no reviewer JSON/);
   const src = readFileSync(join(ROOT, "plugin", "scripts", "local.mjs"), "utf8");

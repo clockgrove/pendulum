@@ -13,6 +13,7 @@
 import { CHECKS_APPEAR_MS, addLabels, findPr, findProject, getIssue, getPr, listTimeline, moveCard, removeLabel, rest, listComments, primeWriters, githubNow, verifyAuthors } from "./github.mjs";
 import { isSelf, knownWriter, marker, ownRecord, pinnedMaintainer, restartedAt, selfLogin, staleDecision } from "./logic.mjs";
 import { goTrust, labelTrust, reopenedIn, requeuedIn } from "./stop.mjs";
+import { timeZone, whenText } from "./clock.mjs";
 import { NO_LEDGER, NO_LEDGER_FIX, claimOf, leftAfter, ledgerIn, openItems, planHomeIn } from "./ledger.mjs";
 
 // ------------------------------------------------------------------ states
@@ -475,9 +476,20 @@ export const exitRecordsIn = (body) => {
   return (Array.isArray(list) ? list : []).filter((r) => r && EXIT_KINDS.includes(r.kind));
 };
 
-export const exitsBody = (issue, records) => {
+/** One exit record as the record comment shows it: when, the stage, and how it ended (its kind, what it waits on, its PR). */
+const exitRow = (r, zone) => {
+  const cell = (t) => String(t ?? "").replace(/[\\|<>\r\n]/g, " ");
+  const stage = cell(r.stage);
+  return `| ${whenText(r.at, { zone })} | ${stage ? `${stage[0].toUpperCase()}${stage.slice(1)}` : "—"} | ${r.kind}${r.event ? ` (${cell(r.event)})` : ""}${Number.isInteger(r.pr) ? `, PR #${r.pr}` : ""} |`;
+};
+
+/**
+ * The record comment's body: its marker, the records' hidden line (the record every reader reads), then a table of
+ * them a person reads, in `zone`'s time. The oldest records go when it would pass GitHub's limit.
+ */
+export const exitsBody = (issue, records, { zone = timeZone().zone } = {}) => {
   let kept = records;
-  const text = (list) => `${EXITS(issue)}\n<!-- pendulum:exits ${JSON.stringify(list)} -->\nPendulum's record of how each stage of this Objective ended, the newest last. What happens next is decided from it and from the PR, by one rule on every route.`;
+  const text = (list) => [`${EXITS(issue)}\n<!-- pendulum:exits ${JSON.stringify(list)} -->\nHow each stage of this Objective ended, the newest last. Pendulum decides what happens next from these records and the PR, by one rule on every route.`, "", "| When | Stage | Ended |", "| :-- | :-- | :-- |", ...list.map((r) => exitRow(r, zone))].join("\n");
   while (kept.length > 1 && text(kept).length > COMMENT_MAX) kept = kept.slice(1);
   return text(kept);
 };

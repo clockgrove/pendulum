@@ -7,12 +7,13 @@
 // - objectiveTime: the clock from its start to its end, each moment in the first of these layers that covers it: a
 //   harness pass by kind (the stage's ledger times), a validation command, a wait on checks in a stage, the rest of a
 //   stage, a Block, a hold (paused, a Question), blocking issues, the merge queue, then what the last exit record before
-//   it says the Objective waited on until its next stage; else `between`. The parts add up to the clock.
+//   it says the Objective waited on until its next stage, then the wait for its first stage (`starting`: its dispatch
+//   and job start-up); else `between`. The parts add up to the clock.
 import { FINDINGS_MAX, lastRecord, recordLine } from "./logic.mjs";
 import { passKind } from "./usage.mjs";
 
 /** The parts of an Objective's clock, in the order a moment is given to the first that covers it. */
-export const TIME_PARTS = Object.freeze(["build", "conflict", "review", "answer", "fix", "validation", "checks", "stage", "blocked", "onHold", "blockedBy", "mergeQueue", "defaultBranch", "outsideReview", "ready", "queued", "between"]);
+export const TIME_PARTS = Object.freeze(["build", "conflict", "review", "answer", "fix", "validation", "checks", "stage", "blocked", "onHold", "blockedBy", "mergeQueue", "defaultBranch", "outsideReview", "ready", "queued", "starting", "between"]);
 /** The longest command text a steps line keeps (a repository's own validation command, as configured). */
 export const STEP_COMMAND_CHARS = 200;
 /** The longest steps line, in characters: a findings line's bound (logic.mjs FINDINGS_MAX). */
@@ -146,6 +147,8 @@ export function objectiveTime({ started, ended, stages = [], holds = [], queue =
   const starts = stages.map((s) => at(s.start)).filter((t) => t !== null).sort((a, b) => a - b);
   const waits = exits.map((r) => ({ part: exitPart(r), t: at(r.at) })).filter((x) => x.part && x.t !== null).map((x) => ({ part: x.part, ms: span(x.t, starts.find((s) => s > x.t) ?? to) }));
   for (const part of ["blocked", "onHold", "checks", "defaultBranch", "outsideReview", "ready", "queued"]) add(part, waits.filter((w) => w.part === part).map((w) => w.ms));
+  // From the clock's start to its first stage's first record: the dispatch that started it and its job's start-up.
+  add("starting", starts.length ? [span(from, starts[0])] : []);
   const parts = partition(from, to, layers);
 
   const within = (s) => (s ? Math.max(0, Math.min(s[1], to) - Math.max(s[0], from)) : 0);

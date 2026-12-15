@@ -161,8 +161,7 @@ export function noReviewReason(recs, reviewOf) {
  * the PR (`open`: Pendulum's own open findings there, session.mjs unaddressedReviewComments, each read by the `entry`
  * of its record, logic.mjs findingMark), which the answer pass takes from that thread. An entry of the issue (acceptanceEntries) the reviewer
  * left unjudged is named in the body and returned in `unjudged`. With no comment at all, no line comment goes up (#708):
- * Pendulum's placeholder text ends the review body, the header says `no line findings`, and `placeholder` is true:
- * nothing to answer. The placeholder only ever stands for a
+ * the body's first line says there are no findings, and `placeholder` is true: nothing to answer. The placeholder only ever stands for a
  * pass that ran and answered: a failed call (`ok` false) or an answer with no reviewer JSON throws, so no caller can
  * post a review that did not happen (reviewAnswer; the review job Blocks instead). `foundation`: a foundation Objective's
  * second pass (review.mjs foundationReview), parsed: its comments go up with the first pass's, the body counts them and
@@ -216,33 +215,32 @@ export function reviewPost({ issue, review, diff, entries = [], ok = true, defer
     diff,
   );
   const unjudged = review ? unjudgedEntries(review, entries) : [];
-  // Nothing line-tied: no line comment (one pinned to an unrelated line reads as a stray finding, #708); the placeholder
-  // text goes at the end of the review body, as plain text with nothing to answer.
+  // Nothing line-tied: no line comment (one pinned to an unrelated line reads as a stray finding, #708); the body says
+  // so in its first line, with nothing to answer.
   const placeholder = !comments.length;
-  let said = null;
-  if (placeholder) {
-    // A pass that judged no entry (reviewMissed) is not a clean pass: the placeholder says so.
-    // An entry not met with no comment (assigned by a decision, or its finding already open) is in the body.
-    said =
-      review && judgedNone(review, entries)
-        ? "the reviewer judged none of the acceptance entries; this is not a clean pass."
-        : judged.some((a) => !a.met && !isDeferred(a))
-          ? "no new line findings; the review body lists the acceptance entries not met."
-          : "no findings; the pass ran and returned nothing line-tied.";
-  }
-  const count = placeholder ? "no line findings" : `${comments.length} comment(s)`;
-  const checked = "checked the shared contracts the diff changes against their callers";
-  const on = since ? ` on the commits since ${since.slice(0, 7)}` : "";
+  // The body's first line, in plain words: the findings, each a line comment, or none. A pass that judged no entry
+  // (reviewMissed) is not a clean review; an entry not met with no comment (assigned by a decision, or its finding
+  // already open) is in the list below. Nothing reads this text: the markers and `placeholder` are the record.
+  const result = !placeholder
+    ? comments.length === 1
+      ? "1 finding, a comment on its line."
+      : `${comments.length} findings, each a comment on its line.`
+    : review && judgedNone(review, entries)
+      ? "Not a clean review: the reviewer judged none of the acceptance entries."
+      : judged.some((a) => !a.met && !isDeferred(a))
+        ? "No new line findings; the acceptance entries not met are listed below."
+        : "No findings.";
+  const checked = "The foundation pass checked the shared contracts the diff changes against their callers";
+  const on = since ? ` This review covers the commits since ${since.slice(0, 7)}.` : "";
   const lines = !foundation
-    ? [marker(issue, "review"), `Pendulum reviewer: one comment-only pass${on}, ${count}.`]
+    ? [marker(issue, "review"), `${result}${on}`]
     : review
-      ? [marker(issue, "review"), marker(issue, "foundation"), `Pendulum reviewer: one comment-only review of two passes${on}, ${count}; the foundation pass ${checked} and raised ${extra.length}.`]
-      : [marker(issue, "review"), marker(issue, "foundation"), `Pendulum reviewer: the foundation pass, after this PR's first review (the Objective was labelled a foundation one since), ${count}; it ${checked}.`];
+      ? [marker(issue, "review"), marker(issue, "foundation"), `${result}${on} ${checked} and raised ${extra.length ? `${extra.length} of these findings` : "none"}.`]
+      : [marker(issue, "review"), marker(issue, "foundation"), `${result}${on} ${checked}, after this PR's first review (the Objective was labelled a foundation one since).`];
   if (review) {
     lines.push("", judged.length ? "Acceptance as the reviewer judged it:" : "The reviewer judged no acceptance entry.", ...judged.slice(0, 60).map((a) => judgedLine(a, { deferred: isDeferred(a), by: assignedBy(a), open: !a.met && !commented.has(entryKey(a.entry)) && openEntries.has(entryKey(a.entry)) })));
     if (unjudged.length) lines.push("", `Not judged: ${unjudged.map((id) => sanitize(id)).join(", ")}.`);
   }
-  if (said) lines.push("", `Pendulum reviewer: ${said}`);
   return { body: lines.join("\n"), comments, placeholder, unjudged };
 }
 
@@ -256,13 +254,15 @@ export function reviewsCover(reviews, issue) {
   return { reviewed: own.length > 0, foundation: own.some((r) => (r.body || "").includes(marker(issue, "foundation"))) };
 }
 
-/** pr.md as {title, body}: its first non-empty line is the title (a leading `#` heading mark dropped), the rest the body. */
-export function parsePrText(text, issue) {
+/**
+ * pr.md as {title, body}: its first non-empty line is the title (a leading `#` heading mark dropped), the rest the body.
+ * The title is the harness's alone: the branch names the issue, and GitHub shows a reference to the PR with its title.
+ */
+export function parsePrText(text) {
   const lines = String(text ?? "").replace(/\r\n?/g, "\n").split("\n");
   const at = lines.findIndex((l) => l.trim());
   if (at === -1) return null;
-  let title = sanitize(lines[at].replace(/^\s*#+\s+/, "").trim(), { max: 200 }).replace(/\s+/g, " ");
-  if (!new RegExp(`^#${issue}\\b`).test(title)) title = `#${issue}: ${title}`;
+  const title = sanitize(lines[at].replace(/^\s*#+\s+/, "").trim(), { max: 200 }).replace(/\s+/g, " ");
   return { title, body: sanitize(lines.slice(at + 1).join("\n").trim()) };
 }
 
@@ -930,7 +930,7 @@ const CELL_MAX = 120;
 export function ledgerSection(ledger, { table = true } = {}) {
   const cell = (t) => sanitize(String(t), { max: CELL_MAX }).replace(/\s+/g, " ").replace(/[\\|]/g, (c) => `\\${c}`);
   const row = (i) => `| ${i.dropped ? `~~${cell(i.id)}~~` : cell(i.id)} | ${cell(i.text)} | ${cell(i.acceptance.join(", "))} | ${i.pr ? `#${i.pr}` : i.dropped ? `dropped: ${cell(i.dropped)}` : "open"} |`;
-  const rev = (r, n) => `${n + 1}. ${cell(String(r.at ?? "").slice(0, 10))}${r.pr ? ` (PR #${r.pr})` : ""}: ${[r.added?.length ? `added ${cell(r.added.join(", "))}` : "", r.changed?.length ? `changed ${cell(r.changed.join(", "))}` : "", r.done?.length ? `found done ${cell(r.done.join(", "))}` : "", ...(r.dropped || []).map((d) => `dropped ${cell(d.id)} (${cell(d.reason)})`)].filter(Boolean).join("; ")}`;
+  const rev = (r, n) => `${n + 1}. ${cell(String(r.at ?? "").slice(0, 10))}: ${[r.added?.length ? `added ${cell(r.added.join(", "))}` : "", r.changed?.length ? `changed ${cell(r.changed.join(", "))}` : "", r.done?.length ? `found done ${cell(r.done.join(", "))}` : "", ...(r.dropped || []).map((d) => `dropped ${cell(d.id)} (${cell(d.reason)})`)].filter(Boolean).join("; ")}${r.pr ? ` (PR #${r.pr})` : ""}`;
   const intro = "Pendulum's record of the plan: each item, the acceptance entries it serves, and the merged PR that delivered it. Only a merge books an item; what is open is what is left.";
   if (!table) return [ledgerLine(ledger), "### Plan ledger", "", `${intro} The table is left out: it would not fit this comment.`].join("\n");
   return [ledgerLine(ledger), "### Plan ledger", "", intro, "", "| Item | What | Serves | Delivered by |", "| --- | --- | --- | --- |", ...ledger.items.map(row), "", "Revisions:", ...(ledger.revisions || []).map(rev)].join("\n");
@@ -1000,7 +1000,7 @@ export async function postNote(repo, issue, text, opts) {
 export async function publishPr(repo, { branch, base, issue, issueTitle, prText, fallbackBody = "", splitPart = false, pr = null, handover = undefined, written = () => {} }, opts) {
   // A stopped stage opens no PR and rewrites none from a half-written pr.md (stop.mjs holdIfStopped).
   await holdIfStopped();
-  const parsed = prText ? parsePrText(prText, issue) : null;
+  const parsed = prText ? parsePrText(prText) : null;
   const existing = pr || (await findPr(repo, branch, opts));
   const posted = await handoverPosted(repo, issue, opts);
   const current = carriedHandover(handover, posted);
@@ -1057,7 +1057,7 @@ export function prTextOf({ issue, issueTitle = "", fallbackBody = "", parsed = n
   const head = [line, checks].filter(Boolean).map((l) => `${l}\n\n`).join("");
   const text = existing ? (parsed ? parsed.body : stripFooter(existing.body || "", issue)) : parsed?.body || sanitize(fallbackBody || "Opened by Pendulum; the harness left no pr.md.");
   const harnessBody = closedHarnessText(withoutMarkedLine(withoutHandoverLine(text, issue), pathChecksLineMarker(issue)));
-  const title = parsed?.title || (existing ? existing.title : `#${issue}: ${sanitize(String(issueTitle || ""), { max: 100 }).replace(/\s+/g, " ")}`);
+  const title = parsed?.title || (existing ? existing.title : sanitize(String(issueTitle || ""), { max: 100 }).replace(/\s+/g, " "));
   return { title, body: withFooter(`${head}${harnessBody}`, footer), harnessBody, head };
 }
 

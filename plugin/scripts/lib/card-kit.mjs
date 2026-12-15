@@ -102,6 +102,20 @@ export function billingBasis(usd, byBilling) {
 }
 
 
+/** The union of spans' lengths, in ms: what overlapping spans of one row took together. */
+export function unionMs(spans) {
+  const s = spans.filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b) && b >= a).sort((x, y) => x[0] - y[0]);
+  let total = 0;
+  let cur = null;
+  for (const [a, b] of s) {
+    if (!cur || a > cur[1]) {
+      if (cur) total += cur[1] - cur[0];
+      cur = [a, b];
+    } else cur[1] = Math.max(cur[1], b);
+  }
+  return cur ? total + cur[1] - cur[0] : 0;
+}
+
 export const many = (n, one, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
 
 /**
@@ -188,12 +202,12 @@ export const moneyText = (usd) => (usd > 0 && usd < 0.005 ? "<$0.01" : dollars(u
 export const cellCost = (usd, unknown = 0) => (unknown > 0 ? (usd > 0 ? `${moneyText(usd)} + unknown` : "unknown") : moneyText(usd ?? 0));
 
 /** What each kind of dollars is, in the cards' words. */
-export const BASIS = Object.freeze({ subscription: "API-equivalent, not billed", api: "billed to your API key", credits: "Copilot AI credits, billed to your seat", unknown: "billing not recorded" });
+export const BASIS = Object.freeze({ subscription: "on your subscription; the dollars are what the API would charge", api: "billed to your API key", credits: "Copilot AI credits, billed to your seat", unknown: "billing not recorded" });
 /** The same, short, for a mix's parts. */
-const BASIS_SHORT = Object.freeze({ subscription: "API-equivalent", api: "billed to your API key", credits: "Copilot AI credits", unknown: "billing not recorded", "": "billing not recorded" });
+const BASIS_SHORT = Object.freeze({ subscription: "on your subscription (what the API would charge)", api: "billed to your API key", credits: "Copilot AI credits", unknown: "billing not recorded", "": "billing not recorded" });
 /**
  * What a figure's dollars are, said once on the headline's second line: one kind's words (BASIS); a mix as "$1.50: $1.20
- * API-equivalent, $0.30 billed to your API key"; "" for none (no dollars, or no kind recorded).
+ * on your subscription (what the API would charge), $0.30 billed to your API key"; "" for none (no dollars, or no kind recorded).
  */
 export function basisText(usd, byBilling) {
   const kinds = kindsOf(usd, byBilling);
@@ -203,9 +217,9 @@ export function basisText(usd, byBilling) {
   const named = Object.values(map).reduce((a, n) => a + n, 0);
   return `${dollars(usd)}: ${kinds.map((k) => `${dollars(k ? map[k] : usd - named)} ${BASIS_SHORT[k]}`).join(", ")}`;
 }
-/** The sentence that says what an API-equivalent figure is, for Run details. */
+/** The sentence that says what each kind of dollars is, for Run details. */
 export const BASIS_NOTE = Object.freeze({
-  subscription: "API-equivalent is what this usage would cost at API list prices; you are on a subscription, so it is not billed.",
+  subscription: "This usage ran on your subscription, which is not billed per token: its dollars are what the same tokens would cost at the API's list prices.",
   api: "These dollars are billed to your API key or Vercel AI Gateway key.",
   credits: "Copilot AI credits are billed to your Copilot seat.",
   unknown: "Pendulum did not record how these dollars were billed.",
@@ -267,7 +281,7 @@ export function ganttChart(rows, { zone, days = false, leftPadding = 80, width =
   const seen = new Map();
   for (const r of rows) seen.set(r.section, (seen.get(r.section) ?? 0) + 1);
   const n = new Map();
-  const lines = ["gantt", "    dateFormat YYYY-MM-DDTHH:mm:ss", `    axisFormat ${days ? "%b %d %H:%M" : "%H:%M"}`, `    tickInterval ${tickFor(to - from)}`, "    todayMarker off"];
+  const lines = ["gantt", "    dateFormat YYYY-MM-DDTHH:mm:ss", `    axisFormat ${days ? "%b %-d, %-I:%M %p" : "%-I:%M %p"}`, `    tickInterval ${tickFor(to - from)}`, "    todayMarker off"];
   for (const r of rows) {
     if (!r.bars.length) continue;
     const k = (n.get(r.section) ?? 0) + 1;

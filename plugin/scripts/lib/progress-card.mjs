@@ -15,7 +15,7 @@
 // line that starts `- ` and a clock, nor "min at the last line".
 import { clockText, timeZone, zoneDay } from "./clock.mjs";
 import { RESUME_OBJECTIVE } from "./activation.mjs";
-import { AGENTS, BASIS_NOTE, codeSpan, basisText, causeSentences, causesShort, cellCost, centsOf, durationText, ganttChart, kindsOf, many, minutesText, modelId, modelName, moneyText, plainText, stateBadge, stateWords, tableCell } from "./card-kit.mjs";
+import { AGENTS, BASIS_NOTE, codeSpan, unionMs, basisText, causeSentences, causesShort, cellCost, centsOf, durationText, ganttChart, kindsOf, many, minutesText, modelId, modelName, moneyText, plainText, stateBadge, stateWords, tableCell } from "./card-kit.mjs";
 import { passKind } from "./usage.mjs";
 import { sanitize } from "./handoff.mjs";
 import { quietRef, recordLine, waitingText } from "./logic.mjs";
@@ -194,20 +194,6 @@ export function passRow(p, { rebase = false } = {}) {
   const kind = passKind(label);
   if (kind === "work") return rebase ? "rebased" : "build";
   return kind ?? "wrapup";
-}
-
-/** The union of spans' lengths, in ms: what overlapping spans of one row took together. */
-function unionMs(spans) {
-  const s = spans.filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b) && b >= a).sort((x, y) => x[0] - y[0]);
-  let total = 0;
-  let cur = null;
-  for (const [a, b] of s) {
-    if (!cur || a > cur[1]) {
-      if (cur) total += cur[1] - cur[0];
-      cur = [a, b];
-    } else cur[1] = Math.max(cur[1], b);
-  }
-  return cur ? total + cur[1] - cur[0] : 0;
 }
 
 /**
@@ -674,7 +660,13 @@ export function progressCard({ status = "", ran = null, harness = null, runId = 
     now = { step: clean(status, 400) ?? "starting", since: null };
     rows.push(`| ${at(d.started)} | **Now:** ${tableCell(now.step)} | running | — |`);
   }
-  if (!running && d.live) rows.push(`| | **Total** | **${minutesText(wall)}** | **${usd === null ? "—" : cellCost(usd, u.runs)}** |`);
+  // Once ended, the stage's time no step's recorded start and end covers is a row of its own (its start-up before the
+  // first step, and the steps with no Took), so with no steps overlapping the Took column adds up to the Total.
+  if (!running && d.live) {
+    const other = wall - unionMs(d.rows.filter((r) => r.took !== null).flatMap((r) => r.spans).map(([a, b]) => [Math.max(a, d.started), Math.min(b, d.now)]));
+    if (other >= 500) rows.push(`| | Other time · start-up and steps with no Took | ${durationText(other)} | — |`);
+    rows.push(`| | **Total** | **${durationText(wall)}** | **${usd === null ? "—" : cellCost(usd, u.runs)}** |`);
+  }
   const table = !showTable ? ["", "The steps are in Run details' Full log: this comment is near GitHub's size limit."] : rows.length ? ["", "| Time | Step | Took | Cost |", "| :-- | :-- | --: | --: |", ...rows] : [];
   // The timeline chart: at the end only, with three or more rows that took a recorded time, one section per row in the
   // table's order (chartRow).
@@ -767,7 +759,7 @@ function runDetails(d, { ran, harness, runId, runUrl, where, explain, notes, at 
   if (premium) out.push(`- **Copilot:** ${premium} premium requests`);
   for (const e of eventsOf(d, "rebased").filter((x) => x.note)) out.push(`- **Rebase:** ${plainText(e.note)}`);
   for (const n of notes) out.push(`- ${plainText(n)}`);
-  if (explain) out.push(d.live && !d.exit ? "- In Took, — means no recorded start and end; in Cost, — means no AI ran in that step or it cost nothing. Consecutive steps of one kind share a row; the full log below is in time order." : "- In Took, — means no recorded start and end; in Cost, — means no AI ran in that step or it cost nothing, and AI judge calls are counted in their own row. Steps can overlap, so the Took column does not add up to the total; the full log below is in time order.");
+  if (explain) out.push(d.live && !d.exit ? "- In Took, — means no recorded start and end; in Cost, — means no AI ran in that step or it cost nothing. Consecutive steps of one kind share a row; the full log below is in time order." : "- In Took, — means no recorded start and end; in Cost, — means no AI ran in that step or it cost nothing, and AI judge calls are counted in their own row. Other time is the stage's time no step's recorded start and end covers. Steps can overlap, so the Took column can add up to more than the total; the full log below is in time order.");
   return out.join("\n");
 }
 

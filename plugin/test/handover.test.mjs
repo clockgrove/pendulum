@@ -502,7 +502,7 @@ test("hand-over: published in Pendulum's comment on the issue, with the label; t
   assert.match(text, /^Pendulum: the hand-over for #7: `\.github\/workflows\/ci\.yml`, `\.github\/workflows\/release\.yml`\./);
   assert.match(text, /after PR #70 merges\*\*, in a clone of this repository, with Pendulum's command `pendulum handover 7`/, "the new PR's number, once known");
   const line = handoverLine({ issue: 7, url: "https://github.test/c5", files: current.files });
-  const out = prTextOf({ issue: 7, parsed: parsePrText(forged, 7), line, footer });
+  const out = prTextOf({ issue: 7, parsed: parsePrText(forged), line, footer });
   const lines = out.body.split("\n");
   assert.equal(lines[0], "<!-- pendulum:7:handover-line -->", "Pendulum's line comes first");
   assert.equal(lines[1], line.split("\n")[1]);
@@ -525,7 +525,7 @@ test("hand-over: a publish that keeps it keeps a person's text below Pendulum's 
   // An empty patch: none carried, the label off, and Pendulum's comment says the PR carries none.
   assert.equal(carriedHandover("", posted), null);
   assert.equal(handoverLabel({ handover: "", current: null, applied: false, posted }), false);
-  assert.equal(prTextOf({ issue: 7, existing: carried, parsed: parsePrText("#7: t\n\nnew", 7), footer }).body, "new\n\nCloses #7\n");
+  assert.equal(prTextOf({ issue: 7, existing: carried, parsed: parsePrText("t\n\nnew"), footer }).body, "new\n\nCloses #7\n");
   assert.equal(handoverText({ issue: 7, pr: 70 }), "Pendulum: PR #70 carries no hand-over.");
   // An up-front notice holds no patch: it is corrected once the PR carries none.
   const notice = { ...posted, text: handoverText({ issue: 7, named: [".github/workflows/ci.yml"] }), patch: null };

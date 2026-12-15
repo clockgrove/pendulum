@@ -58,13 +58,16 @@ test("time roll-up: an Objective's stages, exits and merge queue split its wall 
       // Each stage's own time no pass, command or wait covers.
       stage: m(3.5 + 11 + 6),
       blocked: 0, onHold: 0, blockedBy: 0, mergeQueue: m(5), defaultBranch: 0, outsideReview: 0,
-      ready: m(5), queued: m(5), between: m(1),
+      // The minute from the label to the first stage: its dispatch and job start-up, never time no record explains.
+      ready: m(5), queued: m(5), starting: m(1), between: 0,
     });
     assert.equal(Object.values(d.time.parts).reduce((s, x) => s + x, 0), d.time.wallMs);
     assert.equal(d.time.wallMs, m(100));
     assert.deepEqual(d.time.commands, [{ command: "npm test", runs: 1, failed: 1, ms: m(9) }, { command: "npm run lint", runs: 1, failed: 0, ms: m(4) }]);
     assert.deepEqual(d.time.fixes, [{ stage: "1", check: "npm test", ms: m(7) }]);
     assert.deepEqual(d.time.rounds, [{ pr: 12, reviews: 2 }]);
+    // The count first and the PR last: GitHub shows a reference in a list with the PR's title.
+    assert.equal(finishCardBody(d).split("\n").find((l) => l.startsWith("- **Review rounds:**")), "- **Review rounds:** 2 (PR #12)");
     assert.equal(d.time.unsplit, 0);
     // The finish card's summary carries it, and reads it back for the report.
     assert.deepEqual(readSummary(finishCardBody(d), N).time, d.time);

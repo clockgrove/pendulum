@@ -4,7 +4,7 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LEASE_MS, PROJECTION, STATES, checksWaitOf, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, keptAfterEdit, keptOf, keptReads, keptStamp, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, reconcile, stageHolder, stintOf, waitFields, writes } from "../scripts/lib/reconcile.mjs";
+import { LEASE_MS, PROJECTION, STATES, checksWaitOf, exitRecordsIn, exitsBody, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, keptAfterEdit, keptOf, keptReads, keptStamp, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, reconcile, stageHolder, stintOf, waitFields, writes } from "../scripts/lib/reconcile.mjs";
 import { ledgerLine } from "../scripts/lib/ledger.mjs";
 import { startVerdict } from "../scripts/lib/act.mjs";
 import { drawn, owedWait, reviewLeased, reviewUnbegun } from "../scripts/dispatch.mjs";
@@ -41,6 +41,22 @@ const is = (more, state, action) => {
   assert.deepEqual([d.state, d.action], [state, action], d.why);
   return d;
 };
+
+test("the exit records' comment shows a row a person reads for each record, and its hidden line stays the record", () => {
+  // pendulum-bench-1215-0548-530-happy-path #1: its records were hidden lines alone, so the comment read as empty.
+  const records = [
+    { kind: "delivered", stage: "work", at: "2026-12-15T05:50:58Z", pr: 2, delivers: ["i1"] },
+    { kind: "waiting", stage: "review", at: "2026-12-15T05:51:57Z", pr: 2, event: "checks", on: "233afad" },
+    { kind: "finished", stage: "dispatch", at: "2026-12-15T05:53:24.032Z", reason: "finished" },
+  ];
+  const body = exitsBody(1, records, { zone: "America/Los_Angeles" });
+  assert.deepEqual(exitRecordsIn(body), records);
+  assert.equal(body, [
+    `<!-- pendulum:1:exits -->\n<!-- pendulum:exits ${JSON.stringify(records)} -->`,
+    "How each stage of this Objective ended, the newest last. Pendulum decides what happens next from these records and the PR, by one rule on every route.",
+    "",
+    "| When | Stage | Ended |", "| :-- | :-- | :-- |", "| Dec 14, 9:50 PM PST | Work | delivered, PR #2 |", "| Dec 14, 9:51 PM PST | Review | waiting (checks), PR #2 |", "| Dec 14, 9:53 PM PST | Dispatch | finished |"].join("\n"));
+});
 
 test("every state has a projection: its label and its board column, and only reconcile's writing actions take the lease", () => {
   for (const s of STATES) assert.ok(PROJECTION[s].column);

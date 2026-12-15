@@ -33,11 +33,9 @@ test("sanitize: harness text opens no HTML comment, closes no issue, mentions no
   assert.match(sanitize("x".repeat(70_000)), /\(cut at 60000 characters\)$/);
 });
 
-test("pr.md: the first line is the title, prefixed with the issue; the body is sanitised; the closing line is Pendulum's", () => {
-  assert.deepEqual(parsePrText("\n# Add the thing\n\n## Acceptance\nCloses #5 <!-- hidden -->", 5), { title: "#5: Add the thing", body: "## Acceptance\nrefs #5 &lt;!-- hidden -->" });
-  assert.equal(parsePrText("#5: already prefixed\nbody", 5).title, "#5: already prefixed");
-  assert.equal(parsePrText("#55: another issue\nbody", 5).title, "#5: #55: another issue");
-  assert.equal(parsePrText("  \n\n", 5), null);
+test("pr.md: the first line is the title, as the harness wrote it; the body is sanitised; the closing line is Pendulum's", () => {
+  assert.deepEqual(parsePrText("\n# Add the thing\n\n## Acceptance\nCloses #5 <!-- hidden -->"), { title: "Add the thing", body: "## Acceptance\nrefs #5 &lt;!-- hidden -->" });
+  assert.equal(parsePrText("  \n\n"), null);
   assert.equal(prFooter(5, false), "Closes #5");
   assert.equal(prFooter(5, true), "Refs #5");
   assert.equal(MAX_PARTS, 6);
