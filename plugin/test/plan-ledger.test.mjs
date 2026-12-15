@@ -3,7 +3,7 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ITEMS_MAX, NO_LEDGER, NO_LEDGER_FIX, book, ledgerIn, ledgerLine, partBrief, planExit, planExitAsked, planIn } from "../scripts/lib/ledger.mjs";
+import { ITEMS_MAX, NO_LEDGER, NO_LEDGER_FIX, book, ledgerIn, ledgerLine, partBrief, planExit, planExitAsked, planFilesOf, planIn, planJsonFiles } from "../scripts/lib/ledger.mjs";
 import { COMMENT_MAX, inFiles, planEdits, planOf, planWrite, withLedger } from "../scripts/lib/handoff.mjs";
 import { USAGE_LIMIT } from "../scripts/lib/harness.mjs";
 import { planCheckAtExit, planFixChanged } from "../scripts/lib/session.mjs";
@@ -73,6 +73,8 @@ test("an item's `files` lists the files it changes from the repository's root, [
   assert.deepEqual(refused(bare), ["plan", false], "no list");
   assert.deepEqual(refused({ ...bare, files: "none" }), ["plan", false], "a word for a list");
   for (const odd of ["./src/a.mjs", "../a.mjs", "/etc/passwd", "src/*.mjs", "src/", "https://x.test/a", " src/a.mjs", ""]) assert.deepEqual(refused({ ...bare, files: [odd] }), ["plan", false], JSON.stringify(odd));
+  // Brackets and colons are literal in a file's name, as in a route file's: compared exactly, each stands.
+  for (const path of ["app/[slug]/page.tsx", "src/routes/blog/[id]/+page.svelte", "a:b.md"]) assert.deepEqual([with3({ ...bare, files: [path] }).fault, with3({ ...bare, files: [path] }).ledger.items[2].files], ["", [path]], path);
 });
 
 test("plan revision: a part adds items and drops open ones with a reason; a booked item never changes; each revision is recorded", () => {
@@ -153,6 +155,22 @@ test("the plan comment never passes GitHub's limit: the plan text is cut, the le
   assert.ok(Buffer.byteLength(body) <= COMMENT_MAX, `${Buffer.byteLength(body)} bytes`);
   assert.deepEqual(ledgerIn(body), ledger);
   assert.match(exitOf({ planText: text({ items: Array.from({ length: ITEMS_MAX + 1 }, (_, n) => long(n)) }) }).fault, /split the Objective/);
+});
+
+test("a plan whose items name more files than the plan comment can record Blocks; the most that stand still fit it", () => {
+  setSelf("pendulum[bot]");
+  const path = (n) => `src/${"d".repeat(50)}/${n}.mjs`;
+  const planned = (n) => text({ items: [{ ...item("i1", ["1", "2", "B"]), files: Array.from({ length: n }, (_, k) => path(k)) }] });
+  const at = (n) => exitOf({ planText: planned(n) });
+  let [lo, hi] = [1, 2000];
+  while (hi - lo > 1) [lo, hi] = at((lo + hi) >> 1).fault ? [lo, (lo + hi) >> 1] : [(lo + hi) >> 1, hi];
+  // One more file than the most that stand, and nothing else, is the plan's fault.
+  assert.deepEqual([at(lo).fault, at(hi).kind, hi], ["", "plan", lo + 1]);
+  // The most that stand: their files line and the ledger written with a plan text past the limit, within it.
+  const posted = planWrite([], 7, planEdits.sync("é".repeat(70_000), null, planJsonFiles(planned(lo)))).body;
+  const body = planWrite([{ id: 1, user: { login: "pendulum[bot]" }, created_at: "2026-12-04T00:00:00Z", body: posted }], 7, planEdits.ledger(at(lo).ledger)).body;
+  assert.ok(Buffer.byteLength(body) <= COMMENT_MAX, `${Buffer.byteLength(body)} bytes`);
+  assert.deepEqual([planFilesOf(body)?.length, ledgerIn(body)], [lo, at(lo).ledger]);
 });
 
 test("after a restart, an item marked done by a merged PR of this Objective is booked to it at once; any other PR is refused", () => {

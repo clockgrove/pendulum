@@ -7,8 +7,8 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { repoOf } from "../scripts/lib/github.mjs";
 import { marker, rebaseCost, rebaseCostOf, rebaseLine, rebaseTally, setSelf, spendOf, vendorBody } from "../scripts/lib/logic.mjs";
-import { forgetFiles, objectiveOfPr, siblingOrder, siblingTrials } from "../scripts/lib/overlap.mjs";
-import { planEdits, planOf, planWrite } from "../scripts/lib/handoff.mjs";
+import { filesKnown, forgetFiles, objectiveOfPr, siblingOrder, siblingTrials } from "../scripts/lib/overlap.mjs";
+import { planEdits, planOf, planScope, planWrite } from "../scripts/lib/handoff.mjs";
 import { planJsonFiles } from "../scripts/lib/ledger.mjs";
 import { progressReporter, rebaseExitLine, rebaseNotice } from "../scripts/lib/session.mjs";
 import { markdownTable, rebaseCell, rebasesOf, spendRecords } from "../../bench/lib/objective.mjs";
@@ -110,6 +110,12 @@ test("#277: an Objective's planned files are its plan.json open items' `files`, 
   assert.equal(planJsonFiles("{"), null);
   assert.equal(planWrite([comment(posted)], 7, planEdits.sync(prose, null, planJsonFiles("{"))), null, "nothing to write");
   assert.deepEqual(planOf([comment(planWrite([comment(posted)], 7, planEdits.sync(prose, null, [])).body)], 7).files, []);
+  // What reads them: the overlap joins them with the PR's changed files; the fix-pass fence takes them with the plan it
+  // hands, and none when it hands no plan (another text's).
+  assert.deepEqual(filesKnown(["src/parse.ts", "README.md"], [comment(posted)], 7), ["src/parse.ts", "README.md", "docs/usage.md", "test/fixtures/env.ts"]);
+  assert.equal(filesKnown([], [comment(planWrite([], 7, planEdits.sync(prose, null)).body)], 7), null, "neither: unknown");
+  assert.deepEqual(planScope(planOf([comment(posted)], 7), null), { plan: prose, planFiles: ["src/parse.ts", "docs/usage.md", "test/fixtures/env.ts"] });
+  assert.deepEqual(planScope(planOf([comment(posted)], 7), { sha256: "another text" }), { plan: null, planFiles: [] });
 });
 
 test("#340: siblingOrder starts every pick while slots last, overlap or not, and notes each overlap", () => {

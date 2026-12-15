@@ -810,6 +810,15 @@ export async function planComment(repo, issue, opts) {
  */
 export const planHanded = (posted, record) => (posted && posted.text !== null && (posted.record?.sha256 ?? null) === (record?.sha256 ?? null) ? posted.text : null);
 
+/**
+ * A stage's plan and its files from the plan comment (planOf `posted`): the text it hands (planHanded) and the files the
+ * comment records (ledger.mjs planFilesOf), the fix-pass fence's part from the plan; [] when it hands no plan.
+ */
+export const planScope = (posted, record) => {
+  const plan = planHanded(posted, record);
+  return { plan, planFiles: plan === null ? [] : (posted?.files ?? []) };
+};
+
 /** The plan comment's text as the harness wrote it last (Pendulum's marker line dropped), or null when there is none. */
 export async function currentPlan(repo, issue, opts) {
   return (await planComment(repo, issue, opts).catch(() => null))?.text ?? null;
@@ -1521,8 +1530,7 @@ export async function openHandoff({ repo, issue, issueData, env, opts, outbox, b
     const pr = prNumber ? await getPr(repo, prNumber, opts).catch(() => null) : await findPr(repo, branch, opts).catch(() => null);
     const comments = await listComments(repo, issue, opts).catch(() => null);
     const posted = comments ? planOf(comments, issue) : null;
-    plan = planHanded(posted, record);
-    planFiles = plan === null ? [] : (posted?.files ?? []);
+    ({ plan, planFiles } = planScope(posted, record));
     const handover = (await handoverPosted(repo, issue, opts).catch(() => null))?.patch ?? null;
     // Once a stage: the branch's protected files, the published hand-over laid onto them; a later pass keeps its edits.
     // Pending only while unapplied: one a person has applied (took the label off) is history, laid no more.

@@ -196,12 +196,15 @@ export function prFinder(repo, opts, known = {}) {
 export async function knownFiles(repo, issue, opts, prOf) {
   if (!(issue.comments > 0)) return { files: null, comments: [] };
   const all = await commentsOf(repo, issue, opts);
-  const planned = planOf(all, issue.number)?.files ?? [];
   const pr = await prOf(issue.number);
-  const changed = pr ? await prFiles(repo, pr, opts) : [];
-  const files = [...new Set([...changed, ...planned])].slice(0, FILES_MAX);
-  return { files: files.length ? files : null, comments: all };
+  return { files: filesKnown(pr ? await prFiles(repo, pr, opts) : [], all, issue.number), comments: all };
 }
+
+/** The files of knownFiles: the PR's `changed` files and those issue `n`'s plan comment records, in `comments`, joined; null with neither. */
+export const filesKnown = (changed, comments, n) => {
+  const files = [...new Set([...changed, ...(planOf(comments, n)?.files ?? [])])].slice(0, FILES_MAX);
+  return files.length ? files : null;
+};
 
 /**
  * The overlap comment's marker: its kind (`beside`, `cleared-<sibling>`, or the merge order's

@@ -12,11 +12,11 @@ import { PROOF_BY, UNRUN_NEEDS, misnamed, misnamedText } from "./proofs.mjs";
 const PATH_MAX = 300;
 /**
  * Whether `p` is a path a plan item's `files` may name: a string naming one file from the repository's root, as git
- * and GitHub's file listings write it. Not absolute, no empty, `.` or `..` segment (so no trailing `/`: a directory),
- * no backslash, no glob character (`*`, `?`, `[`, `]`: the overlap and the fence compare paths exactly), no white
- * space around it and no URL.
+ * and GitHub's file listings write it. Not absolute, no empty, `.` or `..` segment (so no trailing `/`, a directory,
+ * and no `scheme://` URL), no backslash, no glob wildcard (`*`, `?`) and no white space around it. `[`, `]` and `:`
+ * are literal, as in a route file's name (`app/[slug]/page.tsx`): the overlap and the fence compare paths exactly.
  */
-export const planPath = (p) => typeof p === "string" && p.length <= PATH_MAX && p.trim() === p && !p.split("/").some((s) => !s || s === "." || s === "..") && ![..."\\*?[]"].some((c) => p.includes(c)) && !URL.canParse(p);
+export const planPath = (p) => typeof p === "string" && p.length <= PATH_MAX && p.trim() === p && !p.split("/").some((s) => !s || s === "." || s === "..") && ![..."\\*?"].some((c) => p.includes(c));
 
 /** The file the plan stage writes beside plan.md, and the one Pendulum hands a later stage from the ledger. */
 export const PLAN_FILE = "plan.json";
@@ -33,6 +33,12 @@ const TEXT_MAX = 300;
  * fill about a third of it. A plan past that is an Objective to split.
  */
 export const ITEMS_MAX = 60;
+/**
+ * The bytes the plan comment's record lines (ledgerLine and planFilesLine) may take: GitHub's 65,536-character limit on
+ * a comment, less 1024 for the marker line and 1024 for the ledger's heading and note (handoff.mjs withLedger). Items'
+ * `files` have no count of their own: a plan whose records pass this is an Objective to split (revise).
+ */
+const RECORDS_ROOM = 65_536 - 2048;
 export const REVISIONS_MAX = 20;
 const line = (s) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, TEXT_MAX);
 /**
@@ -98,7 +104,7 @@ export function parsePlan(text) {
     if (i.done !== undefined && i.done !== null && !(Number.isInteger(i.done) && i.done > 0)) return { error: `item ${i.id} has a \`done\` that is no PR number` };
     if (i.files !== undefined && !Array.isArray(i.files)) return { error: `item ${i.id} has a \`files\` that is not a list` };
     const odd = (i.files ?? []).find((f) => !planPath(f));
-    if (odd !== undefined) return { error: `item ${i.id} names ${JSON.stringify(odd).slice(0, 60)} in \`files\`, which is no file path from the repository's root (no ./, .., /, glob or URL)` };
+    if (odd !== undefined) return { error: `item ${i.id} names ${JSON.stringify(odd).slice(0, 60)} in \`files\`, which is no file path from the repository's root (no ./, .., leading /, trailing /, backslash, * or ?)` };
     items.push({ id: i.id, text: line(i.text), acceptance, ...(i.files ? { files: [...new Set(i.files)] } : {}), ...(i.done ? { done: i.done } : {}) });
   }
   const drop = [];
@@ -166,7 +172,8 @@ export const doneIn = (text) => {
  * new id is an added item. Every open item lists its `files`. Every live item names only entries the issue has (none when it has no Acceptance section);
  * when it has some, every live item serves one, every entry is served by a live item and has one proof (`proofs`,
  * kept as the plan states them). An open item marked `done`
- * (doneFault: `issue`, `merged`, `followed`) is booked to that PR at once. At most ITEMS_MAX live items. The revision
+ * (doneFault: `issue`, `merged`, `followed`) is booked to that PR at once. At most ITEMS_MAX live items, and records
+ * that fit RECORDS_ROOM. The revision
  * (what was added, changed, found done and dropped, `at`, by `pr`) is recorded when anything changed; the newest
  * REVISIONS_MAX are kept. Returns `{ledger, changed}` or `{error}`.
  */
@@ -254,7 +261,11 @@ export function revise(ledger, plan, entries = [], { at = new Date().toISOString
   // delivered and what is left.
   const reproved = JSON.stringify(proofs) !== JSON.stringify(ledger?.proofs ?? []);
   const refiled = items.some((i) => JSON.stringify(i.files ?? null) !== JSON.stringify(byId.get(i.id)?.files ?? null));
-  return { ledger: { items, revisions: revisions.slice(-REVISIONS_MAX), proofs }, changed: !!any || reproved || refiled };
+  const next = { items, revisions: revisions.slice(-REVISIONS_MAX), proofs };
+  // The ledger line and the open items' files line must fit the plan comment: past it, no write of the plan could stand.
+  const open = [...new Set(items.filter((i) => !i.pr && !i.dropped).flatMap((i) => i.files ?? []))];
+  if (Buffer.byteLength(ledgerLine(next)) + Buffer.byteLength(planFilesLine(open)) > RECORDS_ROOM) return { error: `the plan's items name more files than the plan comment can record (${RECORDS_ROOM} bytes with the ledger): split the Objective into smaller ones` };
+  return { ledger: next, changed: !!any || reproved || refiled };
 }
 
 /** The ledger's open items' ids: neither booked by a merge nor dropped. */
