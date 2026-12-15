@@ -13,7 +13,7 @@
 import { CHECKS_APPEAR_MS, addLabels, findPr, findProject, getIssue, getPr, listTimeline, moveCard, removeLabel, rest, listComments, primeWriters, githubNow, verifyAuthors } from "./github.mjs";
 import { isSelf, knownWriter, marker, ownRecord, pinnedMaintainer, restartedAt, selfLogin, staleDecision } from "./logic.mjs";
 import { goTrust, labelTrust, reopenedIn, requeuedIn } from "./stop.mjs";
-import { timeZone, whenText } from "./clock.mjs";
+import { objectiveZone, timeZone, whenText } from "./clock.mjs";
 import { NO_LEDGER, NO_LEDGER_FIX, claimOf, leftAfter, ledgerIn, openItems, planHomeIn } from "./ledger.mjs";
 
 // ------------------------------------------------------------------ states
@@ -485,9 +485,11 @@ const exitRow = (r, zone) => {
 
 /**
  * The record comment's body: its marker, the records' hidden line (the record every reader reads), then a table of
- * them a person reads, in `zone`'s time. The oldest records go when it would pass GitHub's limit.
+ * them a person reads, in the Objective's zone: the one its issue's body (`body`) names, else the repository's setting
+ * (clock.mjs timeZone, from `env`), whichever process writes it. The oldest records go when it would pass GitHub's limit.
  */
-export const exitsBody = (issue, records, { zone = timeZone().zone } = {}) => {
+export const exitsBody = (issue, records, { body = null, env = process.env } = {}) => {
+  const zone = timeZone(env, { objective: objectiveZone(body) }).zone;
   let kept = records;
   const text = (list) => [`${EXITS(issue)}\n<!-- pendulum:exits ${JSON.stringify(list)} -->\nHow each stage of this Objective ended, the newest last. Pendulum decides what happens next from these records and the PR, by one rule on every route.`, "", "| When | Stage | Ended |", "| :-- | :-- | :-- |", ...list.map((r) => exitRow(r, zone))].join("\n");
   while (kept.length > 1 && text(kept).length > COMMENT_MAX) kept = kept.slice(1);
@@ -502,7 +504,10 @@ export async function writeExit(repo, issue, fields, opts) {
   // The whole list is written back: read from GitHub, never a kept copy, so another process's record is never lost.
   const comments = await listComments(repo, issue, { ...opts, fresh: true });
   const { records = [], commentId = null } = exitsOf(comments, issue);
-  const body = exitsBody(issue, [...records, exitRecord(fields)]);
+  // Its table in the Objective's zone, read from its issue, never this process's own (the dispatcher takes none); a
+  // failed read writes the record all the same, its table in the repository's setting.
+  const objective = await getIssue(repo, issue, { ...opts }).catch(() => null);
+  const body = exitsBody(issue, [...records, exitRecord(fields)], { body: objective?.body });
   if (commentId) await rest(`repos/${repo.full}/issues/comments/${commentId}`, { ...opts, method: "PATCH", body: { body } });
   else await rest(`repos/${repo.full}/issues/${issue}/comments`, { ...opts, method: "POST", body: { body } });
 }

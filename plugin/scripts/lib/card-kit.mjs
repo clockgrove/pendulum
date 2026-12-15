@@ -73,35 +73,6 @@ export function kindsOf(usd, byBilling) {
   return out;
 }
 
-/** The card's short words for a kind other than billed API spend; `unknown` is no billing, so it says none was recorded. */
-export const SHORT = { subscription: "API-equivalent", credits: "Copilot AI credits", unknown: "billing not recorded" };
-
-/**
- * The words after a dollar figure: none for billed API spend or when nothing names a billing; for one other kind
- * " API-equivalent", " in Copilot AI credits" or " (billing not recorded)"; for a mix the kinds other than billed spend,
- * " (part API-equivalent, part billing not recorded)". The table spells each stage out.
- */
-export function billingWords(usd, byBilling) {
-  const kinds = kindsOf(usd, byBilling);
-  const odd = kinds.filter((k) => k && k !== "api" && SHORT[k]);
-  if (!odd.length) return "";
-  if (kinds.length === 1) return { subscription: " API-equivalent", credits: " in Copilot AI credits", unknown: " (billing not recorded)" }[odd[0]];
-  return ` (part ${odd.map((k) => SHORT[k]).join(", part ")})`;
-}
-
-/**
- * What a figure's dollars are, said after it where the reader may not know the run's billing (the progress comment's
- * headline, progress-card.mjs): "on your subscription (API-equivalent)", "billed to your API or Vercel AI Gateway key", "in
- * Copilot AI credits", a mix as billingWords says it, "" when nothing names a billing.
- */
-export function billingBasis(usd, byBilling) {
-  const kinds = kindsOf(usd, byBilling);
-  if (kinds.length === 1 && kinds[0] === "subscription") return `on your subscription (${SHORT.subscription})`;
-  if (kinds.length === 1 && kinds[0] === "api") return "billed to your API or Vercel AI Gateway key";
-  return billingWords(usd, byBilling).trim();
-}
-
-
 /** The union of spans' lengths, in ms: what overlapping spans of one row took together. */
 export function unionMs(spans) {
   const s = spans.filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b) && b >= a).sort((x, y) => x[0] - y[0]);

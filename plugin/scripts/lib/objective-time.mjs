@@ -7,8 +7,8 @@
 // - objectiveTime: the clock from its start to its end, each moment in the first of these layers that covers it: a
 //   harness pass by kind (the stage's ledger times), a validation command, a wait on checks in a stage, the rest of a
 //   stage, a Block, a hold (paused, a Question), blocking issues, the merge queue, then what the last exit record before
-//   it says the Objective waited on until its next stage, then the wait for its first stage (`starting`: its dispatch
-//   and job start-up); else `between`. The parts add up to the clock.
+//   it says the Objective waited on until its next stage, then the time before its first stage (`starting`: no record
+//   says what held it); else `between`. The parts add up to the clock.
 import { FINDINGS_MAX, lastRecord, recordLine } from "./logic.mjs";
 import { passKind } from "./usage.mjs";
 
@@ -147,7 +147,7 @@ export function objectiveTime({ started, ended, stages = [], holds = [], queue =
   const starts = stages.map((s) => at(s.start)).filter((t) => t !== null).sort((a, b) => a - b);
   const waits = exits.map((r) => ({ part: exitPart(r), t: at(r.at) })).filter((x) => x.part && x.t !== null).map((x) => ({ part: x.part, ms: span(x.t, starts.find((s) => s > x.t) ?? to) }));
   for (const part of ["blocked", "onHold", "checks", "defaultBranch", "outsideReview", "ready", "queued"]) add(part, waits.filter((w) => w.part === part).map((w) => w.ms));
-  // From the clock's start to its first stage's first record: the dispatch that started it and its job's start-up.
+  // From the clock's start to its first stage's first record, whatever held it: no record names it (a hold's is above).
   add("starting", starts.length ? [span(from, starts[0])] : []);
   const parts = partition(from, to, layers);
 
@@ -177,10 +177,15 @@ export function objectiveTime({ started, ended, stages = [], holds = [], queue =
 }
 
 const count = (v) => Number.isSafeInteger(v) && v >= 0;
-/** A roll-up read back (a finish card's summary): objectiveTime's shape, every figure checked; null for none or a broken one. */
+/**
+ * A roll-up read back (a finish card's summary): objectiveTime's shape, every figure checked; null for none or a broken
+ * one. A part it does not name took no time: a part added since its card was written was counted in another (`starting`
+ * in `between`), so its parts still add up to its clock.
+ */
 export function timeRollupRead(v) {
   if (!v || typeof v !== "object" || !count(v.wallMs) || at(v.started) === null || at(v.ended) === null || !v.parts || typeof v.parts !== "object") return null;
-  if (!TIME_PARTS.every((p) => count(v.parts[p])) || TIME_PARTS.reduce((s, p) => s + v.parts[p], 0) !== v.wallMs) return null;
+  const parts = Object.fromEntries(TIME_PARTS.map((p) => [p, v.parts[p] ?? 0]));
+  if (!TIME_PARTS.every((p) => count(parts[p])) || TIME_PARTS.reduce((s, p) => s + parts[p], 0) !== v.wallMs) return null;
   const list = (x) => (Array.isArray(x) ? x : null);
   const commands = list(v.commands)?.filter((c) => typeof c?.command === "string" && c.command.length <= STEP_COMMAND_CHARS && count(c.runs) && count(c.failed) && count(c.ms));
   const fixes = list(v.fixes)?.filter((f) => (f?.stage === null || typeof f?.stage === "string") && (f?.check === null || typeof f?.check === "string") && count(f?.ms));
@@ -190,7 +195,7 @@ export function timeRollupRead(v) {
     started: v.started,
     ended: v.ended,
     wallMs: v.wallMs,
-    parts: Object.fromEntries(TIME_PARTS.map((p) => [p, v.parts[p]])),
+    parts,
     commands: commands.map((c) => ({ command: c.command, runs: c.runs, failed: c.failed, ms: c.ms })),
     fixes: fixes.map((f) => ({ stage: f.stage, check: f.check, ms: f.ms })),
     rounds: rounds.map((r) => ({ pr: r.pr, reviews: r.reviews })),

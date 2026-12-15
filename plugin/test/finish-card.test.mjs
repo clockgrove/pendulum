@@ -130,7 +130,7 @@ test("finish card: the merged run, every figure from the run's own records (scra
   assert.match(md, /\*\*Timeline\*\* \(UTC\)\n\n```mermaid\n%%\{init: \{"theme":"base"[^\n]*\}%%\ngantt\n/);
   assert.match(md, /section Build\n {4}1m 21s :active, 2026-11-17T02:24:34, 2026-11-17T02:25:55\n {4}section Review\n {4}35s :active, 2026-11-17T02:26:20, 2026-11-17T02:26:55\n {4}section Queue\n {4}44s :active, 2026-11-17T02:26:52, 2026-11-17T02:27:36\n```/);
   // Each moment in one row (the queue's 3 s beside the review are the review's), so the rows add up to the Total.
-  assert.match(md, /\| Time \| Stage \| Took \| Cost \|\n\| :-- \| :-- \| --: \| --: \|\n\| 2:24 AM \| Plan \+ build · Opus 5\.5 \| 1 min 21 s \| \$0\.36 \|\n\| 2:26 AM \| Review · Fable 5\.2 \| 35 s \| \$0\.16 \|\n\| 2:26 AM \| Merge queue · your CI \| 41 s \| — \|\n\| \| Between stages · dispatch, job start-up, waits \| 1 min 17 s \| — \|\n\| \| \*\*Total\*\* \| \*\*3 min 54 s\*\* \| \*\*\$0\.52\*\* \|/);
+  assert.match(md, /\| Time \| Stage \| Took \| Cost \|\n\| :-- \| :-- \| --: \| --: \|\n\| 2:24 AM \| Plan \+ build · Opus 5\.5 \| 1 min 21 s \| \$0\.36 \|\n\| 2:26 AM \| Review · Fable 5\.2 \| 35 s \| \$0\.16 \|\n\| 2:26 AM \| Merge queue · your CI \| 41 s \| — \|\n\| \| No stage running, no wait recorded \| 1 min 17 s \| — \|\n\| \| \*\*Total\*\* \| \*\*3 min 54 s\*\* \| \*\*\$0\.52\*\* \|/);
   // A plain run: no breakdown, so no cost chart; the notes line says what the figures leave out.
   assert.doesNotMatch(md, /xychart|pie showData/);
   assert.match(md, /^CI minutes are not included\.$/m);
@@ -596,8 +596,10 @@ test("finish card (#589): the Done pass writes the card before the state label c
   assert.deepEqual(await tidy(loop, { card: "posted", "done-record": refused(502) }), { result: { done: false, finished: true }, steps: ["book", "card", "done-record"] });
   // A card met by a passing failure within FINISH_RETRY_MS of the close: the label waits, the open PR is stopped now.
   for (const card of [refused(502), refused(403, { rateLimited: true })]) assert.deepEqual(await tidy(actions, { card, "open-pr": pr80 }), { result: { done: false, finished: false }, steps: ["book", "card", "open-pr", "stop-pr"] });
-  // The closing merge's booking on the plan ledger comes first; one a passing failure meets waits for a later tick too.
-  assert.deepEqual(await tidy(actions, { book: refused(502), "open-pr": pr80 }), { result: { done: false, finished: false }, steps: ["book", "open-pr", "stop-pr"] });
+  // The closing merge's booking on the plan ledger comes first; one a passing failure meets, or records it could not
+  // read this tick (bookClosingMerge's `retry`), waits for a later tick too; any other failure goes on to the card.
+  for (const book of [refused(502), Object.assign(new Error("records unread"), { retry: true })]) assert.deepEqual(await tidy(actions, { book, "open-pr": pr80 }), { result: { done: false, finished: false }, steps: ["book", "open-pr", "stop-pr"] }, book.message);
+  assert.deepEqual((await tidy(actions, { book: new Error("no"), card: "posted" })).steps, ["book", "card", "label", "card-move", "stop"]);
   // Past the window, the tidy goes on without it.
   assert.deepEqual((await tidy({ ...actions, now: new Date(Date.parse(real.issue.closed_at) + FINISH_RETRY_MS) }, { card: refused(502) })).steps, ["book", "card", "label", "card-move", "stop"]);
   // H4: the review stage's own merge left no state label, and its finish is not on record: the card is still written.

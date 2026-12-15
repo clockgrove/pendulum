@@ -439,3 +439,19 @@ test("finish card (#614): the blocker's read through the card's steps: another r
   assert.match(written(blocked.steps), /\n### ⛔ Blocked · 1 h 34 min working, 19 h 31 min waiting · /);
   assert.match(written(blocked.steps), /^Waited 12 h 36 min blocked by #420 and 6 h 55 min on a usage limit; 21 h 5 min from the label to the Block\.$/m);
 });
+
+test("finish card: with no merge queue, a review stage that writes its last line after its own merge has only its time to the merge, so the rows add up to the Total", () => {
+  // #1261 review: the review stage merges, then writes its last progress line 40 s later; its row once ran past the Total.
+  const o = F.mergedClean();
+  const [p] = o.pulls;
+  const md = withEnv(ZONE, () => renderFinishCard(finishData({ ...o, pulls: [{ ...p, pr: { ...p.pr, merged_at: "2026-11-17T18:20:02Z" }, timeline: [] }] })));
+  const table = md.split("\n").filter((l) => l.startsWith("| ")).slice(0, 6);
+  assert.deepEqual(table, [
+    "| Time | Stage | Took | Cost |",
+    "| :-- | :-- | --: | --: |",
+    "| 9:54 AM | Plan + build · Opus 5.5 | 11 min 1 s | $1.78 + unknown |",
+    "| 10:05 AM | Review · Fable 5.2 | 14 min 12 s | $1.89 + unknown |",
+    "| | No stage running, no wait recorded | 1 min 8 s | — |",
+    "| | **Total** | **26 min 21 s** | **$3.67 + unknown** |",
+  ]);
+});

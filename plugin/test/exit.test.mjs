@@ -262,7 +262,7 @@ test("review: an entry judged not met is posted as a comment unless one carries 
   ]);
   assert.equal(
     post.body,
-    ["<!-- pendulum:7:review -->", "2 findings, each a comment on its line.", "", "Acceptance as the reviewer judged it:", "- A: not met (covered by the comment)", "- B: not met (the rate limit is removed)", "- C: met (line break)", "", "Not judged: D."].join("\n"),
+    ["<!-- pendulum:7:review -->", "2 findings, each a comment on its line or, where GitHub takes no line comment, listed below.", "", "Acceptance as the reviewer judged it:", "- A: not met (covered by the comment)", "- B: not met (the rate limit is removed)", "- C: met (line break)", "", "Not judged: D."].join("\n"),
   );
   // Nothing line-tied and every entry met: Pendulum's placeholder, nothing to answer, the judgments still on record.
   const clean = reviewPost({ issue: 7, review: { comments: [], acceptance: [{ entry: "A", met: true, evidence: "ok" }] }, diff, entries: [{ id: "A", text: "a" }] });

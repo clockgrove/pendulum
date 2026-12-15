@@ -442,12 +442,13 @@ export function* doneSteps({ number, labels, due = false, closed, local, asPerso
   }
   let finished = false;
   // The merge that closed the issue books its claim on the plan ledger first (act.mjs bookClosingMerge): no reconcile
-  // pass follows it, so nothing else would. A passing failure waits for a later tick, as the card's does.
+  // pass follows it, so nothing else would. A passing failure, or records it could not read this tick (`retry`), waits
+  // for a later tick, as the card's does.
   if (due && closed) {
     try {
       yield { write: "book" };
     } catch (e) {
-      const again = transientError(e) && +now - Date.parse(closed.closed_at) < FINISH_RETRY_MS;
+      const again = (transientError(e) || e?.retry === true) && +now - Date.parse(closed.closed_at) < FINISH_RETRY_MS;
       note(`  #${number}: plan ledger: ${String(e?.message || e).slice(0, 120)}; ${again ? "it is booked at a later tick" : "the tidy goes on without it"}`);
       if (again) {
         yield* stopClosedPrSteps();

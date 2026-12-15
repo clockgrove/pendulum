@@ -218,13 +218,14 @@ export function reviewPost({ issue, review, diff, entries = [], ok = true, defer
   // Nothing line-tied: no line comment (one pinned to an unrelated line reads as a stray finding, #708); the body says
   // so in its first line, with nothing to answer.
   const placeholder = !comments.length;
-  // The body's first line, in plain words: the findings, each a line comment, or none. A pass that judged no entry
+  // The body's first line, in plain words: the findings and where they are (a line comment each; one GitHub takes on no
+  // line goes in this body, logic.mjs reviewBody, after this line is written), or none. A pass that judged no entry
   // (reviewMissed) is not a clean review; an entry not met with no comment (assigned by a decision, or its finding
   // already open) is in the list below. Nothing reads this text: the markers and `placeholder` are the record.
   const result = !placeholder
     ? comments.length === 1
-      ? "1 finding, a comment on its line."
-      : `${comments.length} findings, each a comment on its line.`
+      ? "1 finding, a comment on its line or, where GitHub takes no line comment, listed below."
+      : `${comments.length} findings, each a comment on its line or, where GitHub takes no line comment, listed below.`
     : review && judgedNone(review, entries)
       ? "Not a clean review: the reviewer judged none of the acceptance entries."
       : judged.some((a) => !a.met && !isDeferred(a))

@@ -31,10 +31,10 @@ import { goNoted } from "./stop.mjs";
 import { timeRead } from "./stage-time.mjs";
 import { TIME_PARTS, objectiveTime, stepsOf, timeRollupRead } from "./objective-time.mjs";
 import { exitRecordsIn } from "./reconcile.mjs";
-import { BASIS, BASIS_NOTE, COLORS, unionMs, basisText, billingBasis, billingWords, causeSentences, cellCost, centsOf, costChart, costText, dollars, durationText, ganttChart, kindsOf, many, modelId, modelName, plainText, tableCell } from "./card-kit.mjs";
+import { BASIS, BASIS_NOTE, COLORS, unionMs, basisText, causeSentences, cellCost, centsOf, costChart, costText, dollars, durationText, ganttChart, kindsOf, many, modelId, modelName, plainText, tableCell } from "./card-kit.mjs";
 
 // The shared look's helpers this module has always exported (card-kit.mjs holds them now).
-export { COLORS, billingBasis, billingWords, centsOf, costText, durationText, modelName };
+export { COLORS, centsOf, costText, durationText, modelName };
 import { PREVIOUS_NAME } from "./local.mjs";
 import { BILLING, BILLING_WORDS, PASS_KEYS, UNKNOWN_WHY, addBilling, billingRead, modelName as reportName, passRead, rerunRead, unknownRuns } from "./usage.mjs";
 
@@ -976,10 +976,22 @@ function stageTable(d, t, rows, costs) {
   let lines = [];
   const stageRows = rows.filter((r) => r.kind === "stage");
   const fold = stageRows.length > TABLE_ROWS;
+  // Each moment of the clock in one row, so the rows add up to the Total: a stage or hold row's Took is its time inside
+  // the clock (a review stage that merges writes its last line after the merge; a Block's, after its notice) that no
+  // row before it took.
+  const from = ms(d.started);
+  const to = ms(d.ended ?? d.merged);
+  const clip = ([a, b]) => (Number.isFinite(from) && Number.isFinite(to) ? [Math.max(a, from), Math.min(b, to)] : [a, b]);
+  const taken = [];
+  const took = (start, end) => {
+    const before = unionMs(taken);
+    taken.push(clip([ms(start), ms(end)]));
+    return unionMs(taken) - before;
+  };
   for (const r of rows) {
     if (r.kind === "queue") continue;
     if (r.kind === "hold") {
-      lines.push({ at: r.start, name: waitWords(r.hold) ? `${r.name} · ${waitWords(r.hold)}` : r.name, took: ms(r.end) - ms(r.start), cost: "—" });
+      lines.push({ at: r.start, name: waitWords(r.hold) ? `${r.name} · ${waitWords(r.hold)}` : r.name, took: took(r.start, r.end), cost: "—" });
       continue;
     }
     const s = r.stage;
@@ -987,13 +999,13 @@ function stageTable(d, t, rows, costs) {
     const prev = lines.at(-1);
     if (fold && prev?.stage && prev.stage.kind === s.kind && prev.stage.model === s.model && prev.stage.outcome === s.outcome) {
       prev.n += 1;
-      prev.took += ms(s.end) - ms(s.start);
+      prev.took += took(s.start, s.end);
       prev.usd = prev.usd === null || c.usd === null ? (prev.usd ?? c.usd) : prev.usd + c.usd;
       prev.cents = (prev.cents ?? 0) + (c.cents ?? 0);
       prev.unknown += c.unknown;
       continue;
     }
-    lines.push({ at: r.start, base: fold ? stageName(s, d.planned) : r.name, stage: s, n: 1, took: ms(s.end) - ms(s.start), usd: c.usd, cents: c.cents, unknown: c.unknown });
+    lines.push({ at: r.start, base: fold ? stageName(s, d.planned) : r.name, stage: s, n: 1, took: took(s.start, s.end), usd: c.usd, cents: c.cents, unknown: c.unknown });
   }
   // Stages with no recorded time (a sandbox stage that left only its vendor comment): last, their time unknown.
   for (const s of d.stages.filter((x) => !x.start)) {
@@ -1007,16 +1019,13 @@ function stageTable(d, t, rows, costs) {
   });
   if (!d.stages.length) out.push(`| — | Pendulum's stages, no record found | — | unknown |`);
   if (d.sandbox) out.push(`| — | Cloud sandbox | — | ${stageCost(costs.at(-1))} |`);
-  // Each moment of the clock in one row, so the rows add up to the Total: the merge queue's time is what the stages and
-  // holds leave of it (as Where the time went counts it), and the time no row covers is a row of its own: each stage's
-  // dispatch and job start-up before its first record, and the waits between stages that section splits out.
-  const from = ms(d.started);
-  const to = ms(d.ended ?? d.merged);
+  // The merge queue's time is what the stages and holds leave of it (as Where the time went counts it), and the time no
+  // row covers is a row of its own, named for what is known of it: no stage ran and no wait was recorded.
   const spansOf = (kinds) => rows.filter((r) => kinds.includes(r.kind) && r.start && r.end).map((r) => [Math.max(ms(r.start), from), Math.min(ms(r.end), to)]);
   const covered = unionMs(spansOf(["stage", "hold", "queue"]));
   if (d.queue.length) out.push(`| ${atOf(d, d.queue[0].start)} | Merge queue${d.queue.length > 1 ? ` ×${d.queue.length}` : ""} · your CI | ${durationText(covered - unionMs(spansOf(["stage", "hold"])))} | — |`);
   const between = t.wall === null || !d.stages.length || d.stages.some((s) => !s.start) ? 0 : t.wall - covered;
-  if (between >= 500) out.push(`| | Between stages · dispatch, job start-up, waits | ${durationText(between)} | — |`);
+  if (between >= 500) out.push(`| | No stage running, no wait recorded | ${durationText(between)} | — |`);
   // A run that waited (#614): the Total's two parts, each its own row above it.
   if (t.waited > 0 && t.wall !== null) out.push(`| | Working | ${durationText(t.worked)} | |`, `| | Waiting | ${durationText(t.waited)} | |`);
   const total = `| | **Total** | **${t.wall === null ? "not known" : durationText(t.wall)}** | **${cellCost(t.usd, t.unknown)}** |`;
@@ -1209,9 +1218,9 @@ export const TIME_PART_WORDS = Object.freeze({
   defaultBranch: "Waiting for the default branch's checks",
   outsideReview: "Waiting for an outside reviewer",
   ready: "Ready, waiting to merge (merge order, other PRs)",
-  queued: "Waiting for its review to start (dispatch and job start-up)",
-  starting: "Before its first stage started (dispatch and job start-up)",
-  between: "Between stages, with no wait recorded",
+  queued: "Waiting for its review to start",
+  starting: "Before its first stage started",
+  between: "No stage running, no wait recorded",
 });
 
 /**

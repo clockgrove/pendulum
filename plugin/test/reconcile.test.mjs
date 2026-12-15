@@ -42,20 +42,24 @@ const is = (more, state, action) => {
   return d;
 };
 
-test("the exit records' comment shows a row a person reads for each record, and its hidden line stays the record", () => {
+test("the exit records' comment shows a row a person reads for each record, in the Objective's zone, and its hidden line stays the record", () => {
   // pendulum-bench-1215-0548-530-happy-path #1: its records were hidden lines alone, so the comment read as empty.
   const records = [
     { kind: "delivered", stage: "work", at: "2026-12-15T05:50:58Z", pr: 2, delivers: ["i1"] },
     { kind: "waiting", stage: "review", at: "2026-12-15T05:51:57Z", pr: 2, event: "checks", on: "233afad" },
     { kind: "finished", stage: "dispatch", at: "2026-12-15T05:53:24.032Z", reason: "finished" },
   ];
-  const body = exitsBody(1, records, { zone: "America/Los_Angeles" });
+  const env = { PENDULUM_TIME_ZONE: "America/Los_Angeles" };
+  const body = exitsBody(1, records, { env });
   assert.deepEqual(exitRecordsIn(body), records);
   assert.equal(body, [
     `<!-- pendulum:1:exits -->\n<!-- pendulum:exits ${JSON.stringify(records)} -->`,
     "How each stage of this Objective ended, the newest last. Pendulum decides what happens next from these records and the PR, by one rule on every route.",
     "",
     "| When | Stage | Ended |", "| :-- | :-- | :-- |", "| Dec 14, 9:50 PM PST | Work | delivered, PR #2 |", "| Dec 14, 9:51 PM PST | Review | waiting (checks), PR #2 |", "| Dec 14, 9:53 PM PST | Dispatch | finished |"].join("\n"));
+  // An Objective that names its own zone has its table in that zone, whichever process writes it (#1261 review).
+  const berlin = exitsBody(1, records, { env, body: "<!-- pendulum:tz Europe/Berlin -->\nThe goal." });
+  assert.equal(berlin.split("\n").at(-1), "| Dec 15, 6:53 AM GMT+1 | Dispatch | finished |");
 });
 
 test("every state has a projection: its label and its board column, and only reconcile's writing actions take the lease", () => {

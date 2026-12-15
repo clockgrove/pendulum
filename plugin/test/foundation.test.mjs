@@ -126,7 +126,7 @@ test("a session's review: post-review takes the foundation pass under `foundatio
   const first = '"acceptance": [{"entry": "A", "met": true}], "comments": []';
   const both = reviewPostFor({ issue: 7, text: `{${first}, "foundation": {"comments": [{"path": "src/new.ts", "line": 2, "entry": "foundation", "body": "foundation review: z"}]}}`, file: "f.json", diff, entries, foundation: true });
   assert.deepEqual([both.placeholder, both.comments.map((c) => c.body)], [false, ["foundation review: z"]]);
-  assert.match(both.body, /^1 finding, a comment on its line\. The foundation pass [^\n]* raised 1 of these findings\.$/m);
+  assert.match(both.body, /^1 finding, a comment on its line or, where GitHub takes no line comment, listed below\. The foundation pass [^\n]* raised 1 of these findings\.$/m);
   assert.throws(() => reviewPostFor({ issue: 7, text: `{${first}}`, file: "f.json", diff, entries, foundation: true }), /f\.json holds no foundation pass \("foundation": \{"comments": \[\.\.\.\]\}\), which #7's pendulum:foundation label asks for; nothing posted/);
   assert.throws(() => reviewPostFor({ issue: 7, text: `{${first}, "foundation": {"comments": []}}`, file: "f.json", diff, entries }), /#7 is not a foundation Objective/);
   assert.match(reviewPostFor({ issue: 7, text: `{${first}}`, file: "f.json", diff, entries }).body, /^<!-- pendulum:7:review -->\nNo findings\.\n/, "any other Objective: as before");

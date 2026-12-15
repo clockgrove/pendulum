@@ -232,8 +232,9 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
 /**
  * Book the merge that closed Objective `issue`'s issue (reconcile.mjs closingBook): the newest PR of its branch, when it
  * merged, has its claim booked on the plan ledger (handoff.mjs bookLedger), which a booking written before leaves as it
- * is. The Done pass's (dispatch.mjs doneSteps). Returns the booking, or null when there was none to make. Throws when
- * the records cannot be read, so the Done pass tries again rather than finish with the claim unbooked.
+ * is. The Done pass's (dispatch.mjs doneSteps). Returns the booking, or null when there was none to make. When the
+ * records cannot be read it throws an error marked `retry`, which the Done pass waits on as it does a passing failure
+ * (inside FINISH_RETRY_MS), rather than finish with the claim unbooked.
  */
 export async function bookClosingMerge(repo, issue, opts) {
   const [newest] = (await rest(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${issue}`)}&sort=created&direction=desc&per_page=1`, opts)) || [];
@@ -241,7 +242,7 @@ export async function bookClosingMerge(repo, issue, opts) {
   const comments = await listComments(repo, issue, opts);
   const exits = exitsOf(comments, issue);
   const ledger = ledgerOf(comments, issue);
-  if (exits.unread || ledger?.unread) throw new Error(`#${issue}'s records could not be read, so PR #${newest.number}'s claim is not booked yet`);
+  if (exits.unread || ledger?.unread) throw Object.assign(new Error(`#${issue}'s records could not be read, so PR #${newest.number}'s claim is not booked yet`), { retry: true });
   const b = closingBook(ledger, exits.records, newest.number);
   if (b) await bookLedger(repo, issue, b.pr, b.claim, opts);
   return b;
