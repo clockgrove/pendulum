@@ -276,6 +276,11 @@ export function* followSteps({ issue, prNumber, pollMs = 60_000, inputs, now = D
         log(`#${issue}: ${report.reason ?? `PR #${prNumber} is held for a maintainer`}`);
         return false;
       }
+      // A red default branch holds it (#1242): serve's tick enqueues it once the red issue closes.
+      if (how === "red-wait") {
+        log(`#${issue}: ${report.reason}`);
+        return false;
+      }
       if (m.action === "start review") {
         const r = yield { run: "review" };
         return r.exit === "paused" ? r : r.next ? "next" : r.exit === "delivered";
@@ -4583,7 +4588,7 @@ export class Local {
     if (seen.unread) return { action: "wait" };
     const facts = await readFacts(this.repo, issue, { ...this.opts, cache: (this.timelines ??= new ReadCache()) }, { pr, label: inputs.objectiveLabel, holder: this.stageOf(issue), queue: s.queue, autoMerge: !!inputs.autoMerge, maxParts: inputs.maxParts, rebase: { rebases: seen.recent ?? 0, stuck: seen.stuck ?? null, limit: inputs.rebaseLimit } });
     // Only a serve tends the queue: a one-shot `run --wait` trusts no note or label, so only a live lease holds it.
-    const merge = { queue: s.queue, tends: this.serving ? tendedHere : undefined, checkNames: inputs.ciChecks, hungMs: s.hungMs, queueTimeout: s.queueTimeout, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, thirdParty: inputs.thirdPartyReviewers, reviewPolicy: inputs.reviewPolicy, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) };
+    const merge = { queue: s.queue, tends: this.serving ? tendedHere : undefined, checkNames: inputs.ciChecks, hungMs: s.hungMs, queueTimeout: s.queueTimeout, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, thirdParty: inputs.thirdPartyReviewers, reviewPolicy: inputs.reviewPolicy, redLabels: inputs.redLabels, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) };
     return act(this.repo, issue, facts, reconcile(facts), { prData: pr, notify: inputs.notify, stage: "merge", rebase: seen, rebaseLimit: inputs.rebaseLimit, merge }, this.opts);
   }
 

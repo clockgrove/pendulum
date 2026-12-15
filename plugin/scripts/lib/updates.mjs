@@ -10,7 +10,7 @@
 // and the PR's merge ends it. The count is a fact of Pendulum's own records, never a timer or a threshold. The comment
 // holds nothing and decides nothing; `pendulum report` lists it under faults.
 import { getPr, githubNow, listComments, listReviews, rest } from "./github.mjs";
-import { MOVE_HOW, MOVE_ON, lastRecord, marker, moveKey, movedIn, recordLine, selfLogin, trustedAuthor } from "./logic.mjs";
+import { MOVE_HOW, MOVE_ON, lastRecord, marker, moveKey, movedIn, quietRef, recordLine, selfLogin, trustedAuthor } from "./logic.mjs";
 import { recordAuthor } from "./reconcile.mjs";
 import { readyAt, recordMove } from "./overlap.mjs";
 import { noticePost } from "./session.mjs";
@@ -96,7 +96,7 @@ const minute = (at) => `${new Date(at).toISOString().slice(0, 16)}Z`;
 const updateWords = (u, branch) => {
   const did = { update: "GitHub's update-branch", rebase: "Pendulum's rebase", merge: `Pendulum's merge of \`${branch}\``, resolved: `Pendulum's merge of \`${branch}\`, its conflicts resolved by a conflict pass`, pass: "a rebase or merge by its agent, which Pendulum pushed" }[u.how];
   const on = { behind: `\`${branch}\`, which it had fallen behind`, conflict: `a conflict with \`${branch}\``, base: `\`${branch}\`'s own red, which had cleared` }[u.on] ?? "not recorded";
-  const after = u.after ? `, and before that for #${u.after.issue}${u.after.pr ? ` (PR #${u.after.pr})` : ""}, ahead of it in the merge order` : "";
+  const after = u.after ? `, and before that for ${quietRef(u.after.issue)}${u.after.pr ? ` (PR #${u.after.pr})` : ""}, ahead of it in the merge order` : "";
   return `${minute(u.at)}: ${did}; it waited on ${on}${after}`;
 };
 

@@ -26,7 +26,7 @@
 import { project } from "./reconcile.mjs";
 import { addLabels, checkRuns, listComments, markReady, objectiveLabeledAt, rest, transientError, updatePrBranch, workflowFile } from "./github.mjs";
 import { log } from "./inputs.mjs";
-import { REVIEW_LABEL, isSelf, trustedAuthor, validationGroups } from "./logic.mjs";
+import { REVIEW_LABEL, isSelf, quietRef, trustedAuthor, validationGroups } from "./logic.mjs";
 import { BASE_LOOKBACK } from "./reds.mjs";
 import { outageMet } from "./network.mjs";
 import { waitEnd } from "./third-party-review.mjs";
@@ -54,7 +54,7 @@ export const recordJson = (data) => JSON.stringify(data).replace(/</g, "\\u003c"
 export function baseWaitBody(issue, { head, branch, sha, jobs, codes = null, commands = false, adopted = false, outside = false, shared = [] }) {
   const out = commands && outside;
   const data = recordJson({ head, branch, sha, jobs: jobs.slice(0, JOBS_MAX), ...(commands ? { codes: codes ?? {}, commands: true } : {}), ...(out ? { outside: true, shared: shared ?? [] } : {}) });
-  if (out) return `${MARK(issue)}${data} -->\nPendulum: ${jobs.join(", ")} ${jobs.length > 1 ? "fail" : "fails"} on ${String(head).slice(0, 7)} in files this change does not touch, and not on \`${branch}\`${shared?.length ? `, the same way as in the stage of ${shared.map((n) => `#${n}`).join(", ")}, so no fix pass here` : `; its fix pass, fenced to this Objective's files, committed nothing`}. Waiting for \`${branch}\`'s head to move from ${String(sha).slice(0, 7)}; the review goes on by itself then, and runs ${jobs.length > 1 ? "them" : "it"} again.`;
+  if (out) return `${MARK(issue)}${data} -->\nPendulum: ${jobs.join(", ")} ${jobs.length > 1 ? "fail" : "fails"} on ${String(head).slice(0, 7)} in files this change does not touch, and not on \`${branch}\`${shared?.length ? `, the same way as in the stage of ${shared.map(quietRef).join(", ")}, so no fix pass here` : `; its fix pass, fenced to this Objective's files, committed nothing`}. Waiting for \`${branch}\`'s head to move from ${String(sha).slice(0, 7)}; the review goes on by itself then, and runs ${jobs.length > 1 ? "them" : "it"} again.`;
   const until = commands ? `Waiting for \`${branch}\`'s head to move from that commit; the review goes on by itself then, and runs ${jobs.length > 1 ? "them" : "it"} again.` : `Waiting for ${jobs.length > 1 ? "them" : "it"} to pass on \`${branch}\`'s head; the review goes on by itself then.`;
   const how = adopted ? `still ${jobs.length > 1 ? "fail" : "fails"} with the same exit on \`${branch}\` (${String(sha).slice(0, 7)}), as Pendulum's one run there for every Objective waiting on this red found, so the red on ${String(head).slice(0, 7)} is still not this change's` : `${jobs.length > 1 ? "fail" : "fails"} the same way on \`${branch}\` (${String(sha).slice(0, 7)}), so the red on ${String(head).slice(0, 7)} is not this change's`;
   return `${MARK(issue)}${data} -->\nPendulum: ${jobs.join(", ")} ${how}. ${until}`;
@@ -64,7 +64,7 @@ export function baseWaitBody(issue, { head, branch, sha, jobs, codes = null, com
  * What a base wait waits for, as a stage's end and its progress say it: the jobs to pass on the default branch's head,
  * or, for local validation commands (`commands`, #1103), that head to move from the commit they fail on.
  */
-export const baseWaitFor = (wait) => (wait.outside ? `${wait.branch}'s head to move from ${String(wait.sha).slice(0, 7)}, for ${wait.jobs.join(", ")}, red outside the change${wait.shared?.length ? ` and the same way in the stage of ${wait.shared.map((n) => `#${n}`).join(", ")}` : ""}` : wait.commands ? `${wait.branch}'s head to move from ${String(wait.sha).slice(0, 7)}, where ${wait.jobs.join(", ")} ${wait.jobs.length > 1 ? "fail" : "fails"}` : `${wait.jobs.join(", ")} to pass on ${wait.branch}'s head`);
+export const baseWaitFor = (wait) => (wait.outside ? `${wait.branch}'s head to move from ${String(wait.sha).slice(0, 7)}, for ${wait.jobs.join(", ")}, red outside the change${wait.shared?.length ? ` and the same way in the stage of ${wait.shared.map(quietRef).join(", ")}` : ""}` : wait.commands ? `${wait.branch}'s head to move from ${String(wait.sha).slice(0, 7)}, where ${wait.jobs.join(", ")} ${wait.jobs.length > 1 ? "fail" : "fails"}` : `${wait.jobs.join(", ")} to pass on ${wait.branch}'s head`);
 
 /**
  * The PR's newest base-wait record, by Pendulum itself or someone who can push (a local loop writes as its developer):
@@ -266,7 +266,7 @@ export function baseChecks() {
     state(wait, tip) {
       const on = `${wait.branch}@${tip.slice(0, 7)}`;
       const names = wait.jobs.join(", ");
-      if (tip === wait.sha) return { waiting: true, why: `${wait.branch}'s head is still ${wait.sha.slice(0, 7)}, ${wait.outside ? `and ${names} ${wait.jobs.length > 1 ? "are" : "is"} red outside the change${wait.shared?.length ? ` and the same way in the stage of ${wait.shared.map((n) => `#${n}`).join(", ")}` : ""}` : `where ${names} ${wait.jobs.length > 1 ? "fail" : "fails"}`}` };
+      if (tip === wait.sha) return { waiting: true, why: `${wait.branch}'s head is still ${wait.sha.slice(0, 7)}, ${wait.outside ? `and ${names} ${wait.jobs.length > 1 ? "are" : "is"} red outside the change${wait.shared?.length ? ` and the same way in the stage of ${wait.shared.map(quietRef).join(", ")}` : ""}` : `where ${names} ${wait.jobs.length > 1 ? "fail" : "fails"}`}` };
       // A red outside the change (#1223) passes on the default branch's head alone, so no check of a new head says it is
       // fixed: the stage that goes on runs the commands on the PR updated with it.
       if (wait.outside) return { resume: "moved", tip, why: `${wait.branch}'s head moved to ${tip.slice(0, 7)}` };
@@ -280,7 +280,7 @@ export function baseChecks() {
       }
       if (skips.has(k)) return { resume: "moved", tip, why: `the check of ${on} ran nothing (${skips.get(k)})` };
       const by = [...(going.get(k) ?? [])].find(([, jobs]) => wait.jobs.every((j) => jobs.includes(j)));
-      if (by) return { waiting: true, why: `#${by[0]}'s stage checks ${names} on ${on} for every Objective waiting on that red` };
+      if (by) return { waiting: true, why: `${quietRef(by[0])}'s stage checks ${names} on ${on} for every Objective waiting on that red` };
       const waits = [wait, ...(waiting.get(wait.branch)?.values() ?? [])];
       const jobs = [...new Set(waits.flatMap((w) => w.jobs))];
       const codes = Object.fromEntries(jobs.map((j) => [j, [...new Set(waits.filter((w) => w.jobs.includes(j)).map((w) => (Object.hasOwn(w.codes ?? {}, j) ? w.codes[j] : null)))]]));

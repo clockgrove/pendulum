@@ -24,7 +24,7 @@ import { NetworkDown, OUTAGE, downFor, gitProxyEnv, networkBack, originOf, stopp
 import { commandFailed, gitError, heldSecrets, log, logName, redactSecrets, secretForms } from "./inputs.mjs";
 import { untarAsAgent } from "./untar.mjs";
 import { entriesProblem, patchFiles, patchTextProblem, rawEntries } from "./handover.mjs";
-import { addedOf, allChanged, hunkHeld, hunkPart, hunkView, hunksOf, keptInput, lineCounts, linesAt, linesGone, linesHeld, linesMissing, removedOf, sameLines } from "./kept.mjs";
+import { addedOf, allChanged, hunkHeld, hunkPart, hunkView, hunksOf, keptInput, lineCounts, linesAt, linesGone, linesHeld, linesMissing, placesOf, removedOf, sameLines } from "./kept.mjs";
 import { PROSE_ATTRS, isProse, proseAttrs, sentenceMerge } from "./sentences.mjs";
 import { jsonMerge } from "./json-merge.mjs";
 import { GATEWAY } from "./adapters/decider.mjs";
@@ -855,7 +855,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       const { now, change, main, other } = prepare.get(p);
       const { file, hunks, text } = got;
       const of = hunks.length;
-      const item = (hs) => ({ path: p, side, of, file: oid(now) ? file : null, hunks: hs.map(({ at, text, view, missing, landed }) => ({ at, text, view, missing, landed })) });
+      const item = (hs) => ({ path: p, side, of, file: oid(now) ? file : null, hunks: hs.map(({ at, text, view, missing, landed, places }) => ({ at, text, view, missing, landed, places })) });
       // What every question about the path holds besides its hunks (the path, and the file whole when it is given whole),
       // and what one hunk adds to it (kept.mjs hunkPart).
       const frame = Buffer.byteLength(keptInput(item([])));
@@ -916,16 +916,21 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
           // #1235: a hunk that adds lines and is not in the result at its own place is the model's, as every such hunk is:
           // its question also says which of its added lines the result holds fewer times than both sides need
           // (linesMissing: [] says it holds them all, as when a block both sides added is kept once at the other side's
-          // place) and where the result's change from the base adds the rest (linesAt, on the -U0 diff). Counts of exact lines keep no hunk: they cannot tell
-          // this side's copy of a line from the other side's. A question the counts would put over JUDGE_PATH_MAX_BYTES
-          // goes without them.
+          // place) and where the result's change from the base adds the rest (linesAt, on the -U0 diff), with the result's
+          // lines there (placesOf, #1240). Exact lines keep no hunk: they cannot tell this side's copy of a line from the
+          // other side's. A question they would put over JUDGE_PATH_MAX_BYTES goes without them.
           const counts = otherText === null ? null : lineCounts({ before, after: a, other: otherText, head: text });
           if (counts)
             for (const h of hunks.filter((x) => !x.held && !x.over && addedOf(x.raw).some((l) => l.trim()))) {
               const added = addedOf(h.raw);
               h.missing = linesMissing(added, counts);
               const rest = added.filter((l) => l.trim() && !h.missing.includes(l));
-              if (rest.length) h.landed = linesAt(rest, toHead);
+              if (rest.length) {
+                h.landed = linesAt(rest, toHead);
+                h.places = placesOf(h.landed, text);
+              }
+              // Over the size: the file's lines go first, then the counts and line numbers (#1240 re-check).
+              if (frame + cost(h) > JUDGE_PATH_MAX_BYTES) h.places = undefined;
               if (frame + cost(h) > JUDGE_PATH_MAX_BYTES) [h.missing, h.landed] = [undefined, undefined];
             }
         }
