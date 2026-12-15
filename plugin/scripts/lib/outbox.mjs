@@ -827,6 +827,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       return { file: null, hunks, text: file };
     };
     let over = false;
+    // The check's end, and the signal that ends every question still running then (kept.mjs openKeptCheck judge's budget).
+    const endsAt = Date.now() + maxMs;
+    const stop = new AbortController();
     // Every question to the decision model, at most JUDGE_AT_ONCE at a time across all paths: `skip()` true, or the time
     // run out, when its turn comes leaves it unasked (`{skipped}`; null for the time).
     let active = 0;
@@ -839,7 +842,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       }
       active++;
       try {
-        return await judge(it);
+        return await judge(it, { signal: stop.signal, endsAt });
       } finally {
         active--;
         waiting.shift()?.();
@@ -1054,6 +1057,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         Promise.all(Array.from({ length: JUDGE_AT_ONCE }, lane)),
         deadline.then(() => {
           over = true;
+          stop.abort();
         }),
       ]);
     } finally {

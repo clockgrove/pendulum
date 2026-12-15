@@ -347,20 +347,22 @@ export function openKeptCheck({ inputs, env = process.env, stage = null, decider
     again ??= openSecondOpinion({ inputs, env, model, stage });
     return again.off ? null : again;
   };
-  const askOf = async (asker, item) => {
-    const who = asker.asked?.().model ?? asker.model ?? model;
+  // One ask, and who answered it, read after the call: a gateway that refuses its key on this call hands it to the harness.
+  const askOf = async (asker, item, signal) => {
     let a;
     try {
-      a = await asker.decide(keptInput(item), item.main ? MOOT_QUESTION : KEPT_QUESTION);
+      a = await asker.decide(keptInput(item), item.main ? MOOT_QUESTION : KEPT_QUESTION, { signal });
     } catch (e) {
-      log(`conflict check (${who}): the decision model could not be asked: ${String(e?.message || e).slice(0, 160)}`);
-      a = { verdict: null, confidence: null, error: "vendor" };
+      a = { verdict: null, confidence: null, error: "vendor", thrown: String(e?.message || e).slice(0, 160) };
     }
+    const who = asker.asked?.().model ?? asker.model ?? model;
+    if (a.thrown) log(`conflict check (${who}): the decision model could not be asked: ${a.thrown}`);
     return { a, who };
   };
-  const judge = async (item) => {
+  // `budget` (outbox.mjs keptOn): `signal`, which ends every ask when the check's time runs out, and `endsAt`, that time.
+  const judge = async (item, { signal = null, endsAt = Infinity } = {}) => {
     const which = `${item.hunks?.length === 1 ? `hunk ${item.hunks[0].at}/${item.of ?? 1}` : `${item.hunks?.length ?? 0} hunk(s)`}${item.main ? " (moot?)" : ""}`;
-    const { a, who } = await askOf(ask, item);
+    const { a, who } = await askOf(ask, item, signal);
     log(`conflict check (${who}): ${item.path} ${which}: ${saidOf(a)}`);
     // The floor the verdict is read at: the one given, else who answered (triage.mjs confidenceFloor).
     const floor = min ?? confidenceFloor(inputs, ask).min;
@@ -372,20 +374,28 @@ export function openKeptCheck({ inputs, env = process.env, stage = null, decider
     }
     const first = keptVerdict(a, who, floor);
     if (!first.unsure) return first;
-    const other = secondOpinion();
+    // Asked only with one decision call's time left before the check's end (harness.mjs DECISION_RUN), and cut
+    // SECOND_MARGIN_MS before it: an unsure hunk keeps its corrective pass instead of running the check's time out.
+    const left = endsAt - Date.now() - SECOND_MARGIN_MS;
+    const other = signal?.aborted || left < (await import("./harness.mjs")).DECISION_RUN.timeoutMs ? null : secondOpinion();
     if (!other) return first;
-    const { a: b, who: by } = await askOf(other, item);
+    const cut = AbortSignal.timeout(Math.min(left, 2 ** 31 - 1));
+    const { a: b, who: by } = await askOf(other, item, signal ? AbortSignal.any([signal, cut]) : cut);
     const otherFloor = min ?? confidenceFloor(inputs, other).min;
     log(`conflict check (${by}, second opinion after ${who} was unsure): ${item.path} ${which}: ${saidOf(b)}`);
-    // Only a sure answer decides: anything else (unsure, no answer, a usage limit) leaves the first verdict's `unsure`,
-    // which asks the worker before anything Blocks, with both answers in its why.
+    // Only a sure answer decides. Anything else (unsure, no answer, cut short) leaves the first verdict's `unsure`, which
+    // asks the worker before anything Blocks, with both answers in its why. A usage limit on the second ask stops the
+    // stage's harness: `limited()` then says so, and the send-back ends as a pass meeting the limit does (updateGuard).
     const verdict = keptVerdict(b, by, otherFloor);
     return verdict.kept || verdict.lost ? verdict : { ...first, why: `${first.why}; ${verdict.why}` };
   };
   // `limited()`: the stage harness's usage limit that stopped its questions (decider.mjs); the send-back then ends as a
   // pass meeting the limit does (update.mjs updateGuard), never on a "not kept" its unanswered question would read as.
-  return { model, judge, limited: () => ask.limited?.() ?? null };
+  return { model, judge, limited: () => ask.limited?.() ?? again?.limited?.() ?? null };
 }
+
+/** How long before the conflict check's end its second opinion is cut, for the path's settling after it. */
+const SECOND_MARGIN_MS = 5_000;
 
 /** A decision answer as the conflict check's log line says it: the verdict and its confidence, or why there was none. */
 const saidOf = (a) => (a.verdict ? `${a.verdict}${typeof a.confidence === "number" ? ` ${a.confidence.toFixed(2)}` : ""}` : `no verdict (${a.error || "?"})`);
