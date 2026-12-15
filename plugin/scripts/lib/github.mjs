@@ -107,6 +107,21 @@ async function call(url, { method = "GET", body, token, accept = "application/vn
   return { r, text: await tailOf(r.body, maxBytes) };
 }
 
+/**
+ * The OAuth scopes of `opts.token` (a gh login's or a classic token's), from GitHub's X-OAuth-Scopes header on
+ * GET rate_limit, which its rate limit does not count; null when GitHub sends none (a fine-grained or App token, whose
+ * rights are no scopes) or the read fails.
+ */
+export async function tokenScopes(opts) {
+  try {
+    const { r } = await call(`${API()}/rate_limit`, { token: opts?.token });
+    const h = r.ok ? r.headers.get("x-oauth-scopes") : null;
+    return h === null ? null : h.split(",").map((s) => s.trim()).filter(Boolean);
+  } catch {
+    return null;
+  }
+}
+
 // ------------------------------------------------------------- call counts
 
 /**
