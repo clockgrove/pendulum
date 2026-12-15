@@ -2377,14 +2377,15 @@ export function reviewSchema({ entries = [], decisions = [], foundation = false 
  * findings) and `acceptance` (one judgment per acceptance entry, {entry, met, path, line, evidence}, with `deferred` or
  * `decision`, a decision's key, where the answer gives one; null when the answer has no such list), and `parsed`:
  * whether it is an answer at all, an object with a `comments` or `acceptance` list. With the issue's entry `ids`, a
- * judgment of any other entry is dropped, as the schema refuses it, so that entry counts as unjudged.
+ * judgment whose entry is none of them by entryKey (as unjudgedEntries and reviewPost compare: "b." is B, "AC B" is
+ * none) is dropped, as the schema refuses it, so that entry counts as unjudged.
  */
 export function reviewOfValue(v, ids = null) {
   if (!v || typeof v !== "object" || Array.isArray(v) || !(Array.isArray(v.comments) || Array.isArray(v.acceptance))) return { comments: [], acceptance: null, parsed: false };
-  const known = ids?.length ? new Set(ids.map(String)) : null;
+  const known = ids?.length ? new Set(ids.map(entryKey)) : null;
   const acceptance = Array.isArray(v.acceptance)
     ? v.acceptance
-        .filter((a) => a && (typeof a.entry === "string" || typeof a.entry === "number") && typeof a.met === "boolean" && (!known || known.has(String(a.entry))))
+        .filter((a) => a && (typeof a.entry === "string" || typeof a.entry === "number") && typeof a.met === "boolean" && (!known || known.has(entryKey(a.entry))))
         .map((a) => ({ entry: String(a.entry).trim(), met: a.met, path: typeof a.path === "string" ? a.path : null, line: Number.isInteger(a.line) ? a.line : null, evidence: typeof a.evidence === "string" ? a.evidence : "", ...(a.deferred === true ? { deferred: true } : {}), ...(typeof a.decision === "string" && a.decision.trim() ? { decision: a.decision.trim() } : {}) }))
     : null;
   return { comments: Array.isArray(v.comments) ? v.comments : [], acceptance, parsed: true };

@@ -1586,7 +1586,9 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   // NODE_USE_ENV_PROXY).
   const proxied = harness === "claude" && relay?.proxy && (localSandbox || runner) ? relay : null;
   if (proxied) proxied.proxy.allow((localSandbox || runner).domains || []);
-  // Codex's answer schema file (answerSchemaFile): on a runner, written by ANSWER_SCHEMA_SH as the agent.
+  // Codex's answer schema file (answerSchemaFile): on a runner, written by ANSWER_SCHEMA_SH as the agent. With no
+  // runner (local mode, or no checkout) Codex runs as Pendulum's own user, never as the agent, so it reads the file
+  // written here.
   const answerFile = schema && harness === "codex" ? answerSchemaFile(schema, { agent: runner ? agentUid : null, env }) : null;
   const built = harnessCommand({ harness, model, prompt: resume ? prompt : promptWithRules(harness, prompt, { agent }), maxUsd, resume, agent, usageFile, effort, compaction, cacheTtl, cacheMs: cacheLifetimeMs(harness, env), creditUsd, local: localSandbox, runner, shellSecrets, gateway: codexGatewayOf(harness, env), proxyPort: proxied?.proxyPort ?? null, schema, schemaFile: answerFile?.path ?? null });
   const { stdin, env: extraEnv } = built;

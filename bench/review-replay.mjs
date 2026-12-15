@@ -8,7 +8,8 @@
  *   --repo DIR              a clone of the reviewed repository holding every record's commits
  *                           (git fetch <set>/objects.bundle 'refs/*:refs/bundle/*')
  *   --plugin DIR            the plugin whose prompt, skills and agents are reviewed (default: ../plugin);
- *                           the scoring is always this checkout's, so an older plugin is a fair baseline
+ *                           the scoring is always this checkout's, so an older plugin is a fair baseline,
+ *                           as far back as the reviewer's answer schema (its harness exports answerSchemaFile)
  *   --model NAME            the reviewer model (default: the plugin's pinned reviewer)
  *   --effort LEVEL          --effort for Claude (default: the reviewer_effort Pendulum passes)
  *   --seeded                add the seeded records (one planted defect each)
@@ -24,7 +25,8 @@
  * Scoring per record: a labelled defect is HIT when a comment names one of its criteria
  * ("acceptance N", 1-based) or sits on a file its evidence names; every other comment is
  * NOISE. The scorecard reports recall over defects, noise per record, cost and time.
- * Results: <set>/results/<label>/<id>.json and scorecard.json. Exit 0 scored; 64 usage.
+ * Results: <set>/results/<label>/<id>.json and scorecard.json. Exit 0 scored; 64 usage, or a --plugin from before
+ * the answer schema (its runs carry no answer, so every record would score as no review).
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
@@ -62,9 +64,11 @@ const repo = resolve(values.repo);
 const plugin = resolve(values.plugin ?? join(here, "..", "plugin"));
 const scripts = join(plugin, "scripts", "lib");
 const { installPlugin } = await import(pathToFileURL(join(scripts, "checkout.mjs")).href);
-const { runHarness, scrubbedEnv } = await import(pathToFileURL(join(scripts, "harness.mjs")).href);
+const { runHarness, scrubbedEnv, answerSchemaFile } = await import(pathToFileURL(join(scripts, "harness.mjs")).href);
+// A plugin whose runHarness predates the answer schema ignores it: no run would carry an answer to score.
+if (!answerSchemaFile) usage(`${plugin} predates the reviewer's answer schema (its harness has no answerSchemaFile); its runs carry no answer to score`);
 // Scoring (what Pendulum would post from an answer) comes from this checkout, never --plugin: both sides of an A/B are
-// scored by the same code, and an older plugin without these exports still runs as a baseline.
+// scored by the same code, and a plugin without these exports (but with the answer schema) still runs as a baseline.
 const own = join(here, "..", "plugin", "scripts", "lib");
 const { acceptanceEntries, reviewOfValue, reviewSchema } = await import(pathToFileURL(join(own, "logic.mjs")).href);
 const { reviewPost } = await import(pathToFileURL(join(own, "handoff.mjs")).href);

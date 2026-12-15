@@ -223,6 +223,8 @@ test("review: the answer is the run's structured value; judgments of entries the
   const named = reviewOfValue({ acceptance: [{ entry: "acceptance B", met: true }, { entry: "AC B", met: true }, { entry: "A", met: true }], comments: [] }, ["A", "B"]);
   assert.deepEqual(named.acceptance.map((a) => a.entry), ["A"]);
   assert.deepEqual(unjudgedEntries(named, [{ id: "A" }, { id: "B" }]), ["B"]);
+  // Where no schema held the answer (Copilot, post-review), ids compare by entryKey: a not-met "b." is B's judgment.
+  assert.deepEqual(reviewOfValue({ acceptance: [{ entry: "b.", met: false }], comments: [] }, ["A", "B"]).acceptance.map((a) => a.entry), ["b."]);
 });
 
 test("review: the answer schema holds each entry to the issue's ids and each decision to a trusted key", () => {
