@@ -479,11 +479,11 @@ export const SCENARIOS = [
     minutes: 45,
     proves: "a review stage with nothing to answer while the head's required checks still run ends waiting on that head, holding no runner or slot; once the checks end the dispatcher puts the review label back, and the review stage that takes it up merges the PR with no Block",
     cost: "one small Objective (a work stage and two review stages, the second with no reviewer)",
-    changes: `sets the bench's own required status ${HOLD_CHECK} (PENDULUM_CI_CHECKS, from its \`fresh\`) on each head of the Objective's PR: pending until a review stage has ended waiting on it, then success; then runs CI again on that head, whose completion ticks the dispatcher`,
+    changes: `sets the bench's own required status ${HOLD_CHECK} (PENDULUM_CI_CHECKS, from its \`fresh\`) on each head of the Objective's PR: pending until a review stage has ended waiting on it, then, with CI run again on that head, success while its ${CHECK} runs; CI's completion ticks the dispatcher`,
     fresh: { env: { PENDULUM_CI_CHECKS: `${CHECK}, ${HOLD_CHECK}` } },
     covers: ["plugin/scripts/review.mjs", "plugin/scripts/dispatch.mjs", "plugin/scripts/lib/reconcile.mjs"],
     bases: ["digitProductOf"],
-    steps: [`file the Objective; when its PR opens, hold ${HOLD_CHECK} pending on each of its heads`, "wait for an exit record of a review stage that ended waiting on its head's checks", `set ${HOLD_CHECK} success on the PR's head (and each head after); run CI's ${CHECK} again on that head, so its completion (a workflow_run event) ticks the dispatcher, as an adopter's CI ending does`, "wait for the Objective to end; assert merged, closed, no Block written, and a Pendulum run started by CI's completion after the re-run"],
+    steps: [`file the Objective; when its PR opens, hold ${HOLD_CHECK} pending on each of its heads`, "wait for an exit record of a review stage that ended waiting on its head's checks", `run CI again on the PR's head and set ${HOLD_CHECK} success (on that head and each after) while its ${CHECK} still runs, so the checks end when CI does and its completion (a workflow_run event) ticks the dispatcher, as an adopter's CI ending does`, "wait for the Objective to end; assert merged, closed, no Block written, and the review label put back only after CI's test ended, by a tick of Pendulum's own (CI's completion or one it dispatched), never the operator's"],
     objectives: ([fn]) => [mathObjective(fn, "the product of the decimal digits of an integer's absolute value", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(234)\` returns 24 and \`${fn}(-305)\` returns 0 (the sign is ignored)`)],
     async run(c) {
       const [o] = this.objectives(c.names);
@@ -498,45 +498,64 @@ export const SCENARIOS = [
       };
       const over = async () => !!objectiveEnd(await c.issue(n));
       const pr = await c.prOrEnd(n, { every: 5_000 });
+      // The latest check run of CI's ${CHECK} on a commit: what Pendulum reads of that check.
+      const testOn = async (sha) => ((await ghApi(`repos/${c.repo}/commits/${sha}/check-runs?check_name=${CHECK}&per_page=100`))?.check_runs ?? []).sort((x, y) => y.id - x.id)[0] ?? null;
       // The required check the bench holds: pending on every head until a review stage has ended waiting on it, so the
-      // review's reviewer always finishes first (#908's path), never the checks.
-      const hold = c.holdChecks(pr.number, { release: async () => (await waitsOf()).length > 0 || (await over()) });
+      // review's reviewer always finishes first (#908's path), never the checks. CI's own run ended long before that, so
+      // before the hold is let go CI runs again on the head, and the hold goes green only while that run's ${CHECK} is
+      // still going: the checks then end when CI does, and its completion (a workflow_run event) ticks the dispatcher, as
+      // an adopter's CI ending after the review does. A re-run that ended before a poll saw it going is run again. The
+      // scenario dispatches no tick of its own.
+      let rerun = null;
+      let noCi = false;
+      const release = async () => {
+        if (await over()) return true;
+        if (!(await waitsOf()).length) return false;
+        const head = (await c.pull(pr.number)).head.sha;
+        if (rerun) {
+          const t = await testOn(head);
+          if (t && t.id !== rerun.before && t.status !== "completed") return true;
+          if (!t || t.id === rerun.before) return false;
+        }
+        const ci = ((await ghApi(`repos/${c.repo}/actions/runs?head_sha=${head}&event=pull_request&per_page=20`))?.workflow_runs ?? []).find((r) => r.name === "ci" && r.status === "completed");
+        if (!ci) return (noCi = true);
+        rerun = { id: ci.id, head, before: (await testOn(head))?.id ?? null };
+        await c.api(`repos/${c.repo}/actions/runs/${ci.id}/rerun`, { method: "POST" });
+        c.log(`CI run ${ci.id} on ${head.slice(0, 7)} run again; ${HOLD_CHECK} goes green while its ${CHECK} runs`);
+        return false;
+      };
+      const hold = c.holdChecks(pr.number, { release, every: 3_000 });
       await hold.released;
       const waits = await waitsOf();
       c.evidence.checksWaits = waits.map((r) => ({ on: r.on, at: r.at }));
       if (!waits.length) return c.fail(`#${n} ended ${await c.ended(n)} while ${HOLD_CHECK} was pending on its PR, with no review stage ending waiting on its checks`);
-      // A commit status starts no workflow, and CI's own run ended long before the wait was recorded. CI runs again on the
-      // head, now with the hold green: its completion is the workflow_run event that ticks the dispatcher, as an
-      // adopter's CI ending after the review does. The scenario dispatches no tick of its own.
-      const head = (await c.pull(pr.number)).head.sha;
-      const ci = ((await ghApi(`repos/${c.repo}/actions/runs?head_sha=${head}&event=pull_request&per_page=20`))?.workflow_runs ?? []).find((r) => r.name === "ci");
-      if (!ci) return c.fail(`no CI run on PR #${pr.number}'s head ${head.slice(0, 7)} to run again`);
-      const rerunAt = new Date().toISOString();
-      await c.api(`repos/${c.repo}/actions/runs/${ci.id}/rerun`, { method: "POST" });
-      c.log(`CI run ${ci.id} on ${head.slice(0, 7)} run again: its completion ticks the dispatcher`);
+      if (noCi || !rerun) return c.fail(`no ended CI run on PR #${pr.number}'s head to run again`);
       const end = await c.ended(n);
       const p = await c.pull(pr.number);
       if (end !== "closed" || !p?.merged) return c.fail(`the Objective ended ${end}${p?.merged ? "" : ", PR not merged"} after its checks ended`);
       const blocks = await c.blockMarks(n);
       if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${n}`);
-      // Which tick resumed the review: the one whose dispatch job put the review label back on the PR after the re-run.
-      // It must be a run CI's completion started (event workflow_run), not a tick of anything else.
+      // Which tick resumed the review: those whose dispatch job ran when the review label went back on the PR after the
+      // wait. Pendulum's own (CI's completion, a workflow_run, or a tick Pendulum dispatched itself, which may read CI's
+      // end first), never one of the operator's: this scenario dispatches none. And not before CI's ${CHECK} had ended.
       const at = (t) => Date.parse(t);
-      const relabel = ((await ghApi(`repos/${c.repo}/issues/${pr.number}/events?per_page=100`, { paginate: true })) ?? []).find((e) => e.event === "labeled" && e.label?.name === REVIEW && at(e.created_at) >= at(rerunAt))?.created_at;
-      if (!relabel) return c.fail(`#${n} merged, but its PR #${pr.number} never had ${REVIEW} put back after the re-run`);
+      const waitedAt = waits.map((r) => r.at).filter(Boolean).sort().at(-1);
+      const relabel = ((await ghApi(`repos/${c.repo}/issues/${pr.number}/events?per_page=100`, { paginate: true })) ?? []).find((e) => e.event === "labeled" && e.label?.name === REVIEW && (!waitedAt || at(e.created_at) >= at(waitedAt)))?.created_at;
+      if (!relabel) return c.fail(`#${n} merged, but its PR #${pr.number} never had ${REVIEW} put back after its review waited`);
+      const t = await testOn(rerun.head);
+      if (t?.status !== "completed" || at(relabel) < at(t.completed_at)) return c.fail(`${REVIEW} went back on PR #${pr.number} at ${relabel}, before CI's ${CHECK} ended (${t?.status ?? "no run"}, ${t?.completed_at ?? "-"})`);
       const ticks = ((await ghApi(`repos/${c.repo}/actions/workflows/${WORKFLOW}/runs?created=${encodeURIComponent(`>=${runsFrom(c.startedAt)}`)}&per_page=100`, { paginate: true })) ?? []).flatMap((page) => page.workflow_runs ?? []).filter((r) => at(r.created_at) <= at(relabel));
-      // Every tick whose dispatch job was running when the label went back on: one, started by CI's completion.
       const spanning = [];
       for (const r of ticks) {
         const job = ((await ghApi(`repos/${c.repo}/actions/runs/${r.id}/jobs?per_page=100`))?.jobs ?? []).find((j) => j.name === "dispatch" && j.started_at && j.completed_at);
         if (job && at(job.started_at) <= at(relabel) && at(relabel) <= at(job.completed_at)) spanning.push(r);
       }
-      c.evidence.resumedBy = { relabel, runs: spanning.map((r) => ({ run: r.html_url, event: r.event })) };
+      c.evidence.resumedBy = { relabel, ciEnded: t.completed_at, runs: spanning.map((r) => ({ run: r.html_url, event: r.event, actor: r.triggering_actor?.login ?? null })) };
       if (!spanning.length) return c.notExercised(`#${n} merged, but no dispatcher tick's dispatch job spans the re-labelling at ${relabel}`);
-      const other = spanning.find((r) => r.event !== "workflow_run");
-      if (other) return c.notExercised(`#${n}'s review may have been resumed by a ${other.event} tick (${other.html_url}), not by CI's completion`);
-      const resumedBy = spanning[0];
-      return c.pass(`#${n}'s review ended ${waits.length} time(s) waiting on its head's checks (${HOLD_CHECK} held); CI's completion on the head ticked the dispatcher, whose tick put ${REVIEW} back (${resumedBy.html_url}), and the Objective merged with no Block`);
+      const operator = spanning.find((r) => r.triggering_actor?.login === c.login);
+      if (operator) return c.notExercised(`#${n}'s review may have been resumed by a tick of the operator's (${operator.html_url})`);
+      const by = spanning.map((r) => `${r.event} ${r.html_url}`).join(", ");
+      return c.pass(`#${n}'s review ended ${waits.length} time(s) waiting on its head's checks (${HOLD_CHECK} held); after CI's ${CHECK} ended, Pendulum's own tick put ${REVIEW} back (${by}), and the Objective merged with no Block`);
     },
   },
   {
