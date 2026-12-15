@@ -324,68 +324,6 @@ export function digitSquareSum(n) {
   return total;
 }
 
-export function evenDigitCount(n) {
-  if (!Number.isInteger(n)) {
-    throw new RangeError("evenDigitCount: n must be an integer");
-  }
-  let x = Math.abs(n);
-  let count = 0;
-  do {
-    if ((x % 10) % 2 === 0) {
-      count++;
-    }
-    x = Math.floor(x / 10);
-  } while (x > 0);
-  return count;
-}
-
-export function oddDigitCount(n) {
-  if (!Number.isInteger(n)) {
-    throw new RangeError("oddDigitCount: n must be an integer");
-  }
-  let x = Math.abs(n);
-  let count = 0;
-  do {
-    if ((x % 10) % 2 === 1) {
-      count++;
-    }
-    x = Math.floor(x / 10);
-  } while (x > 0);
-  return count;
-}
-
-export function oddDigitSum(n) {
-  if (!Number.isInteger(n)) {
-    throw new RangeError("oddDigitSum: n must be an integer");
-  }
-  let x = Math.abs(n);
-  let sum = 0;
-  while (x > 0) {
-    const d = x % 10;
-    if (d % 2 === 1) {
-      sum += d;
-    }
-    x = Math.floor(x / 10);
-  }
-  return sum;
-}
-
-export function evenDigitSum(n) {
-  if (!Number.isInteger(n)) {
-    throw new RangeError("evenDigitSum: n must be an integer");
-  }
-  let x = Math.abs(n);
-  let sum = 0;
-  while (x > 0) {
-    const d = x % 10;
-    if (d % 2 === 0) {
-      sum += d;
-    }
-    x = Math.floor(x / 10);
-  }
-  return sum;
-}
-
 export function countDigit(n, d) {
   if (!Number.isInteger(n)) {
     throw new RangeError("countDigit: n must be an integer");
@@ -417,33 +355,6 @@ export function uniqueDigitCount(n) {
   return seen.size;
 }
 
-export function digitalRoot(n) {
-  if (!Number.isInteger(n)) {
-    throw new RangeError("digitalRoot: n must be an integer");
-  }
-  let x = Math.abs(n);
-  while (x > 9) {
-    x = digitSum(x);
-  }
-  return x;
-}
-
-export function trailingZeroCount(n) {
-  if (!Number.isInteger(n)) {
-    throw new RangeError("trailingZeroCount: n must be an integer");
-  }
-  let x = Math.abs(n);
-  if (x === 0) {
-    return 1;
-  }
-  let count = 0;
-  while (x % 10 === 0) {
-    count++;
-    x /= 10;
-  }
-  return count;
-}
-
 export function nonZeroDigitCount(n) {
   if (!Number.isInteger(n)) {
     throw new RangeError("nonZeroDigitCount: n must be an integer");
@@ -457,18 +368,6 @@ export function nonZeroDigitCount(n) {
     x = Math.floor(x / 10);
   }
   return count;
-}
-
-/** For a negative argument, returns the leading digit of its absolute value (leadingDigit(-4096) === 4). */
-export function leadingDigit(n) {
-  if (!Number.isInteger(n)) {
-    throw new RangeError("leadingDigit: n must be an integer");
-  }
-  let x = Math.abs(n);
-  while (x >= 10) {
-    x = Math.floor(x / 10);
-  }
-  return x;
 }
 
 /** The sign is ignored: digitsNonDecreasing(-135) === true. */

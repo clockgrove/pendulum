@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { abs, add, clamp, countDigit, cube, digitCount, digitalRoot, digitMax, digitMean, digitMin, digitRange, digitProduct, digitSquareSum, digitsNonDecreasing, digitsNonIncreasing, digitSum, evenDigitCount, evenDigitSum, factorial, fibonacci, gcd, isEven, isOdd, isPalindromeNumber, isPerfectSquare, isPowerOfTwo, isPrime, lcm, leadingDigit, lerp, max, mean, median, min, multiply, nonZeroDigitCount, oddDigitCount, oddDigitSum, product, range, reverseDigits, sign, square, subtract, sum, trailingZeroCount, triangular, uniqueDigitCount } from "../src/math.mjs";
+import { abs, add, clamp, countDigit, cube, digitCount, digitMax, digitMean, digitMin, digitRange, digitProduct, digitSquareSum, digitsNonDecreasing, digitsNonIncreasing, digitSum, factorial, fibonacci, gcd, isEven, isOdd, isPalindromeNumber, isPerfectSquare, isPowerOfTwo, isPrime, lcm, lerp, max, mean, median, min, multiply, nonZeroDigitCount, product, range, reverseDigits, sign, square, subtract, sum, triangular, uniqueDigitCount } from "../src/math.mjs";
 
 test("add", () => {
   assert.equal(add(2, 3), 5);
@@ -323,50 +323,6 @@ test("digitSquareSum", () => {
   assert.throws(() => digitSquareSum(1.5), { name: "RangeError", message: "digitSquareSum: n must be an integer" });
 });
 
-test("evenDigitCount", () => {
-  assert.equal(evenDigitCount(0), 1);
-  assert.equal(evenDigitCount(7), 0);
-  assert.equal(evenDigitCount(2468), 4);
-  assert.equal(evenDigitCount(-1203), 2);
-  assert.equal(evenDigitCount(135), 0);
-  assert.throws(() => evenDigitCount(1.5), { name: "RangeError", message: "evenDigitCount: n must be an integer" });
-});
-
-test("evenDigitCount: issue #133 acceptance values", () => {
-  assert.equal(evenDigitCount(2468), 4);
-  assert.equal(evenDigitCount(1357), 0);
-  assert.equal(evenDigitCount(0), 1);
-  assert.equal(evenDigitCount(-204), 3);
-  assert.throws(() => evenDigitCount(2.5), { name: "RangeError", message: "evenDigitCount: n must be an integer" });
-  assert.throws(() => oddDigitCount(2.5), RangeError);
-});
-
-test("oddDigitCount", () => {
-  assert.equal(oddDigitCount(0), 0);
-  assert.equal(oddDigitCount(7), 1);
-  assert.equal(oddDigitCount(2468), 0);
-  assert.equal(oddDigitCount(-1203), 2);
-  assert.equal(oddDigitCount(135), 3);
-  assert.throws(() => oddDigitCount(1.5), { name: "RangeError", message: "oddDigitCount: n must be an integer" });
-});
-
-test("oddDigitSum", () => {
-  assert.equal(oddDigitSum(0), 0);
-  assert.equal(oddDigitSum(7), 7);
-  assert.equal(oddDigitSum(2468), 0);
-  assert.equal(oddDigitSum(-1203), 4);
-  assert.equal(oddDigitSum(135), 9);
-  assert.throws(() => oddDigitSum(1.5), { name: "RangeError", message: "oddDigitSum: n must be an integer" });
-});
-
-test("evenDigitSum", () => {
-  assert.equal(evenDigitSum(2468), 20);
-  assert.equal(evenDigitSum(1357), 0);
-  assert.equal(evenDigitSum(0), 0);
-  assert.equal(evenDigitSum(-204), 6);
-  assert.throws(() => evenDigitSum(2.5), { name: "RangeError", message: "evenDigitSum: n must be an integer" });
-});
-
 test("countDigit: issue #139 acceptance values", () => {
   assert.equal(countDigit(1223, 2), 2);
   assert.equal(countDigit(123, 9), 0);
@@ -397,32 +353,6 @@ test("uniqueDigitCount: non-integer throws RangeError", () => {
   assert.throws(() => uniqueDigitCount(NaN), expected);
 });
 
-test("digitalRoot: issue #145 acceptance values", () => {
-  assert.equal(digitalRoot(0), 0);
-  assert.equal(digitalRoot(9), 9);
-  assert.equal(digitalRoot(38), 2);
-  assert.equal(digitalRoot(-493193), 2);
-});
-
-test("digitalRoot: non-integer throws RangeError", () => {
-  const expected = { name: "RangeError", message: "digitalRoot: n must be an integer" };
-  assert.throws(() => digitalRoot(1.5), expected);
-  assert.throws(() => digitalRoot(NaN), expected);
-});
-
-test("trailingZeroCount: issue #154 acceptance values", () => {
-  assert.equal(trailingZeroCount(0), 1);
-  assert.equal(trailingZeroCount(7), 0);
-  assert.equal(trailingZeroCount(1200), 2);
-  assert.equal(trailingZeroCount(-5000), 3);
-});
-
-test("trailingZeroCount: non-integer throws RangeError", () => {
-  const expected = { name: "RangeError", message: "trailingZeroCount: n must be an integer" };
-  assert.throws(() => trailingZeroCount(1.5), expected);
-  assert.throws(() => trailingZeroCount(NaN), expected);
-});
-
 test("nonZeroDigitCount: issue #157 acceptance values", () => {
   assert.equal(nonZeroDigitCount(1203), 3);
   assert.equal(nonZeroDigitCount(0), 0);
@@ -434,19 +364,6 @@ test("nonZeroDigitCount: non-integer throws RangeError", () => {
   const expected = { name: "RangeError", message: "nonZeroDigitCount: n must be an integer" };
   assert.throws(() => nonZeroDigitCount(1.5), expected);
   assert.throws(() => nonZeroDigitCount(NaN), expected);
-});
-
-test("leadingDigit: issue #159 acceptance values", () => {
-  assert.equal(leadingDigit(0), 0);
-  assert.equal(leadingDigit(7), 7);
-  assert.equal(leadingDigit(-4096), 4);
-  assert.equal(leadingDigit(90210), 9);
-});
-
-test("leadingDigit: non-integer throws RangeError", () => {
-  const expected = { name: "RangeError", message: "leadingDigit: n must be an integer" };
-  assert.throws(() => leadingDigit(1.5), expected);
-  assert.throws(() => leadingDigit(NaN), expected);
 });
 
 test("digitsNonDecreasing: issue #162 acceptance values", () => {
