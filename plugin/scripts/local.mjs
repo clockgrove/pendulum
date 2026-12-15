@@ -4,7 +4,7 @@
 //   node scripts/local.mjs review <pr> [--wait]      (a review re-run, as re-applying pendulum:review does on Actions)
 //   node scripts/local.mjs serve [--repo OWNER/NAME] [--checkout CLONE] [--once] [--all] [--interval SECONDS (30)]
 //   node scripts/local.mjs issue <issue> | deliver <issue> | post-review <pr> <findings.json>   (a session's route)
-//   node scripts/local.mjs handover <issue> [--push] [--app ID]   (a person applies Pendulum's hand-over of protected-path files: read it, then --push)
+//   node scripts/local.mjs handover <issue> [--push [--timeout S] [--json]] [--app ID]   (a person applies Pendulum's hand-over of protected-path files: read it, then --push follows it to merge)
 //   node scripts/local.mjs wait [<issue>...] [--since CURSOR] [--on KINDS] [--follow] [--interval S] [--timeout S]   (an orchestrator waits on the queue)
 //   node scripts/local.mjs doctor [--json] [--probe] [--verbose] | token set | --version   (readiness check, saving the local token, the release)
 // Without --repo, the repository is the clone's origin remote (lib/local.mjs cloneRepo).
@@ -70,6 +70,7 @@ import { applyExit, appliedExit, endStep, validateHandover, latestCommit, deadli
 import { checkHandover, handoverBuild, handoverLay, openOutbox, scratchHistory } from "./lib/outbox.mjs";
 import { moveRecorder } from "./lib/updates.mjs";
 import { HANDOVER_LABEL, HANDOVER_RISK, handoverBranch, handoverMarker, handoverOf, shellQuote } from "./lib/handover.mjs";
+import { landLine, landPr } from "./lib/land.mjs";
 import { handoverOrder } from "./lib/owed.mjs";
 import { dropOwned, privateTmp } from "./lib/fsafe.mjs";
 import { git as gitIn } from "./lib/proc.mjs";
@@ -681,7 +682,12 @@ export const COMMANDS = {
   deliver: { args: ["issue"], flags: { ...WHERE, out: { value: "PATH" } }, about: "Pendulum's half of an Objective worked in a session" },
   "handover-dir": { args: ["issue"], flags: WHERE, about: "make (or name) a session's hand-over directory and print its path: edit protected-path files there, and deliver hands them over" },
   "post-review": { args: ["pr", "findings.json"], flags: WHERE, about: "post a session's reviewer pass" },
-  handover: { args: ["issue"], flags: { ...WHERE, push: "bool", app: { value: "ID", number: true } }, about: "check and show Pendulum's hand-over of protected-path files, changing nothing in your clone, then stop for you to read it (--push: commit it off the working tree, push it and open its pull request)" },
+  handover: {
+    args: ["issue"],
+    flags: { ...WHERE, push: "bool", app: { value: "ID", number: true }, timeout: { value: "SECONDS", number: true }, json: "bool" },
+    check: (f) => (!f.push && (f.json || f.timeout !== undefined) ? "--json and --timeout go with --push" : null),
+    about: "check and show Pendulum's hand-over of protected-path files, changing nothing in your clone, then stop for you to read it (--push: commit it off the working tree, push it, open its pull request and follow it through its checks and the merge queue to merged, then take the label off; a rerun follows the open one; --json: one JSON line per step, the last with outcome, reason, failed and next; exits 0 merged, 1 red checks, dropped, closed or refused, 2 a conflict, 3 at --timeout, 4 waiting for a person: a review, a hold or the gh login's workflow scope)",
+  },
   wait: {
     args: [],
     more: "issue",
@@ -6356,8 +6362,9 @@ export function handoverVerdict({ issue, repoFull, events, comments, permissions
  * accepts, says whose it is, checks it again here as Pendulum did (outbox.mjs checkHandover, against the default branch
  * as fetched now and the protected paths its workflow sets), prints git's own diff of it and stops. The second,
  * `--push`, takes and checks the hand-over again and goes on only when that diff is exactly the one shown, then builds
- * the commit from a scratch index and pushes it to `pendulum-handover/<issue>`, and opens its pull request with `gh`.
- * Nothing here runs a shell: every value goes to git or gh as one argument. Returns the exit code.
+ * the commit from a scratch index and pushes it to `pendulum-handover/<issue>`, opens its pull request with `gh` and
+ * follows it to its merge (land.mjs). Nothing here runs a shell: every value goes to git or gh as one argument. Returns
+ * the exit code (land.mjs LAND_EXIT).
  */
 /** GitHub's guidance for many writes: at least a second between mutative requests (REST API docs, Rate limits). */
 const PLAN_WRITE_GAP_MS = 1000;
@@ -6532,7 +6539,14 @@ async function fileIssueCommand(flags) {
 async function handoverForPerson(issue, flags) {
   const { dir, repo, opts } = sessionClone(flags);
   const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
-  const fail = (why) => {
+  // --push: the log goes to stderr; stdout carries the PR's URL, or with --json one JSON line per step (land.mjs).
+  if (flags.push) logTo(process.stderr);
+  const echoed = ["--repo", repo.full, ...(flags.checkout ? ["--checkout", shellQuote(flags.checkout)] : []), ...(flags.app ? ["--app", flags.app] : [])];
+  const show = ["pendulum", "handover", issue, ...echoed].join(" ");
+  const again = ["pendulum", "handover", issue, "--push", ...(flags.timeout ? ["--timeout", flags.timeout] : []), ...(flags.json ? ["--json"] : []), ...echoed].join(" ");
+  const emit = (e) => (flags.json ? process.stdout.write(`${JSON.stringify(e)}\n`) : log(landLine(e)));
+  const fail = (why, next = []) => {
+    if (flags.json) emit({ event: "stopped", issue, pr: null, head: null, at: new Date(githubNow()).toISOString(), outcome: "refused", reason: why, failed: [], next, exit: 1 });
     process.stderr.write(`pendulum handover: ${why}\n`);
     return 1;
   };
@@ -6546,21 +6560,39 @@ async function handoverForPerson(issue, flags) {
     return fail(`${e.message}; nothing was changed here`);
   }
   log(`#${issue}: the hand-over is ${trusted.who}'s comment${trusted.url ? ` (${trusted.url})` : ""}`);
+  const branch = handoverBranch(issue);
+  // --push follows the hand-over's PR to its merge (land.mjs) as the gh login, which pushed it: the local token lacks the
+  // Workflows permission a workflow change needs. Only a head that carries exactly the diff shown merges.
+  const land = async (number, url, already) => {
+    const token = ghLoginToken();
+    if (!token) return fail(`${url} is open, but there is no gh login to follow it to merge as; log in with gh and run it again`, [{ why: "log in with gh", command: "gh auth login" }, { why: "follow it to merge", command: again }]);
+    const shown = await exec("git", ["-C", dir, "cat-file", "blob", handoverShownRef(issue)], { env });
+    if (shown.code !== 0) return fail(`this clone holds no hand-over diff shown for #${issue}, so ${url} is not followed to merge; show it, read it, then run --push again`, [{ why: "show the hand-over and read it", command: show }]);
+    if (flags.json) emit({ event: already ? "following" : "opened", issue, pr: number, head: null, at: new Date(githubNow()).toISOString(), url });
+    log(`#${issue}: ${already ? `${url} is open for ${branch}` : `the hand-over is on ${branch} and in ${url}, its commit unsigned`}; following it to merge`);
+    return landPr({ repo, issue, number, dir, defaultBranch, shown: shown.stdout, token, emit, again, show, timeoutMs: flags.timeout ? flags.timeout * 1000 : Infinity, env });
+  };
+  // The hand-over's open PR, as GitHub lists it for its branch: a rerun of --push follows it.
+  const openPr = async () => ((await rest(`repos/${repo.full}/pulls?head=${encodeURIComponent(`${repo.owner}:${branch}`)}&state=open`, opts)) || []).find((p) => Number.isInteger(p?.number)) ?? null;
+  if (flags.push) {
+    const open = await openPr();
+    if (open) return land(open.number, open.html_url, true);
+  }
   // The protected paths as the default branch's workflow sets them: the hand-over may change only files under them.
   const protectedList = protectedPaths((await committedInputs(dir, repo.full, defaultBranch)).protectedAdditions);
   // #1104: the Objective's PR that carries the hand-over merges first; until it has, the diff is shown and not pushed.
   const order = handoverOrder((await rest(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${issue}`)}&per_page=100`, { ...opts, paginate: true })) || [], issue, trusted.at);
   const r = await applyHandover({ dir, issue, repoFull: repo.full, trusted, defaultBranch, protectedList, push: !!flags.push && order.push, order, env });
   if (r.why) return fail(r.why);
-  const branch = handoverBranch(issue);
   if (!r.steps) {
     process.stdout.write(r.shown);
     if (flags.push) return fail(`${order.why}; the diff above is shown, and nothing was committed or pushed`);
     log(`#${issue}: above is the hand-over (${trusted.who}'s) against ${defaultBranch}; nothing is committed or pushed, and your working tree is as it was.`);
     if (!order.push) log(`Not yet to push: ${order.why}.`);
-    else log(`Read the diff above before you push it: ${HANDOVER_RISK}. When you have, run \`pendulum handover ${issue} --push\` to commit it on ${defaultBranch}, push it as ${branch} and open its pull request.`);
+    else log(`Read the diff above before you push it: ${HANDOVER_RISK}. When you have, run \`pendulum handover ${issue} --push\` to commit it on ${defaultBranch}, push it as ${branch}, open its pull request and follow it to merge.`);
     return 0;
   }
+  let opened = null;
   for (const [cmd, args] of r.steps) {
     const done = await exec(cmd, args, { env, cwd: dir });
     if (cmd === "git") {
@@ -6569,13 +6601,13 @@ async function handoverForPerson(issue, flags) {
     }
     // A failed create: GitHub's list of the branch's open pull requests says whether one is already there.
     const open = done.code === 0 ? [] : await rest(`repos/${repo.full}/pulls?head=${encodeURIComponent(`${repo.owner}:${branch}`)}&state=open`, opts).catch(() => []);
-    const opened = prCreated(done, open);
-    if (opened.why) return fail(`gh pr create failed: ${opened.why}; run \`pendulum handover ${issue} --push\` again to open it`);
-    process.stdout.write(`${opened.url}\n`);
-    if (opened.already) log(`#${issue}: the pull request for ${branch} was already open`);
+    opened = prCreated(done, open);
+    if (opened.why) return fail(`gh pr create failed: ${opened.why}; run \`pendulum handover ${issue} --push\` again to open it`, [{ why: "open it", command: again }]);
+    if (!flags.json) process.stdout.write(`${opened.url}\n`);
   }
-  log(`#${issue}: the hand-over is on ${branch} and in a pull request, its commit unsigned; remove the ${HANDOVER_LABEL} label from #${issue} once it merges`);
-  return 0;
+  const created = await openPr();
+  if (!created) return fail(`GitHub lists no open pull request for ${branch} yet, so it is not followed to merge`, [{ why: "follow it to merge", command: again }]);
+  return land(created.number, created.html_url, !!opened?.already);
 }
 
 /** The line of git's stderr that says why it failed (`! [rejected] ...`, `error:`, `fatal:`), else its last line. */

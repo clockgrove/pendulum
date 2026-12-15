@@ -166,7 +166,7 @@ export function handoverText({ issue, named = [], pr = null, patch = null, files
   return [
     `Pendulum: the hand-over for #${issue}: ${list(names)}. ${why(names)} ${pr ? `${pr === true ? "This Objective's pull request" : prName} leaves this change for a person; its Undone section says why.` : `The whole change is this hand-over, so there is no pull request; the plan comment's Needs-Handover lines say why. Close this issue once it is applied.`}`,
     "",
-    `**Apply it ${when}**, in a clone of this repository, with Pendulum's command \`pendulum handover ${issue}\`. ${SIGNAL(issue)} It reads this comment again, checks the change as Pendulum did and shows you the diff, then stops; nothing in your clone changes. ${RISK} When you have read it, \`pendulum handover ${issue} --push\` commits it on \`${defaultBranch}\` without checking anything out, pushes it as \`${branch}\` and opens its pull request. Then remove the \`${HANDOVER_LABEL}\` label from #${issue}.`,
+    `**Apply it ${when}**, in a clone of this repository, with Pendulum's command \`pendulum handover ${issue}\`. ${SIGNAL(issue)} It reads this comment again, checks the change as Pendulum did and shows you the diff, then stops; nothing in your clone changes. ${RISK} When you have read it, \`pendulum handover ${issue} --push\` commits it on \`${defaultBranch}\` without checking anything out, pushes it as \`${branch}\`, opens its pull request and follows it to merged, then takes the \`${HANDOVER_LABEL}\` label off #${issue}.`,
     "",
     "By hand:",
     "",

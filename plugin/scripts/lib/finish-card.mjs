@@ -839,7 +839,7 @@ function handoverLines(d) {
   return [
     `> **Next step: the hand-over.** The change to protected paths (${files}) is not in yet: Pendulum never pushes there.${o.comment ? ` [Its hand-over](${o.comment}).` : ""}`,
     ">",
-    `> **Who:** ${who}: \`${o.command}\` shows it, then \`${o.command} --push\` opens its PR. ${stands}`,
+    `> **Who:** ${who}: \`${o.command}\` shows it, then \`${o.command} --push\` opens its PR and follows it to merge. ${stands}`,
   ];
 }
 

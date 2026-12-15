@@ -261,7 +261,7 @@ Pendulum never pushes to a protected path: `.github/`, `CODEOWNERS`, `.agents/sk
 - **Owed until the default branch holds it,** label or not: `pendulum status` lists it and whether it applies; the merged card and `pendulum wait` announce it.
 - **Apply it:** `pendulum handover <issue>` in a clone shows the diff and changes nothing. It trusts only the App named by `--app <id>` (`PENDULUM_APP_ID` or `PENDULUM_LOCAL_APP_ID`) or someone who can write.
 - **Read the diff before you push.** Workflows run with the repository's secrets, `on: push` ones once pushed. `.github/hooks/`, `.github/copilot/` and `.claude/` or `.codex/` settings run code on any machine whose agent works in a clone. `copilot-instructions.md`, `.github/agents/`, `.github/skills/` and `.agents/skills/` instruct every later AI agent. `CODEOWNERS` and `dependabot.yml` change who reviews and what gets updated.
-- **Then** `pendulum handover <issue> --push` commits it without a checkout, pushes `pendulum-handover/<issue>` and opens the PR, once the Objective's PR merged. Remove the label once yours merges.
+- **Then** `pendulum handover <issue> --push` commits it without a checkout, opens its PR from `pendulum-handover/<issue>` once the Objective's PR merged, then merges it and removes the label.
 - **A hand-over alone** Blocks the Objective until you apply it and close the issue.
 - **On the scorecard,** file the Objective whole, protected part included; pass the owner step's time as `--owner-minutes <issue>=<minutes>` ([bench/README.md](../bench/README.md), Workflow hand-over).
 

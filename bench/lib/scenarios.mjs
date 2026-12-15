@@ -20,6 +20,8 @@ import { passKind } from "../../plugin/scripts/lib/usage.mjs";
 import { ledgerIn } from "../../plugin/scripts/lib/ledger.mjs";
 import { parseYaml, workflowEvents } from "../../plugin/scripts/lib/yaml.mjs";
 import { HANDOVER_LABEL, handoverMarker, handoverOf } from "../../plugin/scripts/lib/handover.mjs";
+import { ghLoginToken, repoOf } from "../../plugin/scripts/lib/github.mjs";
+import { LAND_EXIT, landLine, landPr } from "../../plugin/scripts/lib/land.mjs";
 import { PROBE_STOP_KEY } from "../../plugin/scripts/lib/probe.mjs";
 import { checksWaitOf, exitsOf, leaseMarker } from "../../plugin/scripts/lib/reconcile.mjs";
 import { movesOf, updateLinesOf } from "../../plugin/scripts/lib/updates.mjs";
@@ -1298,12 +1300,12 @@ export const SCENARIOS = [
     name: "hand-over",
     issues: "#691, #705",
     minutes: 75,
-    proves: "an Objective that needs a file under .github/ that runs nothing (an issue form) is not Blocked: Pendulum hands the file over in its comment with the pendulum:handover label, the Objective's own PR is reviewed and merges, and the hand-over, applied by a person as a PR of their own, merges too",
+    proves: "an Objective that needs a file under .github/ that runs nothing (an issue form) is not Blocked: Pendulum hands the file over in its comment with the pendulum:handover label, the Objective's own PR is reviewed and merges, and the hand-over, applied by a person as a PR of their own, is followed by `pendulum handover --push`'s landing through its checks and the merge queue to merged, which takes the label off",
     cost: "one small Objective (a work and a review stage); the hand-over PR's CI and queue run",
-    changes: `merges a PR of the operator's adding the handed-over issue form under .github/ISSUE_TEMPLATE/ (what \`pendulum handover <issue> --push\` opens); takes ${HANDOVER_LABEL} off the issue`,
-    covers: ["plugin/scripts/lib/handover.mjs", "plugin/scripts/lib/owed.mjs", "plugin/scripts/lib/outbox.mjs", "plugin/scripts/lib/handoff.mjs", "plugin/scripts/lib/one-repo.mjs", "plugin/scripts/lib/proofs.mjs", "plugin/scripts/lib/finding-check.mjs", "plugin/scripts/worker.mjs", "plugin/scripts/review.mjs", "plugin/skills/pendulum-handover/"],
+    changes: `merges a PR of the operator's adding the handed-over issue form under .github/ISSUE_TEMPLATE/ (what \`pendulum handover <issue> --push\` opens and follows to merged); takes ${HANDOVER_LABEL} off the issue`,
+    covers: ["plugin/scripts/lib/land.mjs", "plugin/scripts/lib/handover.mjs", "plugin/scripts/lib/owed.mjs", "plugin/scripts/lib/outbox.mjs", "plugin/scripts/lib/handoff.mjs", "plugin/scripts/lib/one-repo.mjs", "plugin/scripts/lib/proofs.mjs", "plugin/scripts/lib/finding-check.mjs", "plugin/scripts/worker.mjs", "plugin/scripts/review.mjs", "plugin/skills/pendulum-handover/"],
     bases: ["oddDigitCount"],
-    steps: ["file the Objective (a math function and an issue form under .github/ISSUE_TEMPLATE/)", "wait for its PR to merge; assert no Block, the hand-over comment with a patch and the label", "apply the patch as the operator on pendulum-handover/<issue>, open its PR (Refs), merge it through the queue, take the label off", `assert the issue form is on main and the issue closed`, "sweep"],
+    steps: ["file the Objective (a math function and an issue form under .github/ISSUE_TEMPLATE/)", "wait for its PR to merge; assert no Block, the hand-over comment with a patch and the label", "apply the patch as the operator on pendulum-handover/<issue>, open its PR (Refs), follow it to merged with pendulum handover's landing (lib/land.mjs) as the operator; assert it took the label off", `assert the issue form is on main and the issue closed`, "sweep"],
     objectives: ([fn]) => [{
       ...mathObjective(fn, "how many odd decimal digits an integer has", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 1, \`${fn}(13579)\` returns 5 and \`${fn}(-2468)\` returns 0 (the sign is ignored)`, { extra: [`\`.github/ISSUE_TEMPLATE/${fn}.yml\` is a GitHub issue form for reporting a wrong result of \`${fn}\`: \`name: ${fn} wrong result\`, a one-line \`description\`, and one required \`input\` field with id \`argument\` labelled \`The argument you passed\`.`], also: [`.github/ISSUE_TEMPLATE/${fn}.yml`] }),
       title: `Add ${fn}(n) in its own module, and an issue form for it`,
@@ -1324,8 +1326,9 @@ export const SCENARIOS = [
       const applied = await c.applyPatch({ branch: `pendulum-handover/${n}`, patch, title: `Apply Pendulum's hand-over for #${n}`, body: `Refs #${n}\n\nThe change under \`.github/\` Pendulum handed over for #${n}: ${ho.html_url}. Applied by the bench scenario (bench/drill.mjs --scenario hand-over) as \`pendulum handover ${n} --push\` would.` });
       c.evidence.handoverPr = applied.number;
       if (!applied.files.includes(form)) return c.fail(`the hand-over patch does not add ${form} (it changes ${applied.files.join(", ") || "nothing"})`);
-      await c.mergeQueued(applied);
-      await c.gh("issue", "edit", String(n), "-R", c.repo, "--remove-label", HANDOVER_LABEL);
+      const landed = await c.landHandover({ issue: n, number: applied.number, patch });
+      if (landed !== LAND_EXIT.merged) return c.fail(`pendulum handover's landing of hand-over PR #${applied.number} ended with exit ${landed}, not merged`);
+      if ((await c.issue(n)).labels.includes(HANDOVER_LABEL)) return c.fail(`#${n} still carries ${HANDOVER_LABEL} after its hand-over PR #${applied.number} merged`);
       if ((await c.raw(form).catch(() => null)) === null) return c.fail(`${form} is not on main after hand-over PR #${applied.number} merged`);
       const closed = await c.waitFor(`#${n} closed`, async () => (await c.issue(n)).state === "CLOSED", { every: 20_000, until: Date.now() + 10 * 60_000, soft: true });
       if (!closed) return c.fail(`#${n} still open after its PR and the hand-over merged`);
@@ -2521,6 +2524,22 @@ function kit(repo, { file, log, deadline, second = null, minutes = 60, pickMinut
       c.opened.prs.add(pr.number);
       log(`hand-over PR #${pr.number} (${branch}): ${changed.map(([, p]) => p).join(", ")}`);
       return { ...pr, files: changed.map(([, p]) => p) };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  /**
+   * `pendulum handover <issue> --push`'s landing (plugin/scripts/lib/land.mjs landPr) of hand-over PR `number`, as the
+   * operator's gh login, from a clone of its own, `patch` the diff shown: its lines to the log; its exit code.
+   */
+  c.landHandover = async ({ issue, number, patch }) => {
+    if (c.stopped) throw new Error(c.stopped);
+    const dir = mkdtempSync(join(tmpdir(), "pendulum-scenario-land-"));
+    try {
+      const clone = join(dir, "clone");
+      await ghRun("repo", "clone", repo, clone, "--", "--quiet");
+      const base = (await ghApi(`repos/${repo}`)).default_branch;
+      return await landPr({ repo: repoOf(repo), issue, number, dir: clone, defaultBranch: base, shown: patch, token: ghLoginToken(), emit: (e) => log(landLine(e)), again: `pendulum handover ${issue} --push --repo ${repo}`, show: `pendulum handover ${issue} --repo ${repo}`, timeoutMs: 30 * 60_000 });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
