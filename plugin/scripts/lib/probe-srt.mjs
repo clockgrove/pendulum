@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // The sandbox probe's launcher (lib/probe.mjs, `pendulum doctor --probe`): runs one command as `srt -s SETTINGS -- ...`
 // does, through srt's public library exports (SandboxManager, SandboxRuntimeConfigSchema: what its CLI runs), with the
-// same settings file, then writes the violations srt's proxy and monitors recorded while it ran to OUT, one line each,
-// and exits with the command's code. srt's CLI keeps those in its own process's memory and never hands them out (#759).
+// same settings file, then writes what srt refused while it ran to OUT as JSON lines, and exits with the command's code:
+// `{host, port}` for each destination srt's proxy asked about and was refused (its ask callback, handed the host and
+// port as fields), `{line}` for each violation its monitors recorded (a socket or process start, as srt words it). srt's CLI keeps those in its own process's memory and never hands them out (#759).
 // Used by the probe alone: a stage's commands run under the CLI. A failure of this launcher itself (srt missing, its
 // library not loading, its sandbox not starting) is no gap of the repository's: it is written to OUT.error, exit 125.
 //   node probe-srt.mjs SETTINGS OUT -- COMMAND [ARGS...]
@@ -30,6 +31,7 @@ const quote = (args) => args.map((a) => `'${String(a).replace(/'/g, `'\\''`)}'`)
 let SandboxManager;
 let wrapped;
 const seen = new Set();
+const refused = new Set();
 try {
   const srt = whichSync("srt");
   if (!srt) throw new Error("srt is not on PATH");
@@ -38,7 +40,13 @@ try {
   SandboxManager = lib.SandboxManager;
   const parsed = lib.SandboxRuntimeConfigSchema.safeParse(JSON.parse(readFileSync(settings, "utf8")));
   if (!parsed.success) throw new Error(`${settings} does not hold a valid srt config`);
-  await SandboxManager.initialize(parsed.data);
+  // srt asks about each host no rule of the settings decides (Pendulum's settings deny none outright and leave the
+  // allow list open to the ask): every ask is a refusal, recorded by its fields, as srt refuses with no callback.
+  const refuse = SandboxManager.askCallbackDenyReason === true ? { allow: false, reason: "host is not on the allow list" } : false;
+  await SandboxManager.initialize(parsed.data, async ({ host, port }) => {
+    refused.add(JSON.stringify({ host: String(host), port: Number.isInteger(port) ? port : null }));
+    return refuse;
+  });
   // The store keeps only its last 100 events: each one is taken as it comes, once per distinct line.
   SandboxManager.getSandboxViolationStore().subscribe((list) => {
     for (const v of list) seen.add(String(v.line || ""));
@@ -54,7 +62,7 @@ process.on("SIGTERM", forward);
 child.on("exit", (code, signal) => {
   SandboxManager.cleanupAfterCommand();
   for (const v of SandboxManager.getSandboxViolationStore().getViolations()) seen.add(String(v.line || ""));
-  const lines = [...seen].filter(Boolean);
+  const lines = [...refused, ...[...seen].filter(Boolean).map((line) => JSON.stringify({ line }))];
   writeFileSync(out, `${lines.join("\n")}${lines.length ? "\n" : ""}`, { flag: "a" });
   process.exit(signal ? 1 : (code ?? 1));
 });

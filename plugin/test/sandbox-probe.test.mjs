@@ -12,17 +12,19 @@ import { CI_FIX, gapFixes, holdsStarts, missingWorkerSecrets, probeFile, probeHo
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { Local, leaseEnd } from "../scripts/local.mjs";
 
-test("probe: srt's violation lines give the refused hosts and the refused sockets or process starts, each once", () => {
-  const lines = [
-    "deny network-outbound cdn.playwright.dev:443 (host is not on the allow list)",
-    "deny network-outbound cdn.playwright.dev:443 (host is not on the allow list)",
-    "deny network-outbound Playwright.Download.Prss.Microsoft.com:443 (host is not on the allow list)",
-    "deny network-outbound [::1]:9222 (host is not on the allow list)",
-    "deny network-outbound /var/run/docker.sock",
-    "deny process-exec /usr/bin/chromium",
-    "deny file-write-create /home/u/.npmrc",
+test("probe: srt's refusals give the refused hosts by their fields and the refused sockets or process starts, each once", () => {
+  const violations = [
+    // The hosts srt's proxy asked about and was refused (lib/probe-srt.mjs), whatever srt's own line for them says.
+    { host: "cdn.playwright.dev", port: 443 },
+    { host: "cdn.playwright.dev", port: 443 },
+    { host: "Playwright.Download.Prss.Microsoft.com", port: 443 },
+    { host: "[::1]", port: 9222 },
+    { line: "deny network-outbound cdn.playwright.dev:443 (refused: reworded by srt)" },
+    { line: "deny network-outbound /var/run/docker.sock" },
+    { line: "deny process-exec /usr/bin/chromium" },
+    { line: "deny file-write-create /home/u/.npmrc" },
   ];
-  const g = violationGaps(lines);
+  const g = violationGaps(violations);
   assert.deepEqual(g.hosts, ["::1", "cdn.playwright.dev", "playwright.download.prss.microsoft.com"]);
   assert.deepEqual(g.sockets, ["deny network-outbound /var/run/docker.sock", "deny process-exec /usr/bin/chromium"]);
 });

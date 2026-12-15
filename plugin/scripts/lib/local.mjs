@@ -15,7 +15,7 @@ import { PENDULUM_CONTROL_KEYS, RELAYED_SECRET_KEYS, commandFailed, isPendulumSe
 import { GATEWAY } from "./adapters/decider.mjs";
 import { parseWorkerSecrets } from "./worker-secrets.mjs";
 import { SKIP_SMUDGE_ENV } from "./lfs.mjs";
-import { exec } from "./proc.mjs";
+import { exec, whichSync } from "./proc.mjs";
 import { parseYaml } from "./yaml.mjs";
 import { releasesDir } from "./release.mjs";
 import { sdkCacheDir } from "./adapters/vercel-sdk.mjs";
@@ -316,11 +316,22 @@ export const gitIdentityReason = (issue) => `local mode: the clone's .git is not
 export const SRT_FLOOR = [0, 0, 83];
 /** The fix for srt missing, or below SRT_FLOOR. */
 export const SRT_FIX = "npm i -g @anthropic-ai/sandbox-runtime@latest";
-/** srt's version as [major, minor, patch] from `srt --version`, or null when it cannot be read. */
-export function srtVersion(run = () => spawnSync("srt", ["--version"], { encoding: "utf8", timeout: 30_000 })) {
-  const r = run();
-  const m = r.status === 0 ? /(\d+)\.(\d+)\.(\d+)/.exec(String(r.stdout)) : null;
-  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+/**
+ * srt's version as [major, minor, patch]: the `version` field of the package.json of the package the `srt` on `env`'s
+ * PATH belongs to (its link resolved to the package's dist/cli.js, as lib/probe-srt.mjs finds its library), or null when
+ * there is none or it holds no semver version.
+ */
+export function srtVersion(env = process.env) {
+  const bin = whichSync("srt", env);
+  if (!bin) return null;
+  try {
+    const { version } = JSON.parse(readFileSync(join(dirname(realpathSync(bin)), "..", "package.json"), "utf8"));
+    // A release's major.minor.patch, before any prerelease or build part (semver's `-` and `+`).
+    const parts = String(version).split(/[-+]/)[0].split(".").map(Number);
+    return parts.length === 3 && parts.every(Number.isSafeInteger) ? parts : null;
+  } catch {
+    return null;
+  }
 }
 /** Whether an srt `version` (srtVersion) is at SRT_FLOOR or later. */
 export const srtAtFloor = (version) => !!version && (version[0] - SRT_FLOOR[0] || version[1] - SRT_FLOOR[1] || version[2] - SRT_FLOOR[2]) >= 0;

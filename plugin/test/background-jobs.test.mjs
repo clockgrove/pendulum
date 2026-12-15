@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { SETTLE, runHarness } from "../scripts/lib/harness.mjs";
+import { SETTLE, commandsRan, runHarness } from "../scripts/lib/harness.mjs";
 import { backgroundJobs, cutOffStands } from "../scripts/lib/usage.mjs";
 import { OUTAGE, resetNetwork, waitOutages } from "../scripts/lib/network.mjs";
 
@@ -41,8 +41,9 @@ const result = (extra = {}) => put({ type: "result", subtype: "success", is_erro
 if (mode === "refuse400") { process.stdout.write(fs.readFileSync(dir + "/refuse400.jsonl")); process.exit(1); }
 put({ type: "system", subtype: "init", session_id: sid, claude_code_version: "2.1.325" });
 if (mode === "ok") { result(); process.exit(0); }
-// wake (#685): the turn ends, then the session stays open on a timer of its own (a ScheduleWakeup fallback).
-if (mode === "wake") { result(); setInterval(() => {}, 1000); return; }
+// wake (#685): the turn ends, then the session stays open on a timer of its own (a ScheduleWakeup fallback). Its
+// result is spaced JSON, as any JSON writer may print it: the event's fields decide, not its spelling.
+if (mode === "wake") { console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false, session_id: sid, num_turns: 1, total_cost_usd: 0.25, usage: { input_tokens: 1, output_tokens: 1 } }, null, 1).replace(/\\n */g, " ")); setInterval(() => {}, 1000); return; }
 if (mode === "held") {
   put({ type: "assistant", session_id: sid, message: { content: [{ type: "text", text: "Going on." }], usage: { input_tokens: 1, output_tokens: 1 } } });
   const until = Date.now() + 5000;
@@ -158,6 +159,14 @@ test("backgroundJobs: Claude Code's last live set of background tasks, its comma
   assert.deepEqual(backgroundJobs("codex", [calls, ...started].join("\n")), []);
 });
 
+test("commandsRan: a shell command in the parsed stream, whatever its keys' order or spacing", () => {
+  // Claude Code's Bash call with its name before its id, and Codex's command item printed with spaces.
+  const claude = line({ type: "assistant", message: { content: [{ type: "text", text: "Running it." }, { type: "tool_use", name: "Bash", id: "t1", input: { command: "pnpm test" } }] } });
+  assert.equal(commandsRan("claude", claude), true);
+  assert.equal(commandsRan("claude", line({ type: "assistant", message: { content: [{ type: "tool_use", name: "Read", id: "t2", input: {} }] } })), false);
+  assert.equal(commandsRan("codex", JSON.stringify({ type: "item.started", item: { id: "i1", type: "command_execution", command: "ls" } }, null, 1).replace(/\n */g, " ")), true);
+});
+
 test("#685 runHarness: a session kept open by its own wake-up after a turn that wrote its exit record ends at the turn", async () => {
   const grace = SETTLE.graceMs;
   SETTLE.graceMs = 50;
@@ -165,7 +174,7 @@ test("#685 runHarness: a session kept open by its own wake-up after a turn that 
     const t0 = Date.now();
     // The record is written during the pass: none when it begins, then the worker's.
     let reads = 0;
-    const { rec } = await pass(["wake"], { settled: async () => (reads++ ? '{"exit":"delivered"}' : null) });
+    const { rec } = await pass(["wake"], { settled: async () => (reads++ ? '{"exit":"delivered"}' : null), timeoutMs: 10_000 });
     assert.ok(Date.now() - t0 < 10_000, "ended at the turn, not at the wake-up");
     assert.equal(rec.ok, true, rec.error);
     assert.equal(rec.stopped, false);

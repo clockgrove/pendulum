@@ -4,6 +4,10 @@ import { test } from "node:test";
 import { CODEX_PRICES, parseCodex, priceCodex, unpricedCodex } from "../scripts/lib/usage.mjs";
 import { credentialChecks } from "../scripts/doctor.mjs";
 import { costOf } from "../../bench/lib/cost.mjs";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { writeUsage } from "../scripts/lib/session.mjs";
 
 // OpenAI's published rates (developers.openai.com/api/docs/pricing and the model pages, read 2026-11-16): a request with
 // more than 272K input tokens is priced, every token of it, at the long-context rates; GPT-5.6 Sol's rates are
@@ -99,3 +103,13 @@ test("a promotional rate prices spend before its end only, and doctor warns in t
   assert.equal(await row("gpt-6.1-sol", "2026-12-01T00:00:00Z"), null, "a rate with no end: nothing to say");
 });
 
+
+test("a stage's priceTableDate is the Codex price table's date when the table priced a run of it, never words of its basis", () => {
+  const t = { input: 100_000, cached: 0, written: 0, output: 1_000 };
+  const ended = parseCodex(stream(t), "gpt-5.6-sol", { at: "2026-11-30T00:00:00Z" });
+  const priced = parseCodex(stream(t), "gpt-5.6-sol", { at: "2026-11-29T23:59:59Z" });
+  const stage = (records) => writeUsage(mkdtempSync(join(tmpdir(), "price-date-")), { harness: "codex", model: "gpt-5.6-sol", records, passes: records.length, exit: "delivered", reason: "", credentialBasis: "test" }).priceTableDate;
+  // A promotional rate that had ended prices nothing: its basis names the price table, and no date comes of it.
+  assert.equal(stage([ended]), null);
+  assert.equal(stage([ended, priced]), CODEX_PRICES.date);
+});

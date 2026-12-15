@@ -257,34 +257,51 @@ test("a stage that ends its child still counts its spend; a token request names 
   assert.match(launchDecision({ ev: cross, state: "Running", record: rec("work"), fromSelf: false }).skip, /did not send/);
 });
 
-test("a sandbox stage's start: apt, npm and the CLI's version check get no credential; only the stage gets the start environment", async () => {
+/**
+ * START in a stand-in sandbox for harness CLI `cli` (`installed`: the version its package.json holds, or none): only
+ * these tools on PATH, so git-lfs and gh are missing and the apt step runs; the rest are stubs that log their env.
+ * Returns the stage's output, each logged run ({head, text}) and its command words.
+ */
+async function startRun(cli, installed = null) {
   const dir = mkdtempSync(join(tmpdir(), "start-"));
   const [bin, home, log] = [join(dir, "bin"), join(dir, "home"), join(dir, "log")];
   mkdirSync(bin);
   mkdirSync(home);
-  // Only these on PATH, so git-lfs and gh are missing and the apt step runs; the rest are stubs that log their env.
   for (const t of ["bash", "sh", "env", "mkdir", "chmod", "rm", "mv", "tar", "date", "head", "setsid", "nohup"]) symlinkSync(`/usr/bin/${t}`, join(bin, t));
-  const stub = (name, body = "") => {
+  const stub = (name, body = "", before = "") => {
     // One write per call: the test reads the log once the node stub's header shows, so its env must land with it.
-    writeFileSync(join(bin, name), `#!/bin/sh\no=$(echo "== \${0##*/} $*"; env)\nprintf '%s\\n' "$o" >> ${JSON.stringify(log)}\n${body}\n`);
+    writeFileSync(join(bin, name), `#!/bin/sh\n${before}o=$(echo "== \${0##*/} $*"; env)\nprintf '%s\\n' "$o" >> ${JSON.stringify(log)}\n${body}\n`);
     chmodSync(join(bin, name), 0o755);
   };
   stub("sudo", '[ "$1" = -n ] && shift; exec "$@"');
-  stub("apt-get");
-  stub("git");
-  stub("npm");
-  stub("node");
-  const secrets = { ANTHROPIC_API_KEY: "sekrit-1", PENDULUM_INPUT_ANTHROPIC_API_KEY: "sekrit-2", PENDULUM_APP_TOKEN: "sekrit-3", PENDULUM_READ_TOKEN: "sekrit-4" };
-  const out = execFileSync("/usr/bin/bash", ["-c", START, "pendulum-stage-start", "c1", "", "d", "pendulum-test-cli", "@x/cli", "9.9.9"], { env: { HOME: home, PATH: bin, ...secrets }, encoding: "utf8" });
-  assert.match(out.trim().split("\n").at(-1), /^\d+$/, "the VM's clock, printed last");
+  for (const t of ["apt-get", "git", "npm", "touch"]) stub(t);
+  // node reads the CLI package's version (`node -p`, unlogged), else it is the stage.
+  stub("node", "", `if [ "$1" = -p ]; then ${installed ? `echo ${installed}` : "exit 1"}; exit 0; fi\n`);
+  const out = execFileSync("/usr/bin/bash", ["-c", START, "pendulum-stage-start", "c1", "", "d", cli, "@x/cli", "9.9.9"], { env: { HOME: home, PATH: bin, ...START_SECRETS }, encoding: "utf8" });
   // The stage starts detached: wait for it.
   for (let i = 0; i < 100 && !(existsSync(log) && readFileSync(log, "utf8").includes("== node ")); i++) await new Promise((r) => setTimeout(r, 50));
   const runs = readFileSync(log, "utf8").split(/^== /m).filter(Boolean).map((b) => ({ head: b.split("\n")[0], text: b }));
-  const tools = runs.map((r) => r.head.split(" ").slice(0, 2).join(" "));
+  return { out, runs, tools: runs.map((r) => r.head.split(" ").slice(0, 2).join(" ")) };
+}
+const START_SECRETS = { ANTHROPIC_API_KEY: "sekrit-1", PENDULUM_INPUT_ANTHROPIC_API_KEY: "sekrit-2", PENDULUM_APP_TOKEN: "sekrit-3", PENDULUM_READ_TOKEN: "sekrit-4" };
+
+test("a sandbox stage's start: apt, npm and the CLI's version check get no credential; only the stage gets the start environment", async () => {
+  const { out, runs, tools } = await startRun("pendulum-test-cli");
+  assert.match(out.trim().split("\n").at(-1), /^\d+$/, "the VM's clock, printed last");
   for (const t of ["sudo -n", "apt-get update", "apt-get install", "git lfs", "npm install", "node /"]) assert.ok(tools.some((x) => x.startsWith(t)), `${t} ran: ${tools.join(", ")}`);
   for (const r of runs.filter((x) => !x.head.startsWith("node "))) assert.ok(!r.text.includes("sekrit-"), `${r.head}: no credential`);
   const stage = runs.find((x) => x.head.startsWith("node "));
-  for (const v of Object.values(secrets)) assert.ok(stage.text.includes(v), "the stage keeps its tokens and the harness's credential");
+  for (const v of Object.values(START_SECRETS)) assert.ok(stage.text.includes(v), "the stage keeps its tokens and the harness's credential");
+});
+
+test("a sandbox stage's start keeps the harness CLI whose package's version field is the one asked, whatever its --version prints", async () => {
+  const { tools } = await startRun("pendulum-test-cli", "9.9.9");
+  assert.equal(tools.includes("npm install"), false, tools.join(", "));
+});
+
+test("a sandbox stage's start makes Copilot's xtables lock whichever backend ip6tables reports", async () => {
+  const { runs } = await startRun("copilot");
+  assert.ok(runs.some((r) => r.head === "touch /run/xtables.lock"), runs.map((r) => r.head).join(", "));
 });
 
 test("namespace launcher: the agent's variables travel by name, never by value on the command line", async () => {

@@ -55,18 +55,17 @@ export function branchLockfiles(dev, branch, { git = (args) => spawnSync("git", 
 }
 
 /**
- * The hosts srt's violation lines name as refused (`deny network-outbound HOST:PORT (reason)`, the proxy's), and the
- * sockets or process starts they name (`network-outbound /path`, `network-bind`, `process-exec`, the macOS monitor's),
- * each once. Lines of any other kind (a file write) are no gap the probe maps.
+ * The hosts srt refused (lib/probe-srt.mjs: `{host, port}`, the fields srt's proxy asked about), and the sockets or
+ * process starts its monitors recorded (`{line}`: `network-outbound /path`, `network-bind`, `process-exec`, the macOS
+ * monitor's), each once. srt hands a monitor's violation over as its log text alone (SandboxViolationEvent `line`), so
+ * that text is all there is to read; lines of any other kind (a file write) are no gap the probe maps.
  */
-export function violationGaps(lines = []) {
+export function violationGaps(violations = []) {
   const hosts = new Set();
   const sockets = new Set();
-  for (const raw of lines) {
-    const line = String(raw).trim();
-    const net = /^deny network-outbound (\S+?)(?::(\d+))? \(/.exec(line) || /^deny network-outbound (\S+?)(?::(\d+))?$/.exec(line);
-    if (net && !net[1].startsWith("/")) hosts.add(net[1].replace(/^\[|\]$/g, "").toLowerCase());
-    else if (/network-outbound \/|network-bind|process-exec|process-fork/.test(line)) sockets.add(line.slice(0, 200));
+  for (const v of violations) {
+    if (typeof v?.host === "string" && v.host) hosts.add(v.host.replace(/^\[|\]$/g, "").toLowerCase());
+    else if (typeof v?.line === "string" && /network-outbound \/|network-bind|process-exec|process-fork/.test(v.line)) sockets.add(v.line.trim().slice(0, 200));
   }
   return { hosts: [...hosts].sort(), sockets: [...sockets] };
 }

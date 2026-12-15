@@ -155,7 +155,7 @@ test("#389: GitHub's status page: a part of GitHub Pendulum's requests use not o
   assert.equal(incident("resolved", ["Issues"]).state, "operational");
   assert.match(incident("investigating", null).incidents[0], /lists no components/);
   assert.equal(statusOf(summary(parts("operational"), { scheduled_maintenances: [{ name: "db", status: "in_progress" }] })).state, "degraded");
-  assert.deepEqual(statusOf(summary({ "API Requests": "operational" })), { state: null, components: [{ name: "API Requests", status: "operational" }], incidents: [], maintenances: [], error: "missing Issues" });
+  assert.deepEqual(statusOf(summary({ "API Requests": "operational" })), { state: null, components: [{ name: "API Requests", status: "operational" }], incidents: [], maintenances: [], error: "missing Issues", missing: "Issues" });
   assert.equal(statusOf({ page: {} }).error, "invalid");
 });
 
