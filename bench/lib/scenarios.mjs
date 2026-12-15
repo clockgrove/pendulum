@@ -519,10 +519,24 @@ export const SCENARIOS = [
       if (end !== "closed" || !p?.merged) return c.fail(`the Objective ended ${end}${p?.merged ? "" : ", PR not merged"} after its checks ended`);
       const blocks = await c.blockMarks(n);
       if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${n}`);
-      const woken = ((await ghApi(`repos/${c.repo}/actions/workflows/${WORKFLOW}/runs?event=workflow_run&created=${encodeURIComponent(`>=${rerunAt}`)}&per_page=20`))?.workflow_runs ?? []).map((r) => r.html_url);
-      c.evidence.ciTicks = woken;
-      if (!woken.length) return c.notExercised(`#${n} merged, but no Pendulum run started from CI's completion after the re-run: something else resumed the review`);
-      return c.pass(`#${n}'s review ended ${waits.length} time(s) waiting on its head's checks (${HOLD_CHECK} held); CI's completion on the head ticked the dispatcher (${woken[0]}), and the Objective merged with no Block`);
+      // Which tick resumed the review: the one whose dispatch job put the review label back on the PR after the re-run.
+      // It must be a run CI's completion started (event workflow_run), not a tick of anything else.
+      const at = (t) => Date.parse(t);
+      const relabel = ((await ghApi(`repos/${c.repo}/issues/${pr.number}/events?per_page=100`, { paginate: true })) ?? []).find((e) => e.event === "labeled" && e.label?.name === REVIEW && at(e.created_at) >= at(rerunAt))?.created_at;
+      if (!relabel) return c.fail(`#${n} merged, but its PR #${pr.number} never had ${REVIEW} put back after the re-run`);
+      const ticks = ((await ghApi(`repos/${c.repo}/actions/workflows/${WORKFLOW}/runs?created=${encodeURIComponent(`>=${runsFrom(c.startedAt)}`)}&per_page=100`, { paginate: true })) ?? []).flatMap((page) => page.workflow_runs ?? []).filter((r) => at(r.created_at) <= at(relabel));
+      // Every tick whose dispatch job was running when the label went back on: one, started by CI's completion.
+      const spanning = [];
+      for (const r of ticks) {
+        const job = ((await ghApi(`repos/${c.repo}/actions/runs/${r.id}/jobs?per_page=100`))?.jobs ?? []).find((j) => j.name === "dispatch" && j.started_at && j.completed_at);
+        if (job && at(job.started_at) <= at(relabel) && at(relabel) <= at(job.completed_at)) spanning.push(r);
+      }
+      c.evidence.resumedBy = { relabel, runs: spanning.map((r) => ({ run: r.html_url, event: r.event })) };
+      if (!spanning.length) return c.notExercised(`#${n} merged, but no dispatcher tick's dispatch job spans the re-labelling at ${relabel}`);
+      const other = spanning.find((r) => r.event !== "workflow_run");
+      if (other) return c.notExercised(`#${n}'s review may have been resumed by a ${other.event} tick (${other.html_url}), not by CI's completion`);
+      const resumedBy = spanning[0];
+      return c.pass(`#${n}'s review ended ${waits.length} time(s) waiting on its head's checks (${HOLD_CHECK} held); CI's completion on the head ticked the dispatcher, whose tick put ${REVIEW} back (${resumedBy.html_url}), and the Objective merged with no Block`);
     },
   },
   {
