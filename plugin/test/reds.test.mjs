@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { decideExit, setSelf } from "../scripts/lib/logic.mjs";
-import { allOnBase, baseEvidence, baseFailureReason, evidenceText, lastGreenHead, leadJobs, baseMatch, placeJobs, rollupSuites, sameKeptOut } from "../scripts/lib/reds.mjs";
+import { allOnBase, baseEvidence, baseFailureReason, evidenceText, lastGreenHead, leadJobs, baseMatch, placeJobs, rollUp, rollupSuites, sameKeptOut } from "../scripts/lib/reds.mjs";
 import { failureLead } from "../scripts/lib/session.mjs";
 import { failureSignature } from "../scripts/lib/triage.mjs";
 
@@ -49,6 +49,17 @@ test("#964 baseMatch by structure alone (no decider): another failed step is ano
   assert.deepEqual([other.base, other.undecided, other.said], [false, null, "another failed step (Run npm test, Run lint)"]);
   const kept = await baseMatch({ name: "test", step: STEP, sig }, [red(STEP), red(STEP)], sameKeptOut);
   assert.deepEqual([kept.base, kept.undecided], [false, null]);
+});
+
+test("rollUp: a required check is left out of the base question only when its workflow says it needs another failing job, whatever its log prints", () => {
+  const run = (id, name, started_at, completed_at) => ({ id, name, suite: 9, started_at, completed_at });
+  const test1 = run(2, "test", "2026-11-08T10:00:00Z", "2026-11-08T10:05:00Z");
+  const ci = run(1, "ci", "2026-11-08T10:05:10Z", "2026-11-08T10:05:20Z");
+  const yml = (needs) => `jobs:\n  test:\n    steps: [{ run: x }]\n  ci:\n${needs ? "    needs: [test]\n    if: always()\n" : ""}    steps: [{ run: x }]\n`;
+  assert.equal(rollUp(ci, [ci, test1], ["ci"], yml(true)), true, "a roll-up that printed a failure line of its own is still one");
+  assert.equal(rollUp(ci, [ci, test1], ["ci"], yml(false)), false, "a required job queued behind a failing one needs none of them");
+  assert.equal(rollUp(ci, [ci, test1], ["ci"], ""), false, "needs not known: asked like any job");
+  assert.equal(rollUp(test1, [ci, test1], ["ci", "test"], yml(true)), false, "a job that ran before the others failed gathers none");
 });
 
 test("base evidence is information for the fix pass, never an instruction", () => {
@@ -149,6 +160,4 @@ test("rollupSuites and placeJobs: a red required roll-up's run is placed by its 
   // An unread file places nothing: every job of the run may count, none called not required.
   const unread = placeJobs(jobs(), "");
   assert.deepEqual(unread.map((x) => [x.coe, x.gathers ?? null]), [[null, null], [null, null], [null, null], [null, null], [null, null]]);
-  // redDetail places each such run from its workflow file at the run's head before the Block's lead is read.
-  assert.match(readFileSync(new URL("../scripts/lib/reds.mjs", import.meta.url), "utf8"), /for \(const suite of rollupSuites\(jobs\)\) placeJobs\(jobs\.filter\(\(j\) => j\.suite === suite\), await workflowAt\(repo, suite, opts, actions\)/);
 });
