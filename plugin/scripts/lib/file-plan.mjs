@@ -8,6 +8,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { isZoneLine } from "./clock.mjs";
 import { DRAFT_LABEL } from "./activation.mjs";
 import { PRIORITIES, typeProblems } from "./issue-meta.mjs";
 import { acceptanceEntries } from "./logic.mjs";
@@ -159,7 +160,7 @@ export function bodyTextProblems(text, { objective = true } = {}) {
     if (MARKER.test(raw)) bad("plan-marker", "a plan marker; file-plan writes the entry's marker below the body itself, and one here, even in a code fence, would tie the issue to another entry", i + 1, null, `delete line ${i + 1}, or write the marker without its <!-- -->`);
     if (/^\s*(```|~~~)/.test(raw)) fence = !fence;
     if (fence) continue;
-    if (/^<!-- pendulum:tz [^\n]*-->\s*$/.test(raw)) bad("zone-line", "a zone line; file-plan writes this machine's zone line above the body itself", i + 1, null, `delete line ${i + 1}`);
+    if (isZoneLine(raw)) bad("zone-line", "a zone line; file-plan writes this machine's zone line above the body itself", i + 1, null, `delete line ${i + 1}`);
     const h = /^\s{0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/.exec(raw);
     if (h) headings.push({ at: i, level: h[1].length, name: h[2].toLowerCase() });
   }
