@@ -78,6 +78,8 @@ test("agent uid: its commands run in a confined systemd unit with an allowlisted
     assert.deepEqual(args.slice(0, 3), ["-n", "--preserve-env=LANG,CI,DATABASE_URL,PENDULUM_OUT", "/usr/bin/systemd-run"]);
     for (const p of ["--uid=pendulum-agent", "--gid=pendulum-agent", "--pipe", "--wait", "--collect", "--working-directory=/home/pendulum-agent/repo", "--property=ProtectSystem=strict", "--property=ProtectHome=tmpfs", "--property=BindPaths=/home/pendulum-agent", "--property=ReadWritePaths=/home/pendulum-agent", "--property=PrivateTmp=yes", "--property=ReadOnlyPaths=/run", "--property=TemporaryFileSystem=/dev/shm:mode=1777 /run/lock:mode=1777", "--property=PrivateIPC=yes", "--property=NoNewPrivileges=yes", "--property=KillMode=control-group", "--setenv=DATABASE_URL", "--setenv=TMPDIR=/home/pendulum-agent/tmp", "--setenv=HOME=/home/pendulum-agent"]) assert.ok(args.includes(p), p);
     assert.deepEqual(args.slice(args.indexOf("--")), ["--", "/usr/bin/env", "bash", "-c", "true"]);
+    const [, script] = asAgent("sh", ["-c", 'f="$(x)" && mkdir -p "${f%/*}"', "sh", "$1"], env);
+    assert.deepEqual(script.slice(script.indexOf("--")), ["--", "/usr/bin/env", "sh", "-c", 'f="$$(x)" && mkdir -p "$${f%/*}"', "sh", "$$1"], "every $ reaches sh as itself, not expanded by systemd");
     assert.deepEqual(out, { LANG: "C", CI: "true", DATABASE_URL: "postgres://x", PENDULUM_OUT: "/o" });
     assert.doesNotMatch(args.join(" "), /sk-secret|ghs_job|postgres/, "no value on the command line");
     assert.deepEqual(sudoEnv(args, out), { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", ...out }, "sudo itself starts with only those, and a fixed PATH");
