@@ -259,7 +259,14 @@ const askedAgain = (d) => async (input, question, opts) => {
   return d.decide(input, question, { ...opts, again: true });
 };
 
-function routedDecider({ inputs = {}, env = process.env, home = homedir(), model, stage = null, decider = null, essential = true } = {}) {
+/**
+ * A second opinion for a question the gateway answered under its floor: the stage's own harness alone (the model the
+ * stage runs on, a stronger one than the gateway's decision model), opened as openDecider opens it, with no gateway. Off
+ * (`off` "no-harness") with no stage harness or off the `auto` route: `gateway` means the gateway only, `off` none.
+ */
+export const openSecondOpinion = (options = {}) => openDecider({ ...options, harnessOnly: true });
+
+function routedDecider({ inputs = {}, env = process.env, home = homedir(), model, stage = null, decider = null, essential = true, harnessOnly = false } = {}) {
   const fixed = (name, label) => () => ({ name, model: label });
   if (decider) return { name: decider.name ?? "given", model, off: null, asked: fixed(decider.name ?? "given", model), limited: () => null, decide: (input, question, opts) => decider.decide(input, question, opts) };
   const route = DECISION_ROUTES.includes(inputs?.decisionRoute) ? inputs.decisionRoute : "auto";
@@ -289,6 +296,7 @@ function routedDecider({ inputs = {}, env = process.env, home = homedir(), model
   };
   // The stage's harness refusal that stopped its decision calls (a usage limit), once its adapter is open.
   const limited = () => (withHarness && shared(stage).opened ? shared(stage).opened.limited() : null);
+  if (harnessOnly) return withHarness ? { name: "harness", model: harnessLabel, off: null, asked: fixed("harness", harnessLabel), limited, decide: harnessDecide } : none("no-harness");
   if (key) {
     mask(key);
     // One vendor per decider, opened at the first question: concurrent first questions share it.

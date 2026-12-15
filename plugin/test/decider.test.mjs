@@ -592,3 +592,49 @@ test("#866: an unreadable answer is asked once more on the one seam, each call c
     logTo(null);
   }
 });
+
+test("conflict check: an unsure gateway verdict is asked once more of the stage's harness, whose sure answer decides", async () => {
+  // Stub deciders: `first` as the gateway, `second` as the stage's harness; each answers in turn from its list.
+  const stub = (name, answers) => {
+    const questions = [];
+    return { questions, name, decide: async (input, question) => (questions.push(question.name), answers.shift()) };
+  };
+  const run = async (firstSays, secondSays) => {
+    // The first decider asks once more on an unreadable answer (decider.mjs askedAgain): the same answer twice.
+    const first = stub("vercel-ai-gateway", [firstSays, firstSays]);
+    const second = stub("harness", [secondSays]);
+    const verdict = await openKeptCheck({ inputs: { triageModel: "fake/model" }, decider: first, second }).judge(HUNK);
+    return { verdict, firstAsked: first.questions.length, secondAsked: second.questions.length };
+  };
+  // pendulum-demo-beach #12: kept at 0.50 from the gateway, a sure kept from the harness: kept.
+  let r = await run({ verdict: "kept", confidence: 0.5 }, { verdict: "kept", confidence: 0.93 });
+  assert.deepEqual(r.verdict, { kept: true, lost: false, why: "" });
+  assert.equal(r.secondAsked, 1);
+  // A sure lost from the harness stands as lost.
+  r = await run({ verdict: "kept", confidence: 0.35 }, { verdict: "lost", confidence: 0.9 });
+  assert.deepEqual([r.verdict.kept, r.verdict.lost], [false, true]);
+  // The harness unsure too, or out of answers: the first verdict's unsure stands, with both answers in its why.
+  r = await run({ verdict: "kept", confidence: 0.51 }, { verdict: "kept", confidence: 0.6 });
+  assert.deepEqual([r.verdict.kept, r.verdict.lost, r.verdict.unsure, r.secondAsked], [false, false, true, 1]);
+  r = await run({ verdict: null, confidence: null, error: "no_answer" }, { verdict: null, confidence: null, error: "rate_limited" });
+  assert.equal(r.verdict.unsure, true, "a usage limit on the second ask is no verdict: the worker is still asked");
+  // A sure gateway verdict, or a moot question, is never asked again.
+  r = await run({ verdict: "kept", confidence: 0.9 }, { verdict: "lost", confidence: 0.99 });
+  assert.deepEqual([r.verdict.kept, r.secondAsked], [true, 0]);
+  r = await run({ verdict: "lost", confidence: 0.95 }, { verdict: "kept", confidence: 0.99 });
+  assert.deepEqual([r.verdict.lost, r.secondAsked], [true, 0]);
+});
+
+test("conflict check: the second opinion is the stage's own harness on the auto route, never on the gateway-only route", async () => {
+  const { bin, calls } = fakeHarness("claude", claudeSays('{"choice":"kept","confidence":0.93}'));
+  const gateway = fakeGateway({ choice: "kept", confidence: 0.5 });
+  await withFetch(gateway.fetch, async () => {
+    const verdict = await openKeptCheck({ inputs: KEY_INPUTS, env: ON_ACTIONS, stage: stageOf(bin, "claude").stage }).judge(HUNK);
+    assert.deepEqual(verdict, { kept: true, lost: false, why: "" });
+    assert.deepEqual([gateway.seen.decisions, calls().length], [1, 1], "the gateway once, then the harness once");
+    // decision_route gateway: the gateway only, so its unsure verdict stands.
+    const only = await openKeptCheck({ inputs: { ...KEY_INPUTS, decisionRoute: "gateway" }, env: ON_ACTIONS, stage: stageOf(bin, "claude").stage }).judge(HUNK);
+    assert.equal(only.unsure, true);
+    assert.equal(calls().length, 1, "no second ask");
+  });
+});

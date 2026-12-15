@@ -68,14 +68,14 @@ Triage and drift have their own gateway model settings; every other call uses tr
 | `decide(input, question, {signal, issue, repo})` → `{verdict, confidence, error?}` | One `choice` question. `verdict` is a choice or null. Never throws. `signal` ends it early. `issue` and `repo` name the Objective a call outside a stage books to. |
 | `asked()`, `limited()` | Who answers now (`{name, model}`), and the harness refusal that stopped the stage's calls, or null. |
 
-To add a decision call: define the question (`type: "choice"`, `name`, `instructions`, `choices`), open a decider with the stage's shared `stage` object (as worker.mjs builds it), call `decide`, and act only on a verdict at the confidence floor.
+To add a decision call: define the question (`type: "choice"`, `name`, `instructions`, `choices`), open a decider with the stage's shared `stage` object, call `decide`, and act only on a verdict at the floor.
 
 - **The floor** is `triage_min_confidence` while the gateway's triage model answers, else 0.7 (`triage.mjs` `confidenceFloor`). The fence check never goes under 0.7.
-- **No answer equals no decider** for triage, drift and the answer, edit and comment checks. The answer gate reads it as undecided. The conflict check gives `no_answer` the corrective pass; other codes Block naming the file. The fix-progress check reads no answer, and a verdict under the floor, as `off`; only `not_closer` at the floor Blocks as the work's.
+- **No answer equals no decider** for triage, drift and the answer, edit and comment checks. The answer gate reads it as undecided. The conflict check re-asks the harness if the gateway is unsure, then gives `no_answer` the corrective pass; other codes Block naming the file. The fix-progress check reads no answer, and a verdict under the floor, as `off`; only `not_closer` at the floor Blocks as the work's.
 - **Outside a stage** (dispatcher, launcher, `serve`) only the gateway answers. With no key the answer check waits for the work stage, and the lapse is resumed once (LOCAL.md, The lease and deadlines).
 - **One stage, one harness adapter:** deciders with the same `stage` share its concurrency cap, usage-limit stop and usage record.
 - **On `auto`, a gateway that refuses the key or credits** (`auth`, `billing`) hands the rest of the stage to the harness, logged once.
-- **A worker key** (`worker_secrets`) never answers decision calls, and `decide` takes every secret Pendulum holds, worker secrets' values among them, out of its input on every route.
+- **A worker key** (`worker_secrets`) never answers decision calls, and `decide` takes every held secret, worker secrets' values too, out of its input on every route.
 - **On Copilot each harness call is a premium request.** Doctor warns; the fix is a Vercel AI Gateway key (`vercel_ai_gateway_key` on Actions, `~/.config/pendulum/vercel-ai-gateway-key` locally) or `decision_route: off`.
 
 ### The `vercel-ai-gateway` vendor

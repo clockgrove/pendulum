@@ -14,7 +14,7 @@
 // added them (linesMissing, linesAt), with the file's lines there (placesOf, #1240): exact lines, given to the model as
 // information and never a verdict, since they cannot tell this side's copy of a line from the other side's.
 import { randomBytes } from "node:crypto";
-import { openDecider } from "./decider.mjs";
+import { openDecider, openSecondOpinion } from "./decider.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
 import { holdsChange } from "./sentences.mjs";
 import { TRIAGE_MODEL, confidenceFloor } from "./triage.mjs";
@@ -328,44 +328,84 @@ export function keptInput({ path, side = "branch", hunks = [], of = hunks.length
  * `lost` under it or for no answer it could read (`no_answer`): `why` says, when not kept, what the model answered; it
  * never throws. An item with `main` asks MOOT_QUESTION about its one hunk instead and resolves {moot, why}: `moot` only
  * for a `moot` at the floor or more.
+ * A KEPT_QUESTION the gateway's decision model answered unsure is asked once more of the stage's own harness
+ * (decider.mjs openSecondOpinion; `second`, a decider, in its place), whose sure answer, read at its own floor, then
+ * stands as the verdict: on pendulum-demo-beach #12 and #14 the gateway's model said kept at 0.50, 0.51 and 0.35 of AGENTS.md
+ * hunks a merge had kept whole, reworded to fit the other side, and both stages Blocked. A sure gateway verdict stands.
  */
-export function openKeptCheck({ inputs, env = process.env, stage = null, decider = null, min = null }) {
+export function openKeptCheck({ inputs, env = process.env, stage = null, decider = null, second = null, min = null }) {
   // The one decision interface (decider.mjs): the gateway's `triage_model` with a key, else the stage's own harness.
   const ask = openDecider({ inputs, env, model: inputs?.triageModel || TRIAGE_MODEL, stage, decider });
   if (ask.off) return null;
   const { model } = ask;
-  const judge = async (item) => {
+  // The second opinion, opened at its first question: none when the stage's harness answered the first (it would be
+  // asking the same model again) or there is no harness to ask.
+  let again = null;
+  const secondOpinion = () => {
+    if (second) return second;
+    if (ask.asked().name === "harness") return null;
+    again ??= openSecondOpinion({ inputs, env, model, stage });
+    return again.off ? null : again;
+  };
+  const askOf = async (asker, item) => {
+    const who = asker.asked?.().model ?? asker.model ?? model;
     let a;
     try {
-      a = await ask.decide(keptInput(item), item.main ? MOOT_QUESTION : KEPT_QUESTION);
+      a = await asker.decide(keptInput(item), item.main ? MOOT_QUESTION : KEPT_QUESTION);
     } catch (e) {
-      log(`conflict check (${model}): the decision model could not be asked: ${String(e?.message || e).slice(0, 160)}`);
+      log(`conflict check (${who}): the decision model could not be asked: ${String(e?.message || e).slice(0, 160)}`);
       a = { verdict: null, confidence: null, error: "vendor" };
     }
-    const sure = typeof a.confidence === "number";
-    const conf = sure ? a.confidence.toFixed(2) : "";
+    return { a, who };
+  };
+  const judge = async (item) => {
     const which = `${item.hunks?.length === 1 ? `hunk ${item.hunks[0].at}/${item.of ?? 1}` : `${item.hunks?.length ?? 0} hunk(s)`}${item.main ? " (moot?)" : ""}`;
-    log(`conflict check (${model}): ${item.path} ${which}: ${a.verdict ? `${a.verdict}${conf ? ` ${conf}` : ""}` : `no verdict (${a.error || "?"})`}`);
+    const { a, who } = await askOf(ask, item);
+    log(`conflict check (${who}): ${item.path} ${which}: ${saidOf(a)}`);
     // The floor the verdict is read at: the one given, else who answered (triage.mjs confidenceFloor).
     const floor = min ?? confidenceFloor(inputs, ask).min;
     if (item.main) {
+      const sure = typeof a.confidence === "number";
+      const conf = sure ? a.confidence.toFixed(2) : "";
       if (a.verdict === "moot" && sure && a.confidence >= floor) return { moot: true, why: "" };
       return { moot: false, why: a.verdict ? `it said ${a.verdict} at ${conf || "no stated confidence"}${a.verdict === "moot" ? `, under ${floor}` : ""}` : `it gave no answer (${a.error || "no_answer"})` };
     }
-    // `lost`: a sure `lost` (at the floor or more), which stands whatever a narrower question says after it. `unsure`
-    // (#830): a verdict under the floor, which the worker is asked about before anything Blocks on it.
-    if (a.verdict === "kept" && sure && a.confidence >= floor) return { kept: true, lost: false, why: "" };
-    if (a.verdict === "kept") return { kept: false, lost: false, unsure: true, why: `the decision model (${model}) said kept at ${conf || "no stated confidence"}, under ${floor}` };
-    if (a.verdict === "lost") {
-      const lost = sure && a.confidence >= floor;
-      return { kept: false, lost, ...(lost ? {} : { unsure: true }), why: `the decision model (${model}) judged it lost${conf ? ` at ${conf}` : ""}${lost ? "" : `, under ${floor}`}` };
-    }
-    // #1166: an answer it could not read is no judgement of the change: the worker is asked, as for a verdict under the
-    // floor, before anything Blocks on it.
-    if (a.error === "no_answer") return { kept: false, lost: false, unsure: true, why: `the decision model (${model}) gave no answer it could read (no_answer)` };
-    return { kept: false, lost: false, why: `the decision model gave no answer (${a.error || "no_answer"})` };
+    const first = keptVerdict(a, who, floor);
+    if (!first.unsure) return first;
+    const other = secondOpinion();
+    if (!other) return first;
+    const { a: b, who: by } = await askOf(other, item);
+    const otherFloor = min ?? confidenceFloor(inputs, other).min;
+    log(`conflict check (${by}, second opinion after ${who} was unsure): ${item.path} ${which}: ${saidOf(b)}`);
+    // Only a sure answer decides: anything else (unsure, no answer, a usage limit) leaves the first verdict's `unsure`,
+    // which asks the worker before anything Blocks, with both answers in its why.
+    const verdict = keptVerdict(b, by, otherFloor);
+    return verdict.kept || verdict.lost ? verdict : { ...first, why: `${first.why}; ${verdict.why}` };
   };
   // `limited()`: the stage harness's usage limit that stopped its questions (decider.mjs); the send-back then ends as a
   // pass meeting the limit does (update.mjs updateGuard), never on a "not kept" its unanswered question would read as.
   return { model, judge, limited: () => ask.limited?.() ?? null };
+}
+
+/** A decision answer as the conflict check's log line says it: the verdict and its confidence, or why there was none. */
+const saidOf = (a) => (a.verdict ? `${a.verdict}${typeof a.confidence === "number" ? ` ${a.confidence.toFixed(2)}` : ""}` : `no verdict (${a.error || "?"})`);
+
+/**
+ * openKeptCheck's reading of one KEPT_QUESTION answer `a` from `who` at `floor`: {kept, lost, why} with `unsure` for a
+ * verdict under the floor or an answer it could not read. `lost`: a sure `lost` (at the floor or more), which stands
+ * whatever a narrower question says after it. `unsure` (#830): the worker is asked about it before anything Blocks on it.
+ */
+export function keptVerdict(a, who, floor) {
+  const sure = typeof a.confidence === "number";
+  const conf = sure ? a.confidence.toFixed(2) : "";
+  if (a.verdict === "kept" && sure && a.confidence >= floor) return { kept: true, lost: false, why: "" };
+  if (a.verdict === "kept") return { kept: false, lost: false, unsure: true, why: `the decision model (${who}) said kept at ${conf || "no stated confidence"}, under ${floor}` };
+  if (a.verdict === "lost") {
+    const lost = sure && a.confidence >= floor;
+    return { kept: false, lost, ...(lost ? {} : { unsure: true }), why: `the decision model (${who}) judged it lost${conf ? ` at ${conf}` : ""}${lost ? "" : `, under ${floor}`}` };
+  }
+  // #1166: an answer it could not read is no judgement of the change: the worker is asked, as for a verdict under the
+  // floor, before anything Blocks on it.
+  if (a.error === "no_answer") return { kept: false, lost: false, unsure: true, why: `the decision model (${who}) gave no answer it could read (no_answer)` };
+  return { kept: false, lost: false, why: `the decision model gave no answer (${a.error || "no_answer"})` };
 }
