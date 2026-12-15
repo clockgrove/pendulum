@@ -2259,7 +2259,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
         }
       }
       // Red again the same way, GitHub's side both times: every failed job, before the rerun and after, failed in its
-      // set-up or checkout on a server or network failure (triage.mjs infra). A head rerun once already shows its red
+      // set-up or checkout, annotated on no file (triage.mjs infra). A head rerun once already shows its red
       // after that rerun.
       const isInfra = async (runs) => !!runs?.length && !!(await triage?.infra?.({ sha, failedRuns: runs, required: checks.names }).catch(() => false));
       const unchanged = await drive(unchangedSteps(a, { sha, before, after: r.failedRuns }), (s) => isInfra(s.runs));
@@ -2438,8 +2438,8 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   const failureText = (red) => redLines(red, { files: !!io });
   /**
    * A red as the progress check reads it (fix-progress.mjs): the head validated; its failing jobs (every failed check
-   * run, each with its signature when reds.mjs read its log, a roll-up with no failure line of its own left out: it only
-   * repeats the jobs it gathers) or failing commands (each signed from its output); what passed on it (the check runs
+   * run, each with its signature when reds.mjs read its log, a roll-up of other failing jobs (reds.mjs rollUp) left out:
+   * it only repeats the jobs it gathers) or failing commands (each signed from its output); what passed on it (the check runs
    * that concluded success, or the commands that ran and passed: one in a later group that never ran is no pass); and
    * the failure lines a decision call shows (`lead`, else each one's own line).
    */
@@ -5033,8 +5033,8 @@ export const writeQueueRed = (repo, issue, prNumber, rec, opts) => upsertComment
 
 /**
  * A queue red's failing jobs as its record keeps them for the progress check: [name, signature id, digest of its folded
- * failure lines with their counts] (fix-progress.mjs signed; null for a job with no failure line), a roll-up with none of its own left
- * out (reds.mjs `aggregate`: it only repeats the jobs it gathers).
+ * failure lines with their counts] (fix-progress.mjs signed; null for a job with no failure line), a roll-up of other
+ * failing jobs left out (reds.mjs `aggregate`, rollUp: it only repeats the jobs it gathers).
  */
 export const queueJobs = (jobs) =>
   (jobs || [])
@@ -5097,9 +5097,9 @@ export async function probeDeferral({ run, seen = [], ask = null }) {
  * created after `after` (the removal before the drop; at most QUEUE_RED_LOOKBACK_MS back) and by the drop. None listed yet
  * (or no failed check on it while it still runs) is `unread`: nothing decided, the caller reads it again. Then its
  * commit's failed check runs, in order: a required job GitHub never started
- * (`not-started`), every failed job on GitHub's side (`infra`, triage.mjs infra), a job cancelled neither at its time
- * limit nor by fail-fast (`cancelled`: no flake and not known to be the PR's change, triage.mjs redCancels), triage's
- * flaky verdict (`flaky`, triage.mjs classify), every failing job failing the same way on the default branch (`base`,
+ * (`not-started`), a job cancelled neither at its time limit nor by fail-fast (`cancelled`: no flake and not known to be
+ * the PR's change, triage.mjs redCancels), every failed job on GitHub's side once triage asked (`infra`, triage.mjs
+ * infra: never one triage read as the change's), triage's flaky verdict (`flaky`, triage.mjs classify), every failing job failing the same way on the default branch (`base`,
  * reds.mjs allOnBase), else the PR's own change (`own`, with or without triage; `limit` when a job ran past its time
  * limit, its `reason` that). Not known, so enqueued again as any drop: no failed run or no failed job's log could be read
  * (`none`), or every failing job fails the same way on the default branch or got no answer on whether it does
@@ -5134,7 +5134,6 @@ export async function queueRedOf({ repo, issue, prNumber, base, at, after = null
   if (!failedRuns.length) return run.status && run.status !== "completed" ? { kind: "unread", sha, reason: `no failed check run on the queue's commit ${sha.slice(0, 7)} yet` } : { kind: "none", sha, reason: `no failed check run on the queue's commit ${sha.slice(0, 7)}` };
   const stuck = await notStartedJobs({ repo, failedRuns, required: names, token, actionsToken, cache: triage?.cache ?? new Map() }).catch(() => []);
   if (stuck.length) return { kind: "not-started", sha, reason: notStartedReason(stuck) };
-  if (await triage?.infra?.({ sha, failedRuns, required: names }).catch(() => false)) return { kind: "infra", sha, reason: "every failed job failed in its set-up or checkout on GitHub's side" };
   // Cancelled jobs (triage.mjs redCancels), read through triage's own reads: a red that is only cancels, one of them one
   // Pendulum cannot place (`unplaced`: a person's or the API's cancel), is no flake and not known to be the PR's change,
   // so the stage Blocks (`cancelled`); one stopped at its limit gets the queue's fix pass, worded as that, never as the
@@ -5148,6 +5147,9 @@ export async function queueRedOf({ repo, issue, prNumber, base, at, after = null
     log(`triage failed: ${String(e?.message || e).slice(0, 160)}`);
     return { flaky: false, off: true };
   });
+  // GitHub's side on structure alone (triage.mjs infra), read after the model's answers on this commit, so a set-up or
+  // checkout failure the model read as the change's is no outage.
+  if (await triage?.infra?.({ sha, failedRuns, required: names }).catch(() => false)) return { kind: "infra", sha, reason: "every failed job failed in its set-up or checkout on GitHub's side" };
   const detail = await redDetail({ repo, issue, prNumber, sha, failedRuns, required: names, token, actionsToken, sinceGreen: false, same: await baseJudge(triage, { sha, failedRuns, handed }), cache: cancelReads }).catch((e) => {
     log(`red detail unavailable: ${String(e?.message || e).slice(0, 160)}`);
     return null;

@@ -3,7 +3,7 @@
 import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { doctorRefusal, jobsSince, leftOpenCounts, openNumbers, pinLabel, pinRefs, releasePlan, releaseRefusal, repinWorkflow, rulesetBody, runsFrom, scenarioRepoAllowed, SCRATCH_SET, secondCallerRaced, unpushed, windowTest } from "../lib/scenarios.mjs";
+import { doctorRefusal, jobsSince, leftOpenCounts, openNumbers, pinLabel, pinRefs, releasePlan, releaseRefusal, repinWorkflow, rulesetBody, runsFrom, scenarioRepoAllowed, SCRATCH_SET, secondCallerRaced, storeFiles, unpushed, windowTest } from "../lib/scenarios.mjs";
 
 test("the ruleset body drops only merge_queue, keeps the rest as read, and never empties a field the read left out", () => {
   const queue = { type: "merge_queue", parameters: { merge_method: "SQUASH", min_entries_to_merge_wait_minutes: 5 } };
@@ -231,4 +231,19 @@ test("merge-race: the second caller met Pendulum's merge when its own went throu
   assert.equal(secondCallerRaced({ status: 405, message: "Pull Request is not mergeable", mergedThen: true }), true);
   assert.equal(secondCallerRaced({ status: 405, message: "Pull Request is already merged", mergedThen: false }), false);
   assert.equal(secondCallerRaced({ status: 405, message: "Merge already in progress", mergedThen: null }), false);
+});
+
+test("store-cache adds its dev dependency to the repository's own package.json and lockfile, keeping theirs", () => {
+  const pkg = `${JSON.stringify({ name: "s", private: true, dependencies: { pg: "8.23.1" } }, null, 2)}\n`;
+  const pgEntry = { version: "8.23.1", resolved: "https://registry.npmjs.org/pg/-/pg-8.23.1.tgz" };
+  const lock = `${JSON.stringify({ name: "s", lockfileVersion: 3, requires: true, packages: { "": { name: "s", dependencies: { pg: "8.23.1" } }, "node_modules/pg": pgEntry } }, null, 2)}\n`;
+  const out = storeFiles(pkg, lock);
+  const [p, l] = [JSON.parse(out.pkg), JSON.parse(out.lock)];
+  assert.deepEqual(p.dependencies, { pg: "8.23.1" });
+  assert.deepEqual(l.packages[""].dependencies, p.dependencies);
+  assert.deepEqual(l.packages[""].devDependencies, p.devDependencies);
+  assert.deepEqual(l.packages["node_modules/pg"], pgEntry);
+  assert.equal(l.packages["node_modules/is-number"].version, p.devDependencies["is-number"]);
+  assert.deepEqual(storeFiles(out.pkg, out.lock), out, "a second run changes nothing");
+  assert.deepEqual(Object.keys(JSON.parse(storeFiles(pkg, null).lock).packages), ["", "node_modules/is-number"], "no lockfile: one with only the dev dependency");
 });

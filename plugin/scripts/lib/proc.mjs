@@ -79,6 +79,12 @@ export const laneState = (dir, lane = agentLane()) => (lane === MAIN_LANE ? dir 
 const laneCgroup = (lane) => `${AGENT_CGROUP}/${lane}`;
 
 /**
+ * systemd expands `${NAME}` (and a whole-word `$NAME`) in a unit's command line before the command sees it, so a
+ * script's `"${f%/*}"` reaches sh empty; `$$` is its escape for a literal `$` (systemd.service, "Command lines").
+ */
+const literal = (a) => String(a).replaceAll("$", () => "$$");
+
+/**
  * `cmd args` as the agent, in a transient systemd unit of its own:
  * `sudo -n systemd-run --uid=pendulum-agent --pipe --wait --collect -p ... -E NAME ... -- env cmd args`.
  * The unit sees the file system read-only except the agent's home (ProtectSystem=strict, ProtectHome=tmpfs with only
@@ -130,8 +136,7 @@ export function asAgent(cmd, args, env = {}, extra = [], cwd = null) {
     `--setenv=PATH=${env.PATH || process.env.PATH}`,
     "--",
     "/usr/bin/env",
-    cmd,
-    ...args,
+    ...[cmd, ...args].map(literal),
   ];
   return ["/usr/bin/sudo", runArgs, out];
 }
