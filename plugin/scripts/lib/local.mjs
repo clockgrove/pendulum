@@ -319,14 +319,15 @@ export const SRT_FIX = "npm i -g @anthropic-ai/sandbox-runtime@latest";
 /**
  * srt's version as [major, minor, patch]: the `version` field of the package.json of the package the `srt` on `env`'s
  * PATH belongs to (its link resolved to the package's dist/cli.js, as lib/probe-srt.mjs finds its library), or null when
- * there is none or it holds no release version.
+ * there is none or it holds no semver version.
  */
 export function srtVersion(env = process.env) {
   const bin = whichSync("srt", env);
   if (!bin) return null;
   try {
     const { version } = JSON.parse(readFileSync(join(dirname(realpathSync(bin)), "..", "package.json"), "utf8"));
-    const parts = String(version).split(".").map(Number);
+    // A release's major.minor.patch, before any prerelease or build part (semver's `-` and `+`).
+    const parts = String(version).split(/[-+]/)[0].split(".").map(Number);
     return parts.length === 3 && parts.every(Number.isSafeInteger) ? parts : null;
   } catch {
     return null;
