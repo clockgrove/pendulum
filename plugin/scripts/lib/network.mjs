@@ -53,7 +53,8 @@ export const unreachableCode = (code) => UNREACHABLE.has(code) || code === PROXY
 
 /**
  * The code on an error GitHub's primary rate limit refused (github.mjs: a 403 or 429, or a GraphQL RATE_LIMITED, with
- * x-ratelimit-remaining 0, a reset and no Retry-After, and GitHub's count of the quota at none: spentResetOf), with
+ * x-ratelimit-remaining 0, a reset and no Retry-After, and GitHub's count of the quota at none (spentResetOf) or its
+ * body citing the rate-limit page (github.mjs spentMark)), with
  * `resetAt` (ms), in every process; and on the
  * NetworkDown a waiting process throws when the reset is past its limit or the caller's deadline.
  */
@@ -115,7 +116,7 @@ export function spentResetOf(headers, count = null, now = OUTAGE.now()) {
 
 /**
  * Whether an error is a host out of this machine's reach: a code on it or its causes that says so (unreachableCode), a
- * NetworkDown, or GitHub's 5xx past the client's retries (`offline`, its code the status: serverDown).
+ * NetworkDown, or GitHub's 5xx or rate limit past the client's retries (`offline`: github.mjs outlasted).
  */
 export const unreachable = (e) => !!e && (e.offline === true || unreachableCode(causeCode(e)));
 

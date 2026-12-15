@@ -59,6 +59,7 @@ import {
   rest,
   restSpent,
   setDraft,
+  notDone,
   upsertComment,
   onCommentPosted,
   onQuiet,
@@ -80,7 +81,7 @@ import { RELAYED_NAMES } from "./gateway-relay.mjs";
 import { CUT_OFF_BASIS, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, commandText, cutOffStop, movedLine, recordLine, activityLine, checksWaitLine, latestRuns, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
 import { REAP_NOW_MS, agentUser, atStop, exec, git, reapAgentNow, runnerCommand, trapStops } from "./proc.mjs";
 import { restSync } from "./rest-sync.mjs";
-import { OUTAGE, RATE_LIMIT_SPENT, givenUp, heldDuring, outageMet, outageOf, outageReason, serverDown, stopWaiting } from "./network.mjs";
+import { OUTAGE, RATE_LIMIT_SPENT, givenUp, heldDuring, outageMet, outageOf, outageReason, serverDown, stopWaiting, unreachable } from "./network.mjs";
 import { RELAUNCH_MAX } from "./relaunch.mjs";
 import { DIFF_FILE, checkFile, prFooter, putFiles, sanitize } from "./handoff.mjs";
 import { proofFacts, proofsNote } from "./proofs.mjs";
@@ -3734,6 +3735,38 @@ export async function stateCard(repo, issue, { exit, reason, form = null, next =
   await endCard(repo, issue, { token }, { exit, reason, form, next, appId: input("app_id") || process.env.PENDULUM_LOCAL_APP_ID || process.env.PENDULUM_NOTICE_APP_ID || null, log, timeoutMs: STATE_CARD_MS }).catch((e) => log(`#${issue}: the ${exit} card was not written (${String(e?.message || e).slice(0, 120)})`));
 }
 
+/**
+ * Whether a write GitHub failed with `e` provably did nothing: it never left this machine, the rate limit turned it away
+ * (github.mjs notDone), or GitHub refused it with a 4xx. A 5xx or a lost answer may have landed: writeExit's POST has no
+ * check for a comment that landed.
+ */
+export const refusedOutright = (e) => notDone(e) || (Number.isInteger(e?.status) && e.status >= 400 && e.status < 500);
+
+/**
+ * A Block's writes to its PR (applyExit): its exit record (`record()`), then the PR back to draft (`draft(true)`, a
+ * failure logged). The record first: a Block whose record never reached GitHub (its writes refused) leaves its PR as it
+ * was, so the next pass reads the stage as lost and resumes it. A PR drafted with no record behind it reads as a
+ * person's hold (reconcile.mjs inReview), which nothing ends (#20 on pendulum-demo-beach).
+ */
+export async function blockWrites({ pr, record, draft }) {
+  await record();
+  if (pr) await draft(true).catch((e) => log(`draft: ${String(e?.message || e).slice(0, 120)}`));
+}
+
+/**
+ * A Question's exit record (`record()`) after its PR was drafted for it: a Question record with a ready PR reads as its
+ * answer, so the draft cannot come second. A record GitHub refused outright (refusedOutright) takes a PR that was ready
+ * (`pr.draft` false) back out of draft (`draft(false)`), so no drafted PR waits with no record behind it, then throws
+ * the refusal. A record that may have landed (a 5xx, a lost answer) leaves the draft: undone, a landed Question record
+ * with a ready PR would read as its answer.
+ */
+export async function questionWrites({ pr, record, draft }) {
+  await record().catch(async (e) => {
+    if (pr?.draft === false && refusedOutright(e)) await draft(false).catch((x) => log(`draft undo: ${String(x?.message || x).slice(0, 120)}`));
+    throw e;
+  });
+}
+
 export async function applyExit(repo, { issue, pr, exit, reason, question = "", detail = "", notify, stage = "work", key = null, askOnIssue = false, fix = null, cause = "pendulum", next = null, card = true, delivers = null, followed = null, maxParts }, { token, notice = null, holder = undefined }) {
   // The split's cap the drawn state reads (reconcile.mjs partCap): checked first, so no exit is half written without it.
   partCap(maxParts);
@@ -3754,8 +3787,7 @@ export async function applyExit(repo, { issue, pr, exit, reason, question = "", 
   if (exit === "blocked") {
     // Delivered means an open PR out of draft (worker.mjs): the notice says so, since the Block puts it back to draft.
     const delivered = pr?.draft === false;
-    if (pr) await setDraft(repo, pr.number, true, { token }).catch((e) => log(`draft: ${e.message.slice(0, 120)}`));
-    await record({ cause });
+    await blockWrites({ pr, record: () => record({ cause }), draft: (on) => setDraft(repo, pr.number, on, { token }) });
     await draw();
     // `key` names a Block whose repeats are one condition (local mode's git-identity): each repeat updates that comment.
     const body = `${at}${blockedLine({ issue, pr, stage, reason, fix, delivered, cause, next })}${detail ? `\n\n<details><summary>Last output</summary>\n\n\`\`\`\n${String(detail).slice(-DETAIL_CHARS).replace(/\`\`\`/g, "\`\`'")}\n\`\`\`\n</details>` : ""}\n${blockMarker(cause, pr?.number, { stage, reason })}`;
@@ -3770,13 +3802,15 @@ export async function applyExit(repo, { issue, pr, exit, reason, question = "", 
     const undrafted = pr ? await setDraft(repo, pr.number, true, { token }).then(() => null, (e) => e || new Error("draft failed")) : null;
     if (undrafted) {
       log(`draft: ${String(undrafted.message || undrafted).slice(0, 120)}`);
+      // GitHub's rate limit or its outage (github.mjs outlasted), not the token's draft permission: the stage ends on it.
+      if (unreachable(undrafted)) throw undrafted;
       // No PR to the Block: it would try the same draft again, and say the PR is one.
       return applyExit(repo, { maxParts, issue, pr: null, exit: "blocked", ...undraftedBlock(pr, undrafted, reason), notify, stage, cause: "pendulum" }, { token, notice, holder });
     }
     // Where it is answered (logic.mjs questionForm): its notice's text, its marker, its record, and so whether a
     // maintainer's comment alone resumes it (reconcile.mjs), all come from this one decision.
     const form = questionForm({ pr, askOnIssue });
-    await record({ form });
+    await questionWrites({ pr, record: () => record({ form }), draft: (on) => setDraft(repo, pr.number, on, { token }) });
     await draw();
     // A question asked on the issue is answered there, never on the PR: no review request for it.
     if (pr && notify && form === "pr") await requestReviewers(repo, pr.number, [notify], { token }).catch((e) => log(`review request: ${e.message.slice(0, 120)}`));

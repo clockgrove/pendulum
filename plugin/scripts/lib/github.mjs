@@ -28,12 +28,16 @@ async function run(cmd, args, opts = {}) {
 }
 
 export class GitHubError extends Error {
-  constructor(message, status, body, { rateLimited = false, transport = false } = {}) {
+  constructor(message, status, body, { rateLimited = false, limitDoc = false, retryAfter = false, transport = false } = {}) {
     super(message);
     this.status = status;
     this.body = body;
     // A 403 or 429 (or a GraphQL RATE_LIMITED error) that is GitHub throttling, not a refusal of the request itself.
     this.rateLimited = rateLimited;
+    // Its body's documentation_url cites GitHub's rate-limit page (RATE_LIMIT_DOC): GitHub's own word that it is one.
+    this.limitDoc = limitDoc;
+    // It carries a Retry-After: GitHub's own ask for a wait, which its secondary limits send whatever page they cite.
+    this.retryAfter = retryAfter;
     // No answer at all (the network, DNS, a timeout): status 0, and nothing GitHub said.
     this.transport = transport;
   }
@@ -315,8 +319,8 @@ export const rateLimitOf = (status, headers, docUrl = null) => status === 429 ||
 
 /**
  * Mark a rate-limited GitHubError `err`, GitHub's answer to a request to `url` with `token`, as quota `quota`'s primary
- * limit spent, when it is (network.mjs spentResetOf: GitHub's count of the quota, read with the same token from
- * GET /rate_limit, decides): code RATE_LIMIT_SPENT and `resetAt` (ms), so any caller can tell, and the process's record
+ * limit spent, when it is (spentMark: GitHub's count of the quota, read with the same token from GET /rate_limit,
+ * decides, unless the refusal cites the rate-limit page): code RATE_LIMIT_SPENT and `resetAt` (ms), so any caller can tell, and the process's record
  * of it (noteSpent). The count read is of the quota the answer names (its x-ratelimit-resource; else quotaResource of
  * the path) and ends with the caller's `signal`. GET /rate_limit is not counted against the primary rate limit but can
  * count toward the secondary one, so it is not read again while this process holds the quota spent until this answer's
@@ -342,6 +346,13 @@ async function markSpent(err, quota, url, token, headers, signal = null) {
  * resetAt} when it is; or {read}, the quota whose count (GET /rate_limit) decides, when `count` (quotaNow, null for a
  * read that failed) is not given yet. The record held at or after the answer's own reset is the same spent window: the
  * answer's reset stands with no read.
+ *
+ * A refusal whose body cites GitHub's rate-limit page (`err.limitDoc`) is spent until its own reset, still ahead, even
+ * when the count has points left: GitHub documents x-ratelimit-remaining 0 on a rate-limited answer as "no request until
+ * x-ratelimit-reset", and the count read with the same token can disagree with the limit that refused it (#20 on
+ * pendulum-demo-beach: "API rate limit exceeded for user ID …" on every core call for minutes while GET /rate_limit
+ * counted thousands left; retried as a secondary limit, the review stage ended as a Block that could not be written). A
+ * refusal for another reason (no access, SAML) on the last quota point cites another page, and the count decides it.
  */
 export function spentMark(err, headers, { held = null, url, now, count = undefined }) {
   if (!err?.rateLimited || !spentCandidate(headers)) return null;
@@ -349,7 +360,7 @@ export function spentMark(err, headers, { held = null, url, now, count = undefin
   let resetAt = held !== null && stated !== null && held >= stated ? stated : null;
   if (resetAt === null) {
     if (count === undefined) return { read: headers.get("x-ratelimit-resource") || quotaResource(url) };
-    resetAt = spentResetOf(headers, count, now);
+    resetAt = spentResetOf(headers, count, now) ?? (err.limitDoc && stated > now ? stated : null);
   }
   return resetAt === null ? null : { code: RATE_LIMIT_SPENT, resetAt };
 }
@@ -400,7 +411,8 @@ const LANDED = Symbol("landed");
  * `resetAt`, goes to the caller when the reset is beyond it. An answer clears the quota's record (clearSpent).
  *
  * A 5xx that is still the answer once the bound is spent (or a create's check for it fails) is thrown as an outage of
- * `origin` from the call's first 5xx (outlasted), so the stage ends on it as on a lost network, never a crash.
+ * `origin` from the call's first 5xx (outlasted), so the stage ends on it as on a lost network, never a crash; GitHub's
+ * own rate limit (githubLimit) the same, as its quota's outage until the wait it asked for.
  *
  * `signal` (the caller's AbortSignal) ends the call: its wait for the network or a reset throws the signal's reason, and a
  * request it ended is thrown as it failed, with no retry.
@@ -409,7 +421,7 @@ export async function withRetry(what, attempt, again, { deadlineAt = Infinity, n
   // The bound starts again after a wait for the network: the time the host was unreachable is no retry's.
   const bound = () => Math.min(RETRY.now() + RETRY.maxWaitMs, Number.isFinite(deadlineAt) ? deadlineAt : Infinity);
   let end = bound();
-  // When this call first met a 5xx (outlasted).
+  // When this call first met a 5xx or GitHub's rate limit (outlasted).
   let serverSince = null;
   for (let n = 1; ; n += 1) {
     let e;
@@ -450,15 +462,18 @@ export async function withRetry(what, attempt, again, { deadlineAt = Infinity, n
         continue;
       }
     }
-    if (serverError(e)) serverSince ??= OUTAGE.now();
+    if (serverError(e) || githubLimit(e)) serverSince ??= OUTAGE.now();
     if (!transientError(e) || (noRateWait && e.rateLimited) || (again.possible && !again.possible(e))) throw e;
-    if (n >= RETRY.tries) throw outlasted(e, what, origin, serverSince);
-    // GitHub's ask: its header, or the minute it documents for a rate limit that names none. Spread only upward.
+    if (n >= RETRY.tries) throw outlasted(e, what, origin, serverSince, quota);
+    // GitHub's ask: its header, or the minute it documents for a rate limit that names none. Spread only upward. A rate
+    // limit whose stated wait is not ahead (a stale x-ratelimit-reset, Retry-After: 0) waits that minute too
+    // (LIMIT_WAIT_MS): a wait of 0 would send every try at once into the same limit. A near reset GitHub states stands.
     const asked = e.waitMs !== undefined || (e.rateLimited && e.status > 0);
     const gateway = (e.status === 502 || e.status === 504) && !!again.reads?.(e);
-    const base = Math.max(e.waitMs ?? (asked ? 60_000 : RETRY.baseMs * 2 ** (n - 1)), gateway ? RETRY.gatewayMs : 0);
+    const stated = e.rateLimited && !(e.waitMs > 0) ? LIMIT_WAIT_MS : e.waitMs;
+    const base = Math.max(stated ?? (asked ? LIMIT_WAIT_MS : RETRY.baseMs * 2 ** (n - 1)), gateway ? RETRY.gatewayMs : 0);
     // The bound is held against the unspread wait: jitter never costs a retry, it is cut back to what is left instead.
-    if (RETRY.now() + base > end) throw outlasted(e, what, origin, serverSince);
+    if (RETRY.now() + base > end) throw outlasted(e, what, origin, serverSince, quota);
     const wait = Math.min(jitter(base, asked), Math.max(base, end - RETRY.now()));
     const cause = e.transport ? `network${e.code ? ` (${e.code})` : ""}` : e.rateLimited ? `rate limited${e.status ? ` (HTTP ${e.status})` : ""}` : `HTTP ${e.status}`;
     log(`GitHub ${what}: ${cause}; try ${n + 1} of ${RETRY.tries} in ${Math.ceil(wait / 1000)} s`);
@@ -466,7 +481,7 @@ export async function withRetry(what, attempt, again, { deadlineAt = Infinity, n
     await RETRY.sleep(wait);
     const go = await again(e);
     if (go && typeof go === "object") return { [LANDED]: go.value };
-    if (!go) throw outlasted(e, what, origin, serverSince);
+    if (!go) throw outlasted(e, what, origin, serverSince, quota);
   }
 }
 
@@ -559,14 +574,37 @@ export async function refreshedOn401(what, token, last, send) {
 const serverError = (e) => Number.isInteger(e?.status) && e.status >= 500;
 
 /**
- * A 5xx that outlasted the client's retries (`since`: the first in the call, ms on OUTAGE's clock) is an outage of
- * GitHub's `origin`, as network.mjs reads one (unreachable, outageMet, outageOf): `offline`, its origin, `code` the
- * status ("HTTP 500"), `since` and `endpoint` (`what`: the method and path, no query), so a stage ends on it (paused
- * locally) rather than crashing. Any other error as it is.
+ * Whether a GitHubError is GitHub's own rate limit, by its answer's structure: rate limited (rateLimitOf) and a 429, a
+ * body citing the rate-limit page (`limitDoc`, any docs version), a Retry-After (`retryAfter`: GitHub's ask for a wait,
+ * sent by a secondary limit whatever page it cites, an older docs URL or none), or GraphQL's RATE_LIMITED error type
+ * (status 0). A 403 that only met the last quota point (x-ratelimit-remaining 0, its body citing another page: no
+ * access, SAML) is not: a refusal of the request, which no wait mends.
  */
-function outlasted(e, what, origin, since) {
-  if (!serverError(e) || !origin) return e;
-  return Object.assign(e, { offline: true, origin, code: `HTTP ${e.status}`, since: since ?? OUTAGE.now(), endpoint: what });
+export const githubLimit = (e) => e?.rateLimited === true && (e.status === 429 || e.status === 0 || e.limitDoc === true || e.retryAfter === true);
+
+/** The least a rate limit waits: GitHub documents a minute for one that names no wait or whose stated one is past. */
+export const LIMIT_WAIT_MS = 60_000;
+
+/**
+ * An error that outlasted the client's retries (`since`: the first such answer in the call, ms on OUTAGE's clock), as
+ * the outage network.mjs reads (unreachable, outageMet, outageOf), so a stage ends on it (paused locally, the serve
+ * resuming it; an External Block elsewhere) rather than crashing into a Block that the same refusal keeps from being
+ * written (#20 on pendulum-demo-beach):
+ * - a 5xx: an outage of GitHub's `origin`: `offline`, its origin, `code` the status ("HTTP 500"), `since` and `endpoint`
+ *   (`what`: the method and path, no query);
+ * - GitHub's own rate limit (githubLimit): an outage of its quota (`quota`, quotaKey) as a spent limit is: `offline`,
+ *   `code` RATE_LIMIT_SPENT and `resetAt`, the reset markSpent set, else the wait GitHub asked for (`waitMs`), and
+ *   never sooner than the minute it documents (LIMIT_WAIT_MS): a reset already past would resume, or write a Block,
+ *   straight into the same limit.
+ * Any other error as it is.
+ */
+function outlasted(e, what, origin, since, quota = null) {
+  if (!origin) return e;
+  if (serverError(e)) return Object.assign(e, { offline: true, origin, code: `HTTP ${e.status}`, since: since ?? OUTAGE.now(), endpoint: what });
+  if (!githubLimit(e)) return e;
+  const now = OUTAGE.now();
+  const resetAt = Math.max(Number.isFinite(e.resetAt) ? e.resetAt : now + (e.waitMs ?? 0), now + LIMIT_WAIT_MS);
+  return Object.assign(e, { offline: true, origin, code: RATE_LIMIT_SPENT, since: since ?? now, resetAt, key: quota, endpoint: what });
 }
 
 /**
@@ -641,7 +679,8 @@ export const goneOnRetry = (method, status, n) => method === "DELETE" && status 
 
 /**
  * GitHub's failed REST answer to `what` (its method and path) as a GitHubError: its status, its message (the JSON's
- * `message`, else the text's start), whether it is the rate limit (rateLimitOf), and for a transient one the wait GitHub
+ * `message`, else the text's start), whether it is the rate limit (rateLimitOf) and whether its body cites the rate-limit
+ * page (`limitDoc`), and for a transient one the wait GitHub
  * asks for (`waitMs`, askedWaitMs). markSpent then says whether a rate limit is the primary limit spent.
  */
 export function answerError(what, status, headers, text) {
@@ -654,7 +693,7 @@ export function answerError(what, status, headers, text) {
   } catch {
     // not JSON
   }
-  const err = new GitHubError(`${what} failed (${status}): ${msg}`, status, text, { rateLimited: rateLimitOf(status, headers, doc) });
+  const err = new GitHubError(`${what} failed (${status}): ${msg}`, status, text, { rateLimited: rateLimitOf(status, headers, doc), limitDoc: rateLimitDoc(doc), retryAfter: headers.has("retry-after") });
   const asked = transientError(err) ? askedWaitMs(headers, RETRY.now()) : null;
   if (asked !== null) err.waitMs = asked;
   return err;
@@ -1063,7 +1102,7 @@ export const isMutation = (query) => /^mutation\b/.test(String(query).replace(/#
  */
 export function graphqlError(status, headers, data, text) {
   if (status < 200 || status > 299) {
-    const err = new GitHubError(`graphql failed (${status}): ${(data?.message || text).slice(0, 300)}`, status, text, { rateLimited: rateLimitOf(status, headers, data?.documentation_url) });
+    const err = new GitHubError(`graphql failed (${status}): ${(data?.message || text).slice(0, 300)}`, status, text, { rateLimited: rateLimitOf(status, headers, data?.documentation_url), limitDoc: rateLimitDoc(data?.documentation_url), retryAfter: headers.has("retry-after") });
     const asked = transientError(err) ? askedWaitMs(headers, RETRY.now()) : null;
     if (asked !== null) err.waitMs = asked;
     return err;
