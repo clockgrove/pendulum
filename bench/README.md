@@ -103,8 +103,8 @@ Each usage record carries `cache`: the TTL asked of Claude Code (`prompt_cache_t
 The row sums these under `cost.cache`. To decide the setting, score the same medium drill set twice on an API key, once at `off` and once with `PENDULUM_PROMPT_CACHE_TTL: auto`:
 
 ```sh
-node bench/score.mjs --repo OWNER/SCRATCH --issue N ... --out ttl-5m.json     # the off run
-node bench/score.mjs --repo OWNER/SCRATCH --issue M ... --out ttl-1h.json     # the auto run
+node bench/score.mjs --repo OWNER/NAME --issue N ... --out ttl-5m.json     # the off run
+node bench/score.mjs --repo OWNER/NAME --issue M ... --out ttl-1h.json     # the auto run
 jq '[.rows[] | .cost.cache.firstWritten] | add' ttl-5m.json ttl-1h.json     # writes on the first request after CI waits
 jq '[.rows[] | .cost.usd] | add' ttl-5m.json ttl-1h.json                    # dollars
 ```
@@ -123,16 +123,16 @@ Prints the median and p25..p75 over merged rows of model minutes, turns, cost (m
 ## Drill
 
 ```sh
-node bench/drill.mjs --repo OWNER/SCRATCH --count 2 --dispatch                 # small: one-function additions over src/math.mjs
-node bench/drill.mjs --repo OWNER/SCRATCH --set medium --count 5 --dispatch    # medium: five real-size Objectives over the notes CLI
-node bench/drill.mjs --repo OWNER/SCRATCH --set conflict --dispatch            # conflict: two Objectives adding README.md's last line
+node bench/drill.mjs --repo OWNER/NAME --count 2 --dispatch                    # small: one-function additions over src/math.mjs
+node bench/drill.mjs --repo OWNER/NAME --set medium --count 5 --dispatch       # medium: five real-size Objectives over the notes CLI
+node bench/drill.mjs --repo OWNER/NAME --set conflict --dispatch               # conflict: two Objectives adding README.md's last line
 ```
 
-The drill files Objectives on a scratch repository (never Pendulum's own or a product's), removes Draft, follows the dispatcher, and scores them once merged, Blocked or asking a Question. Each stage's usage artifact is awaited `--usage-wait-minutes` (default 10); a missing one is named in `usageMissing`. An Objective still running at `--wait-minutes` (default 40) has its finished stages scored; its dollars are a floor.
+The drill files Objectives on a practice repository (a bench one, or one of your own; never Pendulum's own or a product's), removes Draft, follows the dispatcher, and scores them once merged, Blocked or asking a Question. Each stage's usage artifact is awaited `--usage-wait-minutes` (default 10); a missing one is named in `usageMissing`. An Objective still running at `--wait-minutes` (default 40) has its finished stages scored; its dollars are a floor.
 
 The medium set measures changes to the worker's skills; the reviewer's are measured with `bench/review-replay.mjs` against the private replay set.
 
-**The medium base.** The medium set builds on the notes CLI in `bench/medium-base/`: its sources, unit and database tests, `AGENTS.md` (the worker's testing guide) and CI's `test` job with a pgvector Postgres service. Before filing, the drill reads the default branch. Each base file missing or different there is laid by one PR through the required checks and any queue (`bench/lib/land.mjs`); the Objectives are filed once it merged. If it cannot be laid, or the repository is not one of the practice repositories (`clockgrove/pendulum-scratch` and `-2` to `-5`), the drill files nothing and exits 1, naming the files. The base keeps those repositories' own modules: `npm test` runs `test/*.test.mjs`.
+**The medium base.** The medium set builds on the notes CLI in `bench/medium-base/`: its sources, unit and database tests, `AGENTS.md` (the worker's testing guide) and CI's `test` job with a pgvector Postgres service. Before filing, the drill reads the default branch. Each base file missing or different there is laid by one PR through the required checks and any queue (`bench/lib/land.mjs`); the Objectives are filed once it merged. If it cannot be laid, or the repository is not a bench one (`clockgrove/pendulum-bench-*`), the drill files nothing and exits 1, naming the files. The base keeps a bench repository's own modules: `npm test` runs `test/*.test.mjs`.
 
 ### Scenarios
 
@@ -149,7 +149,7 @@ What GitHub itself does is proven by these real runs, never by a stand-in for Gi
   - **Name:** `clockgrove/pendulum-bench-<run>-<scenario>`, the run `MMDD-HHMM-xxx` (UTC, three random hex digits); a second repository adds its role (`-blocker`).
   - **Topic:** `pendulum-bench`, set right after the create.
   - **First commit:** `bench/fresh-repo/` (digit functions in `src/math.mjs`, their tests, CI's `test` job, `AGENTS.md`), with the scenario's own files and `pendulum.yml` env lines over it (its `fresh`), and the jobs rendered by the version under test's own setup (`setup.mjs --apply workflow`, `bench/lib/render.mjs`), every Pendulum step pinned to that commit. No pin PR.
-  - **Settings** as `clockgrove/pendulum-scratch-5` had them; setup's labels, `pendulum` ruleset (merge queue unless the scenario drops it; `test` required) and read-only default token; the variables `PENDULUM_APP_ID`, `PENDULUM_TIME_ZONE`, `PENDULUM_VALIDATION` and `PENDULUM_MAX_CONCURRENT` (5, so no Objective of the scenario waits); the organization secrets for the harnesses and Pendulum's App.
+  - **Settings** as the earlier practice repositories had them; setup's labels, `pendulum` ruleset (merge queue unless the scenario drops it; `test` required) and read-only default token; the variables `PENDULUM_APP_ID`, `PENDULUM_TIME_ZONE`, `PENDULUM_VALIDATION` and `PENDULUM_MAX_CONCURRENT` (5, so no Objective of the scenario waits); the organization secrets for the harnesses and Pendulum's App.
   - **Ready** when Pendulum's doctor passes on a shallow clone and a first dispatcher tick is green: it mints Pendulum's App token there, which needs the App on every repository of the organization (the start checks that too).
   - A rate-limited call is sent again after the wait GitHub's headers give (else a minute).
 - **Lifecycle.** A pass deletes the scenario's repositories at once. Any other verdict keeps them, named in its line, after its sweep: its Pendulum workflow off, its runs cancelled, its open issues and PRs closed. The next check's start deletes every repository left: in `clockgrove`, named `pendulum-bench-*` and carrying the topic (`isBenchRepo`); nothing else is ever deleted. So one check runs at a time: a second one's start would delete the first's repositories. A stopped check (Ctrl-C) lets a create in flight get its topic, signals each scenario and prints the verdicts so far.

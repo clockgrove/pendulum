@@ -303,7 +303,7 @@ export function workflowSetting(doc, { input, env, mode }) {
 
 
 /**
- * Scratch's pendulum.yml (`text`) with `line` as its env block's `key` (a top-level env key, `PENDULUM_INSTALL`):
+ * A pendulum.yml (`text`) with `line` as its env block's `key` (a top-level env key, `PENDULUM_INSTALL`):
  * replacing the key's line when there is one, else first under `env:`. Throws when the file has no top-level env block.
  * The caller reads the setting back from main's parsed file once its PR merged.
  */
@@ -923,7 +923,7 @@ export const SCENARIOS = [
       const n = f.number;
       const pr = await c.prOrEnd(n, { every: 5_000 });
       // Asked once the PR merged: the review then lands after the merge, every time. Asked any earlier, the comment itself
-      // sends the PR back to review, whose answer pass takes the thread before the merge (seen on the practice repository clockgrove/pendulum-scratch, #398).
+      // sends the PR back to review, whose answer pass takes the thread before the merge (#398).
       await c.whileRuns(n, `PR #${pr.number} merged`, async () => (await c.pull(pr.number)).merged, { every: 20_000 });
       const asked = await c.api(`repos/${c.repo}/issues/${pr.number}/comments`, { method: "POST", body: { body: "@codex review. This PR is a drill of how its author answers review threads: leave at least one inline comment on a changed line, naming the smallest improvement you see, even a minor one." } });
       c.evidence.asked = asked.id;
@@ -1036,7 +1036,7 @@ export const SCENARIOS = [
     proves: "on the cloud-sandbox route the work stage has its launcher dispatch the cross-OS workflow on the Objective's branch, waits for its macOS and Windows legs, and the Objective merges on them",
     cost: "one small Objective in a Vercel sandbox (model spend plus the sandbox's vendor cost); macOS and Windows runner minutes",
     changes: "none; it needs its repository on the sandbox route with cross-OS CI configured, and fails (cannot run, nothing written) when it is not",
-    needsText: `its repository's pendulum.yml rendered with \`--sandbox vercel\` (PENDULUM_SANDBOX set), PENDULUM_CROSS_OS_WORKFLOW and PENDULUM_CROSS_OS_CHECKS set in its env block, that workflow on main with a \`workflow_dispatch\` trigger and the named macOS and Windows legs, and the ${VERCEL.join(", ")} secrets visible to scratch (repository secrets, or organization secrets granted to it)`,
+    needsText: `its repository's pendulum.yml rendered with \`--sandbox vercel\` (PENDULUM_SANDBOX set), PENDULUM_CROSS_OS_WORKFLOW and PENDULUM_CROSS_OS_CHECKS set in its env block, that workflow on main with a \`workflow_dispatch\` trigger and the named macOS and Windows legs, and the ${VERCEL.join(", ")} secrets visible to its repository (repository secrets, or organization secrets granted to it)`,
     bases: ["alternatingDigitSum"],
     steps: ["check the sandbox route, the cross-OS settings and the Vercel secrets (read only); skip if any is missing", "file the Objective; wait for it to end", "assert merged, a workflow_dispatch run of the cross-OS workflow on pendulum/<issue>, and each named leg green in it", "sweep"],
     objectives: ([fn]) => [mathObjective(fn, "the alternating sum of an integer's decimal digits (from the most significant digit, added and subtracted in turn)", `\`${fn}(0)\` returns 0, \`${fn}(5)\` returns 5, \`${fn}(1234)\` returns -2 and \`${fn}(-918)\` returns 16 (the sign is ignored)`)],

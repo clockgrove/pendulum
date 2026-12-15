@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 /**
  * `node bench/drill.mjs --repo OWNER/NAME --count N`: the adopter drill. Files N small,
- * fresh Objectives on a scratch repository (each a one-function addition over the
+ * fresh Objectives on a practice repository (each a one-function addition over the
  * digit functions in its `src/math.mjs`, named uniquely). Removes Draft after filing so the Action takes them (the Draft-removal tick,
  * or `--dispatch` to fire one manually), waits until every one is closed or Blocked, then
  * scores them with bench/score.mjs. Exit 0 when every Objective merged with no human
  * input; 1 otherwise; 64 usage.
  *
- *   --repo OWNER/NAME        the scratch adopter (never Pendulum's own repository, never a product repository)
+ *   --repo OWNER/NAME        a practice repository: a bench one (bench/lib/fresh.mjs) or one of your own; never
+ *                            Pendulum's own repository, never a product repository
  *   --set small|medium|conflict  small: one-function additions over src/math.mjs, each in its own module and
  *                            needing only `npm test`, so they hold with or without the medium base (lib/small.mjs;
  *                            default); conflict: two small Objectives that must both add a line at the end of
@@ -16,10 +17,11 @@
  *                            five-Objective set over the notes CLI (a format, a command, a column with
  *                            its migration, a rule, a tagged similarity search), each several files with
  *                            unit and database tests, suffixed so repeated runs never collide; every one changes
- *                            the scratch adopter alone. The notes CLI is bench/medium-base/: before filing, the drill
+ *                            that repository alone. The notes CLI is bench/medium-base/: before filing, the drill
  *                            reads the default branch, and when a base file is missing or differs there it lays every
  *                            such file by one PR (lib/land.mjs) and files once it merged; when it
- *                            cannot (or the repository is not one of its practice repositories, clockgrove/pendulum-scratch and -2 to -5), it files nothing and exits 1
+ *                            cannot (or the repository is not a bench one: its package.json and CI would replace
+ *                            the repository's own), it files nothing and exits 1
  *                            naming the files
  *   --count N                Objectives to file (default 2 for small, 5 for medium)
  *   --dispatch               dispatch pendulum.yml after activation (when the label tick is not trusted); the run's id
@@ -81,7 +83,7 @@ import { parseArgs } from "node:util";
 import { promisify } from "node:util";
 import { awaitUsage } from "./lib/collect.mjs";
 import { doctorRefusal, EXIT, pinLabel, runScenario, SCENARIOS, selectScenarios, unpushed } from "./lib/scenarios.mjs";
-import { appCoverage, benchBoard, benchName, benchRepos, createBenchRepo, deleteBenchRepo, firstTick, freshPlan, runId as benchRunId } from "./lib/fresh.mjs";
+import { appCoverage, benchBoard, benchName, benchNamed, benchRepos, createBenchRepo, deleteBenchRepo, firstTick, freshPlan, runId as benchRunId } from "./lib/fresh.mjs";
 import { pluginAt, setupEnv } from "./lib/render.mjs";
 import { DRAFT_LABEL } from "../plugin/scripts/lib/activation.mjs";
 import { ghApi } from "./lib/gh.mjs";
@@ -91,8 +93,6 @@ import { smallObjectives } from "./lib/small.mjs";
 import { drillRecord } from "./lib/objective.mjs";
 
 const run = promisify(execFile);
-/** The practice repositories the plain drill may lay the medium set's base on (its package.json and CI replace theirs). */
-const DRILL_REPOS = ["clockgrove/pendulum-scratch", "clockgrove/pendulum-scratch-2", "clockgrove/pendulum-scratch-3", "clockgrove/pendulum-scratch-4", "clockgrove/pendulum-scratch-5"];
 const here = resolve(new URL(".", import.meta.url).pathname);
 
 const usage = (m) => {
@@ -405,8 +405,8 @@ async function layMediumBase() {
     process.stderr.write(`the medium set's base is on ${repo}'s ${branch}\n`);
     return;
   }
-  // Its package.json and CI workflow replace the repository's own: laid only on the scratch set.
-  if (!DRILL_REPOS.includes(repo.toLowerCase())) refuse(`${gaps.named}; the drill lays it only on its practice repositories (${DRILL_REPOS.join(", ")})`);
+  // Its package.json and CI workflow replace the repository's own: laid only on a bench repository.
+  if (!benchNamed(repo)) refuse(`${gaps.named}; the drill lays it only on a bench repository (clockgrove/pendulum-bench-*)`);
   process.stderr.write(`the medium set's base is not on ${repo}'s ${branch} (${gaps.named}): laying it by PR\n`);
   try {
     const files = base.filter((f) => gaps.paths.includes(f.path));

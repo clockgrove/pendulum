@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { abs, add, clamp, countDigit, cube, digitCount, digitMax, digitMean, digitMin, digitRange, digitProduct, digitSquareSum, digitsNonDecreasing, digitsNonIncreasing, digitSum, factorial, fibonacci, gcd, isEven, isOdd, isPalindromeNumber, isPerfectSquare, isPowerOfTwo, isPrime, lcm, lerp, max, mean, median, min, multiply, nonZeroDigitCount, product, range, reverseDigits, sign, square, subtract, sum, triangular, uniqueDigitCount } from "../src/math.mjs";
+import { abs, add, clamp, countDigit, cube, digitCount, digitalRoot, digitMax, digitMean, digitMin, digitRange, digitProduct, digitSquareSum, digitsNonDecreasing, digitsNonIncreasing, digitSum, factorial, fibonacci, gcd, isEven, isOdd, isPalindromeNumber, isPerfectSquare, isPowerOfTwo, isPrime, lcm, leadingDigit, lerp, max, mean, median, min, multiply, nonZeroDigitCount, product, range, reverseDigits, sign, square, subtract, sum, triangular, uniqueDigitCount } from "../src/math.mjs";
 
 test("add", () => {
   assert.equal(add(2, 3), 5);
@@ -353,6 +353,19 @@ test("uniqueDigitCount: non-integer throws RangeError", () => {
   assert.throws(() => uniqueDigitCount(NaN), expected);
 });
 
+test("digitalRoot: issue #145 acceptance values", () => {
+  assert.equal(digitalRoot(0), 0);
+  assert.equal(digitalRoot(9), 9);
+  assert.equal(digitalRoot(38), 2);
+  assert.equal(digitalRoot(-493193), 2);
+});
+
+test("digitalRoot: non-integer throws RangeError", () => {
+  const expected = { name: "RangeError", message: "digitalRoot: n must be an integer" };
+  assert.throws(() => digitalRoot(1.5), expected);
+  assert.throws(() => digitalRoot(NaN), expected);
+});
+
 test("nonZeroDigitCount: issue #157 acceptance values", () => {
   assert.equal(nonZeroDigitCount(1203), 3);
   assert.equal(nonZeroDigitCount(0), 0);
@@ -364,6 +377,19 @@ test("nonZeroDigitCount: non-integer throws RangeError", () => {
   const expected = { name: "RangeError", message: "nonZeroDigitCount: n must be an integer" };
   assert.throws(() => nonZeroDigitCount(1.5), expected);
   assert.throws(() => nonZeroDigitCount(NaN), expected);
+});
+
+test("leadingDigit: issue #159 acceptance values", () => {
+  assert.equal(leadingDigit(0), 0);
+  assert.equal(leadingDigit(7), 7);
+  assert.equal(leadingDigit(-4096), 4);
+  assert.equal(leadingDigit(90210), 9);
+});
+
+test("leadingDigit: non-integer throws RangeError", () => {
+  const expected = { name: "RangeError", message: "leadingDigit: n must be an integer" };
+  assert.throws(() => leadingDigit(1.5), expected);
+  assert.throws(() => leadingDigit(NaN), expected);
 });
 
 test("digitsNonDecreasing: issue #162 acceptance values", () => {

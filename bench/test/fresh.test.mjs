@@ -12,7 +12,7 @@ test("a bench repository is in clockgrove, named pendulum-bench-*, and carries t
   assert.equal(isBenchRepo(bench), true);
   assert.equal(isBenchRepo({ ...bench, owner: { login: "Clockgrove" } }), true);
   assert.equal(isBenchRepo({ ...bench, owner: { login: "acme" } }), false);
-  assert.equal(isBenchRepo({ ...bench, name: "pendulum-scratch-5" }), false);
+  assert.equal(isBenchRepo({ ...bench, name: "pendulum-practice" }), false);
   assert.equal(isBenchRepo({ ...bench, topics: [] }), false);
   assert.equal(isBenchRepo({ ...bench, topics: undefined }), false);
   assert.equal(isBenchRepo(null), false);
@@ -23,7 +23,7 @@ test("a bench repository's name: the run and the scenario (and a second one's ro
   assert.equal(run, "1214-0330-a1f");
   assert.equal(benchName(run, "cross-repo-blocker", "blocker"), "clockgrove/pendulum-bench-1214-0330-a1f-cross-repo-blocker-blocker");
   assert.equal(benchNamed(benchName(run, "happy-path")), true);
-  assert.equal(benchNamed("clockgrove/pendulum-scratch-5"), false);
+  assert.equal(benchNamed("clockgrove/pendulum"), false);
   assert.equal(benchNamed("acme/pendulum-bench-1214-0330-a1f-happy-path"), false);
   assert.throws(() => benchName(run, "x".repeat(90)));
   for (const s of SCENARIOS) assert.doesNotThrow(() => benchName(run, s.name, s.fresh?.second ?? ""), s.name);

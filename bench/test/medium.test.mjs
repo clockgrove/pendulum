@@ -4,12 +4,12 @@ import { test } from "node:test";
 import { declaredRepos, plannedRepos } from "../../plugin/scripts/lib/one-repo.mjs";
 import { baseGaps, blobSha, MEDIUM } from "../lib/medium.mjs";
 
-const SCRATCH = { owner: "acme", name: "scratch", full: "acme/scratch" };
+const REPO = { owner: "acme", name: "practice", full: "acme/practice" };
 
-test("medium drill: every Objective changes the scratch adopter alone, the export format included", () => {
+test("medium drill: every Objective changes its own repository alone, the export format included", () => {
   for (const make of MEDIUM) {
     const { body } = make("m1");
-    assert.deepEqual(declaredRepos(body, SCRATCH), [], body.split("\n")[1]);
+    assert.deepEqual(declaredRepos(body, REPO), [], body.split("\n")[1]);
     assert.deepEqual(plannedRepos(body).repos, [], body.split("\n")[1]);
     assert.match(body, /no other file changes\./);
     assert.doesNotMatch(body, /formats\.json|registry|either repository/);
