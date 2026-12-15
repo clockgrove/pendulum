@@ -229,8 +229,20 @@ test("a limit the model has to itself (usageScopes.claimed at its limit) moves r
   assert.equal(modelLimited(parseUsage("claude", LIMIT_RUN, null).refusal), false, "no usage scope: the subscription's limit");
   const modelOf = (c) => c.args[c.args.indexOf("--model") + 1];
   const effortOf = (c) => (c.args.includes("--effort") ? c.args[c.args.indexOf("--effort") + 1] : null);
+  const envOf = (bin) => ({ HOME: process.env.HOME, PATH: `${bin}:${process.env.PATH}`, TMPDIR: process.env.TMPDIR });
+  // Outside a stage (serve's limit probe): no stand-in, so the probe answers for the model it names.
+  const probe = fakeClaude({ limited: 9, run: MODEL_RUN, resetS: MODEL_RESET_S });
+  const probed = await runDecision({ harness: "claude", model: "claude-fable-5-2", prompt: "q", env: envOf(probe.bin) });
+  assert.deepEqual([probe.calls().map(modelOf), modelLimited(probed.refusal)], [["claude-fable-5-2"], true]);
   stageLimits({});
   try {
+    // A refused run that spent the pass's dollar cap: the pass ends at the cap, the run counted once.
+    const capped = fakeClaude({ limited: 1, run: MODEL_RUN, resetS: MODEL_RESET_S, usd: 0.25 });
+    await inStage(capped.bin, MODEL_RESET_S * 1000 - 10 * 60_000, async () => {
+      const atCap = await runHarness(pass(capped.bin, { label: "review", reviewer: true, agent: "reviewer", maxUsd: 0.2 }));
+      assert.deepEqual([capped.calls().length, atCap.budgetExceeded, atCap.usd], [1, true, 0.25]);
+    });
+    stageLimits({});
     const { bin, calls } = fakeClaude({ limited: 1, run: MODEL_RUN, resetS: MODEL_RESET_S, usd: 0.25 });
     await inStage(bin, MODEL_RESET_S * 1000 - 10 * 60_000, async ({ waits }) => {
       waitOutages({ until: (since) => since + OUTAGE.stageWaitMs });
@@ -245,14 +257,14 @@ test("a limit the model has to itself (usageScopes.claimed at its limit) moves r
       await runHarness(pass(bin, { label: "finding-check", reviewer: true, agent: "reviewer" }));
       assert.equal(modelOf(calls()[2]), "claude-opus-5-5");
       // A decision call on that model: the same stand-in.
-      const decided = await runDecision({ harness: "claude", model: "claude-fable-5-2", prompt: "q", env: { HOME: process.env.HOME, PATH: `${bin}:${process.env.PATH}`, TMPDIR: process.env.TMPDIR } });
+      const decided = await runDecision({ harness: "claude", model: "claude-fable-5-2", prompt: "q", env: envOf(bin) });
       assert.equal(modelOf(calls()[3]), "claude-opus-5-5");
       assert.equal(decided.model, "claude-opus-5-5");
     });
     // A decision call refused on the model's own limit asks the fallback, keeping the refused call as `earlier`.
     stageLimits({});
     const dec = fakeClaude({ limited: 1, run: MODEL_RUN, resetS: MODEL_RESET_S });
-    const asked = await runDecision({ harness: "claude", model: "claude-fable-5-2", prompt: "q", env: { HOME: process.env.HOME, PATH: `${dec.bin}:${process.env.PATH}`, TMPDIR: process.env.TMPDIR } });
+    const asked = await runDecision({ harness: "claude", model: "claude-fable-5-2", prompt: "q", env: envOf(dec.bin) });
     assert.deepEqual(dec.calls().map(modelOf), ["claude-fable-5-2", "claude-opus-5-5"]);
     assert.equal(asked.earlier?.model, "claude-fable-5-2");
     // The subscription's limit on a reviewer call: no fallback, as before.

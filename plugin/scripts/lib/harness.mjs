@@ -1147,13 +1147,13 @@ async function runLimited(opts) {
     const stand = opts.reviewer && modelLimited(r) ? standIn(opts.harness, opts.model) : null;
     if (stand) {
       limitedModels.add(opts.model);
-      stood.push(rec);
       const spent = Number.isFinite(rec.usd) ? Math.max(0, rec.usd) : 0;
       // Nothing left of the dollar cap to run it with: the pass ends at the cap (a cap of 0 would run uncapped).
       if (opts.maxUsd > 0 && opts.maxUsd - spent <= 0) {
         rec = { ...rec, ok: false, budgetExceeded: true, error: "dollar cap reached" };
         break;
       }
+      stood.push(rec);
       log(`${opts.label || "run"}: ${r.harness} reached ${opts.model}'s own usage limit (${refusalFields(r)}), not the subscription's; running the pass again on ${stand.model}${stand.effort ? ` at ${stand.effort}` : ""}, and this process's later reviewer calls on ${opts.model} with it`);
       const now = Date.now();
       // The stand-in's run starts the pass's clock again, on what is left of its wall clock and dollar cap.
@@ -1215,6 +1215,8 @@ export const LIMIT = { slackMs: 60_000, waits: 2, minRunMs: 5 * 60_000, elsewher
  * later such calls on them go to the stand-in (standIn) at once. A stage is its own process.
  */
 const limitedModels = new Set();
+/** `stage`: this process is a stage (stageLimits ran), whose reviewer and decision calls may move to a stand-in. */
+const STAND_IN = { stage: false };
 /**
  * The stand-in {model, effort} for a call of `harness` refused on `model`'s own usage limit: the harness's fallback
  * reviewer (inputs.mjs MODEL_DEFAULTS `reviewer_fallback`: Claude's Opus 5.5 at xhigh), never the refused model itself;
@@ -1222,6 +1224,9 @@ const limitedModels = new Set();
  * model's, and the fallback is the harness's.
  */
 export const standIn = (harness, model) => {
+  // Only in a stage (stageLimits): serve's own calls (its limit probe) ask the model they name, or a probe of a model's
+  // limit would be answered by its stand-in and release the hold.
+  if (!STAND_IN.stage) return null;
   const md = Object.hasOwn(MODEL_DEFAULTS, harness) ? MODEL_DEFAULTS[harness] : null;
   return md?.reviewer_fallback && model && md.reviewer_fallback !== model ? { model: md.reviewer_fallback, effort: md.reviewer_fallback_effort || null } : null;
 };
@@ -1238,6 +1243,7 @@ export const limitMoves = (r) => (typeof LIMIT.moves === "function" ? !!LIMIT.mo
  */
 export function stageLimits(inputs, { local = false, env = process.env } = {}) {
   limitedModels.clear();
+  STAND_IN.stage = true;
   if (Number.isInteger(inputs?.usageLimitWaits)) LIMIT.waits = inputs.usageLimitWaits;
   if (Number.isFinite(inputs?.usageLimitMoveMs)) LIMIT.movePastMs = inputs.usageLimitMoveMs;
   if (local && env.PENDULUM_LOCAL_WAIT_MINUTES) OUTAGE.stageWaitMs = localLimits(env).waitMs;
