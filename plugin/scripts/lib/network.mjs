@@ -116,7 +116,7 @@ export function spentResetOf(headers, count = null, now = OUTAGE.now()) {
 
 /**
  * Whether an error is a host out of this machine's reach: a code on it or its causes that says so (unreachableCode), a
- * NetworkDown, or GitHub's 5xx past the client's retries (`offline`, its code the status: serverDown).
+ * NetworkDown, or GitHub's 5xx or rate limit past the client's retries (`offline`: github.mjs outlasted).
  */
 export const unreachable = (e) => !!e && (e.offline === true || unreachableCode(causeCode(e)));
 

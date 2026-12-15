@@ -386,7 +386,8 @@ async function main() {
       await usageLimitExit(e, { local, records, finish, pause, goOn: limits?.limit, block: (reason, cause) => applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason, cause, notify: inputs.notify, stage: "work" }, token) });
       return;
     }
-    // This machine's network or GitHub's spent rate limit, not the stage: paused locally, an External Block elsewhere
+    // This machine's network or GitHub's rate limit (spent, or past the client's retries: github.mjs outlasted), not the
+    // stage: paused locally, an External Block elsewhere
     // (session.mjs outageExit): `outage`, which mentions no one (the dispatcher relaunches the stage, and its own notice
     // mentions the person once that is used up), or `provider-quota`, which waits for the person it mentions.
     if (unreachable(e)) {

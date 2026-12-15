@@ -6,8 +6,9 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { quotaHold, restQuota } from "../scripts/dispatch.mjs";
-import { RETRY, answerError, createAgain, rateLimitOf, spentMark, withRetry } from "../scripts/lib/github.mjs";
-import { NetworkDown, OUTAGE, RATE_LIMIT_SPENT, noteSpent, quotaKey, quotaNow, quotaResource, resetNetwork, spentCandidate, spentResetOf, spentUntil, waitOutages } from "../scripts/lib/network.mjs";
+import { RETRY, answerError, createAgain, githubLimit, graphqlError, rateLimitOf, spentMark, withRetry } from "../scripts/lib/github.mjs";
+import { NetworkDown, OUTAGE, RATE_LIMIT_SPENT, noteSpent, quotaKey, quotaNow, quotaResource, resetNetwork, spentCandidate, spentResetOf, spentUntil, unreachable, waitOutages } from "../scripts/lib/network.mjs";
+import { outageExit } from "../scripts/lib/session.mjs";
 
 const ORIGIN = "https://api.github.test";
 const CORE = restQuota("t", ORIGIN);
@@ -237,4 +238,41 @@ test("#420: GitHub's count of the quota (GET /rate_limit) or the rate-limit page
   // No candidate: not rate limited, or a secondary limit's Retry-After.
   assert.equal(spentMark({ rateLimited: false }, headers, { url, now: START }), null);
   assert.equal(spentMark(limited, new Headers({ ...spentHeaders(START + 20 * 60_000), "retry-after": "60" }), { url, now: START }), null);
+});
+
+test("#20: GitHub's rate limit past the client's retries is its quota's outage (a stage pauses on it), another 403 stays a refusal (a Block)", async () => {
+  const doc = "https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits";
+  // A secondary limit asking two minutes, past the 90 s bound; and a 403 on the last quota point citing another page.
+  const limited = () => answerError("GET repos/o/r/pulls/35/comments", 403, new Headers({ "retry-after": "120" }), JSON.stringify({ message: "reworded", documentation_url: doc }));
+  const denied = () => answerError("GET repos/o/r/pulls/35/comments", 403, new Headers({ "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1" }), JSON.stringify({ message: "Resource not accessible", documentation_url: "https://docs.github.com/rest/pulls/comments" }));
+  assert.equal(githubLimit(limited()), true);
+  assert.equal(githubLimit(answerError("GET /x", 429, new Headers(), "{}")), true, "a 429 is always the limit");
+  assert.equal(githubLimit(graphqlError(200, new Headers(), { errors: [{ type: "RATE_LIMITED", message: "reworded" }] }, "")), true, "GraphQL's RATE_LIMITED");
+  assert.equal(denied().rateLimited, true, "rate limited by its headers");
+  assert.equal(githubLimit(denied()), false, "but no limit of GitHub's own: a refusal of the request");
+
+  const what = "GET repos/o/r/pulls/35/comments";
+  await clocks(async ({ release }) => {
+    const e = await withRetry(what, async () => {
+      throw limited();
+    }, async () => true, { origin: ORIGIN, quota: CORE }).then(() => assert.fail("answered"), (x) => x);
+    assert.equal(unreachable(e), true, "the outage the stage's catch reads, never a crash");
+    assert.deepEqual({ code: e.code, origin: e.origin, since: e.since, resetAt: e.resetAt, key: e.key, endpoint: e.endpoint }, { code: RATE_LIMIT_SPENT, origin: ORIGIN, since: START, resetAt: START + 120_000, key: CORE, endpoint: what });
+    // Locally the stage ends paused until the reset, writing nothing to GitHub; the serve resumes it after.
+    const ends = [];
+    const blocks = [];
+    await outageExit(e, { local: true, records: [], finish: async (...a) => ends.push(a), block: async (r) => blocks.push(r) });
+    assert.equal(ends[0][0], "paused");
+    assert.equal(ends[0][2].reset, new Date(START + 120_000).toISOString());
+    assert.deepEqual(blocks, []);
+    resetNetwork();
+
+    const call = withRetry(what, async () => {
+      throw denied();
+    }, async () => true, { origin: ORIGIN, quota: CORE }).then(() => assert.fail("answered"), (x) => x);
+    while ((await release()) !== null);
+    const refused = await call;
+    assert.equal(unreachable(refused), false, "a refusal of the request: the stage Blocks on it");
+    assert.equal(refused.code, undefined);
+  });
 });

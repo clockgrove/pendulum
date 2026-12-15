@@ -409,7 +409,8 @@ const LANDED = Symbol("landed");
  * `resetAt`, goes to the caller when the reset is beyond it. An answer clears the quota's record (clearSpent).
  *
  * A 5xx that is still the answer once the bound is spent (or a create's check for it fails) is thrown as an outage of
- * `origin` from the call's first 5xx (outlasted), so the stage ends on it as on a lost network, never a crash.
+ * `origin` from the call's first 5xx (outlasted), so the stage ends on it as on a lost network, never a crash; GitHub's
+ * own rate limit (githubLimit) the same, as its quota's outage until the wait it asked for.
  *
  * `signal` (the caller's AbortSignal) ends the call: its wait for the network or a reset throws the signal's reason, and a
  * request it ended is thrown as it failed, with no retry.
@@ -418,7 +419,7 @@ export async function withRetry(what, attempt, again, { deadlineAt = Infinity, n
   // The bound starts again after a wait for the network: the time the host was unreachable is no retry's.
   const bound = () => Math.min(RETRY.now() + RETRY.maxWaitMs, Number.isFinite(deadlineAt) ? deadlineAt : Infinity);
   let end = bound();
-  // When this call first met a 5xx (outlasted).
+  // When this call first met a 5xx or GitHub's rate limit (outlasted).
   let serverSince = null;
   for (let n = 1; ; n += 1) {
     let e;
@@ -459,15 +460,15 @@ export async function withRetry(what, attempt, again, { deadlineAt = Infinity, n
         continue;
       }
     }
-    if (serverError(e)) serverSince ??= OUTAGE.now();
+    if (serverError(e) || githubLimit(e)) serverSince ??= OUTAGE.now();
     if (!transientError(e) || (noRateWait && e.rateLimited) || (again.possible && !again.possible(e))) throw e;
-    if (n >= RETRY.tries) throw outlasted(e, what, origin, serverSince);
+    if (n >= RETRY.tries) throw outlasted(e, what, origin, serverSince, quota);
     // GitHub's ask: its header, or the minute it documents for a rate limit that names none. Spread only upward.
     const asked = e.waitMs !== undefined || (e.rateLimited && e.status > 0);
     const gateway = (e.status === 502 || e.status === 504) && !!again.reads?.(e);
     const base = Math.max(e.waitMs ?? (asked ? 60_000 : RETRY.baseMs * 2 ** (n - 1)), gateway ? RETRY.gatewayMs : 0);
     // The bound is held against the unspread wait: jitter never costs a retry, it is cut back to what is left instead.
-    if (RETRY.now() + base > end) throw outlasted(e, what, origin, serverSince);
+    if (RETRY.now() + base > end) throw outlasted(e, what, origin, serverSince, quota);
     const wait = Math.min(jitter(base, asked), Math.max(base, end - RETRY.now()));
     const cause = e.transport ? `network${e.code ? ` (${e.code})` : ""}` : e.rateLimited ? `rate limited${e.status ? ` (HTTP ${e.status})` : ""}` : `HTTP ${e.status}`;
     log(`GitHub ${what}: ${cause}; try ${n + 1} of ${RETRY.tries} in ${Math.ceil(wait / 1000)} s`);
@@ -475,7 +476,7 @@ export async function withRetry(what, attempt, again, { deadlineAt = Infinity, n
     await RETRY.sleep(wait);
     const go = await again(e);
     if (go && typeof go === "object") return { [LANDED]: go.value };
-    if (!go) throw outlasted(e, what, origin, serverSince);
+    if (!go) throw outlasted(e, what, origin, serverSince, quota);
   }
 }
 
@@ -568,14 +569,32 @@ export async function refreshedOn401(what, token, last, send) {
 const serverError = (e) => Number.isInteger(e?.status) && e.status >= 500;
 
 /**
- * A 5xx that outlasted the client's retries (`since`: the first in the call, ms on OUTAGE's clock) is an outage of
- * GitHub's `origin`, as network.mjs reads one (unreachable, outageMet, outageOf): `offline`, its origin, `code` the
- * status ("HTTP 500"), `since` and `endpoint` (`what`: the method and path, no query), so a stage ends on it (paused
- * locally) rather than crashing. Any other error as it is.
+ * Whether a GitHubError is GitHub's own rate limit, by its answer's structure: rate limited (rateLimitOf) and a 429, a
+ * body citing the rate-limit page (`limitDoc`), or GraphQL's RATE_LIMITED error type (status 0). A 403 that only met
+ * the last quota point (x-ratelimit-remaining 0 or Retry-After, its body citing another page: no access, SAML) is not:
+ * a refusal of the request, which no wait mends.
  */
-function outlasted(e, what, origin, since) {
-  if (!serverError(e) || !origin) return e;
-  return Object.assign(e, { offline: true, origin, code: `HTTP ${e.status}`, since: since ?? OUTAGE.now(), endpoint: what });
+export const githubLimit = (e) => e?.rateLimited === true && (e.status === 429 || e.status === 0 || e.limitDoc === true);
+
+/**
+ * An error that outlasted the client's retries (`since`: the first such answer in the call, ms on OUTAGE's clock), as
+ * the outage network.mjs reads (unreachable, outageMet, outageOf), so a stage ends on it (paused locally, the serve
+ * resuming it; an External Block elsewhere) rather than crashing into a Block that the same refusal keeps from being
+ * written (#20 on pendulum-demo-beach):
+ * - a 5xx: an outage of GitHub's `origin`: `offline`, its origin, `code` the status ("HTTP 500"), `since` and `endpoint`
+ *   (`what`: the method and path, no query);
+ * - GitHub's own rate limit (githubLimit): an outage of its quota (`quota`, quotaKey) as a spent limit is: `offline`,
+ *   `code` RATE_LIMIT_SPENT and `resetAt`, the reset markSpent set, else the wait GitHub asked for (`waitMs`), else the
+ *   minute it documents for one that names none.
+ * Any other error as it is.
+ */
+function outlasted(e, what, origin, since, quota = null) {
+  if (!origin) return e;
+  if (serverError(e)) return Object.assign(e, { offline: true, origin, code: `HTTP ${e.status}`, since: since ?? OUTAGE.now(), endpoint: what });
+  if (!githubLimit(e)) return e;
+  const now = OUTAGE.now();
+  const resetAt = Number.isFinite(e.resetAt) ? e.resetAt : now + (e.waitMs ?? 60_000);
+  return Object.assign(e, { offline: true, origin, code: RATE_LIMIT_SPENT, since: since ?? now, resetAt, key: quota, endpoint: what });
 }
 
 /**

@@ -1567,7 +1567,8 @@ async function main() {
       });
       return;
     }
-    // This machine's network or GitHub's spent rate limit, not the stage: paused locally (its review label stays, for
+    // This machine's network or GitHub's rate limit (spent, or past the client's retries: github.mjs outlasted), not the
+    // stage: paused locally (its review label stays, for
     // serve's resume), an External Block elsewhere (session.mjs outageExit): `outage`, which mentions no one since the
     // dispatcher relaunches the Objective's work, or `provider-quota`, which waits for the person it mentions.
     if (unreachable(e)) {
