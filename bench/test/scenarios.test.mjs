@@ -3,7 +3,7 @@
 import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { doctorRefusal, jobsSince, leftOpenCounts, openNumbers, pinLabel, pinRefs, releasePlan, releaseRefusal, repinWorkflow, rulesetBody, runsFrom, scenarioRepoAllowed, SCRATCH_SET, secondCallerRaced, storeFiles, unpushed, windowTest } from "../lib/scenarios.mjs";
+import { doctorRefusal, ENDED, jobsSince, leftOpenCounts, openNumbers, pinLabel, pinRefs, releasePlan, releaseRefusal, repinWorkflow, rulesetBody, runsFrom, scenarioRepoAllowed, SCRATCH_SET, secondCallerRaced, stopsWait, storeFiles, unpushed, whileRunsPoll, windowTest } from "../lib/scenarios.mjs";
 
 test("the ruleset body drops only merge_queue, keeps the rest as read, and never empties a field the read left out", () => {
   const queue = { type: "merge_queue", parameters: { merge_method: "SQUASH", min_entries_to_merge_wait_minutes: 5 } };
@@ -247,3 +247,42 @@ test("store-cache adds its dev dependency to the repository's own package.json a
   assert.deepEqual(storeFiles(out.pkg, out.lock), out, "a second run changes nothing");
   assert.deepEqual(Object.keys(JSON.parse(storeFiles(pkg, null).lock).packages), ["", "node_modules/is-number"], "no lockfile: one with only the dev dependency");
 });
+
+test("v0.10.100 #901: a wait on an Objective's progress ends when it is closed, Blocked or asks a Question, unless the scenario waits through that end", () => {
+  const issue = (state, ...labels) => ({ state, labels: ["pendulum:objective", ...labels] });
+  assert.equal(stopsWait(issue("OPEN", "pendulum:running")), null);
+  assert.equal(stopsWait(issue("OPEN", "pendulum:blocked")), "blocked");
+  assert.equal(stopsWait(issue("OPEN", "pendulum:question")), "question");
+  assert.equal(stopsWait(issue("CLOSED")), "closed");
+  // split-question's part 1: its answered Question stays labelled until the answer pass reads it; a Block still ends it.
+  assert.equal(stopsWait(issue("OPEN", "pendulum:question"), ["question"]), null);
+  assert.equal(stopsWait(issue("OPEN", "pendulum:blocked"), ["question"]), "blocked");
+  // behind-no-queue's "behind" wait: a merge (closed) is waited through; a Block is not.
+  assert.equal(stopsWait(issue("CLOSED"), ["closed"]), null);
+  assert.equal(stopsWait(issue("OPEN", "pendulum:blocked"), ["closed"]), "blocked");
+});
+
+test("a Block outranks a Question and a close: a merge that overtook a Block (closed, label still on, #760) reads blocked", () => {
+  assert.equal(stopsWait({ state: "CLOSED", labels: ["pendulum:blocked"] }), "blocked");
+  assert.equal(stopsWait({ state: "OPEN", labels: ["pendulum:question", "pendulum:blocked"] }), "blocked");
+  assert.equal(stopsWait({ state: "CLOSED", labels: ["pendulum:blocked"] }, ["closed"]), "blocked");
+});
+
+test("a wait on an Objective returns its PR when the PR merged and the issue closed between two polls", async () => {
+  const state = { end: null };
+  const reads = [null, { number: 902, merged: true }];
+  assert.deepEqual(await whileRunsPoll(state, async () => reads.shift(), async () => ({ state: "CLOSED", labels: [] })), { number: 902, merged: true });
+});
+
+test("after the end, a failed read of the probe is read again; only a read that comes back empty ends the wait", async () => {
+  const state = { end: null };
+  const closed = async () => ({ state: "CLOSED", labels: [] });
+  const reads = [async () => null, async () => Promise.reject(new Error("gh api: 502")), async () => null];
+  const probe = () => reads.shift()();
+  await assert.rejects(whileRunsPoll(state, probe, closed));
+  assert.equal(state.end, "closed");
+  assert.equal(await whileRunsPoll(state, probe, closed), ENDED);
+  // While it runs: nothing yet.
+  assert.equal(await whileRunsPoll({ end: null }, async () => null, async () => ({ state: "OPEN", labels: ["pendulum:running"] })), null);
+});
+
