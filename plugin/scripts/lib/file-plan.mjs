@@ -15,6 +15,8 @@ import { acceptanceEntries } from "./logic.mjs";
 /** The marker that ties an issue to its plan entry: `<!-- pendulum-plan:<plan>:<key> -->`. */
 export const planMarker = (plan, key) => `<!-- pendulum-plan:${plan}:${key} -->`;
 const MARKER = /<!-- pendulum-plan:([a-z0-9][a-z0-9-]{0,63}):([a-z0-9][a-z0-9-]{0,63}) -->/;
+/** The marker as planBody writes it: the body's last line, so a marker quoted anywhere above it names nothing. */
+const TRAILING_MARKER = /(?:^|\n)<!-- pendulum-plan:([a-z0-9][a-z0-9-]{0,63}):([a-z0-9][a-z0-9-]{0,63}) -->\s*$/;
 const KEY = /^[a-z0-9][a-z0-9-]{0,63}$/;
 /** GitHub's own limits on sub-issues: 100 per parent and 8 levels of nesting (GitHub Docs, Adding sub-issues). */
 export const SUB_ISSUES_MAX = 100;
@@ -141,7 +143,8 @@ function blockerCycle(byKey) {
 
 /**
  * The problems with a body file's text (`text`, decoded), as problemOf's `{kind, line, section, problem, fix}` without
- * key and file: a zone line or a plan marker anywhere outside a code fence (file-plan writes both itself); and for an Objective
+ * key and file: a zone line outside a code fence or a plan marker anywhere, a fence included (file-plan writes both
+ * itself, and a quoted marker of another entry is still one); and for an Objective
  * (`objective`), a non-empty Goal section and an Acceptance section with at least one entry by the worker's own parser
  * (logic.mjs acceptanceEntries): headings whose text is exactly Goal or Acceptance, any level, as that parser reads them.
  */
@@ -153,10 +156,10 @@ export function bodyTextProblems(text, { objective = true } = {}) {
   const headings = [];
   let fence = false;
   for (const [i, raw] of lines.entries()) {
+    if (MARKER.test(raw)) bad("plan-marker", "a plan marker; file-plan writes the entry's marker below the body itself, and one here, even in a code fence, would tie the issue to another entry", i + 1, null, `delete line ${i + 1}, or write the marker without its <!-- -->`);
     if (/^\s*(```|~~~)/.test(raw)) fence = !fence;
     if (fence) continue;
     if (/^<!-- pendulum:tz [^\n]*-->\s*$/.test(raw)) bad("zone-line", "a zone line; file-plan writes this machine's zone line above the body itself", i + 1, null, `delete line ${i + 1}`);
-    if (MARKER.test(raw)) bad("plan-marker", "a plan marker; file-plan writes the entry's marker below the body itself", i + 1, null, `delete line ${i + 1}`);
     const h = /^\s{0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/.exec(raw);
     if (h) headings.push({ at: i, level: h[1].length, name: h[2].toLowerCase() });
   }
@@ -223,11 +226,17 @@ export function planBodyFiles(plan, planFile) {
       bad("outside", `its real path ${real} is outside the plan's directory ${root}`, "move or copy the file into the plan's directory and name it from there");
       continue;
     }
-    if (!statSync(real).isFile()) {
-      bad("no-file", `${real} is no regular file`, "name a Markdown file");
+    let bytes;
+    try {
+      if (!statSync(real).isFile()) {
+        bad("no-file", `${real} is no regular file`, "name a Markdown file");
+        continue;
+      }
+      bytes = readFileSync(real);
+    } catch (e) {
+      bad("unreadable", `${real} cannot be read (${e?.code ?? "an error"})`, "make the file readable by this user (chmod u+r) and check again");
       continue;
     }
-    const bytes = readFileSync(real);
     const notUtf8 = badUtf8Line(bytes);
     if (notUtf8) {
       bad("not-utf8", "not UTF-8", `save the file as UTF-8 (line ${notUtf8} is the first that is not)`, { line: notUtf8 });
@@ -264,18 +273,31 @@ export function bodyLengthProblems(plan, bodies, zone = "") {
   return out;
 }
 
+/**
+ * Every problem with a plan before file-plan reads GitHub's issues: planProblems with the owner's `types`, then (unless
+ * `release`, which reads no body) each body file (planBodyFiles) and, for a plan with no problem of its own, each body's
+ * length under `zone` (bodyLengthProblems). Returns `{bodies, problems}`.
+ */
+export function filePlanProblems(plan, planFile, { types, zone = "", release = false } = {}) {
+  const own = planProblems(plan, { types });
+  if (release) return { bodies: new Map(), problems: own };
+  const { bodies, problems } = planBodyFiles(plan, planFile);
+  return { bodies, problems: [...own, ...problems, ...(own.length ? [] : bodyLengthProblems(plan, bodies, zone))] };
+}
+
 /** An entry's labels: its priority, with an Objective's role and Draft labels, then its own. */
 export const planLabels = (o) => [...(o.objective === false ? [] : ["pendulum:objective", DRAFT_LABEL]), ...(o.priority ? [o.priority] : []), ...(o.labels ?? [])];
 
 /**
  * The plan's issues already on GitHub, by key, from the repository's issues (every state): `{number, id, url, labels,
- * blockedBy (GitHub's total), subIssues (GitHub's total)}`. Only an issue whose body carries this plan's marker counts.
+ * blockedBy (GitHub's total), subIssues (GitHub's total)}`. Only an issue whose body ends with this plan's marker, as
+ * planBody writes it, counts: a marker quoted anywhere above names nothing.
  */
 export function filedOf(plan, issues) {
   const out = new Map();
   for (const i of issues || []) {
     if (i.pull_request) continue;
-    const m = MARKER.exec(String(i.body ?? ""));
+    const m = TRAILING_MARKER.exec(String(i.body ?? ""));
     if (!m || m[1] !== plan || out.has(m[2])) continue;
     out.set(m[2], { number: i.number, id: i.id, url: i.html_url ?? null, labels: (i.labels || []).map((l) => (typeof l === "string" ? l : l.name)), blockedBy: i.issue_dependencies_summary?.total_blocked_by ?? 0, subIssues: i.sub_issues_summary?.total ?? 0 });
   }

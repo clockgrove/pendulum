@@ -1,11 +1,11 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
-import { bodyLengthProblems, bodyTextProblems, filedPlanSteps, filePlanSteps, ISSUE_BODY_MAX, numbersText, planBody, planBodyFiles, planProblems, filePlanRecord, planSummary, problemLine, relationsOf, releasePlanSteps } from "../scripts/lib/file-plan.mjs";
+import { bodyLengthProblems, bodyTextProblems, filedOf, filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, ISSUE_BODY_MAX, numbersText, planBody, planBodyFiles, planProblems, planSummary, problemLine, relationsOf, releasePlanSteps } from "../scripts/lib/file-plan.mjs";
 
 /** Drive steps with plain answers: `answer(step)`, recording every step. */
 function run(steps, answer) {
@@ -177,4 +177,38 @@ test("file-plan's record names the next command, ready to run, at each step", ()
   assert.deepEqual(out.next.map((n) => n.command), ["pendulum status --repo o/r"]);
   assert.equal(planSummary(out), "plan beach: released 2 Objective(s) (#41-#42). Follow: pendulum status --repo o/r");
   assert.equal(numbersText([45, 41, 42, 43, 48]), "#41-#43, #45, #48");
+});
+
+test("file-plan: a plan marker quoted in a body never ties an issue to another entry", () => {
+  const dir = mkdtempSync(join(tmpdir(), "plan-"));
+  const fenced = "## Goal\n\nA.\n\n## Acceptance\n\n- it works\n\n```\n<!-- pendulum-plan:beach:other -->\n```\n";
+  writeFileSync(join(dir, "a.md"), fenced);
+  const plan = { plan: "beach", objectives: [{ key: "a", title: "A", priority: "P1", bodyFile: "a.md" }, { key: "other", title: "Other", priority: "P1", goal: "<!-- pendulum-plan:beach:a --> in the goal", acceptance: ["x"], blockedBy: ["a"] }] };
+  // Refused in a body file, a code fence included.
+  const { problems } = planBodyFiles(plan, join(dir, "plan.json"));
+  assert.deepEqual(problems.map((p) => [p.key, p.kind, p.line]), [["a", "plan-marker", 10]]);
+  // Only the marker planBody appends, the body's last line, keys an issue: inline text quoting one names nothing.
+  const issues = [
+    { number: 1, id: 11, body: planBody("beach", plan.objectives[0], "", fenced), labels: [] },
+    { number: 2, id: 12, body: planBody("beach", plan.objectives[1]), labels: [] },
+    { number: 3, id: 13, body: `A note.\n\n<!-- pendulum-plan:beach:a -->\n\nMore after it.`, labels: [] },
+    { number: 4, id: 14, body: "<!-- pendulum-plan:beach:other -->\r\n", labels: [] },
+  ];
+  assert.deepEqual([...filedOf("beach", issues.slice(0, 3))].map(([k, f]) => [k, f.number]), [["a", 1], ["other", 2]]);
+  assert.deepEqual([...filedOf("beach", issues.slice(3))].map(([k, f]) => [k, f.number]), [["other", 4]]);
+});
+
+test("file-plan: an unreadable body file is a problem with its fix, and --release reads no body file", () => {
+  const dir = mkdtempSync(join(tmpdir(), "plan-"));
+  writeFileSync(join(dir, "a.md"), "## Goal\n\nA.\n\n## Acceptance\n\n- it works\n");
+  chmodSync(join(dir, "a.md"), 0o000);
+  const plan = { plan: "beach", objectives: [{ key: "a", title: "A", priority: "P1", bodyFile: "a.md" }, { key: "b", title: "B", priority: "P1", bodyFile: "moved.md" }] };
+  const planFile = join(dir, "plan.json");
+  const unreadable = filePlanProblems(plan, planFile).problems.find((p) => p.key === "a");
+  if (process.getuid?.() !== 0) assert.deepEqual([unreadable.kind, unreadable.file, Boolean(unreadable.fix)], ["unreadable", "a.md", true]);
+  assert.deepEqual(filePlanProblems(plan, planFile).problems.find((p) => p.key === "b").kind, "no-file");
+  // A release reads only what is filed: body files moved or unreadable after the filing do not hold it back.
+  assert.deepEqual(filePlanProblems(plan, planFile, { release: true }), { bodies: new Map(), problems: [] });
+  // The plan's own problems still refuse it.
+  assert.deepEqual(filePlanProblems({ ...plan, objectives: [{ ...plan.objectives[0], priority: "P9" }] }, planFile, { release: true }).problems.map((p) => p.kind), ["priority"]);
 });

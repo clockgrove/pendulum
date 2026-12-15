@@ -49,7 +49,7 @@ import { CONTEXT_SCHEMA, contextReport, hasLocalRecords, readContext, renderCont
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
 import { ReadCache, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
-import { bodyLengthProblems, filedPlanSteps, filePlanRecord, filePlanSteps, planBodyFiles, planLabels, planProblems, planSummary, problemLine, problemOf, relationsOf, releasePlanSteps } from "./lib/file-plan.mjs";
+import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLabels, planSummary, problemLine, problemOf, relationsOf, releasePlanSteps } from "./lib/file-plan.mjs";
 import { PRIORITIES, issueTypesOf, metaOf, metaProblems } from "./lib/issue-meta.mjs";
 import { act } from "./lib/act.mjs";
 import { LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, mergedPartsOf, holds as holdsLease, leaseOf, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
@@ -6396,9 +6396,8 @@ async function filePlanCommand(planFile, flags) {
   };
   const types = await ownerIssueTypes(repo, opts);
   const zone = zoneMarker(timeZoneName(machineZone()) ?? "UTC");
-  const own = planProblems(plan, { types });
-  const { bodies, problems: bodyProblems } = planBodyFiles(plan, planFile);
-  const problems = [...own, ...bodyProblems, ...(own.length ? [] : bodyLengthProblems(plan, bodies, zone))];
+  // --release reads no body, so body files moved or edited after the filing do not hold it back.
+  const { bodies, problems } = filePlanProblems(plan, planFile, { types, zone, release: Boolean(flags.release) });
   if (problems.length) {
     const record = filePlanRecord(plan, planFile, { checked: Boolean(flags.check), bodies, problems }, commands);
     const relativeTo = problems.some((p) => p.file) ? ` (body files are relative to ${dirname(resolve(planFile))})` : "";
