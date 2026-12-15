@@ -10,33 +10,45 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/clockgrove/pendulum" alt="License: MIT"></a>
 </p>
 
-Pendulum turns a GitHub issue into a reviewed, merged pull request (PR), using the coding agent you choose: Claude Code, Codex or GitHub Copilot CLI. It runs on GitHub Actions or on your own machine, and keeps its state in GitHub. There is no server, and nothing goes to Clockgrove.
-
-**See a completed run:** [issue #52](https://github.com/clockgrove/pendulum-scratch/issues/52) is one Objective on GitHub Actions, from its plan to the finish card, and [PR #53](https://github.com/clockgrove/pendulum-scratch/pull/53) is the reviewed PR it produced.
+Pendulum turns a GitHub issue into a reviewed, merged pull request (PR). The coding agent you choose does the work: Claude Code, Codex or Copilot CLI. It runs on GitHub Actions or on your own machine, and keeps its state in GitHub. There is no server; nothing goes to Clockgrove.
 
 ## How it works
 
-- You write an issue with a Goal and Acceptance entries, labelled `pendulum:objective` and `pendulum:draft`. Only issues and labels from people who can push, or maintainers you name, count.
-- Removing `pendulum:draft` queues it.
-- The coding agent plans, builds with sub-agents and proves each Acceptance entry through your tests. Pendulum opens the PR. When the agent cannot finish, the issue gets a Blocked notice or a Question.
-- A separate reviewer run comments on the PR and judges each Acceptance entry. The worker answers every comment. The reviewer never approves.
-- Your required CI checks, and the merge queue where GitHub offers one, decide the merge. With `auto_merge` off, the PR waits for you.
-- A finish card on the issue books the run's time and dollars. A cost Pendulum has no record of shows as unknown, never as an estimate.
+1. **You write an Objective:** an issue with a Goal and Acceptance entries, labelled `pendulum:objective` and `pendulum:draft`. Only people who can push, or maintainers you name, can file or start one.
+2. **You remove `pendulum:draft`.** That queues it.
+3. **The agent plans, builds and tests.** It posts its plan on the issue, proves each Acceptance entry through your tests, and Pendulum opens the PR. When it cannot finish, the issue says why (Blocked) or asks you to decide (a Question).
+4. **A second agent reviews.** It comments on the PR, judges each Acceptance entry and never approves. The first agent answers every comment.
+5. **Your CI gates the merge.** Once review comments are settled and your required checks pass, Pendulum merges the PR, by merge queue where GitHub offers one. With `auto_merge` off, the PR waits for you.
+6. **A finish card** on the issue gives the run's time and cost. A cost with no record shows as unknown, never as an estimate.
+
+## One run on GitHub Actions
+
+**The issue,** one of eleven behind the [WebGPU beach demo](https://github.com/clockgrove/pendulum-demo-beach):
+
+<img src="assets/screenshots/objective-issue.png" width="720" alt="A GitHub issue with Goal and Acceptance headings; its timeline shows pendulum:draft removed, then Pendulum adding pendulum:running.">
+
+**The PR,** reviewed and merged:
+
+<img src="assets/screenshots/objective-pr-review.png" width="720" alt="The PR's timeline: the reviewer's comment judges each Acceptance entry, then the merge queue merges the PR.">
+
+**The finish card** on the issue ([each part explained](docs/USAGE.md#the-finish-card)):
+
+<img src="assets/screenshots/objective-finish-card.png" width="720" alt="Pendulum's finish card: the outcome, total time and cost, a timeline chart, and each stage's time and cost.">
 
 ## Results and cost
 
-The [live scorecard](https://clockgrove.github.io/pendulum/) shows the walk-away rate, merge share and cost per merged Objective across adopters' repositories, regenerated hourly from their GitHub records.
+The [live scorecard](https://clockgrove.github.io/pendulum/) shows the walk-away rate (Objectives that merged with no human input once started), the merged share and the cost per merged Objective. It is regenerated hourly from adopters' GitHub records.
 
-Cost is the model's tokens plus GitHub:
+You pay for model tokens and GitHub:
 
-- **Tokens** bill to your own credential: an API key, a Claude or ChatGPT plan, or a Copilot seat. Pendulum's caps cover only spend it can count ([Inputs that tune cost](docs/INSTALL.md#inputs-that-tune-cost)).
-- **Branch rules** on a private repository need GitHub Pro, Team or Enterprise Cloud. Pendulum requires them.
-- **The merge queue** exists only on organization-owned repositories: public ones, and private ones on Enterprise Cloud. Elsewhere Pendulum uses strict required checks.
-- **Actions minutes:** on a private repository, every Pendulum job on Actions uses them, including a scheduled check every ten minutes.
+- **Tokens** bill to your own credential: an API key, a Claude plan (your own repository only), a Copilot seat, or in local mode a ChatGPT plan. Pendulum's [caps](docs/INSTALL.md#inputs-that-tune-cost) cover only spend it can count.
+- **Branch rules,** which Pendulum requires, need GitHub Pro, Team or Enterprise Cloud on a private repository.
+- **The merge queue** exists only on an organization's repositories: public, or private on Enterprise Cloud. Elsewhere Pendulum uses strict required checks.
+- **Actions usage:** on a private repository, Pendulum's jobs on GitHub-hosted runners, its ten-minute scheduled check included, count against your plan's included usage.
 
 ## Quick start
 
-You need admin rights on the repository, CI with a required check on the default branch, and a credential for Claude Code, Codex or Copilot CLI. Where you run setup, you need the `gh` CLI logged in and Node 22.19 or newer ([Requirements](docs/INSTALL.md#requirements)).
+You need admin rights on the repository, a CI workflow that runs on pull requests, and a credential for Claude Code, Codex or Copilot CLI. Setup also needs the `gh` CLI, logged in, and Node 22.19 or newer ([Requirements](docs/INSTALL.md#requirements)).
 
 1. Install the plugin in your coding agent.
 
@@ -61,22 +73,22 @@ You need admin rights on the repository, CI with a required check on the default
    copilot plugin install pendulum@clockgrove
    ```
 
-2. In a clone of your repository, ask: "Set up Pendulum for this repository." (`/pendulum:pendulum-setup`). It asks before each change: a GitHub App, secrets, labels, a ruleset, and a PR that adds `.github/workflows/pendulum.yml`. Its recommended first-run preset sets a $5 limit per job (Claude Code and Copilot stop at it; Codex is checked after each run, [Inputs that tune cost](docs/INSTALL.md#inputs-that-tune-cost)), runs one Objective at a time and leaves merging to you.
-3. Merge the setup PR. Then ask "Is Pendulum set up correctly here?": doctor ends with `ready`, or names the fix for each FAIL.
-4. Ask "File a Pendulum Objective: …" with what you want ([an example Objective](docs/USAGE.md#write-an-objective)). Read the issue it writes, then let it remove `pendulum:draft`.
-5. Watch the progress comment on the issue. A Blocked notice or a Question on the issue says what you need to do ([Blocked and Question](docs/USAGE.md#blocked-and-question)). The first run succeeds when a reviewed PR waits for your merge decision.
+2. In a clone of your repository, ask the agent: "Set up Pendulum for this repository." (`/pendulum:pendulum-setup`). It asks before each change: a PR adding `.github/workflows/pendulum.yml`, a GitHub App, labels, and branch rules requiring your CI checks. You save the model credential (`gh secret set`). Its first-run preset caps each job at $5, runs one Objective at a time and leaves merging to you.
+3. Merge the setup PR. Then ask "Is Pendulum set up correctly here?" The check ends with `ready`, or names the fix for each FAIL.
+4. Ask "File a Pendulum Objective: …" with what you want ([example](docs/USAGE.md#write-an-objective)). Read the issue it writes, then let it remove `pendulum:draft`.
+5. Watch the progress comment on the issue. A [Blocked notice or a Question](docs/USAGE.md#blocked-and-question) says what you need to do. The run has succeeded when a reviewed PR waits for your merge.
 
-The plugin follows `main`; the workflow pins an exact release tag ([Upgrade](docs/INSTALL.md#upgrade)).
+The plugin installs from `main`; the workflow pins an exact release tag ([Upgrade](docs/INSTALL.md#upgrade)).
 
 ## Where to go next
 
-- [docs/INSTALL.md](docs/INSTALL.md): setup without the plugin, credentials, cost caps, upgrade and uninstall.
-- [docs/USAGE.md](docs/USAGE.md): writing Objectives, following a run, Blocked and Question, every command.
-- [docs/LOCAL.md](docs/LOCAL.md): running Objectives on your own machine.
-- [docs/REPORT.md](docs/REPORT.md): what Pendulum cost and where the tokens went.
-- [docs/PRIVACY.md](docs/PRIVACY.md): what data goes where.
-- [docs/COMPARISON.md](docs/COMPARISON.md): Pendulum beside other coding-agent tools, with sources.
-- [SECURITY.md](SECURITY.md): reporting a vulnerability, and supported versions.
+- [docs/INSTALL.md](docs/INSTALL.md): manual setup, credentials, cost caps, upgrade, uninstall.
+- [docs/USAGE.md](docs/USAGE.md): writing and following Objectives, every command.
+- [docs/LOCAL.md](docs/LOCAL.md): running on your own machine.
+- [docs/REPORT.md](docs/REPORT.md): where the cost and tokens went.
+- [docs/PRIVACY.md](docs/PRIVACY.md): what goes where.
+- [docs/COMPARISON.md](docs/COMPARISON.md): Pendulum beside other tools.
+- [SECURITY.md](SECURITY.md): reporting a vulnerability.
 - [Report a bug](https://github.com/clockgrove/pendulum/issues/new?template=bug.yml) or [ask a question](https://github.com/clockgrove/pendulum/issues/new?template=question.yml) ([CONTRIBUTING.md](CONTRIBUTING.md)).
 
 ## License
