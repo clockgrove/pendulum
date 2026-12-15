@@ -162,7 +162,7 @@
   "plugin/test/rate-limit.test.mjs": 6,
   "plugin/test/reconcile.test.mjs": 2,
   "plugin/test/records.test.mjs": 1,
-  "plugin/test/reds.test.mjs": 8,
+  "plugin/test/reds.test.mjs": 7,
   "plugin/test/refusal.test.mjs": 4,
   "plugin/test/relaunch.test.mjs": 6,
   "plugin/test/report-compare.test.mjs": 12,

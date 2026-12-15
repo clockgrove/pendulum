@@ -2438,8 +2438,8 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   const failureText = (red) => redLines(red, { files: !!io });
   /**
    * A red as the progress check reads it (fix-progress.mjs): the head validated; its failing jobs (every failed check
-   * run, each with its signature when reds.mjs read its log, a roll-up with no failure line of its own left out: it only
-   * repeats the jobs it gathers) or failing commands (each signed from its output); what passed on it (the check runs
+   * run, each with its signature when reds.mjs read its log, a roll-up of other failing jobs (reds.mjs rollUp) left out:
+   * it only repeats the jobs it gathers) or failing commands (each signed from its output); what passed on it (the check runs
    * that concluded success, or the commands that ran and passed: one in a later group that never ran is no pass); and
    * the failure lines a decision call shows (`lead`, else each one's own line).
    */
@@ -5033,8 +5033,8 @@ export const writeQueueRed = (repo, issue, prNumber, rec, opts) => upsertComment
 
 /**
  * A queue red's failing jobs as its record keeps them for the progress check: [name, signature id, digest of its folded
- * failure lines with their counts] (fix-progress.mjs signed; null for a job with no failure line), a roll-up with none of its own left
- * out (reds.mjs `aggregate`: it only repeats the jobs it gathers).
+ * failure lines with their counts] (fix-progress.mjs signed; null for a job with no failure line), a roll-up of other
+ * failing jobs left out (reds.mjs `aggregate`, rollUp: it only repeats the jobs it gathers).
  */
 export const queueJobs = (jobs) =>
   (jobs || [])

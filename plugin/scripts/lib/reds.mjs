@@ -11,7 +11,7 @@ import { withFailureLines } from "./failure-lines.mjs";
 import { checkRuns, getRepo, jobLog, listComments, logWindow, rest } from "./github.mjs";
 import { log as logLine } from "./inputs.mjs";
 import { filesDiff, trustedAuthor } from "./logic.mjs";
-import { FAILURE_WINDOW, MAX_JOBS, cachedAnnotations, cachedJob, checkCancel, failedStep, failureSignature, failureSpots, failureWindow, isAggregate, logRead, otherFailure, rerunJob, workflowJobs } from "./triage.mjs";
+import { FAILURE_WINDOW, MAX_JOBS, cachedAnnotations, cachedJob, checkCancel, failedStep, failureSignature, failureSpots, failureWindow, isAggregate, logRead, needsOf, otherFailure, rerunJob, workflowJobs } from "./triage.mjs";
 
 /** The largest log or diff handed to the harness as one file; past it the head is cut and the tail kept. */
 export const RED_FILE_CAP = 8 * 1024 * 1024;
@@ -164,6 +164,14 @@ export async function baseMatch(job, runs, same = sameByStructure, need = BASE_M
 }
 
 /**
+ * Whether failing run `r` only gathers the others (redDetail's `aggregate`, the rule triage.mjs jobsToTriage leaves an
+ * aggregate out by): a structural aggregate (isAggregate) whose job its workflow file `text` (the run's, at its head)
+ * says `needs` another failing job of its own check suite (needsOf). Its log is never read for it; a job whose needs are
+ * not known (no file, not found in it) is no aggregate, so it is asked like any other.
+ */
+export const rollUp = (r, failedRuns, required, text) => isAggregate(r, failedRuns, required) && needsOf(text, r, failedRuns)?.length > 0;
+
+/**
  * The jobs a fix pass is told about and the base-failure decision covers, at most MAX_JOBS: every failing job, aggregates
  * included, the required ones first so none is ever left out for an optional one. `truncated` when more failed.
  */
@@ -283,6 +291,12 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
     if (after.conclusion === "skipped") return no(r, `its run on ${branch}@${short(head)} was skipped`);
     return keepProbe(probe.probed, { name: r.name, head }, { run: after, sha: head, how: "probe" });
   };
+  // A check suite's workflow file at its run's head (workflowAt), read once; "" when it cannot be read.
+  const suiteText = new Map();
+  const suiteWorkflow = (suite) => {
+    if (!suiteText.has(suite)) suiteText.set(suite, workflowAt(repo, suite, opts, actions).catch(() => ""));
+    return suiteText.get(suite);
+  };
   const jobs = [];
   // Each job's base reads and its own side, for the probe after the steady rule (#727).
   const kept = new Map();
@@ -294,8 +308,9 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
     // The base's newest runs of the job; each red one's log is read once, and only its failure window kept.
     const runs = await baseRunsOf(r.name);
     for (const x of runs) await readSide(x, r.name);
-    // A required check that only gathers the others (isAggregate) and printed no failure line of its own: never asked.
-    const aggregate = isAggregate(r, failedRuns, required) && !sig.lines.length;
+    // A required check that only gathers the others (rollUp): never asked, whatever its log prints. Only a structural
+    // aggregate's workflow file is read for it.
+    const aggregate = isAggregate(r, failedRuns, required) && rollUp(r, failedRuns, required, await suiteWorkflow(r.suite));
     const side = { id: r.id, name: r.name, head: sha, sig, step: () => stepOf(r.id), spots: () => spotsOf(r.id), window: failureWindow(log, job), label: `job ${r.id}, on the head ${short(sha)}` };
     // Handed back only on a steady match of the same failure (`same`: structure, else the decision model).
     const match = aggregate ? { base: false, said: "", undecided: null } : await baseMatch(side, runs, same ?? sameByStructure);
@@ -325,7 +340,7 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
   // A red required check whose run has other failing jobs: its workflow file at the run's head says which of them it
   // needs and which may fail without failing the run (triage.mjs workflowJobs), so the Block's lead (leadJobs) quotes a
   // roll-up from the right job and calls no job a required check counts "not required".
-  for (const suite of rollupSuites(jobs)) placeJobs(jobs.filter((j) => j.suite === suite), await workflowAt(repo, suite, opts, actions).catch(() => ""));
+  for (const suite of rollupSuites(jobs)) placeJobs(jobs.filter((j) => j.suite === suite), await suiteWorkflow(suite));
   // Not for a commit that is no head of the PR (the merge queue's: `sinceGreen` false): no diff from the PR's green head.
   if (!sinceGreen) return { jobs, truncated, branch, green: null, diff: null, diffError: "" };
   const comments = await listComments(repo, prNumber, opts).catch(() => []);
@@ -496,8 +511,8 @@ export function placeJobs(inSuite, text) {
 
 /**
  * The failing jobs a Block quotes (session.mjs failureLead), in order, each named for what it is. Every red required
- * check comes first, as `<name> (required check)` with its own failure lines; a required roll-up with none of its own
- * (`aggregate`) is quoted from a failing job it gathers, `<name> (required check), from <job>`: one whose job may not
+ * check comes first, as `<name> (required check)` with its own failure lines; a required roll-up (`aggregate`, rollUp)
+ * with none of its own is quoted from a failing job it gathers, `<name> (required check), from <job>`: one whose job may not
  * fail without failing the run first (`coe` false, then unknown, then true). A required check with no failure line
  * anywhere says so. The other failing jobs with failure lines follow, a job no required check counts marked `not
  * required`. What a required check counts, whether it printed its own failure or not: the failing jobs of its own run
@@ -573,8 +588,8 @@ async function diffSince({ repo, green, sha, opts, diffOf }) {
 
 /**
  * Every failing job is a base failure, and none was left out: the red is handed back as the base's, with no fix pass.
- * An aggregate required check with no output of its own (`aggregate`) can never match the base; it is passed over when
- * at least one other job is a steady base match, since it is red only because they are.
+ * A required check that only gathers the others (`aggregate`, rollUp) is never asked whether it matches the base; it
+ * is passed over when at least one other job is a steady base match, since it is red only because they are.
  */
 export const allOnBase = (detail) => !!detail?.jobs?.length && !detail.truncated && detail.jobs.every((j) => j.base || j.aggregate) && detail.jobs.some((j) => j.base && !j.aggregate);
 
