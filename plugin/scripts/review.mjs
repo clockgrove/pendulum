@@ -23,7 +23,7 @@ import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, h
 import { ReadCache, keepStageReads, mirrorComments, addLabels, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, removeLabel, repoOf, resolvePendulumThreads, rest, transientError } from "./lib/github.mjs";
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { cutOffStands, refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
-import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, acceptanceEntries, capReached, conflictFiles, copilotCount, costByPhase, cutOffStop, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, diffPaths, findingPath, marker, parseFindings, parseReview, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor, validationOutweighs } from "./lib/logic.mjs";
+import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, acceptanceEntries, capReached, conflictFiles, copilotCount, costByPhase, cutOffStop, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, diffPaths, findingPath, marker, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor, validationOutweighs } from "./lib/logic.mjs";
 import { SRT_GONE, agentUser, inLane } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, stageReadsFile, refusalExit, srtConfined } from "./lib/local.mjs";
@@ -211,9 +211,9 @@ export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, har
   const brief = (t) => (t.length > 160 ? `${t.slice(0, 159)}…` : t);
   return [
     `You are the Pendulum reviewer for the pull request on issue #${issue}: ${issueTitle}.${harness === "codex" ? ` Act as the reviewer agent defined in ${agentFile} and` : ""} Follow the $pendulum-review-pr skill (in .claude/skills/pendulum-review-pr and .agents/skills/pendulum-review-pr) exactly. Read the repository as you need to.`,
-    "Do NOT post anything to GitHub yourself: the job posts your findings. Your final message must be only a JSON object of this shape, with no prose around it:",
-    '```json\n{"acceptance": [{"entry": "2", "met": true, "path": "src/file.ts", "line": 40, "evidence": "..."}], "comments": [{"path": "src/file.ts", "line": 42, "entry": "2", "body": "acceptance 2: ..."}]}\n```',
-    "`acceptance` has one judgment for every acceptance entry: `met` is true only when the diff and the repository show the entry holds, `path` and `line` point at the code that shows it, and `evidence` says how in a sentence. Where an entry says behaviour stays as it was, read what the diff removes or changes in that behaviour before you judge it. Every entry judged not met also gets a comment carrying its `entry`, with one exception: where a maintainer's decision recorded below assigns the entry to someone or something outside this PR (the owner after the merge, another issue), judge it `\"met\": false, \"decision\": \"<key>\"` with that decision's key exactly as its heading shows it and write no comment for it, as the pendulum-review-pr reference says under \"Entries a decision assigns elsewhere\". A comment on a recorded decision the code does not carry out adds `\"decision\": \"<key>\"`, that decision's key exactly as its heading shows it. `comments` may be empty. `line` is a line number on the new side of the diff.",
+    "Do NOT post anything to GitHub yourself: the job posts your findings. Your answer is one JSON object of this shape, which the run's answer schema checks (where your harness has no such check, your final message is that object alone, with no prose around it):",
+    '```json\n{"acceptance": [{"entry": "2", "met": true, "path": "src/file.ts", "line": 40, "evidence": "...", "deferred": false, "decision": null}], "comments": [{"path": "src/file.ts", "line": 42, "entry": "2", "body": "acceptance 2: ...", "decision": null}]}\n```',
+    "Every field is given. `entry` is an acceptance entry's id exactly as listed below; on a comment about a repository rule rather than an entry it is null. `deferred` is false and `decision` null unless what follows calls for them. `acceptance` has one judgment for every acceptance entry: `met` is true only when the diff and the repository show the entry holds, `path` and `line` point at the code that shows it, and `evidence` says how in a sentence. Where an entry says behaviour stays as it was, read what the diff removes or changes in that behaviour before you judge it. Every entry judged not met also gets a comment carrying its `entry`, with one exception: where a maintainer's decision recorded below assigns the entry to someone or something outside this PR (the owner after the merge, another issue), judge it `\"met\": false, \"decision\": \"<key>\"` with that decision's key exactly as its heading shows it and write no comment for it, as the pendulum-review-pr reference says under \"Entries a decision assigns elsewhere\". A comment on a recorded decision the code does not carry out adds `\"decision\": \"<key>\"`, that decision's key exactly as its heading shows it. `comments` may be empty. `line` is a line number on the new side of the diff.",
     entries.length
       ? `The issue's acceptance entries, by the ids to use (the full text is in the issue below):\n${entries.map((e) => `- ${e.id}: ${brief(e.text)}`).join("\n")}`
       : "Name each acceptance entry the issue states by its own label, or by its position when it has none.",
@@ -257,9 +257,9 @@ export function foundationPrompt({ issue, issueTitle, issueBody, prBody, diff, h
   const agentFile = `${AGENT_DIRS[harness]}/${FOUNDATION_AGENT}${harness === "codex" ? ".toml" : harness === "copilot" ? ".agent.md" : ".md"}`;
   return [
     `You are the Pendulum reviewer's foundation pass for the pull request on issue #${issue}: ${issueTitle}. The Objective is labelled \`pendulum:foundation\`: later work builds on what it adds.${harness === "codex" ? ` Act as the reviewer agent defined in ${agentFile} and` : ""} Follow the $pendulum-review-pr skill (in .claude/skills/pendulum-review-pr and .agents/skills/pendulum-review-pr), its reference.md section "Foundation review", exactly. Another pass reviews the rest of the PR and judges the acceptance entries; this pass does neither.`,
-    "Read the repository as you need to: the callers are in the checkout, on the PR's head. Do NOT post anything to GitHub yourself: the job posts your findings with the other pass's. Your final message must be only a JSON object of this shape, with no prose around it:",
+    "Read the repository as you need to: the callers are in the checkout, on the PR's head. Do NOT post anything to GitHub yourself: the job posts your findings with the other pass's. Your answer is one JSON object of this shape, which the run's answer schema checks (where your harness has no such check, your final message is that object alone, with no prose around it):",
     '```json\n{"comments": [{"path": "src/errors.ts", "line": 12, "entry": "foundation", "body": "foundation review: ..."}]}\n```',
-    "`comments` may be empty. `line` is a line number on the new side of the diff, on the contract or fixture the finding concerns; a caller outside the diff is named in the body as `path:line`. `entry` is the acceptance entry the finding falls under, else `foundation`.",
+    "`comments` may be empty. `line` is a line number on the new side of the diff, on the contract or fixture the finding concerns; a caller outside the diff is named in the body as `path:line`. `entry` is the id of the acceptance entry the finding falls under, exactly as the issue's list gives it, else `foundation`.",
     ...(since ? [sinceBrief(since, { judge: false, scoped })] : []),
     ...(policy === SAFETY_ONLY ? [SAFETY_BRIEF] : []),
     "",
@@ -315,8 +315,8 @@ export const FOUNDATION_AGENT = "foundation-reviewer";
  * such flag, so foundationPrompt names its definition file), marked a reviewer call (no worker secrets). `signal`: the
  * pre-review pass beside it ending the stage (reviewOverlap) ends the call.
  */
-export function foundationCall({ harness, model, effort, label, timeoutMs, prompt, maxUsd, cwd, env, eventsFile, onLine, signal = null }) {
-  return { harness, model, effort, prompt, maxUsd, agent: harness === "codex" ? undefined : FOUNDATION_AGENT, reviewer: true, cwd, env, timeoutMs, eventsFile, label, onLine, ...(signal ? { signal } : {}) };
+export function foundationCall({ harness, model, effort, label, timeoutMs, prompt, maxUsd, cwd, env, eventsFile, onLine, signal = null, schema = null }) {
+  return { harness, model, effort, prompt, maxUsd, agent: harness === "codex" ? undefined : FOUNDATION_AGENT, reviewer: true, cwd, env, timeoutMs, eventsFile, label, onLine, ...(signal ? { signal } : {}), ...(schema ? { schema } : {}) };
 }
 
 /**
@@ -382,7 +382,7 @@ export function besidePass(start, { onFail = () => {} } = {}) {
  * it with `stop: "cap"`, `timeout()` null (reviewCallTimeout) with `stop: "time"` before the first call (before the
  * rerun, `missed`: the first call's end is the reason). `run` makes one call ({model, effort,
  * label, timeoutMs}) and books it, so `over()` counts it. Returns {review, recs, stop}: `review` the parsed answer
- * (parseReview) when a call produced one, else null with `stop` saying why (`missed` when every call ran and none did).
+ * (logic.mjs reviewOfValue of the call's `structured` answer, held to reviewSchema) when a call produced one, else null with `stop` saying why (`missed` when every call ran and none did).
  */
 export async function foundationReview({ run, model, effort, fallback = null, over, timeout }) {
   const recs = [];
@@ -396,7 +396,7 @@ export async function foundationReview({ run, model, effort, fallback = null, ov
     // No share for the call (review.mjs claim): none ran, and the pass stops at the cap.
     if (rec.noShare) return { review: null, recs, stop: "cap" };
     recs.push(rec);
-    const review = parseReview(rec.finalText || "");
+    const review = reviewOfValue(rec.structured);
     if (!reviewMissed({ ok: rec.ok, review, judges: false })) return { review, recs, stop: null };
     // A refusal, or a call runHarness gave up on as cut off (usage.mjs cutOffStands), is not run again.
     if (rec.refusal || cutOffStands(rec)) break;
@@ -2386,6 +2386,7 @@ async function main() {
                       label,
                       timeoutMs,
                       prompt: foundationPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, scoped, harness: inputs.reviewerHarness, policy: inputs.reviewPolicy, generated }),
+                      schema: reviewSchema({ entries: acceptanceEntries(issueData.body), foundation: true }),
                       maxUsd: lanes.foundation.cap,
                       cwd: checkout,
                       env: reviewerEnv,
@@ -2436,6 +2437,7 @@ async function main() {
     effort: inputs.reviewerEffort,
     prompt: reviewerPrompt({ lfsLeftOut: lfsAsked ? outbox.lfsLeftOut : null, issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, scoped, harness: inputs.reviewerHarness, decisions, part, handover: handoverPatch, policy: inputs.reviewPolicy, generated }),
     maxUsd: firstCap,
+    schema: reviewSchema({ entries: acceptanceEntries(issueData.body), decisions }),
     agent: inputs.reviewerHarness === "codex" ? undefined : "reviewer",
     reviewer: true,
     cwd: checkout,
@@ -2473,7 +2475,8 @@ async function main() {
   // draws on it; runHarness waits it out in place, or ends the stage on it (session.mjs usageLimitExit), or returns it as
   // a refusal when no reset is reported.
   const entries = acceptanceEntries(issueData.body);
-  const reviewOf = (rec) => parseReview(rec.finalText || "");
+  // The answer its schema held it to (reviewSchema), each judgment of an entry the issue has.
+  const reviewOf = (rec) => reviewOfValue(rec.structured, entries.map((e) => e.id));
   let retryRec = null;
   // Less than a call's minimum time left (handoff.mjs reviewCallTimeout): no rerun, so the first pass's answer goes up
   // when it produced one, else the stage Blocks with how it ended (the time cap, typically).
@@ -2502,6 +2505,7 @@ async function main() {
         effort: again.effort,
         prompt: reviewerPrompt({ lfsLeftOut: lfsAsked ? outbox.lfsLeftOut : null, issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, scoped, harness: inputs.reviewerHarness, decisions, part, handover: handoverPatch, policy: inputs.reviewPolicy, generated }),
         maxUsd: retryCap,
+        schema: reviewSchema({ entries, decisions }),
         agent: inputs.reviewerHarness === "codex" ? undefined : "reviewer",
         reviewer: true,
         cwd: checkout,

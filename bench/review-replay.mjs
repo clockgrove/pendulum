@@ -66,7 +66,7 @@ const { runHarness, scrubbedEnv } = await import(pathToFileURL(join(scripts, "ha
 // Scoring (what Pendulum would post from an answer) comes from this checkout, never --plugin: both sides of an A/B are
 // scored by the same code, and an older plugin without these exports still runs as a baseline.
 const own = join(here, "..", "plugin", "scripts", "lib");
-const { acceptanceEntries, parseReview } = await import(pathToFileURL(join(own, "logic.mjs")).href);
+const { acceptanceEntries, reviewOfValue, reviewSchema } = await import(pathToFileURL(join(own, "logic.mjs")).href);
 const { reviewPost } = await import(pathToFileURL(join(own, "handoff.mjs")).href);
 const { reviewerPrompt } = await import(pathToFileURL(join(plugin, "scripts", "review.mjs")).href);
 const { MODEL_DEFAULTS } = await import(pathToFileURL(join(scripts, "inputs.mjs")).href);
@@ -130,10 +130,11 @@ async function reviewOne(r) {
   const prompt = reviewerPrompt({ issue: r.objective, issueTitle: `${r.item} (Objective #${r.objective})`, issueBody: issueBody(r), prBody: prBody(r), diff, harness: "claude" });
   const env = scrubbedEnv(process.env, { CI: "true" });
   const started = Date.now();
-  const rec = await runHarness({ harness: "claude", model, effort, prompt, maxUsd: 5, agent: "reviewer", cwd: wt, env, timeoutMs, eventsFile: join(out, "events", `${r.id}.jsonl`), label: r.id });
+  const entries = acceptanceEntries(issueBody(r));
+  const rec = await runHarness({ harness: "claude", model, effort, prompt, maxUsd: 5, agent: "reviewer", cwd: wt, env, timeoutMs, eventsFile: join(out, "events", `${r.id}.jsonl`), label: r.id, schema: reviewSchema({ entries }) });
   // What Pendulum would post: the reviewer's comments plus one per entry it judged not met without one; never the placeholder.
-  const review = rec.ok ? parseReview(rec.finalText || "") : { comments: [], acceptance: null, parsed: false };
-  const post = rec.ok && review.parsed ? reviewPost({ issue: r.objective, review, diff, entries: acceptanceEntries(issueBody(r)) }) : null;
+  const review = rec.ok ? reviewOfValue(rec.structured, entries.map((e) => e.id)) : { comments: [], acceptance: null, parsed: false };
+  const post = rec.ok && review.parsed ? reviewPost({ issue: r.objective, review, diff, entries }) : null;
   const comments = post && !post.placeholder ? post.comments : [];
   const result = { id: r.id, model, effort, ok: rec.ok, error: rec.error ?? null, usd: rec.usd, tokens: rec.tokens, turns: rec.turns, durationMs: Date.now() - started, comments, acceptance: review.acceptance, diffBytes: diff.length };
   writeFileSync(resultFile, `${JSON.stringify(result, null, 2)}\n`);

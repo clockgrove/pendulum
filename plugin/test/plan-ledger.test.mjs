@@ -118,7 +118,7 @@ test("one home across logins: every write patches the plan comment the ledger is
 test("an item's entries compare by key, as a set: another spelling or order is no change to a booked item, nor a revision of an open one", () => {
   const plan = { items: [item("i1", ["1"]), item("i2", ["2", "B"]), item("i3", ["B"])] };
   const was = book(exitOf({ planText: text(plan) }).ledger, 40, ["i1"]);
-  const again = planExit({ ledger: was, planText: text({ items: [item("i1", ["Acceptance 1."]), item("i2", ["b", "2"]), item("i3", ["**B**"])] }), entries: ENTRIES, claim: ["i2"], exit: "delivered", parts: 1 });
+  const again = planExit({ ledger: was, planText: text({ items: [item("i1", ["1."]), item("i2", ["b", "2"]), item("i3", ["**B**"])] }), entries: ENTRIES, claim: ["i2"], exit: "delivered", parts: 1 });
   assert.deepEqual([again.fault, again.write], ["", false]);
 });
 

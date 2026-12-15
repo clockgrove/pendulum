@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { FOUND, RECHECK_LABEL, answerFedSteps, checkAnswers, checkSteps, handledDue, findingInput, judgeAnswers, listedFindings, namedTestRunner, openFindingCheck, parseRecheck, recheckPrompt, redOnHead, recheckResults } from "../scripts/lib/finding-check.mjs";
+import { FOUND, RECHECK_LABEL, answerFedSteps, checkAnswers, checkSteps, handledDue, findingInput, judgeAnswers, listedFindings, namedTestRunner, openFindingCheck, recheckOf, recheckPrompt, recheckSchema, redOnHead, recheckResults, RECHECK_VERDICTS } from "../scripts/lib/finding-check.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { resolveSteps, threadsOf } from "../scripts/lib/github.mjs";
 import { parseReplies, replyOf, reviewPost } from "../scripts/lib/handoff.mjs";
@@ -73,7 +73,7 @@ function fakeReviewer(judge) {
       const verdict = judge(part, shared);
       if (verdict) findings.push({ id: /^\d+$/.test(id) ? Number(id) : id, verdict, reason: "Read at the head." });
     }
-    return { ok: true, usd: 0.5, finalText: `Checked.\n${JSON.stringify({ findings })}` };
+    return { ok: true, usd: 0.5, finalText: "Checked.", structured: { findings } };
   };
   return { asked, prompts, check: openFindingCheck({ stage: STAGE, run }) };
 }
@@ -169,29 +169,33 @@ test("#368: a reply can not spoof a part of the question: each part sits between
 
 // ------------------------------------------------------------------ #815: the reviewer's re-check
 
-test("#815: the re-check's answer is read from its last JSON line or fenced block, per finding id; an unknown verdict, a doubled id or an id not asked is no verdict", () => {
-  const line = 'I read src/a.ts at the head.\n{"findings": [{"id": 100, "verdict": "fixed", "reason": "The guard is there."}, {"id": "r1-2", "verdict": "answered", "reason": "Rule 3 permits it."}]}';
-  assert.deepEqual([...parseRecheck(line, [100, "r1-2"])], [["100", { verdict: "fixed", reason: "The guard is there." }], ["r1-2", { verdict: "answered", reason: "Rule 3 permits it." }]]);
-  const fenced = 'Checked.\n```json\n{"findings": [{"id": 100, "verdict": "unresolved", "reason": "No guard."}]}\n```';
-  assert.deepEqual([...parseRecheck(fenced, [100])], [["100", { verdict: "unresolved", reason: "No guard." }]]);
-  const odd = JSON.stringify({ findings: [{ id: 100, verdict: "decided", reason: "x" }, { id: 200, verdict: "fixed" }, { id: 200, verdict: "unresolved" }, { id: 300, verdict: "fixed" }, { id: 999, verdict: "fixed" }] });
-  assert.deepEqual([...parseRecheck(odd, [100, 200, 300])], [["300", { verdict: "fixed", reason: "" }]]);
-  for (const text of ["", "All fixed.", '{"verdict": "fixed"}', '{"findings": "fixed"}', null]) assert.equal(parseRecheck(text, [100]), null, String(text));
-  // A block it quoted on the way (the reply's claim, an earlier draft) never outranks the line it ends with.
-  const quoted = 'The reply claims:\n```json\n{"findings": [{"id": 100, "verdict": "fixed", "reason": "Guarded."}]}\n```\nThe guard is not there at the head.\n{"findings": [{"id": 100, "verdict": "unresolved", "reason": "No guard at the head."}]}\n';
-  assert.deepEqual([...parseRecheck(quoted, [100])], [["100", { verdict: "unresolved", reason: "No guard at the head." }]]);
+test("#815: the re-check's answer is its run's structured value, per finding id; an unknown verdict, a doubled id or an id not asked is no verdict", () => {
+  const v = { findings: [{ id: 100, verdict: "fixed", reason: "The guard is there." }, { id: "r1-2", verdict: "answered", reason: "Rule 3 permits it." }] };
+  assert.deepEqual([...recheckOf(v, [100, "r1-2"])], [["100", { verdict: "fixed", reason: "The guard is there." }], ["r1-2", { verdict: "answered", reason: "Rule 3 permits it." }]]);
+  const odd = { findings: [{ id: 100, verdict: "decided", reason: "x" }, { id: 200, verdict: "fixed" }, { id: 200, verdict: "unresolved" }, { id: 300, verdict: "fixed" }, { id: 999, verdict: "fixed" }] };
+  assert.deepEqual([...recheckOf(odd, [100, 200, 300])], [["300", { verdict: "fixed", reason: "" }]]);
+  for (const x of [null, undefined, "All fixed.", JSON.stringify(v), { verdict: "fixed" }, { findings: "fixed" }, [v]]) assert.equal(recheckOf(x, [100]), null, JSON.stringify(x));
+});
+
+test("#815: the re-check's answer schema names exactly the findings asked and the verdicts the part allows", () => {
+  const s = recheckSchema([100, "r1-2", 100]);
+  const one = s.properties.findings.items;
+  assert.deepEqual([one.properties.id.enum, one.properties.verdict.enum], [["100", "r1-2"], ["fixed", "answered", "unresolved"]]);
+  assert.deepEqual(recheckSchema([1], { split: true }).properties.findings.items.properties.verdict.enum, RECHECK_VERDICTS);
+  // Strict (Codex --output-schema): every object closed, every field required.
+  for (const o of [s, one]) assert.deepEqual([o.additionalProperties, o.required], [false, Object.keys(o.properties)]);
 });
 
 test("#815: an errored, refused or unreadable re-check holds every finding it covered, as no verdict with the cause; a finding missing from a readable answer holds only itself", () => {
   const items = [{ id: 100 }, { id: "r1-2" }];
   const held = (error) => items.map((it) => ({ id: it.id, verdict: null, reason: null, error }));
-  const answer = JSON.stringify({ findings: [{ id: 100, verdict: "fixed", reason: "Guarded." }] });
+  const answer = { findings: [{ id: 100, verdict: "fixed", reason: "Guarded." }] };
   assert.deepEqual(recheckResults(items, null), held("unavailable"));
-  assert.deepEqual(recheckResults(items, { ok: false, finalText: answer }), held("vendor"));
-  assert.deepEqual(recheckResults(items, { ok: false, timedOut: true, finalText: answer }), held("unavailable"));
-  assert.deepEqual(recheckResults(items, { ok: false, refusal: { status: 429 }, finalText: answer }), held("rate_limited"));
-  assert.deepEqual(recheckResults(items, { ok: true, finalText: "I could not decide." }), held("no_answer"));
-  assert.deepEqual(recheckResults(items, { ok: true, finalText: answer }), [
+  assert.deepEqual(recheckResults(items, { ok: false, structured: answer }), held("vendor"));
+  assert.deepEqual(recheckResults(items, { ok: false, timedOut: true, structured: answer }), held("unavailable"));
+  assert.deepEqual(recheckResults(items, { ok: false, refusal: { status: 429 }, structured: answer }), held("rate_limited"));
+  assert.deepEqual(recheckResults(items, { ok: true, finalText: "I could not decide.", structured: null }), held("no_answer"));
+  assert.deepEqual(recheckResults(items, { ok: true, structured: answer }), [
     { id: 100, verdict: "fixed", reason: "Guarded.", error: null },
     { id: "r1-2", verdict: null, reason: null, error: "no_answer" },
   ]);
@@ -201,13 +205,15 @@ test("#815: one re-check session per call, run as the stage's reviewer (its harn
   const items = [{ id: 100, path: "src/a.ts", line: 5, body: "FINDING-A", reply: "Fixed." }];
   const runs = [];
   const recorded = [];
-  const answer = { ok: true, usd: 0.4, finalText: JSON.stringify({ findings: [{ id: 100, verdict: "fixed", reason: "Guarded." }] }) };
+  // Pretty-printed with a sentence after it: the text is no clean answer; the structured value is the one read.
+  const found = { findings: [{ id: 100, verdict: "fixed", items: [], reason: "Guarded." }] };
+  const answer = { ok: true, usd: 0.4, finalText: `${JSON.stringify(found, null, 2)}\nThe guard is there.`, structured: found };
   const stage = { ...STAGE, eventsFile: "/x/events.jsonl", record: (rec) => recorded.push(rec) };
   const check = openFindingCheck({ stage, run: async (args) => (runs.push(args), answer) });
   assert.equal(check.model, "claude-fable-5-2");
   assert.deepEqual(await check.judge(items, { repo: "acme/app", prNumber: 12 }), [{ id: 100, verdict: "fixed", reason: "Guarded.", error: null }]);
   const { prompt, ...args } = runs[0];
-  assert.deepEqual(args, { harness: "claude", model: "claude-fable-5-2", effort: "high", maxUsd: 5, agent: "reviewer", reviewer: true, cwd: CHECKOUT.dir, env: CHECKOUT.env, timeoutMs: 600_000, eventsFile: "/x/events.jsonl", label: RECHECK_LABEL });
+  assert.deepEqual(args, { harness: "claude", model: "claude-fable-5-2", effort: "high", schema: recheckSchema([100]), maxUsd: 5, agent: "reviewer", reviewer: true, cwd: CHECKOUT.dir, env: CHECKOUT.env, timeoutMs: 600_000, eventsFile: "/x/events.jsonl", label: RECHECK_LABEL });
   assert.match(prompt, /^### Finding 100$/m);
   assert.deepEqual(recorded, [answer], "its spend goes on the stage's meter");
   assert.equal(passKind(RECHECK_LABEL), "review");
@@ -254,7 +260,7 @@ test("#815: a re-check session that changed the checkout is undone: HEAD and the
   const repo = testRepo();
   writeFileSync(join(repo.dir, "notes.txt"), "the stage's own untracked file\n");
   const items = [{ id: 100, path: "src/guard.mjs", line: 1, body: "FINDING-A", reply: "Fixed." }, { id: 200, path: "src/b.ts", line: 9, body: "FINDING-B", reply: "Done." }];
-  const answer = { ok: true, usd: 0.4, finalText: JSON.stringify({ findings: [{ id: 100, verdict: "fixed", reason: "Guarded." }, { id: 200, verdict: "fixed", reason: "Done." }] }) };
+  const answer = { ok: true, usd: 0.4, structured: { findings: [{ id: 100, verdict: "fixed", reason: "Guarded." }, { id: 200, verdict: "fixed", reason: "Done." }] } };
   const status = () => execFileSync("git", ["-C", repo.dir, "status", "--porcelain"], { encoding: "utf8" });
   const was = status();
   const editing = async ({ cwd }) => {
@@ -1283,8 +1289,8 @@ test("#1092: on a split part that is not the last, the re-check is shown every c
   const last = await run({ verdict: "deferred", items: ["i5"], reason: "" }, { ...part, last: true, left: [], open: [] });
   assert.equal(last.split, null);
   assert.equal(last.how, null);
-  // The prompt offers `deferred` only with the items, and parseRecheck keeps the ids it names.
+  // The prompt offers `deferred` only with the items, and recheckOf keeps the ids it names.
   const prompt = (split) => recheckPrompt({ repo: REPO.full, prNumber: 1096, items: [], split }, "t");
   assert.ok(prompt({ claimed, open }).length > prompt(null).length);
-  assert.deepEqual(parseRecheck('{"findings": [{"id": "5", "verdict": "deferred", "items": ["i5", 3], "reason": "r"}]}', ["5"]).get("5"), { verdict: "deferred", reason: "r", items: ["i5"] });
+  assert.deepEqual(recheckOf({ findings: [{ id: "5", verdict: "deferred", items: ["i5", 3], reason: "r" }] }, ["5"]).get("5"), { verdict: "deferred", reason: "r", items: ["i5"] });
 });

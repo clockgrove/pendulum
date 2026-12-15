@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { FOUNDATION_LABEL, foundationLabel } from "../scripts/lib/choice.mjs";
 import { CHOICE_FIX, choiceGate, choiceTrusted, foundationTrusted } from "../scripts/lib/objective-trust.mjs";
 import { reviewPost, reviewsCover } from "../scripts/lib/handoff.mjs";
-import { parseReview } from "../scripts/lib/logic.mjs";
+import { reviewOfValue, reviewSchema } from "../scripts/lib/logic.mjs";
 import { besideCap, besidePass, besideShare, claimShare, foundationCall, foundationReview } from "../scripts/review.mjs";
 import { clearTurn } from "../scripts/lib/harness.mjs";
 import { BACKENDS } from "../scripts/lib/backend.mjs";
@@ -53,6 +53,16 @@ test("choiceGate hands the stage the foundation mark, or Blocks before any harne
 
 /** A reviewer call as runHarness returns it, booked as the review job books it. */
 const call = (finalText, extra = {}) => ({ ok: true, finalText, usd: 1, ...extra });
+
+test("foundationReview: the answer is the call's structured value, held to the foundation schema, whatever its text says", async () => {
+  const comments = [{ path: "src/new.ts", line: 2, entry: "A", body: "foundation review: z" }];
+  // Prose with a brace after the JSON: the text holds no clean answer, the structured value does.
+  const run = async () => call(`Checked.\n${JSON.stringify({ comments })}\nSee {callers}.`, { structured: { comments } });
+  const got = await foundationReview({ model: "m", run, over: () => false, timeout: () => 60_000 });
+  assert.deepEqual([got.stop, got.review?.comments], [null, comments]);
+  const schema = reviewSchema({ entries: [{ id: "A" }], foundation: true });
+  assert.deepEqual(foundationCall({ harness: "claude", prompt: "p", schema }).schema, schema);
+});
 
 test("foundationReview: no call starts with max_usd spent or less than a call's minimum time left", async () => {
   const runs = [];
@@ -120,6 +130,8 @@ test("a session's review: post-review takes the foundation pass under `foundatio
   assert.throws(() => reviewPostFor({ issue: 7, text: `{${first}}`, file: "f.json", diff, entries, foundation: true }), /f\.json holds no foundation pass \("foundation": \{"comments": \[\.\.\.\]\}\), which #7's pendulum:foundation label asks for; nothing posted/);
   assert.throws(() => reviewPostFor({ issue: 7, text: `{${first}, "foundation": {"comments": []}}`, file: "f.json", diff, entries }), /#7 is not a foundation Objective/);
   assert.match(reviewPostFor({ issue: 7, text: `{${first}}`, file: "f.json", diff, entries }).body, /one comment-only pass/, "any other Objective: as before");
+  // The file is one JSON object: a fenced block or prose around it is no answer.
+  for (const text of [`\`\`\`json\n{${first}}\n\`\`\``, `Here it is: {${first}}`]) assert.throws(() => reviewPostFor({ issue: 7, text, file: "f.json", diff, entries }), /f\.json holds no reviewer JSON/);
   const src = readFileSync(join(ROOT, "plugin", "scripts", "local.mjs"), "utf8");
   const post = src.indexOf("async function postFindings(");
   const at = (x) => src.indexOf(x, post);
@@ -134,7 +146,7 @@ test("reviewsCover: a review and its foundation pass count only from Pendulum or
   // The first review stage ran before the label: one pass, no foundation marker, so the foundation pass is due.
   const plain = reviewPost({ issue: 7, review: { comments: [], acceptance: [{ entry: "A", met: true, evidence: "ok" }] }, diff, entries: [{ id: "A", text: "a" }] });
   assert.deepEqual(reviewsCover([bot(plain.body)], 7), { reviewed: true, foundation: false });
-  const alone = reviewPost({ issue: 7, review: null, diff, foundation: parseReview('{"comments": [{"path": "src/new.ts", "line": 2, "entry": "foundation", "body": "foundation review: z"}]}') });
+  const alone = reviewPost({ issue: 7, review: null, diff, foundation: reviewOfValue({ comments: [{ path: "src/new.ts", line: 2, entry: "foundation", body: "foundation review: z" }] }) });
   assert.deepEqual(reviewsCover([bot(plain.body), bot(alone.body)], 7), { reviewed: true, foundation: true });
   assert.deepEqual(reviewsCover([{ ...bot(alone.body), author_association: "NONE", user: { login: "stranger" } }], 7), { reviewed: false, foundation: false });
   assert.deepEqual(reviewsCover([bot(alone.body)], 8), { reviewed: false, foundation: false });

@@ -14,6 +14,7 @@ import { CLAUDE_DECOY_LAUNCH, CLAUDE_PROBE_RESULT, claudeProbeDriver } from "./c
 import { asClaudeAgent, agentServicePorts, archiveSession, captureSession, capturedSession, keepSession, realRoots, resetClaudeState, writeEnvFile, restoreRunnerGit, runnerEnv, runnerLaunch, runnerLayout } from "./claude-runner.mjs";
 import { CONFINEMENT_PROBE, DECOY_LAUNCH, PROBE_MARKER, PROBE_PASS, codexRunnerConfig, codexRunnerEnv, codexRunnerLayout, offListHost, presentPaths, resetCodexState } from "./codex-runner.mjs";
 import { COPILOT_DECOY_LAUNCH, PROBE_PERSIST, PROBE_RESULT, RELAY_RULE, TOOLCHAIN_RULE, copilotLaunch, copilotRunnerEnv, copilotRunnerFlags, copilotRunnerLayout, probeEnv, probeMarker, probeModel, probeResult, resetCopilotState, resetProbe, stageNode } from "./copilot-runner.mjs";
+import { wholeJson } from "./adapters/decider-harness.mjs";
 import { BILLING, COPILOT_CREDIT_USD, UNKNOWN_WHY, addBilling, codexPlanLimits, passBilling, answeredError, backgroundJobs, busyCode, markUnknown, mergeUsage, noResetLimit, parseUsage, quotaReading, refusalFields, requestRefused, cutOffStands, runningTokens, sinceSession, subAgentRefusal, unknownOf, unknownRuns, usageLimited } from "./usage.mjs";
 import { NetworkDown, OUTAGE, SRT_WAIT, givenUp, minutesText, networkBack, noteBusy, passCutOff, serverWait, stoppedWaiting, waitBound, waitingOutages } from "./network.mjs";
 import { MAX_ROLLOUT_BYTES, codexRolloutFiles, codexSessionRoot, codexThreads, localRollouts, plainThread, withSubAgents } from "./codex-threads.mjs";
@@ -419,9 +420,11 @@ export function copilotRunner({ harness, agent, clone, env = process.env, copilo
  * The command line for one run. `resume` is the session id of the run to continue
  * (Claude --resume, Codex exec resume, Copilot --resume); `agent` names a pinned
  * agent definition to run as (Claude --agent, Copilot --agent; Codex has no flag,
- * so the prompt names the file). `usageFile` is where Copilot writes its final usage.
+ * so the prompt names the file). `usageFile` is where Copilot writes its final usage. `schema`, the JSON Schema the
+ * run's answer must match, goes to Claude Code as --json-schema; Codex reads it from `schemaFile` (--output-schema takes
+ * a path only). `structured`: whether the CLI was asked to hold the answer to it (Copilot has no such option).
  */
-export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, usageFile, effort, compaction = null, local = null, runner = null, cacheTtl = null, cacheMs = null, creditUsd = COPILOT_CREDIT_USD, shellSecrets = [], gateway = null, proxyPort = null }) {
+export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, usageFile, effort, compaction = null, local = null, runner = null, cacheTtl = null, cacheMs = null, creditUsd = COPILOT_CREDIT_USD, shellSecrets = [], gateway = null, proxyPort = null, schema = null, schemaFile = null }) {
   // The credentials kept from the model's commands: every one, less the worker secrets opted in to its shell.
   const hidden = hiddenFromShell(shellSecrets);
   // Fewer and smaller model calls (lib/context.mjs): the harness's rules, and the settings that go with them.
@@ -460,7 +463,9 @@ export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, 
       if (agent) args.push("--agent", agent);
       if (maxUsd > 0) args.push("--max-budget-usd", String(maxUsd));
       if (resume) args.push("--resume", resume);
-      return { cmd: "claude", args, stdin: prompt, canResume: true, env: { ...AGENT_SHELL_TELEMETRY_OFF, ...VENDOR_TELEMETRY_OFF.claude.env, ...context.env, ...(compaction ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(compaction) } : {}), ...(cacheTtl ? { CLAUDE_CODE_PROMPT_CACHE_TTL: cacheTtl } : {}), ...(own ? { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: "1", ...HARNESS_GIT_ENV } : {}), ...(runner ? runnerEnv(runner) : {}), ...(local?.claudeEnv ? { CLAUDE_ENV_FILE: local.claudeEnv } : {}) } };
+      // The answer's JSON Schema (runHarness `schema`): Claude Code's StructuredOutput tool, checked against it.
+      if (schema) args.push("--json-schema", JSON.stringify(schema));
+      return { cmd: "claude", args, stdin: prompt, canResume: true, structured: !!schema, env: { ...AGENT_SHELL_TELEMETRY_OFF, ...VENDOR_TELEMETRY_OFF.claude.env, ...context.env, ...(compaction ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(compaction) } : {}), ...(cacheTtl ? { CLAUDE_CODE_PROMPT_CACHE_TTL: cacheTtl } : {}), ...(own ? { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: "1", ...HARNESS_GIT_ENV } : {}), ...(runner ? runnerEnv(runner) : {}), ...(local?.claudeEnv ? { CLAUDE_ENV_FILE: local.claudeEnv } : {}) } };
     }
     case "codex": {
       // `codex exec resume <id>` continues a thread; the prompt comes on stdin (`-`) either way.
@@ -484,9 +489,11 @@ export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, 
       // the gateway names it on that route. None on a developer's unsandboxed --here run: nothing there keeps the model
       // off the files.
       args.push(...codexRoleArgs(local?.codexDir || runner?.rolesDir || null, { gateway: !!gateway }));
+      // The answer's JSON Schema (runHarness `schema`), from the file `schemaFile`: the last agent message is held to it.
+      if (schemaFile) args.push("--output-schema", schemaFile);
       // The session id travels as an extra variable, so a runner's agent uid gets it with the key (runHarness agentExtra).
       const gw = gateway?.session ? { PENDULUM_GATEWAY_SESSION: gateway.session } : {};
-      return { cmd: "codex", args: [...args, "-"], stdin: prompt, canResume: true, env: { ...AGENT_SHELL_TELEMETRY_OFF, ...(local ? { ...HARNESS_GIT_ENV, ...gw } : runner ? { ...HARNESS_GIT_ENV, ...codexRunnerEnv(runner), ...gw } : gw) } };
+      return { cmd: "codex", args: [...args, "-"], stdin: prompt, canResume: true, structured: !!schemaFile, env: { ...AGENT_SHELL_TELEMETRY_OFF, ...(local ? { ...HARNESS_GIT_ENV, ...gw } : runner ? { ...HARNESS_GIT_ENV, ...codexRunnerEnv(runner), ...gw } : gw) } };
     }
     case "copilot": {
       // --allow-all = tools, paths and URLs; required for non-interactive runs. JSONL on stdout; usage to a file.
@@ -518,7 +525,8 @@ export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, 
       // it (1.0.107, checked live), so it is what is left, never plus the session's past. Copilot takes no less than 30
       // credits; with less than that left runHarness starts no Copilot run at all.
       if (maxUsd > 0) args.push("--max-ai-credits", String(Math.max(COPILOT_MIN_CREDITS, Math.floor(maxUsd / creditUsd))));
-      return { cmd: "copilot", args, stdin: prompt, canResume: true, env: { ...AGENT_SHELL_TELEMETRY_OFF, ...(local ? { ...HARNESS_GIT_ENV } : runner ? { ...HARNESS_GIT_ENV, ...copilotRunnerEnv(runner) } : {}) } };
+      // Copilot has no structured output for a session (its --decision is a one-shot boolean or choice, no tools).
+      return { cmd: "copilot", args, stdin: prompt, canResume: true, structured: false, env: { ...AGENT_SHELL_TELEMETRY_OFF, ...(local ? { ...HARNESS_GIT_ENV } : runner ? { ...HARNESS_GIT_ENV, ...copilotRunnerEnv(runner) } : {}) } };
     }
     default:
       throw new Error(`unknown harness ${harness}`);
@@ -1042,6 +1050,10 @@ export const passesRunning = () => RUNNING;
  * stage Blocks with it. `reviewer: true` marks a reviewer call: it gets no worker secret (worker-secrets.mjs
  * harnessShell). A pass its provider or this machine's network cut off runs again once the provider answers (runCutOff),
  * as one record.
+ * `schema`: the JSON Schema the pass's answer must match. The record's `structured` is that answer: Claude Code's
+ * `structured_output` (--json-schema; a Claude Code agent definition with a tools list must name StructuredOutput) and
+ * Codex's last agent message (--output-schema, held to the schema) read as JSON; Copilot's last message read whole as
+ * one JSON value (one surrounding code fence allowed), as it has no such option. Null when the pass gave none.
  * A pass that ended on its subscription's usage limit (usage.mjs usageLimited) is no death, and no other model runs it,
  * since every model of the subscription draws on the same limit. In a stage (a process that waits outages out) whose
  * harness reported the reset, the pass waits for it in place when the reset (plus LIMIT.slackMs) falls within the stage's
@@ -1522,7 +1534,7 @@ export function openPasses() {
   return out;
 }
 
-async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env: given, timeoutMs, eventsFile, label = "run", effort, onLine = null, onResume = null, idleMs = HARNESS_IDLE_MS, signal: own = null, reviewer = false, settled = null }) {
+async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env: given, timeoutMs, eventsFile, label = "run", effort, onLine = null, onResume = null, idleMs = HARNESS_IDLE_MS, signal: own = null, reviewer = false, settled = null, schema = null }) {
   // A stopped stage (stop.mjs: its Objective's label removed, or its issue closed) starts no pass, and its stop ends the
   // one running, as the caller's own `signal` does (the plan-time Question, worker.mjs).
   if (stageStopped()) {
@@ -1574,9 +1586,12 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   // NODE_USE_ENV_PROXY).
   const proxied = harness === "claude" && relay?.proxy && (localSandbox || runner) ? relay : null;
   if (proxied) proxied.proxy.allow((localSandbox || runner).domains || []);
-  const built = harnessCommand({ harness, model, prompt: resume ? prompt : promptWithRules(harness, prompt, { agent }), maxUsd, resume, agent, usageFile, effort, compaction, cacheTtl, cacheMs: cacheLifetimeMs(harness, env), creditUsd, local: localSandbox, runner, shellSecrets, gateway: codexGatewayOf(harness, env), proxyPort: proxied?.proxyPort ?? null });
+  // Codex's answer schema file (answerSchemaFile): on a runner, written by ANSWER_SCHEMA_SH as the agent.
+  const answerFile = schema && harness === "codex" ? answerSchemaFile(schema, { agent: runner ? agentUid : null, env }) : null;
+  const built = harnessCommand({ harness, model, prompt: resume ? prompt : promptWithRules(harness, prompt, { agent }), maxUsd, resume, agent, usageFile, effort, compaction, cacheTtl, cacheMs: cacheLifetimeMs(harness, env), creditUsd, local: localSandbox, runner, shellSecrets, gateway: codexGatewayOf(harness, env), proxyPort: proxied?.proxyPort ?? null, schema, schemaFile: answerFile?.path ?? null });
   const { stdin, env: extraEnv } = built;
-  const [cmd, args] = [built.cmd, built.args];
+  if (answerFile?.env) Object.assign(extraEnv, answerFile.env);
+  const [cmd, args] = answerFile?.env ? ["/bin/sh", ["-c", ANSWER_SCHEMA_SH, "pendulum-answer", built.cmd, ...built.args]] : [built.cmd, built.args];
   if (cleared?.submodules?.length) Object.assign(extraEnv, harnessGitEnv(cleared.submodules));
   // The work lineage's passes: the worker's own state directory (outside the checkout, kept for the stage) and, with the
   // relay, its address. In the harness's own env, so they pass the runner's agent filter and reach its commands.
@@ -1592,7 +1607,10 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
     }
   }
   // On the PATH the harness launches with (its env's, the stage's), not this process's.
-  if (!(await onPath(cmd, { ...env, ...extraEnv }))) throw new Error(`${cmd} is not on PATH (npm install -g ${CLI[harness].pkg})`);
+  if (!(await onPath(built.cmd, { ...env, ...extraEnv }))) {
+    answerFile?.drop();
+    throw new Error(`${built.cmd} is not on PATH (npm install -g ${CLI[harness].pkg})`);
+  }
   if (eventsFile) {
     mkdirSync(dirname(eventsFile), { recursive: true });
     appendOwn(eventsFile, `${JSON.stringify({ type: "pendulum.run", label, harness, model: model || null, effort: effort || null, started: new Date().toISOString(), resume: !!resume })}\n`);
@@ -1739,7 +1757,7 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
     }
   };
   // Local mode: the harness leads its own process group, named in the usage directory while it runs (proc.mjs exec `record`).
-  const r = await launchOrEnd(metered, harness, model, label, execCmd, execArgs, { cwd, env: execEnv, input: stdin, timeoutMs, tee: eventsFile, echo: true, onLine: lines, idleMs, openItems: activity.open, answerStreams: !!HARNESS_DELTAS[harness], harnessHome: harnessHome(whichSync(cmd, childEnv) || cmd, childEnv), dropLine: HARNESS_DELTAS[harness] ? (l) => deltaLine(harness, l) : null, signal: subStop ? AbortSignal.any([signal, subStop.signal]) : signal, agentExtra, group: backend(env).name === "local", record: backend(env).name === "local" && eventsFile ? dirname(eventsFile) : null, fileStdio: true });
+  const r = await launchOrEnd(metered, harness, model, label, execCmd, execArgs, { cwd, env: execEnv, input: stdin, timeoutMs, tee: eventsFile, echo: true, onLine: lines, idleMs, openItems: activity.open, answerStreams: !!HARNESS_DELTAS[harness], harnessHome: harnessHome(whichSync(built.cmd, childEnv) || built.cmd, childEnv), dropLine: HARNESS_DELTAS[harness] ? (l) => deltaLine(harness, l) : null, signal: subStop ? AbortSignal.any([signal, subStop.signal]) : signal, agentExtra, group: backend(env).name === "local", record: backend(env).name === "local" && eventsFile ? dirname(eventsFile) : null, fileStdio: true }).finally(() => answerFile?.drop());
   // Stopped on a sub-agent's refusal: the refusal is the run's end, not a stop by Pendulum.
   if (subRefused && r.stopped && !signal.aborted) r.stopped = false;
   // Ended after its finished turn (SETTLE): the pass ended as that turn did, at the turn's end.
@@ -1819,6 +1837,7 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   // How long its prompt cache stays warm past `ended` (cacheLifetimeMs): the stage's `cacheWarmUntil`.
   rec.cacheWarmMs = cacheLifetimeMs(harness, env);
   rec.finalText = finalText(harness, r.stdout);
+  if (schema) rec.structured = built.structured ? structuredAnswer(harness, r.stdout) : wholeJson(answerText(harness, r.stdout));
   rec.started = started;
   rec.ended = ended;
   rec.timedOut = r.timedOut;
@@ -1840,7 +1859,7 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
     rec.error = r.idleOpen ? `hung: no output for ${min} min with ${r.idleOpen} command item${r.idleOpen === 1 ? "" : "s"} open and no CPU or I/O by its commands; killed` : `hung: no output for ${min} min with no command open, so its model stream stalled; killed`;
   } else if (r.code !== 0 && rec.ok) {
     rec.ok = false;
-    rec.error = `${cmd} exited ${r.code ?? r.signal}`;
+    rec.error = `${built.cmd} exited ${r.code ?? r.signal}`;
   }
   // The worker's own background commands still running when the harness ended (runHarness: JOBS).
   const jobs = backgroundJobs(harness, r.stdout);
@@ -2169,6 +2188,32 @@ export function structuredAnswer(harness, stdout) {
     }
   }
   return null;
+}
+
+/** The argument a runner's Codex run gets for its answer schema file, which ANSWER_SCHEMA_SH writes and puts in its place. */
+export const ANSWER_SCHEMA_ARG = "@pendulum-answer-schema";
+
+/**
+ * On a runner, a Codex pass with an answer schema starts through this as the agent: it writes $PENDULUM_ANSWER_SCHEMA to
+ * a file in the unit's own /tmp (made afresh for every start), drops the variable, and runs the command with that file
+ * in place of ANSWER_SCHEMA_ARG.
+ */
+export const ANSWER_SCHEMA_SH = ['set -eu', 'f=$(mktemp /tmp/pendulum-answer-schema.XXXXXX)', `printf '%s' "$PENDULUM_ANSWER_SCHEMA" > "$f"`, 'unset PENDULUM_ANSWER_SCHEMA', `for a do shift; if [ "$a" = "${ANSWER_SCHEMA_ARG}" ]; then set -- "$@" "$f"; else set -- "$@" "$a"; fi; done`, 'exec "$@"'].join("\n");
+
+/**
+ * Where a Codex pass reads its answer schema (--output-schema takes a path only): `{path, env, drop}`. On a runner
+ * (`agent`) ANSWER_SCHEMA_SH writes it as the agent, from `env`'s PENDULUM_ANSWER_SCHEMA; elsewhere it is written here
+ * in a temp directory of its own (locally the stage's, which the harness's outer sandbox reads, as a decision call's),
+ * removed by `drop()` when the pass ends.
+ */
+export function answerSchemaFile(schema, { agent = agentUser(), env = process.env } = {}) {
+  const text = JSON.stringify(schema);
+  if (agent) return { path: ANSWER_SCHEMA_ARG, env: { PENDULUM_ANSWER_SCHEMA: text }, drop: () => {} };
+  const local = backend(env).name === "local";
+  const dir = local ? stageTemp("answer-") : mkdtempSync(join(tmpdir(), "pendulum-answer-"));
+  const path = join(dir, DECISION_SCHEMA_FILE);
+  writeNew(path, text);
+  return { path, env: null, drop: () => (local ? dropOwned(dir) : rmSync(dir, { recursive: true, force: true })) };
 }
 
 /** Whether a refusal is the provider rejecting the reasoning effort Pendulum set (Codex's `param`, structure only). */
