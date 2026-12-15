@@ -5,7 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { whenText } from "../scripts/lib/clock.mjs";
-import { modelLimited, parseUsage } from "../scripts/lib/usage.mjs";
+import { modelLimited, ownLimit, parseUsage } from "../scripts/lib/usage.mjs";
 import { BLOCK_CAUSES, blockMarker, decideExit, refusalCause, refusalReason } from "../scripts/lib/logic.mjs";
 import { crashed, usageLimitExit } from "../scripts/lib/session.mjs";
 import { reviewMissed, reviewRerun } from "../scripts/lib/handoff.mjs";
@@ -227,6 +227,18 @@ test("a limit the model has to itself (usageScopes.claimed at its limit) moves r
   assert.equal(own.code, "usage_limit_reached");
   assert.equal(modelLimited(own), true);
   assert.equal(modelLimited(parseUsage("claude", LIMIT_RUN, null).refusal), false, "no usage scope: the subscription's limit");
+  // Claude Code 2.1.346 reports no usage scopes: the rejected window is none of the subscription's, whose own are allowed.
+  const noScopes = MODEL_RUN.replace(/,"usageScopes":\{.*?"others":\{\}\}/, "");
+  assert.ok(!noScopes.includes("usageScopes"));
+  assert.equal(modelLimited(parseUsage("claude", noScopes, null).refusal), true);
+  assert.equal(modelLimited(parseUsage("claude", noScopes.replace('"seven_day":{"utilization":0.91,"resetsAt":1797598800,"status":"allowed_warning"', '"seven_day":{"utilization":1,"resetsAt":1797598800,"status":"rejected"'), null).refusal), false, "the subscription's week rejected too");
+  assert.deepEqual(
+    [{ rateLimitType: "seven_day_overage_included", unifiedWindows: { seven_day: { status: "allowed" } } }, { rateLimitType: "seven_day_overage_included", unifiedWindows: { seven_day_overage_included: { status: "rejected" } } }, { rateLimitType: "five_hour", unifiedWindows: { seven_day: { status: "allowed" } } }, { rateLimitType: "overage", unifiedWindows: { five_hour: { utilization: 1 } } }].map(ownLimit),
+    [true, false, false, false],
+    "a subscription window must be reported, with a status, and the rejected window must be none of them",
+  );
+  // Scopes reported with none at its limit: the subscription's, whatever the windows say.
+  assert.equal(modelLimited(parseUsage("claude", MODEL_RUN.replace('"at_limit":true', '"at_limit":false'), null).refusal), false);
   const modelOf = (c) => c.args[c.args.indexOf("--model") + 1];
   const effortOf = (c) => (c.args.includes("--effort") ? c.args[c.args.indexOf("--effort") + 1] : null);
   const envOf = (bin) => ({ HOME: process.env.HOME, PATH: `${bin}:${process.env.PATH}`, TMPDIR: process.env.TMPDIR });
