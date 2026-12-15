@@ -1817,14 +1817,14 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
   // Each failing job's question (red(), classify()), one job at a time: its Actions job, log, signature and failure
   // annotations read, the model asked unless GitHub annotates the failure on a file the PR changes (changedSpot) or it
   // was already rerun once on the Objective; a failure in the job's set-up or checkout is asked like any other. What its
-  // lines name of the PR (changeMentions) is part of the question, for the model to weigh. The jobs go in order, the required ones first and an aggregate of the others (isAggregate) last, and the asking stops at the first
+  // lines name of the PR (changeMentions) is part of the question, for the model to weigh. The jobs go in order, the
+  // required ones first and an aggregate of the others (isAggregate) last, and the asking stops at the first
   // answer that decides the red for every reader of `asked` (decides: no verdict, or the change's at the floor; red(),
   // modelBase and again() all send such a red to the fix pass): the jobs after it are not read nor asked, and say so. An
   // answer below the floor decides no reader on its own, so the asking goes on past it. A job that is no Actions job
   // ends it too ({notActions}). Each job is a question of its own: equal annotations do not make two jobs' failures one
   // (otherFailure). A structural aggregate whose job needs another failing job is left out, its log not read
-  // (jobsToTriage). Returns {jobs, runIds} (the asked jobs' workflow runs), or
-  // {notActions}.
+  // (jobsToTriage). Returns {jobs, runIds} (the asked jobs' workflow runs), or {notActions}.
   const askJobs = function* ({ sha, failedRuns, required, seen }) {
     const { files, names } = yield* prNames(sha);
     const runs = failedRuns || [];

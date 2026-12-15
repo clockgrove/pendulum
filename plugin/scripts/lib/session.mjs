@@ -5097,9 +5097,9 @@ export async function probeDeferral({ run, seen = [], ask = null }) {
  * created after `after` (the removal before the drop; at most QUEUE_RED_LOOKBACK_MS back) and by the drop. None listed yet
  * (or no failed check on it while it still runs) is `unread`: nothing decided, the caller reads it again. Then its
  * commit's failed check runs, in order: a required job GitHub never started
- * (`not-started`), every failed job on GitHub's side (`infra`, triage.mjs infra), a job cancelled neither at its time
- * limit nor by fail-fast (`cancelled`: no flake and not known to be the PR's change, triage.mjs redCancels), triage's
- * flaky verdict (`flaky`, triage.mjs classify), every failing job failing the same way on the default branch (`base`,
+ * (`not-started`), a job cancelled neither at its time limit nor by fail-fast (`cancelled`: no flake and not known to be
+ * the PR's change, triage.mjs redCancels), every failed job on GitHub's side once triage asked (`infra`, triage.mjs
+ * infra: never one triage read as the change's), triage's flaky verdict (`flaky`, triage.mjs classify), every failing job failing the same way on the default branch (`base`,
  * reds.mjs allOnBase), else the PR's own change (`own`, with or without triage; `limit` when a job ran past its time
  * limit, its `reason` that). Not known, so enqueued again as any drop: no failed run or no failed job's log could be read
  * (`none`), or every failing job fails the same way on the default branch or got no answer on whether it does
@@ -5134,7 +5134,6 @@ export async function queueRedOf({ repo, issue, prNumber, base, at, after = null
   if (!failedRuns.length) return run.status && run.status !== "completed" ? { kind: "unread", sha, reason: `no failed check run on the queue's commit ${sha.slice(0, 7)} yet` } : { kind: "none", sha, reason: `no failed check run on the queue's commit ${sha.slice(0, 7)}` };
   const stuck = await notStartedJobs({ repo, failedRuns, required: names, token, actionsToken, cache: triage?.cache ?? new Map() }).catch(() => []);
   if (stuck.length) return { kind: "not-started", sha, reason: notStartedReason(stuck) };
-  if (await triage?.infra?.({ sha, failedRuns, required: names }).catch(() => false)) return { kind: "infra", sha, reason: "every failed job failed in its set-up or checkout on GitHub's side" };
   // Cancelled jobs (triage.mjs redCancels), read through triage's own reads: a red that is only cancels, one of them one
   // Pendulum cannot place (`unplaced`: a person's or the API's cancel), is no flake and not known to be the PR's change,
   // so the stage Blocks (`cancelled`); one stopped at its limit gets the queue's fix pass, worded as that, never as the
@@ -5148,6 +5147,9 @@ export async function queueRedOf({ repo, issue, prNumber, base, at, after = null
     log(`triage failed: ${String(e?.message || e).slice(0, 160)}`);
     return { flaky: false, off: true };
   });
+  // GitHub's side on structure alone (triage.mjs infra), read after the model's answers on this commit, so a set-up or
+  // checkout failure the model read as the change's is no outage.
+  if (await triage?.infra?.({ sha, failedRuns, required: names }).catch(() => false)) return { kind: "infra", sha, reason: "every failed job failed in its set-up or checkout on GitHub's side" };
   const detail = await redDetail({ repo, issue, prNumber, sha, failedRuns, required: names, token, actionsToken, sinceGreen: false, same: await baseJudge(triage, { sha, failedRuns, handed }), cache: cancelReads }).catch((e) => {
     log(`red detail unavailable: ${String(e?.message || e).slice(0, 160)}`);
     return null;
