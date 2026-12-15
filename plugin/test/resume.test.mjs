@@ -5,8 +5,8 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { LEASE_MS, exitRecord, exitsBody, factsOf, leaseBody, reconcile } from "../scripts/lib/reconcile.mjs";
-import { READ_BACK, resumeCounted, resumeIO, resumeSteps, resumeVerdict } from "../scripts/lib/resume.mjs";
-import { blockMarker, setPendulumApp, setSelf } from "../scripts/lib/logic.mjs";
+import { READ_BACK, resumeCounted, resumeIO, resumeObjective, resumeSteps, resumeVerdict } from "../scripts/lib/resume.mjs";
+import { blockMarker, pendulumAppId, selfLogin, setPendulumApp, setSelf } from "../scripts/lib/logic.mjs";
 
 setSelf("pendulum-dev");
 const ME = { login: "pendulum-dev", type: "User", id: 1 };
@@ -20,10 +20,11 @@ const facts = (more = {}) => ({ now: NOW, issue: { number: 7, open: true, object
 const issueWith = (f, more) => ({ ...f, issue: { ...f.issue, ...more } });
 
 /**
- * Drive resumeSteps, answering each step from `answers` (a function of the step; Pendulum's App id `app` for its read);
+ * Drive resumeSteps, answering each step from `answers` (a function of the step; Pendulum's App id `app`, 42 unless a
+ * case says, for its read);
  * returns the result and the steps made.
  */
-function run(answers, { app = null, ...opts } = {}) {
+function run(answers, { app = 42, ...opts } = {}) {
   const made = [];
   const steps = resumeSteps(7, { repo: "acme/app", readBack: { tries: 3, pauseMs: 1000 }, ...opts });
   let r = steps.next();
@@ -166,4 +167,33 @@ test("Draft added and its removal failed: the result says the Objective is stopp
   const { result } = run((s) => (s.read === "user" ? ME : s.read === "facts" ? { url: null, facts: facts() } : s.read === "permission" ? true : s.read === "queue" ? false : s.write === "remove" ? new Error("HTTP 502") : undefined));
   assert.deepEqual([result.outcome, result.exit, result.writes.map((w) => w.op), result.stopped], ["failed", 2, ["add"], true]);
   assert.equal(run((s) => (s.read === "user" ? ME : s.read === "facts" ? { url: null, facts: facts() } : s.read === "permission" ? true : s.read === "queue" ? false : s.write === "add" ? new Error("HTTP 502") : undefined)).result.stopped, false, "nothing written: not stopped by the resume");
+});
+
+test("with no App id an Actions-route Objective is refused (app), naming --app and the variable; a local one goes on", () => {
+  const answers = (f) => (s) => (s.read === "user" ? ME : s.read === "facts" ? { url: null, facts: f } : s.read === "permission" ? true : s.read === "queue" ? false : undefined);
+  // What the App's records read as when its id is unknown: no exit, no lease.
+  const { result, made } = run(answers(facts({ exits: [] })), { app: null });
+  assert.deepEqual([writesOf(made), result.refused.code, result.exit, result.app], [[], "app", 1, null]);
+  assert.deepEqual(result.next.map((x) => x.command), ["pendulum resume 7 --repo acme/app --app <ID>", "gh variable set PENDULUM_APP_ID --body <ID> --repo acme/app"]);
+  const closed = run(answers(issueWith(facts(), { open: false })), { app: null });
+  assert.equal(closed.result.refused.code, "closed", "a closed issue needs no record");
+  // The local route writes its records as the person: no App id needed.
+  const local = run(answers(issueWith(facts({ exits: [{ kind: "stopped", stage: "work", at: at(-10) }] }), { draft: true, local: true })), { app: null });
+  assert.deepEqual(writesOf(local.made), ["remove"]);
+});
+
+test("a caller's App id and login stand: resume keeps a known App id and restores its own login after", async () => {
+  const repo = { owner: "acme", name: "app", full: "acme/app" };
+  try {
+    setPendulumApp(42);
+    setSelf("serve-login");
+    const real = resumeIO(repo, 7, { token: "t" }, {});
+    // Its read of the App id comes back with the known one, never a read that could return null and unset it.
+    const io = async (s) => (s.read === "user" ? (setSelf("caller"), { login: "caller" }) : s.read === "app" ? real(s) : s.read === "facts" ? { url: null, facts: issueWith(facts(), { open: false }) } : undefined);
+    const r = await resumeObjective(repo, 7, { token: "t" }, { io });
+    assert.deepEqual([r.app, r.refused.code, pendulumAppId(), selfLogin()], [42, "closed", 42, "serve-login"]);
+  } finally {
+    setPendulumApp(null);
+    setSelf("pendulum-dev");
+  }
 });

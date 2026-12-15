@@ -2151,7 +2151,8 @@ export const SCENARIOS = [
       }
       c.evidence.resume = { outcome: out.outcome, from: out.from, to: out.to, writes: out.writes };
       const ops = out.writes.map((w) => w.op).join(",");
-      if (r.code !== 0 || out.outcome !== "resumed" || ops !== "add,remove") return c.fail(`\`${command}\` exited ${r.code}, outcome ${out.outcome}, writes ${ops || "none"}${out.refused ? `, refused ${out.refused.code}` : ""}`);
+      // Pendulum's App id read with no --app (the PENDULUM_APP_ID variable), as a person running status's command has it.
+      if (r.code !== 0 || out.outcome !== "resumed" || ops !== "add,remove" || out.app !== APP_ID) return c.fail(`\`${command}\` exited ${r.code}, outcome ${out.outcome}, writes ${ops || "none"}, App id ${out.app}${out.refused ? `, refused ${out.refused.code}` : ""}`);
       await c.waitFor(`#${n} off Blocked after the resume`, async () => !(await c.issue(n)).labels.includes(BLOCKED) || null, { every: 20_000, until: Date.now() + 20 * 60_000 });
       const end = await c.ended(n);
       const pr = await c.prOf(n);

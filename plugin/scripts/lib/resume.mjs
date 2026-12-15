@@ -10,7 +10,7 @@ import { DRAFT_LABEL, resumeCommand } from "./activation.mjs";
 import { pendulumNotice } from "./answer-check.mjs";
 import { primePendulumApp } from "./app-id.mjs";
 import { addLabels, getIssue, inMergeQueue, removeLabel, rest } from "./github.mjs";
-import { BLOCK_NEXT, setPendulumApp, setSelf } from "./logic.mjs";
+import { BLOCK_NEXT, pendulumAppId, selfLogin, setPendulumApp, setSelf } from "./logic.mjs";
 import { GO_AFTER, readFacts, reconcile } from "./reconcile.mjs";
 import { blockedReasonOf } from "./status.mjs";
 import { RESTART_LABEL, labelTrust } from "./stop.mjs";
@@ -103,6 +103,11 @@ export function resumeNext(r, { serve = undefined, checkout = null } = {}) {
       return [{ why: "on the machine whose loop held it (the reason names it): its serve takes the stage up again", command: serveCmd }];
     case "lost":
       return [wait("the lost-stage rule relaunches it or Blocks it; resume after a Block")];
+    case "app":
+      return [
+        { why: "with Pendulum's App id (its App settings page shows it), so the App's records count as Pendulum's", command: `${resumeCommand(r.issue, repo)} --app <ID>` },
+        { why: "an admin saves it once, for every local command on this repository", command: `gh variable set PENDULUM_APP_ID --body <ID> --repo ${repo}` },
+      ];
     case "replan":
       return [{ why: "only on the user's yes (the pendulum-restart skill): a restart plans it again from the issue's text and discards its PR, its branch's commits and their spend", command: `gh issue edit ${r.issue} --repo ${repo} --add-label ${RESTART_LABEL}` }];
     default:
@@ -113,7 +118,7 @@ export function resumeNext(r, { serve = undefined, checkout = null } = {}) {
 /**
  * `pendulum resume`'s reads and writes as steps (steps.mjs, answered by resumeIO): `{read: "user"}` (the caller, its
  * token's own login), `{read: "app"}` (Pendulum's App id, primed before any record is read, so the App's exit records,
- * lease and notices count as Pendulum's own; null when none is known), `{read: "facts"}` (`{facts, url}`: reconcile.mjs readFacts and the issue's link), `{read:
+ * lease and notices count as Pendulum's own; null when none is known, which refuses off the local route: code `app`), `{read: "facts"}` (`{facts, url}`: reconcile.mjs readFacts and the issue's link), `{read:
  * "permission", actor}` (stop.mjs labelTrust's answer for the caller: true, false or "unread"), `{read: "queue", pr}`
  * (whether its open PR is in the merge queue), `{write: "add"}` and `{write: "remove"}` (Draft), `{pause: ms}` (before
  * a read back). `repo`: `OWNER/NAME`. A read that fails before any write refuses (`unread`, nothing written); one after
@@ -153,6 +158,9 @@ export function* resumeSteps(n, { repo, checkout = null, serve = undefined, read
   Object.assign(out, { url, route: facts.issue.local ? "local" : "actions" });
   const v = resumeVerdict(facts, { next: blockNext(facts.exits.at(-1), facts.read?.comments, n, (c) => pendulumNotice(c, out.app)) });
   out.from = v.from;
+  // Off the local route Pendulum's records are its App's: with no App id they read as none, so any verdict on them
+  // (never run, no lease) would be wrong. Closed, no Objective and a restart pending need no record.
+  if (out.app === null && !facts.issue.local && !["closed", "not-objective", "restart"].includes(v.refuse?.code)) return done("refused", { refused: { code: "app", reason: "Pendulum's App id is unknown here (no --app, no PENDULUM_LOCAL_APP_ID, no local copy, and the PENDULUM_APP_ID variable not read), so its exit records, lease and notices cannot be told from anyone else's" } });
   if (v.refuse) return done("refused", { refused: v.refuse });
   try {
     may = yield { read: "permission", actor: user };
@@ -207,6 +215,8 @@ export function resumeIO(repo, n, opts, { label, maxParts, appId = null, appRead
       return u;
     }
     if (s.read === "app") {
+      // One the process knows already (serve's, a caller's) stands: a read here never unsets it.
+      if (pendulumAppId() !== null) return pendulumAppId();
       if (appId === null) return primePendulumApp(repo, { token: opts.token, read: appRead });
       setPendulumApp(appId);
       return appId;
@@ -226,11 +236,18 @@ export function resumeIO(repo, n, opts, { label, maxParts, appId = null, appRead
 
 /**
  * Resume Objective `n` of `repo` (github.mjs repoOf) as the person whose token `opts` carries: resumeSteps made on
- * GitHub (resumeIO, with `appId` and `appRead`). The one implementation of a resume: the CLI's `pendulum resume` and any
- * command that resumes an Objective after its own writes call it. Returns resumeSteps' result.
+ * GitHub (resumeIO, with `appId` and `appRead`; `io`, a test's own steps). The one implementation of a resume: the CLI's
+ * `pendulum resume` and any command that resumes an Objective after its own writes call it. Its caller's process state
+ * stands: Pendulum's App id, once known, is kept (resumeIO never unsets it), and its own login (logic.mjs setSelf),
+ * which the resume sets to the token's for its reads, is saved before and restored after. Returns resumeSteps' result.
  */
-export function resumeObjective(repo, n, opts, { label, maxParts, appId = null, appRead = {}, checkout = null, serve = undefined, readBack = READ_BACK } = {}) {
-  return drive(resumeSteps(n, { repo: repo.full, checkout, serve, readBack }), resumeIO(repo, n, opts, { label, maxParts, appId, appRead }));
+export async function resumeObjective(repo, n, opts, { label, maxParts, appId = null, appRead = {}, checkout = null, serve = undefined, readBack = READ_BACK, io = null } = {}) {
+  const self = selfLogin();
+  try {
+    return await drive(resumeSteps(n, { repo: repo.full, checkout, serve, readBack }), io ?? resumeIO(repo, n, opts, { label, maxParts, appId, appRead }));
+  } finally {
+    setSelf(self);
+  }
 }
 
 /** A state and the stage of the exit it came from, as the line says it: `Blocked (review)`. */
