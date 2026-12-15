@@ -117,7 +117,7 @@ Tag each Objective with its arm, such as `pendulum:experiment:sonnet` and `pendu
 
 While a stage runs, its progress comment is edited in place.
 
-![Pendulum's plan comment with its plan ledger, then the work and review progress comments' step tables.](../assets/screenshots/objective-progress.png)
+<!-- <img src="../assets/screenshots/objective-progress.png" alt="Pendulum's plan comment and ledger, then the work and review progress comments."> -->
 
 - **Headline:** the state (⏳ running, ✅ delivered, ⛔ Blocked, ❓ Question, ⏸️ paused or waiting, ⏹️ stopped), stage, PR, elapsed time and cost. The second line says what the dollars are (your subscription, at API prices; billed to your API key; or Copilot AI credits, billed to your seat) and counts runs of unknown cost, never shown as $0. A finish card also names what the worker's Vercel AI Gateway calls spent on your worker key.
 - **What to do:** added for a Blocked, Question, paused or waiting stage.
@@ -166,7 +166,7 @@ When Pendulum needs you, the Objective goes to one of two states. Neither holds 
 - **Blocked:** the issue comment gives the reason, the fix, and whether to resume or restart. The card moves to Blocked and any PR becomes a draft.
 - **Question:** the work depends on a decision that would change or remove an existing public contract, contradict a recorded decision, or grant new access. The worker takes the simplest reading, finishes the rest, and asks in the draft PR's body. Plan-time Questions come on the issue ([below](#questions-before-any-code)).
 
-What happens next:
+Then:
 
 - **Blocked:** fix what the comment names, then resume through Draft. Restart only when the work must be redone: it discards the PR, its review and the branch's commits. For red CI, the quoted output lists red required checks first.
 - **A work pass blocked with no cause** (no commit, plan item, question or host) gets one fresh session first.
@@ -210,7 +210,7 @@ When a run ends, Pendulum posts one text-only summary on the issue:
 - **Body:** who did what, a Mermaid timeline, the stage table, where the time went ([REPORT.md](REPORT.md#where-an-objectives-time-went)) and the money went, and Run details.
 - **A hidden summary line** under its marker, which `pendulum report` reads ([REPORT.md](REPORT.md#the-finish-cards-summary)).
 
-![A merged Objective's finish card: headline, timeline chart, stage table, where the time went.](../assets/screenshots/objective-finish-card.png)
+<!-- <img src="../assets/screenshots/objective-finish-card.png" alt="A merged Objective's finish card: headline, timeline chart, stage table, time breakdown."> -->
 
 On Actions and the cloud sandbox, the merged PR's body gets the card's headline; a local loop does not.
 
