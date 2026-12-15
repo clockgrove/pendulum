@@ -483,7 +483,7 @@ export const SCENARIOS = [
     fresh: { env: { PENDULUM_CI_CHECKS: `${CHECK}, ${HOLD_CHECK}` } },
     covers: ["plugin/scripts/review.mjs", "plugin/scripts/dispatch.mjs", "plugin/scripts/lib/reconcile.mjs"],
     bases: ["digitProductOf"],
-    steps: [`file the Objective; when its PR opens, hold ${HOLD_CHECK} pending on each of its heads`, "wait for an exit record of a review stage that ended waiting on its head's checks", `set ${HOLD_CHECK} success on the PR's head (and each head after); run CI's ${CHECK} again on that head, so its completion (a workflow_run event) ticks the dispatcher, as an adopter's CI ending does`, "wait for the Objective to end; assert merged, closed, no Block written, and a Pendulum run started by CI's completion after the re-run"],
+    steps: [`file the Objective; when its PR opens, hold ${HOLD_CHECK} pending on each of its heads`, "wait for an exit record of a review stage that ended waiting on its head's checks", `set ${HOLD_CHECK} success on the PR's head (and each head after); run CI's ${CHECK} again on that head, so its completion (a workflow_run event) ticks the dispatcher, as an adopter's CI ending does`, "wait for the Objective to end; assert merged, closed, no Block written, and the review label put back only after the re-run ended, by a tick of Pendulum's own (CI's completion or one it dispatched), never the operator's"],
     objectives: ([fn]) => [mathObjective(fn, "the product of the decimal digits of an integer's absolute value", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(234)\` returns 24 and \`${fn}(-305)\` returns 0 (the sign is ignored)`)],
     async run(c) {
       const [o] = this.objectives(c.names);
@@ -519,24 +519,26 @@ export const SCENARIOS = [
       if (end !== "closed" || !p?.merged) return c.fail(`the Objective ended ${end}${p?.merged ? "" : ", PR not merged"} after its checks ended`);
       const blocks = await c.blockMarks(n);
       if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${n}`);
-      // Which tick resumed the review: the one whose dispatch job put the review label back on the PR after the re-run.
-      // It must be a run CI's completion started (event workflow_run), not a tick of anything else.
+      // Which tick resumed the review: those whose dispatch job ran when the review label went back on the PR after the
+      // re-run. Pendulum's own (CI's completion, a workflow_run, or a tick Pendulum dispatched itself, which may read CI's
+      // end first), never one of the operator's: this scenario dispatches none. And not before CI's re-run had ended.
       const at = (t) => Date.parse(t);
       const relabel = ((await ghApi(`repos/${c.repo}/issues/${pr.number}/events?per_page=100`, { paginate: true })) ?? []).find((e) => e.event === "labeled" && e.label?.name === REVIEW && at(e.created_at) >= at(rerunAt))?.created_at;
       if (!relabel) return c.fail(`#${n} merged, but its PR #${pr.number} never had ${REVIEW} put back after the re-run`);
+      const rerun = await ghApi(`repos/${c.repo}/actions/runs/${ci.id}`);
+      if (rerun.status !== "completed" || at(relabel) < at(rerun.updated_at)) return c.fail(`${REVIEW} went back on PR #${pr.number} at ${relabel}, before CI's re-run ended (${rerun.status}, ${rerun.updated_at})`);
       const ticks = ((await ghApi(`repos/${c.repo}/actions/workflows/${WORKFLOW}/runs?created=${encodeURIComponent(`>=${runsFrom(c.startedAt)}`)}&per_page=100`, { paginate: true })) ?? []).flatMap((page) => page.workflow_runs ?? []).filter((r) => at(r.created_at) <= at(relabel));
-      // Every tick whose dispatch job was running when the label went back on: one, started by CI's completion.
       const spanning = [];
       for (const r of ticks) {
         const job = ((await ghApi(`repos/${c.repo}/actions/runs/${r.id}/jobs?per_page=100`))?.jobs ?? []).find((j) => j.name === "dispatch" && j.started_at && j.completed_at);
         if (job && at(job.started_at) <= at(relabel) && at(relabel) <= at(job.completed_at)) spanning.push(r);
       }
-      c.evidence.resumedBy = { relabel, runs: spanning.map((r) => ({ run: r.html_url, event: r.event })) };
+      c.evidence.resumedBy = { relabel, ciEnded: rerun.updated_at, runs: spanning.map((r) => ({ run: r.html_url, event: r.event, actor: r.triggering_actor?.login ?? null })) };
       if (!spanning.length) return c.notExercised(`#${n} merged, but no dispatcher tick's dispatch job spans the re-labelling at ${relabel}`);
-      const other = spanning.find((r) => r.event !== "workflow_run");
-      if (other) return c.notExercised(`#${n}'s review may have been resumed by a ${other.event} tick (${other.html_url}), not by CI's completion`);
-      const resumedBy = spanning[0];
-      return c.pass(`#${n}'s review ended ${waits.length} time(s) waiting on its head's checks (${HOLD_CHECK} held); CI's completion on the head ticked the dispatcher, whose tick put ${REVIEW} back (${resumedBy.html_url}), and the Objective merged with no Block`);
+      const operator = spanning.find((r) => r.triggering_actor?.login === c.login);
+      if (operator) return c.notExercised(`#${n}'s review may have been resumed by a tick of the operator's (${operator.html_url})`);
+      const by = spanning.map((r) => `${r.event} ${r.html_url}`).join(", ");
+      return c.pass(`#${n}'s review ended ${waits.length} time(s) waiting on its head's checks (${HOLD_CHECK} held); after CI's re-run ended, Pendulum's own tick put ${REVIEW} back (${by}), and the Objective merged with no Block`);
     },
   },
   {
