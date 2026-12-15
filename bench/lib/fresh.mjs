@@ -400,9 +400,10 @@ export async function firstTick(full, { log = () => {}, deadlineAt = Date.now() 
   const answer = await call("dispatch", () => rest(`repos/${full}/actions/workflows/pendulum.yml/dispatches`, { method: "POST", body: { ref: "main", return_run_details: true } }));
   const id = answer?.workflow_run_id;
   if (!id) throw new Error(`${full}: the dispatcher tick's run id was not returned`);
+  // GitHub returns the run's id before the run reads back: a 404 on that id means not yet, until the deadline.
   const r = await until("the first dispatcher tick", async () => {
-    const got = await rest(`repos/${full}/actions/runs/${id}`);
-    return got.status === "completed" ? got : null;
+    const got = await rest(`repos/${full}/actions/runs/${id}`).catch((e) => (e.status === 404 ? null : Promise.reject(e)));
+    return got?.status === "completed" ? got : null;
   });
   if (r.conclusion === "success") return { id, html_url: r.html_url };
   const jobs = (await rest(`repos/${full}/actions/runs/${id}/jobs?per_page=100`).catch(() => null))?.jobs ?? [];
