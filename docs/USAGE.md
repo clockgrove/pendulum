@@ -144,7 +144,7 @@ The state labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, 
   - **In review, no stage running:** at the next tick the dispatcher takes the PR out of the merge queue and makes it a draft.
   - **Queued, Blocked or Question:** Draft holds it at once.
   - **Everything:** run `gh workflow disable pendulum.yml` and cancel its runs in the Actions tab. Stop `pendulum serve` with Ctrl-C, and any cloud sandboxes in your Vercel project.
-- **Resume.** Fix the cause, then run `pendulum resume <issue>`, which refuses while a stage runs (on GitHub: add `pendulum:draft` if absent, then remove it). Work continues on the existing branch and PR.
+- **Resume.** Fix the cause, then `pendulum resume <issue>`, which refuses while a stage runs (on GitHub: add `pendulum:draft` if absent, then remove it). Work continues on the existing branch and PR.
 - **Close.** A closed issue is done: the Done pass removes its state label, moves the card to Done and drafts any open PR.
 
 ## Edit an Objective
@@ -168,7 +168,7 @@ Two states mean Pendulum needs you. Neither holds up the queue.
 
 Then:
 
-- **Blocked:** fix what the comment names, then run its `pendulum resume`. Restart only when the work must be redone: it discards the PR, its review and the branch's commits. For red CI, the quoted output lists red required checks first.
+- **Blocked:** fix what the comment names, then `pendulum resume`. Restart only when the work must be redone: it discards the PR, its review and the branch's commits. For red CI, the quoted output lists red required checks first.
 - **A work pass blocked with no cause** (no commit, plan item, question or host) gets one fresh session first.
 - **Red checks a fix pass could not change:** one fresh worker session gets the failing output, once per head, when `max_usd` and time allow. A Block naming both passes means both failed: fix the branch, then resume.
 - **A red the default branch shares** waits for it, with no Block; so, told once, does a red outside the change that a sibling shares or a fix pass on its files leaves.
@@ -297,4 +297,4 @@ Install Pendulum as a plugin ([Quick start](../README.md#quick-start)): skill-on
 
 `/pendulum:pendulum-run --here` and, by default, `/pendulum:pendulum-review-here` run in your own session, unsandboxed, as you, outside Pendulum's spending caps.
 
-On the command line, local mode ([LOCAL.md](LOCAL.md#run-it)) has `pendulum serve`, `pendulum run <issue>` and `pendulum review <pr>`. On any route, `pendulum wait` waits for the queue's next event and `pendulum resume <issue>` resumes a stopped Objective.
+On the command line, local mode ([LOCAL.md](LOCAL.md#run-it)) has `pendulum serve`, `pendulum run <issue>` and `pendulum review <pr>`. Any route has `pendulum wait`, for the queue's next event, and `pendulum resume <issue>`.
