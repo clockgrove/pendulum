@@ -1,5 +1,5 @@
-// The medium drill set (bench/drill.mjs --set medium): five Objectives of real size over the scratch adopter's notes
-// CLI, each in the adopter's repository alone, adding files at a discovered extension point. The notes CLI is the base
+// The medium drill set (bench/drill.mjs --set medium): five Objectives of real size over a practice repository's notes
+// CLI, each in that repository alone, adding files at a discovered extension point. The notes CLI is the base
 // in bench/medium-base/, which the drill lays on the repository before filing them.
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";

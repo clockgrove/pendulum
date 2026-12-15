@@ -1,4 +1,4 @@
-# pendulum-scratch
+# pendulum-bench
 
 A throwaway repository for checking Pendulum end to end. Two independent parts share it: small function modules (`src/<name>.mjs`, each tested in `test/<name>.test.mjs`), and the notes CLI below. Plain Node.js ES modules; `pg` is the only dependency.
 

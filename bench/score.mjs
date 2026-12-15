@@ -45,7 +45,7 @@
  *   --check CMD            validation command(s) for the grade-auto line
  *   --stall-minutes N      a merged Objective idle longer than N minutes after
  *                          Pendulum's last action is a stall, not a walk-away
- *                          (default 60, a merge queue's default timeout; lower it on a scratch repository with quick CI)
+ *                          (default 60, a merge queue's default timeout; lower it on a practice repository with quick CI)
  *   --no-jobs              skip the job log (runner minutes become unknown)
  *   --out FILE             write the rows as JSON to FILE
  *   --reuse FILE           an earlier run's --out: keep its row of an Objective that ended and has not changed since it

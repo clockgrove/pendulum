@@ -1,6 +1,6 @@
 // The drill's small and conflict sets (bench/drill.mjs --set small|conflict): one-function additions over the digit
-// functions every scratch repository's src/math.mjs exports, each in a module of its own, shaped as the scenarios' are
-// (lib/scenarios.mjs mathObjective). They need only `npm test`, which the scratch package and the medium base
+// functions a bench repository's src/math.mjs exports (bench/fresh-repo/), each in a module of its own, shaped as the scenarios' are
+// (lib/scenarios.mjs mathObjective). They need only `npm test`, which the bench template and the medium base
 // (bench/medium-base/) both define, so they hold whether or not the drill laid the medium base.
 import { mathObjective } from "./scenarios.mjs";
 

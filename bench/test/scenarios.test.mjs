@@ -1,20 +1,9 @@
-// The scratch scenarios' ruleset round trip (bench/lib/scenarios.mjs rulesetBody): the run's PUT drops only the merge
-// queue rule, and the restore PUT carries every rule back as it was read. Plain values; no network.
+// The bench scenarios' pure parts (bench/lib/scenarios.mjs): selection, pins, waits and merge facts. Plain values; no
+// network.
 import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { doctorRefusal, ENDED, jobsSince, leftOpenCounts, openNumbers, pinLabel, pinRefs, releasePlan, releaseRefusal, repinWorkflow, rulesetBody, runsFrom, scenarioRepoAllowed, SCRATCH_SET, secondCallerRaced, stopsWait, storeFiles, unpushed, whileRunsPoll, windowTest } from "../lib/scenarios.mjs";
-
-test("the ruleset body drops only merge_queue, keeps the rest as read, and never empties a field the read left out", () => {
-  const queue = { type: "merge_queue", parameters: { merge_method: "SQUASH", min_entries_to_merge_wait_minutes: 5 } };
-  const checks = { type: "required_status_checks", parameters: { strict_required_status_checks_policy: true, required_status_checks: [{ context: "test" }] } };
-  const read = { id: 27425147, name: "pendulum", target: "branch", enforcement: "active", conditions: { ref_name: { include: ["refs/heads/main"], exclude: [] } }, rules: [{ type: "deletion", parameters: null }, queue, checks], _links: {} };
-  const without = rulesetBody(read, { dropQueue: true });
-  assert.deepEqual(without.rules, [{ type: "deletion" }, checks]);
-  assert.equal("bypass_actors" in without, false);
-  const restore = rulesetBody({ ...read, bypass_actors: [] });
-  assert.deepEqual(restore, { name: "pendulum", target: "branch", enforcement: "active", conditions: read.conditions, bypass_actors: [], rules: [{ type: "deletion" }, queue, checks] });
-});
+import { doctorRefusal, ENDED, jobsSince, pinLabel, pinRefs, repinWorkflow, runsFrom, secondCallerRaced, stopsWait, storeFiles, unpushed, whileRunsPoll, windowTest } from "../lib/scenarios.mjs";
 
 test("a release check selects the happy path always, and each scenario whose covered paths the diff changed, with the files that matched", async () => {
   const { selectScenarios } = await import("../lib/scenarios.mjs");
@@ -102,63 +91,23 @@ test("the repin's label is the commit's own release tag, else its short SHA, nev
   assert.equal(await pinLabel(sha, () => Promise.reject(new Error("fatal: no tag exactly matches"))), "59f092f0");
 });
 
-test("a commit GitHub does not have is refused by the repin and by the release check's pin check; a failed read is no refusal", async () => {
+test("a commit GitHub does not have is refused by the release check; a failed read is no refusal", async () => {
   const sha = "59f092f0000000000000000000000000000000aa";
   const missing = (status) => (path) => (path.startsWith("repos/clockgrove/pendulum/commits/") ? Promise.reject(Object.assign(new Error("gh api"), { status })) : null);
   assert.equal(await unpushed(sha, missing(404)), "59f092f0 is not on clockgrove/pendulum: push it first");
   assert.equal(await unpushed(sha, missing(422)), "59f092f0 is not on clockgrove/pendulum: push it first");
   await assert.rejects(unpushed(sha, missing(502)));
   assert.equal(await unpushed(sha, async () => ({ sha })), null);
-  // The pin check, on an idle repository whose pin is that very commit.
-  const wf = { content: Buffer.from(`jobs:\n  run:\n    steps:\n      - uses: clockgrove/pendulum@${sha}\n`).toString("base64") };
-  const on = (commit) => (path) => (path.includes("/issues?") || path.includes("/pulls?") ? Promise.resolve([]) : path.includes("/commits/") ? commit(path) : Promise.resolve(wf));
-  const check = (commit) => releaseRefusal("clockgrove/pendulum-scratch-2", { sha, head: "v0.10.49", read: on(commit), commitOf: async (r) => r });
-  assert.equal(await check(missing(404)), "v0.10.49 (59f092f0 is not on clockgrove/pendulum: push it first)");
-  assert.equal(await check(async () => ({ sha })), null);
-});
-
-test("scenarios run on any of the scratch set, whatever its case, or the exact --allow-repo; nothing else", () => {
-  assert.equal(SCRATCH_SET.length, 5);
-  for (const r of SCRATCH_SET) assert.ok(scenarioRepoAllowed(r) && scenarioRepoAllowed(r.toUpperCase()), r);
-  assert.ok(!scenarioRepoAllowed("clockgrove/pendulum-scratch-6"));
-  assert.ok(!scenarioRepoAllowed("clockgrove/pendulum"));
-  assert.ok(scenarioRepoAllowed("acme/sandbox", "acme/sandbox"));
-  assert.ok(!scenarioRepoAllowed("acme/Sandbox", "acme/sandbox"));
-});
-
-test("a release check: the rest side by side on scratch, each settings-changing scenario on its own spare in a fixed order, the extras queued", () => {
-  const [scratch, s2, s3, s4, s5] = SCRATCH_SET;
-  const all = releasePlan(["happy-path", "behind-no-queue", "merge-race", "person-thread", "conflict-pass", "base-red"]);
-  assert.deepEqual(all.together, [{ name: "happy-path", repo: scratch }, { name: "person-thread", repo: scratch }]);
-  assert.deepEqual(all.alone, [{ name: "behind-no-queue", repo: s2 }, { name: "merge-race", repo: s3 }, { name: "conflict-pass", repo: s4 }, { name: "base-red", repo: s5 }]);
-  assert.deepEqual([all.queued, all.repos], [[], [scratch, s2, s3, s4, s5]]);
-  // Its home whatever else is selected.
-  assert.deepEqual(releasePlan(["happy-path", "base-red"]), { together: [{ name: "happy-path", repo: scratch }], alone: [{ name: "base-red", repo: s5 }], queued: [], repos: [scratch, s5] });
-  // Six settings-changing scenarios on four spares: the fifth takes the spare no selected one calls home, the sixth waits.
-  const scenarios = ["a", "b", "c", "d", "e", "f"].map((name) => ({ name, shared: true })).concat({ name: "z" });
-  assert.deepEqual(releasePlan(["z", "a", "c", "d", "e", "f"], { scenarios }), { together: [{ name: "z", repo: scratch }], alone: [{ name: "a", repo: s2 }, { name: "c", repo: s4 }, { name: "d", repo: s5 }, { name: "e", repo: s3 }], queued: ["f"], repos: [scratch, s2, s4, s5, s3] });
-  assert.deepEqual(releasePlan(["a", "b", "c", "d", "e", "f"], { scenarios }).queued, ["e", "f"]);
 });
 
 test("a release check refuses a repository doctor finds not ready, naming each FAIL check; WARNs refuse nothing", async () => {
-  const repo = "clockgrove/pendulum-scratch-4";
+  const repo = "clockgrove/pendulum-bench-1214-0330-abc-happy-path";
   const report = (ready, checks) => async (r) => (assert.equal(r, repo), JSON.stringify({ ready, failures: checks.filter((c) => c.status === "FAIL").length, checks }));
   const warn = { name: "codex tier", status: "WARN", detail: "Standard assumed", fix: "x" };
   const fail = { name: "merge commit message", status: "FAIL", detail: "squash merges default to the PR title", fix: "set it" };
-  assert.match(await doctorRefusal(repo, report(false, [warn, fail])), /^clockgrove\/pendulum-scratch-4: doctor is not ready \(1 failure\(s\)\): merge commit message: squash merges default to the PR title; /);
+  assert.match(await doctorRefusal(repo, report(false, [warn, fail])), /^clockgrove\/pendulum-bench-1214-0330-abc-happy-path: doctor is not ready \(1 failure\(s\)\): merge commit message: squash merges default to the PR title; /);
   assert.equal(await doctorRefusal(repo, report(true, [warn, { name: "app token", status: "PASS", detail: "" }])), null);
   assert.match(await doctorRefusal(repo, async () => "doctor: usage"), /doctor gave no report/);
-});
-
-test("a run's own issue it just closed is not left open, though the open list still names it", () => {
-  const opened = { issues: new Set([455]), prs: new Set([456]) };
-  assert.deepEqual(leftOpenCounts({ opened, ownOpen: { issues: [], prs: [] }, listed: { issues: [455, 12], prs: [] } }), { issues: 1, prs: 0 });
-});
-
-test("an item GitHub's open list still returns after it closed is not open: its own state decides", async () => {
-  const listed = { issues: [{ number: 43, state: "closed" }, { number: 44, state: "open" }, { number: 45, state: "open", pull_request: {} }], pulls: [{ number: 45, state: "open" }, { number: 46, state: "closed" }] };
-  const read = async (path) => (path.includes("/pulls?") ? listed.pulls : listed.issues);
-  assert.deepEqual(await openNumbers("clockgrove/pendulum-scratch-2", read), { issues: [44], prs: [45] });
 });
 
 test("#1021: a stage over its GitHub calls bar is named from its own usage record, GraphQL apart, the bar per ten minutes of its process", async () => {
@@ -205,25 +154,6 @@ test("#1146: store-cache runs only on a workflow with the template's store cache
   assert.deepEqual(Object.keys(parseYaml(set).env), Object.keys(parseYaml(text).env), "the key's own line, nothing added");
   assert.equal(install(withEnvLine("name: x\nenv:\n  A: 1\n", "PENDULUM_INSTALL", "  PENDULUM_INSTALL: auto")), "auto");
   assert.throws(() => withEnvLine("name: x\n", "PENDULUM_INSTALL", "  PENDULUM_INSTALL: auto"));
-});
-
-test("#1146: a scratch workflow is its commit's render only when every pin is that commit and the rest is the render, the pin's label aside; the release check refuses one that is not", async () => {
-  const { firstDifference, rendered } = await import("../lib/render.mjs");
-  const sha = "59f092f0000000000000000000000000000000aa";
-  const other = "e8b0f07bc55685963bb342fbb53f179fd1dbbb36";
-  const wf = (pin, label, extra = "") => `jobs:\n  work:\n    steps:\n      - uses: clockgrove/pendulum@${pin} # ${label}\n${extra}`;
-  const after = wf(sha, "v0.10.87");
-  assert.equal(rendered({ before: after, after }, sha, "v0.10.87"), true);
-  assert.equal(rendered({ before: wf(sha, "59f092f0"), after }, sha, "v0.10.87"), true, "a short-SHA label written before the tag");
-  assert.equal(rendered({ before: wf(other, "v0.10.86"), after }, sha, "v0.10.87"), false, "pinned elsewhere");
-  const stale = wf(sha, "v0.10.87", "      - uses: actions/cache/save@v6\n");
-  assert.equal(rendered({ before: after, after: stale }, sha, "v0.10.87"), false, "another template's jobs");
-  assert.equal(firstDifference(after, stale), 5);
-  assert.equal(firstDifference(after, after), 0);
-  const read = (path) => (path.includes("/issues?") || path.includes("/pulls?") ? Promise.resolve([]) : path.includes("/commits/") ? Promise.resolve({ sha }) : Promise.resolve({ content: Buffer.from(after).toString("base64") }));
-  const check = (same) => releaseRefusal("clockgrove/pendulum-scratch-2", { sha, head: "v0.10.87", read, commitOf: async (r) => r, render: async () => ({ same, line: 5 }) });
-  assert.equal(await check(true), null);
-  assert.notEqual(await check(false), null);
 });
 
 test("merge-race: the second caller met Pendulum's merge when its own went through or the PR read merged right after GitHub refused it, whatever the refusal's words", () => {
