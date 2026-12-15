@@ -182,12 +182,12 @@ test("#534: a count read that crosses a second puts the reset no earlier than Gi
 });
 
 test("#965: a 403 is the rate limit by its headers or its documentation_url, never its message", () => {
-  // A secondary limit's 403 with neither header: its body's documentation_url, a plain value, names the section.
+  // A secondary limit's 403 with neither header: its body's documentation_url, as GitHub's API sends it, names the page.
   const headers = new Headers({ "x-ratelimit-remaining": "4999" });
-  const secondary = JSON.stringify({ message: "reworded", documentation_url: "https://docs.github.com/rest/using-the-rest-api/rate-limits-for-the-rest-api#about-secondary-rate-limits" });
+  const secondary = JSON.stringify({ message: "reworded", documentation_url: "https://docs.github.com/free-pro-team@latest/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits" });
   assert.equal(answerError("POST /x", 403, headers, secondary).rateLimited, true);
   // Another section of the same page (a heading GitHub renamed): still the rate-limit page it cites.
-  const renamed = JSON.stringify({ message: "reworded", documentation_url: "https://docs.github.com/rest/using-the-rest-api/rate-limits-for-the-rest-api#secondary-limits" });
+  const renamed = JSON.stringify({ message: "reworded", documentation_url: "https://docs.github.com/free-pro-team@latest/rest/overview/rate-limits-for-the-rest-api#secondary-limits" });
   assert.equal(answerError("POST /x", 403, headers, renamed).rateLimited, true);
   // The same words with another section (no access): a refusal for another reason.
   const denied = JSON.stringify({ message: "You have exceeded a secondary rate limit.", documentation_url: "https://docs.github.com/rest/issues/comments#create-an-issue-comment" });

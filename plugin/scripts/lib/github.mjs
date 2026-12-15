@@ -286,16 +286,19 @@ export const notDone = (e) => e?.unsent === true || (e?.rateLimited === true && 
 
 /**
  * GitHub's page on its REST rate limits (Rate limits for the REST API), which a rate-limited answer's error body cites
- * in its `documentation_url`: a structured field of the answer, compared as a parsed URL's path. Any section of the page
- * counts (a secondary limit's is `#about-secondary-rate-limits` today), so a renamed heading changes nothing.
+ * in its `documentation_url`: a structured field of the answer, compared as the last segment of a parsed URL's path.
+ * The docs version, language and folder before it vary (GitHub's API sends
+ * `/free-pro-team@latest/rest/overview/rate-limits-for-the-rest-api`, the docs site names it under
+ * `/rest/using-the-rest-api/`). Any section of the page counts (a secondary limit's is `#about-secondary-rate-limits`
+ * today), so a renamed heading changes nothing.
  */
-export const RATE_LIMIT_DOC = "/rest/using-the-rest-api/rate-limits-for-the-rest-api";
+export const RATE_LIMIT_DOC = "rate-limits-for-the-rest-api";
 
 /** Whether an error body's `documentation_url` cites GitHub's REST rate-limit page (RATE_LIMIT_DOC). */
 const rateLimitDoc = (docUrl) => {
   if (typeof docUrl !== "string" || !docUrl) return false;
   try {
-    return new URL(docUrl).pathname.replace(/\/+$/, "") === RATE_LIMIT_DOC;
+    return new URL(docUrl).pathname.split("/").filter(Boolean).at(-1) === RATE_LIMIT_DOC;
   } catch {
     return false;
   }

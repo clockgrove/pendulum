@@ -10,7 +10,7 @@ import { IMAGE_LABEL, IMAGE_TITLE, NIGHTLY_CRON, currentImageSteps, imageDecisio
 import { marker, setSelf } from "../scripts/lib/logic.mjs";
 import { headOnBranch, recordIssueSteps } from "../scripts/lib/github.mjs";
 import { inOrder, stepsOf } from "./fixtures/steps.mjs";
-import { PACKAGE_CLEAN, changePath, imageTrigger, privilegedChanges, unexplainedChanges } from "../scripts/image.mjs";
+import { PACKAGE_CLEAN, PRIVILEGED, changePath, imageTrigger, privilegedChanges, unexplainedChanges } from "../scripts/image.mjs";
 import { resolveInputs } from "../scripts/lib/inputs.mjs";
 import { setupRuns } from "../scripts/doctor.mjs";
 import { whichSync } from "../scripts/lib/proc.mjs";
@@ -190,4 +190,25 @@ test("a file every installed package listing it leaves unmodified passes, read f
   assert.equal(clean(), `${file}\n`);
   appendFileSync(file, "changed\n");
   assert.equal(clean(), "");
+});
+
+test("PRIVILEGED caps: each getcap line names the file getcap printed it for, in either layout or with a space; else cap?", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pendulum-caps-"));
+  mkdirSync(join(dir, "bin"));
+  mkdirSync(join(dir, "my tool"));
+  const plain = join(dir, "ping");
+  const spaced = join(dir, "my tool", "helper");
+  for (const f of [plain, spaced]) writeFileSync(f, "");
+  // libcap's newer layout (`path cap=ep`) for one file, its older one (`path = cap+ep`) for the other.
+  writeFileSync(join(dir, "bin", "getcap"), `#!/bin/bash
+[ "$1" = -- ] && shift
+case "$1" in
+  '${plain}') echo '${plain} cap_net_raw=ep' ;;
+  '${spaced}') echo '${spaced} = cap_net_raw+ep' ;;
+esac
+`, { mode: 0o755 });
+  const caps = PRIVILEGED.split("\n").find((l) => l.startsWith("caps()"));
+  const lines = [`${plain} cap_net_raw=ep`, `${spaced} = cap_net_raw+ep`, `${dir}/gone cap_net_raw=ep`];
+  const out = execFileSync("bash", ["-c", `${caps}\ncaps`], { input: `${lines.join("\n")}\n`, encoding: "utf8", env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}` } });
+  assert.deepEqual(out.split("\n").filter(Boolean), [`cap\t${plain}\t${lines[0]}`, `cap\t${spaced}\t${lines[1]}`, `cap?\t${lines[2]}`]);
 });
