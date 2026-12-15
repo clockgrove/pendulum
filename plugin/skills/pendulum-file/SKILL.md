@@ -28,6 +28,7 @@ One Objective is one outcome that merges on its own and that one review pass can
 ## Check it
 
 - **Doable now, here.** Every entry can be met from the default branch as it stands, in this repository; another repository's work is its own Objective.
+- **Docs beside the code.** No entry grows AGENTS.md, CLAUDE.md or another file every Objective edits: an interface is documented in its own module, and AGENTS.md keeps rules, commands and pointers. Objectives running side by side conflict on a shared file's prose.
 - **Labels and limits:** another harness or model than the workflow's, protected paths, network hosts, blockers and the draft label: [reference.md](reference.md).
 - **Trust.** Pendulum acts only on an issue whose author and last editor can push or are maintainers the workflow names: unless `gh api repos/OWNER/NAME --jq .permissions.push` prints `true`, a maintainer files it.
 - **Nothing private.** No token, key or secret.
