@@ -31,11 +31,16 @@ function overlapMs(x, y) {
   return ms;
 }
 
-/** One run's minutes by phase from its records (module header), or null when it has neither a ledger nor a steps line. */
+/**
+ * One run's minutes by phase from its records (module header), or null when it has neither a ledger nor a steps line.
+ * `cut`: the ledger line was written in its cut form (logic.mjs ledgerCut: the pass count alone), so its passes count
+ * nowhere and `model` is 0 for want of them.
+ */
 export function runPhases(c) {
   const start = Date.parse(firstPostedAt(c));
   const end = lastWrite(c);
-  const ledger = ledgerOfComment(c.body)?.ledger;
+  const read = ledgerOfComment(c.body);
+  const ledger = read?.ledger;
   const steps = stepsOf(c.body);
   if (!Array.isArray(ledger) && !steps) return null;
   const within = (x) => (x && Number.isFinite(start) && end !== null ? span(Math.max(x[0], start), Math.min(x[1], end)) : null);
@@ -49,16 +54,22 @@ export function runPhases(c) {
   const busy = total(union([...passes, ...waits, ...commands]));
   const clone = steps?.clone ? steps.clone[1] - steps.clone[0] : 0;
   const min = (ms) => ms / 60_000;
-  return { firstSetup: min(clone), setup: min(setup), model: min(total(passes) - both), ciWait: min(total(waits) - both), overlap: min(both), other: min(Math.max(0, run - setup - busy)) };
+  return { firstSetup: min(clone), setup: min(setup), model: min(total(passes) - both), ciWait: min(total(waits) - both), overlap: min(both), other: min(Math.max(0, run - setup - busy)), cut: !!read && !Array.isArray(ledger) };
 }
 
-/** `{runs, firstSetupMinutes, setupMinutes, modelMinutes, ciWaitMinutes, overlapMinutes, otherMinutes, basis}`; minutes null without a progress comment that has records. */
+/**
+ * `{runs, firstSetupMinutes, setupMinutes, modelMinutes, ciWaitMinutes, overlapMinutes, otherMinutes, basis, cutRuns}`;
+ * minutes null without a progress comment that has records. `cutRuns`: the runs counted whose ledger was cut (runPhases),
+ * so `modelMinutes` misses their passes; `basis` names them.
+ */
 export function phaseMinutes(comments, issue) {
   const runs = (comments || []).filter((c) => (c.body || "").startsWith(MARK(issue)));
   const timed = runs.map(runPhases).filter(Boolean);
   if (!timed.length) return { runs: runs.length, firstSetupMinutes: null, setupMinutes: null, modelMinutes: null, ciWaitMinutes: null, overlapMinutes: null, otherMinutes: null, basis: runs.length ? `${runs.length} progress comment(s), none with a ledger or steps line` : "no progress comment" };
   const sum = (k) => Math.round(timed.reduce((s, r) => s + r[k], 0) * 10) / 10;
-  return { runs: runs.length, firstSetupMinutes: sum("firstSetup"), setupMinutes: sum("setup"), modelMinutes: sum("model"), ciWaitMinutes: sum("ciWait"), overlapMinutes: sum("overlap"), otherMinutes: sum("other"), basis: `${timed.length}/${runs.length} progress comment(s) with a ledger or steps line` };
+  const cut = timed.filter((r) => r.cut).length;
+  const cutNote = cut ? `; ${cut} with its ledger cut for size, whose model minutes are not counted` : "";
+  return { runs: runs.length, firstSetupMinutes: sum("firstSetup"), setupMinutes: sum("setup"), modelMinutes: sum("model"), ciWaitMinutes: sum("ciWait"), overlapMinutes: sum("overlap"), otherMinutes: sum("other"), basis: `${timed.length}/${runs.length} progress comment(s) with a ledger or steps line${cutNote}`, cutRuns: cut };
 }
 
 // Dispatch latency: for each run, the seconds from the GitHub event that started it to the run picking it up (its

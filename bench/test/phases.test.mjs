@@ -3,7 +3,7 @@
 import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ledgerMarker, spendMarker } from "../../plugin/scripts/lib/logic.mjs";
+import { ledgerCut, ledgerMarker, spendMarker } from "../../plugin/scripts/lib/logic.mjs";
 import { stepsMarker, stepsRecord } from "../../plugin/scripts/lib/objective-time.mjs";
 import { pendulumActivity } from "../lib/objective.mjs";
 import { lastWrite, phaseMinutes, setupSeconds } from "../lib/phases.mjs";
@@ -23,6 +23,13 @@ test("phase minutes come from a run's ledger and steps lines: its clone, setup, 
   const p = phaseMinutes([c], N);
   assert.deepEqual([p.firstSetupMinutes, p.setupMinutes, p.modelMinutes, p.ciWaitMinutes, p.overlapMinutes, p.otherMinutes], [2, 5, 12, 10, 5, 10]);
   assert.deepEqual(phaseMinutes([progress(2, 0, 50, lines, [])], N).modelMinutes, null);
+});
+
+test("a run whose ledger line was cut for size counts no model minutes and is counted in cutRuns, which a whole ledger is not", () => {
+  const steps = stepsMarker(stepsRecord([[t(20), "a line", { step: "ci", wait: true, end: t(35) }]], [], t(0)));
+  const cut = phaseMinutes([progress(6, 0, 50, [], [ledgerCut(40, "over the bound"), steps])], N);
+  const whole = phaseMinutes([progress(7, 0, 50, [], [ledgerMarker([pass("work-1", 5, 12)], { model: "claude-opus-5-5", published: ["claude-opus-5-5"] }), steps])], N);
+  assert.deepEqual([cut.modelMinutes, cut.cutRuns, whole.modelMinutes, whole.cutRuns], [0, 1, 7, 0]);
 });
 
 test("a run whose spend line records it skipped with no harness pass did no work; one that only says so in a display line did", () => {

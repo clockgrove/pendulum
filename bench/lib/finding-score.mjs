@@ -15,10 +15,13 @@
 /**
  * A judge's verdict, from its answer's final text: the last non-empty line, parsed as JSON, which the replay's prompts
  * ask for ("End with one line of JSON and nothing after it"); an object with a string `verdict` (nested fields kept), else
- * null. Nothing earlier in the text counts, a quoted example included.
+ * null. A closing Markdown fence after it (a line of backticks alone, the JSON put in a code block) is skipped. Nothing
+ * earlier in the text counts, a quoted example included.
  */
 export function finalVerdict(text) {
-  const last = String(text ?? "").trim().split("\n").at(-1).trim();
+  const lines = String(text ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+  const fence = (l) => l.length >= 3 && [...l].every((ch) => ch === "`");
+  const last = (fence(lines.at(-1) ?? "") ? lines.at(-2) : lines.at(-1)) ?? "";
   let v;
   try {
     v = JSON.parse(last);

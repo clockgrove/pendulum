@@ -103,3 +103,7 @@ test("a judge's verdict is its answer's last line parsed as JSON, nested fields 
   assert.deepEqual(finalVerdict(answer), { verdict: "unresolved", reason: "the loop still runs", cites: { path: "a.mjs", line: 3 } });
   assert.equal(finalVerdict('{"verdict": "resolved", "reason": "ok"}\nOne more thought.'), null);
 });
+
+test("a judge's verdict put in a fenced code block still reads: the closing fence after it is skipped", () => {
+  assert.deepEqual(finalVerdict('I read the diff.\n```json\n{"verdict": "resolved", "reason": "ok"}\n```\n'), { verdict: "resolved", reason: "ok" });
+});
