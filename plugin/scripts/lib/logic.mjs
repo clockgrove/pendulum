@@ -2351,53 +2351,49 @@ const diffPath = (part) => Object.keys(diffLines(part))[0] ?? null;
 /** The paths a git diff touches, new side (diffPath of each file's part). */
 export const diffPaths = (diff) => String(diff ?? "").split(/^(?=diff --git )/m).map(diffPath).filter(Boolean);
 
-/** Find the reviewer's JSON findings in free text: a fenced ```json block or a bare {"comments": [...]}. */
-export function parseFindings(text) {
-  return parseReview(text).comments;
+/**
+ * The JSON Schema the reviewer's answer is held to (harness.mjs runHarness `schema`: Claude Code's --json-schema, Codex's
+ * --output-schema, a strict schema, so every field is required and an optional one is null). `entries`: the issue's
+ * acceptance entries (acceptanceEntries); with some, a judgment's `entry` is one of their ids exactly, and a comment's
+ * is one of them or null (a finding on a repository rule). `decisions`: the stage's trusted decisions; a `decision` is
+ * one of their keys exactly, or null. `foundation`: the foundation pass's answer, comments only, each `entry` an id or
+ * `foundation`.
+ */
+export function reviewSchema({ entries = [], decisions = [], foundation = false } = {}) {
+  const ids = (entries || []).map((e) => String(e.id));
+  const keys = [...new Set((decisions || []).map((d) => d?.key).filter((k) => typeof k === "string"))];
+  const one = (values, nullable) => (values.length ? { type: nullable ? ["string", "null"] : "string", enum: nullable ? [...values, null] : values } : { type: nullable ? ["string", "null"] : "string" });
+  const decision = keys.length ? one(keys, true) : { type: "null" };
+  const object = (properties) => ({ type: "object", additionalProperties: false, required: Object.keys(properties), properties });
+  const comment = object({ path: { type: "string" }, line: { type: "integer" }, entry: foundation ? one(ids.length ? [...ids, "foundation"] : [], false) : one(ids, true), body: { type: "string" }, ...(foundation ? {} : { decision }) });
+  if (foundation) return object({ comments: { type: "array", items: comment } });
+  const judgment = object({ entry: one(ids, false), met: { type: "boolean" }, path: { type: ["string", "null"] }, line: { type: ["integer", "null"] }, evidence: { type: "string" }, deferred: { type: "boolean" }, decision });
+  return object({ acceptance: { type: "array", items: judgment }, comments: { type: "array", items: comment } });
 }
 
 /**
- * A parsed JSON value as the reviewer's answer (parseReview's shape): an array is its comments; an object with a
- * `comments` or `acceptance` list is the answer, whatever other keys it has and in any order; anything else is
- * `parsed: false`.
+ * A pass's answer (runHarness's record `structured`, the value its answer schema reviewSchema held it to; on Copilot, which
+ * has no such option, its last message read whole as one JSON value) as the reviewer's answer: `comments` (line-tied
+ * findings) and `acceptance` (one judgment per acceptance entry, {entry, met, path, line, evidence}, with `deferred` or
+ * `decision`, a decision's key, where the answer gives one; null when the answer has no such list), and `parsed`:
+ * whether it is an answer at all, an object with a `comments` or `acceptance` list. With the issue's entry `ids`, a
+ * judgment whose entry is none of them by entryKey (as unjudgedEntries and reviewPost compare: "b." is B, "AC B" is
+ * none) is dropped, as the schema refuses it, so that entry counts as unjudged.
  */
-export function reviewOfValue(v) {
-  if (Array.isArray(v)) return { comments: v, acceptance: null, parsed: true };
-  if (!v || typeof v !== "object" || !(Array.isArray(v.comments) || Array.isArray(v.acceptance))) return { comments: [], acceptance: null, parsed: false };
+export function reviewOfValue(v, ids = null) {
+  if (!v || typeof v !== "object" || Array.isArray(v) || !(Array.isArray(v.comments) || Array.isArray(v.acceptance))) return { comments: [], acceptance: null, parsed: false };
+  const known = ids?.length ? new Set(ids.map(entryKey)) : null;
   const acceptance = Array.isArray(v.acceptance)
-    ? v.acceptance.filter((a) => a && (typeof a.entry === "string" || typeof a.entry === "number") && typeof a.met === "boolean").map((a) => ({ entry: String(a.entry).trim(), met: a.met, path: typeof a.path === "string" ? a.path : null, line: Number.isInteger(a.line) ? a.line : null, evidence: typeof a.evidence === "string" ? a.evidence : "", ...(a.deferred === true ? { deferred: true } : {}), ...(typeof a.decision === "string" && a.decision.trim() ? { decision: a.decision.trim() } : {}) }))
+    ? v.acceptance
+        .filter((a) => a && (typeof a.entry === "string" || typeof a.entry === "number") && typeof a.met === "boolean" && (!known || known.has(entryKey(a.entry))))
+        .map((a) => ({ entry: String(a.entry).trim(), met: a.met, path: typeof a.path === "string" ? a.path : null, line: Number.isInteger(a.line) ? a.line : null, evidence: typeof a.evidence === "string" ? a.evidence : "", ...(a.deferred === true ? { deferred: true } : {}), ...(typeof a.decision === "string" && a.decision.trim() ? { decision: a.decision.trim() } : {}) }))
     : null;
   return { comments: Array.isArray(v.comments) ? v.comments : [], acceptance, parsed: true };
 }
 
-/**
- * The reviewer's whole answer: `comments` (line-tied findings) and `acceptance` (one judgment per acceptance entry,
- * {entry, met, path, line, evidence}, with `deferred` or `decision`, a decision's key, where the answer gives one; null
- * when the answer has no such list), and `parsed`: whether any JSON answer was
- * found. From a fenced ```json block or a bare object.
- */
-export function parseReview(text) {
-  const s = String(text || "");
-  const candidates = [];
-  for (const m of s.matchAll(/```(?:json)?\s*([\s\S]*?)```/g)) candidates.push(m[1]);
-  // A bare object, compact or pretty-printed, up to the last closing brace (prose may follow it).
-  const end = s.lastIndexOf("}");
-  for (const m of s.matchAll(/\{\s*"(?:acceptance|comments)"/g)) if (m.index < end) candidates.push(s.slice(m.index, end + 1));
-  for (const c of candidates.reverse()) {
-    try {
-      const r = reviewOfValue(JSON.parse(c.trim()));
-      if (r.parsed) return r;
-    } catch {
-      // try the next candidate
-    }
-  }
-  return { comments: [], acceptance: null, parsed: false };
-}
-
-/** An entry id as written ("acceptance B", "**B**", "b.") reduced to its key ("B"), for matching judgments to entries; inner dots stay ("1.2" is not "12"). */
+/** An entry id as written ("**B**", "b.") reduced to its key ("B"), for matching ids to entries; inner dots stay ("1.2" is not "12"). */
 export const entryKey = (id) =>
   String(id ?? "")
-    .replace(/^\s*(?:acceptance|entry|criterion)\s+/i, "")
     .replace(/[*_`()\s]/g, "")
     .replace(/[:.]+$/, "")
     .toUpperCase();

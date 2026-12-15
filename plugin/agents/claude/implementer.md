@@ -1,7 +1,7 @@
 ---
 name: implementer
 description: "Implements one checklist item of a Pendulum Objective in the files it owns, proves it with the one focused command it was given, and reports files changed, command, result and assumptions. Spawned by the worker session; never plans, integrates or opens PRs."
-tools: Read, Edit, Write, Grep, Glob, Bash
+tools: Read, Edit, Write, Grep, Glob, Bash, StructuredOutput
 model: claude-sonnet-5-5
 ---
 

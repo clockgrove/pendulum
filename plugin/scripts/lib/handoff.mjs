@@ -62,7 +62,7 @@ const judgedLine = (a, { deferred = false, by = null, open = false } = {}) => {
   return `- ${text.length > 300 ? `${text.slice(0, 299)}…` : text}`;
 };
 
-/** The ids of the issue's acceptance entries (acceptanceEntries) that a parsed answer (parseReview) does not judge. */
+/** The ids of the issue's acceptance entries (acceptanceEntries) that a read answer (logic.mjs reviewOfValue) does not judge. */
 export function unjudgedEntries(review, entries = []) {
   const keys = new Set((review?.acceptance || []).map((a) => entryKey(a.entry)));
   return entries.filter((e) => !keys.has(entryKey(e.id))).map((e) => e.id);
@@ -149,7 +149,7 @@ export function noReviewReason(recs, reviewOf) {
 }
 
 /**
- * What Pendulum posts for one reviewer pass, from its parsed answer (parseReview): the review body (the marker, the count
+ * What Pendulum posts for one reviewer pass, from its read answer (logic.mjs reviewOfValue): the review body (the marker, the count
  * and the reviewer's judgment of each acceptance entry, one line each) and the line comments, sanitised and fitted to the
  * diff. An entry judged not met with no comment of its own (a comment whose `entry` is it) gets one at
  * the judgment's path and line, so the answer pass handles it, except one judged `deferred` whose entry is among
@@ -195,7 +195,7 @@ export function reviewPost({ issue, review, diff, entries = [], ok = true, defer
   const isDeferred = (a) => !a.met && a.deferred === true && later.has(entryKey(a.entry));
   // No comment is added for an entry judged deferred that Pendulum deferred (a later part delivers it),
   // for one a trusted decision assigns elsewhere, or for one whose finding is already open on the PR.
-  const unmet = judged.filter((a) => !a.met && !isDeferred(a) && !assignedBy(a) && !commented.has(entryKey(a.entry)) && !openEntries.has(entryKey(a.entry))).map((a) => ({ path: a.path ?? undefined, line: a.line, entry: a.entry, body: `acceptance ${a.entry.replace(/^\s*acceptance\s+/i, "")}: not met.${a.evidence ? ` ${a.evidence}` : ""}` }));
+  const unmet = judged.filter((a) => !a.met && !isDeferred(a) && !assignedBy(a) && !commented.has(entryKey(a.entry)) && !openEntries.has(entryKey(a.entry))).map((a) => ({ path: a.path ?? undefined, line: a.line, entry: a.entry, body: `acceptance ${a.entry}: not met.${a.evidence ? ` ${a.evidence}` : ""}` }));
   // A comment on a writer's line comment the code does not carry out names that trusted decision's key (`line:<id>`) in
   // `decision`: its record (findingLine `decision`) lets the finding check reply in the writer's own thread once it is answered
   // (finding-check.mjs, logic.mjs findingDecision, #780). Any other key, or one no trusted decision has, adds nothing.

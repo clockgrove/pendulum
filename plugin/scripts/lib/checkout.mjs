@@ -230,7 +230,7 @@ export function claudePluginFiles(tree) {
   return files;
 }
 
-/** A Claude Code agent file (front matter, then the prompt) as an --agents entry with only the safe fields; null when unreadable. */
+/** A Claude Code agent file (front matter, then the prompt) as an --agents entry with only the safe fields (a tools list with StructuredOutput); null when unreadable. */
 export function agentDefinition(text, fallbackName) {
   const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
   if (!m) return null;
@@ -250,7 +250,10 @@ export function agentDefinition(text, fallbackName) {
   const name = typeof fm.name === "string" && /^[A-Za-z0-9_-]+$/.test(fm.name) ? fm.name : fallbackName;
   const list = (v) => (Array.isArray(v) ? v.map(String) : typeof v === "string" ? v.split(",").map((t) => t.trim()).filter(Boolean) : undefined);
   const definition = { description: fm.description, prompt: m[2].trim() };
-  if (list(fm.tools)) definition.tools = list(fm.tools);
+  // A tools list keeps StructuredOutput, the tool a run with an answer schema answers through (harness.mjs runHarness
+  // `schema`, Claude Code's --json-schema): Claude Code offers it only on such a run, and a list without it leaves the run
+  // no way to answer (2.1.347, checked live).
+  if (list(fm.tools)) definition.tools = [...new Set([...list(fm.tools), "StructuredOutput"])];
   if (list(fm.disallowedTools)) definition.disallowedTools = list(fm.disallowedTools);
   if (typeof fm.model === "string") definition.model = fm.model;
   // Claude Code refuses an --agents file with any other effort, and the whole stage with it (#1238): one outside the list is left out.

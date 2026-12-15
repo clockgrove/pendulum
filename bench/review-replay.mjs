@@ -8,7 +8,8 @@
  *   --repo DIR              a clone of the reviewed repository holding every record's commits
  *                           (git fetch <set>/objects.bundle 'refs/*:refs/bundle/*')
  *   --plugin DIR            the plugin whose prompt, skills and agents are reviewed (default: ../plugin);
- *                           the scoring is always this checkout's, so an older plugin is a fair baseline
+ *                           the scoring is always this checkout's, so an older plugin is a fair baseline,
+ *                           as far back as the reviewer's answer schema (its harness exports answerSchemaFile)
  *   --model NAME            the reviewer model (default: the plugin's pinned reviewer)
  *   --effort LEVEL          --effort for Claude (default: the reviewer_effort Pendulum passes)
  *   --seeded                add the seeded records (one planted defect each)
@@ -24,7 +25,8 @@
  * Scoring per record (lib/replay-issue.mjs replayScore): a labelled defect is HIT when a
  * comment's record names one of its criteria as its entry (1-based) or the comment sits on a
  * file its evidence names; every other comment is NOISE. The scorecard reports recall over defects, noise per record, cost and time.
- * Results: <set>/results/<label>/<id>.json and scorecard.json. Exit 0 scored; 64 usage.
+ * Results: <set>/results/<label>/<id>.json and scorecard.json. Exit 0 scored; 64 usage, or a --plugin from before
+ * the answer schema (its runs carry no answer, so every record would score as no review).
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
@@ -62,11 +64,13 @@ const repo = resolve(values.repo);
 const plugin = resolve(values.plugin ?? join(here, "..", "plugin"));
 const scripts = join(plugin, "scripts", "lib");
 const { installPlugin } = await import(pathToFileURL(join(scripts, "checkout.mjs")).href);
-const { runHarness, scrubbedEnv } = await import(pathToFileURL(join(scripts, "harness.mjs")).href);
+const { runHarness, scrubbedEnv, answerSchemaFile } = await import(pathToFileURL(join(scripts, "harness.mjs")).href);
+// A plugin whose runHarness predates the answer schema ignores it: no run would carry an answer to score.
+if (!answerSchemaFile) usage(`${plugin} predates the reviewer's answer schema (its harness has no answerSchemaFile); its runs carry no answer to score`);
 // Scoring (what Pendulum would post from an answer) comes from this checkout, never --plugin: both sides of an A/B are
-// scored by the same code, and an older plugin without these exports still runs as a baseline.
+// scored by the same code, and a plugin without these exports (but with the answer schema) still runs as a baseline.
 const own = join(here, "..", "plugin", "scripts", "lib");
-const { acceptanceEntries, parseReview } = await import(pathToFileURL(join(own, "logic.mjs")).href);
+const { acceptanceEntries, reviewOfValue, reviewSchema } = await import(pathToFileURL(join(own, "logic.mjs")).href);
 const { reviewPost } = await import(pathToFileURL(join(own, "handoff.mjs")).href);
 const { reviewerPrompt } = await import(pathToFileURL(join(plugin, "scripts", "review.mjs")).href);
 const { MODEL_DEFAULTS } = await import(pathToFileURL(join(scripts, "inputs.mjs")).href);
@@ -130,10 +134,11 @@ async function reviewOne(r) {
   const prompt = reviewerPrompt({ issue: r.objective, issueTitle: `${r.item} (Objective #${r.objective})`, issueBody: issueBody(r), prBody: prBody(r), diff, harness: "claude" });
   const env = scrubbedEnv(process.env, { CI: "true" });
   const started = Date.now();
-  const rec = await runHarness({ harness: "claude", model, effort, prompt, maxUsd: 5, agent: "reviewer", cwd: wt, env, timeoutMs, eventsFile: join(out, "events", `${r.id}.jsonl`), label: r.id });
+  const entries = acceptanceEntries(issueBody(r));
+  const rec = await runHarness({ harness: "claude", model, effort, prompt, maxUsd: 5, agent: "reviewer", cwd: wt, env, timeoutMs, eventsFile: join(out, "events", `${r.id}.jsonl`), label: r.id, schema: reviewSchema({ entries }) });
   // What Pendulum would post: the reviewer's comments plus one per entry it judged not met without one; never the placeholder.
-  const review = rec.ok ? parseReview(rec.finalText || "") : { comments: [], acceptance: null, parsed: false };
-  const post = rec.ok && review.parsed ? reviewPost({ issue: r.objective, review, diff, entries: acceptanceEntries(issueBody(r)) }) : null;
+  const review = rec.ok ? reviewOfValue(rec.structured, entries.map((e) => e.id)) : { comments: [], acceptance: null, parsed: false };
+  const post = rec.ok && review.parsed ? reviewPost({ issue: r.objective, review, diff, entries }) : null;
   const comments = post && !post.placeholder ? post.comments : [];
   const result = { id: r.id, model, effort, ok: rec.ok, error: rec.error ?? null, usd: rec.usd, tokens: rec.tokens, turns: rec.turns, durationMs: Date.now() - started, comments, acceptance: review.acceptance, diffBytes: diff.length };
   writeFileSync(resultFile, `${JSON.stringify(result, null, 2)}\n`);

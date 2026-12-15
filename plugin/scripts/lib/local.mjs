@@ -953,7 +953,7 @@ export const stageTmpBase = (home = homedir(), os = osPlatform()) => {
 };
 
 /** The names Pendulum makes under stageTmpBase: a stage's temp directory (`<issue>-XXXXXX`), a probe's and a version check's. */
-const STAGE_TMP_NAMES = /^(?:\d+|probe|version|decision)-[A-Za-z0-9]{6}$/;
+const STAGE_TMP_NAMES = /^(?:\d+|probe|version|decision|answer)-[A-Za-z0-9]{6}$/;
 
 /**
  * A temp directory under stageTmpBase held by this process (fsafe.mjs ownedTemp; remove it with dropOwned), made

@@ -53,19 +53,22 @@ export const HARNESS_CALLS = 3;
 /** The provider error kinds that are a refused credential. */
 const AUTH_KINDS = new Set(["authentication", "authentication_failed", "authentication_error", "invalid_api_key", "authorization"]);
 
-/** An answer's text as {verdict, confidence}: one JSON object (one surrounding code fence allowed) matching answerSchema, else no answer. */
-export function parseAnswer(text, question) {
-  let t = String(text ?? "").trim();
+/**
+ * A harness's answer text read whole as one JSON value, for a harness with no structured output (Copilot): the text
+ * itself, or the one code fence that is all of it; else null. Never a value fished out of prose around it.
+ */
+export function wholeJson(text) {
+  const t = String(text ?? "").trim();
   const fenced = /^```(?:json)?[ \t]*\n([\s\S]*?)\n?```$/.exec(t);
-  if (fenced) t = fenced[1].trim();
-  let v;
   try {
-    v = JSON.parse(t);
+    return JSON.parse(fenced ? fenced[1] : t);
   } catch {
-    return no("no_answer");
+    return null;
   }
-  return answerOf(v, question);
 }
+
+/** An answer's text as {verdict, confidence}: one JSON object (wholeJson) matching answerSchema, else no answer. */
+export const parseAnswer = (text, question) => answerOf(wholeJson(text), question);
 
 /** A parsed answer `v` (a harness's structured output, or parseAnswer's object) as {verdict, confidence} when it matches answerSchema, else no answer. */
 export function answerOf(v, question) {
