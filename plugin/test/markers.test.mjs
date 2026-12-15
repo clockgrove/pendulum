@@ -28,6 +28,7 @@ const OWNERS = {
   placeholder: ["lib/logic.mjs"],
   "plan-asked": ["lib/logic.mjs"],
   "plan-decided": ["lib/logic.mjs"],
+  "plan-files": ["lib/ledger.mjs"],
   "plan-ledger": ["lib/ledger.mjs"],
   "plan-text": ["lib/handoff.mjs"],
   question: ["lib/session.mjs", "lib/status.mjs"],

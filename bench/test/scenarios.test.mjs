@@ -3,7 +3,7 @@
 import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { doctorRefusal, jobsSince, leftOpenCounts, openNumbers, pinLabel, pinRefs, releasePlan, releaseRefusal, repinWorkflow, rulesetBody, runsFrom, scenarioRepoAllowed, SCRATCH_SET, storeFiles, unpushed, windowTest } from "../lib/scenarios.mjs";
+import { doctorRefusal, jobsSince, leftOpenCounts, openNumbers, pinLabel, pinRefs, releasePlan, releaseRefusal, repinWorkflow, rulesetBody, runsFrom, scenarioRepoAllowed, SCRATCH_SET, secondCallerRaced, storeFiles, unpushed, windowTest } from "../lib/scenarios.mjs";
 
 test("the ruleset body drops only merge_queue, keeps the rest as read, and never empties a field the read left out", () => {
   const queue = { type: "merge_queue", parameters: { merge_method: "SQUASH", min_entries_to_merge_wait_minutes: 5 } };
@@ -224,6 +224,13 @@ test("#1146: a scratch workflow is its commit's render only when every pin is th
   const check = (same) => releaseRefusal("clockgrove/pendulum-scratch-2", { sha, head: "v0.10.87", read, commitOf: async (r) => r, render: async () => ({ same, line: 5 }) });
   assert.equal(await check(true), null);
   assert.notEqual(await check(false), null);
+});
+
+test("merge-race: the second caller met Pendulum's merge when its own went through or the PR read merged right after GitHub refused it, whatever the refusal's words", () => {
+  assert.equal(secondCallerRaced({ status: 200, message: "merged", mergedThen: true }), true);
+  assert.equal(secondCallerRaced({ status: 405, message: "Pull Request is not mergeable", mergedThen: true }), true);
+  assert.equal(secondCallerRaced({ status: 405, message: "Pull Request is already merged", mergedThen: false }), false);
+  assert.equal(secondCallerRaced({ status: 405, message: "Merge already in progress", mergedThen: null }), false);
 });
 
 test("store-cache adds its dev dependency to the repository's own package.json and lockfile, keeping theirs", () => {

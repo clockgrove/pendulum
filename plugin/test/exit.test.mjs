@@ -5,12 +5,12 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { appJwt, normalizePem } from "../scripts/lib/app-token.mjs";
 import { input, parseArgs, resolveInputs } from "../scripts/lib/inputs.mjs";
-import { CUT_OFF_BASIS, EXIT_PROMPT, findingLine, acceptanceEntries, bodyFindings, reviewBody, capReached, commandPaths, decideExit, exitValidation, validationOutweighs, deniedHostsFix, fenceDecidable, isHostName, diffLines, entryKey, fixScopeReason, fixScopeRefused, isPlaceholder, marker, parseExitRecord, parseFindings, parseReview, protectedPaths, setupPaths, snapComments, pushRefusal, toolchainFile, workflowScopeRefused, workspaceDeclarations } from "../scripts/lib/logic.mjs";
-import { noReviewReason, reviewMissed, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewPost, reviewProduced, reviewRetry } from "../scripts/lib/handoff.mjs";
+import { CUT_OFF_BASIS, EXIT_PROMPT, findingLine, acceptanceEntries, bodyFindings, reviewBody, capReached, commandPaths, decideExit, exitValidation, validationOutweighs, deniedHostsFix, fenceDecidable, isHostName, diffLines, entryKey, fixScopeReason, fixScopeRefused, isPlaceholder, marker, parseExitRecord, protectedPaths, reviewOfValue, reviewSchema, setupPaths, snapComments, pushRefusal, toolchainFile, workflowScopeRefused, workspaceDeclarations } from "../scripts/lib/logic.mjs";
+import { noReviewReason, reviewMissed, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewPost, reviewProduced, reviewRetry, unjudgedEntries } from "../scripts/lib/handoff.mjs";
 import { GITHUB_COMMENT_MAX, exitRecord, questionComments, scopeRefusal } from "../scripts/lib/session.mjs";
 import { settledOpen } from "../scripts/review.mjs";
 import { deliverExit } from "../scripts/local.mjs";
-import { plannedFiles } from "../scripts/lib/overlap.mjs";
+import { planJsonFiles } from "../scripts/lib/ledger.mjs";
 
 const ok = { ok: true };
 const pr = (body = "## Acceptance\nok", draft = false) => ({ exists: true, draft, body });
@@ -163,8 +163,7 @@ test("review: findings parse from a fenced block and snap to diff lines", () => 
   assert.equal(lines["src/a.ts"].first, 2);
   assert.equal(lines["src/new.ts"].first, 1);
   assert.equal(lines["old.ts"], undefined, "a deleted file has no right side");
-  const findings = parseFindings('Here are my findings.\n```json\n{"comments":[{"path":"src/a.ts","line":3,"body":"acceptance 1: b is unused"},{"path":"src/a.ts","line":99,"body":"rule x"},{"path":"elsewhere.ts","line":1,"body":"acceptance 2"},{"body":""}]}\n```');
-  assert.equal(findings.length, 4);
+  const findings = [{ path: "src/a.ts", line: 3, body: "acceptance 1: b is unused" }, { path: "src/a.ts", line: 99, body: "rule x" }, { path: "elsewhere.ts", line: 1, body: "acceptance 2" }, { body: "" }];
   const comments = snapComments(findings, diff);
   assert.deepEqual(comments, [
     { path: "src/a.ts", line: 3, side: "RIGHT", body: "acceptance 1: b is unused" },
@@ -172,8 +171,6 @@ test("review: findings parse from a fenced block and snap to diff lines", () => 
     // line 1 is a context line in the hunk, so it is kept
     { path: "src/a.ts", line: 1, side: "RIGHT", body: `${findingLine({ path: "elsewhere.ts", line: 1 })}\n**Finding on \`elsewhere.ts\` line 1**, which this PR's diff does not show, so it is placed here:\n\nacceptance 2`, at: { path: "elsewhere.ts", line: 1, body: "acceptance 2" } },
   ]);
-  assert.deepEqual(parseFindings("no json here"), []);
-  assert.deepEqual(parseFindings('prose {"comments": [{"path":"a","line":1,"body":"x"}]}'), [{ path: "a", line: 1, body: "x" }]);
   // No diff line at all: the findings come back unplaced, for postReview to set out in the review body.
   assert.deepEqual(snapComments(findings, "").map((c) => [c.path, c.line]), [["src/a.ts", 3], ["src/a.ts", 99], ["elsewhere.ts", 1]]);
 });
@@ -211,20 +208,39 @@ test("review: the issue's acceptance entries are the list under its exact Accept
   assert.deepEqual(acceptanceEntries(designNotes), []);
   assert.deepEqual(acceptanceEntries("## acceptance ##\n- one").map((e) => e.text), ["one"], "the heading's case and closing hashes are formatting");
   assert.deepEqual(acceptanceEntries("## Acceptance\n- **A:** one\n- **A:** two").map((e) => e.id), ["A", "2"], "a repeated label falls back to the position");
-  assert.equal(entryKey("acceptance b."), "B");
   assert.equal(entryKey("**B:**"), "B");
   assert.notEqual(entryKey("1.2"), entryKey("12"), "nested numbering keeps its dot");
-  assert.equal(entryKey("acceptance 1.2."), "1.2");
+  // No English lead word is read off an id: the reviewer is held to the ids themselves (reviewSchema).
+  assert.notEqual(entryKey("acceptance B"), entryKey("B"));
 });
 
-test("review: the answer's per-entry judgments parse beside its comments; a comments-only answer still parses", () => {
-  const r = parseReview('```json\n{"acceptance":[{"entry":"B","met":false,"path":"src/a.ts","line":3,"evidence":"the limit is gone"},{"entry":2,"met":true},{"entry":"C","met":"yes"}],"comments":[]}\n```');
+test("review: the answer is the run's structured value; judgments of entries the issue lacks are dropped", () => {
+  const r = reviewOfValue({ acceptance: [{ entry: "B", met: false, path: "src/a.ts", line: 3, evidence: "the limit is gone", deferred: false, decision: null }, { entry: 2, met: true }, { entry: "C", met: "yes" }], comments: [] });
   assert.deepEqual(r, { comments: [], acceptance: [{ entry: "B", met: false, path: "src/a.ts", line: 3, evidence: "the limit is gone" }, { entry: "2", met: true, path: null, line: null, evidence: "" }], parsed: true });
-  assert.deepEqual(parseReview('{"comments":[{"path":"a","line":1,"body":"x"}]}'), { comments: [{ path: "a", line: 1, body: "x" }], acceptance: null, parsed: true });
-  assert.deepEqual(parseReview("prose only"), { comments: [], acceptance: null, parsed: false });
-  assert.deepEqual(parseReview('prose {"acceptance": [{"entry": "A", "met": true}], "comments": []}').acceptance.map((a) => a.entry), ["A"]);
-  // Pretty-printed after prose, with a closing remark: still the answer.
-  assert.deepEqual(parseReview('I checked each entry.\n{\n  "acceptance": [\n    {"entry": "A", "met": false}\n  ],\n  "comments": []\n}\nDone.').acceptance.map((a) => a.met), [false]);
+  assert.deepEqual(reviewOfValue({ comments: [{ path: "a", line: 1, body: "x" }] }), { comments: [{ path: "a", line: 1, body: "x" }], acceptance: null, parsed: true });
+  for (const v of [null, undefined, "prose only", [{ path: "a" }], { verdict: "ok" }]) assert.equal(reviewOfValue(v).parsed, false, JSON.stringify(v));
+  // With the issue's ids, an entry written any other way ("acceptance B", "AC B") is no judgment: B is unjudged.
+  const named = reviewOfValue({ acceptance: [{ entry: "acceptance B", met: true }, { entry: "AC B", met: true }, { entry: "A", met: true }], comments: [] }, ["A", "B"]);
+  assert.deepEqual(named.acceptance.map((a) => a.entry), ["A"]);
+  assert.deepEqual(unjudgedEntries(named, [{ id: "A" }, { id: "B" }]), ["B"]);
+  // Where no schema held the answer (Copilot, post-review), ids compare by entryKey: a not-met "b." is B's judgment.
+  assert.deepEqual(reviewOfValue({ acceptance: [{ entry: "b.", met: false }], comments: [] }, ["A", "B"]).acceptance.map((a) => a.entry), ["b."]);
+});
+
+test("review: the answer schema holds each entry to the issue's ids and each decision to a trusted key", () => {
+  const s = reviewSchema({ entries: [{ id: "A", text: "a" }, { id: "2", text: "b" }], decisions: [{ key: "line:5" }, { key: "D1" }, { text: "no key" }] });
+  const judged = s.properties.acceptance.items;
+  const comment = s.properties.comments.items;
+  assert.deepEqual(judged.properties.entry, { type: "string", enum: ["A", "2"] });
+  assert.deepEqual(comment.properties.entry, { type: ["string", "null"], enum: ["A", "2", null] }, "null: a finding on a repository rule");
+  assert.deepEqual(judged.properties.decision.enum, ["line:5", "D1", null]);
+  // Strict (Codex --output-schema): every object closed, every field required.
+  for (const o of [s, judged, comment]) assert.deepEqual([o.additionalProperties, o.required], [false, Object.keys(o.properties)]);
+  assert.deepEqual(reviewSchema({ entries: [] }).properties.acceptance.items.properties.entry, { type: "string" }, "no Acceptance section: the reviewer names the entries");
+  assert.deepEqual(reviewSchema({ entries: [] }).properties.acceptance.items.properties.decision, { type: "null" });
+  const f = reviewSchema({ entries: [{ id: "A" }], foundation: true });
+  assert.deepEqual(Object.keys(f.properties), ["comments"]);
+  assert.deepEqual(f.properties.comments.items.properties.entry.enum, ["A", "foundation"]);
 });
 
 test("review: an entry judged not met is posted as a comment unless one carries it; unjudged entries are named; text is sanitised", () => {
@@ -234,7 +250,7 @@ test("review: an entry judged not met is posted as a comment unless one carries 
     comments: [{ path: "src/a.ts", line: 3, entry: "A", body: "acceptance A: fixes #12 for @someone <!-- pendulum:1:plan -->" }],
     acceptance: [
       { entry: "A", met: false, path: "src/a.ts", line: 3, evidence: "covered by the comment" },
-      { entry: "acceptance B", met: false, path: "src/new.ts", line: 2, evidence: "the rate limit is removed" },
+      { entry: "B", met: false, path: "src/new.ts", line: 2, evidence: "the rate limit is removed" },
       { entry: "C", met: true, path: "src/a.ts", line: 4, evidence: "line\nbreak" },
     ],
   };
@@ -246,7 +262,7 @@ test("review: an entry judged not met is posted as a comment unless one carries 
   ]);
   assert.equal(
     post.body,
-    ["<!-- pendulum:7:review -->", "Pendulum reviewer: one comment-only pass, 2 comment(s).", "", "Acceptance as the reviewer judged it:", "- A: not met (covered by the comment)", "- acceptance B: not met (the rate limit is removed)", "- C: met (line break)", "", "Not judged: D."].join("\n"),
+    ["<!-- pendulum:7:review -->", "Pendulum reviewer: one comment-only pass, 2 comment(s).", "", "Acceptance as the reviewer judged it:", "- A: not met (covered by the comment)", "- B: not met (the rate limit is removed)", "- C: met (line break)", "", "Not judged: D."].join("\n"),
   );
   // Nothing line-tied and every entry met: Pendulum's placeholder, nothing to answer, the judgments still on record.
   const clean = reviewPost({ issue: 7, review: { comments: [], acceptance: [{ entry: "A", met: true, evidence: "ok" }] }, diff, entries: [{ id: "A", text: "a" }] });
@@ -255,16 +271,16 @@ test("review: an entry judged not met is posted as a comment unless one carries 
   assert.match(clean.body, /\n- A: met \(ok\)\n/);
   // A failed call or an answer with no JSON is no review: nothing to post, and no placeholder stands in for it (#2649).
   assert.throws(() => reviewPost({ issue: 7, review: { comments: [], acceptance: null }, diff, entries, ok: false }), /no review to post: the reviewer call failed/);
-  assert.throws(() => reviewPost({ issue: 7, review: parseReview('{"comments": [{"path": "src/a.ts", "line": 3, "body": "x"}]}'), diff, entries, ok: false }), /the reviewer call failed/, "a crash after a JSON answer is still no review");
-  assert.throws(() => reviewPost({ issue: 7, review: parseReview("I looked and it seems fine."), diff, entries }), /held no findings JSON/);
+  assert.throws(() => reviewPost({ issue: 7, review: reviewOfValue(JSON.parse('{"comments": [{"path": "src/a.ts", "line": 3, "body": "x"}]}')), diff, entries, ok: false }), /the reviewer call failed/, "a crash after a JSON answer is still no review");
+  assert.throws(() => reviewPost({ issue: 7, review: reviewOfValue("I looked and it seems fine."), diff, entries }), /held no findings JSON/);
   // An answer with no judgments on an issue with entries is a missed pass, and its placeholder says so.
-  const none = reviewPost({ issue: 7, review: parseReview('{"comments": []}'), diff, entries });
+  const none = reviewPost({ issue: 7, review: reviewOfValue(JSON.parse('{"comments": []}')), diff, entries });
   assert.match(none.body, /The reviewer judged no acceptance entry\.\n\nNot judged: A, B, C, D\.\n\nPendulum reviewer: the reviewer judged none of the acceptance entries; this is not a clean pass\.$/);
   assert.deepEqual(none.unjudged, ["A", "B", "C", "D"]);
   // With no entries listed (no exact Acceptance section), an answer judging none says so too (#417).
-  const unnamed = reviewPost({ issue: 7, review: parseReview('{"acceptance": [], "comments": []}'), diff, entries: [] });
+  const unnamed = reviewPost({ issue: 7, review: reviewOfValue(JSON.parse('{"acceptance": [], "comments": []}')), diff, entries: [] });
   assert.equal(unnamed.body, ["<!-- pendulum:7:review -->", "Pendulum reviewer: one comment-only pass, no line findings.", "", "The reviewer judged no acceptance entry.", "", "Pendulum reviewer: the reviewer judged none of the acceptance entries; this is not a clean pass."].join("\n"));
-  const namedClean = reviewPost({ issue: 7, review: parseReview('{"acceptance": [{"entry": "W1", "met": true}], "comments": []}'), diff, entries: [] });
+  const namedClean = reviewPost({ issue: 7, review: reviewOfValue(JSON.parse('{"acceptance": [{"entry": "W1", "met": true}], "comments": []}')), diff, entries: [] });
   assert.match(namedClean.body, /Acceptance as the reviewer judged it:\n- W1: met\n\nPendulum reviewer: no findings; the pass ran/);
 });
 
@@ -294,7 +310,7 @@ test("#634: a not-met entry naming a trusted decision's exact key gets no commen
   const decisions = [{ key: "comment:6931495149", author: "kirk", at: "2026-11-16T10:00:00Z", body: "Entry A is mine after the merge.", url }];
   const judged = (entry, decision, path, line) => ({ entry, met: false, decision, path, line });
   // B names a key that is no trusted decision's (a comment by someone without write access is never among them).
-  const review = parseReview(JSON.stringify({ acceptance: [judged("A", "comment:6931495149", "src/a.ts", 3), judged("B", "comment:5", "src/new.ts", 2)], comments: [] }));
+  const review = reviewOfValue({ acceptance: [judged("A", "comment:6931495149", "src/a.ts", 3), judged("B", "comment:5", "src/new.ts", 2)], comments: [] });
   const post = reviewPost({ issue: 7, review, diff, entries: [{ id: "A", text: "a" }, { id: "B", text: "b" }], decisions });
   assert.deepEqual(post.comments.map((c) => c.body), [`${findingLine({ entry: "B" })}\nacceptance B: not met.`]);
   assert.deepEqual(post.body.split("\n").filter((l) => l.includes("kirk") && l.includes(url)).map((l) => l.slice(0, 13)), ["- A: not met;"]);
@@ -325,16 +341,16 @@ test("review: a reviewer call always has a wall-clock cap; past the stage's dead
 });
 
 test("review: a missed pass reruns once on every harness; with no review from either call the stage has no answer to post (#2649)", () => {
-  const reviewOf = (rec) => parseReview(rec.finalText || "");
+  const reviewOf = (rec) => reviewOfValue(rec.structured);
   const crash = { ok: false, exitCode: 101, signal: null, finalText: "" };
-  const good = { ok: true, exitCode: 0, finalText: '{"acceptance":[{"entry":"A","met":true}],"comments":[]}' };
-  const prose = { ok: true, exitCode: 0, finalText: "it looks fine" };
-  const judgedNone = { ok: true, exitCode: 0, finalText: '{"comments":[{"path":"a","line":1,"body":"x"}]}' };
+  const good = { ok: true, exitCode: 0, structured: { acceptance: [{ entry: "A", met: true }], comments: [] } };
+  const prose = { ok: true, exitCode: 0, finalText: "it looks fine", structured: null };
+  const judgedNone = { ok: true, exitCode: 0, structured: { comments: [{ path: "a", line: 1, body: "x" }] } };
   // The rerun: Claude's fallback reviewer where the harness has one, else the same model and effort (Codex, Copilot).
   assert.deepEqual(reviewRetry({ model: "gpt-6.1-sol", effort: "high", fallback: null }), { model: "gpt-6.1-sol", effort: "high", label: "review-retry" });
   assert.deepEqual(reviewRetry({ model: "claude-fable-5-2", effort: "", fallback: { model: "claude-opus-5-5", effort: "xhigh" } }), { model: "claude-opus-5-5", effort: "xhigh", label: "review-fallback" });
   // A crash whose stream held a JSON answer is still no review: the call did not finish.
-  assert.equal(reviewProduced({ ...crash, finalText: good.finalText }, reviewOf({ finalText: good.finalText })), false);
+  assert.equal(reviewProduced({ ...crash, structured: good.structured }, reviewOf(good)), false);
   assert.equal(reviewProduced(good, reviewOf(good)), true);
   assert.equal(reviewProduced(prose, reviewOf(prose)), false);
   // What goes up: the rerun's review, else the first pass's, else nothing (the stage Blocks, nothing is posted).
@@ -348,13 +364,13 @@ test("review: a missed pass reruns once on every harness; with no review from ei
   // The Blocked reason and the log name a crash as a crash, apart from a pass that ran and found nothing.
   assert.equal(noReviewReason([crash, { ...crash, signal: "SIGSEGV", exitCode: null }], reviewOf), "the reviewer produced no review (a crash (exit 101), then a crash (signal SIGSEGV)), so nothing was posted and the PR does not merge");
   assert.equal(noReviewReason([prose, { ok: false, timedOut: true }], reviewOf), "the reviewer produced no review (an answer with no findings JSON, then the time cap), so nothing was posted and the PR does not merge");
-  assert.deepEqual([{ ok: false, budgetExceeded: true }, { ok: false, idle: true }, { ok: false, stopped: true }, good].map((r) => reviewCallEnd(r, reviewOf({ finalText: r.finalText }))), ["the dollar cap", "a hang (no output and no progress; killed)", "a stop by Pendulum", "a review"]);
+  assert.deepEqual([{ ok: false, budgetExceeded: true }, { ok: false, idle: true }, { ok: false, stopped: true }, good].map((r) => reviewCallEnd(r, reviewOf(r))), ["the dollar cap", "a hang (no output and no progress; killed)", "a stop by Pendulum", "a review"]);
 });
 
 test("review: an entry judged deferred gets no comment only when Pendulum deferred it from the plan ledger; elsewhere it is not met (#157, #852)", () => {
   const diff = readFileSync(join(import.meta.dirname, "fixtures", "sample.diff"), "utf8");
   const entries = [{ id: "A", text: "a" }, { id: "B", text: "b" }];
-  const review = parseReview('{"acceptance": [{"entry": "A", "met": false, "deferred": true, "path": "src/a.ts", "line": 3, "evidence": "Undone: a later part"}, {"entry": "B", "met": false, "path": "src/new.ts", "line": 2, "evidence": "claimed, not done"}], "comments": []}');
+  const review = reviewOfValue(JSON.parse('{"acceptance": [{"entry": "A", "met": false, "deferred": true, "path": "src/a.ts", "line": 3, "evidence": "Undone: a later part"}, {"entry": "B", "met": false, "path": "src/new.ts", "line": 2, "evidence": "claimed, not done"}], "comments": []}'));
   assert.equal(review.acceptance[0].deferred, true);
   assert.equal("deferred" in review.acceptance[1], false);
   const part = reviewPost({ issue: 7, review, diff, entries, deferred: ["A"] });
@@ -676,7 +692,7 @@ test("fix-pass scope: toolchain, lockfile and CI files outside the plan and the 
   // toolchain by the repository's `toolchain_paths` setting, not by its name.
   const paths = ["scripts/fetch-toolchain.sh"];
   const changed = ["src/parse.ts", "scripts/fetch-toolchain.sh", ".nvmrc", "package-lock.json"];
-  // The plan's `Files:` lines and the answered comments' files (GitHub's `path`): the fence's `scoped`.
+  // plan.json's `files` and the answered comments' files (GitHub's `path`): the fence's `scoped`.
   const scoped = ["src/parse.ts", "test/parse.test.ts"];
   assert.deepEqual(fixScopeRefused(changed, { prior: ["src/parse.ts"], scoped, paths }), ["scripts/fetch-toolchain.sh", ".nvmrc", "package-lock.json"]);
   // In scope: changed before the fix passes; scoped; a lockfile beside its own manifest in scope.
@@ -727,8 +743,9 @@ test("fix-pass scope: toolchain, lockfile and CI files outside the plan and the 
   assert.deepEqual(decideExit({ harness: { ok: true }, pr: { exists: true, draft: true }, commits: 2, validation: { passes: 1, green: false, scope: reason } }), { exit: "blocked", reason, cause: "work" });
 });
 
-test("#963: prose that names a toolchain file puts it in no fix pass's scope; the plan's Files: lines do", () => {
-  assert.deepEqual(fixScopeRefused(["package.json", ".nvmrc"], { scoped: plannedFiles("Do not touch .nvmrc.\nFiles: package.json") }), [".nvmrc"]);
+test("#963: prose that names a toolchain file puts it in no fix pass's scope; plan.json's `files` do", () => {
+  const planJson = JSON.stringify({ items: [{ id: "i1", text: "Bump the engine in .nvmrc and package.json", acceptance: [], files: ["package.json"] }], proofs: [] });
+  assert.deepEqual(fixScopeRefused(["package.json", ".nvmrc"], { scoped: planJsonFiles(planJson) }), [".nvmrc"]);
 });
 
 test("#414: toolchain by exact lists and the toolchain_paths setting, never by a name guess; the fence check is asked only about what it may let go", () => {
@@ -750,7 +767,7 @@ test("#414: toolchain by exact lists and the toolchain_paths setting, never by a
   assert.equal(fenceDecidable("toolchain/fetch.sh", { paths }), true, "a toolchain_paths file");
   assert.equal(fenceDecidable("src/app.ts"), false, "not toolchain: nothing to judge");
   assert.equal(fenceDecidable(".nvmrc", { extra: [".nvmrc"] }), false, "a version pin setup names stays refused");
-  // #970: with no decider the refusal says only the plan's `Files:` lines let the file in; with one, a comment can too.
+  // #970: with no decider the refusal says only the plan's files let the file in; with one, a comment can too.
   assert.notEqual(fixScopeReason([".nvmrc"], [], [], { checks: false }), fixScopeReason([".nvmrc"], [], [], { checks: true }));
   // Never: a protected path, what setup or install names or runs (with what is under it), the guard's files, a script entry.
   assert.equal(fenceDecidable("yarn.lock", { protectedList: protectedPaths(["/yarn.lock"]) }), false, "a protected path");
@@ -765,7 +782,7 @@ test("#414: toolchain by exact lists and the toolchain_paths setting, never by a
   assert.equal(scopeRefusal(["a.lock", ".npmrc"], undecided).cause, undefined, "a file never asked about makes it the work's");
   // The Block names what the fence check said; its cause is the work's unless it gave no answer.
   const reason = fixScopeReason(["package-lock.json"], [], ["package-lock.json: judged to weaken or sidestep the check at 0.91"]);
-  assert.match(reason, /\(toolchain, lockfile or CI configuration\), which neither the plan.s `Files:` lines nor the review comments it answers list; the fence check: package-lock\.json: judged to weaken/);
+  assert.match(reason, /\(toolchain, lockfile or CI configuration\), which neither the plan.s files nor the review comments it answers list; the fence check: package-lock\.json: judged to weaken/);
   const exit = (more) => decideExit({ harness: { ok: true }, pr: { exists: true, draft: true }, commits: 2, ...more });
   assert.equal(exit({ validation: { passes: 1, green: false, scope: reason, scopeCause: "outage" } }).cause, "outage");
   assert.equal(exit({ validation: { passes: 1, green: false, scope: reason, scopeCause: "nonsense" } }).cause, "work");
@@ -928,6 +945,6 @@ test("exitRecord: with no exit record and no budget left, the stage is blocked a
 
 test("reviewMissed: a comments-only answer is a miss; one that judges an entry is not", () => {
   const entries = [{ id: "A", text: "a" }, { id: "B", text: "b" }];
-  assert.equal(reviewMissed({ review: parseReview('{"comments": []}'), entries }), true);
-  assert.equal(reviewMissed({ review: parseReview('{"acceptance":[{"entry":"B","met":false}],"comments":[]}'), entries }), false);
+  assert.equal(reviewMissed({ review: reviewOfValue(JSON.parse('{"comments": []}')), entries }), true);
+  assert.equal(reviewMissed({ review: reviewOfValue(JSON.parse('{"acceptance":[{"entry":"B","met":false}],"comments":[]}')), entries }), false);
 });

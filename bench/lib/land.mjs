@@ -3,7 +3,7 @@
 // needs its workflow scope).
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { ghApi, ghGraphql } from "./gh.mjs";
+import { ghApi, ghGraphql, ghStatus } from "./gh.mjs";
 
 const run = promisify(execFile);
 const CHECKS_MS = 30 * 60_000;
@@ -19,7 +19,7 @@ async function write(method, path, body = null) {
     out = (await call).stdout.trim();
   } catch (e) {
     const text = String(e.stderr || e.message || "");
-    throw Object.assign(new Error(`gh api ${method} ${path}: ${text.trim().slice(0, 200)}`), { status: Number(/HTTP (\d{3})/.exec(text)?.[1]) || 0 });
+    throw Object.assign(new Error(`gh api ${method} ${path}: ${text.trim().slice(0, 200)}`), { status: ghStatus(e.stdout) });
   }
   return out ? JSON.parse(out) : null;
 }

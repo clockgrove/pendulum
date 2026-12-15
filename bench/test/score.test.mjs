@@ -170,6 +170,16 @@ test("human push: a maintainer's commit on the branch after the label breaks wal
   assert.deepEqual(timed.operator, { minutes: 12, basis: "--minutes (stopwatch)" });
 });
 
+test("the word QUESTION in a plan comment or a Pendulum PR body is no Question; only the pendulum:question label is", () => {
+  const c = cleanMerge(42, usage("claude"));
+  c.issueComments[0].body += "\nNo QUESTION remains: every assumption is recorded.";
+  c.pulls[0].body += "\n\nNo QUESTION was raised.";
+  const row = scoreObjective(c, { prices, now: NOW });
+  assert.equal(row.walkAway.question, null);
+  assert.deepEqual(row.walkAway.interventions.requests, []);
+  assert.equal(row.walkAway.bucket, "walk-away");
+});
+
 test("workflow hand-over, scored as an owner step (the default): the Objective walks away, and the person's step is shown apart with its own minutes", () => {
   const MAINTAINER = { login: "maintainer", type: "User" };
   const c = withHandover(cleanMerge(47, usage("claude")));

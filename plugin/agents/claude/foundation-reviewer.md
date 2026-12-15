@@ -1,7 +1,7 @@
 ---
 name: foundation-reviewer
 description: "The foundation pass of a Pendulum PR's review, on an Objective labelled pendulum:foundation: checks each shared contract the diff adds or changes against its callers in the repository, and shared test fixtures against isolation, in line-tied comments only. Judges no acceptance entry; no verdict, no approval, no request for changes, no refusal."
-tools: Read, Grep, Glob, Bash
+tools: Read, Grep, Glob, Bash, StructuredOutput
 model: claude-fable-5-2
 ---
 

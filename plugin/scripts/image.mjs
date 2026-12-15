@@ -57,19 +57,24 @@ const NO_CREDENTIALS = 'cd "$CHECKOUT"; ! git config --get-regexp "^(http\\..*ex
  * preload list, the system and the default user's git config, the clone's git config and hooks (Pendulum's own git acts
  * on them), /etc/environment, PAM, the harnesses' system config, and every setuid or setgid file. Listed: file
  * capabilities. Accounts are read for what grants privilege (uid 0, the privileged groups' members, accounts with a
- * password or an empty one), not hashed, so a package that adds its own system user (postgres) passes.
+ * password or an empty one), not hashed, so a package that adds its own system user (postgres) passes. Each file with
+ * capabilities is Pendulum's own line, `cap<TAB>path<TAB>getcap's line`: the path is the file getcap was asked about
+ * and printed that very line for (getcap's layout differs between libcap releases, and a path may hold spaces); a line
+ * no file accounts for is kept as `cap?<TAB>line`, a change no package explains.
  * Needs USER_HOME and CHECKOUT in the environment.
  */
 export const PRIVILEGED = [
   'h() { for f in "$@"; do [ -e "$f" ] && sha256sum "$f"; done; }',
   'hd() { for d in "$@"; do [ -d "$d" ] && find "$d" -xdev -type f -exec sha256sum {} +; done; }',
+  // The file each getcap line is about: the prefix before a space that getcap, asked about it alone, prints that line for.
+  'caps() { while IFS= read -r l; do f=; for ((i = 1; i < ${#l}; i++)); do [ "${l:i:1}" = " " ] && [ -f "${l:0:i}" ] && [ "$(getcap -- "${l:0:i}" 2>/dev/null)" = "$l" ] && { f=${l:0:i}; break; }; done; if [ -n "$f" ]; then printf "cap\\t%s\\t%s\\n" "$f" "$l"; else printf "cap?\\t%s\\n" "$l"; fi; done; }',
   'h /etc/sudoers /etc/ld.so.preload /etc/gitconfig /etc/environment "$USER_HOME/.gitconfig" "$USER_HOME/.config/git/config" "$CHECKOUT/.git/config"',
   'hd /etc/sudoers.d /etc/claude-code /etc/codex /etc/pam.d /etc/security "$CHECKOUT/.git/hooks"',
   "awk -F: '$3==0 {print \"uid0 \" $1}' /etc/passwd",
   "awk -F: '$1 ~ /^(root|sudo|admin|wheel|adm|shadow|disk|docker|lxd)$/ {print \"group \" $1 \":\" $4}' /etc/group",
   "awk -F: '$2 == \"\" {print \"no-password \" $1} $2 != \"\" && $2 !~ /^[!*]/ {print \"password \" $1}' /etc/shadow",
   "find / -xdev -type f -perm /6000 -exec sha256sum {} + 2>/dev/null",
-  "find / -xdev -type f -print0 2>/dev/null | xargs -0 getcap 2>/dev/null",
+  "find / -xdev -type f -print0 2>/dev/null | xargs -0 getcap 2>/dev/null | caps",
   "true",
 ].join("\n");
 
@@ -80,8 +85,12 @@ export const privilegedChanges = (before, after) => {
   return [...[...b].filter((l) => !a.has(l)).map((l) => `+ ${l}`), ...[...a].filter((l) => !b.has(l)).map((l) => `- ${l}`)];
 };
 
-/** The file a change line names: a hash line's path, or a getcap line's; null for an account line. */
-export const changePath = (change) => /^[+-] [0-9a-f]{64} {2}(\/.+)$/.exec(change)?.[1] ?? /^[+-] (\/\S+) cap_/.exec(change)?.[1] ?? null;
+/** The file a change line names: a hash line's path, or a capability line's (PRIVILEGED `cap`); null for an account line. */
+export const changePath = (change) => {
+  const [kind, path] = change.slice(2).split("\t");
+  if (kind === "cap") return path || null;
+  return /^[+-] [0-9a-f]{64} {2}(\/.+)$/.exec(change)?.[1] ?? null;
+};
 
 /**
  * Files a package may bring with it, so a change to them is setup installing software, not setup granting privilege:
@@ -97,14 +106,28 @@ export const packageMayOwn = (path, { home, checkout }) =>
  */
 export const unexplainedChanges = (changes, clean, where) => changes.filter((c) => !(packageMayOwn(changePath(c), where) && clean.has(changePath(c))));
 
-/** As root, with paths as arguments: prints each one an installed dpkg package owns and `dpkg --verify` finds unmodified. */
+/**
+ * As root, with paths as arguments: prints each one installed dpkg packages own and `dpkg --verify` finds unmodified.
+ * The owners are the packages whose file list (dpkg's database, `info/<package>.list`) holds the path as a whole line,
+ * each installed by its `db:Status-Status` field, and `--verify` lists a changed file as the path after its fixed
+ * 12-column prefix; a path dpkg diverts is never excused. Read in the C locale; DPKG_ADMINDIR moves the database, as it
+ * does for dpkg itself.
+ */
 export const PACKAGE_CLEAN = [
+  "export LC_ALL=C",
+  'db="${DPKG_ADMINDIR:-/var/lib/dpkg}"',
   'for p in "$@"; do',
-  '  pkg=$(dpkg -S -- "$p" 2>/dev/null | grep -v "^diversion by" | head -1 | cut -d: -f1)',
-  '  [ -n "$pkg" ] && dpkg-query -W -f="\\${Status}" -- "$pkg" 2>/dev/null | grep -q "install ok installed" || continue',
-  '  dpkg --verify -- "$pkg" 2>/dev/null | grep -qF " $p" && continue',
-  '  printf "%s\\n" "$p"',
+  '  [ -z "$(dpkg-divert --listpackage "$p" 2>/dev/null)" ] || continue',
+  '  owners=$(grep -lxF -- "$p" "$db"/info/*.list 2>/dev/null) || continue',
+  "  ok=1",
+  "  for l in $owners; do",
+  '    pkg=$(basename "$l" .list)',
+  "    [ \"$(dpkg-query -W -f='${db:Status-Status}' -- \"$pkg\" 2>/dev/null)\" = installed ] || ok=",
+  '    dpkg --verify -- "$pkg" 2>/dev/null | cut -c13- | grep -qxF -- "$p" && ok=',
+  "  done",
+  '  [ -n "$ok" ] && printf "%s\\n" "$p"',
   "done",
+  "true",
 ].join("\n");
 
 /**

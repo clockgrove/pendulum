@@ -667,7 +667,7 @@ export const settingsFile = (path) => fileName(String(path)) === SETTINGS_FILE;
 /**
  * The toolchain files (toolchainFile) a fix pass changed that its scope does not reach; outbox.mjs fences the pass with
  * it. In scope: a file the branch had changed before the fix passes began (`prior`), a path in `scoped` (the files the
- * plan's `Files:` lines list as it stood before the first fix pass, overlap.mjs plannedFiles, and the files of the review
+ * plan's items list in plan.json as the plan comment recorded them before the first fix pass, ledger.mjs planFilesOf, and the files of the review
  * comments the pass answers, GitHub's `path`: never a path someone's or the model's prose names), and a lockfile beside
  * one of its own manifests (LOCK_PAIRS) that is in scope: changed before, scoped, or changed by this pass too (a manifest is not toolchain, so a pass adding a
  * dependency may change it, and its lockfile follows). A workspace's root lockfile (`workspaces`, from
@@ -702,7 +702,7 @@ export function fixScopeRefused(changed, { prior = [], scoped = [], extra = [], 
  * maintainers' decisions and the red's lead lines as the check's data. Never a script entry, a protected path, what
  * either command names or runs (`extra`, each with what is under and above it: guardCovers), what the setup guard
  * covers (`guarded`, setupGuard `files`), nor anything while either command may run a file Pendulum cannot name
- * (`unknown`): those stay refused as the fence found them, and only the plan's `Files:` lines let them in.
+ * (`unknown`): those stay refused as the fence found them, and only the plan's file list (plan.json's `files`) lets them in.
  */
 export function fenceDecidable(entry, { extra = [], unknown = [], protectedList = [], guarded = [], paths = [] } = {}) {
   const p = String(entry).replace(/^\.\//, "");
@@ -716,22 +716,22 @@ export function fenceDecidable(entry, { extra = [], unknown = [], protectedList 
  * the setup or install command may run that Pendulum cannot name (fixScopeRefused), said once, with its fix. `judged`:
  * what the fence check said of the files it was asked about (`<path>: <why>`, outbox.mjs box.fenceVerdict). `checks`:
  * whether a fence check can judge (a decider is on). The way to allow it works on the owner's first answer either way:
- * the plan's `Files:` lines always let a file in; with a decider, so does a maintainer's comment the fence check reads
+ * the plan's file list (plan.json's `files`) always lets a file in; with a decider, so does a maintainer's comment the fence check reads
  * (fenceDecidable's files only); with none, no comment can, and the reason says so. `notOwn`: those of `all` refused
  * because the pass, on a red outside the change, may change only the Objective's own files (outbox.mjs box.fence `ownOnly`).
  */
 export const fixScopeReason = (all, unknown = [], judged = [], { checks = false, notOwn = [] } = {}) => {
   const list = (f) => `${f.slice(0, 5).join(", ")}${f.length > 5 ? ` and ${f.length - 5} more` : ""}`;
   // A pass on a red outside the change (#1223, outbox.mjs box.fence `ownOnly`): the files that are not the Objective's own.
-  const own = notOwn.length ? `a fix pass for a red that triage read as in files this change does not touch changed ${list(notOwn)}, which neither the branch's change nor the plan's \`Files:\` lines include; Pendulum does not change files outside the Objective for a red it did not cause: fix it on the default branch, or list them on the plan's \`Files:\` lines and resume through Draft` : "";
+  const own = notOwn.length ? `a fix pass for a red that triage read as in files this change does not touch changed ${list(notOwn)}, which neither the branch's change nor the plan's files include; Pendulum does not change files outside the Objective for a red it did not cause: fix it on the default branch, or list them in the plan's files (an item's \`files\` in plan.json) and resume through Draft` : "";
   const files = all.filter((f) => !notOwn.includes(f));
   if (!files.length) return own;
   const named = list(files);
-  const listed = `answer in a maintainer comment that the plan must list ${named} on its \`Files:\` lines, and resume through Draft: the next work stage's plan lists them, which puts them in the fix passes' scope`;
+  const listed = `answer in a maintainer comment that the plan must list ${named} in its files (an item's \`files\` in plan.json), and resume through Draft: the next work stage's plan lists them, which puts them in the fix passes' scope`;
   const allow = checks
     ? `to allow it, ${listed}; or, for a file setup and install neither name nor run, say in a maintainer comment why the fix needs that change and resume: the next fix pass's fence check reads the maintainers' comments`
     : `no decision model can judge such a change here (decision_route off, or no ${GATEWAY.label} key), so no comment lets it go by itself; to allow it, ${listed}`;
-  return `${own ? `${own}; and ` : ""}a fix pass changed ${named} (toolchain, lockfile or CI configuration), which neither the plan's \`Files:\` lines nor the review comments it answers list${judged.length ? `; the fence check: ${judged.slice(0, 3).join("; ")}${judged.length > 3 ? `; and ${judged.length - 3} more` : ""}` : ""}; ${allow}${unknown.length ? `. The setup or install command runs ${unknown.slice(0, 3).join(", ")}${unknown.length > 3 ? ` and ${unknown.length - 3} more` : ""}, which Pendulum cannot resolve to repository files, so every file counts as one it may run; name each file literally in the command, or move the command into a script file` : ""}`;
+  return `${own ? `${own}; and ` : ""}a fix pass changed ${named} (toolchain, lockfile or CI configuration), which neither the plan's files nor the review comments it answers list${judged.length ? `; the fence check: ${judged.slice(0, 3).join("; ")}${judged.length > 3 ? `; and ${judged.length - 3} more` : ""}` : ""}; ${allow}${unknown.length ? `. The setup or install command runs ${unknown.slice(0, 3).join(", ")}${unknown.length > 3 ? ` and ${unknown.length - 3} more` : ""}, which Pendulum cannot resolve to repository files, so every file counts as one it may run; name each file literally in the command, or move the command into a script file` : ""}`;
 };
 
 /**
@@ -2351,53 +2351,49 @@ const diffPath = (part) => Object.keys(diffLines(part))[0] ?? null;
 /** The paths a git diff touches, new side (diffPath of each file's part). */
 export const diffPaths = (diff) => String(diff ?? "").split(/^(?=diff --git )/m).map(diffPath).filter(Boolean);
 
-/** Find the reviewer's JSON findings in free text: a fenced ```json block or a bare {"comments": [...]}. */
-export function parseFindings(text) {
-  return parseReview(text).comments;
+/**
+ * The JSON Schema the reviewer's answer is held to (harness.mjs runHarness `schema`: Claude Code's --json-schema, Codex's
+ * --output-schema, a strict schema, so every field is required and an optional one is null). `entries`: the issue's
+ * acceptance entries (acceptanceEntries); with some, a judgment's `entry` is one of their ids exactly, and a comment's
+ * is one of them or null (a finding on a repository rule). `decisions`: the stage's trusted decisions; a `decision` is
+ * one of their keys exactly, or null. `foundation`: the foundation pass's answer, comments only, each `entry` an id or
+ * `foundation`.
+ */
+export function reviewSchema({ entries = [], decisions = [], foundation = false } = {}) {
+  const ids = (entries || []).map((e) => String(e.id));
+  const keys = [...new Set((decisions || []).map((d) => d?.key).filter((k) => typeof k === "string"))];
+  const one = (values, nullable) => (values.length ? { type: nullable ? ["string", "null"] : "string", enum: nullable ? [...values, null] : values } : { type: nullable ? ["string", "null"] : "string" });
+  const decision = keys.length ? one(keys, true) : { type: "null" };
+  const object = (properties) => ({ type: "object", additionalProperties: false, required: Object.keys(properties), properties });
+  const comment = object({ path: { type: "string" }, line: { type: "integer" }, entry: foundation ? one(ids.length ? [...ids, "foundation"] : [], false) : one(ids, true), body: { type: "string" }, ...(foundation ? {} : { decision }) });
+  if (foundation) return object({ comments: { type: "array", items: comment } });
+  const judgment = object({ entry: one(ids, false), met: { type: "boolean" }, path: { type: ["string", "null"] }, line: { type: ["integer", "null"] }, evidence: { type: "string" }, deferred: { type: "boolean" }, decision });
+  return object({ acceptance: { type: "array", items: judgment }, comments: { type: "array", items: comment } });
 }
 
 /**
- * A parsed JSON value as the reviewer's answer (parseReview's shape): an array is its comments; an object with a
- * `comments` or `acceptance` list is the answer, whatever other keys it has and in any order; anything else is
- * `parsed: false`.
+ * A pass's answer (runHarness's record `structured`, the value its answer schema reviewSchema held it to; on Copilot, which
+ * has no such option, its last message read whole as one JSON value) as the reviewer's answer: `comments` (line-tied
+ * findings) and `acceptance` (one judgment per acceptance entry, {entry, met, path, line, evidence}, with `deferred` or
+ * `decision`, a decision's key, where the answer gives one; null when the answer has no such list), and `parsed`:
+ * whether it is an answer at all, an object with a `comments` or `acceptance` list. With the issue's entry `ids`, a
+ * judgment whose entry is none of them by entryKey (as unjudgedEntries and reviewPost compare: "b." is B, "AC B" is
+ * none) is dropped, as the schema refuses it, so that entry counts as unjudged.
  */
-export function reviewOfValue(v) {
-  if (Array.isArray(v)) return { comments: v, acceptance: null, parsed: true };
-  if (!v || typeof v !== "object" || !(Array.isArray(v.comments) || Array.isArray(v.acceptance))) return { comments: [], acceptance: null, parsed: false };
+export function reviewOfValue(v, ids = null) {
+  if (!v || typeof v !== "object" || Array.isArray(v) || !(Array.isArray(v.comments) || Array.isArray(v.acceptance))) return { comments: [], acceptance: null, parsed: false };
+  const known = ids?.length ? new Set(ids.map(entryKey)) : null;
   const acceptance = Array.isArray(v.acceptance)
-    ? v.acceptance.filter((a) => a && (typeof a.entry === "string" || typeof a.entry === "number") && typeof a.met === "boolean").map((a) => ({ entry: String(a.entry).trim(), met: a.met, path: typeof a.path === "string" ? a.path : null, line: Number.isInteger(a.line) ? a.line : null, evidence: typeof a.evidence === "string" ? a.evidence : "", ...(a.deferred === true ? { deferred: true } : {}), ...(typeof a.decision === "string" && a.decision.trim() ? { decision: a.decision.trim() } : {}) }))
+    ? v.acceptance
+        .filter((a) => a && (typeof a.entry === "string" || typeof a.entry === "number") && typeof a.met === "boolean" && (!known || known.has(entryKey(a.entry))))
+        .map((a) => ({ entry: String(a.entry).trim(), met: a.met, path: typeof a.path === "string" ? a.path : null, line: Number.isInteger(a.line) ? a.line : null, evidence: typeof a.evidence === "string" ? a.evidence : "", ...(a.deferred === true ? { deferred: true } : {}), ...(typeof a.decision === "string" && a.decision.trim() ? { decision: a.decision.trim() } : {}) }))
     : null;
   return { comments: Array.isArray(v.comments) ? v.comments : [], acceptance, parsed: true };
 }
 
-/**
- * The reviewer's whole answer: `comments` (line-tied findings) and `acceptance` (one judgment per acceptance entry,
- * {entry, met, path, line, evidence}, with `deferred` or `decision`, a decision's key, where the answer gives one; null
- * when the answer has no such list), and `parsed`: whether any JSON answer was
- * found. From a fenced ```json block or a bare object.
- */
-export function parseReview(text) {
-  const s = String(text || "");
-  const candidates = [];
-  for (const m of s.matchAll(/```(?:json)?\s*([\s\S]*?)```/g)) candidates.push(m[1]);
-  // A bare object, compact or pretty-printed, up to the last closing brace (prose may follow it).
-  const end = s.lastIndexOf("}");
-  for (const m of s.matchAll(/\{\s*"(?:acceptance|comments)"/g)) if (m.index < end) candidates.push(s.slice(m.index, end + 1));
-  for (const c of candidates.reverse()) {
-    try {
-      const r = reviewOfValue(JSON.parse(c.trim()));
-      if (r.parsed) return r;
-    } catch {
-      // try the next candidate
-    }
-  }
-  return { comments: [], acceptance: null, parsed: false };
-}
-
-/** An entry id as written ("acceptance B", "**B**", "b.") reduced to its key ("B"), for matching judgments to entries; inner dots stay ("1.2" is not "12"). */
+/** An entry id as written ("**B**", "b.") reduced to its key ("B"), for matching ids to entries; inner dots stay ("1.2" is not "12"). */
 export const entryKey = (id) =>
   String(id ?? "")
-    .replace(/^\s*(?:acceptance|entry|criterion)\s+/i, "")
     .replace(/[*_`()\s]/g, "")
     .replace(/[:.]+$/, "")
     .toUpperCase();

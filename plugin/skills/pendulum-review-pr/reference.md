@@ -44,7 +44,7 @@ A shared contract is what other code builds on: an exported function, class or c
 - The contract's docs, schema and help text say what the code does.
 - A shared test fixture or helper isolates what a test touches: home, state, config, cache and temp directories inside the test's own temp root; variables that redirect I/O (`HOME`, `XDG_*`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY`, tokens) set or cleared; no network the repository's testing guide does not allow; its files removed after. One that could read or write the developer's real state is a finding.
 
-Each finding is a comment on the new-side line of the contract or fixture, naming the caller's `path:line`, its body starting `foundation review:`, and its `entry` the acceptance entry it falls under, else `foundation`. Skip a finding the PR body answers, as in any pass; general findings are the other pass's.
+Each finding is a comment on the new-side line of the contract or fixture, naming the caller's `path:line`, its body starting `foundation review:`, and its `entry` the id of the acceptance entry it falls under, else `foundation`. Skip a finding the PR body answers, as in any pass; general findings are the other pass's.
 
 ## Hand-over
 
@@ -52,10 +52,10 @@ Pendulum never pushes a change on a protected path (`.github/`, `CODEOWNERS`, `.
 
 ## The final message
 
-`{"acceptance": [...], "comments": [...]}`, only JSON, no prose around it.
+`{"acceptance": [...], "comments": [...]}`, only JSON, no prose around it; the job's answer schema checks it, every field given.
 
-- `acceptance` has one `{entry, met, path, line, evidence}` per acceptance entry of the issue, plus `"deferred": true` on an entry deferred to a later part ("Split parts") or `"decision": "<key>"` on one a recorded decision assigns elsewhere ("Entries a decision assigns elsewhere").
-- `comments` holds `{path, line, entry, body}`, plus `"decision": "<key>"` on one about a recorded decision the code does not carry out ("Entries a decision assigns elsewhere"), and may be empty, but every entry not met has one unless it is deferred or assigned by a decision.
+- `acceptance` has one `{entry, met, path, line, evidence, deferred, decision}` per acceptance entry of the issue: `entry` its id exactly as the prompt lists it, `"deferred": true` on an entry deferred to a later part ("Split parts"), `"decision": "<key>"` on one a recorded decision assigns elsewhere ("Entries a decision assigns elsewhere"); else `false` and `null`.
+- `comments` holds `{path, line, entry, body, decision}`: `entry` an entry's id, or null on a finding about a repository rule; `"decision": "<key>"` on one about a recorded decision the code does not carry out ("Entries a decision assigns elsewhere"), else null. It may be empty, but every entry not met has one unless it is deferred or assigned by a decision.
 - The foundation pass ("Foundation review") answers `{"comments": [...]}` only.
 
 ## SDK first

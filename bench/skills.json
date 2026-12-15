@@ -72,9 +72,9 @@
       }
     },
     "pendulum-objective-plan": {
-      "sha256": "84460452011c474dcd2264680710379edddd21c4fb93d5bd74494ddc14e5eea8",
+      "sha256": "0d93b3de40949a73d0d7831eb88e48dc072c5a5a77ebeffa5924a1f07abdd6d6",
       "lines": 43,
-      "words": 700,
+      "words": 690,
       "files": {
         "agents/openai.yaml": {
           "sha256": "bf47446976d64f9b856f82a1c3c3084eaad0e221b331aac987398a6fbd7e9aa0",
@@ -145,9 +145,9 @@
           "words": 22
         },
         "reference.md": {
-          "sha256": "e52dc87b92ad250aad0f87d9a42a8bebfe5812683f15fd25809ac23eb09e590f",
+          "sha256": "629ad4edbdb56cfd482cc82aa8f7c8f4eb0f9c3057f57a24ef26dc7b7b034945",
           "lines": 64,
-          "words": 1438
+          "words": 1478
         }
       }
     },

@@ -8,7 +8,8 @@
  *   --repo DIR              a clone of the reviewed repository holding every record's commits
  *                           (git fetch <set>/objects.bundle 'refs/*:refs/bundle/*')
  *   --plugin DIR            the plugin whose prompt, skills and agents are reviewed (default: ../plugin);
- *                           the scoring is always this checkout's, so an older plugin is a fair baseline
+ *                           the scoring is always this checkout's, so an older plugin is a fair baseline,
+ *                           as far back as the reviewer's answer schema (its harness exports answerSchemaFile)
  *   --model NAME            the reviewer model (default: the plugin's pinned reviewer)
  *   --effort LEVEL          --effort for Claude (default: the reviewer_effort Pendulum passes)
  *   --seeded                add the seeded records (one planted defect each)
@@ -21,10 +22,11 @@
  * A record is one Work Item's candidate (base..commit) with its acceptance criteria. The
  * reviewer gets the Objective's goal, the criteria as numbered acceptance entries, a minimal
  * PR body (validation results from the record) and the diff; it reads the candidate tree.
- * Scoring per record: a labelled defect is HIT when a comment names one of its criteria
- * ("acceptance N", 1-based) or sits on a file its evidence names; every other comment is
- * NOISE. The scorecard reports recall over defects, noise per record, cost and time.
- * Results: <set>/results/<label>/<id>.json and scorecard.json. Exit 0 scored; 64 usage.
+ * Scoring per record (lib/replay-issue.mjs replayScore): a labelled defect is HIT when a
+ * comment's record names one of its criteria as its entry (1-based) or the comment sits on a
+ * file its evidence names; every other comment is NOISE. The scorecard reports recall over defects, noise per record, cost and time.
+ * Results: <set>/results/<label>/<id>.json and scorecard.json. Exit 0 scored; 64 usage, or a --plugin from before
+ * the answer schema (its runs carry no answer, so every record would score as no review).
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
@@ -32,7 +34,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { replayIssueBody } from "./lib/replay-issue.mjs";
+import { replayIssueBody, replayScore } from "./lib/replay-issue.mjs";
 
 const run = promisify(execFile);
 const here = resolve(new URL(".", import.meta.url).pathname);
@@ -62,11 +64,13 @@ const repo = resolve(values.repo);
 const plugin = resolve(values.plugin ?? join(here, "..", "plugin"));
 const scripts = join(plugin, "scripts", "lib");
 const { installPlugin } = await import(pathToFileURL(join(scripts, "checkout.mjs")).href);
-const { runHarness, scrubbedEnv } = await import(pathToFileURL(join(scripts, "harness.mjs")).href);
+const { runHarness, scrubbedEnv, answerSchemaFile } = await import(pathToFileURL(join(scripts, "harness.mjs")).href);
+// A plugin whose runHarness predates the answer schema ignores it: no run would carry an answer to score.
+if (!answerSchemaFile) usage(`${plugin} predates the reviewer's answer schema (its harness has no answerSchemaFile); its runs carry no answer to score`);
 // Scoring (what Pendulum would post from an answer) comes from this checkout, never --plugin: both sides of an A/B are
-// scored by the same code, and an older plugin without these exports still runs as a baseline.
+// scored by the same code, and a plugin without these exports (but with the answer schema) still runs as a baseline.
 const own = join(here, "..", "plugin", "scripts", "lib");
-const { acceptanceEntries, parseReview } = await import(pathToFileURL(join(own, "logic.mjs")).href);
+const { acceptanceEntries, reviewOfValue, reviewSchema } = await import(pathToFileURL(join(own, "logic.mjs")).href);
 const { reviewPost } = await import(pathToFileURL(join(own, "handoff.mjs")).href);
 const { reviewerPrompt } = await import(pathToFileURL(join(plugin, "scripts", "review.mjs")).href);
 const { MODEL_DEFAULTS } = await import(pathToFileURL(join(scripts, "inputs.mjs")).href);
@@ -130,36 +134,15 @@ async function reviewOne(r) {
   const prompt = reviewerPrompt({ issue: r.objective, issueTitle: `${r.item} (Objective #${r.objective})`, issueBody: issueBody(r), prBody: prBody(r), diff, harness: "claude" });
   const env = scrubbedEnv(process.env, { CI: "true" });
   const started = Date.now();
-  const rec = await runHarness({ harness: "claude", model, effort, prompt, maxUsd: 5, agent: "reviewer", cwd: wt, env, timeoutMs, eventsFile: join(out, "events", `${r.id}.jsonl`), label: r.id });
+  const entries = acceptanceEntries(issueBody(r));
+  const rec = await runHarness({ harness: "claude", model, effort, prompt, maxUsd: 5, agent: "reviewer", cwd: wt, env, timeoutMs, eventsFile: join(out, "events", `${r.id}.jsonl`), label: r.id, schema: reviewSchema({ entries }) });
   // What Pendulum would post: the reviewer's comments plus one per entry it judged not met without one; never the placeholder.
-  const review = rec.ok ? parseReview(rec.finalText || "") : { comments: [], acceptance: null, parsed: false };
-  const post = rec.ok && review.parsed ? reviewPost({ issue: r.objective, review, diff, entries: acceptanceEntries(issueBody(r)) }) : null;
+  const review = rec.ok ? reviewOfValue(rec.structured, entries.map((e) => e.id)) : { comments: [], acceptance: null, parsed: false };
+  const post = rec.ok && review.parsed ? reviewPost({ issue: r.objective, review, diff, entries }) : null;
   const comments = post && !post.placeholder ? post.comments : [];
   const result = { id: r.id, model, effort, ok: rec.ok, error: rec.error ?? null, usd: rec.usd, tokens: rec.tokens, turns: rec.turns, durationMs: Date.now() - started, comments, acceptance: review.acceptance, diffBytes: diff.length };
   writeFileSync(resultFile, `${JSON.stringify(result, null, 2)}\n`);
   return result;
-}
-
-/** HIT/NOISE per record. A comment names "acceptance N" (or "criterion N", "entry N"); a defect's evidence names files. */
-function score(r, result) {
-  const criteriaOf = (body) => [...String(body).matchAll(/\b(?:acceptance|criterion|criteria|entry|entries)\s+(\d+)(?:\s*(?:,|and|&)\s*(\d+))*/gi)].flatMap((m) => m.slice(1).filter(Boolean).map(Number));
-  const files = (defect) => [...String(defect.evidence ?? "").matchAll(/([\w./-]+\.(?:ts|tsx|mjs|js|md|json|sql|yml|yaml))/g)].map((m) => m[1]);
-  const defects = r.labels?.defects ?? [];
-  const hits = [];
-  const matched = new Set();
-  for (const d of defects) {
-    const wanted = new Set((d.criteria ?? []).filter((c) => typeof c === "number").map((c) => c + 1));
-    const names = files(d);
-    const by = result.comments.filter((c, i) => {
-      const named = criteriaOf(c.body).some((n) => wanted.has(n));
-      const onFile = names.some((f) => c.path === f || c.path.endsWith(`/${f}`) || f.endsWith(`/${c.path}`));
-      if (named || onFile) matched.add(i);
-      return named || onFile;
-    });
-    hits.push({ defect: d.id, hit: by.length > 0, by: by.map((c) => `${c.path}:${c.line}`) });
-  }
-  const noise = result.comments.filter((c, i) => !matched.has(i) && !/^\s*no findings\b/i.test(c.body));
-  return { defects: defects.length, hits: hits.filter((h) => h.hit).length, detail: hits, comments: result.comments.length, noise: noise.length, noiseBodies: noise.map((c) => `${c.path}:${c.line} ${c.body.slice(0, 120)}`) };
 }
 
 const records = loadSet();
@@ -182,7 +165,7 @@ await Promise.all(
     }
   }),
 );
-const rows = results.map(({ record, result }) => ({ id: record.id, seeded: !!record.seeded, ok: result.ok, usd: result.usd, durationMs: result.durationMs, ...score(record, result) }));
+const rows = results.map(({ record, result }) => ({ id: record.id, seeded: !!record.seeded, ok: result.ok, usd: result.usd, durationMs: result.durationMs, ...replayScore(record, result) }));
 const sum = (k) => rows.reduce((s, x) => s + (Number(x[k]) || 0), 0);
 const recorded = rows.filter((x) => !x.seeded);
 const seeded = rows.filter((x) => x.seeded);

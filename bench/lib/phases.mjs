@@ -1,45 +1,75 @@
 // phases.mjs: minutes per phase of an Objective, and each run's dispatch latency, read from Pendulum's progress comments.
 //
-// Each run (work, review) edits one `<!-- pendulum:N:progress:... -->` comment with a line per
-// phase: `- <time> <phase>`, its UTC minute in the line's hidden `HH:MMZ` stamp (LINE_CLOCK; a bare `HH:MMZ` before
-// the visible time was in the repository's zone). The minutes between consecutive lines belong to the earlier line's
-// phase. Categories: firstSetup (a local Objective's first stage on a machine: the clone, whose seconds its line
-// carries, and the cold install), setup (setup, install), model (harness, fix runs, reviewer, answer passes,
-// rebase), ciWait (waiting for required checks), overlap (the reviewer or the answer pass running while the required
-// checks it runs beside are still going: review.mjs reviewOverlap's lines), other. The exit line ends a run. Each minute counts once, in the
-// phase of the line before it, so the overlap's minutes are in neither model nor ciWait.
-import { firstPostedAt, sandboxRecord } from "../../plugin/scripts/lib/logic.mjs";
-import { LINE_CLOCK } from "../../plugin/scripts/lib/clock.mjs";
+// Each run (work, review) writes one `<!-- pendulum:N:progress:... -->` comment, from its first post (the stage's start)
+// to its last write (its exit), and on it the records that time what it did: the ledger line (logic.mjs
+// ledgerOfComment: each harness pass with its start and end) and the steps line (plugin objective-time.mjs stepsOf: each
+// validation command, each wait on the required checks, and a local stage's first-time clone). Categories, each moment
+// of a run in one of them: firstSetup (the first-time clone, which ran before the run's first post), setup (from the
+// run's start to its first pass, command or wait), model (harness passes: work, fix, conflict, reviewer, answer
+// passes), ciWait (waiting for required checks), overlap (a pass running while a wait on checks it runs beside is still
+// going: in neither model nor ciWait), other (the rest of the run). A run's display lines are never read.
+import { firstPostedAt, ledgerOfComment, sandboxRecord, spendParts } from "../../plugin/scripts/lib/logic.mjs";
+import { stepsOf } from "../../plugin/scripts/lib/objective-time.mjs";
 
 const MARK = (issue) => `<!-- pendulum:${issue}:progress`;
-const LINE = new RegExp(`^- ${LINE_CLOCK} (.*)$`, "gm");
-
-export function phaseOf(text) {
-  if (/^first-time setup\b|^install \(first time/.test(text)) return "firstSetup";
-  if (/^(setup|install)\b/.test(text)) return "setup";
-  if (/^waiting for required checks/.test(text)) return "ciWait";
-  if (/^during the (reviewer|answer pass): /.test(text) || /^(reviewer|answer pass)\b.* beside the required checks on [0-9a-f]+$/.test(text)) return "overlap";
-  if (/^exit:/.test(text)) return "exit";
-  if (/harness|fix run|answer pass|reviewer|rebase/.test(text)) return "model";
-  return "other";
+const iso = (v) => (typeof v === "string" ? Date.parse(v) : NaN);
+const span = (a, b) => (Number.isFinite(a) && Number.isFinite(b) && b > a ? [a, b] : null);
+/** `spans` merged where they touch, oldest first. */
+function union(spans) {
+  const out = [];
+  for (const [a, b] of [...spans].sort((x, y) => x[0] - y[0])) {
+    if (out.length && a <= out.at(-1)[1]) out.at(-1)[1] = Math.max(out.at(-1)[1], b);
+    else out.push([a, b]);
+  }
+  return out;
+}
+const total = (spans) => spans.reduce((s, [a, b]) => s + (b - a), 0);
+/** Two unions' common time, in ms. */
+function overlapMs(x, y) {
+  let ms = 0;
+  for (const [a, b] of x) for (const [c, d] of y) ms += Math.max(0, Math.min(b, d) - Math.max(a, c));
+  return ms;
 }
 
-/** `{runs, setupMinutes, modelMinutes, ciWaitMinutes, overlapMinutes, otherMinutes, basis}`; minutes null without a progress comment. */
+/**
+ * One run's minutes by phase from its records (module header), or null when it has neither a ledger nor a steps line.
+ * `cut`: the ledger line was written in its cut form (logic.mjs ledgerCut: the pass count alone), so its passes count
+ * nowhere and `model` is 0 for want of them.
+ */
+export function runPhases(c) {
+  const start = Date.parse(firstPostedAt(c));
+  const end = lastWrite(c);
+  const read = ledgerOfComment(c.body);
+  const ledger = read?.ledger;
+  const steps = stepsOf(c.body);
+  if (!Array.isArray(ledger) && !steps) return null;
+  const within = (x) => (x && Number.isFinite(start) && end !== null ? span(Math.max(x[0], start), Math.min(x[1], end)) : null);
+  const passes = union((ledger || []).filter((p) => p && !p.decision).map((p) => within(span(iso(p.started), iso(p.ended)))).filter(Boolean));
+  const waits = union((steps?.waits || []).map((w) => within(span(w[0], w[1]))).filter(Boolean));
+  const commands = union((steps?.commands || []).map((x) => within(span(x.ms[0], x.ms[1]))).filter(Boolean));
+  const both = overlapMs(passes, waits);
+  const first = Math.min(...[passes, waits, commands].flatMap((u) => u.map(([a]) => a)));
+  const setup = Number.isFinite(first) && Number.isFinite(start) ? first - start : 0;
+  const run = Number.isFinite(start) && end !== null ? Math.max(0, end - start) : 0;
+  const busy = total(union([...passes, ...waits, ...commands]));
+  const clone = steps?.clone ? steps.clone[1] - steps.clone[0] : 0;
+  const min = (ms) => ms / 60_000;
+  return { firstSetup: min(clone), setup: min(setup), model: min(total(passes) - both), ciWait: min(total(waits) - both), overlap: min(both), other: min(Math.max(0, run - setup - busy)), cut: !!read && !Array.isArray(ledger) };
+}
+
+/**
+ * `{runs, firstSetupMinutes, setupMinutes, modelMinutes, ciWaitMinutes, overlapMinutes, otherMinutes, basis, cutRuns}`;
+ * minutes null without a progress comment that has records. `cutRuns`: the runs counted whose ledger was cut (runPhases),
+ * so `modelMinutes` misses their passes; `basis` names them.
+ */
 export function phaseMinutes(comments, issue) {
   const runs = (comments || []).filter((c) => (c.body || "").startsWith(MARK(issue)));
-  const sums = { firstSetup: 0, setup: 0, model: 0, ciWait: 0, overlap: 0, other: 0 };
-  for (const c of runs) {
-    const lines = [...c.body.matchAll(LINE)].map((m) => ({ t: Number(m[1]) * 60 + Number(m[2]), phase: phaseOf(m[3]) }));
-    // The clone happened before the run's first line: its seconds ride the line.
-    for (const m of c.body.matchAll(new RegExp(`^- ${LINE_CLOCK} first-time setup: cloned in (\\d+) s$`, "gm"))) sums.firstSetup += Number(m[3]) / 60;
-    for (let i = 0; i + 1 < lines.length; i++) {
-      let d = lines[i + 1].t - lines[i].t;
-      if (d < 0) d += 24 * 60; // the run crossed midnight UTC
-      if (lines[i].phase !== "exit") sums[lines[i].phase] += d;
-    }
-  }
-  if (!runs.length) return { runs: 0, firstSetupMinutes: null, setupMinutes: null, modelMinutes: null, ciWaitMinutes: null, overlapMinutes: null, otherMinutes: null, basis: "no progress comment" };
-  return { runs: runs.length, firstSetupMinutes: Math.round(sums.firstSetup * 10) / 10, setupMinutes: sums.setup, modelMinutes: sums.model, ciWaitMinutes: sums.ciWait, overlapMinutes: sums.overlap, otherMinutes: sums.other, basis: `${runs.length} progress comment(s)` };
+  const timed = runs.map(runPhases).filter(Boolean);
+  if (!timed.length) return { runs: runs.length, firstSetupMinutes: null, setupMinutes: null, modelMinutes: null, ciWaitMinutes: null, overlapMinutes: null, otherMinutes: null, basis: runs.length ? `${runs.length} progress comment(s), none with a ledger or steps line` : "no progress comment" };
+  const sum = (k) => Math.round(timed.reduce((s, r) => s + r[k], 0) * 10) / 10;
+  const cut = timed.filter((r) => r.cut).length;
+  const cutNote = cut ? `; ${cut} with its ledger cut for size, whose model minutes are not counted` : "";
+  return { runs: runs.length, firstSetupMinutes: sum("firstSetup"), setupMinutes: sum("setup"), modelMinutes: sum("model"), ciWaitMinutes: sum("ciWait"), overlapMinutes: sum("overlap"), otherMinutes: sum("other"), basis: `${timed.length}/${runs.length} progress comment(s) with a ledger or steps line${cutNote}`, cutRuns: cut };
 }
 
 // Dispatch latency: for each run, the seconds from the GitHub event that started it to the run picking it up (its
@@ -90,6 +120,12 @@ function triggerAt(ev) {
   }
 }
 
+/** Whether a run's spend line (logic.mjs spendParts) records its exit as `skipped` with no harness pass. */
+const skipped = (body) => {
+  const parts = spendParts(body);
+  return parts?.exit === "skipped" && parts.noPass === true;
+};
+
 /**
  * The runs that did work, oldest first: {stage, run (the launching Actions run's id, or null), at, comment}. `at` is the
  * comment's first post: a card posted again below a newer comment (#1018) records it (`posted`).
@@ -97,8 +133,9 @@ function triggerAt(ev) {
 function progressRuns(comments, issue) {
   return (comments || [])
     .filter((c) => (c.body || "").startsWith(MARK(issue)))
-    // A run that only logged `exit: skipped` was a duplicate trigger (ready_for_review beside the label) and did no work.
-    .filter((c) => !new RegExp(`^- ${LINE_CLOCK} exit: skipped`, "m").test(c.body) || new RegExp(`^- ${LINE_CLOCK} (?!exit:)`, "m").test(c.body))
+    // A run whose spend line records it skipped with no harness pass was a duplicate trigger (ready_for_review beside the
+    // label, a draft PR) and did no work.
+    .filter((c) => !skipped(c.body))
     .map((c) => {
       const m = /^<!-- pendulum:\d+:progress:(\w+):?([A-Za-z0-9-]*)/.exec(c.body);
       return { stage: m?.[1] ?? "?", run: /^(\d{1,20})(?:-|$)/.exec(m?.[2] ?? "")?.[1] ?? null, at: Date.parse(firstPostedAt(c)), comment: c };
@@ -148,39 +185,12 @@ function recordLaunches(comments, issue, self) {
 }
 
 /**
- * The latest time a run's progress comment can have been last written, in ms: its `updated_at` (each phase line edits
- * it, the exit line last), else the end of its last line's minute (the lines carry whole minutes). Null when neither is known.
+ * When a run's progress comment was last written, in ms: its `updated_at` (every write of the stage's reporter edits it,
+ * the exit line's last), else its `created_at` (written once). Null when neither is known.
  */
 export function lastWrite(comment) {
-  const updated = Date.parse(comment?.updated_at);
-  if (Number.isFinite(updated) && updated > Date.parse(comment.created_at)) return updated;
-  const created = Date.parse(comment?.created_at);
-  const last = [...(comment?.body || "").matchAll(LINE)].at(-1);
-  if (!last || !Number.isFinite(created)) return null;
-  const day = new Date(created);
-  let t = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), Number(last[1]), Number(last[2]));
-  if (t + 60_000 <= created) t += 24 * 3600_000; // the run crossed midnight UTC
-  return t + 59_999;
-}
-
-/**
- * When the stage itself last wrote its progress comment, in ms, from the comment's own header (`started <time>, N min
- * at the last line`, which every write of the stage's reporter, the exit line's included, sets), within a minute and a
- * half. Not its `updated_at`: an older stage's comment had a lost stage's sandbox cost booked into it (now its own
- * vendor comment) hours later, an edit that left the header alone. Falls back to lastWrite when the header is absent
- * (a comment such a booking wrote for a stage that left none), clamped to [created, lastWrite]. Null when unknown.
- */
-export function stageLastWrite(comment) {
-  const created = Date.parse(comment?.created_at);
-  const last = lastWrite(comment);
-  const m = new RegExp(`: started ${LINE_CLOCK}, (\\d+) min at the last line\\.`).exec(comment?.body || "");
-  if (!m || !Number.isFinite(created)) return last;
-  const day = new Date(created);
-  let start = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), Number(m[1]), Number(m[2]));
-  if (start > created + 60_000) start -= 24 * 3600_000; // started before midnight UTC, first written after it
-  // The start is a whole minute (up to 59 s early) and N is rounded (up to 30 s off).
-  const end = start + Number(m[3]) * 60_000 + 90_000;
-  return Math.max(created, Math.min(end, last ?? end));
+  const t = [comment?.updated_at, comment?.created_at].map(iso).find(Number.isFinite);
+  return t ?? null;
 }
 
 /**

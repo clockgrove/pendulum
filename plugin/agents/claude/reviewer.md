@@ -1,7 +1,7 @@
 ---
 name: reviewer
 description: "Reviews a Pendulum PR in one comment-only pass: line-tied review comments, each naming the acceptance entry or repository rule it concerns, behaviour-changing assumptions flagged. No verdict, no approval, no request for changes, no refusal."
-tools: Read, Grep, Glob, Bash
+tools: Read, Grep, Glob, Bash, StructuredOutput
 model: claude-fable-5-2
 ---
 

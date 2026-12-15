@@ -24,12 +24,14 @@ const yamlString = (s) => JSON.stringify(s);
 const tomlString = (s) => JSON.stringify(s);
 const tomlMultiline = (s) => `"""\n${s.trim().replace(/\\/g, "\\\\").replace(/"""/g, '\\"""')}"""`;
 
+// Claude Code offers StructuredOutput only on a run with an answer schema (--json-schema), and an agent whose tools list
+// leaves it out cannot answer such a run (2.1.347, checked live): every Claude agent lists it.
 function claude(a) {
   return [
     "---",
     `name: ${a.name}`,
     `description: ${yamlString(a.description)}`,
-    `tools: ${a.tools.join(", ")}`,
+    `tools: ${[...new Set([...a.tools, "StructuredOutput"])].join(", ")}`,
     `model: ${a.models.claude}`,
     "---",
     "",

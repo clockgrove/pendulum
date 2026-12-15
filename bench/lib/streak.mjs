@@ -23,8 +23,8 @@ const ms = (at) => (at ? Date.parse(at) : NaN);
 /** The slot for rows with no harness: listed, but never a harness's streak. */
 export const UNKNOWN = "unknown";
 
-/** Whether an escape is a P1 one: the auto-found ones carry `priority`; a hand-filled one may be a string naming P1. */
-export const isP1 = (e) => (typeof e === "string" ? /\bP1\b/.test(e) : e?.priority === "P1");
+/** Whether an escape is a P1 one: its `priority` field, which the found ones carry and a hand-filled one must give. */
+export const isP1 = (e) => e?.priority === "P1";
 
 /** When a row's Objective finished, or null while it is in flight. */
 export function endedAt(row) {
@@ -43,12 +43,12 @@ export function verdict(row) {
   if (row.walkAway?.bucket === "unknown" && !escapes.length) return { ok: null, unknown: true, why: `walk-away unknown: ${row.walkAway.reason}` };
   if (row.walkAway?.bucket === "external" && !escapes.length) return { ok: null, external: true, why: `external: Blocked: ${[...new Set((row.walkAway.blocks || []).map((b) => b.cause))].join(", ")}` };
   if (!row.mergedAt) return { ok: false, why: `not merged (${row.exit})` };
-  if (escapes.length && row.walkAway?.bucket === "unknown") return { ok: false, why: `P1 escape: ${escapes.map((e) => (typeof e === "string" ? e : e.issue)).join(", ")}` };
+  if (escapes.length && row.walkAway?.bucket === "unknown") return { ok: false, why: `P1 escape: ${escapes.map((e) => e.issue).join(", ")}` };
   if (!row.walkAway?.value) return { ok: false, why: row.walkAway?.reason ?? "not walk-away" };
   // Undefined (a row from before the scorer recorded it) is as unread as a listed source.
   const unseen = row.walkAway.unseen === undefined ? ["input sources not recorded"] : row.walkAway.unseen;
   if (unseen.length) return { ok: false, why: `input not readable (${unseen.join(", ")}): walk-away unproven` };
-  if (escapes.length) return { ok: false, why: `P1 escape: ${escapes.map((e) => (typeof e === "string" ? e : e.issue)).join(", ")}` };
+  if (escapes.length) return { ok: false, why: `P1 escape: ${escapes.map((e) => e.issue).join(", ")}` };
   if (row.ownerStep) return { ok: true, why: "walk-away merge; owner step: workflow hand-over", ownerStep: row.ownerStep.kind };
   return { ok: true, why: "walk-away merge" };
 }

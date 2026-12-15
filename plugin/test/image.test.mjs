@@ -1,6 +1,8 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -8,9 +10,10 @@ import { IMAGE_LABEL, IMAGE_TITLE, NIGHTLY_CRON, currentImageSteps, imageDecisio
 import { marker, setSelf } from "../scripts/lib/logic.mjs";
 import { headOnBranch, recordIssueSteps } from "../scripts/lib/github.mjs";
 import { inOrder, stepsOf } from "./fixtures/steps.mjs";
-import { changePath, imageTrigger, privilegedChanges, unexplainedChanges } from "../scripts/image.mjs";
+import { PACKAGE_CLEAN, PRIVILEGED, changePath, imageTrigger, privilegedChanges, unexplainedChanges } from "../scripts/image.mjs";
 import { resolveInputs } from "../scripts/lib/inputs.mjs";
 import { setupRuns } from "../scripts/doctor.mjs";
+import { whichSync } from "../scripts/lib/proc.mjs";
 
 const SHA = "a".repeat(40);
 const OTHER = "b".repeat(40);
@@ -95,10 +98,11 @@ test("triggers, privileged config changes and the setup script", async () => {
   assert.deepEqual(privilegedChanges("x\n", "x\n"), []);
   const h = "a".repeat(64);
   const where = { home: "/vercel", checkout: "/opt/pendulum/r" };
-  const changes = [`+ ${h}  /usr/bin/crontab`, `+ ${h}  /etc/pam.d/cron`, "+ /usr/bin/ping cap_net_raw=ep", `+ ${h}  /usr/local/bin/probe`, `+ ${h}  /etc/sudoers.d/x`, `+ ${h}  /opt/pendulum/r/.git/hooks/pre-commit`, "+ uid0 evil", "+ group sudo:ubuntu,evil"];
-  assert.deepEqual(changes.map(changePath).slice(0, 3), ["/usr/bin/crontab", "/etc/pam.d/cron", "/usr/bin/ping"]);
-  const clean = new Set(["/usr/bin/crontab", "/etc/pam.d/cron", "/usr/bin/ping", "/etc/sudoers.d/x", "/opt/pendulum/r/.git/hooks/pre-commit"]);
-  assert.deepEqual(unexplainedChanges(changes, clean, where), changes.slice(3), "a package's own setuid, PAM and capability files pass; an unowned setuid file, sudoers, the clone's hooks and accounts never do");
+  // A capability line is Pendulum's own (PRIVILEGED caps): the path is its field, whatever getcap's layout or a space in it.
+  const changes = [`+ ${h}  /usr/bin/crontab`, `+ ${h}  /etc/pam.d/cron`, "+ cap\t/usr/lib/my tool/helper\t/usr/lib/my tool/helper = cap_net_raw+ep", `+ ${h}  /usr/local/bin/probe`, `+ ${h}  /etc/sudoers.d/x`, `+ ${h}  /opt/pendulum/r/.git/hooks/pre-commit`, "+ cap?\t/x cap_net_raw=ep", "+ uid0 evil", "+ group sudo:ubuntu,evil"];
+  assert.deepEqual(changes.map(changePath).slice(0, 3), ["/usr/bin/crontab", "/etc/pam.d/cron", "/usr/lib/my tool/helper"]);
+  const clean = new Set(["/usr/bin/crontab", "/etc/pam.d/cron", "/usr/lib/my tool/helper", "/etc/sudoers.d/x", "/opt/pendulum/r/.git/hooks/pre-commit"]);
+  assert.deepEqual(unexplainedChanges(changes, clean, where), changes.slice(3), "a package's own setuid, PAM and capability files pass; an unowned setuid file, sudoers, the clone's hooks, a capability line no file accounts for and accounts never do");
   const dir = mkdtempSync(join(tmpdir(), "pendulum-image-test-"));
   mkdirSync(join(dir, "scripts", "ci"), { recursive: true });
   writeFileSync(join(dir, "scripts", "ci", "setup.sh"), "");
@@ -163,4 +167,48 @@ test("imageDecision: an image older than image_max_age_days stands for no head, 
   assert.deepEqual(imageDecision({ ...base, trigger: "merge", maxAgeDays: 14 }), { skip: `nothing the image is made from changed since ${OTHER.slice(0, 7)}`, covers: true });
   const days = (v) => resolveInputs({ env: { PENDULUM_IMAGE_MAX_AGE_DAYS: v } }).imageMaxAgeDays;
   assert.deepEqual(["", "14", "30", "0", "31", "2.5", "x"].map(days), [7, 14, 30, 7, 7, 7, 7]);
+});
+
+test("a file every installed package listing it leaves unmodified passes, read from dpkg's own database; a changed one does not", { skip: !whichSync("dpkg-query") && "no dpkg here" }, () => {
+  // A database of two installed packages that both list the file (dpkg prints them as one `a, b: path` line), as dpkg keeps one.
+  const dir = mkdtempSync(join(tmpdir(), "pendulum-dpkg-"));
+  const db = join(dir, "db");
+  const file = join(dir, "ping");
+  mkdirSync(join(db, "info"), { recursive: true });
+  mkdirSync(join(db, "updates"));
+  for (const f of ["diversions", "available"]) writeFileSync(join(db, f), "");
+  writeFileSync(join(db, "info", "format"), "1\n");
+  writeFileSync(file, "a program\n");
+  const md5 = createHash("md5").update("a program\n").digest("hex");
+  const pkgs = ["iputils-ping", "ping-extras"];
+  writeFileSync(join(db, "status"), pkgs.map((p) => `Package: ${p}\nStatus: install ok installed\nPriority: optional\nSection: net\nMaintainer: x <x@example.com>\nArchitecture: all\nVersion: 1\nDescription: test\n`).join("\n"));
+  for (const p of pkgs) {
+    writeFileSync(join(db, "info", `${p}.list`), `${file}\n`);
+    writeFileSync(join(db, "info", `${p}.md5sums`), `${md5}  ${file.slice(1)}\n`);
+  }
+  const clean = () => execFileSync("bash", ["-c", PACKAGE_CLEAN, "pendulum-package-clean", file, join(dir, "unowned")], { env: { HOME: process.env.HOME, PATH: process.env.PATH, DPKG_ADMINDIR: db }, encoding: "utf8" });
+  assert.equal(clean(), `${file}\n`);
+  appendFileSync(file, "changed\n");
+  assert.equal(clean(), "");
+});
+
+test("PRIVILEGED caps: each getcap line names the file getcap printed it for, in either layout or with a space; else cap?", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pendulum-caps-"));
+  mkdirSync(join(dir, "bin"));
+  mkdirSync(join(dir, "my tool"));
+  const plain = join(dir, "ping");
+  const spaced = join(dir, "my tool", "helper");
+  for (const f of [plain, spaced]) writeFileSync(f, "");
+  // libcap's newer layout (`path cap=ep`) for one file, its older one (`path = cap+ep`) for the other.
+  writeFileSync(join(dir, "bin", "getcap"), `#!/bin/bash
+[ "$1" = -- ] && shift
+case "$1" in
+  '${plain}') echo '${plain} cap_net_raw=ep' ;;
+  '${spaced}') echo '${spaced} = cap_net_raw+ep' ;;
+esac
+`, { mode: 0o755 });
+  const caps = PRIVILEGED.split("\n").find((l) => l.startsWith("caps()"));
+  const lines = [`${plain} cap_net_raw=ep`, `${spaced} = cap_net_raw+ep`, `${dir}/gone cap_net_raw=ep`];
+  const out = execFileSync("bash", ["-c", `${caps}\ncaps`], { input: `${lines.join("\n")}\n`, encoding: "utf8", env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}` } });
+  assert.deepEqual(out.split("\n").filter(Boolean), [`cap\t${plain}\t${lines[0]}`, `cap\t${spaced}\t${lines[1]}`, `cap?\t${lines[2]}`]);
 });

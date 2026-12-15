@@ -3,7 +3,7 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ITEMS_MAX, NO_LEDGER, NO_LEDGER_FIX, book, ledgerIn, ledgerLine, partBrief, planExit, planExitAsked, planIn } from "../scripts/lib/ledger.mjs";
+import { ITEMS_MAX, NO_LEDGER, NO_LEDGER_FIX, book, ledgerIn, ledgerLine, partBrief, planExit, planExitAsked, planFilesOf, planIn, planJsonFiles } from "../scripts/lib/ledger.mjs";
 import { COMMENT_MAX, inFiles, planEdits, planOf, planWrite, withLedger } from "../scripts/lib/handoff.mjs";
 import { USAGE_LIMIT } from "../scripts/lib/harness.mjs";
 import { planCheckAtExit, planFixChanged } from "../scripts/lib/session.mjs";
@@ -13,7 +13,7 @@ import { mergeOf } from "./fixtures/merge-steps.mjs";
 import { splitPartBrief } from "../scripts/review.mjs";
 
 const ENTRIES = [{ id: "1", text: "a" }, { id: "2", text: "b" }, { id: "B", text: "c" }];
-const item = (id, acceptance) => ({ id, text: `do ${id}`, acceptance });
+const item = (id, acceptance) => ({ id, text: `do ${id}`, acceptance, files: [`src/${id}.mjs`] });
 const PLAN = { items: [item("i1", ["1"]), item("i2", ["2"]), item("i3", ["B"])] };
 /** plan.json's text; a plan with no `proofs` states each entry its items name as proved by the diff, once by key. */
 const text = (plan) => JSON.stringify({ proofs: [...new Map(plan.items.flatMap((i) => i.acceptance).map((a) => [entryKey(a), a])).values()].map((entry) => ({ entry, by: "diff" })), ...plan });
@@ -60,6 +60,21 @@ test("#1107: every acceptance entry has one proof in plan.json, by its id; none,
   assert.deepEqual(ledgerIn(ledgerLine(ok.ledger)).proofs, ok.ledger.proofs);
   const bad = [all.slice(1), [...all, { entry: "B", by: "diff" }], [...all, { entry: "7", by: "diff" }], [...all.slice(1), { entry: "B", by: "command" }], [...all.slice(1), { entry: "B", by: "elsewhere" }]];
   assert.deepEqual(bad.map((list) => proofs(list).kind), bad.map(() => "plan"));
+});
+
+test("an item's `files` lists the files it changes from the repository's root, [] for none; no list, a word for a list or a path that is no root file path cannot stand", () => {
+  const with3 = (i3) => exitOf({ planText: text({ items: [...PLAN.items.slice(0, 2), i3] }) });
+  const none = with3({ ...item("i3", ["B"]), files: [] });
+  assert.deepEqual([none.fault, none.ledger.items[2].files], ["", []]);
+  assert.deepEqual(JSON.parse(planIn(none.ledger)).items.map((i) => i.files), [["src/i1.mjs"], ["src/i2.mjs"], []], "a later stage's plan.json keeps each item's files");
+  const { files: _, ...bare } = item("i3", ["B"]);
+  // Each cannot stand: the exit's plan fault, which the session is asked to fix (planExitAsked).
+  const refused = (i3) => [with3(i3).kind, with3(i3).write];
+  assert.deepEqual(refused(bare), ["plan", false], "no list");
+  assert.deepEqual(refused({ ...bare, files: "none" }), ["plan", false], "a word for a list");
+  for (const odd of ["./src/a.mjs", "../a.mjs", "/etc/passwd", "src/*.mjs", "src/", "https://x.test/a", " src/a.mjs", ""]) assert.deepEqual(refused({ ...bare, files: [odd] }), ["plan", false], JSON.stringify(odd));
+  // Brackets and colons are literal in a file's name, as in a route file's: compared exactly, each stands.
+  for (const path of ["app/[slug]/page.tsx", "src/routes/blog/[id]/+page.svelte", "a:b.md"]) assert.deepEqual([with3({ ...bare, files: [path] }).fault, with3({ ...bare, files: [path] }).ledger.items[2].files], ["", [path]], path);
 });
 
 test("plan revision: a part adds items and drops open ones with a reason; a booked item never changes; each revision is recorded", () => {
@@ -118,7 +133,7 @@ test("one home across logins: every write patches the plan comment the ledger is
 test("an item's entries compare by key, as a set: another spelling or order is no change to a booked item, nor a revision of an open one", () => {
   const plan = { items: [item("i1", ["1"]), item("i2", ["2", "B"]), item("i3", ["B"])] };
   const was = book(exitOf({ planText: text(plan) }).ledger, 40, ["i1"]);
-  const again = planExit({ ledger: was, planText: text({ items: [item("i1", ["Acceptance 1."]), item("i2", ["b", "2"]), item("i3", ["**B**"])] }), entries: ENTRIES, claim: ["i2"], exit: "delivered", parts: 1 });
+  const again = planExit({ ledger: was, planText: text({ items: [item("i1", ["1."]), item("i2", ["b", "2"]), item("i3", ["**B**"])] }), entries: ENTRIES, claim: ["i2"], exit: "delivered", parts: 1 });
   assert.deepEqual([again.fault, again.write], ["", false]);
 });
 
@@ -140,6 +155,34 @@ test("the plan comment never passes GitHub's limit: the plan text is cut, the le
   assert.ok(Buffer.byteLength(body) <= COMMENT_MAX, `${Buffer.byteLength(body)} bytes`);
   assert.deepEqual(ledgerIn(body), ledger);
   assert.match(exitOf({ planText: text({ items: Array.from({ length: ITEMS_MAX + 1 }, (_, n) => long(n)) }) }).fault, /split the Objective/);
+});
+
+test("a plan whose items name more files than the plan comment can record Blocks; the most that stand still fit it", () => {
+  setSelf("pendulum[bot]");
+  const path = (n) => `src/${"d".repeat(50)}/${n}.mjs`;
+  const planned = (n) => text({ items: [{ ...item("i1", ["1", "2", "B"]), files: Array.from({ length: n }, (_, k) => path(k)) }] });
+  const at = (n) => exitOf({ planText: planned(n) });
+  let [lo, hi] = [1, 2000];
+  while (hi - lo > 1) [lo, hi] = at((lo + hi) >> 1).fault ? [lo, (lo + hi) >> 1] : [(lo + hi) >> 1, hi];
+  // One more file than the most that stand, and nothing else, is the plan's fault.
+  assert.deepEqual([at(lo).fault, at(hi).kind, hi], ["", "plan", lo + 1]);
+  // The most that stand: their files line and the ledger written with a plan text past the limit, within it.
+  const posted = planWrite([], 7, planEdits.sync("é".repeat(70_000), null, planJsonFiles(planned(lo)))).body;
+  const body = planWrite([{ id: 1, user: { login: "pendulum[bot]" }, created_at: "2026-12-04T00:00:00Z", body: posted }], 7, planEdits.ledger(at(lo).ledger)).body;
+  assert.ok(Buffer.byteLength(body) <= COMMENT_MAX, `${Buffer.byteLength(body)} bytes`);
+  assert.deepEqual([planFilesOf(body)?.length, ledgerIn(body)], [lo, at(lo).ledger]);
+});
+
+test("a booked item whose done the session took off counts its files: what revise lets stand, the plan comment holds", () => {
+  setSelf("pendulum[bot]");
+  const files = (tag, n) => Array.from({ length: n }, (_, k) => `src/${"d".repeat(50)}/${tag}${k}.mjs`);
+  const was = book(exitOf({ planText: text({ items: [item("i1", ["1"]), item("i2", ["2", "B"])] }) }).ledger, 40, ["i1"]);
+  for (const n of [300, 400]) {
+    const planText = text({ items: [{ ...item("i1", ["1"]), files: files("a", n) }, { ...item("i2", ["2", "B"]), files: files("b", n) }] });
+    const out = planExit({ ledger: was, planText, entries: ENTRIES, claim: ["i2"], exit: "delivered", parts: 1 });
+    if (out.fault) continue;
+    assert.doesNotThrow(() => withLedger("é".repeat(70_000), out.ledger, planJsonFiles(planText)), `${n} files each stood`);
+  }
 });
 
 test("after a restart, an item marked done by a merged PR of this Objective is booked to it at once; any other PR is refused", () => {

@@ -285,16 +285,20 @@ export const repeatable = (method, path) => {
 export const notDone = (e) => e?.unsent === true || (e?.rateLimited === true && (e.status === 403 || e.status === 429));
 
 /**
- * The section of GitHub's rate-limit docs its error body's `documentation_url` names for a secondary rate limit (REST
- * API docs, Rate limits for the REST API): a structured field of the answer, compared as a parsed URL's fragment.
+ * GitHub's page on its REST rate limits (Rate limits for the REST API), which a rate-limited answer's error body cites
+ * in its `documentation_url`: a structured field of the answer, compared as the last segment of a parsed URL's path.
+ * The docs version, language and folder before it vary (GitHub's API sends
+ * `/free-pro-team@latest/rest/overview/rate-limits-for-the-rest-api`, the docs site names it under
+ * `/rest/using-the-rest-api/`). Any section of the page counts (a secondary limit's is `#about-secondary-rate-limits`
+ * today), so a renamed heading changes nothing.
  */
-export const SECONDARY_LIMIT_DOC = "#about-secondary-rate-limits";
+export const RATE_LIMIT_DOC = "rate-limits-for-the-rest-api";
 
-/** Whether an error body's `documentation_url` names GitHub's secondary rate limits (SECONDARY_LIMIT_DOC). */
-const secondaryDoc = (docUrl) => {
+/** Whether an error body's `documentation_url` cites GitHub's REST rate-limit page (RATE_LIMIT_DOC). */
+const rateLimitDoc = (docUrl) => {
   if (typeof docUrl !== "string" || !docUrl) return false;
   try {
-    return new URL(docUrl).hash === SECONDARY_LIMIT_DOC;
+    return new URL(docUrl).pathname.split("/").filter(Boolean).at(-1) === RATE_LIMIT_DOC;
   } catch {
     return false;
   }
@@ -302,12 +306,12 @@ const secondaryDoc = (docUrl) => {
 
 /**
  * Whether an answer is GitHub's rate limit: a 429, or a 403 with its signals: a spent quota (x-ratelimit-remaining 0),
- * a wait asked (Retry-After), or its body's `documentation_url` naming the secondary limits (`docUrl`). GitHub sends a
+ * a wait asked (Retry-After), or its body's `documentation_url` citing the rate-limit page (`docUrl`). GitHub sends a
  * secondary limit's 403 with neither header at times and then documents a wait of at least a minute, which withRetry
  * takes for a rate limit that names none. The message is never read. Any other status with those signals (a 5xx that
  * asks for a wait, a 422 on the last quota point) is no rate limit: GitHub may have done the request.
  */
-export const rateLimitOf = (status, headers, docUrl = null) => status === 429 || (status === 403 && (headers.get("x-ratelimit-remaining") === "0" || headers.has("retry-after") || secondaryDoc(docUrl)));
+export const rateLimitOf = (status, headers, docUrl = null) => status === 429 || (status === 403 && (headers.get("x-ratelimit-remaining") === "0" || headers.has("retry-after") || rateLimitDoc(docUrl)));
 
 /**
  * Mark a rate-limited GitHubError `err`, GitHub's answer to a request to `url` with `token`, as quota `quota`'s primary

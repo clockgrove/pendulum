@@ -54,7 +54,7 @@ Interface: `plugin/scripts/lib/decider.mjs`. Contract: `plugin/scripts/lib/adapt
 | Answer check | `lib/answer-check.mjs` | per version of the newest writer comment on a Question | the comment resumes it unjudged |
 | Fix-progress check | `lib/fix-progress.mjs` | per red after a fix pass the exact checks cannot judge | a red matched only by its folded failure lines gets the next fix pass; any other ends the loop as Pendulum's |
 | Edit check | `lib/edit-check.mjs` | per distinct title and body edited after the plan | any edit makes the plan stale |
-| Fence check | `lib/fence-check.mjs` | a fix pass's out-of-scope toolchain change that setup, install, the setup guard and protected paths leave out, with the maintainers' decisions and the red's lead lines as data | refused; the refusal says only the plan's `Files:` lines let it in |
+| Fence check | `lib/fence-check.mjs` | a fix pass's out-of-scope toolchain change that setup, install, the setup guard and protected paths leave out, with the maintainers' decisions and the red's lead lines as data | refused; the refusal says only the plan's files (plan.json) let it in |
 | Git LFS refusal check | `lib/lfs.mjs` `openLfsCheck` | per Git LFS refusal whose batch API status and object codes name no cause | no quota: the refusal Blocks as setup, still named as Git LFS's |
 | Comment check | `lib/comment-check.mjs` | per set of unread writer comments before a merge | the merge holds until the review stage applies them |
 | Plan-answer check | `lib/plan-answer.mjs` | per repository or acceptance entry a plan-time Question named, once: an answer is recorded | no comment answers it: the Question says so and names both ways out (a decision model, or a split or rewrite), and a rerun on a reply stops at its plan |
