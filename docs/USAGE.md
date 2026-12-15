@@ -117,7 +117,7 @@ Tag each Objective with its arm, such as `pendulum:experiment:sonnet` and `pendu
 
 While a stage runs, its progress comment is edited in place.
 
-<!-- <img src="../assets/screenshots/objective-progress.png" alt="Pendulum's plan comment and ledger, then the work and review progress comments."> -->
+<img src="../assets/screenshots/objective-progress.png" width="720" alt="Pendulum's plan comment and ledger, then the work and review progress comments.">
 
 - **Headline:** the state (⏳ running, ✅ delivered, ⛔ Blocked, ❓ Question, ⏸️ paused or waiting, ⏹️ stopped), stage, PR, elapsed time and cost. The second line says what the dollars are (your subscription, at API prices; billed to your API key; or Copilot AI credits, billed to your seat) and counts runs of unknown cost, never shown as $0. A finish card also names what the worker's Vercel AI Gateway calls spent on your worker key.
 - **What to do:** added for a Blocked, Question, paused or waiting stage.
@@ -210,7 +210,7 @@ When a run ends, Pendulum posts one text-only summary on the issue:
 - **Body:** who did what, a Mermaid timeline, the stage table, where the time went ([REPORT.md](REPORT.md#where-an-objectives-time-went)) and the money went, and Run details.
 - **A hidden summary line** under its marker, which `pendulum report` reads ([REPORT.md](REPORT.md#the-finish-cards-summary)).
 
-<!-- <img src="../assets/screenshots/objective-finish-card.png" alt="A merged Objective's finish card: headline, timeline chart, stage table, time breakdown."> -->
+<img src="../assets/screenshots/objective-finish-card.png" width="720" alt="A merged Objective's finish card: headline, timeline chart, stage table, time breakdown.">
 
 On Actions and the cloud sandbox, the merged PR's body gets the card's headline; a local loop does not.
 

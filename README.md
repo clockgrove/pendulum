@@ -21,7 +21,6 @@ Pendulum turns a GitHub issue into a reviewed, merged pull request (PR). The cod
 5. **Your CI gates the merge.** Once review comments are settled and your required checks pass, Pendulum merges the PR, by merge queue where GitHub offers one. With `auto_merge` off, the PR waits for you.
 6. **A finish card** on the issue gives the run's time and cost. A cost with no record shows as unknown, never as an estimate.
 
-<!-- awaiting assets/screenshots/
 ## One run on GitHub Actions
 
 **The issue,** as its author wrote it:
@@ -35,7 +34,6 @@ Pendulum turns a GitHub issue into a reviewed, merged pull request (PR). The cod
 **The finish card** on the issue ([each part explained](docs/USAGE.md#the-finish-card)):
 
 <img src="assets/screenshots/objective-finish-card.png" width="720" alt="Pendulum's finish card: the outcome, total time and cost, a timeline chart, and each stage's time and cost.">
--->
 
 ## Results and cost
 
