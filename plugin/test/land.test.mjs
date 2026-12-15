@@ -50,6 +50,12 @@ test("land: checks are waited for, never enqueued over; a red one stops it with 
   assert.equal(decide({ checks: { ...missing, running: ["lint"] } }, mem(), { nowMs: T0 + CHECKS_APPEAR_MS }).wait, true, "a run still going on the head may still report it");
   // A non-required run stuck queued holds it no longer than LAND_MISSING_MS.
   const stuck = decide({ checks: { ...missing, running: ["lint"] } }, mem(), { nowMs: T0 + LAND_MISSING_MS }).stop;
+  // A required check whose run never started (queued) is bounded the same way; one in progress is waited for.
+  const queued = { done: false, green: false, missing: [], pending: ["quality"], failed: [], running: ["quality"], queued: ["quality"] };
+  assert.equal(decide({ checks: queued }, mem(), { nowMs: T0 + LAND_MISSING_MS - 1 }).wait, true);
+  const unstarted = decide({ checks: queued }, mem(), { nowMs: T0 + LAND_MISSING_MS }).stop;
+  assert.deepEqual([unstarted.exit, unstarted.outcome, unstarted.failed], [LAND_EXIT.stopped, "red", [{ name: "quality", conclusion: "never started", url: null }]]);
+  assert.equal(decide({ checks: { ...queued, queued: [] } }, mem(), { nowMs: T0 + 3 * LAND_MISSING_MS }).wait, true, "a long run in progress is no stall");
   assert.deepEqual([stuck.exit, stuck.outcome, stuck.failed], [LAND_EXIT.stopped, "red", [{ name: "quality", conclusion: "missing", url: null }]]);
   // The progress line is said again whenever the set of runs still going changes.
   const key = (running) => decide({ checks: { ...missing, running } }).event.key;
@@ -127,12 +133,38 @@ test("land: with no merge queue the merge endpoint is asked only where GitHub's 
   for (const state of ["clean", "unstable", "has_hooks"]) assert.equal(noQueue({ mergeableState: state }).write, "merge", state);
   const behind = noQueue({ mergeableState: "behind" });
   assert.deepEqual([behind.write, behind.mem.updated], ["update", A], "updated before any merge is tried");
-  const blocked = noQueue({ mergeableState: "blocked" }).stop;
+  // The read that first finds the checks green may still say blocked (GitHub recomputes it lazily): it waits.
+  const first = noQueue({ mergeableState: "blocked" });
+  assert.deepEqual([first.wait, first.stop, first.mem.greenHead, first.mem.greenPoll], [true, undefined, A, 0]);
+  // Still blocked on a later read: a rule holds it.
+  const blocked = decide({ pr: pr({ mergeableState: "blocked" }), gate: gate({ queue: false }) }, { ...first.mem, poll: 1 }).stop;
   assert.deepEqual([blocked.exit, blocked.outcome], [LAND_EXIT.person, "blocked"]);
   assert.deepEqual(commands(blocked), ["gh pr view 58 --repo acme/app", ctx.again]);
   for (const state of ["unknown", null]) assert.equal(noQueue({ mergeableState: state }).wait, true, String(state));
   // A queue, whether a ruleset or branch protection set it (GitHub's mergeQueue on the branch): enqueued, blocked or not.
   assert.equal(decide({ pr: pr({ mergeableState: "blocked" }), gate: gate() }).write, "enqueue");
+});
+
+test("land: with no merge queue, a first green read that says blocked waits for GitHub's recompute: clean on the next read merges, still blocked stops with exit 4", () => {
+  const run = (later) => {
+    let poll = 0;
+    return drive({}, (s) => {
+      if (s.sleep) return void (poll += 1);
+      if (s.say || s.write === "unlabel") return;
+      if (s.read === "setup") return { names: ["quality"] };
+      if (s.read === "pr") return pr({ mergeableState: poll === 0 ? "blocked" : later, ...(poll > 1 ? { state: "merged", mergeCommit: B } : {}) });
+      if (s.read === "checks") return green;
+      if (s.read === "verify") return { ok: true };
+      if (s.read === "gate") return gate({ queue: false });
+      if (s.write === "merge") return;
+    });
+  };
+  const clean = run("clean");
+  assert.equal(clean.exit, LAND_EXIT.merged);
+  assert.equal(clean.steps.filter((s) => s.write === "merge").length, 1);
+  const held = run("blocked");
+  assert.deepEqual([held.exit, held.said.at(-1).outcome], [LAND_EXIT.person, "blocked"]);
+  assert.equal(held.steps.filter((s) => s.read === "pr").length, 2, "stopped on the second read, not the first");
 });
 
 test("land: a PR not on the default branch never lands, merged or not; a merged head nobody checked is checked against the diff shown first", () => {
@@ -354,7 +386,8 @@ test("land: GitHub's answers as the landing reads them", () => {
     { id: 2, name: "quality", status: "completed", conclusion: "success", started_at: "2026-12-15T10:05:00Z", html_url: "https://github.com/acme/app/runs/2" },
     { id: 3, name: "lint", status: "in_progress", conclusion: null, started_at: "2026-12-15T10:05:00Z" },
   ];
-  assert.deepEqual(checkFacts(["quality", "deploy/preview"], runs, [{ context: "deploy/preview", id: 5, state: "failure", target_url: "https://ci.example/5", updated_at: "2026-12-15T10:06:00Z" }]), { done: true, green: false, missing: [], failed: [{ name: "deploy/preview", conclusion: "failure", url: "https://ci.example/5" }], pending: [], running: ["lint"] });
+  assert.deepEqual(checkFacts(["quality", "deploy/preview"], runs, [{ context: "deploy/preview", id: 5, state: "failure", target_url: "https://ci.example/5", updated_at: "2026-12-15T10:06:00Z" }]), { done: true, green: false, missing: [], failed: [{ name: "deploy/preview", conclusion: "failure", url: "https://ci.example/5" }], pending: [], running: ["lint"], queued: [] });
+  assert.deepEqual(checkFacts(["lint", "quality"], [...runs, { id: 4, name: "quality", status: "queued", conclusion: null, started_at: "2026-12-15T10:07:00Z" }], []).queued, ["quality"], "lint runs, quality never started");
   assert.deepEqual(checkFacts([], runs, []).green, true, "no required check: nothing to wait for");
   const d = { repository: { ref: { target: { oid: MAIN1 } }, mergeQueue: { entries: { totalCount: 3 } }, pullRequest: { isInMergeQueue: true, reviewDecision: "APPROVED", mergeQueueEntry: { state: "QUEUED", position: 2 }, timelineItems: { nodes: [{ createdAt: at(1), reason: "MERGE_CONFLICT", actor: { login: "github-merge-queue", __typename: "Bot" } }, { createdAt: at(2), reason: null, actor: { login: "kirk", __typename: "User" } }, {}] } } } };
   assert.deepEqual(gateFacts(d), { queue: true, in: true, entry: { state: "QUEUED", position: 2 }, entries: 3, baseOid: MAIN1, review: "APPROVED", removals: [{ at: at(1), reason: "MERGE_CONFLICT", actor: "github-merge-queue", person: false }, { at: at(2), reason: null, actor: "kirk", person: true }] });

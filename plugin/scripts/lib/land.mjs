@@ -28,9 +28,10 @@ export const LAND_REFUSALS = 3;
 /** GitHub's transient failures in a row (its 5xx, a network drop), each tried again at the next read, before the landing stops. */
 export const LAND_READ_FAILS = 5;
 /**
- * How long a required check may have no run on the head while other runs on it are still going (a required job behind
- * `needs:` reports only once its upstream jobs end): past it, a run that never reports, or one stuck queued, holds the
- * landing no longer. With nothing running, CHECKS_APPEAR_MS.
+ * How long, from the head's first read, a required check may have no run, or only a run that never started (queued,
+ * waiting), while other runs on the head are still going (a required job behind `needs:` reports only once its upstream
+ * jobs end): past it, with no required check in progress, it holds the landing no longer. A missing one with nothing
+ * running at all: CHECKS_APPEAR_MS. A required check in progress is waited for.
  */
 export const LAND_MISSING_MS = 60 * 60_000;
 /**
@@ -64,15 +65,17 @@ export function prFacts(p) {
 
 /**
  * The required checks (`names`) on a head, from its check runs and commit statuses as GitHub lists them:
- * evaluateChecks's `{done, green, missing, pending}`, `failed` as `{name, conclusion, url}`, and `running`, the names
- * of the check runs and statuses on the head still going, required or not, sorted.
+ * evaluateChecks's `{done, green, missing, pending}`, `failed` as `{name, conclusion, url}`, `running`, the names of the
+ * check runs and statuses on the head still going, required or not, sorted, and `queued`, the pending required checks
+ * whose latest run has not started (queued, waiting, requested; a pending commit status is a reported one).
  */
 export function checkFacts(names, runs, statuses) {
   const all = [...(runs || []).map((r) => ({ ...r, url: r.html_url ?? r.details_url ?? null })), ...statusChecks({ statuses }).map((c, i) => ({ ...c, url: statuses[i]?.target_url ?? null }))];
   const state = evaluateChecks(names || [], all);
   const latest = latestByName(all);
   const running = [...new Set(all.filter((r) => r.status !== "completed").map((r) => r.name))].sort();
-  return { ...state, failed: state.failed.map((f) => ({ name: f.name, conclusion: f.conclusion, url: latest.get(f.name)?.url ?? null })), running };
+  const queued = state.pending.filter((name) => latest.get(name)?.status !== "in_progress");
+  return { ...state, failed: state.failed.map((f) => ({ name: f.name, conclusion: f.conclusion, url: latest.get(f.name)?.url ?? null })), running, queued };
 }
 
 /**
@@ -99,9 +102,10 @@ const GATE_QUERY = `query($owner: String!, $name: String!, $n: Int!, $ref: Strin
  * shown (headCarries), first read at `headAt`; `queued`, enqueued with no removal read since (`lost` reads out of the
  * queue with none); `drops`, the queue's removals for a conflict on that head; `dropBase`, the default branch's commit
  * at the newest, while it waits to go back in; `updated` (at `updatedAt`), the head GitHub was asked to update;
- * `refusals`, GitHub's unexplained refusals of the merge; `said`, the key of the last line said.
+ * `refusals`, GitHub's unexplained refusals of the merge; `said`, the key of the last line said; `poll`, the read count,
+ * and `greenPoll`, the read that first found the checks green on `greenHead`.
  */
-export const landMemory = (since) => ({ since, handled: null, verified: null, headAt: null, queued: false, lost: 0, enqueuedAt: null, drops: 0, dropBase: null, updated: null, updatedAt: null, refusals: 0, scopes: undefined, said: null, fails: 0 });
+export const landMemory = (since) => ({ poll: 0, greenHead: null, greenPoll: null, since, handled: null, verified: null, headAt: null, queued: false, lost: 0, enqueuedAt: null, drops: 0, dropBase: null, updated: null, updatedAt: null, refusals: 0, scopes: undefined, said: null, fails: 0 });
 
 /** The commands a stop names, each ready to run: `ctx` has the issue, the PR's number, the repository and the reruns. */
 export function landCommands({ issue, number, repoFull, again, show }) {
@@ -184,13 +188,21 @@ export function landDecision(facts, mem, { nowMs, ctx }) {
     return stop(LAND_EXIT.stopped, "red", `required check${checks.failed.length > 1 ? "s" : ""} failed on ${short(pr.head)}: ${checks.failed.map((f) => `${f.name} (${f.conclusion})`).join(", ")}`, { failed: checks.failed, next: [c.checks, { ...c.again, why: "once they are rerun green, follow it to merge again" }] });
   }
   if (!checks.done) {
-    // A required check with no run: after CHECKS_APPEAR_MS with nothing running on the head, else LAND_MISSING_MS
-    // whatever else runs (a non-required run stuck queued never holds it longer).
+    // A required check with no run, or one whose run never started, while no required check is in progress: after
+    // CHECKS_APPEAR_MS with nothing running on the head, else LAND_MISSING_MS whatever else runs.
+    const queued = checks.queued ?? [];
+    const started = checks.pending.filter((name) => !queued.includes(name));
     const bound = checks.running.length ? LAND_MISSING_MS : CHECKS_APPEAR_MS;
-    if (checks.missing.length && !checks.pending.length && nowMs - m.headAt >= bound) {
-      return stop(LAND_EXIT.stopped, "red", `required check${checks.missing.length > 1 ? "s" : ""} ${checks.missing.join(", ")} never reported on ${short(pr.head)} in ${Math.round((nowMs - m.headAt) / 60_000)} min${checks.running.length ? ` (still running: ${checks.running.join(", ")})` : ", with nothing else running on it"}`, { failed: checks.missing.map((name) => ({ name, conclusion: "missing", url: null })), next: [c.checks, c.again] });
+    const stalled = [...checks.missing, ...queued];
+    if (stalled.length && !started.length && nowMs - m.headAt >= bound) {
+      return stop(LAND_EXIT.stopped, "red", `required check${stalled.length > 1 ? "s" : ""} ${stalled.join(", ")} never ${queued.length ? "started" : "reported"} on ${short(pr.head)} in ${Math.round((nowMs - m.headAt) / 60_000)} min${checks.running.length ? ` (still running or queued: ${checks.running.join(", ")})` : ", with nothing else running on it"}`, { failed: [...checks.missing.map((name) => ({ name, conclusion: "missing", url: null })), ...queued.map((name) => ({ name, conclusion: "never started", url: null }))], next: [c.checks, c.again] });
     }
     return wait(event ?? { event: "checks", key: `checks:${pr.head}:${checks.pending.join(",")}:${checks.missing.join(",")}:${checks.running.join(",")}`, pending: checks.pending, missing: checks.missing, running: checks.running });
+  }
+  // The read that first finds the checks green on this head: GitHub works out mergeable_state again only after it.
+  if (m.greenHead !== pr.head) {
+    m.greenHead = pr.head;
+    m.greenPoll = m.poll;
   }
   if (!gate) return { mem: m, read: "gate", event };
   if (gate.review === "REVIEW_REQUIRED" || gate.review === "CHANGES_REQUESTED") {
@@ -210,6 +222,9 @@ export function landDecision(facts, mem, { nowMs, ctx }) {
   if (gate.queue) return { mem: m, write: "enqueue", event: { event: "queued", key: `queue:${pr.head}` } };
   // No merge queue: the merge endpoint, only where GitHub's own rules let the PR merge (MERGES_CLEAN), never past them.
   if (pr.mergeableState === "behind") return update("is behind");
+  // `blocked` is a rule's only on a PR read after the checks were first seen green: GitHub recomputes it lazily, so the
+  // read that finds them green may still say blocked for checks that were running. Until then it waits.
+  if (pr.mergeableState === "blocked" && m.poll <= m.greenPoll) return wait(event);
   if (pr.mergeableState === "blocked") return stop(LAND_EXIT.person, "blocked", `${n} is green and no review holds it, but GitHub reads it blocked: a rule of ${pr.base} (a code owner's review, signed commits, a deployment) still holds it`, { next: [c.view, { ...c.again, why: "once that rule is met, follow it to merge again" }] });
   if (!MERGES_CLEAN.has(pr.mergeableState)) return wait(event);
   return { mem: m, write: "merge", event: { event: "merging", key: `merge:${pr.head}` } };
@@ -278,6 +293,7 @@ export function* landSteps({ ctx, workflows = false, nowMs = githubNow, pollMs =
   for (;;) {
     let d = null;
     let facts = null;
+    m = { ...m, poll: m.poll + 1 };
     try {
       facts = { pr: yield { read: "pr" } };
       head = facts.pr.head;
