@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { isZoneLine } from "./clock.mjs";
+import { unwrapMarkdown } from "./unwrap.mjs";
 import { DRAFT_LABEL } from "./activation.mjs";
 import { PRIORITIES, typeProblems } from "./issue-meta.mjs";
 import { acceptanceEntries } from "./logic.mjs";
@@ -253,7 +254,7 @@ export function planBodyFiles(plan, planFile) {
 /** An entry's issue body: the zone line, Goal, Acceptance and Context (the files it owns), or its body file's `text`, then the plan's marker. */
 export function planBody(plan, o, zone = "", text = null) {
   const head = zone ? `${zone}\n\n` : "";
-  if (text !== null || o.objective === false) return `${head}${String(text ?? o.body ?? "").trim()}\n\n${planMarker(plan, o.key)}\n`;
+  if (text !== null || o.objective === false) return `${head}${unwrapMarkdown(String(text ?? o.body ?? "").trim())}\n\n${planMarker(plan, o.key)}\n`;
   const context = [String(o.context ?? "").trim(), o.files?.length ? `Files this Objective owns: ${o.files.map((f) => `\`${f}\``).join(", ")}.` : ""].filter(Boolean).join("\n\n");
   return `${head}## Goal\n\n${String(o.goal).trim()}\n\n## Acceptance\n\n${o.acceptance.map((a) => `- ${String(a).trim()}`).join("\n")}\n${context ? `\n## Context\n\n${context}\n` : ""}\n${planMarker(plan, o.key)}\n`;
 }

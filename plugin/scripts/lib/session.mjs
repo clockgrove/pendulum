@@ -108,7 +108,7 @@ import { artifactRunProblem, artifactStage, openSealed } from "./seal.mjs";
 import { COPILOT_RUNNER_SESSION_ROOT } from "./copilot-runner.mjs";
 import { codexRolloutFiles, plainThread } from "./codex-threads.mjs";
 import { ranModels, stageAccountName } from "./choice.mjs";
-import { cacheSummary, clampTotal, copilotSessionTotal, cutOffStands, markUnknown, mergeUsage, noResetLimit, passLedger, passMillionths, refusalFields, runningTokens, transcriptTotal, unknownOf, usdByBilling, usdByPass, rerunRead, BILLING, addBilling, stageBilling, passKind, copilotRan } from "./usage.mjs";
+import { cacheSummary, clampTotal, copilotSessionTotal, cutOffStands, markUnknown, mergeUsage, noResetLimit, passLedger, passMillionths, modelLimited, refusalFields, runningTokens, transcriptTotal, unknownOf, usdByBilling, usdByPass, rerunRead, BILLING, addBilling, stageBilling, passKind, copilotRan } from "./usage.mjs";
 import { CANCELLED, ENDED_EARLY, cachedAnnotations, cachedJob, checkCancel, checkSources, checksNotStarted, failureSignature, mergeTriage, notStartedJobs, notStartedReason, redCancels, unplacedCancelReason, refusedRerunCause, refusedRerunText, triageMarker } from "./triage.mjs";
 import { GOALS } from "./drift.mjs";
 import { exactJudge, redNames, sameRed, signed } from "./fix-progress.mjs";
@@ -4101,7 +4101,7 @@ export async function usageLimitExit(e, { local, records, finish, block, pause =
   const noReset = !Number.isFinite(e.resetAt);
   const usageLimit = { harness: e.refusal.harness, reset: noReset ? null : new Date(e.resetAt).toISOString(), since: new Date(e.since).toISOString(), ...(noReset ? { noReset: true } : {}), ...(e.refusal.limitType ? { limitType: e.refusal.limitType } : {}), ...(local && pause ? { continue: pause } : {}) };
   if (local) {
-    const reason = noReset ? `${e.refusal.harness} reached its usage limit or quota (${refusalFields(e.refusal)}) with no reset reported` : `${e.refusal.harness} reached its subscription's usage limit (${refusalFields(e.refusal)}), which resets at ${whenText(usageLimit.reset)}`;
+    const reason = noReset ? `${e.refusal.harness} reached its usage limit or quota (${refusalFields(e.refusal)}) with no reset reported` : `${e.refusal.harness} reached its ${modelLimited(e.refusal) ? "model's own" : "subscription's"} usage limit (${refusalFields(e.refusal)}), which resets at ${whenText(usageLimit.reset)}`;
     log(`paused: ${reason}; the lease stays, and serve ${noReset ? "moves the Objective to a free account" : "resumes the stage after the reset"}`);
     await finish("paused", reason, null, usageLimit);
     return;

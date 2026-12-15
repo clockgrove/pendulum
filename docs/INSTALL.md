@@ -9,7 +9,7 @@ What Pendulum adds, and how to set it up, check, tune, upgrade or remove it. [US
 - The `gh` CLI, logged in, and Node 22.19 or newer where you run setup.
 - A model credential for Claude Code, Codex or Copilot CLI ([Install footprint](#install-footprint)).
 - A merge queue where GitHub offers one (organization-owned, public or on Enterprise Cloud); elsewhere, strict required checks.
-- On a private repository, every Pendulum job on Actions, the ten-minute tick included, uses your Actions minutes.
+- On a private repository, Pendulum's jobs on GitHub-hosted runners, the ten-minute tick included, count against your plan's included Actions usage.
 
 ## Where Pendulum runs
 

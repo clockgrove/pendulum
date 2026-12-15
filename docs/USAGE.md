@@ -1,6 +1,6 @@
 # Using Pendulum
 
-How to write an Objective, follow it, and act when it comes back Blocked or with a Question. [INSTALL.md](INSTALL.md) covers setup.
+How to write an Objective, follow it, and act on a Block or Question. [INSTALL.md](INSTALL.md) covers setup.
 
 ## Glossary
 
@@ -115,7 +115,9 @@ Tag each Objective with its arm, such as `pendulum:experiment:sonnet` and `pendu
 
 ## What you see on the issue
 
-While a stage runs, its progress comment is edited in place. [Issue #52](https://github.com/clockgrove/pendulum-scratch/issues/52) and [PR #53](https://github.com/clockgrove/pendulum-scratch/pull/53) show one full run.
+While a stage runs, its progress comment is edited in place.
+
+<img src="../assets/screenshots/objective-progress.png" width="720" alt="Pendulum's plan comment and ledger, then the work and review progress comments.">
 
 - **Headline:** the state (⏳ running, ✅ delivered, ⛔ Blocked, ❓ Question, ⏸️ paused or waiting, ⏹️ stopped), stage, PR, elapsed time and cost. The second line says what the dollars are (your subscription, at API prices; billed to your API key; or Copilot AI credits, billed to your seat) and counts runs of unknown cost, never shown as $0. A finish card also names what the worker's Vercel AI Gateway calls spent on your worker key.
 - **What to do:** added for a Blocked, Question, paused or waiting stage.
@@ -132,8 +134,6 @@ Every 30 minutes Pendulum checks each running harness; one silent for that windo
 The state labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, `pendulum:question`) and the board show the state. Pendulum reads it from the issue, PR and records; only the Action counts a `pendulum:local` Objective's label toward `max_concurrent`. The plan comment is the harness's checklist, ticked as it goes.
 
 ## An Objective's lifecycle
-
-Where a skill is named, ask your agent in plain words and confirm its proposed change.
 
 - **Draft.** File with both labels, even to start at once. While Draft is on, no route runs it.
 - **Start.** Remove `pendulum:draft`, keeping `pendulum:objective`; applying `pendulum:objective` without Draft also starts it. The dispatcher starts it at its next tick with capacity. "Start Pendulum Objective #12" checks readiness, then removes Draft on your yes.
@@ -161,13 +161,15 @@ The first work stage plans from the title, body, and harness, model and host lab
 
 ## Blocked and Question
 
-When Pendulum needs you, the Objective goes to one of two states. Neither holds up the queue.
+Two states mean Pendulum needs you. Neither holds up the queue.
 
 - **Blocked:** the issue comment gives the reason, the fix, and whether to resume or restart. The card moves to Blocked and any PR becomes a draft.
 - **Question:** the work depends on a decision that would change or remove an existing public contract, contradict a recorded decision, or grant new access. The worker takes the simplest reading, finishes the rest, and asks in the draft PR's body. Plan-time Questions come on the issue ([below](#questions-before-any-code)).
 
+Then:
+
 - **Blocked:** fix what the comment names, then run its `pendulum resume`. Restart only when the work must be redone: it discards the PR, its review and the branch's commits. For red CI, the quoted output lists red required checks first.
-- **A work pass blocked with no cause** (no commit, question, host or note) gets one fresh session first.
+- **A work pass blocked with no cause** (no commit, plan item, question or host) gets one fresh session first.
 - **Red checks a fix pass could not change:** one fresh worker session gets the failing output, once per head, when `max_usd` and time allow. A Block naming both passes means both failed: fix the branch, then resume.
 - **A red the default branch shares** waits for it, with no Block; so, told once, does a red outside the change that a sibling shares or a fix pass on its files leaves.
 - **Lost to the network:** a pass cut off from its provider reruns at most twice. With its exit record written, green validation on an open PR delivers its work; else it Blocks (`outage`). On Actions and the cloud sandbox, a stage whose runner lost its network, could not install sandbox tools or vanished is relaunched, at most twice per start, then Blocks. Each relaunch spends within `max_usd`: one start can spend three times it. A stage cancelled on Actions Blocks without relaunch. A work job failing before Pendulum's first step is relaunched once, then Blocks (`setup`). Local mode pauses and resumes instead ([LOCAL.md](LOCAL.md)).
@@ -208,6 +210,8 @@ When a run ends, Pendulum posts one text-only summary on the issue:
 - **Body:** who did what, a Mermaid timeline, the stage table, where the time went ([REPORT.md](REPORT.md#where-an-objectives-time-went)) and the money went, and Run details.
 - **A hidden summary line** under its marker, which `pendulum report` reads ([REPORT.md](REPORT.md#the-finish-cards-summary)).
 
+<img src="../assets/screenshots/objective-finish-card.png" width="720" alt="A merged Objective's finish card: headline, timeline chart, stage table, time breakdown.">
+
 On Actions and the cloud sandbox, the merged PR's body gets the card's headline; a local loop does not.
 
 **One card per Objective,** rewritten whenever the run ends again; a merged card is final. For a closed Objective, the Done pass writes the card on one route only: `pendulum serve` for a `pendulum:local` Objective, the Action otherwise. A closed Objective with no stage and no PR gets no card.
@@ -235,7 +239,7 @@ An Objective's known files are its open PR's files and its plan.json items' `fil
 
 ### The merge order
 
-With `auto_merge`, Pendulum's PRs merge in order of Pendulum's first review. A PR waits only for a moving sibling ahead: a stage runs on it, or, for its route's own loop, its review is owed or Pendulum's note says it is merging or rebasing at its current head, or GitHub's update of it. Anything else holds nothing. Other PRs are outside the order.
+With `auto_merge`, Pendulum's PRs merge in order of Pendulum's first review. A PR waits only for a moving sibling ahead: a stage runs on it, or, for its route's own loop, its review is owed or Pendulum's note says it is merging, rebasing or waiting in the order at its current head, or GitHub's update of it. Other PRs are outside the order.
 
 - **A conflict:** a PR conflicting with a sibling ahead waits to merge and rebase, then rebases once. One conflicting with none waits only for its turn.
 - **Turns:** if a ruleset requires up-to-date branches with no merge queue, PRs merge one at a time; the turn-holder gets update-branch when behind.
@@ -257,9 +261,9 @@ Pendulum never pushes to a protected path: `.github/`, `CODEOWNERS`, `.agents/sk
 
 - **Before any code,** a plan's `Needs-Handover:` line gets a comment. A later need shows up in the PR.
 - **The hand-over** is Pendulum's issue comment holding the exact change, labelled `pendulum:handover`; the PR's first line points to it. Only readable text: a binary file, a symlink or a patch over 30,000 characters Blocks the stage.
-- **Validated first:** your validation commands rerun with it applied in a sandboxed scratch clone of HEAD (skipped: `deliver --here` unless its tree holds it, or fetched Git LFS media the checkout lacks); a red goes to a fix pass; the comment names what passed, on which head.
-- **Owed until the default branch holds it,** label or not: `pendulum status` lists it and whether it applies; the merged card and `pendulum wait` announce it.
-- **Apply it:** `pendulum handover <issue>` in a clone shows the diff and changes nothing. It trusts only the App named by `--app <id>` (`PENDULUM_APP_ID` or `PENDULUM_LOCAL_APP_ID`) or someone who can write.
+- **Validated first:** your validation commands rerun with it applied in a sandboxed scratch clone of HEAD (skipped: no validation commands, `run --here` unless its tree holds it, or fetched Git LFS media the checkout lacks); a red goes to a fix pass (on `--here`, back to you); the comment names what passed, on which head.
+- **Owed while labelled, until the default branch holds it:** `pendulum status` lists it and whether it applies; the merged card and `pendulum wait` announce it.
+- **Apply it:** `pendulum handover <issue>` in a clone shows the diff and changes nothing. It trusts only the App `--app <id>` or `PENDULUM_LOCAL_APP_ID` names (the repository's `PENDULUM_APP_ID`), or someone who can write.
 - **Read the diff before you push.** Workflows run with the repository's secrets, `on: push` ones once pushed. `.github/hooks/`, `.github/copilot/` and `.claude/` or `.codex/` settings run code on any machine whose agent works in a clone. `copilot-instructions.md`, `.github/agents/`, `.github/skills/` and `.agents/skills/` instruct every later AI agent. `CODEOWNERS` and `dependabot.yml` change who reviews and what gets updated.
 - **Then** `pendulum handover <issue> --push` commits it without a checkout, pushes `pendulum-handover/<issue>` and opens the PR, once the Objective's PR merged. Remove the label once yours merges.
 - **A hand-over alone** Blocks the Objective until you apply it and close the issue.
@@ -291,6 +295,6 @@ The worker follows [`pendulum-objective-plan`](../plugin/skills/pendulum-objecti
 
 Install Pendulum as a plugin ([Quick start](../README.md#quick-start)): skill-only installers (`npx skills add`, `gh skill install`) copy the skills without their scripts.
 
-`/pendulum:pendulum-run --here` and `/pendulum:pendulum-review-here` run in your own session, unsandboxed, as you, outside Pendulum's spending caps.
+`/pendulum:pendulum-run --here` and, by default, `/pendulum:pendulum-review-here` run in your own session, unsandboxed, as you, outside Pendulum's spending caps.
 
-On the command line, local mode has `pendulum serve`, `pendulum run <issue>` and `pendulum review <pr>`. On any route, `pendulum wait` waits for the queue's next event and `pendulum resume <issue>` resumes a stopped Objective ([LOCAL.md](LOCAL.md#run-it)).
+On the command line, local mode ([LOCAL.md](LOCAL.md#run-it)) has `pendulum serve`, `pendulum run <issue>` and `pendulum review <pr>`. On any route, `pendulum wait` waits for the queue's next event and `pendulum resume <issue>` resumes a stopped Objective.
