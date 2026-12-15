@@ -700,10 +700,27 @@ export const USAGE_LIMIT_KINDS = new Set(["usage_limit_reached"]);
 /** Whether a refusal (providerRefusal) is a subscription's usage limit. */
 export const usageLimited = (r) => !!r && (USAGE_LIMIT_KINDS.has(r.type) || USAGE_LIMIT_KINDS.has(r.code));
 
+/** Claude Code's windows (SDKRateLimitInfo `rateLimitType`) that are the subscription's own, of every model. */
+const SUBSCRIPTION_WINDOWS = ["five_hour", "seven_day"];
+
 /**
- * Whether a usage limit (usageLimited) is one the refused model has to itself, not the subscription's: Claude Code's
- * rejected `rate_limit_event` names the request's own usage scope (`usageScopes.claimed`) at its limit (providerError
- * `modelScoped`), as for Fable 5.2's weekly limit. Another model of the same subscription still runs the pass.
+ * Whether a rejected `rate_limit_event`'s info (`info`) is a limit the refused model has to itself, read from structure:
+ * Claude Code's `usageScopes` (2.1.348 on: `claimed`, the scope the request counted toward, at its limit) when it
+ * reports them; else (2.1.346) its windows: the rejected window (`rateLimitType`) is none of the subscription's own
+ * (SUBSCRIPTION_WINDOWS), and `unifiedWindows` reports at least one of those, none rejected.
+ */
+export function ownLimit(info) {
+  if (!info || typeof info !== "object") return false;
+  if (info.usageScopes && typeof info.usageScopes === "object") return info.usageScopes.claimed?.at_limit === true;
+  const uw = info.unifiedWindows;
+  if (typeof info.rateLimitType !== "string" || SUBSCRIPTION_WINDOWS.includes(info.rateLimitType) || !uw || typeof uw !== "object") return false;
+  const own = SUBSCRIPTION_WINDOWS.filter((w) => uw[w] && typeof uw[w] === "object");
+  return own.length > 0 && own.every((w) => uw[w].status !== "rejected");
+}
+
+/**
+ * Whether a usage limit (usageLimited) is one the refused model has to itself, not the subscription's (ownLimit, kept
+ * as providerError `modelScoped`), as for Fable 5.2's weekly limit. Another model of the same subscription still runs.
  */
 export const modelLimited = (r) => usageLimited(r) && r.modelScoped === true;
 
@@ -980,9 +997,8 @@ export function providerError(harness, events) {
     reset = epochMs(info?.resetsAt) ?? epochMs(rejected?.rate_limit_info?.resetsAt);
     if (status === 429) retryAt = epochMs(info?.resetsAt);
     if (limitType && USAGE_LIMIT_KINDS.has(r.code)) r.limitType = limitType;
-    // A limit the model has to itself (Claude Code's `usageScopes.claimed`: the scope the request counted toward), not
-    // the subscription's: the subscription's other models still run (modelLimited).
-    if (USAGE_LIMIT_KINDS.has(r.code) && rejected?.rate_limit_info?.usageScopes?.claimed?.at_limit === true) r.modelScoped = true;
+    // A limit the model has to itself, not the subscription's: the subscription's other models still run (modelLimited).
+    if (USAGE_LIMIT_KINDS.has(r.code) && ownLimit(rejected?.rate_limit_info)) r.modelScoped = true;
   } else if (harness === "codex") {
     r = codexError(events);
     if (!r) return null;
