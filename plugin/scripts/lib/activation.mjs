@@ -1,7 +1,13 @@
 export const DRAFT_LABEL = "pendulum:draft";
 
-/** The owner's workflow for continuing an existing Objective without changing its identity label. */
-export const RESUME_OBJECTIVE = `add \`${DRAFT_LABEL}\` if it is missing, then remove it to resume`;
+/** The command that resumes Objective `n` (lib/resume.mjs), with its repository (`OWNER/NAME`) when the caller knows it. */
+export const resumeCommand = (n, repo = null) => `pendulum resume ${n}${repo ? ` --repo ${repo}` : ""}`;
+
+/**
+ * How a person or an agent resumes Objective `n` without changing its identity label: the command, and the same go
+ * by hand on GitHub's web page (Draft applied if missing, then removed), as one clause after "then" or a colon.
+ */
+export const resumeHow = (n, repo = null) => `run \`${resumeCommand(n, repo)}\` (on GitHub's web page: add \`${DRAFT_LABEL}\` if it is missing, then remove it)`;
 
 /**
  * The `labels` toggles on a timeline, oldest first. GitHub may record a label applied at an issue's creation after its

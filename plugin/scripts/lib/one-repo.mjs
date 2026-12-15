@@ -84,7 +84,7 @@ const ONE_REPO = "Pendulum works in one repository per Objective";
 export function declaredQuestion(body, { source }) {
   const repos = declaredRepos(body, source);
   if (!repos.length) return "";
-  return `the issue names ${repos.join(", ")} on a ${DECLARE_KEY} line, and ${ONE_REPO}; split it into one Objective per repository (this one changes only ${source.full}), remove the line and resume through Draft`;
+  return `the issue names ${repos.join(", ")} on a ${DECLARE_KEY} line, and ${ONE_REPO}; split it into one Objective per repository (this one changes only ${source.full}), remove the line and resume`;
 }
 
 /**
@@ -128,7 +128,7 @@ export function planNeeds(plan, { source, answered = new Set(), off = null }) {
   if (!missing.length) return {};
   const head = `the plan needs a change in ${missing.join(", ")}, and ${ONE_REPO}`;
   if (off) {
-    return { repos: missing, reason: `${head}; ${noDecider(off)}: split it into one Objective per repository, so its plan has no Needs-Repository line for another, and resume through Draft; or give Pendulum a decision model (the workflow's vercel_ai_gateway_key input, or ~/.config/pendulum/vercel-ai-gateway-key in local mode, with decision_route not off), then answer in a comment how to do the work in ${source.full} alone` };
+    return { repos: missing, reason: `${head}; ${noDecider(off)}: split it into one Objective per repository, so its plan has no Needs-Repository line for another, and resume; or give Pendulum a decision model (the workflow's vercel_ai_gateway_key input, or ~/.config/pendulum/vercel-ai-gateway-key in local mode, with decision_route not off), then answer in a comment how to do the work in ${source.full} alone` };
   }
-  return { repos: missing, reason: `${head}; split it into one Objective per repository and resume through Draft, or answer in a comment how to do the work in ${source.full} alone` };
+  return { repos: missing, reason: `${head}; split it into one Objective per repository and resume, or answer in a comment how to do the work in ${source.full} alone` };
 }

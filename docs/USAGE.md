@@ -5,7 +5,7 @@ How to write an Objective, follow it, and act on a Block or Question. [INSTALL.m
 ## Glossary
 
 - **Objective:** a GitHub issue labelled `pendulum:objective`. Its text is the whole specification of the work.
-- **Draft:** an Objective held by `pendulum:draft`. Add Draft to hold or stop it; remove it to start or resume.
+- **Draft:** an Objective held by `pendulum:draft`. Add Draft to hold or stop it; remove it to start.
 - **Harness:** the coding agent that runs the model: Claude Code, Codex or GitHub Copilot CLI.
 - **Stage:** one job of a run. The work stage plans, builds and delivers the PR. The review stage runs the reviewer, then the worker answers its comments. `max_usd` caps each stage's reported spend; a run that never reported its cost is a run of unknown cost, outside the cap.
 - **Route:** where a stage runs: GitHub Actions (the default), local mode, or a cloud sandbox. Every route keeps state in GitHub.
@@ -144,7 +144,7 @@ The state labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, 
   - **In review, no stage running:** at the next tick the dispatcher takes the PR out of the merge queue and makes it a draft.
   - **Queued, Blocked or Question:** Draft holds it at once.
   - **Everything:** run `gh workflow disable pendulum.yml` and cancel its runs in the Actions tab. Stop `pendulum serve` with Ctrl-C, and any cloud sandboxes in your Vercel project.
-- **Resume.** Fix the cause; confirm the previous stage stopped and any PR left the merge queue. Add `pendulum:draft` if absent, then remove it. Work continues on the existing branch and PR.
+- **Resume.** Fix the cause, then `pendulum resume <issue>`, which refuses while a stage runs (on GitHub: add `pendulum:draft` if absent, then remove it). Work continues on the existing branch and PR.
 - **Close.** A closed issue is done: the Done pass removes its state label, moves the card to Done and drafts any open PR.
 
 ## Edit an Objective
@@ -154,7 +154,7 @@ The first work stage plans from the title, body, and harness, model and host lab
 - **The stage running when you edit finishes on the text it read.** The next stage asks the decider whether the edit changes what must be built.
 - **A wording-only edit** keeps the plan and code; the progress comment says `edit judged wording-only by <decider> (<confidence>); plan kept`.
 - **Any other edit Blocks,** and any PR becomes a draft and leaves the merge queue. So does an edit with no decider to judge it, and any harness, model or host label change. Line endings and trailing spaces are no edit.
-- **To continue from the new text,** resume through Draft; the work stage plans again on the same branch and PR. A manual run Blocks until that trusted Draft removal. To start over instead, apply `pendulum:restart`.
+- **To continue from the new text,** run `pendulum resume <issue>`; the work stage plans again on the same branch and PR. A manual run Blocks until then. To start over instead, apply `pendulum:restart`.
 - **Comments are not edits.** An answer to a Question or a recorded decision leaves the plan as it is.
 - **An unread comment holds the merge.** A comment by someone who can push that no pass has read holds a reviewed PR until the review stage applies it. If the decider reads every such comment as asking nothing (thanks, an approval), the PR merges. A review requesting changes always holds it.
 - **An editor or renamer who cannot push** Blocks the run. Someone who can push fixes it by saving the body or changing the title, then resumes.
@@ -168,14 +168,14 @@ Two states mean Pendulum needs you. Neither holds up the queue.
 
 Then:
 
-- **Blocked:** fix what the comment names, then resume through Draft. Restart only when the work must be redone: it discards the PR, its review and the branch's commits. For red CI, the quoted output lists red required checks first.
+- **Blocked:** fix what the comment names, then `pendulum resume`. Restart only when the work must be redone: it discards the PR, its review and the branch's commits. For red CI, the quoted output lists red required checks first.
 - **A work pass blocked with no cause** (no commit, plan item, question or host) gets one fresh session first.
 - **Red checks a fix pass could not change:** one fresh worker session gets the failing output, once per head, when `max_usd` and time allow. A Block naming both passes means both failed: fix the branch, then resume.
 - **A red the default branch shares** waits for it, with no Block; so, told once, does a red outside the change that a sibling shares or a fix pass on its files leaves.
 - **Lost to the network:** a pass cut off from its provider reruns at most twice. With its exit record written, green validation on an open PR delivers its work; else it Blocks (`outage`). On Actions and the cloud sandbox, a stage whose runner lost its network, could not install sandbox tools or vanished is relaunched, at most twice per start, then Blocks. Each relaunch spends within `max_usd`: one start can spend three times it. A stage cancelled on Actions Blocks without relaunch. A work job failing before Pendulum's first step is relaunched once, then Blocks (`setup`). Local mode pauses and resumes instead ([LOCAL.md](LOCAL.md)).
 - **Question on the PR:** comment the decision on the issue or PR, then mark the PR ready. The review job applies it. With no answer since the question, the PR goes back to a Question.
 - **Question on the issue:** comment there; the next tick requeues it with your answer.
-- **The answer check:** a decider reads whether your comments decide the Question. "I'll look tomorrow" leaves it open, and Pendulum says so once. With no decider, any comment resumes it. A trusted Draft removal resumes it unjudged.
+- **The answer check:** a decider reads whether your comments decide the Question. "I'll look tomorrow" leaves it open, and Pendulum says so once. With no decider, any comment resumes it. `pendulum resume` resumes it unjudged.
 
 A comment counts only when its author has write access or is a maintainer the workflow names (`notify`, `maintainers`).
 
@@ -250,8 +250,8 @@ Without `auto_merge`, each conflicting PR goes back at once. Each rebase's progr
 
 ## Questions before any code
 
-- **Another repository:** the plan needs a change there, or the issue has a `Pendulum-Repository:` line. Split the Objective and resume through Draft, or, for a plan's need, comment how to work here alone.
-- **An unprovable entry:** its proof runs only after merge, or needs a protected-path change, an unreachable host or tool, or a command the default branch lacks. The stage runs other commands. Rewrite it and resume through Draft, or comment where its proof is accepted.
+- **Another repository:** the plan needs a change there, or the issue has a `Pendulum-Repository:` line. Split the Objective and resume, or, for a plan's need, comment how to work here alone.
+- **An unprovable entry:** its proof runs only after merge, or needs a protected-path change, an unreachable host or tool, or a command the default branch lacks. The stage runs other commands. Rewrite it and resume, or comment where its proof is accepted.
 
 Accepted answers ([answer check](#blocked-and-question)) are recorded, never asked again.
 
@@ -297,4 +297,4 @@ Install Pendulum as a plugin ([Quick start](../README.md#quick-start)): skill-on
 
 `/pendulum:pendulum-run --here` and, by default, `/pendulum:pendulum-review-here` run in your own session, unsandboxed, as you, outside Pendulum's spending caps.
 
-On the command line, local mode ([LOCAL.md](LOCAL.md#run-it)) has `pendulum serve`, `pendulum run <issue>` and `pendulum review <pr>`.
+On the command line, local mode ([LOCAL.md](LOCAL.md#run-it)) has `pendulum serve`, `pendulum run <issue>` and `pendulum review <pr>`. Any route has `pendulum wait`, for the queue's next event, and `pendulum resume <issue>`.

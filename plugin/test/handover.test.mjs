@@ -647,7 +647,7 @@ test("hand-over: the exit Blocks on a refused hand-over; only a delivered run th
   assert.equal(decideExit({ harness: ok, pr: null, commits: 0, record: { exit: "blocked", reason: "no runner", questions: [] }, handoverOnly: true }).reason, "worker blocked: no runner");
   assert.equal(decideExit({ harness: { ok: false, error: "exit 1" }, pr: null, commits: 0, record: delivered, handoverOnly: true }).handoverOnly, undefined);
   assert.equal(decideExit({ harness: { ok: true, timedOut: true }, pr: null, commits: 0, record: delivered, handoverOnly: true }).reason, "time cap reached");
-  assert.equal(decideExit({ harness: ok, pr, commits: 1, protectedHits: [".github/workflows/ci.yml", ".claude/settings.json"] }).reason, "touched protected path .github/workflows/ci.yml, .claude/settings.json; Pendulum never pushes a protected path: the worker makes the change in $PENDULUM_HANDOVER and Pendulum hands it over (pendulum-deliver-pr), so resume through Draft to rerun");
+  assert.equal(decideExit({ harness: ok, pr, commits: 1, protectedHits: [".github/workflows/ci.yml", ".claude/settings.json"] }).reason, "touched protected path .github/workflows/ci.yml, .claude/settings.json; Pendulum never pushes a protected path: the worker makes the change in $PENDULUM_HANDOVER and Pendulum hands it over (pendulum-deliver-pr), so resume to rerun");
 });
 
 test("hand-over: the commit hook names the hand-over when it refuses a protected path", async () => {

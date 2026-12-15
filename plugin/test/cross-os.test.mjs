@@ -209,7 +209,7 @@ test("#697: a dispatched run that completed without its legs ends the wait at on
   const done = run(7, green);
   const r = legsUnmade(SETTING, done, SHA, [check("build", green)]);
   assert.equal(r.cause, "setup");
-  assert.equal(r.reason, `cross-OS CI: workflow run 7 of ci.yml on aaaaaaa completed success without the legs ${MAC}; ${WIN}; fix cross_os_checks or the workflow, then resume through Draft; a change to cross-OS CI since this stage started applies to stages started after it is read (in local mode, once serve starts again)`);
+  assert.equal(r.reason, `cross-OS CI: workflow run 7 of ci.yml on aaaaaaa completed success without the legs ${MAC}; ${WIN}; fix cross_os_checks or the workflow, then resume; a change to cross-OS CI since this stage started applies to stages started after it is read (in local mode, once serve starts again)`);
   assert.equal(legsUnmade(SETTING, run(7), SHA, []), null, "still running");
   assert.equal(legsUnmade(SETTING, run(7, { status: "completed", conclusion: "cancelled" }), SHA, []), null, "a cancelled run may be replaced");
 });

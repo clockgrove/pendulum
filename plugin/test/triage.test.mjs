@@ -467,7 +467,7 @@ test("again: the failed jobs of a head a fix pass left unchanged are rerun once,
     const r = await go(t.again({ sha: "e".repeat(40), failedRuns: [{ ...red41[0], id: 48 }] }));
     assert.equal(r.rerun, false);
     assert.deepEqual(r.refused, { status: 403, permission: true, rateLimited: false, where: "local", unchanged: true });
-    assert.equal(refusedRerunText(r.refused), "GitHub refused the rerun of the failed jobs (403: the token cannot rerun jobs); rerun the failed jobs on GitHub, or give the token Actions read and write, then resume through Draft");
+    assert.equal(refusedRerunText(r.refused), "GitHub refused the rerun of the failed jobs (403: the token cannot rerun jobs); rerun the failed jobs on GitHub, or give the token Actions read and write, then resume");
     assert.equal((await go(t.again({ sha: "f".repeat(40), failedRuns: [{ ...red41[0], id: 48 }] }))).refused.earlier, true, "refused once on the Objective: not asked again");
     // A throttled rerun is no refusal: nothing remembered, and the next red may ask again.
     const limited = triage({ home });
@@ -906,7 +906,7 @@ test("#682 triage: a checkout annotated on no file, with an always() upload fail
 const SESSION = readFileSync(new URL("../scripts/lib/session.mjs", import.meta.url), "utf8");
 const SHA = "9".repeat(40);
 const lead = `--- quality (required check): ${supplyChain}\n    ok 1 - lockfile parses`;
-const remedy = "read the failing job on GitHub, fix the cause on the branch or rerun the failed jobs there, then resume through Draft";
+const remedy = "read the failing job on GitHub, fix the cause on the branch or rerun the failed jobs there, then resume";
 const fixLead = `the fix pass changed nothing, so the red on 9999999 is unchanged (quality (required check): ${supplyChain})`;
 const bothLead = `the fix pass and the fresh worker pass after it changed nothing, so the red on 9999999 is unchanged (quality (required check): ${supplyChain})`;
 /** decideExit for a stage whose validation ended as `v`. */

@@ -45,6 +45,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { triageKey } from "./lib/triage.mjs";
 import { PROBE_OWNER, branchLockfiles, commandStatus, gapFixes, secretPresence, staleProbeDirs, holdsStarts, missingWorkerSecrets, probeHold, probeInputs, PROBE_STOP_KEY, probeStopReason, readProbe, resumeGap, violationGaps, writeProbe } from "./lib/probe.mjs";
 import { STATUS_MAX_CALLS, readStatus, renderStatus } from "./lib/status.mjs";
+import { RESUME_SCHEMA, resumeObjective, resumeText } from "./lib/resume.mjs";
 import { CONTEXT_SCHEMA, contextReport, hasLocalRecords, readContext, renderContext } from "./lib/context-report.mjs";
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
 import { ReadCache, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
@@ -408,7 +409,7 @@ export function* followSteps({ issue, prNumber, pollMs = 60_000, inputs, now = D
 const twoPinsLine = (labels) => `${labels.map(pinLabelText).join(", ")}: more than one account label moves nothing, so the Objective waits, on no account, until one is left`;
 
 /** What a Blocked notice tells a person to do about an account label this machine cannot act on (#265). */
-const PIN_FIX = "Apply one `pendulum:account:<name>` naming an account of this Objective's harness that this machine declares (~/.config/pendulum/accounts.json; doctor.mjs --local lists them), as a person who can push, or remove the label to run on the harness's default account; then resume through Draft.";
+const PIN_FIX = "Apply one `pendulum:account:<name>` naming an account of this Objective's harness that this machine declares (~/.config/pendulum/accounts.json; doctor.mjs --local lists them), as a person who can push, or remove the label to run on the harness's default account; then resume.";
 /** Whether a stage's result.json shows a pass its provider served (output or credits), with no usage limit ending it. */
 /** A usage limit or quota that Blocked it with no reset reported (`limitRefused`) is a refusal too, never a served pass. */
 const servedPass = (r) => !r.usageLimit && !r.limitRefused && [r.tokens?.output, r.aiCredits, r.premiumRequests].some((v) => Number(v) > 0);
@@ -518,7 +519,7 @@ export function unstartStep({ running, count, unknown }) {
   return unknown ? "recheck" : "requeue";
 }
 /** A failed start's Block (unstart): its count, step, code and error (postedError's, `error`). */
-export const startBlockReason = (count, e, error) => `could not start on this machine ${count} times in a row (${e.startFailed}${e.code ? `, ${e.code}` : ""}): ${error}. Fix the machine (disk space, the sandbox, the harness login), then resume through Draft.`;
+export const startBlockReason = (count, e, error) => `could not start on this machine ${count} times in a row (${e.startFailed}${e.code ? `, ${e.code}` : ""}): ${error}. Fix the machine (disk space, the sandbox, the harness login), then resume.`;
 
 /**
  * Whether a stage that lapsed (ended with no exit record) is resumed (Local.lapse), from the lapse check's `verdict`
@@ -565,10 +566,10 @@ export const outageBlocks = (off, now, own) => onHost(off) && (!!own || now - of
  */
 export function outageBlock({ off, now, own, back }) {
   const reason = own
-    ? `${lostText(off.host, off.code, off.endpoint)} from ${whenText(off.server.requestSince ?? off.since)}; ${own}, before and after one more try, so the failure is this request's, not a GitHub incident. Resume through Draft to run it again once that request is fixed.`
+    ? `${lostText(off.host, off.code, off.endpoint)} from ${whenText(off.server.requestSince ?? off.since)}; ${own}, before and after one more try, so the failure is this request's, not a GitHub incident. Resume to run it again once that request is fixed.`
     : serverDown(off.code)
-      ? `${lostText(off.host, off.code, off.endpoint)} from ${whenText(off.since)}, through ${pausesText(off.server?.pauses ?? 1)} over ${minutesText(now - off.since)}, past Pendulum's ${minutesText(OUTAGE.blockMs)} bound for ${off.host} failing. Resume through Draft to run it again once ${off.host} answers that request.`
-      : `${lostText(off.host, off.code)} from ${whenText(off.since)} for ${minutesText(now - off.since)}, past Pendulum's ${minutesText(OUTAGE.blockMs)} bound for an outage. ${back ? "The network is back: resume through Draft to run it again." : `${off.host} is still unreachable from this machine: resume through Draft once it answers.`}`;
+      ? `${lostText(off.host, off.code, off.endpoint)} from ${whenText(off.since)}, through ${pausesText(off.server?.pauses ?? 1)} over ${minutesText(now - off.since)}, past Pendulum's ${minutesText(OUTAGE.blockMs)} bound for ${off.host} failing. Resume to run it again once ${off.host} answers that request.`
+      : `${lostText(off.host, off.code)} from ${whenText(off.since)} for ${minutesText(now - off.since)}, past Pendulum's ${minutesText(OUTAGE.blockMs)} bound for an outage. ${back ? "The network is back: resume to run it again." : `${off.host} is still unreachable from this machine: resume once it answers.`}`;
   return { reason, cause: own ? "pendulum" : "outage" };
 }
 
@@ -668,6 +669,7 @@ const list = (v) => String(v || "").split(/[\s,]+/).filter(Boolean);
 const WHERE = { repo: { value: "OWNER/NAME" }, checkout: { value: "CLONE" } };
 export const COMMANDS = {
   run: { args: ["issue"], flags: { ...WHERE, wait: "bool", verbose: "bool" }, about: `one Objective, from the stage its state calls for (with --wait, to merged, waiting out a network pause as serve does); exits 0 delivered (with --wait, merged), ${PAUSED_EXIT} paused and resumable (its last line names the command), 1 otherwise` },
+  resume: { args: ["issue"], flags: { ...WHERE, json: "bool", app: { value: "ID", number: true } }, about: `a stopped Objective (Blocked, a Question, In review, waiting, paused or made a draft) back to its work stage, from its branch and PR: \`pendulum:draft\` added if absent, then removed, as the person this token is; Pendulum's App id from --app, else as serve reads it; refused with nothing written when a stage still holds it, its stage was lost, a restart is pending, its Blocked notice says only a restart gets past it, its PR is in the merge queue, this person cannot push, or off the local route no App id is known; --json for ${RESUME_SCHEMA}, the log on stderr; exits 0 once the go counts, 1 refused, 2 written but not yet counted` },
   serve: { args: [], flags: { ...WHERE, once: "bool", all: "bool", interval: { value: "SECONDS", number: true }, verbose: "bool" }, about: "a loop: the dispatcher's rules every --interval seconds (30); --verbose also names every setting left at Pendulum's defaults" },
   review: { args: ["pr"], flags: { ...WHERE, wait: "bool", verbose: "bool" }, about: `a review re-run (with --wait, to merged, waiting out a network pause as serve does); exits as run does` },
   doctor: { args: [], flags: { ...WHERE, json: "bool", probe: "bool", "run-setup": "bool", verbose: "bool" }, about: "whether this clone, its repository and this machine are ready for local mode, each check PASS, WARN or FAIL with its fix (doctor.mjs --local); exits 1 on a FAIL" },
@@ -1705,7 +1707,7 @@ export class Local {
       const r = reviewerOn(h, chosen.inputs.reviewerModel || null);
       if (!r.account) {
         log(`#${issue}: ${h} cannot run here for the reviewer: ${r.problem}`);
-        return { ok: false, reason: `local mode on this machine cannot run ${h}, which this Objective's reviewer harness asks for; the loop's log names what is missing`, fix: "Set that harness up on this machine (doctor.mjs --local with PENDULUM_HARNESS set to it names what is missing) and resume through Draft, or set the reviewer harness to one this machine runs." };
+        return { ok: false, reason: `local mode on this machine cannot run ${h}, which this Objective's reviewer harness asks for; the loop's log names what is missing`, fix: "Set that harness up on this machine (doctor.mjs --local with PENDULUM_HARNESS set to it names what is missing) and resume, or set the reviewer harness to one this machine runs." };
       }
       reviewer = { harness: h, account: r.account };
     }
@@ -1726,7 +1728,7 @@ export class Local {
       // Only a declaration that cannot be used Blocks, with its fixed reason; any other failure is Pendulum's own.
       if (e?.code !== "account" || typeof e.reason !== "string") throw e;
       log(`#${issue}: refusing to run: ${e.message}`);
-      return { ok: false, reason: e.reason, fix: "Fix those accounts in ~/.config/pendulum/accounts.json on this machine (doctor.mjs --local names what is wrong with each), then resume through Draft." };
+      return { ok: false, reason: e.reason, fix: "Fix those accounts in ~/.config/pendulum/accounts.json on this machine (doctor.mjs --local names what is wrong with each), then resume." };
     }
     if (pin.problem) {
       // A Block: the kept labeler check goes with it, so whatever is applied next is read afresh.
@@ -1740,14 +1742,14 @@ export class Local {
       // Each account's problems are in this machine's log already (accountReady); GitHub gets the names alone.
       const h = HARNESS_NAMES[harness] || harness;
       log(`#${issue}: no ${h} account can run here: ${unready.map((u) => u.name).join(", ")}`);
-      return { ok: false, reason: `local mode on this machine cannot run ${h} on any of its accounts (${unready.map((u) => `\`${u.name}\``).join(", ")}); the loop's log names what is missing for each`, fix: "Set those accounts' logins up on this machine (doctor.mjs --local checks each), then resume through Draft." };
+      return { ok: false, reason: `local mode on this machine cannot run ${h} on any of its accounts (${unready.map((u) => `\`${u.name}\``).join(", ")}); the loop's log names what is missing for each`, fix: "Set those accounts' logins up on this machine (doctor.mjs --local checks each), then resume." };
     }
     if (pin.account) account = pin.account;
     const problems = this.harnessReady(harness, account);
     if (!problems.length) return { ok: true, harness, hosts: chosen.hosts, account, ...(pin.account ? { pinned: true, pin: pin.label } : {}), ...(auto ? { auto } : {}), ...(reviewer ? { reviewer } : {}) };
     // What is missing stays in this machine's log: a path or a probe's output never reaches GitHub (block()).
     log(`#${issue}: ${harness} cannot run here: ${problems.join("; ")}`);
-    return { ok: false, reason: `local mode on this machine cannot run ${harness}, which this Objective's harness label asks for; the loop's log names what is missing`, fix: "Set that harness up on this machine (doctor.mjs --local with PENDULUM_HARNESS set to it names what is missing) and resume through Draft, or run the Objective where that harness is set up." };
+    return { ok: false, reason: `local mode on this machine cannot run ${harness}, which this Objective's harness label asks for; the loop's log names what is missing`, fix: "Set that harness up on this machine (doctor.mjs --local with PENDULUM_HARNESS set to it names what is missing) and resume, or run the Objective where that harness is set up." };
   }
 
   /**
@@ -3219,7 +3221,7 @@ export class Local {
     const times = count === 1 ? "" : count === 2 ? " twice in a row" : ` ${count} times in a row`;
     log(`#${issue}: ${what}${times ? " again" : ""}${judged}; Blocking it${where}`);
     try {
-      await this.block(issue, stage, lapseReason({ stage, result, failure, count, judged }), { cause: "pendulum", ...(failure ? { fix: "Fix it on this machine (the local loop's log has the failure), then resume through Draft." } : {}) });
+      await this.block(issue, stage, lapseReason({ stage, result, failure, count, judged }), { cause: "pendulum", ...(failure ? { fix: "Fix it on this machine (the local loop's log has the failure), then resume." } : {}) });
       await releaseLease(this.repo, issue, this.holder, this.opts);
     } catch (e) {
       log(`#${issue}: the Block could not be written (${String(e?.message || e).slice(0, 120)}); the lease stays`);
@@ -3327,7 +3329,7 @@ export class Local {
     this.lapsed?.delete(issue);
     log(`#${issue}: Blocking it: ${reason}`);
     try {
-      await this.block(issue, result?.stage || "work", reason, { cause: "provider-quota", fix: `Resume through Draft once a ${h} account is free again.` });
+      await this.block(issue, result?.stage || "work", reason, { cause: "provider-quota", fix: `Resume once a ${h} account is free again.` });
       await this.dropOwnLease(issue);
     } catch (e) {
       log(`#${issue}: the Block could not be written (${String(e?.message || e).slice(0, 120)}); the lease stays`);
@@ -6893,6 +6895,39 @@ export async function statusCommand(flags, { out = (t) => process.stdout.write(t
 }
 
 /**
+ * `pendulum resume <issue>`: lib/resume.mjs resumeObjective on Objective `issue` of the repository (--repo, else the
+ * clone's origin; with --repo it runs outside a clone too), as the person whose token it reads (the local token, else the
+ * gh login). The result on stdout, as JSON with --json, else its lines; Pendulum's log on stderr. Returns its exit code.
+ */
+export async function resumeObjectiveCommand(issue, flags, { out = (t) => process.stdout.write(t), env = process.env } = {}) {
+  logTo(process.stderr);
+  const here = resolve(flags.checkout || process.cwd());
+  let checkout = null;
+  try {
+    checkout = cloneTop(here, "--repo OWNER/NAME");
+  } catch (e) {
+    if (!flags.repo) throw e;
+  }
+  const repoFull = cloneRepo(checkout ?? here, flags.repo);
+  // A clone of another repository (--repo naming a different one) has no serve of this repository's.
+  if (checkout && flags.repo) {
+    try {
+      if (cloneRepo(checkout).toLowerCase() !== repoFull.toLowerCase()) checkout = null;
+    } catch {
+      checkout = null;
+    }
+  }
+  const { objectiveLabel, maxParts } = resolveInputs({ args: { repo: repoFull }, env });
+  // Pendulum's App id: --app, else app-id.mjs primePendulumApp (the environment, the local copy, then the repository
+  // variable, a bounded read). This clone's serve on this machine, for a local Objective's next command: its own record,
+  // no GitHub call.
+  const appRead = { noRateWait: true, deadlineAt: Date.now() + APP_ID_READ_MS, signal: AbortSignal.timeout(APP_ID_READ_MS) };
+  const r = await resumeObjective(repoOf(repoFull), issue, { token: sessionToken(repoFull) }, { label: objectiveLabel, maxParts, appId: flags.app ?? null, appRead, checkout, serve: checkout ? localServeStatus(checkout) : undefined });
+  out(flags.json ? `${JSON.stringify(r, null, 2)}\n` : resumeText(r));
+  return r.exit;
+}
+
+/**
  * `pendulum doctor`: doctor.mjs --local on the clone (its top directory) and its repository, --repo else the clone's
  * origin (cloneRepo); with --repo, it runs outside a clone too. Returns doctor's exit code.
  */
@@ -6990,6 +7025,10 @@ async function main() {
       if (line) log(line);
     }
     process.exitCode = runExit(r);
+    return;
+  }
+  if (cmd === "resume") {
+    process.exitCode = await resumeObjectiveCommand(Number(arg), flags);
     return;
   }
   if (cmd === "issue") {

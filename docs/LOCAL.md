@@ -72,6 +72,7 @@ Elsewhere, macOS included, local mode refuses `PENDULUM_HARNESS=copilot`.
 ```sh
 pendulum serve [--once] [--all] [--interval 30]   # the loop: every 30 s, every 2 min when idle (/pendulum:pendulum-serve)
 pendulum run <issue> [--wait]                     # one Objective; --wait follows it to merged (/pendulum:pendulum-run)
+pendulum resume <issue> [--json]                  # resume a stopped Objective (/pendulum:pendulum-status)
 pendulum review <pr> [--wait]                     # a review re-run
 pendulum issue <issue> [--out FILE]               # the issue for a session (/pendulum:pendulum-run --here, /pendulum:pendulum-review-here)
 pendulum deliver <issue> [--out DIR]              # Pendulum's half of /pendulum:pendulum-run --here: push, PR, plan, replies, exit
@@ -91,8 +92,8 @@ pendulum token set                                # save the local token
 - `pendulum handover --push`, after your read, commits the diff shown, pushes it and follows its PR to merged ([USAGE.md](USAGE.md#changes-to-protected-paths); exits and `--json`: `--help`).
 - `pendulum hold --repo OWNER/NAME` lists or releases the holds of GitHub Actions and the cloud sandbox instead (INSTALL.md, Several accounts).
 - Every command but `hold` and `zone` takes `--repo OWNER/NAME` and `--checkout CLONE` (alias `--dir`); `hold` takes `--repo` alone.
-- `--help` or `-h` prints the usage and exits 0; a usage error exits 64 before anything starts.
-- `run` and `review` exit 0 when delivered (with `--wait`, merged), 75 when paused (resumable), and 1 otherwise; a signal exits 128 plus its number.
+- `--help` or `-h` prints the usage; a usage error exits 64 before anything starts.
+- `run` and `review` exit 0 when delivered (with `--wait`, merged), 75 when paused (resumable), and 1 otherwise; `resume` exits 0 once the go counts, 1 refused, 2 unconfirmed; a signal exits 128 plus its number.
 
 ### Routing
 
@@ -151,11 +152,11 @@ Other machines and the Action leave a paused Objective alone until the dispatche
 Apply `pendulum:draft` or close the issue.
 Its stage notices within a minute, ends its harness, records its spend and exits with `exit: stopped`.
 The loop drops its lease and starts no review of its PR, which stays a draft.
-Once the stage has stopped, remove `pendulum:draft` to queue it again ([An Objective's lifecycle](USAGE.md#an-objectives-lifecycle)).
+Once the stage has stopped, `pendulum resume <issue>` queues it again ([An Objective's lifecycle](USAGE.md#an-objectives-lifecycle)).
 
 ### Drafts
 
-`serve` skips a draft (`pendulum:draft`), and `pendulum run`, `issue` and `deliver` refuse it, until the label is removed.
+`serve` skips a draft (`pendulum:draft`), and `pendulum run`, `issue` and `deliver` refuse it until Draft is off.
 
 ### Restarting one Objective
 
@@ -165,13 +166,13 @@ The next work stage starts the clone on the default branch.
 
 ### Questions and Blocks
 
-An Objective that ends with a Question or a Block waits for a trusted answer, as on the Action:
-- **Removing `pendulum:draft`** after you resolve the cause (add Draft first if absent; keep `pendulum:objective`).
+A Question or a Block waits for a trusted answer, as on the Action:
+- **`pendulum resume <issue>`** after you resolve the cause (on GitHub: add `pendulum:draft` if absent, then remove it).
 - **A comment answering a Question on the issue** from someone who can push; the worker reruns once the answer check reads it as a decision.
 - **Marking the PR ready,** for a Question its draft PR asks; the next tick reviews it.
 
-A trusted Draft removal wins over marking the PR ready ([Blocked and Question](USAGE.md#blocked-and-question)).
-Marking a plan-time Question's PR ready starts a review that can merge partial work; answer that one on the issue.
+A resume wins over marking the PR ready ([Blocked and Question](USAGE.md#blocked-and-question)).
+Marking a plan-time Question's PR ready starts a review that can merge partial work; answer it on the issue.
 
 ### Waiting on the queue
 
@@ -179,7 +180,7 @@ A session supervising the queue leaves source work to the assigned worker.
 A pick or Running label can precede work; its stage start or lease confirms a start.
 
 `pendulum wait` is for such an agent: in the background, it exits when something needs a look.
-It reads every route's Objectives on GitHub with the local token or your `gh` login.
+It reads every route's Objectives with the local token or your `gh` login.
 
 Each event is one JSON line on stdout, `{"event", "issue", "title", "url", "at", "cursor"}`; logs go to stderr.
 - `blocked`, `question` and `in-review` when Pendulum sets that state label;
@@ -192,7 +193,7 @@ It exits 0 after the first read with events, or keeps going with `--follow`.
 `--timeout S` ends with a `timeout` line, exit 3; other failures, an `error` line, exit 1.
 Rerun with `--since <cursor>` to miss and repeat nothing, or a zoned time.
 A cursor more than ten pages back gets a `gap` line: older events may be missing.
-Its 30-second conditional reads cost no rate limit while nothing changes.
+Its conditional reads cost no rate limit while nothing changes.
 
 ### Filing a plan
 
@@ -282,7 +283,7 @@ That count lives in one `serve`'s memory; another `serve` starts it afresh.
 
 `run --wait` and `review --wait` wait in place by the same rules and renew the lease every five minutes.
 Past twelve hours they exit 75 instead of Blocking.
-`run` and `review` exit 75 whenever the Objective ends paused, and the last line names the resume command.
+A paused `run` or `review` ends with the resume command.
 
 ### GitHub's rate limit
 
@@ -499,7 +500,7 @@ A pinned stage, or one with automatic choice off, Blocks with `provider-quota`.
 **Recorded by name:** `result.json` (`account`), the progress comment and the scorecard's Harness column name the account; no path or credential reaches GitHub.
 
 **Checked at every stage start.** A bad account stops `serve` from starting and Blocks a stage (cause `setup`), naming only the account.
-Fix the file, then resume through Draft.
+Fix the file, then run `pendulum resume <issue>`.
 An account is bad when:
 - its name is invalid, repeated or a harness's name;
 - its path is not absolute, not its own real path, missing, or shared with another account;
@@ -582,7 +583,7 @@ One Objective's stages also reach the hosts its approved `pendulum:host:` labels
 - Anyone who can push can open a host from your machine with such a label, checked by name alone.
   `*.` over a public suffix (`*.github.io`) is refused; a name resolving to loopback is not.
 - A worker stopped by a denied host names it in its exit record (`deniedHosts`).
-  The Blocked comment offers a `pendulum:host:<host>` label or a `PENDULUM_LOCAL_DOMAINS` entry; then resume through Draft.
+  The Blocked comment offers a `pendulum:host:<host>` label or a `PENDULUM_LOCAL_DOMAINS` entry; then resume.
 
 ### The sandbox probe
 

@@ -123,7 +123,7 @@ export function missingCredential(inputs, account = null) {
   // An account's own secrets carry its suffix (lib/accounts.mjs routeSecretSuffix): the names its fix gives.
   const suffix = account ? routeSecretSuffix(account, inputs.harness) : "";
   const names = (HARNESS_SECRET_NAMES[inputs.harness] ?? "for that harness").replace(/\b(ANTHROPIC_API_KEY|CLAUDE_CODE_OAUTH_TOKEN|PENDULUM_CODEX_VERCEL_GATEWAY_KEY|CODEX_API_KEY|COPILOT_GITHUB_TOKEN)\b/g, `$1${suffix}`);
-  return { reason: `no ${inputs.harness} credential${account ? ` of account \`${account}\`` : ""} reached the launch job, so a stage on ${inputs.harness} cannot run`, fix: `Add the repository secret ${names} (gh secret set NAME), which the workflow passes to the launch job, then resume through Draft.` };
+  return { reason: `no ${inputs.harness} credential${account ? ` of account \`${account}\`` : ""} reached the launch job, so a stage on ${inputs.harness} cannot run`, fix: `Add the repository secret ${names} (gh secret set NAME), which the workflow passes to the launch job, then resume.` };
 }
 
 /**
@@ -132,7 +132,7 @@ export function missingCredential(inputs, account = null) {
  */
 export function refusedCredential(inputs) {
   if (inputs.harness !== "codex" || ![inputs.codexVercelGatewayKey, inputs.codexApiKey].some(chatgptLogin)) return null;
-  return { reason: CODEX_LOGIN_REFUSED, fix: "Replace that secret's value with an OpenAI API key (or a Vercel AI Gateway key), then resume through Draft." };
+  return { reason: CODEX_LOGIN_REFUSED, fix: "Replace that secret's value with an OpenAI API key (or a Vercel AI Gateway key), then resume." };
 }
 
 /** The GitHub context a stage's scripts read, as an Actions job has it. */
@@ -1193,7 +1193,7 @@ async function startLocked(run, ctx, { stage, pr: wanted, cue }) {
   const chosen = await objectiveInputs({ repo, issue: n, env: process.env, opts, gateway: !!inputs.codexVercelGatewayKey, ready: () => false });
   if (!chosen.ok) return out(await block(run, `launcher: ${chosen.reason}`, "setup", chosen.fix));
   Object.assign(inputs, run.defaults, chosen.inputs);
-  if (stage === "review" && inputs.reviewerHarness !== inputs.harness) return out(await block(run, `launcher: the cloud sandbox runs a review's reviewer on the work's harness (${inputs.harness}) only, and this Objective's reviewer harness is ${inputs.reviewerHarness}`, "setup", "Remove the `pendulum:reviewer-harness:` label or the repository's reviewer_harness, or run the Objective on GitHub Actions or in local mode; then resume through Draft."));
+  if (stage === "review" && inputs.reviewerHarness !== inputs.harness) return out(await block(run, `launcher: the cloud sandbox runs a review's reviewer on the work's harness (${inputs.harness}) only, and this Objective's reviewer harness is ${inputs.reviewerHarness}`, "setup", "Remove the `pendulum:reviewer-harness:` label or the repository's reviewer_harness, or run the Objective on GitHub Actions or in local mode; then resume."));
   // The account (#267): with accounts declared, the one the labels pick must be the one the job's account step picked,
   // whose credential alone this job holds; else the launcher Blocks here, before any sandbox spend.
   const acct = await routeAccountCheck({ repo, issue: n, harness: inputs.harness, labels: chosen.names, env: process.env, opts });
@@ -1393,7 +1393,7 @@ async function quotaWait(run, ctx, { stage, error, quota }) {
   const freed = `Pendulum destroyed ${sandboxes} sandbox(es) and ${images} image(s) no live Objective needs${storage ? `; ${storageLine(storage)}` : ""}.`;
   if (quota.giveUp) {
     await dropQuotaNote(run);
-    return block(run, `launcher: the ${plain(inputs.sandbox)} sandbox's plan quota stayed used up (${code}) for ${quota.tries} tries over ${Math.round(quota.waitedMs / 60_000)} min after pruning; free the vendor's snapshot storage or raise its plan, then resume through Draft`, failedStartCause("quota"));
+    return block(run, `launcher: the ${plain(inputs.sandbox)} sandbox's plan quota stayed used up (${code}) for ${quota.tries} tries over ${Math.round(quota.waitedMs / 60_000)} min after pruning; free the vendor's snapshot storage or raise its plan, then resume`, failedStartCause("quota"));
   }
   const until = new Date(Date.parse(quota.since) + QUOTA_WAIT_MS).toISOString();
   const note = `Pendulum: the ${stage} stage did not start: the ${plain(inputs.sandbox)} sandbox's plan quota is used up (${code}). ${freed} Snapshot storage is the part Pendulum frees. Try ${quota.tries} failed; the next is after ${clock(quota.retryAt)}. If the quota still refuses at ${clock(until)}, the Objective is handed back Blocked. Freeing the vendor's snapshot storage or raising its plan lets it start sooner.`;

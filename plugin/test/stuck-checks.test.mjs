@@ -309,7 +309,7 @@ test("a producing workflow run that ended startup_failure, or was cancelled befo
     assert.equal(stuck.kind, "ended");
     assert.match(stuck.reason, new RegExp(`^required check\\(s\\) quality never reported on a{7}: workflow run CI \\(run 77\\) ended ${conclusion} before its job ran`));
     assert.doesNotMatch(stuck.reason, /check the required check names/);
-    assert.match(stuck.reason, /rerun it on GitHub or fix the workflow, then resume through Draft; no failing run to fix$/);
+    assert.match(stuck.reason, /rerun it on GitHub or fix the workflow, then resume; no failing run to fix$/);
     // GitHub could not start it: most often the workflow file, the repository's; a cancellation may be its own concurrency setting.
     const cause = conclusion === "startup_failure" ? "setup" : "work";
     assert.equal(stuck.cause, cause);
@@ -353,7 +353,7 @@ test("a required check whose step runs past its usual duration has hung: the wai
   }
   const running = checksNotStarted({ sha: SHA, names: ["quality"], checkRuns: [{ id: 2, name: "quality", status: "in_progress", check_suite: { id: 9 } }], workflowRuns: [ciRun({ status: "in_progress" })], waitedMin: 17 });
   const stuck = noProgressStuck(setupHung, running, SHA);
-  assert.equal(stuck.reason, "no progress: `quality` / `Run scripts/ci/setup.sh` running 17 min, normally ~1 min; required check(s) quality not finished on aaaaaaa after 17 min: CI (run 77) still in progress; no failing run to fix; when this change makes that step slower, resume through Draft: aaaaaaa is then waited for up to the stage's wall clock");
+  assert.equal(stuck.reason, "no progress: `quality` / `Run scripts/ci/setup.sh` running 17 min, normally ~1 min; required check(s) quality not finished on aaaaaaa after 17 min: CI (run 77) still in progress; no failing run to fix; when this change makes that step slower, resume: aaaaaaa is then waited for up to the stage's wall clock");
   assert.equal(noProgressStuck([], running, SHA), running, "nothing hung");
   assert.equal(noProgressStuck(setupHung, { ...running, kind: "not-started" }, SHA).noProgress, undefined, "only a running check");
   // The Block records the waiver's marker on the PR first; a failed write still Blocks.

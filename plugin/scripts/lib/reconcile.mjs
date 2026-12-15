@@ -11,7 +11,7 @@
 //  - One lease per Objective, a marker comment: taken by write-then-read-back, the oldest unexpired holder wins,
 //    renewed while the action runs, released at its end.
 import { CHECKS_APPEAR_MS, addLabels, findPr, findProject, getIssue, getPr, listTimeline, moveCard, removeLabel, rest, listComments, primeWriters, githubNow, verifyAuthors } from "./github.mjs";
-import { isSelf, knownWriter, marker, ownRecord, pinnedMaintainer, restartedAt, selfLogin, staleDecision } from "./logic.mjs";
+import { BLOCK_NEXT, isSelf, knownWriter, marker, ownRecord, pinnedMaintainer, restartedAt, selfLogin, staleDecision } from "./logic.mjs";
 import { goTrust, labelTrust, reopenedIn, requeuedIn } from "./stop.mjs";
 import { objectiveZone, timeZone, whenText } from "./clock.mjs";
 import { NO_LEDGER, NO_LEDGER_FIX, claimOf, leftAfter, ledgerIn, openItems, planHomeIn } from "./ledger.mjs";
@@ -431,13 +431,13 @@ export function waitFields(kind, { wait = null, usageLimit = null, at = new Date
 
 /**
  * One exit record from what a stage knows as it ends: its `kind` (EXIT_KINDS), the `stage` that wrote it, the `pr` it
- * leaves (its number, or null), the `reason`, a Block's `cause`, a Question's `form` (logic.mjs questionForm), a wait's
+ * leaves (its number, or null), the `reason`, a Block's `cause` and its way on (`next`, logic.mjs BLOCK_NEXT), a Question's `form` (logic.mjs questionForm), a wait's
  * or a pause's `event` (what it waits for: WAIT_EVENTS), `on` (which one: the branch and jobs, the reviewers, the
  * account) and `until` (ISO: when the wait ends by time alone; none when only its event ends it), and `delivers`: the
  * plan items a work stage's PR claims (ledger.mjs planExit validated them; a merge books them). `followed`: the merged
  * PR whose merge this record follows.
  */
-export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, form = null, event = null, until = null, on = null, delivers = null, followed = null, at = new Date().toISOString() }) {
+export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, next = null, form = null, event = null, until = null, on = null, delivers = null, followed = null, at = new Date().toISOString() }) {
   if (!EXIT_KINDS.includes(kind)) throw new Error(`unknown exit kind ${kind}`);
   return {
     kind,
@@ -446,6 +446,7 @@ export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, 
     ...(Number.isInteger(pr) && pr > 0 ? { pr } : {}),
     ...(reason ? { reason: String(reason).replace(/\s+/g, " ").replace(/--!?>/g, "->").slice(0, REASON_MAX) } : {}),
     ...(cause ? { cause } : {}),
+    ...(kind === "blocked" && BLOCK_NEXT.includes(next) ? { next } : {}),
     ...(form ? { form } : {}),
     ...(event ? { event } : {}),
     ...(Number.isFinite(Date.parse(until)) ? { until: new Date(until).toISOString() } : {}),
@@ -647,7 +648,7 @@ export function partCap(maxParts) {
 }
 
 /** The exits after which a person's go (stop.mjs requeuedIn) puts the Objective back to its work stage. */
-const GO_AFTER = new Set(["blocked", "question", "delivered", "waiting", "paused", "finished"]);
+export const GO_AFTER = new Set(["blocked", "question", "delivered", "waiting", "paused", "finished"]);
 
 /**
  * Read one Objective's facts from GitHub, the same way on every route: its issue, its comments, its PR (the open PR of
@@ -843,7 +844,7 @@ function decide(f) {
     const claim = claimOf(exits, pr.number);
     const left = leftAfter(f.ledger, claim);
     if (!left.length) return { state: "Done", action: "finish", followed: pr.number, books: claim, why: `PR #${pr.number} merged and nothing of the plan is left` };
-    if (new Set(followed).size + 1 >= f.maxParts) return { state: "Blocked", action: "block", cause: "work", followed: pr.number, books: claim, reason: `split into ${f.maxParts} PRs and plan item(s) ${left.join(", ")} still remain (max_parts); finish it by hand, narrow the issue or raise max_parts, then resume through Draft`, why: `PR #${pr.number} merged at the split's cap` };
+    if (new Set(followed).size + 1 >= f.maxParts) return { state: "Blocked", action: "block", cause: "work", followed: pr.number, books: claim, reason: `split into ${f.maxParts} PRs and plan item(s) ${left.join(", ")} still remain (max_parts); finish it by hand, narrow the issue or raise max_parts, then resume`, why: `PR #${pr.number} merged at the split's cap` };
     return { state: "Queued", action: "next part", followed: pr.number, books: claim, why: `part PR #${pr.number} merged with plan item(s) ${left.join(", ")} left` };
   }
 
@@ -939,7 +940,7 @@ function lostLease(f, lease) {
     if (f.resume) return { state, lost: true, action: stage === "review" ? "start review" : "start work", stage, why: "its stage was lost on this machine; resumed" };
     const until = lease.renewed + f.pauseMs;
     if (f.now < until) return { state, lost: true, action: "wait", event: "local-pause", until, why: `the local loop holding it (${lease.holder}) is away; its serve resumes it` };
-    return { state: "Blocked", lost: true, action: "block", cause: "setup", reason: `the local loop holding it (${lease.holder}) has been away past the claim pause; start \`pendulum serve\` on the machine that runs it, then resume through Draft`, why: "its local loop never came back" };
+    return { state: "Blocked", lost: true, action: "block", cause: "setup", reason: `the local loop holding it (${lease.holder}) has been away past the claim pause; start \`pendulum serve\` on the machine that runs it, then resume`, why: "its local loop never came back" };
   }
   if (!STAGE_ACTIONS.has(lease.action) && lease.action !== "start work" && lease.action !== "start review") return null;
   // A review stage's lease with its PR gone, merged or a draft again is only stale: nothing of it is left to run.

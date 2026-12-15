@@ -17,13 +17,13 @@ Show the issue's number, title and state, and say what the stop does:
 
 - A running stage reads its issue once a minute: it ends its harness run, records the spend so far and exits, normally within two minutes.
 - Its pull request, if it has one, leaves the merge queue and becomes a draft without the `pendulum:review` label, so nothing merges it and no review starts. A Running or In-review Objective goes back to Queued on the board; a Blocked one or a Question stays as it is.
-- While Draft is on, nothing picks it up. Removing Draft after the stop settles queues it with its branch and pull request. Use pendulum-restart to start over from the issue's current text.
+- While Draft is on, nothing picks it up. After the stop settles, `pendulum resume <issue> --repo OWNER/NAME` queues it with its branch and pull request. Use pendulum-restart to start over from the issue's current text.
 - Closing the issue stops it too, and is the way to drop it for good.
 
-Ask for a yes. If GitHub refuses the label edit, relay the refusal. Pendulum takes a Draft removal that queues work only from someone who can push or a maintainer its workflow names.
+Ask for a yes. If GitHub refuses the label edit, relay the refusal. Pendulum takes a resume only from someone who can push or a maintainer its workflow names.
 
 ## Stop it
 
-On a yes, run `gh issue edit <issue> --repo OWNER/NAME --add-label pendulum:draft`. Report that Draft is on. When there was an active stage or queued merge, follow the existing stop until the stage exits and the PR leaves the queue. Use pendulum-file to remove Draft once it has stopped and the user wants it queued again.
+On a yes, run `gh issue edit <issue> --repo OWNER/NAME --add-label pendulum:draft`. Report that Draft is on. When there was an active stage or queued merge, follow the existing stop until the stage exits and the PR leaves the queue. Once it has stopped and the user wants it queued again, resume it (pendulum-status, Resume).
 
 To stop every Objective at once instead, the user disables the workflow (`gh workflow disable pendulum.yml`) and cancels its runs in the Actions tab; with the cloud sandbox, also the Objectives' sandboxes in the Vercel project, since a stage running there is no Actions run; in local mode, `pendulum serve` stops with Ctrl-C.

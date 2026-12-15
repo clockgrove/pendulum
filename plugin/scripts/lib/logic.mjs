@@ -186,7 +186,7 @@ export function protectedCovers(rule, path) {
  * The Blocked reason for commits on protected paths: the fix is the hand-over (handover.mjs), the change made in
  * $PENDULUM_HANDOVER, never in a commit.
  */
-export const protectedReason = (hits) => `touched protected path ${hits.join(", ")}; Pendulum never pushes a protected path: the worker makes the change in $PENDULUM_HANDOVER and Pendulum hands it over (pendulum-deliver-pr), so resume through Draft to rerun`;
+export const protectedReason = (hits) => `touched protected path ${hits.join(", ")}; Pendulum never pushes a protected path: the worker makes the change in $PENDULUM_HANDOVER and Pendulum hands it over (pendulum-deliver-pr), so resume to rerun`;
 
 /**
  * The push refusal for what the `setup` command runs (setupGuard) that a branch changed (`hits`: paths, or `<path>
@@ -723,11 +723,11 @@ export function fenceDecidable(entry, { extra = [], unknown = [], protectedList 
 export const fixScopeReason = (all, unknown = [], judged = [], { checks = false, notOwn = [] } = {}) => {
   const list = (f) => `${f.slice(0, 5).join(", ")}${f.length > 5 ? ` and ${f.length - 5} more` : ""}`;
   // A pass on a red outside the change (#1223, outbox.mjs box.fence `ownOnly`): the files that are not the Objective's own.
-  const own = notOwn.length ? `a fix pass for a red that triage read as in files this change does not touch changed ${list(notOwn)}, which neither the branch's change nor the plan's files include; Pendulum does not change files outside the Objective for a red it did not cause: fix it on the default branch, or list them in the plan's files (an item's \`files\` in plan.json) and resume through Draft` : "";
+  const own = notOwn.length ? `a fix pass for a red that triage read as in files this change does not touch changed ${list(notOwn)}, which neither the branch's change nor the plan's files include; Pendulum does not change files outside the Objective for a red it did not cause: fix it on the default branch, or list them in the plan's files (an item's \`files\` in plan.json) and resume` : "";
   const files = all.filter((f) => !notOwn.includes(f));
   if (!files.length) return own;
   const named = list(files);
-  const listed = `answer in a maintainer comment that the plan must list ${named} in its files (an item's \`files\` in plan.json), and resume through Draft: the next work stage's plan lists them, which puts them in the fix passes' scope`;
+  const listed = `answer in a maintainer comment that the plan must list ${named} in its files (an item's \`files\` in plan.json), and resume: the next work stage's plan lists them, which puts them in the fix passes' scope`;
   const allow = checks
     ? `to allow it, ${listed}; or, for a file setup and install neither name nor run, say in a maintainer comment why the fix needs that change and resume: the next fix pass's fence check reads the maintainers' comments`
     : `no decision model can judge such a change here (decision_route off, or no ${GATEWAY.label} key), so no comment lets it go by itself; to allow it, ${listed}`;
@@ -741,7 +741,7 @@ export const fixScopeReason = (all, unknown = [], judged = [], { checks = false,
  */
 export const workflowScopeReason = ({ branch, own = [] }) => {
   const list = (p) => `${p.slice(0, 3).join(", ")}${p.length > 3 ? ` and ${p.length - 3} more` : ""}`;
-  return `push rejected (workflow scope): GitHub refused ${branch} because it changes ${list(own)}, and Pendulum's token may not create or update workflow files; the worker makes a workflow change in $PENDULUM_HANDOVER instead, which Pendulum hands over (pendulum-deliver-pr), so resume through Draft to rerun`;
+  return `push rejected (workflow scope): GitHub refused ${branch} because it changes ${list(own)}, and Pendulum's token may not create or update workflow files; the worker makes a workflow change in $PENDULUM_HANDOVER instead, which Pendulum hands over (pendulum-deliver-pr), so resume to rerun`;
 };
 
 /**
@@ -1044,13 +1044,16 @@ export const BLOCK_CAUSES = Object.freeze({
   pendulum: Object.freeze({ external: false, what: "Pendulum itself: a crash, a lost or stuck stage, an exit it could not apply, or a cause it did not place" }),
 });
 
+/** A Block's ways on (session.mjs nextStep): resume, resume once the work's cause is fixed, restart, replan, or none. */
+export const BLOCK_NEXT = Object.freeze(["resume", "work", "restart", "replan", "none"]);
+
 /**
  * The Blocked notice's cause line; a code outside BLOCK_CAUSES is written as `pendulum`. `pr`: the PR the Block is about,
  * when it has one (blockPrOf). `stage` and `reason`: the stage that Blocked and why, as the notice's text says them
- * (blockReasonOf).
+ * (blockReasonOf). `next`: its way on (session.mjs nextStep's code, BLOCK_NEXT), which `pendulum resume` reads.
  */
-export const blockMarker = (cause, pr = null, { stage = null, reason = null } = {}) =>
-  recordLine("block", { cause: Object.hasOwn(BLOCK_CAUSES, cause) ? cause : "pendulum", ...(Number.isInteger(pr) && pr > 0 ? { pr } : {}), ...(typeof stage === "string" && stage ? { stage } : {}), ...(typeof reason === "string" && reason ? { reason } : {}) });
+export const blockMarker = (cause, pr = null, { stage = null, reason = null, next = null } = {}) =>
+  recordLine("block", { cause: Object.hasOwn(BLOCK_CAUSES, cause) ? cause : "pendulum", ...(Number.isInteger(pr) && pr > 0 ? { pr } : {}), ...(typeof stage === "string" && stage ? { stage } : {}), ...(typeof reason === "string" && reason ? { reason } : {}), ...(BLOCK_NEXT.includes(next) ? { next } : {}) });
 
 /** The notice's last cause line's record (Pendulum's: applyExit writes it after the sanitised reason and output), or null. */
 const blockRecordOf = (body) => lastRecord(body, "block");
@@ -1059,6 +1062,11 @@ export function blockReasonOf(body) {
   const r = blockRecordOf(body);
   const str = (x) => (typeof x === "string" && x ? x : null);
   return r && (str(r.stage) || str(r.reason)) ? { stage: str(r.stage), reason: str(r.reason) } : null;
+}
+/** The way on a Blocked notice records (blockMarker's `next`: BLOCK_NEXT), or null when it records none. */
+export function blockNextOf(body) {
+  const next = blockRecordOf(body)?.next;
+  return BLOCK_NEXT.includes(next) ? next : null;
 }
 /** The cause a Blocked notice records (blockMarker), or null: none written (an older notice) or not on the list. */
 export function blockCauseOf(body) {
@@ -1087,7 +1095,7 @@ export const AGENT_MODELS = Object.freeze({
 function subAgentRefusalReason(r, fields) {
   const pin = Object.hasOwn(AGENT_MODELS, r.subAgent) ? AGENT_MODELS[r.subAgent] : null;
   const who = r.subAgent ? `its \`${r.subAgent}\` sub-agent` : "a sub-agent";
-  const fix = pin ? `the ${pin.what} model, which a \`${pin.label}<id>\` label on the issue (else ${pin.variable}) chooses: name a model this login serves, then resume through Draft` : "the agent's own model: name one this login serves in the agent's file, or fix the credential's account";
+  const fix = pin ? `the ${pin.what} model, which a \`${pin.label}<id>\` label on the issue (else ${pin.variable}) chooses: name a model this login serves, then resume` : "the agent's own model: name one this login serves in the agent's file, or fix the credential's account";
   return `${r.harness} was refused by its provider for ${who}${fields ? ` (${fields})` : ""}${r.message ? `: ${clip(r.message)}` : ""}; the run was stopped, since the main session would go on without that work. The fix is ${fix}`;
 }
 
@@ -1114,9 +1122,9 @@ export function usageLimitReason(r, { waited = false } = {}) {
   const reset = Number.isFinite(r.resetAt) ? whenText(r.resetAt) : null;
   const own = modelLimited(r);
   const why = `${r.harness} reached ${own ? "its model's own usage limit" : "its subscription's usage limit"}${fields ? ` (${fields})` : ""}${reset ? `, which resets at ${reset}` : ", with no reset time reported"}`;
-  if (waited) return `${why}; the stage waited for the reset until its time ran out. Resume through Draft to run it again.`;
-  if (own) return `${why}; not run again on another model: only reviewer and decision calls move to the harness's fallback. Resume through Draft ${reset ? "after the reset" : "once the limit has reset"}.`;
-  return `${why}; not run again on another model, since every model of the subscription draws on the same limit. Resume through Draft ${reset ? "after the reset" : "once the limit has reset"}.`;
+  if (waited) return `${why}; the stage waited for the reset until its time ran out. Resume to run it again.`;
+  if (own) return `${why}; not run again on another model: only reviewer and decision calls move to the harness's fallback. Resume ${reset ? "after the reset" : "once the limit has reset"}.`;
+  return `${why}; not run again on another model, since every model of the subscription draws on the same limit. Resume ${reset ? "after the reset" : "once the limit has reset"}.`;
 }
 
 /**
@@ -1328,11 +1336,11 @@ export function deniedHostsFix(hosts, domains = [], route = "local") {
   const tick = (h) => `\`${h}\``;
   const labels = left.map((h) => `pendulum:host:${h}`).filter((l) => l.length <= 50);
   const short = labels.length < left.length ? " (the rest are too long for a label)" : "";
-  const alone = labels.length ? `a person who can push applies ${labels.map(tick).join(", ")} to this issue${short}, which opens ${labels.length === 1 ? "it" : "them"} to this Objective alone, then resumes through Draft. To open ${them} to every Objective, ` : "";
+  const alone = labels.length ? `a person who can push applies ${labels.map(tick).join(", ")} to this issue${short}, which opens ${labels.length === 1 ? "it" : "them"} to this Objective alone, then resumes. To open ${them} to every Objective, ` : "";
   // On Actions and in a cloud sandbox, each harness's sandbox: the workflow's `allowed_domains` input (harness.mjs
   // claudeRunner, codexRunner, copilotRunner).
   const setting = route === "runner" ? "the Pendulum workflow's `allowed_domains` input (or `PENDULUM_ALLOWED_DOMAINS` in its env block)" : "`PENDULUM_LOCAL_DOMAINS` (a running `serve` takes the workflow's at its next settings read, your shell's when it restarts)";
-  return `${route === "runner" ? "The harness's sandbox" : "The local sandbox"} denied ${left.map(tick).join(", ")}. If the Objective needs ${them}, ${alone}add ${them} to ${setting}, then resume through Draft.`;
+  return `${route === "runner" ? "The harness's sandbox" : "The local sandbox"} denied ${left.map(tick).join(", ")}. If the Objective needs ${them}, ${alone}add ${them} to ${setting}, then resume.`;
 }
 
 /** session.mjs exitRecord's `basis` for a record it filled in without asking, the pass it would follow being cut off. */

@@ -14,7 +14,7 @@ import { ITEM_ID } from "./ledger.mjs";
 import { writeNew } from "./fsafe.mjs";
 
 /** Why a fresh work stage Blocks (cause setup) when its clone's untracked leftovers could not be removed: no local path. */
-export const CLEAN_REFUSED = "local mode: the untracked files an earlier stage left in the Objective's clone could not be removed, so the work stage does not run on them; the local loop's log has the error. Fix it on that machine, then resume through Draft.";
+export const CLEAN_REFUSED = "local mode: the untracked files an earlier stage left in the Objective's clone could not be removed, so the work stage does not run on them; the local loop's log has the error. Fix it on that machine, then resume.";
 
 /** What a continued stage needs unchanged since its pause, by the key its record and the decision use. */
 export const CONTINUE_GUARDS = { branch: "the branch on GitHub", restart: "the newest restart record", running: "the Objective's run of stages", text: "the Objective's text" };

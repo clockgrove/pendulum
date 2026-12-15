@@ -15,7 +15,7 @@ import { APP_ID, BENCH_ORG, benchNamed, isBenchRepo } from "./fresh.mjs";
 import { awaitUsage } from "./collect.mjs";
 import { parseUsageText, stageOf } from "../../plugin/scripts/lib/cost-join.mjs";
 import { finishMarker, readSummary } from "../../plugin/scripts/lib/finish-card.mjs";
-import { HOLD_LABEL, issueRepo, ledgerOfComment, marker, setSelf } from "../../plugin/scripts/lib/logic.mjs";
+import { HOLD_LABEL, blockCauseOf, blockNextOf, issueRepo, ledgerOfComment, marker, setSelf } from "../../plugin/scripts/lib/logic.mjs";
 import { passKind } from "../../plugin/scripts/lib/usage.mjs";
 import { ledgerIn } from "../../plugin/scripts/lib/ledger.mjs";
 import { parseYaml, workflowEvents } from "../../plugin/scripts/lib/yaml.mjs";
@@ -30,6 +30,8 @@ const run = promisify(execFile);
 const WORKFLOW = "pendulum.yml";
 const BLOCKED = "pendulum:blocked";
 const QUESTION = "pendulum:question";
+// A harness label naming none Pendulum runs: the stage Blocks at its start (choice.mjs choiceOf), before any model runs.
+const RESUME_DRILL_LABEL = "pendulum:harness:nonesuch";
 const REVIEW = "pendulum:review";
 /** A bench repository's one required check, CI's `test` job (bench/fresh-repo/.github/workflows/ci.yml). */
 export const CHECK = "test";
@@ -2109,6 +2111,56 @@ export const SCENARIOS = [
       if (later.length) return c.fail(`${later.length} worker job(s) ran after #${red.number} closed: ${later.map((j) => `${j.name} run ${j.run_id}`).join(", ")}`);
       if (merged.head.sha !== head) return c.fail(`the head moved during the hold (${head.slice(0, 8)} to ${merged.head.sha.slice(0, 8)})`);
       return c.pass(`#${x.number}, citing #${red.number}, merged while it was open; PR #${pr.number} held out of the queue and said so, then merged after it closed with no worker run`);
+    },
+  },
+  {
+    name: "resume-block",
+    issues: "pendulum resume",
+    minutes: 70,
+    proves: `an Objective Blocked at its stage's start (a ${RESUME_DRILL_LABEL} label, which names no harness) records \`next: resume\` on its Blocked notice and \`pendulum status\` gives it the command \`pendulum resume <issue> --repo OWNER/NAME\`; once the label is off, that command (run as the operator, \`--json\`) writes the Draft add and remove, reads the go back, and the Objective then merges and closes`,
+    cost: "one small Objective (a work and a review stage) and one stage start that Blocks before any model runs",
+    changes: `makes the ${RESUME_DRILL_LABEL} label; runs \`pendulum resume\` from this checkout (local.mjs) as the operator's gh login, outside any clone`,
+    covers: ["plugin/scripts/lib/resume.mjs"],
+    bases: ["digitPeakOf"],
+    steps: [`file the Objective labelled ${RESUME_DRILL_LABEL}`, "assert it Blocks with a Blocked notice whose record says next resume", "read `pendulum status` (lib/status.mjs readStatus) and assert the row's command", `remove ${RESUME_DRILL_LABEL}`, "run the row's `pendulum resume <issue> --repo OWNER/NAME --json`: assert exit 0, outcome resumed, the Draft added then removed", "assert the Objective merges and closes", "sweep"],
+    objectives: ([fn]) => [{ ...mathObjective(fn, "the largest decimal digit of an integer", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(1592)\` returns 9 and \`${fn}(-305)\` returns 5 (the sign is ignored)`), labels: [RESUME_DRILL_LABEL] }],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      await c.api(`repos/${c.repo}/labels`, { method: "POST", body: { name: RESUME_DRILL_LABEL, color: "d4c5f9" } }).catch((e) => (e.status === 422 ? null : Promise.reject(e)));
+      const f = await c.file(o);
+      const n = f.number;
+      const first = await c.ended(n);
+      if (first !== "blocked") return c.fail(`#${n} ended ${first}, not Blocked by ${RESUME_DRILL_LABEL}`);
+      const block = (await c.issueComments(n)).filter((x) => x.user?.type === "Bot" && blockCauseOf(x.body)).at(-1);
+      if (!block) return c.fail(`#${n} is Blocked with no Blocked notice of Pendulum's`);
+      c.evidence.block = block.html_url;
+      if (blockNextOf(block.body) !== "resume") return c.fail(`#${n}'s Blocked notice records next ${blockNextOf(block.body)}, not resume`);
+      const { readStatus } = await import("../../plugin/scripts/lib/status.mjs");
+      const token = (await run("gh", ["auth", "token"])).stdout.trim();
+      const [owner, name] = c.repo.split("/");
+      const row = (await readStatus({ owner, name, full: c.repo }, { token, maxCalls: 300 })).objectives.find((x) => x.number === n);
+      const command = `pendulum resume ${n} --repo ${c.repo}`;
+      c.evidence.command = row?.command ?? null;
+      if (row?.command !== command) return c.fail(`\`pendulum status\` gives #${n} the command ${JSON.stringify(row?.command ?? null)}, not ${command}`);
+      await c.gh("issue", "edit", String(n), "-R", c.repo, "--remove-label", RESUME_DRILL_LABEL);
+      const local = new URL("../../plugin/scripts/local.mjs", import.meta.url).pathname;
+      // Outside any clone: the command names its repository, as status gives it.
+      const r = await c.write(command, () => run(process.execPath, [local, "resume", String(n), "--repo", c.repo, "--json"], { cwd: tmpdir(), timeout: 180_000 }).then((x) => ({ code: 0, ...x }), (e) => e));
+      let out = null;
+      try {
+        out = JSON.parse(r.stdout);
+      } catch {
+        return c.fail(`\`${command} --json\` exited ${r.code} with no JSON on stdout: ${String(r.stderr || "").trim().split("\n").at(-1)}`);
+      }
+      c.evidence.resume = { outcome: out.outcome, from: out.from, to: out.to, writes: out.writes };
+      const ops = out.writes.map((w) => w.op).join(",");
+      // Pendulum's App id read with no --app (the PENDULUM_APP_ID variable), as a person running status's command has it.
+      if (r.code !== 0 || out.outcome !== "resumed" || ops !== "add,remove" || out.app !== APP_ID) return c.fail(`\`${command}\` exited ${r.code}, outcome ${out.outcome}, writes ${ops || "none"}, App id ${out.app}${out.refused ? `, refused ${out.refused.code}` : ""}`);
+      await c.waitFor(`#${n} off Blocked after the resume`, async () => !(await c.issue(n)).labels.includes(BLOCKED) || null, { every: 20_000, until: Date.now() + 20 * 60_000 });
+      const end = await c.ended(n);
+      const pr = await c.prOf(n);
+      if (end !== "closed" || !(pr && (await c.pull(pr.number))?.merged)) return c.fail(`#${n} ended ${end} after the resume${pr ? `; PR #${pr.number} not merged` : ", no PR"}`);
+      return c.pass(`#${n} Blocked with next resume; status gave \`${command}\`, which resumed it (${out.from.state} to ${out.to.state}); PR #${pr.number} merged`);
     },
   },
 ];

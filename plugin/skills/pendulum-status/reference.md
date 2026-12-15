@@ -6,28 +6,33 @@ Detail for the pendulum-status skill. SKILL.md says when to load each section; e
 
 Pendulum keeps each Objective's state in one label and, for an organization repository, its Project column. The `pendulum:objective` label identifies the issue. Draft holds it until a writer or named maintainer removes Draft.
 
-| Label | State | What happens next | Removing Draft queues a new work stage |
+| Label | State | What happens next | A resume queues a new work stage |
 | --- | --- | --- | --- |
 | none | Queued | The dispatcher starts it once a slot is free (`max_concurrent`), the day's spend is under `daily_usd` and every issue that blocks it is closed, `P0` first, then `P1`, `P2`, then by issue number. | no |
 | `pendulum:running` | Running | A stage works it and its progress comment says what it is doing. Adding Draft stops it. | no |
-| `pendulum:in-review` | In review | Its PR goes through the review, the worker's answer to it, the required checks and the merge on its own. Resuming through Draft runs a work stage again, as after its PR was closed unmerged. | yes |
+| `pendulum:in-review` | In review | Its PR goes through the review, the worker's answer to it, the required checks and the merge on its own. A resume runs a work stage again, as after its PR was closed unmerged. | yes |
 | `pendulum:blocked` | Blocked | Waits for a person: its Blocked notice names the reason, the fix and whether to resume or restart. | yes |
 | `pendulum:question` | Question | Waits for the decision it asks: answer it (Questions). | yes |
 
 Beside these: `pendulum:draft` (held until removed), no `pendulum:objective` on an open issue (unadmitted or stopped under the older label flow), `pendulum:restart` (request pending until the dispatcher restarts it) and `pendulum:handover` (the pendulum-handover skill applies the waiting change to protected paths).
 
-## Resume through Draft
+## Resume
 
 Use this after resolving the cause of a Block, or when the user wants the worker to take a Question again. Get the user's approval for the resume. Keep `pendulum:objective` on the issue.
 
-1. If Draft is absent, run `gh issue edit <issue> --repo OWNER/NAME --add-label pendulum:draft`. Verify Draft is on. If an old stage or queued merge is still active, follow pendulum-stop until it has settled.
-2. Run `gh issue edit <issue> --repo OWNER/NAME --remove-label pendulum:draft`. Report the queue state. Cite current start evidence before reporting that it is running.
+Run `pendulum resume <issue> --repo OWNER/NAME --json` (a Blocked notice, and `pendulum status --json`'s Blocked row as `command`, give it whole). As the user, it adds `pendulum:draft` if absent and removes it, then reads the go back. Relay its result (`pendulum-resume/1`): `from` and `to` (state and action), `writes`, and each `next` command with its why.
+
+- **Exit 0:** resumed (`outcome` `resumed`, or `already` when a go was on the timeline). `next` names `pendulum wait`, and `pendulum serve` for a local Objective with no serve running. Cite current start evidence before reporting that it is running.
+- **Exit 1:** refused, nothing written; `refused` gives the `code` and reason: a stage still holds it (`lease`), its stage was lost (`lost`, `away`), a restart is pending, its PR is in the merge queue (`queue`), its Blocked notice says only a restart gets past it (`replan`, `none`), Pendulum's App id is unknown (`app`: ask the user for it, from the App's settings page), it has nothing to resume, or the user cannot push. Offer its `next`; a restart only on a second yes. Never toggle the labels around a refusal.
+- **Exit 2:** written, but the go is not read back yet: run the same command again; it writes only what is missing.
+
+On GitHub's web page alone, the same go by hand: add `pendulum:draft` if it is missing, wait until no stage runs and the PR is out of the merge queue (pendulum-stop), then remove it.
 
 For an older stopped issue missing the Objective label, use the filing skill's Draft-first steps to restore it safely.
 
 ## Block causes
 
-A Blocked notice's last line is its record, `<!-- pendulum:block {"cause":"<cause>","stage":"<stage>","reason":"<reason>"} -->` (with `"pr":<n>` for a Block about a PR); `pendulum status` reads the stage and reason from it, and a notice from before the record held them shows its cause and link. The notice's own last paragraph says the way on; this table is what each cause gives when the notice is older or the user asks why. `resume`: the stop is outside the work, so once its cause is fixed or has passed, resume through Draft. `work`: the work itself stopped, so resume once the cause is fixed, and restart only when the work must be redone from the issue's text. External causes are outside Pendulum and the work: the scorecard does not count them against it.
+A Blocked notice's last line is its record, `<!-- pendulum:block {"cause":"<cause>","stage":"<stage>","reason":"<reason>","next":"<way on>"} -->` (with `"pr":<n>` for a Block about a PR); `pendulum status` reads the stage and reason from it, `pendulum resume` the way on (the Block's exit record holds it too), and a notice from before the record held them shows its cause and link. The notice's own last paragraph says the way on; this table is what each cause gives when the notice is older or the user asks why. `resume`: the stop is outside the work, so once its cause is fixed or has passed, resume. `work`: the work itself stopped, so resume once the cause is fixed, and restart only when the work must be redone from the issue's text. External causes are outside Pendulum and the work: the scorecard does not count them against it.
 
 | Cause | External | Way on | What stopped it |
 | --- | --- | --- | --- |
@@ -49,7 +54,7 @@ Pendulum's Question notice on the issue starts with the marker `<!-- pendulum:<i
 | `issue` | on the issue: before any code (the plan-time Question), or with no open PR | A comment on the issue. The Objective goes back to the queue at the dispatcher's next tick, on every route. Marking the PR ready would start its review and merge the part done so far. |
 | `pr` | in the draft PR's body, as `QUESTION:` items | A comment on the issue or the PR (a review or a line comment works too), then the PR marked ready: the review job applies the answer, and with no answer since the Question the PR goes back to a Question rather than merging. |
 
-A decision model reads whether the comments since the Question decide it. With no model (`decision_route` off, or `gateway` with no key), any comment resumes it. Resuming through Draft instead reruns the worker with the answer unjudged and takes precedence over a ready mark beside it.
+A decision model reads whether the comments since the Question decide it. With no model (`decision_route` off, or `gateway` with no key), any comment resumes it. A resume instead reruns the worker with the answer unjudged and takes precedence over a ready mark beside it.
 
 ## Repository triage
 

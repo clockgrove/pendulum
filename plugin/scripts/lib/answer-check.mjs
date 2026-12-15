@@ -15,7 +15,7 @@
 import { exitsOf, project } from "./reconcile.mjs";
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
-import { RESUME_OBJECTIVE, activationEvents } from "./activation.mjs";
+import { activationEvents, resumeHow } from "./activation.mjs";
 import { openDecider } from "./decider.mjs";
 import { listComments, primeSelf, upsertComment } from "./github.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
@@ -205,7 +205,7 @@ const conf = (c) => (typeof c === "number" ? `, confidence ${c.toFixed(2)}` : ""
 
 /** The unanswered notice's text (judgeAnswer `open`): one per comment version judged, a Question notice of the same form. */
 export function unansweredNotice(open) {
-  const how = open.form === "pr" ? "Answer it in a comment on the issue or the PR, then mark the PR ready." : `Answer it in a comment on the issue, or ${RESUME_OBJECTIVE} without an answer.`;
+  const how = open.form === "pr" ? "Answer it in a comment on the issue or the PR, then mark the PR ready." : `Answer it in a comment on the issue, or, to resume without an answer, ${resumeHow(open.issue)}.`;
   return `Question still open: the comment by ${open.author} (${open.at}) does not give a decision on the Question above, as the decision model (${open.model}${conf(open.confidence)}) reads it. ${how}`;
 }
 

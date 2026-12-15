@@ -34,7 +34,7 @@ import { STOP_LABELS, announceStarts, endDrive, objectiveOfPr, orderGate, orderR
 import { accountPin, routeAccounts, routeTwoLine } from "./lib/accounts.mjs";
 import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
-import { latestDraftEvent, RESUME_OBJECTIVE } from "./lib/activation.mjs";
+import { latestDraftEvent, resumeHow } from "./lib/activation.mjs";
 import { act, bookClosingMerge, ordered } from "./lib/act.mjs";
 import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, checksWaitOf, checksWaitResume, exitsOf, holderRun, keptGiven, keptStamp, lazyLease, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
 import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, refusedMarker, requeuedIn, restartObjective, stopCause } from "./lib/stop.mjs";
@@ -62,7 +62,7 @@ export async function appToken(inputs) {
 export const RELATION_READS = 6;
 
 /** What a person does about a pendulum:local Objective no loop came back to for the claim pause (claim_pause_hours). */
-const SERVE_FIX = "start `pendulum serve` on the machine that runs it, then resume through Draft";
+const SERVE_FIX = "start `pendulum serve` on the machine that runs it, then resume";
 
 /**
  * When an In-review Objective's owed review began to wait (reviewLapsed): the later of its `entered` In review and the
@@ -148,14 +148,15 @@ export const stopStep = ({ listed, cleared, state }) => (!listed || cleared ? "r
 
 /**
  * Pendulum's note that a go `r` (requeuedIn's `refused`, a pick's start) was not taken: `line` for the log, `body` for
- * the comment. `label`: the Objective label; `stays`: the state the Objective keeps (`Queued`: a start, else a re-apply).
+ * the comment. `label`: the Objective label; `stays`: the state the Objective keeps (`Queued`: a start, else a re-apply);
+ * `issue` and `repo` (`OWNER/NAME`): the Objective, whose resume the note names.
  */
-export function refusalNote(r, { label, stays }) {
+export function refusalNote(r, { label, stays, issue, repo = null }) {
   const who = r.actor?.login || "someone";
   const what = r.draft ? `\`${DRAFT_LABEL}\` taken off` : `\`${label}\` ${stays === "Queued" ? "applied" : "re-applied"}`;
   return {
     line: `${what} by ${who}, who cannot push and is no maintainer the workflow names: not taken`,
-    body: `Pendulum: ${what} by ${who} was not taken, so the Objective stays ${stays}${stays === "Queued" ? " and does not run" : ""}. Someone who can push to this repository, or a maintainer the workflow names, can ${RESUME_OBJECTIVE}.`,
+    body: `Pendulum: ${what} by ${who} was not taken, so the Objective stays ${stays}${stays === "Queued" ? " and does not run" : ""}. Someone who can push to this repository, or a maintainer the workflow names, can ${stays === "Queued" ? `start it: add \`${DRAFT_LABEL}\` if it is missing, then remove it` : `resume it: ${resumeHow(issue, repo)}`}.`,
   };
 }
 
@@ -656,7 +657,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     vanished.push(n);
     statuses[n] = "Blocked";
     log(`  #${n}: its ${stage} launch (dispatcher run ${run}) unread for over a day (${read}: ${code}); Blocked`);
-    if (!dryRun) await blockWait(n, { reason: `its ${stage} launch, named by dispatcher run ${run}, has been unknown for over a day: ${read} could not be read (${code}), so Pendulum cannot tell whether it started; resume through Draft once GitHub answers that read`, cause: "pendulum" });
+    if (!dryRun) await blockWait(n, { reason: `its ${stage} launch, named by dispatcher run ${run}, has been unknown for over a day: ${read} could not be read (${code}), so Pendulum cannot tell whether it started; resume once GitHub answers that read`, cause: "pendulum" });
   };
   const retry = (what) => {
     if (!deadlines.some((d) => d.kind === "retry")) due(null, "retry", now.getTime() + RETRY_WAKE_MS);
@@ -684,7 +685,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // costs no call. `stays`: the state the Objective keeps.
   const refuseGo = async (n, events, r, stays) => {
     if (dryRun || goNoted(events, n, r)) return;
-    const note = refusalNote(r, { label: inputs.objectiveLabel, stays });
+    const note = refusalNote(r, { label: inputs.objectiveLabel, stays, issue: n, repo: repo.full });
     log(`  #${n}: ${note.line}`);
     await upsertComment(repo, n, refusedMarker(n, r), note.body, opts).catch((e) => log(`  #${n}: refusal note: ${String(e?.message || e).slice(0, 120)}`));
   };

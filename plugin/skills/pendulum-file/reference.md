@@ -39,7 +39,7 @@ To split it:
 3. Show the whole set: titles, bodies, blockers and the order they will run in. Write nothing until the user says yes to the set.
 4. Create every part with both `pendulum:objective` and `pendulum:draft`, add each dependency (Blocking Objectives), then start the ones the user wants started. Never start a part before its dependency is recorded.
 
-**A started Objective found too big.** Narrow it to its first part. Add `pendulum:draft`. Rewrite the body to that part, with your decision on any open Question in it, and file the rest as blocked drafts, showing the user the new text and the set and saving only on a yes (Refine a draft). Wait for any running stage to exit and the PR to leave the merge queue, then remove Draft. A Draft removal is an activation, so the next work stage plans again from the new text and keeps the branch and PR. Answering a Question does not narrow it: comments are never edits, so the plan keeps its later parts.
+**A started Objective found too big.** Narrow it to its first part. Add `pendulum:draft`. Rewrite the body to that part, with your decision on any open Question in it, and file the rest as blocked drafts, showing the user the new text and the set and saving only on a yes (Refine a draft). Then run `pendulum resume <issue> --repo OWNER/NAME`; it refuses while a stage still runs or the PR is in the merge queue, so run it again once they have settled. A resume is an activation, so the next work stage plans again from the new text and keeps the branch and PR. Answering a Question does not narrow it: comments are never edits, so the plan keeps its later parts.
 
 ## Blocking Objectives
 
@@ -64,7 +64,7 @@ When the user wants another harness or model than the workflow's for this Object
 
 ## Refine a draft
 
-A draft lives on GitHub, not in this chat: Pendulum never runs an issue with `pendulum:draft` on it, so edit it freely. Once an Objective has been released from Draft, an edit before its first plan is used by the run. After that, a typo, formatting or wording-only edit keeps the plan. Any other edit Blocks the Objective at its next stage. Resuming through Draft plans again from the new text ([Edit an Objective](https://github.com/clockgrove/pendulum/blob/v0.10.9/docs/USAGE.md#edit-an-objective)). Say so before going on, and offer to make it a draft again first: `gh issue edit <issue> --repo OWNER/NAME --add-label pendulum:draft`, which stops a running stage (a missing label: The draft label).
+A draft lives on GitHub, not in this chat: Pendulum never runs an issue with `pendulum:draft` on it, so edit it freely. Once an Objective has been released from Draft, an edit before its first plan is used by the run. After that, a typo, formatting or wording-only edit keeps the plan. Any other edit Blocks the Objective at its next stage. A resume (`pendulum resume <issue>`) plans again from the new text ([Edit an Objective](https://github.com/clockgrove/pendulum/blob/v0.10.9/docs/USAGE.md#edit-an-objective)). Say so before going on, and offer to make it a draft again first: `gh issue edit <issue> --repo OWNER/NAME --add-label pendulum:draft`, which stops a running stage (a missing label: The draft label).
 
 Refine it as SKILL.md writes an Objective: the title, `## Goal`, `## Acceptance`, `## Context`, and its checks. Change only what you discussed. Then show the whole new title and body, and say what changed. Write nothing to GitHub without a yes; on a no, keep discussing or leave the issue as it is. On a yes:
 

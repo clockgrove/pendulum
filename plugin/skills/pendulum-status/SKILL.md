@@ -5,7 +5,7 @@ description: "Show what Pendulum is doing in the current repository, read-only: 
 
 # /pendulum:pendulum-status [issue]
 
-Read GitHub and report; change nothing. A way on is one of Pendulum's labels or a comment, taken only on the user's yes.
+Read GitHub and report; change nothing. A way on is `pendulum resume`, one of Pendulum's labels or a comment, taken only on the user's yes.
 
 ## Read the queue
 
@@ -22,7 +22,7 @@ For the other open issues, run `pendulum status` ([reference.md](reference.md), 
 
 ## Blocked
 
-Read the issue's comments (`gh issue view <issue> --repo OWNER/NAME --comments`) and take Pendulum's latest Blocked notice: its first line is the marker `<!-- pendulum:<issue>:blocked:` and its text says `Blocked (<stage>):`. Relay its reason, its fix and its last paragraph, and offer only the way on that paragraph names: the notice's fix, then [resume through Draft](reference.md#resume-through-draft) or a restart (pendulum-restart); when its author cannot push, someone who can files it again (pendulum-file). An older notice without that paragraph: its cause's way on ([reference.md](reference.md), Block causes; no cause line: `work`).
+Read the issue's comments (`gh issue view <issue> --repo OWNER/NAME --comments`) and take Pendulum's latest Blocked notice: its first line is the marker `<!-- pendulum:<issue>:blocked:` and its text says `Blocked (<stage>):`. Relay its reason, its fix and its last paragraph, and offer only the way on that paragraph names: the notice's fix, then [its `pendulum resume` command](reference.md#resume) or a restart (pendulum-restart); when its author cannot push, someone who can files it again (pendulum-file). An older notice without that paragraph: its cause's way on ([reference.md](reference.md), Block causes; no cause line: `work`).
 
 ## Question
 
@@ -31,8 +31,8 @@ Read Pendulum's Question: its notice on the issue (first line `<!-- pendulum:<is
 - **On the issue** (no open PR, or the notice's marker ends `:issue`): the user's decision as a comment on the issue. Never mark the PR ready.
 - **On the PR** (otherwise): the decision as a comment on the issue or the PR, then the PR marked ready (`gh pr ready <pr> --repo OWNER/NAME`).
 
-Post the user's approved answer with `gh issue comment` or `gh pr comment`. A comment without a decision may leave it open. A requested worker rerun uses Draft instead of sending the answer to the review job.
+Post the user's approved answer with `gh issue comment` or `gh pr comment`. A comment without a decision may leave it open. A requested worker rerun uses `pendulum resume` instead of sending the answer to the review job.
 
 ## Who can act
 
-Pendulum takes a Draft removal, an answer or a restart only from someone who can push or a maintainer the workflow names. Check `gh api repos/OWNER/NAME --jq .permissions.push`. When `gh` fails, relay its message.
+Pendulum takes a resume, an answer or a restart only from someone who can push or a maintainer the workflow names. Check `gh api repos/OWNER/NAME --jq .permissions.push`. When `gh` fails, relay its message.
