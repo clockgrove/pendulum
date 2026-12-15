@@ -1,7 +1,7 @@
 // Launch a harness headless, with the task card as the prompt and a wall clock,
 // and turn what it printed into one usage record. The CLI flags are each vendor's
 // documented headless flags; the tests in plugin/test/usage.test.mjs pin them.
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -14,7 +14,7 @@ import { CLAUDE_DECOY_LAUNCH, CLAUDE_PROBE_RESULT, claudeProbeDriver } from "./c
 import { asClaudeAgent, agentServicePorts, archiveSession, captureSession, capturedSession, keepSession, realRoots, resetClaudeState, writeEnvFile, restoreRunnerGit, runnerEnv, runnerLaunch, runnerLayout } from "./claude-runner.mjs";
 import { CONFINEMENT_PROBE, DECOY_LAUNCH, PROBE_MARKER, PROBE_PASS, codexRunnerConfig, codexRunnerEnv, codexRunnerLayout, offListHost, presentPaths, resetCodexState } from "./codex-runner.mjs";
 import { COPILOT_DECOY_LAUNCH, PROBE_PERSIST, PROBE_RESULT, RELAY_RULE, TOOLCHAIN_RULE, copilotLaunch, copilotRunnerEnv, copilotRunnerFlags, copilotRunnerLayout, probeEnv, probeMarker, probeModel, probeResult, resetCopilotState, resetProbe, stageNode } from "./copilot-runner.mjs";
-import { BILLING, COPILOT_CREDIT_USD, UNKNOWN_WHY, addBilling, codexPlanLimits, passBilling, answeredError, backgroundJobs, busyCode, markUnknown, mergeUsage, noResetLimit, parseUsage, quotaReading, refusalFields, requestRefused, cutOffStands, runningTokens, sinceSession, subAgentRefusal, unknownOf, unknownRuns, usageLimited } from "./usage.mjs";
+import { BILLING, COPILOT_CREDIT_USD, UNKNOWN_WHY, addBilling, codexPlanLimits, passBilling, answeredError, backgroundJobs, busyCode, jsonLines, markUnknown, mergeUsage, noResetLimit, parseUsage, quotaReading, refusalFields, requestRefused, cutOffStands, runningTokens, sinceSession, subAgentRefusal, unknownOf, unknownRuns, usageLimited } from "./usage.mjs";
 import { NetworkDown, OUTAGE, SRT_WAIT, givenUp, minutesText, networkBack, noteBusy, passCutOff, serverWait, stoppedWaiting, waitBound, waitingOutages } from "./network.mjs";
 import { MAX_ROLLOUT_BYTES, codexRolloutFiles, codexSessionRoot, codexThreads, localRollouts, plainThread, withSubAgents } from "./codex-threads.mjs";
 import { backend } from "./backend.mjs";
@@ -1284,7 +1284,7 @@ async function runBusy(opts) {
 export async function srtBack(error, { env, since = null, args = [], signal = null }) {
   const floor = SRT_FLOOR.join(".");
   const back = () => {
-    const version = srtVersion(() => spawnSync("srt", ["--version"], { env, encoding: "utf8", timeout: 30_000 }));
+    const version = srtVersion(env);
     return srtAtFloor(version) ? version : null;
   };
   const first = since === null;
@@ -1693,14 +1693,7 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
         settleTimer.unref?.();
       });
   };
-  const watchSettle = (l) => {
-    if (!l.includes('"type":"result"') && !l.includes('"type":"assistant"') && !l.includes('"type":"user"') && !l.includes('"type":"system"')) return;
-    let e = null;
-    try {
-      e = JSON.parse(l);
-    } catch {
-      return;
-    }
+  const watchSettle = (e) => {
     if (e?.parent_tool_use_id) return;
     if (e?.type === "system") {
       if (e.subtype === "background_tasks_changed" && Array.isArray(e.tasks)) liveTasks = e.tasks;
@@ -1723,14 +1716,12 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   const lines = (l) => {
     activity.feed(l);
     onLine?.(l);
-    if (subStop && settled) watchSettle(l);
-    if (subStop && !subRefused && l.includes('"is_api_error_message"')) {
-      let event = null;
-      try {
-        event = JSON.parse(l);
-      } catch {
-        return;
-      }
+    if (!subStop) return;
+    // Claude Code's stream-json event, parsed whole: its fields decide, never the line's spelling.
+    const [event] = jsonLines(l);
+    if (!event) return;
+    if (settled) watchSettle(event);
+    if (!subRefused) {
       subRefused = subAgentRefusal([event]);
       if (subRefused) {
         log(`${label}: the provider refused the ${subRefused.subAgent || "sub-agent"}'s model (${refusalFields(subRefused)}); stopping the run`);
@@ -1933,11 +1924,14 @@ export async function codexPassRollout(threadId, runner, env, { label = "run" } 
   }
 }
 
-/** Whether a harness run's stream shows a shell command it ran (Claude Code's Bash tool, Codex's command execution). */
+/**
+ * Whether a harness run's stream shows a shell command it ran, from its parsed events: a Claude Code assistant message's
+ * `tool_use` of Bash, a Codex `command_execution` item.
+ */
 export function commandsRan(harness, stdout) {
-  const t = String(stdout || "");
-  if (harness === "claude") return /"type":"tool_use","id":"[^"]*","name":"Bash"/.test(t);
-  if (harness === "codex") return /"type":"command_execution"/.test(t);
+  const events = jsonLines(stdout);
+  if (harness === "claude") return events.some((e) => e.type === "assistant" && Array.isArray(e.message?.content) && e.message.content.some((c) => c?.type === "tool_use" && c.name === "Bash"));
+  if (harness === "codex") return events.some((e) => e.item?.type === "command_execution");
   return false;
 }
 

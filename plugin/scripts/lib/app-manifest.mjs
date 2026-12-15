@@ -92,10 +92,16 @@ export function appManifest(repoData, redirectUrl) {
   };
 }
 
-/** The owner's GitHub Apps settings on `web`: the user's own, or the organization's; with `slug`, that App's page. */
+/** Whether `slug` is an App slug as GitHub makes them (appMismatch refuses an App without one). */
+const validSlug = (slug) => typeof slug === "string" && /^[a-z0-9][a-z0-9-]{0,99}$/i.test(slug);
+
+/**
+ * The owner's GitHub Apps settings on `web`: the user's own, or the organization's; with a valid `slug`, that App's
+ * page (any other slug gives the list, where the App is found by its name).
+ */
 export function appsSettingsUrl(web, repoData, slug = "") {
   const base = repoData.owner?.type === "User" ? `${web}/settings/apps` : `${web}/organizations/${encodeURIComponent(repoData.owner.login)}/settings/apps`;
-  return slug ? `${base}/${encodeURIComponent(slug)}` : base;
+  return validSlug(slug) ? `${base}/${encodeURIComponent(slug)}` : base;
 }
 
 /** The form GitHub takes the manifest at: the user's own "new App" page, or the owning organization's. */
@@ -141,7 +147,7 @@ export function appMismatch(app, manifest, ownerLogin) {
   const out = [];
   if (!Number.isSafeInteger(app?.id) || app.id <= 0) out.push("no App id");
   if (typeof app?.pem !== "string" || !/^-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(app.pem.trim())) out.push("no private key");
-  if (typeof app?.slug !== "string" || !/^[a-z0-9][a-z0-9-]{0,99}$/i.test(app.slug)) out.push("no valid slug");
+  if (!validSlug(app?.slug)) out.push("no valid slug");
   if (String(app?.owner?.login || "").toLowerCase() !== String(ownerLogin).toLowerCase()) out.push(`its owner is ${app?.owner?.login || "unnamed"}, not ${ownerLogin}`);
   // Doctor's own check of the grant against the one list: nothing missing, nothing beyond it.
   const { missing, extra } = permissionGaps(app?.permissions || {}, { userAccount: !(PROJECT_PERMISSION_KEYS[0] in manifest.default_permissions) });
@@ -407,7 +413,7 @@ export async function createAppFromManifest(repo, repoData, { org = false, web =
     holdSecrets([app?.pem, app?.webhook_secret, app?.client_secret]);
     const fail = (status, e) => ({ status, page: message("Setup stopped", e.message), settle: () => end(() => finish.fail(e)) });
     const wrong = appMismatch(app, manifest, repoData.owner.login);
-    const settings = wrong.includes("no valid slug") ? appsList : appsSettingsUrl(web, repoData, app.slug);
+    const settings = appsSettingsUrl(web, repoData, app?.slug);
     if (wrong.length) return fail(500, new Error(`GitHub's App is not the one asked for (${wrong.join("; ")}); nothing was saved. Delete it at ${settings} (Advanced, Delete GitHub App) and run this step again`));
     const installUrl = `${web}/apps/${encodeURIComponent(app.slug)}/installations/new`;
     let saved;

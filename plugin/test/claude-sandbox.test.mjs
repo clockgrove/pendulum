@@ -264,14 +264,13 @@ test("services: the env file relays each port inside the sandbox through its pro
   assert.match(text, /TCP4-LISTEN:\$__f_p,bind=127\.0\.0\.1/);
   assert.match(text, /TCP6-LISTEN:\$__f_p,bind=\[::1\]/);
   assert.match(text, /PROXY:\$\{__f_h%:\*\}:127\.0\.0\.1:\$__f_p,proxyport=/);
-  assert.match(text, /case "\$__f_a" in\n {2}srt:\*\|srt\.\*:\*\)/, "only inside Claude Code's sandbox, whose proxy login is srt or starts with srt.");
   execFileSync("bash", ["-n", "-c", text]);
   // Outside the sandbox (no proxy set) sourcing it starts nothing and leaves no variable behind.
   const out = execFileSync("bash", ["-c", `${text}\nset | grep -c '^__f_' || true`], { encoding: "utf8", env: { HOME: process.env.HOME, PATH: process.env.PATH } });
   assert.equal(out.trim(), "0");
 });
 
-test("services: the relay starts for a proxy login of srt or srt.<session>, and for no other", async (t) => {
+test("services: the relay starts inside srt's sandbox (SANDBOX_RUNTIME=1) through its proxy's login, whatever srt names it, and nowhere else", async (t) => {
   const bin = mkdtempSync(join(tmpdir(), "relay-bin-"));
   t.after(() => rmSync(bin, { recursive: true, force: true }));
   const calls = join(bin, "calls");
@@ -279,17 +278,17 @@ test("services: the relay starts for a proxy login of srt or srt.<session>, and 
   // ss runs in the relay's branch before the env file returns: a branch not taken leaves no line at all.
   writeFileSync(join(bin, "ss"), `#!/bin/sh\necho ss >> ${calls}\necho LISTEN\n`, { mode: 0o755 });
   const text = envFileText(runnerLayout(AGENT), [5432]);
-  const started = async (proxy, n = 3) => {
+  const started = async (proxy, sandbox = "1", n = 3) => {
     writeFileSync(calls, "");
-    execFileSync("bash", ["-c", text], { env: { HOME: process.env.HOME, PATH: `${bin}:/usr/bin:/bin`, HTTPS_PROXY: proxy } });
+    execFileSync("bash", ["-c", text], { env: { HOME: process.env.HOME, PATH: `${bin}:/usr/bin:/bin`, HTTPS_PROXY: proxy, ...(sandbox ? { SANDBOX_RUNTIME: sandbox } : {}) } });
     for (let i = 0; i < 40 && readFileSync(calls, "utf8").split("\n").filter(Boolean).length < n; i++) await new Promise((r) => setTimeout(r, 50));
     return readFileSync(calls, "utf8").split("\n").filter(Boolean).sort();
   };
   const want = (auth) => [...Array(2).fill(`PROXY:127.0.0.1:127.0.0.1:5432,proxyport=3128,proxyauth=${auth}`), "ss"];
-  assert.deepEqual(await started("http://srt:tok@127.0.0.1:3128"), want("srt:tok"), "a plain srt login");
-  assert.deepEqual(await started("http://srt.s1:tok%3D@127.0.0.1:3128"), want("srt.s1:tok="), "a session login, percent-decoded");
-  assert.deepEqual(await started("http://user:tok@127.0.0.1:3128", 0), [], "another proxy: nothing starts");
-  assert.deepEqual(await started("http://srtx:tok@127.0.0.1:3128", 0), [], "a login that only begins with srt");
+  assert.deepEqual(await started("http://srt.s1:tok%3D@127.0.0.1:3128"), want("srt.s1:tok="), "srt's session login, percent-decoded");
+  assert.deepEqual(await started("http://sandbox:tok@127.0.0.1:3128"), want("sandbox:tok"), "a login srt names otherwise");
+  assert.deepEqual(await started("http://srt:tok@127.0.0.1:3128", "", 0), [], "outside the sandbox: nothing starts");
+  assert.deepEqual(await started("http://127.0.0.1:3128", "1", 0), [], "a proxy with no login (not srt's own): nothing starts");
 });
 
 test("services: their 127.0.0.1 ports join Claude's allowed hosts on a runner", () => {

@@ -2,7 +2,7 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -218,9 +218,19 @@ test("doctor FAILs a Node.js below 22.19, which @vercel/sandbox 5 needs, naming 
   assert.match(old.fix, /node_version \(or PENDULUM_NODE_VERSION\) to 22\.19 or newer/);
 });
 
-test("doctor and serve FAIL an srt below 0.0.83, naming the update (#657)", () => {
-  assert.equal(srtCheck(true, srtVersion(() => ({ status: 0, stdout: "0.0.83\n" }))).status, "PASS");
-  const old = srtCheck(true, srtVersion(() => ({ status: 0, stdout: "0.0.81\n" })));
+test("doctor and serve FAIL an srt below 0.0.83, naming the update, from its package's version field (#657)", () => {
+  // srt as npm installs it: the link on PATH to its package's dist/cli.js, which here prints another dotted number first.
+  const installed = (version) => {
+    const root = mkdtempSync(join(tmpdir(), "srt-version-"));
+    mkdirSync(join(root, "pkg", "dist"), { recursive: true });
+    mkdirSync(join(root, "bin"));
+    writeFileSync(join(root, "pkg", "package.json"), JSON.stringify({ name: "@anthropic-ai/sandbox-runtime", version }));
+    writeFileSync(join(root, "pkg", "dist", "cli.js"), "#!/bin/sh\necho 'node 24.11.1, srt'\n", { mode: 0o755 });
+    symlinkSync(join(root, "pkg", "dist", "cli.js"), join(root, "bin", "srt"));
+    return srtVersion({ PATH: join(root, "bin") });
+  };
+  assert.equal(srtCheck(true, installed("0.0.83")).status, "PASS");
+  const old = srtCheck(true, installed("0.0.81"));
   assert.deepEqual([old.status, old.detail, old.fix], ["FAIL", "srt 0.0.81 is older than 0.0.83, the least local mode runs on", "npm i -g @anthropic-ai/sandbox-runtime@latest"]);
 });
 

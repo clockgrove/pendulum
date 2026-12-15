@@ -75,7 +75,7 @@ import { dropOwned, privateTmp } from "./lib/fsafe.mjs";
 import { git as gitIn } from "./lib/proc.mjs";
 import { BACKENDS } from "./lib/backend.mjs";
 import { childBilling, runDecision, scrubbedEnv, subscriptionCredential } from "./lib/harness.mjs";
-import { modelFamily, passBilling, refusalCause, refusalFields, unknownOf, windowFamily } from "./lib/usage.mjs";
+import { jsonLines, modelFamily, passBilling, refusalCause, refusalFields, unknownOf, windowFamily } from "./lib/usage.mjs";
 import { REVIEWER_STAGE_ENV, choiceOf, reviewerOverlay } from "./lib/choice.mjs";
 import { bwrapShim, claudeEnvText, localTools, stageCommands } from "./lib/copilot-runner.mjs";
 import { noticeMinter, serveNotices } from "./lib/app-token.mjs";
@@ -583,7 +583,7 @@ export function outageBlock({ off, now, own, back }) {
  */
 export function serverVerdictOf(s, off) {
   const parts = [...s.components.map((c) => `${c.name} ${c.status}`), ...s.incidents.map((n) => `incident "${n}"`), ...s.maintenances.map((n) => `maintenance "${n}" in progress`)].join(", ");
-  const missing = /^missing /.test(s.error ?? "") ? s.error.slice("missing ".length) : null;
+  const missing = s.missing ?? null;
   const said = missing
     ? `GitHub's status page no longer lists its "${missing}" component: Pendulum's contract with the page (lib/adapters/github-status.mjs) is broken`
     : s.state === null
@@ -5199,7 +5199,7 @@ export class Local {
         log(`probe: ${kind}: ${command}`);
         const r = await go(file);
         if (existsSync(`${file}.error`)) throw Object.assign(new Error(readFileSync(`${file}.error`, "utf8").trim()), { probeTool: true });
-        const lines = existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean) : [];
+        const lines = existsSync(file) ? jsonLines(readFileSync(file, "utf8")) : [];
         const own = violationGaps(lines);
         log(`probe: ${kind}: ${commandStatus(r)}${own.hosts.length ? `; refused ${own.hosts.join(", ")}` : ""}`);
         commands.push({ step: kind, command, ok: r.ok, code: r.code ?? null, timedOut: !!r.timedOut, tail: String(r.output ?? r.reason ?? "").split("\n").slice(-40).join("\n").slice(-4000), lines, refused: own.hosts.length + own.sockets.length > 0 });

@@ -3507,7 +3507,8 @@ export function writeUsage(usageDir, { harness, model, records, passes, exit, re
     // The runs whose cost was not reported, and why (usage.mjs UNKNOWN_WHY): `usd` is the known dollars only, and the
     // daily sum and the scorecard say "plus N runs of unknown cost".
     ...unknown,
-    priceTableDate: merged.basis?.includes("table") ? merged.basis.replace(/.*dated\s+/, "") : null,
+    // The Codex price table's date (usage.mjs parseCodex `priceTableDate`) when it priced any of the stage's runs.
+    priceTableDate: (records || []).find((r) => r?.priceTableDate)?.priceTableDate ?? null,
     // Each pass's own figures (usage.mjs passLedger), which the merged ones above are summed from: `pendulum report` breaks
     // a stage's cost down by pass from it. Stored with the artifact (and in a local stage's usage folder); the progress comment carries it too, as numbers and labels beside the spend line (logic.mjs ledgerMarker).
     ledger: passLedger(records || [], billing),
