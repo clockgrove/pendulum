@@ -351,6 +351,40 @@ export function storeCacheGaps(doc) {
 
 /** The labels that say Pendulum has picked an Objective: a stage ran, or it ended held. */
 const PICKED = ["pendulum:running", "pendulum:in-review", REVIEW, BLOCKED, QUESTION];
+
+/**
+ * How an Objective has ended, from its issue (the kit's c.issue: `state`, label names): blocked, question or closed, in
+ * that order, so a Block a merge overtook (closed, its label not yet cleared, #760) still reads as one; null while it runs.
+ */
+export const objectiveEnd = (v) => (v.labels.includes(BLOCKED) ? "blocked" : v.labels.includes(QUESTION) ? "question" : v.state === "CLOSED" ? "closed" : null);
+
+/**
+ * The end that stops a wait on an Objective's progress (the kit's c.whileRuns): how it ended (objectiveEnd), unless the
+ * scenario waits through that end (`expect`: split-question's part 1 waits through its own Question); null while it runs.
+ */
+export function stopsWait(v, expect = []) {
+  const end = objectiveEnd(v);
+  return end && !expect.includes(end) ? end : null;
+}
+/** whileRunsPoll's answer once the Objective ended and a read of the probe came back empty. */
+export const ENDED = Symbol("ended");
+
+/**
+ * One poll of a wait on Objective progress (the kit's c.whileRuns, through c.waitFor): the probe's value when it has
+ * one. Else the issue (`issue()`) is read for an end the scenario does not wait through (stopsWait), kept in `state.end`,
+ * and on one the probe is read again at once, since the end can land between the two reads (a PR merged and its issue
+ * closed between polls). From then on a read that comes back empty is ENDED, while a read that throws throws, so
+ * c.waitFor reads again, as it does any failed read. null: not yet.
+ */
+export async function whileRunsPoll(state, probe, issue, expect = []) {
+  if (!state.end) {
+    const got = await probe();
+    if (got) return got;
+    state.end = stopsWait(await issue(), expect);
+    if (!state.end) return null;
+  }
+  return (await probe()) || ENDED;
+}
 /** How long a filed Objective may wait to be picked before the scenario stops (scenarios side by side queue). */
 export const PICK_MINUTES = 180;
 
@@ -561,7 +595,7 @@ export const SCENARIOS = [
         const [va, vb] = [await c.issue(a.number), await c.issue(b.number)];
         if (va.state !== "CLOSED" && vb.labels.some((l) => PICKED.includes(l))) early = vb.labels.find((l) => PICKED.includes(l));
         if (early) return "early";
-        return va.state === "CLOSED" ? "closed" : va.labels.includes(BLOCKED) ? "blocked" : va.labels.includes(QUESTION) ? "question" : null;
+        return objectiveEnd(va);
       }, { every: 20_000 });
       if (early) return c.fail(`#${b.number} was picked (${early}) while its blocker #${a.number} was open`);
       if (endA !== "closed") return c.fail(`blocker #${a.number} ended ${endA}`);
@@ -624,14 +658,15 @@ export const SCENARIOS = [
       c.evidence.direct = d.number;
       await c.waitFor(`direct PR #${d.number}'s ${CHECK} check green`, () => c.checkGreen(d.head.sha));
       const f = await c.file(o);
-      const pr = await c.waitFor(`the PR of #${f.number}`, () => c.prOf(f.number), { every: 10_000 });
+      const pr = await c.prOrEnd(f.number, { every: 10_000 });
       await c.gh("pr", "merge", String(d.number), "-R", c.repo, "--squash", "--delete-branch");
       c.log(`direct PR #${d.number} merged at ${t(new Date().toISOString())}: main moved under PR #${pr.number}`);
       const mainSha = (await ghApi(`repos/${c.repo}/git/ref/heads/${(await ghApi(`repos/${c.repo}`)).default_branch}`)).object.sha;
-      const behind = await c.waitFor(`PR #${pr.number} read behind main`, async () => {
+      // A merge before it reads behind is no fail (not exercised below); a Block or a Question is.
+      const behind = await c.whileRuns(f.number, `PR #${pr.number} read behind main`, async () => {
         const p = await c.pull(pr.number);
         return p.mergeable_state === "behind" ? p : null;
-      }, { every: 5_000, until: Date.now() + 180_000, soft: true });
+      }, { expect: ["closed"], every: 5_000, until: Date.now() + 180_000, soft: true });
       if (!behind) return c.notExercised("the Objective's PR never read behind main after the direct merge");
       const end = await c.ended(f.number);
       const p = await c.pull(pr.number);
@@ -705,7 +740,7 @@ export const SCENARIOS = [
         const [va, vb] = [await c.issue(filed.a), await c.issue(filed.b)];
         if (va.state !== "CLOSED" && vb.labels.some((l) => PICKED.includes(l))) early = vb.labels.find((l) => PICKED.includes(l));
         if (early) return "early";
-        return va.state === "CLOSED" ? "closed" : va.labels.includes(BLOCKED) ? "blocked" : va.labels.includes(QUESTION) ? "question" : null;
+        return objectiveEnd(va);
       }, { every: 20_000 });
       if (early) return c.fail(`#${filed.b} was picked (${early}) while its blocker #${filed.a} was open`);
       if (endA !== "closed") return c.fail(`blocker #${filed.a} ended ${endA}`);
@@ -730,11 +765,11 @@ export const SCENARIOS = [
     async run(c) {
       const [o] = this.objectives(c.names);
       const f = await c.file(o);
-      const pr = await c.waitFor(`the PR of #${f.number}`, () => c.prOf(f.number), { every: 10_000 });
-      await c.waitFor(`Pendulum's review on PR #${pr.number}`, () => c.reviewed(pr.number, f.number), { every: 2_000 });
+      const pr = await c.prOrEnd(f.number, { every: 10_000 });
+      await c.whileRuns(f.number, `Pendulum's review on PR #${pr.number}`, () => c.reviewed(pr.number, f.number), { every: 2_000 });
       const tick = await c.dispatchTick();
       c.evidence.tick = tick;
-      const ready = await c.waitFor(`PR #${pr.number} mergeable with ${CHECK} green`, async () => {
+      const ready = await c.whileRuns(f.number, `PR #${pr.number} mergeable with ${CHECK} green`, async () => {
         const p = await c.pull(pr.number);
         if (p.merged) return p;
         return ["clean", "unstable", "has_hooks"].includes(p.mergeable_state) && (await c.checkGreen(p.head.sha)) ? p : null;
@@ -749,7 +784,7 @@ export const SCENARIOS = [
       if (end === "blocked" && p.merged) {
         c.log(`#${f.number} Blocked on a merged PR: one more tick, which must clear it (#760)`);
         await c.dispatchTick();
-        end = (await c.waitFor(`#${f.number}'s Block cleared`, async () => ((await c.issue(f.number)).state === "CLOSED" ? "closed" : null), { every: 15_000, until: Date.now() + 8 * 60_000, soft: true })) ?? end;
+        end = (await c.waitFor(`#${f.number}'s Block cleared`, async () => (objectiveEnd(await c.issue(f.number)) === "closed" ? "closed" : null), { every: 15_000, until: Date.now() + 8 * 60_000, soft: true })) ?? end;
       }
       p = await c.pull(pr.number);
       const v = await c.issue(f.number);
@@ -779,7 +814,7 @@ export const SCENARIOS = [
       const [o] = this.objectives(c.names);
       const f = await c.file(o);
       const n = f.number;
-      const pr = await c.waitFor(`the PR of #${n}`, () => c.prOf(n), { every: 5_000 });
+      const pr = await c.prOrEnd(n, { every: 5_000 });
       const files = await ghApi(`repos/${c.repo}/pulls/${pr.number}/files?per_page=100`);
       const target = files.find((x) => x.filename === `src/${o.fn}.mjs`) ?? files.find((x) => x.patch);
       const line = target && addedLine(target.patch, new RegExp(`export function ${o.fn}\\b`));
@@ -789,15 +824,15 @@ export const SCENARIOS = [
       c.log(`line comment ${comment.id} on ${target.filename}:${line} as ${c.login}`);
       const replies = async () => (await ghApi(`repos/${c.repo}/pulls/${pr.number}/comments?per_page=100`, { paginate: true })).filter((r) => r.in_reply_to_id === comment.id && r.user?.type === "Bot");
       const handledMark = marker(n, "handled", comment.id);
-      const handled = await c.waitFor(`Pendulum's handled reply (${handledMark}) in thread ${comment.id}`, async () => (await replies()).find((r) => r.body.startsWith(handledMark)), { soft: true });
+      const handled = await c.whileRuns(n, `Pendulum's handled reply (${handledMark}) in thread ${comment.id}`, async () => (await replies()).find((r) => r.body.startsWith(handledMark)), { soft: true });
       if (!handled) return c.fail(`no handled reply in thread ${comment.id}: the writer's own thread was never told where its decision was answered`);
       c.evidence.handled = handled.id;
       // The hold: the review stage is over, the check is green on the head, and a merge pass ran after both; still open.
-      const reviewEnd = await c.waitFor(`the review stage on PR #${pr.number} to end`, async () => {
+      const reviewEnd = await c.whileRuns(n, `the review stage on PR #${pr.number} to end`, async () => {
         const js = await c.jobs((j) => j.name === `review (pendulum/${n})`);
         return js.length && js.every((j) => j.status === "completed") ? js.map((j) => j.completed_at).sort().at(-1) : null;
       });
-      const head = (await c.waitFor(`${CHECK} green on PR #${pr.number}'s head`, async () => {
+      const head = (await c.whileRuns(n, `${CHECK} green on PR #${pr.number}'s head`, async () => {
         const p = await c.pull(pr.number);
         return p.merged || (await c.checkGreen(p.head.sha)) ? p : null;
       })).head.sha;
@@ -820,7 +855,7 @@ export const SCENARIOS = [
       await c.mutate("mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}", { id: thread.id });
       c.evidence.resolvedAt = resolvedAt;
       await c.dispatchTick();
-      const merged = await c.waitFor(`PR #${pr.number} merged after the resolve`, async () => {
+      const merged = await c.whileRuns(n, `PR #${pr.number} merged after the resolve`, async () => {
         const p = await c.pull(pr.number);
         return p.merged ? p : null;
       }, { every: 20_000 });
@@ -847,25 +882,25 @@ export const SCENARIOS = [
       const [o] = this.objectives(c.names);
       const f = await c.file(o);
       const n = f.number;
-      const pr = await c.waitFor(`the PR of #${n}`, () => c.prOf(n), { every: 5_000 });
+      const pr = await c.prOrEnd(n, { every: 5_000 });
       await c.api(`repos/${c.repo}/issues/${pr.number}/labels`, { method: "POST", body: { labels: [HOLD_LABEL] } });
       const applied = (await c.prEvents(pr.number)).filter((e) => e.event === "labeled" && e.label?.name === HOLD_LABEL).at(-1);
       c.evidence.applied = applied?.created_at ?? null;
       c.log(`${HOLD_LABEL} on PR #${pr.number} as ${c.login}`);
-      const reviewEnd = await c.waitFor(`the review stage on PR #${pr.number} to end`, async () => {
+      const reviewEnd = await c.whileRuns(n, `the review stage on PR #${pr.number} to end`, async () => {
         const js = await c.jobs((j) => j.name === `review (pendulum/${n})`);
         return js.length && js.every((j) => j.status === "completed") ? js.map((j) => j.completed_at).sort().at(-1) : null;
       });
-      const head = (await c.waitFor(`${CHECK} green on PR #${pr.number}'s head`, async () => {
+      const head = (await c.whileRuns(n, `${CHECK} green on PR #${pr.number}'s head`, async () => {
         const p = await c.pull(pr.number);
         return p.merged || (await c.checkGreen(p.head.sha)) ? p : null;
       })).head.sha;
       // Pendulum's held line for this label (session.mjs heldSteps): its progress comment under the label's own key.
       const key = marker(n, "progress", `merge:hold-pr-${Date.parse(applied?.created_at) || 0}`);
-      const said = await c.waitFor(`Pendulum's held progress comment (${key}) on #${n}`, async () => (await c.issueComments(n)).find((x) => x.user?.type === "Bot" && x.body.startsWith(key)), { every: 20_000, until: Date.now() + 10 * 60_000, soft: true });
+      const said = await c.whileRuns(n, `Pendulum's held progress comment (${key}) on #${n}`, async () => (await c.issueComments(n)).find((x) => x.user?.type === "Bot" && x.body.startsWith(key)), { every: 20_000, until: Date.now() + 10 * 60_000, soft: true });
       if (!said) {
         await c.dispatchTick();
-        if (!(await c.waitFor("the held comment after a tick", async () => (await c.issueComments(n)).find((x) => x.user?.type === "Bot" && x.body.startsWith(key)), { every: 20_000, until: Date.now() + 6 * 60_000, soft: true }))) return c.fail(`no held progress comment (${key}) on #${n} after the review ended at ${reviewEnd}`);
+        if (!(await c.whileRuns(n, "the held comment after a tick", async () => (await c.issueComments(n)).find((x) => x.user?.type === "Bot" && x.body.startsWith(key)), { every: 20_000, until: Date.now() + 6 * 60_000, soft: true }))) return c.fail(`no held progress comment (${key}) on #${n} after the review ended at ${reviewEnd}`);
       }
       const held = await c.mergeFacts(pr.number);
       c.evidence.held = { merged: held.merged, queued: held.queued };
@@ -873,7 +908,7 @@ export const SCENARIOS = [
       const releasedAt = new Date().toISOString();
       await c.api(`repos/${c.repo}/issues/${pr.number}/labels/${encodeURIComponent(HOLD_LABEL)}`, { method: "DELETE" });
       await c.dispatchTick();
-      const merged = await c.waitFor(`PR #${pr.number} merged after the label came off`, async () => {
+      const merged = await c.whileRuns(n, `PR #${pr.number} merged after the label came off`, async () => {
         const p = await c.pull(pr.number);
         return p.merged ? p : null;
       }, { every: 20_000 });
@@ -899,10 +934,10 @@ export const SCENARIOS = [
       const [o] = this.objectives(c.names);
       const f = await c.file(o);
       const n = f.number;
-      const pr = await c.waitFor(`the PR of #${n}`, () => c.prOf(n), { every: 5_000 });
+      const pr = await c.prOrEnd(n, { every: 5_000 });
       // Asked once the PR merged: the review then lands after the merge, every time. Asked any earlier, the comment itself
       // sends the PR back to review, whose answer pass takes the thread before the merge (clockgrove/pendulum-scratch#398).
-      await c.waitFor(`PR #${pr.number} merged`, async () => (await c.pull(pr.number)).merged, { every: 20_000 });
+      await c.whileRuns(n, `PR #${pr.number} merged`, async () => (await c.pull(pr.number)).merged, { every: 20_000 });
       const asked = await c.api(`repos/${c.repo}/issues/${pr.number}/comments`, { method: "POST", body: { body: "@codex review. This PR is a drill of how its author answers review threads: leave at least one inline comment on a changed line, naming the smallest improvement you see, even a minor one." } });
       c.evidence.asked = asked.id;
       c.log(`asked the Codex connector for a review on PR #${pr.number} (comment ${asked.id})`);
@@ -1091,13 +1126,8 @@ export const SCENARIOS = [
       await c.gh("pr", "comment", String(part1.number), "-R", c.repo, "--body", `Decision on the Question: the acceptance entry stands. \`${a}\` accepts a string that holds an integer (\`${a}("123")\` returns 6) and still throws a \`RangeError\` for every other non-integer argument; for that one case this overrides the recorded decision that its contract is frozen.`);
       await c.gh("pr", "ready", String(part1.number), "-R", c.repo);
       c.log(`answered the Question on PR #${part1.number} and marked it ready`);
-      const merged1 = await c.waitFor(`part 1's PR #${part1.number} merged`, async () => {
-        const p = await c.pull(part1.number);
-        if (p.merged) return p;
-        const v = await c.issue(n);
-        return v.labels.includes(BLOCKED) ? { blocked: true } : null;
-      }, { every: 30_000 });
-      if (merged1.blocked) return c.fail(`#${n} Blocked before part 1's PR #${part1.number} merged`);
+      // Its Question stays labelled until Pendulum's answer pass reads the answer: this wait goes through it.
+      await c.whileRuns(n, `part 1's PR #${part1.number} merged`, async () => (await c.pull(part1.number)).merged, { expect: ["question"], every: 30_000 });
       const files1 = (await ghApi(`repos/${c.repo}/pulls/${part1.number}/files?per_page=100`, { paginate: true })).map((x) => x.filename);
       if (files1.includes(`src/${b}.mjs`)) return c.notExercised(`PR #${part1.number} built both parts (src/${b}.mjs too): the worker did not split`);
       const refs = await c.closingRefs(part1.number);
@@ -1253,14 +1283,8 @@ export const SCENARIOS = [
       const [o] = this.objectives(c.names);
       const f = await c.file(o);
       const n = f.number;
-      const pr = await c.waitFor(`the PR of #${n}`, () => c.prOf(n), { every: 15_000 });
-      const merged = await c.waitFor(`PR #${pr.number} merged (or #${n} held)`, async () => {
-        const p = await c.pull(pr.number);
-        if (p.merged) return p;
-        const v = await c.issue(n);
-        return v.labels.includes(BLOCKED) ? { held: "blocked" } : v.labels.includes(QUESTION) ? { held: "question" } : v.state === "CLOSED" ? { held: "closed" } : null;
-      }, { every: 30_000 });
-      if (merged.held) return c.fail(`#${n} ${merged.held === "closed" ? "closed with its PR unmerged" : `ended ${merged.held}`}`);
+      const pr = await c.prOrEnd(n, { every: 15_000 });
+      await c.whileRuns(n, `PR #${pr.number} merged`, async () => (await c.pull(pr.number)).merged, { every: 30_000 });
       if (await c.blockMarks(n)) return c.fail(`a Blocked notice was written on #${n}`);
       const mark = handoverMarker(n);
       const ho = (await c.issueComments(n)).filter((x) => x.user?.type === "Bot" && x.body.startsWith(`${mark}\n`)).at(-1);
@@ -1301,13 +1325,13 @@ export const SCENARIOS = [
       if (Date.now() >= until) return c.notExercised(`setup PR #${setup.number} merged after the red's cap`);
       const f = await c.file(o);
       const n = f.number;
-      const pr = await c.waitFor(`the PR of #${n}`, () => c.prOf(n), { every: 15_000 });
+      const pr = await c.prOrEnd(n, { every: 15_000 });
       const mark = `<!-- pendulum:${n}:base-wait `;
       const wait = await c.waitFor(`a base-wait record on PR #${pr.number}`, async () => {
         const rec = (await c.issueComments(pr.number)).find((x) => x.user?.type === "Bot" && x.body.startsWith(mark));
         if (rec) return rec;
-        const v = await c.issue(n);
-        return v.labels.includes(BLOCKED) ? { held: "blocked" } : v.labels.includes(QUESTION) ? { held: "question" } : v.state === "CLOSED" ? { held: "closed" } : null;
+        const held = objectiveEnd(await c.issue(n));
+        return held ? { held } : null;
       }, { every: 20_000 });
       if (wait.held === "closed") return c.notExercised(`#${n} closed before any base-wait record: its checks never ran inside the window`);
       if (wait.held) return c.fail(`#${n} ended ${wait.held} with no base-wait record: the red on main was read as the PR's own`);
@@ -1353,19 +1377,17 @@ export const SCENARIOS = [
       const n = f.number;
       const skillText = (said) => `---\nname: ${o.fn}-drill\ndescription: A marker the bench's protected-rebase scenario ${said} on main and takes off again. It does nothing; never use it.\n---\n\nNothing to do.\n`;
       // Main moves under the work stage's branch: a skill file the agent's sandbox cannot write, which its answer pass meets.
-      await c.waitFor(`#${n}'s work stage to start`, async () => (await c.jobs((j) => j.name === `work (${n})` && j.status === "in_progress")).length > 0, { every: 10_000 });
-      const over = async () => {
-        const v = await c.issue(n);
-        return v.state === "CLOSED" || v.labels.includes(BLOCKED) || v.labels.includes(QUESTION);
-      };
+      await c.whileRuns(n, `#${n}'s work stage to start`, async () => (await c.jobs((j) => j.name === `work (${n})` && j.status === "in_progress")).length > 0, { every: 10_000 });
+      const over = async () => !!objectiveEnd(await c.issue(n));
       c.restoreOnMain(skill, null);
       const a = await c.directPr({ branch: `scenario/protected-skill-${c.stamp}`, path: skill, edit: () => skillText("adds"), title: `${skill} (protected-rebase scenario)`, body: "Moves main under a Pendulum Objective's work stage: a file under .agents/skills/ (bench/drill.mjs --scenario protected-rebase)." });
       c.evidence.skill = a.number;
       // The Objective's PR is looked for during the skill PR's queue wait, not after it (#1146): a work and review stage
       // can end inside that wait, so the PR is known the moment the skill file is on main and the rest goes up at once.
-      const [, found] = await Promise.all([c.mergeQueued(a), c.waitFor(`the PR of #${n}, or its end`, async () => (await c.prOf(n)) ?? ((await over()) ? { ended: true } : null), { every: 10_000 })]);
-      if (found.ended) return c.fail(`#${n} ended ${await c.ended(n)} with no PR`);
-      const pr = found;
+      // Both settle before either fails the run: the skill PR's merge lands before finish restores main (restoreOnMain).
+      const [queued, found] = await Promise.allSettled([c.mergeQueued(a), c.prOrEnd(n, { every: 10_000 })]);
+      for (const r of [found, queued]) if (r.status === "rejected") throw r.reason;
+      const pr = found.value;
       const skillAt = (await c.pull(a.number)).merge_commit_sha;
       // Main moved too late once the review has handed the PR to the queue: no answer pass is left to rebase it.
       const settled = async () => {
@@ -1561,7 +1583,7 @@ export const SCENARIOS = [
         serve = await c.write("pendulum serve (until both Objectives end)", () => spawn(process.execPath, [local, "serve", "--repo", c.repo, "--checkout", join(dir, "clone")], { detached: true, stdio: "ignore" }));
         const prs = [];
         for (const { number: n } of filed) {
-          const pr = await c.waitFor(`the PR of #${n}`, () => c.prOf(n), { every: 15_000 });
+          const pr = await c.prOrEnd(n, { every: 15_000 });
           prs.push(pr);
           const wait = await c.waitFor(`a base-wait record on PR #${pr.number}`, async () => {
             // The record's own line (base-wait.mjs baseWaitBody), whoever the local loop writes as.
@@ -1571,8 +1593,8 @@ export const SCENARIOS = [
               const data = JSON.parse(found.body.slice(mark.length, found.body.indexOf(" -->")));
               return { id: found.id, jobs: data.jobs || [], commands: data.commands === true };
             }
-            const v = await c.issue(n);
-            return v.labels.includes(BLOCKED) ? { held: "blocked" } : v.labels.includes(QUESTION) ? { held: "question" } : v.state === "CLOSED" ? { held: "closed" } : null;
+            const held = objectiveEnd(await c.issue(n));
+            return held ? { held } : null;
           }, { every: 20_000 });
           if (wait.held === "closed") return c.notExercised(`#${n} closed before any base-wait record: ${LOCAL_RED} was not red for its validation commands`);
           if (wait.held) return c.fail(`#${n} ended ${wait.held} with no base-wait record: the red on main was read as the PR's own`);
@@ -1938,13 +1960,7 @@ export const SCENARIOS = [
       await c.mergeQueued(setup);
       const f = await c.file(o);
       const n = f.number;
-      const over = async () => {
-        const v = await c.issue(n);
-        return v.state === "CLOSED" || v.labels.includes(BLOCKED) || v.labels.includes(QUESTION);
-      };
-      const found = await c.waitFor(`the PR of #${n}, or its end`, async () => (await c.prOf(n)) ?? ((await over()) ? { ended: true } : null), { every: 10_000 });
-      if (found.ended) return c.fail(`#${n} ended ${await c.ended(n)} with no PR`);
-      const pr = found;
+      const pr = await c.prOrEnd(n, { every: 10_000 });
       const settled = async () => {
         const facts = await c.mergeFacts(pr.number);
         return facts.merged ? "merged" : facts.queued ? "in the merge queue" : null;
@@ -2025,20 +2041,20 @@ export const SCENARIOS = [
       if (fixEnd !== "closed" || !(fixPr && (await c.pull(fixPr.number))?.merged)) return c.fail(`the fix Objective #${x.number}, which cites #${red.number}, ended ${fixEnd} with its PR not merged while #${red.number} was open`);
       if ((await c.issue(red.number)).state !== "OPEN") return c.fail(`#${red.number} closed before the fix merged: nothing was proven`);
       // The held PR: reviewed and green, then out of the queue, with Pendulum's red-wait line under the red's key.
-      const pr = await c.waitFor(`the PR of #${h.number}`, () => c.prOf(h.number), { every: 5_000 });
-      await c.waitFor(`the review stage on PR #${pr.number} to end`, async () => {
+      const pr = await c.prOrEnd(h.number, { every: 5_000 });
+      await c.whileRuns(h.number, `the review stage on PR #${pr.number} to end`, async () => {
         const js = await c.jobs((j) => j.name === `review (pendulum/${h.number})`);
         return js.length && js.every((j) => j.status === "completed");
       });
-      const head = (await c.waitFor(`${CHECK} green on PR #${pr.number}'s head`, async () => {
+      const head = (await c.whileRuns(h.number, `${CHECK} green on PR #${pr.number}'s head`, async () => {
         const p = await c.pull(pr.number);
         return p.merged || (await c.checkGreen(p.head.sha)) ? p : null;
       })).head.sha;
       const key = marker(h.number, "progress", `merge:red-${red.number}`);
-      let said = await c.waitFor(`Pendulum's red-wait progress comment (${key}) on #${h.number}`, async () => (await c.issueComments(h.number)).find((m) => m.user?.type === "Bot" && m.body.startsWith(key)), { every: 20_000, until: Date.now() + 10 * 60_000, soft: true });
+      let said = await c.whileRuns(h.number, `Pendulum's red-wait progress comment (${key}) on #${h.number}`, async () => (await c.issueComments(h.number)).find((m) => m.user?.type === "Bot" && m.body.startsWith(key)), { every: 20_000, until: Date.now() + 10 * 60_000, soft: true });
       if (!said) {
         await c.dispatchTick();
-        said = await c.waitFor("the red-wait comment after a tick", async () => (await c.issueComments(h.number)).find((m) => m.user?.type === "Bot" && m.body.startsWith(key)), { every: 20_000, until: Date.now() + 6 * 60_000, soft: true });
+        said = await c.whileRuns(h.number, "the red-wait comment after a tick", async () => (await c.issueComments(h.number)).find((m) => m.user?.type === "Bot" && m.body.startsWith(key)), { every: 20_000, until: Date.now() + 6 * 60_000, soft: true });
         if (!said) return c.fail(`no red-wait progress comment (${key}) on #${h.number}`);
       }
       // A whole tick after that line: the line names the red issue as a code span, so GitHub records no cross-reference
@@ -2055,7 +2071,7 @@ export const SCENARIOS = [
       const closed = await c.api(`repos/${c.repo}/issues/${red.number}`, { method: "PATCH", body: { state: "closed", state_reason: "completed" } });
       const releasedAt = closed.closed_at ?? new Date().toISOString();
       await c.dispatchTick();
-      const merged = await c.waitFor(`PR #${pr.number} merged after #${red.number} closed`, async () => {
+      const merged = await c.whileRuns(h.number, `PR #${pr.number} merged after #${red.number} closed`, async () => {
         const p = await c.pull(pr.number);
         return p.merged ? p : null;
       }, { every: 20_000 });
@@ -2247,10 +2263,20 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
     return { state: v.state, stateReason: v.stateReason, labels: v.labels.map((l) => l.name) };
   };
   /** Waits until the Objective is closed, Blocked or asks a Question, as the drill's own wait does; returns which. */
-  c.ended = (n) => c.waitFor(`#${n} to end (closed, Blocked or a Question)`, async () => {
-    const v = await c.issue(n);
-    return v.state === "CLOSED" ? "closed" : v.labels.includes(BLOCKED) ? "blocked" : v.labels.includes(QUESTION) ? "question" : null;
-  }, { every: 30_000 });
+  c.ended = (n) => c.waitFor(`#${n} to end (closed, Blocked or a Question)`, async () => objectiveEnd(await c.issue(n)), { every: 30_000 });
+  /**
+   * Waits for `probe` (c.waitFor, with its options) while Objective `n` runs (whileRunsPoll). Once `n` has ended in a
+   * way the scenario does not wait through (stopsWait, `expect`) and a read of the probe after it came back empty, the
+   * scenario fails at once naming the end (`#n ended <end> <missing>`), not at its bound.
+   */
+  c.whileRuns = async (n, what, probe, { expect = [], missing = `before ${what}`, ...opts } = {}) => {
+    const state = { end: null };
+    const v = await c.waitFor(`${what} (or #${n}'s end)`, () => whileRunsPoll(state, probe, () => c.issue(n), expect), opts);
+    if (v === ENDED) throw new Error(`#${n} ended ${state.end} ${missing}`);
+    return v;
+  };
+  /** Objective `n`'s PR (c.prOf) once it opens; the scenario fails at once when `n` ends with none (c.whileRuns). */
+  c.prOrEnd = (n, opts = {}) => c.whileRuns(n, `the PR of #${n}`, () => c.prOf(n), { missing: "with no PR", ...opts });
   c.pull = (n) => ghApi(`repos/${repo}/pulls/${n}`);
   c.prOf = async (n) => {
     const list = await ghApi(`repos/${repo}/pulls?state=all&head=${encodeURIComponent(`${owner}:pendulum/${n}`)}&per_page=10`);
