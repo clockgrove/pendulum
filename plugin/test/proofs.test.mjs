@@ -14,7 +14,7 @@ const ENTRIES = [{ id: "1", text: "Each default-branch run of the build uploads 
 const CHECKS_ROUTE = proofFacts({ validation: ["serial: npm run lint", "npm test", "npm run test:integration"], ciChecks: ["quality"], withChecks: false });
 // The local route: its sandbox's validation commands run beside the required check.
 const LOCAL_ROUTE = proofFacts({ validation: ["serial: npm run lint", "npm test"], ciChecks: ["quality"], withChecks: true });
-const plan = (proofs, items = [{ id: "i1", text: "do it", acceptance: ["1", "2", "3"] }]) => JSON.stringify({ items, proofs });
+const plan = (proofs, items = [{ id: "i1", text: "do it", acceptance: ["1", "2", "3"], files: ["src/report.mjs"] }]) => JSON.stringify({ items, proofs });
 const asked = (proofs, facts, entries = ENTRIES, items = undefined) => unprovable(planProofsIn(plan(proofs, items)), entries, facts).map((u) => [u.entry, u.why]);
 const sentBack = (proofs, facts) => misnamed(planProofsIn(plan(proofs)), ENTRIES, facts).map((u) => [u.entry, u.why]);
 
@@ -102,7 +102,7 @@ test("a command Pendulum runs here, a required check or the diff proves an entry
 });
 
 test("only the entries a plan item not yet done serves are this stage's: one a merged part delivered is not asked about", () => {
-  const items = [{ id: "i1", text: "a", acceptance: ["1"], done: 40 }, { id: "i2", text: "b", acceptance: ["2", "3"] }];
+  const items = [{ id: "i1", text: "a", acceptance: ["1"], done: 40 }, { id: "i2", text: "b", acceptance: ["2", "3"], files: ["src/b.mjs"] }];
   const proofs = [{ entry: "1", by: "after-merge" }, { entry: "2", by: "after-merge" }, { entry: "3", by: "check", check: "quality" }];
   assert.deepEqual(asked(proofs, LOCAL_ROUTE, ENTRIES, items), [["2", "after-merge"]]);
 });
@@ -132,7 +132,7 @@ test("an answer belongs to the entry's text, not its place: an entry moved by an
   const decisions = [{ author: "owner", at: "2026-12-12T10:05:00Z", body: "x", key: "comment:21" }];
   const answered = await judgedAnswers({ [askKey(before[1])]: "2026-12-12T10:00:00Z" }, decisions, { check: null, entries: after, decided: record });
   const facts = proofFacts({ validation: ["npm test"], withChecks: true, decided: decidedEntries(answered, after) });
-  const items = [{ id: "i1", text: "x", acceptance: after.map((e) => e.id) }];
+  const items = [{ id: "i1", text: "x", acceptance: after.map((e) => e.id), files: ["src/x.mjs"] }];
   const proofs = after.map((e) => ({ entry: e.id, by: "after-merge" }));
   assert.deepEqual(asked(proofs, facts, after, items), [["1", "after-merge"], ["2", "after-merge"], ["4", "after-merge"]]);
   // A label is no part of the words: relabelled, the entry keeps its answer; reworded, it has none.
@@ -164,7 +164,7 @@ test("an entry the exit's re-ask left unprovable is the plan-time Question even 
 
 test("a plan the exit's re-ask made stand is checked again: a proof it added that no stage here can run is the plan-time Question, not a delivery", async () => {
   // A ledger from before proofs: the exit's check asks for one per entry, and the re-ask writes one only after the merge.
-  const ledger = { items: [{ id: "i1", text: "do it", acceptance: ["1", "2", "3"] }], revisions: [] };
+  const ledger = { items: [{ id: "i1", text: "do it", acceptance: ["1", "2", "3"], files: ["src/report.mjs"] }], revisions: [] };
   let planText = JSON.stringify({ items: ledger.items });
   let reasked = false;
   const end = await planExitAsked(() => planExit({ ledger, planText, entries: ENTRIES, claim: ["i1"], exit: "delivered", parts: 0 }), ENTRIES, async () => {

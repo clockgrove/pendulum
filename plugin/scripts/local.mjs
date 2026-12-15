@@ -6093,7 +6093,7 @@ async function deliverOn(issue, flags, card) {
   const unproved = named || typeof files[PLAN_FILE] !== "string" ? [] : unprovable(planProofsIn(files[PLAN_FILE]), proofEntries, facts);
   const planNeeds = [needs.reason, proofQuestion(unproved, facts)].filter(Boolean).join("; ");
   if (planNeeds) {
-    await planSync(repo, issue, opts, planRecord)(files["plan.md"]);
+    await planSync(repo, issue, opts, planRecord)(files["plan.md"], files[PLAN_FILE] ?? null);
     await postNote(repo, issue, files["note.md"], opts);
     const asked = { maxParts: inputs.maxParts, issue, pr: asking, exit: "question", reason: planNeeds, notify: inputs.notify, stage: "work", askOnIssue: true };
     card.applied = appliedExit(asked, await applyExit(repo, asked, opts));
@@ -6168,7 +6168,7 @@ async function deliverOn(issue, flags, card) {
   const openNow = await findPr(repo, branch, opts).catch(() => null);
   const only = !ahead && !openNow && handover ? decideExit({ harness: { ok: true }, pr: null, commits: 0, record, handoverOnly: true }) : null;
   if (only?.handoverOnly) {
-    await planSync(repo, issue, opts, planRecord)(files["plan.md"]);
+    await planSync(repo, issue, opts, planRecord)(files["plan.md"], files[PLAN_FILE] ?? null);
     await handoverOnIssue(repo, { issue, handover, defaultBranch }, opts);
     const blocked = { maxParts: inputs.maxParts, issue, pr: null, exit: only.exit, reason: only.reason, cause: only.cause, notify: inputs.notify, stage: "work" };
     card.applied = appliedExit(blocked, await applyExit(repo, blocked, opts));
@@ -6177,7 +6177,7 @@ async function deliverOn(issue, flags, card) {
   }
   // A hand-over the session withdrew ("") with no PR to say so: the issue's comment and label say it.
   if (!ahead && !openNow && handover === "") await handoverOnIssue(repo, { issue, handover, defaultBranch }, opts);
-  await planSync(repo, issue, opts, planRecord)(files["plan.md"]);
+  await planSync(repo, issue, opts, planRecord)(files["plan.md"], files[PLAN_FILE] ?? null);
   const open = await findPr(repo, branch, opts).catch(() => null);
   // The ledger goes on the plan comment as it stands now, which planSync may have just posted.
   if (plan.write) await writeLedger(repo, issue, plan.ledger, opts, await listComments(repo, issue, opts));

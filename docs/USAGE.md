@@ -228,7 +228,7 @@ The card counts no human actions or tests added.
 
 When two Objectives edit the same lines, Pendulum merges the default branch into the later; its worker resolves only conflicted files, checked to keep both sides. Adjacent JSON keys and Markdown sections keep both. After `rebase_limit` rebases in 24 hours, it Blocks naming the files. Without a merge queue, a PR merely behind gets GitHub's update-branch, no worker run.
 
-An Objective's known files are its open PR's files and its plan's `Files:` lines; before its plan, it overlaps nothing. Two PRs conflict when a trial merge (`git merge-tree`) of both heads clashes; different lines do not.
+An Objective's known files are its open PR's files and its plan.json items' `files`; before its plan, it overlaps nothing. Two PRs conflict when a trial merge (`git merge-tree`) of both heads clashes; different lines do not.
 
 - **Starting:** every Queued Objective starts as slots allow; a comment names any active sibling sharing its files.
 - **Review:** every PR is reviewed when ready, conflicts or not.

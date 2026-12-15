@@ -7,9 +7,9 @@
 // head; where the default branch requires up-to-date branches and has no merge queue, every PR waits its turn. Whether
 // two heads conflict is a trial merge of the two (git merge-tree in a scratch mirror, siblingTrials), never a count of
 // shared files. A start beside a sibling that shares files says so on the issue. Files come only from structure
-// Pendulum already has: an open PR's changed files (GitHub's list) and the plan comment's `Files:` lines
-// (pendulum-objective-plan). An Objective with neither (a first run before its plan) has unknown files: it overlaps
-// nothing at its start.
+// Pendulum already has: an open PR's changed files (GitHub's list) and the files the plan comment records from
+// plan.json's items (ledger.mjs planFilesLine), never the plan's prose. An Objective with neither (a first run before
+// its plan) has unknown files: it overlaps nothing at its start.
 import { getCommit, getIssue, githubNow, listComments, listReviews, onDefaultBranch, rest } from "./github.mjs";
 import { backend } from "./backend.mjs";
 import { planOf } from "./handoff.mjs";
@@ -20,9 +20,7 @@ import { RESTART_LABEL } from "./stop.mjs";
 import { TrialUnread, trialMerges } from "./outbox.mjs";
 import { drive } from "./steps.mjs";
 
-/** The plan line that names a checklist item's files (pendulum-objective-plan): `Files: a/b.mjs, c.md`. */
-export const PLAN_FILES_KEY = "Files";
-/** At most this many paths are kept per Objective: a plan line or a PR past it is read as its first ones. */
+/** At most this many paths are kept per Objective: a plan or a PR past it is read as its first ones. */
 export const FILES_MAX = 200;
 /**
  * The new trial merges one PR's judgement computes at most (a merge order's check): a pair of heads already merged in
@@ -37,39 +35,6 @@ export const TRIALS = { max: 50 };
  */
 export const activeStates = (autoMerge) => new Set(autoMerge ? ["Running", "In review"] : ["Running"]);
 
-
-/** Placeholders a plan may write where an item changes no file: never a path. */
-const PLACEHOLDER = /^\(?(?:none|n\/a|tbd|nothing|-+|—|–)\)?\.?$/i;
-
-/**
- * One path as a plan names it, repository-relative, or null when it is no plain file path: absolute, `..`, a space, a
- * URL, a placeholder (none, n/a, TBD, a dash), a glob (`*`, `?`, `[`) or a directory (a trailing `/`).
- */
-export function cleanPath(raw) {
-  let p = String(raw ?? "").trim().replace(/^[`'"]+|[`'"]+$/g, "").trim();
-  if (PLACEHOLDER.test(p)) return null;
-  p = p.replace(/^\.\//, "");
-  if (!p || p.length > 300 || /\s/.test(p) || /[*?[\]]/.test(p) || p.endsWith("/") || p.startsWith("/") || /^[a-z][a-z0-9+.-]*:/i.test(p) || p.split("/").includes("..")) return null;
-  return p;
-}
-
-/**
- * The files a plan's `Files:` lines name (a list marker before the key is allowed), in order, once each, at most
- * FILES_MAX. Entries are separated by commas; one that is not a plain file path is skipped. Prose elsewhere is never read.
- */
-export function plannedFiles(text) {
-  const out = new Set();
-  const key = new RegExp(`^\\s*(?:[-*+]\\s+(?:\\[[ xX]\\]\\s+)?|\\d+[.)]\\s+)?\\**${PLAN_FILES_KEY}:\\**\\s*(.*)$`);
-  for (const line of String(text ?? "").split(/\r?\n/)) {
-    const m = key.exec(line);
-    if (!m) continue;
-    for (const part of m[1].split(",")) {
-      const p = cleanPath(part);
-      if (p && out.size < FILES_MAX) out.add(p);
-    }
-  }
-  return [...out];
-}
 
 /** The paths both lists name, sorted. */
 export function sharedFiles(a, b) {
@@ -224,14 +189,14 @@ export function prFinder(repo, opts, known = {}) {
 }
 
 /**
- * The files Pendulum knows an Objective will change: its open PR's changed files (the first 100) and its plan comment's
- * `Files:` lines, joined; null when it has neither. An issue with no comments has no plan and no Pendulum PR (a PR
+ * The files Pendulum knows an Objective will change: its open PR's changed files (the first 100) and the files its plan
+ * comment records from plan.json (handoff.mjs planOf `files`), joined; null when it has neither. An issue with no comments has no plan and no Pendulum PR (a PR
  * comes with progress comments), so it costs no read. `prOf` is a prFinder.
  */
 export async function knownFiles(repo, issue, opts, prOf) {
   if (!(issue.comments > 0)) return { files: null, comments: [] };
   const all = await commentsOf(repo, issue, opts);
-  const planned = plannedFiles(planOf(all, issue.number)?.text ?? "");
+  const planned = planOf(all, issue.number)?.files ?? [];
   const pr = await prOf(issue.number);
   const changed = pr ? await prFiles(repo, pr, opts) : [];
   const files = [...new Set([...changed, ...planned])].slice(0, FILES_MAX);

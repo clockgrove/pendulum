@@ -50,7 +50,7 @@
   "plugin/scripts/lib/network.mjs": 11,
   "plugin/scripts/lib/one-repo.mjs": 5,
   "plugin/scripts/lib/outbox.mjs": 60,
-  "plugin/scripts/lib/overlap.mjs": 10,
+  "plugin/scripts/lib/overlap.mjs": 2,
   "plugin/scripts/lib/pass-figures.mjs": 3,
   "plugin/scripts/lib/pm-cache.mjs": 5,
   "plugin/scripts/lib/probe.mjs": 6,

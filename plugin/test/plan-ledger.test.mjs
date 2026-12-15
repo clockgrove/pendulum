@@ -13,7 +13,7 @@ import { mergeOf } from "./fixtures/merge-steps.mjs";
 import { splitPartBrief } from "../scripts/review.mjs";
 
 const ENTRIES = [{ id: "1", text: "a" }, { id: "2", text: "b" }, { id: "B", text: "c" }];
-const item = (id, acceptance) => ({ id, text: `do ${id}`, acceptance });
+const item = (id, acceptance) => ({ id, text: `do ${id}`, acceptance, files: [`src/${id}.mjs`] });
 const PLAN = { items: [item("i1", ["1"]), item("i2", ["2"]), item("i3", ["B"])] };
 /** plan.json's text; a plan with no `proofs` states each entry its items name as proved by the diff, once by key. */
 const text = (plan) => JSON.stringify({ proofs: [...new Map(plan.items.flatMap((i) => i.acceptance).map((a) => [entryKey(a), a])).values()].map((entry) => ({ entry, by: "diff" })), ...plan });
@@ -60,6 +60,19 @@ test("#1107: every acceptance entry has one proof in plan.json, by its id; none,
   assert.deepEqual(ledgerIn(ledgerLine(ok.ledger)).proofs, ok.ledger.proofs);
   const bad = [all.slice(1), [...all, { entry: "B", by: "diff" }], [...all, { entry: "7", by: "diff" }], [...all.slice(1), { entry: "B", by: "command" }], [...all.slice(1), { entry: "B", by: "elsewhere" }]];
   assert.deepEqual(bad.map((list) => proofs(list).kind), bad.map(() => "plan"));
+});
+
+test("an item's `files` lists the files it changes from the repository's root, [] for none; no list, a word for a list or a path that is no root file path cannot stand", () => {
+  const with3 = (i3) => exitOf({ planText: text({ items: [...PLAN.items.slice(0, 2), i3] }) });
+  const none = with3({ ...item("i3", ["B"]), files: [] });
+  assert.deepEqual([none.fault, none.ledger.items[2].files], ["", []]);
+  assert.deepEqual(JSON.parse(planIn(none.ledger)).items.map((i) => i.files), [["src/i1.mjs"], ["src/i2.mjs"], []], "a later stage's plan.json keeps each item's files");
+  const { files: _, ...bare } = item("i3", ["B"]);
+  // Each cannot stand: the exit's plan fault, which the session is asked to fix (planExitAsked).
+  const refused = (i3) => [with3(i3).kind, with3(i3).write];
+  assert.deepEqual(refused(bare), ["plan", false], "no list");
+  assert.deepEqual(refused({ ...bare, files: "none" }), ["plan", false], "a word for a list");
+  for (const odd of ["./src/a.mjs", "../a.mjs", "/etc/passwd", "src/*.mjs", "src/", "https://x.test/a", " src/a.mjs", ""]) assert.deepEqual(refused({ ...bare, files: [odd] }), ["plan", false], JSON.stringify(odd));
 });
 
 test("plan revision: a part adds items and drops open ones with a reason; a booked item never changes; each revision is recorded", () => {

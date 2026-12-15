@@ -88,7 +88,7 @@ import { closesWith, exitsOf, ledgerOf, partCap, settle as settleState, writeExi
 import { CODE_SCANNING, answeredReviewers, namedReviewer, thirdPartyComment, waitOf, writerComment } from "./third-party-review.mjs";
 import { accountWaitOf } from "./account-wait.mjs";
 import { redCloses, redHolds, redIssuesCited, redWaitReason } from "./red-hold.mjs";
-import { MERGING_ANSWERS, TrialCap, gateSteps, orderIO, orderWaitReason, plannedFiles, readyAt, orderSettleSteps, siblingTrials } from "./overlap.mjs";
+import { MERGING_ANSWERS, TrialCap, gateSteps, orderIO, orderWaitReason, readyAt, orderSettleSteps, siblingTrials } from "./overlap.mjs";
 import { EDITED_REASON, editedSincePlan } from "./objective-trust.mjs";
 import { versionKey } from "./answer-check.mjs";
 import { judgeUnread } from "./comment-check.mjs";
@@ -1030,8 +1030,8 @@ export async function holdScope({ outbox, session, harness, model, effort = null
     const told = verdict?.told ?? [];
     const ask = [
       notOwn.length
-        ? `Pendulum will not push this: for a red in files your change does not touch, it changes ${notOwn.join(", ")}, which neither your branch's change nor the plan's \`Files:\` lines include.${out.length > notOwn.length ? ` It also changes ${out.filter((f) => !notOwn.includes(f)).join(", ")}, toolchain, lockfile or CI configuration outside the plan's files.` : ""}`
-        : `Pendulum will not push this: it changes ${out.join(", ")}, toolchain, lockfile or CI configuration that neither the plan's \`Files:\` lines nor the review comments you answer list.${told.length ? ` Pendulum's fence check: ${told.join("; ")}.` : ""}`,
+        ? `Pendulum will not push this: for a red in files your change does not touch, it changes ${notOwn.join(", ")}, which neither your branch's change nor the plan's files (plan.json) include.${out.length > notOwn.length ? ` It also changes ${out.filter((f) => !notOwn.includes(f)).join(", ")}, toolchain, lockfile or CI configuration outside the plan's files.` : ""}`
+        : `Pendulum will not push this: it changes ${out.join(", ")}, toolchain, lockfile or CI configuration that neither the plan's files (plan.json) nor the review comments you answer list.${told.length ? ` Pendulum's fence check: ${told.join("; ")}.` : ""}`,
       `Put each of those files back as it was at ${since} (\`git checkout ${since} -- <file>\`, or \`git rm\` a file that commit lacks) and commit; keep the rest of the fix. If the fix cannot work without that change, put the files back anyway, say so in \`$PENDULUM_OUT/pr.md\`, and your exit record asks that Question, naming each file and why. Change nothing else.`,
     ].join("\n\n");
     const resume = session?.canResume ? session.id : null;
@@ -2729,7 +2729,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     }
     if (judged && !judged.progress) {
       const first = String(shape.lead).split("\n")[0].replace(/^--- /, "");
-      stalled = `the fix pass before it ${judged.undecided ? "could not be judged for progress" : "made no progress"}: ${judged.why}; failing: ${redNames(shape).join(", ") || failed.command}${first ? ` (${first})` : ""}${handed?.outside?.length ? `; triage read ${handed.outside.join(", ")} as failing in files this change does not touch, which its fix passes may not change: fix it on the default branch, or list the files on the plan's \`Files:\` lines, and resume` : ""}`;
+      stalled = `the fix pass before it ${judged.undecided ? "could not be judged for progress" : "made no progress"}: ${judged.why}; failing: ${redNames(shape).join(", ") || failed.command}${first ? ` (${first})` : ""}${handed?.outside?.length ? `; triage read ${handed.outside.join(", ")} as failing in files this change does not touch, which its fix passes may not change: fix it on the default branch, or list the files in the plan's files (plan.json), and resume` : ""}`;
       // An unmade judgement (the decider gave no answer) is Pendulum's, or its vendor's outage, never the work's.
       if (judged.undecided) stalledCause = judged.cause || "pendulum";
       if (onPhase) await onPhase(`${label} pass ${passes} red: ${stalled}`, { step: "fix", why: "no-progress", pass: false });
@@ -2747,13 +2747,13 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     if (maxUsd > 0 && left <= 0) return { green: false, passes, lastOutput: tail, command: failed.command, usage, harness: { budgetExceeded: true, ...unknownNote } };
     // Each failure's whole output goes to $PENDULUM_IN/checks/ with the rest of what the fix run reads.
     if (io) await io.beforeFix(failures, { diff: detail?.diff ?? null });
-    // The fix pass's scope (outbox.mjs fence): what the branch changed so far and the files the plan's `Files:` lines list.
-    const scope = io?.scope?.() ?? { plan: "", decisions: [] };
+    // The fix pass's scope (outbox.mjs fence): what the branch changed so far and the files the plan's items list in plan.json (handoff.mjs scope `planFiles`).
+    const scope = io?.scope?.() ?? { plan: "", planFiles: [], decisions: [] };
     // The failing checks' lead lines and the maintainers' decisions go to the fence check's question (fence-check.mjs); a
     // command's red with no job lines, its output's end.
     // A red outside the change (#1223) fences the pass to the Objective's own files: its diff and the plan's.
     const outside = allOutside(v);
-    const fenced = { plan: scope.plan, planFiles: plannedFiles(scope.plan), decisions: scope.decisions ?? [], lead: lead || failures.map((f) => `--- ${f.command}\n${withFailureLines(f.lines, f.output, 2000)}`).join("\n"), ownOnly: outside };
+    const fenced = { plan: scope.plan, planFiles: scope.planFiles ?? [], decisions: scope.decisions ?? [], lead: lead || failures.map((f) => `--- ${f.command}\n${withFailureLines(f.lines, f.output, 2000)}`).join("\n"), ownOnly: outside };
     if (outbox?.fence) await outbox.fence(fenced).catch((e) => log(`fix-pass scope not set: ${String(e?.message || e).slice(0, 160)}`));
     lastFix = { passes, sha: v.sha, failures, detail, tail, command: failed.command, checksMs: v.waitedMs ?? 0, rec: null, handover: !!v.handover, outside };
     given.push(tail);
@@ -2816,7 +2816,7 @@ function handoverMediaRed(paths, head) {
 }
 
 /** A fix pass's word on a red triage read as outside the change (#1223): what it may change, and what Pendulum refuses. */
-export const OUTSIDE_RED = "Pendulum's triage read this failure as in files your change does not touch, and as no part of your Objective. Fix it only through the files your branch already changes or your plan's `Files:` lines list: Pendulum refuses to push a change to any other file for it. If your change did not cause it, commit nothing and say so.";
+export const OUTSIDE_RED = "Pendulum's triage read this failure as in files your change does not touch, and as no part of your Objective. Fix it only through the files your branch already changes or your plan's items list in plan.json's `files`: Pendulum refuses to push a change to any other file for it. If your change did not cause it, commit nothing and say so.";
 
 /** HANDOVER_RED when the whole change is the hand-over (no commit, no PR): it is fixed there alone. */
 export const HANDOVER_ONLY_RED = "These commands failed with your hand-over applied (the files under `$PENDULUM_HANDOVER`, laid onto the branch in a scratch clone), and the whole change is that hand-over: fix it there alone, and change no file in the checkout (nothing else goes out, so such a change Blocks the stage). Pendulum posts the hand-over only once the repository's validation passes with it applied.";

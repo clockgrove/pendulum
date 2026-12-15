@@ -7,7 +7,9 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { repoOf } from "../scripts/lib/github.mjs";
 import { marker, rebaseCost, rebaseCostOf, rebaseLine, rebaseTally, setSelf, spendOf, vendorBody } from "../scripts/lib/logic.mjs";
-import { forgetFiles, objectiveOfPr, plannedFiles, siblingOrder, siblingTrials } from "../scripts/lib/overlap.mjs";
+import { forgetFiles, objectiveOfPr, siblingOrder, siblingTrials } from "../scripts/lib/overlap.mjs";
+import { planEdits, planOf, planWrite } from "../scripts/lib/handoff.mjs";
+import { planJsonFiles } from "../scripts/lib/ledger.mjs";
 import { progressReporter, rebaseExitLine, rebaseNotice } from "../scripts/lib/session.mjs";
 import { markdownTable, rebaseCell, rebasesOf, spendRecords } from "../../bench/lib/objective.mjs";
 
@@ -93,10 +95,21 @@ const G = gitServer();
 /** Edits of line `k` in each of `paths`. */
 const edits = (paths, k) => Object.fromEntries(paths.map((p) => [p, [k]]));
 
-test("#277: the plan's Files: lines are its file list; prose and odd entries are not read", () => {
-  const plan = ["1. Parser", "   Files: `src/parse.ts`, ./docs/usage.md", "- [ ] **Files:** test/fixtures/env.ts", "The Files mentioned in src/other.ts are not a list.", "Files: /etc/passwd, ../up.md, https://x.test/a, has space.md, src/parse.ts"].join("\n");
-  assert.deepEqual(plannedFiles(plan), ["src/parse.ts", "docs/usage.md", "test/fixtures/env.ts"]);
-  assert.deepEqual(plannedFiles("no list here"), []);
+test("#277: an Objective's planned files are its plan.json open items' `files`, as the plan comment records them; the plan's prose is never read", () => {
+  setSelf(SELF);
+  const item = (id, files, more = {}) => ({ id, text: `do ${id}`, acceptance: [], files, ...more });
+  const planJson = JSON.stringify({ items: [item("i1", ["src/parse.ts", "docs/usage.md"]), item("i2", ["test/fixtures/env.ts", "src/parse.ts"]), item("i3", []), item("i4", ["src/shipped.ts"], { done: 40 })], proofs: [] });
+  // Prose a model may write about files, a `Files:` line and a table included: none of it is a file list.
+  const prose = "## Plan\n1. Parser\n   Files: src/other.ts\n\n| File |\n| --- |\n| src/table.ts |";
+  const comment = (body) => ({ id: 1, user: { login: SELF, type: "Bot" }, created_at: "2026-12-14T00:00:00Z", body });
+  const posted = planWrite([], 7, planEdits.sync(prose, null, planJsonFiles(planJson))).body;
+  assert.deepEqual(planOf([comment(posted)], 7).files, ["src/parse.ts", "docs/usage.md", "test/fixtures/env.ts"], "an item marked done is delivered; [] names none");
+  assert.equal(planOf([comment(posted)], 7).text, prose, "the files line is no part of the plan text");
+  assert.deepEqual(planOf([comment(planWrite([], 7, planEdits.sync(prose, null)).body)], 7).files, [], "plan.md alone names no file");
+  // A plan.json that does not read keeps what the comment recorded; one that reads replaces it.
+  assert.equal(planJsonFiles("{"), null);
+  assert.equal(planWrite([comment(posted)], 7, planEdits.sync(prose, null, planJsonFiles("{"))), null, "nothing to write");
+  assert.deepEqual(planOf([comment(planWrite([comment(posted)], 7, planEdits.sync(prose, null, [])).body)], 7).files, []);
 });
 
 test("#340: siblingOrder starts every pick while slots last, overlap or not, and notes each overlap", () => {
