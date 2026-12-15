@@ -1,6 +1,6 @@
 # Using Pendulum
 
-How to write an Objective, follow it, and act when it comes back Blocked or with a Question. [INSTALL.md](INSTALL.md) covers setup.
+How to write an Objective, follow it, and act on a Block or Question. [INSTALL.md](INSTALL.md) covers setup.
 
 ## Glossary
 
@@ -161,7 +161,7 @@ The first work stage plans from the title, body, and harness, model and host lab
 
 ## Blocked and Question
 
-When Pendulum needs you, the Objective goes to one of two states. Neither holds up the queue.
+Two states mean Pendulum needs you. Neither holds up the queue.
 
 - **Blocked:** the issue comment gives the reason, the fix, and whether to resume or restart. The card moves to Blocked and any PR becomes a draft.
 - **Question:** the work depends on a decision that would change or remove an existing public contract, contradict a recorded decision, or grant new access. The worker takes the simplest reading, finishes the rest, and asks in the draft PR's body. Plan-time Questions come on the issue ([below](#questions-before-any-code)).
@@ -239,7 +239,7 @@ An Objective's known files are its open PR's files and its plan.json items' `fil
 
 ### The merge order
 
-With `auto_merge`, Pendulum's PRs merge in order of Pendulum's first review. A PR waits only for a moving sibling ahead: a stage runs on it, or, for its route's own loop, its review is owed or Pendulum's note says it is merging or rebasing at its current head, or GitHub's update of it. Anything else holds nothing. Other PRs are outside the order.
+With `auto_merge`, Pendulum's PRs merge in order of Pendulum's first review. A PR waits only for a moving sibling ahead: a stage runs on it, or, for its route's own loop, its review is owed or Pendulum's note says it is merging, rebasing or waiting in the order at its current head, or GitHub's update of it. Other PRs are outside the order.
 
 - **A conflict:** a PR conflicting with a sibling ahead waits to merge and rebase, then rebases once. One conflicting with none waits only for its turn.
 - **Turns:** if a ruleset requires up-to-date branches with no merge queue, PRs merge one at a time; the turn-holder gets update-branch when behind.
@@ -261,7 +261,7 @@ Pendulum never pushes to a protected path: `.github/`, `CODEOWNERS`, `.agents/sk
 
 - **Before any code,** a plan's `Needs-Handover:` line gets a comment. A later need shows up in the PR.
 - **The hand-over** is Pendulum's issue comment holding the exact change, labelled `pendulum:handover`; the PR's first line points to it. Only readable text: a binary file, a symlink or a patch over 30,000 characters Blocks the stage.
-- **Validated first:** your validation commands rerun with it applied in a sandboxed scratch clone of HEAD (skipped: `run --here` unless its tree holds it, or fetched Git LFS media the checkout lacks); a red goes to a fix pass; the comment names what passed, on which head.
+- **Validated first:** your validation commands rerun with it applied in a sandboxed scratch clone of HEAD (skipped: no validation commands, `run --here` unless its tree holds it, or fetched Git LFS media the checkout lacks); a red goes to a fix pass (on `--here`, back to you); the comment names what passed, on which head.
 - **Owed while labelled, until the default branch holds it:** `pendulum status` lists it and whether it applies; the merged card and `pendulum wait` announce it.
 - **Apply it:** `pendulum handover <issue>` in a clone shows the diff and changes nothing. It trusts only the App `--app <id>` or `PENDULUM_LOCAL_APP_ID` names (the repository's `PENDULUM_APP_ID`), or someone who can write.
 - **Read the diff before you push.** Workflows run with the repository's secrets, `on: push` ones once pushed. `.github/hooks/`, `.github/copilot/` and `.claude/` or `.codex/` settings run code on any machine whose agent works in a clone. `copilot-instructions.md`, `.github/agents/`, `.github/skills/` and `.agents/skills/` instruct every later AI agent. `CODEOWNERS` and `dependabot.yml` change who reviews and what gets updated.
