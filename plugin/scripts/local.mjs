@@ -49,7 +49,7 @@ import { CONTEXT_SCHEMA, contextReport, hasLocalRecords, readContext, renderCont
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
 import { ReadCache, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
-import { filedRecord, filePlanSteps, planLabels, planProblems, releasePlanSteps } from "./lib/file-plan.mjs";
+import { bodyLengthProblems, filedPlanSteps, filePlanRecord, filePlanSteps, planBodyFiles, planLabels, planProblems, planSummary, problemLine, problemOf, relationsOf, releasePlanSteps } from "./lib/file-plan.mjs";
 import { PRIORITIES, issueTypesOf, metaOf, metaProblems } from "./lib/issue-meta.mjs";
 import { act } from "./lib/act.mjs";
 import { LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, mergedPartsOf, holds as holdsLease, leaseOf, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
@@ -695,7 +695,12 @@ export const COMMANDS = {
     check: (f) => (f.body === undefined ? "--body names the file that holds the issue's body" : null),
     about: "file one issue with its native issue type (one of the owner's; none where the owner has no issue types) and exactly one priority label, refused before any write when either is missing, and checked on GitHub after it; prints its URL (#918)",
   },
-  "file-plan": { args: ["plan"], flags: { ...WHERE, release: "bool", json: "bool" }, about: "file a plan of many Objectives as Drafts (a JSON file: {plan: SLUG, objectives: [{key: SLUG, title, goal, acceptance: [...], context?, files?: [PATH], priority: P0|P1|P2, type: an issue type of the owner's, labels?, blockedBy?: [KEY], parent?: KEY}, or a tracking issue {key, title, objective: false, body, priority, type}]}; docs/LOCAL.md, Filing a plan), with their blockers as issue dependencies and their parents as sub-issues; a rerun files nothing twice (--release: take Draft off every Objective of the plan, once all of it is filed and linked; --json: the filing's result on stdout, {plan, filed: {key: number}, created: [keys], relations}, the log on stderr)" },
+  "file-plan": {
+    args: ["plan"],
+    flags: { ...WHERE, check: "bool", release: "bool", json: "bool" },
+    check: (f) => (f.check && f.release ? "--check writes nothing and --release writes; run --check alone, and --release once it says the plan is filed and linked" : null),
+    about: "file a plan of many Objectives as Drafts (a JSON file: {plan: SLUG, objectives: [{key: SLUG, title, goal, acceptance: [...], context?, files?: [PATH], priority: P0|P1|P2, type: an issue type of the owner's, labels?, blockedBy?: [KEY], parent?: KEY}, with bodyFile: PATH (a Markdown file relative to the plan, with ## Goal and ## Acceptance) in place of goal, acceptance, context and files, or a tracking issue {key, title, objective: false, body or bodyFile, priority, type}]}; docs/LOCAL.md, Filing a plan), with their blockers as issue dependencies and their parents as sub-issues; a rerun files nothing twice; every problem (each body file's too, by line and section, with its fix) refuses the plan before any write, exit 1 (--check: validate and read what is filed, writing nothing; --release: take Draft off every Objective of the plan, once all of it is filed and linked; --json: pendulum-file-plan/1 on stdout, {plan, file, checked, objectives: [{key, number, url, created, draft, body: {source, path, sha256}, blockedBy, parent}], relations, released, problems, next: [{why, command}]}, the log on stderr)",
+  },
   report: {
     args: [],
     flags: { ...WHERE, since: { value: "DATE" }, until: { value: "DATE" }, issue: { value: "N[,N...]", many: true }, label: { value: "NAME" }, parent: { value: "N", number: true }, compare: { value: "NAME[,NAME]", many: true }, "compare-label": { value: "LABEL", many: true }, json: "bool", "max-calls": { value: "N", number: true }, by: { value: "account" }, rates: { value: "MODEL[,MODEL...]", many: true }, app: { value: "ID", number: true }, self: { value: "LOGIN", many: true }, context: "bool", artifacts: "bool" },
@@ -6365,13 +6370,14 @@ const PLAN_LIMIT_WAIT_MAX_MS = 60 * 60_000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
- * `pendulum file-plan <plan.json> [--release] [--json]` (#898, lib/file-plan.mjs): files the plan's entries as Drafts with their
- * relations, or releases them. Writes as the person's own token (sessionToken), so the issues are theirs, as a trusted
- * Objective's must be. Returns the exit code: 0 done, 1 refused (a problem with the plan, a release before it is all
- * filed), 64 an unreadable file.
+ * `pendulum file-plan <plan.json> [--check] [--release] [--json]` (#898, lib/file-plan.mjs): validates the plan and its
+ * body files, then files its entries as Drafts with their relations, or releases them, or (--check) reads what is filed
+ * and writes nothing. Writes as the person's own token (sessionToken), so the issues are theirs, as a trusted
+ * Objective's must be. Returns the exit code: 0 done (filed, checked valid, released), 1 refused (a problem with the
+ * plan, a release before it is all filed), 64 an unreadable file.
  */
 async function filePlanCommand(planFile, flags) {
-  // --json: stdout is the filing's result alone (filedRecord); the log goes to stderr.
+  // --json: stdout is the record alone (filePlanRecord, pendulum-file-plan/1); the log goes to stderr.
   if (flags.json) logTo(process.stderr);
   let plan;
   try {
@@ -6381,11 +6387,23 @@ async function filePlanCommand(planFile, flags) {
     return 64;
   }
   const { repo, opts } = sessionClone(flags);
+  // The next commands repeat the plan and the --repo and --checkout this one was given.
+  const where = `${flags.repo ? ` --repo ${shellWord(flags.repo)}` : ""}${flags.checkout ? ` --checkout ${shellWord(resolve(flags.checkout))}` : ""}`;
+  const commands = { file: (extra) => `pendulum file-plan ${shellWord(planFile)}${where}${extra}`, status: `pendulum status${where}` };
+  const done = (record, code) => {
+    if (flags.json) process.stdout.write(`${JSON.stringify(record)}\n`);
+    return code;
+  };
   const types = await ownerIssueTypes(repo, opts);
-  const problems = planProblems(plan, { types });
+  const zone = zoneMarker(timeZoneName(machineZone()) ?? "UTC");
+  const own = planProblems(plan, { types });
+  const { bodies, problems: bodyProblems } = planBodyFiles(plan, planFile);
+  const problems = [...own, ...bodyProblems, ...(own.length ? [] : bodyLengthProblems(plan, bodies, zone))];
   if (problems.length) {
-    process.stderr.write(`pendulum file-plan: the plan cannot be filed; nothing was written:\n${problems.map((p) => `- ${p}`).join("\n")}\n`);
-    return 1;
+    const record = filePlanRecord(plan, planFile, { checked: Boolean(flags.check), bodies, problems }, commands);
+    const relativeTo = problems.some((p) => p.file) ? ` (body files are relative to ${dirname(resolve(planFile))})` : "";
+    process.stderr.write(`pendulum file-plan: the plan cannot be filed; nothing was written${relativeTo}:\n${problems.map((p) => `- ${problemLine(p)}`).join("\n")}\nNext: ${record.next[0].command}\n`);
+    return done(record, 1);
   }
   let lastWrite = 0;
   const write = async (what, fn) => {
@@ -6424,29 +6442,38 @@ async function filePlanCommand(planFile, flags) {
       return write(`filing ${s.key}`, () => rest(`repos/${repo.full}/issues`, { ...opts, method: "POST", body: { title: s.title, body: s.body, labels: s.labels, ...(s.type ? { type: s.type } : {}) } })).then((i) => {
         filedWhole(i, types, "file-plan");
         log(`filed #${i.number} ${s.key}`);
-        return { number: i.number, id: i.id };
+        return { number: i.number, id: i.id, url: i.html_url ?? null };
       });
     if (s.write === "blocked-by") return write(`#${s.number}'s blocker`, () => rest(`repos/${repo.full}/issues/${s.number}/dependencies/blocked_by`, { ...opts, method: "POST", body: { issue_id: s.blocker } }));
     if (s.write === "sub-issue") return write(`#${s.number}'s sub-issue`, () => rest(`repos/${repo.full}/issues/${s.number}/sub_issues`, { ...opts, method: "POST", body: { sub_issue_id: s.child } }));
     if (s.write === "undraft") return write(`releasing #${s.number}`, () => removeLabel(repo, s.number, DRAFT_LABEL, opts));
     throw new Error(`file-plan: unknown step ${JSON.stringify(s)}`);
   };
+  if (flags.check) {
+    const { filed } = await drive(filedPlanSteps(plan), perform);
+    const record = filePlanRecord(plan, planFile, { checked: true, filed, bodies, relations: { ...relationsOf(plan, filed), added: 0 } }, commands);
+    log(planSummary(record));
+    return done(record, 0);
+  }
   if (flags.release) {
     const r = await drive(releasePlanSteps(plan), perform);
+    const relations = { ...relationsOf(plan, r.filed), added: 0 };
     if (r.missing) {
-      process.stderr.write(`pendulum file-plan: not released; nothing was changed. Not yet filed and linked: ${r.missing.join(", ")}. Run \`pendulum file-plan ${planFile}\` first.\n`);
-      return 1;
+      const missing = r.missing.map((key) => problemOf(key, "not-filed", `${key}: not filed and linked yet${r.filed.has(key) ? ` (#${r.filed.get(key).number} lacks a blocker or sub-issue by GitHub's count)` : ""}`));
+      const record = filePlanRecord(plan, planFile, { filed: r.filed, bodies, relations, problems: missing, invalid: false }, commands);
+      process.stderr.write(`pendulum file-plan: not released; nothing was changed. Not yet filed and linked: ${r.missing.join(", ")}.\nNext: ${record.next[0].command}\n`);
+      return done(record, 1);
     }
-    log(`released ${r.released.length} Objective(s) of plan ${plan.plan}${r.released.length ? `: #${r.released.join(", #")}` : ""}`);
-    return 0;
+    const record = filePlanRecord(plan, planFile, { filed: r.filed, bodies, relations, released: r.released }, commands);
+    log(planSummary(record));
+    return done(record, 0);
   }
   // The labels the plan puts on, each made first where the repository lacks it.
   for (const name of new Set(plan.objectives.flatMap(planLabels))) await ensureLabel(repo, name, "ededed", "", opts);
-  const zone = zoneMarker(timeZoneName(machineZone()) ?? "UTC");
-  const r = await drive(filePlanSteps(plan, { zone }), perform);
-  log(`plan ${plan.plan}: ${r.filed.size} issue(s), ${r.created.length} filed now, ${r.relations} relation(s) added; all are Drafts until \`pendulum file-plan ${planFile} --release\``);
-  if (flags.json) process.stdout.write(`${JSON.stringify(filedRecord(plan, r))}\n`);
-  return 0;
+  const r = await drive(filePlanSteps(plan, { zone, bodies }), perform);
+  const record = filePlanRecord(plan, planFile, { filed: r.filed, created: r.created, bodies, relations: { planned: relationsOf(plan, new Map()).planned, added: r.relations, missing: 0 } }, commands);
+  log(planSummary(record));
+  return done(record, 0);
 }
 
 /**

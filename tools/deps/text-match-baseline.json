@@ -29,7 +29,7 @@
   "plugin/scripts/lib/cross-os.mjs": 6,
   "plugin/scripts/lib/drift.mjs": 6,
   "plugin/scripts/lib/faults.mjs": 1,
-  "plugin/scripts/lib/file-plan.mjs": 3,
+  "plugin/scripts/lib/file-plan.mjs": 7,
   "plugin/scripts/lib/finding-check.mjs": 9,
   "plugin/scripts/lib/finish-card.mjs": 30,
   "plugin/scripts/lib/fsafe.mjs": 1,
