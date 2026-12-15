@@ -6,9 +6,9 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { quotaHold, restQuota } from "../scripts/dispatch.mjs";
-import { RETRY, answerError, createAgain, githubLimit, graphqlError, rateLimitOf, spentMark, withRetry } from "../scripts/lib/github.mjs";
+import { LIMIT_WAIT_MS, RETRY, answerError, createAgain, githubLimit, graphqlError, rateLimitOf, spentMark, withRetry } from "../scripts/lib/github.mjs";
 import { NetworkDown, OUTAGE, RATE_LIMIT_SPENT, noteSpent, quotaKey, quotaNow, quotaResource, resetNetwork, spentCandidate, spentResetOf, spentUntil, unreachable, waitOutages } from "../scripts/lib/network.mjs";
-import { outageExit } from "../scripts/lib/session.mjs";
+import { blockWrites, outageExit, questionWrites, refusedOutright } from "../scripts/lib/session.mjs";
 
 const ORIGIN = "https://api.github.test";
 const CORE = restQuota("t", ORIGIN);
@@ -275,4 +275,74 @@ test("#20: GitHub's rate limit past the client's retries is its quota's outage (
     assert.equal(unreachable(refused), false, "a refusal of the request: the stage Blocks on it");
     assert.equal(refused.code, undefined);
   });
+});
+
+test("#20: a rate limit whose stated wait is already past waits GitHub's minute between tries and as its outage's reset", async () => {
+  const doc = JSON.stringify({ message: "reworded", documentation_url: "https://docs.github.com/rest/overview/rate-limits-for-the-rest-api" });
+  // Retry-After: 0, and an older docs page with a Retry-After (GitHub's ask, whatever page it cites) or none at all.
+  const now0 = () => answerError("GET repos/o/r/issues/20", 403, new Headers({ "retry-after": "0" }), doc);
+  assert.equal(now0().waitMs, 0);
+  for (const body of [JSON.stringify({ message: "x", documentation_url: "https://docs.github.com/rest/overview/resources-in-the-rest-api#secondary-rate-limits" }), "{}"]) {
+    assert.equal(githubLimit(answerError("GET /x", 403, new Headers({ "retry-after": "30" }), body)), true, body);
+  }
+  await clocks(async ({ release, now }) => {
+    const sent = [];
+    const call = withRetry("GET repos/o/r/issues/20", async () => {
+      sent.push(now());
+      throw now0();
+    }, async () => true, { origin: ORIGIN, quota: CORE }).then(() => assert.fail("answered"), (x) => x);
+    while ((await release()) !== null);
+    const e = await call;
+    assert.ok(sent.length >= 2 && sent.every((t, i) => i === 0 || t - sent[i - 1] >= LIMIT_WAIT_MS), `tries a minute apart: ${sent.map((t) => t - START)}`);
+    assert.equal(unreachable(e), true);
+    assert.ok(e.resetAt >= now() + LIMIT_WAIT_MS, "its reset a minute ahead at least, never now");
+  });
+});
+
+test("#20: off the local route GitHub's rate limit past the retries waits for its reset, then Blocks as provider-quota", async () => {
+  await clocks(async ({ release, now }) => {
+    const e = await withRetry("GET repos/o/r/pulls/35/comments", async () => {
+      throw answerError("GET repos/o/r/pulls/35/comments", 403, new Headers({ "retry-after": "120" }), "{}");
+    }, async () => true, { origin: ORIGIN, quota: CORE }).then(() => assert.fail("answered"), (x) => x);
+    const blocks = [];
+    const ends = [];
+    const exit = outageExit(e, { local: false, records: [], deadlineAt: START + 10 * 60_000, finish: async (...a) => ends.push(a), block: async (reason, cause) => blocks.push({ reason, cause, at: now() }) });
+    while ((await release()) !== null);
+    await exit;
+    assert.equal(blocks.length, 1);
+    assert.equal(blocks[0].cause, "provider-quota");
+    assert.ok(blocks[0].at >= e.resetAt, "written after the reset, not into the limit");
+    assert.equal(ends[0][0], "blocked");
+  });
+});
+
+test("#20: a Block's record goes before its draft; a Question's refused record takes its PR back out of draft, one that may have landed does not", async () => {
+  const refused = answerError("POST repos/o/r/issues/20/comments", 422, new Headers(), JSON.stringify({ message: "Validation Failed" }));
+  const limited = answerError("POST repos/o/r/issues/20/comments", 403, new Headers({ "retry-after": "60" }), "{}");
+  const unsent = Object.assign(new Error("connect"), { unsent: true, status: 0 });
+  const bad = answerError("POST repos/o/r/issues/20/comments", 502, new Headers(), "bad gateway");
+  const lost = Object.assign(new Error("socket hang up"), { transport: true, unsent: false, status: 0 });
+  for (const e of [refused, limited, unsent]) assert.equal(refusedOutright(e), true, e.message);
+  for (const e of [bad, lost]) assert.equal(refusedOutright(e), false, e.message);
+
+  const writes = (fail) => {
+    const done = [];
+    return { done, record: async () => (fail ? Promise.reject(fail) : done.push("record")), draft: async (on) => done.push(`draft ${on}`) };
+  };
+  const ready = { number: 35, draft: false };
+  let w = writes(null);
+  await blockWrites({ pr: ready, ...w });
+  assert.deepEqual(w.done, ["record", "draft true"], "the record first");
+  w = writes(limited);
+  await assert.rejects(blockWrites({ pr: ready, ...w }), (x) => x === limited);
+  assert.deepEqual(w.done, [], "no record, no draft: the PR stays ready for the stage's resume");
+
+  for (const [fail, undo] of [[refused, true], [limited, true], [bad, false], [lost, false]]) {
+    w = writes(fail);
+    await assert.rejects(questionWrites({ pr: ready, ...w }), (x) => x === fail);
+    assert.deepEqual(w.done, undo ? ["draft false"] : [], fail.message);
+  }
+  w = writes(refused);
+  await assert.rejects(questionWrites({ pr: { number: 35, draft: true }, ...w }));
+  assert.deepEqual(w.done, [], "a PR that was a draft already stays one");
 });
