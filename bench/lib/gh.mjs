@@ -27,11 +27,26 @@ export async function ghApi(path, { paginate = false, token } = {}) {
     return Array.isArray(value) ? value.flatMap((page) => (Array.isArray(page) ? page : [page])) : [value];
   } catch (error) {
     const text = String(error.stderr || error.message || "");
-    const status = Number(/HTTP (\d{3})/.exec(text)?.[1]) || 0;
+    const status = ghStatus(error.stdout);
     const e = new Error(`gh api ${path} failed${status ? ` (${status})` : ""}: ${text.trim().slice(0, 300)}`);
     e.status = status;
     throw e;
   }
+}
+
+/**
+ * The HTTP status of a failed `gh api` call, from the error body GitHub answered with (gh prints it on stdout; with
+ * --slurp, as the last page) and its `status` field: 0 when there is no such body (gh never reached GitHub).
+ */
+export function ghStatus(stdout) {
+  let body;
+  try {
+    body = JSON.parse(String(stdout ?? "").trim());
+  } catch {
+    return 0;
+  }
+  if (Array.isArray(body)) body = body.at(-1);
+  return Number(body?.status) || 0;
 }
 
 /**

@@ -2,8 +2,8 @@
 // writes, and the one record a stage writes for what no other record times.
 // - A stage's steps line (stepsMarker), on its progress comment at every write, so it is current while the stage runs:
 //   each validation command it ran with its start, end and whether it passed (runValidation and the regeneration check
-//   note each as it ends, noteCommandRun); each wait on GitHub's checks (its `ci` wait steps' own spans); and the check
-//   each fix pass was started for (its `fix` steps).
+//   note each as it ends, noteCommandRun); each wait on GitHub's checks (its `ci` wait steps' own spans); the check
+//   each fix pass was started for (its `fix` steps); and a local stage's first-time clone (its `setup` step marked `first`).
 // - objectiveTime: the clock from its start to its end, each moment in the first of these layers that covers it: a
 //   harness pass by kind (the stage's ledger times), a validation command, a wait on checks in a stage, the rest of a
 //   stage, a Block, a hold (paused, a Question), blocking issues, the merge queue, then what the last exit record before
@@ -36,20 +36,24 @@ export const stageCommandRuns = () => RUNS.map((r) => ({ ...r }));
  * The stage's steps record (pure), from its progress lines (`lines`, [t, text, step] as the reporter keeps them) and the
  * commands it ran (`runs`, stageCommandRuns), each at or after the stage's `since` (its start): `commands`
  * `[{command, ms: [start, end], ok}]`, `waits` `[[start, end]]` (each `ci` wait step that has its end: from its own start,
- * else its line, to that end), `fixes` `[{at, check}]` (each `fix` step that names its check, at its line's time).
+ * else its line, to that end), `fixes` `[{at, check}]` (each `fix` step that names its check, at its line's time), and
+ * `clone` `[start, end]` when a `setup` step marked `first` (worker.mjs: a local stage's first clone on the machine, which
+ * ran before the stage's first line) has its span.
  */
 export function stepsRecord(lines = [], runs = [], since = -Infinity) {
   const commands = runs.filter((r) => r.start >= since).map((r) => ({ command: r.command, ms: [r.start, r.end], ok: r.ok }));
   const waits = [];
   const fixes = [];
+  let clone = null;
   for (const [t, , s] of lines) {
     if (!s || typeof s !== "object") continue;
-    if (s.step === "ci" && s.wait === true) {
+    if (s.step === "setup" && s.first === true) clone = span(s.start, s.end) ?? clone;
+    else if (s.step === "ci" && s.wait === true) {
       const w = span(Number.isFinite(s.start) ? s.start : t, s.end);
       if (w) waits.push(w);
     } else if (s.step === "fix" && typeof s.check === "string" && s.check && Number.isFinite(t)) fixes.push({ at: t, check: s.check.slice(0, STEP_COMMAND_CHARS) });
   }
-  return { commands, waits, fixes };
+  return { commands, waits, fixes, ...(clone ? { clone } : {}) };
 }
 
 /**
@@ -58,14 +62,14 @@ export function stepsRecord(lines = [], runs = [], since = -Infinity) {
  */
 export function stepsMarker(rec) {
   const all = [...rec.commands.map((x) => ["commands", x.ms[0], x]), ...rec.waits.map((x) => ["waits", x[0], x]), ...rec.fixes.map((x) => ["fixes", x.at, x])].sort((a, b) => a[1] - b[1]);
-  const line = (kept) => recordLine("steps", { commands: kept.filter((e) => e[0] === "commands").map((e) => e[2]), waits: kept.filter((e) => e[0] === "waits").map((e) => e[2]), fixes: kept.filter((e) => e[0] === "fixes").map((e) => e[2]), ...(all.length > kept.length ? { more: all.length - kept.length } : {}) });
+  const line = (kept) => recordLine("steps", { commands: kept.filter((e) => e[0] === "commands").map((e) => e[2]), waits: kept.filter((e) => e[0] === "waits").map((e) => e[2]), fixes: kept.filter((e) => e[0] === "fixes").map((e) => e[2]), ...(rec.clone ? { clone: rec.clone } : {}), ...(all.length > kept.length ? { more: all.length - kept.length } : {}) });
   let kept = all;
   let text = line(kept);
   while (text.length > STEPS_MAX && kept.length) text = line((kept = kept.slice(1)));
   return text;
 }
 
-/** A progress comment's steps record (stepsMarker), each entry checked; null when it has none. */
+/** A progress comment's steps record (stepsMarker), each entry checked (`clone` only when it has one); null when it has none. */
 export function stepsOf(body) {
   const v = lastRecord(body, "steps");
   if (!v) return null;
@@ -73,7 +77,8 @@ export function stepsOf(body) {
   const commands = list(v.commands).filter((c) => typeof c?.command === "string" && c.command && Array.isArray(c.ms) && span(c.ms[0], c.ms[1])).map((c) => ({ command: c.command.slice(0, STEP_COMMAND_CHARS), ms: [c.ms[0], c.ms[1]], ok: c.ok === true }));
   const waits = list(v.waits).filter((w) => Array.isArray(w) && span(w[0], w[1])).map((w) => [w[0], w[1]]);
   const fixes = list(v.fixes).filter((f) => Number.isFinite(f?.at) && typeof f.check === "string" && f.check).map((f) => ({ at: f.at, check: f.check.slice(0, STEP_COMMAND_CHARS) }));
-  return { commands, waits, fixes, more: Number.isSafeInteger(v.more) && v.more > 0 ? v.more : 0 };
+  const clone = Array.isArray(v.clone) ? span(v.clone[0], v.clone[1]) : null;
+  return { commands, waits, fixes, ...(clone ? { clone } : {}), more: Number.isSafeInteger(v.more) && v.more > 0 ? v.more : 0 };
 }
 
 // ------------------------------------------------------------------ the Objective's roll-up

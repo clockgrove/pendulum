@@ -58,7 +58,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs, promisify } from "node:util";
 import { ghApi } from "./lib/gh.mjs";
-import { decide, extraSpend, falseHoldCost, historyClass, majority, meanHoldCost, meanScores, scoreArms, stability } from "./lib/finding-score.mjs";
+import { decide, extraSpend, falseHoldCost, finalVerdict, historyClass, majority, meanHoldCost, meanScores, scoreArms, stability } from "./lib/finding-score.mjs";
 import { findingInput, judgeAnswers, openFindingCheck } from "../plugin/scripts/lib/finding-check.mjs";
 import { answerDiff, bodyAt, bodyChanges, fileAt, lineMoves } from "../plugin/scripts/lib/session.mjs";
 import { findingLine, findingMark, findingsOf, maintainerDecisions, protectedPaths } from "../plugin/scripts/lib/logic.mjs";
@@ -580,19 +580,6 @@ async function armA(rows) {
   });
 }
 
-const VERDICT_JSON = /\{[^{}]*"verdict"\s*:\s*"[^"]+"[^{}]*\}/g;
-const lastVerdict = (text) => {
-  const all = [...String(text || "").matchAll(VERDICT_JSON)];
-  for (const m of all.reverse()) {
-    try {
-      return JSON.parse(m[0]);
-    } catch {
-      /* the next one */
-    }
-  }
-  return null;
-};
-
 /**
  * A judge's own tree: a fresh repository holding only the history up to the check's head (and the commits the finding
  * was raised on and the default branch then), fetched from the set's clone by sha, with no remote and no ref but the
@@ -731,7 +718,7 @@ async function harnessArm(rows, { arm, model, effort, prompt, judges = 1, read }
     const job = await jobTree(record, `${arm}${k + 1}`);
     const started = Date.now();
     const rec = await runHarness({ harness: "claude", model, effort, prompt: prompt(record), maxUsd: 5, cwd: job.tree, env: judgeEnv(job), timeoutMs: 20 * 60_000, eventsFile: join(SET, "results", arm, "events", `${id}.${k + 1}.jsonl`), label: `${arm}-${id}` }).catch((e) => ({ ok: false, error: String((process.env.FINDING_REPLAY_DEBUG ? e?.stack : e?.message) || e).slice(0, 2000) }));
-    const v = rec.ok ? lastVerdict(rec.finalText) : null;
+    const v = rec.ok ? finalVerdict(rec.finalText) : null;
     // B with no verdict holds the finding, as the check's own no-answer leaves it open; gold with none is no vote.
     const settled = v ? read(v.verdict) : arm === "gold" ? null : false;
     writeJson(file, { id, judge: k + 1, model, effort, ok: !!rec.ok, error: rec.ok ? (v ? null : "no verdict line") : (rec.error ?? "failed"), verdict: v?.verdict ?? null, reason: v?.reason ?? null, settled, usd: rec.usd ?? null, ms: Date.now() - started, tree: job.tree, tmp: job.tmp });

@@ -110,7 +110,7 @@ export function blocked(number = 44, usage = []) {
   };
 }
 
-/** A Question: the worker opened a draft with QUESTION in its body; the owner answered and marked it ready; it merged. */
+/** A Question: the worker opened a draft and labelled the issue pendulum:question; the owner answered and marked it ready; it merged. */
 export function questionAnswered(number = 45, usage = []) {
   const label = at(2, 1);
   const pr = pull(103, number, { created: at(2, 2, 10), merged: at(3, 10, 0), body: `Closes #${number}\n\n## Assumptions\n1. QUESTION: does the export change the public CSV header? I assumed not.`, headSha: "f00d0004" });

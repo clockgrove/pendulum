@@ -80,11 +80,8 @@ import { branchPullsUpdated, escapesStale, oldestRead, p1Issues, reusable, withF
 import { skillsDigest } from "./skills.mjs";
 import { existsSync as fileExists } from "node:fs";
 
-/** An escape's identity: the `owner/name#N` it names (a hand-filled string may add words around it), else itself. */
-export const escapeKey = (e) => {
-  const text = typeof e === "string" ? e : e?.issue ?? JSON.stringify(e);
-  return /[\w.-]+\/[\w.-]+#\d+/.exec(String(text))?.[0] ?? String(text);
-};
+/** An escape's identity: the `owner/name#N` its `issue` field names, else the whole entry. */
+export const escapeKey = (e) => (typeof e?.issue === "string" ? e.issue : JSON.stringify(e));
 
 /** Rows merged into a standing scorecard: same repository and issue replaces; others are kept; the owner's hand-filled quality fields survive. */
 export function appendScorecard(standing, rows) {

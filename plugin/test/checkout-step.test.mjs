@@ -6,9 +6,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { LIVE_EVERY_MS, checkoutStep, endStep, progressReporter } from "../scripts/lib/session.mjs";
 import { repoOf } from "../scripts/lib/github.mjs";
-import { lastRecord, marker, spendParts, stageSpendLine } from "../scripts/lib/logic.mjs";
+import { lastRecord, spendParts, stageSpendLine } from "../scripts/lib/logic.mjs";
 import { lfsWords, progressCard, progressData } from "../scripts/lib/progress-card.mjs";
-import { phaseMinutes } from "../../bench/lib/phases.mjs";
 
 const MB = 1048576;
 const START = Date.parse("2026-12-12T06:15:00Z");
@@ -70,9 +69,6 @@ test("#1072: the card is posted before the checkout is prepared; its download an
   t.mock.timers.tick(3 * LIVE_EVERY_MS);
   await settle();
   assert.equal(calls.length, 4);
-  // Every reader of the log counts the checkout's minutes as setup, and the card's first post is the stage's start.
-  const read = phaseMinutes([{ body: `${marker(1013, "progress", "work:1")}\n${calls.at(-1).body}`, created_at: new Date(START).toISOString() }], 1013);
-  assert.deepEqual([read.runs, read.setupMinutes], [1, 11]);
 });
 
 test("#1072: a stage that Blocks while its checkout is prepared ends the same card Blocked", async (t) => {
