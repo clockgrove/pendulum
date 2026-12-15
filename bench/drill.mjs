@@ -56,6 +56,8 @@
  *   --run-selected RANGE     the release check: run that selection at the range's HEAD
  *   --run NAME[,NAME...]     run these scenarios at --at (default HEAD of this checkout); any scenario, selectable or not
  *   --at REF                 with --run: the commit under test (it must be on clockgrove/pendulum)
+ *   --keep                   with --run-selected or --run: a pass keeps its repositories too (a showcase run); they
+ *                            stay bench repositories, so the next check's start deletes any left
  *   --dry-run                with --run-selected or --run: read only; the scenarios, their repositories' names, the
  *                            bench repositories the start would delete, and why it would not start
  *   --list                   the scenarios, their bounds and what each proves; no GitHub call
@@ -103,7 +105,7 @@ const usage = (m) => {
 let parsed;
 try {
   parsed = parseArgs({
-    options: { repo: { type: "string" }, set: { type: "string" }, count: { type: "string" }, dispatch: { type: "boolean" }, local: { type: "boolean" }, "local-dir": { type: "string" }, "wait-minutes": { type: "string" }, "usage-wait-minutes": { type: "string" }, "stall-minutes": { type: "string" }, type: { type: "string" }, usage: { type: "string" }, out: { type: "string" }, scenario: { type: "string" }, "dry-run": { type: "boolean" }, list: { type: "boolean" }, help: { type: "boolean", short: "h" }, "second-repo": { type: "string" }, "select-for": { type: "string" }, "run-selected": { type: "string" }, run: { type: "string" }, at: { type: "string" } } });
+    options: { repo: { type: "string" }, set: { type: "string" }, count: { type: "string" }, dispatch: { type: "boolean" }, local: { type: "boolean" }, "local-dir": { type: "string" }, "wait-minutes": { type: "string" }, "usage-wait-minutes": { type: "string" }, "stall-minutes": { type: "string" }, type: { type: "string" }, usage: { type: "string" }, out: { type: "string" }, scenario: { type: "string" }, "dry-run": { type: "boolean" }, list: { type: "boolean" }, help: { type: "boolean", short: "h" }, "second-repo": { type: "string" }, "select-for": { type: "string" }, "run-selected": { type: "string" }, run: { type: "string" }, at: { type: "string" }, keep: { type: "boolean" } } });
 } catch (e) {
   usage(e.message.split("\n")[0]);
 }
@@ -118,6 +120,7 @@ if (values.list) {
 }
 if ([values["select-for"], values["run-selected"], values.run].filter((v) => v !== undefined).length > 1) usage("give one of --select-for, --run-selected and --run");
 if (values.at !== undefined && values.run === undefined) usage("--at goes with --run");
+if (values.keep && values.run === undefined && values["run-selected"] === undefined) usage("--keep goes with --run or --run-selected");
 if (values.run !== undefined) {
   const names = values.run.split(",").map((x) => x.trim()).filter(Boolean);
   const unknown = names.filter((n) => !SCENARIOS.some((s) => s.name === n));
@@ -277,7 +280,7 @@ async function runFresh(picked, line, ref) {
   };
   const report = (x, ok, what, startedAt) => {
     const took = startedAt ? `; ran ${mins(Date.now() - startedAt)}` : "";
-    const where = ok ? "deleted" : `kept ${[x.repo, x.second].filter(Boolean).join(" and ")}`;
+    const where = ok && !values.keep ? "deleted" : `kept ${[x.repo, x.second].filter(Boolean).join(" and ")}${ok ? " (--keep)" : ""}`;
     const result = `${ok ? "PASS" : "FAIL"} ${x.name}: ${what}${took}; ${where}`;
     process.stdout.write(`${result}\n`);
     results.push({ name: x.name, ok, result, startedAt });
@@ -334,7 +337,7 @@ async function runFresh(picked, line, ref) {
         done({ ok, what: `${word && !ok && !what.startsWith(`${word}:`) ? `${word}: ` : ""}${what}` });
       });
     });
-    if (verdict.ok) {
+    if (verdict.ok && !values.keep) {
       for (const full of [x.repo, x.second].filter(Boolean))
         await deleteBenchRepo(full, { log }).catch((e) => {
           verdict.what += `; ${full} not deleted (${String(e.message).slice(0, 120)}): the next check deletes it`;
