@@ -423,8 +423,11 @@ export function storeCacheGaps(doc) {
 /** The labels that say Pendulum has picked an Objective: a stage ran, or it ended held. */
 const PICKED = ["pendulum:running", "pendulum:in-review", REVIEW, BLOCKED, QUESTION];
 
-/** How an Objective has ended, from its issue (the kit's c.issue: `state`, label names): closed, blocked or question; null while it runs. */
-export const objectiveEnd = (v) => (v.state === "CLOSED" ? "closed" : v.labels.includes(BLOCKED) ? "blocked" : v.labels.includes(QUESTION) ? "question" : null);
+/**
+ * How an Objective has ended, from its issue (the kit's c.issue: `state`, label names): blocked, question or closed, in
+ * that order, so a Block a merge overtook (closed, its label not yet cleared, #760) still reads as one; null while it runs.
+ */
+export const objectiveEnd = (v) => (v.labels.includes(BLOCKED) ? "blocked" : v.labels.includes(QUESTION) ? "question" : v.state === "CLOSED" ? "closed" : null);
 
 /**
  * The end that stops a wait on an Objective's progress (the kit's c.whileRuns): how it ended (objectiveEnd), unless the
@@ -434,8 +437,25 @@ export function stopsWait(v, expect = []) {
   const end = objectiveEnd(v);
   return end && !expect.includes(end) ? end : null;
 }
-/** c.whileRuns's probe answer for an Objective that ended first. */
-const ENDED = Symbol("ended");
+/** whileRunsPoll's answer once the Objective ended and a read of the probe came back empty. */
+export const ENDED = Symbol("ended");
+
+/**
+ * One poll of a wait on Objective progress (the kit's c.whileRuns, through c.waitFor): the probe's value when it has
+ * one. Else the issue (`issue()`) is read for an end the scenario does not wait through (stopsWait), kept in `state.end`,
+ * and on one the probe is read again at once, since the end can land between the two reads (a PR merged and its issue
+ * closed between polls). From then on a read that comes back empty is ENDED, while a read that throws throws, so
+ * c.waitFor reads again, as it does any failed read. null: not yet.
+ */
+export async function whileRunsPoll(state, probe, issue, expect = []) {
+  if (!state.end) {
+    const got = await probe();
+    if (got) return got;
+    state.end = stopsWait(await issue(), expect);
+    if (!state.end) return null;
+  }
+  return (await probe()) || ENDED;
+}
 /** How long a filed Objective may wait to be picked before the scenario stops (scenarios side by side queue). */
 export const PICK_MINUTES = 180;
 
@@ -713,10 +733,11 @@ export const SCENARIOS = [
       await c.gh("pr", "merge", String(d.number), "-R", c.repo, "--squash", "--delete-branch");
       c.log(`direct PR #${d.number} merged at ${t(new Date().toISOString())}: main moved under PR #${pr.number}`);
       const mainSha = (await ghApi(`repos/${c.repo}/git/ref/heads/${(await ghApi(`repos/${c.repo}`)).default_branch}`)).object.sha;
-      const behind = await c.waitFor(`PR #${pr.number} read behind main`, async () => {
+      // A merge before it reads behind is no fail (not exercised below); a Block or a Question is.
+      const behind = await c.whileRuns(f.number, `PR #${pr.number} read behind main`, async () => {
         const p = await c.pull(pr.number);
         return p.mergeable_state === "behind" ? p : null;
-      }, { every: 5_000, until: Date.now() + 180_000, soft: true });
+      }, { expect: ["closed"], every: 5_000, until: Date.now() + 180_000, soft: true });
       if (!behind) return c.notExercised("the Objective's PR never read behind main after the direct merge");
       const end = await c.ended(f.number);
       const p = await c.pull(pr.number);
@@ -821,7 +842,7 @@ export const SCENARIOS = [
       await c.whileRuns(f.number, `Pendulum's review on PR #${pr.number}`, () => c.reviewed(pr.number, f.number), { every: 2_000 });
       const tick = await c.dispatchTick();
       c.evidence.tick = tick;
-      const ready = await c.waitFor(`PR #${pr.number} mergeable with ${CHECK} green`, async () => {
+      const ready = await c.whileRuns(f.number, `PR #${pr.number} mergeable with ${CHECK} green`, async () => {
         const p = await c.pull(pr.number);
         if (p.merged) return p;
         return ["clean", "unstable", "has_hooks"].includes(p.mergeable_state) && (await c.checkGreen(p.head.sha)) ? p : null;
@@ -836,7 +857,7 @@ export const SCENARIOS = [
       if (end === "blocked" && p.merged) {
         c.log(`#${f.number} Blocked on a merged PR: one more tick, which must clear it (#760)`);
         await c.dispatchTick();
-        end = (await c.waitFor(`#${f.number}'s Block cleared`, async () => ((await c.issue(f.number)).state === "CLOSED" ? "closed" : null), { every: 15_000, until: Date.now() + 8 * 60_000, soft: true })) ?? end;
+        end = (await c.waitFor(`#${f.number}'s Block cleared`, async () => (objectiveEnd(await c.issue(f.number)) === "closed" ? "closed" : null), { every: 15_000, until: Date.now() + 8 * 60_000, soft: true })) ?? end;
       }
       p = await c.pull(pr.number);
       const v = await c.issue(f.number);
@@ -1453,7 +1474,10 @@ export const SCENARIOS = [
       c.evidence.skill = a.number;
       // The Objective's PR is looked for during the skill PR's queue wait, not after it (#1146): a work and review stage
       // can end inside that wait, so the PR is known the moment the skill file is on main and the rest goes up at once.
-      const [, pr] = await Promise.all([c.mergeQueued(a), c.prOrEnd(n, { every: 10_000 })]);
+      // Both settle before either fails the run: the skill PR's merge lands before finish restores main (restoreOnMain).
+      const [queued, found] = await Promise.allSettled([c.mergeQueued(a), c.prOrEnd(n, { every: 10_000 })]);
+      for (const r of [found, queued]) if (r.status === "rejected") throw r.reason;
+      const pr = found.value;
       const skillAt = (await c.pull(a.number)).merge_commit_sha;
       // Main moved too late once the review has handed the PR to the queue: no answer pass is left to rebase it.
       const settled = async () => {
@@ -2338,17 +2362,15 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
   /** Waits until the Objective is closed, Blocked or asks a Question, as the drill's own wait does; returns which. */
   c.ended = (n) => c.waitFor(`#${n} to end (closed, Blocked or a Question)`, async () => objectiveEnd(await c.issue(n)), { every: 30_000 });
   /**
-   * Waits for `probe` (c.waitFor, with its options) while Objective `n` runs. Once `n` has ended in a way the scenario
-   * does not wait through (stopsWait, `expect`), the probe is read once more, since the end can land between the two
-   * reads, and, still empty, the scenario fails at once naming the end (`#n ended <end> <missing>`), not at its bound.
+   * Waits for `probe` (c.waitFor, with its options) while Objective `n` runs (whileRunsPoll). Once `n` has ended in a
+   * way the scenario does not wait through (stopsWait, `expect`) and a read of the probe after it came back empty, the
+   * scenario fails at once naming the end (`#n ended <end> <missing>`), not at its bound.
    */
   c.whileRuns = async (n, what, probe, { expect = [], missing = `before ${what}`, ...opts } = {}) => {
-    let end = null;
-    const v = await c.waitFor(`${what} (or #${n}'s end)`, async () => (await probe()) || ((end = stopsWait(await c.issue(n), expect)) ? ENDED : null), opts);
-    if (v !== ENDED) return v;
-    const last = await probe().catch(() => null);
-    if (last) return last;
-    throw new Error(`#${n} ended ${end} ${missing}`);
+    const state = { end: null };
+    const v = await c.waitFor(`${what} (or #${n}'s end)`, () => whileRunsPoll(state, probe, () => c.issue(n), expect), opts);
+    if (v === ENDED) throw new Error(`#${n} ended ${state.end} ${missing}`);
+    return v;
   };
   /** Objective `n`'s PR (c.prOf) once it opens; the scenario fails at once when `n` ends with none (c.whileRuns). */
   c.prOrEnd = (n, opts = {}) => c.whileRuns(n, `the PR of #${n}`, () => c.prOf(n), { missing: "with no PR", ...opts });
