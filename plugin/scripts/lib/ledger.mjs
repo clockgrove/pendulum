@@ -5,7 +5,7 @@
 // exit record; only the PR's merge books that claim. What is left is the plan's items less the booked and dropped ones,
 // less the claim at hand: that one computation decides whether the Objective is finished, the next part, Closes versus
 // Refs, max_parts, and the entries the reviewer defers. Pure: no read, no write.
-import { entryKey, idList, isHostName, marker, ownRecord, pendulumAppId, restartedAt, selfLogin, trustedAuthor } from "./logic.mjs";
+import { entryKey, idList, isHostName, marker, markerRecord, ownRecord, pendulumAppId, recordLine, restartedAt, selfLogin, trustedAuthor } from "./logic.mjs";
 import { PROOF_BY, UNRUN_NEEDS, misnamed, misnamedText } from "./proofs.mjs";
 
 /** The most characters of a path an item's `files` names: past it, no path of a repository's. */
@@ -381,8 +381,7 @@ export async function planExitAsked(check, entries, ask = null) {
  * The ledger's hidden line on the plan comment: `<` and `>` are JSON escapes, so no item text closes the comment, and
  * so are the line separators JSON leaves as they are, so the record stays one line.
  */
-const hidden = (v) => JSON.stringify(v).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
-export const ledgerLine = (ledger) => `<!-- pendulum:plan-ledger ${hidden({ items: ledger.items, revisions: ledger.revisions ?? [], proofs: ledger.proofs ?? [] })} -->`;
+export const ledgerLine = (ledger) => `<!-- pendulum:plan-ledger ${JSON.stringify({ items: ledger.items, revisions: ledger.revisions ?? [], proofs: ledger.proofs ?? [] }).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029")} -->`;
 // GitHub's web editor saves a comment with CRLF line ends: the `\r` is no part of the record.
 const LINE = /^<!-- pendulum:plan-ledger (\{.*\}) -->\r?$/m;
 
@@ -401,34 +400,26 @@ export function ledgerIn(body) {
   }
 }
 
-// The plan comment's hidden line of its plan's files: Pendulum's own record, written from plan.json (planJsonFiles).
-const FILES_OPEN = "<!-- pendulum:plan-files ";
-const FILES_CLOSE = " -->";
 /**
- * The plan comment's hidden line of the files its plan's open items name (planJsonFiles), as JSON escaped as the
- * ledger's line is, so no path closes the comment. Written while a stage runs, before the ledger is: the overlap
- * (overlap.mjs knownFiles) and the fix-pass fence (outbox.mjs fence) read it, never the plan's prose.
+ * The plan comment's record line (logic.mjs recordLine) of the files its plan's open items name (planJsonFiles),
+ * Pendulum's own, written from plan.json while a stage runs, before the ledger is: the overlap (overlap.mjs knownFiles)
+ * and the fix-pass fence (outbox.mjs fence) read it, never the plan's prose.
  */
-export const planFilesLine = (files) => `${FILES_OPEN}${hidden(files)}${FILES_CLOSE}`;
-const filesLines = (body) => String(body ?? "").split("\n").map((l, at) => ({ at, l: l.replace(/\r$/, "") }));
-const filesLineOf = (body) => filesLines(body).find(({ l }) => l.startsWith(FILES_OPEN) && l.endsWith(FILES_CLOSE));
+export const planFilesLine = (files) => recordLine("plan-files", { files });
+/** The index of the first of `body`'s lines that is the files record (planFilesLine), or -1. */
+const filesLineAt = (body) => String(body ?? "").split("\n").findIndex((l) => markerRecord(l, "plan-files"));
 
-/** The files a plan comment's body records (planFilesLine), or null: no line, or one that does not read as a list of paths. */
+/** The files a plan comment's body records (planFilesLine), or null: no record, or one that holds no list of paths. */
 export function planFilesOf(body) {
-  const found = filesLineOf(body);
-  if (!found) return null;
-  try {
-    const v = JSON.parse(found.l.slice(FILES_OPEN.length, -FILES_CLOSE.length));
-    return Array.isArray(v) && v.every(planPath) ? v : null;
-  } catch {
-    return null;
-  }
+  const at = filesLineAt(body);
+  const files = at < 0 ? null : markerRecord(String(body).split("\n")[at], "plan-files")?.files;
+  return Array.isArray(files) && files.every(planPath) ? files : null;
 }
 
-/** Where the files line starts in a plan comment's body (planFilesLine), or -1. */
+/** Where the files record starts in a plan comment's body (planFilesLine), or -1. */
 export const planFilesAt = (body) => {
-  const found = filesLineOf(body);
-  return found ? String(body).split("\n").slice(0, found.at).reduce((n, l) => n + l.length + 1, 0) : -1;
+  const at = filesLineAt(body);
+  return at < 0 ? -1 : String(body).split("\n").slice(0, at).reduce((n, l) => n + l.length + 1, 0);
 };
 
 /** The comments since the Objective's last restart (logic.mjs restartedAt) that carry its plan marker on their first line. */
