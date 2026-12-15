@@ -1,6 +1,6 @@
 {
   "name": "tldts",
-  "version": "7.6.4",
+  "version": "7.6.6",
   "description": "Library to work against complex domain names, subdomains and URIs.",
   "author": {
     "name": "Rémi Berson"
@@ -63,11 +63,11 @@
     "rimraf": "^6.1.2",
     "rollup": "^4.63.4",
     "rollup-plugin-sourcemaps2": "^0.5.8",
-    "tldts-tests": "^7.6.4",
+    "tldts-tests": "^7.6.6",
     "typescript": "^6.0.3"
   },
   "dependencies": {
-    "tldts-core": "^7.6.4"
+    "tldts-core": "^7.6.6"
   },
   "keywords": [
     "tld",
@@ -84,5 +84,5 @@
     "url parsing",
     "typescript"
   ],
-  "gitHead": "39ced1a59e7633b48323fcc93d414e75a76fa7f3"
+  "gitHead": "609ca371fd9c1e147acdf48ab3a61155431915a9"
 }
