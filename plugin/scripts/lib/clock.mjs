@@ -21,6 +21,8 @@ export const onOwnMachine = (env = process.env) => env.PENDULUM_LOCAL === "1" ||
 
 /** The hidden line of an Objective's body that names its filer's zone (`pendulum zone` prints this machine's). */
 export const zoneMarker = (zone) => `<!-- pendulum:tz ${zone} -->`;
+/** Whether a line is a zone line of any zone name (file-plan refuses one in a body it files, writing its own). */
+export const isZoneLine = (line) => /^<!-- pendulum:tz [^\n]*-->\s*$/.test(line);
 const ZONE_LINE = /^<!-- pendulum:tz ([A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+){0,3}) -->\r?(?:\n|$)/;
 
 /**

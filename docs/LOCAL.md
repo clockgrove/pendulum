@@ -81,7 +81,7 @@ pendulum wait [<issue>...] [--since CURSOR] [--on KINDS] [--follow] [--interval 
 pendulum hold list | pendulum hold release <account>   # this machine's usage-limit holds
 pendulum status [<issue>] [--json] [--max-calls N]   # open issues, rebase counts, PR age; <issue>: its local stage, no GitHub call
 pendulum report [--since DATE] [--issue N] [--context] [--json]    # cost and token use (/pendulum:pendulum-report, REPORT.md)
-pendulum file-plan <plan.json> [--release]      # file a plan of many Objectives as linked Drafts (Filing a plan)
+pendulum file-plan <plan.json> [--check] [--release] [--json]   # file a plan of many Objectives as linked Drafts (Filing a plan)
 pendulum file-issue --title T --body FILE --type TYPE --priority P [--labels A,B]   # one issue, refused without both (/pendulum:pendulum-file)
 pendulum doctor [--json] [--probe] [--verbose]    # local readiness, as doctor.mjs --local
 pendulum token set                                # save the local token
@@ -196,11 +196,11 @@ Its 30-second conditional reads cost no rate limit while nothing changes.
 
 ### Filing a plan
 
-`pendulum file-plan <plan.json>` files many Objectives at once with your own token. The JSON holds `plan` (a slug) and `objectives`, each with a `key` (a slug), `title`, `goal`, `acceptance` (a list), `priority` (P0 to P2), `type` (an issue type of the owner's, where it has them), and optional `context`, `files` it owns, `labels`, `blockedBy` (keys) and `parent`. An entry with `objective: false` and a `body` is a tracking issue that parents others; it too takes `priority` and `type`.
+`pendulum file-plan <plan.json>` files many Objectives with your own token; `--help` lists the JSON's fields. Each entry's body is `goal`, `acceptance` and optional `context` and `files`, or `bodyFile`: a Markdown file beside the plan with a non-empty `## Goal` and an `## Acceptance` list, and no zone line or plan marker (file-plan writes both). An entry with `objective: false` is a tracking issue that parents others.
 
-Every Objective is filed as a Draft, its blockers become GitHub issue dependencies and its parent a sub-issue (100 per parent, 8 levels). A plan with an unknown key, a cycle, or an entry lacking acceptance, priority or type is refused before any write. Each issue carries the plan's marker, so a rerun files only what is missing. Past GitHub's rate limit it waits.
+Every Objective is filed as a Draft, its blockers become issue dependencies and its parent a sub-issue (100 per parent, 8 levels). Any problem refuses the plan before any write, exit 1, naming the entry, file, line, section and fix. `--check` reports them and what is filed, writing nothing. A rerun files only what is missing. Past GitHub's rate limit it waits.
 
-`pendulum file-plan <plan.json> --release` removes Draft from every Objective of the plan together, and only once GitHub shows every issue and relation in place.
+`--release` removes Draft from every Objective of the plan together, once every issue and relation is in place. `--json` prints `pendulum-file-plan/1`, with each body's source and sha256 and the `next` command.
 
 ### Third-party reviewers
 
