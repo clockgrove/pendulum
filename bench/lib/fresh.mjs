@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { ensureLabel, repoOf, rest } from "../../plugin/scripts/lib/github.mjs";
+import { COLUMNS, ensureLabel, graphql, repoOf, repositoryNodeId, rest } from "../../plugin/scripts/lib/github.mjs";
 import { applyDefaultToken, applyProtection, LABELS } from "../../plugin/scripts/setup.mjs";
 import { mediumBase } from "./medium.mjs";
 import { renderWorkflowIn } from "./render.mjs";
@@ -32,8 +32,8 @@ export const NAME_MAX = 100;
 export const TEMPLATE_DIR = fileURLToPath(new URL("../fresh-repo/", import.meta.url));
 
 /**
- * The repository settings, as clockgrove/pendulum-scratch-5 has them (read 2026-12-14). The squash commit's title and
- * body are setup's protection step's (the PR's title and body).
+ * The repository settings, as clockgrove/pendulum-scratch-5 has them (read 2026-12-14): the squash commit's title and
+ * body the PR's, as setup's protection step sets them too.
  */
 export const REPO_SETTINGS = Object.freeze({
   has_issues: true,
@@ -48,13 +48,26 @@ export const REPO_SETTINGS = Object.freeze({
   delete_branch_on_merge: false,
   merge_commit_title: "MERGE_MESSAGE",
   merge_commit_message: "PR_TITLE",
+  squash_merge_commit_title: "PR_TITLE",
+  squash_merge_commit_message: "PR_BODY",
 });
 /** Pendulum's App: its id, as the PENDULUM_APP_ID variable and secret carry it. */
 export const APP_ID = 5487746;
 /** The repository variables, as clockgrove/pendulum-scratch-5 has them; PENDULUM_MAX_CONCURRENT is each scenario's (freshPlan). */
 export const VARIABLES = Object.freeze({ PENDULUM_APP_ID: String(APP_ID), PENDULUM_TIME_ZONE: "America/Los_Angeles", PENDULUM_VALIDATION: "npm test" });
+/**
+ * A bench repository's PENDULUM_MAX_CONCURRENT: more than any scenario's Objectives at once (three, with a split's parts),
+ * so none waits for a slot. The repository runs only its own scenario's.
+ */
+export const MAX_CONCURRENT = 5;
 /** The organization secrets (selected visibility) a bench repository is added to: those clockgrove/pendulum-scratch-5 is in. */
 export const ORG_SECRETS = Object.freeze(["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", "COPILOT_GITHUB_TOKEN", "PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY"]);
+/**
+ * The organization's project board every bench repository is linked to, its id in PENDULUM_PROJECT (doctor wants a
+ * board; Pendulum moves each Objective's card on it). Made once (benchBoard) and kept: a deleted repository's link and
+ * cards go with it.
+ */
+export const BOARD_TITLE = "Pendulum: bench";
 /** The wait GitHub documents for a secondary rate limit that names none (Retry-After absent): at least a minute. */
 export const SECONDARY_WAIT_MS = 60_000;
 /** How long one repository's making may take, rate-limit waits included, before its scenario fails as not started. */
@@ -88,8 +101,8 @@ export const benchName = (run, scenario, role = "") => {
 /**
  * What scenario `s` starts from (its `fresh`, over the defaults): `queue`, whether the ruleset has the merge queue;
  * `settings`, the repository settings; `env`, the Pendulum workflow's env lines it sets; `files(read)`, the starting files it
- * replaces (`read(path)` gives the template's text), as `{path: text}`; `variables`, PENDULUM_MAX_CONCURRENT among them, as
- * many as the scenario has Objectives, so none of them waits for a slot; `second`, whether it has a second repository (the
+ * replaces (`read(path)` gives the template's text), as `{path: text}`; `variables`, PENDULUM_MAX_CONCURRENT among them
+ * (MAX_CONCURRENT, or more when the scenario files more Objectives), so none of its Objectives waits for a slot; `second`, whether it has a second repository (the
  * name it plays, such as "blocker"), else null.
  */
 export function freshPlan(s) {
@@ -99,7 +112,7 @@ export function freshPlan(s) {
     settings: { ...REPO_SETTINGS, ...(f.settings ?? {}) },
     env: { ...(f.env ?? {}) },
     files: typeof f.files === "function" ? f.files : () => ({}),
-    variables: { ...VARIABLES, PENDULUM_MAX_CONCURRENT: String(Math.max(1, (s?.bases ?? []).length)) },
+    variables: { ...VARIABLES, PENDULUM_MAX_CONCURRENT: String(Math.max(MAX_CONCURRENT, (s?.bases ?? []).length)) },
     second: f.second ?? null,
   };
 }
@@ -163,14 +176,32 @@ export async function deleteBenchRepo(full, { log = () => {} } = {}) {
 }
 
 /**
+ * The organization's bench board (BOARD_TITLE), `{id, title}`: found by its exact title, else made with Pendulum's five
+ * Status columns (COLUMNS), as setup's project step makes a repository's.
+ */
+export async function benchBoard() {
+  const q = `query($o: String!, $t: String!) { organization(login: $o) { id projectsV2(first: 20, query: $t) { nodes { id title closed } } } }`;
+  const org = (await graphql(q, { o: BENCH_ORG, t: BOARD_TITLE })).organization;
+  const found = (org.projectsV2.nodes || []).find((p) => p.title === BOARD_TITLE && !p.closed);
+  if (found) return { id: found.id, title: found.title };
+  const made = (await graphql(`mutation($o: ID!, $t: String!) { createProjectV2(input: {ownerId: $o, title: $t}) { projectV2 { id title } } }`, { o: org.id, t: BOARD_TITLE })).createProjectV2.projectV2;
+  const field = (await graphql(`query($p: ID!) { node(id: $p) { ... on ProjectV2 { field(name: "Status") { ... on ProjectV2SingleSelectField { id } } } } }`, { p: made.id })).node.field?.id;
+  const colors = { Queued: "GRAY", Running: "BLUE", "In review": "YELLOW", Blocked: "RED", Done: "GREEN" };
+  const options = COLUMNS.map((name) => `{name: "${name}", color: ${colors[name]}, description: ""}`).join(", ");
+  if (field) await graphql(`mutation($f: ID!) { updateProjectV2Field(input: {fieldId: $f, singleSelectOptions: [${options}]}) { projectV2Field { ... on ProjectV2SingleSelectField { id } } } }`, { f: field });
+  else await graphql(`mutation($p: ID!) { createProjectV2Field(input: {projectId: $p, dataType: SINGLE_SELECT, name: "Status", singleSelectOptions: [${options}]}) { projectV2Field { ... on ProjectV2SingleSelectField { id } } } }`, { p: made.id });
+  return { id: made.id, title: made.title };
+}
+
+/**
  * Makes bench repository `full` for a scenario's plan (freshPlan): created public with BENCH_TOPIC at once; for a second
  * repository (`bare`) nothing else. Otherwise: its settings; its first commit, the template with the plan's files and env
- * lines and the Pendulum workflow rendered over it by `plugin` (the commit `sha`'s own plugin/, pinned there and labelled
+ * lines, PENDULUM_PROJECT the bench board's id (`board`, benchBoard), and the Pendulum workflow rendered over it by `plugin` (the commit `sha`'s own plugin/, pinned there and labelled
  * `label`, as bench/lib/render.mjs renders), pushed to main; then setup's labels, ruleset (the merge queue unless the plan
- * drops it; the required check CHECK, CI's `test` job) and read-only default token; its variables; its organization secrets. Every call is sent again
+ * drops it; the required check CHECK, CI's `test` job) and read-only default token; its link to the board; its variables; its organization secrets. Every call is sent again
  * after a rate limit (patient). `onCreated(full)` is told the moment it exists. Returns GitHub's repository.
  */
-export async function createBenchRepo(full, { plan, sha, label, plugin, bare = false, log = () => {}, onCreated = () => {} }) {
+export async function createBenchRepo(full, { plan, sha, label, plugin, board = null, bare = false, log = () => {}, onCreated = () => {} }) {
   const deadlineAt = Date.now() + MAKE_MINUTES * 60_000;
   const call = (what, fn) => patient(`${full}: ${what}`, fn, { deadlineAt, log });
   const repo = repoOf(full);
@@ -180,10 +211,15 @@ export async function createBenchRepo(full, { plan, sha, label, plugin, bare = f
   await call("topic", () => rest(`repos/${full}/topics`, { method: "PUT", body: { names: [BENCH_TOPIC] } }));
   if (bare) return made;
   await call("settings", () => rest(`repos/${full}`, { method: "PATCH", body: plan.settings }));
-  await call("first commit", () => firstCommit(full, { plan, sha, label, plugin }));
+  const withBoard = board ? { ...plan, env: { ...plan.env, PENDULUM_PROJECT: board.id } } : plan;
+  await call("first commit", () => firstCommit(full, { plan: withBoard, sha, label, plugin }));
   for (const [name, color, description] of LABELS) await call(`label ${name}`, () => ensureLabel(repo, name, color, description, {}));
   await call("ruleset", () => applyProtection(repo, { ciChecks: [CHECK], queue: plan.queue }, {}));
   await call("default token", () => applyDefaultToken(repo, {}));
+  if (board) {
+    const node = await call("node id", () => repositoryNodeId(repo, {}));
+    await call("board link", () => graphql(`mutation($p: ID!, $r: ID!) { linkProjectV2ToRepository(input: {projectId: $p, repositoryId: $r}) { repository { id } } }`, { p: board.id, r: node.id }));
+  }
   for (const [name, value] of Object.entries(plan.variables)) await call(`variable ${name}`, () => rest(`repos/${full}/actions/variables`, { method: "POST", body: { name, value } }));
   for (const name of ORG_SECRETS) await call(`secret ${name}`, () => rest(`orgs/${BENCH_ORG}/actions/secrets/${name}/repositories/${made.id}`, { method: "PUT" }));
   return made;
@@ -220,4 +256,33 @@ async function firstCommit(full, { plan, sha, label, plugin }) {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/**
+ * A first dispatcher tick on bench repository `full`, dispatched once GitHub lists its Pendulum workflow and waited for
+ * to end: its dispatch job mints Pendulum's App token from the repository's secrets, so a green run says the App and the
+ * secrets reach it. Returns the run ({id, html_url}); throws naming the failed steps when it ends any other way.
+ */
+export async function firstTick(full, { log = () => {}, deadlineAt = Date.now() + MAKE_MINUTES * 60_000 } = {}) {
+  const call = (what, fn) => patient(`${full}: ${what}`, fn, { deadlineAt, log });
+  const until = async (what, probe) => {
+    for (;;) {
+      const v = await call(what, probe);
+      if (v) return v;
+      if (Date.now() > deadlineAt) throw new Error(`${full}: ${what}: not within ${MAKE_MINUTES} minutes`);
+      await sleep(5_000);
+    }
+  };
+  await until("the Pendulum workflow listed", () => rest(`repos/${full}/actions/workflows/pendulum.yml`).catch((e) => (e.status === 404 ? null : Promise.reject(e))));
+  const answer = await call("dispatch", () => rest(`repos/${full}/actions/workflows/pendulum.yml/dispatches`, { method: "POST", body: { ref: "main", return_run_details: true } }));
+  const id = answer?.workflow_run_id;
+  if (!id) throw new Error(`${full}: the dispatcher tick's run id was not returned`);
+  const r = await until("the first dispatcher tick", async () => {
+    const got = await rest(`repos/${full}/actions/runs/${id}`);
+    return got.status === "completed" ? got : null;
+  });
+  if (r.conclusion === "success") return { id, html_url: r.html_url };
+  const jobs = (await rest(`repos/${full}/actions/runs/${id}/jobs?per_page=100`).catch(() => null))?.jobs ?? [];
+  const failed = jobs.flatMap((j) => (j.steps ?? []).filter((st) => st.conclusion === "failure").map((st) => `${j.name}: ${st.name}`));
+  throw new Error(`${full}: the first dispatcher tick ended ${r.conclusion} (${failed.join("; ") || "no failed step named"}; ${r.html_url})`);
 }

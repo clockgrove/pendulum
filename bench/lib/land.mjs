@@ -1,5 +1,5 @@
-// Landing files on a scratch repository's default branch the way a person would, through a PR and its required checks:
-// bench/repin.mjs's pins and bench/drill.mjs's medium base. With the operator's `gh` login (writing a workflow file
+// Landing files on a practice repository's default branch the way a person would, through a PR and its required checks:
+// bench/drill.mjs's medium base. With the operator's `gh` login (writing a workflow file
 // needs its workflow scope).
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";

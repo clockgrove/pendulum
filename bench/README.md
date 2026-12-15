@@ -90,7 +90,7 @@ Consecutive walk-away merges per harness from a Pendulum tag (its Release's time
 
 Several `--repo` values also give the pooled streak: one streak over every repository's finished Objectives, on any harness. `--out` writes `streak.pooled` (`current`, `best`, `walkAway`, `finished`, `sequence`, `inFlight`, `before`) and `streak.repositories`. Per-issue options and `--md`, `--snapshot` and `--replay` take one repository.
 
-**The 1.0 bar.** 1.0.0 is tagged when the pooled streak over the real adopters `.github/workflows/scorecard.yml` lists, never the scratch set, reaches five consecutive walk-away merges with zero operator input (`BAR` in `bench/lib/scorecard.mjs`). It counts from v0.10.0 across later 0.10.x releases: a new tag does not restart it, a miss on any adopter does.
+**The 1.0 bar.** 1.0.0 is tagged when the pooled streak over the real adopters `.github/workflows/scorecard.yml` lists, never a practice or bench repository, reaches five consecutive walk-away merges with zero operator input (`BAR` in `bench/lib/scorecard.mjs`). It counts from v0.10.0 across later 0.10.x releases: a new tag does not restart it, a miss on any adopter does.
 
 ## Prompt cache after a CI wait
 
@@ -132,48 +132,43 @@ The drill files Objectives on a scratch repository (never Pendulum's own or a pr
 
 The medium set measures changes to the worker's skills; the reviewer's are measured with `bench/review-replay.mjs` against the private replay set.
 
-**The medium base.** The medium set builds on the notes CLI in `bench/medium-base/`: its sources, unit and database tests, `AGENTS.md` (the worker's testing guide) and CI's `test` job with a pgvector Postgres service. Before filing, the drill reads the default branch. Each base file missing or different there is laid by one PR, landed as `repin.mjs` lands a pin; the Objectives are filed once it merged. If it cannot be laid, or the repository is outside the scratch set, the drill files nothing and exits 1, naming the files. The base keeps the scratch set's own modules: `npm test` runs `test/*.test.mjs`.
+**The medium base.** The medium set builds on the notes CLI in `bench/medium-base/`: its sources, unit and database tests, `AGENTS.md` (the worker's testing guide) and CI's `test` job with a pgvector Postgres service. Before filing, the drill reads the default branch. Each base file missing or different there is laid by one PR through the required checks and any queue (`bench/lib/land.mjs`); the Objectives are filed once it merged. If it cannot be laid, or the repository is not one of the practice repositories (`clockgrove/pendulum-scratch` and `-2` to `-5`), the drill files nothing and exits 1, naming the files. The base keeps those repositories' own modules: `npm test` runs `test/*.test.mjs`.
 
 ### Scenarios
 
 ```sh
 node bench/drill.mjs --list                                                    # scenarios, bounds, what each proves; no GitHub call
-node bench/drill.mjs --repo OWNER/SCRATCH --scenario NAME --dry-run            # read-only preflight and Objective texts
-node bench/drill.mjs --repo OWNER/SCRATCH --scenario NAME [--out report.json]  # the real run
 node bench/drill.mjs --select-for BASE..HEAD                                   # the release check's selection; no GitHub call
-node bench/drill.mjs --run-selected BASE..HEAD [--dry-run]                     # run it across the scratch set
-node bench/repin.mjs REF                                                       # pin the scratch set to REF first
+node bench/drill.mjs --run-selected BASE..HEAD [--dry-run]                     # the release check: that selection at HEAD
+node bench/drill.mjs --run NAME[,NAME...] [--at REF] [--dry-run]               # named scenarios at REF (default HEAD)
 ```
 
 What GitHub itself does is proven by these real runs, never by a stand-in for GitHub (AGENTS.md). Each scenario files Objectives, drives GitHub around them as a person or sibling PR would, and asserts on structure only: issue and PR state, labels, Pendulum's markers, job names and conclusions, and the finish card.
 
-- **Guard.** It runs only on the scratch set (`clockgrove/pendulum-scratch` and its copies `-2` to `-5`, `SCRATCH_SET`) or the exact `--allow-repo OWNER/NAME`, and only when that repository has no open issue or PR.
-- **Bound.** It counts from Pendulum's first pick, which has 180 minutes.
-- **Cleanup.** On every exit it finishes writes in flight, restores every setting it changed and closes what it opened. A changed ruleset is saved to a temp file first; a failed restore prints the `gh` command that puts it back.
-- **Verdict.** The last line is `PASS`, `FAIL` or `NOT EXERCISED`, with the issue, PR, merge time and dollars.
-- **Exit codes:** 0 pass, 1 fail (also when scratch lacks what it needs; it then writes nothing), 2 not started, 4 not exercised (the path did not happen: run it again), 64 usage.
-- **Spend** counts toward scratch's `daily_usd`.
-
-Each scenario's Objectives write files named after their own functions, so scenarios side by side never change the same lines; `conflict-pass`, whose Objectives edit one shared JSON list, runs alone (below).
+- **Its own repository.** Each scenario runs on a public repository made for it as the check starts (`bench/lib/fresh.mjs`), so every selected scenario starts at once and none waits for another or for a slot.
+  - **Name:** `clockgrove/pendulum-bench-<run>-<scenario>`, the run `MMDD-HHMM-xxx` (UTC, three random hex digits); a second repository adds its role (`-blocker`).
+  - **Topic:** `pendulum-bench`, set right after the create.
+  - **First commit:** `bench/fresh-repo/` (digit functions in `src/math.mjs`, their tests, CI's `test` job, `AGENTS.md`), with the scenario's own files and `pendulum.yml` env lines over it (its `fresh`), and the jobs rendered by the version under test's own setup (`setup.mjs --apply workflow`, `bench/lib/render.mjs`), every Pendulum step pinned to that commit. No pin PR.
+  - **Settings** as `clockgrove/pendulum-scratch-5` had them; setup's labels, `pendulum` ruleset (merge queue unless the scenario drops it; `test` required) and read-only default token; the variables `PENDULUM_APP_ID`, `PENDULUM_TIME_ZONE`, `PENDULUM_VALIDATION` and `PENDULUM_MAX_CONCURRENT` (5, so no Objective of the scenario waits); the organization secrets for the harnesses and Pendulum's App.
+  - **Ready** when Pendulum's doctor passes on a shallow clone and a first dispatcher tick is green: it mints Pendulum's App token there, which needs the App on every repository of the organization (the start checks that too).
+  - Every GitHub call is sent again after a rate limit, after the wait GitHub's headers give (a minute when they give none).
+- **Lifecycle.** A pass deletes the scenario's repositories at once. Any other verdict keeps them, named in its line, after its sweep: its Pendulum workflow off, its runs cancelled, its open issues and PRs closed. The next check's start deletes every repository left: in `clockgrove`, named `pendulum-bench-*` and carrying the topic (`isBenchRepo`); nothing else is ever deleted. A stopped check (Ctrl-C) waits for a create in flight to get its topic, passes the signal to each scenario and prints the verdicts so far.
+- **Guard.** `--scenario NAME --repo R [--second-repo R2]`, what each check starts per scenario, refuses a repository not named as a bench one before any GitHub call, and one GitHub does not record as one before any write.
+- **Bound.** It counts from Pendulum's first pick, which has 30 minutes.
+- **Verdict.** One `PASS` or `FAIL` line per scenario with what ran, how long it ran and whether its repositories were deleted or kept; not exercised, not started and cannot run are `FAIL`. Then the passes and the time from the first scenario's start to the last result. Exit 0 when all pass, 1 otherwise, 2 not started (nothing made), 64 usage.
+- **Spend** counts toward each repository's `daily_usd`.
 
 ### Release check
 
 Each scenario lists the source paths it covers (`covers` in `bench/lib/scenarios.mjs`; one ending in `/` covers what is under it); those proving how an Objective's state moves also cover the state modules (`STATE`).
 
 - **`--select-for BASE..HEAD`** prints the scenarios whose covered paths the range changed, with the matching files, plus `happy-path`.
-- **`--run-selected`** starts them all at once, each its own `--scenario` process (`releasePlan`):
-  - Those that change nothing shared share `clockgrove/pendulum-scratch` with `--shared`: only what each opened counts.
-  - Each changing rulesets, settings, variables or main runs alone on its copy, without `--shared`. Fixed homes: `behind-no-queue` on `-2`, `merge-race` on `-3`, `conflict-pass` on `-4`, `base-red` on `-5`. Any further one takes a copy whose home scenario is not selected, else waits for the first to free.
-- **Before anything starts,** every repository the run uses must have no open issue or PR, and its `pendulum.yml` must pin the range's HEAD commit at every `uses:` and be what HEAD's own setup renders over it (`bench/lib/render.mjs`): HEAD's jobs, not an older template's.
-- **Pendulum's doctor** runs on each (a shallow clone) and must report `ready`, naming each FAIL; WARNs refuse nothing. It runs on this machine without this shell's `PENDULUM_*`, and needs gh and the harness CLI on PATH.
-- Otherwise `NOT STARTED`, naming each repository and its fix; `--dry-run` prints the plan and these read-only checks.
-- One `PASS` or `FAIL` line per scenario and repository; anything but a pass fails.
-- **`node bench/repin.mjs REF`** pins and renders the scratch set at REF (pushed), all at once. It renders each `pendulum.yml` with REF's own setup (REF's `plugin/`, `setup.mjs --apply workflow` on a shallow clone), which takes REF's jobs and keeps every setting the file states: the review policy, the spend caps, `PENDULUM_INSTALL`, the board. It skips a repository already at that render and refuses a busy one. Otherwise its PR lands the render, every `clockgrove/pendulum@` at REF's SHA (its tag or short SHA beside it), merged once the required checks pass, through any queue. `--repo`, repeatable, limits it to those.
-- **A scenario needing a setting the scratch set does not state sets it for its run:** `store-cache` commits `PENDULUM_INSTALL: auto` (the set's own is `none`), restored on exit. It cannot run, writing nothing, when main's workflow lacks the template's `pendulum-store` cache steps.
-- **`safety-only` is never selected;** run it with `--scenario`. No Objective can force a reviewer finding, so a run may not exercise it, and it changes settings and main, so run it alone on a spare, without `--shared`. Its decision is unit-tested in `plugin/test/finding-check.test.mjs` and `merge-conflict.test.mjs`.
-- **`answer-rounds` is never selected either,** for the same reason; its decision is unit-tested in `plugin/test/review-new-commits.test.mjs`. It changes nothing on scratch.
-- **`cross-repo-blocker` runs alone on a copy,** though it changes no setting: its blocker goes on `clockgrove/pendulum-scratch` (`-2` when it runs on scratch), where side-by-side scenarios count only their own issues. Its cleanup closes the blocker too; outside the scratch set it fails, writing nothing.
-- **`cross-os-sandbox` is never selected;** run it with `--scenario`. It needs the workflow rendered with `--sandbox vercel`, `PENDULUM_CROSS_OS_WORKFLOW` and `PENDULUM_CROSS_OS_CHECKS` set, that workflow on main and the `VERCEL_*` secrets; it fails naming what is missing.
+- **`--run-selected BASE..HEAD`** runs them at HEAD, which must be pushed to `clockgrove/pendulum`. Doctor runs on this machine without this shell's `PENDULUM_*`, and needs gh (scopes `admin:org`, `delete_repo`, `repo`, `workflow`) and the harness CLI on PATH.
+- **A scenario's starting state** is in its `fresh`: `store-cache` starts with a pinned dev dependency and `PENDULUM_INSTALL: auto`; `behind-no-queue`, `merge-race` and `merge-turns` with no merge queue; `red-hold` with `PENDULUM_RED_LABELS`; `safety-only` with `PENDULUM_REVIEW_POLICY: safety-only`; `cross-repo-blocker` with a second, bare repository for its blocker.
+- **`checks-wait` and `merge-turns` hold a required check of their own,** `bench-hold`, named in their `PENDULUM_CI_CHECKS` and set by the scenario through the commit-status API on each head of its PRs (the ruleset does not require it). It stays pending until the race holds, so each run exercises it: in `checks-wait` until a review stage has ended waiting on its checks; in `merge-turns` until Pendulum has reviewed both PRs. Then it goes green and the scenario ticks the dispatcher.
+- **`safety-only` is never selected;** run it with `--run`. No Objective can force a reviewer finding, so a run may not exercise it. Its decision is unit-tested in `plugin/test/finding-check.test.mjs` and `merge-conflict.test.mjs`.
+- **`answer-rounds` is never selected either,** for the same reason; its decision is unit-tested in `plugin/test/review-new-commits.test.mjs`.
+- **`cross-os-sandbox` is never selected;** it needs the workflow rendered with `--sandbox vercel`, `PENDULUM_CROSS_OS_WORKFLOW` and `PENDULUM_CROSS_OS_CHECKS` set, that workflow on main and the `VERCEL_*` secrets, which a bench repository does not have; it fails naming what is missing.
 
 ## Sandbox check
 
