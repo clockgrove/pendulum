@@ -13,7 +13,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CHECKS_APPEAR_MS, checkRuns, getPr, githubNow, graphql, hasMergeQueue, mergeGroupRuns, mergeVerified, removeLabel, requiredChecks, rest, statusChecks, tokenScopes, transientError, updatePrBranch } from "./github.mjs";
+import { CHECKS_APPEAR_MS, checkRuns, getPr, githubNow, graphql, mergeGroupRuns, mergeVerified, removeLabel, requiredChecks, rest, statusChecks, tokenScopes, transientError, updatePrBranch } from "./github.mjs";
 import { HANDOVER_LABEL, patchFiles } from "./handover.mjs";
 import { CONFLICT_CODE, QUEUE_TRIES, WORKFLOWS_DIR, evaluateChecks, latestByName } from "./logic.mjs";
 import { exec } from "./proc.mjs";
@@ -27,6 +27,18 @@ export const LAND_EXIT = { merged: 0, stopped: 1, conflict: 2, timeout: 3, perso
 export const LAND_REFUSALS = 3;
 /** GitHub's transient failures in a row (its 5xx, a network drop), each tried again at the next read, before the landing stops. */
 export const LAND_READ_FAILS = 5;
+/**
+ * How long a required check may have no run on the head while other runs on it are still going (a required job behind
+ * `needs:` reports only once its upstream jobs end): past it, a run that never reports, or one stuck queued, holds the
+ * landing no longer. With nothing running, CHECKS_APPEAR_MS.
+ */
+export const LAND_MISSING_MS = 60 * 60_000;
+/**
+ * GitHub's mergeable_state values under which a PR merges by its own rules, so the merge endpoint is no bypass of them:
+ * clean, unstable (a non-required check is red) and has_hooks. `blocked` (a rule still holds it) and `behind` (strict
+ * checks want it up to date) are never merged through: a repository's admin or bypass actor would merge past them.
+ */
+const MERGES_CLEAN = new Set(["clean", "unstable", "has_hooks"]);
 /** How long GitHub may take to merge the default branch into the PR's branch after it accepted the update. */
 export const LAND_UPDATE_MS = 5 * 60_000;
 
@@ -52,20 +64,25 @@ export function prFacts(p) {
 
 /**
  * The required checks (`names`) on a head, from its check runs and commit statuses as GitHub lists them:
- * evaluateChecks's `{done, green, missing, pending}`, `failed` as `{name, conclusion, url}`, and `running`, whether any
- * check run or status on the head is still going.
+ * evaluateChecks's `{done, green, missing, pending}`, `failed` as `{name, conclusion, url}`, and `running`, the names
+ * of the check runs and statuses on the head still going, required or not, sorted.
  */
 export function checkFacts(names, runs, statuses) {
   const all = [...(runs || []).map((r) => ({ ...r, url: r.html_url ?? r.details_url ?? null })), ...statusChecks({ statuses }).map((c, i) => ({ ...c, url: statuses[i]?.target_url ?? null }))];
   const state = evaluateChecks(names || [], all);
   const latest = latestByName(all);
-  return { ...state, failed: state.failed.map((f) => ({ name: f.name, conclusion: f.conclusion, url: latest.get(f.name)?.url ?? null })), running: all.some((r) => r.status !== "completed") };
+  const running = [...new Set(all.filter((r) => r.status !== "completed").map((r) => r.name))].sort();
+  return { ...state, failed: state.failed.map((f) => ({ name: f.name, conclusion: f.conclusion, url: latest.get(f.name)?.url ?? null })), running };
 }
 
-/** GATE_QUERY's answer as the landing reads it: the queue, the PR's place in it, its removals and its review. */
+/**
+ * GATE_QUERY's answer as the landing reads it: `queue`, whether the base branch has a merge queue (GitHub's
+ * mergeQueue(branch:), set by a ruleset or by branch protection alike), the PR's place in it, its removals and review.
+ */
 export function gateFacts(d) {
   const p = d?.repository?.pullRequest;
   return {
+    queue: !!d?.repository?.mergeQueue,
     in: !!p?.isInMergeQueue,
     entry: p?.mergeQueueEntry ? { state: p.mergeQueueEntry.state ?? null, position: p.mergeQueueEntry.position ?? null } : null,
     entries: Number(d?.repository?.mergeQueue?.entries?.totalCount) || 0,
@@ -98,25 +115,32 @@ export function landCommands({ issue, number, repoFull, again, show }) {
     ready: { why: "mark it ready for review", command: `gh pr ready ${number} ${r}` },
     scope: { why: "give your gh login the workflow scope GitHub asks for to merge a workflow change", command: "gh auth refresh -h github.com -s workflow" },
     label: { why: "take the hand-over label off the issue", command: `gh issue edit ${issue} ${r} --remove-label ${HANDOVER_LABEL}` },
+    diff: { why: "read what merged", command: `gh pr diff ${number} ${r}` },
   };
 }
 
 /**
  * The landing's next move from what it read (`facts`: `pr` prFacts, `checks` checkFacts of its head, `gate` gateFacts
- * or null when not read) and what it remembers (`mem`, landMemory). `queue`: the default branch has a merge queue;
- * `nowMs`: now, on GitHub's clock. Returns `{mem}` with one of: `merged` (the merge commit); `stop` (`{exit, outcome,
+ * or null when not read) and what it remembers (`mem`, landMemory). `nowMs`: now, on GitHub's clock; `ctx.defaultBranch`,
+ * the only base it lands on. Returns `{mem}` with one of: `merged` (the merge commit); `stop` (`{exit, outcome,
  * reason, failed, next}`, LAND_EXIT; `queueRuns` when the queue's own failed runs belong in `failed`); `verify`, the
  * head to check against the diff shown; `read: "gate"`, the queue and review facts it needs first; `write` ("enqueue",
  * "merge", "update"); or `wait`; and `event`, the line to say (`{event, key, ...}`, said once per key).
  */
-export function landDecision(facts, mem, { nowMs, queue, ctx }) {
+export function landDecision(facts, mem, { nowMs, ctx }) {
   const { pr, checks = null, gate = null } = facts;
   const m = { ...mem };
   const c = landCommands(ctx);
   const n = `#${ctx.number}`;
   const stop = (exit, outcome, reason, more = {}) => ({ mem: m, stop: { exit, outcome, reason, failed: [], next: [], ...more } });
   const wait = (event = null) => ({ mem: m, wait: true, event });
-  if (pr.state === "merged") return { mem: m, merged: pr.mergeCommit };
+  // A PR retargeted at another branch is no landing of the hand-over, merged or not.
+  if (pr.base !== ctx.defaultBranch) return stop(LAND_EXIT.stopped, "base", `${n} is based on ${pr.base}, not ${ctx.defaultBranch}`, { next: [c.view, c.show] });
+  if (pr.state === "merged") {
+    // What merged is the hand-over only when its head is the one checked against the diff shown, or checks so now.
+    if (pr.head !== m.verified) return { mem: m, verify: pr.head };
+    return { mem: m, merged: pr.mergeCommit };
+  }
   if (pr.state === "closed") return stop(LAND_EXIT.stopped, "closed", `${n} was closed without merging`, { next: [c.show] });
   let event = null;
   if (gate) {
@@ -149,19 +173,24 @@ export function landDecision(facts, mem, { nowMs, queue, ctx }) {
     m.updatedAt = nowMs;
     return { mem: m, write: "update", event: { event: "updating", key: `update:${pr.head}`, base: pr.base } };
   };
-  if (pr.mergeable === false || (!queue && pr.mergeableState === "behind" && m.refusals > 0)) {
+  // GitHub's update of the branch, asked once per head; no new head in LAND_UPDATE_MS is a conflict.
+  const update = (why) => {
     if (m.updated !== pr.head) return updateTo();
     if (nowMs - m.updatedAt < LAND_UPDATE_MS) return wait(event);
-    return stop(LAND_EXIT.conflict, "conflict", `${n} ${pr.mergeable === false ? "conflicts with" : "is behind"} ${pr.base}, and GitHub did not update its branch in ${Math.round(LAND_UPDATE_MS / 60_000)} min`, { next: [c.close, c.show] });
-  }
+    return stop(LAND_EXIT.conflict, "conflict", `${n} ${why} ${pr.base}, and GitHub did not update its branch in ${Math.round(LAND_UPDATE_MS / 60_000)} min`, { next: [c.close, c.show] });
+  };
+  if (pr.mergeable === false) return update("conflicts with");
   if (checks.failed.length) {
     return stop(LAND_EXIT.stopped, "red", `required check${checks.failed.length > 1 ? "s" : ""} failed on ${short(pr.head)}: ${checks.failed.map((f) => `${f.name} (${f.conclusion})`).join(", ")}`, { failed: checks.failed, next: [c.checks, { ...c.again, why: "once they are rerun green, follow it to merge again" }] });
   }
   if (!checks.done) {
-    if (!checks.running && !checks.pending.length && nowMs - m.headAt >= CHECKS_APPEAR_MS) {
-      return stop(LAND_EXIT.stopped, "red", `required check${checks.missing.length > 1 ? "s" : ""} ${checks.missing.join(", ")} never reported on ${short(pr.head)} in ${Math.round((nowMs - m.headAt) / 60_000)} min, with nothing else running on it`, { failed: checks.missing.map((name) => ({ name, conclusion: "missing", url: null })), next: [c.checks, c.again] });
+    // A required check with no run: after CHECKS_APPEAR_MS with nothing running on the head, else LAND_MISSING_MS
+    // whatever else runs (a non-required run stuck queued never holds it longer).
+    const bound = checks.running.length ? LAND_MISSING_MS : CHECKS_APPEAR_MS;
+    if (checks.missing.length && !checks.pending.length && nowMs - m.headAt >= bound) {
+      return stop(LAND_EXIT.stopped, "red", `required check${checks.missing.length > 1 ? "s" : ""} ${checks.missing.join(", ")} never reported on ${short(pr.head)} in ${Math.round((nowMs - m.headAt) / 60_000)} min${checks.running.length ? ` (still running: ${checks.running.join(", ")})` : ", with nothing else running on it"}`, { failed: checks.missing.map((name) => ({ name, conclusion: "missing", url: null })), next: [c.checks, c.again] });
     }
-    return wait(event ?? { event: "checks", key: `checks:${pr.head}:${checks.pending.join(",")}:${checks.missing.join(",")}`, pending: checks.pending, missing: checks.missing });
+    return wait(event ?? { event: "checks", key: `checks:${pr.head}:${checks.pending.join(",")}:${checks.missing.join(",")}:${checks.running.join(",")}`, pending: checks.pending, missing: checks.missing, running: checks.running });
   }
   if (!gate) return { mem: m, read: "gate", event };
   if (gate.review === "REVIEW_REQUIRED" || gate.review === "CHANGES_REQUESTED") {
@@ -178,16 +207,20 @@ export function landDecision(facts, mem, { nowMs, queue, ctx }) {
     if (gate.baseOid === m.dropBase && gate.entries > 0) return wait(event ?? { event: "waiting", key: `wait:${m.dropBase}`, why: `clean against ${pr.base}; queued again once ${pr.base} moves past ${short(m.dropBase)} or the queue empties` });
     return { mem: m, write: "enqueue", event: { event: "requeued", key: `requeue:${gate.baseOid}:${m.drops}`, base: pr.base } };
   }
-  return { mem: m, write: queue ? "enqueue" : "merge", event: { event: queue ? "queued" : "merging", key: `${queue ? "queue" : "merge"}:${pr.head}:${m.refusals}` } };
+  if (gate.queue) return { mem: m, write: "enqueue", event: { event: "queued", key: `queue:${pr.head}` } };
+  // No merge queue: the merge endpoint, only where GitHub's own rules let the PR merge (MERGES_CLEAN), never past them.
+  if (pr.mergeableState === "behind") return update("is behind");
+  if (pr.mergeableState === "blocked") return stop(LAND_EXIT.person, "blocked", `${n} is green and no review holds it, but GitHub reads it blocked: a rule of ${pr.base} (a code owner's review, signed commits, a deployment) still holds it`, { next: [c.view, { ...c.again, why: "once that rule is met, follow it to merge again" }] });
+  if (!MERGES_CLEAN.has(pr.mergeableState)) return wait(event);
+  return { mem: m, write: "merge", event: { event: "merging", key: `merge:${pr.head}` } };
 }
 
 /** Whether GitHub refused a request as asked (a 4xx, a GraphQL error), not failed to answer it. */
 const refused = (e) => !transientError(e) && !e?.retry && Number.isInteger(e?.status) && (e.status === 0 ? !!e.body?.errors : e.status >= 400 && e.status < 500);
 
 /**
- * The landing as steps (steps.mjs): `{read}` ("setup": `{names, queue}`, the required checks and whether the default
- * branch has a merge queue; "pr", prFacts; "checks" of `sha` and `names`, checkFacts; "gate" of `base`, gateFacts;
- * "verify" of `head` on branch `ref`, headCarries; "scopes", the token's OAuth scopes or null; "queue-runs" since
+ * The landing as steps (steps.mjs): `{read}` ("setup": `{names}`, the required checks; "pr", prFacts; "checks" of `sha` and `names`, checkFacts; "gate" of `base`, gateFacts;
+ * "verify" of `head` at ref `ref` (the PR's refs/pull/<n>/head), headCarries; "scopes", the token's OAuth scopes or null; "queue-runs" since
  * `since` on `base`, mergeGroupRuns), `{write}` ("enqueue" or "merge" of `sha`, with `title` and `message`; "update";
  * "unlabel"), `{sleep: ms}` and `{say}`, a line (`{event, issue, pr, head, at, ...}`; the last adds `{outcome, reason,
  * failed, next, exit}`). `ctx`: `{issue, number, repoFull, again, show}`; `workflows`: the diff shown changes a workflow
@@ -239,9 +272,9 @@ export function* landSteps({ ctx, workflows = false, nowMs = githubNow, pollMs =
   try {
     setup = yield { read: "setup" };
   } catch (e) {
-    return yield* end({ ...unread(e), reason: `GitHub's required checks or merge queue could not be read (${String(e?.message || e).slice(0, 200)})` });
+    return yield* end({ ...unread(e), reason: `GitHub's required checks could not be read (${String(e?.message || e).slice(0, 200)})` });
   }
-  const { names, queue } = setup;
+  const { names } = setup;
   for (;;) {
     let d = null;
     let facts = null;
@@ -252,16 +285,17 @@ export function* landSteps({ ctx, workflows = false, nowMs = githubNow, pollMs =
       // The queue and the review, a GraphQL read: only once the checks are green, or the PR was put in the queue.
       if (facts.pr.state === "open" && (m.queued || m.dropBase || facts.checks.green)) facts.gate = yield { read: "gate", base: facts.pr.base };
       for (;;) {
-        d = landDecision(facts, m, { nowMs: nowMs(), queue, ctx });
+        d = landDecision(facts, m, { nowMs: nowMs(), ctx });
         m = d.mem;
         // A write's line is said once it lands.
         if (!d.write) yield* say(d.event);
         if (d.verify) {
-          const v = yield { read: "verify", head: d.verify, ref: facts.pr.headRef };
+          const v = yield { read: "verify", head: d.verify, ref: `refs/pull/${ctx.number}/head`, onto: facts.pr.state === "merged" ? facts.pr.mergeCommit : null };
           if (v.moved) {
             d = { wait: true };
             break;
           }
+          if (!v.ok && facts.pr.state === "merged") return yield* end({ exit: LAND_EXIT.stopped, outcome: "moved", reason: `${n} merged, but ${v.why}; the ${HANDOVER_LABEL} label stays on #${ctx.issue}`, failed: [], next: [c.diff, { ...c.label, why: "once what merged is the hand-over shown, take the label off" }] });
           if (!v.ok) return yield* end({ exit: LAND_EXIT.stopped, outcome: "moved", reason: `${v.why}; it is not merged`, failed: [], next: [c.close, c.show] });
           m = { ...m, verified: d.verify, headAt: nowMs(), queued: false, lost: 0, drops: 0, dropBase: null, refusals: 0 };
           continue;
@@ -321,22 +355,25 @@ export function* landSteps({ ctx, workflows = false, nowMs = githubNow, pollMs =
 }
 
 /**
- * Whether the PR's head `head` (GitHub's tip of branch `ref`) changes, against its merge base with the default branch as
- * fetched now, exactly what the diff shown (`shown`) changes: that base's tree with the diff applied in a scratch index
- * is the head's tree. GitHub's update of the branch (a merge of the default branch into it) passes; anything else
+ * Whether the PR's head `head` (GitHub's tip of `ref`, a full ref name: refs/pull/<n>/head, there after a merge too)
+ * changes, against its merge base with the default branch as fetched now, exactly what the diff shown (`shown`)
+ * changes: that base's tree with the diff applied in a scratch index is the head's tree. GitHub's update of the branch
+ * (a merge of the default branch into it) passes; anything else
  * pushed there does not. `{ok: true}`, `{ok: false, why}`, or `{moved: true}` when the branch is no longer at `head`.
- * Nothing touches the working tree, the index or HEAD. A failed fetch throws, to be tried again (`retry`).
+ * `onto`: the merge commit of a PR that merged, whose first parent stands for the default branch. Nothing touches the
+ * working tree, the index or HEAD. A failed fetch throws, to be tried again (`retry`).
  */
-export async function headCarries({ dir, ref, head, defaultBranch, shown, env = { ...process.env, GIT_TERMINAL_PROMPT: "0" } }) {
+export async function headCarries({ dir, ref, head, defaultBranch, shown, onto = null, env = { ...process.env, GIT_TERMINAL_PROMPT: "0" } }) {
   const git = (args, o = {}) => exec("git", ["-C", dir, "-c", "core.hooksPath=/dev/null", ...args], { env: o.env ?? env, input: o.input, maxBytes: 64 * 1024 * 1024 });
   const fetch = async (spec) => {
     const r = await git(["fetch", "-q", "--no-tags", "origin", spec]);
     if (r.code !== 0) throw Object.assign(new Error(`git fetch failed: ${String(r.stderr).trim().split("\n").at(-1)?.slice(0, 200)}`), { retry: true });
   };
   await fetch(`+refs/heads/${defaultBranch}:refs/remotes/origin/${defaultBranch}`);
-  await fetch(`refs/heads/${ref}`);
+  await fetch(ref);
   if ((await git(["rev-parse", "--verify", "FETCH_HEAD^{commit}"])).stdout.trim() !== head) return { moved: true };
-  const merged = await git(["merge-base", head, `refs/remotes/origin/${defaultBranch}`]);
+  // Merged: the base is where the merge went (its commit's first parent), which a merge commit's head is no ancestor of.
+  const merged = await git(["merge-base", head, onto ? `${onto}^1` : `refs/remotes/origin/${defaultBranch}`]);
   const base = merged.stdout.trim();
   if (merged.code !== 0) return { ok: false, why: `${short(head)} shares no history with ${defaultBranch}` };
   const scratch = mkdtempSync(join(tmpdir(), "pendulum-land-"));
@@ -364,15 +401,14 @@ export async function landPr({ repo, issue, number, dir, defaultBranch, shown, t
   const opts = { token };
   // Conditional reads of the PR and its head's checks: an unchanged page answers 304, outside the rate limit.
   const cache = new Map();
-  const ctx = { issue, number, repoFull: repo.full, again, show };
+  const ctx = { issue, number, repoFull: repo.full, defaultBranch, again, show };
   const workflows = patchFiles(shown).some((p) => p.startsWith(WORKFLOWS_DIR));
   const perform = async (s) => {
     if (s.say) return emit(s.say);
     if (s.sleep !== undefined) return sleep(s.sleep);
     switch (s.read ?? s.write) {
       case "setup": {
-        const [names, queue] = await Promise.all([requiredChecks(repo, opts), hasMergeQueue(repo, opts)]);
-        return { names, queue };
+        return { names: await requiredChecks(repo, opts) };
       }
       case "pr":
         return prFacts(await getPr(repo, number, { ...opts, cache }));
@@ -383,7 +419,7 @@ export async function landPr({ repo, issue, number, dir, defaultBranch, shown, t
       case "gate":
         return gateFacts(await graphql(GATE_QUERY, { owner: repo.owner, name: repo.name, n: Number(number), ref: `refs/heads/${s.base}`, branch: s.base }, opts));
       case "verify":
-        return headCarries({ dir, ref: s.ref, head: s.head, defaultBranch, shown, env });
+        return headCarries({ dir, ref: s.ref, head: s.head, defaultBranch, shown, onto: s.onto, env });
       case "scopes":
         return tokenScopes(opts);
       case "queue-runs":
@@ -435,3 +471,21 @@ export function landLine(e) {
       return `${n}: ${e.event}`;
   }
 }
+
+/** The number of the pull request GitHub's web URL `url` names (`https://github.com/o/r/pull/58`), else null. */
+export function prNumberOf(url) {
+  let parts;
+  try {
+    parts = new URL(String(url)).pathname.split("/").filter(Boolean);
+  } catch {
+    return null;
+  }
+  const n = Number(parts.at(-1));
+  return parts.length === 4 && parts[2] === "pull" && Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+/**
+ * What `pendulum handover --push` writes on stdout as it starts following PR `number` (`url`): with `json`, the line
+ * `{event: "opened"|"following", issue, pr, head, at, url}` (`already`: an open PR a rerun follows); else the URL.
+ */
+export const openedOut = ({ issue, number, url, already, json, at }) => `${json ? JSON.stringify({ event: already ? "following" : "opened", issue, pr: number, head: null, at, url }) : url}\n`;

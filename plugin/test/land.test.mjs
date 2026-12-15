@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { CHECKS_APPEAR_MS, GitHubError } from "../scripts/lib/github.mjs";
-import { LAND_EXIT, LAND_READ_FAILS, LAND_REFUSALS, LAND_UPDATE_MS, checkFacts, gateFacts, headCarries, landDecision, landLine, landMemory, landSteps, prFacts } from "../scripts/lib/land.mjs";
+import { LAND_EXIT, LAND_MISSING_MS, LAND_READ_FAILS, LAND_REFUSALS, LAND_UPDATE_MS, checkFacts, gateFacts, headCarries, landDecision, landLine, landMemory, landSteps, openedOut, prFacts, prNumberOf } from "../scripts/lib/land.mjs";
 import { parseArgs } from "../scripts/local.mjs";
 
 const A = "a".repeat(40);
@@ -17,12 +17,12 @@ const B = "b".repeat(40);
 const MAIN1 = "1".repeat(40);
 const MAIN2 = "2".repeat(40);
 const T0 = Date.parse("2026-12-15T10:00:00Z");
-const ctx = { issue: 12, number: 58, repoFull: "acme/app", again: "pendulum handover 12 --push --repo acme/app", show: "pendulum handover 12 --repo acme/app" };
+const ctx = { issue: 12, number: 58, repoFull: "acme/app", defaultBranch: "main", again: "pendulum handover 12 --push --repo acme/app", show: "pendulum handover 12 --repo acme/app" };
 const pr = (o = {}) => ({ state: "open", draft: false, head: A, headRef: "pendulum-handover/12", base: "main", mergeable: true, mergeableState: "clean", mergeCommit: null, url: "https://github.com/acme/app/pull/58", title: "#12: the change Pendulum handed over", body: "Refs #12", ...o });
-const green = { done: true, green: true, missing: [], pending: [], failed: [], running: false };
-const gate = (o = {}) => ({ in: false, entry: null, entries: 0, baseOid: MAIN1, review: null, removals: [], ...o });
+const green = { done: true, green: true, missing: [], pending: [], failed: [], running: [] };
+const gate = (o = {}) => ({ queue: true, in: false, entry: null, entries: 0, baseOid: MAIN1, review: null, removals: [], ...o });
 const mem = (o = {}) => ({ ...landMemory(new Date(T0).toISOString()), verified: A, headAt: T0, ...o });
-const decide = (facts, m = mem(), { nowMs = T0 + 60_000, queue = true } = {}) => landDecision({ pr: pr(), checks: green, ...facts }, m, { nowMs, queue, ctx });
+const decide = (facts, m = mem(), { nowMs = T0 + 60_000 } = {}) => landDecision({ pr: pr(), checks: green, ...facts }, m, { nowMs, ctx });
 const at = (min) => new Date(T0 + min * 60_000).toISOString();
 const commands = (stop) => stop.next.map((x) => x.command);
 
@@ -36,18 +36,25 @@ test("land: merged and closed end it; a head not yet checked against the diff sh
 });
 
 test("land: checks are waited for, never enqueued over; a red one stops it with the checks command; one that never reports stops it after CHECKS_APPEAR_MS", () => {
-  const pending = decide({ checks: { done: false, green: false, missing: ["deps"], pending: ["quality"], failed: [], running: true } });
+  const pending = decide({ checks: { done: false, green: false, missing: ["deps"], pending: ["quality"], failed: [], running: ["quality"] } });
   assert.equal(pending.wait, true);
   assert.equal(pending.write, undefined, "no enqueue while a required check runs");
   assert.deepEqual([pending.event.event, pending.event.pending, pending.event.missing], ["checks", ["quality"], ["deps"]]);
-  const red = decide({ checks: { done: false, green: false, missing: [], pending: ["deps"], failed: [{ name: "quality", conclusion: "failure", url: "https://github.com/acme/app/runs/9" }], running: true } }).stop;
+  const red = decide({ checks: { done: false, green: false, missing: [], pending: ["deps"], failed: [{ name: "quality", conclusion: "failure", url: "https://github.com/acme/app/runs/9" }], running: ["deps"] } }).stop;
   assert.equal(red.exit, LAND_EXIT.stopped);
   assert.equal(red.outcome, "red");
   assert.deepEqual(red.failed, [{ name: "quality", conclusion: "failure", url: "https://github.com/acme/app/runs/9" }]);
   assert.deepEqual(commands(red), ["gh pr checks 58 --repo acme/app", ctx.again]);
-  const missing = { done: false, green: false, missing: ["quality"], pending: [], failed: [], running: false };
+  const missing = { done: false, green: false, missing: ["quality"], pending: [], failed: [], running: [] };
   assert.equal(decide({ checks: missing }, mem(), { nowMs: T0 + CHECKS_APPEAR_MS - 1 }).wait, true);
-  assert.equal(decide({ checks: { ...missing, running: true } }, mem(), { nowMs: T0 + CHECKS_APPEAR_MS }).wait, true, "a run still going on the head may still report it");
+  assert.equal(decide({ checks: { ...missing, running: ["lint"] } }, mem(), { nowMs: T0 + CHECKS_APPEAR_MS }).wait, true, "a run still going on the head may still report it");
+  // A non-required run stuck queued holds it no longer than LAND_MISSING_MS.
+  const stuck = decide({ checks: { ...missing, running: ["lint"] } }, mem(), { nowMs: T0 + LAND_MISSING_MS }).stop;
+  assert.deepEqual([stuck.exit, stuck.outcome, stuck.failed], [LAND_EXIT.stopped, "red", [{ name: "quality", conclusion: "missing", url: null }]]);
+  // The progress line is said again whenever the set of runs still going changes.
+  const key = (running) => decide({ checks: { ...missing, running } }).event.key;
+  assert.notEqual(key(["lint"]), key(["lint", "e2e"]));
+  assert.deepEqual(decide({ checks: { ...missing, running: ["lint"] } }).event.running, ["lint"]);
   const never = decide({ checks: missing }, mem(), { nowMs: T0 + CHECKS_APPEAR_MS }).stop;
   assert.equal(never.exit, LAND_EXIT.stopped);
   assert.deepEqual([never.outcome, never.failed], ["red", [{ name: "quality", conclusion: "missing", url: null }]]);
@@ -63,7 +70,7 @@ test("land: green checks read the queue and review first; a required review wait
   const q = decide({ gate: gate({ review: "APPROVED" }) });
   assert.equal(q.write, "enqueue");
   assert.equal(q.event.event, "queued");
-  assert.equal(decide({ gate: gate() }, mem(), { queue: false }).write, "merge");
+  assert.equal(decide({ gate: gate({ queue: false }) }).write, "merge");
   const inQueue = decide({ gate: gate({ in: true, entry: { state: "AWAITING_CHECKS", position: 2 } }) }, mem({ queued: true }));
   assert.equal(inQueue.wait, true);
   assert.deepEqual([inQueue.event.event, inQueue.event.position, inQueue.event.state], ["in-queue", 2, "AWAITING_CHECKS"]);
@@ -107,14 +114,57 @@ test("land: the queue's removals by GitHub's code: a conflict while it merges cl
   assert.equal(decide({ gate: gate({ in: false, removals: [drop({ reason: "MERGED" })] }) }, queued).wait, true);
 });
 
-test("land: a conflicting PR has GitHub update its branch once per head, and stops with a conflict if no new head comes; with no queue, a refused merge of a PR behind its base updates it too", () => {
+test("land: a conflicting PR has GitHub update its branch once per head, and stops with a conflict if no new head comes", () => {
   const conflicting = decide({ pr: pr({ mergeable: false, mergeableState: "dirty" }) });
   assert.deepEqual([conflicting.write, conflicting.mem.updated], ["update", A]);
   assert.equal(decide({ pr: pr({ mergeable: false }) }, conflicting.mem, { nowMs: T0 + 60_000 + LAND_UPDATE_MS - 1 }).wait, true);
   const stuck = decide({ pr: pr({ mergeable: false }) }, conflicting.mem, { nowMs: T0 + 60_000 + LAND_UPDATE_MS }).stop;
   assert.equal(stuck.exit, LAND_EXIT.conflict);
-  assert.equal(decide({ pr: pr({ mergeableState: "behind" }), gate: gate() }, mem(), { queue: false }).write, "merge", "behind is no reason by itself");
-  assert.equal(decide({ pr: pr({ mergeableState: "behind" }), gate: gate() }, mem({ refusals: 1 }), { queue: false }).write, "update");
+});
+
+test("land: with no merge queue the merge endpoint is asked only where GitHub's own rules let the PR merge: behind is updated first, blocked waits for a person, never an admin's bypass", () => {
+  const noQueue = (o) => decide({ pr: pr(o), gate: gate({ queue: false }) });
+  for (const state of ["clean", "unstable", "has_hooks"]) assert.equal(noQueue({ mergeableState: state }).write, "merge", state);
+  const behind = noQueue({ mergeableState: "behind" });
+  assert.deepEqual([behind.write, behind.mem.updated], ["update", A], "updated before any merge is tried");
+  const blocked = noQueue({ mergeableState: "blocked" }).stop;
+  assert.deepEqual([blocked.exit, blocked.outcome], [LAND_EXIT.person, "blocked"]);
+  assert.deepEqual(commands(blocked), ["gh pr view 58 --repo acme/app", ctx.again]);
+  for (const state of ["unknown", null]) assert.equal(noQueue({ mergeableState: state }).wait, true, String(state));
+  // A queue, whether a ruleset or branch protection set it (GitHub's mergeQueue on the branch): enqueued, blocked or not.
+  assert.equal(decide({ pr: pr({ mergeableState: "blocked" }), gate: gate() }).write, "enqueue");
+});
+
+test("land: a PR not on the default branch never lands, merged or not; a merged head nobody checked is checked against the diff shown first", () => {
+  for (const state of ["open", "merged"]) {
+    const off = decide({ pr: pr({ state, base: "release", mergeCommit: B }) }).stop;
+    assert.deepEqual([off.exit, off.outcome], [LAND_EXIT.stopped, "base"], state);
+  }
+  assert.equal(decide({ pr: pr({ state: "merged", head: B, mergeCommit: MAIN2 }) }).verify, B);
+  const steps = (verify) =>
+    drive({}, (s) => {
+      if (s.sleep || s.say || s.write) return;
+      if (s.read === "setup") return { names: [] };
+      if (s.read === "pr") return pr({ state: "merged", head: B, mergeCommit: MAIN2 });
+      if (s.read === "verify") return verify(s);
+    });
+  const bad = steps(() => ({ ok: false, why: "bbbbbbb changes something other than the diff shown" }));
+  assert.equal(bad.exit, LAND_EXIT.stopped);
+  assert.equal(bad.steps.some((s) => s.write === "unlabel"), false, "the label stays on");
+  assert.deepEqual(bad.said.at(-1).next.map((x) => x.command), ["gh pr diff 58 --repo acme/app", "gh issue edit 12 --repo acme/app --remove-label pendulum:handover"]);
+  const good = steps((s) => (assert.deepEqual([s.head, s.ref, s.onto], [B, "refs/pull/58/head", MAIN2]), { ok: true }));
+  assert.equal(good.exit, LAND_EXIT.merged);
+  assert.equal(good.steps.some((s) => s.write === "unlabel"), true);
+});
+
+test("land: the PR's URL goes on stdout as it is followed, on a first push and a rerun alike; its number comes from that URL", () => {
+  const url = "https://github.com/acme/app/pull/58";
+  assert.equal(prNumberOf(url), 58);
+  for (const bad of ["https://github.com/acme/app/issues/58", "https://github.com/acme/app/pull/x", "not a url", undefined]) assert.equal(prNumberOf(bad), null, String(bad));
+  for (const already of [false, true]) {
+    assert.equal(openedOut({ issue: 12, number: 58, url, already, json: false, at: at(0) }), `${url}\n`);
+    assert.deepEqual(JSON.parse(openedOut({ issue: 12, number: 58, url, already, json: true, at: at(0) })), { event: already ? "following" : "opened", issue: 12, pr: 58, head: null, at: at(0), url });
+  }
 });
 
 /** Drive landSteps with `answer(step)` (a value, or a thrown error): every step it yields, and its exit code. */
@@ -148,9 +198,9 @@ test("land: steps from push to merged, one line per step; merged takes the label
   const { steps, exit, said } = drive({ nowMs: c.nowMs }, (s) => {
     if (s.sleep) return (c.tick(), tick++);
     if (s.say) return;
-    if (s.read === "setup") return { names: ["quality"], queue: true };
+    if (s.read === "setup") return { names: ["quality"] };
     if (s.read === "pr") return pr(tick >= 3 ? { state: "merged", mergeCommit: B } : {});
-    if (s.read === "checks") return tick === 0 ? { done: false, green: false, missing: [], pending: ["quality"], failed: [], running: true } : green;
+    if (s.read === "checks") return tick === 0 ? { done: false, green: false, missing: [], pending: ["quality"], failed: [], running: ["quality"] } : green;
     if (s.read === "verify") return { ok: true };
     if (s.read === "gate") return gate(tick === 2 ? { in: true, entry: { state: "QUEUED", position: 1 } } : {});
     if (s.write) return;
@@ -172,7 +222,7 @@ test("land: a refused merge of a workflow change by a gh login without the workf
   const refusal = new GitHubError("graphql: refused", 0, { errors: [{ type: "FORBIDDEN", message: "anything" }] });
   const base = (s, extra) => {
     if (s.sleep || s.say || s.write === "unlabel") return;
-    if (s.read === "setup") return { names: [], queue: true };
+    if (s.read === "setup") return { names: [] };
     if (s.read === "pr") return pr();
     if (s.read === "checks") return green;
     if (s.read === "verify") return { ok: true };
@@ -220,9 +270,9 @@ test("land: --timeout ends it with exit 3 and the rerun; GitHub's transient fail
   const slow = drive({ nowMs: c.nowMs, timeoutMs: 90_000 }, (s) => {
     if (s.sleep) return c.tick();
     if (s.say) return;
-    if (s.read === "setup") return { names: ["quality"], queue: true };
+    if (s.read === "setup") return { names: ["quality"] };
     if (s.read === "pr") return pr();
-    if (s.read === "checks") return { done: false, green: false, missing: [], pending: ["quality"], failed: [], running: true };
+    if (s.read === "checks") return { done: false, green: false, missing: [], pending: ["quality"], failed: [], running: ["quality"] };
     if (s.read === "verify") return { ok: true };
   });
   assert.equal(slow.exit, LAND_EXIT.timeout);
@@ -235,7 +285,7 @@ test("land: --timeout ends it with exit 3 and the rerun; GitHub's transient fail
   const flaky = drive({}, (s) => {
     if (s.sleep || s.say || s.write === "unlabel") return;
     if (s.write === "merge") return void (merged = true);
-    if (s.read === "setup") return { names: [], queue: false };
+    if (s.read === "setup") return { names: [] };
     if (s.read === "pr") {
       if (fails < 2) {
         fails += 1;
@@ -245,13 +295,13 @@ test("land: --timeout ends it with exit 3 and the rerun; GitHub's transient fail
     }
     if (s.read === "checks") return green;
     if (s.read === "verify") return { ok: true };
-    if (s.read === "gate") return gate();
+    if (s.read === "gate") return gate({ queue: false });
   });
   assert.equal(flaky.exit, LAND_EXIT.merged);
   assert.deepEqual(flaky.said.filter((e) => e.event === "read-failed").map((e) => e.tries), [1, 2]);
   const down = drive({}, (s) => {
     if (s.sleep || s.say) return;
-    if (s.read === "setup") return { names: [], queue: true };
+    if (s.read === "setup") return { names: [] };
     throw new GitHubError("GET pulls/58 failed (503)", 503, "");
   });
   assert.equal(down.exit, LAND_EXIT.stopped);
@@ -259,14 +309,14 @@ test("land: --timeout ends it with exit 3 and the rerun; GitHub's transient fail
   // A 404 is no outage: it stops at once.
   const gone = drive({}, (s) => {
     if (s.sleep || s.say) return;
-    if (s.read === "setup") return { names: [], queue: true };
+    if (s.read === "setup") return { names: [] };
     throw new GitHubError("GET pulls/58 failed (404)", 404, "");
   });
   assert.equal(gone.steps.filter((s) => s.read === "pr").length, 1);
   // Someone else pushed: never merged.
   const pushed = drive({}, (s) => {
     if (s.sleep || s.say) return;
-    if (s.read === "setup") return { names: [], queue: true };
+    if (s.read === "setup") return { names: [] };
     if (s.read === "pr") return pr({ head: B });
     if (s.read === "checks") return green;
     if (s.read === "gate") return gate();
@@ -282,7 +332,7 @@ test("land: a queue drop for red checks names the queue's failed run and its log
   const r = drive({}, (s) => {
     if (s.sleep) return tick++;
     if (s.say || s.write) return;
-    if (s.read === "setup") return { names: [], queue: true };
+    if (s.read === "setup") return { names: [] };
     if (s.read === "pr") return pr();
     if (s.read === "checks") return green;
     if (s.read === "verify") return { ok: true };
@@ -304,11 +354,11 @@ test("land: GitHub's answers as the landing reads them", () => {
     { id: 2, name: "quality", status: "completed", conclusion: "success", started_at: "2026-12-15T10:05:00Z", html_url: "https://github.com/acme/app/runs/2" },
     { id: 3, name: "lint", status: "in_progress", conclusion: null, started_at: "2026-12-15T10:05:00Z" },
   ];
-  assert.deepEqual(checkFacts(["quality", "deploy/preview"], runs, [{ context: "deploy/preview", id: 5, state: "failure", target_url: "https://ci.example/5", updated_at: "2026-12-15T10:06:00Z" }]), { done: true, green: false, missing: [], failed: [{ name: "deploy/preview", conclusion: "failure", url: "https://ci.example/5" }], pending: [], running: true });
+  assert.deepEqual(checkFacts(["quality", "deploy/preview"], runs, [{ context: "deploy/preview", id: 5, state: "failure", target_url: "https://ci.example/5", updated_at: "2026-12-15T10:06:00Z" }]), { done: true, green: false, missing: [], failed: [{ name: "deploy/preview", conclusion: "failure", url: "https://ci.example/5" }], pending: [], running: ["lint"] });
   assert.deepEqual(checkFacts([], runs, []).green, true, "no required check: nothing to wait for");
   const d = { repository: { ref: { target: { oid: MAIN1 } }, mergeQueue: { entries: { totalCount: 3 } }, pullRequest: { isInMergeQueue: true, reviewDecision: "APPROVED", mergeQueueEntry: { state: "QUEUED", position: 2 }, timelineItems: { nodes: [{ createdAt: at(1), reason: "MERGE_CONFLICT", actor: { login: "github-merge-queue", __typename: "Bot" } }, { createdAt: at(2), reason: null, actor: { login: "kirk", __typename: "User" } }, {}] } } } };
-  assert.deepEqual(gateFacts(d), { in: true, entry: { state: "QUEUED", position: 2 }, entries: 3, baseOid: MAIN1, review: "APPROVED", removals: [{ at: at(1), reason: "MERGE_CONFLICT", actor: "github-merge-queue", person: false }, { at: at(2), reason: null, actor: "kirk", person: true }] });
-  assert.deepEqual(gateFacts({ repository: { mergeQueue: null, pullRequest: {} } }).entries, 0);
+  assert.deepEqual(gateFacts(d), { queue: true, in: true, entry: { state: "QUEUED", position: 2 }, entries: 3, baseOid: MAIN1, review: "APPROVED", removals: [{ at: at(1), reason: "MERGE_CONFLICT", actor: "github-merge-queue", person: false }, { at: at(2), reason: null, actor: "kirk", person: true }] });
+  assert.deepEqual([gateFacts({ repository: { mergeQueue: null, pullRequest: {} } }).entries, gateFacts({ repository: { mergeQueue: null, pullRequest: {} } }).queue], [0, false]);
 });
 
 test("land: `handover --json` and `--timeout` go with --push only (exit 64 before anything runs)", () => {
@@ -342,7 +392,7 @@ test("land: only a head whose change against its merge base is the diff shown me
   const shown = execFileSync("git", ["-C", work, "diff", "--full-index", "main", "HEAD"], { encoding: "utf8", env });
   execFileSync("git", ["clone", "-q", origin, person], { env });
   const head = () => git(origin, "rev-parse", "pendulum-handover/12");
-  const carries = (h = head()) => headCarries({ dir: person, ref: "pendulum-handover/12", head: h, defaultBranch: "main", shown, env });
+  const carries = (h = head(), o = {}) => headCarries({ dir: person, ref: "refs/heads/pendulum-handover/12", head: h, defaultBranch: "main", shown, env, ...o });
   const before = [git(person, "rev-parse", "HEAD"), git(person, "status", "--porcelain")];
   assert.deepEqual(await carries(), { ok: true });
   // main moves on and GitHub merges it into the branch (its update-branch): still the diff shown.
@@ -356,6 +406,14 @@ test("land: only a head whose change against its merge base is the diff shown me
   assert.deepEqual(await carries(), { ok: true });
   // GitHub said another head than the branch is at now: read again, no verdict.
   assert.deepEqual(await carries("c".repeat(40)), { moved: true });
+  // Merged with a merge commit: the head is on main, so only the merge's own base (its first parent) says what it changed.
+  git(work, "checkout", "-q", "main");
+  git(work, "merge", "-q", "--no-ff", "--no-edit", "pendulum-handover/12");
+  git(work, "push", "-q", "origin", "HEAD:main");
+  const mergeCommit = git(work, "rev-parse", "HEAD");
+  assert.deepEqual(await carries(head(), { onto: mergeCommit }), { ok: true });
+  assert.equal((await carries()).ok, false, "against main itself, a merged head changes nothing");
+  git(work, "checkout", "-q", "pendulum-handover/12");
   // Anyone else's push: refused by name.
   writeFileSync(join(work, ".github", "workflows", "ci.yml"), "name: ci\non: [push, pull_request]\npermissions: write-all\n");
   git(work, "commit", "-q", "-am", "a little more");
