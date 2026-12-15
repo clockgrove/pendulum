@@ -19,6 +19,7 @@ import { ENTRIES_FILE, ITEM_ID, NO_LEDGER, PLAN_FILE, book, doneIn, entriesIn, l
 import { commandFailed, log } from "./inputs.mjs";
 import { handoverLineMarker, markedLine, withoutMarkedLine } from "./handover.mjs";
 import { pathChecksBodyLine, pathChecksLineMarker } from "./path-checks.mjs";
+import { unwrapMarkdown } from "./unwrap.mjs";
 
 /** The files the harness may leave in $PENDULUM_OUT. Anything else there is ignored. */
 export const OUT_FILES = ["plan.md", PLAN_FILE, "pr.md", "replies.json", "note.md", "exit.json"];
@@ -264,7 +265,7 @@ export function parsePrText(text) {
   const at = lines.findIndex((l) => l.trim());
   if (at === -1) return null;
   const title = sanitize(lines[at].replace(/^\s*#+\s+/, "").trim(), { max: 200 }).replace(/\s+/g, " ");
-  return { title, body: sanitize(lines.slice(at + 1).join("\n").trim()) };
+  return { title, body: sanitize(unwrapMarkdown(lines.slice(at + 1).join("\n").trim())) };
 }
 
 /** The PR body's last lines, Pendulum's own: `Closes #N`, or `Refs #N` for a split part that leaves work for the next. */
@@ -828,7 +829,7 @@ export async function currentPlan(repo, issue, opts) {
 // ------------------------------------------------------------- what Pendulum posts
 
 /** The plan comment's text for the harness's plan.md `text`: trimmed and sanitised, or null when it holds no plan. */
-export const planBody = (text) => (typeof text !== "string" || !text.trim() ? null : sanitize(text.trim()));
+export const planBody = (text) => (typeof text !== "string" || !text.trim() ? null : sanitize(unwrapMarkdown(text.trim())));
 
 /**
  * The plan comment's head (after the marker on its first line) for plan text `body`, given `now`, the head the comment
