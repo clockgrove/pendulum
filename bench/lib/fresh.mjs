@@ -7,8 +7,8 @@
 // one has it from the start. bench/README.md, Release check.
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -24,8 +24,13 @@ const run = promisify(execFile);
 export const BENCH_ORG = "clockgrove";
 /** The start of every bench repository's name: `pendulum-bench-<run>-<scenario>` (benchName). */
 export const BENCH_PREFIX = "pendulum-bench-";
-/** The topic every bench repository carries from its first moment (createBenchRepo sets it right after the create). */
+/** The topic every bench repository carries (createBenchRepo sets it right after the create). */
 export const BENCH_TOPIC = "pendulum-bench";
+/**
+ * The description every bench repository is created with, in the create call itself: what marks one that lost its topic
+ * call (an error, or a check killed between the two calls) as a bench repository all the same.
+ */
+export const BENCH_DESCRIPTION = "Pendulum bench: a release-check scenario's repository; deleted once it passes";
 /** GitHub's longest repository name. */
 export const NAME_MAX = 100;
 /** The starting tree of a bench repository: the files of its first commit, by repository path. */
@@ -75,9 +80,80 @@ export const MAKE_MINUTES = 30;
 
 /**
  * Whether GitHub's repository `r` (as `GET repos/...` or the organization's repository list gives it) is a bench
- * repository: in BENCH_ORG, named with BENCH_PREFIX, and carrying BENCH_TOPIC. The only test a deletion passes.
+ * repository: in BENCH_ORG, named with BENCH_PREFIX, and carrying BENCH_TOPIC or created with exactly BENCH_DESCRIPTION.
+ * The only test a deletion passes.
  */
-export const isBenchRepo = (r) => String(r?.owner?.login ?? "").toLowerCase() === BENCH_ORG && typeof r?.name === "string" && r.name.startsWith(BENCH_PREFIX) && Array.isArray(r.topics) && r.topics.includes(BENCH_TOPIC);
+export const isBenchRepo = (r) =>
+  String(r?.owner?.login ?? "").toLowerCase() === BENCH_ORG &&
+  typeof r?.name === "string" &&
+  r.name.startsWith(BENCH_PREFIX) &&
+  ((Array.isArray(r.topics) && r.topics.includes(BENCH_TOPIC)) || r.description === BENCH_DESCRIPTION);
+
+/**
+ * This machine's bench lock: held by every bench run that makes or deletes bench repositories (a release check from its
+ * start, a drill on a bench repository), so one run's start never deletes another's repositories. Its text is the
+ * holder's pid and start, `{pid, at, what}`.
+ */
+export const LOCK_PATH = join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "pendulum-bench", "bench.lock");
+
+/**
+ * What to do with the bench lock as found: `holder` its parsed text (null when absent or unreadable), `alive` whether
+ * its pid runs. "take" when there is none, "take over" when its holder is gone (a run killed, or the machine
+ * restarted), "refuse" while it runs.
+ */
+export const lockVerdict = (holder, alive) => (!holder || !Number.isInteger(holder.pid) ? "take" : alive ? "refuse" : "take over");
+
+const pidAlive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
+};
+
+/**
+ * Takes the bench lock (LOCK_PATH) for `what` (a line naming this run): written whole beside it, then linked to its path,
+ * which fails while another holds it, so no run reads a lock half written; a dead holder's lock is
+ * taken over (lockVerdict). Returns null once held (released as the process exits), or why not: the holder's pid, start
+ * and run, and the lock's path.
+ */
+export function takeBenchLock(what, { path = LOCK_PATH, alive = pidAlive } = {}) {
+  mkdirSync(dirname(path), { recursive: true });
+  const mine = JSON.stringify({ pid: process.pid, at: new Date().toISOString(), what });
+  const staged = `${path}.${process.pid}`;
+  writeFileSync(staged, mine);
+  try {
+    for (let tries = 0; tries < 3; tries++) {
+      try {
+        linkSync(staged, path);
+        process.on("exit", () => {
+          try {
+            if (readFileSync(path, "utf8") === mine) rmSync(path, { force: true });
+          } catch {}
+        });
+        return null;
+      } catch (e) {
+        if (e.code !== "EEXIST") throw e;
+      }
+      let text = null;
+      let holder = null;
+      try {
+        text = readFileSync(path, "utf8");
+        holder = JSON.parse(text);
+      } catch {}
+      const verdict = lockVerdict(holder, holder && Number.isInteger(holder.pid) && alive(holder.pid));
+      if (verdict === "refuse") return `another bench run holds this machine's bench lock: pid ${holder.pid}, since ${holder.at} (${holder.what}); wait for it to end (${path})`;
+      // Gone or unreadable: removed only if it is still the text read, then taken as any other start would.
+      try {
+        if (text === null || readFileSync(path, "utf8") === text) rmSync(path, { force: true });
+      } catch {}
+    }
+  } finally {
+    rmSync(staged, { force: true });
+  }
+  return `this machine's bench lock (${path}) could not be taken`;
+}
 
 /** Whether `full` (OWNER/NAME) names a bench repository by its name alone: what a scenario checks before any GitHub call. */
 export const benchNamed = (full) => {
@@ -132,9 +208,13 @@ export const rateWaitMs = (e, now = Date.now()) => {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** `fn()`, sent again after each rate limit (rateWaitMs) until `deadlineAt`; any other failure is thrown. */
-async function patient(what, fn, { deadlineAt, log }) {
+/**
+ * `fn()`, sent again after each rate limit (rateWaitMs) until `deadlineAt`; any other failure is thrown. With `signal`
+ * aborted, it throws before each call.
+ */
+async function patient(what, fn, { deadlineAt, log, signal = null }) {
   for (;;) {
+    if (signal?.aborted) throw new Error(`${what}: stopped`);
     try {
       return await fn();
     } catch (e) {
@@ -169,7 +249,7 @@ export async function benchRepos() {
 export async function deleteBenchRepo(full, { log = () => {} } = {}) {
   const r = await rest(`repos/${full}`).catch((e) => (e.status === 404 ? null : Promise.reject(e)));
   if (!r) return true;
-  if (!isBenchRepo(r)) throw new Error(`${full} is not a bench repository (${BENCH_ORG}, ${BENCH_PREFIX}*, topic ${BENCH_TOPIC}): never deleted`);
+  if (!isBenchRepo(r)) throw new Error(`${full} is not a bench repository (${BENCH_ORG}, ${BENCH_PREFIX}*, topic ${BENCH_TOPIC} or the bench description): never deleted`);
   await patient(`delete ${full}`, () => rest(`repos/${full}`, { method: "DELETE" }), { deadlineAt: Date.now() + MAKE_MINUTES * 60_000, log });
   log(`deleted ${full}`);
   return true;
@@ -194,21 +274,30 @@ export async function benchBoard() {
 }
 
 /**
- * Makes bench repository `full` for a scenario's plan (freshPlan): created public with BENCH_TOPIC at once; for a second
+ * Makes bench repository `full` for a scenario's plan (freshPlan): created public with BENCH_DESCRIPTION, then BENCH_TOPIC
+ * (sent again while GitHub answers 404 for the repository it has just made); for a second
  * repository (`bare`) nothing else. Otherwise: its settings; its first commit, the template with the plan's files and env
  * lines, PENDULUM_PROJECT the bench board's id (`board`, benchBoard), and the Pendulum workflow rendered over it by `plugin` (the commit `sha`'s own plugin/, pinned there and labelled
  * `label`, as bench/lib/render.mjs renders), pushed to main; then setup's labels, ruleset (the merge queue unless the plan
  * drops it; the required check CHECK, CI's `test` job) and read-only default token; its link to the board; its variables; its organization secrets. Every call is sent again
- * after a rate limit (patient). `onCreated(full)` is told the moment it exists. Returns GitHub's repository.
+ * after a rate limit (patient), until MAKE_MINUTES have passed; `signal` aborted stops it before its next call.
+ * `onCreated(full)` is told the moment it exists. Returns GitHub's repository.
  */
-export async function createBenchRepo(full, { plan, sha, label, plugin, board = null, bare = false, log = () => {}, onCreated = () => {} }) {
+export async function createBenchRepo(full, { plan, sha, label, plugin, board = null, bare = false, log = () => {}, onCreated = () => {}, signal = null }) {
   const deadlineAt = Date.now() + MAKE_MINUTES * 60_000;
-  const call = (what, fn) => patient(`${full}: ${what}`, fn, { deadlineAt, log });
+  const call = (what, fn) => patient(`${full}: ${what}`, fn, { deadlineAt, log, signal });
   const repo = repoOf(full);
   const found = () => rest(`repos/${full}`).catch((e) => (e.status === 404 ? null : Promise.reject(e)));
-  const made = await call("create", () => rest(`orgs/${BENCH_ORG}/repos`, { method: "POST", body: { name: repo.name, visibility: "public", description: `Pendulum bench: ${bare ? "a second repository of" : "the repository of"} one release-check scenario; deleted once it passes`, has_issues: true, has_projects: false, has_wiki: false, auto_init: false }, landed: found }));
+  const made = await call("create", () => rest(`orgs/${BENCH_ORG}/repos`, { method: "POST", body: { name: repo.name, visibility: "public", description: BENCH_DESCRIPTION, has_issues: true, has_projects: false, has_wiki: false, auto_init: false }, landed: found }));
   onCreated(full);
-  await call("topic", () => rest(`repos/${full}/topics`, { method: "PUT", body: { names: [BENCH_TOPIC] } }));
+  // GitHub can answer 404 for a repository made a moment before: the topic is sent again until it lands or the make's
+  // time is up (the description already marks it).
+  for (;;) {
+    const sent = await call("topic", () => rest(`repos/${full}/topics`, { method: "PUT", body: { names: [BENCH_TOPIC] } }).then(() => true, (e) => (e.status === 404 ? false : Promise.reject(e))));
+    if (sent) break;
+    if (Date.now() > deadlineAt) throw new Error(`${full}: topic: GitHub answered 404 for ${MAKE_MINUTES} minutes`);
+    await sleep(2_000);
+  }
   if (bare) return made;
   await call("settings", () => rest(`repos/${full}`, { method: "PATCH", body: plan.settings }));
   const withBoard = board ? { ...plan, env: { ...plan.env, PENDULUM_PROJECT: board.id } } : plan;
@@ -221,7 +310,7 @@ export async function createBenchRepo(full, { plan, sha, label, plugin, board = 
     await call("board link", () => graphql(`mutation($p: ID!, $r: ID!) { linkProjectV2ToRepository(input: {projectId: $p, repositoryId: $r}) { repository { id } } }`, { p: board.id, r: node.id }));
   }
   for (const [name, value] of Object.entries(plan.variables)) await call(`variable ${name}`, () => rest(`repos/${full}/actions/variables`, { method: "POST", body: { name, value } }));
-  for (const name of ORG_SECRETS) await grantSecret(name, made, call);
+  for (const name of ORG_SECRETS) await grantSecret(name, made, call, deadlineAt);
   return made;
 }
 
@@ -231,21 +320,33 @@ const granting = new Map();
 
 /**
  * Adds repository `made` to organization secret `name`'s selected repositories, after any grant of that secret still
- * under way, and reads the list until it names the repository, granting again while it does not. `call` sends each
- * call (createBenchRepo's, rate limits waited out).
+ * under way, and reads the list until it names the repository, granting again while it does not (grantState), until
+ * `deadlineAt`. `call` sends each call (createBenchRepo's: rate limits waited out, stopped by its signal).
  */
-function grantSecret(name, made, call) {
+function grantSecret(name, made, call, deadlineAt) {
   const turn = (granting.get(name) ?? Promise.resolve()).catch(() => {}).then(async () => {
     for (;;) {
       await call(`secret ${name}`, () => rest(`orgs/${BENCH_ORG}/actions/secrets/${name}/repositories/${made.id}`, { method: "PUT" }));
       const listed = await call(`secret ${name}'s repositories`, () => rest(`orgs/${BENCH_ORG}/actions/secrets/${name}/repositories?per_page=100`, { paginate: true }));
-      const ids = (Array.isArray(listed) ? listed.flatMap((p) => p.repositories ?? p) : (listed?.repositories ?? [])).map((r) => r.id);
-      if (ids.includes(made.id)) return;
+      const state = grantState(listed, made.id, Date.now(), deadlineAt);
+      if (state === "listed") return;
+      if (state === "expired") throw new Error(`secret ${name}: its repository list never named ${made.full_name} within ${MAKE_MINUTES} minutes of granting`);
+      await sleep(2_000);
     }
   });
   granting.set(name, turn);
   return turn;
 }
+
+/**
+ * Where a secret's grant to repository `id` stands, from the secret's repository list as read (`listed`, paginated or
+ * not): "listed" once it names the repository; else "again" before `deadlineAt`, "expired" after it.
+ */
+export const grantState = (listed, id, now, deadlineAt) => {
+  const ids = (Array.isArray(listed) ? listed.flatMap((p) => p?.repositories ?? p) : (listed?.repositories ?? [])).map((r) => r?.id);
+  if (ids.includes(id)) return "listed";
+  return now > deadlineAt ? "expired" : "again";
+};
 
 /**
  * The template's files as the plan starts from them (`{path: text}`): the plan's files over the template's, and the
@@ -285,8 +386,8 @@ async function firstCommit(full, { plan, sha, label, plugin }) {
  * to end: its dispatch job mints Pendulum's App token from the repository's secrets, so a green run says the App and the
  * secrets reach it. Returns the run ({id, html_url}); throws naming the failed steps when it ends any other way.
  */
-export async function firstTick(full, { log = () => {}, deadlineAt = Date.now() + MAKE_MINUTES * 60_000 } = {}) {
-  const call = (what, fn) => patient(`${full}: ${what}`, fn, { deadlineAt, log });
+export async function firstTick(full, { log = () => {}, deadlineAt = Date.now() + MAKE_MINUTES * 60_000, signal = null } = {}) {
+  const call = (what, fn) => patient(`${full}: ${what}`, fn, { deadlineAt, log, signal });
   const until = async (what, probe) => {
     for (;;) {
       const v = await call(what, probe);

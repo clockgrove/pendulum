@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * `node bench/drill.mjs --repo OWNER/NAME --count N`: the adopter drill. Files N small,
+ * `node bench/drill.mjs [--repo OWNER/NAME] --count N`: the adopter drill. Files N small,
  * fresh Objectives on a practice repository (each a one-function addition over the
  * digit functions in its `src/math.mjs`, named uniquely). Removes Draft after filing so the Action takes them (the Draft-removal tick,
  * or `--dispatch` to fire one manually), waits until every one is closed or Blocked, then
@@ -8,7 +8,12 @@
  * input; 1 otherwise; 64 usage.
  *
  *   --repo OWNER/NAME        a practice repository: a bench one (bench/lib/fresh.mjs) or one of your own; never
- *                            Pendulum's own repository, never a product repository
+ *                            Pendulum's own repository, never a product repository. Without it, the drill makes a
+ *                            bench repository of its own (clockgrove/pendulum-bench-<run>-drill-<set>) at this
+ *                            checkout's HEAD, as a release check makes a scenario's (the medium set's base in its first
+ *                            commit), and keeps it, naming it; the next release check's start deletes it. On a bench
+ *                            repository the drill holds this machine's bench lock while it runs, so no release check
+ *                            starts (and deletes it) meanwhile
  *   --set small|medium|conflict  small: one-function additions over src/math.mjs, each in its own module and
  *                            needing only `npm test`, so they hold with or without the medium base (lib/small.mjs;
  *                            default); conflict: two small Objectives that must both add a line at the end of
@@ -20,8 +25,8 @@
  *                            that repository alone. The notes CLI is bench/medium-base/: before filing, the drill
  *                            reads the default branch, and when a base file is missing or differs there it lays every
  *                            such file by one PR (lib/land.mjs) and files once it merged; when it
- *                            cannot (or the repository is not a bench one: its package.json and CI would replace
- *                            the repository's own), it files nothing and exits 1
+ *                            cannot (or GitHub's record says the repository is not a bench one: its package.json and
+ *                            CI would replace the repository's own), it files nothing and exits 1
  *                            naming the files
  *   --count N                Objectives to file (default 2 for small, 5 for medium)
  *   --dispatch               dispatch pendulum.yml after activation (when the label tick is not trusted); the run's id
@@ -85,7 +90,7 @@ import { parseArgs } from "node:util";
 import { promisify } from "node:util";
 import { awaitUsage } from "./lib/collect.mjs";
 import { doctorRefusal, EXIT, pinLabel, runScenario, SCENARIOS, selectScenarios, unpushed } from "./lib/scenarios.mjs";
-import { appCoverage, benchBoard, benchName, benchNamed, benchRepos, createBenchRepo, deleteBenchRepo, firstTick, freshPlan, runId as benchRunId } from "./lib/fresh.mjs";
+import { appCoverage, benchBoard, benchName, benchRepos, createBenchRepo, deleteBenchRepo, firstTick, freshPlan, isBenchRepo, runId as benchRunId, takeBenchLock } from "./lib/fresh.mjs";
 import { pluginAt, setupEnv } from "./lib/render.mjs";
 import { DRAFT_LABEL } from "../plugin/scripts/lib/activation.mjs";
 import { ghApi } from "./lib/gh.mjs";
@@ -146,9 +151,10 @@ if (range !== undefined) {
   }
   await runFresh(picked, line, range.split(/\.\.\.?/)[1]);
 }
-if (!values.repo || !/^[^/]+\/[^/]+$/.test(values.repo)) usage("Give --repo OWNER/NAME");
-if (/^clockgrove\/(pendulum|clockgrove)$/.test(values.repo)) usage("the drill runs only on a practice repository");
-const repo = values.repo;
+if (values.repo === undefined && values.scenario !== undefined) usage("--scenario runs on --repo OWNER/BENCH");
+if (values.repo !== undefined && !/^[^/]+\/[^/]+$/.test(values.repo)) usage("Give --repo OWNER/NAME");
+if (/^clockgrove\/(pendulum|clockgrove)$/.test(values.repo ?? "")) usage("the drill runs only on a practice repository");
+let repo = values.repo ?? null;
 const set = values.set ?? "small";
 if (!["small", "medium", "conflict"].includes(set)) usage("--set is small, medium or conflict");
 const count = Math.max(1, Number(values.count ?? (set === "medium" ? 5 : 2)));
@@ -201,7 +207,8 @@ if (values.scenario !== undefined) {
 /**
  * --run-selected and --run: every picked scenario at once, each on bench repositories of its own made for it at commit
  * `ref` (lib/fresh.mjs), as its own child process (`--scenario NAME --repo R [--second-repo R2]`: its own bound and
- * sweep). The start refuses when `ref` is not a commit on clockgrove/pendulum or Pendulum's App does not cover every
+ * sweep). The start refuses at once while another bench run on this machine holds the bench lock (lib/fresh.mjs
+ * takeBenchLock), and when `ref` is not a commit on clockgrove/pendulum or Pendulum's App does not cover every
  * repository of the organization; then it deletes the bench repositories earlier checks kept. A scenario whose
  * repositories cannot be made, or are not ready by doctor and a first tick, fails without starting. A pass deletes its
  * repositories; any other verdict keeps them and names them. One PASS or FAIL line each; never returns.
@@ -213,6 +220,14 @@ async function runFresh(picked, line, ref) {
   const clock = () => `${new Date().toISOString().slice(11, 19)}`;
   const say = (l) => process.stderr.write(`${clock()} ${l}\n`);
   const mins = (ms) => `${(ms / 60_000).toFixed(1)} min`;
+  // One bench run at a time on this machine: its start deletes every bench repository, so a second would delete the first's.
+  if (!values["dry-run"]) {
+    const held = takeBenchLock(`release check of ${picked.map((p) => p.name).join(", ")} at ${ref}`);
+    if (held) {
+      process.stdout.write(`NOT STARTED: ${held}\n`);
+      process.exit(EXIT.notStarted);
+    }
+  }
   for (const p of picked) say(`selected ${line(p)}`);
   const sha = (await run("git", ["-C", root, "rev-parse", "--verify", "-q", `${ref}^{commit}`]).catch(() => ({ stdout: "" }))).stdout.trim();
   const refusals = [];
@@ -227,7 +242,7 @@ async function runFresh(picked, line, ref) {
   const plans = picked.map((p) => {
     const s = SCENARIOS.find((x) => x.name === p.name);
     const plan = freshPlan(s);
-    return { name: p.name, plan, repo: benchName(runId, p.name), second: plan.second ? benchName(runId, p.name, plan.second) : null };
+    return { name: p.name, plan, repo: benchName(runId, p.name), second: plan.second ? benchName(runId, p.name, plan.second) : null, made: [] };
   });
   const kept = await benchRepos().catch((e) => {
     refusals.push(`the organization's repositories not read (${String(e.message).slice(0, 160)})`);
@@ -252,26 +267,32 @@ async function runFresh(picked, line, ref) {
   const at = await pluginAt(root, sha);
   const clones = mkdtempSync(join(tmpdir(), "pendulum-doctor-"));
   const abort = new AbortController();
-  // A signal stops the check: no repository is made after it and no scenario starts; one being created is waited for until
-  // its topic is on (so the next check's start can delete it); every running scenario gets the signal, sweeps and prints
-  // its verdict; the verdicts so far are printed. The repositories stay, and the next check deletes them.
+  // A signal (Ctrl-C, a kill, the terminal closing) stops the check: no GitHub call of a repository's making or first tick
+  // is sent after it and no scenario starts; every running scenario gets the signal, sweeps and prints its verdict; every
+  // scenario gets its line. A second signal exits at once, naming the repositories made. Every bench repository is
+  // marked from its create call (its description, lib/fresh.mjs isBenchRepo), so the next check's start deletes each one left.
   const live = new Set();
-  const creating = new Set();
-  const running = new Set();
   const results = [];
   let stopping = null;
-  for (const sig of ["SIGINT", "SIGTERM"])
+  let all = null;
+  for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"])
     process.on(sig, async () => {
-      if (stopping) process.exit(1);
+      if (stopping) {
+        const left = plans.filter((x) => !results.some((r) => r.name === x.name)).flatMap((x) => x.made);
+        process.stdout.write(`stopped again by ${sig}; release check ${runId} left without a verdict: ${left.join(", ") || "no repository"} (bench repositories: the next check's start deletes them)\n`);
+        process.exit(1);
+      }
       stopping = sig;
       abort.abort();
       say(`release check stopped by ${sig}: passing it to ${live.size} running scenario(s); none starts now`);
       for (const ch of live) ch.kill(sig);
-      await Promise.allSettled([...creating]);
-      await Promise.allSettled([...running]);
+      if (all) await Promise.allSettled([all]);
       finishUp();
     });
+  let finished = false;
   const finishUp = () => {
+    if (finished) return;
+    finished = true;
     rmSync(clones, { recursive: true, force: true });
     at.remove();
     const firstStart = Math.min(...results.map((r) => r.startedAt).filter(Boolean));
@@ -280,22 +301,20 @@ async function runFresh(picked, line, ref) {
   };
   const report = (x, ok, what, startedAt) => {
     const took = startedAt ? `; ran ${mins(Date.now() - startedAt)}` : "";
-    const where = ok && !values.keep ? "deleted" : `kept ${[x.repo, x.second].filter(Boolean).join(" and ")}${ok ? " (--keep)" : ""}`;
+    const where = ok && !values.keep ? "deleted" : x.made.length ? `kept ${x.made.join(" and ")}${ok ? " (--keep)" : ""}` : "no repository made";
     const result = `${ok ? "PASS" : "FAIL"} ${x.name}: ${what}${took}; ${where}`;
     process.stdout.write(`${result}\n`);
     results.push({ name: x.name, ok, result, startedAt });
   };
   // Makes a scenario's repositories, then checks them: doctor on a shallow clone, and a first dispatcher tick.
   const make = async (x, log) => {
-    const opts = { plan: x.plan, sha, label, plugin: at.plugin, board, log };
+    const opts = { plan: x.plan, sha, label, plugin: at.plugin, board, log, signal: abort.signal, onCreated: (full) => x.made.push(full) };
     for (const [full, bare] of [[x.repo, false], ...(x.second ? [[x.second, true]] : [])]) {
       if (stopping) throw new Error(`stopped by ${stopping}`);
-      const made = createBenchRepo(full, { ...opts, bare });
-      creating.add(made);
-      await made.finally(() => creating.delete(made));
+      await createBenchRepo(full, { ...opts, bare });
       log(`made ${full}`);
     }
-    const [refusal, tick] = await Promise.all([doctorRefusal(x.repo, (repo) => doctorOf(repo, { dir: clones, signal: abort.signal })), firstTick(x.repo, { log })]);
+    const [refusal, tick] = await Promise.all([doctorRefusal(x.repo, (repo) => doctorOf(repo, { dir: clones, signal: abort.signal })), firstTick(x.repo, { log, signal: abort.signal })]);
     if (refusal) throw new Error(refusal);
     log(`ready: doctor passes, first dispatcher tick green (${tick.html_url}): Pendulum's App token minted on ${x.repo}`);
   };
@@ -309,9 +328,7 @@ async function runFresh(picked, line, ref) {
     }
     log(`repositories made and ready in ${mins(Date.now() - madeAt)}`);
     if (stopping) return report(x, false, `not started: the release check was stopped by ${stopping}`, null);
-    const phase = run1(x, log);
-    running.add(phase);
-    await phase;
+    await run1(x, log);
   };
   // A scenario's child process on its made repositories, then its verdict line; a pass deletes the repositories.
   const run1 = async (x, log) => {
@@ -345,8 +362,8 @@ async function runFresh(picked, line, ref) {
     }
     report(x, verdict.ok, verdict.what, startedAt);
   };
-  await Promise.all(plans.map(one));
-  if (stopping) await Promise.allSettled([...creating]);
+  all = Promise.all(plans.map(one));
+  await all;
   finishUp();
 }
 
@@ -408,8 +425,9 @@ async function layMediumBase() {
     process.stderr.write(`the medium set's base is on ${repo}'s ${branch}\n`);
     return;
   }
-  // Its package.json and CI workflow replace the repository's own: laid only on a bench repository.
-  if (!benchNamed(repo)) refuse(`${gaps.named}; the drill lays it only on a bench repository (clockgrove/pendulum-bench-*)`);
+  // Its package.json and CI workflow replace the repository's own: laid only on a bench repository, by GitHub's record.
+  const record = await ghApi(`repos/${repo}`).catch(() => null);
+  if (!isBenchRepo(record)) refuse(`${gaps.named}; the drill lays it only on a bench repository (clockgrove/pendulum-bench-*, with the bench topic or description), and GitHub's record of ${repo} is not one`);
   process.stderr.write(`the medium set's base is not on ${repo}'s ${branch} (${gaps.named}): laying it by PR\n`);
   try {
     const files = base.filter((f) => gaps.paths.includes(f.path));
@@ -423,6 +441,55 @@ async function layMediumBase() {
   if (after.paths.length) refuse(`still ${after.named} after the PR merged`);
 }
 
+/**
+ * The drill's own bench repository, made at this checkout's HEAD as a release check makes a scenario's (lib/fresh.mjs):
+ * the template, with the medium set's base in its first commit for that set, then ready by a first dispatcher tick. Kept
+ * at the end and named. When it cannot be made, the drill files nothing and exits 1.
+ */
+async function makeDrillRepo() {
+  const root = join(here, "..");
+  const refuse = (why) => {
+    process.stderr.write(`drill: nothing filed: ${why}\n`);
+    process.exit(1);
+  };
+  const sha = (await run("git", ["-C", root, "rev-parse", "HEAD"])).stdout.trim();
+  const gone = await unpushed(sha, ghApi).catch((e) => `clockgrove/pendulum not read (${String(e.message).slice(0, 160)})`);
+  if (gone) refuse(gone);
+  const app = await appCoverage().catch((e) => `the organization's installations not read (${String(e.message).slice(0, 160)}); the gh login needs admin:org`);
+  if (app) refuse(app);
+  const full = benchName(benchRunId(), `drill-${set}`);
+  const held = takeBenchLock(`drill --set ${set} on ${full}`);
+  if (held) refuse(held);
+  const log = (l) => process.stderr.write(`${l}\n`);
+  const label = await pinLabel(sha, (...args) => run("git", ["-C", root, ...args]).then((r) => r.stdout.trim()));
+  const board = await benchBoard();
+  const at = await pluginAt(root, sha);
+  const base = set === "medium" ? Object.fromEntries(mediumBase().map((f) => [f.path, f.content.toString("utf8")])) : {};
+  let made = false;
+  try {
+    await createBenchRepo(full, { plan: freshPlan({ fresh: { files: () => base } }), sha, label, plugin: at.plugin, board, log, onCreated: () => (made = true) });
+    await firstTick(full, { log });
+  } catch (e) {
+    refuse(`the drill's bench repository ${full} was not made ready (${String(e.message).slice(0, 300)})${made ? "; it is kept, and the next release check's start deletes it" : ""}`);
+  } finally {
+    at.remove();
+  }
+  process.stderr.write(`made the drill's bench repository ${full} at ${label}; it is kept, and the next release check's start deletes it\n`);
+  return full;
+}
+
+if (repo === null) repo = await makeDrillRepo();
+else {
+  // On a bench repository (GitHub's record of it), the drill holds the bench lock: a release check's start would delete it.
+  const record = await ghApi(`repos/${repo}`).catch(() => null);
+  if (isBenchRepo(record)) {
+    const held = takeBenchLock(`drill --set ${set} on ${repo}`);
+    if (held) {
+      process.stderr.write(`drill: nothing filed: ${held}\n`);
+      process.exit(1);
+    }
+  }
+}
 if (set === "medium") await layMediumBase();
 const filed = [];
 for (const o of objectives) filed.push(await fileObjective(o));

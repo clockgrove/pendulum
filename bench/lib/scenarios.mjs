@@ -479,11 +479,11 @@ export const SCENARIOS = [
     minutes: 45,
     proves: "a review stage with nothing to answer while the head's required checks still run ends waiting on that head, holding no runner or slot; once the checks end the dispatcher puts the review label back, and the review stage that takes it up merges the PR with no Block",
     cost: "one small Objective (a work stage and two review stages, the second with no reviewer)",
-    changes: `sets the bench's own required status ${HOLD_CHECK} (PENDULUM_CI_CHECKS, from its \`fresh\`) on each head of the Objective's PR: pending until a review stage has ended waiting on it, then success; dispatches one dispatcher tick`,
+    changes: `sets the bench's own required status ${HOLD_CHECK} (PENDULUM_CI_CHECKS, from its \`fresh\`) on each head of the Objective's PR: pending until a review stage has ended waiting on it, then success; then runs CI again on that head, whose completion ticks the dispatcher`,
     fresh: { env: { PENDULUM_CI_CHECKS: `${CHECK}, ${HOLD_CHECK}` } },
     covers: ["plugin/scripts/review.mjs", "plugin/scripts/dispatch.mjs", "plugin/scripts/lib/reconcile.mjs"],
     bases: ["digitProductOf"],
-    steps: [`file the Objective; when its PR opens, hold ${HOLD_CHECK} pending on each of its heads`, "wait for an exit record of a review stage that ended waiting on its head's checks", `set ${HOLD_CHECK} success on the PR's head (and each head after); dispatch a dispatcher tick`, "wait for the Objective to end; assert merged, closed, no Block written"],
+    steps: [`file the Objective; when its PR opens, hold ${HOLD_CHECK} pending on each of its heads`, "wait for an exit record of a review stage that ended waiting on its head's checks", `set ${HOLD_CHECK} success on the PR's head (and each head after); run CI's ${CHECK} again on that head, so its completion (a workflow_run event) ticks the dispatcher, as an adopter's CI ending does`, "wait for the Objective to end; assert merged, closed, no Block written, and a Pendulum run started by CI's completion after the re-run"],
     objectives: ([fn]) => [mathObjective(fn, "the product of the decimal digits of an integer's absolute value", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(234)\` returns 24 and \`${fn}(-305)\` returns 0 (the sign is ignored)`)],
     async run(c) {
       const [o] = this.objectives(c.names);
@@ -505,14 +505,24 @@ export const SCENARIOS = [
       const waits = await waitsOf();
       c.evidence.checksWaits = waits.map((r) => ({ on: r.on, at: r.at }));
       if (!waits.length) return c.fail(`#${n} ended ${await c.ended(n)} while ${HOLD_CHECK} was pending on its PR, with no review stage ending waiting on its checks`);
-      // A commit status starts no workflow: the dispatcher reads the check's end at its next tick.
-      await c.dispatchTick();
+      // A commit status starts no workflow, and CI's own run ended long before the wait was recorded. CI runs again on the
+      // head, now with the hold green: its completion is the workflow_run event that ticks the dispatcher, as an
+      // adopter's CI ending after the review does. The scenario dispatches no tick of its own.
+      const head = (await c.pull(pr.number)).head.sha;
+      const ci = ((await ghApi(`repos/${c.repo}/actions/runs?head_sha=${head}&event=pull_request&per_page=20`))?.workflow_runs ?? []).find((r) => r.name === "ci");
+      if (!ci) return c.fail(`no CI run on PR #${pr.number}'s head ${head.slice(0, 7)} to run again`);
+      const rerunAt = new Date().toISOString();
+      await c.api(`repos/${c.repo}/actions/runs/${ci.id}/rerun`, { method: "POST" });
+      c.log(`CI run ${ci.id} on ${head.slice(0, 7)} run again: its completion ticks the dispatcher`);
       const end = await c.ended(n);
       const p = await c.pull(pr.number);
       if (end !== "closed" || !p?.merged) return c.fail(`the Objective ended ${end}${p?.merged ? "" : ", PR not merged"} after its checks ended`);
       const blocks = await c.blockMarks(n);
       if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${n}`);
-      return c.pass(`#${n}'s review ended ${waits.length} time(s) waiting on its head's checks (${HOLD_CHECK} held), and the Objective merged with no Block once they ended`);
+      const woken = ((await ghApi(`repos/${c.repo}/actions/workflows/${WORKFLOW}/runs?event=workflow_run&created=${encodeURIComponent(`>=${rerunAt}`)}&per_page=20`))?.workflow_runs ?? []).map((r) => r.html_url);
+      c.evidence.ciTicks = woken;
+      if (!woken.length) return c.notExercised(`#${n} merged, but no Pendulum run started from CI's completion after the re-run: something else resumed the review`);
+      return c.pass(`#${n}'s review ended ${waits.length} time(s) waiting on its head's checks (${HOLD_CHECK} held); CI's completion on the head ticked the dispatcher (${woken[0]}), and the Objective merged with no Block`);
     },
   },
   {

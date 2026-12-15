@@ -4,10 +4,13 @@ import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseYaml } from "../../plugin/scripts/lib/yaml.mjs";
-import { benchName, benchNamed, freshPlan, isBenchRepo, MAX_CONCURRENT, rateWaitMs, runId, SECONDARY_WAIT_MS, startingFiles } from "../lib/fresh.mjs";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { BENCH_DESCRIPTION, benchName, benchNamed, freshPlan, grantState, isBenchRepo, lockVerdict, MAX_CONCURRENT, rateWaitMs, runId, SECONDARY_WAIT_MS, startingFiles, takeBenchLock } from "../lib/fresh.mjs";
 import { SCENARIOS } from "../lib/scenarios.mjs";
 
-test("a bench repository is in clockgrove, named pendulum-bench-*, and carries the topic; lacking any one, it is not", () => {
+test("a bench repository is in clockgrove, named pendulum-bench-*, and carries the topic or the bench description; lacking any one, it is not", () => {
   const bench = { owner: { login: "clockgrove" }, name: "pendulum-bench-1214-0330-a1f-happy-path", topics: ["pendulum-bench"] };
   assert.equal(isBenchRepo(bench), true);
   assert.equal(isBenchRepo({ ...bench, owner: { login: "Clockgrove" } }), true);
@@ -15,6 +18,12 @@ test("a bench repository is in clockgrove, named pendulum-bench-*, and carries t
   assert.equal(isBenchRepo({ ...bench, name: "pendulum-practice" }), false);
   assert.equal(isBenchRepo({ ...bench, topics: [] }), false);
   assert.equal(isBenchRepo({ ...bench, topics: undefined }), false);
+  // One whose topic call never landed: its create call's description marks it.
+  const untagged = { ...bench, topics: [], description: BENCH_DESCRIPTION };
+  assert.equal(isBenchRepo(untagged), true);
+  assert.equal(isBenchRepo({ ...untagged, description: `${BENCH_DESCRIPTION}.` }), false);
+  assert.equal(isBenchRepo({ ...untagged, owner: { login: "acme" } }), false);
+  assert.equal(isBenchRepo({ ...untagged, name: "pendulum-practice" }), false);
   assert.equal(isBenchRepo(null), false);
 });
 
@@ -54,4 +63,23 @@ test("each scenario starts from its own fresh plan: the queue, settings, env lin
   const store = startingFiles(plan("store-cache"));
   assert.ok(Object.keys(JSON.parse(store["package.json"]).devDependencies ?? {}).length > 0);
   assert.deepEqual(Object.keys(startingFiles(happy)).sort(), [".github/workflows/ci.yml", ".github/workflows/pendulum.yml", ".gitignore", "AGENTS.md", "README.md", "package-lock.json", "package.json", "src/math.mjs", "test/math.test.mjs"]);
+});
+
+test("the bench lock: taken when free or its holder is gone, refused while its holder runs", () => {
+  assert.equal(lockVerdict(null, false), "take");
+  assert.equal(lockVerdict({ pid: 42 }, true), "refuse");
+  assert.equal(lockVerdict({ pid: 42 }, false), "take over");
+  const path = join(mkdtempSync(join(tmpdir(), "bench-lock-")), "bench.lock");
+  assert.equal(takeBenchLock("first", { path }), null);
+  assert.equal(typeof takeBenchLock("second", { path }), "string"); // refused: the holder runs (this process)
+  writeFileSync(path, JSON.stringify({ pid: 42, at: "then", what: "a killed check" }));
+  assert.equal(takeBenchLock("third", { path, alive: () => false }), null);
+});
+
+test("a secret's grant: listed once its repository list names the repository, else again until the make's deadline", () => {
+  const page = { repositories: [{ id: 1 }, { id: 2 }] };
+  assert.equal(grantState([page], 2, 0, 10), "listed");
+  assert.equal(grantState(page, 2, 0, 10), "listed");
+  assert.equal(grantState([page], 3, 5, 10), "again");
+  assert.equal(grantState([page], 3, 11, 10), "expired");
 });
