@@ -1357,6 +1357,21 @@ export function appliedFrom(events, self, permissions) {
 /** Every issue reference made inert: `#12`, `o/r#12` and issue links keep their text and link nothing. */
 export const inertRefs = (text) => String(text).replace(/#(?=\d)/g, "#\u200b").replace(/(\/(?:issues|pull)\/)(?=\d)/g, "$1\u200b");
 
+/** How long closingChecked's reading waits between reads while GitHub has not yet read the footer: about 80 s in all. */
+const CLOSING_WAITS_MS = [2000, 3000, 5000, 8000, 13000, 20000, 30000];
+
+/**
+ * GitHub's reading of a PR's closing references (`got`, sorted and comma-joined; null unread) against `want` (the
+ * issue number, or "" for a split part that closes nothing): "exact"; "other" when it names an issue that is not
+ * `want` (the description links it, and only a rewrite helps); "missing" when it names nothing else but lacks `want`
+ * (GitHub has not read the footer yet); "unread".
+ */
+export function closingVerdict(got, want) {
+  if (got === null || got === undefined) return "unread";
+  if (got === want) return "exact";
+  return String(got).split(",").filter(Boolean).some((n) => n !== want) ? "other" : "missing";
+}
+
 /**
  * GitHub's own reading of the PR must close exactly this Objective's issue (nothing, for a split part that leaves
  * work). When the harness's text still makes it close something else, its references are made inert; failing that, the
@@ -1364,25 +1379,28 @@ export const inertRefs = (text) => String(text).replace(/#(?=\d)/g, "#\u200b").r
  */
 async function closingChecked(repo, pr, { issue, splitPart, harnessBody, footer, head = "" }, opts) {
   const want = splitPart ? "" : String(issue);
-  // GitHub's reading, retried; an API error is "unknown", never a pass.
+  // GitHub's reading, retried until it is exact or names another issue; an API error is "unknown", never a pass. A new
+  // or just-edited PR reads as closing nothing for a while (GitHub indexes the footer late: 20 s and more seen), so
+  // only another issue's reference is worth a rewrite.
   const read = async () => {
     let got = null;
-    for (let i = 0; i < 3; i += 1) {
+    for (const wait of [...CLOSING_WAITS_MS, null]) {
       got = await closingIssues(repo, pr.number, opts).then((n) => n.sort((a, b) => a - b).join(","), () => null);
-      if (got === want) return got;
-      await new Promise((r) => setTimeout(r, 2000));
+      if (closingVerdict(got, want) === "exact" || closingVerdict(got, want) === "other" || wait === null) return got;
+      await new Promise((r) => setTimeout(r, wait));
     }
     return got;
   };
   let got = await read();
   if (got === want) return pr;
   for (const body of [withFooter(`${head}${inertRefs(harnessBody)}`, footer), withFooter(`${head}Pendulum could not publish the harness's description here without it linking other issues; see the plan comment and the commits.`, footer)]) {
+    if (closingVerdict(got, want) !== "other") break;
     pr = (await updatePr(repo, pr.number, { body }, opts).catch(() => null)) || pr;
     got = await read();
     if (got === want) return pr;
   }
   // Failing closed: the stage Blocks, and the PR (new or not) still goes back to the caller to be recorded.
-  const e = new Error(got === null ? `PR #${pr.number}'s closing references could not be read, so Pendulum cannot tell what it would close on merge` : `PR #${pr.number} would close issue(s) ${got || "none"} on merge, not ${want ? `#${want}` : "none"}`);
+  const e = new Error(got === null ? `PR #${pr.number}'s closing references could not be read, so Pendulum cannot tell what it would close on merge` : closingVerdict(got, want) === "missing" ? `GitHub still read PR #${pr.number} as closing nothing ${Math.round(CLOSING_WAITS_MS.reduce((a, b) => a + b, 0) / 1000)} s after its closing line was written, not #${want}` : `PR #${pr.number} would close issue(s) ${got || "none"} on merge, not ${want ? `#${want}` : "none"}`);
   e.code = "closing-refs";
   e.pr = pr;
   throw e;

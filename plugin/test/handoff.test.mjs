@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { FILE_CAP, MAX_PARTS, checkFile, exitFromOut, handoffDirs, inFiles, parsePrText, parseReplies, planTicker, prFooter, readOut, reviewerIn, sanitize, writeIn } from "../scripts/lib/handoff.mjs";
+import { FILE_CAP, MAX_PARTS, checkFile, closingVerdict, exitFromOut, handoffDirs, inFiles, parsePrText, parseReplies, planTicker, prFooter, readOut, reviewerIn, sanitize, writeIn } from "../scripts/lib/handoff.mjs";
 import { planProofsIn } from "../scripts/lib/ledger.mjs";
 import { proofFacts, unprovable } from "../scripts/lib/proofs.mjs";
 import { liveActivity } from "../scripts/lib/session.mjs";
@@ -120,4 +120,15 @@ test("#634: a reviewer call starts with $PENDULUM_IN/decisions.md holding every 
   const src = readFileSync(join(import.meta.dirname, "..", "scripts", "lib", "handoff.mjs"), "utf8");
   assert.match(src, /\n {4}reviewer: \(\) => writeIn\(dirs, reviewerIn\(\{ issue, issueTitle: issueData\.title, issueBody: issueData\.body, decisions \}\), env\),\n/);
   assert.match(src, /\n {4}set\(\{ decisions: d, reviewComments: c, prNumber: n \} = \{\}\) \{\n {6}if \(d\) decisions = d;/);
+});
+
+test("closingVerdict: a PR read as closing nothing yet is GitHub's lag, not another issue to unlink", () => {
+  assert.equal(closingVerdict("12", "12"), "exact");
+  assert.equal(closingVerdict("", ""), "exact");
+  assert.equal(closingVerdict("", "12"), "missing");
+  assert.equal(closingVerdict("11,12", "12"), "other");
+  assert.equal(closingVerdict("11", "12"), "other");
+  assert.equal(closingVerdict("12", ""), "other");
+  assert.equal(closingVerdict("o/r#3", "12"), "other");
+  assert.equal(closingVerdict(null, "12"), "unread");
 });
