@@ -1,0 +1,34 @@
+# The settings of a bench repository's Pendulum workflow (bench/lib/fresh.mjs). Only the env block and the CI workflow
+# below are read: the version under test's own setup (setup.mjs --apply workflow) renders its jobs over this file as the
+# repository is made, keeping each setting here; a scenario's own settings (its `fresh.env`) replace a line first.
+name: pendulum
+on:
+  workflow_run:
+    workflows:
+      - ci
+    types: [completed]
+env:
+  PENDULUM_HARNESS: claude
+  PENDULUM_MODEL: claude-opus-5-5
+  PENDULUM_SUBAGENT_MODEL: claude-sonnet-5-5
+  PENDULUM_REVIEWER_MODEL: claude-fable-5-2
+  PENDULUM_REVIEWER_HARNESS: ""
+  PENDULUM_CREDENTIAL: plan
+  PENDULUM_MAX_CONCURRENT: 1
+  PENDULUM_DAILY_USD: 50
+  PENDULUM_MAX_USD: 5
+  PENDULUM_MAX_OBJECTIVE_USD: ""
+  PENDULUM_TIMEOUT_MINUTES: 240
+  PENDULUM_AUTO_MERGE: "true"
+  PENDULUM_PUBLISH_TRANSCRIPTS: "false"
+  PENDULUM_NOTIFY: ""
+  PENDULUM_SETUP: ""
+  PENDULUM_INSTALL: none
+  PENDULUM_VALIDATION: ""
+  PENDULUM_BUDGET_COMMAND: ""
+  PENDULUM_REGENERATE: ""
+  PENDULUM_PROTECTED_PATHS: ""
+  PENDULUM_CI_CHECKS: test
+  PENDULUM_NODE_VERSION: 24
+  PENDULUM_TIME_ZONE: ""
+jobs: {}

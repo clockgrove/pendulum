@@ -1,16 +1,17 @@
-// The scratch scenarios (`node bench/drill.mjs --repo OWNER/SCRATCH --scenario NAME`): GitHub paths the unit tests do
-// not stand in for (AGENTS.md, no fake GitHub), each proven by a real run on the scratch adopter through the Actions
-// route. Each entry files its Objectives with the drill's own filing (drill.mjs fileObjective), drives GitHub as a
+// The scenarios (`node bench/drill.mjs --scenario NAME`): GitHub paths the unit tests do not stand in for (AGENTS.md, no
+// fake GitHub), each proven by a real run through the Actions route on a bench repository of its own (lib/fresh.mjs),
+// made for it with what it needs from the start. Each entry files its Objectives with the drill's own filing (drill.mjs fileObjective), drives GitHub as a
 // person or a sibling PR would, and asserts on structure only: issue and PR state, labels, Pendulum's comment markers,
 // Actions job names and conclusions, the finish card's summary. Every entry has a time bound, printed at its start; past
-// it the scenario stops. On every exit (pass, fail, the bound, a signal, a crash) it restores each repository setting it
-// changed and closes what it opened, so scratch ends with no open issue or PR. bench/README.md, Scenarios.
+// it the scenario stops. On any exit but a pass it cancels its runs and closes what it opened, so no Objective of its goes
+// on spending; the repository itself is the release check's to delete or keep. bench/README.md, Scenarios.
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { findFile, ghApi, ghGraphql, ghStatus } from "./gh.mjs";
+import { benchNamed, isBenchRepo } from "./fresh.mjs";
 import { awaitUsage } from "./collect.mjs";
 import { parseUsageText, stageOf } from "../../plugin/scripts/lib/cost-join.mjs";
 import { finishMarker, readSummary } from "../../plugin/scripts/lib/finish-card.mjs";
@@ -28,7 +29,13 @@ const WORKFLOW = "pendulum.yml";
 const BLOCKED = "pendulum:blocked";
 const QUESTION = "pendulum:question";
 const REVIEW = "pendulum:review";
-const CHECK = "test"; // the scratch adopter's one required check (PENDULUM_CI_CHECKS)
+/** A bench repository's one required check, CI's `test` job (bench/fresh-repo/.github/workflows/ci.yml). */
+export const CHECK = "test";
+/**
+ * A required status the bench sets itself through the commit-status API (the kit's holdChecks), named in a scenario's
+ * PENDULUM_CI_CHECKS only: Pendulum gates on it, and the ruleset, so GitHub's merge queue, never does.
+ */
+export const HOLD_CHECK = "bench-hold";
 const SENTINEL = "collatzSteps"; // conflict-pass: the pending entry neither Objective removes
 const PENDING = "data/pending.json";
 const VERCEL = ["VERCEL_TOKEN", "VERCEL_TEAM_ID", "VERCEL_PROJECT_ID"];
@@ -72,18 +79,9 @@ export const jobsSince = (jobs, startedAt) => jobs.filter((j) => !j.started_at |
 
 export const EXIT = Object.freeze({ pass: 0, fail: 1, notStarted: 2, notExercised: 4 });
 
-/** The scratch adopter: the scenarios that change nothing shared run on it side by side in a release check. */
-export const SCRATCH = "clockgrove/pendulum-scratch";
 /**
- * The scratch set, the repositories a scenario may run on unless --allow-repo names another exactly: SCRATCH, then the
- * spares, copies of it (main, settings, the `pendulum` ruleset, labels, variables and the org secrets), each the home of
- * the release check's settings-changing (`shared`) scenarios in turn (releasePlan).
- */
-export const SCRATCH_SET = Object.freeze([SCRATCH, ...[2, 3, 4, 5].map((n) => `${SCRATCH}-${n}`)]);
-/**
- * The Pendulum refs a scratch workflow calls (its text, parsed as YAML): every job-level and step-level `uses:
- * clockgrove/pendulum[/PATH]@REF`, in order. null when it does not parse. The release check resolves each to a commit
- * and starts only when all name the commit under test (drill.mjs --run-selected).
+ * The Pendulum refs a workflow calls (its text, parsed as YAML): every job-level and step-level `uses:
+ * clockgrove/pendulum[/PATH]@REF`, in order. null when it does not parse. A scenario names the first as its pin.
  */
 export function pinRefs(text) {
   let doc;
@@ -102,8 +100,8 @@ export function pinRefs(text) {
 }
 
 /**
- * `text` (a scratch workflow) with every `uses: clockgrove/pendulum[/PATH]@REF` set to `sha` with a `# label` comment
- * (bench/repin.mjs), any comment it had replaced; commented-out lines and other actions stay as they are.
+ * `text` (a workflow) with every `uses: clockgrove/pendulum[/PATH]@REF` set to `sha` with a `# label` comment
+ * (lib/render.mjs), any comment it had replaced; commented-out lines and other actions stay as they are.
  */
 export const repinWorkflow = (text, sha, label) => String(text).replace(/^(\s*(?:-\s+)?uses:\s*(["']?)clockgrove\/pendulum(?:\/[^@\s"']*)?@)[^\s"'#]+\2[^\n]*$/gm, (_, head, quote) => `${head}${sha}${quote} # ${label}`);
 
@@ -115,7 +113,7 @@ export const pinLabel = (sha, git) => git("describe", "--tags", "--exact-match",
 
 /**
  * Why commit `sha` cannot be pinned, or null: GitHub does not have it on clockgrove/pendulum (`read`, a REST GET such as
- * ghApi, throws 404 or 422), so a workflow pinned to it would never run. Any other failure of the read is thrown.
+ * ghApi, throws 404 or 422), so a workflow pinned to it would never run: the release check refuses to start. Any other failure of the read is thrown.
  */
 export async function unpushed(sha, read) {
   try {
@@ -142,70 +140,6 @@ export async function doctorRefusal(repo, doctor) {
   if (report?.ready === true && !report.failures) return null;
   const fails = (report?.checks ?? []).filter((c) => c.status === "FAIL").map((c) => `${c.name}: ${c.detail}`);
   return `${repo}: doctor is not ready (${report?.failures ?? fails.length} failure(s)): ${fails.join("; ") || "no FAIL check named"}; fix each (doctor's fix lines say how), then check again with node plugin/scripts/doctor.mjs --repo ${repo} --checkout CLONE`;
-}
-
-/**
- * The repository's open issues and PRs, by number. GitHub's `state=open` list can go on returning an item for minutes
- * after it closed, with its own `state` already `closed` (scratch-2 #43, 2026-12-10), so each item's own state decides.
- * `read` is a REST GET (ghApi).
- */
-export async function openNumbers(repo, read = ghApi) {
-  const open = (x) => x.state === "open";
-  return {
-    issues: (await read(`repos/${repo}/issues?state=open&per_page=100`, { paginate: true })).filter((x) => !x.pull_request && open(x)).map((x) => x.number),
-    prs: (await read(`repos/${repo}/pulls?state=open&per_page=100`, { paginate: true })).filter(open).map((x) => x.number),
-  };
-}
-
-/**
- * Why `repo` cannot take part in a release check of `head` (commit `sha`), with the fix, or null: an open issue or PR,
- * the commit not on GitHub (unpushed), a Pendulum pin in its pendulum.yml on another commit, or, with `render`, a file
- * that is not what the commit's own template renders over it (`render(repo)`: `{same, line}`, `line` the first that
- * differs; bench/lib/render.mjs), so the check would run the commit's code under another release's jobs. `read` is a
- * REST GET (ghApi); `commitOf(ref)` resolves a ref in this checkout ("" when it does not).
- */
-export async function releaseRefusal(repo, { sha, head, read, commitOf, render = null }) {
-  const open = await openNumbers(repo, read);
-  const [issues, prs] = [open.issues.length, open.prs.length];
-  if (issues || prs) return `${repo} is not idle (${issues} open issue(s), ${prs} open PR(s)); the release check starts only from zero: wait for the run using it to end, or close them`;
-  const away = await unpushed(sha, read);
-  if (away) return `${head} (${away})`;
-  const wf = await read(`repos/${repo}/contents/.github/workflows/pendulum.yml`);
-  const refs = pinRefs(Buffer.from(wf?.content || "", "base64").toString("utf8"));
-  const off = refs === null ? ["the workflow does not parse"] : !refs.length ? ["no clockgrove/pendulum pin"] : [];
-  for (const r of refs || []) if ((await commitOf(r)) !== sha && !off.includes(r)) off.push(r);
-  if (off.length) return `${repo}'s pendulum.yml does not pin ${head} (${sha.slice(0, 8)}) at every Pendulum step: ${off.join(", ")}; pin it with \`node bench/repin.mjs ${head}\``;
-  const r = render ? await render(repo) : { same: true };
-  return r.same ? null : `${repo}'s pendulum.yml is not what ${head}'s template renders over it (from line ${r.line}): its jobs are another release's; render it with \`node bench/repin.mjs ${head}\``;
-}
-
-/** Whether a scenario may run on `repo`: one of the scratch set (any case), or exactly the repository `allowRepo` names. */
-export const scenarioRepoAllowed = (repo, allowRepo = null) => typeof repo === "string" && (SCRATCH_SET.includes(repo.toLowerCase()) || (!!allowRepo && repo === allowRepo));
-
-/**
- * Where a release check runs each scenario it selected (`names`), all at once. Those that change nothing shared run on
- * the first of `repos` (SCRATCH), side by side. Each settings-changing one (`shared`: rulesets, settings, variables or
- * main) runs alone on a spare: the n-th selectable `shared` scenario in SCENARIOS' order has the n-th spare as its home,
- * whatever else is selected; one past the spares takes a spare no selected scenario calls home, and with none free
- * waits in `queued` for the first spare to come free. `{together: [{name, repo}], alone: [{name, repo}], queued:
- * [name], repos}`: `repos`, every repository the run uses.
- */
-export function releasePlan(names, { scenarios = SCENARIOS, repos = SCRATCH_SET } = {}) {
-  const [base, ...spares] = repos;
-  const shared = new Set(scenarios.filter((s) => s.shared).map((s) => s.name));
-  const home = new Map(scenarios.filter((s) => s.shared && s.selectable !== false).map((s, i) => [s.name, spares[i] ?? null]));
-  const own = names.filter((n) => shared.has(n));
-  const taken = new Set(own.map((n) => home.get(n)).filter(Boolean));
-  const free = spares.filter((r) => !taken.has(r));
-  const alone = [];
-  const queued = [];
-  for (const name of own) {
-    const repo = home.get(name) ?? free.shift();
-    if (repo) alone.push({ name, repo });
-    else queued.push(name);
-  }
-  const together = names.filter((n) => !shared.has(n)).map((name) => ({ name, repo: base }));
-  return { together, alone, queued, repos: [...new Set([...together, ...alone].map((x) => x.repo))] };
 }
 
 /**
@@ -380,11 +314,6 @@ export function workflowSetting(doc, { input, env, mode }) {
   return v === undefined || v === null ? null : String(v);
 }
 
-/**
- * safety-only: scratch's pendulum.yml (`text`) with `PENDULUM_REVIEW_POLICY: safety-only` in its env block, replacing
- * the line when there is one, else first under `env:`. Throws when the file has no top-level env block.
- */
-export const safetyOnlyWorkflow = (text) => withEnvLine(text, "PENDULUM_REVIEW_POLICY", "  PENDULUM_REVIEW_POLICY: safety-only # set by the bench's safety-only scenario; its cleanup restores this file");
 
 /**
  * Scratch's pendulum.yml (`text`) with `line` as its env block's `key` (a top-level env key, `PENDULUM_INSTALL`):
@@ -527,27 +456,42 @@ export const SCENARIOS = [
     minutes: 45,
     proves: "a review stage with nothing to answer while the head's required checks still run ends waiting on that head, holding no runner or slot; once the checks end the dispatcher puts the review label back, and the review stage that takes it up merges the PR with no Block",
     cost: "one small Objective (a work stage and two review stages, the second with no reviewer)",
-    changes: "none",
+    changes: `sets the bench's own required status ${HOLD_CHECK} (PENDULUM_CI_CHECKS, from its \`fresh\`) on each head of the Objective's PR: pending until a review stage has ended waiting on it, then success; dispatches one dispatcher tick`,
+    fresh: { env: { PENDULUM_CI_CHECKS: `${CHECK}, ${HOLD_CHECK}` } },
     covers: ["plugin/scripts/review.mjs", "plugin/scripts/dispatch.mjs", "plugin/scripts/lib/reconcile.mjs"],
     bases: ["digitProductOf"],
-    steps: ["file the Objective; wait for it to end", "read its exit records for a review stage that ended waiting on its head's checks", "assert merged, closed, no Block written"],
+    steps: [`file the Objective; when its PR opens, hold ${HOLD_CHECK} pending on each of its heads`, "wait for an exit record of a review stage that ended waiting on its head's checks", `set ${HOLD_CHECK} success on the PR's head (and each head after); dispatch a dispatcher tick`, "wait for the Objective to end; assert merged, closed, no Block written"],
     objectives: ([fn]) => [mathObjective(fn, "the product of the decimal digits of an integer's absolute value", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(234)\` returns 24 and \`${fn}(-305)\` returns 0 (the sign is ignored)`)],
     async run(c) {
       const [o] = this.objectives(c.names);
       const f = await c.file(o);
       const n = f.number;
+      // Every exit record by its kind and event (reconcile.mjs exitsOf): a checks wait is one of them (checksWaitOf).
+      const waitsOf = async () => {
+        const records = exitsOf(await c.issueComments(n), n).records ?? [];
+        return records.filter((r, i) => checksWaitOf(records.slice(0, i + 1)));
+      };
+      const over = async () => {
+        const v = await c.issue(n);
+        return v.state === "CLOSED" || v.labels.includes(BLOCKED) || v.labels.includes(QUESTION);
+      };
+      const pr = await c.waitFor(`the PR of #${n}, or its end`, async () => (await c.prOf(n)) ?? ((await over()) ? { ended: true } : null), { every: 5_000 });
+      if (pr.ended) return c.fail(`#${n} ended ${await c.ended(n)} with no PR`);
+      // The required check the bench holds: pending on every head until a review stage has ended waiting on it, so the
+      // review's reviewer always finishes first (#908's path), never the checks.
+      const hold = c.holdChecks(pr.number, { release: async () => (await waitsOf()).length > 0 || (await over()) });
+      await hold.released;
+      const waits = await waitsOf();
+      c.evidence.checksWaits = waits.map((r) => ({ on: r.on, at: r.at }));
+      if (!waits.length) return c.fail(`#${n} ended ${await c.ended(n)} while ${HOLD_CHECK} was pending on its PR, with no review stage ending waiting on its checks`);
+      // A commit status starts no workflow: the dispatcher reads the check's end at its next tick.
+      await c.dispatchTick();
       const end = await c.ended(n);
-      const pr = await c.prOf(n);
-      const p = pr && (await c.pull(pr.number));
-      if (end !== "closed" || !p?.merged) return c.fail(`the Objective ended ${end}${p?.merged ? "" : ", PR not merged"}`);
+      const p = await c.pull(pr.number);
+      if (end !== "closed" || !p?.merged) return c.fail(`the Objective ended ${end}${p?.merged ? "" : ", PR not merged"} after its checks ended`);
       const blocks = await c.blockMarks(n);
       if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${n}`);
-      // Every exit record by its kind and event (reconcile.mjs exitsOf): a checks wait is one of them (checksWaitOf).
-      const records = exitsOf(await c.issueComments(n), n).records ?? [];
-      const waits = records.filter((r, i) => checksWaitOf(records.slice(0, i + 1)));
-      c.evidence.checksWaits = waits.map((r) => ({ on: r.on, at: r.at }));
-      if (!waits.length) return c.notExercised(`#${n}'s review never waited on its checks alone: they ended before its reviewer did, or it had findings to answer`);
-      return c.pass(`#${n}'s review ended ${waits.length} time(s) waiting on its head's checks, and the Objective merged with no Block`);
+      return c.pass(`#${n}'s review ended ${waits.length} time(s) waiting on its head's checks (${HOLD_CHECK} held), and the Objective merged with no Block once they ended`);
     },
   },
   {
@@ -556,11 +500,18 @@ export const SCENARIOS = [
     minutes: 50,
     proves: "the work job saves the package managers' download store to an Actions cache after Pendulum's own install, and the Objective's review job restores it",
     cost: "one small Objective (a work and a review stage)",
-    changes: "adds a pinned dev dependency (package.json) and its package-lock.json on scratch's main, unless main has that lockfile, and sets PENDULUM_INSTALL to auto in pendulum.yml's env block when it installs nothing (the scratch set's none), all in one PR of the operator's through the queue; each file restored on exit (so the Objectives beside it install the dependency meanwhile); deletes scratch's pendulum-store- Actions caches",
-    needsText: "scratch's pendulum.yml on main rendered from the pinned commit's template (`node bench/repin.mjs REF` renders it): the work job restoring and saving the pendulum-store Actions cache and the review job restoring it; and a package.json on main",
+    changes: "starts with a pinned dev dependency in package.json and its package-lock.json and PENDULUM_INSTALL auto in pendulum.yml (its `fresh`); deletes its repository's pendulum-store- Actions caches",
+    needsText: "the pinned commit's template (rendered into pendulum.yml as the repository is made) with the work job restoring and saving the pendulum-store Actions cache and the review job restoring it; and a package.json on main",
+    fresh: {
+      env: { PENDULUM_INSTALL: "auto" },
+      files: (read) => {
+        const store = storeFiles(read("package.json"), read("package-lock.json"));
+        return { "package.json": store.pkg, "package-lock.json": store.lock };
+      },
+    },
     covers: ["plugin/workflow-template.yml", "plugin/scripts/lib/agent.mjs"],
     bases: ["digitCubeSum"],
-    steps: ["check main's pendulum.yml has the template's pendulum-store cache steps and main has a package.json (read only); cannot run, nothing written, if not", "unless main's package-lock.json is the scenario's: commit it with package.json's dev dependency; unless pendulum.yml installs: set PENDULUM_INSTALL: auto in its env block (one PR, each restore registered first)", "delete scratch's pendulum-store- caches, so the work job's restore misses", "file the Objective; wait for it to end", "assert a pendulum-store- cache on main created after the Objective was filed", "assert it was read again after it was saved (the review job's restore)"],
+    steps: ["check main's pendulum.yml has the template's pendulum-store cache steps and main has a package.json (read only); cannot run, nothing written, if not", "delete the repository's pendulum-store- caches, so the work job's restore misses", "file the Objective; wait for it to end", "assert a pendulum-store- cache on main created after the Objective was filed", "assert it was read again after it was saved (the review job's restore)"],
     objectives: ([fn]) => [mathObjective(fn, "the sum of the cubes of the decimal digits of an integer's absolute value", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 343, \`${fn}(123)\` returns 36 and \`${fn}(-305)\` returns 152 (the sign is ignored).`)],
     async needs(c) {
       const gaps = storeCacheGaps(parseYaml(await c.raw(`.github/workflows/${WORKFLOW}`)));
@@ -569,29 +520,10 @@ export const SCENARIOS = [
     },
     async run(c) {
       const [o] = this.objectives(c.names);
-      const path = `.github/workflows/${WORKFLOW}`;
-      const [pkgBefore, lockBefore, wfBefore] = [await c.exact("package.json"), await c.exact("package-lock.json"), await c.exact(path)];
-      // Pendulum keeps the store only after its own install: a workflow installing nothing (PENDULUM_INSTALL none, the
-      // scratch set's own setting) gets auto for this run. install is workflow-only: a repository variable does nothing.
-      const installOf = (text) => String(workflowSetting(parseYaml(text), { input: "install", env: "PENDULUM_INSTALL", mode: "work" }) ?? "").trim().toLowerCase();
-      const files = [];
-      const store = storeFiles(pkgBefore, lockBefore);
-      if (store.pkg !== pkgBefore) files.push({ path: "package.json", text: store.pkg, was: pkgBefore });
-      if (store.lock !== lockBefore) files.push({ path: "package-lock.json", text: store.lock, was: lockBefore });
-      if (installOf(wfBefore) === "none") files.push({ path, text: withEnvLine(wfBefore, "PENDULUM_INSTALL", "  PENDULUM_INSTALL: auto # set by the bench's store-cache scenario; its cleanup restores this file"), was: wfBefore });
-      if (files.length) {
-        try {
-          for (const f of files) c.restoreOnMain(f.path, f.was);
-          const [first, ...rest] = files;
-          const pr = await c.directPr({ branch: `scenario/store-cache-${c.stamp}`, path: first.path, edit: () => first.text, also: rest.map((f) => ({ path: f.path, text: f.text })), title: `${files.map((f) => f.path).join(", ")} for the store-cache scenario`, body: "Gives the store-cache scenario an install that fetches a package: a pinned dev dependency and its lockfile, and Pendulum's own install where the workflow had none; each file restored when the scenario ends (bench/drill.mjs)." });
-          c.evidence.setupPr = pr.number;
-          await c.mergeQueued(pr);
-        } catch (e) {
-          return c.fail(`cannot run: the install could not be set up on main (${String(e.message).slice(0, 200)})`);
-        }
-        const now = installOf(await c.exact(path));
-        if (now === "none") return c.fail(`cannot run: main's ${path} still installs nothing (PENDULUM_INSTALL ${now}) after the change`);
-      }
+      // Pendulum keeps the store only after its own install: the repository starts with PENDULUM_INSTALL auto (`fresh`).
+      // install is workflow-only: a repository variable does nothing.
+      const install = String(workflowSetting(parseYaml(await c.raw(`.github/workflows/${WORKFLOW}`)), { input: "install", env: "PENDULUM_INSTALL", mode: "work" }) ?? "").trim().toLowerCase();
+      if (install !== "auto") return c.fail(`cannot run: main's ${WORKFLOW} installs ${install || "nothing"}, not auto`);
       // An earlier run's cache would be an exact hit, which the work job does not save again: removed, so this run saves.
       for (const x of (await ghApi(`repos/${c.repo}/actions/caches?key=pendulum-store-&per_page=100`)).actions_caches || []) await c.api(`repos/${c.repo}/actions/caches/${x.id}`, { method: "DELETE" });
       const since = Date.now();
@@ -676,21 +608,18 @@ export const SCENARIOS = [
   },
   {
     name: "behind-no-queue",
-    shared: true,
     covers: [...STATE, "plugin/scripts/lib/github.mjs", "plugin/scripts/lib/updates.mjs"],
     issues: "#744, #1127",
     minutes: 45,
     proves: "with no merge queue and strict required checks, a reviewed PR that falls behind main merges after Pendulum updates its branch: no Block and no second worker run; Pendulum records that update on the issue's merge-order note, and with it the only one, no line on the issue says the PR goes round",
     cost: "one small Objective (a work and a review stage); the direct README PR's CI run",
-    changes: "removes the ruleset's merge_queue rule and turns allow_auto_merge on (Clockgrove's shape); both restored on exit",
-    dropsQueue: true,
+    changes: "starts with no merge_queue rule in the ruleset and allow_auto_merge on (Clockgrove's shape; its `fresh`); merges a direct README PR",
+    fresh: { queue: false, settings: { allow_auto_merge: true } },
     bases: ["digitalRoot"],
-    steps: ["save the ruleset and allow_auto_merge; drop merge_queue, turn auto-merge on", "open a direct README PR and wait for its check", "file the Objective; when its PR opens, merge the direct PR so the Objective's PR is behind main", "wait for the Objective to end; assert merged, no Block, one work job, Pendulum's record of the update on the issue's merge-order note, and with one update no updates line on the issue", "restore the ruleset and the setting; sweep"],
+    steps: ["open a direct README PR and wait for its check", "file the Objective; when its PR opens, merge the direct PR so the Objective's PR is behind main", "wait for the Objective to end; assert merged, no Block, one work job, Pendulum's record of the update on the issue's merge-order note, and with one update no updates line on the issue"],
     objectives: ([fn]) => [mathObjective(fn, "the digital root of an integer (the sum of the decimal digits of its absolute value, repeated until one digit remains)", `\`${fn}(0)\` returns 0, \`${fn}(9)\` returns 9, \`${fn}(38)\` returns 2 and \`${fn}(-493193)\` returns 2 (the sign is ignored)`)],
     async run(c) {
       const [o] = this.objectives(c.names);
-      await c.withoutQueue();
-      await c.setRepo("allow_auto_merge", true);
       const d = await c.directPr({ branch: `scenario/behind-${c.stamp}`, path: "README.md", edit: (text) => `${text.replace(/\n*$/, "\n")}\n<!-- behind-no-queue scenario ${c.startedAt} -->\n`, title: "README: behind-no-queue scenario marker", body: "Moves main while a Pendulum Objective's PR is open (bench/drill.mjs --scenario behind-no-queue)." });
       c.evidence.direct = d.number;
       await c.waitFor(`direct PR #${d.number}'s ${CHECK} check green`, () => c.checkGreen(d.head.sha));
@@ -787,21 +716,19 @@ export const SCENARIOS = [
   },
   {
     name: "merge-race",
-    shared: true,
     covers: [...STATE, "plugin/scripts/lib/github.mjs", "plugin/scripts/lib/stop.mjs"],
     issues: "#760",
     minutes: 45,
     proves: "a merge another caller makes while Pendulum's own merge is due ends as merged: the Objective closes with no standing Block, and a Block a merge overtook is cleared by the next pass",
     cost: "one small Objective (a work and a review stage); one extra dispatcher tick",
-    changes: "removes the ruleset's merge_queue rule (merges are direct, as on the route where #760 happened); restored on exit",
-    dropsQueue: true,
+    changes: "starts with no merge_queue rule in the ruleset (merges are direct, as on the route where #760 happened; its `fresh`)",
+    fresh: { queue: false },
     unreliable: "The race #760 saw (two Pendulum passes calling the merge in the same second) cannot be made reliable on the Actions route: the dispatcher's merge pass skips a PR labelled pendulum:review while its review stage runs (dispatch.mjs, `reviewing`), and a dispatched tick starts 10-60 s after it is asked for, against a merge window of about a second. This scenario is the closest reliable proof: the operator's login is the second caller, merging the PR the moment Pendulum's review is posted and the check is green, with a dispatcher tick dispatched at the same moment. Its outcome names which call merged.",
     bases: ["trailingZeroCount"],
-    steps: ["save the ruleset; drop merge_queue", "file the Objective; wait for its PR and Pendulum's review on it", "at the review: dispatch a dispatcher tick, and merge the PR as a second caller the moment it is mergeable", "wait for the Objective to end; a Block on a merged PR gets one more tick to be cleared", "assert merged, closed, no pendulum:blocked; restore; sweep"],
+    steps: ["file the Objective; wait for its PR and Pendulum's review on it", "at the review: dispatch a dispatcher tick, and merge the PR as a second caller the moment it is mergeable", "wait for the Objective to end; a Block on a merged PR gets one more tick to be cleared", "assert merged, closed, no pendulum:blocked"],
     objectives: ([fn]) => [mathObjective(fn, "how many trailing zero digits an integer has in decimal (0 has one)", `\`${fn}(0)\` returns 1, \`${fn}(7)\` returns 0, \`${fn}(1200)\` returns 2 and \`${fn}(-5000)\` returns 3 (the sign is ignored)`)],
     async run(c) {
       const [o] = this.objectives(c.names);
-      await c.withoutQueue();
       const f = await c.file(o);
       const pr = await c.waitFor(`the PR of #${f.number}`, () => c.prOf(f.number), { every: 10_000 });
       await c.waitFor(`Pendulum's review on PR #${pr.number}`, () => c.reviewed(pr.number, f.number), { every: 2_000 });
@@ -1022,15 +949,14 @@ export const SCENARIOS = [
   },
   {
     name: "conflict-pass",
-    shared: true,
     covers: [...STATE, "plugin/scripts/lib/overlap.mjs", "plugin/scripts/lib/kept.mjs"],
     issues: "#740, #763, #906, #1206",
     minutes: 100,
     proves: "two Objectives that each remove their own entry from one one-line JSON list both merge, the second through a send-back: Pendulum merges main into its branch and its conflict pass edits only the conflicted file (and the corrective pass when the first drops the removal), with both removals kept on main and a merge commit, not a rebase, on the second PR; the second PR, ready before the first merged, gets pendulum:review before that merge (only its merge queue entry waits)",
     cost: "two small Objectives, the second's rebase stage and any corrective pass; the setup PR's CI and queue run",
-    changes: `sets the repository variable PENDULUM_MAX_CONCURRENT to 2 so both start from the same main (restored on exit); merges a setup PR that writes ${PENDING}`,
+    changes: `sets the repository variable PENDULUM_MAX_CONCURRENT to 2 so both start from the same main; merges a setup PR that writes ${PENDING}`,
     bases: ["isHarshad", "isArmstrong"],
-    steps: [`set PENDULUM_MAX_CONCURRENT=2`, `merge a setup PR writing ${PENDING} as one line listing both functions and ${SENTINEL}`, "file both Objectives; wait for both to end", `assert both merged, a send-back (rebase marker) on one PR with a merge commit on its branch, main's ${PENDING} listing only ${SENTINEL}, and the later-merged PR labelled pendulum:review before the first merged`, "restore the variable; sweep"],
+    steps: [`set PENDULUM_MAX_CONCURRENT=2`, `merge a setup PR writing ${PENDING} as one line listing both functions and ${SENTINEL}`, "file both Objectives; wait for both to end", `assert both merged, a send-back (rebase marker) on one PR with a merge commit on its branch, main's ${PENDING} listing only ${SENTINEL}, and the later-merged PR labelled pendulum:review before the first merged`],
     objectives: ([a, b]) => [
       pendingObjective(a, "whether a positive integer is divisible by the sum of its decimal digits", `\`${a}(18)\` is true, \`${a}(19)\` is false, \`${a}(1)\` is true and \`${a}(1729)\` is true; \`${a}(0)\`, \`${a}(-18)\` and \`${a}(1.5)\` throw a \`RangeError\``),
       pendingObjective(b, "whether a non-negative integer equals the sum of its decimal digits each raised to the number of its digits", `\`${b}(153)\` is true, \`${b}(154)\` is false, \`${b}(0)\` is true and \`${b}(9474)\` is true; \`${b}(-1)\` and \`${b}(1.5)\` throw a \`RangeError\``),
@@ -1216,7 +1142,6 @@ export const SCENARIOS = [
     name: "safety-only",
     issues: "#736, #796, #1170, #1190",
     minutes: 60,
-    shared: true,
     // Never selected for a release check (selectScenarios); it runs by hand with --scenario. Why (Kirk, 2026-12-04): no
     // Objective text can force a reviewer finding, so a run may not exercise it, and the decision it proves is pure
     // steps, tested with plain values: plugin/test/finding-check.test.mjs "#1190" (session.mjs findingsExitSteps) and
@@ -1225,10 +1150,11 @@ export const SCENARIOS = [
     proves: "under the safety-only review policy every finding raised is settled on its PR before the merge, as under the default: at the merge each one's thread is resolved (fixed, or declined with a reason the re-check accepted) and the Objective has no sub-issue; a finding still unsettled after the answer round holds the merge with a Question, its thread open and the PR a draft",
     unreliable: "Pendulum's reviewer is a model, so no Objective text can force a finding. This Objective leaves its error case untested on the issue's own say, which a reviewer may flag; a run whose reviewer raised no finding is NOT EXERCISED.",
     cost: "one small Objective (a work stage, a review stage with one answer round and the finding check)",
-    changes: "commits PENDULUM_REVIEW_POLICY: safety-only into the env block of scratch's .github/workflows/pendulum.yml on main through a PR of the operator's and the queue (review_policy is workflow-only: a repository variable does nothing); a restore PR puts back the exact previous file on every exit. Run alone: the policy reaches every Objective on scratch meanwhile",
+    changes: "starts with PENDULUM_REVIEW_POLICY: safety-only in pendulum.yml's env block (review_policy is workflow-only; its `fresh`)",
+    fresh: { env: { PENDULUM_REVIEW_POLICY: "safety-only" } },
     covers: ["plugin/scripts/review.mjs", "plugin/scripts/lib/finding-check.mjs", "plugin/scripts/lib/session.mjs", "plugin/scripts/lib/handoff.mjs", "plugin/scripts/lib/third-party-review.mjs", "plugin/scripts/lib/logic.mjs", "plugin/scripts/lib/inputs.mjs", "plugin/agents/"],
     bases: ["digitSpread"],
-    steps: ["unless scratch's pendulum.yml already sets safety-only: commit PENDULUM_REVIEW_POLICY: safety-only into its env block on main (a direct PR through the queue), its restore registered first; fail as cannot run if that cannot be made", "file the Objective; wait for it to end", "merged: assert every finding's thread is resolved and the Objective has no sub-issue", "a Question: assert a finding's thread is still open and the PR is a draft", "restore pendulum.yml; sweep"],
+    steps: ["check main's pendulum.yml reads review policy safety-only; cannot run if not", "file the Objective; wait for it to end", "merged: assert every finding's thread is resolved and the Objective has no sub-issue", "a Question: assert a finding's thread is still open and the PR is a draft"],
     objectives: ([fn]) => [{
       fn,
       title: `Add ${fn}(n) in its own module`,
@@ -1240,22 +1166,8 @@ export const SCENARIOS = [
     async run(c) {
       const [o] = this.objectives(c.names);
       const path = `.github/workflows/${WORKFLOW}`;
-      const before = await c.exact(path);
-      if (before === null) return c.fail(`cannot run: no ${path} on main`);
-      const policy = String(workflowSetting(parseYaml(before), { input: "review_policy", env: "PENDULUM_REVIEW_POLICY", mode: "review" }) ?? "").trim().toLowerCase();
-      if (policy !== "safety-only") {
-        try {
-          const text = safetyOnlyWorkflow(before);
-          c.restoreOnMain(path, before);
-          const pr = await c.directPr({ branch: `scenario/safety-only-${c.stamp}`, path, edit: () => text, title: `${WORKFLOW}: review policy safety-only (safety-only scenario)`, body: "Sets the review policy to safety-only for the safety-only scenario's run (bench/drill.mjs --scenario safety-only); its cleanup puts the file back as it was." });
-          c.evidence.policyPr = pr.number;
-          await c.mergeQueued(pr);
-        } catch (e) {
-          return c.fail(`cannot run: the review policy could not be set to safety-only on ${path} (${String(e.message).slice(0, 200)})`);
-        }
-        const now = workflowSetting(parseYaml(await c.raw(path)), { input: "review_policy", env: "PENDULUM_REVIEW_POLICY", mode: "review" });
-        if (String(now ?? "").trim().toLowerCase() !== "safety-only") return c.fail(`cannot run: main's ${path} reads review policy ${now ?? "unset"} after the change`);
-      }
+      const policy = workflowSetting(parseYaml(await c.raw(path)), { input: "review_policy", env: "PENDULUM_REVIEW_POLICY", mode: "review" });
+      if (String(policy ?? "").trim().toLowerCase() !== "safety-only") return c.fail(`cannot run: main's ${path} reads review policy ${policy ?? "unset"}, not safety-only`);
       const f = await c.file(o);
       const n = f.number;
       const end = await c.ended(n);
@@ -1371,7 +1283,6 @@ export const SCENARIOS = [
     name: "base-red",
     issues: "#727",
     minutes: 120,
-    shared: true,
     proves: "a red that is the default branch's (a check that went red on the world, not on a commit, failing on main the same way) ends the stage waiting, not Blocked, with a base-wait record on the PR; once main is green again the review goes on by itself and the PR merges",
     cost: "one small Objective (a work and a review stage, and the base probe's rerun on main); the setup and fix PRs' CI and queue runs; the window is wall clock",
     changes: `merges a setup PR writing ${WINDOW}, a test that fails on every run once main has it, main's own rerun included (main turns red with no commit as it merges, as a new advisory turns a scan red; at most ${WINDOW_MINUTES} minutes, a cap), then a fix PR deleting it, as a person fixing main would; on any other exit a cleanup PR deletes it. Run alone: main is red for every Objective meanwhile`,
@@ -1414,7 +1325,6 @@ export const SCENARIOS = [
   },
   {
     name: "protected-rebase",
-    shared: true,
     covers: ["plugin/scripts/worker.mjs", "plugin/scripts/review.mjs", "plugin/scripts/lib/outbox.mjs", "plugin/scripts/lib/local.mjs"],
     issues: "#928, #1013, #1206",
     minutes: 130,
@@ -1620,7 +1530,6 @@ export const SCENARIOS = [
     name: "local-base-red",
     // Never selected for a release check, for local-checks' reason: it runs `pendulum serve` on this machine.
     selectable: false,
-    shared: true,
     issues: "#1103",
     minutes: 150,
     proves: "on the local route, a validation command's red that the default branch's head shares costs two Objectives that do not touch it no fix pass and no Block: each stage ends waiting, with a base-wait record for the command on its PR; once the default branch's head moves to the fix both go on by themselves and merge",
@@ -1763,7 +1672,6 @@ export const SCENARIOS = [
     // Never selected for a release check: it runs `pendulum serve` on this machine, which needs a local-mode token scoped
     // to scratch (`pendulum token set` in a clone, LOCAL.md, Set it up); run it by hand with --scenario.
     selectable: false,
-    shared: true,
     issues: "#908",
     minutes: 30,
     proves: "on the local route, serve starts work while the sandbox probe of new inputs runs; once that probe finds a sandbox gap, the work stage started meanwhile is stopped and the Objective Blocks with the probe's keyed Blocked comment, no PR merged",
@@ -1803,7 +1711,6 @@ export const SCENARIOS = [
     name: "probe-resume",
     // Never selected for a release check, for probe-stop's reason: it runs `pendulum serve` on this machine.
     selectable: false,
-    shared: true,
     issues: "#908",
     minutes: 40,
     proves: "on the local route, a work stage serve resumes (its loop killed mid-stage, the lease left behind) while the sandbox probe of new inputs runs is stopped once that probe finds a sandbox gap, and the Objective Blocks with the probe's keyed Blocked comment, no PR merged",
@@ -1876,7 +1783,6 @@ export const SCENARIOS = [
     minutes: 60,
     // Not settings-changing, but it opens its blocker on a second repository of the scratch set: alone on a spare (a
     // `shared` scenario's place), that blocker sits on scratch, where the scenarios side by side count only their own.
-    shared: true,
     proves: "an Objective blocked by an open issue in another repository (a cross-repository GitHub issue dependency) is held, ready but blocked, while that issue is open, with `pendulum status` naming the blocker owner/name#n, and the first dispatcher tick after the blocker closes starts it",
     cost: "one small Objective (a work and a review stage)",
     changes: `opens one plain issue, the blocker, on a second repository of the scratch set (${SCRATCH}, or ${SCRATCH_SET[1]} when the scenario runs on ${SCRATCH}); the scenario closes it, and the sweep on any exit`,
@@ -1946,7 +1852,6 @@ export const SCENARIOS = [
   },
   {
     name: "merge-turns",
-    shared: true,
     covers: ["plugin/scripts/lib/overlap.mjs", "plugin/scripts/lib/act.mjs", "plugin/scripts/lib/session.mjs", "plugin/scripts/dispatch.mjs", "plugin/scripts/lib/github.mjs"],
     issues: "#1101",
     minutes: 90,
@@ -2005,7 +1910,6 @@ export const SCENARIOS = [
   },
   {
     name: "adjacent-appends",
-    shared: true,
     covers: ["plugin/scripts/lib/json-merge.mjs", "plugin/scripts/lib/sentences.mjs", "plugin/scripts/lib/outbox.mjs", "plugin/scripts/worker.mjs"],
     issues: "#1182, #1206",
     minutes: 120,
@@ -2080,7 +1984,6 @@ export const SCENARIOS = [
   {
     name: "red-hold",
     // Changes main's workflow (its red labels) for its run: alone on a spare.
-    shared: true,
     covers: ["plugin/scripts/lib/red-hold.mjs"],
     issues: "#1242",
     minutes: 120,
