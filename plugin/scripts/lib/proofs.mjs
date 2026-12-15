@@ -190,7 +190,7 @@ export function misnamedText(list, facts) {
 /**
  * The plan-time Question for the entries `list` (unprovable's), or "": Pendulum's own line, naming each entry by its id
  * and the start of its text with why this stage cannot run its proof, from the proof's structure and `facts`, then the
- * ways on: rewrite the entry and resume through Draft, have a required check run its proof, or answer where its proof
+ * ways on: rewrite the entry and resume, have a required check run its proof, or answer where its proof
  * is accepted (a maintainer decision the next plan names as the entry's `decision` proof).
  */
 export function proofQuestion(list, facts) {
@@ -213,8 +213,8 @@ export function proofQuestion(list, facts) {
   // A host the sandbox does not allow is opened to this Objective alone by its label (choice.mjs HOST_PREFIX), one that
   // fits GitHub's 50-character label limit (logic.mjs deniedHostsFix).
   const labels = [...new Set(list.flatMap((u) => u.hosts || []))].map((h) => `pendulum:host:${h}`).filter((l) => l.length <= 50);
-  const open = labels.length ? `, or have a person who can push apply ${labels.map((l) => `\`${l}\``).join(", ")} to open ${labels.length === 1 ? "that host" : "those hosts"} to this Objective and resume through Draft` : "";
-  return `no stage here can prove ${n} ${list.slice(0, NAMED).map(one).join("; ")}${more}. Rewrite ${each} so its pull request can prove it and resume through Draft${open}, or have a required check run its proof (PENDULUM_CI_CHECKS)${answer}`;
+  const open = labels.length ? `, or have a person who can push apply ${labels.map((l) => `\`${l}\``).join(", ")} to open ${labels.length === 1 ? "that host" : "those hosts"} to this Objective and resume` : "";
+  return `no stage here can prove ${n} ${list.slice(0, NAMED).map(one).join("; ")}${more}. Rewrite ${each} so its pull request can prove it and resume${open}, or have a required check run its proof (PENDULUM_CI_CHECKS)${answer}`;
 }
 
 /**

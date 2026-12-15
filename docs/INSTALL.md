@@ -159,7 +159,7 @@ A repository variable may set every input in this section except those marked "F
 | --- | --- | --- |
 | `max_usd` | $25 | One job. Claude Code and Copilot enforce it inside the run; Codex is checked after each run. |
 | `daily_usd` | $100 | New work stages and relaunches: once the UTC day's spend reaches it, the dispatcher starts none until UTC midnight. Running stages, reviews and answers go on, so a day can end above it. |
-| `max_objective_usd` | none | One Objective, all stages and parts, since its last restart or reopening. Each stage checks it before any pass; once reached, the Objective Blocks (cause `max-objective-usd`). Raise it, then resume through Draft ([USAGE.md](USAGE.md#an-objectives-lifecycle)). |
+| `max_objective_usd` | none | One Objective, all stages and parts, since its last restart or reopening. Each stage checks it before any pass; once reached, the Objective Blocks (cause `max-objective-usd`). Raise it, then run `pendulum resume <issue>` ([USAGE.md](USAGE.md#an-objectives-lifecycle)). |
 | `max_concurrent` | 3 | Worker jobs at once. |
 | `timeout_minutes` | 240 | One stage's wall clock. |
 

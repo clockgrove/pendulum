@@ -188,7 +188,7 @@ test("#389: a stage paused on GitHub's 5xx waits on while GitHub's status page r
   assert.equal(asksStatusPage(off(), at.t), false);
   assert.equal(outageBlocks(off(), at.t, null), true);
   const end = outageBlock({ off: off(), now: at.t, own: null, back: true });
-  assert.equal(end.reason, `${apiHost} answered HTTP 500 to every try of ${ENDPOINT} from Nov 14, 8:47 AM UTC, through 13 pauses over 12 h, past Pendulum's 12 h bound for ${apiHost} failing. Resume through Draft to run it again once ${apiHost} answers that request.`);
+  assert.equal(end.reason, `${apiHost} answered HTTP 500 to every try of ${ENDPOINT} from Nov 14, 8:47 AM UTC, through 13 pauses over 12 h, past Pendulum's 12 h bound for ${apiHost} failing. Resume to run it again once ${apiHost} answers that request.`);
   assert.equal(end.cause, "outage");
 });
 
@@ -221,7 +221,7 @@ test("#389: a stage paused on GitHub's 5xx while GitHub's status page reports it
   r = serverVerdictOf(operational, off());
   assert.equal(r.verdict.block, "GitHub's status page reported API Requests operational, Issues operational, Pull Requests operational");
   const end = outageBlock({ off: off(), now: at.t, own: r.verdict.block, back: true });
-  assert.equal(end.reason, `${apiHost} answered HTTP 500 to every try of ${ENDPOINT} from Nov 14, 8:47 AM UTC; GitHub's status page reported API Requests operational, Issues operational, Pull Requests operational, before and after one more try, so the failure is this request's, not a GitHub incident. Resume through Draft to run it again once that request is fixed.`);
+  assert.equal(end.reason, `${apiHost} answered HTTP 500 to every try of ${ENDPOINT} from Nov 14, 8:47 AM UTC; GitHub's status page reported API Requests operational, Issues operational, Pull Requests operational, before and after one more try, so the failure is this request's, not a GitHub incident. Resume to run it again once that request is fixed.`);
   assert.equal(end.cause, "pendulum");
   assert.equal(outageBlocks(off(), at.t, r.verdict.block), true);
   // A 5xx on another request starts its try and its first failure afresh.

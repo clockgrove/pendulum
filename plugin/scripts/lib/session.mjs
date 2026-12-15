@@ -71,7 +71,7 @@ import {
 import { checkReds, commandReds, noteRed } from "./faults.mjs";
 import { stageCommandRuns, stepsMarker, stepsRecord } from "./objective-time.mjs";
 import { input, log, redactSecrets, secretForms, setOutput, commandFailed } from "./inputs.mjs";
-import { RESUME_OBJECTIVE } from "./activation.mjs";
+import { resumeHow } from "./activation.mjs";
 import { endCard } from "./finish-card.mjs";
 import { lineClock, logTime, timeZone, whenText } from "./clock.mjs";
 import { SHORT_DETAIL, progressBody, progressCard } from "./progress-card.mjs";
@@ -2986,7 +2986,7 @@ export function unchangedBlock(u, lead = "") {
   if (u?.refused) return { reason: `${head}; ${refusedRerunText(u.refused)}`, cause: refusedRerunCause(u.refused) };
   const side = u?.infra ? ", again in their set-up or checkout (GitHub's side)" : "";
   const what = u?.red ? `its failed jobs were rerun once and failed again${side}` : u?.already ? `its failed jobs were already rerun once on this head${side}` : `its failed jobs were not rerun (${u?.skipped || "no rerun"})`;
-  return { reason: `${head}; ${what}; read the failing job on GitHub, fix the cause on the branch or rerun the failed jobs there, then resume through Draft`, cause: (u?.red || u?.already) && u.infra ? "outage" : "work" };
+  return { reason: `${head}; ${what}; read the failing job on GitHub, fix the cause on the branch or rerun the failed jobs there, then resume`, cause: (u?.red || u?.already) && u.infra ? "outage" : "work" };
 }
 
 /**
@@ -3655,21 +3655,23 @@ export function appliedExit(args, result) {
 
 /**
  * Whether a Blocked notice's way on is a resume or a restart, said plainly, since the two look alike and a restart
- * throws away paid work: Draft removal resumes from `pendulum/<issue>` and its PR; `pendulum:restart`
+ * throws away paid work: a resume goes on from `pendulum/<issue>` and its PR; `pendulum:restart`
  * discards them (stop.mjs restartObjective, whose record names the commit that restores the branch). `next`, decided on
  * structure: `resume` (the stop is outside the work: every cause but `work`), `work` (the work itself stopped: resume
  * once its cause is fixed, restart only to redo it), `restart` (a restart was asked for and could not finish), `replan`
  * (no plan ledger to go on from: only a restart plans it again), `none` (neither gets past the stop: an untrusted author). A `delivered` PR (out of draft when the stage Blocked) is named so.
+ * A resume names its command (activation.mjs resumeHow), with `repo` (`OWNER/NAME`) when given.
  */
-export function nextStep({ issue, pr = null, next = "resume", delivered = false }) {
+export function nextStep({ issue, pr = null, next = "resume", delivered = false, repo = null }) {
+  const how = resumeHow(issue, repo);
   const branch = `\`pendulum/${issue}\``;
   const kept = pr ? `${branch} and PR #${pr.number}` : branch;
   const lost = pr ? `${delivered ? "the delivered " : ""}PR #${pr.number} with its review, the commits on ${branch} and the spend on them` : `the commits on ${branch}, if any, and the spend on them`;
   if (next === "none") return "Neither a resume nor a restart gets past this: both check the issue's author again.";
-  if (next === "restart") return `To keep the work instead of restarting, ${RESUME_OBJECTIVE} from ${kept}.`;
+  if (next === "restart") return `To keep the work instead of restarting, resume from ${kept}: ${how}.`;
   if (next === "replan") return `Restart, don't resume: a resume meets the same missing plan ledger. \`pendulum:restart\` plans the Objective again from its text; it discards ${lost}.`;
-  if (next === "work") return `Resume once the cause is fixed: ${RESUME_OBJECTIVE} from ${kept}. Restart (\`pendulum:restart\`) only when the work itself must be redone from the issue's text: a restart discards ${lost}.`;
-  return `Resume, don't restart: the stop is outside the work. Once its cause is fixed or has passed, ${RESUME_OBJECTIVE} from ${kept}. \`pendulum:restart\` would discard ${lost}, and gain nothing.`;
+  if (next === "work") return `Resume once the cause is fixed, from ${kept}: ${how}. Restart (\`pendulum:restart\`) only when the work itself must be redone from the issue's text: a restart discards ${lost}.`;
+  return `Resume, don't restart: the stop is outside the work. Once its cause is fixed or has passed, resume from ${kept}: ${how}. \`pendulum:restart\` would discard ${lost}, and gain nothing.`;
 }
 
 /** The way on (nextStep) a Block's cause (logic.mjs BLOCK_CAUSES) gives: `work` for the work's own, `resume` for any other. */
@@ -3683,20 +3685,20 @@ export function undraftedBlock(pr, error, reason) {
   const code = Number.isInteger(error.status) && error.status > 0 ? `HTTP ${error.status}` : error.transport ? "network" : String(error.message || "error").slice(0, 160);
   return {
     reason: `PR #${pr.number} could not be made a draft for its Question (${code}), so the Question is not asked; the question was: ${reason.replace(/^question:\s*/i, "")}`,
-    fix: `Fix by letting Pendulum's token convert PR #${pr.number} to a draft, or by making it one by hand, then resume through Draft.`,
+    fix: `Fix by letting Pendulum's token convert PR #${pr.number} to a draft, or by making it one by hand, then resume.`,
   };
 }
 
 /**
  * The Blocked notice's line: the stage, the reason, what fixes it, which is `fix` when the stage knows better than a
  * push or an edit (objective-trust.mjs AUTHOR_FIX: an untrusted author is fixed by no edit), and whether to resume or
- * restart (nextStep; `next` defaults to the cause's, nextOf).
+ * restart (nextStep; `next` defaults to the cause's, nextOf), the resume's command naming `repo` when given.
  */
-export const blockedLine = ({ issue, pr = null, stage, reason, fix = null, delivered = false, cause = "pendulum", next = null }) => {
+export const blockedLine = ({ issue, pr = null, stage, reason, fix = null, delivered = false, cause = "pendulum", next = null, repo = null }) => {
   // A reason that ends in a list (#1234: the checkout's reflog) keeps the rest in a paragraph of its own.
   const listed = reason.includes("\n");
   const draft = pr ? (delivered ? `PR #${pr.number} was delivered; it is a draft until this is fixed.` : `PR #${pr.number} is a draft with what exists.`) : "";
-  return `Blocked (${stage}): ${reason}${pr || listed || /[.!?]$/.test(reason) ? "" : "."}${draft ? (listed ? `\n\n${draft}` : ` — ${draft}`) : ""}${listed ? "\n\n" : " "}${fix || `Fix by pushing to \`pendulum/${issue}\` or editing the issue.`}\n\n${nextStep({ issue, pr, delivered, next: next || nextOf(cause) })}`;
+  return `Blocked (${stage}): ${reason}${pr || listed || /[.!?]$/.test(reason) ? "" : "."}${draft ? (listed ? `\n\n${draft}` : ` — ${draft}`) : ""}${listed ? "\n\n" : " "}${fix || `Fix by pushing to \`pendulum/${issue}\` or editing the issue.`}\n\n${nextStep({ issue, pr, delivered, next: next || nextOf(cause), repo })}`;
 };
 
 /**
@@ -3790,7 +3792,7 @@ export async function applyExit(repo, { issue, pr, exit, reason, question = "", 
     await blockWrites({ pr, record: () => record({ cause }), draft: (on) => setDraft(repo, pr.number, on, { token }) });
     await draw();
     // `key` names a Block whose repeats are one condition (local mode's git-identity): each repeat updates that comment.
-    const body = `${at}${blockedLine({ issue, pr, stage, reason, fix, delivered, cause, next })}${detail ? `\n\n<details><summary>Last output</summary>\n\n\`\`\`\n${String(detail).slice(-DETAIL_CHARS).replace(/\`\`\`/g, "\`\`'")}\n\`\`\`\n</details>` : ""}\n${blockMarker(cause, pr?.number, { stage, reason })}`;
+    const body = `${at}${blockedLine({ issue, pr, stage, reason, fix, delivered, cause, next, repo: repo.full })}${detail ? `\n\n<details><summary>Last output</summary>\n\n\`\`\`\n${String(detail).slice(-DETAIL_CHARS).replace(/\`\`\`/g, "\`\`'")}\n\`\`\`\n</details>` : ""}\n${blockMarker(cause, pr?.number, { stage, reason, next: next || nextOf(cause) })}`;
     await postNotice("Blocked notice", (o) => upsertComment(repo, issue, marker(issue, "blocked", key || `${stage}:${runId}`), body, o));
     if (card) await stateCard(repo, issue, { exit, reason, next: next || nextOf(cause), cause }, { token });
     return { exit, reason };
@@ -4045,7 +4047,7 @@ async function afterReset(lost, deadlineAt) {
 /** What ends a stage off the local route on an outage: its reason, and its External cause (logic.mjs BLOCK_CAUSES). */
 const outageBlock = (lost) =>
   Number.isFinite(lost.resetAt)
-    ? { reason: `${outageReason(lost)}, past the stage's deadline. Resume through Draft to run it again after the reset.`, cause: "provider-quota" }
+    ? { reason: `${outageReason(lost)}, past the stage's deadline. Resume to run it again after the reset.`, cause: "provider-quota" }
     : { reason: `${outageReason(lost)}; ${serverDown(lost.code) ? "the stage ended on it" : "the stage waited for the network until its time ran out"}. ${RELAUNCH_NOTE}`, cause: "outage" };
 
 /**
@@ -4362,7 +4364,7 @@ export async function postHandedOff(repo, prNumber, issue, sha, { token }) {
 export const noProgressMarker = (issue, sha) => marker(issue, "no-progress", sha);
 
 export async function postNoProgress(repo, prNumber, issue, sha, { token }) {
-  await recordOnPr(repo, prNumber, issue, `${noProgressMarker(issue, sha)} Pendulum: a required check on ${sha.slice(0, 7)} made no progress; resuming through Draft waits for it up to the stage's wall clock.`, { token });
+  await recordOnPr(repo, prNumber, issue, `${noProgressMarker(issue, sha)} Pendulum: a required check on ${sha.slice(0, 7)} made no progress; a resume waits for it up to the stage's wall clock.`, { token });
 }
 
 /**
@@ -4657,7 +4659,7 @@ export function* progressSteps(runs, { names, sha, issue, memo = { hungMs: null,
  * checks that made no progress, hangsOn) on head `sha`: the Block names its step and times, and the way past the
  * judgement for a PR that slows a step on purpose (noProgressMarker, posted with the Block); else `stuck` as it is.
  */
-export const noProgressStuck = (hung, stuck, sha) => (hung?.length && stuck.kind === "running" ? { ...stuck, noProgress: true, reason: `no progress: ${hungChecks(hung)}; ${stuck.reason}; when this change makes that step slower, resume through Draft: ${String(sha).slice(0, 7)} is then waited for up to the stage's wall clock` } : stuck);
+export const noProgressStuck = (hung, stuck, sha) => (hung?.length && stuck.kind === "running" ? { ...stuck, noProgress: true, reason: `no progress: ${hungChecks(hung)}; ${stuck.reason}; when this change makes that step slower, resume: ${String(sha).slice(0, 7)} is then waited for up to the stage's wall clock` } : stuck);
 
 /**
  * How long a required check not started yet (`stuck`, checksNotStarted `waits`) is waited for in the stage, with no fix
@@ -5319,7 +5321,7 @@ export function* queueRedSteps({ issue, head, progressCheck = null, diffStat = n
   if (unknown) {
     yield { write: "queue-red", rec: { ...pending, state: "blocked", kind: "own", sigs: q.sigs, jobs: q.jobs, lead: q.red.lead, ...(q.unsure ? { unsure: q.unsure } : {}) } };
     const fix = p.decider === false ? "without a decision model Pendulum cannot tell whether its fix passes are getting closer, so it stops: set vercel_ai_gateway_key, or decision_route to auto, or fix it on the branch" : "Pendulum cannot tell whether its fix passes are getting closer, so it stops: fix it on the branch";
-    return { state: "blocked", cause: p.cause || "pendulum", line: `merge queue run red${where}: ${q.reason}; again, after Pendulum's ${over}`, red: q.red, reason: `the merge queue's run on its commit ${q.sha.slice(0, 7)} failed (${q.reason}) again after Pendulum's ${over}; ${fix}, then resume through Draft` };
+    return { state: "blocked", cause: p.cause || "pendulum", line: `merge queue run red${where}: ${q.reason}; again, after Pendulum's ${over}`, red: q.red, reason: `the merge queue's run on its commit ${q.sha.slice(0, 7)} failed (${q.reason}) again after Pendulum's ${over}; ${fix}, then resume` };
   }
   if (over) {
     yield { write: "queue-red", rec: { ...pending, state: "blocked", kind: "own", sigs: q.sigs, jobs: q.jobs, lead: q.red.lead, ...(q.unsure ? { unsure: q.unsure } : {}) } };
@@ -5328,7 +5330,7 @@ export function* queueRedSteps({ issue, head, progressCheck = null, diffStat = n
     // One the change's only by default (`unsure`, queueRedOf) is said as that too.
     const again = q.limit ? "again" : q.unsure ? `${q.unsure}, again` : "the PR's own change again";
     const failed = q.limit ? `failed: ${q.reason},` : q.unsure ? `failed (${q.reason}); ${q.unsure},` : `failed in this PR's own change (${q.reason})`;
-    return { state: "blocked", cause: p && !p.progress && p.undecided ? p.cause || "pendulum" : "work", line: `merge queue run red${where}: ${q.reason}; ${again}, after Pendulum's ${over}`, red: q.red, reason: `the merge queue's run on its commit ${q.sha.slice(0, 7)} ${failed} after Pendulum's ${over}; fix it on the branch, then resume through Draft` };
+    return { state: "blocked", cause: p && !p.progress && p.undecided ? p.cause || "pendulum" : "work", line: `merge queue run red${where}: ${q.reason}; ${again}, after Pendulum's ${over}`, red: q.red, reason: `the merge queue's run on its commit ${q.sha.slice(0, 7)} ${failed} after Pendulum's ${over}; fix it on the branch, then resume` };
   }
   // Started: counted on the record, so a pass that keeps committing nothing reaches the bound above.
   const record = { ...pending, kind: "own", sigs: q.sigs, jobs: q.jobs, lead: q.red.lead, tries: pending.tries + 1, ends: pending.ends ?? [], ...(q.unsure ? { unsure: q.unsure } : {}) };
@@ -5410,12 +5412,12 @@ export function queueDropBlock({ drops, codes, kinds = [], lines = "" }) {
   const head = `the merge queue dropped the reviewed PR ${drops} times without merging it (${codes.join(", ")})`;
   const failed = lines ? `; its run on the queue's commit failed: ${lines}` : "";
   const kind = kinds.at(-1) ?? null;
-  if (kind === "infra" || kind === "not-started") return { cause: "outage", reason: `${head}${failed}. Triage read the failure as GitHub's side (${kind}); rerun the queue's jobs or wait for GitHub, then resume through Draft` };
-  if (kind === "base") return { cause: "pendulum", reason: `${head}${failed}. The default branch fails the same way, so this is Pendulum's Block, not the work's: fix it there, then resume through Draft` };
-  if (kind === "unjudged" || kind === "unjudged-outage") return { cause: kind === "unjudged-outage" ? "outage" : "pendulum", reason: `${head}${failed}. Whether the default branch fails the same way could not be judged (the decision model gave no answer${kind === "unjudged-outage" ? ": its vendor's outage" : ""}); check the default branch's runs of the failing jobs, then resume through Draft` };
-  if (kind === "flaky") return { cause: "pendulum", reason: `${head}${failed}. Triage read the failure as a flake each time, so this is Pendulum's Block, not the work's: fix or steady that test on the branch or the default branch, then resume through Draft` };
+  if (kind === "infra" || kind === "not-started") return { cause: "outage", reason: `${head}${failed}. Triage read the failure as GitHub's side (${kind}); rerun the queue's jobs or wait for GitHub, then resume` };
+  if (kind === "base") return { cause: "pendulum", reason: `${head}${failed}. The default branch fails the same way, so this is Pendulum's Block, not the work's: fix it there, then resume` };
+  if (kind === "unjudged" || kind === "unjudged-outage") return { cause: kind === "unjudged-outage" ? "outage" : "pendulum", reason: `${head}${failed}. Whether the default branch fails the same way could not be judged (the decision model gave no answer${kind === "unjudged-outage" ? ": its vendor's outage" : ""}); check the default branch's runs of the failing jobs, then resume` };
+  if (kind === "flaky") return { cause: "pendulum", reason: `${head}${failed}. Triage read the failure as a flake each time, so this is Pendulum's Block, not the work's: fix or steady that test on the branch or the default branch, then resume` };
   if (!lines) return null;
-  return { cause: "work", reason: `${head}${failed}. Fix that on the branch (a job the PR's checks do not run, such as another OS, fails only there), then resume through Draft` };
+  return { cause: "work", reason: `${head}${failed}. Fix that on the branch (a job the PR's checks do not run, such as another OS, fails only there), then resume` };
 }
 
 const QUEUE_CONFLICT_LINE = /^<!-- pendulum:queue-conflict (\{[^\n]*\}) -->$/m;
@@ -5712,7 +5714,7 @@ export function* findingsExitSteps(decision, { issue, prNumber, open = [], unjud
   // Who was asked, as each line names it: the reviewer's re-check, on its model.
   const who = `the reviewer's re-check${model ? ` (${model})` : ""}`;
   if (pending.length && tries >= FINDING_CHECK_TRIES) {
-    Object.assign(decision, { exit: "blocked", cause: checkCause(codes[0]), reason: `${who} gave no verdict (${check.error}) on the answers to ${pending.length} reviewer finding(s) on PR #${prNumber} in ${tries} review stages in a row: ${where(pending)}. Check the harness login this stage runs on and its usage, then ${RESUME_OBJECTIVE}` });
+    Object.assign(decision, { exit: "blocked", cause: checkCause(codes[0]), reason: `${who} gave no verdict (${check.error}) on the answers to ${pending.length} reviewer finding(s) on PR #${prNumber} in ${tries} review stages in a row: ${where(pending)}. Check the harness login this stage runs on and its usage, then resume` });
     return decision;
   }
   // The label back on is the exit's: `relabelled` tells a stage that kept it on through its round (review.mjs, #911) not
@@ -5903,7 +5905,7 @@ export function* conversationSteps(ctx, report) {
   }
   if (rule && open.some((t) => !waits.includes(t))) {
     const what = (t) => `${t.author ?? "a deleted account"} on ${placeOf(t)}${t.noFinding ? " (no finding; Pendulum could not resolve it)" : ""}`;
-    report.reason = `PR #${prNumber} cannot merge: ${rule} on ${base} requires every review conversation resolved, and ${open.length} ${open.length === 1 ? "is" : "are"} open: ${listed(open.map(what))}. Answer or resolve each on the PR, then ${RESUME_OBJECTIVE}`;
+    report.reason = `PR #${prNumber} cannot merge: ${rule} on ${base} requires every review conversation resolved, and ${open.length} ${open.length === 1 ? "is" : "are"} open: ${listed(open.map(what))}. Answer or resolve each on the PR, then resume`;
     return "threads";
   }
   if (!waits.length) return null;
@@ -6651,9 +6653,9 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
       report.reason = said
         ? said.reason
         : hungNow
-        ? `a required check made no progress on the merge queue's commit (${hungChecks(hungNow)}), again after Pendulum re-enqueued the PR ${retry.cleared ? `${retry.cleared + 1} times (one removal was a step that proved slow, not hung)` : "once"} (drops counted: ${retry.codes.join(", ")}). Find what holds that step (a hung command or a runner that never frees), then resume through Draft`
+        ? `a required check made no progress on the merge queue's commit (${hungChecks(hungNow)}), again after Pendulum re-enqueued the PR ${retry.cleared ? `${retry.cleared + 1} times (one removal was a step that proved slow, not hung)` : "once"} (drops counted: ${retry.codes.join(", ")}). Find what holds that step (a hung command or a runner that never frees), then resume`
         : stuck.length
-          ? `the merge queue dropped the reviewed PR ${retry.drops} times without merging it (${retry.codes.join(", ")}): ${notStartedReason(stuck)}. GitHub never started the job on the queue's merge_group commit: infrastructure, not the change; fix that, then resume through Draft`
+          ? `the merge queue dropped the reviewed PR ${retry.drops} times without merging it (${retry.codes.join(", ")}): ${notStartedReason(stuck)}. GitHub never started the job on the queue's merge_group commit: infrastructure, not the change; fix that, then resume`
           : retry.block;
       return "dropped";
     }

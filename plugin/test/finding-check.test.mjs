@@ -459,7 +459,7 @@ test("#368: an answer the re-check held with no verdict costs no answer round: t
     assert.deepEqual(checkState(roundsOf(d1.record)), { unjudged: [300], failed: 1, error: "unavailable", judgeOnly: true }, "the next stage only judges: no worker pass for them");
     // The next stage judged it again and the re-check failed again: Blocked, its cause from the code.
     const d2 = await exitOn(d1.record, { open, unjudged: [{ id: 300, error: "rate_limited" }], model: "claude-fable-5-2" });
-    assert.deepEqual(d2.result, { exit: "blocked", cause: "provider-quota", reason: `${WHO} gave no verdict (rate_limited) on the answers to 1 reviewer finding(s) on PR #12 in 2 review stages in a row: src/merge.ts:8. Check the harness login this stage runs on and its usage, then add \`pendulum:draft\` if it is missing, then remove it to resume` });
+    assert.deepEqual(d2.result, { exit: "blocked", cause: "provider-quota", reason: `${WHO} gave no verdict (rate_limited) on the answers to 1 reviewer finding(s) on PR #12 in 2 review stages in a row: src/merge.ts:8. Check the harness login this stage runs on and its usage, then resume` });
     assert.deepEqual(d2.names, ["rounds"]);
     assert.deepEqual([checkCause("auth"), checkCause("rate_limited"), checkCause("billing"), checkCause("vendor"), checkCause("unavailable"), checkCause("no_answer")], ["setup", "provider-quota", "provider-quota", "outage", "outage", "outage"]);
     // A stage that judged them, with others open, ends the run of failures and takes an answer round.
@@ -492,7 +492,7 @@ test("#379: the stage harness's usage limit in the finding check's re-check ends
     assert.ok(d2.result.reason.startsWith(`${WHO} gave no verdict (unavailable)`), d2.result.reason);
     const d3 = await exitOn(d2.record, { open, unjudged: [{ id: 300, error: "vendor" }], model });
     assert.equal(d3.result.exit, "blocked");
-    assert.match(d3.result.reason, / gave no verdict \(vendor\) .* in 2 review stages in a row: src\/merge\.ts:8\. Check the harness login this stage runs on and its usage, then add `pendulum:draft`/);
+    assert.match(d3.result.reason, / gave no verdict \(vendor\) .* in 2 review stages in a row: src\/merge\.ts:8\. Check the harness login this stage runs on and its usage, then resume$/);
   }));
 
 test("#368: the check reads what changed since the finding was raised: a fix made in round 1 is read in round 2, a fix in another file is read, and the default branch's changes are not", async () => {

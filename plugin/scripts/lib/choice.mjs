@@ -67,12 +67,12 @@ export function choiceOf(names = []) {
   for (const kind of Object.keys(CHOICE_PREFIXES)) {
     const list = by[kind];
     if (!list) continue;
-    if (list.length > 1) return { ok: false, labels, reason: `the issue has ${list.length} ${WHAT[kind]} labels (${list.map(tick).join(", ")}), so Pendulum cannot tell which one this Objective runs on`, fix: "Keep one of them, then resume through Draft." };
+    if (list.length > 1) return { ok: false, labels, reason: `the issue has ${list.length} ${WHAT[kind]} labels (${list.map(tick).join(", ")}), so Pendulum cannot tell which one this Objective runs on`, fix: "Keep one of them, then resume." };
     const value = list[0].slice(CHOICE_PREFIXES[kind].length).trim();
-    if (!value) return { ok: false, labels, reason: `${tick(list[0])} names no ${WHAT[kind]}`, fix: `Name one after the prefix (${tick(`${CHOICE_PREFIXES[kind]}<${kind === "harness" ? "name" : "id"}>`)}) or remove the label, then resume through Draft.` };
+    if (!value) return { ok: false, labels, reason: `${tick(list[0])} names no ${WHAT[kind]}`, fix: `Name one after the prefix (${tick(`${CHOICE_PREFIXES[kind]}<${kind === "harness" ? "name" : "id"}>`)}) or remove the label, then resume.` };
     if (kind === "harness" || kind === "reviewer_harness") {
       const h = value.toLowerCase();
-      if (!HARNESSES.includes(h)) return { ok: false, labels, reason: `${tick(list[0])} names no harness Pendulum runs (${HARNESSES.join(", ")})`, fix: `Use ${HARNESSES.map((x) => tick(`${CHOICE_PREFIXES[kind]}${x}`)).join(", ")}, then resume through Draft.` };
+      if (!HARNESSES.includes(h)) return { ok: false, labels, reason: `${tick(list[0])} names no harness Pendulum runs (${HARNESSES.join(", ")})`, fix: `Use ${HARNESSES.map((x) => tick(`${CHOICE_PREFIXES[kind]}${x}`)).join(", ")}, then resume.` };
       choice[kind] = h;
     } else choice[kind] = value;
   }
@@ -91,8 +91,8 @@ export function hostsOf(names = []) {
   for (const l of labels) {
     const host = l.slice(HOST_PREFIX.length).trim().toLowerCase();
     const refusal = host.startsWith("*.") && isSandboxHost(host.slice(2)) ? wildcardRefusal(host.slice(2)) : null;
-    if (refusal) return { ok: false, labels, reason: `${tick(l)} opens every site under \`${host.slice(2)}\`, and the Public Suffix List names \`${refusal.rule}\` there a public suffix anyone can register a name under`, fix: `Name each host it needs, as \`pendulum:host:app.${host.slice(2)}\`, or remove the label, then resume through Draft.` };
-    if (!isSandboxHost(host)) return { ok: false, labels, reason: `${tick(l)} names no host Pendulum's sandboxes can allow`, fix: `Name one host after the prefix, as \`pendulum:host:example.com\` or \`pendulum:host:*.example.com\` (no scheme, port, path, IP address or localhost), or remove the label, then resume through Draft.` };
+    if (refusal) return { ok: false, labels, reason: `${tick(l)} opens every site under \`${host.slice(2)}\`, and the Public Suffix List names \`${refusal.rule}\` there a public suffix anyone can register a name under`, fix: `Name each host it needs, as \`pendulum:host:app.${host.slice(2)}\`, or remove the label, then resume.` };
+    if (!isSandboxHost(host)) return { ok: false, labels, reason: `${tick(l)} names no host Pendulum's sandboxes can allow`, fix: `Name one host after the prefix, as \`pendulum:host:example.com\` or \`pendulum:host:*.example.com\` (no scheme, port, path, IP address or localhost), or remove the label, then resume.` };
     hosts.add(host);
   }
   return { ok: true, hosts: [...hosts].sort(), labels };
@@ -224,7 +224,7 @@ export function chosenInputs({ args = {}, env = process.env, choice = {}, gatewa
   const r = resolveInputs({ args: { ...keep(args), ...choice }, env: keep(env) });
   const viaGateway = gateway ?? !!r.codexVercelGatewayKey;
   const setting = base.reviewerHarness;
-  if (setting && !HARNESSES.includes(setting)) return { ok: false, reason: `reviewer_harness ${tick(setting)} names no harness Pendulum runs (${HARNESSES.join(", ")})`, fix: "Set PENDULUM_REVIEWER_HARNESS in .github/workflows/pendulum.yml (or the repository variable of that name) to claude, codex or copilot, or remove it; then resume through Draft." };
+  if (setting && !HARNESSES.includes(setting)) return { ok: false, reason: `reviewer_harness ${tick(setting)} names no harness Pendulum runs (${HARNESSES.join(", ")})`, fix: "Set PENDULUM_REVIEWER_HARNESS in .github/workflows/pendulum.yml (or the repository variable of that name) to claude, codex or copilot, or remove it; then resume." };
   const modelOnly = !!choice.reviewer_model && !choice.reviewer_harness && !setting;
   const rh = modelOnly
     ? { harness: r.harness, from: "work", note: r.harness === REVIEWER_HARNESS_DEFAULT ? "" : `review: ${tick(`${CHOICE_PREFIXES.reviewer_model}${choice.reviewer_model}`)} names the reviewer's model and no reviewer harness, so the reviewer runs on ${r.harness}, the work's harness` }
@@ -241,13 +241,13 @@ export function chosenInputs({ args = {}, env = process.env, choice = {}, gatewa
     if (!m) continue;
     const p = modelProblem(r.harness, m, { gateway: viaGateway });
     const label = choice[kind] ? `${CHOICE_PREFIXES[kind]}${m}` : `${CHOICE_PREFIXES.harness}${choice.harness}`;
-    if (p) return { ok: false, reason: `${tick(label)} asks ${r.harness} for a model it cannot run here${choice[kind] ? "" : ` (its ${WHAT[kind]}, ${tick(m)})`}: ${p.reason}`, fix: `${p.fix} Then resume through Draft.` };
+    if (p) return { ok: false, reason: `${tick(label)} asks ${r.harness} for a model it cannot run here${choice[kind] ? "" : ` (its ${WHAT[kind]}, ${tick(m)})`}: ${p.reason}`, fix: `${p.fix} Then resume.` };
   }
   if (split && reviewer.reviewerModel) {
     const p = modelProblem(rh.harness, reviewer.reviewerModel, { gateway: viaGateway });
     const label = choice.reviewer_model ? `${CHOICE_PREFIXES.reviewer_model}${choice.reviewer_model}` : rh.from === "label" ? `${CHOICE_PREFIXES.reviewer_harness}${rh.harness}` : "";
     const who = label ? tick(label) : `The reviewer harness ${tick(rh.harness)} (${rh.from === "setting" ? "reviewer_harness" : "Pendulum's default"})`;
-    if (p) return { ok: false, reason: `${who} asks ${rh.harness} for a reviewer model it cannot run here (${tick(reviewer.reviewerModel)}): ${p.reason}`, fix: `${p.fix} Then resume through Draft.` };
+    if (p) return { ok: false, reason: `${who} asks ${rh.harness} for a reviewer model it cannot run here (${tick(reviewer.reviewerModel)}): ${p.reason}`, fix: `${p.fix} Then resume.` };
   }
   const work = { ...Object.fromEntries(CHOSEN_FIELDS.map((k) => [k, r[k]])), reviewerModel: workReviewerModel, workReviewerModel };
   if (!reviewing) return { ok: true, inputs: { ...work, reviewerHarness: r.harness, reviewerFrom: "work" }, note: "" };
@@ -272,7 +272,7 @@ const EXACT_VERSION = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
 const STABLE_VERSION = /^(\d+)\.(\d+)\.(\d+)$/;
 const DAY_MS = 86_400_000;
 const daysText = (n) => `${n} day${n === 1 ? "" : "s"}`;
-const PIN_FIX = (h = "<harness>") => `Pin a version: set harness_version (PENDULUM_HARNESS_VERSION) in .github/workflows/pendulum.yml to ${h}=<version>, an exact version from npm, and merge it; then resume through Draft.`;
+const PIN_FIX = (h = "<harness>") => `Pin a version: set harness_version (PENDULUM_HARNESS_VERSION) in .github/workflows/pendulum.yml to ${h}=<version>, an exact version from npm, and merge it; then resume.`;
 
 /**
  * The harness CLI pins `harness_version` sets (the reviewed workflow file only, inputs.mjs WORKFLOW_ONLY_SETTINGS):
@@ -376,7 +376,7 @@ export function routeProblem(prepared, harness, reviewerHarness = null) {
   if (!have.length) return null;
   const missing = [...new Set([harness, reviewerHarness].filter(Boolean))].filter((h) => !have.includes(h));
   if (!missing.length) return null;
-  return { reason: `this stage was prepared for ${have.join(" and ")} (its CLI, credential and sandbox) but the Objective now runs on ${missing.join(" and ")}: its harness label changed while the stage started`, fix: "Resume through Draft: the next stage is prepared for the harness the labels name." };
+  return { reason: `this stage was prepared for ${have.join(" and ")} (its CLI, credential and sandbox) but the Objective now runs on ${missing.join(" and ")}: its harness label changed while the stage started`, fix: "Resume: the next stage is prepared for the harness the labels name." };
 }
 
 /**
@@ -412,5 +412,5 @@ export function hostsProblem(prepared, hosts = []) {
   if (prepared === undefined || prepared === null) return null;
   const was = [...new Set(String(prepared).split(",").map((h) => h.trim()).filter(Boolean))].sort();
   if (was.join(",") === [...hosts].sort().join(",")) return null;
-  return { reason: `this stage's sandboxes were set up for the hosts ${was.length ? was.map(tick).join(", ") : "of no host label"} but the Objective's host labels now name ${hosts.length ? hosts.map(tick).join(", ") : "none"}: a \`pendulum:host:\` label changed while the stage started`, fix: "Resume through Draft: the next stage's sandboxes are set up for the hosts the labels name." };
+  return { reason: `this stage's sandboxes were set up for the hosts ${was.length ? was.map(tick).join(", ") : "of no host label"} but the Objective's host labels now name ${hosts.length ? hosts.map(tick).join(", ") : "none"}: a \`pendulum:host:\` label changed while the stage started`, fix: "Resume: the next stage's sandboxes are set up for the hosts the labels name." };
 }

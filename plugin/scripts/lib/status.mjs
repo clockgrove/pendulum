@@ -9,9 +9,10 @@
 
 import { Budget, BudgetStop, githubReads, pagedReads } from "./report.mjs";
 import { drive } from "./steps.mjs";
-import { STATE_LABELS, blockCauseOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, noBlockersCounted, openBlockersOf, rebaseTally, setSelf, spendParts } from "./logic.mjs";
+import { STATE_LABELS, blockCauseOf, blockNextOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, noBlockersCounted, openBlockersOf, rebaseTally, setSelf, spendParts } from "./logic.mjs";
 import { pendulumOwn } from "./finish-card.mjs";
 import { DRAFT_LABEL } from "./stop.mjs";
+import { resumeCommand } from "./activation.mjs";
 import { LOCAL_LABEL, workflowEnv } from "./local.mjs";
 import { issueTypesOf, metaOf, metaProblems } from "./issue-meta.mjs";
 import { WAIT_KINDS, overlapOf } from "./overlap.mjs";
@@ -64,7 +65,7 @@ export function statusRows(open, { repoFull, objectiveLabel = "pendulum:objectiv
   const row = (i) => ({ number: i.number, title: plain(i.title), url: i.html_url, labels: names(i) });
   for (const i of open) {
     if (isObjective(i)) {
-      const o = { ...row(i), state: objectiveState(i), route: names(i).includes(LOCAL_LABEL) ? "local" : "action", blockedReason: null, now: null };
+      const o = { ...row(i), state: objectiveState(i), route: names(i).includes(LOCAL_LABEL) ? "local" : "action", blockedReason: null, command: null, now: null };
       rows.objectives.push(o);
       if (o.state === "Blocked") rows.blocked.set(`${repoFull}#${i.number}`, { repo: repoFull, number: i.number, rows: [o] });
     } else {
@@ -112,7 +113,7 @@ export function subIssueChildren(p, kids, { repoFull, objectiveLabel = "pendulum
   for (const k of kids) {
     const kidRepo = issueRepo(k) ?? repoFull;
     const objective = isObjective(k);
-    const c = { number: k.number, repo: kidRepo, title: plain(k.title), url: k.html_url, state: k.state, kind: objective ? "objective" : "ordinary", pendulumState: objective ? objectiveState(k) : null, assignees: (k.assignees || []).map((a) => a.login), blockedReason: null };
+    const c = { number: k.number, repo: kidRepo, title: plain(k.title), url: k.html_url, state: k.state, kind: objective ? "objective" : "ordinary", pendulumState: objective ? objectiveState(k) : null, assignees: (k.assignees || []).map((a) => a.login), blockedReason: null, command: null };
     p.children.push(c);
     if (c.pendulumState === "Blocked") {
       p.blocked.push(c);
@@ -128,15 +129,23 @@ export function subIssueChildren(p, kids, { repoFull, objectiveLabel = "pendulum
 
 /**
  * Blocked Objective `number`'s reason from its `comments`: the newest Blocked notice of Pendulum's own (`own`), never
- * anyone else's paste, as {stage, cause, text, url}, from its record (logic.mjs blockMarker, blockReasonOf): a notice
- * written before its record held the stage and reason gives those as null. Null when there is no notice.
+ * anyone else's paste, as {stage, cause, text, next, url}, from its record (logic.mjs blockMarker, blockReasonOf,
+ * blockNextOf): a notice written before its record held the stage, the reason and the way on gives those as null. Null
+ * when there is no notice.
  */
 export function blockedReasonOf(comments, number, own) {
   const notice = comments.filter((c) => own(c) && String(c.body || "").startsWith(`<!-- pendulum:${number}:blocked:`)).at(-1);
   if (!notice) return null;
   const r = blockReasonOf(notice.body);
-  return { stage: r?.stage ? plain(r.stage, 40) : null, cause: blockCauseOf(notice.body), text: r?.reason ? plain(r.reason, 300) : null, url: notice.html_url ?? null };
+  return { stage: r?.stage ? plain(r.stage, 40) : null, cause: blockCauseOf(notice.body), text: r?.reason ? plain(r.reason, 300) : null, next: blockNextOf(notice.body), url: notice.html_url ?? null };
 }
+
+/**
+ * The command that resumes Blocked Objective `number` of `repo` (activation.mjs resumeCommand), from its reason
+ * (blockedReasonOf): none when its notice says no resume gets past the Block (`none`, `replan`: the notice names the
+ * restart instead). A reason not read still gives it: `pendulum resume` reads the notice itself and refuses then.
+ */
+export const blockedCommand = (reason, number, repo) => (["none", "replan"].includes(reason?.next) ? null : resumeCommand(number, repo));
 
 /** The newest of `comments` that is Pendulum's own (`own`) and whose body starts with `prefix`. */
 const newestOwn = (comments, own, test) => (comments || []).filter((c) => own(c) && test(String(c.body || ""))).sort((a, b) => (Date.parse(a.created_at) || 0) - (Date.parse(b.created_at) || 0)).at(-1) ?? null;
@@ -407,7 +416,10 @@ export function* statusReads(repo, { appId = null, objectiveLabel = "pendulum:ob
     for (const b of blocked.values()) {
       const cs = yield* commentsOf(b.repo, b.number);
       const reason = Array.isArray(cs) ? blockedReasonOf(cs, b.number, own) : null;
-      for (const r of b.rows) r.blockedReason = reason ?? { unknown: Array.isArray(cs) ? "no Blocked notice of Pendulum's own" : cs.unknown };
+      for (const r of b.rows) {
+        r.blockedReason = reason ?? { unknown: Array.isArray(cs) ? "no Blocked notice of Pendulum's own" : cs.unknown };
+        r.command = blockedCommand(reason, b.number, b.repo);
+      }
     }
     // Each Objective's now line (nowOf): the facts its state needs, each read once, GETs only.
     yield* nowReads(repo, view.objectives, open, { budget, own, commentsOf });
@@ -416,7 +428,11 @@ export function* statusReads(repo, { appId = null, objectiveLabel = "pendulum:ob
     if (!(e instanceof BudgetStop)) throw e;
     view.stoppedAt = e.message;
   }
-  for (const r of [...view.objectives, ...view.parents.flatMap((p) => p.blocked)]) if (r.state === "Blocked" || r.pendulumState === "Blocked") r.blockedReason ??= { unknown: "not read (call budget)" };
+  for (const r of [...view.objectives, ...view.parents.flatMap((p) => p.blocked)]) {
+    if ((r.state !== "Blocked" && r.pendulumState !== "Blocked") || r.blockedReason) continue;
+    r.blockedReason = { unknown: "not read (call budget)" };
+    r.command = blockedCommand(null, r.number, r.repo ?? repo.full);
+  }
   for (const o of view.objectives) o.now ??= o.state === "Draft" || o.state === "Blocked" ? nowOf({ state: o.state }) : unknownNow("not read (call budget)");
   // A full first page with no Link header: whether more pages follow cannot be told.
   for (const [path, { what }] of budget.unlinked) view.unknown.push(`${what} past the first page of ${path.replace(/^repos\/[^/]+\/[^/]+\//, "")}: GitHub gave a full page and no Link header`);
@@ -617,6 +633,8 @@ function reasonText(r) {
   const text = r.text ? codeSpan(r.text) : `its reason is in the notice${r.url ? ` (${r.url})` : ""}`;
   return `Blocked${why ? ` (${why})` : ""}: ${text}`;
 }
+/** A Blocked row's reason (reasonText) and, when a resume gets past it, its command once the cause is fixed. */
+const blockedText = (o) => `${reasonText(o.blockedReason)}${o.command ? `; once fixed, run: ${codeSpan(o.command)}` : ""}`;
 const at = (t, none = "an unknown time") => t ?? none;
 const short = (sha) => codeSpan(String(sha).slice(0, 7));
 /** An Objective's now line (nowOf's value) in words, with its open PR's opening time; `o` its row (a Blocked one's reason, its route, its `openPr`). */
@@ -649,7 +667,7 @@ function nowWords(o) {
     case "checks-done":
       return `required checks reported on ${short(n.sha)}${pr}: ${n.failed.length ? `failed ${n.failed.map((c) => codeSpan(c)).join(", ")}` : "all passed"}`;
     case "blocked":
-      return reasonText(o.blockedReason);
+      return blockedText(o);
     case "question":
       return `Question${n.stage ? ` (${n.stage})` : ""}: ${n.text ? codeSpan(n.text) : "its text is in the notice"}; answer ${n.form === "pr" ? "on the issue or the PR, then mark the PR ready" : "in a comment on the issue"} (${n.url})`;
     case "draft":
@@ -691,7 +709,7 @@ export function renderStatus(v) {
     for (const c of p.children) {
       const ref = c.repo === v.repo ? `#${c.number}` : `${c.repo}#${c.number}`;
       const what = c.kind === "objective" ? `Objective, ${c.pendulumState}` : `${c.state}, ${c.assignees.length ? `assigned to ${c.assignees.join(", ")}` : "no assignee"}`;
-      lines.push(`  - ${ref} (${c.url}): ${what}${c.pendulumState === "Blocked" ? `; ${reasonText(c.blockedReason)}` : ""}${titled(c)}`);
+      lines.push(`  - ${ref} (${c.url}): ${what}${c.pendulumState === "Blocked" ? `; ${blockedText(c)}` : ""}${titled(c)}`);
     }
     if (p.unknown) lines.push(`  - ${p.unknown} sub-issue(s) unknown: ${p.unknownWhy}`);
     return lines.join("\n");

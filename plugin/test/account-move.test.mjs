@@ -486,6 +486,6 @@ test("#332: PENDULUM_LOCAL_ENV never carries a control variable into a stage, so
     assert.equal(off.blocks.length, 1, "Blocked, as with no move");
     assert.equal(off.blocks[0].cause, "provider-quota");
     assert.match(off.blocks[0].reason, /^Claude Code account `alpha` reached its usage limit or quota with no reset reported, and no other Claude Code account on this machine is free: /);
-    assert.equal(off.blocks[0].fix, "Resume through Draft once a Claude Code account is free again.");
+    assert.equal(off.blocks[0].fix, "Resume once a Claude Code account is free again.");
   });
 });

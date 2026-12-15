@@ -115,7 +115,7 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
       ? `; this pass left nothing to keep, so the result of an earlier one kept on the branch \`${kept.name}\` of ${clone} was removed`
       : kept.failed
         ? `; its result could not be kept on a branch of ${clone} (the local loop's log says why)`
-        : `; the conflict pass's result is kept as ${kept.sha} on the branch \`${kept.name}\` of ${clone}: a merge of the PR's head ${from.slice(0, 7)} and \`${defaultBranch}\` at ${onto.slice(0, 7)}. To deliver it, finish what is named above, check that it keeps the Objective's change and touches no secret or protected path (Pendulum's push checks did not run on it), push it as the PR's branch from your own checkout, where \`.pendulum\` is (a fast-forward, no force), and resume through Draft`;
+        : `; the conflict pass's result is kept as ${kept.sha} on the branch \`${kept.name}\` of ${clone}: a merge of the PR's head ${from.slice(0, 7)} and \`${defaultBranch}\` at ${onto.slice(0, 7)}. To deliver it, finish what is named above, check that it keeps the Objective's change and touches no secret or protected path (Pendulum's push checks did not run on it), push it as the PR's branch from your own checkout, where \`.pendulum\` is (a fast-forward, no force), and resume`;
   const why = `the worker could not resolve the conflict with \`${defaultBranch}\` at ${onto.slice(0, 7)} in ${conflictFiles(draft.conflicts)}: ${left}; nothing of it was pushed${resume}`;
   outbox.block(why);
   log(why);

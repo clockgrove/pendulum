@@ -284,7 +284,7 @@ test("#331: another unresolved thread a ruleset or branch protection requires re
     const report = {};
     const ruleset = await threadPass([personThread], "a ruleset", {}, { report });
     assert.deepEqual([ruleset.value, ruleset.names.slice(-2)], ["threads", ["threads", "rule"]], "no answer round, no label, no merge");
-    assert.equal(mergeBlockReason("threads", report), "PR #12 cannot merge: a ruleset on main requires every review conversation resolved, and 1 is open: dana on src/store.ts:41. Answer or resolve each on the PR, then add `pendulum:draft` if it is missing, then remove it to resume");
+    assert.equal(mergeBlockReason("threads", report), "PR #12 cannot merge: a ruleset on main requires every review conversation resolved, and 1 is open: dana on src/store.ts:41. Answer or resolve each on the PR, then resume");
     assert.equal(mergeBlockCause("threads", report), "work");
     const prot = {};
     assert.equal((await threadPass([personThread], "branch protection", {}, { report: prot, queue: false })).value, "threads");
@@ -381,7 +381,7 @@ test("#595 #752 #885 #1218: a writer's thread, and an App's or Pendulum's one a 
     const report = {};
     const strangers = await threadPass([personThread, actions], "a ruleset", {}, { report });
     assert.deepEqual([strangers.value, strangers.names.includes("rounds")], ["threads", false]);
-    assert.equal(mergeBlockReason("threads", report), "PR #12 cannot merge: a ruleset on main requires every review conversation resolved, and 2 are open: dana on src/store.ts:41; github-actions[bot] on src/b.ts:7. Answer or resolve each on the PR, then add `pendulum:draft` if it is missing, then remove it to resume");
+    assert.equal(mergeBlockReason("threads", report), "PR #12 cannot merge: a ruleset on main requires every review conversation resolved, and 2 are open: dana on src/store.ts:41; github-actions[bot] on src/b.ts:7. Answer or resolve each on the PR, then resume");
     // An App's open thread beside a stranger's: the stranger's holds the merge anyway, so it Blocks at once, no round spent.
     const mixed = {};
     const app = await threadPass([codexThread("PRRT_codex2", 12), personThread], "a ruleset", {}, { report: mixed });

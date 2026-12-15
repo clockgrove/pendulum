@@ -270,7 +270,7 @@ test("queue red: the PR's own change gets one fix pass; red again the same way a
   const unjudged = await reviewReads([fixed, handedAt(at2)], ownRed(1, { sha: "d".repeat(40) }));
   assert.deepEqual([unjudged.value.state, unjudged.value.cause, unjudged.records.map((r) => r.state)], ["blocked", "pendulum", ["blocked"]]);
   const why = "the same jobs fail with the same folded failure lines, which folded lines cannot tell from another failure, and no decision model can judge it: progress unknown, so the next pass goes on";
-  assert.equal(unjudged.value.reason, `the merge queue's run on its commit ddddddd failed (Quality (required check): failure 1) again after Pendulum's fix pass, which could not be judged for progress: ${why}; without a decision model Pendulum cannot tell whether its fix passes are getting closer, so it stops: set vercel_ai_gateway_key, or decision_route to auto, or fix it on the branch, then resume through Draft`);
+  assert.equal(unjudged.value.reason, `the merge queue's run on its commit ddddddd failed (Quality (required check): failure 1) again after Pendulum's fix pass, which could not be judged for progress: ${why}; without a decision model Pendulum cannot tell whether its fix passes are getting closer, so it stops: set vercel_ai_gateway_key, or decision_route to auto, or fix it on the branch, then resume`);
   // #1126: closer under the floor is no judgement, as no decider is: the same Block, Pendulum's, never the work's.
   const low = await reviewReads([fixed, handedAt(at2)], ownRed(1, { sha: "d".repeat(40) }), { progressCheck: closer({ verdict: "closer", confidence: 0.5 }) });
   assert.deepEqual([low.value.state, low.value.cause], ["blocked", "pendulum"]);

@@ -118,14 +118,14 @@ export function openPathChecks({ setting, touched, attributes, dispatch }) {
   const waits = new Map();
   const stuck = (reason, cause) => ({ stuck: { reason: `path checks: ${reason}`, cause } });
   const rounds = async () => {
-    if (setting.problem) return stuck(`${setting.problem}; fix it in the workflow's env block, then resume through Draft`, "setup");
+    if (setting.problem) return stuck(`${setting.problem}; fix it in the workflow's env block, then resume`, "setup");
     const change = await touched();
-    if (!change) return stuck("Pendulum could not read the branch's change against the default branch, so it cannot tell which checks the change needs; resume through Draft", "pendulum");
+    if (!change) return stuck("Pendulum could not read the branch's change against the default branch, so it cannot tell which checks the change needs; resume", "pendulum");
     const attrs = await attributes(change.paths);
-    if (!attrs) return stuck(`the default branch's \`${CHECK_ATTR}\` attributes could not be read (git check-attr --source, git 2.40 or later); resume through Draft`, "pendulum");
+    if (!attrs) return stuck(`the default branch's \`${CHECK_ATTR}\` attributes could not be read (git check-attr --source, git 2.40 or later); resume`, "pendulum");
     const { run, idle, undeclared, unnamed } = checksFor(setting.checks, attrs);
-    if (unnamed.length) return stuck(`the default branch's .gitattributes gives ${unnamed.slice(0, 3).map((u) => `${u.path} \`${CHECK_ATTR}\` the value ${JSON.stringify(u.value)}`).join(", ")}${unnamed.length > 3 ? ` and ${unnamed.length - 3} more path(s)` : ""}, which names no check; write \`${CHECK_ATTR}=<name>\` or clear it with \`!${CHECK_ATTR}\`, then resume through Draft`, "setup");
-    if (undeclared.length) return stuck(`the default branch's .gitattributes gives ${undeclared.map((u) => `${u.path} the check ${u.name}`).join(", ")}, which path_checks does not declare; declare ${undeclared.length > 1 ? "each" : "it"} or fix the attribute, then resume through Draft`, "setup");
+    if (unnamed.length) return stuck(`the default branch's .gitattributes gives ${unnamed.slice(0, 3).map((u) => `${u.path} \`${CHECK_ATTR}\` the value ${JSON.stringify(u.value)}`).join(", ")}${unnamed.length > 3 ? ` and ${unnamed.length - 3} more path(s)` : ""}, which names no check; write \`${CHECK_ATTR}=<name>\` or clear it with \`!${CHECK_ATTR}\`, then resume`, "setup");
+    if (undeclared.length) return stuck(`the default branch's .gitattributes gives ${undeclared.map((u) => `${u.path} the check ${u.name}`).join(", ")}, which path_checks does not declare; declare ${undeclared.length > 1 ? "each" : "it"} or fix the attribute, then resume`, "setup");
     const commands = run.filter((c) => c.command);
     const workflows = new Map();
     for (const c of run.filter((x) => x.workflow)) {

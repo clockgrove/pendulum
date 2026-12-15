@@ -8,7 +8,6 @@
 import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir, platform as osPlatform } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import { RESUME_OBJECTIVE } from "./activation.mjs";
 import { SHARED_TMP, pendulumKeyDir, gatewayKeyFile, harnessLogins, keyDirExposedBy } from "./local.mjs";
 
 export const ACCOUNT_HARNESSES = ["claude", "codex", "copilot"];
@@ -539,7 +538,7 @@ export function reviewerAccountRefusal(env, reviewerAccount) {
   if (!routeStageAccount(env) || validAccountName(String(reviewerAccount ?? "").trim())) return null;
   return {
     reason: "this review's reviewer runs on its own harness, and this repository declares accounts (PENDULUM_ACCOUNTS), but the review job's account step picked the reviewer no account: the workflow was rendered before reviewers got accounts of their own, so no job passes the reviewer harness's secrets",
-    fix: `Re-render the workflow (\`/pendulum:pendulum-setup\`, or setup --apply workflow) and merge it: the review job's account step then picks the reviewer's account and passes its secrets. Then ${RESUME_OBJECTIVE}.`,
+    fix: `Re-render the workflow (\`/pendulum:pendulum-setup\`, or setup --apply workflow) and merge it: the review job's account step then picks the reviewer's account and passes its secrets. Then resume.`,
   };
 }
 
@@ -697,5 +696,5 @@ const statQuiet = (p) => {
 /** The Blocked reason for a declaration that cannot be used: the accounts' names alone, never a path or a value. */
 export const accountReason = (problems) => {
   const names = [...new Set(problems.map((p) => p.account))];
-  return `local mode: ${names.map((n) => `\`${n}\``).join(", ")} in this machine's account declaration cannot be used (account); the local loop's log says why; fix ~/.config/pendulum/accounts.json, then resume through Draft`;
+  return `local mode: ${names.map((n) => `\`${n}\``).join(", ")} in this machine's account declaration cannot be used (account); the local loop's log says why; fix ~/.config/pendulum/accounts.json, then resume`;
 };

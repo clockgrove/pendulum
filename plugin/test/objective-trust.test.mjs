@@ -138,7 +138,7 @@ test("objective trust: a triager's rename before the first plan Blocks, naming t
   assert.equal(t.issueData, undefined, "no title or body for a harness");
   assert.match(t.reason, /^the issue's title was last renamed by `reader`, who cannot push to acme\/app and is not a pinned maintainer, so Pendulum acts on none of its text$/);
   assert.deepEqual(authorExit(t, { issue: 7, notify: "boss" }), { issue: 7, pr: null, exit: "blocked", reason: t.reason, fix: AUTHOR_FIX["title renamer"], cause: "setup", notify: "boss", stage: "author" }, "Blocked as an untrusted body is, resumed once a writer renames it");
-  assert.match(blockedLine({ issue: 7, stage: "author", reason: t.reason, fix: AUTHOR_FIX["title renamer"] }), /person who can push read the title and change it \(saving the same title records no rename; .* add `pendulum:draft` if it is missing, then remove it to resume/);
+  assert.match(blockedLine({ issue: 7, stage: "author", reason: t.reason, fix: AUTHOR_FIX["title renamer"] }), /person who can push read the title and change it \(saving the same title records no rename; .*\), then resume\./);
   assert.match(trusted(node({ author: user("kirk"), renamed: [user("stranger")] })).reason, /title was last renamed by `stranger`, who cannot push/);
 });
 

@@ -2816,11 +2816,11 @@ export async function primeWriters(repo, opts, { maintainers = null } = {}) {
     const list = (await rest(`repos/${repo.full}/collaborators?affiliation=all&permission=push&per_page=100`, { ...opts, paginate: true })) || [];
     setWriters(repo.full, list.map((u) => u.login));
     primed.set(repo.full, Date.now());
-    process.stdout.write(`[pendulum] ${list.length} writer(s) of ${repo.full} known\n`);
+    log(`${list.length} writer(s) of ${repo.full} known`);
     return true;
   } catch (e) {
     // Not marked primed: the next call tries again. An earlier list of this repository's stays in use meanwhile.
-    process.stdout.write(`[pendulum] writers of ${repo.full} could not be read (${e.status || String(e.message).slice(0, 80)}); writers count only by a pinned id or their own permission read\n`);
+    log(`writers of ${repo.full} could not be read (${e.status || String(e.message).slice(0, 80)}); writers count only by a pinned id or their own permission read`);
     return writersRepo() === repo.full && writersListed();
   }
 }
@@ -2842,7 +2842,7 @@ export async function primeSelf(opts) {
       const v = (await graphql("query { viewer { login __typename } }", {}, opts))?.viewer;
       if (v?.login) setSelf(v.__typename === "Bot" && !v.login.endsWith("[bot]") ? `${v.login}[bot]` : v.login);
     } catch (e) {
-      process.stdout.write(`[pendulum] Pendulum's own login could not be read from its token (${String(e.message).slice(0, 80)}); its markers count by push access only\n`);
+      log(`Pendulum's own login could not be read from its token (${String(e.message).slice(0, 80)}); its markers count by push access only`);
     }
   }
   return selfLogin();

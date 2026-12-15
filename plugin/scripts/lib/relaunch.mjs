@@ -223,7 +223,7 @@ export const relaunchedNote = (tries) => `; Pendulum relaunched its stage ${trie
  */
 export function relaunchUsedBlock(tries, notify) {
   const reason = `the stage was lost to its network or its runner again after Pendulum relaunched it ${tries} times since the Objective was last started (the outage notice above names what failed)`;
-  return { exit: "blocked", reason, fix: "Resume through Draft once the runner's or the sandbox's network is back; the relaunch count starts over.", cause: "outage", notify, stage: "relaunch" };
+  return { exit: "blocked", reason, fix: "Resume once the runner's or the sandbox's network is back; the relaunch count starts over.", cause: "outage", notify, stage: "relaunch" };
 }
 
 /** The dispatcher's Block reason and cause for a vanished stage endedNotLost placed (`end`), after `note`. */

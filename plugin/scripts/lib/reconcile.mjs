@@ -647,7 +647,7 @@ export function partCap(maxParts) {
 }
 
 /** The exits after which a person's go (stop.mjs requeuedIn) puts the Objective back to its work stage. */
-const GO_AFTER = new Set(["blocked", "question", "delivered", "waiting", "paused", "finished"]);
+export const GO_AFTER = new Set(["blocked", "question", "delivered", "waiting", "paused", "finished"]);
 
 /**
  * Read one Objective's facts from GitHub, the same way on every route: its issue, its comments, its PR (the open PR of
@@ -843,7 +843,7 @@ function decide(f) {
     const claim = claimOf(exits, pr.number);
     const left = leftAfter(f.ledger, claim);
     if (!left.length) return { state: "Done", action: "finish", followed: pr.number, books: claim, why: `PR #${pr.number} merged and nothing of the plan is left` };
-    if (new Set(followed).size + 1 >= f.maxParts) return { state: "Blocked", action: "block", cause: "work", followed: pr.number, books: claim, reason: `split into ${f.maxParts} PRs and plan item(s) ${left.join(", ")} still remain (max_parts); finish it by hand, narrow the issue or raise max_parts, then resume through Draft`, why: `PR #${pr.number} merged at the split's cap` };
+    if (new Set(followed).size + 1 >= f.maxParts) return { state: "Blocked", action: "block", cause: "work", followed: pr.number, books: claim, reason: `split into ${f.maxParts} PRs and plan item(s) ${left.join(", ")} still remain (max_parts); finish it by hand, narrow the issue or raise max_parts, then resume`, why: `PR #${pr.number} merged at the split's cap` };
     return { state: "Queued", action: "next part", followed: pr.number, books: claim, why: `part PR #${pr.number} merged with plan item(s) ${left.join(", ")} left` };
   }
 
@@ -939,7 +939,7 @@ function lostLease(f, lease) {
     if (f.resume) return { state, lost: true, action: stage === "review" ? "start review" : "start work", stage, why: "its stage was lost on this machine; resumed" };
     const until = lease.renewed + f.pauseMs;
     if (f.now < until) return { state, lost: true, action: "wait", event: "local-pause", until, why: `the local loop holding it (${lease.holder}) is away; its serve resumes it` };
-    return { state: "Blocked", lost: true, action: "block", cause: "setup", reason: `the local loop holding it (${lease.holder}) has been away past the claim pause; start \`pendulum serve\` on the machine that runs it, then resume through Draft`, why: "its local loop never came back" };
+    return { state: "Blocked", lost: true, action: "block", cause: "setup", reason: `the local loop holding it (${lease.holder}) has been away past the claim pause; start \`pendulum serve\` on the machine that runs it, then resume`, why: "its local loop never came back" };
   }
   if (!STAGE_ACTIONS.has(lease.action) && lease.action !== "start work" && lease.action !== "start review") return null;
   // A review stage's lease with its PR gone, merged or a draft again is only stale: nothing of it is left to run.

@@ -300,7 +300,7 @@ test("a refusal belongs to its GitHub activation event even when a maintainer ac
     assert.deepEqual([first.requeued, first.refused.map((r) => r.id)], [false, [1001]]);
     const r = first.refused[0];
     assert.match(refusedMarker(7, r), /relabel-refused:id-1001/);
-    const note = { event: "commented", id: 5, user: BOT, actor: BOT, body: `${refusedMarker(7, r)}\n${refusalNote(r, { label: OBJ, stays: "Question" }).body}`, created_at: at(37) };
+    const note = { event: "commented", id: 5, user: BOT, actor: BOT, body: `${refusedMarker(7, r)}\n${refusalNote(r, { label: OBJ, stays: "Question", issue: 7 }).body}`, created_at: at(37) };
     const events = [...base, refused, note, ev("labeled", DRAFT_LABEL, 36, BOT, { id: 1002 }), ev("unlabeled", DRAFT_LABEL, 36, PERSON, { id: 1003 })];
     assert.ok(goNoted(events, 7, r), "the triager's refusal is said");
     assert.ok(!goNoted(events, 7, { at: at(36), id: 1003 }), "the maintainer's activation in the same second is another event");
@@ -324,7 +324,7 @@ test("#449 dispatcher: a re-applied pendulum:objective requeues a Question only 
       const events = reapplied(ev("labeled", OBJ, 36, who, { id: 9 }));
       const go = await requeuedIn(events, OBJ, goTrust(events, 7, vouch));
       assert.deepEqual([go.requeued, go.refused.map((r) => r.actor.login)], [false, [who.login]]);
-      const note = refusalNote(go.refused[0], { label: OBJ, stays: "Question" });
+      const note = refusalNote(go.refused[0], { label: OBJ, stays: "Question", issue: 7 });
       assert.ok(note.body.includes(`\`pendulum:objective\` re-applied by ${who.login} was not taken, so the Objective stays Question`), note.body);
       // The next tick reads the note on the timeline: said once, and refused again with no permission read.
       const later = [...events, { event: "commented", user: BOT, body: `${refusedMarker(7, go.refused[0])}\n${note.body}`, created_at: at(37) }];
