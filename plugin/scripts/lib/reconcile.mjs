@@ -13,7 +13,7 @@
 import { CHECKS_APPEAR_MS, addLabels, findPr, findProject, getIssue, getPr, listTimeline, moveCard, removeLabel, rest, listComments, primeWriters, githubNow, verifyAuthors } from "./github.mjs";
 import { isSelf, knownWriter, marker, ownRecord, pinnedMaintainer, restartedAt, selfLogin, staleDecision } from "./logic.mjs";
 import { goTrust, labelTrust, reopenedIn, requeuedIn } from "./stop.mjs";
-import { NO_LEDGER, NO_LEDGER_FIX, claimOf, leftAfter, ledgerIn, planHomeIn } from "./ledger.mjs";
+import { NO_LEDGER, NO_LEDGER_FIX, claimOf, leftAfter, ledgerIn, openItems, planHomeIn } from "./ledger.mjs";
 
 // ------------------------------------------------------------------ states
 
@@ -545,6 +545,20 @@ export function ledgerOf(comments, issue, { writersKnown = true } = {}) {
  * name). No ledger closes nothing.
  */
 export const closesWith = (ledger, exits, pr, claim = null) => !!ledger && !ledger.unread && leftAfter(ledger, claim ?? claimOf(exits, pr)).length === 0;
+
+/**
+ * What the merge that closed the issue books on the plan ledger: `{pr, claim}`, merged PR `pr`'s claim (claimOf) less
+ * the items already booked or dropped, when a ledger is there to book it on; null when nothing is left to book. A PR
+ * whose `Closes #N` closed the issue (the merge queue merged it, or a person did) has its merge followed by no
+ * reconcile pass, which reads open issues only: the Done pass books it with this (dispatch.mjs doneSteps), as
+ * reconcile books every other merge (decide's `books`).
+ */
+export function closingBook(ledger, exits, pr) {
+  if (!ledger || ledger.unread || !Number.isInteger(pr)) return null;
+  const open = openItems(ledger);
+  const claim = claimOf(exits, pr).filter((id) => open.includes(id));
+  return claim.length ? { pr, claim } : null;
+}
 
 // ------------------------------------------------------------------ the facts
 

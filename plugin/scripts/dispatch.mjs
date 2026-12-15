@@ -35,7 +35,7 @@ import { accountPin, routeAccounts, routeTwoLine } from "./lib/accounts.mjs";
 import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
 import { latestDraftEvent, RESUME_OBJECTIVE } from "./lib/activation.mjs";
-import { act, ordered } from "./lib/act.mjs";
+import { act, bookClosingMerge, ordered } from "./lib/act.mjs";
 import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, checksWaitOf, checksWaitResume, exitsOf, holderRun, keptGiven, keptStamp, lazyLease, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
 import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, refusedMarker, requeuedIn, restartObjective, stopCause } from "./lib/stop.mjs";
 import { RATE_LIMIT_SPENT, githubOrigin, quotaKey, spentUntil } from "./lib/network.mjs";
@@ -414,7 +414,8 @@ function* stopClosedPrSteps() {
 
 /**
  * The Done pass's tidy of one closed Objective (`number`, its state `labels`, its issue `closed` as listed, null when not
- * listed) as steps (steps.mjs), in the order they are made: `{read: "open-pr"}`, `{write}` stop-pr ({pr}), card (its
+ * listed) as steps (steps.mjs), in the order they are made: `{read: "open-pr"}`, `{write}` stop-pr ({pr}), book (the
+ * closing merge's claim on the plan ledger, act.mjs bookClosingMerge, whenever its finish is due), card (its
  * finish card: postFinishCard's answer, or its failure thrown in), done-record (the Done record under a person's login),
  * label (its state label off), card-move (its card to Done) and stop (stop.mjs applyStop). `local`: this dispatcher is a
  * local loop's; `asPerson`: it acts under a person's login; `now`: the tick's clock; `note`: where its lines go (the log).
@@ -440,6 +441,20 @@ export function* doneSteps({ number, labels, due = false, closed, local, asPerso
     return { done: false, finished: false };
   }
   let finished = false;
+  // The merge that closed the issue books its claim on the plan ledger first (act.mjs bookClosingMerge): no reconcile
+  // pass follows it, so nothing else would. A passing failure waits for a later tick, as the card's does.
+  if (due && closed) {
+    try {
+      yield { write: "book" };
+    } catch (e) {
+      const again = transientError(e) && +now - Date.parse(closed.closed_at) < FINISH_RETRY_MS;
+      note(`  #${number}: plan ledger: ${String(e?.message || e).slice(0, 120)}; ${again ? "it is booked at a later tick" : "the tidy goes on without it"}`);
+      if (again) {
+        yield* stopClosedPrSteps();
+        return { done: false, finished };
+      }
+    }
+  }
   if (due && closed && ours) {
     let card;
     try {
@@ -2170,6 +2185,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
               return findPr(repo, `pendulum/${number}`, opts);
             case "stop-pr":
               return applyStop(repo, number, { pr: s.pr, closed: true, project }, opts);
+            case "book":
+              return bookClosingMerge(repo, number, opts);
             case "card":
               return postFinishCard(repo, closed, opts, { label: inputs.objectiveLabel, prBody: !backend().trigger.asPerson, appId: inputs.appId || process.env.PENDULUM_LOCAL_APP_ID || null, log, notify: inputs.notify, records: (n, want) => objectiveRecords(repo, n, { token: usageToken, want, download: (a) => downloadArtifactResult(repo, a, usageToken) }) });
             case "done-record":
