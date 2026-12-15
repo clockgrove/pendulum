@@ -11,11 +11,11 @@ import { join } from "node:path";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { findFile, ghApi, ghGraphql, ghStatus } from "./gh.mjs";
-import { benchNamed, isBenchRepo } from "./fresh.mjs";
+import { APP_ID, BENCH_ORG, benchNamed, isBenchRepo } from "./fresh.mjs";
 import { awaitUsage } from "./collect.mjs";
 import { parseUsageText, stageOf } from "../../plugin/scripts/lib/cost-join.mjs";
 import { finishMarker, readSummary } from "../../plugin/scripts/lib/finish-card.mjs";
-import { HOLD_LABEL, issueRepo, ledgerOfComment, marker } from "../../plugin/scripts/lib/logic.mjs";
+import { HOLD_LABEL, issueRepo, ledgerOfComment, marker, setSelf } from "../../plugin/scripts/lib/logic.mjs";
 import { passKind } from "../../plugin/scripts/lib/usage.mjs";
 import { ledgerIn } from "../../plugin/scripts/lib/ledger.mjs";
 import { parseYaml, workflowEvents } from "../../plugin/scripts/lib/yaml.mjs";
@@ -490,6 +490,8 @@ export const SCENARIOS = [
       const f = await c.file(o);
       const n = f.number;
       // Every exit record by its kind and event (reconcile.mjs exitsOf): a checks wait is one of them (checksWaitOf).
+      // exitsOf trusts only Pendulum's own records, by its login, as a stage does: without it every record is unread.
+      setSelf(c.appLogin);
       const waitsOf = async () => {
         const records = exitsOf(await c.issueComments(n), n).records ?? [];
         return records.filter((r, i) => checksWaitOf(records.slice(0, i + 1)));
@@ -2549,6 +2551,10 @@ async function preflight(s, c) {
     facts.pin = `clockgrove/pendulum@${bySha ? pin.slice(0, 8) : pin}${tag ? ` (${tag})` : ""}`;
   } else problems.push(`${WORKFLOW} on main pins no Pendulum release`);
   c.login = (await ghApi("user")).login;
+  // Pendulum's own login (its App's bot): a scenario reading Pendulum's records as a stage does (checks-wait) needs it.
+  const app = ((await ghApi(`orgs/${BENCH_ORG}/installations?per_page=100`))?.installations ?? []).find((i) => i.app_id === APP_ID);
+  if (app) c.appLogin = `${app.app_slug}[bot]`;
+  else problems.push(`Pendulum's App (id ${APP_ID}) is not installed on ${BENCH_ORG}`);
   const perm = (await ghApi(`repos/${c.repo}/collaborators/${c.login}/permission`)).permission;
   facts.login = `${c.login} (${perm})`;
   if (!["admin", "maintain", "write"].includes(perm)) problems.push(`${c.login} cannot write to ${c.repo}`);
