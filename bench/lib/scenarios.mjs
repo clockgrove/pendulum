@@ -6,10 +6,9 @@
 // it the scenario stops. On every exit (pass, fail, the bound, a signal, a crash) it restores each repository setting it
 // changed and closes what it opened, so scratch ends with no open issue or PR. bench/README.md, Scenarios.
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { hostname, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFile, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { findFile, ghApi, ghGraphql, ghStatus } from "./gh.mjs";
 import { awaitUsage } from "./collect.mjs";
@@ -165,10 +164,10 @@ export async function openNumbers(repo, read = ghApi) {
  * differs; bench/lib/render.mjs), so the check would run the commit's code under another release's jobs. `read` is a
  * REST GET (ghApi); `commitOf(ref)` resolves a ref in this checkout ("" when it does not).
  */
-export async function releaseRefusal(repo, { sha, head, read, commitOf, render = null, skip = new Set() }) {
+export async function releaseRefusal(repo, { sha, head, read, commitOf, render = null }) {
   const open = await openNumbers(repo, read);
-  const [issues, prs] = [open.issues.filter((n) => !skip.has(n)), open.prs.filter((n) => !skip.has(n))];
-  if (issues.length || prs.length) return `${repo} is not idle (open: ${[...issues.map((n) => `#${n}`), ...prs.map((n) => `PR #${n}`)].join(", ")}); the release check starts only from zero: wait for the run using it to end, or close them`;
+  const [issues, prs] = [open.issues.length, open.prs.length];
+  if (issues || prs) return `${repo} is not idle (${issues} open issue(s), ${prs} open PR(s)); the release check starts only from zero: wait for the run using it to end, or close them`;
   const away = await unpushed(sha, read);
   if (away) return `${head} (${away})`;
   const wf = await read(`repos/${repo}/contents/.github/workflows/pendulum.yml`);
@@ -178,128 +177,6 @@ export async function releaseRefusal(repo, { sha, head, read, commitOf, render =
   if (off.length) return `${repo}'s pendulum.yml does not pin ${head} (${sha.slice(0, 8)}) at every Pendulum step: ${off.join(", ")}; pin it with \`node bench/repin.mjs ${head}\``;
   const r = render ? await render(repo) : { same: true };
   return r.same ? null : `${repo}'s pendulum.yml is not what ${head}'s template renders over it (from line ${r.line}): its jobs are another release's; render it with \`node bench/repin.mjs ${head}\``;
-}
-
-/**
- * The bench's mark on what it files on a scratch repository (an Objective, a plain issue, a PR of the operator's): one
- * line, `<!-- pendulum-bench {...} -->`, naming the run (`run`, what ran; `startedAt`) and the process that sweeps it
- * (benchProcess: `host`, a hash of the machine's name; `pid`; `since`, the process's start), and for a cleanup PR the
- * file it puts back on main (`restore`). JSON with no `<` or `>`, so nothing in it closes the comment. benchRunOf reads it.
- */
-const BENCH_MARK = "<!-- pendulum-bench ";
-export const benchMark = (r) => `${BENCH_MARK}${JSON.stringify(r).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e")} -->`;
-
-/** The run a body's bench mark names (benchMark), or null when it carries none. */
-export function benchRunOf(body) {
-  for (const line of String(body ?? "").split("\n")) {
-    const l = line.trimEnd();
-    if (!l.startsWith(BENCH_MARK) || !l.endsWith(" -->")) continue;
-    try {
-      const r = JSON.parse(l.slice(BENCH_MARK.length, -" -->".length));
-      if (r && typeof r.host === "string" && Number.isInteger(r.pid)) return r;
-    } catch {
-      // not a mark of the bench's: read on
-    }
-  }
-  return null;
-}
-
-const machine = () => createHash("sha256").update(hostname()).digest("hex").slice(0, 12);
-/** A process's start, in clock ticks since boot (/proc/<pid>/stat, field 22), so a pid used again is not read as the run's; null without /proc. */
-function processStart(pid) {
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    return Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]) || null;
-  } catch {
-    return null;
-  }
-}
-/** This process as a bench mark names it (benchMark). */
-export const benchProcess = () => ({ host: machine(), pid: process.pid, since: processStart(process.pid) });
-
-/**
- * Whether the process a bench mark names (benchMark) still runs: true or false on this machine, read from its process
- * table (its pid, and its start where the mark has one); null for another machine's, which cannot be read from here.
- */
-export function runAlive(r) {
-  if (r.host !== machine()) return null;
-  try {
-    process.kill(r.pid, 0);
-  } catch (e) {
-    if (e.code !== "EPERM") return false;
-  }
-  return !r.since || processStart(r.pid) === r.since;
-}
-
-/** The issue number of Pendulum's PR `pr` for an Objective of `repo`: its head branch `pendulum/<n>` on `repo` itself; else null. */
-export function objectiveOfPr(pr, repo) {
-  const [lead, n, ...more] = String(pr.head?.ref ?? "").split("/");
-  const own = String(pr.head?.repo?.full_name ?? "").toLowerCase() === String(repo).toLowerCase();
-  return own && lead === "pendulum" && !more.length && Number(n) > 0 && String(Number(n)) === n ? Number(n) : null;
-}
-
-/**
- * What a release check or a repin does with an issue or PR open on a scratch repository before it starts (`item`, as
- * GitHub's REST gives it), from its bench mark, or for Pendulum's PR on `pendulum/<n>` with none, its issue's
- * (`issueBody(n)`), and whether the run that filed it still runs (`alive`, runAlive):
- * - `leftover`: that run is over; it is closed, with a comment naming the run (leftoverComment);
- * - `live`: that run still runs (another check is using the repository);
- * - `unread`: filed from another machine, whose processes cannot be read from here;
- * - `restore`: a cleanup PR, over, that puts a file back on main: closing it would lose the restore;
- * - `foreign`: nothing the bench filed (a person's): never touched.
- * `{verdict, run}`.
- */
-export function leftoverOf(item, { repo, issueBody, alive }) {
-  const n = item.head ? objectiveOfPr(item, repo) : null;
-  const run = benchRunOf(item.body) ?? (n ? benchRunOf(issueBody(n)) : null);
-  if (!run) return { verdict: "foreign", run: null };
-  const on = alive(run);
-  return { verdict: on === null ? "unread" : on ? "live" : run.restore ? "restore" : "leftover", run };
-}
-
-const runName = (r) => `${r.run}, started ${r.startedAt}, pid ${r.pid}`;
-/** The comment a leftover is closed with: which earlier run left it (`by`: what closes it). */
-export const leftoverComment = (r, by) => `Closed by ${by} before it used this repository: an earlier bench run left it open (${runName(r)}), and that run's process is no longer running.`;
-/** Why `name` (an open issue or PR) stops a release check or a repin, by its verdict (leftoverOf), with the way on. */
-export function leftoverRefusal(name, { verdict, run }) {
-  if (verdict === "live") return `${name} belongs to a run still going (${runName(run)}): wait for it to end, or stop it (kill ${run.pid})`;
-  if (verdict === "unread") return `${name} was filed by a run on another machine (${runName(run)}): close it there, or by hand once that run is over`;
-  if (verdict === "restore") return `${name} is the cleanup PR an earlier run left (${runName(run)}): it puts ${run.restore} back on main; merge it, then start again`;
-  return `${name} is not the bench's (no bench mark, and not Pendulum's PR of an issue the bench filed), so it is never touched: close it or wait for it, then start again`;
-}
-
-/**
- * Clears `repo` of what earlier bench runs left open, before a release check or a repin uses it. Every open issue and PR
- * is judged (leftoverOf). With any that is not a leftover, nothing is touched and the refusal names each; else each
- * leftover is closed, PRs first (`close(item, comment)`), its line logged, unless `dryRun`, which logs what it would
- * close. `read`: a REST GET (ghApi); `by`: what closes them, for the comment. `{refusal, left}`: `left`, the numbers of
- * the leftovers (closed, or with `dryRun` to be closed), or the refusal and none.
- */
-export async function clearLeftovers(repo, { read = ghApi, close, alive = runAlive, by, dryRun = false, log = () => {} }) {
-  const open = (x) => x.state === "open";
-  const issues = (await read(`repos/${repo}/issues?state=open&per_page=100`, { paginate: true })).filter((x) => !x.pull_request && open(x));
-  const prs = (await read(`repos/${repo}/pulls?state=open&per_page=100`, { paginate: true })).filter(open);
-  const bodies = new Map(issues.map((i) => [i.number, i.body]));
-  for (const p of prs) {
-    const n = objectiveOfPr(p, repo);
-    if (n && !bodies.has(n) && !benchRunOf(p.body)) bodies.set(n, (await read(`repos/${repo}/issues/${n}`))?.body ?? null);
-  }
-  const judged = [...prs.map((x) => ({ x, name: `${repo} PR #${x.number}` })), ...issues.map((x) => ({ x, name: `${repo}#${x.number}` }))].map((j) => ({ ...j, ...leftoverOf(j.x, { repo, issueBody: (n) => bodies.get(n), alive }) }));
-  const stops = judged.filter((j) => j.verdict !== "leftover");
-  if (stops.length) return { refusal: stops.map((j) => leftoverRefusal(j.name, j)).join("; "), left: [] };
-  const failed = [];
-  for (const j of judged) {
-    if (!dryRun) {
-      try {
-        await close(j.x, leftoverComment(j.run, by));
-      } catch (e) {
-        failed.push(`${j.name}, left by an earlier run (${runName(j.run)}), could not be closed (${String(e.message).slice(0, 160)}); close it by hand`);
-        continue;
-      }
-    }
-    log(`${dryRun ? "would close" : "closed"} ${j.name} (${j.x.title}): left by an earlier run (${runName(j.run)}), no longer running`);
-  }
-  return { refusal: failed.length ? failed.join("; ") : null, left: judged.map((j) => j.x.number) };
 }
 
 /** Whether a scenario may run on `repo`: one of the scratch set (any case), or exactly the repository `allowRepo` names. */
@@ -886,9 +763,9 @@ export const SCENARIOS = [
       const plan = {
         plan: `drill-${String(c.stamp).toLowerCase().replace(/[^a-z0-9-]/g, "-")}`.slice(0, 64),
         objectives: [
-          { key: "digits", title: "Digit functions (plan-release drill)", objective: false, body: c.marked("Tracks the drill's two digit functions."), priority: "P2", type },
-          { key: "a", title: `Add ${a}(n) in its own module`, goal: `Callers can get the largest decimal digit of an integer's absolute value less its smallest with \`${a}(n)\` from \`src/${a}.mjs\`.`, acceptance: [`\`${a}(0)\` returns 0, \`${a}(7)\` returns 0, \`${a}(193)\` returns 8 and \`${a}(-52)\` returns 3 (the sign is ignored).`, `A non-integer argument (\`${a}(1.5)\`) throws a \`RangeError\`.`, `Tests go in \`test/${a}.test.mjs\` under \`node:test\`; no file other than \`src/${a}.mjs\` and \`test/${a}.test.mjs\` changes.`, "The repository's test command (`npm test`) passes."], files: [`src/${a}.mjs`, `test/${a}.test.mjs`], context: c.marked("Filed by the bench's plan-release scenario (bench/drill.mjs)."), parent: "digits", priority: "P1", type },
-          { key: "b", title: `Add ${b}(n) in its own module`, goal: `Callers can tell whether an integer has more even decimal digits than odd with \`${b}(n)\` from \`src/${b}.mjs\`.`, acceptance: [`\`${b}(0)\` returns true, \`${b}(7)\` returns false, \`${b}(2461)\` returns true and \`${b}(-135)\` returns false (the sign is ignored).`, `A non-integer argument (\`${b}(1.5)\`) throws a \`RangeError\`.`, `Tests go in \`test/${b}.test.mjs\` under \`node:test\`; no file other than \`src/${b}.mjs\` and \`test/${b}.test.mjs\` changes.`, "The repository's test command (`npm test`) passes."], files: [`src/${b}.mjs`, `test/${b}.test.mjs`], blockedBy: ["a"], context: c.marked("Filed by the bench's plan-release scenario (bench/drill.mjs)."), parent: "digits", priority: "P1", type },
+          { key: "digits", title: "Digit functions (plan-release drill)", objective: false, body: "Tracks the drill's two digit functions.", priority: "P2", type },
+          { key: "a", title: `Add ${a}(n) in its own module`, goal: `Callers can get the largest decimal digit of an integer's absolute value less its smallest with \`${a}(n)\` from \`src/${a}.mjs\`.`, acceptance: [`\`${a}(0)\` returns 0, \`${a}(7)\` returns 0, \`${a}(193)\` returns 8 and \`${a}(-52)\` returns 3 (the sign is ignored).`, `A non-integer argument (\`${a}(1.5)\`) throws a \`RangeError\`.`, `Tests go in \`test/${a}.test.mjs\` under \`node:test\`; no file other than \`src/${a}.mjs\` and \`test/${a}.test.mjs\` changes.`, "The repository's test command (`npm test`) passes."], files: [`src/${a}.mjs`, `test/${a}.test.mjs`], parent: "digits", priority: "P1", type },
+          { key: "b", title: `Add ${b}(n) in its own module`, goal: `Callers can tell whether an integer has more even decimal digits than odd with \`${b}(n)\` from \`src/${b}.mjs\`.`, acceptance: [`\`${b}(0)\` returns true, \`${b}(7)\` returns false, \`${b}(2461)\` returns true and \`${b}(-135)\` returns false (the sign is ignored).`, `A non-integer argument (\`${b}(1.5)\`) throws a \`RangeError\`.`, `Tests go in \`test/${b}.test.mjs\` under \`node:test\`; no file other than \`src/${b}.mjs\` and \`test/${b}.test.mjs\` changes.`, "The repository's test command (`npm test`) passes."], files: [`src/${b}.mjs`, `test/${b}.test.mjs`], blockedBy: ["a"], parent: "digits", priority: "P1", type },
         ],
       };
       const dir = mkdtempSync(join(tmpdir(), "pendulum-plan-"));
@@ -2226,7 +2103,7 @@ export const SCENARIOS = [
         }
         if (redOf(await c.raw(path)) !== RED_DRILL_LABEL) return c.fail(`cannot run: main's ${path} does not name ${RED_DRILL_LABEL} as its red label after the change`);
       }
-      const red = await c.api(`repos/${c.repo}/issues`, { method: "POST", body: { title: `The default branch is red (red-hold scenario)`, body: c.marked("Says the default branch is red for the red-hold scenario (bench/drill.mjs --scenario red-hold); the scenario closes it."), labels: [RED_DRILL_LABEL] } });
+      const red = await c.api(`repos/${c.repo}/issues`, { method: "POST", body: { title: `The default branch is red (red-hold scenario)`, body: "Says the default branch is red for the red-hold scenario (bench/drill.mjs --scenario red-hold); the scenario closes it.", labels: [RED_DRILL_LABEL] } });
       c.opened.issues.add(red.number);
       c.evidence.red = red.number;
       const [heldO, fixO] = this.objectives(c.names, red.number);
@@ -2313,7 +2190,7 @@ export function selectScenarios(files, scenarios = SCENARIOS) {
  * The scenario kit: GitHub reads and writes through `gh`, the waits, and the record of what to restore. `file` is
  * drill.mjs's own filing (the Draft label, then activation), so a scenario's Objectives are filed as the drill's are.
  */
-function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinutes = PICK_MINUTES, setDeadline = () => {}, run: runLabel = "a bench scenario" }) {
+function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinutes = PICK_MINUTES, setDeadline = () => {} }) {
   const [owner, name] = repo.split("/");
   const restores = [];
   const c = {
@@ -2337,8 +2214,6 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
     opened: { issues: new Set(), prs: new Set(), elsewhere: [] },
     inflight: new Set(),
   };
-  /** `body` with the bench's mark (benchMark) naming this run, so a release check after a run killed before its sweep knows it for a leftover; `extra`: a restore's path. */
-  c.marked = (body, extra = {}) => `${body ?? ""}\n\n${benchMark({ run: runLabel, startedAt: c.startedAt, ...benchProcess(), ...extra })}\n`;
   const ghRun = async (...args) => (await run("gh", args, { maxBuffer: 64 * 1024 * 1024, timeout: 180_000 })).stdout.trim();
   /**
    * A scenario's write: refused once the run is stopping (`c.stopped`, set when finish starts), and tracked while in
@@ -2425,7 +2300,7 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
    * first filing to that pick, the pick bound holds (`pickMinutes`) instead.
    */
   c.file = async (o) => {
-    const f = await c.write(`filing "${o.title}"`, () => file({ ...o, body: c.marked(o.body) }, { onFiled: (n) => c.opened.issues.add(n) }));
+    const f = await c.write(`filing "${o.title}"`, () => file(o, { onFiled: (n) => c.opened.issues.add(n) }));
     c.evidence.issue ??= f.number;
     if (!c.pickedAt && !c.awaitingPick) {
       c.awaitingPick = f.number;
@@ -2452,7 +2327,7 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
    */
   c.openIssueIn = async (other, { title, body }) => {
     if (!SCRATCH_SET.includes(String(other).toLowerCase()) || String(other).toLowerCase() === repo.toLowerCase()) throw new Error(`${other} is not another repository of the scratch set (${SCRATCH_SET.join(", ")})`);
-    const i = await c.api(`repos/${other}/issues`, { method: "POST", body: { title, body: c.marked(body) } });
+    const i = await c.api(`repos/${other}/issues`, { method: "POST", body: { title, body } });
     c.opened.elsewhere.push({ repo: other, number: i.number });
     return i;
   };
@@ -2638,7 +2513,7 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
       const was = await ghApi(`repos/${repo}/contents/${f.path}?ref=${encodeURIComponent(branch)}`).catch((e) => (e.status === 404 ? null : Promise.reject(e)));
       await c.api(`repos/${repo}/contents/${f.path}`, { method: "PUT", body: { message: title, branch, content: Buffer.from(f.text).toString("base64"), ...(was ? { sha: was.sha } : {}) } });
     }
-    const pr = await c.api(`repos/${repo}/pulls`, { method: "POST", body: { title, head: branch, base, body: c.marked(body) } });
+    const pr = await c.api(`repos/${repo}/pulls`, { method: "POST", body: { title, head: branch, base, body } });
     c.opened.prs.add(pr.number);
     log(`direct PR #${pr.number} (${branch})`);
     return pr;
@@ -2697,7 +2572,7 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
         const title = `${previous === null ? "Delete" : "Restore"} ${path} (bench scenario cleanup)`;
         if (previous === null) await c.api(`repos/${repo}/contents/${path}`, { method: "DELETE", body: { message: title, branch, sha: cur.sha }, cleanup: true });
         else await c.api(`repos/${repo}/contents/${path}`, { method: "PUT", body: { message: title, branch, content: Buffer.from(previous).toString("base64"), ...(cur ? { sha: cur.sha } : {}) }, cleanup: true });
-        const pr = await c.api(`repos/${repo}/pulls`, { method: "POST", body: { title, head: branch, base, body: c.marked("Puts the scenario's file back as it was on the default branch (bench/drill.mjs cleanup).", { restore: path }) }, cleanup: true });
+        const pr = await c.api(`repos/${repo}/pulls`, { method: "POST", body: { title, head: branch, base, body: "Puts the scenario's file back as it was on the default branch (bench/drill.mjs cleanup)." }, cleanup: true });
         c.opened.prs.add(pr.number);
         await c.mergeQueued(pr, { cleanup: true });
       },
@@ -2728,7 +2603,7 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
         if (status === "D") await c.api(`repos/${repo}/contents/${path}`, { method: "DELETE", body: { message: title, branch, sha: cur.sha } });
         else await c.api(`repos/${repo}/contents/${path}`, { method: "PUT", body: { message: title, branch, content: readFileSync(join(clone, path)).toString("base64"), ...(cur ? { sha: cur.sha } : {}) } });
       }
-      const pr = await c.api(`repos/${repo}/pulls`, { method: "POST", body: { title, head: branch, base, body: c.marked(body) } });
+      const pr = await c.api(`repos/${repo}/pulls`, { method: "POST", body: { title, head: branch, base, body } });
       c.opened.prs.add(pr.number);
       log(`hand-over PR #${pr.number} (${branch}): ${changed.map(([, p]) => p).join(", ")}`);
       return { ...pr, files: changed.map(([, p]) => p) };
@@ -2875,7 +2750,7 @@ export async function runScenario(name, { repo, file, dryRun = false, out = null
     clearTimeout(timer);
     if (finish) timer = setTimeout(() => finish({ ok: false, what }, true), Math.max(0, at - Date.now()));
   };
-  const c = kit(repo, { file, log, deadline: Date.now() + boundMs, shared, minutes: s.minutes, pickMinutes, setDeadline, run: `scenario ${s.name}` });
+  const c = kit(repo, { file, log, deadline: Date.now() + boundMs, shared, minutes: s.minutes, pickMinutes, setDeadline });
   process.stdout.write(`scenario ${s.name} (${s.issues}) on ${repo}: bound ${s.minutes} minutes\n  proves: ${s.proves}\n  changes: ${s.changes}\n  cost driver: ${s.cost}\n`);
   if (s.unreliable) process.stdout.write(`  note: ${s.unreliable}\n`);
   let pre;

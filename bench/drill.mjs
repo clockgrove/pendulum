@@ -70,11 +70,7 @@
  *                            uses is idle, pins the range's HEAD with the workflow HEAD's own template renders over its
  *                            file (bench/repin.mjs pins and renders them) and is ready by Pendulum's doctor (run on a shallow clone; its WARNs refuse nothing). One PASS or FAIL line
  *                            each (not exercised, not started and cannot run are FAIL). Exit 0 when all pass, 1 otherwise,
- *                            2 not started. Before that, what earlier bench runs left open is closed, each logged with
- *                            the run that left it: an issue or PR carrying the bench's mark (lib/scenarios.mjs benchMark),
- *                            or Pendulum's PR of such an issue, whose run's process has ended. Anything else open (a
- *                            person's, a run still going, a cleanup PR that restores main) refuses it at once, named.
- *                            With --dry-run: the plan and those read-only checks, and what it would close
+ *                            2 not started. With --dry-run: the plan and those read-only checks
  *   --help                   this text
  */
 import { execFile, spawn } from "node:child_process";
@@ -84,7 +80,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { promisify } from "node:util";
 import { awaitUsage } from "./lib/collect.mjs";
-import { benchMark, benchProcess, clearLeftovers, doctorRefusal, EXIT, pinLabel, releasePlan, releaseRefusal, runScenario, SCENARIOS, SCRATCH, scenarioRepoAllowed, selectScenarios } from "./lib/scenarios.mjs";
+import { doctorRefusal, EXIT, pinLabel, releasePlan, releaseRefusal, runScenario, SCENARIOS, SCRATCH, scenarioRepoAllowed, selectScenarios } from "./lib/scenarios.mjs";
 import { firstDifference, pluginAt, rendered, renderedWorkflow } from "./lib/render.mjs";
 import { DRAFT_LABEL } from "../plugin/scripts/lib/activation.mjs";
 import { ghApi } from "./lib/gh.mjs";
@@ -195,14 +191,6 @@ if (values.scenario !== undefined) {
  * own); one past the spares waits for the first spare to come free. Before anything starts, every repository the run
  * uses must be idle, pin the range's HEAD and be ready by doctor. One PASS or FAIL line each; never returns.
  */
-/** Closes a leftover (lib/scenarios.mjs clearLeftovers) on `repo` with `comment`: a PR with its branch, an issue as not planned. */
-function closeLeftover(repo) {
-  return (item, comment) =>
-    item.head
-      ? run("gh", ["pr", "close", String(item.number), "-R", repo, "--delete-branch", "--comment", comment])
-      : run("gh", ["issue", "close", String(item.number), "-R", repo, "--reason", "not planned", "--comment", comment]);
-}
-
 async function runSelected(picked, line, head) {
   if (values.repo !== undefined || values["allow-repo"] !== undefined || values.out !== undefined) usage("--run-selected runs on the scratch set (bench/lib/scenarios.mjs SCRATCH_SET) and prints its verdicts; --repo, --allow-repo and --out do not apply");
   const plan = releasePlan(picked.map((p) => p.name));
@@ -240,13 +228,7 @@ async function runSelected(picked, line, head) {
         const r = await renderedWorkflow(repo, { plugin: at.plugin, sha, label, signal: abort.signal });
         return { same: rendered(r, sha, label), line: firstDifference(r.before, r.after) };
       };
-      // What earlier runs left open (a run killed before its sweep) is closed first, each named; anything else open
-      // (a person's, or a run still going) refuses the check at once, named (lib/scenarios.mjs clearLeftovers).
-      const idle = async (repo) => {
-        const { refusal, left } = await clearLeftovers(repo, { read: ghApi, close: closeLeftover(repo), by: "the bench's release check (bench/drill.mjs --run-selected)", dryRun: !!values["dry-run"], log: (l) => process.stderr.write(`${l}\n`) });
-        return refusal ?? releaseRefusal(repo, { sha, head, read: ghApi, commitOf, render, skip: new Set(left) });
-      };
-      for (const r of (await Promise.all(plan.repos.map((repo) => Promise.all([idle(repo).catch(notRead(repo)), doctorRefusal(repo, doctor).catch(notRun(repo))])))).flat()) if (r) refusals.push(r);
+      for (const r of (await Promise.all(plan.repos.map((repo) => Promise.all([releaseRefusal(repo, { sha, head, read: ghApi, commitOf, render }).catch(notRead(repo)), doctorRefusal(repo, doctor).catch(notRun(repo))])))).flat()) if (r) refusals.push(r);
     }
   } catch (e) {
     refusals.push(String(e.message).slice(0, 240));
@@ -339,8 +321,6 @@ async function doctorOf(repo, { dir, signal }) {
 
 /** Fresh, concrete Objectives (lib/small.mjs, lib/medium.mjs), named with a stamp so repeated drills never collide. */
 const stamp = new Date().toISOString().slice(5, 16).replace(/[-:T]/g, "");
-// The bench's mark on what this drill files (lib/scenarios.mjs benchMark): a release check knows it for a leftover once this process is gone.
-const mark = benchMark({ run: `drill --set ${set}`, startedAt: new Date().toISOString(), ...benchProcess() });
 const objectives = set === "medium" ? mediumObjectives(count, stamp) : smallObjectives(count, stamp, { conflict: set === "conflict" });
 
 async function setType(number) {
@@ -383,7 +363,7 @@ async function layMediumBase() {
   process.stderr.write(`the medium set's base is not on ${repo}'s ${branch} (${gaps.named}): laying it by PR\n`);
   try {
     const files = base.filter((f) => gaps.paths.includes(f.path));
-    const body = `Lays the notes CLI that \`bench/drill.mjs --set medium\` files its Objectives over: \`bench/medium-base/\` from clockgrove/pendulum, with its tests and the CI job's Postgres with pgvector.\n\n${mark}\n`;
+    const body = "Lays the notes CLI that `bench/drill.mjs --set medium` files its Objectives over: `bench/medium-base/` from clockgrove/pendulum, with its tests and the CI job's Postgres with pgvector.";
     const landed = await landFiles(repo, { base: branch, branch: `bench/medium-base-${stamp}`, title: "The notes CLI the medium drill set builds on", body, files, say: (l) => process.stderr.write(`${l}\n`) });
     process.stderr.write(`laid the medium set's base by PR #${landed.number}${landed.branchLeft ? `; its branch ${landed.branchLeft} is left: delete it by hand` : ""}\n`);
   } catch (e) {
@@ -395,7 +375,7 @@ async function layMediumBase() {
 
 if (set === "medium") await layMediumBase();
 const filed = [];
-for (const o of objectives) filed.push(await fileObjective({ ...o, body: `${o.body}\n\n${mark}\n` }));
+for (const o of objectives) filed.push(await fileObjective(o));
 // The drill's own tick: dispatched through the API, which returns the run's id, recorded on each Objective it filed
 // (objective.mjs drillRecord) so the scorer reads that run as the drill's and not as operator input. A dispatch whose
 // id GitHub did not return has no record: it counts as input, as a person's would.
