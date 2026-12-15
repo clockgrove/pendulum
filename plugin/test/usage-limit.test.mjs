@@ -9,7 +9,7 @@ import { modelLimited, parseUsage } from "../scripts/lib/usage.mjs";
 import { BLOCK_CAUSES, blockMarker, decideExit, refusalCause, refusalReason } from "../scripts/lib/logic.mjs";
 import { crashed, usageLimitExit } from "../scripts/lib/session.mjs";
 import { reviewMissed, reviewRerun } from "../scripts/lib/handoff.mjs";
-import { LIMIT_PASS_PROMPT, USAGE_LIMIT, runHarness, stageLimits } from "../scripts/lib/harness.mjs";
+import { LIMIT_PASS_PROMPT, USAGE_LIMIT, runDecision, runHarness, stageLimits } from "../scripts/lib/harness.mjs";
 import { stageMoves } from "../scripts/lib/accounts.mjs";
 import { OUTAGE, resetNetwork, waitOutages } from "../scripts/lib/network.mjs";
 
@@ -222,40 +222,52 @@ test("#332: the stage moves on a limit with no reset only when automatic choice 
   assert.equal(stageMoves({ local: false, limits: null, env: { PENDULUM_STAGE_AUTO_ACCOUNT: "1" } }), false, "off on Actions: serve's key means nothing there");
 });
 
-test("a limit the model has to itself (usageScopes.claimed at its limit) moves the reviewer model's calls to its fallback for the rest of the stage; the subscription's limit and a model with no fallback never do", async () => {
+test("a limit the model has to itself (usageScopes.claimed at its limit) moves reviewer and decision calls to the harness's fallback, keeping the refused run; a worker pass and the subscription's limit never move", async () => {
   const own = parseUsage("claude", MODEL_RUN, "claude-fable-5-2", 1).refusal;
   assert.equal(own.code, "usage_limit_reached");
   assert.equal(modelLimited(own), true);
   assert.equal(modelLimited(parseUsage("claude", LIMIT_RUN, null).refusal), false, "no usage scope: the subscription's limit");
   const modelOf = (c) => c.args[c.args.indexOf("--model") + 1];
-  stageLimits({ reviewerModel: "claude-fable-5-2", reviewerFallback: { model: "claude-opus-5-5", effort: "xhigh" } });
+  const effortOf = (c) => (c.args.includes("--effort") ? c.args[c.args.indexOf("--effort") + 1] : null);
+  stageLimits({});
   try {
-    const { bin, calls } = fakeClaude({ limited: 1, run: MODEL_RUN, resetS: MODEL_RESET_S });
+    const { bin, calls } = fakeClaude({ limited: 1, run: MODEL_RUN, resetS: MODEL_RESET_S, usd: 0.25 });
     await inStage(bin, MODEL_RESET_S * 1000 - 10 * 60_000, async ({ waits }) => {
       waitOutages({ until: (since) => since + OUTAGE.stageWaitMs });
-      // Within the stage's in-place bound, yet no wait: the pass runs again at once on the fallback.
-      const rec = await runHarness(pass(bin, { label: "review", reviewer: true, agent: "reviewer" }));
+      // Within the stage's in-place bound, yet no wait: the reviewer call runs again at once on Opus 5.5 at xhigh.
+      const rec = await runHarness(pass(bin, { label: "review", reviewer: true, agent: "reviewer", effort: "high", maxUsd: 5 }));
       assert.equal(waits.length, 0);
-      assert.deepEqual(calls().map(modelOf), ["claude-fable-5-2", "claude-opus-5-5"]);
+      assert.deepEqual(calls().map((c) => [modelOf(c), effortOf(c)]), [["claude-fable-5-2", "high"], ["claude-opus-5-5", "xhigh"]]);
       assert.equal(rec.ok, true);
-      // A later call of the stage on the reviewer model: straight to the fallback.
+      assert.deepEqual(rec.modelLimited, ["claude-fable-5-2"], "the refused run stays in the pass's record");
+      assert.equal(Math.round(rec.usd * 100), 26, "its spend too: 0.25 + 0.01");
+      // A later reviewer call of the process on that model: straight to the fallback.
       await runHarness(pass(bin, { label: "finding-check", reviewer: true, agent: "reviewer" }));
-      assert.deepEqual(calls().map(modelOf), ["claude-fable-5-2", "claude-opus-5-5", "claude-opus-5-5"]);
+      assert.equal(modelOf(calls()[2]), "claude-opus-5-5");
+      // A decision call on that model: the same stand-in.
+      const decided = await runDecision({ harness: "claude", model: "claude-fable-5-2", prompt: "q", env: { HOME: process.env.HOME, PATH: `${bin}:${process.env.PATH}`, TMPDIR: process.env.TMPDIR } });
+      assert.equal(modelOf(calls()[3]), "claude-opus-5-5");
+      assert.equal(decided.model, "claude-opus-5-5");
     });
-    // The subscription's limit on the reviewer model: no fallback, as before.
+    // A decision call refused on the model's own limit asks the fallback, keeping the refused call as `earlier`.
+    stageLimits({});
+    const dec = fakeClaude({ limited: 1, run: MODEL_RUN, resetS: MODEL_RESET_S });
+    const asked = await runDecision({ harness: "claude", model: "claude-fable-5-2", prompt: "q", env: { HOME: process.env.HOME, PATH: `${dec.bin}:${process.env.PATH}`, TMPDIR: process.env.TMPDIR } });
+    assert.deepEqual(dec.calls().map(modelOf), ["claude-fable-5-2", "claude-opus-5-5"]);
+    assert.equal(asked.earlier?.model, "claude-fable-5-2");
+    // The subscription's limit on a reviewer call: no fallback, as before.
+    stageLimits({});
     const sub = fakeClaude({ limited: 9 });
-    stageLimits({ reviewerModel: "claude-fable-5-2", reviewerFallback: { model: "claude-opus-5-5", effort: "xhigh" } });
     await inStage(sub.bin, Date.parse(RESET) - 2 * 60 * 60_000, async () => {
       const rec = await runHarness(pass(sub.bin, { label: "review", reviewer: true, agent: "reviewer" }));
       assert.deepEqual(sub.calls().map(modelOf), ["claude-fable-5-2"]);
       assert.equal(rec.refusal?.code, "usage_limit_reached");
     });
-    // No fallback for the model: its own limit is met as any usage limit, and Blocks provider-quota naming it.
-    stageLimits({});
-    const none = fakeClaude({ limited: 9, run: MODEL_RUN, resetS: MODEL_RESET_S });
-    await inStage(none.bin, MODEL_RESET_S * 1000 - 2 * 24 * 60 * 60_000, async () => {
-      const rec = { ...(await runHarness(pass(none.bin))), died: 0 };
-      assert.deepEqual(none.calls().map(modelOf), ["claude-fable-5-2"]);
+    // A worker pass on the model: its own limit is met as any usage limit, and Blocks provider-quota.
+    const work = fakeClaude({ limited: 9, run: MODEL_RUN, resetS: MODEL_RESET_S });
+    await inStage(work.bin, MODEL_RESET_S * 1000 - 2 * 24 * 60 * 60_000, async () => {
+      const rec = { ...(await runHarness(pass(work.bin))), died: 0 };
+      assert.deepEqual(work.calls().map(modelOf), ["claude-fable-5-2"]);
       const d = decideExit({ harness: rec, pr: null, commits: 0 });
       assert.deepEqual([d.exit, d.cause], ["blocked", "provider-quota"]);
     });

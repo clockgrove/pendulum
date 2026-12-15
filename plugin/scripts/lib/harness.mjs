@@ -20,7 +20,7 @@ import { NetworkDown, OUTAGE, SRT_WAIT, givenUp, minutesText, networkBack, noteB
 import { MAX_ROLLOUT_BYTES, codexRolloutFiles, codexSessionRoot, codexThreads, localRollouts, plainThread, withSubAgents } from "./codex-threads.mjs";
 import { backend } from "./backend.mjs";
 import { accountSecretText, chatgptLogin, routeCredentialEnv, routeInputs, routeStageAccount } from "./accounts.mjs";
-import { CODEX_VERCEL_GATEWAY_ENV, PENDULUM_CONTROL_KEYS, PENDULUM_SECRET_KEYS, RELAYED_SECRET_KEYS, GITHUB_TOKEN_KEYS, MODEL_SECRET_KEYS, RUNNER_SECRET_KEYS, SECRET_INPUTS, input, localLimits, log, maskable } from "./inputs.mjs";
+import { CODEX_VERCEL_GATEWAY_ENV, PENDULUM_CONTROL_KEYS, PENDULUM_SECRET_KEYS, RELAYED_SECRET_KEYS, GITHUB_TOKEN_KEYS, MODEL_DEFAULTS, MODEL_SECRET_KEYS, RUNNER_SECRET_KEYS, SECRET_INPUTS, input, localLimits, log, maskable } from "./inputs.mjs";
 import { SHELL_SECRETS_ENV, harnessShell } from "./worker-secrets.mjs";
 import { RELAYED_NAMES, RELAY_URL_ENV, STATE_DIR_ENV, activeRelay, addKeySpend, gatewayRefusalText } from "./gateway-relay.mjs";
 import { relayProbeCommand } from "./relay-shim.mjs";
@@ -1056,10 +1056,10 @@ export const passesRunning = () => RUNNING;
  * one JSON value (one surrounding code fence allowed), as it has no such option. Null when the pass gave none.
  * A pass that ended on its subscription's usage limit (usage.mjs usageLimited) is no death, and no other model runs it,
  * since every model of the subscription draws on the same limit. A limit the model has to itself (usage.mjs
- * modelLimited) is not the subscription's: a model with a stand-in (standIn: the stage's reviewer model, whose harness
- * has a fallback reviewer) runs the pass again at once on the stand-in, from its session when it has one, and every
- * later call of the stage on that model goes to the stand-in straight away; a model with none meets it as any usage
- * limit. In a stage (a process that waits outages out) whose
+ * modelLimited) is not the subscription's: a reviewer call (`reviewer`) whose harness has a stand-in for the model
+ * (standIn: its fallback reviewer) runs again at once, fresh, on the stand-in, and every later reviewer call of the
+ * process on that model goes to the stand-in straight away; the refused run stays in the pass's record. Any other pass
+ * meets it as any usage limit. In a stage (a process that waits outages out) whose
  * harness reported the reset, the pass waits for it in place when the reset (plus LIMIT.slackMs) falls within the stage's
  * in-place bound (network.mjs waitBound: PENDULUM_LOCAL_WAIT_MINUTES locally, the deadline elsewhere) with LIMIT.minRunMs of its wall
  * clock left after it, then runs again, from its session when it has one, at most LIMIT.waits times (stageLimits). Otherwise it throws
@@ -1134,20 +1134,31 @@ export function jobPassPrompt(jobs, { hung = false, windowMin = 30 } = {}) {
 
 /** runHarness's pass with its waits for its subscription's usage limit (see runHarness). */
 async function runLimited(opts) {
-  const startedAt = Date.now();
+  let startedAt = Date.now();
   const limited = [];
-  // A model whose own limit refused an earlier call of this stage: its stand-in straight away.
-  const known = limitedModels.has(opts.model) ? standIn(opts.model) : null;
+  // Runs refused on their model's own limit before the pass moved to the stand-in: kept in its record.
+  const stood = [];
+  // A reviewer call on a model whose own limit refused an earlier one of this process: its stand-in straight away.
+  const known = opts.reviewer && limitedModels.has(opts.model) ? standIn(opts.harness, opts.model) : null;
   if (known) opts = { ...opts, model: known.model, ...(known.effort ? { effort: known.effort } : {}) };
   let rec = await runBusy(opts);
   for (;;) {
     const r = rec.refusal;
-    const stand = modelLimited(r) ? standIn(opts.model) : null;
+    const stand = opts.reviewer && modelLimited(r) ? standIn(opts.harness, opts.model) : null;
     if (stand) {
       limitedModels.add(opts.model);
-      log(`${opts.label || "run"}: ${r.harness} reached ${opts.model}'s own usage limit (${refusalFields(r)}), not the subscription's; running the pass again on ${stand.model}${stand.effort ? ` at ${stand.effort}` : ""}, and this stage's later calls on ${opts.model} with it`);
+      stood.push(rec);
       const spent = Number.isFinite(rec.usd) ? Math.max(0, rec.usd) : 0;
-      opts = { ...opts, model: stand.model, ...(stand.effort ? { effort: stand.effort } : {}), maxUsd: opts.maxUsd > 0 ? opts.maxUsd - spent : opts.maxUsd, timeoutMs: Number.isFinite(opts.timeoutMs) ? opts.timeoutMs - (Date.now() - startedAt) : opts.timeoutMs };
+      // Nothing left of the dollar cap to run it with: the pass ends at the cap (a cap of 0 would run uncapped).
+      if (opts.maxUsd > 0 && opts.maxUsd - spent <= 0) {
+        rec = { ...rec, ok: false, budgetExceeded: true, error: "dollar cap reached" };
+        break;
+      }
+      log(`${opts.label || "run"}: ${r.harness} reached ${opts.model}'s own usage limit (${refusalFields(r)}), not the subscription's; running the pass again on ${stand.model}${stand.effort ? ` at ${stand.effort}` : ""}, and this process's later reviewer calls on ${opts.model} with it`);
+      const now = Date.now();
+      // The stand-in's run starts the pass's clock again, on what is left of its wall clock and dollar cap.
+      opts = { ...opts, model: stand.model, ...(stand.effort ? { effort: stand.effort } : {}), maxUsd: opts.maxUsd > 0 ? opts.maxUsd - spent : opts.maxUsd, timeoutMs: Number.isFinite(opts.timeoutMs) ? opts.timeoutMs - (now - startedAt) : opts.timeoutMs };
+      startedAt = now;
       rec = await runBusy(opts);
       continue;
     }
@@ -1178,7 +1189,8 @@ async function runLimited(opts) {
     const session = !opts.reviewer && rec.sessionId ? rec.sessionId : null;
     rec = await runBusy({ ...opts, maxUsd: opts.maxUsd > 0 ? opts.maxUsd - spent : opts.maxUsd, timeoutMs: Number.isFinite(opts.timeoutMs) ? opts.timeoutMs - (Date.now() - startedAt) : opts.timeoutMs, ...(session ? { resume: session, prompt: LIMIT_PASS_PROMPT } : {}) });
   }
-  return limited.length ? joinLost(limited, rec, { limit: true }) : rec;
+  const waited = limited.length ? joinLost(limited, rec, { limit: true }) : rec;
+  return stood.length ? joinLost(stood, waited, { modelLimit: true }) : waited;
 }
 
 /**
@@ -1199,17 +1211,19 @@ async function runLimited(opts) {
 export const LIMIT = { slackMs: 60_000, waits: 2, minRunMs: 5 * 60_000, elsewhere: null, hold: null, movePastMs: 60 * 60_000, moves: false };
 
 /**
- * The stage's stand-ins for a model whose own usage limit (usage.mjs modelLimited) refuses it: its reviewer model's is
- * its harness's fallback reviewer {model, effort} (inputs.mjs `reviewer_fallback`: Claude's Fable 5.2 → Opus 5.5 at
- * xhigh), set by stageLimits. Keyed by model id, so any pass or decision call of the stage on that model has it.
- * `limitedModels`: the models whose own limit refused a call of this stage, so later calls go to the stand-in at once.
+ * The models whose own usage limit (usage.mjs modelLimited) refused a reviewer or decision call of this process, so its
+ * later such calls on them go to the stand-in (standIn) at once. A stage is its own process.
  */
-export const MODEL_FALLBACK = new Map();
 const limitedModels = new Set();
-/** A model's stand-in for its own usage limit (MODEL_FALLBACK), never itself; null with none. */
-export const standIn = (model) => {
-  const f = model ? MODEL_FALLBACK.get(model) : null;
-  return f?.model && f.model !== model ? f : null;
+/**
+ * The stand-in {model, effort} for a call of `harness` refused on `model`'s own usage limit: the harness's fallback
+ * reviewer (inputs.mjs MODEL_DEFAULTS `reviewer_fallback`: Claude's Opus 5.5 at xhigh), never the refused model itself;
+ * null for a harness with none. Whatever model the repository, a label or a split reviewer chose: the limit is the
+ * model's, and the fallback is the harness's.
+ */
+export const standIn = (harness, model) => {
+  const md = Object.hasOwn(MODEL_DEFAULTS, harness) ? MODEL_DEFAULTS[harness] : null;
+  return md?.reviewer_fallback && model && md.reviewer_fallback !== model ? { model: md.reviewer_fallback, effort: md.reviewer_fallback_effort || null } : null;
 };
 
 /** Whether a no-reset usage limit (`r`, a refusal) ends the stage at once for its route to move the Objective (LIMIT.moves). */
@@ -1223,9 +1237,7 @@ export const limitMoves = (r) => (typeof LIMIT.moves === "function" ? !!LIMIT.mo
  * hand leave out keeps its default.
  */
 export function stageLimits(inputs, { local = false, env = process.env } = {}) {
-  MODEL_FALLBACK.clear();
   limitedModels.clear();
-  if (inputs?.reviewerModel && inputs.reviewerFallback?.model) MODEL_FALLBACK.set(inputs.reviewerModel, inputs.reviewerFallback);
   if (Number.isInteger(inputs?.usageLimitWaits)) LIMIT.waits = inputs.usageLimitWaits;
   if (Number.isFinite(inputs?.usageLimitMoveMs)) LIMIT.movePastMs = inputs.usageLimitMoveMs;
   if (local && env.PENDULUM_LOCAL_WAIT_MINUTES) OUTAGE.stageWaitMs = localLimits(env).waitMs;
@@ -1480,7 +1492,7 @@ const billingSigns = (rec) => ({ ...(rec.billing ? { billing: rec.billing } : {}
  * mergeUsage), its relayed key spend and sub-agent threads, from the first run's start. `lostToOutage` (or
  * `limitWaits`, `busyWaits`, `jobReruns`) counts the earlier runs.
  */
-export function joinLost(lost, rec, { limit = false, busy = false, jobs = false } = {}) {
+export function joinLost(lost, rec, { limit = false, busy = false, jobs = false, modelLimit = false } = {}) {
   const all = [...lost, rec];
   const m = mergeUsage(all);
   const keyed = all.filter((r) => typeof r.workerKeyUsd === "number");
@@ -1501,8 +1513,8 @@ export function joinLost(lost, rec, { limit = false, busy = false, jobs = false 
     ...(all.some((r) => Number(r.workerKeyUnknown) > 0) ? { workerKeyUnknown: all.reduce((s, r) => s + Math.max(0, Number(r.workerKeyUnknown) || 0), 0) } : {}),
     ...(subs.length ? { subAgents: subs } : {}),
     started: lost[0].started ?? rec.started,
-    ...(jobs ? { jobReruns: lost.length } : limit ? { limitWaits: lost.length } : busy ? { busyWaits: lost.length } : { lostToOutage: lost.length }),
-    basis: `${rec.basis}; with ${lost.length} earlier run${lost.length === 1 ? "" : "s"} of this pass ${jobs ? "ended with its own background command still running" : limit ? "ended at its subscription's usage limit" : busy ? "ended on its provider being busy" : "cut off by this machine's network"}`,
+    ...(jobs ? { jobReruns: lost.length } : modelLimit ? { modelLimited: lost.map((r) => r.model ?? null) } : limit ? { limitWaits: lost.length } : busy ? { busyWaits: lost.length } : { lostToOutage: lost.length }),
+    basis: `${rec.basis}; with ${lost.length} earlier run${lost.length === 1 ? "" : "s"} of this pass ${jobs ? "ended with its own background command still running" : modelLimit ? "refused at its model's own usage limit" : limit ? "ended at its subscription's usage limit" : busy ? "ended on its provider being busy" : "cut off by this machine's network"}`,
   };
 }
 
@@ -2263,7 +2275,7 @@ export const effortRefused = (r) => !!r && r.status === 400 && r.param === "reas
 export async function runDecision({ harness, model = null, prompt, env: given = process.env, timeoutMs = DECISION_RUN.timeoutMs, maxUsd = DECISION_RUN.maxUsd, label = "decision", effort = "low", signal = null, reserve = false, schema = null }) {
   const at = () => new Date().toISOString();
   // A model whose own usage limit refused an earlier call of this stage: its stand-in (runLimited), on this call's effort.
-  if (limitedModels.has(model) && standIn(model)) model = standIn(model).model;
+  if (limitedModels.has(model) && standIn(harness, model)) model = standIn(harness, model).model;
   const none = (error) => ({ ...noRunUsage(harness, model), label, usd: 0, ok: false, noRun: true, error, started: at(), ended: at(), timedOut: false, answer: "" });
   if (stageStopped()) return { ...none("stopped: the Objective was stopped"), stopped: true };
   const creditUsd = copilotCreditUsd();
@@ -2314,10 +2326,10 @@ export async function runDecision({ harness, model = null, prompt, env: given = 
     // tells the adapter to ask no later call with that effort.
     return { ...again, earlier: keepDecision(rec), effortRefused: true };
   }
-  if (modelLimited(rec.refusal) && standIn(model)) {
+  if (modelLimited(rec.refusal) && standIn(harness, model)) {
     limitedModels.add(model);
-    log(`${label}: ${harness} reached ${model}'s own usage limit (${refusalFields(rec.refusal)}), not the subscription's; asking ${standIn(model).model} instead`);
-    const again = await runDecision({ harness, model: standIn(model).model, prompt, env: given, timeoutMs: Math.max(1_000, timeoutMs - (Date.now() - Date.parse(started))), maxUsd, label, effort, signal, reserve, schema });
+    log(`${label}: ${harness} reached ${model}'s own usage limit (${refusalFields(rec.refusal)}), not the subscription's; asking ${standIn(harness, model).model} instead`);
+    const again = await runDecision({ harness, model: standIn(harness, model).model, prompt, env: given, timeoutMs: Math.max(1_000, timeoutMs - (Date.now() - Date.parse(started))), maxUsd, label, effort, signal, reserve, schema });
     return { ...again, earlier: keepDecision(rec) };
   }
   return rec;
