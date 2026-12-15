@@ -28,12 +28,14 @@ async function run(cmd, args, opts = {}) {
 }
 
 export class GitHubError extends Error {
-  constructor(message, status, body, { rateLimited = false, transport = false } = {}) {
+  constructor(message, status, body, { rateLimited = false, limitDoc = false, transport = false } = {}) {
     super(message);
     this.status = status;
     this.body = body;
     // A 403 or 429 (or a GraphQL RATE_LIMITED error) that is GitHub throttling, not a refusal of the request itself.
     this.rateLimited = rateLimited;
+    // Its body's documentation_url cites GitHub's rate-limit page (RATE_LIMIT_DOC): GitHub's own word that it is one.
+    this.limitDoc = limitDoc;
     // No answer at all (the network, DNS, a timeout): status 0, and nothing GitHub said.
     this.transport = transport;
   }
@@ -315,8 +317,8 @@ export const rateLimitOf = (status, headers, docUrl = null) => status === 429 ||
 
 /**
  * Mark a rate-limited GitHubError `err`, GitHub's answer to a request to `url` with `token`, as quota `quota`'s primary
- * limit spent, when it is (network.mjs spentResetOf: GitHub's count of the quota, read with the same token from
- * GET /rate_limit, decides): code RATE_LIMIT_SPENT and `resetAt` (ms), so any caller can tell, and the process's record
+ * limit spent, when it is (spentMark: GitHub's count of the quota, read with the same token from GET /rate_limit,
+ * decides, unless the refusal cites the rate-limit page): code RATE_LIMIT_SPENT and `resetAt` (ms), so any caller can tell, and the process's record
  * of it (noteSpent). The count read is of the quota the answer names (its x-ratelimit-resource; else quotaResource of
  * the path) and ends with the caller's `signal`. GET /rate_limit is not counted against the primary rate limit but can
  * count toward the secondary one, so it is not read again while this process holds the quota spent until this answer's
@@ -342,6 +344,13 @@ async function markSpent(err, quota, url, token, headers, signal = null) {
  * resetAt} when it is; or {read}, the quota whose count (GET /rate_limit) decides, when `count` (quotaNow, null for a
  * read that failed) is not given yet. The record held at or after the answer's own reset is the same spent window: the
  * answer's reset stands with no read.
+ *
+ * A refusal whose body cites GitHub's rate-limit page (`err.limitDoc`) is spent until its own reset, still ahead, even
+ * when the count has points left: GitHub documents x-ratelimit-remaining 0 on a rate-limited answer as "no request until
+ * x-ratelimit-reset", and the count read with the same token can disagree with the limit that refused it (#20 on
+ * pendulum-demo-beach: "API rate limit exceeded for user ID …" on every core call for minutes while GET /rate_limit
+ * counted thousands left; retried as a secondary limit, the review stage ended as a Block that could not be written). A
+ * refusal for another reason (no access, SAML) on the last quota point cites another page, and the count decides it.
  */
 export function spentMark(err, headers, { held = null, url, now, count = undefined }) {
   if (!err?.rateLimited || !spentCandidate(headers)) return null;
@@ -349,7 +358,7 @@ export function spentMark(err, headers, { held = null, url, now, count = undefin
   let resetAt = held !== null && stated !== null && held >= stated ? stated : null;
   if (resetAt === null) {
     if (count === undefined) return { read: headers.get("x-ratelimit-resource") || quotaResource(url) };
-    resetAt = spentResetOf(headers, count, now);
+    resetAt = spentResetOf(headers, count, now) ?? (err.limitDoc && stated > now ? stated : null);
   }
   return resetAt === null ? null : { code: RATE_LIMIT_SPENT, resetAt };
 }
@@ -641,7 +650,8 @@ export const goneOnRetry = (method, status, n) => method === "DELETE" && status 
 
 /**
  * GitHub's failed REST answer to `what` (its method and path) as a GitHubError: its status, its message (the JSON's
- * `message`, else the text's start), whether it is the rate limit (rateLimitOf), and for a transient one the wait GitHub
+ * `message`, else the text's start), whether it is the rate limit (rateLimitOf) and whether its body cites the rate-limit
+ * page (`limitDoc`), and for a transient one the wait GitHub
  * asks for (`waitMs`, askedWaitMs). markSpent then says whether a rate limit is the primary limit spent.
  */
 export function answerError(what, status, headers, text) {
@@ -654,7 +664,7 @@ export function answerError(what, status, headers, text) {
   } catch {
     // not JSON
   }
-  const err = new GitHubError(`${what} failed (${status}): ${msg}`, status, text, { rateLimited: rateLimitOf(status, headers, doc) });
+  const err = new GitHubError(`${what} failed (${status}): ${msg}`, status, text, { rateLimited: rateLimitOf(status, headers, doc), limitDoc: rateLimitDoc(doc) });
   const asked = transientError(err) ? askedWaitMs(headers, RETRY.now()) : null;
   if (asked !== null) err.waitMs = asked;
   return err;
@@ -1063,7 +1073,7 @@ export const isMutation = (query) => /^mutation\b/.test(String(query).replace(/#
  */
 export function graphqlError(status, headers, data, text) {
   if (status < 200 || status > 299) {
-    const err = new GitHubError(`graphql failed (${status}): ${(data?.message || text).slice(0, 300)}`, status, text, { rateLimited: rateLimitOf(status, headers, data?.documentation_url) });
+    const err = new GitHubError(`graphql failed (${status}): ${(data?.message || text).slice(0, 300)}`, status, text, { rateLimited: rateLimitOf(status, headers, data?.documentation_url), limitDoc: rateLimitDoc(data?.documentation_url) });
     const asked = transientError(err) ? askedWaitMs(headers, RETRY.now()) : null;
     if (asked !== null) err.waitMs = asked;
     return err;

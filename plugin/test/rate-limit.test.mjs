@@ -194,7 +194,7 @@ test("#965: a 403 is the rate limit by its headers or its documentation_url, nev
   assert.equal(answerError("POST /x", 403, headers, denied).rateLimited, false);
 });
 
-test("#420: GitHub's count of the quota (GET /rate_limit), not the answer's words, says a refusal is the primary limit spent", () => {
+test("#420: GitHub's count of the quota (GET /rate_limit) or the rate-limit page its refusal cites, not the answer's words, says a refusal is the primary limit spent", () => {
   const reset = Math.ceil((START + 20 * 60_000) / 1000);
   const headers = new Headers(spentHeaders(START + 20 * 60_000));
   const left = (remaining) => quotaNow({ resources: { core: { limit: 5000, remaining, reset } } }, "core");
@@ -219,6 +219,17 @@ test("#420: GitHub's count of the quota (GET /rate_limit), not the answer's word
   assert.deepEqual(spentMark(limited, headers, { url, now: START, count: left(0) }), { code: RATE_LIMIT_SPENT, resetAt: reset * 1000 });
   assert.deepEqual(spentMark(limited, headers, { url, now: START, count: null }), { code: RATE_LIMIT_SPENT, resetAt: reset * 1000 }, "no count: the headers");
   assert.equal(spentMark(limited, headers, { url, now: START, count: left(4999) }), null);
+  // GitHub's refusal citing its rate-limit page, as its primary limit's body does (#20 on pendulum-demo-beach: refused
+  // for minutes while the count read thousands left): spent until the answer's own reset, whatever the count says.
+  const cited = answerError("GET /x", 403, headers, JSON.stringify({ message: "API rate limit exceeded for user ID 1.", documentation_url: "https://docs.github.com/rest/overview/rate-limits-for-the-rest-api" }));
+  assert.equal(cited.limitDoc, true);
+  assert.deepEqual(spentMark(cited, headers, { url, now: START, count: left(4999) }), { code: RATE_LIMIT_SPENT, resetAt: reset * 1000 });
+  // Its reset already past (a new window since): nothing to wait for, the count decides.
+  assert.equal(spentMark(cited, headers, { url, now: reset * 1000 + 1000, count: left(4999) }), null);
+  // The last quota point refused for another reason cites another page: the count decides.
+  const denied = answerError("GET /x", 403, headers, JSON.stringify({ message: "Resource not accessible by personal access token", documentation_url: "https://docs.github.com/rest/pulls/comments" }));
+  assert.equal(denied.limitDoc, false);
+  assert.equal(spentMark(denied, headers, { url, now: START, count: left(4999) }), null);
   // Already held at or after this answer's reset: the same spent window, the answer's reset, with no read.
   assert.deepEqual(spentMark(limited, headers, { held: reset * 1000, url, now: START }), { code: RATE_LIMIT_SPENT, resetAt: reset * 1000 });
   assert.deepEqual(spentMark(limited, headers, { held: reset * 1000 + 60_000, url, now: START }), { code: RATE_LIMIT_SPENT, resetAt: reset * 1000 });

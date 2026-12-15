@@ -3754,8 +3754,11 @@ export async function applyExit(repo, { issue, pr, exit, reason, question = "", 
   if (exit === "blocked") {
     // Delivered means an open PR out of draft (worker.mjs): the notice says so, since the Block puts it back to draft.
     const delivered = pr?.draft === false;
-    if (pr) await setDraft(repo, pr.number, true, { token }).catch((e) => log(`draft: ${e.message.slice(0, 120)}`));
+    // The record first: a Block whose record never reached GitHub (its writes refused) leaves its PR as it was, so the
+    // next pass reads the stage as lost and resumes it. A PR drafted with no record behind it is read as a person's
+    // hold (reconcile.mjs inReview), which nothing ends (#20 on pendulum-demo-beach).
     await record({ cause });
+    if (pr) await setDraft(repo, pr.number, true, { token }).catch((e) => log(`draft: ${e.message.slice(0, 120)}`));
     await draw();
     // `key` names a Block whose repeats are one condition (local mode's git-identity): each repeat updates that comment.
     const body = `${at}${blockedLine({ issue, pr, stage, reason, fix, delivered, cause, next })}${detail ? `\n\n<details><summary>Last output</summary>\n\n\`\`\`\n${String(detail).slice(-DETAIL_CHARS).replace(/\`\`\`/g, "\`\`'")}\n\`\`\`\n</details>` : ""}\n${blockMarker(cause, pr?.number, { stage, reason })}`;
@@ -3776,7 +3779,12 @@ export async function applyExit(repo, { issue, pr, exit, reason, question = "", 
     // Where it is answered (logic.mjs questionForm): its notice's text, its marker, its record, and so whether a
     // maintainer's comment alone resumes it (reconcile.mjs), all come from this one decision.
     const form = questionForm({ pr, askOnIssue });
-    await record({ form });
+    // Drafted for it, with its record refused: back out of draft as it was, so no drafted PR waits with no record (as
+    // a Block's, above). A Question record with a ready PR would read as its answer, so the draft cannot come second.
+    await record({ form }).catch(async (e) => {
+      if (pr?.draft === false) await setDraft(repo, pr.number, false, { token }).catch((x) => log(`draft undo: ${x.message.slice(0, 120)}`));
+      throw e;
+    });
     await draw();
     // A question asked on the issue is answered there, never on the PR: no review request for it.
     if (pr && notify && form === "pr") await requestReviewers(repo, pr.number, [notify], { token }).catch((e) => log(`review request: ${e.message.slice(0, 120)}`));
