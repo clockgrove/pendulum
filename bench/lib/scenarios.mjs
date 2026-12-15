@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
-import { findFile, ghApi, ghGraphql } from "./gh.mjs";
+import { findFile, ghApi, ghGraphql, ghStatus } from "./gh.mjs";
 import { awaitUsage } from "./collect.mjs";
 import { parseUsageText, stageOf } from "../../plugin/scripts/lib/cost-join.mjs";
 import { finishMarker, readSummary } from "../../plugin/scripts/lib/finish-card.mjs";
@@ -207,6 +207,14 @@ export function releasePlan(names, { scenarios = SCENARIOS, repos = SCRATCH_SET 
   const together = names.filter((n) => !shared.has(n)).map((name) => ({ name, repo: base }));
   return { together, alone, queued, repos: [...new Set([...together, ...alone].map((x) => x.repo))] };
 }
+
+/**
+ * Whether merge-race's second caller met Pendulum's merge (`ours`, the scenario kit's mergeNow): its merge went through,
+ * or GitHub refused it and the PR read at once after the refusal was merged, by Pendulum's call that won the race.
+ * Decided on the PR's state, never on the words of GitHub's refusal. A refusal with the PR not merged then (another
+ * reason, or a merge still under way) is no race: the scenario says not exercised.
+ */
+export const secondCallerRaced = (ours) => ours?.status === 200 || ours?.mergedThen === true;
 
 /**
  * The ruleset as a PUT body: its own name, target, enforcement, conditions and rules, with `merge_queue` left out when
@@ -736,11 +744,11 @@ export const SCENARIOS = [
       let filed;
       try {
         await cli();
-        const second = await cli();
-        const issues = (await ghApi(`repos/${c.repo}/issues?state=open&per_page=100`)) || [];
-        filed = Object.fromEntries(["digits", "a", "b"].map((k) => [k, issues.find((i) => (i.body || "").includes(`<!-- pendulum-plan:${plan.plan}:${k} -->`))?.number]));
+        // The rerun's result as file-plan's --json gives it (lib/file-plan.mjs filedRecord): what it filed and linked.
+        const again = JSON.parse(await cli("--json"));
+        filed = Object.fromEntries(["digits", "a", "b"].map((k) => [k, again.filed[k]]));
         for (const n of Object.values(filed)) if (n) c.opened.issues.add(n);
-        if (!/, 0 filed now, 0 relation\(s\) added/.test(second)) return c.fail(`the second filing wrote again: ${second.trim().split("\n").at(-1)}`);
+        if (again.created.length || again.relations) return c.fail(`the second filing wrote again: ${again.created.length} filed (${again.created.join(", ")}), ${again.relations} relation(s) added`);
         if (Object.values(filed).some((n) => !n)) return c.fail(`not every entry was filed: ${JSON.stringify(filed)}`);
         await cli("--release");
       } finally {
@@ -806,11 +814,9 @@ export const SCENARIOS = [
       c.evidence.blocksWritten = blocks;
       if (!p.merged) return c.fail(`PR #${pr.number} did not merge`);
       if (v.state !== "CLOSED" || v.labels.includes(BLOCKED)) return c.fail(`PR #${pr.number} merged but #${f.number} is ${v.state.toLowerCase()}${v.labels.includes(BLOCKED) ? " with pendulum:blocked" : ""}: a standing Block`);
-      // The race happened only when the second caller's merge went through, or GitHub refused it because a merge was
-      // already done or under way (its 405's words are GitHub's own; this bench line reads them, Pendulum never does).
-      const raced = ours.status === 200 || (ours.status === 405 && /already (merged|in progress)/i.test(ours.message));
+      const raced = secondCallerRaced(ours);
       const how = `${ours.status === 200 ? "the second caller merged" : `Pendulum merged (the second caller got ${ours.status} ${ours.message})`}; issue closed with no standing Block${blocks ? ` (${blocks} Block(s) written and cleared by the merge)` : ""}`;
-      if (!raced) return c.notExercised(`${how}: Pendulum merged on its own before the second caller's call reached GitHub`);
+      if (!raced) return c.notExercised(`${how}: the PR was ${ours.mergedThen === null ? "not readable" : "not merged"} right after GitHub refused the second caller, so the two merges did not meet`);
       return c.pass(how);
     },
   },
@@ -943,7 +949,7 @@ export const SCENARIOS = [
     cost: "one small Objective with up to two answer passes; the Codex connector's review is the connector's own",
     changes: "none (posts one `@codex review` comment on the PR as the operator; the Codex connector must be installed on the scratch repository)",
     bases: ["digitProductOf"],
-    steps: ["file the Objective; once its PR merged, comment `@codex review` on the PR as the operator, asking for at least one inline comment (a clean change otherwise gets none)", "wait for the Codex connector's line comment (none in 20 min: not exercised)", "wait for the Objective to end, then up to 8 min more; assert each App thread is resolved, answered by Pendulum, named on a Block, or named on the finish card (written again for one after the merge)"],
+    steps: ["file the Objective; once its PR merged, comment `@codex review` on the PR as the operator, asking for at least one inline comment (a clean change otherwise gets none)", "wait for the Codex connector's line comment (none in 20 min: not exercised)", "wait for the Objective to end, then up to 8 min more; assert each App thread is resolved, answered by Pendulum, or named on the finish card by its link (written again for one after the merge)"],
     objectives: ([fn]) => [mathObjective(fn, "the product of an integer's decimal digits", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(-234)\` returns 24 and \`${fn}(1105)\` returns 0 (the sign is ignored)`)],
     async run(c) {
       const [o] = this.objectives(c.names);
@@ -980,21 +986,21 @@ export const SCENARIOS = [
       const end = await c.ended(n);
       // Each App thread settled, read again until it is: a review after the merge reaches the card through the dispatcher
       // run that review starts, which may still be running when the Objective ends.
+      // The review is asked once the PR merged, so no Block can name its threads: each is resolved, answered, or linked by
+      // GitHub's own reference to it (#discussion_r<id>) on the finish card.
       let last;
       let card;
-      let blocked;
-      const settled = (t) => t.resolved || t.answered || (card?.body || "").includes(`#discussion_r${t.rootId}`) || (blocked?.body || "").includes(t.where);
+      const settled = (t) => t.resolved || t.answered || (card?.body || "").includes(`#discussion_r${t.rootId}`);
       await c.waitFor(`each App thread on PR #${pr.number} answered, resolved or named`, async () => {
         last = await appThreads();
         const comments = await c.issueComments(n);
         card = comments.find((x) => x.user?.type === "Bot" && x.body.startsWith(finishMarker(n)));
-        blocked = end === "blocked" ? comments.filter((x) => x.user?.type === "Bot" && x.body.startsWith(marker(n, "blocked", "").replace(/ -->$/, ":"))).at(-1) : null;
         return last.threads.every(settled);
       }, { every: 30_000, until: Date.now() + 8 * 60_000, soft: true });
       c.evidence.threads = last.threads.map((t) => ({ rootId: t.rootId, resolved: t.resolved, answered: t.answered, onCard: (card?.body || "").includes(`#discussion_r${t.rootId}`) }));
       const loose = last.threads.filter((t) => !settled(t));
       if (loose.length) return c.fail(`${loose.length} App thread(s) on PR #${pr.number} ended unanswered and unnamed (${end}${last.merged ? ", merged" : ""}): ${loose.map((t) => `${t.author} on ${t.where}`).join("; ")}`);
-      return c.pass(`${last.threads.length} App thread(s) settled (${end}${last.merged ? ", merged" : ""}): ${c.evidence.threads.map((t) => (t.resolved ? "resolved" : t.answered ? "answered" : t.onCard ? "on the card" : "on the Block")).join(", ")}`);
+      return c.pass(`${last.threads.length} App thread(s) settled (${end}${last.merged ? ", merged" : ""}): ${c.evidence.threads.map((t) => (t.resolved ? "resolved" : t.answered ? "answered" : "on the card")).join(", ")}`);
     },
   },
   {
@@ -2235,7 +2241,7 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
     } catch (e) {
       const text = String(e.stderr || e.message || "");
       const err = new Error(`gh api ${method} ${path}: ${text.trim().slice(0, 300)}`);
-      err.status = Number(/HTTP (\d{3})/.exec(text)?.[1]) || 0;
+      err.status = ghStatus(e.stdout);
       throw err;
     } finally {
       if (dir) rmSync(dir, { recursive: true, force: true });
@@ -2354,14 +2360,18 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
     const th = q.reviewThreads.nodes.find((x) => x.comments.nodes[0]?.databaseId === commentId);
     return th ? { id: th.id, isResolved: th.isResolved, queued: !!q.mergeQueueEntry } : null;
   };
-  /** The merge, asked for now as a second caller: {status, message}. */
+  /**
+   * The merge, asked for now as a second caller: {status, message, mergedThen}. On a refusal the PR is read again at once:
+   * `mergedThen` is whether it was merged by then (secondCallerRaced), null when that read failed.
+   */
   c.mergeNow = async (pr, sha) => {
     if (c.stopped) throw new Error(c.stopped);
     try {
       const r = await c.api(`repos/${repo}/pulls/${pr}/merge`, { method: "PUT", body: { merge_method: "squash", sha } });
-      return { status: 200, message: r?.message ?? "merged" };
+      return { status: 200, message: r?.message ?? "merged", mergedThen: true };
     } catch (e) {
-      return { status: e.status || null, message: e.message.replace(/^.*?: /, "").slice(0, 160) };
+      const then = await c.pull(pr).catch(() => null);
+      return { status: e.status || null, message: e.message.replace(/^.*?: /, "").slice(0, 160), mergedThen: then ? then.merged === true : null };
     }
   };
   /** A dispatcher tick, dispatched through the API: the run's id, or null when GitHub returned none. */

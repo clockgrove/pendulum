@@ -1,7 +1,7 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { filePlanSteps, planBody, planProblems, releasePlanSteps } from "../scripts/lib/file-plan.mjs";
+import { filedRecord, filePlanSteps, planBody, planProblems, releasePlanSteps } from "../scripts/lib/file-plan.mjs";
 
 /** Drive steps with plain answers: `answer(step)`, recording every step. */
 function run(steps, answer) {
@@ -48,4 +48,6 @@ test("#898: a rerun of a plan cut short files only what is missing and links onl
     [["issues", null, null], ["issue", 11, null], ["issue", 12, null], ["issue", 13, null], ["issue", "api", null], ["blocked-by", 13, 111], ["sub-issues", 10, null], ["sub-issue", 10, 113]],
   );
   assert.deepEqual([...value.filed], [["mod", 10], ["db", 11], ["api", 13]]);
+  // --json prints the same result as data: what this run filed and linked, which a rerun reads as none and 0.
+  assert.deepEqual(filedRecord(plan, value), { plan: "app", filed: { mod: 10, db: 11, api: 13 }, created: ["api"], relations: 2 });
 });

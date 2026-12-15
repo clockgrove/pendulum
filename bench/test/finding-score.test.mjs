@@ -1,7 +1,7 @@
 import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { decide, extraSpend, falseHoldCost, historyClass, majority, meanHoldCost, meanScores, scoreArms, stability } from "../lib/finding-score.mjs";
+import { decide, extraSpend, falseHoldCost, finalVerdict, historyClass, majority, meanHoldCost, meanScores, scoreArms, stability } from "../lib/finding-score.mjs";
 
 // Verdict triples in (arm, gold, class), rates and the rule out.
 const row = (id, gold, A, B, { blocking = false, classBlocking = false, weight = 1, hold = null, cost = null } = {}) => ({ id, gold, blocking, classBlocking, weight, arms: { A, B, C: true }, hold, cost });
@@ -96,4 +96,10 @@ test("the gold panel's majority flags split votes and gives none on a tie", () =
 test("#962: a finding posted before the review-finding record reads its class from its old class line (an old ask beside it included), at the start of its body only", () => {
   const read = ["**Class: follow-up · asks: test.** Add a test.", "**Class: blocking.** Fix it.", "**Class: follow-up.** Later.", "Quoted:\n**Class: follow-up.**", undefined].map(historyClass);
   assert.deepEqual(read, [{ class: "follow-up" }, { class: "blocking" }, { class: "follow-up" }, null, null]);
+});
+
+test("a judge's verdict is its answer's last line parsed as JSON, nested fields and all; an earlier quoted example or text after it gives none", () => {
+  const answer = 'The prompt shows {"verdict": "resolved", "reason": "example"}.\nI read the diff.\n{"verdict": "unresolved", "reason": "the loop still runs", "cites": {"path": "a.mjs", "line": 3}}\n';
+  assert.deepEqual(finalVerdict(answer), { verdict: "unresolved", reason: "the loop still runs", cites: { path: "a.mjs", line: 3 } });
+  assert.equal(finalVerdict('{"verdict": "resolved", "reason": "ok"}\nOne more thought.'), null);
 });

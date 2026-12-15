@@ -26,7 +26,7 @@ Runner minutes and wall time (activation to merge) sit beside the cost; wall tim
 - `walkAway.interventions` splits human actions into `asked` (after a Question, Blocked notice or review request, before the next `pendulum:running`) and `unprompted`. `walkAway.askedOnly` counts only asked-for actions.
 - A merge idle longer than `--stall-minutes` (default 60) between Pendulum's acts is a stall (`walkAway.stall`). Every merged row carries `walkAway.longestIdleMinutes`.
 
-**Escapes.** `quality.escapes` lists each issue labelled P1, opened after the merge, that references the merged PR; add others by hand. `--append` keeps hand-filled escapes and replaces found ones.
+**Escapes.** `quality.escapes` lists each issue labelled P1, opened after the merge, that references the merged PR; add others by hand, each as `{"issue": "owner/name#N", "priority": "P1"}` (only `priority` makes one P1). `--append` keeps hand-filled escapes and replaces found ones.
 
 **Cost.** Every stage on every route counts once: usage artifacts (Actions, the cloud sandbox) and the `<!-- pendulum:spend -->` lines in Pendulum's progress comments (local mode).
 
@@ -41,7 +41,7 @@ Runner minutes and wall time (activation to merge) sit beside the cost; wall tim
 
 | Field | What |
 | --- | --- |
-| `phases` | setup and install, model, CI-wait, review-beside-CI and other minutes, from each run's progress comment |
+| `phases` | first-time clone, setup, model, CI-wait, review-beside-CI and other minutes, from the ledger and steps lines on each run's progress comment |
 | `phases.setupSeconds` | the largest run's setup, from its progress comment to the harness start |
 | `dispatch` | per run, seconds from the triggering event to its progress comment; a freed-slot wait apart as `slotWaitSeconds`, a later tick named as `tickEvent` |
 | `activity` | turns, harness calls, sessions, work and review runs |

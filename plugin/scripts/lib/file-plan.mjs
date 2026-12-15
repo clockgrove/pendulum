@@ -199,6 +199,9 @@ export function* filePlanSteps(plan, { zone = "" } = {}) {
   return { filed: new Map([...filed].map(([k, f]) => [k, f.number])), created: [...fresh], relations };
 }
 
+/** A filing's result (filePlanSteps) as `pendulum file-plan --json` prints it: `{plan, filed: {key: number}, created: [keys], relations}`. */
+export const filedRecord = (plan, r) => ({ plan: plan.plan, filed: Object.fromEntries(r.filed), created: r.created, relations: r.relations });
+
 /**
  * Release as steps: every issue of the repository (allIssuesSteps), then `{write: "undraft", number}` for each of the plan's Objectives still a
  * Draft. Refused (`{missing}`, nothing written) while any entry of the plan is not filed, or GitHub counts fewer of its

@@ -20,7 +20,7 @@ import { progressCard, progressData } from "../scripts/lib/progress-card.mjs";
 import { isFix, passLabel } from "../scripts/lib/pass-figures.mjs";
 import { passKind } from "../scripts/lib/usage.mjs";
 import { answerPass, reviewOverlap } from "../scripts/review.mjs";
-import { phaseMinutes, stageLastWrite } from "../../bench/lib/phases.mjs";
+import { lastWrite, phaseMinutes } from "../../bench/lib/phases.mjs";
 import { newForm, newForms } from "./fixtures/progress-new-form.mjs";
 
 const at = (iso) => Date.parse(iso);
@@ -173,8 +173,8 @@ test("every reader reads the new comment as the old one: phases, cost-join, spen
   const old = `${KEY}\n${OLD_435}`;
   const comment = (body) => ({ body, user: { login: "me", type: "User" }, created_at: "2026-11-18T04:41:10Z", updated_at: "2026-11-18T05:07:31Z" });
   assert.deepEqual(phaseMinutes([comment(now)], 433), phaseMinutes([comment(old)], 433));
-  assert.equal(phaseMinutes([comment(now)], 433).modelMinutes, 18, "read from the Full log, not the table");
-  assert.equal(stageLastWrite(comment(now)), stageLastWrite(comment(old)));
+  assert.equal(phaseMinutes([comment(now)], 433).modelMinutes, 11.5, "read from the ledger line, not the Full log or the table");
+  assert.equal(lastWrite(comment(now)), lastWrite(comment(old)));
   for (const read of [stageHarnessOf, spendParts, spendOf, ledgerOfComment, findingsOf, rebaseCostOf]) assert.deepEqual(read(now), read(old), read.name);
   assert.deepEqual(decisionsReadOf([comment(now)], { issue: 433, self: "me" }), decisionsReadOf([comment(old)], { issue: 433, self: "me" }));
 });
@@ -310,10 +310,10 @@ test("harness and person text is sanitised and on one line: no live mention, no 
     assert.doesNotMatch(card, /^- [^\n]*\d\d:\d\dZ/m, "no line the scorecard reads as a progress line");
   }
   assert.match(q.card, /^> \*\*Question:\*\* Should it use @\u200boctocat's API\? \u200b\/approve - 05:30Z harness claude \(x\) attempt 1 /m);
-  // Phases read the same with the card as without it.
+  // The scorecard's phases come from records alone: a card's quoted text that looks like a progress line times nothing.
   const comment = (x) => ({ body: x, created_at: "2026-11-18T04:41:10Z", updated_at: "2026-11-18T05:07:31Z" });
   assert.deepEqual(phaseMinutes([comment(`${KEY}\n${q.card}`)], 433).runs, 1);
-  assert.equal(phaseMinutes([comment(`${KEY}\n${q.card}`)], 433).modelMinutes, 0);
+  assert.equal(phaseMinutes([comment(`${KEY}\n${q.card}`)], 433).modelMinutes, null);
 });
 
 test("#617: one CI wait is one row: the Now row while it runs, its finished row after, never both", () => {

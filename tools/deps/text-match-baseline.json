@@ -194,7 +194,7 @@
   "plugin/test/sweep.test.mjs": 3,
   "plugin/test/task-card.test.mjs": 8,
   "plugin/test/third-party-review.test.mjs": 33,
-  "plugin/test/time-zone.test.mjs": 14,
+  "plugin/test/time-zone.test.mjs": 13,
   "plugin/test/token-refresh.test.mjs": 4,
   "plugin/test/transcripts.test.mjs": 10,
   "plugin/test/triage.test.mjs": 39,

@@ -22,7 +22,7 @@
 //              its minutes from --owner-minutes, apart from the operator's.
 //   cost       lib/cost.mjs (the plugin's cost-join.mjs), with unit and basis per harness.
 //   wall       activation to merged; runner minutes from the job log.
-import { bySelf, dispatchLatency, pendulumLogin, phaseMinutes, setupSeconds, stageLastWrite } from "./phases.mjs";
+import { bySelf, dispatchLatency, lastWrite, pendulumLogin, phaseMinutes, setupSeconds } from "./phases.mjs";
 import { ACCOUNT, accountUse, costOf, decisionSpendRecords, stageHarnessOf, stageOf, stageSpendRecords, withLines } from "./cost.mjs";
 import { BLOCK_CAUSES, blockCauseOf, blockReasonOf, rebaseTally, spendText } from "../../plugin/scripts/lib/logic.mjs";
 import { billingText, unknownText } from "../../plugin/scripts/lib/usage.mjs";
@@ -387,9 +387,9 @@ export function humanActions(collected, since, { bots = new Set(), label = OBJEC
 
 /**
  * What Pendulum asked a person for after `since`, oldest first: each {at, kind, until}. A request is Pendulum's when
- * it carries a `<!-- pendulum:N:... -->` marker (the Blocked notice, a QUESTION in the plan comment) or its actor is a
- * machine, or, in local mode where Pendulum acts as the operator's login, localPendulumActions says it is Pendulum's:
- *   question        the pendulum:question label, or QUESTION in the plan comment or a Pendulum PR's body
+ * it carries a `<!-- pendulum:N:... -->` marker (the Blocked notice) or its actor is a machine, or, in local mode where
+ * Pendulum acts as the operator's login, localPendulumActions says it is Pendulum's:
+ *   question        the pendulum:question label (a model's text that says QUESTION is no request)
  *   blocked         the pendulum:blocked label, or the blocked marker comment
  *   review request  a review requested on a pendulum/<issue> PR
  *   workflow hand-over  each merged PR whose body carries Pendulum's hand-over line (handoverSteps), at its merge
@@ -412,11 +412,9 @@ export function pendulumRequests(collected, since, { bots = new Set() } = {}) {
     const body = c.body || "";
     if (!after(c.created_at)) continue;
     if (body.startsWith(`<!-- pendulum:${n}:blocked`)) out.push({ at: c.created_at, kind: "blocked" });
-    if (body.startsWith(`<!-- pendulum:${n}:plan -->`) && /\bQUESTION\b/.test(body)) out.push({ at: c.created_at, kind: "question" });
   }
   for (const pr of branchPulls(collected)) {
     for (const step of handoverSteps(collected, [pr])) if (after(step.at)) out.push({ at: step.at, kind: "workflow hand-over" });
-    if (after(pr.created_at) && /\bQUESTION\b/.test(pr.body || "") && byPendulum(pr.created_at, pr.user, "opened")) out.push({ at: pr.created_at, kind: "question" });
     for (const e of collected.pullDetails?.[pr.number]?.timeline || []) if (e.event === "review_requested" && after(e.created_at) && byPendulum(e.created_at, e.actor, e.event)) out.push({ at: e.created_at, kind: "review request" });
   }
   return out
@@ -513,11 +511,10 @@ export function splitInterventions(actions, requests) {
  * When Pendulum was acting on the Objective, as [start, end] spans in ms, oldest first. Pendulum is its App's login
  * (pendulumLogin) or, in local mode, the operator's login where localPendulumActions says the act is Pendulum's. Each act
  * on the issue or its PRs (a label, a comment, a review, an enqueue, the merge it armed) is a point; a progress comment
- * spans its stage (created to the stage's own last write, stageLastWrite), and each job of the runs that uploaded usage
+ * spans its stage (created to its last write, phases.mjs lastWrite), and each job of the runs that uploaded usage
  * spans its run. Another machine's act (the merge queue dropping a PR) is not Pendulum's, nor is booking a stage's
  * sandbox cost: the sandbox record's late edits (rewritten even after the merge) and the stage's vendor comment
- * (written by the sweep hours later for a lost stage; in older stages, an edit of the progress comment), so a stage
- * that died and waited for the sweep shows as idle.
+ * (written by the sweep hours later for a lost stage), so a stage that died and waited for the sweep shows as idle.
  */
 export function pendulumActivity(collected, { app = null } = {}) {
   const self = pendulumLogin(collected.issueTimeline, app);
@@ -532,7 +529,7 @@ export function pendulumActivity(collected, { app = null } = {}) {
   for (const c of collected.issueComments || []) {
     if ((c.body || "").startsWith(`<!-- pendulum:${n}:vendor:`)) continue;
     if ((c.body || "").startsWith(`<!-- pendulum:${n}:progress`) && mine(c.created_at, c.user, "progress")) {
-      const end = Math.max(ms(c.created_at), stageLastWrite(c) ?? 0);
+      const end = Math.max(ms(c.created_at), lastWrite(c) ?? 0);
       if (Number.isFinite(ms(c.created_at))) spans.push([ms(c.created_at), end]);
     } else point(c.created_at, c.user, /<!-- pendulum:/.test(c.body || "") ? "marker comment" : "comment");
   }
@@ -620,13 +617,9 @@ export function walkAwayBucket({ value, blocks, question, actions, stall, unseen
   return external && !question && answeredBlocks && !stall && unseen.length === 0 ? "external" : "miss";
 }
 
-/** Whether the worker raised a Question: the label, or QUESTION in a draft PR body or the plan comment. */
+/** Whether the worker raised a Question: the pendulum:question label, which Pendulum applies with every Question it raises. */
 export function questionAt(collected, since) {
-  const n = collected.issue.number;
-  const plan = `<!-- pendulum:${n}:plan -->`;
   for (const e of collected.issueTimeline || []) if (e.event === "labeled" && e.label?.name === QUESTION_LABEL && ms(e.created_at) >= ms(since)) return { at: e.created_at, source: "label" };
-  for (const pr of collected.pulls || []) if (ms(pr.created_at) >= ms(since) && /\bQUESTION\b/.test(pr.body || "")) return { at: pr.created_at, source: `PR #${pr.number} body` };
-  for (const c of collected.issueComments || []) if (ms(c.created_at) >= ms(since) && (c.body || "").includes(plan) && /\bQUESTION\b/.test(c.body || "")) return { at: c.created_at, source: "plan comment" };
   return null;
 }
 
