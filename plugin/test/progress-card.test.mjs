@@ -210,7 +210,7 @@ test("render (spec 4.3): delivered, each step's Took and cents on its row, AI ju
     [
       KEY,
       "**✅ Review delivered** · PR #435 · 26 min · **$3.10 + unknown**",
-      "8:41 PM – 9:07 PM PST · API-equivalent, not billed · plus 7 AI runs of unknown cost (AI judge calls)",
+      "8:41 PM – 9:07 PM PST · on your subscription; the dollars are what the API would charge · plus 7 AI runs of unknown cost (AI judge calls)",
       "",
       "| Time | Step | Took | Cost |",
       "| :-- | :-- | --: | --: |",
@@ -221,7 +221,9 @@ test("render (spec 4.3): delivered, each step's Took and cents on its row, AI ju
       "| 8:49 PM | AI judge calls ×7 | — | unknown |",
       "| 8:59 PM | Waited for CI · passed on `e755fde` | 7 min 30 s | — |",
       "| 9:07 PM | Checked the answers · 2 of 2 fixes proven by tests, 1 of 1 judged resolved | 25 s | — |",
-      "| | **Total** | **26 min** | **$3.10 + unknown** |",
+      // The time no step's own span covers has its own row; the CI waits overlap the review and the answers.
+      "| | Other time · start-up and steps with no Took | 44 s | — |",
+      "| | **Total** | **26 min 20 s** | **$3.10 + unknown** |",
     ].join("\n"),
   );
   // The timeline chart, collapsed, at the end: one section per row, one bar per recorded span.
@@ -236,8 +238,8 @@ test("render (spec 4.3): delivered, each step's Took and cents on its row, AI ju
       "- **Models:** worker Opus 5.5 · sub-agents Sonnet 5.5 · reviewer Fable 5.2",
       "- **Session:** new (resume policy is fresh)",
       "- **Unknown cost:** 7 AI judge calls went through the Vercel AI Gateway, which did not report their cost. They are counted as unknown, never as $0.",
-      "- **Cost notes:** API-equivalent is what this usage would cost at API list prices; you are on a subscription, so it is not billed.",
-      "- In Took, — means no recorded start and end; in Cost, — means no AI ran in that step or it cost nothing, and AI judge calls are counted in their own row. Steps can overlap, so the Took column does not add up to the total; the full log below is in time order.",
+      "- **Cost notes:** This usage ran on your subscription, which is not billed per token: its dollars are what the same tokens would cost at the API's list prices.",
+      "- In Took, — means no recorded start and end; in Cost, — means no AI ran in that step or it cost nothing, and AI judge calls are counted in their own row. Other time is the stage's time no step's recorded start and end covers. Steps can overlap, so the Took column can add up to more than the total; the full log below is in time order.",
     ].join("\n"),
   );
 });

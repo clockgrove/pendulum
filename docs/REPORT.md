@@ -190,8 +190,8 @@ The finish card splits the clock into `parts` (`plugin/scripts/lib/objective-tim
 1. A harness pass by ledger label: `build` (work), `conflict`, `review`, `answer`, `fix`.
 2. In a stage: `validation` (a command running), `checks` (waiting on GitHub's checks), else `stage`.
 3. The card's waits: `blocked`, `onHold` (paused, a Question), `blockedBy`; `mergeQueue`.
-4. From an exit record to the next stage: `blocked`, `onHold`, `checks`, `defaultBranch`, `outsideReview`, `ready` (a review stage delivered: merge order, other PRs), `queued` (a work stage delivered).
-5. Else `between`.
+4. From an exit record to the next stage: `blocked`, `onHold`, `checks`, `defaultBranch`, `outsideReview`, `ready` (after a review), `queued` (after work).
+5. `starting` before the first stage, else `between`.
 
 Each progress comment's `<!-- pendulum:steps {...} -->` (rewritten each write) holds `commands` (`{command, ms: [start, end], ok}`), `waits` (`[start, end]`) and `fixes` (`{at, check}`), oldest dropped past 8,000 characters (`more`). The roll-up adds `commands` (`{command, runs, failed, ms}`; side-by-side runs overlap), `fixes` (`{stage, check, ms}`), `rounds` (`{pr, reviews}`) and `unsplit` (stages with no steps line).
 

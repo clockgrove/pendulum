@@ -10,7 +10,7 @@ user-invocable: false
 
 Never rebase, merge, amend or reset past a commit, and never fetch or pull: Pendulum keeps the branch up to date with the default branch, and its push refuses a branch whose history was rewritten.
 
-Write the one PR to `$PENDULUM_OUT/pr.md`: its first line is the title, `#<issue>: <goal in a few words>`; the rest is the body. On a rerun, start from `$PENDULUM_IN/pr.md`. Write no `Closes`, `Fixes` or `Resolves` line, no @-mention and no HTML comment: Pendulum links the issue itself and neutralises them.
+Write the one PR to `$PENDULUM_OUT/pr.md`: its first line is the title, the goal in a few words with no issue number; the rest is the body. On a rerun, start from `$PENDULUM_IN/pr.md`. Write no `Closes`, `Fixes` or `Resolves` line, no @-mention and no HTML comment: Pendulum links the issue itself and neutralises them.
 
 ## The PR body
 

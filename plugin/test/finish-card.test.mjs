@@ -129,14 +129,15 @@ test("finish card: the merged run, every figure from the run's own records (scra
   assert.match(md, /^You wrote the issue and added the label\. Pendulum planned the work, opened PR #4 \(\*\*2 commits, \+20 −1 across 3 files\*\*\), got \*\*1 CI check\*\* green, had the change reviewed \(no findings\), and it merged through your merge queue\.$/m);
   assert.match(md, /\*\*Timeline\*\* \(UTC\)\n\n```mermaid\n%%\{init: \{"theme":"base"[^\n]*\}%%\ngantt\n/);
   assert.match(md, /section Build\n {4}1m 21s :active, 2026-11-17T02:24:34, 2026-11-17T02:25:55\n {4}section Review\n {4}35s :active, 2026-11-17T02:26:20, 2026-11-17T02:26:55\n {4}section Queue\n {4}44s :active, 2026-11-17T02:26:52, 2026-11-17T02:27:36\n```/);
-  assert.match(md, /\| Time \| Stage \| Took \| Cost \|\n\| :-- \| :-- \| --: \| --: \|\n\| 2:24 AM \| Plan \+ build · Opus 5\.5 \| 1 min 21 s \| \$0\.36 \|\n\| 2:26 AM \| Review · Fable 5\.2 \| 35 s \| \$0\.16 \|\n\| 2:26 AM \| Merge queue · your CI \| 44 s \| — \|\n\| \| \*\*Total\*\* \| \*\*3 min 54 s\*\* \| \*\*\$0\.52\*\* \|/);
+  // Each moment in one row (the queue's 3 s beside the review are the review's), so the rows add up to the Total.
+  assert.match(md, /\| Time \| Stage \| Took \| Cost \|\n\| :-- \| :-- \| --: \| --: \|\n\| 2:24 AM \| Plan \+ build · Opus 5\.5 \| 1 min 21 s \| \$0\.36 \|\n\| 2:26 AM \| Review · Fable 5\.2 \| 35 s \| \$0\.16 \|\n\| 2:26 AM \| Merge queue · your CI \| 41 s \| — \|\n\| \| No stage running, no wait recorded \| 1 min 17 s \| — \|\n\| \| \*\*Total\*\* \| \*\*3 min 54 s\*\* \| \*\*\$0\.52\*\* \|/);
   // A plain run: no breakdown, so no cost chart; the notes line says what the figures leave out.
   assert.doesNotMatch(md, /xychart|pie showData/);
   assert.match(md, /^CI minutes are not included\.$/m);
   // No billing recorded: Run details says so rather than call it billed or API-equivalent.
   assert.match(md, /<details><summary>Run details<\/summary>\n\n- \*\*Cost basis:\*\* Pendulum did not record how these dollars were billed\.\n/);
   assert.match(md, /\*\*Run log\*\* \(UTC\)\n- 2:23:42 AM labelled `pendulum:objective`: the clock starts\n- 2:24:34 AM plan \+ build stage started \(claude-opus-5-5\)\n/);
-  assert.match(md, /- 2:27:36 AM PR #4 merged, 1 CI check green\n\n<\/details>$/);
+  assert.match(md, /- 2:27:36 AM merged PR #4 with 1 CI check green\n\n<\/details>$/);
 
   // Someone else filed the issue: each is named, and a PR Pendulum did not open is described, not claimed.
   const other = renderFinishCard(withSelf(() => data({ issue: { ...real.issue, user: { login: "filer" } }, pulls: pulls({ pr: { ...real.pr, user: { login: "someone" } } }) })));
@@ -248,19 +249,19 @@ test("finish card: what the dollars are comes from #508's usdByBilling, on recor
   const records = real.records.map((r) => ({ ...r, usdByBilling: { subscription: r.usd } }));
   const md = renderFinishCard(withSelf(() => data({ records })));
   // What the dollars are, said once on the headline's second line; each cell is its cents alone.
-  assert.match(md, /^### ✅ Merged in 3 min 54 s · \$0\.52\nIssue #3 → PR #4 · merged through your merge queue at 2:27 AM UTC · API-equivalent, not billed$/m);
+  assert.match(md, /^### ✅ Merged in 3 min 54 s · \$0\.52\nIssue #3 → PR #4 · merged through your merge queue at 2:27 AM UTC · on your subscription; the dollars are what the API would charge$/m);
   assert.match(md, /\| 2:24 AM \| Plan \+ build · Opus 5\.5 \| 1 min 21 s \| \$0\.36 \|/);
-  assert.match(md, /- \*\*Cost basis:\*\* API-equivalent is what this usage would cost at API list prices; you are on a subscription, so it is not billed\./);
+  assert.match(md, /- \*\*Cost basis:\*\* This usage ran on your subscription, which is not billed per token: its dollars are what the same tokens would cost at the API's list prices\./);
 
   // The same from local stages' spend lines; billed API spend is named as billed.
   const local = renderFinishCard(withSelf(() => data({ comments: withSpend({ work: { usd: 0.35637, usdByBilling: { subscription: 0.35637 } }, review: { usd: 0.163442, usdByBilling: { subscription: 0.163442 } } }), records: [] })));
-  assert.match(local, / · API-equivalent, not billed$/m);
+  assert.match(local, / · on your subscription; the dollars are what the API would charge$/m);
   const api = renderFinishCard(withSelf(() => data({ records: real.records.map((r) => ({ ...r, usdByBilling: { api: r.usd } })) })));
   assert.match(api, / · billed to your API key$/m);
   assert.match(api, /These dollars are billed to your API key or Vercel AI Gateway key\./);
   // A mix: the second line splits the total by kind.
   const mixed = renderFinishCard(withSelf(() => data({ records: [{ ...real.records[0], usdByBilling: { api: 0.35637 } }, { ...real.records[1], usdByBilling: { subscription: 0.163442 } }] })));
-  assert.match(mixed, / · \$0\.52: \$0\.36 billed to your API key, \$0\.16 API-equivalent$/m);
+  assert.match(mixed, / · \$0\.52: \$0\.36 billed to your API key, \$0\.16 on your subscription \(what the API would charge\)$/m);
   assert.match(mixed, /\| 2:24 AM \| Plan \+ build · Opus 5\.5 \| 1 min 21 s \| \$0\.36 \|\n\| 2:26 AM \| Review · Fable 5\.2 \| 35 s \| \$0\.16 \|/);
   // Copilot AI credits are billed to the seat: named, never API-equivalent.
   const credits = renderFinishCard(withSelf(() => data({ records: real.records.map((r) => ({ ...r, usdByBilling: { credits: r.usd } })) })));
@@ -272,8 +273,8 @@ test("finish card: what the dollars are comes from #508's usdByBilling, on recor
   assert.match(unrecorded, /Pendulum did not record how these dollars were billed\./);
   assert.doesNotMatch(unrecorded, /API-equivalent/);
   const half = renderFinishCard(withSelf(() => data({ records: [{ ...real.records[0], usdByBilling: { subscription: 0.35637 } }, { ...real.records[1], usdByBilling: { unknown: 0.163442 } }] })));
-  assert.match(half, / · \$0\.52: \$0\.36 API-equivalent, \$0\.16 billing not recorded$/m);
-  assert.match(half, /- \*\*Cost basis:\*\* API-equivalent is what this usage would cost at API list prices; you are on a subscription, so it is not billed\. Pendulum did not record how these dollars were billed\./);
+  assert.match(half, / · \$0\.52: \$0\.36 on your subscription \(what the API would charge\), \$0\.16 billing not recorded$/m);
+  assert.match(half, /- \*\*Cost basis:\*\* This usage ran on your subscription, which is not billed per token: its dollars are what the same tokens would cost at the API's list prices\. Pendulum did not record how these dollars were billed\./);
 });
 
 test("finish card: the rows' and the chart's cents add up to the total's", () => {
@@ -585,20 +586,24 @@ const LOCAL = ["pendulum:objective", "pendulum:local", ...STATE];
 
 test("finish card (#589): the Done pass writes the card before the state label comes off, by the Objective's own route; a passing failure keeps the label for a later tick", async () => {
   const actions = { number: 3, labels: STATE, due: true, closed: closedIssue(3), local: false, asPerson: false };
-  assert.deepEqual(await tidy(actions, { card: "posted" }), { result: { done: true, finished: true }, steps: ["card", "label", "card-move", "stop"] });
+  assert.deepEqual(await tidy(actions, { card: "posted" }), { result: { done: true, finished: true }, steps: ["book", "card", "label", "card-move", "stop"] });
   assert.deepEqual((await tidy(actions, { card: "updated" })).result, { done: true, finished: true });
-  for (const card of ["had", "nothing ran", "no self", refused(403)]) assert.deepEqual(await tidy(actions, { card }), { result: { done: true, finished: false }, steps: ["card", "label", "card-move", "stop"] }, String(card));
+  for (const card of ["had", "nothing ran", "no self", refused(403)]) assert.deepEqual(await tidy(actions, { card }), { result: { done: true, finished: false }, steps: ["book", "card", "label", "card-move", "stop"] }, String(card));
   // Under a person's login (a local loop): the card, then the Done record, then the label. A Done record that fails keeps
   // the label for the next tick.
   const loop = { number: 3, labels: STATE, due: true, closed: closedIssue(3, LOCAL), local: true, asPerson: true };
-  assert.deepEqual((await tidy(loop, { card: "posted" })).steps, ["card", "done-record", "label", "card-move", "stop"]);
-  assert.deepEqual(await tidy(loop, { card: "posted", "done-record": refused(502) }), { result: { done: false, finished: true }, steps: ["card", "done-record"] });
+  assert.deepEqual((await tidy(loop, { card: "posted" })).steps, ["book", "card", "done-record", "label", "card-move", "stop"]);
+  assert.deepEqual(await tidy(loop, { card: "posted", "done-record": refused(502) }), { result: { done: false, finished: true }, steps: ["book", "card", "done-record"] });
   // A card met by a passing failure within FINISH_RETRY_MS of the close: the label waits, the open PR is stopped now.
-  for (const card of [refused(502), refused(403, { rateLimited: true })]) assert.deepEqual(await tidy(actions, { card, "open-pr": pr80 }), { result: { done: false, finished: false }, steps: ["card", "open-pr", "stop-pr"] });
+  for (const card of [refused(502), refused(403, { rateLimited: true })]) assert.deepEqual(await tidy(actions, { card, "open-pr": pr80 }), { result: { done: false, finished: false }, steps: ["book", "card", "open-pr", "stop-pr"] });
+  // The closing merge's booking on the plan ledger comes first; one a passing failure meets, or records it could not
+  // read this tick (bookClosingMerge's `retry`), waits for a later tick too; any other failure goes on to the card.
+  for (const book of [refused(502), Object.assign(new Error("records unread"), { retry: true })]) assert.deepEqual(await tidy(actions, { book, "open-pr": pr80 }), { result: { done: false, finished: false }, steps: ["book", "open-pr", "stop-pr"] }, book.message);
+  assert.deepEqual((await tidy(actions, { book: new Error("no"), card: "posted" })).steps, ["book", "card", "label", "card-move", "stop"]);
   // Past the window, the tidy goes on without it.
-  assert.deepEqual((await tidy({ ...actions, now: new Date(Date.parse(real.issue.closed_at) + FINISH_RETRY_MS) }, { card: refused(502) })).steps, ["card", "label", "card-move", "stop"]);
+  assert.deepEqual((await tidy({ ...actions, now: new Date(Date.parse(real.issue.closed_at) + FINISH_RETRY_MS) }, { card: refused(502) })).steps, ["book", "card", "label", "card-move", "stop"]);
   // H4: the review stage's own merge left no state label, and its finish is not on record: the card is still written.
-  assert.deepEqual(await tidy({ ...actions, labels: [] }, { card: "posted" }), { result: { done: true, finished: true }, steps: ["card", "label", "card-move", "stop"] });
+  assert.deepEqual(await tidy({ ...actions, labels: [] }, { card: "posted" }), { result: { done: true, finished: true }, steps: ["book", "card", "label", "card-move", "stop"] });
   // Its finish on record (not due), a card left behind on the board: no card, nothing to record. A failed move stops nothing.
   assert.deepEqual(await tidy({ ...loop, labels: [], due: false }, { "card-move": refused(502) }), { result: { done: true, finished: false }, steps: ["label", "card-move", "stop"] });
   // Not listed as closed: tidied, no card.
@@ -612,12 +617,12 @@ test("finish card (#565 W3): the Action's tick on a pendulum:local Objective's c
   // A person closed it by hand with its PR still open: the Action leaves its label for the loop, but stops its PR at once.
   assert.deepEqual((await tidy(action, { "open-pr": pr80 })).steps, ["open-pr", "stop-pr"]);
   // The loop's later tick posts the card, then tidies.
-  assert.deepEqual(await tidy({ ...action, local: true, asPerson: true }, { card: "posted" }), { result: { done: true, finished: true }, steps: ["card", "done-record", "label", "card-move", "stop"] });
+  assert.deepEqual(await tidy({ ...action, local: true, asPerson: true }, { card: "posted" }), { result: { done: true, finished: true }, steps: ["book", "card", "done-record", "label", "card-move", "stop"] });
   // Past the window (its route not running), or with no card due (its finish on record), the Action tidies it as before.
-  assert.deepEqual((await tidy({ ...action, now: new Date(Date.parse(real.issue.closed_at) + FINISH_RETRY_MS) })).steps, ["label", "card-move", "stop"]);
+  assert.deepEqual((await tidy({ ...action, now: new Date(Date.parse(real.issue.closed_at) + FINISH_RETRY_MS) })).steps, ["book", "label", "card-move", "stop"]);
   assert.deepEqual((await tidy({ ...action, labels: [], due: false })).steps, ["label", "card-move", "stop"]);
   // An Objective of the Action's own on a local loop: the loop tidies it and posts no card.
-  assert.deepEqual((await tidy({ ...action, closed: closedIssue(3), local: true, asPerson: true, now: new Date(Date.parse(real.issue.closed_at) + FINISH_RETRY_MS) })).steps, ["done-record", "label", "card-move", "stop"]);
+  assert.deepEqual((await tidy({ ...action, closed: closedIssue(3), local: true, asPerson: true, now: new Date(Date.parse(real.issue.closed_at) + FINISH_RETRY_MS) })).steps, ["book", "done-record", "label", "card-move", "stop"]);
 });
 
 test("finish card (#589 S4): a closed Objective's open PR is stopped while its label waits for the card, on either route, and a stopped one is left alone", async () => {
@@ -630,7 +635,7 @@ test("finish card (#589 S4): a closed Objective's open PR is stopped while its l
   assert.deepEqual((await tidy(action, { "open-pr": { ...pr80, draft: true, labels: [] } })).steps, ["open-pr"], "no write");
   assert.deepEqual((await tidy(action, { "open-pr": refused(502) })).steps, ["open-pr"], "a failed read stops nothing this tick");
   // Its own route: the card meets a passing failure, the label waits for a later tick, and the open PR is stopped now.
-  assert.deepEqual((await tidy({ ...action, closed: closedIssue(8) }, { card: refused(502), "open-pr": pr80 })).steps, ["card", "open-pr", "stop-pr"]);
+  assert.deepEqual((await tidy({ ...action, closed: closedIssue(8) }, { card: refused(502), "open-pr": pr80 })).steps, ["book", "card", "open-pr", "stop-pr"]);
 });
 
 test("#617: a card whose rows' cents are shared out to the total says so once, in the money note; one whose rows are their own figures says nothing", async () => {

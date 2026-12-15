@@ -8,7 +8,7 @@ import { COMMENT_MAX, inFiles, planEdits, planOf, planWrite, withLedger } from "
 import { USAGE_LIMIT } from "../scripts/lib/harness.mjs";
 import { planCheckAtExit, planFixChanged } from "../scripts/lib/session.mjs";
 import { acceptanceEntries, entryKey, mergeChecked, setPendulumApp, setSelf, taskCardValues } from "../scripts/lib/logic.mjs";
-import { ledgerOf } from "../scripts/lib/reconcile.mjs";
+import { closingBook, ledgerOf } from "../scripts/lib/reconcile.mjs";
 import { mergeOf } from "./fixtures/merge-steps.mjs";
 import { splitPartBrief } from "../scripts/review.mjs";
 
@@ -101,6 +101,8 @@ test("the plan comment shows the ledger below the plan: its text stays the plan,
   assert.equal(posted.text, "## Plan\n- [x] i1");
   assert.deepEqual(posted.ledger, ledger);
   assert.match(body, /\n\| i1 \| do i1 \| 1 \| #40 \|\n\| i2 \| do i2 \| 2 \| open \|\n/);
+  // A revision names its PR last: GitHub shows a reference in a list with the PR's title, which would split the line.
+  assert.equal(body.split("\n").at(-1), "1. 2026-12-04: added i1, i2, i3 (PR #40)");
   // Part 2 claims i2: entry B, served only by i3, a later part's, is deferred; entry 1 was delivered by #40.
   const part = partBrief(ledger, ["i2"], { parts: 1 });
   assert.deepEqual([part.number, part.last, part.claimed.map((i) => i.id), part.deferred], [2, false, ["i2"], ["B"]]);
@@ -192,6 +194,17 @@ test("after a restart, an item marked done by a merged PR of this Objective is b
   assert.equal(restarted({ 40: { merged: true, head: "feature" } }, [40]).fault, "");
   assert.match(restarted({ 40: { merged: true, head: "feature" } }).fault, /PR #40, which is no PR of this Objective/);
   assert.match(restarted({ 40: { merged: false, head: "pendulum/7" } }).fault, /PR #40, which is not merged/);
+});
+
+test("the merge that closed the issue books its claim on the ledger, and only what is still open of it", () => {
+  // pendulum-bench-1215-0548-530-happy-path #1: PR #2's Closes #1 closed the issue through the merge queue; i1 stayed open.
+  const ledger = { items: [item("i1", ["1", "2"]), item("i2", ["3"])], revisions: [] };
+  const exits = [{ kind: "delivered", stage: "work", pr: 2, delivers: ["i1", "i2"] }, { kind: "delivered", stage: "review", pr: 2 }];
+  assert.deepEqual(closingBook(ledger, exits, 2), { pr: 2, claim: ["i1", "i2"] });
+  // Booked once (its earlier part's merge, or this one's before), it books nothing again; no ledger books nothing.
+  assert.equal(closingBook(book(ledger, 2, ["i1", "i2"]), exits, 2), null);
+  assert.deepEqual(closingBook(book(ledger, 1, ["i1"]), exits, 2), { pr: 2, claim: ["i2"] });
+  assert.equal(closingBook(null, exits, 2), null);
 });
 
 test("the merge's squash commit says Refs while the ledger leaves items after the PR's claim, Closes when it leaves none", async () => {

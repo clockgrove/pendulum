@@ -13,7 +13,8 @@
 import { CHECKS_APPEAR_MS, addLabels, findPr, findProject, getIssue, getPr, listTimeline, moveCard, removeLabel, rest, listComments, primeWriters, githubNow, verifyAuthors } from "./github.mjs";
 import { isSelf, knownWriter, marker, ownRecord, pinnedMaintainer, restartedAt, selfLogin, staleDecision } from "./logic.mjs";
 import { goTrust, labelTrust, reopenedIn, requeuedIn } from "./stop.mjs";
-import { NO_LEDGER, NO_LEDGER_FIX, claimOf, leftAfter, ledgerIn, planHomeIn } from "./ledger.mjs";
+import { objectiveZone, timeZone, whenText } from "./clock.mjs";
+import { NO_LEDGER, NO_LEDGER_FIX, claimOf, leftAfter, ledgerIn, openItems, planHomeIn } from "./ledger.mjs";
 
 // ------------------------------------------------------------------ states
 
@@ -475,9 +476,22 @@ export const exitRecordsIn = (body) => {
   return (Array.isArray(list) ? list : []).filter((r) => r && EXIT_KINDS.includes(r.kind));
 };
 
-export const exitsBody = (issue, records) => {
+/** One exit record as the record comment shows it: when, the stage, and how it ended (its kind, what it waits on, its PR). */
+const exitRow = (r, zone) => {
+  const cell = (t) => String(t ?? "").replace(/[\\|<>\r\n]/g, " ");
+  const stage = cell(r.stage);
+  return `| ${whenText(r.at, { zone })} | ${stage ? `${stage[0].toUpperCase()}${stage.slice(1)}` : "—"} | ${r.kind}${r.event ? ` (${cell(r.event)})` : ""}${Number.isInteger(r.pr) ? `, PR #${r.pr}` : ""} |`;
+};
+
+/**
+ * The record comment's body: its marker, the records' hidden line (the record every reader reads), then a table of
+ * them a person reads, in the Objective's zone: the one its issue's body (`body`) names, else the repository's setting
+ * (clock.mjs timeZone, from `env`), whichever process writes it. The oldest records go when it would pass GitHub's limit.
+ */
+export const exitsBody = (issue, records, { body = null, env = process.env } = {}) => {
+  const zone = timeZone(env, { objective: objectiveZone(body) }).zone;
   let kept = records;
-  const text = (list) => `${EXITS(issue)}\n<!-- pendulum:exits ${JSON.stringify(list)} -->\nPendulum's record of how each stage of this Objective ended, the newest last. What happens next is decided from it and from the PR, by one rule on every route.`;
+  const text = (list) => [`${EXITS(issue)}\n<!-- pendulum:exits ${JSON.stringify(list)} -->\nHow each stage of this Objective ended, the newest last. Pendulum decides what happens next from these records and the PR, by one rule on every route.`, "", "| When | Stage | Ended |", "| :-- | :-- | :-- |", ...list.map((r) => exitRow(r, zone))].join("\n");
   while (kept.length > 1 && text(kept).length > COMMENT_MAX) kept = kept.slice(1);
   return text(kept);
 };
@@ -490,7 +504,10 @@ export async function writeExit(repo, issue, fields, opts) {
   // The whole list is written back: read from GitHub, never a kept copy, so another process's record is never lost.
   const comments = await listComments(repo, issue, { ...opts, fresh: true });
   const { records = [], commentId = null } = exitsOf(comments, issue);
-  const body = exitsBody(issue, [...records, exitRecord(fields)]);
+  // Its table in the Objective's zone, read from its issue, never this process's own (the dispatcher takes none); a
+  // failed read writes the record all the same, its table in the repository's setting.
+  const objective = await getIssue(repo, issue, { ...opts }).catch(() => null);
+  const body = exitsBody(issue, [...records, exitRecord(fields)], { body: objective?.body });
   if (commentId) await rest(`repos/${repo.full}/issues/comments/${commentId}`, { ...opts, method: "PATCH", body: { body } });
   else await rest(`repos/${repo.full}/issues/${issue}/comments`, { ...opts, method: "POST", body: { body } });
 }
@@ -545,6 +562,20 @@ export function ledgerOf(comments, issue, { writersKnown = true } = {}) {
  * name). No ledger closes nothing.
  */
 export const closesWith = (ledger, exits, pr, claim = null) => !!ledger && !ledger.unread && leftAfter(ledger, claim ?? claimOf(exits, pr)).length === 0;
+
+/**
+ * What the merge that closed the issue books on the plan ledger: `{pr, claim}`, merged PR `pr`'s claim (claimOf) less
+ * the items already booked or dropped, when a ledger is there to book it on; null when nothing is left to book. A PR
+ * whose `Closes #N` closed the issue (the merge queue merged it, or a person did) has its merge followed by no
+ * reconcile pass, which reads open issues only: the Done pass books it with this (dispatch.mjs doneSteps), as
+ * reconcile books every other merge (decide's `books`).
+ */
+export function closingBook(ledger, exits, pr) {
+  if (!ledger || ledger.unread || !Number.isInteger(pr)) return null;
+  const open = openItems(ledger);
+  const claim = claimOf(exits, pr).filter((id) => open.includes(id));
+  return claim.length ? { pr, claim } : null;
+}
 
 // ------------------------------------------------------------------ the facts
 

@@ -117,10 +117,10 @@ Tag each Objective with its arm, such as `pendulum:experiment:sonnet` and `pendu
 
 While a stage runs, its progress comment is edited in place. [Issue #52](https://github.com/clockgrove/pendulum-scratch/issues/52) and [PR #53](https://github.com/clockgrove/pendulum-scratch/pull/53) show one full run.
 
-- **Headline:** the state (⏳ running, ✅ delivered, ⛔ Blocked, ❓ Question, ⏸️ paused or waiting, ⏹️ stopped), stage, PR, elapsed time and cost. The second line says what the dollars are (API-equivalent, not billed; billed to your API key; or Copilot AI credits, billed to your seat) and counts runs of unknown cost, never shown as $0. A finish card also names what the worker's Vercel AI Gateway calls spent on your worker key.
+- **Headline:** the state (⏳ running, ✅ delivered, ⛔ Blocked, ❓ Question, ⏸️ paused or waiting, ⏹️ stopped), stage, PR, elapsed time and cost. The second line says what the dollars are (your subscription, at API prices; billed to your API key; or Copilot AI credits, billed to your seat) and counts runs of unknown cost, never shown as $0. A finish card also names what the worker's Vercel AI Gateway calls spent on your worker key.
 - **What to do:** added for a Blocked, Question, paused or waiting stage.
-- **Step table:** each step (Built the change, Validated locally per command, Waited for CI, Fixed CI, Reviewed the change, and so on) with time and cost. Consecutive steps of one kind fold into one row (×N); `—` means no AI ran. The last row is the step in progress, live.
-- **At the end:** a Total row and a collapsed timeline chart.
+- **Step table:** each step (Built the change, Validated locally per command, Waited for CI, Fixed CI, Reviewed the change) with time and cost. Consecutive steps of one kind fold into one row (×N); `—` means no AI ran. The last row is the step in progress.
+- **At the end:** Other time and Total rows, and a collapsed timeline chart.
 - **Run details** (collapsed): each role's model and effort, session, the reviewer's re-check verdicts, the unknown-cost runs, and the **Full log**.
 - **Times** are in the Objective's zone ([INSTALL.md](INSTALL.md#time-zone)).
 

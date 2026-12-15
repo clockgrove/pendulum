@@ -258,7 +258,7 @@ test("finish card (#614): blocked by an issue, then paused on a usage limit (a r
   const [h, min, sec] = [3600_000, 60_000, 1000];
   assert.deepEqual([t.wall, t.waited, t.worked], [21 * h + 45 * min + 49 * sec, 12 * h + 36 * min + 17 * sec + 6 * h + 55 * min + 17 * sec, 2 * h + 14 * min + 15 * sec]);
   const md = card(F.blockedThenPaused);
-  assert.ok(md.startsWith("### ✅ Merged · 2 h 14 min working, 19 h 31 min waiting · $15.33\nIssue #421 → PR #443 · Nov 17, 12:34 PM – Nov 18, 10:20 AM PST · API-equivalent, not billed\nWaited 12 h 36 min blocked by #420 and 6 h 55 min on a usage limit; 21 h 45 min from the label to the merge.\n\n"), md.slice(0, 400));
+  assert.ok(md.startsWith("### ✅ Merged · 2 h 14 min working, 19 h 31 min waiting · $15.33\nIssue #421 → PR #443 · Nov 17, 12:34 PM – Nov 18, 10:20 AM PST · on your subscription; the dollars are what the API would charge\nWaited 12 h 36 min blocked by #420 and 6 h 55 min on a usage limit; 21 h 45 min from the label to the merge.\n\n"), md.slice(0, 400));
   assert.doesNotMatch(md, /Merged in /, "never the whole span as the time it took");
   // The timeline: each wait a grey bar; the paused review amber with its word.
   assert.match(md, /section On hold 1\n {4}12h 36m :done, 2026-11-17T12:34:26, 2026-11-18T01:10:43\n {4}section Build\n/);
@@ -438,4 +438,20 @@ test("finish card (#614): the blocker's read through the card's steps: another r
   assert.equal(blocked.result, "posted");
   assert.match(written(blocked.steps), /\n### ⛔ Blocked · 1 h 34 min working, 19 h 31 min waiting · /);
   assert.match(written(blocked.steps), /^Waited 12 h 36 min blocked by #420 and 6 h 55 min on a usage limit; 21 h 5 min from the label to the Block\.$/m);
+});
+
+test("finish card: with no merge queue, a review stage that writes its last line after its own merge has only its time to the merge, so the rows add up to the Total", () => {
+  // #1261 review: the review stage merges, then writes its last progress line 40 s later; its row once ran past the Total.
+  const o = F.mergedClean();
+  const [p] = o.pulls;
+  const md = withEnv(ZONE, () => renderFinishCard(finishData({ ...o, pulls: [{ ...p, pr: { ...p.pr, merged_at: "2026-11-17T18:20:02Z" }, timeline: [] }] })));
+  const table = md.split("\n").filter((l) => l.startsWith("| ")).slice(0, 6);
+  assert.deepEqual(table, [
+    "| Time | Stage | Took | Cost |",
+    "| :-- | :-- | --: | --: |",
+    "| 9:54 AM | Plan + build · Opus 5.5 | 11 min 1 s | $1.78 + unknown |",
+    "| 10:05 AM | Review · Fable 5.2 | 14 min 12 s | $1.89 + unknown |",
+    "| | No stage running, no wait recorded | 1 min 8 s | — |",
+    "| | **Total** | **26 min 21 s** | **$3.67 + unknown** |",
+  ]);
 });

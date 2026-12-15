@@ -31,10 +31,10 @@ import { goNoted } from "./stop.mjs";
 import { timeRead } from "./stage-time.mjs";
 import { TIME_PARTS, objectiveTime, stepsOf, timeRollupRead } from "./objective-time.mjs";
 import { exitRecordsIn } from "./reconcile.mjs";
-import { BASIS, BASIS_NOTE, COLORS, basisText, billingBasis, billingWords, causeSentences, cellCost, centsOf, costChart, costText, dollars, durationText, ganttChart, kindsOf, many, modelId, modelName, plainText, tableCell } from "./card-kit.mjs";
+import { BASIS, BASIS_NOTE, COLORS, unionMs, basisText, causeSentences, cellCost, centsOf, costChart, costText, dollars, durationText, ganttChart, kindsOf, many, modelId, modelName, plainText, tableCell } from "./card-kit.mjs";
 
 // The shared look's helpers this module has always exported (card-kit.mjs holds them now).
-export { COLORS, billingBasis, billingWords, centsOf, costText, durationText, modelName };
+export { COLORS, centsOf, costText, durationText, modelName };
 import { PREVIOUS_NAME } from "./local.mjs";
 import { BILLING, BILLING_WORDS, PASS_KEYS, UNKNOWN_WHY, addBilling, billingRead, modelName as reportName, passRead, rerunRead, unknownRuns } from "./usage.mjs";
 
@@ -976,10 +976,22 @@ function stageTable(d, t, rows, costs) {
   let lines = [];
   const stageRows = rows.filter((r) => r.kind === "stage");
   const fold = stageRows.length > TABLE_ROWS;
+  // Each moment of the clock in one row, so the rows add up to the Total: a stage or hold row's Took is its time inside
+  // the clock (a review stage that merges writes its last line after the merge; a Block's, after its notice) that no
+  // row before it took.
+  const from = ms(d.started);
+  const to = ms(d.ended ?? d.merged);
+  const clip = ([a, b]) => (Number.isFinite(from) && Number.isFinite(to) ? [Math.max(a, from), Math.min(b, to)] : [a, b]);
+  const taken = [];
+  const took = (start, end) => {
+    const before = unionMs(taken);
+    taken.push(clip([ms(start), ms(end)]));
+    return unionMs(taken) - before;
+  };
   for (const r of rows) {
     if (r.kind === "queue") continue;
     if (r.kind === "hold") {
-      lines.push({ at: r.start, name: waitWords(r.hold) ? `${r.name} · ${waitWords(r.hold)}` : r.name, took: ms(r.end) - ms(r.start), cost: "—" });
+      lines.push({ at: r.start, name: waitWords(r.hold) ? `${r.name} · ${waitWords(r.hold)}` : r.name, took: took(r.start, r.end), cost: "—" });
       continue;
     }
     const s = r.stage;
@@ -987,13 +999,13 @@ function stageTable(d, t, rows, costs) {
     const prev = lines.at(-1);
     if (fold && prev?.stage && prev.stage.kind === s.kind && prev.stage.model === s.model && prev.stage.outcome === s.outcome) {
       prev.n += 1;
-      prev.took += ms(s.end) - ms(s.start);
+      prev.took += took(s.start, s.end);
       prev.usd = prev.usd === null || c.usd === null ? (prev.usd ?? c.usd) : prev.usd + c.usd;
       prev.cents = (prev.cents ?? 0) + (c.cents ?? 0);
       prev.unknown += c.unknown;
       continue;
     }
-    lines.push({ at: r.start, base: fold ? stageName(s, d.planned) : r.name, stage: s, n: 1, took: ms(s.end) - ms(s.start), usd: c.usd, cents: c.cents, unknown: c.unknown });
+    lines.push({ at: r.start, base: fold ? stageName(s, d.planned) : r.name, stage: s, n: 1, took: took(s.start, s.end), usd: c.usd, cents: c.cents, unknown: c.unknown });
   }
   // Stages with no recorded time (a sandbox stage that left only its vendor comment): last, their time unknown.
   for (const s of d.stages.filter((x) => !x.start)) {
@@ -1007,10 +1019,13 @@ function stageTable(d, t, rows, costs) {
   });
   if (!d.stages.length) out.push(`| — | Pendulum's stages, no record found | — | unknown |`);
   if (d.sandbox) out.push(`| — | Cloud sandbox | — | ${stageCost(costs.at(-1))} |`);
-  if (d.queue.length) {
-    const queued = d.queue.reduce((n, q) => n + (ms(q.end) - ms(q.start)), 0);
-    out.push(`| ${atOf(d, d.queue[0].start)} | Merge queue${d.queue.length > 1 ? ` ×${d.queue.length}` : ""} · your CI | ${durationText(queued)} | — |`);
-  }
+  // The merge queue's time is what the stages and holds leave of it (as Where the time went counts it), and the time no
+  // row covers is a row of its own, named for what is known of it: no stage ran and no wait was recorded.
+  const spansOf = (kinds) => rows.filter((r) => kinds.includes(r.kind) && r.start && r.end).map((r) => [Math.max(ms(r.start), from), Math.min(ms(r.end), to)]);
+  const covered = unionMs(spansOf(["stage", "hold", "queue"]));
+  if (d.queue.length) out.push(`| ${atOf(d, d.queue[0].start)} | Merge queue${d.queue.length > 1 ? ` ×${d.queue.length}` : ""} · your CI | ${durationText(covered - unionMs(spansOf(["stage", "hold"])))} | — |`);
+  const between = t.wall === null || !d.stages.length || d.stages.some((s) => !s.start) ? 0 : t.wall - covered;
+  if (between >= 500) out.push(`| | No stage running, no wait recorded | ${durationText(between)} | — |`);
   // A run that waited (#614): the Total's two parts, each its own row above it.
   if (t.waited > 0 && t.wall !== null) out.push(`| | Working | ${durationText(t.worked)} | |`, `| | Waiting | ${durationText(t.waited)} | |`);
   const total = `| | **Total** | **${t.wall === null ? "not known" : durationText(t.wall)}** | **${cellCost(t.usd, t.unknown)}** |`;
@@ -1188,14 +1203,14 @@ function timeLines(rows) {
 
 /** Each part of the time roll-up as the card names it (objective-time.mjs TIME_PARTS). */
 export const TIME_PART_WORDS = Object.freeze({
-  build: "Building the change",
+  build: "The AI planning and building the change",
   conflict: "Resolving conflicts",
-  review: "Model review",
+  review: "The AI reviewing the change",
   answer: "Answering the review",
   fix: "Fixing CI",
   validation: "Running your checks on the machine",
   checks: "Waiting for CI",
-  stage: "Other stage steps (setup, AI judge calls, writing records)",
+  stage: "Each stage's other steps (setup, AI judge calls, writing records)",
   blocked: "Blocked",
   onHold: "On hold (paused, a Question, stopped)",
   blockedBy: "Blocked by other issues",
@@ -1204,7 +1219,8 @@ export const TIME_PART_WORDS = Object.freeze({
   outsideReview: "Waiting for an outside reviewer",
   ready: "Ready, waiting to merge (merge order, other PRs)",
   queued: "Waiting for its review to start",
-  between: "Between stages, no record says why",
+  starting: "Before its first stage started",
+  between: "No stage running, no wait recorded",
 });
 
 /**
@@ -1219,7 +1235,8 @@ function timeSection(time) {
   const lines = [];
   if (time.commands.length) lines.push(`- **Your checks, each command's own time** (side by side ones overlap): ${time.commands.map((c) => `${codeSpan(c.command)} ${durationText(c.ms)} over ${many(c.runs, "run")}${c.failed ? `, ${c.failed} failed` : ""}`).join("; ")}`);
   if (time.fixes.length) lines.push(`- **Fix passes:** ${time.fixes.map((f) => `${durationText(f.ms)} for ${f.check ? codeSpan(f.check) : "a check no step named"}`).join("; ")}`);
-  if (time.rounds.length) lines.push(`- **Review rounds:** ${time.rounds.map((r) => `PR #${r.pr} ${r.reviews}`).join(", ")}`);
+  // The count first and the PR last, in brackets: GitHub shows a reference in a list with its title.
+  if (time.rounds.length) lines.push(`- **Review rounds:** ${time.rounds.map((r) => `${r.reviews} (PR #${r.pr})`).join(", ")}`);
   if (time.unsplit) lines.push(`- ${many(time.unsplit, "stage")} recorded no steps, so ${time.unsplit === 1 ? "its" : "their"} checks and CI waits are in ${TIME_PART_WORDS.stage}.`);
   return ["**Where the time went** (each moment in one row; they add up to the wall clock)", "", "| Part | Took | Share |", "| :-- | --: | --: |", ...rows, ...(lines.length ? ["", ...lines] : [])].join("\n");
 }
@@ -1248,7 +1265,7 @@ function runLog(d) {
     if (h.kind === "blocked-by") out.push([h.start, `blocked by ${h.cause}: on hold`], [h.end, `no longer blocked by ${h.cause}`]);
     else out.push([h.start, `${{ blocked: "Blocked notice", question: "Question notice", paused: h.cause ? `paused for ${h.cause}` : "paused" }[h.kind]}: on hold until the next stage`]);
   }
-  for (const p of d.prs) out.push([p.opened, `PR #${p.number} opened`]);
+  for (const p of d.prs) out.push([p.opened, `opened PR #${p.number}`]);
   for (const q of d.queue) {
     out.push([q.start, "added to the merge queue"]);
     if (!q.merged) out.push([q.end, "removed from the merge queue"]);
@@ -1256,7 +1273,7 @@ function runLog(d) {
   if (d.reviews) out.push([d.reviews.last, `last review: ${many(d.reviews.count, "review")} in all, ${d.reviews.findings ? many(d.reviews.findings, "finding") : "no findings"}`]);
   if (d.end === "merged") {
     const last = d.prs.at(-1);
-    out.push([d.merged, `PR #${last.number} merged${d.checks ? `, ${many(d.checks.passed, CHECK(d.checks))} green` : ""}`]);
+    out.push([d.merged, `merged PR #${last.number}${d.checks ? ` with ${many(d.checks.passed, CHECK(d.checks))} green` : ""}`]);
   } else out.push([d.ended, { closed: "the issue closed", blocked: "Blocked", question: "Question asked" }[d.end]]);
   return out
     .map(([t, text], i) => [ms(t), i, `- ${at(t)} ${text}`])

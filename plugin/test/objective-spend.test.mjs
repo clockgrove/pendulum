@@ -106,7 +106,7 @@ test("finish card: a split Objective's spend per part and per kind, and the chur
     return finishCardBody(finishData({ repo: "acme/app", issue: o.issue, timeline: o.timeline, comments: o.comments, pulls: o.prs.map(pull), checks: o.checks }));
   });
   // The total is every stage's: $9.45 known, the re-run's pass of unknown cost beside it; what the dollars are, once.
-  assert.match(card, /^### ✅ Merged · 2 h 50 min working, 10 min waiting · \$9\.45 \+ unknown\nIssue #5 → PRs #11, #12 · merged at 1:00 PM UTC · \$9\.45: \$7\.45 billed to your API key, \$2\.00 API-equivalent · plus 1 AI run of unknown cost\n/m);
+  assert.match(card, /^### ✅ Merged · 2 h 50 min working, 10 min waiting · \$9\.45 \+ unknown\nIssue #5 → PRs #11, #12 · merged at 1:00 PM UTC · \$9\.45: \$7\.45 billed to your API key, \$2\.00 on your subscription \(what the API would charge\) · plus 1 AI run of unknown cost\n/m);
   // The work the issue asked for, per part and per kind: each stage's dollars by pass kind, the rest (here the part 1
   // review's $0.10 of decision calls) under its stage's own kind; the judge-only review's fix pass is work.
   assert.match(card, /\| What the issue asked for \| Cost \|\n\| :-- \| --: \|\n\| Part 1: work \| \$2\.50 \|\n\| Part 1: review \| \$0\.70 \|\n\| Part 1: answering the review \| \$0\.30 \|\n\| Part 1: fixing CI \| \$0\.50 \|\n\| Part 2: work \| \$2\.00 \|\n\| Part 2: review \| \$0\.80 \|\n\| Part 2: answering the review \| \$0\.40 \|\n\| Part 2: fixing CI \| \$0\.10 \|\n\n/);

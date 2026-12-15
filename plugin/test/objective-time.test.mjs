@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { ledgerMarker, setSelf, spendMarker } from "../scripts/lib/logic.mjs";
 import { exitsBody } from "../scripts/lib/reconcile.mjs";
 import { finishCardBody, finishData, readSummary } from "../scripts/lib/finish-card.mjs";
-import { stepsMarker, stepsRecord } from "../scripts/lib/objective-time.mjs";
+import { TIME_PARTS, stepsMarker, stepsRecord, timeRollupRead } from "../scripts/lib/objective-time.mjs";
 
 const SELF = "clockgrove-pendulum[bot]";
 const bot = { login: SELF, type: "Bot" };
@@ -58,17 +58,28 @@ test("time roll-up: an Objective's stages, exits and merge queue split its wall 
       // Each stage's own time no pass, command or wait covers.
       stage: m(3.5 + 11 + 6),
       blocked: 0, onHold: 0, blockedBy: 0, mergeQueue: m(5), defaultBranch: 0, outsideReview: 0,
-      ready: m(5), queued: m(5), between: m(1),
+      // The minute from the label to the first stage: its own part, before any stage, not time between stages.
+      ready: m(5), queued: m(5), starting: m(1), between: 0,
     });
     assert.equal(Object.values(d.time.parts).reduce((s, x) => s + x, 0), d.time.wallMs);
     assert.equal(d.time.wallMs, m(100));
     assert.deepEqual(d.time.commands, [{ command: "npm test", runs: 1, failed: 1, ms: m(9) }, { command: "npm run lint", runs: 1, failed: 0, ms: m(4) }]);
     assert.deepEqual(d.time.fixes, [{ stage: "1", check: "npm test", ms: m(7) }]);
     assert.deepEqual(d.time.rounds, [{ pr: 12, reviews: 2 }]);
+    // The count first and the PR last: GitHub shows a reference in a list with the PR's title.
+    assert.equal(finishCardBody(d).split("\n").find((l) => l.startsWith("- **Review rounds:**")), "- **Review rounds:** 2 (PR #12)");
     assert.equal(d.time.unsplit, 0);
     // The finish card's summary carries it, and reads it back for the report.
     assert.deepEqual(readSummary(finishCardBody(d), N).time, d.time);
   } finally {
     setSelf(null);
   }
+});
+
+test("a roll-up written before a part was added still reads: that part took none of its clock", () => {
+  // A finish card from before `starting` counted that time in `between`, so its parts still add up to its clock, and
+  // `pendulum report` and the scorecard keep reading it (#1261 review).
+  const old = Object.fromEntries(TIME_PARTS.filter((p) => p !== "starting").map((p) => [p, 0]));
+  const card = { started: iso(0), ended: iso(10), wallMs: 600_000, parts: { ...old, build: 540_000, between: 60_000 }, commands: [], fixes: [], rounds: [], unsplit: 0 };
+  assert.deepEqual(timeRollupRead(card)?.parts, { ...old, build: 540_000, starting: 0, between: 60_000 });
 });
