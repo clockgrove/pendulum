@@ -187,14 +187,16 @@ test("file-plan: a plan marker quoted in a body never ties an issue to another e
   // Refused in a body file, a code fence included.
   const { problems } = planBodyFiles(plan, join(dir, "plan.json"));
   assert.deepEqual(problems.map((p) => [p.key, p.kind, p.line]), [["a", "plan-marker", 10]]);
-  // Only the marker planBody appends, the body's last line, keys an issue: inline text quoting one names nothing.
+  // An issue's last marker keys it, the one planBody appends below everything it quotes: inline text quoting one names
+  // nothing, and notes a person adds below the marker keep it.
   const issues = [
     { number: 1, id: 11, body: planBody("beach", plan.objectives[0], "", fenced), labels: [] },
     { number: 2, id: 12, body: planBody("beach", plan.objectives[1]), labels: [] },
-    { number: 3, id: 13, body: `A note.\n\n<!-- pendulum-plan:beach:a -->\n\nMore after it.`, labels: [] },
+    { number: 3, id: 13, body: `${planBody("beach", plan.objectives[1])}\nA note a person added.\n`, labels: [] },
     { number: 4, id: 14, body: "<!-- pendulum-plan:beach:other -->\r\n", labels: [] },
   ];
-  assert.deepEqual([...filedOf("beach", issues.slice(0, 3))].map(([k, f]) => [k, f.number]), [["a", 1], ["other", 2]]);
+  assert.deepEqual([...filedOf("beach", issues.slice(0, 2))].map(([k, f]) => [k, f.number]), [["a", 1], ["other", 2]]);
+  assert.deepEqual([...filedOf("beach", issues.slice(2, 3))].map(([k, f]) => [k, f.number]), [["other", 3]]);
   assert.deepEqual([...filedOf("beach", issues.slice(3))].map(([k, f]) => [k, f.number]), [["other", 4]]);
 });
 

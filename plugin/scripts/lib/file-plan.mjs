@@ -15,8 +15,8 @@ import { acceptanceEntries } from "./logic.mjs";
 /** The marker that ties an issue to its plan entry: `<!-- pendulum-plan:<plan>:<key> -->`. */
 export const planMarker = (plan, key) => `<!-- pendulum-plan:${plan}:${key} -->`;
 const MARKER = /<!-- pendulum-plan:([a-z0-9][a-z0-9-]{0,63}):([a-z0-9][a-z0-9-]{0,63}) -->/;
-/** The marker as planBody writes it: the body's last line, so a marker quoted anywhere above it names nothing. */
-const TRAILING_MARKER = /(?:^|\n)<!-- pendulum-plan:([a-z0-9][a-z0-9-]{0,63}):([a-z0-9][a-z0-9-]{0,63}) -->\s*$/;
+/** An issue's own marker: the last one in its body, which planBody writes below everything it quotes (text a person adds after it keeps it). */
+const lastMarker = (body) => [...String(body ?? "").matchAll(new RegExp(MARKER.source, "g"))].at(-1) ?? null;
 const KEY = /^[a-z0-9][a-z0-9-]{0,63}$/;
 /** GitHub's own limits on sub-issues: 100 per parent and 8 levels of nesting (GitHub Docs, Adding sub-issues). */
 export const SUB_ISSUES_MAX = 100;
@@ -290,14 +290,14 @@ export const planLabels = (o) => [...(o.objective === false ? [] : ["pendulum:ob
 
 /**
  * The plan's issues already on GitHub, by key, from the repository's issues (every state): `{number, id, url, labels,
- * blockedBy (GitHub's total), subIssues (GitHub's total)}`. Only an issue whose body ends with this plan's marker, as
- * planBody writes it, counts: a marker quoted anywhere above names nothing.
+ * blockedBy (GitHub's total), subIssues (GitHub's total)}`. Only an issue whose last marker is this plan's counts: planBody
+ * writes it below the body, so a marker quoted above it names nothing, and notes a person adds below it keep it.
  */
 export function filedOf(plan, issues) {
   const out = new Map();
   for (const i of issues || []) {
     if (i.pull_request) continue;
-    const m = TRAILING_MARKER.exec(String(i.body ?? ""));
+    const m = lastMarker(i.body);
     if (!m || m[1] !== plan || out.has(m[2])) continue;
     out.set(m[2], { number: i.number, id: i.id, url: i.html_url ?? null, labels: (i.labels || []).map((l) => (typeof l === "string" ? l : l.name)), blockedBy: i.issue_dependencies_summary?.total_blocked_by ?? 0, subIssues: i.sub_issues_summary?.total ?? 0 });
   }
