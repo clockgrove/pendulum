@@ -88,7 +88,7 @@ import { closesWith, exitsOf, ledgerOf, partCap, settle as settleState, writeExi
 import { CODE_SCANNING, answeredReviewers, namedReviewer, thirdPartyComment, waitOf, writerComment } from "./third-party-review.mjs";
 import { accountWaitOf } from "./account-wait.mjs";
 import { redCloses, redHolds, redIssuesCited, redWaitReason } from "./red-hold.mjs";
-import { MERGING_ANSWERS, TrialCap, gateSteps, orderIO, orderWaitReason, plannedFiles, readyAt, orderSettleSteps, siblingTrials } from "./overlap.mjs";
+import { MERGING_ANSWERS, TrialCap, gateSteps, orderIO, orderWaitReason, readyAt, orderSettleSteps, siblingTrials } from "./overlap.mjs";
 import { EDITED_REASON, editedSincePlan } from "./objective-trust.mjs";
 import { versionKey } from "./answer-check.mjs";
 import { judgeUnread } from "./comment-check.mjs";
@@ -1030,8 +1030,8 @@ export async function holdScope({ outbox, session, harness, model, effort = null
     const told = verdict?.told ?? [];
     const ask = [
       notOwn.length
-        ? `Pendulum will not push this: for a red in files your change does not touch, it changes ${notOwn.join(", ")}, which neither your branch's change nor the plan's \`Files:\` lines include.${out.length > notOwn.length ? ` It also changes ${out.filter((f) => !notOwn.includes(f)).join(", ")}, toolchain, lockfile or CI configuration outside the plan's files.` : ""}`
-        : `Pendulum will not push this: it changes ${out.join(", ")}, toolchain, lockfile or CI configuration that neither the plan's \`Files:\` lines nor the review comments you answer list.${told.length ? ` Pendulum's fence check: ${told.join("; ")}.` : ""}`,
+        ? `Pendulum will not push this: for a red in files your change does not touch, it changes ${notOwn.join(", ")}, which neither your branch's change nor the plan's files (plan.json) include.${out.length > notOwn.length ? ` It also changes ${out.filter((f) => !notOwn.includes(f)).join(", ")}, toolchain, lockfile or CI configuration outside the plan's files.` : ""}`
+        : `Pendulum will not push this: it changes ${out.join(", ")}, toolchain, lockfile or CI configuration that neither the plan's files (plan.json) nor the review comments you answer list.${told.length ? ` Pendulum's fence check: ${told.join("; ")}.` : ""}`,
       `Put each of those files back as it was at ${since} (\`git checkout ${since} -- <file>\`, or \`git rm\` a file that commit lacks) and commit; keep the rest of the fix. If the fix cannot work without that change, put the files back anyway, say so in \`$PENDULUM_OUT/pr.md\`, and your exit record asks that Question, naming each file and why. Change nothing else.`,
     ].join("\n\n");
     const resume = session?.canResume ? session.id : null;
@@ -2259,7 +2259,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
         }
       }
       // Red again the same way, GitHub's side both times: every failed job, before the rerun and after, failed in its
-      // set-up or checkout on a server or network failure (triage.mjs infra). A head rerun once already shows its red
+      // set-up or checkout, annotated on no file (triage.mjs infra). A head rerun once already shows its red
       // after that rerun.
       const isInfra = async (runs) => !!runs?.length && !!(await triage?.infra?.({ sha, failedRuns: runs, required: checks.names }).catch(() => false));
       const unchanged = await drive(unchangedSteps(a, { sha, before, after: r.failedRuns }), (s) => isInfra(s.runs));
@@ -2438,8 +2438,8 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   const failureText = (red) => redLines(red, { files: !!io });
   /**
    * A red as the progress check reads it (fix-progress.mjs): the head validated; its failing jobs (every failed check
-   * run, each with its signature when reds.mjs read its log, a roll-up with no failure line of its own left out: it only
-   * repeats the jobs it gathers) or failing commands (each signed from its output); what passed on it (the check runs
+   * run, each with its signature when reds.mjs read its log, a roll-up of other failing jobs (reds.mjs rollUp) left out:
+   * it only repeats the jobs it gathers) or failing commands (each signed from its output); what passed on it (the check runs
    * that concluded success, or the commands that ran and passed: one in a later group that never ran is no pass); and
    * the failure lines a decision call shows (`lead`, else each one's own line).
    */
@@ -2729,7 +2729,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     }
     if (judged && !judged.progress) {
       const first = String(shape.lead).split("\n")[0].replace(/^--- /, "");
-      stalled = `the fix pass before it ${judged.undecided ? "could not be judged for progress" : "made no progress"}: ${judged.why}; failing: ${redNames(shape).join(", ") || failed.command}${first ? ` (${first})` : ""}${handed?.outside?.length ? `; triage read ${handed.outside.join(", ")} as failing in files this change does not touch, which its fix passes may not change: fix it on the default branch, or list the files on the plan's \`Files:\` lines, and resume` : ""}`;
+      stalled = `the fix pass before it ${judged.undecided ? "could not be judged for progress" : "made no progress"}: ${judged.why}; failing: ${redNames(shape).join(", ") || failed.command}${first ? ` (${first})` : ""}${handed?.outside?.length ? `; triage read ${handed.outside.join(", ")} as failing in files this change does not touch, which its fix passes may not change: fix it on the default branch, or list the files in the plan's files (plan.json), and resume` : ""}`;
       // An unmade judgement (the decider gave no answer) is Pendulum's, or its vendor's outage, never the work's.
       if (judged.undecided) stalledCause = judged.cause || "pendulum";
       if (onPhase) await onPhase(`${label} pass ${passes} red: ${stalled}`, { step: "fix", why: "no-progress", pass: false });
@@ -2747,13 +2747,13 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     if (maxUsd > 0 && left <= 0) return { green: false, passes, lastOutput: tail, command: failed.command, usage, harness: { budgetExceeded: true, ...unknownNote } };
     // Each failure's whole output goes to $PENDULUM_IN/checks/ with the rest of what the fix run reads.
     if (io) await io.beforeFix(failures, { diff: detail?.diff ?? null });
-    // The fix pass's scope (outbox.mjs fence): what the branch changed so far and the files the plan's `Files:` lines list.
-    const scope = io?.scope?.() ?? { plan: "", decisions: [] };
+    // The fix pass's scope (outbox.mjs fence): what the branch changed so far and the files the plan's items list in plan.json (handoff.mjs scope `planFiles`).
+    const scope = io?.scope?.() ?? { plan: "", planFiles: [], decisions: [] };
     // The failing checks' lead lines and the maintainers' decisions go to the fence check's question (fence-check.mjs); a
     // command's red with no job lines, its output's end.
     // A red outside the change (#1223) fences the pass to the Objective's own files: its diff and the plan's.
     const outside = allOutside(v);
-    const fenced = { plan: scope.plan, planFiles: plannedFiles(scope.plan), decisions: scope.decisions ?? [], lead: lead || failures.map((f) => `--- ${f.command}\n${withFailureLines(f.lines, f.output, 2000)}`).join("\n"), ownOnly: outside };
+    const fenced = { plan: scope.plan, planFiles: scope.planFiles ?? [], decisions: scope.decisions ?? [], lead: lead || failures.map((f) => `--- ${f.command}\n${withFailureLines(f.lines, f.output, 2000)}`).join("\n"), ownOnly: outside };
     if (outbox?.fence) await outbox.fence(fenced).catch((e) => log(`fix-pass scope not set: ${String(e?.message || e).slice(0, 160)}`));
     lastFix = { passes, sha: v.sha, failures, detail, tail, command: failed.command, checksMs: v.waitedMs ?? 0, rec: null, handover: !!v.handover, outside };
     given.push(tail);
@@ -2816,7 +2816,7 @@ function handoverMediaRed(paths, head) {
 }
 
 /** A fix pass's word on a red triage read as outside the change (#1223): what it may change, and what Pendulum refuses. */
-export const OUTSIDE_RED = "Pendulum's triage read this failure as in files your change does not touch, and as no part of your Objective. Fix it only through the files your branch already changes or your plan's `Files:` lines list: Pendulum refuses to push a change to any other file for it. If your change did not cause it, commit nothing and say so.";
+export const OUTSIDE_RED = "Pendulum's triage read this failure as in files your change does not touch, and as no part of your Objective. Fix it only through the files your branch already changes or your plan's items list in plan.json's `files`: Pendulum refuses to push a change to any other file for it. If your change did not cause it, commit nothing and say so.";
 
 /** HANDOVER_RED when the whole change is the hand-over (no commit, no PR): it is fixed there alone. */
 export const HANDOVER_ONLY_RED = "These commands failed with your hand-over applied (the files under `$PENDULUM_HANDOVER`, laid onto the branch in a scratch clone), and the whole change is that hand-over: fix it there alone, and change no file in the checkout (nothing else goes out, so such a change Blocks the stage). Pendulum posts the hand-over only once the repository's validation passes with it applied.";
@@ -3507,7 +3507,8 @@ export function writeUsage(usageDir, { harness, model, records, passes, exit, re
     // The runs whose cost was not reported, and why (usage.mjs UNKNOWN_WHY): `usd` is the known dollars only, and the
     // daily sum and the scorecard say "plus N runs of unknown cost".
     ...unknown,
-    priceTableDate: merged.basis?.includes("table") ? merged.basis.replace(/.*dated\s+/, "") : null,
+    // The Codex price table's date (usage.mjs parseCodex `priceTableDate`) when it priced any of the stage's runs.
+    priceTableDate: (records || []).find((r) => r?.priceTableDate)?.priceTableDate ?? null,
     // Each pass's own figures (usage.mjs passLedger), which the merged ones above are summed from: `pendulum report` breaks
     // a stage's cost down by pass from it. Stored with the artifact (and in a local stage's usage folder); the progress comment carries it too, as numbers and labels beside the spend line (logic.mjs ledgerMarker).
     ledger: passLedger(records || [], billing),
@@ -5033,8 +5034,8 @@ export const writeQueueRed = (repo, issue, prNumber, rec, opts) => upsertComment
 
 /**
  * A queue red's failing jobs as its record keeps them for the progress check: [name, signature id, digest of its folded
- * failure lines with their counts] (fix-progress.mjs signed; null for a job with no failure line), a roll-up with none of its own left
- * out (reds.mjs `aggregate`: it only repeats the jobs it gathers).
+ * failure lines with their counts] (fix-progress.mjs signed; null for a job with no failure line), a roll-up of other
+ * failing jobs left out (reds.mjs `aggregate`, rollUp: it only repeats the jobs it gathers).
  */
 export const queueJobs = (jobs) =>
   (jobs || [])
@@ -5097,9 +5098,9 @@ export async function probeDeferral({ run, seen = [], ask = null }) {
  * created after `after` (the removal before the drop; at most QUEUE_RED_LOOKBACK_MS back) and by the drop. None listed yet
  * (or no failed check on it while it still runs) is `unread`: nothing decided, the caller reads it again. Then its
  * commit's failed check runs, in order: a required job GitHub never started
- * (`not-started`), every failed job on GitHub's side (`infra`, triage.mjs infra), a job cancelled neither at its time
- * limit nor by fail-fast (`cancelled`: no flake and not known to be the PR's change, triage.mjs redCancels), triage's
- * flaky verdict (`flaky`, triage.mjs classify), every failing job failing the same way on the default branch (`base`,
+ * (`not-started`), a job cancelled neither at its time limit nor by fail-fast (`cancelled`: no flake and not known to be
+ * the PR's change, triage.mjs redCancels), every failed job on GitHub's side once triage asked (`infra`, triage.mjs
+ * infra: never one triage read as the change's), triage's flaky verdict (`flaky`, triage.mjs classify), every failing job failing the same way on the default branch (`base`,
  * reds.mjs allOnBase), else the PR's own change (`own`, with or without triage; `limit` when a job ran past its time
  * limit, its `reason` that). Not known, so enqueued again as any drop: no failed run or no failed job's log could be read
  * (`none`), or every failing job fails the same way on the default branch or got no answer on whether it does
@@ -5134,7 +5135,6 @@ export async function queueRedOf({ repo, issue, prNumber, base, at, after = null
   if (!failedRuns.length) return run.status && run.status !== "completed" ? { kind: "unread", sha, reason: `no failed check run on the queue's commit ${sha.slice(0, 7)} yet` } : { kind: "none", sha, reason: `no failed check run on the queue's commit ${sha.slice(0, 7)}` };
   const stuck = await notStartedJobs({ repo, failedRuns, required: names, token, actionsToken, cache: triage?.cache ?? new Map() }).catch(() => []);
   if (stuck.length) return { kind: "not-started", sha, reason: notStartedReason(stuck) };
-  if (await triage?.infra?.({ sha, failedRuns, required: names }).catch(() => false)) return { kind: "infra", sha, reason: "every failed job failed in its set-up or checkout on GitHub's side" };
   // Cancelled jobs (triage.mjs redCancels), read through triage's own reads: a red that is only cancels, one of them one
   // Pendulum cannot place (`unplaced`: a person's or the API's cancel), is no flake and not known to be the PR's change,
   // so the stage Blocks (`cancelled`); one stopped at its limit gets the queue's fix pass, worded as that, never as the
@@ -5148,6 +5148,9 @@ export async function queueRedOf({ repo, issue, prNumber, base, at, after = null
     log(`triage failed: ${String(e?.message || e).slice(0, 160)}`);
     return { flaky: false, off: true };
   });
+  // GitHub's side on structure alone (triage.mjs infra), read after the model's answers on this commit, so a set-up or
+  // checkout failure the model read as the change's is no outage.
+  if (await triage?.infra?.({ sha, failedRuns, required: names }).catch(() => false)) return { kind: "infra", sha, reason: "every failed job failed in its set-up or checkout on GitHub's side" };
   const detail = await redDetail({ repo, issue, prNumber, sha, failedRuns, required: names, token, actionsToken, sinceGreen: false, same: await baseJudge(triage, { sha, failedRuns, handed }), cache: cancelReads }).catch((e) => {
     log(`red detail unavailable: ${String(e?.message || e).slice(0, 160)}`);
     return null;

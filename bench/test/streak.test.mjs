@@ -122,11 +122,14 @@ test("P1 escapes: an issue labelled P1, opened after the merge, that references 
   const row = score(c);
   assert.equal(row.quality.escapes[0].priority, "P1");
   assert.match(verdict({ ...row, walkAway: { ...row.walkAway, value: true } }).why, /P1 escape: acme\/widgets#70, acme\/widgets#72/);
-  // The standing scorecard keeps hand-filled escapes beside the found ones, once per issue: a hand-filled string naming
-  // a found issue is that issue. A found one no longer found (its P1 label removed) is dropped; a hand-filled one stays.
-  const standing = ["acme/widgets#80 (P1, by hand)", "acme/widgets#70 P1", { issue: `${REPO}#81`, priority: "P1" }, { issue: `${REPO}#85`, priority: "P1", source: "references PR #100" }];
+  // The standing scorecard keeps hand-filled escapes beside the found ones, once per issue: a hand-filled one naming a
+  // found issue is that issue. A found one no longer found (its P1 label removed) is dropped; a hand-filled one stays.
+  const standing = [{ issue: `${REPO}#80`, priority: "P1" }, { issue: `${REPO}#70`, priority: "P1" }, { issue: `${REPO}#81`, priority: "P1" }, { issue: `${REPO}#85`, priority: "P1", source: "references PR #100" }];
   const card = appendScorecard({ rows: [{ repository: REPO, issue: 42, quality: { escapes: standing } }] }, [row]);
-  assert.deepEqual(card.rows[0].quality.escapes.map((e) => (typeof e === "string" ? e : e.issue)), [`${REPO}#70`, `${REPO}#72`, "acme/widgets#80 (P1, by hand)", `${REPO}#81`]);
+  assert.deepEqual(card.rows[0].quality.escapes.map((e) => e.issue), [`${REPO}#70`, `${REPO}#72`, `${REPO}#80`, `${REPO}#81`]);
+  // Only an escape's priority field makes it P1: a hand-filled note that names P1 in its words breaks nothing.
+  const noted = { ...row, walkAway: { ...row.walkAway, value: true }, quality: { escapes: ["acme/widgets#90 is not a P1"] } };
+  assert.equal(verdict(noted).ok, true);
 });
 
 const row = (issue, over = {}) => ({ issue, harness: "claude", exit: "merged", mergedAt: `2031-03-0${issue % 9 + 1}T00:00:00Z`, closedAt: null, walkAway: { value: true, since: "2031-03-01T00:00:00Z", reason: "merged with no human action after the label", blocked: null, unseen: [] }, quality: { escapes: [] }, ...over });

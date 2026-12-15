@@ -2077,8 +2077,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
 
   /**
    * Fence what fix passes change from here on: the agent's head now is where the fence starts, and what the branch had
-   * changed by then is in scope. `plan` (the plan as it stands) and `planFiles` (the files its `Files:` lines list,
-   * overlap.mjs plannedFiles) count from the first call only, so a fix pass cannot widen a later one's scope by editing
+   * changed by then is in scope. `plan` (the plan as it stands) and `planFiles` (the files its items list in plan.json,
+   * as the plan comment records them: ledger.mjs planFilesOf) count from the first call only, so a fix pass cannot widen a later one's scope by editing
    * the plan; `files` (the files of the review comments the pass answers, GitHub's `path`) widen it at each call. No
    * prose widens it: not the issue's, a decision's, the red's output or a comment's body. `toolchain` (what the `setup` and `install` commands refer to, logic.mjs
    * setupPaths) counts as toolchain: the files they name, the package.json scripts they run, and, when they may run a

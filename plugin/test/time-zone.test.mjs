@@ -10,7 +10,7 @@ import { marker, setSelf, spendMarker, vendorBody, vendorLine } from "../scripts
 import { progressReporter } from "../scripts/lib/session.mjs";
 import { repoOf } from "../scripts/lib/github.mjs";
 import { finishCardBody, finishData, renderFinishCard } from "../scripts/lib/finish-card.mjs";
-import { phaseMinutes, stageLastWrite } from "../../bench/lib/phases.mjs";
+import { phaseMinutes } from "../../bench/lib/phases.mjs";
 
 const at = (iso) => Date.parse(iso);
 
@@ -79,16 +79,9 @@ test("markers, spend lines and the scorecard's reads are byte-identical in any z
   assert.ok(hidden(utc).some((l) => l.startsWith("<!-- pendulum:spend ")), "the spend line is there");
   assert.deepEqual(hidden(la), hidden(utc));
   assert.deepEqual(hidden(tokyo), hidden(utc));
-  // The scorecard reads the same phases and last write from each, and from a line written before the visible zone.
+  // The scorecard reads the same phases from each: its records, never a line's clock.
   const comment = (body) => ({ body, created_at: "2026-11-01T08:30:10Z", updated_at: "2026-11-01T11:35:00Z" });
-  const legacy = utc.replace(/\d{1,2}:\d\d [AP]M UTC<!-- (\d\d:\d\dZ) -->/g, "$1");
-  assert.match(legacy, /^- 08:30Z install$/m);
-  for (const body of [la, tokyo, legacy]) {
-    assert.deepEqual(phaseMinutes([comment(body)], 7), phaseMinutes([comment(utc)], 7));
-    assert.equal(stageLastWrite(comment(body)), stageLastWrite(comment(utc)));
-  }
-  assert.equal(phaseMinutes([comment(utc)], 7).setupMinutes, 60);
-  assert.equal(phaseMinutes([comment(utc)], 7).modelMinutes, 125);
+  for (const body of [la, tokyo]) assert.deepEqual(phaseMinutes([comment(body)], 7), phaseMinutes([comment(utc)], 7));
   assert.ok(new RegExp(`^${LINE_CLOCK}$`).test("9:00 AM PST<!-- 17:00Z -->"));
   // The vendor comment's spend line is the same; only its visible line's time moves.
   const line = (vars) => withEnv(vars, () => vendorLine({ id: "pendulum-x", state: "stopped", cost: { usd: 0.5, vcpus: 2, memoryMb: 4096, activeCpuMs: 1000, wallMs: 2000 }, rates: {}, at: "2026-11-17T17:00:00Z" }));

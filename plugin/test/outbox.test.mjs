@@ -97,7 +97,7 @@ test("outbox: a fix pass's toolchain change outside its fence is refused; put ba
   r.run(r.work, "commit", "-q", "-m", "work");
   assert.equal(await box.push(), true, box.error);
   assert.deepEqual(await box.outside(), [], "no fence before a fix pass");
-  // The first fix pass: the plan's Files: line lists app.txt only.
+  // The first fix pass: the plan's files (plan.json) list app.txt only.
   await box.fence({ plan: "1. Files: app.txt", planFiles: ["app.txt"] });
   const since = box.fenceStart();
   r.put(r.work, "app.txt", "v3\n");
@@ -118,7 +118,7 @@ test("outbox: a fix pass's toolchain change outside its fence is refused; put ba
   r.run(r.work, "commit", "-q", "-m", "second fix");
   const before = r.run(r.origin, "rev-parse", "pendulum/1");
   assert.equal(await box.push(), false);
-  assert.match(box.error, /^a fix pass changed \.nvmrc \(toolchain, lockfile or CI configuration\), which neither the plan's `Files:` lines nor the review comments it answers list/);
+  assert.match(box.error, /^a fix pass changed \.nvmrc \(toolchain, lockfile or CI configuration\), which neither the plan's files nor the review comments it answers list/);
   assert.equal(r.run(r.origin, "rev-parse", "pendulum/1"), before, "nothing of the refused pass reaches GitHub");
   assert.equal(await box.push(), false, "refused for good: the stage Blocks");
 

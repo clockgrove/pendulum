@@ -22,9 +22,9 @@
  * A record is one Work Item's candidate (base..commit) with its acceptance criteria. The
  * reviewer gets the Objective's goal, the criteria as numbered acceptance entries, a minimal
  * PR body (validation results from the record) and the diff; it reads the candidate tree.
- * Scoring per record: a labelled defect is HIT when a comment names one of its criteria
- * ("acceptance N", 1-based) or sits on a file its evidence names; every other comment is
- * NOISE. The scorecard reports recall over defects, noise per record, cost and time.
+ * Scoring per record (lib/replay-issue.mjs replayScore): a labelled defect is HIT when a
+ * comment's record names one of its criteria as its entry (1-based) or the comment sits on a
+ * file its evidence names; every other comment is NOISE. The scorecard reports recall over defects, noise per record, cost and time.
  * Results: <set>/results/<label>/<id>.json and scorecard.json. Exit 0 scored; 64 usage, or a --plugin from before
  * the answer schema (its runs carry no answer, so every record would score as no review).
  */
@@ -34,7 +34,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { replayIssueBody } from "./lib/replay-issue.mjs";
+import { replayIssueBody, replayScore } from "./lib/replay-issue.mjs";
 
 const run = promisify(execFile);
 const here = resolve(new URL(".", import.meta.url).pathname);
@@ -145,28 +145,6 @@ async function reviewOne(r) {
   return result;
 }
 
-/** HIT/NOISE per record. A comment names "acceptance N" (or "criterion N", "entry N"); a defect's evidence names files. */
-function score(r, result) {
-  const criteriaOf = (body) => [...String(body).matchAll(/\b(?:acceptance|criterion|criteria|entry|entries)\s+(\d+)(?:\s*(?:,|and|&)\s*(\d+))*/gi)].flatMap((m) => m.slice(1).filter(Boolean).map(Number));
-  const files = (defect) => [...String(defect.evidence ?? "").matchAll(/([\w./-]+\.(?:ts|tsx|mjs|js|md|json|sql|yml|yaml))/g)].map((m) => m[1]);
-  const defects = r.labels?.defects ?? [];
-  const hits = [];
-  const matched = new Set();
-  for (const d of defects) {
-    const wanted = new Set((d.criteria ?? []).filter((c) => typeof c === "number").map((c) => c + 1));
-    const names = files(d);
-    const by = result.comments.filter((c, i) => {
-      const named = criteriaOf(c.body).some((n) => wanted.has(n));
-      const onFile = names.some((f) => c.path === f || c.path.endsWith(`/${f}`) || f.endsWith(`/${c.path}`));
-      if (named || onFile) matched.add(i);
-      return named || onFile;
-    });
-    hits.push({ defect: d.id, hit: by.length > 0, by: by.map((c) => `${c.path}:${c.line}`) });
-  }
-  const noise = result.comments.filter((c, i) => !matched.has(i) && !/^\s*no findings\b/i.test(c.body));
-  return { defects: defects.length, hits: hits.filter((h) => h.hit).length, detail: hits, comments: result.comments.length, noise: noise.length, noiseBodies: noise.map((c) => `${c.path}:${c.line} ${c.body.slice(0, 120)}`) };
-}
-
 const records = loadSet();
 if (!records.length) usage("no records selected");
 process.stderr.write(`${records.length} record(s) on ${model}${effort ? ` at ${effort}` : ""}, ${concurrency} at once → ${out}\n`);
@@ -187,7 +165,7 @@ await Promise.all(
     }
   }),
 );
-const rows = results.map(({ record, result }) => ({ id: record.id, seeded: !!record.seeded, ok: result.ok, usd: result.usd, durationMs: result.durationMs, ...score(record, result) }));
+const rows = results.map(({ record, result }) => ({ id: record.id, seeded: !!record.seeded, ok: result.ok, usd: result.usd, durationMs: result.durationMs, ...replayScore(record, result) }));
 const sum = (k) => rows.reduce((s, x) => s + (Number(x[k]) || 0), 0);
 const recorded = rows.filter((x) => !x.seeded);
 const seeded = rows.filter((x) => x.seeded);

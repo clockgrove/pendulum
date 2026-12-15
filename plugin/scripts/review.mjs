@@ -141,7 +141,7 @@ import { BASE_PROBE_MS } from "./lib/reds.mjs";
 import { openBaseRuns } from "./lib/base-runs.mjs";
 import { openSharedReds } from "./lib/shared-reds.mjs";
 import { stageSpendLine, usdText } from "./lib/logic.mjs";
-import { plannedFiles, stageTends } from "./lib/overlap.mjs";
+import { stageTends } from "./lib/overlap.mjs";
 import { useObjectiveZone, whenText } from "./lib/clock.mjs";
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { faultsMarker, openSandboxCheck, stageFaultKinds, stageFaults, stageReds, stageStreams } from "./lib/faults.mjs";
@@ -2960,9 +2960,9 @@ async function main() {
           label: afterPass.label,
         };
       };
-      // The answer pass is a fix pass (outbox.mjs fence): the plan's `Files:` lines and the files of the comments it answers are its scope.
+      // The answer pass is a fix pass (outbox.mjs fence): the plan's files (plan.json's, as the plan comment records them) and the files of the comments it answers are its scope.
       const scope = io.scope();
-      await outbox.fence({ plan: scope.plan, planFiles: plannedFiles(scope.plan), files: answerScope(toAnswer, protectedList, inputs.toolchainPaths), lead: heldRed?.lead || "", decisions: scope.decisions ?? [], comments: toAnswer.map((c) => ({ path: c.path || "", line: c.line ?? c.original_line ?? null, body: c.body || "" })) }).catch((e) => log(`fix-pass scope not set: ${String(e?.message || e).slice(0, 160)}`));
+      await outbox.fence({ plan: scope.plan, planFiles: scope.planFiles ?? [], files: answerScope(toAnswer, protectedList, inputs.toolchainPaths), lead: heldRed?.lead || "", decisions: scope.decisions ?? [], comments: toAnswer.map((c) => ({ path: c.path || "", line: c.line ?? c.original_line ?? null, body: c.body || "" })) }).catch((e) => log(`fix-pass scope not set: ${String(e?.message || e).slice(0, 160)}`));
       // The checkout's HEAD before the pass: a queue fix counts once the pass itself committed and that went up
       // (recordQueueFix), never for a merge commit Pendulum makes at the push.
       const checkoutHead = async () => {

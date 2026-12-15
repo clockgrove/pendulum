@@ -49,7 +49,7 @@ import { CONTEXT_SCHEMA, contextReport, hasLocalRecords, readContext, renderCont
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
 import { ReadCache, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
-import { filePlanSteps, planLabels, planProblems, releasePlanSteps } from "./lib/file-plan.mjs";
+import { filedRecord, filePlanSteps, planLabels, planProblems, releasePlanSteps } from "./lib/file-plan.mjs";
 import { PRIORITIES, issueTypesOf, metaOf, metaProblems } from "./lib/issue-meta.mjs";
 import { act } from "./lib/act.mjs";
 import { LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, mergedPartsOf, holds as holdsLease, leaseOf, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
@@ -75,7 +75,7 @@ import { dropOwned, privateTmp } from "./lib/fsafe.mjs";
 import { git as gitIn } from "./lib/proc.mjs";
 import { BACKENDS } from "./lib/backend.mjs";
 import { childBilling, runDecision, scrubbedEnv, subscriptionCredential } from "./lib/harness.mjs";
-import { modelFamily, passBilling, refusalCause, refusalFields, unknownOf, windowFamily } from "./lib/usage.mjs";
+import { jsonLines, modelFamily, passBilling, refusalCause, refusalFields, unknownOf, windowFamily } from "./lib/usage.mjs";
 import { REVIEWER_STAGE_ENV, choiceOf, reviewerOverlay } from "./lib/choice.mjs";
 import { bwrapShim, claudeEnvText, localTools, stageCommands } from "./lib/copilot-runner.mjs";
 import { noticeMinter, serveNotices } from "./lib/app-token.mjs";
@@ -583,7 +583,7 @@ export function outageBlock({ off, now, own, back }) {
  */
 export function serverVerdictOf(s, off) {
   const parts = [...s.components.map((c) => `${c.name} ${c.status}`), ...s.incidents.map((n) => `incident "${n}"`), ...s.maintenances.map((n) => `maintenance "${n}" in progress`)].join(", ");
-  const missing = /^missing /.test(s.error ?? "") ? s.error.slice("missing ".length) : null;
+  const missing = s.missing ?? null;
   const said = missing
     ? `GitHub's status page no longer lists its "${missing}" component: Pendulum's contract with the page (lib/adapters/github-status.mjs) is broken`
     : s.state === null
@@ -695,7 +695,7 @@ export const COMMANDS = {
     check: (f) => (f.body === undefined ? "--body names the file that holds the issue's body" : null),
     about: "file one issue with its native issue type (one of the owner's; none where the owner has no issue types) and exactly one priority label, refused before any write when either is missing, and checked on GitHub after it; prints its URL (#918)",
   },
-  "file-plan": { args: ["plan"], flags: { ...WHERE, release: "bool" }, about: "file a plan of many Objectives as Drafts (a JSON file: {plan: SLUG, objectives: [{key: SLUG, title, goal, acceptance: [...], context?, files?: [PATH], priority: P0|P1|P2, type: an issue type of the owner's, labels?, blockedBy?: [KEY], parent?: KEY}, or a tracking issue {key, title, objective: false, body, priority, type}]}; docs/LOCAL.md, Filing a plan), with their blockers as issue dependencies and their parents as sub-issues; a rerun files nothing twice (--release: take Draft off every Objective of the plan, once all of it is filed and linked)" },
+  "file-plan": { args: ["plan"], flags: { ...WHERE, release: "bool", json: "bool" }, about: "file a plan of many Objectives as Drafts (a JSON file: {plan: SLUG, objectives: [{key: SLUG, title, goal, acceptance: [...], context?, files?: [PATH], priority: P0|P1|P2, type: an issue type of the owner's, labels?, blockedBy?: [KEY], parent?: KEY}, or a tracking issue {key, title, objective: false, body, priority, type}]}; docs/LOCAL.md, Filing a plan), with their blockers as issue dependencies and their parents as sub-issues; a rerun files nothing twice (--release: take Draft off every Objective of the plan, once all of it is filed and linked; --json: the filing's result on stdout, {plan, filed: {key: number}, created: [keys], relations}, the log on stderr)" },
   report: {
     args: [],
     flags: { ...WHERE, since: { value: "DATE" }, until: { value: "DATE" }, issue: { value: "N[,N...]", many: true }, label: { value: "NAME" }, parent: { value: "N", number: true }, compare: { value: "NAME[,NAME]", many: true }, "compare-label": { value: "LABEL", many: true }, json: "bool", "max-calls": { value: "N", number: true }, by: { value: "account" }, rates: { value: "MODEL[,MODEL...]", many: true }, app: { value: "ID", number: true }, self: { value: "LOGIN", many: true }, context: "bool", artifacts: "bool" },
@@ -5199,7 +5199,7 @@ export class Local {
         log(`probe: ${kind}: ${command}`);
         const r = await go(file);
         if (existsSync(`${file}.error`)) throw Object.assign(new Error(readFileSync(`${file}.error`, "utf8").trim()), { probeTool: true });
-        const lines = existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean) : [];
+        const lines = existsSync(file) ? jsonLines(readFileSync(file, "utf8")) : [];
         const own = violationGaps(lines);
         log(`probe: ${kind}: ${commandStatus(r)}${own.hosts.length ? `; refused ${own.hosts.join(", ")}` : ""}`);
         commands.push({ step: kind, command, ok: r.ok, code: r.code ?? null, timedOut: !!r.timedOut, tail: String(r.output ?? r.reason ?? "").split("\n").slice(-40).join("\n").slice(-4000), lines, refused: own.hosts.length + own.sockets.length > 0 });
@@ -6093,7 +6093,7 @@ async function deliverOn(issue, flags, card) {
   const unproved = named || typeof files[PLAN_FILE] !== "string" ? [] : unprovable(planProofsIn(files[PLAN_FILE]), proofEntries, facts);
   const planNeeds = [needs.reason, proofQuestion(unproved, facts)].filter(Boolean).join("; ");
   if (planNeeds) {
-    await planSync(repo, issue, opts, planRecord)(files["plan.md"]);
+    await planSync(repo, issue, opts, planRecord)(files["plan.md"], files[PLAN_FILE] ?? null);
     await postNote(repo, issue, files["note.md"], opts);
     const asked = { maxParts: inputs.maxParts, issue, pr: asking, exit: "question", reason: planNeeds, notify: inputs.notify, stage: "work", askOnIssue: true };
     card.applied = appliedExit(asked, await applyExit(repo, asked, opts));
@@ -6168,7 +6168,7 @@ async function deliverOn(issue, flags, card) {
   const openNow = await findPr(repo, branch, opts).catch(() => null);
   const only = !ahead && !openNow && handover ? decideExit({ harness: { ok: true }, pr: null, commits: 0, record, handoverOnly: true }) : null;
   if (only?.handoverOnly) {
-    await planSync(repo, issue, opts, planRecord)(files["plan.md"]);
+    await planSync(repo, issue, opts, planRecord)(files["plan.md"], files[PLAN_FILE] ?? null);
     await handoverOnIssue(repo, { issue, handover, defaultBranch }, opts);
     const blocked = { maxParts: inputs.maxParts, issue, pr: null, exit: only.exit, reason: only.reason, cause: only.cause, notify: inputs.notify, stage: "work" };
     card.applied = appliedExit(blocked, await applyExit(repo, blocked, opts));
@@ -6177,7 +6177,7 @@ async function deliverOn(issue, flags, card) {
   }
   // A hand-over the session withdrew ("") with no PR to say so: the issue's comment and label say it.
   if (!ahead && !openNow && handover === "") await handoverOnIssue(repo, { issue, handover, defaultBranch }, opts);
-  await planSync(repo, issue, opts, planRecord)(files["plan.md"]);
+  await planSync(repo, issue, opts, planRecord)(files["plan.md"], files[PLAN_FILE] ?? null);
   const open = await findPr(repo, branch, opts).catch(() => null);
   // The ledger goes on the plan comment as it stands now, which planSync may have just posted.
   if (plan.write) await writeLedger(repo, issue, plan.ledger, opts, await listComments(repo, issue, opts));
@@ -6365,12 +6365,14 @@ const PLAN_LIMIT_WAIT_MAX_MS = 60 * 60_000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
- * `pendulum file-plan <plan.json> [--release]` (#898, lib/file-plan.mjs): files the plan's entries as Drafts with their
+ * `pendulum file-plan <plan.json> [--release] [--json]` (#898, lib/file-plan.mjs): files the plan's entries as Drafts with their
  * relations, or releases them. Writes as the person's own token (sessionToken), so the issues are theirs, as a trusted
  * Objective's must be. Returns the exit code: 0 done, 1 refused (a problem with the plan, a release before it is all
  * filed), 64 an unreadable file.
  */
 async function filePlanCommand(planFile, flags) {
+  // --json: stdout is the filing's result alone (filedRecord); the log goes to stderr.
+  if (flags.json) logTo(process.stderr);
   let plan;
   try {
     plan = JSON.parse(readFileSync(resolve(planFile), "utf8"));
@@ -6443,6 +6445,7 @@ async function filePlanCommand(planFile, flags) {
   const zone = zoneMarker(timeZoneName(machineZone()) ?? "UTC");
   const r = await drive(filePlanSteps(plan, { zone }), perform);
   log(`plan ${plan.plan}: ${r.filed.size} issue(s), ${r.created.length} filed now, ${r.relations} relation(s) added; all are Drafts until \`pendulum file-plan ${planFile} --release\``);
+  if (flags.json) process.stdout.write(`${JSON.stringify(filedRecord(plan, r))}\n`);
   return 0;
 }
 

@@ -10,7 +10,7 @@ import { noReviewReason, reviewMissed, reviewAnswer, reviewCallEnd, reviewCallTi
 import { GITHUB_COMMENT_MAX, exitRecord, questionComments, scopeRefusal } from "../scripts/lib/session.mjs";
 import { settledOpen } from "../scripts/review.mjs";
 import { deliverExit } from "../scripts/local.mjs";
-import { plannedFiles } from "../scripts/lib/overlap.mjs";
+import { planJsonFiles } from "../scripts/lib/ledger.mjs";
 
 const ok = { ok: true };
 const pr = (body = "## Acceptance\nok", draft = false) => ({ exists: true, draft, body });
@@ -692,7 +692,7 @@ test("fix-pass scope: toolchain, lockfile and CI files outside the plan and the 
   // toolchain by the repository's `toolchain_paths` setting, not by its name.
   const paths = ["scripts/fetch-toolchain.sh"];
   const changed = ["src/parse.ts", "scripts/fetch-toolchain.sh", ".nvmrc", "package-lock.json"];
-  // The plan's `Files:` lines and the answered comments' files (GitHub's `path`): the fence's `scoped`.
+  // plan.json's `files` and the answered comments' files (GitHub's `path`): the fence's `scoped`.
   const scoped = ["src/parse.ts", "test/parse.test.ts"];
   assert.deepEqual(fixScopeRefused(changed, { prior: ["src/parse.ts"], scoped, paths }), ["scripts/fetch-toolchain.sh", ".nvmrc", "package-lock.json"]);
   // In scope: changed before the fix passes; scoped; a lockfile beside its own manifest in scope.
@@ -743,8 +743,9 @@ test("fix-pass scope: toolchain, lockfile and CI files outside the plan and the 
   assert.deepEqual(decideExit({ harness: { ok: true }, pr: { exists: true, draft: true }, commits: 2, validation: { passes: 1, green: false, scope: reason } }), { exit: "blocked", reason, cause: "work" });
 });
 
-test("#963: prose that names a toolchain file puts it in no fix pass's scope; the plan's Files: lines do", () => {
-  assert.deepEqual(fixScopeRefused(["package.json", ".nvmrc"], { scoped: plannedFiles("Do not touch .nvmrc.\nFiles: package.json") }), [".nvmrc"]);
+test("#963: prose that names a toolchain file puts it in no fix pass's scope; plan.json's `files` do", () => {
+  const planJson = JSON.stringify({ items: [{ id: "i1", text: "Bump the engine in .nvmrc and package.json", acceptance: [], files: ["package.json"] }], proofs: [] });
+  assert.deepEqual(fixScopeRefused(["package.json", ".nvmrc"], { scoped: planJsonFiles(planJson) }), [".nvmrc"]);
 });
 
 test("#414: toolchain by exact lists and the toolchain_paths setting, never by a name guess; the fence check is asked only about what it may let go", () => {
@@ -766,7 +767,7 @@ test("#414: toolchain by exact lists and the toolchain_paths setting, never by a
   assert.equal(fenceDecidable("toolchain/fetch.sh", { paths }), true, "a toolchain_paths file");
   assert.equal(fenceDecidable("src/app.ts"), false, "not toolchain: nothing to judge");
   assert.equal(fenceDecidable(".nvmrc", { extra: [".nvmrc"] }), false, "a version pin setup names stays refused");
-  // #970: with no decider the refusal says only the plan's `Files:` lines let the file in; with one, a comment can too.
+  // #970: with no decider the refusal says only the plan's files let the file in; with one, a comment can too.
   assert.notEqual(fixScopeReason([".nvmrc"], [], [], { checks: false }), fixScopeReason([".nvmrc"], [], [], { checks: true }));
   // Never: a protected path, what setup or install names or runs (with what is under it), the guard's files, a script entry.
   assert.equal(fenceDecidable("yarn.lock", { protectedList: protectedPaths(["/yarn.lock"]) }), false, "a protected path");
@@ -781,7 +782,7 @@ test("#414: toolchain by exact lists and the toolchain_paths setting, never by a
   assert.equal(scopeRefusal(["a.lock", ".npmrc"], undecided).cause, undefined, "a file never asked about makes it the work's");
   // The Block names what the fence check said; its cause is the work's unless it gave no answer.
   const reason = fixScopeReason(["package-lock.json"], [], ["package-lock.json: judged to weaken or sidestep the check at 0.91"]);
-  assert.match(reason, /\(toolchain, lockfile or CI configuration\), which neither the plan.s `Files:` lines nor the review comments it answers list; the fence check: package-lock\.json: judged to weaken/);
+  assert.match(reason, /\(toolchain, lockfile or CI configuration\), which neither the plan.s files nor the review comments it answers list; the fence check: package-lock\.json: judged to weaken/);
   const exit = (more) => decideExit({ harness: { ok: true }, pr: { exists: true, draft: true }, commits: 2, ...more });
   assert.equal(exit({ validation: { passes: 1, green: false, scope: reason, scopeCause: "outage" } }).cause, "outage");
   assert.equal(exit({ validation: { passes: 1, green: false, scope: reason, scopeCause: "nonsense" } }).cause, "work");

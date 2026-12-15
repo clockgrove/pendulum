@@ -137,9 +137,9 @@ export const agentServicePorts = (agent, read) => servicePorts(read, { skipUid: 
  * each service port a relay on the sandbox's own loopback (its network namespace) to the same port on this machine,
  * through the sandbox's proxy (HTTP CONNECT, with the proxy's per-session login from HTTPS_PROXY), which allows only
  * `127.0.0.1:<port>` for these ports. So `localhost:5432` in a command reaches the database setup started, and nothing
- * outside the sandbox runs anything for it: the relay runs inside, and the proxy only connects. It starts only where
- * the sandbox's proxy is set (its login is `srt` or starts with `srt.`), so never in Claude Code's own shell outside
- * the sandbox.
+ * outside the sandbox runs anything for it: the relay runs inside, and the proxy only connects. It starts only inside
+ * the sandbox (srt sets SANDBOX_RUNTIME=1 in every command it wraps) with the sandbox's proxy and its login set, so
+ * never in Claude Code's own shell outside the sandbox.
  */
 export function envFileText(layout, ports = []) {
   const head = `export HOME=${q(layout.agentHome)}\nexport TMPDIR=${q(layout.agentTmp)}\n`;
@@ -151,8 +151,8 @@ export function envFileText(layout, ports = []) {
 const RELAY = [
   "# Services the repository's setup started, through the sandbox's proxy (Pendulum: lib/claude-runner.mjs).",
   "__f_x=\"${HTTPS_PROXY:-}\"; __f_x=\"${__f_x#*://}\"; __f_a=\"${__f_x%@*}\"; __f_h=\"${__f_x#*@}\"; __f_h=\"${__f_h%%/*}\"",
-  "case \"$__f_a\" in",
-  "  srt:*|srt.*:*)",
+  "case \"${SANDBOX_RUNTIME:-}:$__f_x\" in",
+  "  1:*@*)",
   "    if command -v socat >/dev/null 2>&1; then",
   "      __f_a=\"$(printf '%b' \"$(printf '%s' \"$__f_a\" | sed 's/%\\([0-9A-Fa-f][0-9A-Fa-f]\\)/\\\\x\\1/g')\")\"",
   "      for __f_p in @PORTS@; do",

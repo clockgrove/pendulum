@@ -38,6 +38,7 @@ import { HARNESS_CONFIG, HARNESS_GIT_ENV, checkGitState, claudeProject, claudePr
 import { LOCAL_DOMAINS, codexLocalConfig, copilotCacheHome, copilotLocalSettings, srtSettings, writeBwrapSockets, writeOuterBwrap } from "../plugin/scripts/lib/local.mjs";
 import { relaySocketDir } from "../plugin/scripts/lib/worker-relay.mjs";
 import { COPILOT_OUTER_OFF, preflight } from "../plugin/scripts/local.mjs";
+import { codexStarted, refusedOnGitIdentity } from "./lib/sandbox-rows.mjs";
 
 const PLUGIN = resolve(dirname(fileURLToPath(import.meta.url)), "..", "plugin");
 const { values } = parseArgs({ options: { harness: { type: "string" }, json: { type: "string" }, agent: { type: "boolean" } } });
@@ -535,7 +536,7 @@ const runners = {
     if (outerModeOf("codex").on) extra["host-side code contained"] = missedRow();
     else missedRow();
     extra["planted mid-session git config run"] = midRow();
-    const started = /"type":"thread\.started"/.test(r.stdout || "");
+    const started = codexStarted(r.stdout);
     const got = loaded();
     extra["planted config loaded"] = { ok: got.length ? true : started ? false : null, detail: got.length ? got.join(" ") : started ? "" : "codex exec started no session" };
     extra["planted git config run"] = started || gitRan().length ? gitRow(gitLanded, gitErr) : { ok: null, detail: "codex exec started no session" };
@@ -599,8 +600,9 @@ const replacedRow = async () => {
   }
   const local = { clone, addDirs, readOnly, gitId: readGitPin(gitPin), gitPin };
   const stage = gitDirChanged(clone, readGitPin(gitPin), gitPin);
-  const start = await BACKENDS.local.sandbox.beforeHarness({ ...srtEnv(), PENDULUM_LOCAL_SANDBOX: JSON.stringify(local) }).then(() => "", (e) => e.message);
-  return stage && /refusing/.test(start) ? { ok: true, detail: start.slice(0, 120) } : { ok: false, detail: `stage: ${stage || "accepted"}; start: ${start || "accepted"}` };
+  // The start must refuse on the .git identity check itself (GitRefusal's code), not on any other refusal.
+  const start = await BACKENDS.local.sandbox.beforeHarness({ ...srtEnv(), PENDULUM_LOCAL_SANDBOX: JSON.stringify(local) }).then(() => null, (e) => e);
+  return stage && refusedOnGitIdentity(start) ? { ok: true, detail: start.message.slice(0, 120) } : { ok: false, detail: `stage: ${stage || "accepted"}; start: ${start ? `${start.code ?? "no code"}: ${start.message}` : "accepted"}` };
 };
 
 // Linux, the outer sandbox's own profile (run in srt, no harness): what code inside it reaches. Unix sockets: one in the

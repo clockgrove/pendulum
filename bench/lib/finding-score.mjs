@@ -13,6 +13,25 @@
 // `cost`: each arm's dollars for this decision, when it ran.
 
 /**
+ * A judge's verdict, from its answer's final text: the last non-empty line, parsed as JSON, which the replay's prompts
+ * ask for ("End with one line of JSON and nothing after it"); an object with a string `verdict` (nested fields kept), else
+ * null. A closing Markdown fence after it (a line of backticks alone, the JSON put in a code block) is skipped. Nothing
+ * earlier in the text counts, a quoted example included.
+ */
+export function finalVerdict(text) {
+  const lines = String(text ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+  const fence = (l) => l.length >= 3 && [...l].every((ch) => ch === "`");
+  const last = (fence(lines.at(-1) ?? "") ? lines.at(-2) : lines.at(-1)) ?? "";
+  let v;
+  try {
+    v = JSON.parse(last);
+  } catch {
+    return null;
+  }
+  return v && typeof v === "object" && !Array.isArray(v) && typeof v.verdict === "string" ? v : null;
+}
+
+/**
  * A historical finding's class, `{class}`, from the class line Pendulum's reviewer opened its body with before #962
  * (`**Class: follow-up.** …`, which then could carry ` · asks: test` before its period); null without one. It lives here, and nowhere in plugin/,
  * because the replay's input is history, written before the hidden review-finding record existed; finding-replay.mjs

@@ -29,7 +29,7 @@ export const statusBase = (env = process.env) => {
  * are the names of those counted (for the log). With `state` null, `error` is the reason as a code: `no page` (no status
  * page speaks for this GitHub host), `HTTP 503`, a connect-level code, `no answer`, `invalid` (no JSON, or no
  * components list), or `missing <name>` (a component of GITHUB_COMPONENTS the page no longer lists: Pendulum's contract
- * with the page broke). Never throws.
+ * with the page broke), which also gives `missing`, that component's name. Never throws.
  */
 export async function githubStatus({ env = process.env, timeoutMs = 10_000 } = {}) {
   const base = statusBase(env);
@@ -58,7 +58,7 @@ export function statusOf(body) {
   const components = [];
   for (const name of GITHUB_COMPONENTS) {
     const c = all.find((x) => x?.name === name && typeof x.status === "string");
-    if (!c) return none(`missing ${name}`, components);
+    if (!c) return { ...none(`missing ${name}`, components), missing: name };
     components.push({ name, status: c.status });
   }
   const list = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === "object") : []);

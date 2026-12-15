@@ -1423,6 +1423,8 @@ export function parseCodex(stdout, model, { rollout = null, since = null, reques
   rec.usd = priced.usd;
   const why = rec.usd !== null ? null : input === null && output === null ? "unreported" : priced.why ?? "no-price";
   rec.basis = why === null ? priceBasis() : why === "unreported" ? CODEX_NO_TOKENS : !rec.model ? "unknown: Codex names no model in its output; set the model input so tokens are priced" : why === "no-price" ? `unknown: no price for ${rec.model}` : `unknown: ${UNKNOWN_WHY[why]} (${rec.model})`;
+  // The price table's date beside its basis, as a field: null when the table priced nothing of the run.
+  rec.priceTableDate = why === null ? CODEX_PRICES.date : null;
   if (why) markUnknown(rec, why);
   return rec;
 }
@@ -1715,7 +1717,7 @@ function ownCodexPrice(rec, tokens, { at } = {}) {
   if (!runningTokens(rec.tokens)) return { usd: rec.usd ?? null };
   const p = codexPrice(CODEX_PRICES, rec.model, tokens, { at });
   const why = [...(Array.isArray(rec.usdUnknownWhy) ? rec.usdUnknownWhy : []).filter((w) => !PRICE_WHY.has(w)), ...(p.usd === null ? [p.why ?? "no-price"] : [])];
-  const out = { usd: p.usd, basis: p.usd === null ? (rec.model ? (p.why === "no-price" || !p.why ? `unknown: no price for ${rec.model}` : `unknown: ${UNKNOWN_WHY[p.why]} (${rec.model})`) : rec.basis) : priceBasis() };
+  const out = { usd: p.usd, basis: p.usd === null ? (rec.model ? (p.why === "no-price" || !p.why ? `unknown: no price for ${rec.model}` : `unknown: ${UNKNOWN_WHY[p.why]} (${rec.model})`) : rec.basis) : priceBasis(), priceTableDate: p.usd === null ? null : CODEX_PRICES.date };
   return why.length ? { ...out, usdUnknown: Math.max(1, Number.isInteger(rec.usdUnknown) ? rec.usdUnknown : 0), usdUnknownWhy: [...new Set(why)] } : { ...out, usdUnknown: undefined, usdUnknownWhy: undefined };
 }
 
@@ -1738,6 +1740,7 @@ export function sinceSession(rec, prior, { at } = {}) {
   const notRunning = (why) => {
     const out = { ...rec, usd: null, tokens: { input: null, output: null, cached: null, written: null }, basis: `unknown: ${why}` };
     delete out.models;
+    delete out.priceTableDate;
     return markUnknown(out, "resumed-total");
   };
   if (rec.harness === "claude" && !claudeRunningTotals(rec.harnessVersion)) return notRunning(`a resumed Claude session on ${rec.harnessVersion ? `Claude Code ${rec.harnessVersion}` : "a Claude Code that named no version"}, whose totals may restart at zero before 2.1.277`);

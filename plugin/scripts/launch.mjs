@@ -455,7 +455,8 @@ export function stageEnvironment({ inputs, defaults = inputs, env = process.env,
 const PROBE = 'echo "$HOME"; [ "$(cat "$HOME/pendulum/plugin/.pendulum-digest" 2>/dev/null)" = "$1" ] && echo have || echo need';
 /**
  * Runs in the sandbox as its default user: the plugin unpacked when one was uploaded, the harness CLI installed system
- * wide (the agent runs it) when absent or not the version asked, then the stage started detached, the VM's clock
+ * wide (the agent runs it) when absent or not the version asked (the `version` of its npm package's package.json under
+ * /usr/local, read by node), then the stage started detached, the VM's clock
  * printed just before it. Arguments: claim, tarball or "", digest, CLI binary, npm package, exact version (the launcher's
  * choice.mjs resolveHarnessVersion).
  * Only the stage gets the start command's environment (its tokens and the harness's credential). The package steps (apt,
@@ -481,19 +482,18 @@ export const START = [
   'if [ -n "$need" ]; then bare sudo -n apt-get update -qq >&2 && bare sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $need >&2; bare git lfs install --skip-repo >&2 || true; fi',
   // Copilot's sandbox network as the agent makes it (copilot-runner.mjs): the VM's /dev/net/tun is root's alone, and its
   // kernel's nf_tables has no IPv6 family, so ip6tables is the legacy backend, which takes /run/xtables.lock: it is made
-  // here (root's), and NAMESPACE_WRAP puts a private one of the agent's over it. Each start: /dev and /run are made
-  // afresh at boot.
+  // here (root's) whichever backend ip6tables has (the nf_tables one never reads it), and NAMESPACE_WRAP puts a private
+  // one of the agent's over it. Each start: /dev and /run are made afresh at boot.
   'if [ "$4" = copilot ]; then',
   // A step that fails here starts the stage anyway: Copilot's pre-start probe then Blocks with what is missing.
   "  bare sudo -n chmod 0666 /dev/net/tun >&2 || true",
   "  bare sudo -n unshare --net ip6tables-nft -t filter -N pendulum-probe >/dev/null 2>&1 || bare sudo -n update-alternatives --set ip6tables /usr/sbin/ip6tables-legacy >&2 || true",
-  '  case "$(bare ip6tables --version 2>/dev/null || true)" in *legacy*) bare sudo -n touch /run/xtables.lock >&2 || true ;; esac',
+  "  bare sudo -n touch /run/xtables.lock >&2 || true",
   "fi",
   'want="$6"; [ -n "$want" ] || { echo "no harness CLI version was chosen" >&2; exit 1; }',
-  'have="$(bare /usr/local/bin/"$4" --version 2>/dev/null | head -1 || true)"',
-  // The installed one counts only when a word of its `--version` line is exactly the version asked (`codex-cli 0.172.0`,
-  // `2.1.331 (Claude Code)`, a trailing period dropped): 2.1.33 is not 2.1.331.
-  'if [ -z "$have" ] || ! printf "%s\\n" $have | sed "s/[.,]$//" | grep -qxF -- "$want"; then bare sudo -n sh -c \'umask 022; exec npm install -g --prefix /usr/local --no-audit --no-fund --loglevel=error "$1"\' sh "$5@$6" >&2; fi',
+  // The installed one counts only when its package's own version field is exactly the version asked.
+  'have="$(bare node -p "require(process.argv[1]).version" "/usr/local/lib/node_modules/$5/package.json" 2>/dev/null || true)"',
+  'if [ "$have" != "$want" ]; then bare sudo -n sh -c \'umask 022; exec npm install -g --prefix /usr/local --no-audit --no-fund --loglevel=error "$1"\' sh "$5@$6" >&2; fi',
   // Everything the stage writes is its user's alone: the logs, the usage, the tokens' socket.
   "umask 077",
   // The stage's start time, the launcher's and the stage's alike (its record writes carry it).

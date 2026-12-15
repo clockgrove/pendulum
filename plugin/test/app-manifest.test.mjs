@@ -158,6 +158,8 @@ test("setup --apply app refuses an App GitHub made with a permission beyond the 
   assert.deepEqual(appMismatch(appRecord(manifest), manifest, "acme"), []);
   assert.deepEqual(appMismatch(appRecord(manifest, { workflows: "write" }), manifest, "acme"), ["it has workflows:write beyond Pendulum's permissions"]);
   assert.equal(appsSettingsUrl(WEB, repoRecord("Organization"), "pendulum-widgets"), `${WEB}/organizations/acme/settings/apps/pendulum-widgets`);
+  // An App with no valid slug: the list, never a page built from it.
+  assert.equal(appsSettingsUrl(WEB, repoRecord("Organization"), "../x y"), `${WEB}/organizations/acme/settings/apps`);
 });
 
 test("setup --apply app checks before the browser opens: no secret overwritten without --replace, no organization secret taken from other repositories", () => {

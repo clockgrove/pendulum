@@ -43,26 +43,28 @@ test("rerunWanted: every failing job flaky at the threshold or more; one change 
   assert.equal(rerunWanted([]), false);
 });
 
-test("jobsToTriage: only a structural aggregate is left out; a required job is never dropped for an optional one", () => {
+test("jobsToTriage: only a structural aggregate whose job needs another failing job is left out, whatever its log says; a required job is never dropped for an optional one", async () => {
+  const { needsOf } = await import("../scripts/lib/triage.mjs");
   const run = (id, name, suite, started_at, completed_at) => ({ id, name, suite, started_at, completed_at });
   // quality needs: database and checks (same workflow run, started once they completed).
   const shares = [run(2, "database", 9, "2026-11-08T10:00:00Z", "2026-11-08T10:05:00Z"), run(3, "checks", 9, "2026-11-08T10:00:00Z", "2026-11-08T10:06:00Z")];
   const quality = run(1, "quality", 9, "2026-11-08T10:06:10Z", "2026-11-08T10:06:20Z");
-  const sigs = new Map([[1, failureSignature("quality", 'test "$RESULT" = success\n##[error]Process completed with exit code 1.')], [2, failureSignature("database", fixture("node-test-assert.txt"))], [3, failureSignature("checks", fixture("jest-npm-math.txt"))]]);
-  assert.deepEqual(jobsToTriage([quality, ...shares], ["quality"], sigs).map((r) => r.name), ["database", "checks"]);
-  assert.deepEqual(jobsToTriage([quality, ...shares], ["quality"]).map((r) => r.name), ["quality", "database", "checks"], "an aggregate whose log was not read is asked about");
-  // A required job queued behind a failing optional one on one runner is no aggregate: its own log has failure lines.
+  const yml = "jobs:\n  database:\n    steps: [{ run: x }]\n  checks:\n    steps: [{ run: x }]\n  quality:\n    needs: [database, checks]\n    if: always()\n    steps: [{ run: x }]\n";
+  const all = [quality, ...shares];
+  assert.deepEqual(needsOf(yml, quality, [...all, run(4, "checks", 8, "2026-11-08T10:00:00Z", "2026-11-08T10:01:00Z")]), ["database", "checks"], "only its own check suite's runs");
+  // Its log is never read for it: the workflow's needs decide.
+  assert.deepEqual(jobsToTriage(all, ["quality"], new Map([[1, needsOf(yml, quality, all)]])).map((r) => r.name), ["database", "checks"]);
+  assert.deepEqual(jobsToTriage(all, ["quality"]).map((r) => r.name), ["quality", "database", "checks"], "an aggregate whose needs were not read is asked about");
+  assert.deepEqual(jobsToTriage(all, ["quality"], new Map([[1, null]])).map((r) => r.name), ["quality", "database", "checks"], "a job its workflow file does not name is asked about");
+  // A required job queued behind a failing optional one on one runner is no aggregate: it needs none of them, whatever its log prints.
   const lint = run(7, "lint", 7, "2026-11-08T10:00:00Z", "2026-11-08T10:01:00Z");
   const queued = run(8, "test", 7, "2026-11-08T10:01:05Z", "2026-11-08T10:04:00Z");
-  const queuedSigs = new Map([[7, failureSignature("lint", "1:1 error 'x' is defined but never used\n##[error]x")], [8, failureSignature("test", fixture("mocha-math.txt"))]]);
-  assert.deepEqual(jobsToTriage([lint, queued], ["test"], queuedSigs).map((r) => r.name), ["lint", "test"]);
+  assert.deepEqual(jobsToTriage([lint, queued], ["test"], new Map([[8, needsOf("jobs:\n  lint:\n    steps: [{ run: x }]\n  test:\n    steps: [{ run: x }]\n", queued, [lint, queued])]])).map((r) => r.name), ["lint", "test"]);
   // ci_checks test,lint: test fails beside an optional e2e job; test is the real failure and stays.
   const test1 = run(4, "test", 9, "2026-11-08T10:00:00Z", "2026-11-08T10:03:00Z");
   const e2e = run(5, "e2e-optional", 9, "2026-11-08T10:00:00Z", "2026-11-08T10:04:00Z");
   assert.deepEqual(jobsToTriage([test1, e2e], ["test", "lint"]).map((r) => r.name), ["test", "e2e-optional"]);
-  // Another workflow run's job is no part of this one's aggregate.
-  assert.deepEqual(jobsToTriage([run(1, "quality", 9, "2026-11-08T10:06:10Z"), run(6, "lint", 8, "2026-11-08T10:00:00Z", "2026-11-08T10:01:00Z")], ["quality"]).map((r) => r.name), ["quality", "lint"]);
-  assert.deepEqual(jobsToTriage([quality], ["quality"], sigs).map((r) => r.name), ["quality"], "a required check that failed alone is triaged itself");
+  assert.deepEqual(jobsToTriage([quality], ["quality"], new Map([[1, ["database"]]])).map((r) => r.name), ["quality"], "a required check that failed alone is triaged itself");
 });
 
 test("failureSignature: real runner output; different failures never collide, the same failure on a rerun does", () => {
@@ -382,12 +384,6 @@ test("setupFailure: a job that failed in its set-up or its checkout, with no ste
   assert.equal(setupFailure(checkoutFailed, "jobs:\n  quality:\n    steps:\n      - run: ./checkout.sh\n"), null, "a step named like checkout that is no actions/checkout is not one");
   assert.equal(setupFailure(checkoutFailed, ""), null, "an unread workflow proves nothing");
   assert.equal(setupFailure(checkoutThenCancelled, CI_YML), null, "a later step cancelled after a continue-on-error checkout: not a checkout failure");
-  const { serverSide } = await import("../scripts/lib/triage.mjs");
-  assert.equal(serverSide(lfsLog), true, "a 502 from the LFS batch endpoint");
-  assert.equal(serverSide("##[group]Run actions/checkout@v4\nfatal: unable to access 'https://github.com/acme/app/': Could not resolve host: github.com\n##[error]The process '/usr/bin/git' failed with exit code 128"), true);
-  assert.equal(serverSide(lfsMissingLog), false, "a missing object is no outage");
-  assert.equal(serverSide("##[group]Run actions/checkout@v4\nfatal: invalid path 'a:b'\n##[error]The process '/usr/bin/git' failed with exit code 128"), false);
-  assert.equal(serverSide("##[group]Run npm test\nAssertionError: expected 1\n##[error]Process completed with exit code 1."), false, "no server or network line");
   assert.equal(setupFailure({ ...checkoutFailed, steps: [...checkoutFailed.steps.slice(0, 2), { name: "Run npm test", conclusion: "failure", number: 3 }] }, CI_YML), null, "a run: step failed as well");
   // The failed step's name is part of what the model is asked.
   assert.match(triageInput({ repo: "acme/app", prNumber: 2, sha: "a".repeat(40), job: "quality", step: "Run npm test", excerpt: "x" }), /^Failing CI job: quality\nFailed step: Run npm test$/m);
@@ -463,7 +459,7 @@ test("again: the failed jobs of a head a fix pass left unchanged are rerun once,
     assert.deepEqual(await go(triage({ home }).again({ sha: "e".repeat(40), failedRuns: [{ ...red41[0], id: 47 }] })), { rerun: false, skipped: "quality has no triage verdict and did not fail on GitHub's side" });
     assert.equal(reruns(go.asked), 0);
   }
-  // No verdict, a checkout 502: GitHub's side, so rerun (refused here).
+  // No verdict, a failed checkout GitHub annotates on no file: GitHub's side on its steps alone, so rerun (refused here).
   {
     const go = onHead(github({ jobs: { 48: { ...checkoutFailed, id: 48 } }, logs: { 48: lfsLog }, rerun: 403 }));
     const t = triage({ home });
@@ -515,17 +511,20 @@ test("#402: a flaky red's workflow run still in progress is waited for while it 
   assert.deepEqual((await on(runWaitSteps(700, { until: start + MIN, signal: stopped.signal }), github())).asked, []);
 });
 
-test("#165 triage: a checkout that failed on GitHub's side is rerun once like a flake, no model asked", async () => {
+test("#165 triage: a failed checkout is asked of the model with its log, once, whatever its log says; the model's answer decides", async () => {
   const decider = asking(change(0.99));
   const lines = [];
+  // A 502 in the log is no verdict: the model reads it as the change's, so nothing is rerun.
   const go = onHead(github({ jobs: { 41: checkoutFailed }, logs: { 41: lfsLog } }));
-  assert.equal((await go(triage({ decider, progress: async (l) => lines.push(l) }).red({ sha: "d".repeat(40), failedRuns: red41, required: ["quality"] }))).rerun, true);
-  assert.equal(decider.asked.length, 0, "a model that calls everything the change's is never asked");
-  assert.equal(reruns(go.asked), 1);
-  assert.match(lines.at(-1), /→ failed jobs rerun$/);
-  // A missing LFS object is no outage: the model is asked.
-  await on(triage({ decider }).red({ sha: "d".repeat(40), failedRuns: red41, required: ["quality"] }), github({ jobs: { 41: checkoutFailed }, logs: { 41: lfsMissingLog } }));
-  assert.equal(decider.asked.length, 1);
+  assert.equal((await go(triage({ decider, progress: async (l) => lines.push(l) }).red({ sha: "d".repeat(40), failedRuns: red41, required: ["quality"] }))).rerun, false);
+  assert.equal(decider.asked.length, 1, "one question for the one failed job");
+  const shown = [`Failed step: ${checkoutFailed.steps[1].name}`, lfsLog.split("\n")[3]];
+  assert.deepEqual(shown.filter((l) => decider.asked[0].split("\n").includes(l)), shown, "the failed step and its log window are what the model reads");
+  assert.equal(reruns(go.asked), 0);
+  // Read as a flake at the floor: rerun once, as any red.
+  const flakeGo = onHead(github({ jobs: { 41: checkoutFailed }, logs: { 41: lfsMissingLog } }));
+  assert.equal((await flakeGo(triage({ decider: asking(flaky(0.9)) }).red({ sha: "d".repeat(40), failedRuns: red41, required: ["quality"] }))).rerun, true);
+  assert.equal(reruns(flakeGo.asked), 1);
   // A head is rerun once, even when its failure has no signature to know it by.
   const bare = onHead(github({ jobs: { 41: testFailed }, logs: { 41: "##[group]Run npm test\n##[error]Process completed with exit code 1." } }));
   const t = triage({ decider: asking(flaky(0.99)), progress: async (l) => lines.push(l) });
@@ -860,7 +859,7 @@ test("triage: every part of the question taken from the log or the PR sits in on
   for (const part of ["Failing CI job: test", "Failed step: Run npm test", "src/a.js", fake]) assert.ok(begin < q.indexOf(part) && q.indexOf(part) < end, part);
 });
 
-test("#682 triage: an LFS batch timeout in the checkout, with an always() upload failing after it and a required aggregate red over it, is GitHub's side", async () => {
+test("#682 triage: a checkout annotated on no file, with an always() upload failing after it and a required aggregate needing it, is GitHub's side on structure alone", async () => {
   const yml = "on: merge_group\njobs:\n  share:\n    steps:\n      - name: Check out with Git LFS\n        uses: actions/checkout@v4\n        with:\n          lfs: true\n      - run: npm test\n      - name: Keep receipts\n        if: ${{ always() && !cancelled() }}\n        uses: actions/upload-artifact@v4\n  quality:\n    needs: share\n    if: always()\n    steps:\n      - run: exit 1\n";
   const job = { id: 901, run_id: 600, name: "share", conclusion: "failure", runner_id: 7, runner_name: "GitHub Actions 7", steps: [
     { name: "Set up job", status: "completed", conclusion: "success", number: 1 },
@@ -874,10 +873,23 @@ test("#682 triage: an LFS batch timeout in the checkout, with an always() upload
     { id: 901, name: "share", conclusion: "failure", suite: 9, started_at: "2026-11-25T22:58:17Z", completed_at: "2026-11-25T22:59:30Z" },
     { id: 902, name: "quality", conclusion: "failure", suite: 9, started_at: "2026-11-25T23:09:24Z", completed_at: "2026-11-25T23:09:54Z" },
   ];
-  const infra = async (jobs, logs, failedRuns) => (await on(triage({ decider: asking({ verdict: "flaky_or_infra", confidence: 0.99 }) }).infra({ sha: "d".repeat(40), failedRuns, required: ["quality"] }), github({ jobs, logs, workflow: yml }))).value;
-  assert.equal(await infra({ 901: job, 902: { ...testFailed, id: 902, name: "quality" } }, { 901: log, 902: "##[group]Run exit 1\n##[error]Process completed with exit code 1." }, runs), true);
-  // A late required job with a failure line of its own is no aggregate of the others: the change's, not GitHub's.
-  assert.equal(await infra({ 901: job, 903: { ...testFailed, id: 903, name: "quality" } }, { 901: log, 903: "##[group]Run npm test\nAssertionError [ERR_ASSERTION]: 1 !== 2\n##[error]Process completed with exit code 1." }, [runs[0], { ...runs[1], id: 903 }]), false);
+  const sha = "d".repeat(40);
+  const jobs = { 901: job, 902: { ...testFailed, id: 902, name: "quality" } };
+  const infra = (o = {}) => on((o.t ?? triage()).infra({ sha, failedRuns: runs, required: ["quality"] }), github({ jobs, logs: { 901: log }, workflow: yml, ...o }));
+  const outage = await infra();
+  assert.equal(outage.value, true);
+  assert.deepEqual(outage.asked.filter((s) => s.read === "log"), [], "decided on the jobs' steps, annotations and workflow, no log read");
+  // A late required job its workflow does not make need the others is no aggregate of them: it ran its own steps and failed.
+  assert.equal((await infra({ workflow: yml.replace("    needs: share\n", "") })).value, false);
+  // GitHub annotates the checkout's failure on a file: the repository's, not GitHub's side.
+  assert.equal((await infra({ annotations: { 901: [{ annotation_level: "failure", path: ".gitattributes", start_line: 1, message: "x" }] } })).value, false);
+  // The model already read it as the change's on this head: no outage, and no new question.
+  const caused = asking(change(0.9));
+  const t = triage({ decider: caused });
+  await on(t.red({ sha, failedRuns: runs, required: ["quality"] }), github({ jobs, logs: { 901: log }, workflow: yml }));
+  assert.equal(caused.asked.length, 1, "share asked; quality, which needs it, is not");
+  assert.equal((await infra({ t })).value, false);
+  assert.equal(caused.asked.length, 1);
   // Such a drop is an outage, not a try: two of them still enqueue the PR again.
   const { queueRetry } = await import("../scripts/lib/logic.mjs");
   const drop = (at) => ({ at, reason: "failed_checks", actor: "github-merge-queue", outage: true });
