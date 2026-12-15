@@ -36,7 +36,7 @@ test("unwrap: a paragraph's and a list item's wrapped lines join; fences, tables
   assert.equal(lines.length, 16);
 });
 
-test("unwrap: nested lists and fences, indented code, tables, definitions, raw HTML and math keep their lines; hard breaks and CRLF hold", () => {
+test("unwrap: nested lists, fences and blocks, indented code, tables, definitions, raw HTML and math keep their lines; hard breaks and CRLF hold", () => {
   const same = [
     "- a\n  - b\n    - c",
     "    const a = 1;\n    const b = 2;",
@@ -44,7 +44,12 @@ test("unwrap: nested lists and fences, indented code, tables, definitions, raw H
     "- a\n  - sub\n\n    ```sh\n    npm test\n    ```\n- b",
     "- item\n\n      code one\n      code two",
     "a | b\n--- | ---\nc | d",
-    "Prose line\nwith a | pipe",
+    "| a | b |\n| --- | --- |\n| c | d |\nrow one\nrow two",
+    "```md\n- step\n\n    ```sh\n    npm test\n    ```\n  Then check the\n  output.\n```",
+    "10. Step ten\n    > Note: keep this",
+    "1. Step\n   - sub item\n     > quoted under sub",
+    "- item\n    ## Heading inside",
+    "- a\n  - b\n    ***",
     "[ref]: https://example.com\n[^1]: A note\n  more",
     "<pre>\nline one\nline two\n</pre>",
     "<script>\na()\nb()\n</script>",
@@ -59,6 +64,12 @@ test("unwrap: nested lists and fences, indented code, tables, definitions, raw H
     ["See [a][ref]\nfor more\n[ref]: https://example.com", "See [a][ref] for more\n[ref]: https://example.com"],
     ["</pre> after\n<pre>x</pre>\nthen\nmore", "</pre> after\n<pre>x</pre>\nthen more"],
     ["$$\na\n$$\nafter\nwrap", "$$\na\n$$\nafter wrap"],
+    ["price is\n$$5 total\nok", "price is $$5 total ok"],
+    ["$$\nnever\nclosed", "$$ never closed"],
+    ["Prose line\nwith a | pipe", "Prose line with a | pipe"],
+    ["Run `npm test | tee log` and\ncheck the output, then\nmove on.", "Run `npm test | tee log` and check the output, then move on."],
+    ['[ref]: https://example.com\n  "Title"\nNext para one\nline two', '[ref]: https://example.com\n  "Title"\nNext para one line two'],
+    ["[ref]:\n  https://example.com\nNext para one\nline two", "[ref]:\n  https://example.com\nNext para one line two"],
   ];
   for (const [text, want] of joined) assert.equal(unwrapMarkdown(text), want, text);
 });

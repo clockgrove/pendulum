@@ -75,7 +75,7 @@
   "plugin/scripts/lib/stop.mjs": 1,
   "plugin/scripts/lib/third-party-review.mjs": 3,
   "plugin/scripts/lib/triage.mjs": 28,
-  "plugin/scripts/lib/unwrap.mjs": 6,
+  "plugin/scripts/lib/unwrap.mjs": 9,
   "plugin/scripts/lib/usage.mjs": 23,
   "plugin/scripts/lib/wait.mjs": 10,
   "plugin/scripts/lib/worker-relay.mjs": 2,
