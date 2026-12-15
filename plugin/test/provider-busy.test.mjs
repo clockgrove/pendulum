@@ -3,7 +3,7 @@
 // fresh try; a vanished work job is placed from its own steps. All decided on structure: statuses, kinds, steps.
 import "./temp.mjs";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -241,9 +241,8 @@ test("endedNotLost: the work job's conclusion and steps place a vanished stage, 
   assert.equal(endedNotLost({ job: null }), null);
 });
 
-// A fake srt: its version at the floor; a launch runs what follows `--` (its `env` and assignments applied in the shell).
+// A fake srt, its package at the floor: a launch runs what follows `--` (its `env` and assignments applied in the shell).
 const FAKE_SRT = `#!/bin/sh
-if [ "$1" = --version ]; then echo 0.0.83; exit 0; fi
 while [ "$1" != -- ]; do shift; done; shift
 [ "$1" = env ] && shift
 while case "$1" in *=*) true ;; *) false ;; esac; do export "$1"; shift; done
@@ -254,13 +253,18 @@ exec "$@"
 test("runHarness, real, fake srt: a launch that finds srt gone waits for it at its floor, then the pass runs", async () => {
   const { bin, calls } = fakeCodex([null]);
   const srtDir = mkdtempSync(join(tmpdir(), "pendulum-srt-"));
+  // srt as npm installs it: the package (outside PATH) whose dist/cli.js the `srt` link names.
+  const pkg = mkdtempSync(join(tmpdir(), "pendulum-srt-pkg-"));
+  mkdirSync(join(pkg, "dist"));
+  writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "@anthropic-ai/sandbox-runtime", version: "0.0.83" }));
+  writeFileSync(join(pkg, "dist", "cli.js"), FAKE_SRT, { mode: 0o755 });
   try {
     await inStage(bin, async ({ waits }) => {
       waitOutages({ until: (since) => since + OUTAGE.stageWaitMs });
       SRT_GONE.wait = srtBack;
       const sleep = OUTAGE.sleep;
       // srt comes back during the second wait.
-      OUTAGE.sleep = async (ms) => (await sleep(ms), waits.length === 2 && writeFileSync(join(srtDir, "srt"), FAKE_SRT, { mode: 0o755 }));
+      OUTAGE.sleep = async (ms) => (await sleep(ms), waits.length === 2 && symlinkSync(join(pkg, "dist", "cli.js"), join(srtDir, "srt")));
       const env = { HOME: process.env.HOME, PATH: `${srtDir}:${bin}`, PENDULUM_LOCAL_SRT: "srt.json", PENDULUM_LOCAL_SRT_HARNESS: "outer.json" };
       const rec = await runHarness(pass(bin, { env }));
       assert.deepEqual(waits, [5_000, 10_000]);
@@ -270,5 +274,6 @@ test("runHarness, real, fake srt: a launch that finds srt gone waits for it at i
   } finally {
     SRT_GONE.wait = null;
     rmSync(srtDir, { recursive: true, force: true });
+    rmSync(pkg, { recursive: true, force: true });
   }
 });

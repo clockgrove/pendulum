@@ -1,7 +1,7 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -102,12 +102,16 @@ test("Claude Code's local probe, real launch: srt gone waits for it at its floor
   for (const d of [tmp, home, join(usage, "harness"), join(clone, ".git"), srtDir]) mkdirSync(d, { recursive: true });
   const local = { clone, addDirs: [tmp], cacheDirs: [], readDirs: [usage], readOnly: [usage], domains: LOCAL_DOMAINS, readable: [] };
   const ran = join(root, "ran");
-  const srt = `#!/bin/sh\nif [ "$1" = --version ]; then echo 0.0.83; exit 0; fi\necho >> '${ran}'\nprintf '0\\n%s\\n' '${PROBE_PASS}' > '${join(tmp, CLAUDE_PROBE_RESULT)}'\n`;
+  // srt as npm installs it, at its floor: the package (outside PATH) whose dist/cli.js the `srt` link names.
+  const pkg = join(root, "srt-pkg");
+  mkdirSync(join(pkg, "dist"), { recursive: true });
+  writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "@anthropic-ai/sandbox-runtime", version: "0.0.83" }));
+  writeFileSync(join(pkg, "dist", "cli.js"), `#!/bin/sh\necho >> '${ran}'\nprintf '0\\n%s\\n' '${PROBE_PASS}' > '${join(tmp, CLAUDE_PROBE_RESULT)}'\n`, { mode: 0o755 });
   const saved = { sleep: OUTAGE.sleep, now: OUTAGE.now };
   let t = Date.parse("2026-11-24T17:16:00Z");
   const waits = [];
   // srt comes back during the second wait.
-  Object.assign(OUTAGE, { now: () => t, sleep: async (ms) => (waits.push(ms), (t += ms), waits.length === 2 && writeFileSync(join(srtDir, "srt"), srt, { mode: 0o755 })) });
+  Object.assign(OUTAGE, { now: () => t, sleep: async (ms) => (waits.push(ms), (t += ms), waits.length === 2 && symlinkSync(join(pkg, "dist", "cli.js"), join(srtDir, "srt"))) });
   try {
     waitOutages({ until: (since) => since + OUTAGE.stageWaitMs });
     SRT_GONE.wait = srtBack;
