@@ -210,11 +210,12 @@ const noMessageDecision = {
 // `line.startsWith("Error:")`, `assert.match(out, /merged/)`). Text is prose someone can reword; decide on structure, and
 // in a test assert on the value the decision returns. Parsing a format (git's porcelain, a URL) is sometimes the only way
 // in, so the rules are ratchets: text-match-baseline.json holds each file's count when they came in, a file over its
-// count fails, and a new match lands only with its baseline raised in the same diff, where review sees it.
+// count fails, and a new match lands only with its baseline raised in the same diff, where review sees it. A rule's
+// `baseline` option stands in for the file's: `{ baseline: {} }` reports every match, which is how the counts are taken.
 const REPO = resolve(dirname(new URL(import.meta.url).pathname), "../..");
 const TEXT_MATCH_BASELINE = JSON.parse(readFileSync(new URL("./text-match-baseline.json", import.meta.url), "utf8"));
 const ratchet = (context, key, messageId) => {
-  const allowed = TEXT_MATCH_BASELINE[key][relative(REPO, context.filename)] ?? 0;
+  const allowed = (context.options[0]?.baseline ?? TEXT_MATCH_BASELINE[key])[relative(REPO, context.filename)] ?? 0;
   const hits = [];
   return {
     hits,
@@ -240,8 +241,93 @@ const isRegex = (context, n) => {
   return false;
 };
 const isText = (n) => n?.type === "Literal" && typeof n.value === "string";
+// A literal with no letter in it (`"\n"`, `"/"`, `"--"`, `""`) is a separator or an emptiness check, not wording; the
+// membership, equality and switch checks below pass it.
+const isWording = (n) => isText(n) && /\p{L}/u.test(n.value);
+const unwrap = (n) => {
+  while (n?.type === "ChainExpression" || n?.type === "AwaitExpression") n = n.expression;
+  return n;
+};
+const methodOf = (n) => {
+  n = unwrap(n);
+  const c = n?.type === "CallExpression" && unwrap(n.callee);
+  return c?.type === "MemberExpression" && !c.computed ? { name: c.property.name, object: c.object } : null;
+};
+// What a name holds, read one step: a const's (or for...of's) initialiser, or, for a callback's first parameter, the
+// list the callback walks (`lines.some((l) => ...)`): kind "init" or "each", else null. `seen` holds the steps already
+// taken, so names that hold each other end the walk.
+const bindingOf = (context, n, seen) => {
+  let scope = context.sourceCode.getScope(n);
+  for (; scope; scope = scope.upper) {
+    const def = scope.set.get(n.name)?.defs[0];
+    if (!def) continue;
+    if (seen.has(def.name)) return null;
+    seen.add(def.name);
+    const d = def.node;
+    if (def.type === "Variable" && d.id === def.name) {
+      if (d.parent.parent?.type === "ForOfStatement" && d.parent.parent.left === d.parent) return { kind: "each", of: d.parent.parent.right };
+      if (d.parent.kind === "const" && d.init) return { kind: "init", of: d.init };
+    }
+    if (def.type === "Parameter" && d.params[0] === def.name && d.parent?.type === "CallExpression" && d.parent.arguments[0] === d) {
+      const m = methodOf(d.parent);
+      if (m && LIST_WALKS.has(m.name)) return { kind: "each", of: m.object };
+    }
+    return null;
+  }
+  return null;
+};
+// A receiver that is an array by its construction: a literal, `new Array/Set/Map`, process.argv, what split, map,
+// Object.keys, Array.from and the like return, a slice or concat of one, or a const holding one. Anything else may be a
+// string.
+const ARRAY_MAKERS = new Set(["split", "map", "filter", "flatMap", "flat", "keys", "values", "entries", "sort", "toSorted", "toReversed", "reverse", "splice"]);
+const isArray = (context, n, seen = new Set()) => {
+  n = unwrap(n);
+  if (!n) return false;
+  if (n.type === "ArrayExpression") return true;
+  if (n.type === "NewExpression") return ["Array", "Set", "Map"].includes(n.callee.name);
+  if (n.type === "MemberExpression" && !n.computed && n.property.name === "argv" && n.object.name === "process") return true;
+  if (n.type === "Identifier") {
+    const b = bindingOf(context, n, seen);
+    return b?.kind === "init" && isArray(context, b.of, seen);
+  }
+  const m = methodOf(n);
+  if (!m) return false;
+  if (ARRAY_MAKERS.has(m.name) || ((m.name === "from" || m.name === "of") && m.object.name === "Array")) return true;
+  return (m.name === "slice" || m.name === "concat") && isArray(context, m.object, seen);
+};
+// Text read from outside: a process's output, a body, a model's or a person's words (OUTSIDE_TEXT), the same trimmed
+// or cased, or one line of it (`out.stdout.split("\n")[0]`, `for (const line of res.body.split("\n"))`).
+const OUTSIDE_TEXT = new Set(["stdout", "stderr", "body", "text", "message", "finalText"]);
+const TEXT_KEEPS = new Set(["trim", "trimStart", "trimEnd", "toLowerCase", "toUpperCase", "toLocaleLowerCase", "toLocaleUpperCase", "slice", "substring", "replace", "replaceAll", "normalize", "toString"]);
+const LINE_PICKS = new Set(["at", "pop", "shift", "find", "findLast"]);
+const LIST_WALKS = new Set(["some", "every", "find", "findLast", "findIndex", "findLastIndex", "filter", "map", "forEach", "flatMap"]);
+const isOutsideText = (context, n, seen = new Set()) => {
+  n = unwrap(n);
+  if (!n) return false;
+  if (n.type === "MemberExpression") return n.computed ? isOutsideLines(context, n.object, seen) : OUTSIDE_TEXT.has(n.property.name);
+  if (n.type === "CallExpression" && n.callee.type === "Identifier" && n.callee.name === "String") return isOutsideText(context, n.arguments[0], seen);
+  if (n.type === "Identifier") {
+    const b = bindingOf(context, n, seen);
+    return b?.kind === "init" ? isOutsideText(context, b.of, seen) : b?.kind === "each" && isOutsideLines(context, b.of, seen);
+  }
+  const m = methodOf(n);
+  if (!m) return false;
+  if (TEXT_KEEPS.has(m.name)) return isOutsideText(context, m.object, seen);
+  return LINE_PICKS.has(m.name) && isOutsideLines(context, m.object, seen);
+};
+const isOutsideLines = (context, n, seen) => {
+  n = unwrap(n);
+  if (n?.type === "Identifier") {
+    const b = bindingOf(context, n, seen);
+    return b?.kind === "init" && isOutsideLines(context, b.of, seen);
+  }
+  const m = methodOf(n);
+  if (!m) return false;
+  if (m.name === "split") return isOutsideText(context, m.object, seen);
+  return ["filter", "map", "slice", "reverse", "toReversed"].includes(m.name) && isOutsideLines(context, m.object, seen);
+};
 const noTextMatch = {
-  meta: { type: "problem", messages: { text: "A decision on hard-coded text; decide on structure (a field, a code, an exit status).{{over}}" } },
+  meta: { type: "problem", schema: [{ type: "object", properties: { baseline: { type: "object" } } }], messages: { text: "A decision on hard-coded text; decide on structure (a field, a code, an exit status).{{over}}" } },
   create(context) {
     const r = ratchet(context, "no-text-match", "text");
     return {
@@ -253,6 +339,17 @@ const noTextMatch = {
         if ((name === "test" || name === "exec") && isRegex(context, c.object)) r.hits.push(node);
         else if (["match", "matchAll", "search"].includes(name) && (isRegex(context, arg) || isText(arg))) r.hits.push(node);
         else if ((name === "startsWith" || name === "endsWith") && isText(arg)) r.hits.push(node);
+        // `out.includes("denied")`: on a string, a substring search for wording; on an array, membership, which passes.
+        else if (["includes", "indexOf", "lastIndexOf"].includes(name) && isWording(arg) && !isArray(context, c.object)) r.hits.push(node);
+      },
+      // `res.stdout.trim() === "ok"`, `line !== "Merged"`: outside text held to wording.
+      BinaryExpression(node) {
+        if (!["===", "!==", "==", "!="].includes(node.operator)) return;
+        if ((isWording(node.right) && isOutsideText(context, node.left)) || (isWording(node.left) && isOutsideText(context, node.right))) r.hits.push(node);
+      },
+      // `switch (line) { case "done": ... }` over outside text: one match a switch.
+      SwitchStatement(node) {
+        if (node.cases.some((k) => isWording(k.test)) && isOutsideText(context, node.discriminant)) r.hits.push(node);
       },
       "Program:exit": r["Program:exit"],
     };
