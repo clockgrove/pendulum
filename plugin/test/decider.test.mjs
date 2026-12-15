@@ -284,7 +284,7 @@ test("#379: the two production launches: locally in the stage's outer sandbox, o
     assert.equal(run.cmd, "/usr/bin/sudo");
     assert.equal(run.cwd, null);
     const sep = run.args.indexOf("--");
-    assert.deepEqual(run.args.slice(sep + 1, sep + 6), ["/usr/bin/env", "/bin/sh", "-c", DECISION_SH, "pendulum-decision"]);
+    assert.deepEqual(run.args.slice(sep + 1, sep + 6), ["/usr/bin/env", "/bin/sh", "-c", DECISION_SH.replaceAll("$", () => "$$"), "pendulum-decision"]);
     assert.equal(run.args[sep + 6], "codex");
     assert.ok(run.args.includes("--ephemeral"), "on a runner Codex runs on an API key: no rollout kept");
     assert.ok(run.args.includes("--setenv=PATH=/usr/local/bin:/usr/bin"), "absolute entries outside the agent's home only");
