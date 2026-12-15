@@ -3,7 +3,8 @@
 import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { doctorRefusal, jobsSince, leftOpenCounts, openNumbers, pinLabel, pinRefs, releasePlan, releaseRefusal, repinWorkflow, rulesetBody, runsFrom, scenarioRepoAllowed, SCRATCH_SET, secondCallerRaced, storeFiles, unpushed, windowTest } from "../lib/scenarios.mjs";
+import { spawnSync } from "node:child_process";
+import { benchMark, benchProcess, benchRunOf, clearLeftovers, doctorRefusal, jobsSince, leftOpenCounts, leftoverComment, leftoverOf, openNumbers, pinLabel, pinRefs, releasePlan, releaseRefusal, repinWorkflow, rulesetBody, runAlive, runsFrom, scenarioRepoAllowed, SCRATCH_SET, secondCallerRaced, stopsWait, storeFiles, unpushed, windowTest } from "../lib/scenarios.mjs";
 
 test("the ruleset body drops only merge_queue, keeps the rest as read, and never empties a field the read left out", () => {
   const queue = { type: "merge_queue", parameters: { merge_method: "SQUASH", min_entries_to_merge_wait_minutes: 5 } };
@@ -246,4 +247,73 @@ test("store-cache adds its dev dependency to the repository's own package.json a
   assert.equal(l.packages["node_modules/is-number"].version, p.devDependencies["is-number"]);
   assert.deepEqual(storeFiles(out.pkg, out.lock), out, "a second run changes nothing");
   assert.deepEqual(Object.keys(JSON.parse(storeFiles(pkg, null).lock).packages), ["", "node_modules/is-number"], "no lockfile: one with only the dev dependency");
+});
+
+test("v0.10.100 #901: a wait on an Objective's progress ends when it is closed, Blocked or asks a Question, unless the scenario waits through that end", () => {
+  const issue = (state, ...labels) => ({ state, labels: ["pendulum:objective", ...labels] });
+  assert.equal(stopsWait(issue("OPEN", "pendulum:running")), null);
+  assert.equal(stopsWait(issue("OPEN", "pendulum:blocked")), "blocked");
+  assert.equal(stopsWait(issue("OPEN", "pendulum:question")), "question");
+  assert.equal(stopsWait(issue("CLOSED")), "closed");
+  // split-question's part 1: its answered Question stays labelled until the answer pass reads it; a Block still ends it.
+  assert.equal(stopsWait(issue("OPEN", "pendulum:question"), ["question"]), null);
+  assert.equal(stopsWait(issue("OPEN", "pendulum:blocked"), ["question"]), "blocked");
+});
+
+test("the bench's mark reads back as the run it names, its JSON unable to close the comment; a body without one, or with Pendulum's own markers, names none", () => {
+  const run = { run: "scenario late-app-thread", startedAt: "2026-12-14T22:31:00Z", ...benchProcess(), restore: "a/-->b.yml" };
+  const body = `## Goal\nx\n\n${benchMark(run)}\r\n`;
+  assert.equal(body.split("-->").length, 2);
+  assert.deepEqual(benchRunOf(body), run);
+  assert.equal(benchRunOf("<!-- pendulum:901:blocked:crash:1 -->\nBlocked (crash)"), null);
+  assert.equal(benchRunOf("<!-- pendulum-bench not json -->"), null);
+  assert.equal(benchRunOf(null), null);
+});
+
+test("a run's process reads alive while it runs on this machine; once it exits, or its pid is another process's, not; another machine's cannot be read", () => {
+  const me = benchProcess();
+  assert.equal(runAlive(me), true);
+  assert.equal(runAlive({ ...me, since: me.since + 1 }), false);
+  assert.equal(runAlive({ ...me, pid: spawnSync(process.execPath, ["-e", ""]).pid, since: null }), false);
+  assert.equal(runAlive({ ...me, host: "0123456789ab" }), null);
+});
+
+test("a leftover is what the bench filed (its mark, or Pendulum's PR of an issue that has it) for a run that is over; a person's, a live run's, another machine's and a cleanup PR are not", () => {
+  const repo = "clockgrove/pendulum-scratch";
+  const run = { run: "scenario late-app-thread", startedAt: "2026-12-14T22:31:00Z", host: "0123456789ab", pid: 41 };
+  const marked = (r = run) => `Filed by the bench.\n\n${benchMark(r)}\n`;
+  const pr = (ref, body = "Pendulum's PR", from = repo) => ({ number: 902, body, head: { ref, repo: { full_name: from } } });
+  const judge = (item, alive = false) => leftoverOf(item, { repo, issueBody: (n) => (n === 901 ? marked() : "A person's issue."), alive: () => alive });
+  assert.deepEqual(judge({ number: 901, body: marked() }), { verdict: "leftover", run });
+  assert.deepEqual(judge(pr("pendulum/901")), { verdict: "leftover", run });
+  assert.equal(judge(pr("scenario/behind-1214", marked())).verdict, "leftover");
+  // Not the bench's: a person's issue, Pendulum's PR of a person's Objective, a branch only named like one, a fork's.
+  for (const item of [{ number: 7, body: "A person's issue." }, pr("pendulum/7"), pr("pendulum/901/x"), pr("pendulum/0901"), pr("pendulum/901", "x", "someone/pendulum-scratch")]) assert.deepEqual(judge(item), { verdict: "foreign", run: null });
+  assert.equal(judge({ number: 901, body: marked() }, true).verdict, "live");
+  assert.equal(judge({ number: 901, body: marked() }, null).verdict, "unread");
+  assert.equal(judge(pr("scenario/restore-1214-2", marked({ ...run, restore: ".github/workflows/pendulum.yml" }))).verdict, "restore");
+  assert.equal(judge(pr("scenario/restore-1214-2", marked({ ...run, restore: ".github/workflows/pendulum.yml" })), true).verdict, "live");
+});
+
+test("before a release check, leftovers are closed, PRs first, each with a comment naming its run; with anything else open nothing is touched and the refusal names it", async () => {
+  const repo = "clockgrove/pendulum-scratch";
+  const run = { run: "scenario late-app-thread", startedAt: "2026-12-14T22:31:00Z", host: "0123456789ab", pid: 41 };
+  const left = { number: 901, state: "open", title: "Add digitProductOf21(n)", body: `x\n\n${benchMark(run)}\n` };
+  const prOf = { number: 902, state: "open", title: "digitProductOf21", body: "Pendulum's PR", head: { ref: "pendulum/901", repo: { full_name: repo } } };
+  const person = { number: 903, state: "open", title: "A person's bug", body: "It breaks." };
+  const read = (issues) => async (path) => (path.includes("/pulls?") ? [prOf] : path.includes("/issues?") ? [...issues, { ...prOf, pull_request: {} }] : null);
+  const closed = [];
+  const close = async (item, comment) => closed.push([item.number, comment]);
+  const by = "the bench's release check";
+  const refused = await clearLeftovers(repo, { read: read([left, person]), close, alive: () => false, by });
+  assert.deepEqual([refused.left, closed, typeof refused.refusal], [[], [], "string"]);
+  assert.deepEqual(await clearLeftovers(repo, { read: read([left]), close, alive: () => false, by }), { refusal: null, left: [902, 901] });
+  assert.deepEqual(closed, [[902, leftoverComment(run, by)], [901, leftoverComment(run, by)]]);
+  // The idle check after it leaves out what was just closed (or, in a dry run, would be); anything else open refuses.
+  const sha = "59f092f0000000000000000000000000000000aa";
+  const wf = { content: Buffer.from(`jobs:\n  run:\n    steps:\n      - uses: clockgrove/pendulum@${sha}\n`).toString("base64") };
+  const idle = (issues) => async (path) => (path.includes("/issues?") ? issues : path.includes("/pulls?") ? [prOf] : path.includes("/commits/") ? { sha } : wf);
+  const check = (issues) => releaseRefusal(repo, { sha, head: "v0.10.101", read: idle(issues), commitOf: async (r) => r, skip: new Set([901, 902]) });
+  assert.equal(await check([left]), null);
+  assert.equal(typeof (await check([left, person])), "string");
 });

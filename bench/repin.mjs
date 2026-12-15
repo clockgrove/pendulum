@@ -10,7 +10,10 @@
  *     PENDULUM_INSTALL, the board), every Pendulum step pinned to REF's full commit SHA with a `# vX.Y.Z` comment (git
  *     describe; else its short SHA);
  *   - skips it when its file already is that render (every pin REF's SHA; the `# label` beside a pin aside);
- *   - refuses it when it has an open issue or PR (a run may be using it: a new workflow would change it mid-run);
+ *   - closes what earlier bench runs left open on it, each logged with the run that left it (an issue or PR with the
+ *     bench's mark, or Pendulum's PR of such an issue, whose run's process has ended; lib/scenarios.mjs clearLeftovers),
+ *     and refuses it at once, naming each, when anything else is open (a person's, or a run still going: a new
+ *     workflow would change it mid-run);
  *   - otherwise opens a PR with the render, waits for the base's required checks on it, enqueues it in the merge queue
  *     (`enqueuePullRequest`: auto-merge is off; a squash merge where the base has no queue) and waits for the merge; it
  *     fails at once if the queue drops the PR. Its branch is then deleted. A PR that fails is closed with its branch,
@@ -31,7 +34,7 @@ import { parseArgs, promisify } from "node:util";
 import { ghApi } from "./lib/gh.mjs";
 import { landFiles } from "./lib/land.mjs";
 import { firstDifference, pluginAt, rendered, renderedWorkflow } from "./lib/render.mjs";
-import { openNumbers, pinLabel, pinRefs, SCRATCH_SET, unpushed } from "./lib/scenarios.mjs";
+import { benchMark, benchProcess, clearLeftovers, pinLabel, pinRefs, SCRATCH_SET, unpushed } from "./lib/scenarios.mjs";
 
 const run = promisify(execFile);
 const root = join(resolve(new URL(".", import.meta.url).pathname), "..");
@@ -69,6 +72,8 @@ if (away) {
 }
 const label = await pinLabel(sha, git);
 const stamp = new Date().toISOString().slice(5, 16).replace(/[-:T]/g, "");
+// The bench's mark on the PRs this repin opens: a release check knows one this process left open for a leftover.
+const mark = benchMark({ run: `repin ${label}`, startedAt: new Date().toISOString(), ...benchProcess() });
 
 /** One repository's repin and render (`plugin`, REF's extracted plugin/); its report line. */
 async function repin(repo, plugin) {
@@ -79,14 +84,14 @@ async function repin(repo, plugin) {
   if (!refs?.length) return `FAIL ${repo}: its ${PATH} ${refs === null ? "does not parse" : "has no clockgrove/pendulum pin"}`;
   if (rendered(r, sha, label)) return `OK ${repo}: already pins ${label} (${sha.slice(0, 8)}) and is its template's render`;
   if (!pinRefs(r.after)?.every((x) => x === sha)) return `FAIL ${repo}: the render of its ${PATH} has a Pendulum pin the rewrite does not reach (a multi-line uses:?); render it by hand`;
-  const open = await openNumbers(repo);
-  const [issues, prs] = [open.issues.length, open.prs.length];
-  if (issues || prs) return `FAIL ${repo}: not idle (${issues} open issue(s), ${prs} open PR(s)); a run may be using it, so its workflow stays as it is (pins ${refs.join(", ")})`;
+  const close = (item, comment) => (item.head ? run("gh", ["pr", "close", String(item.number), "-R", repo, "--delete-branch", "--comment", comment]) : run("gh", ["issue", "close", String(item.number), "-R", repo, "--reason", "not planned", "--comment", comment]));
+  const { refusal } = await clearLeftovers(repo, { read: ghApi, close, by: "the bench's repin (bench/repin.mjs)", log: say });
+  if (refusal) return `FAIL ${repo}: not idle: ${refusal}; its workflow stays as it is (pins ${refs.join(", ")})`;
   const branch = `bench/repin-${sha.slice(0, 8)}-${stamp}`;
   const title = `${PATH}: pin clockgrove/pendulum at ${label}, rendered from its template`;
   say(`its ${PATH} differs from ${label}'s render from line ${firstDifference(r.before, r.after)}`);
   try {
-    const landed = await landFiles(repo, { base, branch, title, body: `Pins every clockgrove/pendulum step to ${sha} (${label}) and renders the jobs from that commit's plugin/workflow-template.yml with its own setup (\`setup.mjs --apply workflow\`, every setting the file states kept), for a release check of that commit (bench/repin.mjs).`, files: [{ path: PATH, content: r.after }], say });
+    const landed = await landFiles(repo, { base, branch, title, body: `Pins every clockgrove/pendulum step to ${sha} (${label}) and renders the jobs from that commit's plugin/workflow-template.yml with its own setup (\`setup.mjs --apply workflow\`, every setting the file states kept), for a release check of that commit (bench/repin.mjs).\n\n${mark}\n`, files: [{ path: PATH, content: r.after }], say });
     return `OK ${repo}: pinned ${label} (${sha.slice(0, 8)}) and rendered by PR #${landed.number}, merged${landed.branchLeft ? `; its branch ${landed.branchLeft} is left: delete it by hand` : ""}`;
   } catch (e) {
     return `FAIL ${repo}: ${String(e.message).slice(0, 240)}${e.after ? `; ${e.after}` : ""}`;
