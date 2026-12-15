@@ -221,8 +221,30 @@ export async function createBenchRepo(full, { plan, sha, label, plugin, board = 
     await call("board link", () => graphql(`mutation($p: ID!, $r: ID!) { linkProjectV2ToRepository(input: {projectId: $p, repositoryId: $r}) { repository { id } } }`, { p: board.id, r: node.id }));
   }
   for (const [name, value] of Object.entries(plan.variables)) await call(`variable ${name}`, () => rest(`repos/${full}/actions/variables`, { method: "POST", body: { name, value } }));
-  for (const name of ORG_SECRETS) await call(`secret ${name}`, () => rest(`orgs/${BENCH_ORG}/actions/secrets/${name}/repositories/${made.id}`, { method: "PUT" }));
+  for (const name of ORG_SECRETS) await grantSecret(name, made, call);
   return made;
+}
+
+// Each organization secret's grants, one at a time: GitHub keeps a secret's repository list as one record, and two
+// grants sent together can lose one (seen 2026-12-15: five of six repositories made at once got CLAUDE_CODE_OAUTH_TOKEN).
+const granting = new Map();
+
+/**
+ * Adds repository `made` to organization secret `name`'s selected repositories, after any grant of that secret still
+ * under way, and reads the list until it names the repository, granting again while it does not. `call` sends each
+ * call (createBenchRepo's, rate limits waited out).
+ */
+function grantSecret(name, made, call) {
+  const turn = (granting.get(name) ?? Promise.resolve()).catch(() => {}).then(async () => {
+    for (;;) {
+      await call(`secret ${name}`, () => rest(`orgs/${BENCH_ORG}/actions/secrets/${name}/repositories/${made.id}`, { method: "PUT" }));
+      const listed = await call(`secret ${name}'s repositories`, () => rest(`orgs/${BENCH_ORG}/actions/secrets/${name}/repositories?per_page=100`, { paginate: true }));
+      const ids = (Array.isArray(listed) ? listed.flatMap((p) => p.repositories ?? p) : (listed?.repositories ?? [])).map((r) => r.id);
+      if (ids.includes(made.id)) return;
+    }
+  });
+  granting.set(name, turn);
+  return turn;
 }
 
 /**
