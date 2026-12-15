@@ -173,6 +173,18 @@ test("a plan whose items name more files than the plan comment can record Blocks
   assert.deepEqual([planFilesOf(body)?.length, ledgerIn(body)], [lo, at(lo).ledger]);
 });
 
+test("a booked item whose done the session took off counts its files: what revise lets stand, the plan comment holds", () => {
+  setSelf("pendulum[bot]");
+  const files = (tag, n) => Array.from({ length: n }, (_, k) => `src/${"d".repeat(50)}/${tag}${k}.mjs`);
+  const was = book(exitOf({ planText: text({ items: [item("i1", ["1"]), item("i2", ["2", "B"])] }) }).ledger, 40, ["i1"]);
+  for (const n of [300, 400]) {
+    const planText = text({ items: [{ ...item("i1", ["1"]), files: files("a", n) }, { ...item("i2", ["2", "B"]), files: files("b", n) }] });
+    const out = planExit({ ledger: was, planText, entries: ENTRIES, claim: ["i2"], exit: "delivered", parts: 1 });
+    if (out.fault) continue;
+    assert.doesNotThrow(() => withLedger("é".repeat(70_000), out.ledger, planJsonFiles(planText)), `${n} files each stood`);
+  }
+});
+
 test("after a restart, an item marked done by a merged PR of this Objective is booked to it at once; any other PR is refused", () => {
   const restarted = (merged, followed = []) => planExit({ ledger: null, planText: text({ items: [{ ...PLAN.items[0], done: 40 }, ...PLAN.items.slice(1)] }), entries: ENTRIES, claim: ["i2"], exit: "delivered", issue: 7, merged, followed });
   const ok = restarted({ 40: { merged: true, head: "pendulum/7" } });

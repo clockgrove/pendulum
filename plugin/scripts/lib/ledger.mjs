@@ -262,8 +262,10 @@ export function revise(ledger, plan, entries = [], { at = new Date().toISOString
   const reproved = JSON.stringify(proofs) !== JSON.stringify(ledger?.proofs ?? []);
   const refiled = items.some((i) => JSON.stringify(i.files ?? null) !== JSON.stringify(byId.get(i.id)?.files ?? null));
   const next = { items, revisions: revisions.slice(-REVISIONS_MAX), proofs };
-  // The ledger line and the open items' files line must fit the plan comment: past it, no write of the plan could stand.
-  const open = [...new Set(items.filter((i) => !i.pr && !i.dropped).flatMap((i) => i.files ?? []))];
+  // The ledger line and the files line must fit the plan comment: past it, no write of the plan could stand. The files
+  // line is what the comment writes (planJsonFiles: plan.json's items not marked done), a booked item included when the
+  // session took its `done` off.
+  const open = [...new Set(plan.items.filter((i) => !i.done).flatMap((i) => i.files ?? []))];
   if (Buffer.byteLength(ledgerLine(next)) + Buffer.byteLength(planFilesLine(open)) > RECORDS_ROOM) return { error: `the plan's items name more files than the plan comment can record (${RECORDS_ROOM} bytes with the ledger): split the Objective into smaller ones` };
   return { ledger: next, changed: !!any || reproved || refiled };
 }
