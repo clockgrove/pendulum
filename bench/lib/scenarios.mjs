@@ -431,8 +431,23 @@ async function hostAllowed(c, why) {
  * The scenarios, one entry each: `bases` are the function names its Objectives add (freeName makes them unique on
  * scratch's main), `objectives(names)` its Objective texts, `steps` what it does, `run(c)` the run itself.
  */
-/** The store-cache scenario's lockfile: one dev dependency with no dependencies of its own, pinned by its integrity hash. */
-const STORE_LOCK = `${JSON.stringify({ name: "pendulum-scratch", lockfileVersion: 3, requires: true, packages: { "": { name: "pendulum-scratch", devDependencies: { "is-number": "7.0.0" } }, "node_modules/is-number": { version: "7.0.0", resolved: "https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz", integrity: "sha512-41Cifkg6e8TylSpdtTpeLVMqvSBEVzTttHvERD741+pnZ8ANv0004MRL43QKPDlK9cGvNp6NZWZUBlbGXYxxng==", dev: true, license: "MIT", engines: { node: ">=0.12.0" } } } }, null, 2)}\n`;
+/** The dev dependency store-cache adds, as its lockfile entry: no dependencies of its own, pinned by its integrity hash. */
+const IS_NUMBER = { version: "7.0.0", resolved: "https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz", integrity: "sha512-41Cifkg6e8TylSpdtTpeLVMqvSBEVzTttHvERD741+pnZ8ANv0004MRL43QKPDlK9cGvNp6NZWZUBlbGXYxxng==", dev: true, license: "MIT", engines: { node: ">=0.12.0" } };
+
+/**
+ * store-cache's package.json and lockfile: the repository's own (`pkg`, `lock`: their text, null when absent) with
+ * is-number added as a dev dependency to both, so `npm ci` finds them in step whatever dependencies the repository has.
+ */
+export function storeFiles(pkg, lock) {
+  const json = (o) => `${JSON.stringify(o, null, 2)}\n`;
+  const p = JSON.parse(pkg);
+  const l = lock ? JSON.parse(lock) : { name: p.name, lockfileVersion: 3, requires: true, packages: { "": { name: p.name } } };
+  const dev = { ...p.devDependencies, "is-number": IS_NUMBER.version };
+  return {
+    pkg: json({ ...p, devDependencies: dev }),
+    lock: json({ ...l, packages: { ...l.packages, "": { ...l.packages[""], devDependencies: dev }, "node_modules/is-number": IS_NUMBER } }),
+  };
+}
 
 /**
  * The pass kinds (pass-figures.mjs passLabel) of a review stage's two passes' calls: the first pass's (review.mjs) and
@@ -552,7 +567,9 @@ export const SCENARIOS = [
       // scratch set's own setting) gets auto for this run. install is workflow-only: a repository variable does nothing.
       const installOf = (text) => String(workflowSetting(parseYaml(text), { input: "install", env: "PENDULUM_INSTALL", mode: "work" }) ?? "").trim().toLowerCase();
       const files = [];
-      if (lockBefore !== STORE_LOCK) files.push({ path: "package.json", text: `${JSON.stringify({ ...JSON.parse(pkgBefore), devDependencies: { "is-number": "7.0.0" } }, null, 2)}\n`, was: pkgBefore }, { path: "package-lock.json", text: STORE_LOCK, was: lockBefore });
+      const store = storeFiles(pkgBefore, lockBefore);
+      if (store.pkg !== pkgBefore) files.push({ path: "package.json", text: store.pkg, was: pkgBefore });
+      if (store.lock !== lockBefore) files.push({ path: "package-lock.json", text: store.lock, was: lockBefore });
       if (installOf(wfBefore) === "none") files.push({ path, text: withEnvLine(wfBefore, "PENDULUM_INSTALL", "  PENDULUM_INSTALL: auto # set by the bench's store-cache scenario; its cleanup restores this file"), was: wfBefore });
       if (files.length) {
         try {
