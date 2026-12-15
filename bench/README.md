@@ -145,18 +145,17 @@ node bench/drill.mjs --run NAME[,NAME...] [--at REF] [--dry-run]               #
 
 What GitHub itself does is proven by these real runs, never by a stand-in for GitHub (AGENTS.md). Each scenario files Objectives, drives GitHub around them as a person or sibling PR would, and asserts on structure only: issue and PR state, labels, Pendulum's markers, job names and conclusions, and the finish card.
 
-- **Its own repository.** Each scenario runs on a public repository made for it as the check starts (`bench/lib/fresh.mjs`), so every selected scenario starts at once and none waits for another or for a slot.
+- **Its own repository.** Each scenario runs on a public repository made for it (`bench/lib/fresh.mjs`), so all start at once and none waits.
   - **Name:** `clockgrove/pendulum-bench-<run>-<scenario>`, the run `MMDD-HHMM-xxx` (UTC, three random hex digits); a second repository adds its role (`-blocker`).
   - **Topic:** `pendulum-bench`, set right after the create.
   - **First commit:** `bench/fresh-repo/` (digit functions in `src/math.mjs`, their tests, CI's `test` job, `AGENTS.md`), with the scenario's own files and `pendulum.yml` env lines over it (its `fresh`), and the jobs rendered by the version under test's own setup (`setup.mjs --apply workflow`, `bench/lib/render.mjs`), every Pendulum step pinned to that commit. No pin PR.
   - **Settings** as `clockgrove/pendulum-scratch-5` had them; setup's labels, `pendulum` ruleset (merge queue unless the scenario drops it; `test` required) and read-only default token; the variables `PENDULUM_APP_ID`, `PENDULUM_TIME_ZONE`, `PENDULUM_VALIDATION` and `PENDULUM_MAX_CONCURRENT` (5, so no Objective of the scenario waits); the organization secrets for the harnesses and Pendulum's App.
   - **Ready** when Pendulum's doctor passes on a shallow clone and a first dispatcher tick is green: it mints Pendulum's App token there, which needs the App on every repository of the organization (the start checks that too).
-  - Every GitHub call is sent again after a rate limit, after the wait GitHub's headers give (a minute when they give none).
-- **Lifecycle.** A pass deletes the scenario's repositories at once. Any other verdict keeps them, named in its line, after its sweep: its Pendulum workflow off, its runs cancelled, its open issues and PRs closed. The next check's start deletes every repository left: in `clockgrove`, named `pendulum-bench-*` and carrying the topic (`isBenchRepo`); nothing else is ever deleted. So one check runs at a time: a second one's start would delete the first's repositories. A stopped check (Ctrl-C) waits for a create in flight to get its topic, passes the signal to each scenario and prints the verdicts so far.
+  - A rate-limited call is sent again after the wait GitHub's headers give (else a minute).
+- **Lifecycle.** A pass deletes the scenario's repositories at once. Any other verdict keeps them, named in its line, after its sweep: its Pendulum workflow off, its runs cancelled, its open issues and PRs closed. The next check's start deletes every repository left: in `clockgrove`, named `pendulum-bench-*` and carrying the topic (`isBenchRepo`); nothing else is ever deleted. So one check runs at a time: a second one's start would delete the first's repositories. A stopped check (Ctrl-C) lets a create in flight get its topic, signals each scenario and prints the verdicts so far.
 - **Guard.** `--scenario NAME --repo R [--second-repo R2]`, what each check starts per scenario, refuses a repository not named as a bench one before any GitHub call, and one GitHub does not record as one before any write.
 - **Bound.** It counts from Pendulum's first pick, which has 30 minutes.
 - **Verdict.** One `PASS` or `FAIL` line per scenario with what ran, how long it ran and whether its repositories were deleted or kept; not exercised, not started and cannot run are `FAIL`. Then the passes and the time from the first scenario's start to the last result. Exit 0 when all pass, 1 otherwise, 2 not started (nothing made), 64 usage.
-- **Spend** counts toward each repository's `daily_usd`.
 
 ### Release check
 
