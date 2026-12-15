@@ -4,9 +4,9 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { LEASE_MS, reconcile } from "../scripts/lib/reconcile.mjs";
-import { READ_BACK, resumeCounted, resumeSteps, resumeVerdict } from "../scripts/lib/resume.mjs";
-import { blockMarker, setSelf } from "../scripts/lib/logic.mjs";
+import { LEASE_MS, exitRecord, exitsBody, factsOf, leaseBody, reconcile } from "../scripts/lib/reconcile.mjs";
+import { READ_BACK, resumeCounted, resumeIO, resumeSteps, resumeVerdict } from "../scripts/lib/resume.mjs";
+import { blockMarker, setPendulumApp, setSelf } from "../scripts/lib/logic.mjs";
 
 setSelf("pendulum-dev");
 const ME = { login: "pendulum-dev", type: "User", id: 1 };
@@ -14,19 +14,22 @@ const NOW = Date.parse("2026-12-15T12:00:00Z");
 const at = (min) => new Date(NOW + min * 60_000).toISOString();
 const blocked = { kind: "blocked", stage: "review", at: at(-30), cause: "work", reason: "validation red" };
 /** A Blocked notice of Pendulum's own whose record names its way on. */
-const notice = (next) => ({ id: 3, user: ME, html_url: "n", body: `<!-- pendulum:7:blocked:review:r1 -->\nBlocked (review): validation red.\n${blockMarker("work", 9, { stage: "review", reason: "validation red", next })}` });
+const notice = (next, written = at(-29)) => ({ id: 3, user: ME, html_url: "n", created_at: written, updated_at: written, body: `<!-- pendulum:7:blocked:review:r1 -->\nBlocked (review): validation red.\n${blockMarker("work", 9, { stage: "review", reason: "validation red", next })}` });
 /** Facts as readFacts returns them: an open Objective Blocked in review with its draft PR, plus what the case says. */
 const facts = (more = {}) => ({ now: NOW, issue: { number: 7, open: true, objective: true, draft: false, restart: false, local: false }, lease: null, exits: [blocked], ledger: { items: [], revisions: [], proofs: [] }, pr: { number: 9, state: "open", draft: true, head: "a".repeat(40), base: "clean", mergeableState: "clean", review: false, mergedAt: null }, holder: "local:host:1", go: null, goUnread: false, answered: null, merge: null, rebase: null, queue: false, reopened: null, lost: null, resume: false, autoMerge: true, maxParts: 6, pauseMs: 24 * 3600_000, read: { comments: [notice("work")] }, ...more });
 const issueWith = (f, more) => ({ ...f, issue: { ...f.issue, ...more } });
 
-/** Drive resumeSteps, answering each step from `answers` (a function of the step); returns the result and the steps made. */
-function run(answers, opts = {}) {
+/**
+ * Drive resumeSteps, answering each step from `answers` (a function of the step; Pendulum's App id `app` for its read);
+ * returns the result and the steps made.
+ */
+function run(answers, { app = null, ...opts } = {}) {
   const made = [];
   const steps = resumeSteps(7, { repo: "acme/app", readBack: { tries: 3, pauseMs: 1000 }, ...opts });
   let r = steps.next();
   while (!r.done) {
     made.push(r.value);
-    const a = answers(r.value);
+    const a = r.value.read === "app" ? app : answers(r.value);
     r = a instanceof Error ? steps.throw(a) : steps.next(a);
   }
   return { result: r.value, made };
@@ -111,4 +114,56 @@ test("a stop landing between resume's two writes is harmless: the go after it de
 test("a go already on the timeline after the Block is reported, with nothing written", () => {
   const { result, made } = run((s) => (s.read === "user" ? ME : s.read === "facts" ? { url: null, facts: facts({ go: at(-1) }) } : s.read === "permission" ? true : false));
   assert.deepEqual([writesOf(made), result.outcome, result.exit, result.go], [[], "already", 0, at(-1)]);
+});
+
+test("Pendulum's App's own exit records, lease and Blocked notice count once its id is primed, before the facts are read", async () => {
+  // The Actions route writes them as the App's bot; this process's own login is the person's.
+  const BOT = { login: "pendulum-app[bot]", type: "Bot", id: 900 };
+  const via = { id: 42, slug: "pendulum-app" };
+  const byApp = (id, body, when) => ({ id, user: BOT, performed_via_github_app: via, html_url: `c${id}`, created_at: when, updated_at: when, body });
+  const lease = (renewed) => byApp(10, leaseBody(7, { holder: "run:5", route: "actions", action: "review", since: at(-40), renewed }), at(-40));
+  const comments = (renewed, next) => [byApp(11, exitsBody(7, [exitRecord({ kind: "blocked", stage: "review", cause: "work", at: at(-30) })]), at(-30)), lease(renewed), byApp(12, `<!-- pendulum:7:blocked:review:r1 -->\nBlocked (review).\n${blockMarker("work", 9, { stage: "review", reason: "red", next })}`, at(-29))];
+  const read = (cs) => factsOf({ issue: { number: 7, labels: ["pendulum:objective"], state: "open" }, comments: cs, now: NOW, maxParts: 6, read: { comments: cs } });
+  try {
+    setPendulumApp(null);
+    assert.deepEqual([read(comments(NOW - 60_000, "resume")).exits.length, read(comments(NOW - 60_000, "resume")).lease], [0, null], "unprimed: the App's records are a stranger's");
+    assert.equal(await resumeIO({ owner: "acme", name: "app", full: "acme/app" }, 7, { token: "t" }, { appId: 42 })({ read: "app" }), 42, "the --app id is primed as given");
+    const live = run((s) => (s.read === "user" ? ME : s.read === "facts" ? { url: null, facts: read(comments(NOW - 60_000, "resume")) } : true), { app: 42 });
+    assert.deepEqual([live.made.filter((x) => x.read).map((x) => x.read).slice(0, 3), writesOf(live.made), live.result.refused.code, live.result.app], [["user", "app", "facts"], [], "lease", 42]);
+    const replan = run((s) => (s.read === "user" ? ME : s.read === "facts" ? { url: null, facts: read(comments(NOW - 2 * LEASE_MS, "replan")) } : true), { app: 42 });
+    assert.equal(replan.result.refused.code, "replan", "the App's notice speaks for its Block");
+    const done = run((s) => (s.read === "user" ? ME : s.read === "facts" ? { url: null, facts: read(comments(NOW - 2 * LEASE_MS, "resume")) } : s.read === "permission"), { app: 42 });
+    assert.deepEqual([done.result.from.state, writesOf(done.made)], ["Blocked", ["add", "remove"]]);
+  } finally {
+    setPendulumApp(null);
+  }
+});
+
+test("the Block's own record says its way on; a notice speaks for it only when written at or after it", () => {
+  const answers = (f) => (s) => (s.read === "user" ? ME : s.read === "facts" ? { url: null, facts: f } : s.read === "permission" ? true : s.read === "queue" ? false : undefined);
+  // A replan notice of an earlier Block, then a newer Block whose own notice never landed.
+  const stale = run(answers(facts({ read: { comments: [notice("replan", at(-60))] } })));
+  assert.deepEqual(writesOf(stale.made), ["add", "remove"]);
+  // The record's own `next` (session.mjs applyExit writes it with the Block) decides, whatever the notice says.
+  const recorded = run(answers(facts({ exits: [{ ...blocked, next: "replan" }], read: { comments: [notice("resume")] } })));
+  assert.deepEqual([writesOf(recorded.made), recorded.result.refused.code, recorded.result.from.exit.next], [[], "replan", "replan"]);
+  assert.equal(exitRecord({ kind: "blocked", stage: "work", cause: "setup", next: "resume", at: at(0) }).next, "resume");
+});
+
+test("a failed read before any write refuses with nothing written; one after the writes is unconfirmed, exit 2, the writes listed", () => {
+  const fail = (what) => (s) => (s.read === "user" ? ME : s.read === "facts" ? { url: null, facts: facts() } : s.read === what ? new Error("HTTP 502") : s.read === "permission" ? true : false);
+  for (const what of ["permission", "queue"]) {
+    const { result, made } = run(fail(what));
+    assert.deepEqual([writesOf(made), result.outcome, result.exit, result.refused.code], [[], "refused", 1, "unread"], what);
+  }
+  let reads = 0;
+  const { result } = run((s) => (s.read === "user" ? ME : s.read === "facts" ? (reads++ ? new Error("HTTP 502") : { url: null, facts: facts() }) : s.read === "permission" ? true : s.read === "queue" ? false : undefined));
+  assert.deepEqual([result.outcome, result.exit, result.writes.map((w) => w.op), result.to], ["unconfirmed", 2, ["add", "remove"], null]);
+  assert.notEqual(result.error, null);
+});
+
+test("Draft added and its removal failed: the result says the Objective is stopped (Draft on) until the removal lands", () => {
+  const { result } = run((s) => (s.read === "user" ? ME : s.read === "facts" ? { url: null, facts: facts() } : s.read === "permission" ? true : s.read === "queue" ? false : s.write === "remove" ? new Error("HTTP 502") : undefined));
+  assert.deepEqual([result.outcome, result.exit, result.writes.map((w) => w.op), result.stopped], ["failed", 2, ["add"], true]);
+  assert.equal(run((s) => (s.read === "user" ? ME : s.read === "facts" ? { url: null, facts: facts() } : s.read === "permission" ? true : s.read === "queue" ? false : s.write === "add" ? new Error("HTTP 502") : undefined)).result.stopped, false, "nothing written: not stopped by the resume");
 });

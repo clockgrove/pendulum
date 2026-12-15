@@ -3789,7 +3789,7 @@ export async function applyExit(repo, { issue, pr, exit, reason, question = "", 
   if (exit === "blocked") {
     // Delivered means an open PR out of draft (worker.mjs): the notice says so, since the Block puts it back to draft.
     const delivered = pr?.draft === false;
-    await blockWrites({ pr, record: () => record({ cause }), draft: (on) => setDraft(repo, pr.number, on, { token }) });
+    await blockWrites({ pr, record: () => record({ cause, next: next || nextOf(cause) }), draft: (on) => setDraft(repo, pr.number, on, { token }) });
     await draw();
     // `key` names a Block whose repeats are one condition (local mode's git-identity): each repeat updates that comment.
     const body = `${at}${blockedLine({ issue, pr, stage, reason, fix, delivered, cause, next, repo: repo.full })}${detail ? `\n\n<details><summary>Last output</summary>\n\n\`\`\`\n${String(detail).slice(-DETAIL_CHARS).replace(/\`\`\`/g, "\`\`'")}\n\`\`\`\n</details>` : ""}\n${blockMarker(cause, pr?.number, { stage, reason, next: next || nextOf(cause) })}`;

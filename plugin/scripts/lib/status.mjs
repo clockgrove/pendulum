@@ -129,15 +129,17 @@ export function subIssueChildren(p, kids, { repoFull, objectiveLabel = "pendulum
 
 /**
  * Blocked Objective `number`'s reason from its `comments`: the newest Blocked notice of Pendulum's own (`own`), never
- * anyone else's paste, as {stage, cause, text, next, url}, from its record (logic.mjs blockMarker, blockReasonOf,
+ * anyone else's paste, as {stage, cause, text, next, url, at}, from its record (logic.mjs blockMarker, blockReasonOf,
  * blockNextOf): a notice written before its record held the stage, the reason and the way on gives those as null. Null
  * when there is no notice.
  */
 export function blockedReasonOf(comments, number, own) {
-  const notice = comments.filter((c) => own(c) && String(c.body || "").startsWith(`<!-- pendulum:${number}:blocked:`)).at(-1);
+  // Newest by its last write: a Block repeating one condition updates its earlier notice (session.mjs applyExit `key`).
+  const when = (c) => Date.parse(c.updated_at ?? c.created_at) || 0;
+  const notice = comments.filter((c) => own(c) && String(c.body || "").startsWith(`<!-- pendulum:${number}:blocked:`)).reduce((a, c) => (a && when(a) > when(c) ? a : c), null);
   if (!notice) return null;
   const r = blockReasonOf(notice.body);
-  return { stage: r?.stage ? plain(r.stage, 40) : null, cause: blockCauseOf(notice.body), text: r?.reason ? plain(r.reason, 300) : null, next: blockNextOf(notice.body), url: notice.html_url ?? null };
+  return { stage: r?.stage ? plain(r.stage, 40) : null, cause: blockCauseOf(notice.body), text: r?.reason ? plain(r.reason, 300) : null, next: blockNextOf(notice.body), url: notice.html_url ?? null, at: notice.updated_at ?? notice.created_at ?? null };
 }
 
 /**

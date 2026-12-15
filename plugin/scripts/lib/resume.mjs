@@ -8,8 +8,9 @@
 // structure only: labels, exit records, the lease, timeline events and the Blocked notice's record.
 import { DRAFT_LABEL, resumeCommand } from "./activation.mjs";
 import { pendulumNotice } from "./answer-check.mjs";
+import { primePendulumApp } from "./app-id.mjs";
 import { addLabels, getIssue, inMergeQueue, removeLabel, rest } from "./github.mjs";
-import { setSelf } from "./logic.mjs";
+import { BLOCK_NEXT, setPendulumApp, setSelf } from "./logic.mjs";
 import { GO_AFTER, readFacts, reconcile } from "./reconcile.mjs";
 import { blockedReasonOf } from "./status.mjs";
 import { RESTART_LABEL, labelTrust } from "./stop.mjs";
@@ -26,8 +27,20 @@ export const RESUME_EXIT = Object.freeze({ resumed: 0, already: 0, refused: 1, u
  */
 export const READ_BACK = Object.freeze({ tries: 4, pauseMs: 1000 });
 
-/** The newest exit record as the output names it: its kind, stage and time, a Block's cause and the reason. */
-const exitOf = (x) => (x ? { kind: x.kind, stage: x.stage ?? null, at: x.at ?? null, ...(x.cause ? { cause: x.cause } : {}), ...(x.reason ? { reason: x.reason } : {}) } : null);
+/** The newest exit record as the output names it: its kind, stage and time, a Block's cause, way on and reason. */
+const exitOf = (x) => (x ? { kind: x.kind, stage: x.stage ?? null, at: x.at ?? null, ...(x.cause ? { cause: x.cause } : {}), ...(x.next ? { next: x.next } : {}), ...(x.reason ? { reason: x.reason } : {}) } : null);
+
+/**
+ * The way on past the newest exit record `last` when it is a Block (logic.mjs BLOCK_NEXT), else null: the record's own
+ * `next`, else the newest Blocked notice of Pendulum's own (`own`) among `comments` (status.mjs blockedReasonOf) when it
+ * was written at or after that record, so a notice of an earlier Block never speaks for this one.
+ */
+export function blockNext(last, comments, n, own) {
+  if (last?.kind !== "blocked") return null;
+  if (BLOCK_NEXT.includes(last.next)) return last.next;
+  const notice = blockedReasonOf(comments || [], n, own);
+  return notice && Date.parse(notice.at) >= Date.parse(last.at) ? notice.next : null;
+}
 
 /**
  * Whether Objective `facts` (reconcile.mjs readFacts) may be resumed now, from its facts alone, and how: `{refuse:
@@ -99,31 +112,60 @@ export function resumeNext(r, { serve = undefined, checkout = null } = {}) {
 
 /**
  * `pendulum resume`'s reads and writes as steps (steps.mjs, answered by resumeIO): `{read: "user"}` (the caller, its
- * token's own login), `{read: "facts"}` (`{facts, url}`: reconcile.mjs readFacts and the issue's link), `{read:
+ * token's own login), `{read: "app"}` (Pendulum's App id, primed before any record is read, so the App's exit records,
+ * lease and notices count as Pendulum's own; null when none is known), `{read: "facts"}` (`{facts, url}`: reconcile.mjs readFacts and the issue's link), `{read:
  * "permission", actor}` (stop.mjs labelTrust's answer for the caller: true, false or "unread"), `{read: "queue", pr}`
  * (whether its open PR is in the merge queue), `{write: "add"}` and `{write: "remove"}` (Draft), `{pause: ms}` (before
- * a read back). `repo`: `OWNER/NAME`; `appId`: Pendulum's App, whose Blocked notices count as Pendulum's own (status.mjs
- * blockedReasonOf). Returns the result: `{schema, repo, issue, url, checkout, outcome, exit, refused, from, writes, go,
- * to, route, error, next}`; `outcome` is resumed, already, refused, unconfirmed (written, the go not read back) or
- * failed (a write failed; `error` says why).
+ * a read back). `repo`: `OWNER/NAME`. A read that fails before any write refuses (`unread`, nothing written); one after
+ * the writes leaves the result unconfirmed. Returns the result: `{schema, repo, issue, url, checkout, app, outcome,
+ * exit, refused, from, writes, go, to, route, error, stopped, next}`; `outcome` is resumed, already, refused,
+ * unconfirmed (written, the go not read back) or failed (a write failed; `error` says why); `stopped`: Draft was added
+ * and not removed, so the Objective is stopped until a removal lands.
  */
-export function* resumeSteps(n, { repo, appId = null, checkout = null, serve = undefined, readBack = READ_BACK }) {
-  const out = { schema: RESUME_SCHEMA, repo, issue: n, url: null, checkout, outcome: null, exit: null, refused: null, from: null, writes: [], go: null, to: null, route: null, error: null, next: [] };
+export function* resumeSteps(n, { repo, checkout = null, serve = undefined, readBack = READ_BACK }) {
+  const out = { schema: RESUME_SCHEMA, repo, issue: n, url: null, checkout, app: null, outcome: null, exit: null, refused: null, from: null, writes: [], go: null, to: null, route: null, error: null, next: [] };
   const done = (outcome, more = {}) => {
     const r = { ...out, ...more, outcome, exit: RESUME_EXIT[outcome] };
+    // Draft added and its removal not written: the Objective is stopped now, as a person's stop leaves it.
+    r.stopped = r.writes.some((w) => w.op === "add") && !r.writes.some((w) => w.op === "remove");
     return { ...r, next: resumeNext(r, { serve, checkout }) };
   };
-  const user = yield { read: "user" };
-  const { facts, url } = yield { read: "facts" };
+  // Before any write a failed read refuses, nothing written, so the result is always printed.
+  const unread = (what, e) => done("refused", { refused: { code: "unread", reason: `${what} could not be read for now` }, error: String(e?.message || e).slice(0, 200) });
+  let user, app, read, may, queued;
+  try {
+    user = yield { read: "user" };
+  } catch (e) {
+    return unread("the caller's login", e);
+  }
+  try {
+    app = yield { read: "app" };
+  } catch (e) {
+    return unread("Pendulum's App id", e);
+  }
+  out.app = app ?? null;
+  try {
+    read = yield { read: "facts" };
+  } catch (e) {
+    return unread("the Objective's issue, records and PR", e);
+  }
+  const { facts, url } = read;
   Object.assign(out, { url, route: facts.issue.local ? "local" : "actions" });
-  const last = facts.exits.at(-1) ?? null;
-  const next = last?.kind === "blocked" ? (blockedReasonOf(facts.read?.comments ?? [], n, (c) => pendulumNotice(c, appId))?.next ?? null) : null;
-  const v = resumeVerdict(facts, { next });
+  const v = resumeVerdict(facts, { next: blockNext(facts.exits.at(-1), facts.read?.comments, n, (c) => pendulumNotice(c, out.app)) });
   out.from = v.from;
   if (v.refuse) return done("refused", { refused: v.refuse });
-  const may = yield { read: "permission", actor: user };
+  try {
+    may = yield { read: "permission", actor: user };
+  } catch (e) {
+    return unread(`whether ${user?.login} can push to ${repo}`, e);
+  }
   if (may !== true) return done("refused", { refused: { code: "push", reason: may === "unread" ? `whether ${user?.login} can push to ${repo} could not be read for now` : `${user?.login} cannot push to ${repo} and is no maintainer the workflow names, so Pendulum would not count the go` } });
-  if (facts.pr?.state === "open" && (yield { read: "queue", pr: facts.pr.number })) return done("refused", { refused: { code: "queue", reason: `PR #${facts.pr.number} is in the merge queue: it merges, or drops out and Pendulum takes it up, by itself` } });
+  try {
+    queued = facts.pr?.state === "open" && (yield { read: "queue", pr: facts.pr.number });
+  } catch (e) {
+    return unread(`whether PR #${facts.pr.number} is in the merge queue`, e);
+  }
+  if (queued) return done("refused", { refused: { code: "queue", reason: `PR #${facts.pr.number} is in the merge queue: it merges, or drops out and Pendulum takes it up, by itself` } });
   const to = (f) => {
     const d = reconcile(f);
     return { state: d.state, action: d.action, why: d.why };
@@ -139,8 +181,13 @@ export function* resumeSteps(n, { repo, appId = null, checkout = null, serve = u
   }
   let after = null;
   for (let k = 0; k < readBack.tries && !resumeCounted(after, v); k += 1) {
-    if (k) yield { pause: readBack.pauseMs * 2 ** (k - 1) };
-    after = (yield { read: "facts" }).facts;
+    try {
+      if (k) yield { pause: readBack.pauseMs * 2 ** (k - 1) };
+      after = (yield { read: "facts" }).facts;
+    } catch (e) {
+      // Written, but not read back: the writes stand, and the same resume reads again and writes only what is missing.
+      return done("unconfirmed", { go: after?.go ?? null, to: after ? to(after) : null, error: `the read back failed: ${String(e?.message || e).slice(0, 200)}` });
+    }
   }
   return done(resumeCounted(after, v) ? "resumed" : "unconfirmed", { go: after.go, to: to(after) });
 }
@@ -148,14 +195,21 @@ export function* resumeSteps(n, { repo, appId = null, checkout = null, serve = u
 /**
  * The GitHub call of each step of resumeSteps on Objective `n` of `repo`, as the caller's token (`opts`): the caller's
  * login is Pendulum's own for this process (logic.mjs setSelf, as github.mjs primeSelf reads it), since local mode
- * writes its records as that person. `label`: the Objective label; `maxParts`: the max_parts setting (readFacts).
+ * writes its records as that person, and Pendulum's App is its App (logic.mjs setPendulumApp): `appId` when given (the
+ * --app flag), else app-id.mjs primePendulumApp (the environment, the local copy, then the repository variable, read
+ * with `appRead`'s options). `label`: the Objective label; `maxParts`: the max_parts setting (readFacts).
  */
-export function resumeIO(repo, n, opts, { label, maxParts, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+export function resumeIO(repo, n, opts, { label, maxParts, appId = null, appRead = {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   return async (s) => {
     if (s.read === "user") {
       const u = await rest("user", opts);
       if (u?.login) setSelf(u.login);
       return u;
+    }
+    if (s.read === "app") {
+      if (appId === null) return primePendulumApp(repo, { token: opts.token, read: appRead });
+      setPendulumApp(appId);
+      return appId;
     }
     if (s.read === "facts") {
       const issue = await getIssue(repo, n, opts);
@@ -172,11 +226,11 @@ export function resumeIO(repo, n, opts, { label, maxParts, sleep = (ms) => new P
 
 /**
  * Resume Objective `n` of `repo` (github.mjs repoOf) as the person whose token `opts` carries: resumeSteps made on
- * GitHub (resumeIO). The one implementation of a resume: the CLI's `pendulum resume` and any command that resumes an
- * Objective after its own writes call it. Returns resumeSteps' result.
+ * GitHub (resumeIO, with `appId` and `appRead`). The one implementation of a resume: the CLI's `pendulum resume` and any
+ * command that resumes an Objective after its own writes call it. Returns resumeSteps' result.
  */
-export function resumeObjective(repo, n, opts, { label, maxParts, appId = null, checkout = null, serve = undefined, readBack = READ_BACK } = {}) {
-  return drive(resumeSteps(n, { repo: repo.full, appId, checkout, serve, readBack }), resumeIO(repo, n, opts, { label, maxParts }));
+export function resumeObjective(repo, n, opts, { label, maxParts, appId = null, appRead = {}, checkout = null, serve = undefined, readBack = READ_BACK } = {}) {
+  return drive(resumeSteps(n, { repo: repo.full, checkout, serve, readBack }), resumeIO(repo, n, opts, { label, maxParts, appId, appRead }));
 }
 
 /** A state and the stage of the exit it came from, as the line says it: `Blocked (review)`. */
@@ -195,8 +249,10 @@ export function resumeText(r) {
     case "refused":
       return `#${r.issue} not resumed, nothing written: ${r.refused.reason} (${r.refused.code}).${then}\n`;
     case "unconfirmed":
-      return `#${r.issue}: ${r.writes.map((w) => (w.op === "add" ? "added" : "removed")).join(" and ")} \`${DRAFT_LABEL}\`, but its facts do not show the go yet (${toText}).${then}\n`;
-    default:
-      return `#${r.issue}: ${r.error}${r.writes.length ? `, after it was ${r.writes.map((w) => (w.op === "add" ? "added" : "removed")).join(" and ")}` : ""}.${then}\n`;
+      return `#${r.issue}: ${r.writes.map((w) => (w.op === "add" ? "added" : "removed")).join(" and ")} \`${DRAFT_LABEL}\`, but ${r.error ? `${r.error}, so the go is not shown yet` : `its facts do not show the go yet (${toText})`}.${then}\n`;
+    default: {
+      const stopped = r.stopped ? ` It is stopped now (\`${DRAFT_LABEL}\` on) until the removal lands.` : "";
+      return `#${r.issue}: ${r.error}${r.writes.length ? `, after it was ${r.writes.map((w) => (w.op === "add" ? "added" : "removed")).join(" and ")}` : ""}.${stopped}${then}\n`;
+    }
   }
 }

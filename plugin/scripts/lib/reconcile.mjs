@@ -11,7 +11,7 @@
 //  - One lease per Objective, a marker comment: taken by write-then-read-back, the oldest unexpired holder wins,
 //    renewed while the action runs, released at its end.
 import { CHECKS_APPEAR_MS, addLabels, findPr, findProject, getIssue, getPr, listTimeline, moveCard, removeLabel, rest, listComments, primeWriters, githubNow, verifyAuthors } from "./github.mjs";
-import { isSelf, knownWriter, marker, ownRecord, pinnedMaintainer, restartedAt, selfLogin, staleDecision } from "./logic.mjs";
+import { BLOCK_NEXT, isSelf, knownWriter, marker, ownRecord, pinnedMaintainer, restartedAt, selfLogin, staleDecision } from "./logic.mjs";
 import { goTrust, labelTrust, reopenedIn, requeuedIn } from "./stop.mjs";
 import { objectiveZone, timeZone, whenText } from "./clock.mjs";
 import { NO_LEDGER, NO_LEDGER_FIX, claimOf, leftAfter, ledgerIn, openItems, planHomeIn } from "./ledger.mjs";
@@ -431,13 +431,13 @@ export function waitFields(kind, { wait = null, usageLimit = null, at = new Date
 
 /**
  * One exit record from what a stage knows as it ends: its `kind` (EXIT_KINDS), the `stage` that wrote it, the `pr` it
- * leaves (its number, or null), the `reason`, a Block's `cause`, a Question's `form` (logic.mjs questionForm), a wait's
+ * leaves (its number, or null), the `reason`, a Block's `cause` and its way on (`next`, logic.mjs BLOCK_NEXT), a Question's `form` (logic.mjs questionForm), a wait's
  * or a pause's `event` (what it waits for: WAIT_EVENTS), `on` (which one: the branch and jobs, the reviewers, the
  * account) and `until` (ISO: when the wait ends by time alone; none when only its event ends it), and `delivers`: the
  * plan items a work stage's PR claims (ledger.mjs planExit validated them; a merge books them). `followed`: the merged
  * PR whose merge this record follows.
  */
-export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, form = null, event = null, until = null, on = null, delivers = null, followed = null, at = new Date().toISOString() }) {
+export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, next = null, form = null, event = null, until = null, on = null, delivers = null, followed = null, at = new Date().toISOString() }) {
   if (!EXIT_KINDS.includes(kind)) throw new Error(`unknown exit kind ${kind}`);
   return {
     kind,
@@ -446,6 +446,7 @@ export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, 
     ...(Number.isInteger(pr) && pr > 0 ? { pr } : {}),
     ...(reason ? { reason: String(reason).replace(/\s+/g, " ").replace(/--!?>/g, "->").slice(0, REASON_MAX) } : {}),
     ...(cause ? { cause } : {}),
+    ...(kind === "blocked" && BLOCK_NEXT.includes(next) ? { next } : {}),
     ...(form ? { form } : {}),
     ...(event ? { event } : {}),
     ...(Number.isFinite(Date.parse(until)) ? { until: new Date(until).toISOString() } : {}),

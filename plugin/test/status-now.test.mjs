@@ -88,7 +88,7 @@ test("a fact GitHub refused is unknown, with why, never a guess", () => {
 
 test("#962: a Blocked notice's stage and reason are its record's, whatever its line says", () => {
   const body = `<!-- pendulum:7:blocked:work:r1 -->\nStopped in work, reworded.\n${blockMarker("work", 8, { stage: "work", reason: "validation red after Pendulum's second pass", next: "work" })}`;
-  assert.deepEqual(blockedReasonOf([{ user: ME, html_url: "b1", body }], 7, own), { stage: "work", cause: "work", text: "validation red after Pendulum's second pass", next: "work", url: "b1" });
+  assert.deepEqual(blockedReasonOf([{ user: ME, html_url: "b1", created_at: "2026-12-10T06:00:00Z", body }], 7, own), { stage: "work", cause: "work", text: "validation red after Pendulum's second pass", next: "work", url: "b1", at: "2026-12-10T06:00:00Z" });
 });
 
 test("a Blocked row names the command that resumes it, unless its notice says no resume gets past the Block", () => {
@@ -101,7 +101,7 @@ test("a Blocked row names the command that resumes it, unless its notice says no
 test("#962: a Blocked notice from before its record held the stage and reason still counts, with its cause and link", () => {
   const body = `<!-- pendulum:7:blocked:work:r0 -->\n@dev Blocked (work): validation red.\n<!-- pendulum:block {"cause":"work"} -->`;
   const reason = blockedReasonOf([{ user: ME, html_url: "b0", body }], 7, own);
-  assert.deepEqual(reason, { stage: null, cause: "work", text: null, next: null, url: "b0" });
+  assert.deepEqual(reason, { stage: null, cause: "work", text: null, next: null, url: "b0", at: null });
   assert.equal(nowText({ now: { kind: "blocked" }, blockedReason: reason }), "Blocked (cause work): its reason is in the notice (b0)");
 });
 

@@ -668,7 +668,7 @@ const list = (v) => String(v || "").split(/[\s,]+/).filter(Boolean);
 const WHERE = { repo: { value: "OWNER/NAME" }, checkout: { value: "CLONE" } };
 export const COMMANDS = {
   run: { args: ["issue"], flags: { ...WHERE, wait: "bool", verbose: "bool" }, about: `one Objective, from the stage its state calls for (with --wait, to merged, waiting out a network pause as serve does); exits 0 delivered (with --wait, merged), ${PAUSED_EXIT} paused and resumable (its last line names the command), 1 otherwise` },
-  resume: { args: ["issue"], flags: { ...WHERE, json: "bool" }, about: `a stopped Objective (Blocked, a Question, In review, waiting, paused or made a draft) back to its work stage, from its branch and PR: \`pendulum:draft\` added if absent, then removed, as the person this token is; refused with nothing written when a stage still holds it, its stage was lost, a restart is pending, its Blocked notice says only a restart gets past it, its PR is in the merge queue or this person cannot push; --json for ${RESUME_SCHEMA}, the log on stderr; exits 0 once the go counts, 1 refused, 2 written but not yet counted` },
+  resume: { args: ["issue"], flags: { ...WHERE, json: "bool", app: { value: "ID", number: true } }, about: `a stopped Objective (Blocked, a Question, In review, waiting, paused or made a draft) back to its work stage, from its branch and PR: \`pendulum:draft\` added if absent, then removed, as the person this token is; Pendulum's App id from --app, else as serve reads it; refused with nothing written when a stage still holds it, its stage was lost, a restart is pending, its Blocked notice says only a restart gets past it, its PR is in the merge queue or this person cannot push; --json for ${RESUME_SCHEMA}, the log on stderr; exits 0 once the go counts, 1 refused, 2 written but not yet counted` },
   serve: { args: [], flags: { ...WHERE, once: "bool", all: "bool", interval: { value: "SECONDS", number: true }, verbose: "bool" }, about: "a loop: the dispatcher's rules every --interval seconds (30); --verbose also names every setting left at Pendulum's defaults" },
   review: { args: ["pr"], flags: { ...WHERE, wait: "bool", verbose: "bool" }, about: `a review re-run (with --wait, to merged, waiting out a network pause as serve does); exits as run does` },
   doctor: { args: [], flags: { ...WHERE, json: "bool", probe: "bool", "run-setup": "bool", verbose: "bool" }, about: "whether this clone, its repository and this machine are ready for local mode, each check PASS, WARN or FAIL with its fix (doctor.mjs --local); exits 1 on a FAIL" },
@@ -6886,8 +6886,11 @@ export async function resumeObjectiveCommand(issue, flags, { out = (t) => proces
     }
   }
   const { objectiveLabel, maxParts } = resolveInputs({ args: { repo: repoFull }, env });
-  // This clone's serve on this machine, for a local Objective's next command: its own record, no GitHub call.
-  const r = await resumeObjective(repoOf(repoFull), issue, { token: sessionToken(repoFull) }, { label: objectiveLabel, maxParts, appId: localAppIdOf(repoFull, env), checkout, serve: checkout ? localServeStatus(checkout) : undefined });
+  // Pendulum's App id: --app, else app-id.mjs primePendulumApp (the environment, the local copy, then the repository
+  // variable, a bounded read). This clone's serve on this machine, for a local Objective's next command: its own record,
+  // no GitHub call.
+  const appRead = { noRateWait: true, deadlineAt: Date.now() + APP_ID_READ_MS, signal: AbortSignal.timeout(APP_ID_READ_MS) };
+  const r = await resumeObjective(repoOf(repoFull), issue, { token: sessionToken(repoFull) }, { label: objectiveLabel, maxParts, appId: flags.app ?? null, appRead, checkout, serve: checkout ? localServeStatus(checkout) : undefined });
   out(flags.json ? `${JSON.stringify(r, null, 2)}\n` : resumeText(r));
   return r.exit;
 }
