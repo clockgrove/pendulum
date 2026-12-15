@@ -35,7 +35,7 @@ Parts of one Objective run one after another, one PR at a time, and whatever wai
 To split it:
 
 1. Cut it so parts can run side by side: the shared piece (a contract, fixture or harness) first, then one Objective per independent adopter, each blocked only by what it needs.
-2. Write each part as SKILL.md writes an Objective. Each must be doable from the default branch once its blockers have merged.
+2. Write each part as SKILL.md writes an Objective. Each documents its interface in its own module: none grows AGENTS.md, CLAUDE.md or another file every part would edit (AGENTS.md keeps rules, commands and pointers to other docs), or side-by-side parts conflict on its prose. Each must be doable from the default branch once its blockers have merged.
 3. Show the whole set: titles, bodies, blockers and the order they will run in. Write nothing until the user says yes to the set.
 4. Create every part with both `pendulum:objective` and `pendulum:draft`, add each dependency (Blocking Objectives), then start the ones the user wants started. Never start a part before its dependency is recorded.
 
