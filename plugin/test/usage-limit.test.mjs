@@ -5,11 +5,11 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { whenText } from "../scripts/lib/clock.mjs";
-import { parseUsage } from "../scripts/lib/usage.mjs";
+import { modelLimited, parseUsage } from "../scripts/lib/usage.mjs";
 import { BLOCK_CAUSES, blockMarker, decideExit, refusalCause, refusalReason } from "../scripts/lib/logic.mjs";
 import { crashed, usageLimitExit } from "../scripts/lib/session.mjs";
 import { reviewMissed, reviewRerun } from "../scripts/lib/handoff.mjs";
-import { LIMIT_PASS_PROMPT, USAGE_LIMIT, runHarness } from "../scripts/lib/harness.mjs";
+import { LIMIT_PASS_PROMPT, USAGE_LIMIT, runHarness, stageLimits } from "../scripts/lib/harness.mjs";
 import { stageMoves } from "../scripts/lib/accounts.mjs";
 import { OUTAGE, resetNetwork, waitOutages } from "../scripts/lib/network.mjs";
 
@@ -22,6 +22,9 @@ const fixtures = join(import.meta.dirname, "fixtures");
 const LIMIT_RUN = readFileSync(join(fixtures, "claude-2.1.323-usage-limit.jsonl"), "utf8");
 const RESET_S = 1794697200;
 const RESET = "2026-11-14T23:00:00.000Z";
+// Claude Code 2.1.348 at Fable 5.2's own weekly limit, the subscription's still open (trimmed to the fields read).
+const MODEL_RUN = readFileSync(join(fixtures, "claude-2.1.348-model-limit.jsonl"), "utf8");
+const MODEL_RESET_S = 1797598800;
 const withReset = (text, s) => text.replaceAll(`"resetsAt":${RESET_S}`, `"resetsAt":${s}`);
 
 test("claude: the usage limit is a refusal read from api_error, with the reset from the structured resetsAt; no crash, Blocked provider-quota naming the reset", () => {
@@ -46,10 +49,10 @@ test("claude: the usage limit is a refusal read from api_error, with the reset f
 });
 
 /** A fake claude: its first `limited` runs print the usage-limit run (reset at `resetS`) and exit 1, later ones succeed; argv logged. */
-function fakeClaude({ limited = 1, resetS = RESET_S, usd = 0 } = {}) {
+function fakeClaude({ limited = 1, resetS = RESET_S, usd = 0, run = LIMIT_RUN } = {}) {
   const bin = mkdtempSync(join(tmpdir(), "pendulum-claude-limit-"));
   const log = join(bin, "calls.jsonl");
-  writeFileSync(join(bin, "limit.jsonl"), withReset(LIMIT_RUN, resetS).replace('"total_cost_usd":0', `"total_cost_usd":${usd}`));
+  writeFileSync(join(bin, "limit.jsonl"), withReset(run, resetS).replace('"total_cost_usd":0', `"total_cost_usd":${usd}`));
   const ok = [{ type: "system", subtype: "init", session_id: "00000000-0000-0000-0000-000000000254" }, { type: "result", subtype: "success", is_error: false, num_turns: 2, result: "done", session_id: "00000000-0000-0000-0000-000000000254", total_cost_usd: 0.01, usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, modelUsage: {} }];
   writeFileSync(join(bin, "ok.jsonl"), ok.map((l) => JSON.stringify(l)).join("\n") + "\n");
   writeFileSync(join(bin, "claude"), `#!${process.execPath}
@@ -217,4 +220,46 @@ test("#332: the stage moves on a limit with no reset only when automatic choice 
   assert.equal(stageMoves({ local: false, limits: {}, pinned: false, env: { PENDULUM_STAGE_AUTO_ACCOUNT: "1" } }), true);
   assert.equal(stageMoves({ local: false, limits: {}, pinned: true }), false, "pinned");
   assert.equal(stageMoves({ local: false, limits: null, env: { PENDULUM_STAGE_AUTO_ACCOUNT: "1" } }), false, "off on Actions: serve's key means nothing there");
+});
+
+test("a limit the model has to itself (usageScopes.claimed at its limit) moves the reviewer model's calls to its fallback for the rest of the stage; the subscription's limit and a model with no fallback never do", async () => {
+  const own = parseUsage("claude", MODEL_RUN, "claude-fable-5-2", 1).refusal;
+  assert.equal(own.code, "usage_limit_reached");
+  assert.equal(modelLimited(own), true);
+  assert.equal(modelLimited(parseUsage("claude", LIMIT_RUN, null).refusal), false, "no usage scope: the subscription's limit");
+  const modelOf = (c) => c.args[c.args.indexOf("--model") + 1];
+  stageLimits({ reviewerModel: "claude-fable-5-2", reviewerFallback: { model: "claude-opus-5-5", effort: "xhigh" } });
+  try {
+    const { bin, calls } = fakeClaude({ limited: 1, run: MODEL_RUN, resetS: MODEL_RESET_S });
+    await inStage(bin, MODEL_RESET_S * 1000 - 10 * 60_000, async ({ waits }) => {
+      waitOutages({ until: (since) => since + OUTAGE.stageWaitMs });
+      // Within the stage's in-place bound, yet no wait: the pass runs again at once on the fallback.
+      const rec = await runHarness(pass(bin, { label: "review", reviewer: true, agent: "reviewer" }));
+      assert.equal(waits.length, 0);
+      assert.deepEqual(calls().map(modelOf), ["claude-fable-5-2", "claude-opus-5-5"]);
+      assert.equal(rec.ok, true);
+      // A later call of the stage on the reviewer model: straight to the fallback.
+      await runHarness(pass(bin, { label: "finding-check", reviewer: true, agent: "reviewer" }));
+      assert.deepEqual(calls().map(modelOf), ["claude-fable-5-2", "claude-opus-5-5", "claude-opus-5-5"]);
+    });
+    // The subscription's limit on the reviewer model: no fallback, as before.
+    const sub = fakeClaude({ limited: 9 });
+    stageLimits({ reviewerModel: "claude-fable-5-2", reviewerFallback: { model: "claude-opus-5-5", effort: "xhigh" } });
+    await inStage(sub.bin, Date.parse(RESET) - 2 * 60 * 60_000, async () => {
+      const rec = await runHarness(pass(sub.bin, { label: "review", reviewer: true, agent: "reviewer" }));
+      assert.deepEqual(sub.calls().map(modelOf), ["claude-fable-5-2"]);
+      assert.equal(rec.refusal?.code, "usage_limit_reached");
+    });
+    // No fallback for the model: its own limit is met as any usage limit, and Blocks provider-quota naming it.
+    stageLimits({});
+    const none = fakeClaude({ limited: 9, run: MODEL_RUN, resetS: MODEL_RESET_S });
+    await inStage(none.bin, MODEL_RESET_S * 1000 - 2 * 24 * 60 * 60_000, async () => {
+      const rec = { ...(await runHarness(pass(none.bin))), died: 0 };
+      assert.deepEqual(none.calls().map(modelOf), ["claude-fable-5-2"]);
+      const d = decideExit({ harness: rec, pr: null, commits: 0 });
+      assert.deepEqual([d.exit, d.cause], ["blocked", "provider-quota"]);
+    });
+  } finally {
+    stageLimits({});
+  }
 });

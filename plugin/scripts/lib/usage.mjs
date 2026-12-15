@@ -700,6 +700,13 @@ export const USAGE_LIMIT_KINDS = new Set(["usage_limit_reached"]);
 /** Whether a refusal (providerRefusal) is a subscription's usage limit. */
 export const usageLimited = (r) => !!r && (USAGE_LIMIT_KINDS.has(r.type) || USAGE_LIMIT_KINDS.has(r.code));
 
+/**
+ * Whether a usage limit (usageLimited) is one the refused model has to itself, not the subscription's: Claude Code's
+ * rejected `rate_limit_event` names the request's own usage scope (`usageScopes.claimed`) at its limit (providerError
+ * `modelScoped`), as for Fable 5.2's weekly limit. Another model of the same subscription still runs the pass.
+ */
+export const modelLimited = (r) => usageLimited(r) && r.modelScoped === true;
+
 /** Provider error types and codes (REFUSED_KINDS) that are a quota or billing refusal, by whose account. */
 const PROVIDER_QUOTA_KINDS = new Set(["usage_limit_reached", "insufficient_quota", "billing_error", "quota", ...COPILOT_USER_LIMITS]);
 const GATEWAY_BUDGET_KINDS = new Set(["quota_for_entity_exceeded", "insufficient_funds"]);
@@ -973,6 +980,9 @@ export function providerError(harness, events) {
     reset = epochMs(info?.resetsAt) ?? epochMs(rejected?.rate_limit_info?.resetsAt);
     if (status === 429) retryAt = epochMs(info?.resetsAt);
     if (limitType && USAGE_LIMIT_KINDS.has(r.code)) r.limitType = limitType;
+    // A limit the model has to itself (Claude Code's `usageScopes.claimed`: the scope the request counted toward), not
+    // the subscription's: the subscription's other models still run (modelLimited).
+    if (USAGE_LIMIT_KINDS.has(r.code) && rejected?.rate_limit_info?.usageScopes?.claimed?.at_limit === true) r.modelScoped = true;
   } else if (harness === "codex") {
     r = codexError(events);
     if (!r) return null;

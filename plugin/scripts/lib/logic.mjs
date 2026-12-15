@@ -4,7 +4,7 @@
 import { parseToml } from "./toml.mjs";
 import { commandRefs as shellRefs, commandWords } from "./shell.mjs";
 import { parseYaml } from "./yaml.mjs";
-import { BILLING, BILLING_WORDS, UNKNOWN_WHY, addBilling, billingCode, billingRead, billingText, claudeRunningTotals, cutOffStands, passBilling, passRead, rerunRead, refusalCause, refusalFields, unknownOf, unknownRuns, unknownText, usageLimited } from "./usage.mjs";
+import { BILLING, BILLING_WORDS, UNKNOWN_WHY, addBilling, billingCode, billingRead, billingText, claudeRunningTotals, cutOffStands, passBilling, passRead, rerunRead, refusalCause, refusalFields, unknownOf, unknownRuns, unknownText, usageLimited, modelLimited } from "./usage.mjs";
 import { missingSecretsOf } from "./worker-secrets.mjs";
 import { lineClock, logTime, whenText } from "./clock.mjs";
 import { timeRead } from "./stage-time.mjs";
@@ -1105,13 +1105,17 @@ export function refusalReason(r) {
 /**
  * The Blocked (or paused) reason for a subscription's usage limit (usage.mjs usageLimited): the harness, the fields, the
  * reset when the harness reported it (`resetAt`, ms), and why no other model ran: every model of the subscription draws
- * on the same limit. Never the provider's prose: the reset is the structured one.
+ * on the same limit. A limit the model has to itself (usage.mjs modelLimited) says so instead: the subscription's other
+ * models still run, so another model is the way on before the reset. Never the provider's prose: the reset is the
+ * structured one.
  */
 export function usageLimitReason(r, { waited = false } = {}) {
   const fields = refusalFields(r);
   const reset = Number.isFinite(r.resetAt) ? whenText(r.resetAt) : null;
-  const why = `${r.harness} reached its subscription's usage limit${fields ? ` (${fields})` : ""}${reset ? `, which resets at ${reset}` : ", with no reset time reported"}`;
+  const own = modelLimited(r);
+  const why = `${r.harness} reached ${own ? "its model's own usage limit" : "its subscription's usage limit"}${fields ? ` (${fields})` : ""}${reset ? `, which resets at ${reset}` : ", with no reset time reported"}`;
   if (waited) return `${why}; the stage waited for the reset until its time ran out. Resume through Draft to run it again.`;
+  if (own) return `${why}; the subscription's other models are not held by it. Resume through Draft ${reset ? "after the reset" : "once the limit has reset"}, or choose another model with a model label first (USAGE.md, Choose the harness and models).`;
   return `${why}; not run again on another model, since every model of the subscription draws on the same limit. Resume through Draft ${reset ? "after the reset" : "once the limit has reset"}.`;
 }
 

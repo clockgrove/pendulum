@@ -292,22 +292,23 @@ A stage waits out a reset within 15 minutes in place; a later one ends it `pause
 
 ### A harness's usage limit
 
-A pass that ends on its subscription's usage limit is no crash, and no other model runs it.
+A pass ending on its subscription's usage limit is no crash; no other model runs it.
 - A known reset within `PENDULUM_LOCAL_WAIT_MINUTES` is waited out in place, at most `usage_limit_waits` times (2).
 - A later reset ends the stage `paused`, and the loop posts a pause notice naming free accounts ([Accounts](#accounts)).
 - No reported reset Blocks with External cause `provider-quota`, unless automatic choice picked the account.
+- One model's own limit (Fable's weekly one) moves the stage's reviewer-model calls to its fallback (Claude: Opus 5.5, xhigh).
 
 **The hold.** The limit holds the account until the reset: no `serve` on the machine starts a stage on it.
-With one account per harness, that stops the harness.
-The paused Objective resumes after the reset, when the hold is released, or when it moves to a free account.
-`serve` renews its lease hourly meanwhile, so the claim pause never Blocks it.
-A provider that refuses again past its stated reset holds the account 2, 5, 10, then 15 more minutes per pause in a row.
+With one account per harness, the harness stops.
+The paused Objective resumes after the reset, on the hold's release, or on a move to a free account.
+`serve` renews its lease hourly, so the pause never Blocks it.
+A provider refusing again past its stated reset holds it 2, 5, 10, then 15 more minutes per pause in a row.
 A hold lasts at most eight days.
 
 **Continuing the paused pass.** The next work stage continues the pass in its own session, on the clone as the pass left it.
-It does so only when the branch, restart record, stage history and issue text still match the pause; otherwise it starts fresh and says why.
+Only when the branch, restart record, stage history and issue text match the pause; else it starts fresh, saying why.
 Claude Code resumes its session on another account too.
-Codex resumes its thread only on the same login; on another it starts a fresh thread on the kept clone, as Copilot always does.
+Codex resumes its thread only on the same login, else starts a fresh one on the kept clone, as Copilot always does.
 Review stages, fix passes and rebase send-backs start fresh.
 A resumed long session's first call can cost far more: its prompt cache has expired.
 
