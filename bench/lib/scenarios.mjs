@@ -759,11 +759,14 @@ export const SCENARIOS = [
       let filed;
       try {
         await cli();
-        // The rerun's result as file-plan's --json gives it (lib/file-plan.mjs filedRecord): what it filed and linked.
+        // The rerun's record as file-plan's --json gives it (lib/file-plan.mjs filePlanRecord): each entry's number and
+        // whether this run created it, and the relations it added.
         const again = JSON.parse(await cli("--json"));
-        filed = Object.fromEntries(["digits", "a", "b"].map((k) => [k, again.filed[k]]));
+        const entries = new Map(again.objectives.map((o) => [o.key, o]));
+        filed = Object.fromEntries(["digits", "a", "b"].map((k) => [k, entries.get(k)?.number ?? null]));
         for (const n of Object.values(filed)) if (n) c.opened.issues.add(n);
-        if (again.created.length || again.relations) return c.fail(`the second filing wrote again: ${again.created.length} filed (${again.created.join(", ")}), ${again.relations} relation(s) added`);
+        const created = again.objectives.filter((o) => o.created).map((o) => `#${o.number}`);
+        if (created.length || again.relations.added) return c.fail(`the second filing wrote again: ${created.length} filed (${created.join(", ")}), ${again.relations.added} relation(s) added`);
         if (Object.values(filed).some((n) => !n)) return c.fail(`not every entry was filed: ${JSON.stringify(filed)}`);
         await cli("--release");
       } finally {
