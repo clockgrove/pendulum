@@ -2167,39 +2167,47 @@ export const SCENARIOS = [
     name: "accept-merge",
     issues: "pendulum accept-merge",
     minutes: 150,
-    proves: "an Objective whose send-back's conflict pass cannot keep both sides (it and main set one JSON value differently) Blocks with the merge kept: the stage pushes `refs/pendulum-kept/<issue>` with the App's token and its Blocked exit record names it; `pendulum accept-merge <issue> --json`, run as the operator in a clone of the repository, shows the doubted hunks and writes nothing on GitHub, and with `--accept <sha>` pushes that merge as the PR's branch, resumes the Objective and deletes the kept ref; the Objective then merges and closes",
+    proves: "an Objective whose send-back's conflict pass cannot keep both sides (it sets one JSON value, and main sets that value differently and changes the next line in the same edit, so no resolution keeps both and #1206's same-lines rule cannot hold main's change) Blocks with the merge kept: the stage pushes `refs/pendulum-kept/<issue>` with the App's token and its Blocked exit record names it; `pendulum accept-merge <issue> --json`, run as the operator in a clone of the repository, shows the doubted hunks and writes nothing on GitHub, and with `--accept <sha>` pushes that merge as the PR's branch, resumes the Objective and deletes the kept ref; the Objective then merges and closes",
     cost: "one small Objective, its rebase stage with the conflict and corrective passes, and the stages after the resume; the setup and direct PRs' CI and queue runs",
-    changes: "merges a setup PR writing data/<fn>-limit.json and a direct PR changing its one value; runs `pendulum accept-merge` from this checkout (local.mjs) as the operator's gh login, in a clone of its own",
+    changes: "merges a setup PR writing data/<fn>-limit.json and a direct PR changing its limit and owner lines; files the Objective with pendulum:hold (making the label when the repository has none) and takes it off once Pendulum sends the PR back; runs `pendulum accept-merge` from this checkout (local.mjs) as the operator's gh login, in a clone of its own",
     covers: ["plugin/scripts/lib/accept-merge.mjs"],
     bases: ["digitSpanOf"],
-    steps: ["merge a setup PR writing data/<fn>-limit.json as the one line `{\"limit\":1}`", "file the Objective (the function, and the limit set to 9)", "once its PR is open, merge a direct PR setting the limit to 3 (not exercised if the PR is already queued or merged)", "wait for the Objective to end; not exercised unless it Blocked with a kept merge on its exit record; assert GitHub holds `refs/pendulum-kept/<issue>` at that merge", "run `pendulum accept-merge <issue> --repo OWNER/NAME --json` in a fresh clone: assert exit 0, outcome shown, hunks, and no fetched ref left in the clone", "run it with `--accept <sha>`: assert exit 0, outcome accepted, the PR's branch at the merge, the kept ref deleted", "assert the Objective merges and closes", "sweep"],
+    steps: ["merge a setup PR writing data/<fn>-limit.json as JSON, one key a line: limit 1, owner setup", `file the Objective (the function, and the limit set to 9, no other line changed) with ${HOLD_LABEL} on its issue, so its PR cannot merge before main moves`, "once its PR is open, merge a direct PR setting the limit to 3 and the owner to main (the same edit, so #1206's same-lines rule does not hold it); tick the dispatcher", `once Pendulum sends the PR back (its rebase marker) or the Objective ends, take ${HOLD_LABEL} off`, "wait for the Objective to end; not exercised unless it Blocked with a kept merge on its exit record; assert GitHub holds `refs/pendulum-kept/<issue>` at that merge", "run `pendulum accept-merge <issue> --repo OWNER/NAME --json` in a fresh clone: assert exit 0, outcome shown, hunks, and no fetched ref left in the clone", "run it with `--accept <sha>`: assert exit 0, outcome accepted, the PR's branch at the merge, the kept ref deleted", "assert the Objective merges and closes", "sweep"],
     objectives: ([fn]) => {
       const limit = `data/${fn}-limit.json`;
-      return [{ ...mathObjective(fn, "the difference between an integer's largest and smallest decimal digit", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 0, \`${fn}(1592)\` returns 8 and \`${fn}(-305)\` returns 5 (the sign is ignored)`, { extra: [`\`${limit}\` is the one line \`{"limit":9}\` (the largest result \`${fn}\` can return).`], also: [limit] }), limit }];
+      return [{ ...mathObjective(fn, "the difference between an integer's largest and smallest decimal digit", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 0, \`${fn}(1592)\` returns 8 and \`${fn}(-305)\` returns 5 (the sign is ignored)`, { extra: [`\`${limit}\`'s \`limit\` is 9 (the largest result \`${fn}\` can return): change only its \`"limit"\` line, and keep every other line of the file as it is. A test reads the value with \`JSON.parse\`.`], also: [limit] }), limit, labels: [HOLD_LABEL] }];
     },
     async run(c) {
       const [o] = this.objectives(c.names);
-      const setup = await c.directPr({ branch: `scenario/limit-setup-${c.stamp}`, path: o.limit, edit: () => `{"limit":1}\n`, title: `${o.limit} (accept-merge scenario)`, body: "The one-line file the accept-merge scenario's Objective and its direct PR both set (bench/drill.mjs --scenario accept-merge)." });
+      // #1206 holds a hunk of main's change whose every line the branch changed too (kept.mjs sameLines: the Objective's
+      // version stands), so one value both sides set is no doubt. Main here also changes the owner line, which the
+      // Objective leaves, in the same hunk: no resolution keeps both limits, and the check can hold neither side's whole.
+      const json = (v) => `${JSON.stringify(v, null, 2)}\n`;
+      const setup = await c.directPr({ branch: `scenario/limit-setup-${c.stamp}`, path: o.limit, edit: () => json({ limit: 1, owner: "setup" }), title: `${o.limit} (accept-merge scenario)`, body: "The file the accept-merge scenario's Objective and its direct PR both change (bench/drill.mjs --scenario accept-merge)." });
       c.evidence.setup = setup.number;
       await c.mergeQueued(setup);
+      // The hold (#1194) keeps the Objective's PR out of the merge queue while every other pass goes on, the send-back
+      // included: main moves under the open PR by structure, not by beating its review to the queue.
+      await c.api(`repos/${c.repo}/labels`, { method: "POST", body: { name: HOLD_LABEL, color: "fef2c0" } }).catch((e) => (e.status === 422 ? null : Promise.reject(e)));
       const f = await c.file(o);
       const n = f.number;
       const pr = await c.prOrEnd(n, { every: 10_000 });
-      const settled = async () => {
-        const facts = await c.mergeFacts(pr.number);
-        return facts.merged ? "merged" : facts.queued ? "in the merge queue" : null;
-      };
-      const early = await settled();
-      if (early) return c.notExercised(`PR #${pr.number} was already ${early} before main changed the limit`);
-      const d = await c.directPr({ branch: `scenario/limit-${c.stamp}`, path: o.limit, edit: () => `{"limit":3}\n`, title: `${o.limit}: main's own limit (accept-merge scenario)`, body: "Sets the value the accept-merge scenario's Objective sets too, differently (bench/drill.mjs --scenario accept-merge)." });
+      const d = await c.directPr({ branch: `scenario/limit-${c.stamp}`, path: o.limit, edit: () => json({ limit: 3, owner: "main" }), title: `${o.limit}: main's own limit and owner (accept-merge scenario)`, body: "Sets the value the accept-merge scenario's Objective sets too, differently, and the owner line beside it (bench/drill.mjs --scenario accept-merge)." });
       c.evidence.direct = d.number;
       try {
         await c.mergeQueued(d);
       } catch (e) {
-        const late = e.stuck ? await settled() : null;
-        if (late) return c.notExercised(`direct PR #${d.number} will not merge (${e.stuck}): PR #${pr.number} was ${late} first`);
+        // The direct PR conflicts only once the Objective's PR is on main: the hold did not hold it.
+        if (e.stuck && (await c.mergeFacts(pr.number)).merged) return c.fail(`PR #${pr.number} merged before main changed the limit, though ${HOLD_LABEL} was on #${n}`);
         throw e;
       }
+      await c.dispatchTick();
+      // The send-back's marker goes up on the PR before its conflict pass runs: from then on the PR cannot merge until
+      // that stage pushes or Blocks, so the hold comes off and the stages after the accept can merge it.
+      const sentBack = await c.waitFor(`PR #${pr.number}'s send-back, or #${n}'s end`, async () => ((await c.issueComments(pr.number)).some((x) => x.body.startsWith(`<!-- pendulum:${n}:rebase:`)) ? "sent back" : objectiveEnd(await c.issue(n)) ? "ended" : null), { every: 20_000 });
+      c.evidence.sentBack = sentBack;
+      await c.api(`repos/${c.repo}/issues/${n}/labels/${encodeURIComponent(HOLD_LABEL)}`, { method: "DELETE" }).catch((e) => (e.status === 404 ? null : Promise.reject(e)));
+      c.log(`${HOLD_LABEL} off #${n} (${sentBack})`);
       const first = await c.ended(n);
       // exitsOf trusts only Pendulum's own records, by its login, as a stage does.
       setSelf(c.appLogin);
