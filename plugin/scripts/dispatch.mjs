@@ -19,7 +19,7 @@ import { log, mask, parseArgs, resolveInputs, setOutput } from "./lib/inputs.mjs
 import { clockText, whenText } from "./lib/clock.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
-import { branchIssue, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, sandboxRecord, isSelf, selectReady, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
+import { branchIssue, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, sandboxRecord, unlistedDeadlines, isSelf, selectReady, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
 import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
 import { FINISH_RETRY_MS, lateThreadCard, lateThreadPrs, objectiveRecords, ownCard, pendulumOwn, postFinishCard } from "./lib/finish-card.mjs";
@@ -638,7 +638,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const due = (issue, kind, ms) => {
     if (Number.isFinite(ms)) deadlines.push({ issue, kind, at: new Date(ms).toISOString() });
   };
-  // A read this run could not make: read again soon, once (nextWake arms no retry from a retry's own run).
+  // A read this run could not make: read again soon, once (nextWake arms no retry from a retry's own run). One that met
+  // GitHub's rate limit spent waits for its reset instead, however often (rateLimitDeadlines, at the end of the tick).
   // The stage each relaunch names, for its starting marker; the Objectives whose last start the vendor refused
   // (`{n, at, flight}`, at its streak's first refusal, `flight` its own retry still in flight), which hold this route's new picks unless another Objective's record
   // shows the vendor serving it since (logic.mjs vendorEvidence); every sandbox record read this tick, by Objective.
@@ -2318,7 +2319,10 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   watch.mark("stopped");
   // The Queued Objectives this route leaves to the other one: a local loop says how many once (#455).
   const unrouted = inputs.issue ? [] : issues.filter((i) => !wanted.includes(i) && statuses[i.number] === "Queued").map((i) => i.number);
-  return { ...picked, unrouted, unmarked, skipped: [...draftSkips, ...picked.skipped], deadlines, relaunch: relaunch.filter((n) => !picked.ready.includes(n)), relaunched, relaunchesUsed, updated, nextParts, merged, running, ...spendFields(spendRead), relationSource, project: project?.title ?? null, reset, answered, released, done, carded, finished, stopped, restarted, vanished, paused, sentBack, sendBacks, orderHeld, thirdPartyResumed, accountResumed, queue, queueWatch, narrowed, ms: watch.ms };
+  // The REST quota of a token this tick reads with, met spent (lib/github.mjs records it with its reset; quotaHold
+  // above): every read again waits for the earliest reset (rateLimitDeadlines), not for the cron.
+  const spentAt = [token, jobToken].filter(Boolean).map((t) => spentUntil(restQuota(t))).filter(Number.isFinite);
+  return { ...picked, unrouted, unmarked, skipped: [...draftSkips, ...picked.skipped], deadlines: rateLimitDeadlines(deadlines, spentAt.length ? Math.min(...spentAt) : null, Date.now()), relaunch: relaunch.filter((n) => !picked.ready.includes(n)), relaunched, relaunchesUsed, updated, nextParts, merged, running, ...spendFields(spendRead), relationSource, project: project?.title ?? null, reset, answered, released, done, carded, finished, stopped, restarted, vanished, paused, sentBack, sendBacks, orderHeld, thirdPartyResumed, accountResumed, queue, queueWatch, narrowed, ms: watch.ms };
 }
 
 /**
@@ -2403,7 +2407,8 @@ export async function watchQueue(repo, prs, opts, { now = () => Date.now(), slee
 /**
  * The wake this dispatcher run arms (workflow-template.yml `wake`): the earliest deadline of the kinds the repository's
  * visibility arms (`isPublic`, logic.mjs wakeKinds) still ahead, unless a wake already queued or sleeping covers it
- * (read from the live jobs' names; an unreadable list arms anyway, since a second sleeper only ticks twice). `firedBy`
+ * (read from the live jobs' names; an unreadable list arms anyway, since a second sleeper only ticks twice, except a
+ * `rate-limit` wake, which sleeps up to an hour: unlisted, it is the one short retry instead, unlistedDeadlines). `firedBy`
  * is the wake whose tick started this run, or null. The sweep's wakes are armed the same way (armSweepWake), with their
  * own `kinds`, where only an armed wake of the kinds in `runs` covers a deadline; every wake's tick runs the dispatcher.
  */
@@ -2413,10 +2418,10 @@ export async function armWake(repo, deadlines, { now = Date.now(), firedBy = nul
     (j) => j.wakes.filter((w) => !runs || runs.includes(w.kind)),
     (e) => {
       log(`armed wakes could not be listed (${String(e.message).slice(0, 120)}); arming anyway`);
-      return [];
+      return null;
     },
   );
-  return nextWake(deadlines, { now, firedBy, armed, kinds });
+  return nextWake(armed ? deadlines : unlistedDeadlines(deadlines, now), { now, firedBy, armed: armed ?? [], kinds });
 }
 
 /**
@@ -2675,11 +2680,11 @@ async function main() {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((e) => {
     // GitHub's primary rate limit spent (lib/github.mjs, this process does not wait for it): no failure, the tick starts
-    // nothing, said once, and a wake at the reset dispatches again. Picks already written stand (dispatch() marked them
+    // nothing, said once, and a wake at the reset (rateLimitRetryAt) dispatches again. Picks already written stand (dispatch() marked them
     // Running): only the wake is added.
     if (e?.code === RATE_LIMIT_SPENT && Number.isFinite(e.resetAt)) {
       log(rateLimitLine(e.resetAt));
-      const wake = [["wake_at", new Date(e.resetAt + WAKE_SLACK_MS).toISOString()], ["wake_kind", "retry"]];
+      const wake = [["wake_at", new Date(rateLimitRetryAt(e.resetAt, Date.now())).toISOString()], ["wake_kind", "rate-limit"]];
       for (const [k, v] of picksWritten ? wake : [["issues", []], ["count", "0"], ["reason", rateLimitLine(e.resetAt)], ["queue_watch", ""], ...wake, ["image_owed", ""]]) setOutput(k, v);
       return;
     }

@@ -297,7 +297,7 @@ outputs:
     description: (dispatch) When the wake job ticks the dispatcher next (an ISO time), for a wait only time ends; (sweep, image) when that job's wake ticks the sweep next; empty when no wake is due or one already armed covers it.
     value: ${{ steps.run.outputs.wake_at }}
   wake_kind:
-    description: (dispatch) What `wake_at` waits for, one of `lease`, `quota`, `start-retry`, `daily-cap` or `retry`; (sweep, image) `sweep`, a sweep wait of minutes.
+    description: (dispatch) What `wake_at` waits for, one of `lease`, `quota`, `start-retry`, `daily-cap`, `retry`, `rate-limit` (just after the reset of GitHub's spent rate limit), `third-party` or `job-grace`; (sweep, image) `sweep`, a sweep wait of minutes.
     value: ${{ steps.run.outputs.wake_kind }}
   exit:
     description: (work, review) `delivered`, `question`, `blocked` or `skipped`; (gate) `start`, `tick` or `skipped`; (launch) `started`, `queued`, `deferred` (the stage did not start and waits for its retry time, after a transient vendor error or for a review the vendor's quota refused), `tick`, `stopped`, `token`, `skipped` or `blocked`.

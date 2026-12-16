@@ -191,8 +191,8 @@ jobs:
     # account's concurrent-job slots while it sleeps. Cost: a public repository pays nothing and sleeps to every wait
     # (a deadline past 350 minutes in hops, each a plain tick that arms the rest). A private one pays about $0.36 a
     # sleeper-hour (a 2-core Linux runner at $0.006 a minute), so it sleeps only to the short waits (a quota retry, a
-    # failed start's retry, a retry, a grace's end: minutes each); a lease end and the day's turn wait for events and
-    # the cron.
+    # failed start's retry, a retry, a grace's end: minutes each; GitHub's rate limit's reset: within its hour); a lease
+    # end and the day's turn wait for events and the cron.
     name: wake (${{ needs.dispatch.outputs.wake_kind }} ${{ needs.dispatch.outputs.wake_at }})
     needs: dispatch
     if: needs.dispatch.outputs.wake_at != ''

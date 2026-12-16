@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { LAUNCH_JOB_MS, START_RETRY_MS, WAKE_KINDS, WAKE_SLACK_MS, failedSince, launchDecision, launchJobName, launchJobState, lostLaunch, pendingMarkers, marker, nextUtcMidnight, nextWake, parseWake, sandboxRecordOf, setSelf, settleStale, startBackoffMs, startFailures, startRetryAt, transientHold, refusalStreakAt, vendorEvidence, wakeKinds } from "../scripts/lib/logic.mjs";
+import { LAUNCH_JOB_MS, RETRY_WAKE_MS, START_RETRY_MS, WAKE_KINDS, WAKE_SLACK_MS, failedSince, launchDecision, launchJobName, launchJobState, lostLaunch, pendingMarkers, marker, nextUtcMidnight, nextWake, parseWake, rateLimitDeadlines, sandboxRecordOf, setSelf, settleStale, startBackoffMs, startFailures, startRetryAt, transientHold, refusalStreakAt, vendorEvidence, wakeKinds } from "../scripts/lib/logic.mjs";
 import { recordBody, recordWrite } from "../scripts/launch.mjs";
 
 const T = Date.parse("2026-11-10T12:00:00.000Z");
@@ -25,12 +25,49 @@ test("nextWake: the earliest sleeper deadline still ahead; owners' kinds, past o
   assert.equal(nextWake(deadlines, { now: T, armed: [{ kind: "quota", at: iso(T + 4 * min + WAKE_SLACK_MS) }] }), null);
   assert.equal(nextWake(deadlines, { now: T, armed: [{ kind: "quota", at: iso(T + 4 * min + WAKE_SLACK_MS + 1000) }] })?.issue, 6, "a later sleeper does not cover it");
   assert.equal(nextWake(deadlines, { now: T, armed: [{ kind: "lease", at: iso(T - 30_000) }] })?.issue, 6, "one already past its deadline (firing, or this run's own) covers nothing");
-  assert.deepEqual(WAKE_KINDS, ["lease", "quota", "start-retry", "daily-cap", "retry", "third-party", "job-grace", "sweep"]);
+  assert.deepEqual(WAKE_KINDS, ["lease", "quota", "start-retry", "daily-cap", "retry", "rate-limit", "third-party", "job-grace", "sweep"]);
   // A private repository sleeps only to the short waits: the lease, the day's turn and a third-party or sibling wait's bound wait for events and the cron.
-  assert.deepEqual(wakeKinds(true), ["lease", "quota", "start-retry", "daily-cap", "retry", "third-party", "job-grace"], "the sweep's and the image's kinds are theirs, not the dispatcher's");
-  for (const v of [false, null, undefined]) assert.deepEqual(wakeKinds(v), ["quota", "start-retry", "retry", "job-grace"], `visibility ${v}`);
+  assert.deepEqual(wakeKinds(true), ["lease", "quota", "start-retry", "daily-cap", "retry", "rate-limit", "third-party", "job-grace"], "the sweep's and the image's kinds are theirs, not the dispatcher's");
+  for (const v of [false, null, undefined]) assert.deepEqual(wakeKinds(v), ["quota", "start-retry", "retry", "rate-limit", "job-grace"], `visibility ${v}`);
   assert.deepEqual(nextWake(deadlines, { now: T, kinds: wakeKinds(false) }), { kind: "quota", at: iso(T + 7 * min), issue: 5 });
   assert.equal(nextWake([{ kind: "daily-cap", at: iso(nextUtcMidnight(T)) }, { kind: "lease", at: iso(T + min) }], { now: T, kinds: wakeKinds(false) }), null);
+});
+
+test("a read that met GitHub's rate limit spent is read again just after its reset, wake after wake while it stays spent (bench accept-merge #2)", () => {
+  const reset = T + 15 * min;
+  const unread = [{ issue: null, kind: "retry", at: iso(T + RETRY_WAKE_MS) }];
+  // The tick that met it: its retry waits for the reset, on a private repository too.
+  const first = rateLimitDeadlines(unread, reset, T);
+  assert.deepEqual(first, [{ issue: null, kind: "rate-limit", at: iso(reset + WAKE_SLACK_MS) }]);
+  assert.deepEqual(nextWake(first, { now: T, kinds: wakeKinds(false) }), { kind: "rate-limit", at: iso(reset + WAKE_SLACK_MS), issue: null });
+  // A run a retry wake started that meets it spent arms the reset's wake; a plain retry it does not arm.
+  const retried = { kind: "retry", at: iso(T) };
+  assert.equal(nextWake(unread, { now: T, firedBy: retried, kinds: wakeKinds(false) }), null);
+  assert.equal(nextWake(first, { now: T, firedBy: retried, kinds: wakeKinds(false) })?.kind, "rate-limit");
+  // The reset's own run, spent again in the next window: the next wake, never at once (a stale reset).
+  const fired = { kind: "rate-limit", at: iso(reset + WAKE_SLACK_MS) };
+  const now = reset + WAKE_SLACK_MS + 5000;
+  const again = rateLimitDeadlines(unread, reset, now);
+  assert.deepEqual(nextWake(again, { now, firedBy: fired, kinds: wakeKinds(false) }), { kind: "rate-limit", at: iso(now + RETRY_WAKE_MS), issue: null });
+  assert.equal(rateLimitDeadlines(unread, null, T), unread, "nothing spent: the one short retry");
+});
+
+test("runs in a spent window that cannot list the armed wakes arm no rate-limit sleeper; with the list, one", async () => {
+  const { armWake } = await import("../scripts/dispatch.mjs");
+  const reset = T + 40 * min;
+  const tick = (t) => rateLimitDeadlines([{ issue: 2, kind: "retry", at: iso(t + RETRY_WAKE_MS) }], reset, t);
+  const unlisted = () => Promise.reject(new Error("403"));
+  const armedUnlisted = [];
+  for (const t of [T, T + min, T + 2 * min]) armedUnlisted.push(await armWake({}, tick(t), { now: t, readJobs: unlisted }));
+  assert.deepEqual(armedUnlisted.map((w) => w.kind), ["retry", "retry", "retry"], "the short retry each, never a sleeper to the reset");
+  assert.equal(await armWake({}, tick(T), { now: T, firedBy: { kind: "retry", at: iso(T) }, readJobs: unlisted }), null, "and none after a retry wake");
+  // Listed (the App's quota spent, the job token's read of the jobs answering): the first run arms it, the rest see it.
+  const wakes = [];
+  for (const t of [T, T + min, T + 2 * min]) {
+    const w = await armWake({}, tick(t), { now: t, readJobs: async () => ({ wakes: [...wakes] }) });
+    if (w) wakes.push(w);
+  }
+  assert.deepEqual(wakes, [{ kind: "rate-limit", at: iso(reset + WAKE_SLACK_MS), issue: null }]);
 });
 
 const SINCE = "2026-11-10T11:00:00.000Z";
