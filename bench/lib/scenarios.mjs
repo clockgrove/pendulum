@@ -190,7 +190,9 @@ export const secondCallerRaced = (ours) => ours?.status === 200 || ours?.mergedT
  * depends on when the comment lands: an answer pass fed it as a decision only, or the reviewer's finding carrying it out,
  * gives the handled reply; the review stage listing the thread as an open finding, so its answer pass replies in it,
  * gives the judged verdict, and then no handled reply (handledDue skips a thread judged now). Both say the thread stays
- * open for a person to resolve. `told`: the first of either; `twice`: either marker more than once.
+ * open for a person to resolve. `told`: the handled reply if there is one, else the judged verdict; `twice`: either
+ * marker more than once; `late`: a handled reply after a judged verdict (comment ids rise over time), which Pendulum
+ * never posts (handledOpen skips a judged thread, finding-check.mjs).
  */
 export function writerTold(replies, issue, commentId) {
   const under = (kind) => {
@@ -199,7 +201,8 @@ export function writerTold(replies, issue, commentId) {
   };
   const handled = under("handled");
   const judged = under("judged");
-  return { handled, judged, told: handled[0] ?? judged[0] ?? null, twice: handled.length > 1 || judged.length > 1 };
+  const late = handled.some((h) => judged.some((j) => Number(h.id) > Number(j.id)));
+  return { handled, judged, told: handled[0] ?? judged[0] ?? null, twice: handled.length > 1 || judged.length > 1, late };
 }
 
 /** `base`, or `base2`, `base3`… : the first not in `taken` (a re-run never adds a function the module already has). */
@@ -936,6 +939,7 @@ export const SCENARIOS = [
       const said = await told();
       c.evidence.held.said = { handled: said.handled.length, judged: said.judged.length };
       if (said.twice) return c.fail(`${said.handled.length} handled replies and ${said.judged.length} judged verdicts in thread ${comment.id}: one of a kind was posted twice`);
+      if (said.late) return c.fail(`a handled reply came after the judged verdict in thread ${comment.id}: the writer was told twice`);
       c.log(`held: PR #${pr.number} open with ${CHECK} green, thread ${comment.id} unresolved after a merge pass`);
       const resolvedAt = new Date().toISOString();
       await c.mutate("mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}", { id: thread.id });

@@ -196,6 +196,9 @@ test("person-thread counts the finding check's judged verdict in the writer's th
   assert.equal(writerTold([at(4, "<!-- pendulum:1:handled:67 -->\nPendulum: answered elsewhere."), ...judgedOnly], 1, 67).told.id, 4);
   assert.equal(writerTold([at(5, "<!-- pendulum:1:judged:67 -->", { type: "User" }), at(1, "<!-- pendulum:1:reply:67 -->")], 1, 67).told, null);
   assert.equal(writerTold([...judgedOnly, at(6, "<!-- pendulum:1:judged:67 -->")], 1, 67).twice, true);
+  // A handled reply before the judged verdict is allowed; one after it means the writer was told twice.
+  assert.equal(writerTold([at(10, "<!-- pendulum:1:handled:67 -->"), at(20, "<!-- pendulum:1:judged:67 -->")], 1, 67).late, false);
+  assert.equal(writerTold([at(20, "<!-- pendulum:1:judged:67 -->"), at(30, "<!-- pendulum:1:handled:67 -->")], 1, 67).late, true);
 });
 
 test("store-cache adds its dev dependency to the repository's own package.json and lockfile, keeping theirs", () => {
