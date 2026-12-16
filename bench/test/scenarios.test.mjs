@@ -3,7 +3,7 @@
 import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { doctorRefusal, ENDED, jobsSince, pinLabel, pinRefs, repinWorkflow, runsFrom, secondCallerRaced, stopsWait, storeFiles, unpushed, whileRunsPoll, windowTest } from "../lib/scenarios.mjs";
+import { doctorRefusal, ENDED, jobsSince, pinLabel, pinRefs, repinWorkflow, runsFrom, secondCallerRaced, settledTicks, stopsWait, storeFiles, tickAfter, unpushed, whileRunsPoll, windowTest } from "../lib/scenarios.mjs";
 
 test("a release check selects the happy path always, and each scenario whose covered paths the diff changed, with the files that matched", async () => {
   const { selectScenarios } = await import("../lib/scenarios.mjs");
@@ -42,6 +42,29 @@ test("a scenario counts the jobs that started since it began, in runs created up
   // `work (182)` started at 05:27:20 in a run created at 05:26:05, before the start.
   const jobs = [{ name: "work (182)", started_at: "2026-12-04T05:27:20Z" }, { name: "work (170)", started_at: "2026-12-04T05:20:00Z" }, { name: "review (pendulum/182)", started_at: null }];
   assert.deepEqual(jobsSince(jobs, start).map((j) => j.name), ["work (182)", "review (pendulum/182)"]);
+});
+
+test("cross-repo-blocker judges settled ticks: none while one is in flight, and a tick running at the blocker's close that started the Objective decides (v0.10.111's run 49762255283)", () => {
+  const job = (run_id, name, started_at, completed_at, conclusion = "success", status = "completed") => ({ run_id, name, started_at, completed_at, conclusion, status });
+  // v0.10.111's release check: the activation's tick, the drill's held tick (queued behind it, running at the close,
+  // 09:18:21) that started #1, and the drill's tick after the close, which found #1 Running.
+  const jobs = [
+    job(45742, "dispatch", "2026-12-16T09:17:51Z", "2026-12-16T09:18:11Z"),
+    job(45742, "work", "2026-12-16T09:18:11Z", "2026-12-16T09:18:11Z", "skipped"),
+    job(45993, "dispatch", null, null, "cancelled"),
+    job(55283, "dispatch", "2026-12-16T09:18:13Z", "2026-12-16T09:18:30Z"),
+    job(55283, "work (1)", "2026-12-16T09:18:33Z", null, null, "in_progress"),
+    job(48537, "dispatch", "2026-12-16T09:18:32Z", "2026-12-16T09:18:45Z"),
+    job(48537, "work", "2026-12-16T09:18:45Z", "2026-12-16T09:18:45Z", "skipped"),
+  ];
+  assert.equal(settledTicks([...jobs, job(99999, "dispatch", "2026-12-16T09:19:00Z", null, null, "in_progress")]), null);
+  const ticks = settledTicks(jobs);
+  assert.deepEqual(ticks.map((k) => [k.run, k.stages]), [[45742, ["work"]], [55283, ["work (1)"]], [48537, ["work"]]]);
+  assert.deepEqual(tickAfter(ticks, "2026-12-16T09:18:21Z", 1), { ...ticks[1], straddled: true });
+  // A tick running at the close that started nothing read the blocker open: the first one after the close decides.
+  const passedOver = settledTicks(jobs.filter((j) => j.name !== "work (1)"));
+  assert.equal(tickAfter(passedOver, "2026-12-16T09:18:21Z", 1).run, 48537);
+  assert.equal(tickAfter(ticks, "2026-12-16T09:19:00Z", 1), null);
 });
 
 test("base-red: the test is red on every run once the default branch has it, main's own rerun included whatever its event, and green before; the cap ends it", async () => {

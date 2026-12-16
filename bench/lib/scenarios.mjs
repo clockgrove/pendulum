@@ -82,6 +82,33 @@ export const runsFrom = (startedAt) => new Date(Date.parse(startedAt) - RUN_MARG
 /** The `jobs` that are the scenario's own: started at or after its start (`startedAt`), or not started yet. */
 export const jobsSince = (jobs, startedAt) => jobs.filter((j) => !j.started_at || Date.parse(j.started_at) >= Date.parse(startedAt));
 
+/**
+ * Dispatcher ticks from the Pendulum workflow's jobs (the kit's c.jobs, each with its run_id), once none is in flight:
+ * each successful dispatch job, oldest first, as {run, startedAt, completedAt, stages} with its run's work and launch
+ * jobs (a work or launch job per pick, or the one skipped job when it picked none); null while a dispatch job has not
+ * ended. Ticks run one at a time (the dispatch job's concurrency group), so a quiet list is every decision so far.
+ */
+export function settledTicks(jobs) {
+  const dispatches = jobs.filter((j) => j.name === "dispatch");
+  if (dispatches.some((j) => j.status !== "completed")) return null;
+  return dispatches
+    .filter((j) => j.conclusion === "success")
+    .sort((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at))
+    .map((d) => ({ run: d.run_id, startedAt: d.started_at, completedAt: d.completed_at, stages: jobs.filter((j) => j.run_id === d.run_id && /^(work|launch)(?: \(|$)/.test(j.name)).map((j) => j.name) }));
+}
+
+/**
+ * The tick that decides whether Objective `n` started once its blocker closed at `at` (cross-repo-blocker): one in
+ * flight at `at` (started before, ended after) that started `n`, which read the blocker closed, or else the first that
+ * started at or after `at`; null when there is none yet. `ticks` is settledTicks' list.
+ */
+export function tickAfter(ticks, at, n) {
+  const t = Date.parse(at);
+  const starts = (k) => k.stages.some((s) => s === `work (${n})` || s === `launch (${n})`);
+  const straddled = ticks.find((k) => Date.parse(k.startedAt) < t && Date.parse(k.completedAt) >= t && starts(k));
+  return straddled ? { ...straddled, straddled: true } : (ticks.find((k) => Date.parse(k.startedAt) >= t) ?? null);
+}
+
 export const EXIT = Object.freeze({ pass: 0, fail: 1, notStarted: 2, notExercised: 4 });
 
 /**
@@ -1869,23 +1896,35 @@ export const SCENARIOS = [
       const relations = await ghApi(`repos/${c.repo}/issues/${n}/dependencies/blocked_by?per_page=100`);
       c.evidence.relations = relations.map((r) => ({ repo: issueRepo(r), number: r.number, state: r.state }));
       if (!c.evidence.relations.some((r) => r.number === x.number && r.state === "open" && String(r.repo).toLowerCase() === other.toLowerCase())) return c.fail(`GitHub's relations on #${n} do not list ${blocker} open: ${JSON.stringify(c.evidence.relations)}`);
-      // A tick's decision is in its run's stage jobs (a work or launch job per pick, or the one skipped job when it
-      // picked none), which GitHub makes once the dispatch job has ended, or else in the run as it completed: the first
-      // tick that started at or after `since`.
+      // A tick's decision is in its run's stage jobs, which GitHub makes once the dispatch job has ended, or else in the
+      // run as it completed. Each judgment waits for the drill's own tick to decide and for no tick to be in flight
+      // (settledTicks), so the blocker closes between ticks: v0.10.111's release check judged the activation's tick,
+      // closed the blocker while the drill's own tick (queued behind it) ran, and that tick read it closed and started
+      // #n, so the first tick that started after the close found #n Running. One in flight at the close anyway (a
+      // cron or event tick) counts when it started #n (tickAfter).
       const started = (j) => j === `work (${n})` || j === `launch (${n})`;
-      const tick = (since, what) =>
+      const settled = (own, what, decide) =>
         c.waitFor(what, async () => {
-          const d = (await c.jobs((j) => j.name === "dispatch" && j.status === "completed" && j.conclusion === "success" && j.started_at >= since))[0];
-          if (!d) return null;
-          const stages = (await c.jobs((j) => j.run_id === d.run_id && /^(work|launch)(?: \(|$)/.test(j.name))).map((j) => j.name);
-          const done = stages.length || (await ghApi(`repos/${c.repo}/actions/runs/${d.run_id}`)).status === "completed";
-          return done ? { run: d.run_id, startedAt: d.started_at, stages } : null;
+          const jobs = await c.jobs(() => true);
+          // The drill's own tick decided: its dispatch job ended (its run stays open while a stage it started runs), or
+          // its run completed without one (cancelled while pending by a newer tick, which then decides instead).
+          const mine = own && jobs.find((j) => j.run_id === own && j.name === "dispatch");
+          if (own && mine?.status !== "completed" && (await ghApi(`repos/${c.repo}/actions/runs/${own}`)).status !== "completed") return null;
+          const ticks = settledTicks(jobs);
+          if (!ticks) return null;
+          // A tick with no stage jobs yet decided once its run completed.
+          for (const k of ticks) if (!k.stages.length && (await ghApi(`repos/${c.repo}/actions/runs/${k.run}`)).status !== "completed") return null;
+          return decide(ticks);
         }, { every: 20_000, until: Date.now() + 15 * 60_000 });
-      await c.dispatchTick();
-      const held = await tick(filed.updated_at, `a dispatcher tick while ${blocker} is open`);
+      const ownHeld = await c.dispatchTick();
+      // Every tick since the Objective was filed decided while the blocker was open: the activation's and the drill's.
+      const held = await settled(ownHeld, `the dispatcher ticks while ${blocker} is open`, (ticks) => {
+        const since = ticks.filter((k) => k.startedAt >= filed.updated_at);
+        return since.length ? { runs: since.map((k) => k.run), stages: since.flatMap((k) => k.stages) } : null;
+      });
       c.evidence.heldTick = held;
       const v = await c.issue(n);
-      if (held.stages.some(started) || v.state === "CLOSED" || v.labels.some((l) => PICKED.includes(l))) return c.fail(`#${n} was started while its blocker ${blocker} was open (run ${held.run}: ${held.stages.join(", ")}; labels ${v.labels.join(", ")})`);
+      if (held.stages.some(started) || v.state === "CLOSED" || v.labels.some((l) => PICKED.includes(l))) return c.fail(`#${n} was started while its blocker ${blocker} was open (runs ${held.runs.join(", ")}: ${held.stages.join(", ")}; labels ${v.labels.join(", ")})`);
       const { readStatus } = await import("../../plugin/scripts/lib/status.mjs");
       const token = (await run("gh", ["auth", "token"])).stdout.trim();
       const view = await readStatus({ owner: c.owner, name: c.name, full: c.repo }, { token, maxCalls: 300 });
@@ -1894,8 +1933,8 @@ export const SCENARIOS = [
       if (now?.kind !== "waiting-on" || !now.issues.includes(blocker)) return c.fail(`status's now line for #${n} is ${JSON.stringify(now)}, not waiting on ${blocker}`);
       const closed = await c.api(`repos/${other}/issues/${x.number}`, { method: "PATCH", body: { state: "closed", state_reason: "completed" } });
       c.evidence.closedAt = closed.closed_at;
-      await c.dispatchTick();
-      const first = await tick(closed.closed_at, `the first dispatcher tick after ${blocker} closed`);
+      const ownFirst = await c.dispatchTick();
+      const first = await settled(ownFirst, `the first dispatcher tick after ${blocker} closed`, (ticks) => tickAfter(ticks, closed.closed_at, n));
       c.evidence.firstTick = first;
       if (!first.stages.some(started)) return c.fail(`the first dispatcher tick after ${blocker} closed (run ${first.run}, started ${first.startedAt}) did not start #${n}: its stage jobs were ${first.stages.join(", ") || "none"}`);
       const end = await c.ended(n);
@@ -1903,7 +1942,7 @@ export const SCENARIOS = [
       const p = pr && (await c.pull(pr.number));
       if (end !== "closed" || !p?.merged) return c.fail(`#${n} started after ${blocker} closed but ended ${end}${p?.merged ? "" : ", PR not merged"}`);
       c.evidence.pr = pr.number;
-      return c.pass(`#${n} held while ${blocker} was open (status: waiting on ${blocker}), started by the first tick after it closed (run ${first.run}), merged`);
+      return c.pass(`#${n} held while ${blocker} was open (status: waiting on ${blocker}), started by the first tick after it closed (run ${first.run}${first.straddled ? ", running at the close" : ""}), merged`);
     },
   },
   {
