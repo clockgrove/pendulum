@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CHECKS_APPEAR_MS, checkRuns, getPr, githubNow, graphql, mergeGroupRuns, mergeVerified, removeLabel, requiredChecks, rest, statusChecks, tokenScopes, transientError, updatePrBranch } from "./github.mjs";
 import { HANDOVER_LABEL, patchFiles } from "./handover.mjs";
-import { CONFLICT_CODE, QUEUE_TRIES, WORKFLOWS_DIR, evaluateChecks, latestByName } from "./logic.mjs";
+import { CONFLICT_CODE, QUEUE_TRIES, WORKFLOWS_DIR, evaluateChecks, latestByName, settledRun } from "./logic.mjs";
 import { exec } from "./proc.mjs";
 import { drive } from "./steps.mjs";
 
@@ -70,7 +70,7 @@ export function prFacts(p) {
  * whose latest run has not started (queued, waiting, requested; a pending commit status is a reported one).
  */
 export function checkFacts(names, runs, statuses) {
-  const all = [...(runs || []).map((r) => ({ ...r, url: r.html_url ?? r.details_url ?? null })), ...statusChecks({ statuses }).map((c, i) => ({ ...c, url: statuses[i]?.target_url ?? null }))];
+  const all = [...(runs || []).map((r) => ({ ...settledRun(r), url: r.html_url ?? r.details_url ?? null })), ...statusChecks({ statuses }).map((c, i) => ({ ...c, url: statuses[i]?.target_url ?? null }))];
   const state = evaluateChecks(names || [], all);
   const latest = latestByName(all);
   const running = [...new Set(all.filter((r) => r.status !== "completed").map((r) => r.name))].sort();

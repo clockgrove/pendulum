@@ -448,6 +448,27 @@ test("evaluateChecks: required checks from a head's check-runs, latest run per n
   assert.deepEqual(evaluateChecks([], []), { done: true, green: true, missing: [], failed: [], pending: [] });
 });
 
+test("evaluateChecks: a check run GitHub lists in_progress with its conclusion set is finished with that conclusion; the newest run decides in any order", async () => {
+  const { evaluateChecks, latestByName, latestRuns } = await import("../scripts/lib/logic.mjs");
+  // demo-beach PR #13's head: CI run 49702936103's wgsl check run, as GitHub's check-runs list gave it.
+  const stale = { id: 501, name: "wgsl", status: "in_progress", conclusion: "success", started_at: "2026-12-16T02:36:05Z", completed_at: "2026-12-16T02:36:12Z" };
+  assert.deepEqual(evaluateChecks(["wgsl"], [stale]), { done: true, green: true, missing: [], failed: [], pending: [] });
+  assert.deepEqual(evaluateChecks(["wgsl"], [{ ...stale, conclusion: "failure" }]).failed, [{ name: "wgsl", conclusion: "failure", id: 501 }]);
+  assert.equal(latestRuns([stale])[0].status, "completed");
+  // A re-run's newer check run decides, whichever order GitHub lists them in: running, then red.
+  const rerun = { id: 640, name: "wgsl", status: "in_progress", conclusion: null, started_at: "2026-12-16T04:00:00Z", completed_at: null };
+  for (const runs of [[stale, rerun], [rerun, stale]]) {
+    assert.deepEqual(evaluateChecks(["wgsl"], runs).pending, ["wgsl"]);
+    assert.deepEqual(evaluateChecks(["wgsl"], runs.map((r) => (r === rerun ? { ...r, status: "completed", conclusion: "failure" } : r))).failed.map((f) => f.id), [640]);
+  }
+  // The later start decides, the higher id only on the same start, in either order.
+  const early = { id: 9, name: "unit", status: "completed", conclusion: "failure", started_at: "2026-12-16T02:00:00Z" };
+  const late = { id: 5, name: "unit", status: "completed", conclusion: "success", started_at: "2026-12-16T03:00:00Z" };
+  for (const runs of [[early, late], [late, early]]) assert.equal(latestByName(runs).get("unit").id, 5);
+  const tie = { ...late, id: 6, conclusion: "failure" };
+  for (const runs of [[late, tie], [tie, late]]) assert.equal(latestByName(runs).get("unit").id, 6);
+});
+
 test("runHarness: a Codex pass whose stdout another process in the chain made non-blocking does not die on EAGAIN (#2649)", async () => {
   const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");

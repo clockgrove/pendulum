@@ -33,7 +33,7 @@ import { deciderKeyState, openDecider } from "./decider.mjs";
 import { GATEWAY } from "./adapters/decider.mjs";
 import { cleanLog, failedStep, failingStep, jobLog, listComments, logWindow, rest, stepLines } from "./github.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
-import { acceptanceEntries, isSelf } from "./logic.mjs";
+import { acceptanceEntries, isSelf, latestByName } from "./logic.mjs";
 import { noReplace } from "./lfs.mjs";
 import { drive } from "./steps.mjs";
 import { parseYaml } from "./yaml.mjs";
@@ -696,8 +696,8 @@ export const notStartedReason = (jobs) =>
 export const ENDED_EARLY = ["startup_failure", "cancelled"];
 /** A workflow run or check run GitHub has created but not started. `waiting` is not one: it waits for an approval. */
 const UNSTARTED = ["queued", "requested", "pending"];
-/** The newest check run of `name` among `checkRuns`. */
-const latestRun = (checkRuns, name) => (checkRuns || []).filter((r) => r.name === name).sort((a, b) => String(b.started_at || "").localeCompare(String(a.started_at || "")) || (b.id ?? 0) - (a.id ?? 0))[0];
+/** The newest check run of `name` among `checkRuns`, as logic.mjs latestByName reads it. */
+const latestRun = (checkRuns, name) => latestByName(checkRuns).get(name);
 /** A template's literal parts, escaped for a RegExp. */
 const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /**

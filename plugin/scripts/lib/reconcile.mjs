@@ -829,6 +829,16 @@ const MERGE_REVIEWS = new Set(["re-review", "unread", "answer-threads", "queue-r
 const MERGE_WAITS = { lease: "lease", pending: "checks", "not-recorded": "review", "not-open": "pr", queued: "queue", "in-queue": "queue", "queue-wait": "queue", "order-wait": "order", held: "person", "person-threads": "person", "red-wait": "red", stopped: "stop" };
 
 /**
+ * Whether the stage holding `lease` has written its exit record already: the newest of `exits` is at or after the
+ * lease's start. Its stage then only tidies up (labels, notices, cards) before the lease goes.
+ */
+export const exitedUnder = (lease, exits) => {
+  const last = exits?.at(-1) ?? null;
+  const since = lease && !lease.unread ? lease.since : null;
+  return !!last && !!since && Date.parse(last.at) >= Date.parse(since);
+};
+
+/**
  * The Objective's state and next action from its facts (factsOf). Pure: no read, no write, no clock but `facts.now`.
  * Returns `{state, action, why}` and, with the action: a Block's `cause` and `reason`; a wait's `event` and `until`
  * (ms, when only time ends it); an ask's `reason` (the Question the merge pass holds the PR with); a start's `stage`, and `resumes` (the wait it ends) when it takes a waiting stage up
@@ -919,8 +929,7 @@ function decide(f) {
 
   // This pass's own stage, still running under its lease: nothing to decide until its exit record is written.
   const mine = lease?.live && ownLease(lease, f.holder);
-  const since = lease && !lease.unread ? lease.since : null;
-  const exited = !!last && !!since && Date.parse(last.at) >= Date.parse(since);
+  const exited = exitedUnder(lease, exits);
   if (mine && STAGE_ACTIONS.has(lease.action) && !exited) return { state: leaseState(lease.action), action: "nothing", why: `its ${lease.action} stage runs under this pass's lease` };
   // This pass picked it (its lease names the start): the stage it starts begins under that lease.
   if (mine && (lease.action === "start work" || lease.action === "start review") && !exited) return { state: leaseState(lease.action), action: lease.action, stage: lease.action === "start work" ? "work" : "review", why: "picked by this pass: its stage begins under the lease" };

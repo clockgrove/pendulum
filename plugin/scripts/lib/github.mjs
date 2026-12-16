@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { CLOCK_SKEW_MS, STEP_BASELINE_RUNS, answerableReviewer, evaluateChecks, judgedReply, latestRuns, unverifiedMember, gateStarted, filesDiff, issueRepo, fitToFiles, isPlaceholder, isSelf, marker, parseWake, pooled, reviewBody, reviewComment, selfLogin, setMaintainers, setSelf, setWriters, spendOf, decisionSpendOf, trustedAuthor, unpatchedFiles, writersRepo } from "./logic.mjs";
+import { CLOCK_SKEW_MS, STEP_BASELINE_RUNS, answerableReviewer, evaluateChecks, judgedReply, latestRuns, unverifiedMember, gateStarted, filesDiff, issueRepo, fitToFiles, isPlaceholder, isSelf, marker, parseWake, pooled, reviewBody, reviewComment, selfLogin, settledRun, setMaintainers, setSelf, setWriters, spendOf, decisionSpendOf, trustedAuthor, unpatchedFiles, writersRepo } from "./logic.mjs";
 import { AUTHOR_READS_MAX, VERIFIED_TTL_MS, setReadFailed, setVerified, takeAuthorRead, unverifiedAuthors, writersListed } from "./logic.mjs";
 import { addBilling } from "./usage.mjs";
 import { parseYaml } from "./yaml.mjs";
@@ -1736,10 +1736,12 @@ export async function closingIssues(repo, number, opts) {
   return (data?.repository?.pullRequest?.closingIssuesReferences?.nodes || []).map((n) => (String(n.repository?.nameWithOwner).toLowerCase() === own ? n.number : `${n.repository?.nameWithOwner}#${n.number}`));
 }
 
-/** Every check-run on a commit (Actions jobs and other apps' checks). */
-/** The check-runs on a commit: the latest attempt of each, or every attempt with `all`. */
+/**
+ * The check-runs on a commit (Actions jobs and other apps' checks): the latest attempt of each, or every attempt with
+ * `all`; one GitHub gave a conclusion reads completed, whatever its status (logic.mjs settledRun).
+ */
 export async function checkRuns(repo, sha, opts, { all = false } = {}) {
-  return (await rest(`repos/${repo.full}/commits/${sha}/check-runs?per_page=100${all ? "&filter=all" : ""}`, { ...opts, paginate: true })) || [];
+  return ((await rest(`repos/${repo.full}/commits/${sha}/check-runs?per_page=100${all ? "&filter=all" : ""}`, { ...opts, paginate: true })) || []).map(settledRun);
 }
 
 /** A job log as text: ANSI colour codes and the runner's per-line timestamps removed. */
@@ -2047,7 +2049,7 @@ export function* checkWaitSteps(names, { timeoutMs = Infinity, appearMs = CHECKS
     // `selected` (cross-os.mjs): only the check runs of one workflow run count, and commit statuses never do.
     const read = yield* asked({ read: "checkRuns" }, null);
     if (read) {
-      runs = read.filter((r) => !ignoreIds?.has(r.id));
+      runs = read.filter((r) => !ignoreIds?.has(r.id)).map(settledRun);
       readOnce = true;
       if (!selected && names.some((n) => !runs.some((r) => r.name === n))) {
         const st = yield* asked({ read: "statuses" }, null);
