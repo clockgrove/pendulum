@@ -10,6 +10,12 @@ import { parseYaml } from "../scripts/lib/yaml.mjs";
 const ROOT = join(import.meta.dirname, "..", "..");
 const tracked = (...globs) => execFileSync("git", ["ls-files", "--", ...globs], { cwd: ROOT, encoding: "utf8", env: { HOME: process.env.HOME, PATH: process.env.PATH } }).split("\n").filter(Boolean);
 
+test("no tracked file is a symbolic link: GitHub cannot stage an Action whose tree holds one that points nowhere", () => {
+  // `git ls-files -s`: `<mode> <object> <stage>\t<path>`, a symbolic link's mode 120000.
+  const links = execFileSync("git", ["ls-files", "-s", "-z"], { cwd: ROOT, encoding: "utf8", env: { HOME: process.env.HOME, PATH: process.env.PATH } }).split("\0").filter((l) => l.startsWith("120000 ")).map((l) => l.slice(l.indexOf("\t") + 1));
+  assert.deepEqual(links, []);
+});
+
 test("every secret is referenced by a fixed name: a computed index (secrets[...]) sends every secret to the runner", () => {
   const files = tracked("*.yml", "*.yaml");
   assert.ok(files.includes("action.yml") && files.some((f) => f.startsWith(".github/workflows/")));

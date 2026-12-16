@@ -6,10 +6,10 @@
 // confidence floor of red-check triage (triage.mjs). Only the typed label and its confidence reach code: `kept` at the
 // confidence floor (triage.mjs confidenceFloor) or more keeps the hunks asked about; anything else does not, and a verdict
 // under the floor goes back to the worker once before it can Block (outbox.mjs keptOn, box.rebaseLost). A hunk judged
-// `lost`, surely or under the floor, that the other side changed or removed lines of, with every line it changes gone from the merge at its
-// place (outbox.mjs keptOn, on git's -U0 diff ranges), is asked about once more, with the other side's change to those
-// lines (mootQuestion): `moot` keeps it only on two answers, the gateway's decision model's and then the stage's own
-// harness's sure `moot` (openKeptCheck). This runs in Pendulum's own process, never in a worker's session. The hunks and the file are the worker's and the repository's text: they go
+// `lost`, surely or under the floor, that the other side changed or removed lines of, with the rest of it in the merge as the hunk
+// leaves it (aloneHeld; outbox.mjs keptOn, on git's -U0 diff ranges), is asked about once more, with the other side's change to those
+// lines (mootQuestion): `moot` keeps it only on two sure answers, the gateway's decision model's and then the stage's
+// own harness's (openKeptCheck). This runs in Pendulum's own process, never in a worker's session. The hunks and the file are the worker's and the repository's text: they go
 // in delimited, as data the model is told not to follow. A hunk asked about that adds lines is shown (#1235) which of
 // them the merged file holds fewer times than both sides' changes need, or that it holds them all, and where the merge
 // added them (linesMissing, linesAt), with the file's lines there (placesOf, #1240): exact lines, given to the model as
@@ -45,7 +45,7 @@ export const KEPT_QUESTION = {
 
 /**
  * #740: the second question, for one hunk judged lost (surely, or under the floor) when the other side changed or removed lines the hunk
- * changes and the merge removed or replaced every line it changes at its place (outbox.mjs keptOn decides that on git's
+ * changes and the merge has the rest of the hunk as the hunk leaves it (aloneHeld; outbox.mjs keptOn decides that on git's
  * diff ranges): whether the other side made the hunk moot, or this is a conflict whose resolution dropped it. `side` is
  * the hunk's. For a hunk of the default branch's change the other side is the branch, whose version of lines both sides
  * set stands (#1206): its own version standing where the hunk applied makes the hunk moot, and what it moved, renamed
@@ -59,9 +59,9 @@ export const mootQuestion = (side = "branch") => ({
     "An unattended coding agent resolved the conflicts of merging the default branch into its branch. " +
     `You are given one hunk of ${side === "main" ? "the default branch's" : "the branch's"} change to one file, from the base both sides started from (lines starting with - it removed, lines starting with + it added, the rest context), ` +
     `${side === "main" ? "the branch's" : "the default branch's"} change (the other side's) to the lines of the file both sides changed, from the same base (in the same form, no context), and the file as the merge has it: whole, or the lines around where the hunk applies. ` +
-    "Part of the hunk's effect is not in the merged file. You may also be given exact-line facts: the lines the hunk removes or replaces that the other side left alone, which the merge removed at their place as the hunk did; " +
+    "Part of the hunk's effect is not in the merged file. You may also be given exact-line facts: the lines the hunk removes or replaces that the other side left alone, which the merge has as the hunk leaves them (removed, or replaced by the hunk's own line); " +
     "the lines the hunk adds that the merged file does not hold as often as both sides' changes need; and where the lines the other side removed here are now, with the merged lines there: the place in this file its change moved them to, or a place in another file it changed where the merge adds them " +
-    "(or that its change puts them nowhere else in this file). These are facts about exact lines, not a verdict: an edited, renamed or reformatted copy is not an exact line. " +
+    "(or that there is no such place, or that it was not checked: then they may stand somewhere you are not shown). These are facts about exact lines, not a verdict: an edited, renamed or reformatted copy is not an exact line. " +
     "Decide whether the other side made the missing part of the hunk moot: what the hunk edited is gone for good (the entry, case, function or text it changed was deleted, with nothing in the merge that is the same thing in another form or place), so the hunk's edit has nothing left to apply to; " +
     "or whether this is a conflict the resolution lost: what the hunk edited lives on (kept, moved to another place or file, renamed, inlined or carried into other code) without the hunk's edit, so the hunk's intent still applies and is missing. " +
     "Lines the other side removed here that stand at another place are the same thing moved: a hunk's edit to them that their new place lacks is a conflict. " +
@@ -239,13 +239,59 @@ export function linesGone(removed, after, head, before = null, ours = null) {
 }
 
 /**
+ * #1206: whether every change of one hunk (its `-U0` changes within its old lines, `mine`) removes or replaces lines,
+ * and the other side's `-U0` changes from the same base (`other`) changed or removed every one of them: the two sides
+ * changed the same lines. outbox.mjs keptOn holds a hunk of the default branch's on it only when the hunk is too large
+ * to ask about.
+ */
+export function sameLines(hunk, mine, other) {
+  const subs = subsOf(hunk, mine);
+  return subs.length > 0 && subs.every((m) => m.count) && allChanged(subs.flatMap(linesOf), other);
+}
+
+/** A hunk's own `-U0` changes: those of `mine` within its old lines. */
+export const subsOf = (hunk, mine) => {
+  const end = hunk.from + hunk.count - 1;
+  return mine.filter((m) => (m.count ? m.from >= hunk.from && m.from + m.count - 1 <= end : m.from >= hunk.from - 1 && m.from <= end));
+};
+
+/** The old line numbers a `-U0` change removes or replaces. */
+const linesOf = (m) => Array.from({ length: m.count }, (_, i) => m.from + i);
+
+/**
+ * Whether the merge has, at their place, the lines of a hunk the other side left alone as the hunk leaves them, on
+ * `-U0` changes from one base: `subs` the hunk's own (subsOf), `other` the other side's, `toHead` the merge's. The moot
+ * question is only about what the other side changed; the rest of the hunk must be in the merge by structure:
+ * - a change of the hunk's the other side touched no line of: its lines are removed or replaced in the merge, and the
+ *   merge's change there adds the lines it adds, together and in order;
+ * - a change the other side touched some lines of, replacing as many lines as it removes (line for line): for each
+ *   line the other side left alone, the merge's change there adds the hunk's line for it;
+ * - any other such change: the merge removes or replaces each line the other side left alone, and the change adds no
+ *   more lines than the other side touched of it, so none of its added lines must stand for a line left alone.
+ */
+export function aloneHeld(subs, other, toHead) {
+  const touched = (n) => other.some((m) => m.count > 0 && n >= m.from && n < m.from + m.count);
+  const over = (n) => toHead.filter((m) => m.count > 0 && n >= m.from && n < m.from + m.count);
+  const run = (lines, want) => want.length === 0 || lines.some((_, i) => want.every((w, k) => lines[i + k] === w));
+  return subs.every((s) => {
+    const lines = linesOf(s);
+    const alone = lines.filter((n) => !touched(n));
+    if (!alone.length) return true;
+    if (!alone.every((n) => over(n).length)) return false;
+    const added = addedOf(s);
+    if (alone.length === lines.length) return run(over(lines[0]).flatMap(addedOf), added);
+    if (s.toCount === s.count) return alone.every((n) => over(n).flatMap(addedOf).includes(added[n - s.from]));
+    return s.toCount <= lines.length - alone.length;
+  });
+}
+
+/**
  * #1197: whether a hunk that only removes lines has them gone from their place, with no model, on `-U0` diffs from the
  * hunk's base (hunksOf): `mine` the branch's, whose changes within the hunk's old lines all remove lines and add none;
  * `toHead` the head's, which removes or replaces every one of them; `onMain` the default branch's, which changes none.
  */
 export function removedAtPlace(hunk, mine, toHead, onMain = []) {
-  const end = hunk.from + hunk.count - 1;
-  const subs = mine.filter((m) => (m.count ? m.from >= hunk.from && m.from + m.count - 1 <= end : m.from >= hunk.from - 1 && m.from <= end));
+  const subs = subsOf(hunk, mine);
   if (!subs.length || subs.some((m) => !m.count || m.toCount)) return false;
   const gone = subs.flatMap((m) => Array.from({ length: m.count }, (_, i) => m.from + i));
   if (!allChanged(gone, toHead) || gone.some((g) => onMain.some((m) => m.count > 0 && g >= m.from && g < m.from + m.count))) return false;
@@ -313,9 +359,10 @@ const spans = (ns) => runsOf(ns).map(([a, b]) => (a === b ? `${a}` : `${a}-${b}`
  * lines) and `places` (placesOf, #1240), when given, follow it.
  * `main` (mootQuestion): the other side's hunks that change lines the one hunk changes, from the same base, and with
  * it the exact-line facts outbox.mjs keptOn found, each said only when given: `alone` (the lines the hunk removes or
- * replaces that the other side left alone, which the merge removed at their place), `back` (placesOf, each {from, to,
- * text}: the merge's lines where the other side's change put, in this file, lines it removed here; [] says nowhere) and
- * `elsewhere` (where the merge adds them in other files the other side changed, each {path, from, to, text}).
+ * replaces that the other side left alone, which the merge has as the hunk leaves them, aloneHeld), `back` (placesOf,
+ * each {from, to, text}: the merge's lines where the other side's change put, in this file, lines it removed here) and
+ * `elsewhere` (where the merge adds them in other files the other side changed, each {path, from, to, text}). For
+ * each of the two, [] says there is no such place and null that it was not checked, and the question says which.
  */
 export function keptInput({ path, side = "branch", hunks = [], of = hunks.length, file = null, main = null, alone = null, back = null, elsewhere = null }, tag = randomBytes(8).toString("hex")) {
   const data = (title, text, empty) => block(tag, title, text, empty);
@@ -328,10 +375,13 @@ export function keptInput({ path, side = "branch", hunks = [], of = hunks.length
       ? []
       : [
           ...data(`${other} change to the lines both sides changed, from the same base:`, main),
-          ...(alone?.length ? data(`Lines the hunk removes or replaces that ${them} left alone; the merge removed them at their place, as the hunk did:`, alone.join("\n")) : []),
+          ...(alone?.length ? data(`Lines the hunk removes or replaces that ${them} left alone; at their place the merge removed them, or holds the hunk's own line for them:`, alone.join("\n")) : []),
           ...(back ?? []).flatMap((b) => data(`Lines ${b.from} to ${b.to} of the file as the merge has it, where ${them}'s change put lines it removed here:`, b.text, EMPTY)),
           ...(back && !back.length ? [`${other} change puts none of the lines it removed here anywhere else in this file.`, ""] : []),
+          ...(back === null ? [`Where else in this file the lines ${them} removed here may stand was not checked.`, ""] : []),
           ...(elsewhere ?? []).flatMap((e) => [...data("Another file the merge holds:", e.path), ...data(`Lines ${e.from} to ${e.to} of that file, where the merge adds lines ${them} removed here:`, e.text, EMPTY)]),
+          ...(elsewhere && !elsewhere.length ? [`No other file ${them} changed has, added by the merge, a run of the lines ${them} removed here.`, ""] : []),
+          ...(elsewhere === null ? [`Other files were not checked for the lines ${them} removed here: they may stand in one.`, ""] : []),
         ];
   return redactSecrets([...data("File:", path), ...parts, ...theirs, ...whole].join("\n").trimEnd());
 }
@@ -343,9 +393,9 @@ export function keptInput({ path, side = "branch", hunks = [], of = hunks.length
  * `lost` under it or for no answer it could read (`no_answer`): `why` says, when not kept, what the model answered; it
  * never throws. An item with `main` asks mootQuestion about its one hunk instead and resolves {moot, why, said}
  * (`said`: who answered what, for the progress note). `moot` passes a hunk already judged lost, so it takes two
- * answers: the first model's sure `conflict` (at the floor or more) stands; any other answer of its goes to the second
- * opinion, and the hunk is moot only on the second opinion's sure `moot`. With no second opinion to ask (the stage's
- * harness answered the first question, or there is no harness), the first model's sure `moot` stands.
+ * answers: the hunk is moot only when the first model says `moot` at its floor or more and the second opinion then says
+ * so too at its own; any other first answer is not moot, and the second opinion is not asked. With no second opinion to
+ * ask (the stage's harness answered the first question, or there is no harness), the first model's sure `moot` stands.
  * A KEPT_QUESTION the gateway's decision model answered unsure is asked once more of the stage's own harness
  * (decider.mjs openSecondOpinion; `second`, a decider, in its place), whose sure answer, read at its own floor, then
  * stands as the verdict: on pendulum-demo-beach #12 and #14 the gateway's model said kept at 0.50, 0.51 and 0.35 of AGENTS.md
@@ -384,27 +434,33 @@ export function openKeptCheck({ inputs, env = process.env, stage = null, decider
     log(`conflict check (${who}): ${item.path} ${which}: ${saidOf(a)}`);
     // The floor the verdict is read at: the one given, else who answered (triage.mjs confidenceFloor).
     const floor = min ?? confidenceFloor(inputs, ask).min;
-    // The second opinion's answer {b, by, otherFloor}, or null when it is not asked. Asked only with one decision
-    // call's time left before the check's end (harness.mjs DECISION_RUN), and cut SECOND_MARGIN_MS before it: an unsure
-    // hunk keeps its corrective pass instead of running the check's time out.
+    // The second opinion's answer {b, by, otherFloor}, or null when it is not asked. A kept question's is asked only
+    // with one decision call's time left before the check's end (harness.mjs DECISION_RUN), and cut SECOND_MARGIN_MS
+    // before it: an unsure hunk keeps its corrective pass instead of running the check's time out. A moot question's
+    // has one decision call's time of its own, whatever the check has left (outbox.mjs keptOn stops its clock while a
+    // moot question is open): it was fitting only in the check's first third, and a hunk asked later went to the
+    // corrective pass unanswered. Neither is asked once the check's signal has ended.
     const askSecond = async (other, after) => {
-      const left = endsAt - Date.now() - SECOND_MARGIN_MS;
-      if (signal?.aborted || left < (await import("./harness.mjs")).DECISION_RUN.timeoutMs) return null;
+      const { timeoutMs } = (await import("./harness.mjs")).DECISION_RUN;
+      const left = item.main ? timeoutMs + SECOND_MARGIN_MS : endsAt - Date.now() - SECOND_MARGIN_MS;
+      if (signal?.aborted || left < timeoutMs) return null;
       const cut = AbortSignal.timeout(Math.min(left, 2 ** 31 - 1));
       const { a: b, who: by } = await askOf(other, item, signal ? AbortSignal.any([signal, cut]) : cut);
       log(`conflict check (${by}, second opinion after ${who} ${after}): ${item.path} ${which}: ${saidOf(b)}`);
       return { b, by, otherFloor: min ?? confidenceFloor(inputs, other).min };
     };
     if (item.main) {
-      const at = (x, f) => typeof x.confidence === "number" && x.confidence >= f;
+      const at = (x, f) => x.verdict === "moot" && typeof x.confidence === "number" && x.confidence >= f;
       const one = `${who}: ${saidOf(a)}`;
-      if (a.verdict === "conflict" && at(a, floor)) return { moot: false, why: one, said: one };
+      // Both answers must be a sure `moot`: anything else from the first (a conflict at any confidence, a moot under
+      // the floor, no answer) is not moot, and the second opinion is not asked.
+      if (!at(a, floor)) return { moot: false, why: `${one}${a.verdict === "moot" ? `, under ${floor}` : ""}`, said: one };
       const other = secondOpinion();
-      if (!other) return a.verdict === "moot" && at(a, floor) ? { moot: true, why: "", said: one } : { moot: false, why: `${one}${a.verdict === "moot" ? `, under ${floor}` : ""}`, said: one };
+      if (!other) return { moot: true, why: "", said: one };
       const s = await askSecond(other, `said ${saidOf(a)}`);
-      if (!s) return { moot: false, why: `${one}; no time left to ask the second opinion a moot verdict needs`, said: one };
+      if (!s) return { moot: false, why: `${one}; the second opinion a moot verdict needs could not be asked`, said: one };
       const both = `${one}; ${s.by}: ${saidOf(s.b)}`;
-      if (s.b.verdict === "moot" && at(s.b, s.otherFloor)) return { moot: true, why: "", said: both };
+      if (at(s.b, s.otherFloor)) return { moot: true, why: "", said: both };
       return { moot: false, why: `${both}${s.b.verdict === "moot" ? `, under ${s.otherFloor}` : ""}`, said: both };
     }
     const first = keptVerdict(a, who, floor);
