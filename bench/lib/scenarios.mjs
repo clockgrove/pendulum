@@ -13,6 +13,7 @@ import { promisify } from "node:util";
 import { findFile, ghApi, ghGraphql, ghStatus } from "./gh.mjs";
 import { APP_ID, BENCH_ORG, benchNamed, isBenchRepo } from "./fresh.mjs";
 import { awaitUsage } from "./collect.mjs";
+import { quotaVerdict, spentIn } from "./app-quota.mjs";
 import { parseUsageText, stageOf } from "../../plugin/scripts/lib/cost-join.mjs";
 import { finishMarker, readSummary } from "../../plugin/scripts/lib/finish-card.mjs";
 import { HOLD_LABEL, blockCauseOf, blockNextOf, issueRepo, keptRef, ledgerOfComment, marker, setSelf } from "../../plugin/scripts/lib/logic.mjs";
@@ -2302,6 +2303,8 @@ function kit(repo, { file, log, deadline, second = null, minutes = 60, pickMinut
     // repository ({repo, number}, c.openIssueIn).
     opened: { issues: new Set(), prs: new Set(), elsewhere: [] },
     inflight: new Set(),
+    // The waits now under way, each by when it began (c.waitFor): a bound that runs out names the earliest (waitedFrom).
+    waits: new Set(),
   };
   const ghRun = async (...args) => (await run("gh", args, { maxBuffer: 64 * 1024 * 1024, timeout: 180_000 })).stdout.trim();
   /**
@@ -2363,23 +2366,29 @@ function kit(repo, { file, log, deadline, second = null, minutes = 60, pickMinut
     // keep their own limit, past the bound.
     const limitNow = () => (cleanup ? until : Math.min(until, c.deadline));
     const since = Date.now();
+    const wait = { since };
     let said = 0;
     log(`waiting: ${what}`);
-    for (;;) {
-      if (c.stopped && !cleanup) throw new Error(c.stopped);
-      let v = null;
-      try {
-        v = await probe();
-      } catch (e) {
-        log(`${what}: a read failed (${String(e.message).slice(0, 160)}); reading again`);
+    if (!cleanup) c.waits.add(wait);
+    try {
+      for (;;) {
+        if (c.stopped && !cleanup) throw new Error(c.stopped);
+        let v = null;
+        try {
+          v = await probe();
+        } catch (e) {
+          log(`${what}: a read failed (${String(e.message).slice(0, 160)}); reading again`);
+        }
+        if (v) return v;
+        if (Date.now() + every > limitNow()) {
+          if (soft) return null;
+          throw Object.assign(new Error(`${what}: not within the scenario's bound`), { waitedFrom: since });
+        }
+        if (Date.now() - since > (said + 1) * 5 * 60_000) log(`still waiting (${++said * 5} min): ${what}`);
+        await c.sleep(every);
       }
-      if (v) return v;
-      if (Date.now() + every > limitNow()) {
-        if (soft) return null;
-        throw new Error(`${what}: not within the scenario's bound`);
-      }
-      if (Date.now() - since > (said + 1) * 5 * 60_000) log(`still waiting (${++said * 5} min): ${what}`);
-      await c.sleep(every);
+    } finally {
+      c.waits.delete(wait);
     }
   };
 
@@ -2798,7 +2807,8 @@ export async function runScenario(name, { repo, second = null, file, dryRun = fa
   const setDeadline = (at, what) => {
     c.deadline = at;
     clearTimeout(timer);
-    if (finish) timer = setTimeout(() => finish({ ok: false, what }), Math.max(0, at - Date.now()));
+    // A bound that runs out during a wait is a stall from the earliest wait's start (quotaVerdict).
+    if (finish) timer = setTimeout(() => finish({ ok: false, what, waitedFrom: Math.min(...[...c.waits].map((w) => w.since)) }), Math.max(0, at - Date.now()));
   };
   const c = kit(repo, { file, log, deadline: Date.now() + boundMs, second, minutes: s.minutes, pickMinutes, setDeadline });
   process.stdout.write(`scenario ${s.name} (${s.issues}) on ${repo}: bound ${s.minutes} minutes\n  proves: ${s.proves}\n  changes: ${s.changes}\n  cost driver: ${s.cost}\n`);
@@ -2835,6 +2845,7 @@ export async function runScenario(name, { repo, second = null, file, dryRun = fa
   let ending = null;
   finish = (verdict) =>
     (ending ??= (async () => {
+      const endedAt = Date.now();
       clearTimeout(timer);
       // From here no scenario write starts (c.write refuses it); one already in flight is waited for, so the sweep
       // comes after every write of the run.
@@ -2853,6 +2864,12 @@ export async function runScenario(name, { repo, second = null, file, dryRun = fa
         });
         clearTimeout(watchdog);
       }
+      // A stall while Pendulum's App installation had no core quota left is the environment's, not Pendulum's: read
+      // from the repository's own job logs over the wait (lib/app-quota.mjs).
+      if (!verdict.ok && !verdict.notExercised && Number.isFinite(verdict.waitedFrom)) {
+        const spent = await spentIn(repo, verdict.waitedFrom, endedAt, { createdFrom: runsFrom(new Date(verdict.waitedFrom).toISOString()) }).catch((e) => log(`App quota not read from ${repo}'s job logs (${String(e.message).slice(0, 160)})`));
+        verdict = quotaVerdict(verdict, spent ?? null);
+      }
       const word = verdict.ok ? "PASS" : verdict.notExercised ? "NOT EXERCISED" : "FAIL";
       const ev = c.evidence;
       const mergedAt = ev.pr ? await c.pull(ev.pr).then((p) => p.merged_at, () => null) : null;
@@ -2870,7 +2887,7 @@ export async function runScenario(name, { repo, second = null, file, dryRun = fa
   try {
     verdict = await s.run(c);
   } catch (e) {
-    verdict = { ok: false, what: String(e.message || e).slice(0, 300) };
+    verdict = { ok: false, what: String(e.message || e).slice(0, 300), waitedFrom: e?.waitedFrom ?? null };
   }
   return finish(verdict);
 }
