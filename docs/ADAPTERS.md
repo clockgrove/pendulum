@@ -49,7 +49,7 @@ Interface: `plugin/scripts/lib/decider.mjs`. Contract: `plugin/scripts/lib/adapt
 | --- | --- | --- | --- |
 | Red-check triage | `lib/triage.mjs` | per failing CI job: rerun or fix; per red validation command: the change's own (never run on the default branch), the fix pass first, or the default branch first | every red goes to the fix pass |
 | Drift advisory | `lib/drift.mjs` | every two minutes while a worker runs | no drift check |
-| Answer gate | `review.mjs` `answerGate` | per part of what a review stage's answer or fix passes committed, with each finding's re-check verdict; a part read as more than asked, or undecided (`only_asked` under the floor), sends its files alone to a review pass | every such commit gets a review pass |
+| Answer gate | `review.mjs` `answerGate` | per part of a review stage's answer and fix commits, with the re-check verdicts; a part more than asked, unsure after a second opinion, or unanswered gets its files reviewed; a third hold in a row Blocks | every such commit gets a review pass |
 | Conflict check | `lib/kept.mjs` | per conflicted file, then hunk, of each side's change | the exact checks only |
 | Answer check | `lib/answer-check.mjs` | per version of the newest writer comment on a Question | the comment resumes it unjudged |
 | Fix-progress check | `lib/fix-progress.mjs` | per red after a fix pass the exact checks cannot judge | a red matched only by its folded failure lines gets the next fix pass; any other ends the loop as Pendulum's |

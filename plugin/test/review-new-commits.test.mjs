@@ -15,7 +15,7 @@ import { findingsOf, runSteps } from "./fixtures/review-steps.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { coveredHead, coveredTail, mirrorDiff, reviewScope } from "../scripts/lib/session.mjs";
 import { judgeAnswers } from "../scripts/lib/finding-check.mjs";
-import { ANSWER_INPUT_BYTES, ANSWER_QUESTION, answerCovered, answerDecider, answerGate, answerGateLine, answerInput, answerList, coverAfter, coverExit, headMovedSteps, reviewRead, roundHere } from "../scripts/review.mjs";
+import { ANSWER_INPUT_BYTES, ANSWER_QUESTION, HELD_PASSES, answerCovered, answerDecider, answerGate, answerGateLine, answerInput, answerList, coverAfter, coverExit, headMovedSteps, reviewRead, roundHere } from "../scripts/review.mjs";
 
 const ROOT = join(import.meta.dirname, "..", "..");
 const quiet = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
@@ -64,7 +64,7 @@ function repos() {
 }
 
 const review = (sha, at = "2026-11-15T10:00:00Z") => ({ id: 1, user: { login: SELF, type: "Bot" }, author_association: "NONE", body: "<!-- pendulum:7:review -->\nPendulum reviewer: one comment-only pass, 1 comment(s).", commit_id: sha, submitted_at: at });
-const record = (sha, at, answer = false) => ({ id: 2, user: { login: SELF, type: "Bot" }, body: `<!-- pendulum:7:covered:${sha}${answer ? ":answer" : ""} -->\nPendulum: covered.`, created_at: at, updated_at: at });
+const record = (sha, at, answer = false) => ({ id: 2, user: { login: SELF, type: "Bot" }, body: `<!-- pendulum:7:covered:${sha}${answer ? ":answer:1" : ""} -->\nPendulum: covered.`, created_at: at, updated_at: at });
 
 /** Pendulum's own mirror of the branch as GitHub has it now (outbox.mjs), for `fn`. */
 async function inMirror(r, fn) {
@@ -84,17 +84,22 @@ const files = (diff) => [...String(diff).matchAll(/^diff --git a\/(\S+) /gm)].ma
 /**
  * The answer gate's decision model, faked (answerDecider's `decider`): each question recorded in `asked`; `answer` is the
  * adapter's answer ({verdict, confidence} or {error}), or a function of the input; `throws` makes the call throw.
+ * `second`: the second opinion's answer (answerDecider's `second`, the stage's harness), each question in `again`; with
+ * none, no second opinion is open (`name` "harness": the first model is the stage's harness itself).
  */
-function fakeAsk(answer, { throws = false } = {}) {
+function fakeAsk(answer, { throws = false, second, name } = {}) {
   const asked = [];
+  const again = [];
   const decider = {
+    name,
     decide: async (input, question) => {
       asked.push({ input, question });
       if (throws) throw new Error("socket hang up");
       return typeof answer === "function" ? answer(input) : answer;
     },
   };
-  return { ask: answerDecider({ inputs: { triageModel: "test/decider" }, decider }), asked };
+  const other = second === undefined ? null : { model: "test/harness", decide: async (input, question) => (again.push({ input, question }), typeof second === "function" ? second(input) : second) };
+  return { ask: answerDecider({ inputs: { triageModel: "test/decider" }, decider, second: other }), asked, again };
 }
 const yes = { verdict: "only_asked", confidence: 0.93 };
 const no = { verdict: "more_than_asked", confidence: 0.88 };
@@ -483,7 +488,7 @@ test("#350: an answer pass that applied maintainers' decisions in new commits ge
   // A covered PR (reviewed at an earlier stage, now at a) whose answer pass applied decisions after a fix pass took it to b.
   assert.deepEqual(coverAfter({ answerQuestion: true, answerFrom: b, answerTo: c, head: c, reviewedAt: a }), { review: true, answer: false, record: b });
   // Even the answer to a pass on an answer's commits: decisions are new work.
-  assert.equal(coverAfter({ answerQuestion: true, answerFrom: a, answerTo: b, head: b, reviewedAt: a, answering: true }).review, true);
+  assert.equal(coverAfter({ answerQuestion: true, answerFrom: a, answerTo: b, head: b, reviewedAt: a, held: HELD_PASSES }).review, true);
   assert.deepEqual(coverExit({ exit: "delivered" }, coverAfter({ answerQuestion: true, answerFrom: a, answerTo: b, head: c, reviewedAt: a }), { reviewedAt: a, answerFrom: a, prNumber: 12 }), "review");
   // Decisions that needed no commit: nothing new, the merge goes on.
   assert.deepEqual(coverAfter({ answerQuestion: true, answerFrom: a, answerTo: a, head: a, reviewedAt: a }), { review: false, answer: false, record: null });
@@ -502,7 +507,7 @@ test("#350: the worker's rebase keeps the review only for a rebase of the covere
   // #367: the gate asks triage's decision model about what the stage wrote since the head its review read.
   assert.match(src, /const answerAsk = answerDecider\(\{ inputs, stage: decisionStage \}\);/);
   assert.match(src, /const said = answerGateLine\(gate\?\.review \? \{ \.\.\.gate, doubted: c\.doubted\?\.paths \?\? null \} : gate, answerAsk\);\n\s+if \(said\) log\(said\);/, "the line names the doubt the record kept");
-  assert.match(src, /await answerSettle\(outbox\.git, \{ base: outbox\.base, reviewedAt, head, answerQuestion, answerFrom, answerTo, answering, comments: answered, checks: \[\.\.\.fixTexts, \.\.\.\(heldRed \? \[heldRed\.tail\] : \[\]\)\], verdicts: checkVerdicts, generated: \(paths\) => outbox\.generated\(paths\), ask: answerAsk, spent: answerSpent, deadlineAt, policy: inputs\.reviewPolicy \}\)/);
+  assert.match(src, /await answerSettle\(outbox\.git, \{ base: outbox\.base, reviewedAt, head, answerQuestion, answerFrom, answerTo, held, comments: answered, checks: \[\.\.\.fixTexts, \.\.\.\(heldRed \? \[heldRed\.tail\] : \[\]\)\], verdicts: checkVerdicts, generated: \(paths\) => outbox\.generated\(paths\), ask: answerAsk, spent: answerSpent, deadlineAt, policy: inputs\.reviewPolicy \}\)/);
   assert.match(src, /const answerSpent = \(\) => \(over\(\) \? `known \$\$\{sumSpend\(records\)\.usd\.toFixed\(2\)\} of \$\$\{Number\(passCap\(\)\)\.toFixed\(2\)\}` : ""\);/, "the stage's own cap, in known dollars");
   assert.match(src, /const covering = conflict \? null : coverExit\(decision, cover, \{ reviewedAt, answerFrom, prNumber: pr\.number \}\);/);
   assert.match(src, /fixTexts\.push\(\.\.\.\(pre\.given \?\? \[\]\), pre\.lastOutput\)/);
@@ -554,3 +559,139 @@ test("#911: with third-party reviewers named, the next answer round is a new sta
   assert.equal(roundHere({ conflict: false, cover: { review: false, block: false }, overBudget: false, thirdParty: true, leftMs: 900_000, roundMs: 600_000, leftUsd: Infinity, roundUsd: 2 }), false);
 });
 
+
+test("pendulum-demo-beach #6: an unsure gate answer goes to the second opinion, whose sure answer decides; only an answer it cannot read, or a verdict under its floor, goes on undecided", async () => {
+  const diff = "diff --git a/src/parts/ocean.js b/src/parts/ocean.js\n--- a/src/parts/ocean.js\n+++ b/src/parts/ocean.js\n@@ -1 +1,2 @@\n-a\n+a fixed\n+if (perf) fast();\n";
+  const comments = [{ id: 11, path: "src/parts/ocean.js", line: 1, body: "acceptance A: a is wrong" }];
+  const verdicts = [{ id: 11, verdict: "fixed" }];
+  const unsure = { verdict: "more_than_asked", confidence: 0.26 };
+  // The incident: more_than_asked at 0.26, far under the floor; the stage's harness reads it as only the answer.
+  let { ask, asked, again } = fakeAsk(unsure, { second: { verdict: "only_asked", confidence: 0.91 } });
+  let g = await answerGate({ diff, comments, verdicts, ask });
+  assert.deepEqual([g.review, g.verdict, g.confidence, g.again], [false, "only_asked", 0.91, { model: "test/harness", parts: 1 }]);
+  assert.deepEqual([asked.length, again.length, again[0].input, again[0].question], [1, 1, asked[0].input, ANSWER_QUESTION], "the same question, with the re-check's verdicts");
+  assert.equal(answerGateLine(g, ask), "answer gate (test/decider, asked again of test/harness on 1 part): only_asked 0.91 → covered by the review");
+  // Its sure more_than_asked holds the file for a review pass, said as the second opinion's.
+  ({ ask, again } = fakeAsk(unsure, { second: { verdict: "more_than_asked", confidence: 0.85 } }));
+  g = await answerGate({ diff, comments, verdicts, ask });
+  assert.deepEqual([g.review, g.verdict, g.confidence, g.doubted, g.again], [true, "more_than_asked", 0.85, ["src/parts/ocean.js"], { model: "test/harness", parts: 1 }]);
+  // Unsure too, or no answer: undecided, both answers named; a review pass on that part, never a Block of the gate's own.
+  for (const [b, tail] of [
+    [{ verdict: "only_asked", confidence: 0.4 }, "the second opinion (test/harness) said only_asked 0.40, under its default floor 0.7"],
+    [{ verdict: null, confidence: null, error: "vendor" }, "the second opinion (test/harness) said no verdict (vendor)"],
+  ]) {
+    ({ ask, again } = fakeAsk(unsure, { second: b }));
+    g = await answerGate({ diff, comments, verdicts, ask });
+    assert.deepEqual([g.review, g.verdict, g.confidence, g.doubted], [true, "more_than_asked", 0.26, ["src/parts/ocean.js"]]);
+    assert.equal(g.why, `the decision model (test/decider) left what the answer and fix passes wrote undecided: more than was asked, at confidence 0.26, under the default floor 0.7; ${tail}`);
+  }
+  // Asked again only when unsure: a sure answer either way, or an outage, is not.
+  for (const first of [{ verdict: "only_asked", confidence: 0.9 }, { verdict: "more_than_asked", confidence: 0.9 }, { verdict: null, confidence: null, error: "unavailable" }]) {
+    ({ ask, again } = fakeAsk(first, { second: { verdict: "only_asked", confidence: 0.99 } }));
+    g = await answerGate({ diff, comments, verdicts, ask });
+    assert.deepEqual([g.review, again.length, g.again], [first.verdict !== "only_asked", 0, undefined], JSON.stringify(first));
+  }
+  // An answer it could not read (no_answer) is unsure: asked again.
+  ({ ask, again } = fakeAsk({ verdict: "probably_fine", confidence: 0.99 }, { second: { verdict: "only_asked", confidence: 0.8 } }));
+  assert.deepEqual([(await answerGate({ diff, comments, verdicts, ask })).review, again.length], [false, 1]);
+  // The stage's harness answered the first question: no second opinion to ask (it would be the same model); undecided.
+  ({ ask } = fakeAsk(unsure, { name: "harness" }));
+  g = await answerGate({ diff, comments, verdicts, ask });
+  assert.deepEqual([g.review, g.again, g.tally], [true, undefined, undefined]);
+  // The stage's bounds met: not asked again.
+  ({ ask, again } = fakeAsk(unsure, { second: { verdict: "only_asked", confidence: 0.99 } }));
+  let calls = 0;
+  g = await answerGate({ diff, comments, verdicts, ask, spent: () => (calls++ ? "known $5.00 of $5.00" : "") });
+  assert.deepEqual([g.review, again.length], [true, 0]);
+  // In parts: only the unsure part is asked again, and the line says how many.
+  const many = manyFiles(3);
+  ({ ask, again } = fakeAsk((input) => (fileOf(input) === "f2.txt" ? unsure : yes), { second: { verdict: "only_asked", confidence: 0.8 } }));
+  g = await answerGate({ diff: many, ask });
+  assert.deepEqual([g.review, g.parts, g.tally.covered, g.again, again.length, fileOf(again[0].input)], [false, 3, 3, { model: "test/harness", parts: 1 }, 1, "f2.txt"]);
+});
+
+test("pendulum-demo-beach #6: a fresh answer to a review pass on held commits gets its own review pass, not a Block: it holds only new commits", async () => {
+  const r = repos();
+  setSelf(SELF);
+  const gate = (from, head, ask, comments) => inMirror(r, (box) => answerCovered(box.git, { base: box.base, from, head, comments, verdicts: comments.map((c) => ({ id: c.id, verdict: "fixed" })), ask }));
+  try {
+    // Review 2 read `reviewed`; its answer and fix passes wrote 621d4d9, which the gate held undecided (only_asked 0.65).
+    r.put("test/render/sand.json", "{\"offset\": 1}\n");
+    r.put("scripts/lib/judge.mjs", "export const judge = 1;\n");
+    r.run("commit", "-q", "-m", "answer review 2");
+    const held = r.push();
+    const first = [{ id: 1, path: "test/render/sand.json", line: 1, body: "acceptance A: restore the sand rows" }];
+    const gA = await gate(r.reviewed, held, fakeAsk({ verdict: "only_asked", confidence: 0.65 }).ask, first);
+    const coverA = coverAfter({ answerQuestion: false, answerFrom: r.reviewed, answerTo: held, head: held, reviewedAt: r.reviewed, gate: gA, held: 0 });
+    assert.deepEqual([coverA.review, coverA.block, coverA.held, coverA.record], [true, undefined, 1, r.reviewed]);
+    const recA = { ...record(r.reviewed, "2026-11-15T10:30:00Z"), body: `<!-- pendulum:7:covered:${coveredTail(coverA.record, coverA)}\nPendulum: covered.` };
+    // The next stage's review reads those commits: once held.
+    const scope = await scopeNow(r, { reviews: [review(r.reviewed)], comments: [recA] });
+    assert.deepEqual([scope.answer, scope.held, scope.since], [true, 1, r.reviewed]);
+    // Its reviewer, on 621d4d9, raised a new finding (the one-pixel offset). The answer pass merged main and fixed it
+    // (a8e6683); a fix pass for a red check added an ocean shader perf branch (4c4b047). Every commit is new.
+    r.mainMoves("other.txt", "a\nb from a sibling\n");
+    r.run("merge", "-q", "--no-edit", "main");
+    r.put("test/render/sand.json", "{\"offset\": 0}\n");
+    r.run("commit", "-q", "-m", "a8e6683: the offset");
+    r.put("src/parts/ocean.js", "if (perf) fast();\n");
+    r.run("commit", "-q", "-m", "4c4b047: ocean shader perf branch");
+    const head = r.push();
+    const second = [{ id: 2, path: "test/render/sand.json", line: 1, body: "acceptance A: a one-pixel offset excludes sand" }];
+    const unsure = { verdict: "more_than_asked", confidence: 0.26 };
+    // The second opinion reads it as only the answer: covered, no pass, no Block.
+    let { ask, asked } = fakeAsk(unsure, { second: { verdict: "only_asked", confidence: 0.9 } });
+    let g = await gate(held, head, ask, second);
+    assert.equal(asked.length, 1);
+    let c = coverAfter({ answerQuestion: false, answerFrom: held, answerTo: head, head, reviewedAt: held, gate: g, held: scope.held });
+    assert.deepEqual([g.review, c.review, c.block, c.answer, c.record], [false, false, undefined, false, head]);
+    // The second opinion holds it too (or is unsure): its own review pass, the second in a row, on those new commits.
+    for (const b of [{ verdict: "more_than_asked", confidence: 0.85 }, { verdict: "only_asked", confidence: 0.5 }]) {
+      ({ ask } = fakeAsk(unsure, { second: b }));
+      g = await gate(held, head, ask, second);
+      c = coverAfter({ answerQuestion: false, answerFrom: held, answerTo: head, head, reviewedAt: held, gate: g, held: scope.held });
+      // Only what was written after the head that pass read: not 621d4d9's judge.mjs, not main's other.txt.
+      assert.deepEqual([g.review, g.doubted, c.review, c.block, c.held, c.record, c.doubted.to], [true, ["src/parts/ocean.js", "test/render/sand.json"], true, undefined, 2, held, head], JSON.stringify(b));
+      const decision = { exit: "delivered" };
+      assert.equal(coverExit(decision, c, { reviewedAt: held, answerFrom: held, prNumber: 20 }), "review");
+      assert.deepEqual([decision.exit, decision.rerun, decision.cause], ["delivered", true, undefined]);
+    }
+  } finally {
+    setSelf(null);
+    rmSync(r.root, { recursive: true, force: true });
+  }
+});
+
+test("pendulum-demo-beach #6: held answers in a row are counted on the covered record; past HELD_PASSES review passes the next hold Blocks, and nothing written holds nothing", (t) => {
+  const [a, b, c, d] = ["a", "b", "c", "d"].map((x) => x.repeat(40));
+  const held = { review: true, why: "the decision model (test/decider) read what the answer and fix passes wrote as more than the findings and failing checks asked", doubted: null };
+  const recorded = (cover, at) => ({ ...record(cover.record, at), body: `<!-- pendulum:7:covered:${coveredTail(cover.record, cover)}\nPendulum: covered.` });
+  setSelf(SELF);
+  t.after(() => setSelf(null));
+  // Each stage's hold is one more in a row: the count rides the record from stage to stage.
+  let count = 0;
+  let reviewedAt = a;
+  for (const [i, head] of [b, c].entries()) {
+    const cover = coverAfter({ answerQuestion: false, answerFrom: reviewedAt, answerTo: head, head, reviewedAt, gate: held, held: count });
+    assert.deepEqual([cover.review, cover.block, cover.held], [true, undefined, i + 1]);
+    const at = coveredHead({ reviews: [review(reviewedAt, `2026-11-15T1${i}:00:00Z`)], comments: [recorded(cover, `2026-11-15T1${i}:30:00Z`)], issue: 7 });
+    assert.deepEqual([at.sha, at.answer, at.held], [reviewedAt, true, i + 1]);
+    count = at.held;
+    reviewedAt = head;
+  }
+  assert.equal(count, HELD_PASSES);
+  // The answer to the last such pass, held again: a true loop, a Block for a person.
+  const cover = coverAfter({ answerQuestion: false, answerFrom: c, answerTo: d, head: d, reviewedAt: c, gate: held, held: count });
+  assert.deepEqual([cover.review, cover.block, cover.record], [false, true, c]);
+  const decision = { exit: "delivered" };
+  assert.equal(coverExit(decision, cover, { reviewedAt: c, answerFrom: c, prNumber: 20 }), "block");
+  assert.deepEqual([decision.exit, decision.cause], ["blocked", "work"]);
+  assert.equal(decision.reason, `the answer gate held this answer too (${held.why}), after ${HELD_PASSES} review passes in a row on answers it held; another pass would loop, so a person reviews the commits after ${c.slice(0, 7)} on PR #20 before the merge`);
+  // Nothing written after the pass's head: nothing gated, nothing held, at any count.
+  assert.deepEqual(coverAfter({ answerQuestion: false, answerFrom: c, answerTo: c, head: c, reviewedAt: c, gate: null, held: count }), { review: false, answer: false, record: null });
+  // An answer the gate covers ends the chain: its record has no `:answer`, so the next hold is the first again.
+  const covered = coverAfter({ answerQuestion: false, answerFrom: c, answerTo: d, head: d, reviewedAt: c, gate: { review: false }, held: count });
+  assert.deepEqual(coveredHead({ reviews: [], comments: [recorded(covered, "2026-11-15T12:00:00Z")], issue: 7 }), { sha: d, at: "2026-11-15T12:00:00Z", answer: false, doubted: null });
+  // Maintainers' decisions applied: a person spoke, so the count starts again.
+  assert.equal(coverAfter({ answerQuestion: true, answerFrom: c, answerTo: d, head: d, reviewedAt: c, gate: held, held: count }).held, 1);
+});
