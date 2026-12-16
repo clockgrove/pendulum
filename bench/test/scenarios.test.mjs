@@ -3,7 +3,7 @@
 import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { doctorRefusal, ENDED, jobsSince, pinLabel, pinRefs, repinWorkflow, runsFrom, secondCallerRaced, settledTicks, stopsWait, storeFiles, tickAfter, unpushed, whileRunsPoll, windowTest } from "../lib/scenarios.mjs";
+import { doctorRefusal, ENDED, jobsSince, pinLabel, pinRefs, repinWorkflow, runsFrom, secondCallerRaced, settledTicks, stopsWait, storeFiles, tickAfter, unpushed, whileRunsPoll, windowTest, writerTold } from "../lib/scenarios.mjs";
 
 test("a release check selects the happy path always, and each scenario whose covered paths the diff changed, with the files that matched", async () => {
   const { selectScenarios } = await import("../lib/scenarios.mjs");
@@ -184,6 +184,18 @@ test("merge-race: the second caller met Pendulum's merge when its own went throu
   assert.equal(secondCallerRaced({ status: 405, message: "Pull Request is not mergeable", mergedThen: true }), true);
   assert.equal(secondCallerRaced({ status: 405, message: "Pull Request is already merged", mergedThen: false }), false);
   assert.equal(secondCallerRaced({ status: 405, message: "Merge already in progress", mergedThen: null }), false);
+});
+
+test("person-thread counts the finding check's judged verdict in the writer's thread as telling the writer, as the handled reply does", () => {
+  const bot = { type: "Bot" };
+  const at = (id, body, user = bot) => ({ id, in_reply_to_id: 67, user, body });
+  // The thread itself answered by the review stage's answer pass and judged: Pendulum posts no handled reply there (#752).
+  const judgedOnly = [at(1, "<!-- pendulum:1:reply:67 -->\nDone in aa1290c."), at(2, "<!-- pendulum:1:judged:67 -->\nPendulum: fixed."), { ...at(3, "<!-- pendulum:1:resolved:90 -->"), in_reply_to_id: 90 }];
+  assert.equal(writerTold(judgedOnly, 1, 67).told.id, 2);
+  assert.equal(writerTold(judgedOnly, 1, 67).twice, false);
+  assert.equal(writerTold([at(4, "<!-- pendulum:1:handled:67 -->\nPendulum: answered elsewhere."), ...judgedOnly], 1, 67).told.id, 4);
+  assert.equal(writerTold([at(5, "<!-- pendulum:1:judged:67 -->", { type: "User" }), at(1, "<!-- pendulum:1:reply:67 -->")], 1, 67).told, null);
+  assert.equal(writerTold([...judgedOnly, at(6, "<!-- pendulum:1:judged:67 -->")], 1, 67).twice, true);
 });
 
 test("store-cache adds its dev dependency to the repository's own package.json and lockfile, keeping theirs", () => {
