@@ -684,7 +684,9 @@ export function workflowText({ template, inputs, args, explicit = args, before =
     harness: inputs.harness,
     model: inputs.model,
     subagent_model: inputs.subagentModel,
-    reviewer_model: inputs.reviewerModel,
+    // The reviewer's model only as an owner set it (a flag, or the existing file's): a written default would name the
+    // reviewer, keeping it off Pendulum's default reviewer harness (choice.mjs reviewerHarnessOf).
+    reviewer_model: inputs.reviewerSet.model,
     reviewer_harness: inputs.reviewerHarness,
     max_concurrent: String(inputs.maxConcurrent),
     daily_usd: String(inputs.dailyUsd),

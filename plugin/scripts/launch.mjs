@@ -424,8 +424,9 @@ export function stageEnvironment({ inputs, defaults = inputs, env = process.env,
   // defaults), not as written, and never the Objective's labels: the stage reads those itself (objective-trust.mjs
   // choiceGate), so a label changed after this read is seen there. PENDULUM_STAGE_HARNESS: the harness this start prepared
   // the stage for (`inputs`, the labels' choice: its credential below, its CLI in the sandbox); a stage whose labels name
-  // another by then Blocks.
-  Object.assign(out, { PENDULUM_HARNESS: defaults.harness, PENDULUM_STAGE_HARNESS: inputs.harness, PENDULUM_MODEL: defaults.model, PENDULUM_SUBAGENT_MODEL: defaults.subagentModel, PENDULUM_SUBAGENT_EFFORT: defaults.subagentEffort, PENDULUM_REVIEWER_MODEL: defaults.reviewerModel, PENDULUM_REVIEWER_EFFORT: defaults.reviewerEffort, PENDULUM_EFFORT: defaults.effort });
+  // another by then Blocks. The reviewer's model and effort only as set (inputs.mjs reviewerSet): a default written here
+  // would name the reviewer and keep it off Pendulum's default reviewer harness (choice.mjs reviewerHarnessOf).
+  Object.assign(out, { PENDULUM_HARNESS: defaults.harness, PENDULUM_STAGE_HARNESS: inputs.harness, PENDULUM_MODEL: defaults.model, PENDULUM_SUBAGENT_MODEL: defaults.subagentModel, PENDULUM_SUBAGENT_EFFORT: defaults.subagentEffort, PENDULUM_REVIEWER_MODEL: defaults.reviewerSet?.model, PENDULUM_REVIEWER_EFFORT: defaults.reviewerSet?.effort, PENDULUM_EFFORT: defaults.effort });
   for (const k of MODEL_SETTINGS) if (!out[k]) delete out[k];
   for (const k of GITHUB_CONTEXT) if (env[k]) out[k] = env[k];
   // Codex with both keys gets the gateway's only: the one it runs on (harness.mjs credentialEnv).
@@ -878,7 +879,7 @@ async function launchInner({ inputs, eventName, payload = {}, gate = false, runI
   if (decision.skip) return out({ exit: "skipped", reason: `#${n} (${ev.kind}): ${decision.skip}` });
   // The repository's own harness and models (`defaults`), taken once before any start applies an Objective's labels to
   // `inputs`: for the stage's env (stageEnvironment) and the CLI version pin, however many starts this run makes.
-  const run = { inputs, defaults: Object.fromEntries(CHOSEN_FIELDS.map((k) => [k, inputs[k]])), eventName, runId, repo, n, ev, tokens, opts, decide, out, watch, seen, seal };
+  const run = { inputs, defaults: { ...Object.fromEntries(CHOSEN_FIELDS.map((k) => [k, inputs[k]])), reviewerSet: inputs.reviewerSet }, eventName, runId, repo, n, ev, tokens, opts, decide, out, watch, seen, seal };
   if (decision.block) return out(await block(run, `launcher: ${decision.block}`));
   if (decision.requeue && ev.kind === "comment") {
     // The answer check (lib/answer-check.mjs) on the gateway, when this job has a key: a comment that gives no

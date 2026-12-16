@@ -204,7 +204,7 @@ async function main() {
       usageDir,
       mask: [eventsFile, join(usageDir, CALL_LOG)],
       secrets: heldSecrets(),
-      fields: () => cancelFields({ progress, inputs, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), passes, credentialBasis, billing: credentialBilling, reentry, rerun: rerunRecord(), relay }),
+      fields: () => cancelFields({ progress, inputs, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT, "work"), passes, credentialBasis, billing: credentialBilling, reentry, rerun: rerunRecord(), relay }),
       sessionOf: (recs) => ({ harness: inputs.harness, sessionId: recs.map((r) => r?.sessionId).filter(Boolean).at(-1) ?? null, also: stageThreads(recs), checkout }),
     }),
   );
@@ -309,7 +309,7 @@ async function main() {
         // A stream it cannot split leaves the stage with no time record, never without its usage record.
         log(`stage time: ${String(e?.message || e).slice(0, 120)}`);
       }
-      usage = writeUsage(usageDir, { time, lfsRequests: lfsAsked?.records() ?? [], progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.model, records, passes, exit, reason, outage, usageLimit, credentialBasis, billing: credentialBilling, reentry, rerun: rerunRecord(), workerKey, harnessVersion: harnessVersion(inputs.harness), session, faults });
+      usage = writeUsage(usageDir, { time, lfsRequests: lfsAsked?.records() ?? [], progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT, "work"), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.model, records, passes, exit, reason, outage, usageLimit, credentialBasis, billing: credentialBilling, reentry, rerun: rerunRecord(), workerKey, harnessVersion: harnessVersion(inputs.harness), session, faults });
     } finally {
       // Only now, and whatever happened: the transcript's archive above is made in Pendulum's temp directory (its TMPDIR).
       dropOwned(tmp.pendulum);
@@ -492,7 +492,7 @@ async function main() {
     maskFile(eventsFile, secrets);
     maskFile(join(usageDir, CALL_LOG), secrets);
     if (rebaseStage) stoppedRebase(progress, rebaseStage.conflict, recs);
-    if (!existsSync(join(usageDir, "result.json"))) writeUsage(usageDir, { progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.model, records: recs, passes, exit: "stopped", reason: why, credentialBasis: credentialBasis, billing: credentialBilling, reentry, rerun: rerunRecord(), workerKey: relay ? relay.totals() : null });
+    if (!existsSync(join(usageDir, "result.json"))) writeUsage(usageDir, { progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT, "work"), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.model, records: recs, passes, exit: "stopped", reason: why, credentialBasis: credentialBasis, billing: credentialBilling, reentry, rerun: rerunRecord(), workerKey: relay ? relay.totals() : null });
     progress.flushNow();
   };
   const stopNow = async (cause) => {
@@ -557,7 +557,7 @@ async function main() {
     await finish("blocked", acct.reason);
     return;
   }
-  progress.ran(ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT));
+  progress.ran(ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT, "work"));
   limits = local || !acct.account ? null : routeLimits({ repo, issue, stage: "work", harness: inputs.harness, account: acct.account, pinned: acct.pinned, opts: token });
   if (limits) LIMIT.elsewhere = limits.elsewhere;
   if (limits) LIMIT.hold = limits.hold;

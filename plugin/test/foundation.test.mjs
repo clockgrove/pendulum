@@ -15,7 +15,7 @@ import { BACKENDS } from "../scripts/lib/backend.mjs";
 
 const repo = { owner: "acme", name: "app", full: "acme/app" };
 const ROOT = join(import.meta.dirname, "..", "..");
-const ENV = { GITHUB_REPOSITORY: "acme/app", PENDULUM_HARNESS: "claude", PENDULUM_MODEL: "claude-opus-5-5", PENDULUM_REVIEWER_MODEL: "claude-fable-5-2" };
+const ENV = { GITHUB_REPOSITORY: "acme/app", PENDULUM_HARNESS: "claude", PENDULUM_MODEL: "claude-opus-5-5" };
 const person = (login, id = 1) => ({ login, id, type: "User" });
 const perms = { kirk: "admin", reader: "read" };
 const timeline = (by, asked = []) => ({ labelers: async (_, n, names) => (asked.push(...names), Object.fromEntries(names.filter((l) => by[l]).map((l) => [l, { at: "2026-11-14T10:00:00Z", actor: by[l] }]))), permission: async (_, login) => perms[login] ?? null });

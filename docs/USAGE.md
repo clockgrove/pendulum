@@ -72,14 +72,14 @@ The workflow's settings below are the repository's defaults, which doctor lists;
 | `pendulum:model:<id>` | `PENDULUM_MODEL`: the worker and its fix and answer passes. |
 | `pendulum:subagent-model:<id>` | `PENDULUM_SUBAGENT_MODEL`: the implementer sub-agents. |
 | `pendulum:reviewer-model:<id>` | `PENDULUM_REVIEWER_MODEL`: the reviewer, on the work harness unless one is named. |
-| `pendulum:reviewer-harness:<name>` | `PENDULUM_REVIEWER_HARNESS`: the reviewer, on that harness's models. Default: Codex on a ChatGPT login (never an API key), else the work's. |
+| `pendulum:reviewer-harness:<name>` | `PENDULUM_REVIEWER_HARNESS`: the reviewer, on that harness's models. Default: the work's, except Codex given a ChatGPT login (never an API key) and no reviewer model or effort. |
 
-- **Apply them when you file,** beside `pendulum:draft`, creating a missing one with `gh label create <name>`.
+- **Apply them when you file,** beside `pendulum:draft`; `gh label create <name>` makes one.
 - **Who applied a label counts.** Pendulum acts on a label only when its last applier can push or is a maintainer the workflow names (anyone with triage access can apply labels); otherwise the Objective Blocks before any spend. The same rule covers removing Draft and applying `pendulum:restart`; bots and Apps can do neither.
 - **A choice it cannot run Blocks before any spend:** two labels of one kind, an unknown harness, or a model the harness cannot run. Claude Code takes any id; a sub-agent model it refuses Blocks when that sub-agent starts. Codex runs only models priced in `plugin/scripts/lib/codex-prices.json`, because `max_usd` needs a price. Copilot's catalog cannot be read before a run, so only the id's form is checked.
-- **GitHub caps a label at 50 characters,** leaving 35 for an id after `pendulum:model:` and 26 after the sub-agent and reviewer prefixes. Drop the date suffix, or make the model the repository default.
+- **GitHub caps a label at 50 characters,** leaving 35 for an id after `pendulum:model:` and 26 after the other model prefixes. Drop the date suffix, or make the model the repository default.
 - **Every route honours it.** A harness lacking its secret on Actions, or its CLI and sandbox locally, Blocks. `/pendulum:pendulum-run --here` uses your session's harness and model, whatever the labels say.
-- **A manual run's `harness` input** (`gh workflow run pendulum.yml -f issue=<number> -f harness=codex`) overrides the default; a harness label wins over it.
+- **A manual run's `harness` input** (`gh workflow run pendulum.yml -f issue=<number> -f harness=codex`) overrides the default; a harness label wins.
 - **After the plan,** adding, removing or changing one is an edit: the next stage Blocks ([Edit an Objective](#edit-an-objective)). Before it, removing one restores the default.
 - **What ran:** the progress comment's harness line, the usage record's `ran` and the scorecard's Harness column.
 - **`pendulum:account:<name>`** moves an Objective to another account of its harness, one the machine ([LOCAL.md](LOCAL.md), Accounts) or the workflow ([INSTALL.md](INSTALL.md#several-accounts)) declares. It is trusted like the labels above but is not an edit.

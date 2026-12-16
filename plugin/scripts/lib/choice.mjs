@@ -136,18 +136,39 @@ export const REVIEWER_HARNESS_DEFAULT = "codex";
 /**
  * The harness the reviewer calls run on (#1050): the review pass, the foundation pass, the reviewer's rerun and the
  * finding check. The fix, answer and validation passes and the decision calls stay on the work harness. The label's
- * (`label`, choiceOf's reviewer_harness), else the repository's reviewer_harness (`setting`), else
- * REVIEWER_HARNESS_DEFAULT; the default alone gives way to the work harness (`workHarness`) where it cannot run (`ready`
- * false: no subscription login or no CLI for it on this route; the default never moves spend onto an API key, while a
- * label's or setting's harness takes any credential), and `note` says so for the stage's log. {harness, from, note}:
- * `from` is "label", "setting", "default" or "work" (the default gave way).
+ * (`label`, choiceOf's reviewer_harness), else the repository's reviewer_harness (`setting`), else the work harness
+ * (`workHarness`) where the reviewer's model or effort is named with no harness (`named`, what names it, for the log: a
+ * `pendulum:reviewer-model:` label, the repository's reviewer_model or reviewer_effort), else REVIEWER_HARNESS_DEFAULT;
+ * the default alone gives way to the work harness where it cannot run (`ready` false: no subscription login or no CLI
+ * for it on this route; the default never moves spend onto an API key, while a label's or setting's harness takes any
+ * credential), and `note` says so for the stage's log. {harness, from, note}: `from` is "label", "setting", "named",
+ * "default" or "work" (the default gave way).
  */
-export function reviewerHarnessOf({ label = "", setting = "", workHarness, ready = () => true }) {
+export function reviewerHarnessOf({ label = "", setting = "", named = "", workHarness, ready = () => true }) {
   if (label) return { harness: label, from: "label", note: "" };
   if (setting) return { harness: setting, from: "setting", note: "" };
   const d = REVIEWER_HARNESS_DEFAULT;
+  if (named) return { harness: workHarness, from: "named", note: workHarness === d ? "" : `review: ${named} names the reviewer and no reviewer harness does, so the reviewer runs on ${workHarness}, the work's harness, not on ${d}, Pendulum's default reviewer harness (set PENDULUM_REVIEWER_HARNESS to review on another)` };
   if (d === workHarness || ready(d)) return { harness: d, from: "default", note: "" };
   return { harness: workHarness, from: "work", note: `review: ${d}, Pendulum's default reviewer harness, does not run here (no subscription login for it, or no CLI: the default never moves spend onto an API key), so the reviewer runs on ${workHarness}, the work's harness` };
+}
+
+/** What names the repository's reviewer (inputs.mjs reviewerSet: its reviewer_model and reviewer_effort as set), for a log; "" for nothing. */
+export const reviewerNamed = (set = {}) =>
+  [set?.model && `PENDULUM_REVIEWER_MODEL ${tick(set.model)}`, set?.effort && `PENDULUM_REVIEWER_EFFORT ${tick(set.effort)}`].filter(Boolean).join(" with ");
+
+/**
+ * The repository's own reviewer with no label (doctor; `inputs`, inputs.mjs resolveInputs): reviewerHarnessOf over its
+ * reviewer_harness and its reviewer settings (reviewerSet), and the model and effort it runs there (reviewerOn), as
+ * chosenInputs decides them for an Objective with no choice label. {harness, from, note, model, effort, problem}:
+ * `problem` (modelProblem's {reason, fix}) when that harness cannot run the reviewer_model set for it.
+ */
+export function repositoryReviewer(inputs, ready = () => true) {
+  const rh = reviewerHarnessOf({ setting: inputs.reviewerHarness, named: reviewerNamed(inputs.reviewerSet), workHarness: inputs.harness, ready });
+  if (rh.harness === inputs.harness) return { ...rh, model: inputs.reviewerModel || "", effort: inputs.reviewerEffort || "", problem: null };
+  const own = rh.from === "setting" ? inputs.reviewerSet || {} : {};
+  const r = reviewerOn(rh.harness, { own });
+  return { ...rh, model: r.reviewerModel, effort: r.reviewerEffort, problem: own.model ? modelProblem(rh.harness, own.model, { gateway: !!inputs.codexVercelGatewayKey }) : null };
 }
 
 /**
@@ -202,13 +223,15 @@ const FIELD = { model: "model", subagent_model: "subagentModel", reviewer_model:
  * or the harness label whose defaults these are, when the harness cannot run a model (modelProblem). `gateway`: whether
  * Codex has the Vercel AI Gateway key, when `env` no longer holds it (the launcher).
  * The reviewer's harness (#1050, reviewerHarnessOf over `ready`, whether a harness can run on this route) goes in
- * `reviewerHarness`, with `reviewerFrom`; on another harness than the work's, the reviewer's model, effort and fallback
- * are that harness's (reviewerOn), its model checked against it, and `workReviewerModel` keeps the work harness's
- * reviewer model (never a reviewer-model label's, which is the other harness's then), which the stage's decision calls
- * and its own reviewer agent file run on. `note`: why the reviewer runs on the work harness, for the log.
- * A `pendulum:reviewer-model:` label with no reviewer harness named (no label, no setting) keeps the reviewer on the
- * work harness, its model checked against that harness as before #1050: Pendulum's default reviewer harness is never
- * what a model label is checked against, on any route or stage. To review on another harness's model, name the harness.
+ * `reviewerHarness`, with `reviewerFrom`. The repository's own reviewer model and effort (inputs.mjs reviewerSet, never a
+ * default) are the reviewer's on the harness they are for: its reviewer_harness, else the work harness. Either one set,
+ * or a `pendulum:reviewer-model:` label, with no reviewer harness named (no label, no setting) keeps the reviewer on the
+ * work harness: Pendulum's default reviewer harness never runs another model than the one named. To review on another
+ * harness's model, name the harness. A reviewer on a harness the repository's reviewer settings are not for (a label's)
+ * takes that harness's own defaults (reviewerOn). On another harness than the work's, the reviewer's model is checked
+ * against that harness, so a reviewer_model the reviewer_harness cannot run Blocks before any spend, and
+ * `workReviewerModel` keeps the work harness's reviewer model (never a model written for the other harness), which the
+ * stage's decision calls and its own reviewer agent file run on. `note`: why the reviewer runs where it does, for the log.
  * `reviewing` false (a stage that runs no reviewer: the work stage) checks the reviewer's choice the same, so a bad one
  * Blocks before any spend, but hands back the work harness's reviewer fields: that stage's agent files and record.
  */
@@ -225,15 +248,20 @@ export function chosenInputs({ args = {}, env = process.env, choice = {}, gatewa
   const viaGateway = gateway ?? !!r.codexVercelGatewayKey;
   const setting = base.reviewerHarness;
   if (setting && !HARNESSES.includes(setting)) return { ok: false, reason: `reviewer_harness ${tick(setting)} names no harness Pendulum runs (${HARNESSES.join(", ")})`, fix: "Set PENDULUM_REVIEWER_HARNESS in .github/workflows/pendulum.yml (or the repository variable of that name) to claude, codex or copilot, or remove it; then resume." };
-  const modelOnly = !!choice.reviewer_model && !choice.reviewer_harness && !setting;
-  const rh = modelOnly
-    ? { harness: r.harness, from: "work", note: r.harness === REVIEWER_HARNESS_DEFAULT ? "" : `review: ${tick(`${CHOICE_PREFIXES.reviewer_model}${choice.reviewer_model}`)} names the reviewer's model and no reviewer harness, so the reviewer runs on ${r.harness}, the work's harness` }
-    : reviewerHarnessOf({ label: choice.reviewer_harness, setting, workHarness: r.harness, ready });
+  // The Objective's inputs without a reviewer-model label: the repository's own reviewer settings and the work harness's reviewer model.
+  const bare = choice.reviewer_model ? resolveInputs({ args: { ...keep(args), ...Object.fromEntries(Object.entries(choice).filter(([k]) => k !== "reviewer_model")) }, env: keep(env) }) : r;
+  // The harness the repository's reviewer settings are for, and those settings: with no reviewer_harness, the work
+  // harness's, which a harness label's switch drops like its other models (`keep`).
+  const repoHarness = setting || r.harness;
+  const repoSet = setting ? base.reviewerSet : bare.reviewerSet;
+  const named = choice.reviewer_model ? tick(`${CHOICE_PREFIXES.reviewer_model}${choice.reviewer_model}`) : reviewerNamed(repoSet);
+  const rh = reviewerHarnessOf({ label: choice.reviewer_harness, setting, named, workHarness: r.harness, ready });
   const split = rh.harness !== r.harness;
-  // The work harness's own reviewer model: a reviewer-model label on a reviewer of another harness names that harness's
-  // model, so the work harness's is read without it (the repository's reviewer_model, else its harness's default).
-  const workReviewerModel = split && choice.reviewer_model ? resolveInputs({ args: { ...keep(args), ...Object.fromEntries(Object.entries(choice).filter(([k]) => k !== "reviewer_model")) }, env: keep(env) }).reviewerModel : r.reviewerModel;
-  const reviewer = split ? reviewerOn(rh, { choice }) : { reviewerModel: r.reviewerModel, reviewerEffort: r.reviewerEffort, reviewerFallback: r.reviewerFallback };
+  const own = rh.harness === repoHarness ? repoSet : {};
+  const reviewer = reviewerOn(rh.harness, { label: choice.reviewer_model, own, worker: split ? "" : r.model });
+  // The work harness's own reviewer model: a reviewer-model label or a reviewer_model on a reviewer of another harness
+  // names that harness's model, so the work harness's is read without it.
+  const workReviewerModel = !split ? reviewer.reviewerModel : repoHarness === r.harness ? bare.reviewerModel : MODEL_DEFAULTS[r.harness]?.reviewer_model || r.model || "";
   for (const kind of Object.keys(FIELD)) {
     // A reviewer on its own harness: its model label is checked against that harness, below.
     if (split && kind === "reviewer_model") continue;
@@ -245,9 +273,11 @@ export function chosenInputs({ args = {}, env = process.env, choice = {}, gatewa
   }
   if (split && reviewer.reviewerModel) {
     const p = modelProblem(rh.harness, reviewer.reviewerModel, { gateway: viaGateway });
+    const set = !choice.reviewer_model && own.model;
     const label = choice.reviewer_model ? `${CHOICE_PREFIXES.reviewer_model}${choice.reviewer_model}` : rh.from === "label" ? `${CHOICE_PREFIXES.reviewer_harness}${rh.harness}` : "";
-    const who = label ? tick(label) : `The reviewer harness ${tick(rh.harness)} (${rh.from === "setting" ? "reviewer_harness" : "Pendulum's default"})`;
-    if (p) return { ok: false, reason: `${who} asks ${rh.harness} for a reviewer model it cannot run here (${tick(reviewer.reviewerModel)}): ${p.reason}`, fix: `${p.fix} Then resume.` };
+    const who = set ? `PENDULUM_REVIEWER_MODEL ${tick(own.model)} on the reviewer harness PENDULUM_REVIEWER_HARNESS names (${tick(rh.harness)})` : label ? tick(label) : `The reviewer harness ${tick(rh.harness)} (${rh.from === "setting" ? "reviewer_harness" : "Pendulum's default"})`;
+    const fix = set ? `Set PENDULUM_REVIEWER_MODEL in .github/workflows/pendulum.yml (or the repository variable of that name) to a model ${rh.harness} runs, or empty for ${rh.harness}'s own default; or set PENDULUM_REVIEWER_HARNESS to the harness that runs ${tick(own.model)}.` : p?.fix;
+    if (p) return { ok: false, reason: `${who} asks ${rh.harness} for a reviewer model it cannot run here (${tick(reviewer.reviewerModel)}): ${p.reason}`, fix: `${fix} Then resume.` };
   }
   const work = { ...Object.fromEntries(CHOSEN_FIELDS.map((k) => [k, r[k]])), reviewerModel: workReviewerModel, workReviewerModel };
   if (!reviewing) return { ok: true, inputs: { ...work, reviewerHarness: r.harness, reviewerFrom: "work" }, note: "" };
@@ -255,15 +285,16 @@ export function chosenInputs({ args = {}, env = process.env, choice = {}, gatewa
 }
 
 /**
- * The reviewer's model, effort and fallback on a harness other than the work's: a `pendulum:reviewer-model:` label's
- * model, else that harness's own defaults (MODEL_DEFAULTS). The repository's reviewer_model and reviewer_effort are the
- * work harness's (setup writes them for it), so they never reach another harness.
+ * The reviewer's model, effort and fallback on `harness`: a `pendulum:reviewer-model:` label's model (`label`), else the
+ * repository's reviewer_model where it is for that harness (`own`, inputs.mjs reviewerSet), else that harness's own
+ * defaults (MODEL_DEFAULTS), and on the work harness its worker's model (`worker`) before a default worker model; the
+ * effort the repository's reviewer_effort where it is for that harness, else the harness's default.
  */
-function reviewerOn(rh, { choice }) {
-  const md = MODEL_DEFAULTS[rh.harness] || {};
+function reviewerOn(harness, { label = "", own = {}, worker = "" }) {
+  const md = MODEL_DEFAULTS[harness] || {};
   return {
-    reviewerModel: choice.reviewer_model || md.reviewer_model || md.model || "",
-    reviewerEffort: md.reviewer_effort || "",
+    reviewerModel: label || own.model || md.reviewer_model || worker || md.model || "",
+    reviewerEffort: own.effort || md.reviewer_effort || "",
     reviewerFallback: md.reviewer_fallback ? { model: md.reviewer_fallback, effort: md.reviewer_fallback_effort } : null,
   };
 }
@@ -389,11 +420,13 @@ export const preparedHarnesses = (prepared) => [...new Set(String(prepared ?? ""
  * What a stage records of the harness, models and reasoning efforts it ran and the hosts its labels opened (the usage
  * record's `ran`, the progress comment's harness line), the reviewer's harness where it is not the work's
  * (`reviewerHarness`, #1050), and in local mode the account it ran on (`account`:
- * PENDULUM_STAGE_ACCOUNT, accounts.mjs), by name only.
+ * PENDULUM_STAGE_ACCOUNT, accounts.mjs), by name only. A work stage (`stage` "work") runs no reviewer, so it records
+ * none: the review stage's record names the one that ran.
  */
-export const ranWith = (inputs, labels = [], account = null) => {
+export const ranWith = (inputs, labels = [], account = null, stage = "review") => {
   const h = hostsOf(labels);
-  return { harness: inputs.harness, ...(inputs.reviewerHarness && inputs.reviewerHarness !== inputs.harness ? { reviewerHarness: inputs.reviewerHarness } : {}), worker: inputs.model || null, subagent: inputs.subagentModel || null, reviewer: inputs.reviewerModel || null, labels: choiceLabels(labels), hosts: h.ok ? h.hosts : [], effort: inputs.effort || null, subagentEffort: inputs.subagentEffort || null, reviewerEffort: inputs.reviewerEffort || null, ...(stageAccountName(account) ? { account } : {}) };
+  const reviews = stage !== "work";
+  return { harness: inputs.harness, ...(reviews && inputs.reviewerHarness && inputs.reviewerHarness !== inputs.harness ? { reviewerHarness: inputs.reviewerHarness } : {}), worker: inputs.model || null, subagent: inputs.subagentModel || null, reviewer: (reviews && inputs.reviewerModel) || null, labels: choiceLabels(labels), hosts: h.ok ? h.hosts : [], effort: inputs.effort || null, subagentEffort: inputs.subagentEffort || null, reviewerEffort: (reviews && inputs.reviewerEffort) || null, ...(stageAccountName(account) ? { account } : {}) };
 };
 /**
  * The three models of a stage's `ran` (ranWith), each as `seen` has it where `seen` has the role (usage.mjs copilotRan:

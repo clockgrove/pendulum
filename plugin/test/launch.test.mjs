@@ -206,12 +206,13 @@ test("secrets: every name a secret input can have leaves the launcher's environm
   }
   for (const k of ["GITHUB_TOKEN", "VERCEL_TOKEN", "VERCEL_OIDC_TOKEN", "CODEX_API_KEY"]) assert.equal(isSecretEnv(k), true, k);
   assert.equal(isSecretEnv("PENDULUM_HARNESS"), false);
-  const inputs = { harness: "codex", model: "gpt-6.1-sol", reviewerEffort: "high", codexApiKey: "cx", claudeCodeOauthToken: "cl", copilotGithubToken: "cp", anthropicApiKey: "an", vercelAiGatewayKey: "" };
+  const inputs = { harness: "codex", model: "gpt-6.1-sol", reviewerModel: "gpt-6.3-astra", reviewerEffort: "high", reviewerSet: { model: "", effort: "high" }, codexApiKey: "cx", claudeCodeOauthToken: "cl", copilotGithubToken: "cp", anthropicApiKey: "an", vercelAiGatewayKey: "" };
   const env = { PENDULUM_HARNESS: "codex", PENDULUM_MAX_USD: "20", PENDULUM_APP_PRIVATE_KEY: "pem", PENDULUM_INPUT_CODEX_API_KEY: "cx", GITHUB_REPOSITORY: "o/r", GITHUB_RUN_ID: "1", RUNNER_TEMP: "/r" };
   const out = stageEnvironment({ inputs, env, stage: "work", issue: 9, claim: "abc", tokens: { write: "w", read: "r" }, appSlug: "pendulum-app" });
   assert.equal(out.PENDULUM_INPUT_CODEX_API_KEY, "cx");
   assert.equal(out.PENDULUM_MODEL, "gpt-6.1-sol", "the model as resolved for this run's harness");
-  assert.equal(out.PENDULUM_REVIEWER_EFFORT, "high", "the reviewer's effort as resolved for this run's harness");
+  // The reviewer's settings only as set: a default written here would name the reviewer and keep it off the default reviewer harness.
+  assert.deepEqual([out.PENDULUM_REVIEWER_EFFORT, "PENDULUM_REVIEWER_MODEL" in out], ["high", false]);
   for (const k of ["PENDULUM_INPUT_CLAUDE_CODE_OAUTH_TOKEN", "PENDULUM_INPUT_COPILOT_GITHUB_TOKEN", "PENDULUM_INPUT_ANTHROPIC_API_KEY", "PENDULUM_APP_PRIVATE_KEY", "RUNNER_TEMP"]) assert.equal(k in out, false, k);
   assert.deepEqual([out.PENDULUM_HARNESS, out.PENDULUM_MAX_USD, out.PENDULUM_APP_TOKEN, out.PENDULUM_READ_TOKEN, out.PENDULUM_STAGE, out.PENDULUM_STAGE_CLAIM, out.GITHUB_REPOSITORY], ["codex", "20", "w", "r", "work", "abc", "o/r"]);
 });
