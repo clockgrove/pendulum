@@ -641,7 +641,7 @@ function pendulumStages(collected, { app = null } = {}) {
 
 /**
  * The harness and models an Objective ran on: the worker's model as its harness reported it (the cost row's), else as
- * its last work stage recorded it; that stage's sub-agent model; its last review stage's reviewer model; each one's
+ * its last work stage recorded it; that stage's sub-agent model; the reviewer model of its last review stage that ran a reviewer call; each one's
  * reasoning effort from the same stage (`efforts`, null for the harness's own), and the reviewer's
  * harness where it was not the work's (`reviewerHarness`, #1050, null otherwise); and the
  * harness and model labels that chose them, none when it ran on the repository's defaults. Each from a usage record's
@@ -652,10 +652,13 @@ export function objectiveModels(usage, cost) {
   const last = (stage) => (usage || []).filter((r) => r?.ran && stageOf(r) === stage).at(-1)?.ran ?? null;
   const work = last("work");
   const review = last("review");
+  // A review stage that ran no reviewer call (a re-entry after a rebase, red validation or answer) records none: the
+  // reviewer is the last review stage's that ran one, else an older work stage's (records before #1293).
+  const reviewed = (usage || []).filter((r) => r?.ran?.reviewer && stageOf(r) === "review").at(-1)?.ran ?? null;
   const sub = work?.subagent ? work : review;
-  const rev = review?.reviewer ? review : work;
+  const rev = reviewed ?? (work?.reviewer ? work : null);
   const str = (x) => (typeof x === "string" && x ? x : null);
-  return { worker: cost?.model ?? work?.worker ?? null, subagent: work?.subagent ?? review?.subagent ?? null, reviewer: review?.reviewer ?? work?.reviewer ?? null, efforts: { worker: str(work?.effort), subagent: str(sub?.subagentEffort), reviewer: str(rev?.reviewerEffort) }, reviewerHarness: (review ?? work)?.reviewerHarness ?? null, labels: [...new Set([...(work?.labels || []), ...(review?.labels || [])])].sort() };
+  return { worker: cost?.model ?? work?.worker ?? null, subagent: work?.subagent ?? review?.subagent ?? null, reviewer: rev?.reviewer ?? null, ...(Array.isArray(rev?.reviewers) && rev.reviewers.length > 1 ? { reviewers: rev.reviewers } : {}), efforts: { worker: str(work?.effort), subagent: str(sub?.subagentEffort), reviewer: str(rev?.reviewerEffort) }, reviewerHarness: rev?.reviewerHarness ?? null, labels: [...new Set([...(work?.labels || []), ...(review?.labels || [])])].sort() };
 }
 
 /**
@@ -673,7 +676,7 @@ export function harnessCell(r) {
   const at = (effort) => (effort ? ` at ${effort}` : "");
   const parts = [`${r.harness ?? "?"}${(m.worker ?? r.model) ? ` ${m.worker ?? r.model}${at(m.efforts?.worker)}` : ""}`];
   if (m.subagent) parts.push(`sub-agents ${m.subagent}${at(m.efforts?.subagent)}`);
-  if (m.reviewer) parts.push(`reviewer ${m.reviewer}${at(m.efforts?.reviewer)}${m.reviewerHarness && m.reviewerHarness !== r.harness ? ` on ${m.reviewerHarness}` : ""}`);
+  if (m.reviewer) parts.push(`reviewer ${m.reviewers ? m.reviewers.map((x) => `${x.model}${at(x.effort)}`).join(", then ") : `${m.reviewer}${at(m.efforts?.reviewer)}`}${m.reviewerHarness && m.reviewerHarness !== r.harness ? ` on ${m.reviewerHarness}` : ""}`);
   if (r.accountUse?.length) parts.push(`account${r.accountUse.length > 1 ? "s" : ""} ${r.accountUse.map(useText).join(", ")}`);
   else if (r.accounts?.length) parts.push(`account${r.accounts.length > 1 ? "s" : ""} ${r.accounts.join(", ")}`);
   return `${parts.join("; ")}${m.labels?.length ? ` (by label: ${m.labels.join(", ")})` : ""}`;

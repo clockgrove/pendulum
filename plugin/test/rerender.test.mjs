@@ -318,3 +318,31 @@ test("every action the rendered workflow (both routes), the Action and this repo
   const dirs = new Set(actions.flatMap((u) => u.directories || [u.directory]));
   assert.ok(dirs.has("/") && dirs.has("/plugin"), JSON.stringify([...dirs]));
 });
+
+test("#1293: the reviewer's model and effort belong to the reviewer harness when one is set, else the work harness; a re-render drops them only when that harness moves", () => {
+  const env = { PENDULUM_HARNESS: "claude", PENDULUM_MODEL: "claude-opus-5-5", PENDULUM_REVIEWER_MODEL: "claude-fable-5-2", PENDULUM_REVIEWER_EFFORT: "xhigh" };
+  const before = { env };
+  const kept = (b, explicit) => keptArgs(b, explicit, template);
+  assert.equal(kept(before, {}).reviewer_model, "claude-fable-5-2");
+  // --reviewer-harness codex moves the reviewer: setup's Claude reviewer model would Block every review on Codex.
+  const toCodex = kept(before, { reviewer_harness: "codex" });
+  assert.deepEqual([toCodex.reviewer_model, toCodex.model], [undefined, "claude-opus-5-5"]);
+  // A reviewer harness set: --harness moves only the work's models; the reviewer's stay with their harness.
+  const own = { env: { ...env, PENDULUM_REVIEWER_HARNESS: "codex", PENDULUM_REVIEWER_MODEL: "gpt-6.3-astra" } };
+  const moved = kept(own, { harness: "copilot" });
+  assert.deepEqual([moved.reviewer_model, moved.model], ["gpt-6.3-astra", undefined]);
+  // An unset or empty harness is the default one: naming it moves nothing.
+  const bare = { env: { PENDULUM_REVIEWER_MODEL: "claude-fable-5-2" } };
+  assert.equal(kept(bare, { harness: "claude" }).reviewer_model, "claude-fable-5-2");
+  assert.equal(kept(bare, { reviewer_harness: "claude" }).reviewer_model, "claude-fable-5-2");
+  assert.equal(kept(before, { harness: "" }).reviewer_model, "claude-fable-5-2");
+  // Clearing the reviewer harness hands the reviewer back to the work harness: its model goes.
+  assert.equal(kept(own, { reviewer_harness: "" }).reviewer_model, undefined);
+  // The full re-render: the file's reviewer model and its hand-written effort line go, and the report says why.
+  const text = render({ reviewer_model: "claude-fable-5-2" }).text.replace("  PENDULUM_REVIEWER_HARNESS:", "  PENDULUM_REVIEWER_EFFORT: xhigh\n  PENDULUM_REVIEWER_HARNESS:");
+  const out = render({ reviewer_harness: "codex" }, { text });
+  assert.equal(out.after.env.PENDULUM_REVIEWER_HARNESS, "codex");
+  assert.ok(!out.after.env.PENDULUM_REVIEWER_MODEL, "no Claude reviewer model beside the Codex reviewer");
+  assert.ok(!Object.hasOwn(out.after.env, "PENDULUM_REVIEWER_EFFORT"));
+  assert.ok(out.report.some((l) => /PENDULUM_REVIEWER_MODEL "claude-fable-5-2" -> "".*the reviewer's harness moved/.test(l)), out.report.join("\n"));
+});

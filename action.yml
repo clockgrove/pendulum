@@ -60,10 +60,10 @@ inputs:
     description: The implementer sub-agents' effort level, pinned in their agent definition (Claude `effort`, Codex `model_reasoning_effort`, Copilot `reasoning-effort`). Empty is the harness's default - Codex `medium` (its implementer agent file), Claude and Copilot their CLI default (nothing pinned).
     required: false
   reviewer_model:
-    description: The reviewer's model for its one comment-only pass; `model` when empty. The repository's default, which an Objective's `pendulum:reviewer-model:<id>` label overrides for that Objective.
+    description: The reviewer's model for its one comment-only pass; empty is its harness's reviewer default. Set with no `reviewer_harness`, it keeps the reviewer on `harness`; with one, it is that harness's, and one it cannot run Blocks. The repository's default, which an Objective's `pendulum:reviewer-model:<id>` label overrides for that Objective.
     required: false
   reviewer_harness:
-    description: The harness the reviewer's calls run on (the review pass, the foundation pass, its rerun and its finding check), `claude`, `codex` or `copilot`; the fix and answer passes stay on `harness`. Empty is Pendulum's default, `codex` where a Codex subscription login reaches the review (never on Actions, which runs Codex on API keys alone), else `harness`. The repository's default, which an Objective's `pendulum:reviewer-harness:<name>` label overrides for that Objective.
+    description: The harness the reviewer's calls run on (the review pass, the foundation pass, its rerun and its finding check), `claude`, `codex` or `copilot`; the fix and answer passes stay on `harness`. Empty is `harness` where `reviewer_model` or `reviewer_effort` is set, else Pendulum's default, `codex` where a Codex subscription login reaches the review (never on Actions, which runs Codex on API keys alone), else `harness`. The repository's default, which an Objective's `pendulum:reviewer-harness:<name>` label overrides for that Objective.
     required: false
   reviewer_effort:
     description: The reviewer's effort level for its one pass (Claude `--effort`, Codex `model_reasoning_effort`, Copilot `--reasoning-effort`). Empty is the harness's reviewer default, passed on every reviewer call - Codex `high` (its reviewer agent file), Claude and Copilot their CLI default (nothing passed) - since no harness applies its agent file's effort to that call.

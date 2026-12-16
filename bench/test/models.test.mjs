@@ -44,3 +44,13 @@ test("#483: an account's share counts its runs of unknown cost beside its known 
   assert.deepEqual(use, [{ account: "alpha", stages: 2, usd: 1.5, unknown: 1, limitPauses: 0 }]);
   assert.match(harnessCell({ harness: "claude", accountUse: use }), /account alpha \(2 stages, \$1\.50 plus 1 run of unknown cost\)/);
 });
+
+test("#1293: the reviewer is the last review stage's that ran a reviewer call; a later review stage that ran none (a re-entry) does not drop it", () => {
+  const reviewed = { harness: "claude", worker: "claude-opus-5-5", subagent: "claude-sonnet-5-5", reviewer: "claude-fable-5-2", effort: "medium", reviewerEffort: "xhigh", labels: [] };
+  const reentry = { ...reviewed, reviewer: null, reviewerEffort: null };
+  const work = { ...reviewed, reviewer: null, reviewerEffort: null };
+  const models = objectiveModels([{ artifact: "spend/work/1", ran: work }, { artifact: "spend/review/2", ran: reviewed }, { artifact: "spend/review/3", ran: reentry }], null);
+  assert.equal(models.reviewer, "claude-fable-5-2");
+  assert.equal(models.efforts.reviewer, "xhigh");
+  assert.equal(objectiveModels([{ artifact: "spend/work/1", ran: work }, { artifact: "spend/review/2", ran: reentry }], null).reviewer, null);
+});

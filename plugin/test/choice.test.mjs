@@ -16,7 +16,7 @@ import { missingCredential, stageEnvironment } from "../scripts/launch.mjs";
 const PENDULUM_VERSION = pendulumBuild();
 
 const repo = { owner: "acme", name: "app", full: "acme/app" };
-const ENV = { GITHUB_REPOSITORY: "acme/app", PENDULUM_HARNESS: "claude", PENDULUM_MODEL: "claude-opus-5-5", PENDULUM_SUBAGENT_MODEL: "claude-sonnet-5-5", PENDULUM_REVIEWER_MODEL: "claude-fable-5-2" };
+const ENV = { GITHUB_REPOSITORY: "acme/app", PENDULUM_HARNESS: "claude", PENDULUM_MODEL: "claude-opus-5-5", PENDULUM_SUBAGENT_MODEL: "claude-sonnet-5-5" };
 const pick = (r) => ({ harness: r.harness, model: r.model, subagentModel: r.subagentModel, reviewerModel: r.reviewerModel });
 
 test("choice labels: one of each kind sets that input; none is the repository's defaults; other labels are not choices", () => {
@@ -109,7 +109,7 @@ test("the usage record names the models the stage ran on and the labels that cho
   const inputs = chosenInputs({ env: ENV, choice: { harness: "codex", model: "gpt-6.1-terra" } }).inputs;
   const r = writeUsage(dir, { harness: inputs.harness, model: inputs.model, records: [], passes: 0, exit: "blocked", reason: "x", credentialBasis: null, ran: ranWith(inputs, ["pendulum:harness:codex", "pendulum:model:gpt-6.1-terra"]) });
   const stored = JSON.parse(readFileSync(join(dir, "result.json"), "utf8"));
-  assert.deepEqual(stored.ran, { worker: "gpt-6.1-terra", subagent: "gpt-6.3-astra", reviewer: "gpt-6.3-astra", labels: ["pendulum:harness:codex", "pendulum:model:gpt-6.1-terra"], hosts: [], effort: "medium", subagentEffort: "medium", reviewerEffort: "high", pendulum: PENDULUM_VERSION });
+  assert.deepEqual(stored.ran, { worker: "gpt-6.1-terra", subagent: "gpt-6.3-astra", reviewer: null, labels: ["pendulum:harness:codex", "pendulum:model:gpt-6.1-terra"], hosts: [], effort: "medium", subagentEffort: "medium", reviewerEffort: null, pendulum: PENDULUM_VERSION }, "no reviewer call ran, so none is named");
   assert.deepEqual(r.ran, stored.ran);
 });
 

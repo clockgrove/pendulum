@@ -596,7 +596,7 @@ const RUNNING_TOTALS = new Set(["claude", "codex", "copilot"]);
 // cost (`unknown`, usage.mjs UNKNOWN_WHY), and the passes still running (`open`), each with the session it resumed. What
 // the progress comment's spend line carries until the stage records its final figure. `dir` and `harness`: the stage's
 // usage directory and harness, from its first pass.
-const STAGE_SPEND = { done: 0, unknown: 0, open: new Map(), dir: null, harness: null, decisions: 0, billing: null, billingOf: {}, doneBy: {}, capped: false, reserve: 0, reserved: 0 };
+const STAGE_SPEND = { done: 0, unknown: 0, open: new Map(), dir: null, harness: null, ran: null, decisions: 0, billing: null, billingOf: {}, doneBy: {}, capped: false, reserve: 0, reserved: 0 };
 
 /**
  * The stage credential's billing (usage.mjs BILLING, credentialEnv's), set by the stage once it reads its credential:
@@ -611,9 +611,17 @@ export function setStageBilling(kind, harness = null) {
 }
 
 /**
+ * What the stage runs (choice.mjs ranWith, as its progress comment last showed it), kept in SESSION_TOTALS_FILE so a
+ * stage ended before its own record books the harness and models it ran (stage.mjs killedRecord).
+ */
+export function setStageRan(ran) {
+  STAGE_SPEND.ran = ran && typeof ran === "object" ? ran : null;
+}
+
+/**
  * The file in a stage's usage directory that holds each session's running total as the stage's progress comment last
  * counted it, and that line's spend (`spend`: its known dollars and runs of unknown cost), written after each
- * successful write of that comment (session.mjs progressReporter). A stage ended by its launcher books that spend
+ * successful write of that comment (session.mjs progressReporter), with what the stage runs (`ran`, setStageRan). A stage ended by its launcher books that spend
  * (stage.mjs killedUsage), so its artifact and its progress comment say the same. A stage killed before
  * it wrote a result.json leaves it, and the next stage that resumes the same live session starts from it (session.mjs
  * restoreTranscript): what the killed stage's spend line counted is not counted again, and what it did not count is.
@@ -644,7 +652,7 @@ export function stageSpendNow() {
   const commit = () => {
     if (!dir) return;
     try {
-      writeOwn(join(dir, SESSION_TOTALS_FILE), `${JSON.stringify({ harness, at: new Date().toISOString(), totals, spend: { usd: Math.round(Math.max(0, usd) * 1e6) / 1e6, unknown } })}\n`);
+      writeOwn(join(dir, SESSION_TOTALS_FILE), `${JSON.stringify({ harness, at: new Date().toISOString(), totals, spend: { usd: Math.round(Math.max(0, usd) * 1e6) / 1e6, unknown }, ...(STAGE_SPEND.ran ? { ran: STAGE_SPEND.ran } : {}) })}\n`);
     } catch (e) {
       log(`session totals not written: ${String(e?.message || e).slice(0, 120)}`);
     }

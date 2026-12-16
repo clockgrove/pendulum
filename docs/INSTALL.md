@@ -153,7 +153,7 @@ App token minting, external actions, CLI subprocesses, failed connections and re
 
 A repository variable may set every input in this section except those marked "File" ([Settings in layers](#settings-in-layers)).
 
-`harness`, `model`, `subagent_model`, `reviewer_model` and `reviewer_harness` are the repository's defaults. An Objective overrides each with a label: `pendulum:harness:<name>`, `pendulum:model:<id>`, `pendulum:subagent-model:<id>`, `pendulum:reviewer-model:<id>`, `pendulum:reviewer-harness:<name>` ([USAGE.md](USAGE.md), Choose the harness and models). Unset: Codex on a ChatGPT login (local mode; never an API key), else `harness`; another harness uses its defaults.
+`harness`, `model`, `subagent_model`, `reviewer_model` and `reviewer_harness` are the repository's defaults; labels override each per Objective ([USAGE.md](USAGE.md#choose-the-harness-and-models)). `reviewer_model` and `reviewer_effort` are `reviewer_harness`'s, else `harness`'s; a model it cannot run Blocks. With none of the three: Codex given a ChatGPT login (local; never an API key), else `harness`.
 
 | Cap | Default | What it caps |
 | --- | --- | --- |
@@ -178,8 +178,8 @@ The caps count every figure whatever its billing.
 
 | Input | What it does |
 | --- | --- |
-| `effort` | The worker's effort level. Claude Code is pinned to `medium` so a CLI default change cannot move cost. |
-| `subagent_effort`, `reviewer_effort` | The sub-agents' and reviewer's effort. Codex defaults to `medium` and `high`; Claude Code and Copilot to the CLI's. A missed Claude review reruns on `claude-opus-5-5` at `xhigh`. |
+| `effort` | The worker's effort. Claude Code is pinned to `medium` so a CLI default change cannot move cost. |
+| `subagent_effort`, `reviewer_effort` | The sub-agents' and reviewer's effort. Codex: `medium` and `high`; Claude Code and Copilot: the CLI's. A missed Claude review reruns on `claude-opus-5-5` at `xhigh`. |
 | `compaction_window` | Tokens at which sessions compact; Claude Code and Codex only. Default: `action.yml`. |
 | `decision_route` | Who answers decision calls such as red-check triage and the drift advisory. `auto`: the Vercel AI Gateway with `vercel_ai_gateway_key`, else the stage's own harness and credential. `gateway`: the gateway only. `off`: none; each check uses its fixed rule. Caps, costs and each check's rule: [ADAPTERS.md](ADAPTERS.md#decision-model). |
 | `toolchain_paths` | Extra paths a fix pass treats as toolchain, like lockfiles: changed only when plan.json's `files` or a review comment's file list them, or the fence check judges the change part of the fix. Comma-separated; a trailing `/` is a directory from the root; a file name matches at any depth unless it starts with `/`. |

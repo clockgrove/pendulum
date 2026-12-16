@@ -34,7 +34,7 @@ import { pickRouteAccount, readHolds, routeStarts } from "./lib/route-holds.mjs"
  * picks as if none is held). `read` (issue, vouch, kept, holds, starts, and `gh`: labelsVouched's and trustedRoutePin's) is a test's own. Throws on a failed read of the issue or its
  * labeler: the step fails and the job with it, before any credential is resolved.
  */
-export async function stageAccount({ repo, issue = null, branch = "", harness, accounts, rendered = "", opts, maintainers = [], env = {}, models: given = null, now = Date.now(), read = {}, review = false, setting = "" }) {
+export async function stageAccount({ repo, issue = null, branch = "", harness, accounts, rendered = "", opts, maintainers = [], env = {}, models: given = null, now = Date.now(), read = {}, review = false, setting = "", reviewerSet = {} }) {
   // No account: the stage is told the step ran and picked none (NO_ACCOUNT, no account's name), and gets no credential.
   const none = (why) => ({ account: NO_ACCOUNT, why });
   const declared = routeAccounts(accounts);
@@ -56,7 +56,7 @@ export async function stageAccount({ repo, issue = null, branch = "", harness, a
   const r = await routeAccount({ declared, harness: h, names: labels, vouch, kept });
   if (!r.account) return none(r.problem || routeTwoLine(r.two));
   // A review job's reviewer on another harness (#1077): its own account, for the credential inputs of its harness.
-  const reviewer = review ? await reviewerAccount({ repo, n, harness: h, label: c.choice.reviewer_harness, setting, reviewerModel: c.choice.reviewer_model, declared, accounts, env, opts, now, read }) : null;
+  const reviewer = review ? await reviewerAccount({ repo, n, harness: h, label: c.choice.reviewer_harness, setting, reviewerModel: c.choice.reviewer_model, reviewerSet, declared, accounts, env, opts, now, read }) : null;
   const withReviewer = (x) => (reviewer ? { ...x, reviewer } : x);
   // A pin (a label, or one a removal left standing) wins; with none, automatic choice when it is on for this harness.
   const names = r.label ? null : routeAutoAccounts({ ...env, PENDULUM_ACCOUNTS: accounts }, h);
@@ -76,7 +76,7 @@ export async function stageAccount({ repo, issue = null, branch = "", harness, a
  * subscription login is not a credential it may run on, so it gives way to the work harness. Null when the reviewer
  * runs on the work harness.
  */
-async function reviewerAccount({ repo, n, harness, label = "", setting = "", reviewerModel = "", declared, accounts, env, opts, now, read }) {
+async function reviewerAccount({ repo, n, harness, label = "", setting = "", reviewerModel = "", reviewerSet = {}, declared, accounts, env, opts, now, read }) {
   const name = (v) => {
     const x = String(v ?? "").trim().toLowerCase();
     return ACCOUNT_HARNESSES.includes(x) ? x : "";
@@ -85,9 +85,9 @@ async function reviewerAccount({ repo, n, harness, label = "", setting = "", rev
   if (!h || h === harness) return null;
   const names = routeAutoAccounts({ ...env, PENDULUM_ACCOUNTS: accounts }, h);
   if (!names) return { account: declared.accounts[h]?.[0] ?? h, harness: h };
-  // Its model: a `pendulum:reviewer-model:` label's, else its harness's default (choice.mjs reviewerOn: the repository's
-  // reviewer_model is the work harness's).
-  const model = reviewerModel || MODEL_DEFAULTS[h]?.reviewer_model || MODEL_DEFAULTS[h]?.model || null;
+  // Its model: a `pendulum:reviewer-model:` label's, else the repository's reviewer_model where reviewer_harness names
+  // this harness (`reviewerSet`, inputs.mjs), else its harness's default (choice.mjs reviewerOn).
+  const model = reviewerModel || (h === name(setting) ? reviewerSet?.model : "") || MODEL_DEFAULTS[h]?.reviewer_model || MODEL_DEFAULTS[h]?.model || null;
   return { ...(await autoPick({ repo, n, harness: h, names, models: [model], opts, now, read })), harness: h };
 }
 
@@ -142,7 +142,7 @@ export async function accountStep({ args, env = process.env }) {
   if (app.appSlug) setSelf(`${app.appSlug}[bot]`);
   // A review job's step (its `pr`) also picks the account of a reviewer on another harness (#1077).
   const review = Number(args.pr) > 0;
-  const r = await stageAccount({ repo, issue: args.issue, branch: args.branch, harness: inputs.harness, accounts: env.PENDULUM_ACCOUNTS, rendered: env.PENDULUM_RENDERED_ACCOUNTS, opts: { token: app.token }, maintainers: inputs.maintainers, env, models: { model: inputs.model, subagentModel: inputs.subagentModel, reviewerModel: inputs.reviewerModel }, review, setting: inputs.reviewerHarness });
+  const r = await stageAccount({ repo, issue: args.issue, branch: args.branch, harness: inputs.harness, accounts: env.PENDULUM_ACCOUNTS, rendered: env.PENDULUM_RENDERED_ACCOUNTS, opts: { token: app.token }, maintainers: inputs.maintainers, env, models: { model: inputs.model, subagentModel: inputs.subagentModel, reviewerModel: inputs.reviewerModel }, review, setting: inputs.reviewerHarness, reviewerSet: inputs.reviewerSet });
   if (r.why) log(`no account is picked for this stage, so no credential reaches it: ${r.why}; the stage Blocks with the reason`);
   else log(r.auto ? autoLine(r) : `this stage runs on account ${r.account}`);
   if (r.reviewer) log(r.reviewer.auto ? `the reviewer's ${autoLine(r.reviewer)}` : `the reviewer runs on account ${r.reviewer.account}`);

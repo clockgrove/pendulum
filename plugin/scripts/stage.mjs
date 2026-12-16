@@ -459,10 +459,15 @@ export function killedUsage({ harness, model, soFar = null }) {
 }
 
 /** The spend the stage's progress comment last showed, from its usage directory (harness.mjs SESSION_TOTALS_FILE); null when none. */
-export function lastSpendLine(usageDir) {
+export const lastSpendLine = (usageDir) => lastLine(usageDir, "spend");
+
+/** What the stage ran as its progress comment last showed it (harness.mjs setStageRan, choice.mjs ranWith); null when none. */
+export const lastRan = (usageDir) => lastLine(usageDir, "ran");
+
+function lastLine(usageDir, key) {
   try {
-    const spend = JSON.parse(readFileSync(join(usageDir, SESSION_TOTALS_FILE), "utf8"))?.spend;
-    return spend && typeof spend === "object" ? spend : null;
+    const v = JSON.parse(readFileSync(join(usageDir, SESSION_TOTALS_FILE), "utf8"))?.[key];
+    return v && typeof v === "object" && !Array.isArray(v) ? v : null;
   } catch {
     return null;
   }
@@ -487,9 +492,11 @@ export const wallClockPr = (stage, prNumber, found) => (stage === "review" ? { n
 export function killedRecord({ why, stage, env, usageDir }) {
   if (existsSync(join(usageDir, "result.json"))) return;
   try {
-    const harness = env.PENDULUM_HARNESS || "claude";
-    const model = (stage === "review" ? env.PENDULUM_REVIEWER_MODEL : env.PENDULUM_MODEL) || null;
-    writeUsage(usageDir, { harness, model, records: [killedUsage({ harness, model, soFar: lastSpendLine(usageDir) })], passes: 0, exit: "blocked", reason: `ended by the stage (${why})`, credentialBasis: null, progressRun: stageProgressRun(env), account: env.PENDULUM_STAGE_ACCOUNT ?? null, standIn: true });
+    // The harness and models the stage ran (its own `ran`, a reviewer on another harness with it), else the env's.
+    const ran = lastRan(usageDir);
+    const harness = (typeof ran?.harness === "string" && ran.harness) || env.PENDULUM_HARNESS || "claude";
+    const model = (stage === "review" ? (ran ? ran.reviewer : env.PENDULUM_REVIEWER_MODEL) : ran ? ran.worker : env.PENDULUM_MODEL) || null;
+    writeUsage(usageDir, { harness, model, records: [killedUsage({ harness, model, soFar: lastSpendLine(usageDir) })], passes: 0, exit: "blocked", reason: `ended by the stage (${why})`, credentialBasis: null, progressRun: stageProgressRun(env), account: env.PENDULUM_STAGE_ACCOUNT ?? null, standIn: true, ran });
   } catch (e) {
     log(`usage after the kill not written: ${String(e.message).slice(0, 120)}`);
   }

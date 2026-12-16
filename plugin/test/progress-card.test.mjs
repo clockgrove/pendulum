@@ -276,6 +276,17 @@ test("#1238: Run details name each role's model with its reasoning effort; a rol
   assert.equal(details.split("\n")[1], "- **Models:** worker Opus 5.5 at medium · sub-agents Sonnet 5.5 at high · reviewer Fable 5.2");
 });
 
+test("Run details name the reviewer's models as its calls ran them: a fallback rerun on another model is named, with its effort", async () => {
+  const { writeUsage } = await import("../scripts/lib/session.mjs");
+  const call = (label, model, effort) => ({ harness: "claude", label, model, effort, usd: 1, tokens: {}, ok: true });
+  const records = [call("review", "claude-fable-5-2", null), call("review-fallback", "claude-opus-5-5", "xhigh"), call("answer", "claude-opus-5-5", "medium")];
+  const recorded = writeUsage(mkdtempSync(join(tmpdir(), "ran-")), { harness: "claude", model: "claude-fable-5-2", records, passes: 1, exit: "delivered", reason: "", credentialBasis: null, ran: RAN }).ran;
+  assert.deepEqual([recorded.reviewer, recorded.reviewers], ["claude-fable-5-2", [{ model: "claude-fable-5-2", effort: null }, { model: "claude-opus-5-5", effort: "xhigh" }]]);
+  const started = at("2026-11-18T04:41:10Z");
+  const { details } = render({ stage: "review", issue: 1, started, now: started + 1000, lines: [[started, "install", { step: "setup", end: started + 1000 }]], exit: "delivered", ran: { ...RAN, ...recorded } });
+  assert.equal(details.split("\n")[1], "- **Models:** worker Opus 5.5 · sub-agents Sonnet 5.5 · reviewer Fable 5.2, then Opus 5.5 at xhigh");
+});
+
 const SHORT_STAGE = (exit, step, extra = {}) => {
   const t0 = at("2026-11-17T22:10:00Z");
   const lines = [

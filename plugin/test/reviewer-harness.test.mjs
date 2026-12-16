@@ -7,7 +7,7 @@ import { choiceGate } from "../scripts/lib/objective-trust.mjs";
 import { installReviewer } from "../scripts/objective-harness.mjs";
 import { meterPass, scrubbedEnv, setStageBilling, subscriptionCredential } from "../scripts/lib/harness.mjs";
 import { routeLimits } from "../scripts/lib/route-holds.mjs";
-import { reviewerCredentialChecks } from "../scripts/doctor.mjs";
+import { defaultsCheck, reviewerCredentialChecks } from "../scripts/doctor.mjs";
 import { resolveInputs } from "../scripts/lib/inputs.mjs";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -39,11 +39,6 @@ test("#1050 chosenInputs: the reviewer's model, effort and fallback are its own 
   const back = chosenInputs({ env: ENV, ready: () => false });
   assert.deepEqual(reviewer(back.inputs), { harness: "claude", reviewerHarness: "claude", reviewerFrom: "work", reviewerModel: "claude-fable-5-2", reviewerEffort: "", workReviewerModel: "claude-fable-5-2" });
   assert.equal(back.inputs.reviewerFallback.model, "claude-opus-5-5");
-  // The repository's reviewer_model and reviewer_effort are the work harness's: never another harness's, whoever chose it.
-  for (const extra of [{}, { PENDULUM_REVIEWER_HARNESS: "codex" }]) {
-    const own = chosenInputs({ env: { ...ENV, ...extra, PENDULUM_REVIEWER_MODEL: "claude-fable-5-2", PENDULUM_REVIEWER_EFFORT: "max" } });
-    assert.deepEqual([own.ok, own.inputs.reviewerModel, own.inputs.reviewerEffort], [true, "gpt-6.3-astra", "high"], "a Claude id never reaches Codex");
-  }
   // A stage that runs no reviewer: the work harness's reviewer, the reviewer's own choice still checked.
   assert.deepEqual(reviewer(chosenInputs({ env: ENV, reviewing: false }).inputs), { harness: "claude", reviewerHarness: "claude", reviewerFrom: "work", reviewerModel: "claude-fable-5-2", reviewerEffort: "", workReviewerModel: "claude-fable-5-2" });
   // A reviewer model label on a named reviewer harness is checked against that harness, not the work's.
@@ -185,6 +180,35 @@ test("#1050 a reviewer model label with no reviewer harness named keeps the revi
   // The repository's reviewer_harness, like a label, is a named harness: the model label is checked against it.
   assert.equal(chosenInputs({ env: { ...ENV, PENDULUM_REVIEWER_HARNESS: "codex" }, choice: { reviewer_model: "claude-sonnet-5-5" } }).ok, false);
   assert.equal(chosenInputs({ env: { ...ENV, PENDULUM_REVIEWER_HARNESS: "codex" }, choice: { reviewer_model: "gpt-6.3-astra" } }).inputs.reviewerHarness, "codex");
+});
+
+test("the repository's reviewer_model names the reviewer: it runs that model, never Pendulum's default reviewer harness's", () => {
+  // Set with no reviewer harness named: the reviewer stays on the work harness, on every route, with the effort set too.
+  for (const ready of [() => true, () => false]) {
+    const own = chosenInputs({ env: { ...ENV, PENDULUM_REVIEWER_MODEL: "claude-fable-5-2", PENDULUM_REVIEWER_EFFORT: "max" }, ready });
+    assert.deepEqual(reviewer(own.inputs), { harness: "claude", reviewerHarness: "claude", reviewerFrom: "named", reviewerModel: "claude-fable-5-2", reviewerEffort: "max", workReviewerModel: "claude-fable-5-2" });
+    assert.ok(own.note, "the review stage's log says why it is not on the default");
+  }
+  // On the repository's reviewer_harness: that harness's model, and the work harness keeps its own for the decision calls.
+  const named = chosenInputs({ env: { ...ENV, PENDULUM_REVIEWER_HARNESS: "codex", PENDULUM_REVIEWER_MODEL: "gpt-6.1-sol", PENDULUM_REVIEWER_EFFORT: "medium" } });
+  assert.deepEqual(reviewer(named.inputs), { harness: "claude", reviewerHarness: "codex", reviewerFrom: "setting", reviewerModel: "gpt-6.1-sol", reviewerEffort: "medium", workReviewerModel: "claude-fable-5-2" });
+  // One that harness cannot run Blocks before any spend, on the work stage too; never another model in its place.
+  const clash = { ...ENV, PENDULUM_REVIEWER_HARNESS: "codex", PENDULUM_REVIEWER_MODEL: "claude-fable-5-2" };
+  assert.deepEqual([chosenInputs({ env: clash }).ok, chosenInputs({ env: clash, reviewing: false }).ok], [false, false]);
+  // A reviewer-harness label naming another harness than the setting's takes that harness's defaults, not the setting's model.
+  const label = chosenInputs({ env: clash, choice: { reviewer_harness: "copilot" } }).inputs;
+  assert.deepEqual([label.reviewerHarness, label.reviewerModel], ["copilot", ""]);
+  // Doctor says the same of the repository's own reviewer, and FAILs the clash.
+  assert.deepEqual([defaultsCheck(resolveInputs({ env: { ...ENV, PENDULUM_REVIEWER_MODEL: "claude-opus-5-5" } })).status, defaultsCheck(resolveInputs({ env: clash })).status], ["PASS", "FAIL"]);
+  // Setup and the sandbox launcher write it only as set: a default written there would name the reviewer.
+  assert.deepEqual(resolveInputs({ env: ENV }).reviewerSet, { model: "", effort: "" });
+});
+
+test("a work stage records no reviewer, since it runs none: its card names only the models that ran", () => {
+  const inputs = chosenInputs({ env: ENV, ready: () => true, reviewing: false }).inputs;
+  assert.deepEqual([ranWith(inputs, [], null, "work").reviewer, ranWith(inputs, [], null, "work").reviewerEffort], [null, null]);
+  const review = chosenInputs({ env: ENV, ready: () => true }).inputs;
+  assert.deepEqual([ranWith(review).reviewer, ranWith(review).reviewerHarness], ["gpt-6.3-astra", "codex"]);
 });
 
 test("#1050 the work harness's reviewer model is never a model label written for the reviewer's other harness", () => {

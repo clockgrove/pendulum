@@ -59,8 +59,8 @@ export const DEFAULTS = {
   prompt_cache_ttl: "off", // off | auto | 1h | 5m: Claude's main-conversation cache TTL (harness.mjs promptCacheTtl)
   subagent_model: "",
   subagent_effort: "", // empty: MODEL_DEFAULTS for the harness (the implementer sub-agents' effort, pinned in their agent file)
-  reviewer_model: "",
-  reviewer_effort: "", // empty: MODEL_DEFAULTS for the harness (the reviewer's effort, on every reviewer call)
+  reviewer_model: "", // empty: MODEL_DEFAULTS for the reviewer's harness; set, the reviewer's wherever it runs (reviewerSet)
+  reviewer_effort: "", // empty: MODEL_DEFAULTS for the reviewer's harness (the reviewer's effort, on every reviewer call)
   credential: "api", // api | plan (your own repository) | login (a developer's machine only)
   max_concurrent: "3",
   rebase_limit: "5", // send-backs for a rebase one Objective gets in 24 h before it Blocks (logic.mjs staleDecision)
@@ -763,6 +763,10 @@ export function resolveInputs({ args = {}, env = process.env } = {}) {
     reviewerModel: own("reviewer_model") || md.reviewer_model || own("model") || md.model || "",
     reviewerEffort: own("reviewer_effort") || md.reviewer_effort || "",
     reviewerFallback: md.reviewer_fallback ? { model: md.reviewer_fallback, effort: md.reviewer_fallback_effort } : null,
+    // The repository's own reviewer model and effort as set, never a default (choice.mjs chosenInputs): the reviewer's
+    // wherever it runs. One set with no reviewer harness named keeps the reviewer on the work harness (reviewerHarnessOf);
+    // with reviewer_harness set they are that harness's, whatever harness a run's override picks for the work.
+    reviewerSet: Object.fromEntries([["model", "reviewer_model"], ["effort", "reviewer_effort"]].map(([k, n]) => [k, String((get("reviewer_harness").trim() ? get : own)(n) ?? "").trim()])),
     credential: get("credential").toLowerCase(),
     maxConcurrent: num(get("max_concurrent"), 3),
     rebaseLimit: Math.floor(above0(get("rebase_limit"), 5)) || 5,

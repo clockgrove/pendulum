@@ -130,8 +130,9 @@ test("ledger line (#543): a model is written only when the stage's harness line 
   const body = await endStage(usage);
   assert.ok(!body.includes("123456789012"), "no account id in the comment");
   assert.deepEqual(ledgerOfComment(body).ledger.map((e) => e.model), ["claude-opus-5-5", null]);
-  // The stage's own model resolved to an ARN (none named on the harness line for it): no model at all.
-  const resolved = usageOf([pass("work-1", 0.3, "2026-11-17T08:00:00Z", "2026-11-17T08:05:00Z", { model: arn })], { model: null });
+  // The stage's own model resolved to an ARN (none named on the harness line for it, its sub-agents' named): no model at
+  // all. A work stage names no reviewer (it runs none).
+  const resolved = usageOf([pass("work-1", 0.3, "2026-11-17T08:00:00Z", "2026-11-17T08:05:00Z", { model: arn })], { model: null, ranOver: { subagent: "claude-sonnet-5-5" } });
   const plain = await endStage(resolved);
   assert.ok(!plain.includes("123456789012"));
   assert.deepEqual([ledgerOfComment(plain).model, ledgerOfComment(plain).ledger[0].model], [null, null]);
@@ -140,4 +141,14 @@ test("ledger line (#543): a model is written only when the stage's harness line 
   // Copilot at its default: its harness line names no model, so the stage's own (GitHub's catalog name) is written.
   const copilot = ledgerOfComment(ledgerMarker([{ label: "work-1", model: "claude-sonnet-5.5", usd: 0.4, tokens: {} }], { model: "claude-sonnet-5.5", published: [] }));
   assert.deepEqual([copilot.model, copilot.ledger[0].model], ["claude-sonnet-5.5", "claude-sonnet-5.5"]);
+});
+
+test("ledger line (#1293): a review stage that ran no reviewer call still names the model its decision calls ran on", async () => {
+  const records = [pass("validation-fix-1", 0.4, "2026-11-17T08:00:00Z", "2026-11-17T08:05:00Z"), pass("decision", 0.05, "2026-11-17T08:05:00Z", "2026-11-17T08:06:00Z", { model: "claude-fable-5-2", decision: true })];
+  // The stage was configured with the Fable reviewer (usageOf's ran); no reviewer call ran.
+  const usage = usageOf(records);
+  assert.equal(usage.ran.reviewer, null);
+  assert.deepEqual(usage.ran.decision, ["claude-fable-5-2"]);
+  const body = await endStage(usage);
+  assert.deepEqual(ledgerOfComment(body).ledger.map((e) => e.model), ["claude-opus-5-5", "claude-fable-5-2"]);
 });

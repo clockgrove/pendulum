@@ -1491,6 +1491,27 @@ export function copilotRan(records) {
   return Object.fromEntries(Object.entries(seen).filter(([, v]) => v.size).map(([k, v]) => [k, v.size === 1 ? [...v][0] : null]));
 }
 
+/**
+ * The models and reasoning efforts a stage's reviewer calls ran on, as their records name them (the review, foundation
+ * and recheck passes and their reruns, a fallback rerun included; never a decision call): [{model, effort}], each pair
+ * once, in the order it first ran. Empty when no reviewer call ran, or none named its model.
+ */
+export function reviewerRuns(records) {
+  const out = [];
+  for (const r of records || []) {
+    if (!r || r.decision || passKind(r.label) !== "review" || typeof r.model !== "string" || !r.model) continue;
+    const effort = typeof r.effort === "string" && r.effort ? r.effort : null;
+    if (!out.some((x) => x.model === r.model && x.effort === effort)) out.push({ model: r.model, effort });
+  }
+  return out;
+}
+
+/**
+ * The models a stage's decision calls (triage, drift, edit, fence and answer checks) ran on, each once in the order
+ * first seen: ids Pendulum chose, so the ledger may name them though no reviewer call ran (#1293).
+ */
+export const decisionRuns = (records) => [...new Set((records || []).filter((r) => r?.decision && typeof r.model === "string" && r.model).map((r) => r.model))];
+
 /** The AI-credit states Copilot writes; anything else reads as `unknown` and is not priced. */
 const CREDIT_STATUS = /^(complete|partial|pending|unavailable)$/;
 /** A model name as Pendulum logs it: no newline, no `::` workflow command, nothing but a model id's characters. */

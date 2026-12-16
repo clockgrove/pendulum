@@ -38,7 +38,7 @@ import { parseYaml, workflowEvents, writeGrants } from "./lib/yaml.mjs";
 import { appIdSetLine, appIdWhyText, learnAppId } from "./lib/app-id.mjs";
 import { AGENT_HOME, AGENT_USER, agentHomeProblem, agentLauncher } from "./lib/agent.mjs";
 import { parseUsage, promoCodex, unpricedCodex } from "./lib/usage.mjs";
-import { CHOICE_PREFIXES, HOST_PREFIX, REVIEWER_HARNESS_DEFAULT, hostsOf, resolveHarnessVersion } from "./lib/choice.mjs";
+import { CHOICE_PREFIXES, HOST_PREFIX, REVIEWER_HARNESS_DEFAULT, hostsOf, repositoryReviewer, resolveHarnessVersion, reviewerNamed } from "./lib/choice.mjs";
 import { drive } from "./lib/steps.mjs";
 import { TRIAGE_MODEL, triageKey } from "./lib/triage.mjs";
 import { DRIFT_MODEL } from "./lib/drift.mjs";
@@ -182,9 +182,11 @@ export async function credentialChecks({ inputs: asked, env: given = process.env
  * with one, its rows, a failing check a WARN, since its reviews run on the work harness then.
  */
 export async function reviewerCredentialChecks({ inputs, probe = false, local, env = process.env, checks = credentialChecks }) {
-  const rh = inputs.reviewerHarness || REVIEWER_HARNESS_DEFAULT;
+  const reviewer = repositoryReviewer(inputs);
+  const rh = reviewer.harness;
   if (rh === inputs.harness) return [];
-  const rows = async () => (await checks({ inputs: { ...inputs, harness: rh }, env, probe, ...(local === undefined ? {} : { local }) })).map((c) => ({ ...c, name: `reviewer ${c.name}` }));
+  // Checked with the models the reviewer runs there, not the work harness's.
+  const rows = async () => (await checks({ inputs: { ...inputs, harness: rh, model: reviewer.model, subagentModel: "", reviewerModel: reviewer.model }, env, probe, ...(local === undefined ? {} : { local }) })).map((c) => ({ ...c, name: `reviewer ${c.name}` }));
   if (inputs.reviewerHarness) return rows();
   // A local stage runs on the machine's own login whatever the workflow's credential says (local.mjs stageEnv).
   const subscription = await credentialEnv({ harness: rh, credential: (local ?? backend(env).name === "local") ? "login" : inputs.credential, inputs, env }).then((c) => subscriptionCredential(rh, { ...scrubbedEnv(env), ...c.env }), () => false);
@@ -200,10 +202,16 @@ export function defaultsCheck(inputs) {
   // #1238: Claude Code takes only its own efforts for an agent; any other is left out, so the sub-agents run at the session's.
   if (inputs.harness === "claude" && inputs.subagentEffort && !CLAUDE_EFFORTS.includes(inputs.subagentEffort)) return WARN("defaults", `subagent_effort ${JSON.stringify(inputs.subagentEffort)} is not one Claude Code takes, so the sub-agents run at the session's effort`, `set subagent_effort to one of ${CLAUDE_EFFORTS.join(", ")}, or leave it empty`);
   const m = (v) => v || `${inputs.harness}'s own default`;
-  // The reviewer's harness (#1050): the repository's reviewer_harness, else Pendulum's default where a subscription login
-  // for it reaches the review stage; on another harness than the work's, the reviewer's model is that harness's own default.
-  const rh = inputs.reviewerHarness || REVIEWER_HARNESS_DEFAULT;
-  const reviewer = rh === inputs.harness ? `reviewer ${m(inputs.reviewerModel)}` : `reviewer on ${rh}${inputs.reviewerHarness ? "" : ` (Pendulum's default; on ${inputs.harness} where no ${rh} subscription login reaches the review)`} with ${rh}'s own default, its fix and answer passes on ${inputs.harness}`;
+  // The reviewer's harness and model (#1050, choice.mjs repositoryReviewer): the repository's reviewer_harness, else the
+  // work harness where its reviewer_model or reviewer_effort is set, else Pendulum's default where a subscription login
+  // for it reaches the review stage. A reviewer_model the reviewer_harness cannot run Blocks every review: a FAIL.
+  const r = repositoryReviewer(inputs);
+  if (r.problem) return FAIL("defaults", `PENDULUM_REVIEWER_MODEL ${JSON.stringify(inputs.reviewerSet.model)} is set for the reviewer harness PENDULUM_REVIEWER_HARNESS names (${r.harness}), which cannot run it: ${r.problem.reason}; every review Blocks before it starts`, `set PENDULUM_REVIEWER_MODEL to a model ${r.harness} runs, or empty for ${r.harness}'s own default; or set PENDULUM_REVIEWER_HARNESS to the harness that runs it`);
+  const at = r.effort ? ` at ${r.effort}` : "";
+  const reviewer =
+    r.harness !== inputs.harness
+      ? `reviewer on ${r.harness}${r.from === "setting" ? "" : ` (Pendulum's default; on ${inputs.harness} where no ${r.harness} subscription login reaches the review)`} with ${r.model || `${r.harness}'s own default`}${at}, its fix and answer passes on ${inputs.harness}`
+      : `reviewer ${m(r.model)}${at}${r.from === "named" && inputs.harness !== REVIEWER_HARNESS_DEFAULT ? ` on ${inputs.harness}, not on Pendulum's default reviewer harness (${REVIEWER_HARNESS_DEFAULT}), since ${reviewerNamed(inputs.reviewerSet)} names it (leave PENDULUM_REVIEWER_MODEL and PENDULUM_REVIEWER_EFFORT empty to review on ${REVIEWER_HARNESS_DEFAULT} where its subscription login reaches the review)` : ""}`;
   return PASS("defaults", `harness ${inputs.harness}, worker ${m(inputs.model)}, sub-agents ${m(inputs.subagentModel)}${inputs.subagentEffort ? ` at ${inputs.subagentEffort}` : ""}, ${reviewer}: the repository's defaults; an Objective overrides any of them for itself with a ${Object.values(CHOICE_PREFIXES).map((p) => `${p}<${p === CHOICE_PREFIXES.harness ? "name" : "id"}>`).join(", ")} label (docs/USAGE.md); one on another harness needs that harness's credential too, and Blocks naming it when it is missing`);
 }
 
