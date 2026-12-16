@@ -9,7 +9,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { backend, spendInProgress, stageRoute } from "./backend.mjs";
-import { installIntact, runValidation, sandboxStartStuck, scratchRun, withHandover } from "./checkout.mjs";
+import { installIntact, repairEnd, runValidation, sandboxStartStuck, scratchRun, withHandover } from "./checkout.mjs";
 import { withFailureLines } from "./failure-lines.mjs";
 import { planExitAsked } from "./ledger.mjs";
 import { EXIT_ASK_MIN_MS, SESSION_TOTALS_FILE, copilotCreditUsd, decisionSpend, finalText, reservedSpend, openPasses, passesRunning, runHarness, seedSessionTotal, setStageBilling, stagePasses, stageSpendNow, stageSpendSoFar, UsageLimitReached } from "./harness.mjs";
@@ -2101,10 +2101,14 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     }
     // The stage's install as the commands will meet it (checkout.mjs installIntact): a harness run since it was made can
     // have broken it (an item worktree's package manager rewriting the linked shims), which no fix pass of the work's
-    // should be handed. Repaired first; one that stays broken Blocks as the install, no fix pass.
+    // should be handed. Repaired first; one that stays broken Blocks as the install, no fix pass, unless its failure may
+    // be the work's unfinished dependency change (repairEnd: a continued stage, or a branch that touches a dependency
+    // file), when the commands run and their red goes to the fix pass.
     if (scratch?.install && (!byChecks || commandsNow || regeneration)) {
       const i = await installIntact(checkout, scratch.install, { env, tools: scratch.tools ?? [], timeoutMs: Math.max(1000, remainingMs(deadlineAt)) });
-      if (!i.ok) return { green: false, stuck: { reason: i.reason, cause: "setup", step: "commands" }, command: "install", sha: await checkoutHead() };
+      const end = i.ok ? {} : repairEnd(i, { continued: !!scratch.continued, touched: (await outbox?.touched?.().catch(() => null))?.paths ?? [] });
+      if (end.block) return { green: false, stuck: { reason: end.block, cause: "setup", step: "commands" }, command: "install", sha: await checkoutHead() };
+      if (end.proceed) log(`${label}: ${i.reason}; validating all the same, as the branch's dependency change may be unfinished`);
     }
     // A spent deadline is a 1 s cap, never 0 (exec reads 0 as no limit at all). A failed command's output reaches the
     // fix run in $PENDULUM_IN/checks/ and is kept whole in `usageDir` (checkout.mjs keepOutput); the prompt carries

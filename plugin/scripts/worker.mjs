@@ -903,7 +903,8 @@ async function main() {
   // What a scratch tree of the checkout gets (checkout.mjs scratchRun: a hand-over's validation, a run on the default
   // branch's head): the stage's install and, in local mode, one verified copy of the Git LFS objects it needs, in the
   // stage's private temp directory, which srt opens to no write (on a runner the agent uid could not read it there).
-  const scratch = { install, tools: installTools(installTree, inputs.install), media: backend().name === "local" ? openScratchMedia(join(tmp.pendulum, "scratch-media")) : null };
+  // `continued`: a kept checkout, whose install a repair before validation may find mid-change (session.mjs repairEnd).
+  const scratch = { install, tools: installTools(installTree, inputs.install), media: backend().name === "local" ? openScratchMedia(join(tmp.pendulum, "scratch-media")) : null, continued: !!continued };
   // A continued stage's install that failed on its kept checkout: the pass is told, and finishes it (continue.mjs installEnd).
   let installNote = "";
   if (install) {
@@ -1179,9 +1180,9 @@ async function main() {
     await live.finish();
     records.push(rec);
     if (rec.sessionId) session.id = rec.sessionId;
-    // The restored session ran fresh instead (harness.mjs runHarness: the provider refused its resume).
+    // The restored session ran fresh instead (harness.mjs runHarness: the provider refused its resume, or it could not start).
     if (rec.resumeRefused && attempt === 1 && restored?.id) {
-      restored = { ...restored, id: null, reason: "resume refused by the provider" };
+      restored = { ...restored, id: null, reason: rec.resumeRefused.unstarted ? "the resume could not start" : "resume refused by the provider" };
       reentry = { ...reentry, resumed: false, from: restored.from ?? null, reason: restored.reason };
     }
     // Claude enforces max_usd inside the run; Codex and Copilot are checked here after it, on the known dollars: a run

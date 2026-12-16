@@ -943,18 +943,21 @@ if (mode === "clear") {
 }
 const missing = [];
 const read = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return null; } };
-// A bin's entry in node_modules/.bin whose target is gone: a link that resolves nowhere, or a shim file whose
-// cmd-shim-target (the field pnpm's shims carry) names no file. An entry not there is not judged (another dependency's
-// bin of the same name may hold it).
-const shimGone = (f) => {
+// A bin's entry in node_modules/.bin whose target is gone: a link, or a shim file's cmd-shim-target (the field pnpm's
+// shims carry), naming no file, where that file lies outside the checkout (a tree the package manager once ran in,
+// since removed) or in this dependency's own folder (own). One naming a missing file of another dependency's (one
+// skipped here, whose install scripts or build would make it) is not judged; nor is an entry not there.
+const within = (p, d) => p === d || p.startsWith(d + path.sep);
+const shimGone = (f, own) => {
   const st = fs.lstatSync(f, { throwIfNoEntry: false });
-  if (!st) return false;
-  if (st.isSymbolicLink()) return !fs.existsSync(f);
-  if (!st.isFile() || st.size > 65536) return false;
-  const m = /^# cmd-shim-target=(.+)$/m.exec(fs.readFileSync(f, "utf8"));
-  return !!m && !fs.existsSync(path.resolve(path.dirname(f), m[1].trim()));
+  let target = null;
+  if (st?.isSymbolicLink()) target = fs.readlinkSync(f);
+  else if (st?.isFile() && st.size <= 65536) target = /^# cmd-shim-target=(.+)$/m.exec(fs.readFileSync(f, "utf8"))?.[1].trim() ?? null;
+  if (!target) return false;
+  const t = path.resolve(path.dirname(f), target);
+  return !fs.existsSync(t) && (!within(t, root) || own.some((d) => within(t, d)));
 };
-const LOCAL =/^(workspace|link|file|portal):/;
+const LOCAL = /^(workspace|link|file|portal):/;
 for (const d of dirs) {
   const pkg = read(path.join(d, "package.json")) || {};
   const optional = pkg.optionalDependencies || {};
@@ -975,7 +978,7 @@ for (const d of dirs) {
       if (typeof b !== "string") continue;
       if (!fs.existsSync(path.join(at, b))) { missing.push(path.relative(root, path.join(at, b))); continue; }
       const shim = path.join(d, "node_modules", ".bin", bin);
-      if (shimGone(shim)) missing.push(path.relative(root, shim));
+      if (shimGone(shim, [at, real])) missing.push(path.relative(root, shim));
     }
   }
 }
@@ -1011,6 +1014,29 @@ export async function installIntact(checkout, command, { env = process.env, tool
   const i = await installDeps(checkout, command, { env, tools, timeoutMs });
   if (i.ok) log(`install: repaired before validation by ${!i.repaired ? "the install" : i.repairs === 1 ? "a clean reinstall" : `${i.repairs} clean reinstalls`}`);
   return i;
+}
+
+/**
+ * The files whose change can make an install fail until the change is finished: each INSTALLS lockfile and each
+ * ecosystem's manifest (a pnpm workspace's list included), by file name in any folder.
+ */
+const dependencyFiles = () => new Set([...INSTALLS.map((i) => i.lockfile), "package.json", "pnpm-workspace.yaml", "Cargo.toml", "pyproject.toml", "go.mod"]);
+
+/**
+ * What a repair before validation that failed (installIntact: installDeps' {ok: false, code, absent}) means for the
+ * pass, by continue.mjs installEnd's rule: an install that exited non-zero on a continued stage's kept checkout, or on
+ * a branch whose change touches a dependency file (`touched`, the changed paths), may be the work's unfinished
+ * dependency change, so validation runs and its red goes to the fix pass (`proceed`). Anything else (a program the install
+ * needs missing, a timeout, an install that exited 0 and still left files missing) Blocks as setup (`block`). {} when it
+ * succeeded.
+ */
+export function repairEnd(result, { continued = false, touched = [] } = {}) {
+  if (result.ok) return {};
+  const exited = Number.isInteger(result.code) && result.code !== 0;
+  if (result.absent?.length || !exited) return { block: result.reason };
+  const files = dependencyFiles();
+  if (continued || touched.some((p) => files.has(p.split("/").pop()))) return { proceed: true };
+  return { block: result.reason };
 }
 
 /** What to do about INSTALLS entries whose program is not on PATH: each named, with its lockfile, and the fix. */
@@ -1151,7 +1177,7 @@ export async function installDeps(checkout, command, { timeoutMs, env = process.
     if (signal?.aborted) return { ok: false, reason: "install stopped: the stage ended without needing it", missing: [] };
   }
   const again = repairs === 1 ? "a clean reinstall" : `${repairs} clean reinstalls over ${minutesText(OUTAGE.now() - since)}`;
-  return { ok: false, reason: infra(`${what(first)}, and again after ${again}${cleared.ok ? "" : " (node_modules could not be cleared)"}: ${what(last)}${stepText({ ...last, met: last.met ?? first.met })}`), missing: last.missing, repairs };
+  return { ok: false, reason: infra(`${what(first)}, and again after ${again}${cleared.ok ? "" : " (node_modules could not be cleared)"}: ${what(last)}${stepText({ ...last, met: last.met ?? first.met })}`), missing: last.missing, repairs, code: last.timedOut ? null : (last.code ?? null) };
 }
 
 /**

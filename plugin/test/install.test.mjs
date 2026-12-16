@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { installDeps, installIntact } from "../scripts/lib/checkout.mjs";
+import { installDeps, installIntact, repairEnd } from "../scripts/lib/checkout.mjs";
 
 // A checkout whose package.json needs `typescript` (bin tsc). `install` is a shell script standing in for the package
 // manager: the first run leaves the package's bin out (an interrupted or partial install), later runs per `heals`.
@@ -65,6 +65,28 @@ test("#1411 clockgrove: a pnpm shim left naming a removed item worktree is reins
   assert.equal(r.repaired, true);
   // Whole now: read again, nothing to repair.
   assert.deepEqual(await installIntact(checkout, `bash ${script}`, opts), { ok: true });
+});
+
+test("installIntact: a shim naming another dependency's file its skipped install script makes is no gap", async () => {
+  const checkout = mkdtempSync(join(tmpdir(), "install-"));
+  const put = (f, text) => (mkdirSync(join(checkout, f, ".."), { recursive: true }), writeFileSync(join(checkout, f), text));
+  put("package.json", JSON.stringify({ name: "app", devDependencies: { tool: "1.0.0", native: "1.0.0" } }));
+  put("node_modules/tool/package.json", JSON.stringify({ name: "tool", bin: { x: "bin/x" } }));
+  put("node_modules/tool/bin/x", "#!/usr/bin/env node\n");
+  // The bin both declare: the shim names native's, which its postinstall (skipped under --ignore-scripts) would write.
+  put("node_modules/native/package.json", JSON.stringify({ name: "native", bin: { x: "bin/x" }, scripts: { postinstall: "node build.js" } }));
+  put("node_modules/.bin/x", "#!/bin/sh\n# cmd-shim-target=../native/bin/x\n");
+  // An install that fails: run only if the check found a gap.
+  assert.deepEqual(await installIntact(checkout, "exit 1", { env: process.env }), { ok: true });
+});
+
+test("repairEnd: a repair install that exits non-zero validates on when the branch changes a dependency file or the stage is continued, else Blocks", () => {
+  const failed = { ok: false, reason: "install failed", code: 1 };
+  assert.equal(repairEnd(failed, { touched: ["packages/a/package.json"] }).proceed, true);
+  assert.equal(repairEnd(failed, { continued: true }).proceed, true);
+  assert.equal(repairEnd(failed, { touched: ["src/a.ts"] }).proceed, undefined);
+  // Exited 0 and still incomplete: no dependency change explains it.
+  assert.equal(repairEnd({ ...failed, code: 0 }, { continued: true }).proceed, undefined);
 });
 
 test("#909: on a runner the review stage installs nothing until a step that runs the repository's code waits for it", async () => {

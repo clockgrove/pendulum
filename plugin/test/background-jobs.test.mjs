@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { SETTLE, commandsRan, runHarness } from "../scripts/lib/harness.mjs";
+import { SETTLE, commandsRan, resumeUnstarted, runHarness } from "../scripts/lib/harness.mjs";
 import { backgroundJobs, cutOffStands } from "../scripts/lib/usage.mjs";
 import { OUTAGE, resetNetwork, waitOutages } from "../scripts/lib/network.mjs";
 
@@ -194,4 +194,10 @@ test("clockgrove#1411: a resumed pass that ends with no event and no session run
   assert.equal(rec.resumed, false);
   assert.equal(rec.ok, true);
   assert.equal(rec.resumeRefused.unstarted, true);
+});
+
+test("resumeUnstarted: a resumed pass judged hung before its first event did start, so it is not run again fresh on a new wall clock", () => {
+  const died = { resumed: true, ok: false, events: 0, sessionId: null };
+  assert.equal(resumeUnstarted(died), true);
+  assert.equal(resumeUnstarted({ ...died, idle: true }), false);
 });
