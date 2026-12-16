@@ -903,7 +903,7 @@ async function main() {
   // What a scratch tree of the checkout gets (checkout.mjs scratchRun: a hand-over's validation, a run on the default
   // branch's head): the stage's install and, in local mode, one verified copy of the Git LFS objects it needs, in the
   // stage's private temp directory, which srt opens to no write (on a runner the agent uid could not read it there).
-  // `continued`: a kept checkout, whose install a repair before validation may find mid-change (session.mjs repairEnd).
+  // `continued`: a kept checkout, whose install a repair before validation may find mid-change (checkout.mjs installIntact).
   const scratch = { install, tools: installTools(installTree, inputs.install), media: backend().name === "local" ? openScratchMedia(join(tmp.pendulum, "scratch-media")) : null, continued: !!continued };
   // A continued stage's install that failed on its kept checkout: the pass is told, and finishes it (continue.mjs installEnd).
   let installNote = "";

@@ -11,6 +11,7 @@ import { resolveInputs } from "../scripts/lib/inputs.mjs";
 import { validationLoop } from "../scripts/lib/session.mjs";
 import { leftBefore, sightingBody, sightingRecord } from "../scripts/lib/shared-reds.mjs";
 import { openBaseRuns } from "../scripts/lib/base-runs.mjs";
+import { installEnd } from "../scripts/lib/continue.mjs";
 import { drive } from "../scripts/lib/steps.mjs";
 import { triageSteps } from "../scripts/lib/triage.mjs";
 
@@ -86,7 +87,7 @@ test("#1126: a verdict under the floor is no judgement, as no decider or no answ
  * (or the error it rejected with, as `error`), the earlier loop's result (`held`), the harness calls made and the phase
  * lines.
  */
-async function commandsLoop({ commands, steps, progressCheck = null, base = {}, before = null, more = {} }) {
+async function commandsLoop({ commands, steps, progressCheck = null, base = {}, before = null, more = {}, setup = null }) {
   const root = mkdtempSync(join(tmpdir(), "fix-progress-"));
   const work = join(root, "work");
   mkdirSync(work);
@@ -97,13 +98,16 @@ async function commandsLoop({ commands, steps, progressCheck = null, base = {}, 
   for (const [f, c] of Object.entries({ README: "x\n", ...base })) writeFileSync(join(work, f), c);
   g("add", "-A");
   g("commit", "-q", "-m", "base");
+  if (setup) setup(work);
   mkdirSync(join(root, "bin"));
   const calls = join(root, "calls");
+  const prompts = join(root, "prompts");
   writeFileSync(
     join(root, "bin", "codex"),
     `#!${process.execPath}
 const fs = require("node:fs");
 fs.appendFileSync(${JSON.stringify(calls)}, "x");
+fs.appendFileSync(${JSON.stringify(prompts)}, fs.readFileSync(0, "utf8"));
 const n = fs.readFileSync(${JSON.stringify(calls)}, "utf8").length;
 const step = ${JSON.stringify(steps)}[n - 1] || {};
 if (step.merge) {
@@ -142,10 +146,12 @@ console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10, 
     }
     const result = await validationLoop(args).catch((e) => ((error = e), null));
     let made = 0;
+    let asked = "";
     try {
       made = readFileSync(calls, "utf8").length;
+      asked = readFileSync(prompts, "utf8");
     } catch {}
-    return { result, error, held, calls: made, phases };
+    return { result, error, held, calls: made, phases, prompts: asked };
   } finally {
     process.env.PATH = path;
     rmSync(root, { recursive: true, force: true });
@@ -275,4 +281,20 @@ test("#1223: a red outside the change gets one fix pass, fenced to the Objective
   const again = await commandsLoop({ commands: [needs("fixed")], steps: [{}], more: { triage, baseRuns, sharedReds } });
   assert.equal(again.calls, 0, "no fix pass");
   assert.deepEqual(again.result.baseWait, wait(again.result.command));
+});
+
+test("#1411: on a continued stage, an install that still exits non-zero before validation is left as it is, the commands run, and the fix pass gets installEnd's note with their red", async () => {
+  const note = installEnd({ ok: false }, { continued: true, command: "exit 1" }).note;
+  // A linked package whose shim names a removed worktree: a gap the check finds, which the install cannot repair.
+  const setup = (work) => {
+    mkdirSync(join(work, "node_modules", "tool", "bin"), { recursive: true });
+    mkdirSync(join(work, "node_modules", ".bin"), { recursive: true });
+    writeFileSync(join(work, "node_modules", "tool", "package.json"), JSON.stringify({ name: "tool", bin: { tool: "bin/tool" } }));
+    writeFileSync(join(work, "node_modules", "tool", "bin", "tool"), "#!/usr/bin/env node\n");
+    writeFileSync(join(work, "node_modules", ".bin", "tool"), "#!/bin/sh\n# cmd-shim-target=/nonexistent/i9/node_modules/tool/bin/tool\n");
+  };
+  const base = { ".gitignore": "node_modules\n", "package.json": JSON.stringify({ name: "app", devDependencies: { tool: "1.0.0" } }) };
+  const r = await commandsLoop({ commands: [needs("fixed")], steps: [{ write: { fixed: "ok\n" }, commit: true }], base, setup, more: { scratch: { install: "exit 1", continued: true } } });
+  assert.equal(r.result.green, true);
+  assert.equal(r.prompts.includes(note), true);
 });

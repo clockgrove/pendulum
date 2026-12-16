@@ -1,6 +1,6 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -38,7 +38,9 @@ test("install: still incomplete after the reinstall, it fails as infrastructure 
   assert.match(r.reason, /again after a clean reinstall/);
 });
 
-test("#1411 clockgrove: a pnpm shim left naming a removed item worktree is reinstalled clean before validation, as install alone keeps it", async () => {
+// A checkout whose biome shim names `target` (a worktree's copy, the worktree since removed), and an install that stands
+// in for pnpm on an up-to-date lockfile: the package is linked, and a shim already there is kept.
+const poisoned = (target) => {
   const dir = mkdtempSync(join(tmpdir(), "install-"));
   const checkout = join(dir, "repo");
   mkdirSync(join(checkout, "node_modules", ".bin"), { recursive: true });
@@ -46,10 +48,8 @@ test("#1411 clockgrove: a pnpm shim left naming a removed item worktree is reins
   writeFileSync(join(checkout, "package.json"), JSON.stringify({ name: "app", devDependencies: { biome: "2.6.10" } }));
   writeFileSync(join(checkout, "node_modules", "biome", "package.json"), JSON.stringify({ name: "biome", bin: { biome: "bin/biome" } }));
   writeFileSync(join(checkout, "node_modules", "biome", "bin", "biome"), "#!/usr/bin/env node\n");
-  // The shim an implementer's pnpm run wrote through its worktree's linked node_modules, the worktree since removed.
-  writeFileSync(join(checkout, "node_modules", ".bin", "biome"), `#!/bin/sh\n# cmd-shim-target=${join(dir, "i9", "node_modules", "biome", "bin", "biome")}\n`);
+  writeFileSync(join(checkout, "node_modules", ".bin", "biome"), `#!/bin/sh\n# cmd-shim-target=${target(dir, checkout)}\n`);
   const script = join(dir, "install.sh");
-  // Stands in for pnpm on an up-to-date lockfile: the package is linked, and a shim already there is kept.
   writeFileSync(
     script,
     [
@@ -60,11 +60,19 @@ test("#1411 clockgrove: a pnpm shim left naming a removed item worktree is reins
       `[ -e node_modules/.bin/biome ] || printf '#!/bin/sh\\n# cmd-shim-target=%s\\n' "$PWD/node_modules/biome/bin/biome" > node_modules/.bin/biome`,
     ].join("\n"),
   );
-  const opts = { env: { ...process.env, pnpm_config_store_dir: join(checkout, "node_modules", ".pnpm-store") } };
-  const r = await installIntact(checkout, `bash ${script}`, opts);
-  assert.equal(r.repaired, true);
+  return { checkout, command: `bash ${script}`, opts: { env: { ...process.env, pnpm_config_store_dir: join(checkout, "node_modules", ".pnpm-store") } } };
+};
+
+test("#1411 clockgrove: a pnpm shim left naming a removed item worktree is reinstalled clean before validation, as install alone keeps it", async () => {
+  const p = poisoned((dir) => join(dir, "i9", "node_modules", "biome", "bin", "biome"));
+  assert.equal((await installIntact(p.checkout, p.command, p.opts)).repaired, true);
   // Whole now: read again, nothing to repair.
-  assert.deepEqual(await installIntact(checkout, `bash ${script}`, opts), { ok: true });
+  assert.deepEqual(await installIntact(p.checkout, p.command, p.opts), { ok: true });
+});
+
+test("#1411: a shim naming a removed worktree inside the checkout (.claude/worktrees) is a gap too", async () => {
+  const p = poisoned((dir, checkout) => join(checkout, ".claude", "worktrees", "x", "node_modules", "biome", "bin", "biome"));
+  assert.equal((await installIntact(p.checkout, p.command, p.opts)).repaired, true);
 });
 
 test("installIntact: a shim naming another dependency's file its skipped install script makes is no gap", async () => {
@@ -80,13 +88,20 @@ test("installIntact: a shim naming another dependency's file its skipped install
   assert.deepEqual(await installIntact(checkout, "exit 1", { env: process.env }), { ok: true });
 });
 
-test("repairEnd: a repair install that exits non-zero validates on when the branch changes a dependency file or the stage is continued, else Blocks", () => {
+test("repairEnd: a repair install that exits non-zero validates on only on a continued stage, as installEnd's rule; else it Blocks", () => {
   const failed = { ok: false, reason: "install failed", code: 1 };
-  assert.equal(repairEnd(failed, { touched: ["packages/a/package.json"] }).proceed, true);
   assert.equal(repairEnd(failed, { continued: true }).proceed, true);
-  assert.equal(repairEnd(failed, { touched: ["src/a.ts"] }).proceed, undefined);
+  assert.equal(repairEnd(failed).proceed, undefined);
   // Exited 0 and still incomplete: no dependency change explains it.
   assert.equal(repairEnd({ ...failed, code: 0 }, { continued: true }).proceed, undefined);
+});
+
+test("installIntact: on a continued stage an install that exits non-zero runs once and leaves the kept install as it is", async () => {
+  const p = poisoned((dir) => join(dir, "i9", "node_modules", "biome", "bin", "biome"));
+  const r = await installIntact(p.checkout, "exit 1", { ...p.opts, continued: true });
+  assert.equal(r.proceed, true);
+  // Nothing cleared: the linked package is still there.
+  assert.equal(existsSync(join(p.checkout, "node_modules", "biome", "package.json")), true);
 });
 
 test("#909: on a runner the review stage installs nothing until a step that runs the repository's code waits for it", async () => {
