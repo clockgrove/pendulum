@@ -618,7 +618,7 @@ test("conflict check: an unsure gateway verdict is asked once more of the stage'
   assert.deepEqual([r.verdict.kept, r.verdict.lost, r.verdict.unsure, r.secondAsked], [false, false, true, 1]);
   r = await run({ verdict: null, confidence: null, error: "no_answer" }, { verdict: null, confidence: null, error: "unavailable" });
   assert.equal(r.verdict.unsure, true, "a second ask cut short is no verdict: the worker is still asked");
-  // A sure gateway verdict, or a moot question, is never asked again.
+  // A sure gateway verdict is never asked again.
   r = await run({ verdict: "kept", confidence: 0.9 }, { verdict: "lost", confidence: 0.99 });
   assert.deepEqual([r.verdict.kept, r.secondAsked], [true, 0]);
   r = await run({ verdict: "lost", confidence: 0.95 }, { verdict: "kept", confidence: 0.99 });
