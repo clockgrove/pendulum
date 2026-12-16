@@ -233,6 +233,9 @@ test("a Block label's cue read while its stage still holds its lease: the Block 
     assert.ok(blocked.expires !== null, "the lease is still live: the wait reads it again when it falls due");
     // The review stage still running (no exit record since its lease began): the lease's stage is the state.
     assert.equal((await read([exits([delivered]), lease])).state, "In review");
+    // A work stage that paused for its account and goes on under the same lease: its `paused` record ends no stage.
+    const work = comment(leaseBody(N, { holder: "box:1:loop:stage:2", route: "local", action: "work", since: ago(70), renewed: ago(1) }), ago(70));
+    assert.equal((await read([exits([delivered, { kind: "paused", stage: "work", at: ago(5), pr: 13, event: "account" }]), work])).state, "Running");
   } finally {
     setSelf(null);
   }

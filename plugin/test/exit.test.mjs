@@ -467,6 +467,9 @@ test("evaluateChecks: a check run GitHub lists in_progress with its conclusion s
   for (const runs of [[early, late], [late, early]]) assert.equal(latestByName(runs).get("unit").id, 5);
   const tie = { ...late, id: 6, conclusion: "failure" };
   for (const runs of [[late, tie], [tie, late]]) assert.equal(latestByName(runs).get("unit").id, 6);
+  // A re-requested run queued with no start yet is newer than any started one: the old result never stands in for it.
+  const queued = { id: 4, name: "unit", status: "queued", conclusion: null, started_at: null };
+  for (const runs of [[late, queued], [queued, late]]) assert.deepEqual(evaluateChecks(["unit"], runs).pending, ["unit"]);
 });
 
 test("runHarness: a Codex pass whose stdout another process in the chain made non-blocking does not die on EAGAIN (#2649)", async () => {

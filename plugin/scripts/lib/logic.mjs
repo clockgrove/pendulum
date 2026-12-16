@@ -1870,8 +1870,14 @@ export function activityLine(snap, { harness = "harness", model = null, label = 
  */
 export const settledRun = (r) => (r && r.status !== "completed" && r.conclusion != null ? { ...r, status: "completed" } : r);
 
-/** Whether check run `a` is newer than `b`: the later start, and on the same start the higher id. */
-const newerRun = (a, b) => String(a.started_at || "").localeCompare(String(b.started_at || "")) > 0 || (String(a.started_at || "") === String(b.started_at || "") && (a.id ?? 0) > (b.id ?? 0));
+/**
+ * Whether check run `a` is newer than `b`: the later start, a run not yet started (no `started_at`, queued) newer than
+ * any started one, and on the same start the higher id.
+ */
+const newerRun = (a, b) => {
+  const at = a.started_at || "\uffff", bt = b.started_at || "\uffff";
+  return at > bt || (at === bt && (a.id ?? 0) > (b.id ?? 0));
+};
 
 /**
  * The latest check run of each name (a re-run, or a newer workflow run on the same head, supersedes), by name, in
@@ -2773,7 +2779,7 @@ export function queueTargets(names, checks) {
   const latest = new Map();
   for (const c of checks || []) {
     const have = latest.get(c?.name);
-    if (!have || String(c.started_at || "") > String(have.started_at || "") || (c.id ?? 0) > (have.id ?? 0)) latest.set(c?.name, c);
+    if (!have || newerRun(c, have)) latest.set(c?.name, c);
   }
   const want = names?.length ? [...new Set(names)] : [...latest.keys()];
   const missing = want.filter((n) => !latest.has(n));

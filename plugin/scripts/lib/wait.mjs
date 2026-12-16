@@ -214,6 +214,16 @@ export async function waitQueue(repo, { opts, objectiveLabel = "pendulum:objecti
 }
 
 /**
+ * Whether the stage holding `lease` ended with its newest exit record (reconcile.mjs exitedUnder): written in the
+ * lease's stint by that same stage, of a kind no stint goes on after. A `waiting` or `paused` record, or the other
+ * stage's (a review chained after its work under one lease), leaves the lease's stage the state.
+ */
+const stageEnded = (lease, exits) => {
+  const last = exits?.at(-1);
+  return exitedUnder(lease, exits) && last?.stage === lease.action && last.kind !== "waiting" && last.kind !== "paused";
+};
+
+/**
  * One watched Objective's reading for a `{read: "state", issue, data, attention}` step: its facts read (reconcile.mjs
  * readFacts; `data`, the issue as the open listing gave it, when given, is not read again; `given`, more reads made
  * already) and reconciled, and with `attention` its stall (attention.mjs attentionOf), its PR's timeline read only when
@@ -229,7 +239,7 @@ export async function objectiveRead(repo, step, { opts, objectiveLabel, maxParts
   if (appId && pendulumAppId() !== Number(appId)) setPendulumApp(Number(appId));
   const facts = await readFacts(repo, step.issue, opts, { label: objectiveLabel, maxParts, ...given, ...(step.data ? { issue: step.data } : {}) });
   const decision = reconcile(facts);
-  const state = facts.lease?.live && exitedUnder(facts.lease, facts.exits) ? reconcile({ ...facts, lease: null }).state : decision.state;
+  const state = facts.lease?.live && stageEnded(facts.lease, facts.exits) ? reconcile({ ...facts, lease: null }).state : decision.state;
   let attention = null;
   if (step.attention) {
     const drafted = decision.action === "wait" && decision.event === "ready" && facts.pr ? draftedOf(await timeline(repo, facts.pr.number, opts), { local: facts.issue.local }) : null;
