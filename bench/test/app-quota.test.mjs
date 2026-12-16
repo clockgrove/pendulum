@@ -3,10 +3,10 @@
 import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { appBudget, appCalls, DEFAULT_BUDGET, newestReading, paceDecision, QUOTA_LINE, quotaLines, quotaVerdict, spentWithin } from "../lib/app-quota.mjs";
+import { appBudget, appCalls, callsWithin, DEFAULT_BUDGET, measuredCalls, newestReading, paceDecision, QUOTA_LINE, quotaLines, quotaVerdict, spentAtEnd, TICK_MS } from "../lib/app-quota.mjs";
 
 const line = (at, summary) => `${at} ${QUOTA_LINE}${JSON.stringify(summary)}`;
-const app = (remaining, routes = {}) => ({ app: { routes, quotas: { core: { limit: 5050, used: 5050 - remaining, remaining, reset: 1797402977 }, graphql: { limit: 5000, used: 1, remaining: 4999, reset: 1797402900 } } }, job: { routes: { "GET issues": { n: 9, free: 0 } }, quotas: { core: { limit: 1000, used: 9, remaining: 991, reset: 1797402000 } } } });
+const app = (remaining, routes = {}, reset = 1797402977) => ({ app: { routes, quotas: { core: { limit: 5050, used: 5050 - remaining, remaining, reset }, graphql: { limit: 5000, used: 1, remaining: 4999, reset: 1797402900 } } }, job: { routes: { "GET issues": { n: 9, free: 0 } }, quotas: { core: { limit: 1000, used: 9, remaining: 991, reset: 1797402000 } } } });
 
 test("a job log's quota lines: the newest App core reading, and the App's core calls summed over every line", () => {
   const log = [
@@ -31,23 +31,59 @@ test("a scenario starts only while the quota covers a budget for each started sc
   const now = 1_000_000;
   const reading = { at: now - 5_000, limit: 5050, remaining: 1000, reset: now + 600_000 };
   assert.equal(paceDecision({ reading: null, budget: 300, running: 0, now }).start, true);
-  assert.deepEqual(paceDecision({ reading: null, budget: 300, running: 2, now }), { start: false, until: null, left: null, need: 900 });
+  assert.deepEqual(paceDecision({ reading: null, budget: 300, running: 2, now }), { start: false, until: null, left: null, need: 900, each: 300 });
   assert.equal(paceDecision({ reading, budget: 300, running: 2, now }).start, true);
-  assert.deepEqual(paceDecision({ reading, budget: 300, running: 3, now }), { start: false, until: now + 600_000, left: 1000, need: 1200 });
+  assert.deepEqual(paceDecision({ reading, budget: 300, running: 3, now }), { start: false, until: now + 600_000, left: 1000, need: 1200, each: 300 });
   // Past its reset the quota is GitHub's limit again.
   assert.equal(paceDecision({ reading, budget: 300, running: 3, now: now + 600_001 }).start, true);
 });
 
-test("a stall is not exercised for a spent App quota only when a reading at 0 falls within its wait", () => {
-  const lines = quotaLines([line("2026-12-16T06:10:00.0000000Z", app(0)), line("2026-12-16T06:30:00.0000000Z", app(0))].join("\n"));
-  const from = Date.parse("2026-12-16T06:20:00Z");
-  const to = Date.parse("2026-12-16T06:50:00Z");
-  const spent = spentWithin(lines, from, to);
-  assert.equal(spent.at, Date.parse("2026-12-16T06:30:00Z"));
-  assert.equal(spentWithin(lines, from, Date.parse("2026-12-16T06:25:00Z")), null);
+test("a process that ended on a spent quota counts none of its App calls: its refusals never inflate a budget", () => {
+  const lines = quotaLines([line("2026-12-16T06:20:00.0000000Z", app(40, { "GET issues": { n: 5, free: 0 } })), line("2026-12-16T06:21:00.0000000Z", app(0, { "GET issues": { n: 90, free: 0 } }))].join("\n"));
+  assert.equal(appCalls(lines), 5);
+});
+
+test("the budget is capped below the quota's limit, so a scenario always fits a whole hour's quota", () => {
+  const now = 1_000_000;
+  const d = paceDecision({ reading: { at: now, limit: 5050, remaining: 5050, reset: now + 60_000 }, budget: 9_000, running: 0, now });
+  assert.deepEqual([d.start, d.each], [true, 5049]);
+});
+
+test("with no reading from a scenario ready long enough, the quota is unknown and the next one starts unpaced", () => {
+  assert.deepEqual(paceDecision({ reading: null, budget: 300, running: 2, now: 0, unknown: true }), { start: true, unknown: true });
+});
+
+test("a stall is not exercised only when the quota was still spent as its wait ended, a tick before its reset at most", () => {
+  const at = (t) => Date.parse(`2026-12-16T${t}Z`);
+  const from = at("06:20:00");
+  // One 0 at 06:22 whose quota came back at 06:25: a wait that ran on to 06:50 was not the quota's.
+  const early = quotaLines(line("2026-12-16T06:22:00.0000000Z", app(0, {}, at("06:25:00") / 1000)));
+  assert.equal(spentAtEnd(early, from, at("06:50:00")), null);
+  assert.equal(spentAtEnd(early, from, at("06:25:00") + TICK_MS).reset, at("06:25:00"));
+  // Still spent at the end: the latest reset counts.
+  const late = quotaLines([line("2026-12-16T06:22:00.0000000Z", app(0, {}, at("06:25:00") / 1000)), line("2026-12-16T06:40:00.0000000Z", app(0, {}, at("07:10:00") / 1000))].join("\n"));
+  const spent = spentAtEnd(late, from, at("06:50:00"));
+  assert.equal(spent.reset, at("07:10:00"));
   const stall = { ok: false, what: "#3 to end: not within the scenario's bound", waitedFrom: from };
-  assert.equal(quotaVerdict(stall, spent).notExercised, true);
-  assert.equal(quotaVerdict(stall, null), stall);
+  assert.equal(quotaVerdict(stall, { spent, calls: 200, budget: 600 }).notExercised, true);
+  assert.equal(quotaVerdict(stall, { spent: null, calls: 200, budget: 600 }), stall);
   const failed = { ok: false, what: "PR #4 changed src/other.mjs" };
-  assert.equal(quotaVerdict(failed, spent), failed);
+  assert.equal(quotaVerdict(failed, { spent, calls: 200, budget: 600 }), failed);
+});
+
+test("a stall whose own repository's App calls over the wait passed the budget stays a fail: it spent the quota itself", () => {
+  const at = (t) => Date.parse(`2026-12-16T${t}Z`);
+  const lines = quotaLines([line("2026-12-16T06:30:00.0000000Z", app(10, { "GET issues": { n: 700, free: 0 } })), line("2026-12-16T06:45:00.0000000Z", app(0, {}, at("07:10:00") / 1000))].join("\n"));
+  const from = at("06:20:00");
+  const to = at("06:50:00");
+  const calls = callsWithin(lines, from, to);
+  assert.equal(calls, 700);
+  const stall = { ok: false, what: "#3 to end: not within the scenario's bound", waitedFrom: from };
+  assert.equal(quotaVerdict(stall, { spent: spentAtEnd(lines, from, to), calls, budget: 600 }), stall);
+});
+
+test("a scenario's bare second repository (no Pendulum workflow, a 404) counts no calls; any other failed read measures nothing", () => {
+  const primary = { status: "fulfilled", value: { calls: 320, jobs: 14, unread: 1 } };
+  assert.deepEqual(measuredCalls([primary, { status: "rejected", reason: Object.assign(new Error("not found"), { status: 404 }) }]), { calls: 320, jobs: 14, unread: 1 });
+  assert.equal(measuredCalls([primary, { status: "rejected", reason: Object.assign(new Error("server"), { status: 502 }) }]), null);
 });

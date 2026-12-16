@@ -13,7 +13,7 @@ import { promisify } from "node:util";
 import { findFile, ghApi, ghGraphql, ghStatus } from "./gh.mjs";
 import { APP_ID, BENCH_ORG, benchNamed, isBenchRepo } from "./fresh.mjs";
 import { awaitUsage } from "./collect.mjs";
-import { quotaVerdict, spentIn } from "./app-quota.mjs";
+import { DEFAULT_BUDGET, quotaOver, quotaVerdict } from "./app-quota.mjs";
 import { parseUsageText, stageOf } from "../../plugin/scripts/lib/cost-join.mjs";
 import { finishMarker, readSummary } from "../../plugin/scripts/lib/finish-card.mjs";
 import { HOLD_LABEL, blockCauseOf, blockNextOf, issueRepo, keptRef, ledgerOfComment, marker, setSelf } from "../../plugin/scripts/lib/logic.mjs";
@@ -2789,9 +2789,10 @@ async function preflight(s, c) {
 /**
  * Runs scenario `name` on bench repository `repo` (and `second`, its second one; dry: preflight and plan only, no
  * write). Never returns: it exits with EXIT's code once the run is over and, unless it passed, swept (c.sweep). `file(o)`
- * is drill.mjs's filing; `out`, an optional file for the JSON report.
+ * is drill.mjs's filing; `out`, an optional file for the JSON report; `appBudget`, the release check's per-scenario App
+ * budget, past which its own calls over a stall keep it a fail (lib/app-quota.mjs quotaVerdict).
  */
-export async function runScenario(name, { repo, second = null, file, dryRun = false, out = null, writeOut = () => {}, pickMinutes = PICK_MINUTES }) {
+export async function runScenario(name, { repo, second = null, file, dryRun = false, out = null, writeOut = () => {}, pickMinutes = PICK_MINUTES, appBudget = DEFAULT_BUDGET }) {
   const s = SCENARIOS.find((x) => x.name === name);
   // Bench repositories by name, checked before any GitHub call; preflight checks GitHub's record of them.
   const notBench = [repo, second].filter((r) => r !== null && !benchNamed(r));
@@ -2864,11 +2865,11 @@ export async function runScenario(name, { repo, second = null, file, dryRun = fa
         });
         clearTimeout(watchdog);
       }
-      // A stall while Pendulum's App installation had no core quota left is the environment's, not Pendulum's: read
-      // from the repository's own job logs over the wait (lib/app-quota.mjs).
+      // A stall that Pendulum's App installation's spent core quota explains, with this repository's own App calls over
+      // the wait within the budget, is the environment's, not Pendulum's: read from its job logs (lib/app-quota.mjs).
       if (!verdict.ok && !verdict.notExercised && Number.isFinite(verdict.waitedFrom)) {
-        const spent = await spentIn(repo, verdict.waitedFrom, endedAt, { createdFrom: runsFrom(new Date(verdict.waitedFrom).toISOString()) }).catch((e) => log(`App quota not read from ${repo}'s job logs (${String(e.message).slice(0, 160)})`));
-        verdict = quotaVerdict(verdict, spent ?? null);
+        const over = await quotaOver(repo, verdict.waitedFrom, endedAt, { createdFrom: runsFrom(new Date(verdict.waitedFrom).toISOString()) }).catch((e) => log(`App quota not read from ${repo}'s job logs (${String(e.message).slice(0, 160)})`));
+        if (over) verdict = quotaVerdict(verdict, { ...over, budget: appBudget });
       }
       const word = verdict.ok ? "PASS" : verdict.notExercised ? "NOT EXERCISED" : "FAIL";
       const ev = c.evidence;

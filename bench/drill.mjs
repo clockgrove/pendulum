@@ -52,10 +52,12 @@
  * scenario needs them, and ready by Pendulum's doctor and a first dispatcher tick (which mints Pendulum's App token there).
  * Scenarios start as Pendulum's App installation's core quota allows (lib/app-quota.mjs): each only while the newest
  * reading of it, from the scenarios' own Pendulum job logs, covers a budget for every scenario started and for it; else it
- * waits for the reset or for one to end, and says so. A pass deletes its repositories at once; any other verdict keeps
- * them and names them, and the next check's start deletes every bench repository left (in clockgrove, named
- * pendulum-bench-*, with the topic). One PASS, FAIL or NOT EXERCISED line each (not started and cannot run are FAIL), and
- * its time. Exit 0 when all pass, 1 otherwise, 2 not started (nothing made), 64 usage.
+ * waits for the reset or for one to end, and says so; when a scenario has been ready for minutes and its logs still give
+ * no reading, the quota is unknown and scenarios start unpaced, saying so. A pass deletes its repositories at once; any
+ * other verdict keeps them and names them, and the next check's start deletes every bench repository left (in
+ * clockgrove, named pendulum-bench-*, with the topic). One line each and its time: PASS, FAIL (not started and cannot
+ * run too) or NOT EXERCISED (any not-exercised verdict of the scenario's: its path did not happen, or its stall came on
+ * a spent App quota). Exit 0 when all pass, 1 otherwise, 2 not started (nothing made), 64 usage.
  *
  *   --select-for BASE..HEAD  print the scenarios `git diff --name-only BASE..HEAD` (in this checkout) selects, one per
  *                            line with the changed files that matched (each scenario's `covers`); the happy path always.
@@ -83,6 +85,8 @@
  *   --second-repo OWNER/NAME a second bench repository, for a scenario that needs one (cross-repo-blocker's blocker)
  *   --dry-run                with --scenario: the read-only preflight, the steps and the Objective texts; no write
  *   --out FILE               with --scenario: also write its JSON report here
+ *   --app-budget N           with --scenario: the per-scenario App core calls (lib/app-quota.mjs; the release check
+ *                            passes its own): a stall whose repository's own App calls passed it stays a FAIL
  *   --help                   this text
  */
 import { execFile, spawn } from "node:child_process";
@@ -97,7 +101,7 @@ import { appCoverage, benchBoard, benchName, benchRepos, createBenchRepo, delete
 import { pluginAt, setupEnv } from "./lib/render.mjs";
 import { DRAFT_LABEL } from "../plugin/scripts/lib/activation.mjs";
 import { ghApi } from "./lib/gh.mjs";
-import { appBudget, appCallsIn, latestReading, paceDecision, READING_TTL_MS } from "./lib/app-quota.mjs";
+import { appBudget, appCallsIn, DEFAULT_BUDGET, latestReading, measuredCalls, NO_READING_MS, paceDecision, READING_TTL_MS } from "./lib/app-quota.mjs";
 import { landFiles } from "./lib/land.mjs";
 import { baseGaps, mediumBase, mediumObjectives } from "./lib/medium.mjs";
 import { smallObjectives } from "./lib/small.mjs";
@@ -114,7 +118,7 @@ const usage = (m) => {
 let parsed;
 try {
   parsed = parseArgs({
-    options: { repo: { type: "string" }, set: { type: "string" }, count: { type: "string" }, dispatch: { type: "boolean" }, local: { type: "boolean" }, "local-dir": { type: "string" }, "wait-minutes": { type: "string" }, "usage-wait-minutes": { type: "string" }, "stall-minutes": { type: "string" }, type: { type: "string" }, usage: { type: "string" }, out: { type: "string" }, scenario: { type: "string" }, "dry-run": { type: "boolean" }, list: { type: "boolean" }, help: { type: "boolean", short: "h" }, "second-repo": { type: "string" }, "select-for": { type: "string" }, "run-selected": { type: "string" }, run: { type: "string" }, at: { type: "string" }, keep: { type: "boolean" } } });
+    options: { repo: { type: "string" }, set: { type: "string" }, count: { type: "string" }, dispatch: { type: "boolean" }, local: { type: "boolean" }, "local-dir": { type: "string" }, "wait-minutes": { type: "string" }, "usage-wait-minutes": { type: "string" }, "stall-minutes": { type: "string" }, type: { type: "string" }, usage: { type: "string" }, out: { type: "string" }, scenario: { type: "string" }, "dry-run": { type: "boolean" }, list: { type: "boolean" }, help: { type: "boolean", short: "h" }, "second-repo": { type: "string" }, "select-for": { type: "string" }, "run-selected": { type: "string" }, run: { type: "string" }, at: { type: "string" }, keep: { type: "boolean" }, "app-budget": { type: "string" } } });
 } catch (e) {
   usage(e.message.split("\n")[0]);
 }
@@ -205,7 +209,9 @@ if (values.scenario !== undefined) {
   if (!SCENARIOS.some((s) => s.name === values.scenario)) usage(`--scenario is one of ${SCENARIOS.map((s) => s.name).join(", ")}`);
   if (values.local) usage("a scenario runs on the Actions route; --local does not apply");
   const writeOut = (file, report) => file && writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`);
-  await runScenario(values.scenario, { repo, second: values["second-repo"] ?? null, file: fileObjective, dryRun: !!values["dry-run"], out: values.out ?? null, writeOut });
+  const budget = values["app-budget"] === undefined ? DEFAULT_BUDGET : Number(values["app-budget"]);
+  if (!(budget > 0)) usage("--app-budget takes a positive number of calls");
+  await runScenario(values.scenario, { repo, second: values["second-repo"] ?? null, file: fileObjective, dryRun: !!values["dry-run"], out: values.out ?? null, writeOut, appBudget: budget });
 }
 
 /**
@@ -344,14 +350,17 @@ async function runFresh(picked, line, ref) {
       const budget = appBudget(totals);
       const from = totals.length ? `the most of ${totals.length} finished scenario(s)` : "the default until one finishes";
       const r = await readQuota();
-      const d = paceDecision({ reading: r, budget, running: started.size, now: Date.now() });
+      // A scenario ready for NO_READING_MS whose logs, read since, gave no reading: the quota is unknown, not spent.
+      const unknown = !r && [...started].some((s) => s.readyAt && Date.now() - s.readyAt >= NO_READING_MS && readAt > s.readyAt);
+      const d = paceDecision({ reading: r, budget, running: started.size, now: Date.now(), unknown });
       if (d.start) {
         started.add(x);
-        if (r) log(`starting: Pendulum's App installation has ${d.left} core calls left (read ${hhmmss(r.at)}Z, ${r.url}), ${d.need} needed for ${started.size} scenario(s) at ${budget} each (${from})`);
+        if (r) log(`starting: Pendulum's App installation has ${d.left} core calls left (read ${hhmmss(r.at)}Z, ${r.url}), ${d.need} needed for ${started.size} scenario(s) at ${d.each} each (${from})`);
+        else if (d.unknown) log(`starting unpaced: no App quota reading in the logs of the ${started.size - 1} scenario(s) started, ${NO_READING_MS / 60_000} min after one was ready; the quota is unknown`);
         return true;
       }
       const why = r
-        ? `Pendulum's App installation has ${d.left} of ${r.limit} core calls left (read ${hhmmss(r.at)}Z, ${r.url}); ${started.size} scenario(s) started and this one need ${d.need} at ${budget} each (${from}); waiting ${d.until ? `until the reset at ${hhmmss(d.until)}Z` : "for a scenario to end"}`
+        ? `Pendulum's App installation has ${d.left} of ${r.limit} core calls left (read ${hhmmss(r.at)}Z, ${r.url}); ${started.size} scenario(s) started and this one need ${d.need} at ${d.each} each (${from}); waiting ${d.until ? `until the reset at ${hhmmss(d.until)}Z` : "for a scenario to end"}`
         : `no App quota reading yet from the ${started.size} scenario(s) started; waiting for one to be ready`;
       if (why !== said) log(`not started yet: ${why}`);
       said = why;
@@ -364,8 +373,11 @@ async function runFresh(picked, line, ref) {
       });
     }
   };
+  // Scenarios still waiting their turn: while there are none, no start needs a budget, so none is measured.
+  let queued = 0;
   const admit = (x, log) => {
-    const turn = turns.then(() => paced(x, log));
+    queued += 1;
+    const turn = turns.then(() => paced(x, log)).finally(() => (queued -= 1));
     turns = turn.catch(() => {});
     return turn;
   };
@@ -396,6 +408,7 @@ async function runFresh(picked, line, ref) {
       return report(x, false, `not started: its repository was not made ready (${String(e.message).slice(0, 300)})`, null);
     }
     log(`repositories made and ready in ${mins(Date.now() - madeAt)}`);
+    x.readyAt = Date.now();
     nudge(); // its first tick's log is a quota reading a waiting start can use
     if (stopping) {
       ended(x);
@@ -408,7 +421,7 @@ async function runFresh(picked, line, ref) {
   const run1 = async (x, log) => {
     const startedAt = Date.now();
     const verdict = await new Promise((done) => {
-      const child = spawn(process.execPath, [new URL(import.meta.url).pathname, "--repo", x.repo, "--scenario", x.name, ...(x.second ? ["--second-repo", x.second] : [])], { stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn(process.execPath, [new URL(import.meta.url).pathname, "--repo", x.repo, "--scenario", x.name, ...(x.second ? ["--second-repo", x.second] : []), "--app-budget", String(appBudget(totals))], { stdio: ["ignore", "pipe", "pipe"] });
       live.add(child);
       let out = "";
       child.stdout.on("data", (d) => (out += d));
@@ -429,13 +442,14 @@ async function runFresh(picked, line, ref) {
         done({ ok, notExercised, what: notExercised ? what.replace(/^not exercised: /, "") : `${word && !ok && !what.startsWith(`${word}:`) ? `${word}: ` : ""}${what}` });
       });
     });
-    // The scenario's App core calls, read before its repositories go: the budget each later start is paced by.
-    if (!stopping) {
-      const spent = await Promise.all([x.repo, x.second].filter(Boolean).map((r) => appCallsIn(r))).catch((e) => log(`its App calls not read (${String(e.message).slice(0, 160)})`));
-      if (spent) {
-        const calls = spent.reduce((s, c) => s + c.calls, 0);
-        totals.push(calls);
-        log(`its jobs made ${calls} App core calls (${spent.reduce((s, c) => s + c.jobs, 0)} job logs read${spent.some((c) => c.unread) ? `, ${spent.reduce((s, c) => s + c.unread, 0)} not served` : ""}); the start budget is now ${appBudget(totals)}`);
+    // The scenario's App core calls, read before its repositories go: the budget the starts still waiting are paced by.
+    // Read only while one waits, and stopped with the check.
+    if (!stopping && queued > 0) {
+      const m = measuredCalls(await Promise.allSettled([x.repo, x.second].filter(Boolean).map((r) => appCallsIn(r, { signal: abort.signal }))));
+      if (!m) log("its App calls not read in full; the start budget stays as it was");
+      else {
+        totals.push(m.calls);
+        log(`its jobs made ${m.calls} App core calls (${m.jobs} job logs read${m.unread ? `, ${m.unread} not served` : ""}); the start budget is now ${appBudget(totals)}`);
       }
     }
     if (verdict.ok && !values.keep) {

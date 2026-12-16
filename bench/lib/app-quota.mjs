@@ -21,6 +21,16 @@ export const QUOTA_LINE = "[pendulum] Hosted GitHub HTTP responses ";
 export const DEFAULT_BUDGET = 600;
 /** How long one quota reading serves every start that asks: one log read for a burst of starts, not one each. */
 export const READING_TTL_MS = 60_000;
+/**
+ * How long a started scenario may be ready (its first dispatcher tick green, so its log is there) with no App reading
+ * found before the check takes the quota as unknown and starts without pacing, saying so: three reads after that tick.
+ */
+export const NO_READING_MS = 3 * READING_TTL_MS;
+/**
+ * The dispatcher's backstop tick, every ten minutes (plugin/workflow-template.yml's `*\/10` schedule): after the App
+ * quota's reset, a stalled Objective moves again by the next tick at the latest.
+ */
+export const TICK_MS = 10 * 60_000;
 
 /**
  * Each quota line of a job log (`text`, as GitHub serves it: each line after the runner's ISO timestamp): `{at, summary}`,
@@ -67,16 +77,40 @@ export function newestReading(lines) {
 
 /**
  * The App's core REST calls on quota lines `lines`: each line's `app` route counts (`n`: responses that are not a free 304)
- * summed, but for the `graphql` route family, which GraphQL's own quota counts.
+ * summed, but for the `graphql` route family, which GraphQL's own quota counts. The line counts no status, so the 403s
+ * of a spent quota are told by the line's own reading: a process whose last App core reading is 0 left ran into the
+ * limit, and its counts are left out, the calls it made before the limit with its refusals, so none inflates a budget.
  */
 export function appCalls(lines) {
   let n = 0;
-  for (const l of lines)
+  for (const l of lines) {
+    if (appCore(l)?.remaining === 0) continue;
     for (const [route, counts] of Object.entries(l.summary?.app?.routes ?? {})) {
       const family = route.split(" ")[1];
       if (family !== "graphql" && Number.isFinite(counts?.n)) n += counts.n;
     }
+  }
   return n;
+}
+
+/** The App's core calls (appCalls) on the quota lines `lines` logged within [from, to] (ms). */
+export const callsWithin = (lines, from, to) => appCalls(lines.filter((l) => l.at !== null && l.at >= from && l.at <= to));
+
+/**
+ * One scenario's App calls from its repositories' reads (`settled`: Promise.allSettled over appCallsIn, one per
+ * repository): `{calls, jobs, unread}` summed, a repository with no Pendulum workflow (a 404, such as a scenario's bare
+ * second repository) counting none; null when any other read failed, so a partial sum never becomes a budget.
+ */
+export function measuredCalls(settled) {
+  const sum = { calls: 0, jobs: 0, unread: 0 };
+  for (const r of settled) {
+    if (r.status === "rejected") {
+      if (r.reason?.status === 404) continue;
+      return null;
+    }
+    for (const k of Object.keys(sum)) sum[k] += r.value[k];
+  }
+  return sum;
 }
 
 /** The per-scenario App budget: the most App core calls any finished scenario of this check made, else DEFAULT_BUDGET. */
@@ -86,45 +120,52 @@ export const appBudget = (totals) => (totals.length ? Math.max(...totals) : DEFA
  * Whether the next scenario may start, given the newest App core `reading` (newestReading, or null), the per-scenario
  * `budget` (appBudget) and the scenarios `running` (started and not yet ended). Each running scenario may still spend a
  * whole budget, so the quota must cover the next one's and theirs; after the reading's reset GitHub has refilled it to its
- * limit. `{start: true}`, or `{start: false, until, left, need}`: wait until `until` (the reset, in ms), or with `until`
+ * limit. The budget is capped below the limit, so a scenario always fits a whole hour's quota (`each`, the one used).
+ * `{start: true}`, or `{start: false, until, left, need, each}`: wait until `until` (the reset, in ms), or with `until`
  * null for a running scenario to end or a first reading. With none running, nothing else frees quota: it starts once
- * the reset has passed.
+ * the reset has passed. `unknown`: the started scenarios' logs gave no reading (NO_READING_MS), so it starts unpaced.
  */
-export function paceDecision({ reading, budget, running, now }) {
-  if (!reading) return running ? { start: false, until: null, left: null, need: budget * (running + 1) } : { start: true };
+export function paceDecision({ reading, budget, running, now, unknown = false }) {
+  if (!reading) return running && !unknown ? { start: false, until: null, left: null, need: budget * (running + 1), each: budget } : { start: true, unknown: !!running };
+  const each = Math.min(budget, reading.limit - 1);
   const fresh = reading.reset > now;
   const left = fresh ? reading.remaining : reading.limit;
-  const need = budget * (running + 1);
-  if (left >= need || (!running && !fresh)) return { start: true, left, need };
-  return { start: false, until: fresh ? reading.reset : null, left, need };
+  const need = each * (running + 1);
+  if (left >= need || (!running && !fresh)) return { start: true, left, need, each };
+  return { start: false, until: fresh ? reading.reset : null, left, need, each };
 }
 
 /**
- * The first App core reading of quota lines `lines` at 0 remaining and taken within [from, to] (ms), or null: the App
- * installation's quota was spent while a scenario waited.
+ * The App core reading of quota lines `lines` that shows the quota still spent as a wait over [from, to] (ms) ended: one
+ * at 0 remaining, taken within the wait, whose reset is no earlier than one dispatcher tick (`tick`, TICK_MS) before the
+ * wait's end. Until its reset the installation answers nothing; by a tick after it Pendulum moves again, so a wait that
+ * ended later had the quota back and is not explained by it. The latest such reset, or null.
  */
-export function spentWithin(lines, from, to) {
+export function spentAtEnd(lines, from, to, tick = TICK_MS) {
+  let best = null;
   for (const l of lines) {
     const r = appCore(l);
-    if (r && r.remaining === 0 && r.at !== null && r.at >= from && r.at <= to) return r;
+    if (r && r.remaining === 0 && r.at !== null && r.at >= from && r.at <= to && r.reset >= to - tick && (!best || r.reset > best.reset)) best = r;
   }
-  return null;
+  return best;
 }
 
 /**
- * A scenario's verdict (`{ok, what, notExercised?, waitedFrom?}`) once the App quota is known: a fail that is a wait past
- * the scenario's bound (`waitedFrom`, when that wait began) while `spent` (spentWithin over that wait, or null) shows the
- * App installation's quota at 0 is not exercised, for "App quota spent"; any other verdict stands.
+ * A scenario's verdict (`{ok, what, notExercised?, waitedFrom?}`) once the App quota over its wait is known: a fail that
+ * is a wait past the scenario's bound (`waitedFrom`, when that wait began), with `spent` (spentAtEnd over that wait, or
+ * null) and its own repository's App `calls` over the wait (callsWithin) within the per-scenario `budget`, is not
+ * exercised, for "App quota spent". Any other verdict stands; so does one whose own calls passed the budget: a version
+ * under test that floods the App spent the quota itself.
  */
-export function quotaVerdict(verdict, spent, { at = (ms) => new Date(ms).toISOString().slice(11, 19) } = {}) {
-  if (verdict.ok || verdict.notExercised || !verdict.waitedFrom || !spent) return verdict;
-  return { ok: false, notExercised: true, what: `not exercised: App quota spent (Pendulum's App installation had 0 of ${spent.limit} core calls left at ${at(spent.at)}Z, until ${at(spent.reset)}Z${spent.url ? `, ${spent.url}` : ""}) while waiting: ${verdict.what}` };
+export function quotaVerdict(verdict, { spent, calls, budget }, { at = (ms) => new Date(ms).toISOString().slice(11, 19) } = {}) {
+  if (verdict.ok || verdict.notExercised || !verdict.waitedFrom || !spent || !(calls <= budget)) return verdict;
+  return { ok: false, notExercised: true, what: `not exercised: App quota spent (Pendulum's App installation had 0 of ${spent.limit} core calls left at ${at(spent.at)}Z, until ${at(spent.reset)}Z${spent.url ? `, ${spent.url}` : ""}; this repository's jobs made ${calls} App calls over the wait, within the budget ${budget}) while waiting: ${verdict.what}` };
 }
 
 // The reads, through the operator's gh login.
 
 /** A job's log text; GitHub serves it with the runner's escape sequences, which gh passes through only when asked. */
-export const jobLog = async (repo, id) => (await run("gh", ["api", "--allow-escape-sequences", `repos/${repo}/actions/jobs/${id}/logs`], { maxBuffer: 256 * 1024 * 1024, timeout: 120_000 })).stdout;
+export const jobLog = async (repo, id, { signal = null } = {}) => (await run("gh", ["api", "--allow-escape-sequences", `repos/${repo}/actions/jobs/${id}/logs`], { maxBuffer: 256 * 1024 * 1024, timeout: 120_000, ...(signal ? { signal } : {}) })).stdout;
 
 const WORKFLOW = "pendulum.yml";
 const ran = (x) => x.status === "completed" && x.conclusion !== "skipped";
@@ -157,15 +198,18 @@ export async function latestReading(repos) {
 
 /**
  * The App core calls every Pendulum job of `repo` logged (appCalls over each job log), the jobs read, and those whose log
- * GitHub did not serve (a job cancelled before it wrote one).
+ * GitHub did not serve (a job cancelled before it wrote one). Rejects with `status` 404 when `repo` has no Pendulum
+ * workflow (measuredCalls), and as soon as `signal` aborts.
  */
-export async function appCallsIn(repo) {
+export async function appCallsIn(repo, { signal = null } = {}) {
   let calls = 0;
   let jobs = 0;
   let unread = 0;
+  signal?.throwIfAborted();
   for (const r of await runsOf(repo))
     for (const j of await jobsOf(repo, r.id)) {
-      const text = await jobLog(repo, j.id).catch(() => null);
+      signal?.throwIfAborted();
+      const text = await jobLog(repo, j.id, { signal }).catch((e) => (signal?.aborted ? Promise.reject(e) : null));
       if (text === null) unread += 1;
       else calls += appCalls(quotaLines(text));
       jobs += 1;
@@ -174,17 +218,22 @@ export async function appCallsIn(repo) {
 }
 
 /**
- * The first App core reading at 0 remaining in `repo`'s Pendulum job logs taken within [from, to] (ms), with its job's
- * URL; null when none is. Reads the runs created from `createdFrom` (ISO; a run can wait on its concurrency group, so
- * the caller's margin before `from`) and only the jobs that ran inside the window.
+ * The App quota over a wait of [from, to] (ms) in `repo`'s Pendulum job logs: `spent`, spentAtEnd's reading with its
+ * job's URL, or null; and `calls`, the repository's own App calls logged within the wait (callsWithin). Reads the runs
+ * created from `createdFrom` (ISO; a run can wait on its concurrency group, so the caller's margin before `from`) and
+ * only the jobs that ran inside the window.
  */
-export async function spentIn(repo, from, to, { createdFrom }) {
+export async function quotaOver(repo, from, to, { createdFrom }) {
   const created = `>=${createdFrom}`;
+  let spent = null;
+  let calls = 0;
   for (const r of await runsOf(repo, { created }))
     for (const j of await jobsOf(repo, r.id)) {
       if (Date.parse(j.started_at) > to || Date.parse(j.completed_at) < from) continue;
-      const spent = spentWithin(quotaLines(await jobLog(repo, j.id).catch(() => "")), from, to);
-      if (spent) return { ...spent, url: j.html_url };
+      const lines = quotaLines(await jobLog(repo, j.id).catch(() => ""));
+      calls += callsWithin(lines, from, to);
+      const s = spentAtEnd(lines, from, to);
+      if (s && (!spent || s.reset > spent.reset)) spent = { ...s, url: j.html_url };
     }
-  return null;
+  return { spent, calls };
 }
