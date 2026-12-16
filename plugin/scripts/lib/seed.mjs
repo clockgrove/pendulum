@@ -42,13 +42,23 @@ export function plainDir({ root, parts }) {
 const COPY = { recursive: true, mode: constants.COPYFILE_FICLONE, filter: (src) => !lstatSync(src).isSymbolicLink() };
 
 /**
- * Whether a first stage's install may make the seed: the Objective's first stage on this machine (`first`), on a
- * branch made from the default branch rather than an existing one (`resumed`) an agent may have written, with no setup
- * command run before it (`setup`: what one writes in the caches is the repository's), whose install succeeded (`ok`)
- * and was Pendulum's own choice (checkout.mjs installChoice `auto`) of installs that only fetch (INSTALLS `fetchOnly`).
- * A command the repository gives, or a build of a source package, could write the caches.
+ * Whether a stage's install fetched only what the default branch's lockfiles name, with no code an agent wrote run: on
+ * a branch made from the default branch rather than an existing one (`resumed`), a paused pass's kept checkout
+ * (`continued`) or an interrupted pass's restored source (`restored`), each of which may hold an agent's commits (a
+ * .pnpmfile.cjs, a yarnPath, a build backend), whose install succeeded (`ok`) and was Pendulum's own choice
+ * (checkout.mjs installChoice `auto`) of installs that only fetch (INSTALLS `fetchOnly`). A command the repository
+ * gives, or a build of a source package, could write the caches. What such an install wrote may be shared: local
+ * mode's seed (seedable) and, on Actions, the work job's store cache (agent.mjs keepStore).
  */
-export const seedable = ({ first, resumed, setup, ok, choice }) => !!first && !resumed && !setup && !!ok && choice?.source === "auto" && choice.installs.length > 0 && choice.installs.every((i) => i.fetchOnly);
+export const cleanFetch = ({ resumed, continued = false, restored = false, ok, choice }) =>
+  !resumed && !continued && !restored && !!ok && choice?.source === "auto" && choice.installs.length > 0 && choice.installs.every((i) => i.fetchOnly);
+
+/**
+ * Whether a first stage's install may make the seed: the Objective's first stage on this machine (`first`), with no
+ * setup command run before it (`setup`: what one writes in the caches is the repository's), whose install was a clean
+ * fetch (cleanFetch).
+ */
+export const seedable = ({ first, setup, ...install }) => !!first && !setup && cleanFetch(install);
 
 /** The seed serve hands an Objective's first stage (PENDULUM_LOCAL_SEED: `{seed, caches}`), or null. */
 export const seedOf = (text) => {

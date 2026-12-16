@@ -16,9 +16,11 @@ const ALLOW = new Set();
  * (proc.mjs asAgent) unless the repository's setup names its own. Never the dependency directory. On Actions the work
  * job's cache (workflow template, `${{ runner.temp }}/pendulum-store`, keyed by the lockfiles' hash) holds what an
  * earlier job's install fetched. Pendulum copies it in when it prepares the agent, and back out after the stage's own
- * install, before any harness runs, so the saved store is what an install wrote, never what an agent did later. Every
- * install still runs: each manager checks what it takes from its store against the lockfile's integrity hashes, so
- * the cache saves the downloads only. Cargo's registry lives in the runner's CARGO_HOME, which the agent cannot write.
+ * install, before any harness runs, so the saved store is what an install wrote, never what an agent did later; and only
+ * after a fetch-only install of the default branch's lockfiles on a fresh branch made from it (seed.mjs cleanFetch),
+ * since not every manager checks what it takes from its store against the lockfile (npm does; pnpm, Yarn, Go, uv and
+ * Poetry trust their stores), and no code an agent wrote has run then. Every install still runs, fetching only what is
+ * new. Cargo's registry lives in the runner's CARGO_HOME, which the agent cannot write.
  */
 // pnpm before 12 reads its store from npm_config_store_dir, pnpm 12 from pnpm_config_store_dir: both name the one store.
 export const STORE_DIRS = Object.freeze({ npm_config_cache: "npm", npm_config_store_dir: "pnpm", pnpm_config_store_dir: "pnpm", YARN_CACHE_FOLDER: "yarn", GOMODCACHE: "go", UV_CACHE_DIR: "uv", POETRY_CACHE_DIR: "poetry" });
@@ -70,24 +72,36 @@ export async function prepareAgent(env = process.env) {
   setAgent(agent);
   await exec("mkdir", ["-p", "-m", "700", agent.tmp], { cwd: home });
   // The store an earlier job's install fetched, when the workflow's cache restored one: the agent's own copy from here.
-  if (agent.saved && existsSync(agent.saved)) {
-    await sudo(["/usr/bin/cp", "-a", "--", agent.saved, `${home}/.store`]);
-    await sudo(["/usr/bin/chown", "-R", `${AGENT_USER}:${AGENT_USER}`, `${home}/.store`]);
-  }
+  if (agent.saved && existsSync(agent.saved)) await sudo(storeCopy(agent.saved, `${home}/.store`, `${AGENT_USER}:${AGENT_USER}`));
   return agent;
 }
 
 /**
- * After the stage's own install succeeded and before any harness runs: the agent's store, copied to the runner-owned
- * copy the work job's cache saves (copied as it is: a link stays a link, never followed). False when there is none.
+ * sudo's arguments for one store copy, as root: `from` copied to `to` (cp -a, which never follows a link), then
+ * everything in the copy but files and directories removed, a link included (`to` itself, when `from` was one), as local
+ * mode's seed copy skips links (seed.mjs COPY): no store needs one, and one could point anywhere. Then `owner`'s.
+ */
+export const storeCopy = (from, to, owner) => [
+  "/bin/sh",
+  "-c",
+  'set -e; /usr/bin/cp -a -- "$1" "$2"; /usr/bin/find "$2" ! -type f ! -type d -delete; /usr/bin/test -d "$2"; /usr/bin/chown -R "$3" "$2"',
+  "pendulum-store-copy",
+  from,
+  to,
+  owner,
+];
+
+/**
+ * After the stage's own install succeeded and before any harness runs, when that install was a clean fetch of the
+ * default branch's lockfiles (the worker decides, seed.mjs cleanFetch): the agent's store, copied without links to the
+ * runner-owned copy the work job's cache saves (storeCopy). False when there is none.
  */
 export async function keepStore(agent) {
   if (!agent?.saved) return false;
   const has = await exec("/usr/bin/sudo", ["-n", "/usr/bin/test", "-d", `${agent.home}/.store`], { env: { PATH: SAFE } });
   if (has.code !== 0) return false;
   await sudo(["/usr/bin/rm", "-rf", "--one-file-system", "--", agent.saved]);
-  await sudo(["/usr/bin/cp", "-a", "--", `${agent.home}/.store`, agent.saved]);
-  await sudo(["/usr/bin/chown", "-R", `${process.getuid()}:${process.getgid()}`, agent.saved]);
+  await sudo(storeCopy(`${agent.home}/.store`, agent.saved, `${process.getuid()}:${process.getgid()}`));
   return true;
 }
 
