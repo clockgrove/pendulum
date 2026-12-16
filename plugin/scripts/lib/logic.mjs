@@ -1084,17 +1084,28 @@ export function blockPrOf(body) {
  * branch list and the trigger of no workflow. `pendulum accept-merge` reads it; restart, the Done pass and accept delete it.
  */
 export const keptRef = (issue) => `refs/pendulum-kept/${issue}`;
-/** The most of a kept merge's doubted paths, and of each one's hunks, its record holds (keptMergeOf). */
-export const KEPT_MAX = Object.freeze({ paths: 20, hunks: 20, header: 200, path: 400, host: 120 });
+/** The longest text a kept merge's record holds in each field (keptMergeOf): a path, a hunk's `@@` line, a host name. */
+export const KEPT_MAX = Object.freeze({ header: 200, path: 400, host: 120 });
+/**
+ * The most a Block's `kept` field takes of its exit-records comment, serialized (keptMergeOf): a quarter of GitHub's
+ * 65,536-character comment limit (reconcile.mjs exitsBody, which drops the oldest records past it), so the records
+ * beside it since a restart (each at most about 700 characters with its table row: a 300-character reason and the
+ * fields around it) keep three quarters.
+ */
+export const KEPT_CHARS = 16 * 1024;
 const SHA_ID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 
 /**
  * A Block's `kept` field (reconcile.mjs exitRecord), from outbox.mjs setAside's record: `{sha, from, onto, host, ref,
- * paths: [{path, side, hunks: [{at, header}]}]}`. `sha`: the merge of `from` (the branch) and `onto` (the default
- * branch); `ref`: keptRef when GitHub holds it, else null (a reader uses it only when it is its Objective's keptRef); `host`: the machine whose Objective clone holds it too, or
- * null (a runner keeps nothing); `paths`: the conflicted paths the conflict check doubted, each with its `side` (`branch`
- * or `main`, whose change it doubts) and the hunks it named of that side's diff (`at` its 1-based index, `header` its `@@`
- * line). Null when it names no commit, or no place that holds it.
+ * generated, paths: [{path, side, hunks: [{at, header}]}], omitted: {paths, hunks}}`. `sha`: the merge of `from` (the
+ * branch, as GitHub held it) and `onto` (the default branch); `ref`: keptRef when GitHub holds it, else null (a reader
+ * uses it only when it is its Objective's keptRef); `host`: the machine whose Objective clone holds it too, or null (a
+ * runner keeps nothing); `generated`: the declared generated paths the merge took the default branch's side of, which
+ * the regeneration check never ran on (update.mjs updateGuard); `paths`: the conflicted paths the conflict check
+ * doubted, each with its `side` (`branch` or `main`, whose change it doubts) and the hunks it named of that side's diff
+ * (`at` its 1-based index, `header` its `@@` line). What would take the record past KEPT_CHARS is left out, paths and
+ * hunks last first, and counted in `omitted`; the merge itself still holds them. Null when it names no commit, or no
+ * place that holds it.
  */
 export function keptMergeOf(k) {
   if (!k || typeof k !== "object" || ![k.sha, k.from, k.onto].every((x) => SHA_ID.test(x))) return null;
@@ -1102,11 +1113,31 @@ export function keptMergeOf(k) {
   const ref = typeof k.ref === "string" && k.ref ? k.ref : null;
   const host = text(k.host, KEPT_MAX.host);
   if (!ref && !host) return null;
-  const paths = (Array.isArray(k.paths) ? k.paths : [])
-    .map((p) => ({ path: text(p?.path, KEPT_MAX.path), side: p?.side === "main" ? "main" : "branch", hunks: (Array.isArray(p?.hunks) ? p.hunks : []).filter((h) => Number.isInteger(h?.at) && h.at > 0).slice(0, KEPT_MAX.hunks).map((h) => ({ at: h.at, header: text(h.header, KEPT_MAX.header) ?? "" })) }))
-    .filter((p) => p.path)
-    .slice(0, KEPT_MAX.paths);
-  return { sha: k.sha, from: k.from, onto: k.onto, host, ref, paths };
+  const all = (Array.isArray(k.paths) ? k.paths : [])
+    .map((p) => ({ path: text(p?.path, KEPT_MAX.path), side: p?.side === "main" ? "main" : "branch", hunks: (Array.isArray(p?.hunks) ? p.hunks : []).filter((h) => Number.isInteger(h?.at) && h.at > 0).map((h) => ({ at: h.at, header: text(h.header, KEPT_MAX.header) ?? "" })) }))
+    .filter((p) => p.path);
+  const out = { sha: k.sha, from: k.from, onto: k.onto, host, ref, generated: [], paths: [], omitted: { paths: 0, hunks: 0 } };
+  const room = () => KEPT_CHARS - JSON.stringify(out).length;
+  for (const g of Array.isArray(k.generated) ? k.generated : []) {
+    const path = text(g, KEPT_MAX.path);
+    // A generated path left out would let the accept skip its check: past the bound, the record is refused whole.
+    if (path && JSON.stringify(path).length + 1 > room()) return null;
+    if (path) out.generated.push(path);
+  }
+  for (const p of all) {
+    const kept = { ...p, hunks: [] };
+    if (JSON.stringify(kept).length + 1 > room()) {
+      out.omitted.paths += 1;
+      out.omitted.hunks += p.hunks.length;
+      continue;
+    }
+    out.paths.push(kept);
+    for (const h of p.hunks) {
+      if (JSON.stringify(h).length + 1 > room()) out.omitted.hunks += 1;
+      else kept.hunks.push(h);
+    }
+  }
+  return out;
 }
 
 /**

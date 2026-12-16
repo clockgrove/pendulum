@@ -6951,9 +6951,12 @@ export async function acceptMergeCommand(issue, flags, { out = (t) => process.st
   const appRead = { noRateWait: true, deadlineAt: Date.now() + APP_ID_READ_MS, signal: AbortSignal.timeout(APP_ID_READ_MS) };
   const serve = localServeStatus(dir);
   let tmp = null;
-  // What the push checks need, read only for --accept: the default branch's committed workflow, the pushing identity.
+  // What the push checks need, read only for --accept: the default branch's committed workflow, the pushing identity,
+  // and the worker secrets' values this shell has, as serve hands a work stage them, held so the push's secret scan
+  // refuses a merge that carries one.
   const context = async () => {
     const inputs = await committedInputs(dir, repoFull, defaultBranch);
+    holdSecrets([...parseSecretValues(localSecretValues(inputs.workerSecrets, process.env)).values()]);
     tmp = privateTmp({ ...process.env });
     return { defaultBranch, protectedList: protectedPaths(inputs.protectedAdditions), setup: inputs.setup, setupContext: { env: process.env, roots: [dir] }, author: commitAuthor(await gitIdentity(null, opts.token)), base: tmp.pendulum };
   };

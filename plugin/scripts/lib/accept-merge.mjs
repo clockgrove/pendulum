@@ -4,10 +4,11 @@
 // reads: it fetches the merge into the person's clone (no checkout, no hook), checks it is a merge of the PR's head and
 // the default branch, and shows each hunk the check doubted: this side's change, the other side's change to the same
 // lines, the merged lines, and kept.mjs's exact-line facts. With `--accept <sha>` (that merge's full sha, the person's
-// yes) it runs those checks again, refuses what a resume would refuse, pushes the merge as the PR's branch through
-// Pendulum's own push (outbox.mjs: protected paths, the setup guard, the secret scan, Git LFS, a lease on the head it
-// read, read back), resumes the Objective (resume.mjs resumeObjective) and deletes the kept ref. Decided on structure
-// only: the exit record, the lease, the PR's head and git's objects.
+// yes) it runs those checks again, refuses what a resume would refuse and a merge whose generated files no regeneration
+// check ran on, pushes the merge as the PR's branch through Pendulum's own push (outbox.mjs: protected paths, the setup
+// guard, the secret scan, Git LFS, a lease on the head it read, read back), resumes the Objective (resume.mjs
+// resumeObjective) and deletes the kept ref. Decided on structure only: the exit record, the lease, the PR's head and
+// git's objects.
 import { hostname } from "node:os";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -29,6 +30,8 @@ export const ACCEPT_MERGE_SCHEMA = "pendulum-accept-merge/1";
 export const ACCEPT_MERGE_EXIT = Object.freeze({ shown: 0, accepted: 0, refused: 1, unconfirmed: 2 });
 /** Where the person's clone holds the kept merge it fetched (no branch, no checkout). */
 export const acceptRef = (n) => `refs/pendulum/accept-merge/${n}`;
+/** The refusals of Pendulum's push (outbox.mjs box.errorKind) named as their own codes; any other is `push`. */
+const PUSH_REFUSALS = Object.freeze(["protected", "secret", "moved"]);
 /** The most of the merged file shown around each hunk, in lines either side and in bytes. */
 const VIEW = Object.freeze({ context: 3, max: 64 * 1024 });
 
@@ -44,13 +47,16 @@ export function acceptMergeNext(r, { serve = undefined, checkout = null } = {}) 
   const { issue: n, repo } = r;
   const wait = (why) => ({ why, command: `pendulum wait ${n} --repo ${repo}` });
   const resume = (why) => ({ why, command: resumeCommand(n, repo) });
+  const again = resume("leave this merge: the work stage merges the default branch again and runs a new conflict pass, and its own checks");
   if (r.outcome === "shown")
-    return [
-      { why: "only on the user's yes, once they have read the hunks above: Pendulum's push checks run on this merge, it is pushed as the PR's branch with a lease on its head, and the Objective resumes", command: acceptCommand(n, repo, r.kept.sha) },
-      resume("or leave this merge: the work stage merges the default branch again and runs a new conflict pass"),
-    ];
+    return r.generated.length
+      ? [{ ...again, why: `leave this merge: it takes ${r.defaultBranch}'s side of generated files no regeneration check ran on, so it is not offered to accept; the work stage merges again and regenerates them` }]
+      : [{ why: "only on the user's yes, once they have read the hunks above: Pendulum's push checks run on this merge, it is pushed as the PR's branch with a lease on its head, and the Objective resumes", command: acceptCommand(n, repo, r.kept.sha) }, { ...again, why: `or ${again.why}` }];
   if (r.outcome === "accepted") return r.resumed?.next ?? [wait("one JSON line when it Blocks, asks a Question, goes In review, merges or closes")];
-  if (r.outcome === "unconfirmed") return [resume("the merge is pushed; this reads the facts again and writes only what is still missing")];
+  if (r.outcome === "unconfirmed")
+    return r.pushed?.confirmed === false
+      ? [{ why: "the push's answer was lost, or GitHub's branch did not read back as the merge: this reads the branch again, pushes nothing once it is the merge, and resumes", command: acceptCommand(n, repo, r.kept.sha) }]
+      : [resume("the merge is pushed; this reads the facts again and writes only what is still missing")];
   switch (r.refused?.code) {
     case "no-kept":
       return [{ why: "the Objective's open issues with each Block's reason and way on", command: `pendulum status --repo ${repo}` }];
@@ -64,8 +70,10 @@ export function acceptMergeNext(r, { serve = undefined, checkout = null } = {}) 
     case "sha":
       return [{ why: "shows the kept merge with its full sha, to read before a yes", command: showCommand(n, repo) }];
     case "protected":
+    case "secret":
     case "push":
-      return [resume("leave this merge: the work stage merges again and its push checks run on its own result")];
+    case "regenerate":
+      return [again];
     case "app":
       return [
         { why: "with Pendulum's App id (its App settings page shows it), so the App's records count as Pendulum's", command: `${showCommand(n, repo)} --app <ID>` },
@@ -80,15 +88,17 @@ export function acceptMergeNext(r, { serve = undefined, checkout = null } = {}) 
  * `pendulum accept-merge`'s reads and writes as steps (steps.mjs, answered by acceptMergeIO): `{read: "user"}`, `{read:
  * "app"}`, `{read: "facts"}` and `{read: "permission", actor}` as resume.mjs resumeSteps reads them; `{read: "head"}`
  * (GitHub's `pendulum/<n>`, "" when there is none); `{git: "fetch", kept}` (the merge into the clone: `{source}`,
- * `clone` or `ref`, or null when neither holds it); `{git: "parents", sha}`; `{git: "ancestor", of, sha}` (whether
- * commit `of` is an ancestor of `sha`); `{git: "show", kept}` (the doubted hunks, keptView); `{write: "push", kept,
- * head}` (outbox.mjs push of the merge: `{ok, head}` or `{ok: false, kind, error}`); `{write: "resume"}` (resume.mjs
- * resumeObjective's result); `{write: "drop-kept", kept}`. `accept`: the sha the user said yes to, or null to show.
- * Returns `{schema, repo, issue, url, pr, accept, outcome, exit, refused, kept: {sha, from, onto, source, host, ref},
- * defaultBranch, paths, pushed, resumed, dropped, error, next}`; `outcome` shown, accepted, refused or unconfirmed.
+ * `clone` or `ref`, or null when neither holds it); `{git: "parents", sha}`; `{git: "show", kept}` (the doubted hunks,
+ * keptView); `{git: "forget"}` (the fetched merge's ref out of the clone, once whatever follows the fetch ends);
+ * `{write: "push", kept, head}` (outbox.mjs push of the merge: `{ok, head}`, or `{ok: false, kind, error}`, `kind`
+ * "unconfirmed" when it may have landed); `{write: "resume"}` (resume.mjs resumeObjective's result); `{write:
+ * "drop-kept", kept}`. `accept`: the sha the user said yes to, or null to show. GitHub's branch already at the merge (an
+ * earlier accept whose push was not confirmed) is pushed no more, only resumed. Returns `{schema, repo, issue, url, pr,
+ * accept, outcome, exit, refused, kept: {sha, from, onto, source, host, ref, omitted}, generated, defaultBranch, paths,
+ * pushed: {branch, sha, confirmed}, resumed, dropped, error, next}`; `outcome` shown, accepted, refused or unconfirmed.
  */
 export function* acceptMergeSteps(n, { repo, accept = null, defaultBranch = "the default branch", checkout = null, serve = undefined }) {
-  const out = { schema: ACCEPT_MERGE_SCHEMA, repo, issue: n, url: null, pr: null, accept, outcome: null, exit: null, refused: null, kept: null, defaultBranch, paths: [], pushed: null, resumed: null, dropped: null, error: null, next: [] };
+  const out = { schema: ACCEPT_MERGE_SCHEMA, repo, issue: n, url: null, pr: null, accept, outcome: null, exit: null, refused: null, kept: null, generated: [], defaultBranch, paths: [], pushed: null, resumed: null, dropped: null, error: null, next: [] };
   const done = (outcome, more = {}) => {
     const r = { ...out, ...more, outcome, exit: ACCEPT_MERGE_EXIT[outcome] };
     return { ...r, next: acceptMergeNext(r, { serve, checkout }) };
@@ -112,18 +122,34 @@ export function* acceptMergeSteps(n, { repo, accept = null, defaultBranch = "the
   // Its ref only when it is this Objective's own (logic.mjs keptRef): no other ref is read or deleted.
   const kept = record && { ...record, ref: record.ref === keptRef(n) ? record.ref : null };
   if (!kept) return refuse("no-kept", last?.kind === "blocked" ? "its Block keeps no merge of a conflict pass (only one Pendulum's conflict check stopped is kept)" : "it is not Blocked on a merge Pendulum kept: its newest exit record is no Block");
-  out.kept = { sha: kept.sha, from: kept.from, onto: kept.onto, source: null, host: kept.host, ref: kept.ref };
+  out.kept = { sha: kept.sha, from: kept.from, onto: kept.onto, source: null, host: kept.host, ref: kept.ref, omitted: kept.omitted };
+  out.generated = kept.generated;
   if (facts.lease?.live) return refuse("lease", `${facts.lease.holder} holds it for ${facts.lease.action}; a stage still runs`);
   const state = reconcile(facts).state;
   if (state !== "Blocked") return refuse("not-blocked", `it is ${state} now, not Blocked`);
-  let got, parents, head;
   try {
-    got = yield { git: "fetch", kept };
-  } catch (e) {
-    return unread(`the kept merge ${kept.sha.slice(0, 7)}`, e);
+    let got;
+    try {
+      got = yield { git: "fetch", kept };
+    } catch (e) {
+      return unread(`the kept merge ${kept.sha.slice(0, 7)}`, e);
+    }
+    if (!got) return refuse("unreachable", kept.ref ? `GitHub's ${kept.ref} no longer holds ${kept.sha.slice(0, 7)}${kept.host ? `, and only ${kept.host}'s Objective clone may` : ""}` : `${kept.sha.slice(0, 7)} is kept only in the Objective's clone on ${kept.host}${kept.host === hostname() ? ", which no longer holds it" : ""}`);
+    out.kept.source = got.source;
+    return yield* fetched(n, { kept, accept, last, facts, app, user, repo, out, done, refuse, unread });
+  } finally {
+    // The person's clone keeps no ref of the merge once this ends, whatever it ended on (a fetch of another commit too).
+    try {
+      yield { git: "forget" };
+    } catch {
+      // A ref left behind is harmless: the next fetch overwrites it.
+    }
   }
-  if (!got) return refuse("unreachable", kept.ref ? `GitHub's ${kept.ref} no longer holds ${kept.sha.slice(0, 7)}${kept.host ? `, and only ${kept.host}'s Objective clone may` : ""}` : `${kept.sha.slice(0, 7)} is kept only in the Objective's clone on ${kept.host}${kept.host === hostname() ? ", which no longer holds it" : ""}`);
-  out.kept.source = got.source;
+}
+
+/** acceptMergeSteps once the merge is fetched into the person's clone: its checks, the show, and the accept. */
+function* fetched(n, { kept, accept, last, facts, app, user, repo, out, done, refuse, unread }) {
+  let parents, head;
   try {
     parents = yield { git: "parents", sha: kept.sha };
     head = yield { read: "head" };
@@ -131,10 +157,11 @@ export function* acceptMergeSteps(n, { repo, accept = null, defaultBranch = "the
     return unread("the merge's parents or the PR's branch", e);
   }
   if ((parents || []).join(" ") !== `${kept.from} ${kept.onto}`) return refuse("parents", `${kept.sha.slice(0, 7)} is no merge of ${kept.from.slice(0, 7)} and ${kept.onto.slice(0, 7)}`);
-  // The branch on GitHub must be where the merge was built from: its head, or a commit of the head's own history (a
-  // stage's commits that were never pushed). Anything else moved it, or it is gone.
-  const under = head && head !== kept.from ? (yield { git: "ancestor", of: head, sha: kept.from }) : head === kept.from;
-  if (!under) return refuse("moved", head ? `\`pendulum/${n}\` is at ${head.slice(0, 7)} on GitHub, which this merge of ${kept.from.slice(0, 7)} does not build on` : `\`pendulum/${n}\` is gone from GitHub`);
+  // The branch on GitHub must be where the merge was built from (a merge is kept only of the head GitHub held): any other
+  // head moved it, or it is gone, and a head someone rewound would get its removed commits back. The merge itself there
+  // is an earlier accept's push.
+  const landed = head === kept.sha;
+  if (head !== kept.from && !landed) return refuse("moved", head ? `\`pendulum/${n}\` is at ${head.slice(0, 7)} on GitHub, not ${kept.from.slice(0, 7)}, the head this merge was built on` : `\`pendulum/${n}\` is gone from GitHub`);
   if (accept === null) {
     try {
       return done("shown", { paths: yield { git: "show", kept } });
@@ -143,6 +170,9 @@ export function* acceptMergeSteps(n, { repo, accept = null, defaultBranch = "the
     }
   }
   if (accept !== kept.sha) return refuse("sha", `--accept ${accept} is not the kept merge, ${kept.sha}`);
+  // The regeneration check runs the repository's command, which only a stage runs, in its sandbox: a merge that took the
+  // default branch's side of generated files it never ran on is not pushed.
+  if (out.generated.length) return refuse("regenerate", `it takes ${out.defaultBranch}'s side of ${out.generated.length} generated file(s) no regeneration check ran on`);
   // Nothing is pushed that a resume would not then take up: its refusals first, on the same facts.
   const v = resumeVerdict(facts, { next: blockNext(last, facts.read?.comments, n, (c) => pendulumNotice(c, app ?? null)) });
   if (v.refuse) return refuse(v.refuse.code, v.refuse.reason);
@@ -153,9 +183,13 @@ export function* acceptMergeSteps(n, { repo, accept = null, defaultBranch = "the
     return unread(`whether ${user?.login} can push to ${repo}`, e);
   }
   if (may !== true) return refuse("push", may === "unread" ? `whether ${user?.login} can push to ${repo} could not be read for now` : `${user?.login} cannot push to ${repo} and is no maintainer the workflow names`);
-  const pushed = yield { write: "push", kept, head };
-  if (!pushed?.ok) return refuse(pushed?.kind === "protected" ? "protected" : "push", `nothing was pushed: ${pushed?.error || "the push failed"}`);
-  out.pushed = { branch: `pendulum/${n}`, sha: pushed.head };
+  if (landed) out.pushed = { branch: `pendulum/${n}`, sha: head, confirmed: true };
+  else {
+    const pushed = yield { write: "push", kept, head };
+    if (pushed?.kind === "unconfirmed") return done("unconfirmed", { pushed: { branch: `pendulum/${n}`, sha: null, confirmed: false }, error: String(pushed.error || "").slice(0, 300) });
+    if (!pushed?.ok) return refuse(PUSH_REFUSALS.includes(pushed?.kind) ? pushed.kind : "push", `nothing was pushed: ${pushed?.error || "the push failed"}`);
+    out.pushed = { branch: `pendulum/${n}`, sha: pushed.head, confirmed: true };
+  }
   const r = yield { write: "resume" };
   out.resumed = { outcome: r.outcome, exit: r.exit, refused: r.refused, to: r.to, next: r.next };
   if (kept.ref) {
@@ -191,8 +225,11 @@ export async function keptView(git, kept) {
   const text = async (id) => (id ? (await git(["cat-file", "blob", id])).stdout : null);
   // The empty blob, written once: git diffs only objects it holds.
   const empty = (await git(["hash-object", "-t", "blob", "-w", "--stdin"], { input: "" })).stdout.trim();
-  const diff = async (a, b, extra = []) => {
-    const r = await git(["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--diff-algorithm=myers", ...extra, a || empty, b || empty]);
+  // Hunks grouped as the conflict check's mirror groups them (outbox.mjs: no global or system config, git's defaults),
+  // whatever the person's config sets: its own options, and no config but the clone's, which these options override.
+  const pinned = { env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", GIT_NO_REPLACE_OBJECTS: "1" } };
+  const diff = async (a, b, extra = ["-U3", "--inter-hunk-context=0"]) => {
+    const r = await git(["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--indent-heuristic", "--diff-algorithm=myers", ...extra, a || empty, b || empty], pinned);
     return hunksOf(r.stdout);
   };
   const paths = [];
@@ -222,7 +259,7 @@ export async function keptView(git, kept) {
  * Objective clone (`.pendulum/<n>/repo`, its `pendulum/<n>-conflict-pass` branch) when `kept.host` is this machine, else
  * from GitHub's kept ref; the push through Pendulum's outbox (outbox.mjs openOutbox, the clone's objects as its seed,
  * `push()`: what `context()` gives, {defaultBranch, protectedList, setup, author, base}); the resume (resumeObjective,
- * with `resumeWith`); the kept ref deleted (stop.mjs dropKept) and the clone's fetched ref with it.
+ * with `resumeWith`); the kept ref deleted (stop.mjs dropKept); the clone's fetched ref deleted.
  */
 export function acceptMergeIO(repo, n, opts, { dir, here = hostname(), context, resumeWith = {}, git = cloneGit(dir) }) {
   const reads = resumeIO(repo, n, opts, resumeWith);
@@ -244,32 +281,35 @@ export function acceptMergeIO(repo, n, opts, { dir, here = hostname(), context, 
       return null;
     }
     if (s.git === "parents") return (await git(["rev-list", "--parents", "-n", "1", s.sha])).stdout.trim().split(" ").slice(1);
-    if (s.git === "ancestor") return (await git(["merge-base", "--is-ancestor", s.of, s.sha])).code === 0;
     if (s.git === "show") return keptView(git, s.kept);
+    if (s.git === "forget") return (await git(["update-ref", "-d", acceptRef(n)])).code === 0;
     if (s.write === "push") return acceptPush({ dir, git, remote: `https://github.com/${repo.full}.git`, branch: `pendulum/${n}`, sha: s.kept.sha, head: s.head, token: opts.token, ...(await context()) });
     if (s.write === "resume") return resumeObjective(repo, n, opts, resumeWith);
-    if (s.write === "drop-kept") {
-      await dropKept(repo, n, opts);
-      await git(["update-ref", "-d", acceptRef(n)]);
-      return null;
-    }
+    if (s.write === "drop-kept") return dropKept(repo, n, opts);
     throw new Error(`accept-merge: no such step ${JSON.stringify(s)}`);
   };
 }
 
 /**
  * Push `sha` as `branch` of `remote` through Pendulum's own push (outbox.mjs box.push: protected paths, the setup guard,
- * the secret scan, Git LFS, a lease on GitHub's head, read back), from a mirror that borrows the clone's objects. Refused when
- * GitHub's head is no longer `head` (the one the checks read). `{ok, head}` (`head` what GitHub's branch is now), or
- * `{ok: false, kind, error}`.
+ * the secret scan on the values this process holds, Git LFS, a lease on GitHub's head, read back), from a mirror that
+ * borrows the clone's objects, writing no branch of the clone (`personClone`). Refused when GitHub's head is no longer
+ * `head` (the one the checks read). `{ok, head}` (`head` what GitHub's branch is now), or `{ok: false, kind, error}`:
+ * `kind` box.errorKind, `moved`, or `unconfirmed` when the push may have landed (it threw, or did not read back).
  */
 export async function acceptPush({ dir, git, remote, branch, sha, head, token, defaultBranch, protectedList = [], setup = "", setupContext = {}, author = null, base }) {
   const common = (await git(["rev-parse", "--path-format=absolute", "--git-common-dir"])).stdout.trim();
-  const box = await openOutbox({ branch, defaultBranch, checkout: dir, remote, token: () => token, agentEnv: process.env, local: true, seed: common, protectedList, setup, setupContext, base });
+  const box = await openOutbox({ branch, defaultBranch, checkout: dir, remote, token: () => token, agentEnv: process.env, local: true, seed: common, protectedList, setup, setupContext, base, personClone: true });
   try {
     if (author) box.author = author;
     if ((box.expected() || "") !== (head || "")) return { ok: false, kind: "moved", error: `${branch} moved on GitHub to ${(box.expected() || "nothing").slice(0, 7)} after it was read` };
-    if (!(await box.push({ sha }))) return { ok: false, kind: box.errorKind || "", error: box.error };
+    let pushed;
+    try {
+      pushed = await box.push({ sha });
+    } catch (e) {
+      return { ok: false, kind: "unconfirmed", error: String(e?.message || e).slice(0, 300) };
+    }
+    if (!pushed) return { ok: false, kind: box.errorKind || "", error: box.error };
     return { ok: true, head: box.head };
   } finally {
     box.close();
@@ -310,11 +350,14 @@ export function acceptMergeText(r) {
       const count = r.paths.reduce((s, p) => s + p.hunks.length, 0);
       const files = [...new Set(r.paths.map((p) => printable(p.path)))].join(", ");
       const what = count ? `${count} doubted hunk${count > 1 ? "s" : ""} in ${files}, above` : "no doubted hunk named";
-      return `${blocks.length ? `${blocks.join("\n\n")}\n\n` : ""}#${r.issue}: ${k.sha.slice(0, 7)} (${r.defaultBranch} ${k.onto.slice(0, 7)}, the PR's head ${k.from.slice(0, 7)}, from ${k.source === "clone" ? "this machine's Objective clone" : k.ref}): ${what}. Accept: ${acceptCommand(r.issue, r.repo, k.sha)}${then}\n`;
+      const more = k.omitted.paths || k.omitted.hunks ? ` The record left out ${k.omitted.paths} more path(s) and ${k.omitted.hunks} more hunk(s) the check doubted: \`git diff ${k.from.slice(0, 7)} ${k.sha.slice(0, 7)}\` and \`git diff ${k.onto.slice(0, 7)} ${k.sha.slice(0, 7)}\` show the whole merge's change to each side.` : "";
+      const gen = r.generated.length ? ` It takes ${r.defaultBranch}'s side of generated files no regeneration check ran on (${r.generated.map(printable).join(", ")}), so it cannot be accepted.` : "";
+      return `${blocks.length ? `${blocks.join("\n\n")}\n\n` : ""}#${r.issue}: ${k.sha.slice(0, 7)} (${r.defaultBranch} ${k.onto.slice(0, 7)}, the PR's head ${k.from.slice(0, 7)}, from ${k.source === "clone" ? "this machine's Objective clone" : k.ref}): ${what}.${more}${gen}${then}\n`;
     }
     case "accepted":
       return `#${r.issue}: ${k.sha.slice(0, 7)} pushed as ${r.pushed.branch} (now ${r.pushed.sha.slice(0, 7)}), resumed: ${r.resumed.to ? `${r.resumed.to.state}, ${r.resumed.to.action}` : r.resumed.outcome}${r.dropped ? `; ${r.dropped} deleted` : ""}${r.error ? `; ${r.error}` : ""}.${then}\n`;
     case "unconfirmed":
+      if (r.pushed?.confirmed === false) return `#${r.issue}: the push of ${k.sha.slice(0, 7)} as ${r.pushed.branch} is not confirmed: it may have landed (${r.error || "no answer"}).${then}\n`;
       return `#${r.issue}: ${k.sha.slice(0, 7)} pushed as ${r.pushed.branch}, but the resume ${r.resumed?.refused ? `was refused: ${r.resumed.refused.reason}` : "is not read back yet"}.${then}\n`;
     default:
       return `#${r.issue}: nothing written: ${r.refused.reason} (${r.refused.code}).${then}\n`;
