@@ -61,14 +61,14 @@ const show = (s) => [kind(s), s.number ?? s.issue ?? s.pr ?? s.id, s.label].filt
  */
 function restart(more = {}) {
   setSelf(BOT.login);
-  const answers = { issue: issue(["pendulum:objective", RESTART_LABEL, "pendulum:in-review"]), comments: [[PLAN, EXITS]], pr: { number: 70, node_id: "PR_70", state: "open" }, head: [{ object: { sha: HEAD7 } }, refusal(404)], comment: (s) => ({ id: s.number === 7 ? 100 : 101, html_url: "https://github.test/acme/app/issues/7#issuecomment-100", user: BOT, created_at: "2031-03-02T02:01:00Z", body: s.body }), queue: { state: "QUEUED" }, pull: { number: 70, state: "open" }, dequeue: {}, unlabel: {}, "delete-branch": {}, close: {}, edit: {}, state: {}, card: {}, ...more };
+  const answers = { issue: issue(["pendulum:objective", RESTART_LABEL, "pendulum:in-review"]), comments: [[PLAN, EXITS]], pr: { number: 70, node_id: "PR_70", state: "open" }, head: [{ object: { sha: HEAD7 } }, refusal(404)], comment: (s) => ({ id: s.number === 7 ? 100 : 101, html_url: "https://github.test/acme/app/issues/7#issuecomment-100", user: BOT, created_at: "2031-03-02T02:01:00Z", body: s.body }), queue: { state: "QUEUED" }, pull: { number: 70, state: "open" }, dequeue: {}, unlabel: {}, "delete-branch": {}, "drop-kept": {}, close: {}, edit: {}, state: {}, card: {}, ...more };
   return stepsOf(restartSteps(7, { at: AT, by: "maintainer", project: null }), inOrder(answers, kind)).finally(() => setSelf(null));
 }
 
-test("restartObjective: the record first; the earlier PR out of the queue, commented, closed; the branch deleted; the plan and split retired; the labels off, restart last", async () => {
+test("restartObjective: the record first; the earlier PR out of the queue, commented, closed; the branch and its kept conflict merge deleted; the plan and split retired; the labels off, restart last", async () => {
   const { value, asked } = await restart();
   assert.deepEqual(value, { pr: 70, head: HEAD7, finished: true });
-  assert.deepEqual(asked.map(show), ["issue 7", "comments 7", "pr 7", "head 7", "comment 7", "queue 70", "dequeue PR_70", "unlabel 70 pendulum:review", "delete-branch 7", "head 7", "comment 70", "pull 70", "close 70", "edit 11", "edit 12", "issue 7", "state 7", "card 7", `unlabel 7 ${RESTART_LABEL}`]);
+  assert.deepEqual(asked.map(show), ["issue 7", "comments 7", "pr 7", "head 7", "comment 7", "queue 70", "dequeue PR_70", "unlabel 70 pendulum:review", "delete-branch 7", "head 7", "drop-kept 7", "comment 70", "pull 70", "close 70", "edit 11", "edit 12", "issue 7", "state 7", "card 7", `unlabel 7 ${RESTART_LABEL}`]);
   // The record names who, the earlier PR and the deleted branch's last commit (to restore it).
   const record = asked.find((s) => s.write === "comment" && s.number === 7);
   assert.equal(record.key, restartMarker(7, AT));

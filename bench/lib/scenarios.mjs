@@ -15,7 +15,7 @@ import { APP_ID, BENCH_ORG, benchNamed, isBenchRepo } from "./fresh.mjs";
 import { awaitUsage } from "./collect.mjs";
 import { parseUsageText, stageOf } from "../../plugin/scripts/lib/cost-join.mjs";
 import { finishMarker, readSummary } from "../../plugin/scripts/lib/finish-card.mjs";
-import { HOLD_LABEL, blockCauseOf, blockNextOf, issueRepo, ledgerOfComment, marker, setSelf } from "../../plugin/scripts/lib/logic.mjs";
+import { HOLD_LABEL, blockCauseOf, blockNextOf, issueRepo, keptRef, ledgerOfComment, marker, setSelf } from "../../plugin/scripts/lib/logic.mjs";
 import { passKind } from "../../plugin/scripts/lib/usage.mjs";
 import { ledgerIn } from "../../plugin/scripts/lib/ledger.mjs";
 import { parseYaml, workflowEvents } from "../../plugin/scripts/lib/yaml.mjs";
@@ -2161,6 +2161,89 @@ export const SCENARIOS = [
       const pr = await c.prOf(n);
       if (end !== "closed" || !(pr && (await c.pull(pr.number))?.merged)) return c.fail(`#${n} ended ${end} after the resume${pr ? `; PR #${pr.number} not merged` : ", no PR"}`);
       return c.pass(`#${n} Blocked with next resume; status gave \`${command}\`, which resumed it (${out.from.state} to ${out.to.state}); PR #${pr.number} merged`);
+    },
+  },
+  {
+    name: "accept-merge",
+    issues: "pendulum accept-merge",
+    minutes: 150,
+    proves: "an Objective whose send-back's conflict pass cannot keep both sides (it and main set one JSON value differently) Blocks with the merge kept: the stage pushes `refs/pendulum-kept/<issue>` with the App's token and its Blocked exit record names it; `pendulum accept-merge <issue> --json`, run as the operator in a clone of the repository, shows the doubted hunks and writes nothing on GitHub, and with `--accept <sha>` pushes that merge as the PR's branch, resumes the Objective and deletes the kept ref; the Objective then merges and closes",
+    cost: "one small Objective, its rebase stage with the conflict and corrective passes, and the stages after the resume; the setup and direct PRs' CI and queue runs",
+    changes: "merges a setup PR writing data/<fn>-limit.json and a direct PR changing its one value; runs `pendulum accept-merge` from this checkout (local.mjs) as the operator's gh login, in a clone of its own",
+    covers: ["plugin/scripts/lib/accept-merge.mjs"],
+    bases: ["digitSpanOf"],
+    steps: ["merge a setup PR writing data/<fn>-limit.json as the one line `{\"limit\":1}`", "file the Objective (the function, and the limit set to 9)", "once its PR is open, merge a direct PR setting the limit to 3 (not exercised if the PR is already queued or merged)", "wait for the Objective to end; not exercised unless it Blocked with a kept merge on its exit record; assert GitHub holds `refs/pendulum-kept/<issue>` at that merge", "run `pendulum accept-merge <issue> --repo OWNER/NAME --json` in a fresh clone: assert exit 0, outcome shown, hunks, and no fetched ref left in the clone", "run it with `--accept <sha>`: assert exit 0, outcome accepted, the PR's branch at the merge, the kept ref deleted", "assert the Objective merges and closes", "sweep"],
+    objectives: ([fn]) => {
+      const limit = `data/${fn}-limit.json`;
+      return [{ ...mathObjective(fn, "the difference between an integer's largest and smallest decimal digit", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 0, \`${fn}(1592)\` returns 8 and \`${fn}(-305)\` returns 5 (the sign is ignored)`, { extra: [`\`${limit}\` is the one line \`{"limit":9}\` (the largest result \`${fn}\` can return).`], also: [limit] }), limit }];
+    },
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      const setup = await c.directPr({ branch: `scenario/limit-setup-${c.stamp}`, path: o.limit, edit: () => `{"limit":1}\n`, title: `${o.limit} (accept-merge scenario)`, body: "The one-line file the accept-merge scenario's Objective and its direct PR both set (bench/drill.mjs --scenario accept-merge)." });
+      c.evidence.setup = setup.number;
+      await c.mergeQueued(setup);
+      const f = await c.file(o);
+      const n = f.number;
+      const pr = await c.prOrEnd(n, { every: 10_000 });
+      const settled = async () => {
+        const facts = await c.mergeFacts(pr.number);
+        return facts.merged ? "merged" : facts.queued ? "in the merge queue" : null;
+      };
+      const early = await settled();
+      if (early) return c.notExercised(`PR #${pr.number} was already ${early} before main changed the limit`);
+      const d = await c.directPr({ branch: `scenario/limit-${c.stamp}`, path: o.limit, edit: () => `{"limit":3}\n`, title: `${o.limit}: main's own limit (accept-merge scenario)`, body: "Sets the value the accept-merge scenario's Objective sets too, differently (bench/drill.mjs --scenario accept-merge)." });
+      c.evidence.direct = d.number;
+      try {
+        await c.mergeQueued(d);
+      } catch (e) {
+        const late = e.stuck ? await settled() : null;
+        if (late) return c.notExercised(`direct PR #${d.number} will not merge (${e.stuck}): PR #${pr.number} was ${late} first`);
+        throw e;
+      }
+      const first = await c.ended(n);
+      // exitsOf trusts only Pendulum's own records, by its login, as a stage does.
+      setSelf(c.appLogin);
+      const last = (exitsOf(await c.issueComments(n), n).records ?? []).at(-1);
+      const kept = last?.kind === "blocked" ? (last.kept ?? null) : null;
+      c.evidence.first = { end: first, exit: last?.kind ?? null, kept };
+      if (!kept) return c.notExercised(`#${n} ended ${first}${last?.kind === "blocked" ? ", Blocked with no kept merge" : ""}: no conflict pass's merge was doubted`);
+      if (kept.ref !== keptRef(n)) return c.fail(`#${n}'s kept merge ${kept.sha} is not on GitHub (ref ${kept.ref}): the stage's push of ${keptRef(n)} was refused or skipped`);
+      const onGitHub = (await c.api(`repos/${c.repo}/git/ref/${keptRef(n).slice("refs/".length)}`).catch((e) => (e.status === 404 ? null : Promise.reject(e))))?.object?.sha ?? null;
+      if (onGitHub !== kept.sha) return c.fail(`GitHub's ${keptRef(n)} is ${onGitHub ?? "missing"}, not the kept ${kept.sha}`);
+      const local = new URL("../../plugin/scripts/local.mjs", import.meta.url).pathname;
+      const dir = mkdtempSync(join(tmpdir(), "pendulum-scenario-accept-"));
+      try {
+        const clone = join(dir, "clone");
+        await c.gh("repo", "clone", c.repo, clone, "--", "--quiet");
+        const cli = async (what, args) => {
+          const r = await what(() => run(process.execPath, [local, "accept-merge", String(n), "--repo", c.repo, "--json", ...args], { cwd: clone, timeout: 600_000 }).then((x) => ({ code: 0, ...x }), (e) => e));
+          try {
+            return { code: r.code, out: JSON.parse(r.stdout) };
+          } catch {
+            return { code: r.code, out: null, err: String(r.stderr || "").trim().split("\n").at(-1) };
+          }
+        };
+        // The show writes nothing on GitHub: run outside c.write.
+        const shown = await cli((fn) => fn(), []);
+        c.evidence.show = shown.out ? { code: shown.code, outcome: shown.out.outcome, hunks: shown.out.paths.reduce((s, p) => s + p.hunks.length, 0), refused: shown.out.refused } : shown;
+        if (shown.code !== 0 || shown.out?.outcome !== "shown" || !shown.out.paths.some((p) => p.hunks.length)) return c.fail(`\`pendulum accept-merge ${n}\` exited ${shown.code}, outcome ${shown.out?.outcome ?? "none"}${shown.out?.refused ? `, refused ${shown.out.refused.code}` : ""}${shown.err ? `: ${shown.err}` : ""}`);
+        const fetched = await run("git", ["-C", clone, "for-each-ref", "--format=%(refname)", "refs/pendulum/"]);
+        if (fetched.stdout.trim()) return c.fail(`the show left ${fetched.stdout.trim()} in the clone`);
+        const accepted = await cli((fn) => c.write(`pendulum accept-merge ${n} --accept`, fn), ["--accept", kept.sha]);
+        c.evidence.accept = accepted.out ? { code: accepted.code, outcome: accepted.out.outcome, pushed: accepted.out.pushed, dropped: accepted.out.dropped, refused: accepted.out.refused } : accepted;
+        if (accepted.code !== 0 || accepted.out?.outcome !== "accepted" || accepted.out.pushed?.sha !== kept.sha) return c.fail(`\`pendulum accept-merge ${n} --accept ${kept.sha}\` exited ${accepted.code}, outcome ${accepted.out?.outcome ?? "none"}${accepted.out?.refused ? `, refused ${accepted.out.refused.code}` : ""}${accepted.err ? `: ${accepted.err}` : ""}`);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+      // The accept read GitHub's branch back as the merge (its `pushed`); the ref is gone.
+      const after = (await c.api(`repos/${c.repo}/git/ref/${keptRef(n).slice("refs/".length)}`).catch((e) => (e.status === 404 ? null : Promise.reject(e))))?.object?.sha ?? null;
+      c.evidence.after = { keptRef: after };
+      if (after) return c.fail(`${keptRef(n)} is still on GitHub after the accept (${after})`);
+      await c.waitFor(`#${n} off Blocked after the accept`, async () => !(await c.issue(n)).labels.includes(BLOCKED) || null, { every: 20_000, until: Date.now() + 20 * 60_000 });
+      const end = await c.ended(n);
+      const p = await c.pull(pr.number);
+      if (end !== "closed" || !p.merged) return c.fail(`#${n} ended ${end} after the accept${p.merged ? "" : `; PR #${pr.number} not merged`}`);
+      return c.pass(`#${n} Blocked with its merge kept on ${keptRef(n)}; the show gave ${c.evidence.show.hunks} doubted hunk(s), the accept pushed ${kept.sha.slice(0, 7)} and deleted the ref; PR #${pr.number} merged`);
     },
   },
 ];

@@ -79,6 +79,7 @@ pendulum deliver <issue> [--out DIR]              # Pendulum's half of /pendulum
 pendulum post-review <pr> <findings.json>         # post a /pendulum:pendulum-review-here pass
 pendulum handover <issue> [--push [--timeout S] [--json]] [--app ID]   # apply a hand-over (/pendulum:pendulum-handover)
 pendulum wait [<issue>...] [--since CURSOR] [--on KINDS] [--follow] [--interval 30] [--timeout S]   # one JSON line per queue event
+pendulum accept-merge <issue> [--accept SHA]      # a Block's kept merge
 pendulum hold list | pendulum hold release <account>   # this machine's usage-limit holds
 pendulum status [<issue>] [--json] [--max-calls N]   # open issues and stalls; <issue>: its local stage, no GitHub call
 pendulum report [--since DATE] [--issue N] [--context] [--json]    # cost and token use (/pendulum:pendulum-report, REPORT.md)
@@ -93,7 +94,7 @@ pendulum token set                                # save the local token
 - `pendulum hold --repo OWNER/NAME` lists or releases the holds of GitHub Actions and the cloud sandbox instead (INSTALL.md, Several accounts).
 - Every command but `hold` and `zone` takes `--repo OWNER/NAME` and `--checkout CLONE` (alias `--dir`); `hold` takes `--repo` alone.
 - `--help` or `-h` prints the usage; a usage error exits 64 before anything starts.
-- `run` and `review` exit 0 when delivered (with `--wait`, merged), 75 when paused (resumable), and 1 otherwise; `resume` exits 0 once the go counts, 1 refused, 2 unconfirmed; a signal exits 128 plus its number.
+- `run` and `review` exit 0 delivered (with `--wait`, merged), 75 paused (resumable), 1 otherwise; `resume` exits 0 once the go counts, 1 refused, 2 unconfirmed; a signal exits 128 plus its number.
 
 ### Routing
 
@@ -104,7 +105,7 @@ Pendulum marks each label it adds with a comment, so the scorer tells it from yo
 
 An Action runs when GitHub lists `.github/workflows/pendulum.yml` as active and its `PENDULUM_ROUTE` is not `local` (setup's `--route local`); a failed read changes nothing.
 A workflow that has run only from another branch also lists as active, so the loop leaves unlabelled Objectives to the Action.
-`serve` checks at start and every few minutes, saying how many queued Objectives it leaves the Action.
+`serve` checks at start and every few minutes, counting queued Objectives it leaves the Action.
 
 `--all` (or `PENDULUM_LOCAL_ALL=1`) takes every Objective even with the Action active, where both race for each unlabelled one.
 
@@ -217,7 +218,7 @@ Package caches start as a copy of `.pendulum/seed/`, which each fetch-only first
 Installed dependencies carry over between stages.
 Unpushed work that carries over:
 - a work pass paused on a usage limit ([A harness's usage limit](#a-harnesss-usage-limit));
-- committed source from a cancelled or interrupted ordinary Codex work pass. The next local Codex work stage keeps it in a private Git bundle, restoring it only when the Objective branch, remote head, default-branch head, restart, run and issue text all match. Committed generated changes, uncommitted source, a branch switch, a Git operation in progress, or a protected or setup-file change prevents recovery; uncommitted generated output is discarded. A second interrupted setup keeps it. A send-back rebases the published branch, the source bundled. Recovery validates nothing; push checks still run;
+- committed source from a cancelled or interrupted ordinary Codex work pass. The next local Codex work stage bundles it privately, restoring it only when the Objective branch, remote head, default-branch head, restart, run and issue text all match. Committed generated changes, uncommitted source, a branch switch, a Git operation in progress, or a protected or setup-file change prevents recovery; uncommitted generated output is discarded. A second interrupted setup keeps it. A send-back rebases the published branch, the source bundled. Recovery validates nothing; push checks still run;
 - on a branch its Block names: a stopped conflict pass's merge (`pendulum/<issue>-conflict-pass`), or history rewritten past Pendulum's push (`pendulum/<issue>-rewritten`).
 
 Otherwise each stage starts on the branch as GitHub has it, without leftovers or stale git locks.
@@ -330,7 +331,7 @@ A name with nothing held exits 1, naming the held ones.
 ### What a start finds left over
 
 Each stage records its process and its harness's (pid, start time, run tag) in its usage directory.
-Before a new start, a harness that a dead stage of the same Objective left running is killed, only if its start time and run tag still match.
+Before a new start, a harness a dead stage of the same Objective left running is killed, only if its start time and run tag still match.
 A stage still running here is not run twice: `run` refuses and `serve` skips it, naming the pid.
 When the start time is unreadable, it refuses too and names the record file; delete it once you have checked the pid.
 
