@@ -16,7 +16,7 @@ Prove each entry through the path the repository's testing guide calls real: the
 
 Do not edit, skip, loosen, retry or delete an existing test to make it pass, unless the issue asks for that change by name. Do not raise a timeout, widen an assertion, add `skip` or `only`, or move a test out of CI. If a test contradicts the issue, the issue wins and the plan comment records the contradiction as an assumption; if it contradicts a recorded decision, the Question rule applies.
 
-When the Objective's change rightly alters what an existing check sees (new content inside a region, a case or an input it measures), adapt only that part. Exclude exactly what the change added, by the structure the code exposes, never a cutoff, margin or band that also drops neighbours; everything else stays covered at the same thresholds. Before handing off, plant a defect the old check caught inside the kept part, watch the adapted check fail, and remove it. Name the planted defect and that result in pr.md, and record the adaptation as an assumption.
+When the change rightly alters what an existing check sees, adapt only that part: exclude exactly what the change added, by structure, never a cutoff or margin that drops neighbours; the rest keeps its thresholds. Plant a defect the old check caught in the kept part, see the check fail, remove it, and name both in pr.md.
 
 ## Never dodge a policy check
 
@@ -24,15 +24,15 @@ Meet a failing license, vulnerability or supply-chain check; never remove, overr
 
 ## The budget command
 
-Run the budget command from the task card exactly as given and make it pass. It compares your change with its base; in a checkout that lacks the default-branch ref, pass the base commit the way the repository's testing guide says. The owner grants no exceptions through you: do not edit the budget file, add an exception entry or raise an allowance. If the budget fails, shrink the tests (rewrite them smaller, remove redundant variants, delete scaffolding) or move more of the change into production code that earns its tests.
+Run the task card's budget command exactly and make it pass; without the default-branch ref, pass the base commit as the testing guide says. Never edit the budget file, add an exception or raise an allowance. If it fails, shrink the tests (smaller, fewer variants, no scaffolding) or move more of the change into production code that earns its tests.
 
 ## The base-failure rule
 
-A test that fails identically on the untouched base commit is not yours. Before chasing a failure, run the same command on the base in a scratch worktree and compare. If it fails the same way there, name the test and the identical failure in pr.md under validation results and leave it alone. Do not fix, skip or mention it elsewhere. A failure that appears only with your change is yours.
+A test that fails identically on the untouched base is not yours: before chasing a failure, run the same command on the base in a scratch worktree. If it fails the same way, name it and the failure in pr.md under validation results and leave it alone; do not fix, skip or mention it elsewhere.
 
 ## Iterate locally
 
-Read every failure, fix, and rerun until green. Pendulum pushes and runs every validation command and the budget command itself, sending each red back while your fixes progress; a fix that commits nothing, leaves the same failures or brings back an earlier red Blocks the Objective. Your iterations are cheap; Pendulum's are not. Run the formatter before the final run.
+Read every failure, fix and rerun until green: your iterations are cheap, Pendulum's are not, and a fix of its red that commits nothing, leaves the same failures or brings back an earlier red Blocks the Objective. Run the formatter before the final run.
 
 ## Comments
 
