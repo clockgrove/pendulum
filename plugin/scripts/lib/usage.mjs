@@ -1506,6 +1506,12 @@ export function reviewerRuns(records) {
   return out;
 }
 
+/**
+ * The models a stage's decision calls (triage, drift, edit, fence and answer checks) ran on, each once in the order
+ * first seen: ids Pendulum chose, so the ledger may name them though no reviewer call ran (#1293).
+ */
+export const decisionRuns = (records) => [...new Set((records || []).filter((r) => r?.decision && typeof r.model === "string" && r.model).map((r) => r.model))];
+
 /** The AI-credit states Copilot writes; anything else reads as `unknown` and is not priced. */
 const CREDIT_STATUS = /^(complete|partial|pending|unavailable)$/;
 /** A model name as Pendulum logs it: no newline, no `::` workflow command, nothing but a model id's characters. */

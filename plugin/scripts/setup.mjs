@@ -464,11 +464,31 @@ export function envLines(text) {
   return out;
 }
 
-/** Inputs that hold a harness's models: a re-render that moves to another harness takes that harness's defaults. */
-const MODEL_INPUTS = new Set(["model", "subagent_model", "subagent_effort", "reviewer_model", "reviewer_effort", "effort"]);
+/** Inputs that hold the work harness's models: a re-render that moves to another harness takes that harness's defaults. */
+const MODEL_INPUTS = new Set(["model", "subagent_model", "subagent_effort", "effort"]);
+/** Inputs that hold the reviewer's model: they belong to the reviewer harness when one is set, else to the work harness (#1293). */
+const REVIEWER_INPUTS = new Set(["reviewer_model", "reviewer_effort"]);
+
+const harnessName = (value) => String(value ?? "").trim().toLowerCase();
 
 /** Whether --harness names another harness than the existing file's PENDULUM_HARNESS. */
-const harnessMoved = (before, explicit) => Boolean(before) && explicit.harness !== undefined && String(explicit.harness).trim().toLowerCase() !== String(before.env.PENDULUM_HARNESS || "").trim().toLowerCase();
+const harnessMoved = (before, explicit) => Boolean(before) && explicit.harness !== undefined && harnessName(explicit.harness) !== harnessName(before.env.PENDULUM_HARNESS);
+
+/**
+ * Whether the harness the reviewer's model belongs to moves: the reviewer harness when one is set, else the work
+ * harness, before and after the command line's --harness and --reviewer-harness (`--reviewer-harness=` clears it).
+ */
+const reviewerMoved = (before, explicit) => {
+  if (!before) return false;
+  const owner = (reviewer, work) => harnessName(reviewer) || harnessName(work);
+  const was = owner(before.env.PENDULUM_REVIEWER_HARNESS, before.env.PENDULUM_HARNESS);
+  const now = owner(explicit.reviewer_harness !== undefined ? explicit.reviewer_harness : before.env.PENDULUM_REVIEWER_HARNESS, explicit.harness !== undefined ? explicit.harness : before.env.PENDULUM_HARNESS);
+  return was !== now;
+};
+
+/** Why a re-render drops the file's value for input `name`: its harness moved (--harness, or the reviewer's), or null. */
+const movedWhy = (name, before, explicit) =>
+  harnessMoved(before, explicit) && MODEL_INPUTS.has(name) ? "--harness: the new harness's default" : reviewerMoved(before, explicit) && REVIEWER_INPUTS.has(name) ? "the reviewer's harness moved: its default" : null;
 
 /** The input an env key carries (PENDULUM_MAX_USD to max_usd). */
 const inputOfKey = (key) => key.replace(/^PENDULUM_/, "").toLowerCase();
@@ -476,17 +496,17 @@ const inputOfKey = (key) => key.replace(/^PENDULUM_/, "").toLowerCase();
 /**
  * The inputs a re-render keeps from the existing file's settings (`before`, workflowSettings's), as flags: each env value
  * the template renders from an input, PENDULUM_MAINTAINERS, the work job's runner and the CI workflow. A flag on the
- * command line (`explicit`) wins, `--name=` included (it clears the value); a new --harness drops the file's models.
+ * command line (`explicit`) wins, `--name=` included (it clears the value); a new --harness drops the file's work models,
+ * and a move of the reviewer's harness (the reviewer harness, else the work harness) drops its reviewer model and effort.
  */
 export function keptArgs(before, explicit, template) {
   if (!before) return {};
   const out = {};
   const inputsOf = templateEnvInputs(template);
   inputsOf.set("PENDULUM_MAINTAINERS", "maintainers");
-  const moved = harnessMoved(before, explicit);
   for (const [key, value] of Object.entries(before.env)) {
     const name = inputsOf.get(key);
-    if (!name || explicit[name] !== undefined || (moved && MODEL_INPUTS.has(name))) continue;
+    if (!name || explicit[name] !== undefined || movedWhy(name, before, explicit)) continue;
     out[name] = value;
   }
   if (before.runsOn && explicit.runs_on === undefined) out.runs_on = before.runsOn;
@@ -788,11 +808,10 @@ const lineComment = (k, line) => {
  * comment lines directly above it, and its place in the file's order. A key the template gained goes after the key the
  * template writes before it; keys the template does not write stay as the file spells them. A flag for such a key's
  * input wins (`--maintainers=` drops PENDULUM_MAINTAINERS), --maintainers writes PENDULUM_MAINTAINERS when the file has
- * none (the runtime trusts maintainers from it), and a new --harness drops the file's efforts.
+ * none (the runtime trusts maintainers from it), and a moved harness drops the file's models and efforts it owned (movedWhy).
  */
 function withFileEnv(text, { template, before, explicit, set = {} }) {
   const known = templateEnvKeys(template);
-  const moved = harnessMoved(before, explicit);
   const lines = before?.lines || {};
   const extra = [];
   // A line an option sets (`set`, accountSettings's: JSON in single quotes, `"1"`), its comments kept; "" drops it.
@@ -809,7 +828,7 @@ function withFileEnv(text, { template, before, explicit, set = {} }) {
     if (Object.hasOwn(DEFAULTS, name) && explicit[name] !== undefined && !NOT_ENV_INPUTS.has(name)) {
       const given = String(explicit[name]).trim();
       if (given) extra.push({ k, v: given, comments: lines[k]?.comments || [], line: lines[k]?.line });
-    } else if (!(moved && MODEL_INPUTS.has(name))) extra.push({ k, v, comments: lines[k]?.comments || [], line: lines[k]?.line });
+    } else if (!movedWhy(name, before, explicit)) extra.push({ k, v, comments: lines[k]?.comments || [], line: lines[k]?.line });
   }
   for (const k of Object.keys(set)) if (set[k] && !Object.hasOwn(before?.env || {}, k)) extra.push(setLine(k));
   const maintainers = String(explicit.maintainers ?? "").trim();
@@ -866,12 +885,11 @@ export function settingsReport(before, after, explicit = {}) {
   const kept = [];
   const changed = [];
   const added = [];
-  const moved = harnessMoved(before, explicit);
   const preset = PRESETS[explicit.preset] || {};
   const flag = (name) => (Object.hasOwn(preset, name) && String(explicit[name]) === preset[name] ? `--preset ${explicit.preset}` : `--${name.replace(/_/g, "-")}`);
   // PENDULUM_ACCOUNTS has three options (accountSettings): each one given is named.
   const accountFlags = ["accounts", "add_account", "remove_account"].filter((n) => explicit[n] !== undefined).map((n) => `--${n.replace(/_/g, "-")}`);
-  const why = (name) => (name === "accounts" && accountFlags.length ? ` (${accountFlags.join(", ")})` : explicit[name] !== undefined ? ` (${flag(name)})` : moved && MODEL_INPUTS.has(name) ? " (--harness: the new harness's default)" : "");
+  const why = (name) => (name === "accounts" && accountFlags.length ? ` (${accountFlags.join(", ")})` : explicit[name] !== undefined ? ` (${flag(name)})` : movedWhy(name, before, explicit) ? ` (${movedWhy(name, before, explicit)})` : "");
   for (const [k, v] of Object.entries(after.env)) {
     const reason = why(inputOfKey(k));
     if (Object.hasOwn(before.env, k) && before.env[k] === v) kept.push(k);

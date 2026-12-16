@@ -339,7 +339,7 @@ export function stageHarnessOf(body) {
     const e = v?.efforts && typeof v.efforts === "object" ? v.efforts : {};
     // Each model and effort the reviewer's calls ran when a rerun ran another (`reviewers`).
     const reviewers = (Array.isArray(v?.reviewers) ? v.reviewers : []).filter((r) => str(r?.model)).map((r) => ({ model: r.model, effort: str(r.effort) }));
-    const ran = v?.models && typeof v.models === "object" ? { ran: { worker: str(v.models.worker), subagent: str(v.models.subagent), reviewer: str(v.models.reviewer), effort: str(e.worker), subagentEffort: str(e.subagent), reviewerEffort: str(e.reviewer), ...(reviewers.length > 1 ? { reviewers } : {}), labels: Array.isArray(v.labels) ? v.labels.filter((l) => typeof l === "string") : [] } } : {};
+    const ran = v?.models && typeof v.models === "object" ? { ran: { worker: str(v.models.worker), subagent: str(v.models.subagent), reviewer: str(v.models.reviewer), effort: str(e.worker), subagentEffort: str(e.subagent), reviewerEffort: str(e.reviewer), ...(reviewers.length > 1 ? { reviewers } : {}), ...(Array.isArray(v?.decision) && v.decision.some(str) ? { decision: v.decision.filter(str) } : {}), labels: Array.isArray(v.labels) ? v.labels.filter((l) => typeof l === "string") : [] } } : {};
     // The local account the stage ran on (accounts.mjs), by name.
     const account = typeof v?.account === "string" && ACCOUNT.test(v.account) ? { account: v.account } : {};
     return HARNESSES.has(v?.harness) ? { harness: v.harness, model: str(v.model), ...ran, ...account } : null;

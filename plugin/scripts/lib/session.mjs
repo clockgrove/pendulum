@@ -108,7 +108,7 @@ import { artifactRunProblem, artifactStage, openSealed } from "./seal.mjs";
 import { COPILOT_RUNNER_SESSION_ROOT } from "./copilot-runner.mjs";
 import { codexRolloutFiles, plainThread } from "./codex-threads.mjs";
 import { ranModels, stageAccountName } from "./choice.mjs";
-import { cacheSummary, clampTotal, copilotSessionTotal, cutOffStands, markUnknown, mergeUsage, noResetLimit, passLedger, passMillionths, modelLimited, refusalFields, runningTokens, transcriptTotal, unknownOf, usdByBilling, usdByPass, rerunRead, BILLING, addBilling, stageBilling, passKind, copilotRan, reviewerRuns } from "./usage.mjs";
+import { cacheSummary, clampTotal, copilotSessionTotal, cutOffStands, markUnknown, mergeUsage, noResetLimit, passLedger, passMillionths, modelLimited, refusalFields, runningTokens, transcriptTotal, unknownOf, usdByBilling, usdByPass, rerunRead, BILLING, addBilling, stageBilling, passKind, copilotRan, reviewerRuns, decisionRuns } from "./usage.mjs";
 import { CANCELLED, ENDED_EARLY, cachedAnnotations, cachedJob, checkCancel, checkSources, checksNotStarted, failureSignature, mergeTriage, notStartedJobs, notStartedReason, redCancels, unplacedCancelReason, refusedRerunCause, refusedRerunText, triageMarker } from "./triage.mjs";
 import { GOALS } from "./drift.mjs";
 import { exactJudge, redNames, sameRed, signed } from "./fix-progress.mjs";
@@ -1601,7 +1601,7 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
    * writes its record without calling it, so its harness line keeps the models the stage started with.
    */
   progress.models = (recorded) => {
-    if (ran && recorded) progress.ran({ ...ran, ...ranModels(recorded), reviewerEffort: recorded.reviewerEffort ?? null, ...(recorded.reviewers ? { reviewers: recorded.reviewers } : { reviewers: undefined }) });
+    if (ran && recorded) progress.ran({ ...ran, ...ranModels(recorded), reviewerEffort: recorded.reviewerEffort ?? null, ...(recorded.reviewers ? { reviewers: recorded.reviewers } : { reviewers: undefined }), decision: recorded.decision });
   };
   /**
    * The live status line (what the harness is doing now); written at most every `everyMs`, and not while another write
@@ -3423,6 +3423,9 @@ export function writeUsage(usageDir, { harness, model, records, passes, exit, re
   const keyUnknownOutside = (Number(workerKey?.unknown) || 0) > (records || []).reduce((s, r) => s + (Number(r?.workerKeyUnknown) || 0), 0);
   const unknown = unknownOf([merged, ...(keyUnknownOutside ? [markUnknown({ usd: 0 }, "relay")] : [])]);
   const reviewed = ran && !standIn ? reviewerRuns(records) : null;
+  // The models the stage's decision calls ran on that it was configured with (a review's run on its reviewer model, #1293):
+  // a gateway decider's own model is never published.
+  const decided = ran ? decisionRuns(records).filter((m) => [ran.worker, ran.subagent, ran.reviewer].includes(m)) : [];
   const copilotSeen = ran && harness === "copilot" && !runs.some((r) => r.byok === true) ? copilotRan(records) : null;
   const ranSeen = copilotSeen && Object.hasOwn(copilotSeen, "reviewer") ? copilotSeen : reviewed ? { ...copilotSeen, reviewer: reviewed[0]?.model ?? null } : copilotSeen;
   const result = {
@@ -3436,7 +3439,8 @@ export function writeUsage(usageDir, { harness, model, records, passes, exit, re
     // stream names (usage.mjs copilotRan) is the one recorded; null for one Pendulum left to the harness that it names none of.
     // The reviewer's model and effort are its calls' own (usage.mjs reviewerRuns): the first call's, with `reviewers`
     // listing each when a rerun ran another (a fallback model); none when no reviewer call ran. A stand-in keeps the stage's.
-    ...(ran ? { ran: { ...ranModels(ran, ranSeen), labels: ran.labels ?? [], hosts: ran.hosts ?? [], effort: ran.effort ?? null, subagentEffort: ran.subagentEffort ?? null, reviewerEffort: reviewed ? (reviewed[0]?.effort ?? null) : (ran.reviewerEffort ?? null), ...(reviewed?.length > 1 ? { reviewers: reviewed } : {}), ...(ran.reviewerHarness ? { reviewerHarness: ran.reviewerHarness } : {}), pendulum: pendulumBuild() } } : {}),
+    // `decision`: the models its decision calls ran on (usage.mjs decisionRuns), so the ledger names them.
+    ...(ran ? { ran: { ...ranModels(ran, ranSeen), labels: ran.labels ?? [], hosts: ran.hosts ?? [], effort: ran.effort ?? null, subagentEffort: ran.subagentEffort ?? null, reviewerEffort: reviewed ? (reviewed[0]?.effort ?? null) : (ran.reviewerEffort ?? null), ...(reviewed?.length > 1 ? { reviewers: reviewed } : {}), ...(decided.length ? { decision: decided } : {}), ...(ran.reviewerHarness ? { reviewerHarness: ran.reviewerHarness } : {}), pendulum: pendulumBuild() } } : {}),
     // The account the stage ran on, by name only: a local account (accounts.mjs), or on GitHub Actions and the cloud
     // sandbox the account step's pick (PENDULUM_STAGE_ACCOUNT) when the workflow declares accounts; none otherwise.
     ...((stageAccountName(account) ?? stageAccountName(ran?.account ?? null)) ? { account: stageAccountName(account) ?? ran.account } : {}),

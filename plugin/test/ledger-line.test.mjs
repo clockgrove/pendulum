@@ -142,3 +142,13 @@ test("ledger line (#543): a model is written only when the stage's harness line 
   const copilot = ledgerOfComment(ledgerMarker([{ label: "work-1", model: "claude-sonnet-5.5", usd: 0.4, tokens: {} }], { model: "claude-sonnet-5.5", published: [] }));
   assert.deepEqual([copilot.model, copilot.ledger[0].model], ["claude-sonnet-5.5", "claude-sonnet-5.5"]);
 });
+
+test("ledger line (#1293): a review stage that ran no reviewer call still names the model its decision calls ran on", async () => {
+  const records = [pass("validation-fix-1", 0.4, "2026-11-17T08:00:00Z", "2026-11-17T08:05:00Z"), pass("decision", 0.05, "2026-11-17T08:05:00Z", "2026-11-17T08:06:00Z", { model: "claude-fable-5-2", decision: true })];
+  // The stage was configured with the Fable reviewer (usageOf's ran); no reviewer call ran.
+  const usage = usageOf(records);
+  assert.equal(usage.ran.reviewer, null);
+  assert.deepEqual(usage.ran.decision, ["claude-fable-5-2"]);
+  const body = await endStage(usage);
+  assert.deepEqual(ledgerOfComment(body).ledger.map((e) => e.model), ["claude-opus-5-5", "claude-fable-5-2"]);
+});
