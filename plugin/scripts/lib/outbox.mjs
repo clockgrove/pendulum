@@ -1149,7 +1149,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       if (r.code === 0) named = name;
       else log(`the conflict pass's head could not be kept on ${name}: ${gitError(r.stderr) || `exit ${r.code}`}`);
     }
-    const { ref, why, leak = false } = Number.isInteger(doubted?.issue) ? await keepOnGitHub(sha, doubted) : { ref: null, why: "" };
+    // A record that cannot fit its Block (keptMergeOf null: generated paths past the bound) is offered to no one, so
+    // nothing goes to GitHub for it either. Measured with both a host and the ref, the largest it can be.
+    const fits = !doubted || keptMergeOf({ sha, from: doubted.from, onto: doubted.onto, host: hostname(), ref: Number.isInteger(doubted.issue) ? keptRef(doubted.issue) : null, generated: doubted.generated, paths: doubted.paths }) !== null;
+    const { ref, why, leak = false } = Number.isInteger(doubted?.issue) && fits ? await keepOnGitHub(sha, doubted) : { ref: null, why: fits ? "" : "its record does not fit the Block" };
     if (why) log(`the conflict pass's head ${sha.slice(0, 7)} is not kept on GitHub: ${why}`);
     if (!named && !ref) return { name, failed: true, leak };
     // One that holds a worker secret is offered to no one to push: no `kept` record.

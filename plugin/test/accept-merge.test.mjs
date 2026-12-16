@@ -239,6 +239,9 @@ test("a kept record is bounded by characters within the exit-records comment, co
   assert.ok(JSON.stringify(k).length <= KEPT_CHARS, `${JSON.stringify(k).length}`);
   assert.equal(k.paths.length + k.omitted.paths, 50);
   assert.equal(k.paths.reduce((s, p) => s + p.hunks.length, 0) + k.omitted.hunks, 2500);
+  // Bounded again as the exit record writes it, the counts left out stay.
+  assert.deepEqual(exitRecord({ kind: "blocked", stage: "rebase", reason: "r", cause: "work", kept: k, at: at(0) }).kept.omitted, k.omitted);
+  assert.ok(k.omitted.paths > 0);
   // Beside a stage's worth of other records, none is dropped from the comment.
   const records = [...Array.from({ length: 40 }, (_, i) => ({ ...exitRecord({ kind: "delivered", stage: "work", reason: "r".repeat(300), at: at(i) }) })), exitRecord({ kind: "blocked", stage: "rebase", reason: "r".repeat(300), cause: "work", kept: k, at: at(41) })];
   assert.equal(exitRecordsIn(exitsBody(7, records, { env: {} })).length, 41);

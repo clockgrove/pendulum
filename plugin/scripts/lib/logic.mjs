@@ -1116,7 +1116,9 @@ export function keptMergeOf(k) {
   const all = (Array.isArray(k.paths) ? k.paths : [])
     .map((p) => ({ path: text(p?.path, KEPT_MAX.path), side: p?.side === "main" ? "main" : "branch", hunks: (Array.isArray(p?.hunks) ? p.hunks : []).filter((h) => Number.isInteger(h?.at) && h.at > 0).map((h) => ({ at: h.at, header: text(h.header, KEPT_MAX.header) ?? "" })) }))
     .filter((p) => p.path);
-  const out = { sha: k.sha, from: k.from, onto: k.onto, host, ref, generated: [], paths: [], omitted: { paths: 0, hunks: 0 } };
+  // A record already bounded once (setAside's, read again by exitRecord) keeps the counts it left out.
+  const before = (n) => (Number.isInteger(n) && n > 0 ? n : 0);
+  const out = { sha: k.sha, from: k.from, onto: k.onto, host, ref, generated: [], paths: [], omitted: { paths: before(k.omitted?.paths), hunks: before(k.omitted?.hunks) } };
   const room = () => KEPT_CHARS - JSON.stringify(out).length;
   for (const g of Array.isArray(k.generated) ? k.generated : []) {
     const path = text(g, KEPT_MAX.path);
