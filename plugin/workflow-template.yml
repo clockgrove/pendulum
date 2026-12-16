@@ -219,6 +219,10 @@ jobs:
     timeout-minutes: {{timeout_minutes}}
     strategy: { fail-fast: false, matrix: { issue: "${{ fromJSON(needs.dispatch.outputs.issues) }}" } } # the dispatcher picks at most max_concurrent less the ones running, a repository variable's included
     permissions: { contents: read, issues: write, actions: write } # actions: write for the tick at the end, triage's rerun of failed CI jobs and the dispatch of cross-OS CI and path checks
+    # The store's save below: GitHub gives a run of a low-trust event on the default branch (issues, workflow_run: most of
+    # this job's starts) a read-only cache unless the job declares write. What it saves is the store Pendulum's own install wrote before any harness ran,
+    # and every install checks what it takes from it against the lockfile's integrity hashes.
+    cache-mode: write
     concurrency: { group: "pendulum-pendulum/${{ matrix.issue }}", cancel-in-progress: false } # one job per Objective, with its review job (which merges): a repeat waits, siblings keep running
     steps:
       - uses: {{action}}
