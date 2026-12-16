@@ -15,7 +15,7 @@ import { pendulumNotice } from "./answer-check.mjs";
 import { HANDOVER_LABEL } from "./handover.mjs";
 import { headSteps, owedIo, owedSteps } from "./owed.mjs";
 import { pendulumAppId, selfLogin, setPendulumApp } from "./logic.mjs";
-import { labelsKey, readFacts, reconcile, STATE_LABELS } from "./reconcile.mjs";
+import { exitedUnder, labelsKey, readFacts, reconcile, STATE_LABELS } from "./reconcile.mjs";
 import { DRAFT_LABEL, isDraft } from "./stop.mjs";
 
 /** What `pendulum wait` tells, in this order in its usage. */
@@ -214,11 +214,24 @@ export async function waitQueue(repo, { opts, objectiveLabel = "pendulum:objecti
 }
 
 /**
+ * Whether the stage holding `lease` ended with its newest exit record (reconcile.mjs exitedUnder): written in the
+ * lease's stint by that same stage, of a kind no stint goes on after. A `waiting` or `paused` record, or the other
+ * stage's (a review chained after its work under one lease), leaves the lease's stage the state.
+ */
+const stageEnded = (lease, exits) => {
+  const last = exits?.at(-1);
+  return exitedUnder(lease, exits) && last?.stage === lease.action && last.kind !== "waiting" && last.kind !== "paused";
+};
+
+/**
  * One watched Objective's reading for a `{read: "state", issue, data, attention}` step: its facts read (reconcile.mjs
  * readFacts; `data`, the issue as the open listing gave it, when given, is not read again; `given`, more reads made
  * already) and reconciled, and with `attention` its stall (attention.mjs attentionOf), its PR's timeline read only when
  * the decision waits for a ready mark (who made it a draft). Pendulum's App (`appId`) is set first, as `pendulum status`
- * sets it, so the App's lease, exit records, cards and plan ledger count as Pendulum's on an Action's Objective.
+ * sets it, so the App's lease, exit records, cards and plan ledger count as Pendulum's on an Action's Objective. Under a
+ * live lease whose stage wrote its exit record already (reconcile.mjs exitedUnder), the state is the record's, not the
+ * lease's stage: that stage sets its label and notice after the record, so the label's cue reads the Block, Question
+ * or In review the record says.
  * `{state, attention, expires, pr}`: `expires`, a live lease's expiry (ms), when the wait reads it again; `pr`, its PR's
  * number, whose close or draft among the events is the cue to.
  */
@@ -226,12 +239,13 @@ export async function objectiveRead(repo, step, { opts, objectiveLabel, maxParts
   if (appId && pendulumAppId() !== Number(appId)) setPendulumApp(Number(appId));
   const facts = await readFacts(repo, step.issue, opts, { label: objectiveLabel, maxParts, ...given, ...(step.data ? { issue: step.data } : {}) });
   const decision = reconcile(facts);
+  const state = facts.lease?.live && stageEnded(facts.lease, facts.exits) ? reconcile({ ...facts, lease: null }).state : decision.state;
   let attention = null;
   if (step.attention) {
     const drafted = decision.action === "wait" && decision.event === "ready" && facts.pr ? draftedOf(await timeline(repo, facts.pr.number, opts), { local: facts.issue.local }) : null;
     attention = attentionOf({ ...facts, drafted }, decision, { repo: repo.full });
   }
-  return { state: decision.state, attention, expires: facts.lease?.live ? facts.lease.expires : null, pr: facts.pr?.number ?? null };
+  return { state, attention, expires: facts.lease?.live ? facts.lease.expires : null, pr: facts.pr?.number ?? null };
 }
 
 /**

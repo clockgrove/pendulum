@@ -9,7 +9,7 @@
 
 import { Budget, BudgetStop, githubReads, pagedReads } from "./report.mjs";
 import { drive } from "./steps.mjs";
-import { STATE_LABELS, blockCauseOf, blockNextOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, noBlockersCounted, openBlockersOf, rebaseTally, setPendulumApp, setSelf, spendParts } from "./logic.mjs";
+import { STATE_LABELS, blockCauseOf, blockNextOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, noBlockersCounted, settledRun, openBlockersOf, rebaseTally, setPendulumApp, setSelf, spendParts } from "./logic.mjs";
 import { pendulumOwn } from "./finish-card.mjs";
 import { DRAFT_LABEL } from "./stop.mjs";
 import { activationEvents, resumeCommand } from "./activation.mjs";
@@ -564,7 +564,7 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveL
         if (!unread(f.required)) {
           const runs = yield* getPages(budget, "check-runs", `repos/${repo.full}/commits/${sha}/check-runs`);
           const st = Array.isArray(runs) ? yield* getOne(budget, "status", `repos/${repo.full}/commits/${sha}/status?per_page=100`) : null;
-          f.checks = !Array.isArray(runs) ? runs : unread(st) ? st : [...runs, ...statusChecks(st)];
+          f.checks = !Array.isArray(runs) ? runs : unread(st) ? st : [...runs.map(settledRun), ...statusChecks(st)];
           // A required check with no run or status: the head's workflow runs, and with none going, the head's push.
           if (!unread(f.checks) && evaluateChecks(f.required, f.checks).missing.length) {
             f.runs = yield* getPages(budget, "workflow-runs", `repos/${repo.full}/actions/runs?head_sha=${sha}`);

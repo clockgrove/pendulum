@@ -1864,19 +1864,38 @@ export function activityLine(snap, { harness = "harness", model = null, label = 
   return `${who} ${snap.ended ? "finished" : label}: ${snap.elapsedMin} min, ${snap.turns} turns, ${snap.toolCalls} tool calls${agents}${bg}; ${last}; ${k(snap.tokens.input)} tokens in, ${k(snap.tokens.output)} out${cost}${snap.lastTool ? `; last tool ${snap.lastTool}` : ""}`;
 }
 
-/** The latest check run of each name (a re-run, or a newer workflow run on the same head, supersedes), by name. */
-export function latestByName(checkRuns) {
+/**
+ * A check run as finished once GitHub gave it a conclusion, whatever its `status` says: GitHub has listed a check run
+ * `in_progress` with its `conclusion` and `completed_at` set after its workflow run completed. Unchanged otherwise.
+ */
+export const settledRun = (r) => (r && r.status !== "completed" && r.conclusion != null ? { ...r, status: "completed" } : r);
+
+/**
+ * Whether check run `a` is newer than `b`: the later start, a run not yet started (no `started_at`, queued) newer than
+ * any started one, and on the same start the higher id.
+ */
+const newerRun = (a, b) => {
+  const at = a.started_at || "\uffff", bt = b.started_at || "\uffff";
+  return at > bt || (at === bt && (a.id ?? 0) > (b.id ?? 0));
+};
+
+/**
+ * The latest check run of each name (a re-run, or a newer workflow run on the same head, supersedes), by name, in
+ * any order of `checkRuns`, each as settledRun reads it.
+ */
+export const latestByName = (checkRuns) => new Map([...newestByName(checkRuns)].map(([name, r]) => [name, settledRun(r)]));
+const newestByName = (checkRuns) => {
   const latest = new Map();
   for (const r of checkRuns || []) {
     const have = latest.get(r.name);
-    if (!have || String(r.started_at || "") > String(have.started_at || "") || (r.id ?? 0) > (have.id ?? 0)) latest.set(r.name, r);
+    if (!have || newerRun(r, have)) latest.set(r.name, r);
   }
   return latest;
-}
-/** The latest check run of each name among `checkRuns` (latestByName), in their order. */
+};
+/** The latest check run of each name among `checkRuns` (latestByName), in their order, each as settledRun reads it. */
 export const latestRuns = (checkRuns) => {
-  const latest = new Set(latestByName(checkRuns).values());
-  return (checkRuns || []).filter((r) => latest.has(r));
+  const latest = new Set(newestByName(checkRuns).values());
+  return (checkRuns || []).filter((r) => latest.has(r)).map(settledRun);
 };
 
 /**
@@ -2760,7 +2779,7 @@ export function queueTargets(names, checks) {
   const latest = new Map();
   for (const c of checks || []) {
     const have = latest.get(c?.name);
-    if (!have || String(c.started_at || "") > String(have.started_at || "") || (c.id ?? 0) > (have.id ?? 0)) latest.set(c?.name, c);
+    if (!have || newerRun(c, have)) latest.set(c?.name, c);
   }
   const want = names?.length ? [...new Set(names)] : [...latest.keys()];
   const missing = want.filter((n) => !latest.has(n));

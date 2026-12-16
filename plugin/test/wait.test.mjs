@@ -5,7 +5,7 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { WAIT_KINDS, jsonLine, objectiveRead, parseCursor, waitSteps } from "../scripts/lib/wait.mjs";
-import { exitsBody } from "../scripts/lib/reconcile.mjs";
+import { exitsBody, leaseBody } from "../scripts/lib/reconcile.mjs";
 import { ledgerLine } from "../scripts/lib/ledger.mjs";
 import { setPendulumApp, setSelf, spendMarker } from "../scripts/lib/logic.mjs";
 import { noAnswer, stepsOf } from "./fixtures/steps.mjs";
@@ -206,6 +206,37 @@ test("a stall read through Pendulum's App: wait sets the App (appId) before it r
     assert.equal(r.attention.command, `pendulum resume ${N} --repo acme/widgets`);
   } finally {
     setPendulumApp(null);
+    setSelf(null);
+  }
+});
+
+test("a Block label's cue read while its stage still holds its lease: the Block record decides, not the lease's In review", async () => {
+  // demo-beach#2: the review stage wrote its blocked exit record, then the pendulum:blocked label and its notice, and
+  // released its lease only after; a wait's cue read in between read the lease's In review, and the Block went untold.
+  const N = 2;
+  const ago = (min) => new Date(Date.now() - min * 60_000).toISOString();
+  const me = { user: { login: "kirk", type: "User" } };
+  let id = 700;
+  const comment = (body, at, edited = at) => ({ id: (id += 1), body, ...me, created_at: at, updated_at: edited });
+  const lease = comment(leaseBody(N, { holder: "box:1:loop:stage:2", route: "local", action: "review", since: ago(70), renewed: ago(1) }), ago(70));
+  const delivered = { kind: "delivered", stage: "work", at: ago(90), pr: 13 };
+  // One exits comment, edited as each record is added.
+  const exits = (records) => comment(exitsBody(N, records, { env: {} }), ago(90), records.at(-1).at);
+  const data = { number: N, state: "open", labels: [{ name: OBJ }, { name: "pendulum:blocked" }, { name: "pendulum:local" }] };
+  const pr = { number: 13, state: "open", draft: false, head: { sha: "a".repeat(40) }, mergeable_state: "clean", labels: [] };
+  const repo = { owner: "acme", name: "widgets", full: "acme/widgets" };
+  const read = (comments) => objectiveRead(repo, { read: "state", issue: N, data }, { opts: {}, objectiveLabel: OBJ, maxParts: 6, given: { comments, pr, events: [], writersKnown: true } });
+  setSelf("kirk");
+  try {
+    const blocked = await read([exits([delivered, { kind: "blocked", stage: "review", at: ago(1), pr: 13, reason: "x", cause: "pendulum", next: "resume" }]), lease]);
+    assert.equal(blocked.state, "Blocked");
+    assert.ok(blocked.expires !== null, "the lease is still live: the wait reads it again when it falls due");
+    // The review stage still running (no exit record since its lease began): the lease's stage is the state.
+    assert.equal((await read([exits([delivered]), lease])).state, "In review");
+    // A work stage that paused for its account and goes on under the same lease: its `paused` record ends no stage.
+    const work = comment(leaseBody(N, { holder: "box:1:loop:stage:2", route: "local", action: "work", since: ago(70), renewed: ago(1) }), ago(70));
+    assert.equal((await read([exits([delivered, { kind: "paused", stage: "work", at: ago(5), pr: 13, event: "account" }]), work])).state, "Running");
+  } finally {
     setSelf(null);
   }
 });

@@ -119,6 +119,19 @@ test("a required check queued with no runner keeps the not-started bound, never 
   assert.match(SESSION, /progress, idleMs: checks\.stuckWaitMs \?\? CHECKS_WAIT_MS,/);
 });
 
+test("a required check run GitHub lists in_progress with its conclusion set ends the wait with that conclusion; it is no check still running", async () => {
+  // demo-beach PR #13's head 917925a: CI run 49702936103 completed, its wgsl check run still listed in_progress.
+  const wgsl = { id: 501, name: "wgsl", status: "in_progress", conclusion: "success", check_suite: { id: 9 }, started_at: "2026-12-16T02:36:05Z", completed_at: "2026-12-16T02:36:12Z", app: { id: ACTIONS_APP_ID } };
+  const green = await waitOn(["wgsl"], { progress: true, idleMs: CHECKS_WAIT_MS, timeoutMs: 300 * min }, { checkRuns: [[wgsl]], progress: { running: true, hung: [] } });
+  assert.deepEqual([green.value.green, green.value.timedOut, green.reads, green.value.runs.map((r) => r.status)], [true, false, 1, ["completed"]]);
+  const red = await waitOn(["wgsl"], { timeoutMs: 300 * min }, { checkRuns: [[{ ...wgsl, conclusion: "failure" }]], logTail: "" });
+  assert.deepEqual([red.value.green, red.value.timedOut, red.value.failedRuns.map((r) => r.id)], [false, false, [501]]);
+  // Read as unfinished, its workflow run would be the one still in progress; read as finished, none is.
+  const read = (r) => checksNotStarted({ sha: SHA, names: ["wgsl"], checkRuns: [r], workflowRuns: [ciRun({ id: 49702936103, status: "completed", conclusion: "success" })] });
+  assert.deepEqual(read(wgsl).runs, []);
+  assert.deepEqual(read({ ...wgsl, conclusion: null }).runs.map((w) => w.id), [49702936103]);
+});
+
 test("#694 a check wait that ends on a leg GitHub never started Blocks as an outage", () => {
   const queued = [{ id: 2, name: "quality", status: "queued", conclusion: null, check_suite: { id: 9 }, started_at: null }];
   const stuck = checksNotStarted({ sha: SHA, names: ["quality"], checkRuns: queued, workflowRuns: [ciRun({ status: "in_progress" })], jobs: new Map([[2, { id: 2, status: "queued", runner_id: 0, runner_name: "" }]]) });
