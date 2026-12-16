@@ -7,7 +7,7 @@
 // lost-stage rule's, which relaunches or Blocks it, except a local loop's, which waits for that machine's serve: told as
 // `loop-away`, the one stall whose way on is that serve rather than a resume.
 import { resumeCommand } from "./activation.mjs";
-import { isPendulumAppBot, ownRecord } from "./logic.mjs";
+import { isPendulumApp, isPendulumAppBot, isSelf } from "./logic.mjs";
 
 /** The stalls attentionOf tells, in its order. */
 export const ATTENTION_KINDS = Object.freeze(["loop-away", "exit-missing", "pr-closed", "drafted-silently"]);
@@ -28,14 +28,15 @@ const exitOf = (x) => (x ? { kind: x.kind, stage: x.stage ?? null, at: x.at ?? n
 export const holderHost = (holder) => String(holder ?? "").split(":")[0] || null;
 
 /**
- * The newest `convert_to_draft` on a PR's timeline (`events`), as `{at, own}`: `own` when Pendulum made it (its own
- * login, as a local loop writes, or its App); null when the PR was never made a draft.
+ * The newest `convert_to_draft` on a PR's timeline (`events`), as `{at, own}`: `own` when Pendulum made it: through its
+ * App, or, on a `local` Objective, as this login, which a local loop writes as. On any other Objective a draft by this
+ * login is a person's hold (a maintainer running this command), never Pendulum's. Null when the PR was never a draft.
  */
-export function draftedOf(events) {
+export function draftedOf(events, { local = false } = {}) {
   const e = (events || []).filter((x) => x?.event === "convert_to_draft" && Number.isFinite(Date.parse(x.created_at))).sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at)).at(-1);
   if (!e) return null;
   const by = { user: e.actor ?? null, performed_via_github_app: e.performed_via_github_app ?? null };
-  return { at: e.created_at, own: ownRecord(by) || isPendulumAppBot(by), actor: e.actor?.login ?? null };
+  return { at: e.created_at, own: isPendulumApp(by) || isPendulumAppBot(by) || (local && isSelf(by)), actor: e.actor?.login ?? null };
 }
 
 /**

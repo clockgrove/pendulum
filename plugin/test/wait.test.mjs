@@ -4,7 +4,10 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { WAIT_KINDS, jsonLine, parseCursor, waitSteps } from "../scripts/lib/wait.mjs";
+import { WAIT_KINDS, jsonLine, objectiveRead, parseCursor, waitSteps } from "../scripts/lib/wait.mjs";
+import { exitsBody } from "../scripts/lib/reconcile.mjs";
+import { ledgerLine } from "../scripts/lib/ledger.mjs";
+import { setPendulumApp, setSelf, spendMarker } from "../scripts/lib/logic.mjs";
 import { noAnswer, stepsOf } from "./fixtures/steps.mjs";
 import { openIssuesOf } from "../scripts/lib/github.mjs";
 
@@ -173,6 +176,38 @@ test("drained: a stalled Objective counts as left for a person, and the drained 
     { event: "stalled", issue: 5, blocked: undefined, question: undefined, stalled: undefined },
     { event: "drained", issue: null, blocked: [6], question: [], stalled: [5] },
   ]);
+});
+
+test("a stall read through Pendulum's App: wait sets the App (appId) before it reads, so the App's records are Pendulum's", async () => {
+  // Local mode writes as a person; the Action's stages write through Pendulum's App. Every record here is the App's.
+  const N = 42;
+  const ago = (min) => new Date(Date.now() - min * 60_000).toISOString();
+  const app = { user: { login: "pendulum-app[bot]", type: "Bot" }, performed_via_github_app: { id: 9, slug: "pendulum-app" } };
+  let id = 500;
+  const comment = (body, at) => ({ id: (id += 1), body, ...app, created_at: at, updated_at: at, html_url: `https://github.com/acme/widgets/issues/${N}#issuecomment-${id}` });
+  const ledger = { items: [{ id: "1", text: "item 1", acceptance: ["1"] }], revisions: [], proofs: [{ entry: "1", by: "diff" }] };
+  const comments = [
+    comment(`<!-- pendulum:${N}:plan -->\n## Plan\n\n${ledgerLine(ledger)}\n### Plan ledger`, ago(90)),
+    comment(exitsBody(N, [{ kind: "delivered", stage: "work", at: ago(60), pr: 77 }], { env: {} }), ago(60)),
+    // The review's card ended `waiting`; its record never landed and its lease is gone.
+    comment(`<!-- pendulum:${N}:progress:review:${ago(40)} -->\nPendulum: review\n${spendMarker(1.5, { exit: "waiting" })}`, ago(40)),
+  ];
+  const data = { number: N, state: "open", labels: [{ name: "pendulum:objective" }, { name: "pendulum:in-review" }] };
+  const pr = { number: 77, state: "open", draft: false, head: { sha: "a".repeat(40) }, mergeable_state: "clean", labels: [] };
+  const repo = { owner: "acme", name: "widgets", full: "acme/widgets" };
+  const step = { read: "state", issue: N, data, attention: true };
+  const read = (appId) => objectiveRead(repo, step, { opts: {}, objectiveLabel: "pendulum:objective", maxParts: 6, appId, given: { comments, pr, events: [], writersKnown: true }, timeline: async () => assert.fail("no timeline read") });
+  setSelf("kirk");
+  try {
+    setPendulumApp(null);
+    assert.equal((await read(null)).attention, null, "without the App, its records are a stranger's: nothing read");
+    const r = await read(9);
+    assert.equal(r.attention?.kind, "exit-missing");
+    assert.equal(r.attention.command, `pendulum resume ${N} --repo acme/widgets`);
+  } finally {
+    setPendulumApp(null);
+    setSelf(null);
+  }
 });
 
 test("jsonLine escapes U+2028, U+2029 and U+0085, and parses back to the same value", () => {

@@ -14,7 +14,7 @@ import { drive } from "./steps.mjs";
 import { pendulumNotice } from "./answer-check.mjs";
 import { HANDOVER_LABEL } from "./handover.mjs";
 import { headSteps, owedIo, owedSteps } from "./owed.mjs";
-import { selfLogin } from "./logic.mjs";
+import { pendulumAppId, selfLogin, setPendulumApp } from "./logic.mjs";
 import { labelsKey, readFacts, reconcile, STATE_LABELS } from "./reconcile.mjs";
 import { DRAFT_LABEL, isDraft } from "./stop.mjs";
 
@@ -207,7 +207,7 @@ export async function waitQueue(repo, { opts, objectiveLabel = "pendulum:objecti
       return drive(owedSteps(repo, step.data, { own, head: await drive(headSteps(), io) }), io);
     }
     if (step.read === "events") return restCall(`repos/${repo.full}/issues/events?per_page=${WAIT_PAGE}${step.page > 1 ? `&page=${step.page}` : ""}`, { ...opts, cache });
-    if (step.read === "state") return objectiveRead(repo, step, { opts: { ...opts, cache }, objectiveLabel, maxParts });
+    if (step.read === "state") return objectiveRead(repo, step, { opts: { ...opts, cache }, objectiveLabel, maxParts, appId });
     if (step.read === "open") return restCall(`repos/${repo.full}/issues?state=open&labels=${encodeURIComponent(objectiveLabel)}&per_page=100`, { ...opts, paginate: true, cache });
     return restCall(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${step.issue}`)}&per_page=1`, opts);
   });
@@ -215,17 +215,20 @@ export async function waitQueue(repo, { opts, objectiveLabel = "pendulum:objecti
 
 /**
  * One watched Objective's reading for a `{read: "state", issue, data, attention}` step: its facts read (reconcile.mjs
- * readFacts; `data`, the issue as the open listing gave it, when given, is not read again) and reconciled, and with
- * `attention` its stall (attention.mjs attentionOf), its PR's timeline read only when the decision waits for a ready
- * mark (who made it a draft). `{state, attention, expires, pr}`: `expires`, a live lease's expiry (ms), when the wait
- * reads it again; `pr`, its PR's number, whose close or draft among the events is the cue to.
+ * readFacts; `data`, the issue as the open listing gave it, when given, is not read again; `given`, more reads made
+ * already) and reconciled, and with `attention` its stall (attention.mjs attentionOf), its PR's timeline read only when
+ * the decision waits for a ready mark (who made it a draft). Pendulum's App (`appId`) is set first, as `pendulum status`
+ * sets it, so the App's lease, exit records, cards and plan ledger count as Pendulum's on an Action's Objective.
+ * `{state, attention, expires, pr}`: `expires`, a live lease's expiry (ms), when the wait reads it again; `pr`, its PR's
+ * number, whose close or draft among the events is the cue to.
  */
-async function objectiveRead(repo, step, { opts, objectiveLabel, maxParts }) {
-  const facts = await readFacts(repo, step.issue, opts, { label: objectiveLabel, maxParts, ...(step.data ? { issue: step.data } : {}) });
+export async function objectiveRead(repo, step, { opts, objectiveLabel, maxParts, appId = null, given = {}, timeline = listTimeline }) {
+  if (appId && pendulumAppId() !== Number(appId)) setPendulumApp(Number(appId));
+  const facts = await readFacts(repo, step.issue, opts, { label: objectiveLabel, maxParts, ...given, ...(step.data ? { issue: step.data } : {}) });
   const decision = reconcile(facts);
   let attention = null;
   if (step.attention) {
-    const drafted = decision.action === "wait" && decision.event === "ready" && facts.pr ? draftedOf(await listTimeline(repo, facts.pr.number, opts)) : null;
+    const drafted = decision.action === "wait" && decision.event === "ready" && facts.pr ? draftedOf(await timeline(repo, facts.pr.number, opts), { local: facts.issue.local }) : null;
     attention = attentionOf({ ...facts, drafted }, decision, { repo: repo.full });
   }
   return { state: decision.state, attention, expires: facts.lease?.live ? facts.lease.expires : null, pr: facts.pr?.number ?? null };

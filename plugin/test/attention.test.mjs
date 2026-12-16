@@ -6,7 +6,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { attentionAnchor, attentionOf, attentionText, draftedOf } from "../scripts/lib/attention.mjs";
 import { LEASE_MS, exitRecordedIn, exitsBody, factsOf, leaseBody, reconcile, stageCardOf } from "../scripts/lib/reconcile.mjs";
-import { setSelf, spendMarker } from "../scripts/lib/logic.mjs";
+import { setPendulumApp, setSelf, spendMarker } from "../scripts/lib/logic.mjs";
+import { endLease } from "../scripts/lib/act.mjs";
+import { stintUnended } from "../scripts/dispatch.mjs";
 import { renderStatus, statusReads } from "../scripts/lib/status.mjs";
 import { driveWith } from "./fixtures/report-read.mjs";
 import { ledgerLine } from "../scripts/lib/ledger.mjs";
@@ -86,10 +88,27 @@ test("pr-closed and drafted-silently: reconcile waits on the PR, closed unmerged
   const closed = attention([exitsC([delivered])], { pr: openPr({ state: "closed", closed_at: at(3) }), now: 30 });
   assert.deepEqual([closed.kind, closed.since, closed.evidence.pr.number], ["pr-closed", at(3), 77]);
   const draft = openPr({ draft: true });
-  const own = draftedOf([{ event: "convert_to_draft", created_at: at(4), actor: bot }, { event: "labeled", created_at: at(5), actor: bot }]);
-  assert.deepEqual(own, { at: at(4), own: true, actor: "pendulum[bot]" });
+  // Made a draft through Pendulum's App: its own.
+  const app = { performed_via_github_app: { id: 9, slug: "pendulum-app" }, actor: { login: "pendulum-app[bot]", type: "Bot" } };
+  setPendulumApp(9);
+  let own;
+  try {
+    own = draftedOf([{ event: "convert_to_draft", created_at: at(4), ...app }, { event: "labeled", created_at: at(5), ...app }]);
+  } finally {
+    setPendulumApp(null);
+  }
+  assert.deepEqual(own, { at: at(4), own: true, actor: "pendulum-app[bot]" });
   const silent = attention([exitsC([delivered])], { pr: draft, drafted: own, now: 30 });
   assert.deepEqual([silent.kind, silent.since], ["drafted-silently", at(4)]);
+  // Made a draft by the running login: Pendulum's own only on a local Objective, where Pendulum writes as that login;
+  // on any other route that login is a maintainer's, and the draft their hold.
+  const byLogin = [{ event: "convert_to_draft", created_at: at(4), actor: bot }];
+  assert.equal(draftedOf(byLogin).own, false);
+  assert.equal(attention([exitsC([delivered])], { pr: draft, drafted: draftedOf(byLogin), now: 30 }), null);
+  assert.equal(draftedOf(byLogin, { local: true }).own, true);
+  const local = read([exitsC([delivered])], { pr: draft, drafted: draftedOf(byLogin, { local: true }), now: 30 });
+  local.facts.issue = { ...local.facts.issue, local: true };
+  assert.equal(attentionOf(local.facts, local.decision, { repo: REPO })?.kind, "drafted-silently");
   // A person made it a draft: their hold, not a stall.
   const person = draftedOf([{ event: "convert_to_draft", created_at: at(4), actor: { login: "kirk", type: "User" } }]);
   assert.equal(attention([exitsC([delivered])], { pr: draft, drafted: person, now: 30 }), null);
@@ -114,12 +133,49 @@ test("a person's stop, a restart, a closed issue or an unreadable lease tells no
   assert.equal(attentionOf({ ...facts, lease: { unread: true } }, decision), null);
 });
 
-test("a stage's exit reads back only when the newest record is its kind, written in its lease's stint (exitRecordedIn)", () => {
+test("a stage's exit reads back when a record of its kind, by it, is in its lease's stint, whatever follows (exitRecordedIn)", () => {
   const lease = leaseC({ since: at(5), renewed: at(9) });
-  assert.equal(exitRecordedIn([exitsC([delivered, { kind: "waiting", stage: "review", at: at(8), pr: 77 }]), lease], N, "run:7", "waiting"), true);
-  assert.equal(exitRecordedIn([exitsC([delivered]), lease], N, "run:7", "waiting"), false, "its record never landed");
-  assert.equal(exitRecordedIn([exitsC([{ kind: "waiting", stage: "review", at: at(2), pr: 77 }]), lease], N, "run:7", "waiting"), false, "an earlier stage's record of that kind");
-  assert.equal(exitRecordedIn([exitsC([{ kind: "waiting", stage: "review", at: at(8), pr: 77 }])], N, "run:7", "waiting"), true, "its lease gone: the kind decides");
+  const waiting = { kind: "waiting", stage: "review", at: at(8), pr: 77 };
+  const review = { kind: "waiting", stage: "review" };
+  assert.equal(exitRecordedIn([exitsC([delivered, waiting]), lease], N, "run:7", review), true);
+  assert.equal(exitRecordedIn([exitsC([delivered]), lease], N, "run:7", review), false, "its record never landed");
+  assert.equal(exitRecordedIn([exitsC([{ ...waiting, at: at(2) }]), lease], N, "run:7", review), false, "an earlier stint's record of that kind");
+  // A review that merged a split part writes `delivered`, then act writes `followed` after it: its own record still reads back.
+  const merged = { kind: "delivered", stage: "review", at: at(7), pr: 77 };
+  assert.equal(exitRecordedIn([exitsC([delivered, merged, { kind: "followed", stage: "act", at: at(8) }]), lease], N, "run:7", { kind: "delivered", stage: "review" }), true);
+  // A record the stage writes under a step's name (an outage, a rebase) is its own; the other stage's is not.
+  assert.equal(exitRecordedIn([exitsC([{ kind: "blocked", stage: "outage", at: at(7), reason: "x" }]), lease], N, "run:7", { kind: "blocked", stage: "review" }), true);
+  assert.equal(exitRecordedIn([exitsC([{ ...delivered, at: at(6) }]), lease], N, "run:7", { kind: "delivered", stage: "review" }), false, "the work stage's record in the same stint");
+  assert.equal(exitRecordedIn([exitsC([waiting])], N, "run:7", review), true, "its lease gone: the newest record of a stage not the other decides");
+});
+
+test("endLease releases a stage's lease only once its exit record reads back, reading once more first; else it keeps it", async () => {
+  const who = { holder: "run:7:review:1", route: "actions" };
+  const drive = async (answers, exit = { kind: "waiting", stage: "review" }) => {
+    const reads = [];
+    const released = [];
+    const slept = [];
+    const ended = await endLease(REPO, N, who, {}, { env: {}, exit, readBack: async (...a) => (reads.push(a), answers.shift()), release: async (...a) => released.push(a), sleep: async (ms) => slept.push(ms) });
+    return { ended, reads: reads.length, released: released.length, slept: slept.length };
+  };
+  assert.deepEqual(await drive([true]), { ended: true, reads: 1, released: 1, slept: 0 });
+  assert.deepEqual(await drive([false, true]), { ended: true, reads: 2, released: 1, slept: 1 }, "read once more after a pause");
+  assert.deepEqual(await drive([false, false]), { ended: false, reads: 2, released: 0, slept: 1 }, "kept: it expires and the records decide");
+  assert.deepEqual(await drive([], null), { ended: true, reads: 0, released: 1, slept: 0 }, "no exit to read back");
+  // A local stage under its loop's lease releases nothing of its own.
+  assert.equal(await endLease(REPO, N, { ...who, route: "local" }, {}, { env: { PENDULUM_LEASE_HOLDER: "loop" }, release: async () => assert.fail("released") }), false);
+});
+
+test("an early lost-stage judgement leaves a stint alone once that stage's exit record is in it (dispatch.mjs stintUnended)", () => {
+  const lease = { holder: "run:7:review:1", since: at(5) };
+  const fresh = (exits, more = {}) => ({ facts: { lease: { holder: lease.holder, since: lease.since, live: true, ...more }, exits } });
+  assert.equal(stintUnended(fresh([delivered]), lease, "review"), true, "no record of its own: judged");
+  assert.equal(stintUnended(fresh([delivered, { kind: "waiting", stage: "review", at: at(8) }, { kind: "followed", stage: "act", at: at(9) }]), lease, "review"), false, "it wrote its end and kept its lease");
+  assert.equal(stintUnended(fresh([{ ...delivered, at: at(8) }]), lease, "work"), false);
+  assert.equal(stintUnended(fresh([{ ...delivered, at: at(8) }]), lease, "review"), true, "the other stage's record is not its end");
+  assert.equal(stintUnended(fresh([delivered], { since: at(6) }), lease, "review"), false, "another stint");
+  assert.equal(stintUnended(fresh([delivered], { unread: true }), lease, "review"), false);
+  assert.equal(stintUnended(null, lease, "review"), false);
 });
 
 test("pendulum status: an In-review row whose review stage went silent carries its attention, in its JSON and its text; a live one none", async () => {

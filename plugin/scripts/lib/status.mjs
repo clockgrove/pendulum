@@ -629,7 +629,7 @@ function* attentionRead(repo, issue, { comments, openPr, budget, objectiveLabel,
   if (decision.action === "wait" && decision.event === "ready" && facts.pr) {
     const events = yield* getPages(budget, "timeline", `repos/${repo.full}/issues/${facts.pr.number}/timeline`, { issue: facts.pr.number });
     if (unread(events)) return null;
-    facts.drafted = draftedOf(events);
+    facts.drafted = draftedOf(events, { local: facts.issue.local });
   }
   const a = attentionOf(facts, decision, { repo: repo.full });
   const last = facts.exits.at(-1);

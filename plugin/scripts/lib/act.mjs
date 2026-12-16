@@ -107,19 +107,30 @@ export function keepLease(repo, issue, who, action, opts, { onLost = () => {}, e
   );
 }
 
+/** How long a stage waits before it reads its exit record back a second time (endLease). */
+export const READ_BACK_RETRY_MS = 3000;
+
 /**
  * Release this stage's lease as it ends, unless its parent holds it (keepLease): a local loop releases its own. A stage
- * that ends on an exit of `exit`'s kind (EXIT_KINDS) releases it only once that exit record reads back (exitReadBack);
- * else the lease stays and expires into the lost-stage rule, which relaunches or Blocks it, never an Objective left with
- * no lease and no record. Returns whether it released it.
+ * that ends on an exit (`exit`: `{kind, stage}`, its kind one of EXIT_KINDS) releases it only once that exit record
+ * reads back (exitReadBack), read a second time after READ_BACK_RETRY_MS when the first read does not show it; else
+ * the lease stays and expires into the lost-stage rule, which relaunches or Blocks it, never an Objective left with no
+ * lease and no record. Returns whether it released it. `readBack` and `release` are the GitHub calls (a test's own).
  */
-export async function endLease(repo, issue, who, opts, { env = process.env, exit = null } = {}) {
+export async function endLease(repo, issue, who, opts, { env = process.env, exit = null, readBack = exitReadBack, release = releaseLease, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   if (who.route === "local" && env.PENDULUM_LEASE_HOLDER) return false;
-  if (exit && !(await exitReadBack(repo, issue, who.holder, exit, opts))) {
-    log(`#${issue}: its \`${exit}\` exit record did not read back; the lease stays and expires into the lost-stage rule`);
-    return false;
+  if (exit) {
+    let read = await readBack(repo, issue, who.holder, exit, opts);
+    if (!read) {
+      await sleep(READ_BACK_RETRY_MS);
+      read = await readBack(repo, issue, who.holder, exit, opts);
+    }
+    if (!read) {
+      log(`#${issue}: its \`${exit.kind}\` exit record did not read back; the lease stays and expires into the lost-stage rule`);
+      return false;
+    }
   }
-  await releaseLease(repo, issue, who.holder, opts).catch((e) => log(`#${issue} lease: ${String(e?.message || e).slice(0, 120)}`));
+  await release(repo, issue, who.holder, opts).catch((e) => log(`#${issue} lease: ${String(e?.message || e).slice(0, 120)}`));
   return true;
 }
 

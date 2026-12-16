@@ -52,8 +52,8 @@ import { ReadCache, githubNow, logCallsHourly, ghLoginToken, addLabels, collabor
 import { drive } from "./lib/steps.mjs";
 import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLabels, planSummary, problemLine, problemOf, relationsOf, releasePlanSteps } from "./lib/file-plan.mjs";
 import { PRIORITIES, issueTypesOf, metaOf, metaProblems } from "./lib/issue-meta.mjs";
-import { act } from "./lib/act.mjs";
-import { EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, closesWith, exitReadBack, exitsOf, keptAfterEdit, keptGiven, keptOf, mergedPartsOf, holds as holdsLease, leaseOf, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
+import { act, endLease } from "./lib/act.mjs";
+import { EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, mergedPartsOf, holds as holdsLease, leaseOf, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
 import { MODEL_DEFAULTS, PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, localRoute, heldSecrets, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers } from "./lib/inputs.mjs";
 import { clockText, logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
 import { localSecretValues, openWorkerSecrets, packShellSecrets, parseSecretValues, parseWorkerSecrets, takeShellSecrets } from "./lib/worker-secrets.mjs";
@@ -3177,8 +3177,9 @@ export class Local {
         this.offline?.delete(issue);
         // A stage's exit releases the lease only once its record reads back: else the lease stays, expires, and this
         // machine's serve takes the stage up again (the lost-stage rule), never an Objective with no lease and no record.
-        if (result?.stage && EXIT_KINDS.includes(result.exit) && !(await exitReadBack(this.repo, issue, this.holder, result.exit, this.opts))) log(`#${issue}: its \`${result.exit}\` exit record did not read back; the lease stays and expires into the lost-stage rule`);
-        else await releaseLease(this.repo, issue, this.holder, this.opts);
+        // The loop's own lease: no parent holds it for this process (act.mjs endLease's `env`).
+        const exit = result?.stage && EXIT_KINDS.includes(result.exit) ? { kind: result.exit, stage: result.stage } : null;
+        await endLease(this.repo, issue, { holder: this.holder, route: "local" }, this.opts, { env: {}, exit });
       }
     }
   }

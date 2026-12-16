@@ -257,30 +257,42 @@ export async function renewLease(repo, issue, who, opts, { now = githubNow, comm
   return { ok: true, comment };
 }
 
+/** Each stage's other: a record the other stage wrote is never this one's end (a local loop chains a review after its work under one lease). */
+const OTHER_STAGE = { work: "review", review: "work" };
+
 /**
- * Whether the stage `holder` leases has its exit on record, from the issue's `comments` as just read: the newest exit
- * record is of `kind`, and written at or after the `since` of that holder's lease (the stint's start, as reconcile's
- * `exited` reads it). A lease no longer on the issue leaves the kind alone to decide. False when the records' author
- * cannot be checked: a stage releases its lease only on its record read back (exitReadBack).
+ * Whether stage `stage` ("work", "review") wrote an exit record, of `kind` when given, among `exits` at or after `since`
+ * (its stint's start, its lease's `since`), whatever any pass recorded after it (a merged part's `followed`). A record's
+ * `stage` names the step that wrote it (`work`, `review`, `rebase`, `install`, `outage`...), so any but the other
+ * stage's counts. Record times are compared only with the lease's own stamp.
  */
-export function exitRecordedIn(comments, issue, holder, kind, { writersKnown = true } = {}) {
+export const exitedInStint = (exits, { stage, since, kind = null }) => Number.isFinite(Date.parse(since)) && (exits || []).some((x) => x.stage !== OTHER_STAGE[stage] && (!kind || x.kind === kind) && Date.parse(x.at) >= Date.parse(since));
+
+/**
+ * Whether the stage `holder` leases has its exit on record, from the issue's `comments` as just read: a record of its
+ * `kind` from that `stage` written in the stint of that holder's lease (exitedInStint), so neither a record a pass wrote
+ * after it (a merged part's `followed`) nor the other stage's of that kind earlier in the stint decides. With the lease
+ * no longer on the issue, the stage's newest record is of that kind. False when the records' author cannot be
+ * checked: a stage releases its lease only on its record read back (exitReadBack).
+ */
+export function exitRecordedIn(comments, issue, holder, { kind, stage }, { writersKnown = true } = {}) {
   const exits = exitsOf(comments, issue, { writersKnown });
-  const last = exits.unread ? null : exits.records.at(-1);
-  if (!last || last.kind !== kind) return false;
+  if (exits.unread) return false;
   const mine = recordsOf(comments, leaseMarker(issue), { writersKnown }).ours.map((c) => jsonLine(c.body, "lease")).filter((v) => holds(v?.holder, holder));
   const since = mine.map((v) => Date.parse(v.since)).filter(Number.isFinite);
-  return !since.length || Date.parse(last.at) >= Math.max(...since);
+  if (since.length) return exitedInStint(exits.records, { stage, kind, since: new Date(Math.max(...since)).toISOString() });
+  return exits.records.findLast((x) => x.stage !== OTHER_STAGE[stage])?.kind === kind;
 }
 
 /**
- * Read stage `holder`'s exit record back from GitHub (exitRecordedIn), never a kept copy: true only when it is there.
- * A failed read is false, so the lease stays and expires into the lost-stage rule rather than leave an Objective with
- * no lease and no record (#1269).
+ * Read stage `holder`'s exit record (`{kind, stage}`) back from GitHub (exitRecordedIn), never a kept copy: true only
+ * when it is there. A failed read is false, so the lease stays and expires into the lost-stage rule rather than leave an
+ * Objective with no lease and no record (#1269).
  */
-export async function exitReadBack(repo, issue, holder, kind, opts) {
+export async function exitReadBack(repo, issue, holder, exit, opts) {
   try {
     const writersKnown = await primeWriters(repo, opts);
-    return exitRecordedIn(await listComments(repo, issue, { ...opts, fresh: true }), issue, holder, kind, { writersKnown });
+    return exitRecordedIn(await listComments(repo, issue, { ...opts, fresh: true }), issue, holder, exit, { writersKnown });
   } catch {
     return false;
   }

@@ -1522,7 +1522,7 @@ async function main() {
         await writeExit(repo, issue, { kind: exit, stage: "review", pr: pr?.number ?? null, reason, ...waitFields(exit, { wait, usageLimit }) }, token).catch((e) => log(`exit record: ${String(e?.message || e).slice(0, 120)}`));
         await settle(repo, issue, token, { label: inputs.objectiveLabel, holder: leased.holder, maxParts: inputs.maxParts }, { note: log }).catch((e) => log(`state: ${String(e?.message || e).slice(0, 120)}`));
       }
-      await endLease(repo, issue, leased, token, { exit: EXIT_KINDS.includes(exit) ? exit : null });
+      await endLease(repo, issue, leased, token, { exit: EXIT_KINDS.includes(exit) ? { kind: exit, stage: "review" } : null });
     }
     stopWaiting();
     setOutput("exit", exit);
