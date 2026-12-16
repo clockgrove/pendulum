@@ -470,9 +470,11 @@ const MODEL_INPUTS = new Set(["model", "subagent_model", "subagent_effort", "eff
 const REVIEWER_INPUTS = new Set(["reviewer_model", "reviewer_effort"]);
 
 const harnessName = (value) => String(value ?? "").trim().toLowerCase();
+/** The work harness a value runs: empty or missing is Pendulum's default, as inputs.mjs reads it. */
+const workHarness = (value) => harnessName(value) || harnessName(DEFAULTS.harness);
 
-/** Whether --harness names another harness than the existing file's PENDULUM_HARNESS. */
-const harnessMoved = (before, explicit) => Boolean(before) && explicit.harness !== undefined && harnessName(explicit.harness) !== harnessName(before.env.PENDULUM_HARNESS);
+/** Whether --harness names another harness than the existing file's PENDULUM_HARNESS (empty: the default). */
+const harnessMoved = (before, explicit) => Boolean(before) && explicit.harness !== undefined && workHarness(explicit.harness) !== workHarness(before.env.PENDULUM_HARNESS);
 
 /**
  * Whether the harness the reviewer's model belongs to moves: the reviewer harness when one is set, else the work
@@ -480,7 +482,7 @@ const harnessMoved = (before, explicit) => Boolean(before) && explicit.harness !
  */
 const reviewerMoved = (before, explicit) => {
   if (!before) return false;
-  const owner = (reviewer, work) => harnessName(reviewer) || harnessName(work);
+  const owner = (reviewer, work) => harnessName(reviewer) || workHarness(work);
   const was = owner(before.env.PENDULUM_REVIEWER_HARNESS, before.env.PENDULUM_HARNESS);
   const now = owner(explicit.reviewer_harness !== undefined ? explicit.reviewer_harness : before.env.PENDULUM_REVIEWER_HARNESS, explicit.harness !== undefined ? explicit.harness : before.env.PENDULUM_HARNESS);
   return was !== now;

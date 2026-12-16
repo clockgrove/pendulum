@@ -331,6 +331,11 @@ test("#1293: the reviewer's model and effort belong to the reviewer harness when
   const own = { env: { ...env, PENDULUM_REVIEWER_HARNESS: "codex", PENDULUM_REVIEWER_MODEL: "gpt-6.3-astra" } };
   const moved = kept(own, { harness: "copilot" });
   assert.deepEqual([moved.reviewer_model, moved.model], ["gpt-6.3-astra", undefined]);
+  // An unset or empty harness is the default one: naming it moves nothing.
+  const bare = { env: { PENDULUM_REVIEWER_MODEL: "claude-fable-5-2" } };
+  assert.equal(kept(bare, { harness: "claude" }).reviewer_model, "claude-fable-5-2");
+  assert.equal(kept(bare, { reviewer_harness: "claude" }).reviewer_model, "claude-fable-5-2");
+  assert.equal(kept(before, { harness: "" }).reviewer_model, "claude-fable-5-2");
   // Clearing the reviewer harness hands the reviewer back to the work harness: its model goes.
   assert.equal(kept(own, { reviewer_harness: "" }).reviewer_model, undefined);
   // The full re-render: the file's reviewer model and its hand-written effort line go, and the report says why.
