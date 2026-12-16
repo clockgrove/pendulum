@@ -4,7 +4,7 @@
 // and a refusal one meaning, whoever met it.
 import { getPr, listComments, prComment, rest, strictUpToDate, transientError, updatePrBranch, githubNow } from "./github.mjs";
 import { log } from "./inputs.mjs";
-import { STATES, closingBook, exitsOf, ledgerOf, prFact, project, readFacts, reconcile, releaseLease, renewLease, self, takeLease, writeExit, writes, LEASE_RENEW_MS, renewEvery, renewalNext } from "./reconcile.mjs";
+import { STATES, closingBook, exitReadBack, exitsOf, ledgerOf, prFact, project, readFacts, reconcile, releaseLease, renewLease, self, takeLease, writeExit, writes, LEASE_RENEW_MS, renewEvery, renewalNext } from "./reconcile.mjs";
 import { applyExit, mergeBlockReason, mergeReadyOne, rebaseBlock, rebaseNotice } from "./session.mjs";
 import { bookLedger } from "./handoff.mjs";
 import { REBASE_LIMIT } from "./logic.mjs";
@@ -107,10 +107,20 @@ export function keepLease(repo, issue, who, action, opts, { onLost = () => {}, e
   );
 }
 
-/** Release this stage's lease as it ends, unless its parent holds it (keepLease): a local loop releases its own. */
-export async function endLease(repo, issue, who, opts, { env = process.env } = {}) {
-  if (who.route === "local" && env.PENDULUM_LEASE_HOLDER) return;
+/**
+ * Release this stage's lease as it ends, unless its parent holds it (keepLease): a local loop releases its own. A stage
+ * that ends on an exit of `exit`'s kind (EXIT_KINDS) releases it only once that exit record reads back (exitReadBack);
+ * else the lease stays and expires into the lost-stage rule, which relaunches or Blocks it, never an Objective left with
+ * no lease and no record. Returns whether it released it.
+ */
+export async function endLease(repo, issue, who, opts, { env = process.env, exit = null } = {}) {
+  if (who.route === "local" && env.PENDULUM_LEASE_HOLDER) return false;
+  if (exit && !(await exitReadBack(repo, issue, who.holder, exit, opts))) {
+    log(`#${issue}: its \`${exit}\` exit record did not read back; the lease stays and expires into the lost-stage rule`);
+    return false;
+  }
   await releaseLease(repo, issue, who.holder, opts).catch((e) => log(`#${issue} lease: ${String(e?.message || e).slice(0, 120)}`));
+  return true;
 }
 
 /**

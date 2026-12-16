@@ -15,7 +15,8 @@ const idOf = (c) => parseCursor(c).id;
 
 /** One repository's issues, PRs and issue events; `answer(step)` is GitHub's answer to a waitSteps read. */
 function repoState() {
-  const s = { issues: new Map(), events: [], prs: {}, nextId: 36_000_000_000, at: T0 };
+  // `stalls`: each Objective's stall (attention.mjs attentionOf) as its facts would give it, by issue number.
+  const s = { issues: new Map(), events: [], prs: {}, stalls: new Map(), nextId: 36_000_000_000, at: T0 };
   const issue = (number, labels = [OBJ], extra = {}) => s.issues.set(number, { number, title: `Objective ${number}`, html_url: `https://github.com/acme/widgets/issues/${number}`, state: "open", labels: labels.map((name) => ({ name })), ...extra });
   const event = (number, event, label = null, id = null) => {
     const i = s.issues.get(number);
@@ -33,8 +34,11 @@ function repoState() {
   };
   const answer = (step) => {
     if (step.read === "events") return [...s.events].sort((a, b) => b.id - a.id).slice((step.page - 1) * 30, step.page * 30).map((e) => ({ ...e, issue: { ...e.issue, labels: [...e.issue.labels] } }));
-    // The Objective's state as its facts give it: here the fixture's labels stand for the facts.
-    if (step.read === "state") return { "pendulum:running": "Running", "pendulum:blocked": "Blocked", "pendulum:question": "Question", "pendulum:in-review": "In review" }[s.issues.get(step.issue).labels.map((l) => l.name).find((l) => l !== OBJ)] ?? "Queued";
+    // The Objective's reading as its facts give it: here the fixture's labels stand for the facts.
+    if (step.read === "state") {
+      const state = { "pendulum:running": "Running", "pendulum:blocked": "Blocked", "pendulum:question": "Question", "pendulum:in-review": "In review" }[s.issues.get(step.issue).labels.map((l) => l.name).find((l) => l !== OBJ)] ?? "Queued";
+      return { state, attention: step.attention ? (s.stalls.get(step.issue) ?? null) : null, expires: null, pr: null };
+    }
     if (step.read === "open") return [...s.issues.values()].filter((i) => i.state === "open" && i.labels.some((l) => l.name === OBJ));
     if (step.read === "pulls") return (s.prs[`pendulum/${step.issue}`] || []).slice(0, 1);
     throw noAnswer(step);
@@ -69,7 +73,7 @@ test("a Block is told on the poll after it, once, with the newest event as the c
   gh.issue(5, [OBJ, "pendulum:running"]);
   gh.issue(6, [OBJ]);
   gh.event(5, "labeled", "pendulum:running");
-  const r = await waiting(gh, [() => {}, () => gh.state(5, "pendulum:blocked")], { kinds: WAIT_KINDS.filter((k) => k !== "drained") });
+  const r = await waiting(gh, [() => {}, () => gh.state(5, "pendulum:blocked")], { kinds: WAIT_KINDS.filter((k) => k !== "drained" && k !== "stalled") });
   assert.equal(r.code, 0);
   const last = gh.s.events.at(-1).id;
   assert.deepEqual(r.lines.map(({ cursor, ...l }) => l), [{ event: "blocked", issue: 5, title: "Objective 5", url: "https://github.com/acme/widgets/issues/5", at: gh.s.events.at(-1).created_at }]);
@@ -133,6 +137,42 @@ test("an event GitHub lists late, below an id already read (#285 review), is tol
     gh.event(6, "labeled", "pendulum:blocked", late + 1);
   }, () => {}], { follow: true, timeoutMs: 95_000, kinds: ["blocked", "in-review"] });
   assert.deepEqual(r.lines.map((l) => [l.event, l.issue]), [["in-review", 5], ["blocked", 6], ["timeout", null]]);
+});
+
+/** A stall as attention.mjs attentionOf gives it, begun at `since`. */
+const stallOf = (n, since) => ({ kind: "exit-missing", reason: "its review stage ended `waiting` with no exit record and no lease, so no route takes it on", since, until: null, evidence: {}, command: `pendulum resume ${n} --repo acme/widgets` });
+
+test("stalled: told once per anchor and carried on the cursor; an Objective whose comments and labels did not change is not read again", async () => {
+  const gh = repoState();
+  gh.issue(5, [OBJ, "pendulum:in-review"], { comments: 4 });
+  gh.issue(6, [OBJ, "pendulum:running"], { comments: 2 });
+  gh.event(6, "labeled", "pendulum:running");
+  // #5's review stage released its lease with no exit record: the lease comment's deletion moves its comment count.
+  const r = await waiting(gh, [() => {}, () => (gh.s.stalls.set(5, stallOf(5, "2026-11-14T13:50:00.000Z")), (gh.s.issues.get(5).comments = 3)), () => {}], { kinds: ["stalled"], follow: true, timeoutMs: 95_000 });
+  assert.deepEqual(r.lines.map((l) => [l.event, l.issue, l.kind ?? null]), [["stalled", 5, "exit-missing"], ["timeout", null, null]]);
+  assert.equal(r.lines[0].command, "pendulum resume 5 --repo acme/widgets");
+  assert.deepEqual(r.asked.filter((a) => a.startsWith("state")), ["state 5", "state 6", "state 5"], "each read at the first poll, then #5 alone, once its comments changed");
+  assert.equal(r.asked.filter((a) => a === "open").length, r.asked.filter((a) => a === "events 1").length - 1, "the open listing once a poll (a conditional read), not at the start");
+  const cursor = parseCursor(r.lines.at(-1).cursor);
+  assert.deepEqual(cursor.stalled, ["5:exit-missing:1794664200"]);
+  // A wait started again from the cursor does not tell it again; the same Objective stalled anew is told.
+  const again = await waiting(gh, [], { since: cursor, kinds: ["stalled"], timeoutMs: 30_000 });
+  assert.deepEqual(again.lines.map((l) => l.event), ["timeout"]);
+  gh.s.stalls.set(5, stallOf(5, "2026-11-14T14:20:00.000Z"));
+  const anew = await waiting(gh, [], { since: cursor, kinds: ["stalled"] });
+  assert.deepEqual(anew.lines.map((l) => [l.event, l.issue, l.since]), [["stalled", 5, "2026-11-14T14:20:00.000Z"]]);
+  assert.deepEqual(parseCursor(anew.lines[0].cursor).stalled, ["5:exit-missing:1794666000"], "the stall gone by is no longer carried");
+});
+
+test("drained: a stalled Objective counts as left for a person, and the drained line lists it", async () => {
+  const gh = repoState();
+  gh.issue(5, [OBJ, "pendulum:running"], { comments: 1 });
+  gh.issue(6, [OBJ, "pendulum:blocked"]);
+  const r = await waiting(gh, [() => (gh.s.stalls.set(5, stallOf(5, "2026-11-14T13:50:00.000Z")), (gh.s.issues.get(5).comments = 0))]);
+  assert.deepEqual(r.lines.map(({ event, issue, blocked, question, stalled }) => ({ event, issue, blocked, question, stalled })), [
+    { event: "stalled", issue: 5, blocked: undefined, question: undefined, stalled: undefined },
+    { event: "drained", issue: null, blocked: [6], question: [], stalled: [5] },
+  ]);
 });
 
 test("jsonLine escapes U+2028, U+2029 and U+0085, and parses back to the same value", () => {

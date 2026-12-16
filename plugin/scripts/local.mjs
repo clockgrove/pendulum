@@ -53,7 +53,7 @@ import { drive } from "./lib/steps.mjs";
 import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLabels, planSummary, problemLine, problemOf, relationsOf, releasePlanSteps } from "./lib/file-plan.mjs";
 import { PRIORITIES, issueTypesOf, metaOf, metaProblems } from "./lib/issue-meta.mjs";
 import { act } from "./lib/act.mjs";
-import { LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, mergedPartsOf, holds as holdsLease, leaseOf, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
+import { EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, closesWith, exitReadBack, exitsOf, keptAfterEdit, keptGiven, keptOf, mergedPartsOf, holds as holdsLease, leaseOf, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
 import { MODEL_DEFAULTS, PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, localRoute, heldSecrets, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers } from "./lib/inputs.mjs";
 import { clockText, logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
 import { localSecretValues, openWorkerSecrets, packShellSecrets, parseSecretValues, parseWorkerSecrets, takeShellSecrets } from "./lib/worker-secrets.mjs";
@@ -719,7 +719,7 @@ export const COMMANDS = {
     args: [],
     more: "issue",
     flags: { ...WHERE, json: "bool", "max-calls": { value: "N", number: true }, app: { value: "ID", number: true } },
-    about: `with <issue>: that Objective's stage on this machine, from its own files and no GitHub call (its step now, its last activity, its latest commit); else the repository's open issues, read-only: those that need an owner (no assignee) with the evidence, the assigned ones with their linked PRs, the Objectives by state, and each parent's sub-issues with the blocked ones and their recorded reason, anything unread as unknown; writes nothing and starts nothing; --json for the schema; at most --max-calls GitHub calls (${STATUS_MAX_CALLS}), exits ${STOPPED_EXIT} when they stopped it`,
+    about: `with <issue>: that Objective's stage on this machine, from its own files and no GitHub call (its step now, its last activity, its latest commit); else the repository's open issues, read-only: those that need an owner (no assignee) with the evidence, the assigned ones with their linked PRs, the Objectives by state, each stalled one (nothing on any route takes it on) with its \`attention\` and the command that moves it, and each parent's sub-issues with the blocked ones and their recorded reason, anything unread as unknown; writes nothing and starts nothing; --json for the schema; at most --max-calls GitHub calls (${STATUS_MAX_CALLS}), exits ${STOPPED_EXIT} when they stopped it`,
   },
   zone: { args: [], flags: {}, about: "this machine's time zone as the hidden line an Objective's body starts with (<!-- pendulum:tz NAME -->), so the times its stages write read in its filer's zone; pendulum-file adds it" },
   hold: {
@@ -3175,7 +3175,10 @@ export class Local {
       } else if (end === "drop") {
         this.lapsed?.delete(issue);
         this.offline?.delete(issue);
-        await releaseLease(this.repo, issue, this.holder, this.opts);
+        // A stage's exit releases the lease only once its record reads back: else the lease stays, expires, and this
+        // machine's serve takes the stage up again (the lost-stage rule), never an Objective with no lease and no record.
+        if (result?.stage && EXIT_KINDS.includes(result.exit) && !(await exitReadBack(this.repo, issue, this.holder, result.exit, this.opts))) log(`#${issue}: its \`${result.exit}\` exit record did not read back; the lease stays and expires into the lost-stage rule`);
+        else await releaseLease(this.repo, issue, this.holder, this.opts);
       }
     }
   }
@@ -6885,9 +6888,9 @@ export async function statusCommand(flags, { out = (t) => process.stdout.write(t
   }
   const repoFull = cloneRepo(checkout ?? here, flags.repo);
   logTo(process.stderr);
-  const { objectiveLabel } = resolveInputs({ args: { repo: repoFull }, env });
+  const { objectiveLabel, maxParts } = resolveInputs({ args: { repo: repoFull }, env });
   const appId = flags.app ?? localAppIdOf(repoFull, env);
-  const view = await readStatus(repoOf(repoFull), { token: token ?? sessionToken(repoFull), appId, objectiveLabel, maxCalls: flags["max-calls"] ?? STATUS_MAX_CALLS, log: (line) => err(`${line}\n`) });
+  const view = await readStatus(repoOf(repoFull), { token: token ?? sessionToken(repoFull), appId, objectiveLabel, maxParts, maxCalls: flags["max-calls"] ?? STATUS_MAX_CALLS, log: (line) => err(`${line}\n`) });
   // This clone's serve on this machine, when run in one: its own record, no GitHub call.
   const serve = checkout ? localServeStatus(checkout) : undefined;
   out(flags.json ? `${JSON.stringify(checkout ? { ...view, serve } : view, null, 2)}\n` : `${renderStatus(view)}${checkout ? `\n${localServeText(serve)}` : ""}`);

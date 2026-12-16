@@ -11,7 +11,7 @@
 //  - One lease per Objective, a marker comment: taken by write-then-read-back, the oldest unexpired holder wins,
 //    renewed while the action runs, released at its end.
 import { CHECKS_APPEAR_MS, addLabels, findPr, findProject, getIssue, getPr, listTimeline, moveCard, removeLabel, rest, listComments, primeWriters, githubNow, verifyAuthors } from "./github.mjs";
-import { BLOCK_NEXT, isSelf, knownWriter, marker, ownRecord, pinnedMaintainer, restartedAt, selfLogin, staleDecision } from "./logic.mjs";
+import { BLOCK_NEXT, isSelf, knownWriter, marker, ownRecord, pinnedMaintainer, restartedAt, selfLogin, spendParts, staleDecision } from "./logic.mjs";
 import { goTrust, labelTrust, reopenedIn, requeuedIn } from "./stop.mjs";
 import { objectiveZone, timeZone, whenText } from "./clock.mjs";
 import { NO_LEDGER, NO_LEDGER_FIX, claimOf, leftAfter, ledgerIn, openItems, planHomeIn } from "./ledger.mjs";
@@ -255,6 +255,35 @@ export async function renewLease(repo, issue, who, opts, { now = githubNow, comm
   if (!lease || !holds(lease.holder, who.holder)) return { ok: false, lost: lease?.live ? lease.holder : null };
   const comment = await rest(`repos/${repo.full}/issues/comments/${lease.commentId}`, { ...opts, method: "PATCH", body: { body: leaseBody(issue, { holder: lease.holder, route: who.route ?? lease.route, action: who.action ?? lease.action, since: lease.since, renewed: now() }) } });
   return { ok: true, comment };
+}
+
+/**
+ * Whether the stage `holder` leases has its exit on record, from the issue's `comments` as just read: the newest exit
+ * record is of `kind`, and written at or after the `since` of that holder's lease (the stint's start, as reconcile's
+ * `exited` reads it). A lease no longer on the issue leaves the kind alone to decide. False when the records' author
+ * cannot be checked: a stage releases its lease only on its record read back (exitReadBack).
+ */
+export function exitRecordedIn(comments, issue, holder, kind, { writersKnown = true } = {}) {
+  const exits = exitsOf(comments, issue, { writersKnown });
+  const last = exits.unread ? null : exits.records.at(-1);
+  if (!last || last.kind !== kind) return false;
+  const mine = recordsOf(comments, leaseMarker(issue), { writersKnown }).ours.map((c) => jsonLine(c.body, "lease")).filter((v) => holds(v?.holder, holder));
+  const since = mine.map((v) => Date.parse(v.since)).filter(Number.isFinite);
+  return !since.length || Date.parse(last.at) >= Math.max(...since);
+}
+
+/**
+ * Read stage `holder`'s exit record back from GitHub (exitRecordedIn), never a kept copy: true only when it is there.
+ * A failed read is false, so the lease stays and expires into the lost-stage rule rather than leave an Objective with
+ * no lease and no record (#1269).
+ */
+export async function exitReadBack(repo, issue, holder, kind, opts) {
+  try {
+    const writersKnown = await primeWriters(repo, opts);
+    return exitRecordedIn(await listComments(repo, issue, { ...opts, fresh: true }), issue, holder, kind, { writersKnown });
+  } catch {
+    return false;
+  }
 }
 
 /** Release `holder`'s lease, live or expired: only its own comments go (its stages' with it: `holds`); another holder's is not this pass's to clear. */
@@ -595,7 +624,24 @@ export function prFact(pr, { reviewLabel = "pendulum:review" } = {}) {
     mergeableState: pr.mergeable_state ?? null,
     review: names(pr).includes(reviewLabel),
     mergedAt: pr.merged_at ?? null,
+    closedAt: pr.closed_at ?? null,
   };
+}
+
+/**
+ * The Objective's newest work or review stage card (its progress comment, session.mjs progressReporter) among the
+ * trusted `comments`: `{stage, ended, at, url}`, `ended` the exit its final spend line records (null while it runs, or
+ * when the stage died before writing it), `at` when GitHub made the comment. Null when there is none.
+ */
+export function stageCardOf(comments, issue) {
+  const stageOf = (c) => ["work", "review"].find((stage) => String(c?.body || "").startsWith(`<!-- pendulum:${issue}:progress:${stage}:`)) ?? null;
+  const c = sinceRestartOf(comments)
+    .filter((x) => stageOf(x) && recordAuthor(x) && Number.isFinite(Date.parse(x.created_at)))
+    .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id - b.id)
+    .at(-1);
+  if (!c) return null;
+  const parts = spendParts(c.body);
+  return { stage: stageOf(c), ended: parts && !parts.running ? (parts.exit ?? null) : null, at: c.created_at, url: c.html_url ?? null };
 }
 
 /**
@@ -692,7 +738,8 @@ export async function readFacts(repo, n, opts, { issue = undefined, comments = u
     goUnread ||= r.unread;
   }
   // `read`: the comments and timeline this read made, which a later reader of the same tick may take (#911).
-  return { ...factsOf({ issue, comments, pr, now: githubNow(), label, writersKnown, holder, go, reopened, maxParts, ...extra }), goUnread, goRefused: refused, events: events ?? null, labels: names(issue), read: { comments, ...(events ? { events } : {}) } };
+  // `progress`: the newest stage card (stageCardOf), which attention.mjs reads beside the records.
+  return { ...factsOf({ issue, comments, pr, now: githubNow(), label, writersKnown, holder, go, reopened, maxParts, ...extra }), progress: stageCardOf(comments, n), goUnread, goRefused: refused, events: events ?? null, labels: names(issue), read: { comments, ...(events ? { events } : {}) } };
 }
 
 /**

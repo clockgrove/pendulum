@@ -9,16 +9,18 @@
 
 import { Budget, BudgetStop, githubReads, pagedReads } from "./report.mjs";
 import { drive } from "./steps.mjs";
-import { STATE_LABELS, blockCauseOf, blockNextOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, noBlockersCounted, openBlockersOf, rebaseTally, setSelf, spendParts } from "./logic.mjs";
+import { STATE_LABELS, blockCauseOf, blockNextOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, noBlockersCounted, openBlockersOf, rebaseTally, setPendulumApp, setSelf, spendParts } from "./logic.mjs";
 import { pendulumOwn } from "./finish-card.mjs";
 import { DRAFT_LABEL } from "./stop.mjs";
-import { resumeCommand } from "./activation.mjs";
+import { activationEvents, resumeCommand } from "./activation.mjs";
 import { LOCAL_LABEL, workflowEnv } from "./local.mjs";
 import { issueTypesOf, metaOf, metaProblems } from "./issue-meta.mjs";
 import { WAIT_KINDS, overlapOf } from "./overlap.mjs";
 import { sendBacksOf } from "./updates.mjs";
-import { labeledAtIn, openIssuesOf, statusChecks } from "./github.mjs";
+import { githubNow, labeledAtIn, openIssuesOf, statusChecks } from "./github.mjs";
 import { DEFAULTS, settingLayers } from "./inputs.mjs";
+import { attentionOf, attentionText, draftedOf } from "./attention.mjs";
+import { GO_AFTER, exitsOf, factsOf, reconcile, stageCardOf } from "./reconcile.mjs";
 import { HANDOVER_LABEL } from "./handover.mjs";
 import { headSteps, owedSteps, owedText, standingRun } from "./owed.mjs";
 
@@ -65,7 +67,7 @@ export function statusRows(open, { repoFull, objectiveLabel = "pendulum:objectiv
   const row = (i) => ({ number: i.number, title: plain(i.title), url: i.html_url, labels: names(i) });
   for (const i of open) {
     if (isObjective(i)) {
-      const o = { ...row(i), state: objectiveState(i), route: names(i).includes(LOCAL_LABEL) ? "local" : "action", blockedReason: null, command: null, now: null };
+      const o = { ...row(i), state: objectiveState(i), route: names(i).includes(LOCAL_LABEL) ? "local" : "action", blockedReason: null, command: null, now: null, attention: null };
       rows.objectives.push(o);
       if (o.state === "Blocked") rows.blocked.set(`${repoFull}#${i.number}`, { repo: repoFull, number: i.number, rows: [o] });
     } else {
@@ -323,7 +325,9 @@ export function readStatus(repo, { token, ...o } = {}) {
  * comments; with its `path`, or a linked-PR query's `query` and `variables`; `standing`, the owed hand-overs' check, no
  * request). Returns readStatus's view.
  */
-export function* statusReads(repo, { appId = null, objectiveLabel = "pendulum:objective", maxCalls = STATUS_MAX_CALLS, log = () => {} } = {}) {
+export function* statusReads(repo, { appId = null, objectiveLabel = "pendulum:objective", maxParts = Number(DEFAULTS.max_parts), maxCalls = STATUS_MAX_CALLS, log = () => {} } = {}) {
+  // Pendulum's App, whose records (the lease, the exit records) count as Pendulum's beside the token's own login.
+  if (appId) setPendulumApp(Number(appId));
   const budget = new Budget(maxCalls, log, "pendulum status");
   const view = { schema: STATUS_SCHEMA, repo: repo.full, needsOwner: [], assigned: [], objectives: [], parents: [], incomplete: [], handovers: [], handoversRead: false, admission: ADMISSION, unknown: [], issuesRead: false, stoppedAt: null, calls: 0 };
   let blocked = new Map();
@@ -423,8 +427,8 @@ export function* statusReads(repo, { appId = null, objectiveLabel = "pendulum:ob
         r.command = blockedCommand(reason, b.number, b.repo);
       }
     }
-    // Each Objective's now line (nowOf): the facts its state needs, each read once, GETs only.
-    yield* nowReads(repo, view.objectives, open, { budget, own, commentsOf });
+    // Each Objective's now line (nowOf) and stall (attentionRead): the facts its state needs, each read once, GETs only.
+    yield* nowReads(repo, view.objectives, open, { budget, own, commentsOf, objectiveLabel, maxParts });
     yield* owedReads(repo, view, { budget, own, commentsOf });
   } catch (e) {
     if (!(e instanceof BudgetStop)) throw e;
@@ -512,7 +516,7 @@ function* getPages(budget, read, path, extra = {}) {
  * branch's activity); for a Queued one, its open dependencies, then the repository's max_concurrent (once: the default
  * branch's workflow, under the repository variable). Sets each row's `now`.
  */
-function* nowReads(repo, objectives, open, { budget, own, commentsOf }) {
+function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveLabel, maxParts }) {
   const byNumber = new Map(open.map((i) => [i.number, i]));
   const running = objectives.filter((o) => o.state === "Running").length;
   const required = new Map();
@@ -595,7 +599,45 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf }) {
       }
     }
     o.now = nowOf(f);
+    // A Running or In-review one may have stalled: its facts from these reads, reconciled (attentionRead).
+    if (o.state === "Running" || o.state === "In review") o.attention = yield* attentionRead(repo, byNumber.get(n), { comments: yield* commentsOf(repo.full, n), openPr: p, budget, objectiveLabel, maxParts });
   }
+}
+
+/**
+ * Whether a Running or In-review Objective (`issue`, as listed) needs attention (attention.mjs attentionOf), from its
+ * facts as reconcile reads them, built from the reads made already (its `comments`, its `openPr`) and, only as needed,
+ * one more: the PR its newest exit record names when none is open, its PR's timeline when reconcile waits for a ready
+ * mark (who made it a draft), and its own timeline once a stall is found, so a person's go after the newest exit record
+ * (stop.mjs requeuedIn's event; any author, so a doubtful go tells nothing) silences it. Records whose author this token
+ * cannot vouch for (not its own login, not Pendulum's App) read as unknown: a lease no one can read is never taken for
+ * none. A refused read is null, never a guess.
+ */
+function* attentionRead(repo, issue, { comments, openPr, budget, objectiveLabel, maxParts }) {
+  if (!issue || !Array.isArray(comments)) return null;
+  const n = issue.number;
+  const exits = exitsOf(comments, n, { writersKnown: false });
+  if (exits.unread) return null;
+  let pr = openPr;
+  const named = exits.records.findLast((x) => x.pr)?.pr ?? null;
+  if (!pr && named) {
+    pr = yield* getOne(budget, "pull", `repos/${repo.full}/pulls/${named}`);
+    if (unread(pr)) return null;
+  }
+  const facts = { ...factsOf({ issue, comments, pr, now: githubNow(), label: objectiveLabel, writersKnown: false, maxParts }), progress: stageCardOf(comments, n) };
+  const decision = reconcile(facts);
+  if (decision.action === "wait" && decision.event === "ready" && facts.pr) {
+    const events = yield* getPages(budget, "timeline", `repos/${repo.full}/issues/${facts.pr.number}/timeline`, { issue: facts.pr.number });
+    if (unread(events)) return null;
+    facts.drafted = draftedOf(events);
+  }
+  const a = attentionOf(facts, decision, { repo: repo.full });
+  const last = facts.exits.at(-1);
+  if (!a || !last || !GO_AFTER.has(last.kind)) return a;
+  const events = yield* getPages(budget, "timeline", `repos/${repo.full}/issues/${n}/timeline`, { issue: n });
+  if (unread(events)) return null;
+  const go = activationEvents(events, objectiveLabel, { assumeObjective: true }).at(-1);
+  return go && Date.parse(go.created_at) >= Date.parse(last.at) ? null : a;
 }
 
 /**
@@ -700,7 +742,7 @@ export function renderStatus(v) {
   out.push("", "## Missing type or priority", "");
   section(v.incomplete, (r) => `- ${link(r)}: needs ${r.lacks.join("; ")}${titled(r)}`);
   out.push("", "## Objectives", "");
-  section(v.objectives, (o) => `- ${link(o)}: ${o.state}, ${o.route}${titled(o)}\n  - now: ${nowText(o)}`);
+  section(v.objectives, (o) => `- ${link(o)}: ${o.state}, ${o.route}${titled(o)}\n  - now: ${nowText(o)}${o.attention ? `\n  - ${attentionText(o.number, o.attention)}` : ""}`);
   out.push("", "## Owed hand-overs", "");
   for (const o of v.handovers) out.push(`- ${link(o)} (${o.state}): ${owedText(o)}${titled(o)}`);
   if (!v.handoversRead) out.push(`${v.handovers.length ? "- more " : ""}unknown (not read: ${v.stoppedAt ?? "the hand-over issues"})`);

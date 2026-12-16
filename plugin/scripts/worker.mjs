@@ -264,10 +264,11 @@ async function main() {
     // now (#910): its lease goes first, so the next stage, which waits for it (act.mjs), starts while this one prices its
     // passes (the relay's endPass lookups, up to ENDPASS_LOOKUP_MS), archives and writes its spend line. Its usage record
     // still holds the final totals: it is written below as before.
+    // Only once that record reads back (act.mjs endLease): else the lease stays and expires into the lost-stage rule.
     const handedOn = !!leased && EXIT_KINDS.includes(exit) && lastApplied?.exit === exit && !outage;
     if (handedOn) {
       await stopLease();
-      await endLease(repo, issue, leased, token);
+      await endLease(repo, issue, leased, token, { exit });
     }
     // Totals once the relay has closed: every call in flight is priced by then.
     await closeWorkerRelay(relay);
@@ -345,14 +346,16 @@ async function main() {
     // The stage's last write is done: a request still waiting for the network (a background one) ends now, not at its limit.
     stopWaiting();
     // The stage's end as a fact (reconcile.mjs): an exit applyExit did not write (a wait, a pause, a stop) is recorded
-    // here, the state drawn from it, and the lease released. A stage that never began holds nothing and records nothing.
+    // here, the state drawn from it, and the lease released once the record reads back (act.mjs endLease); an exit with
+    // no record (an outage's) leaves the lease to expire into the lost-stage rule. A stage that never began holds
+    // nothing and records nothing.
     if (leased && !handedOn) {
       await stopLease();
       if (EXIT_KINDS.includes(exit) && lastApplied?.exit !== exit && !outage) {
         await writeExit(repo, issue, { kind: exit, stage: "work", pr: pr?.number ?? null, reason, delivers, ...waitFields(exit, { wait, usageLimit }) }, token).catch((e) => log(`exit record: ${String(e?.message || e).slice(0, 120)}`));
         await settleState(repo, issue, token, { label: inputs.objectiveLabel, holder: leased.holder, maxParts: inputs.maxParts }, { note: log }).catch((e) => log(`state: ${String(e?.message || e).slice(0, 120)}`));
       }
-      await endLease(repo, issue, leased, token);
+      await endLease(repo, issue, leased, token, { exit: EXIT_KINDS.includes(exit) ? exit : null });
     }
     setOutput("exit", exit);
     setOutput("reason", reason || "");
