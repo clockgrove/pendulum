@@ -52,8 +52,8 @@ import { ReadCache, githubNow, logCallsHourly, ghLoginToken, addLabels, collabor
 import { drive } from "./lib/steps.mjs";
 import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLabels, planSummary, problemLine, problemOf, relationsOf, releasePlanSteps } from "./lib/file-plan.mjs";
 import { PRIORITIES, issueTypesOf, metaOf, metaProblems } from "./lib/issue-meta.mjs";
-import { act } from "./lib/act.mjs";
-import { LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, mergedPartsOf, holds as holdsLease, leaseOf, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
+import { act, endLease } from "./lib/act.mjs";
+import { EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, mergedPartsOf, holds as holdsLease, leaseOf, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
 import { MODEL_DEFAULTS, PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, localRoute, heldSecrets, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers } from "./lib/inputs.mjs";
 import { clockText, logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
 import { localSecretValues, openWorkerSecrets, packShellSecrets, parseSecretValues, parseWorkerSecrets, takeShellSecrets } from "./lib/worker-secrets.mjs";
@@ -719,7 +719,7 @@ export const COMMANDS = {
     args: [],
     more: "issue",
     flags: { ...WHERE, json: "bool", "max-calls": { value: "N", number: true }, app: { value: "ID", number: true } },
-    about: `with <issue>: that Objective's stage on this machine, from its own files and no GitHub call (its step now, its last activity, its latest commit); else the repository's open issues, read-only: those that need an owner (no assignee) with the evidence, the assigned ones with their linked PRs, the Objectives by state, and each parent's sub-issues with the blocked ones and their recorded reason, anything unread as unknown; writes nothing and starts nothing; --json for the schema; at most --max-calls GitHub calls (${STATUS_MAX_CALLS}), exits ${STOPPED_EXIT} when they stopped it`,
+    about: `with <issue>: that Objective's stage on this machine, from its own files and no GitHub call (its step now, its last activity, its latest commit); else the repository's open issues, read-only: those that need an owner (no assignee) with the evidence, the assigned ones with their linked PRs, the Objectives by state, each stalled one (nothing on any route takes it on) with its \`attention\` and the command that moves it, and each parent's sub-issues with the blocked ones and their recorded reason, anything unread as unknown; writes nothing and starts nothing; --json for the schema; at most --max-calls GitHub calls (${STATUS_MAX_CALLS}), exits ${STOPPED_EXIT} when they stopped it`,
   },
   zone: { args: [], flags: {}, about: "this machine's time zone as the hidden line an Objective's body starts with (<!-- pendulum:tz NAME -->), so the times its stages write read in its filer's zone; pendulum-file adds it" },
   hold: {
@@ -3175,7 +3175,11 @@ export class Local {
       } else if (end === "drop") {
         this.lapsed?.delete(issue);
         this.offline?.delete(issue);
-        await releaseLease(this.repo, issue, this.holder, this.opts);
+        // A stage's exit releases the lease only once its record reads back: else the lease stays, expires, and this
+        // machine's serve takes the stage up again (the lost-stage rule), never an Objective with no lease and no record.
+        // The loop's own lease: no parent holds it for this process (act.mjs endLease's `env`).
+        const exit = result?.stage && EXIT_KINDS.includes(result.exit) ? { kind: result.exit, stage: result.stage } : null;
+        await endLease(this.repo, issue, { holder: this.holder, route: "local" }, this.opts, { env: {}, exit });
       }
     }
   }
@@ -6787,11 +6791,12 @@ async function waitForQueue(flags) {
   const { objectiveLabel, maxParts } = resolveInputs({ args: { repo: repoFull }, env: process.env });
   // Once it has run an hour, and each hour after: its GitHub calls by purpose, the 304s apart, and the quota left (#715).
   logCallsHourly();
+  const token = sessionToken(repoFull);
   const r = await waitQueue(repoOf(repoFull), {
-    // Pendulum's App, whose hand-over comments count as Pendulum's beside the token's own login (as `pendulum status`).
-    appId: localAppIdOf(repoFull, process.env),
+    // Pendulum's App, whose hand-over comments and records count as Pendulum's beside the token's own login (as `pendulum status`).
+    appId: await readAppIdFor(repoFull, process.env, token),
     // At --timeout a read in flight is ended, not waited for (lib/wait.mjs: the timeout line, exit 3).
-    opts: { token: sessionToken(repoFull), deadlineAt: deadline, ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}) },
+    opts: { token, deadlineAt: deadline, ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}) },
     objectiveLabel,
     maxParts,
     issues: flags._.slice(1).map(Number),
@@ -6861,6 +6866,17 @@ function localAppIdOf(repoFull, env) {
 }
 
 /**
+ * Pendulum's App id for `wait` and `status`: localAppIdOf, else the repository's variable read with `token`
+ * (app-id.mjs primePendulumApp), so a machine that never ran serve still knows the App's records on an Actions-route
+ * Objective. Null when neither has it: the App's records then read as no one's.
+ */
+async function readAppIdFor(repoFull, env, token) {
+  const local = localAppIdOf(repoFull, env);
+  if (local !== null || !token) return local;
+  return primePendulumApp(repoOf(repoFull), { token, env, read: { noRateWait: true, deadlineAt: Date.now() + APP_ID_READ_MS, signal: AbortSignal.timeout(APP_ID_READ_MS) } }).catch(() => null);
+}
+
+/**
  * `pendulum status`: the repository's open issues as a read-only triage view (lib/status.mjs) of the repository (--repo,
  * else the clone's origin; with --repo it runs outside a clone too), read with the local token, else the gh login. JSON
  * with --json, else Markdown, on stdout; Pendulum's log lines on stderr. Returns 0, or STOPPED_EXIT when the call budget
@@ -6885,9 +6901,10 @@ export async function statusCommand(flags, { out = (t) => process.stdout.write(t
   }
   const repoFull = cloneRepo(checkout ?? here, flags.repo);
   logTo(process.stderr);
-  const { objectiveLabel } = resolveInputs({ args: { repo: repoFull }, env });
-  const appId = flags.app ?? localAppIdOf(repoFull, env);
-  const view = await readStatus(repoOf(repoFull), { token: token ?? sessionToken(repoFull), appId, objectiveLabel, maxCalls: flags["max-calls"] ?? STATUS_MAX_CALLS, log: (line) => err(`${line}\n`) });
+  const { objectiveLabel, maxParts } = resolveInputs({ args: { repo: repoFull }, env });
+  const readToken = token ?? sessionToken(repoFull);
+  const appId = flags.app ?? (await readAppIdFor(repoFull, env, readToken));
+  const view = await readStatus(repoOf(repoFull), { token: readToken, appId, objectiveLabel, maxParts, maxCalls: flags["max-calls"] ?? STATUS_MAX_CALLS, log: (line) => err(`${line}\n`) });
   // This clone's serve on this machine, when run in one: its own record, no GitHub call.
   const serve = checkout ? localServeStatus(checkout) : undefined;
   out(flags.json ? `${JSON.stringify(checkout ? { ...view, serve } : view, null, 2)}\n` : `${renderStatus(view)}${checkout ? `\n${localServeText(serve)}` : ""}`);

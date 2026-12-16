@@ -1513,14 +1513,16 @@ async function main() {
     if ((exit === "blocked" || exit === "question") && lastApplied?.exit === exit && !outage) await stateCard(repo, issue, { exit, reason, form: lastStep.form ?? null, next: lastStep.next ?? null, cause: lastApplied.cause ?? null }, token);
     // The stage's last write is done: a request still waiting for the network (a background one) ends now, not at its limit.
     // The stage's end as a fact (reconcile.mjs): an exit applyExit did not write (a wait, a pause, a stop) is recorded
-    // here, the state drawn from it, and the lease released. A stage that never began holds nothing and records nothing.
+    // here, the state drawn from it, and the lease released once the record reads back (act.mjs endLease); an exit with
+    // no record (an outage's) leaves the lease to expire into the lost-stage rule. A stage that never began holds
+    // nothing and records nothing.
     if (leased) {
       await stopLease();
       if (EXIT_KINDS.includes(exit) && lastApplied?.exit !== exit && !outage) {
         await writeExit(repo, issue, { kind: exit, stage: "review", pr: pr?.number ?? null, reason, ...waitFields(exit, { wait, usageLimit }) }, token).catch((e) => log(`exit record: ${String(e?.message || e).slice(0, 120)}`));
         await settle(repo, issue, token, { label: inputs.objectiveLabel, holder: leased.holder, maxParts: inputs.maxParts }, { note: log }).catch((e) => log(`state: ${String(e?.message || e).slice(0, 120)}`));
       }
-      await endLease(repo, issue, leased, token);
+      await endLease(repo, issue, leased, token, { exit: EXIT_KINDS.includes(exit) ? { kind: exit, stage: "review" } : null });
     }
     stopWaiting();
     setOutput("exit", exit);

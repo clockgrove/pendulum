@@ -36,7 +36,7 @@ import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
 import { latestDraftEvent, resumeHow } from "./lib/activation.mjs";
 import { act, bookClosingMerge, ordered } from "./lib/act.mjs";
-import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, checksWaitOf, checksWaitResume, exitsOf, holderRun, keptGiven, keptStamp, lazyLease, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
+import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, checksWaitOf, checksWaitResume, exitedInStint, exitsOf, holderRun, keptGiven, keptStamp, lazyLease, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
 import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, refusedMarker, requeuedIn, restartObjective, stopCause } from "./lib/stop.mjs";
 import { RATE_LIMIT_SPENT, githubOrigin, quotaKey, spentUntil } from "./lib/network.mjs";
 import { openAnswerCheck, screenAnswer } from "./lib/answer-check.mjs";
@@ -138,6 +138,18 @@ export const adoptableBy = (issue, { adopt, named, state }) => adopt && !named &
 export const reviewUnbegun = ({ facts, decision }) => !facts.lease && !facts.issue.local && facts.pr?.state === "open" && !facts.pr.draft && decision.action === "start review" && !(decision.resumes === "checks" && !facts.pr.review);
 
 /** Whether a review holds the Objective under a live lease on the runners or a sandbox: its job's state says at once whether it is lost. */
+/**
+ * Whether an early judgement (a live lease whose holder's job GitHub shows ended) goes on to judge the `stage` ("work",
+ * "review") stint of `lease` lost, from the Objective's facts read again (`fresh`): the same holder's lease from the
+ * same start, readable, and no exit record of that stage written in the stint (reconcile.mjs exitedInStint). A stage
+ * that wrote its end and kept its lease (its record did not read back) is never relaunched: its lease expires and the
+ * records decide.
+ */
+export const stintUnended = (fresh, lease, stage) => {
+  const now = fresh?.facts?.lease;
+  return !!now && !now.unread && now.holder === lease.holder && now.since === lease.since && !exitedInStint(fresh.facts.exits, { stage, since: lease.since });
+};
+
 export const reviewLeased = ({ facts }) => !!facts.lease && !facts.lease.unread && facts.lease.live && facts.lease.route !== "local" && ["review", "start review"].includes(facts.lease.action) && facts.pr?.state === "open" && !facts.pr.draft;
 
 /** The closed Objectives whose `finished` record this process has read or written, by repository, issue and close: the Done pass reads those no more. */
@@ -1353,12 +1365,11 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           }
           const fresh = await reread(issue);
           if (!fresh) continue;
-          const now_ = fresh.facts.lease;
-          if (fresh.decision.state !== "Running" || fresh.decision.action !== "wait" || !now_ || now_.unread || now_.holder !== lease.holder || now_.since !== lease.since) {
-            log(`  #${issue.number}: its work job ended, but its facts no longer show that stint Running; left alone this tick`);
+          if (fresh.decision.state !== "Running" || fresh.decision.action !== "wait" || !stintUnended(fresh, lease, "work")) {
+            log(`  #${issue.number}: its work job ended, but its facts no longer show that stint Running with no exit record; left alone this tick`);
             continue;
           }
-          lease = now_;
+          lease = fresh.facts.lease;
           log(`  #${issue.number}: its work job ended (${String(stintJob.conclusion ?? "no conclusion").slice(0, 40)}) with the Objective still Running under its lease; judged now`);
         }
         // A runner job or sandbox stage gone with no exit (its runner or sandbox could not report): relaunched first,
@@ -1479,7 +1490,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           // Read again first: a job that wrote its exit and ended after this tick's read is not judged on the older one.
           const fresh = await reread(issue);
           const now_ = fresh?.facts.lease;
-          if (!fresh || !now_ || now_.unread || now_.holder !== held.holder || now_.since !== held.since || fresh.facts.exits.length !== facts.exits.length) continue;
+          if (!stintUnended(fresh, held, "review") || fresh.facts.exits.length !== facts.exits.length) continue;
           // Its holder is gone, whatever its lease's last renewal says.
           facts = { ...fresh.facts, lease: { ...now_, live: false } };
           log(`  #${n}: its review job ended${job ? ` (${String(job.conclusion ?? "no conclusion").slice(0, 40)})` : " (it never showed)"} with no exit record; judged now`);

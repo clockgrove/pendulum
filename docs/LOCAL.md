@@ -80,7 +80,7 @@ pendulum post-review <pr> <findings.json>         # post a /pendulum:pendulum-re
 pendulum handover <issue> [--push [--timeout S] [--json]] [--app ID]   # apply a hand-over (/pendulum:pendulum-handover)
 pendulum wait [<issue>...] [--since CURSOR] [--on KINDS] [--follow] [--interval 30] [--timeout S]   # one JSON line per queue event
 pendulum hold list | pendulum hold release <account>   # this machine's usage-limit holds
-pendulum status [<issue>] [--json] [--max-calls N]   # open issues, rebase counts, PR age; <issue>: its local stage, no GitHub call
+pendulum status [<issue>] [--json] [--max-calls N]   # open issues and stalls; <issue>: its local stage, no GitHub call
 pendulum report [--since DATE] [--issue N] [--context] [--json]    # cost and token use (/pendulum:pendulum-report, REPORT.md)
 pendulum file-plan <plan.json> [--check] [--release] [--json]   # file a plan of many Objectives as linked Drafts (Filing a plan)
 pendulum file-issue --title T --body FILE --type TYPE --priority P [--labels A,B]   # one issue, refused without both (/pendulum:pendulum-file)
@@ -98,13 +98,13 @@ pendulum token set                                # save the local token
 ### Routing
 
 An Objective labelled `pendulum:local` runs in the local loop, and the Action leaves it alone.
-The Action's review job still starts when the local loop labels the PR `pendulum:review`; it ends at once and writes nothing on the issue.
+The Action's review job still starts when the local loop labels the PR `pendulum:review`; it ends at once, writing nothing on the issue.
 Where no Action runs, `serve` and `run` take unlabelled Objectives and add `pendulum:local` as they start them.
-Pendulum marks each label it adds with a comment, so the scorer counts it as Pendulum's, not yours.
+Pendulum marks each label it adds with a comment, so the scorer tells it from yours.
 
 An Action runs when GitHub lists `.github/workflows/pendulum.yml` as active and its `PENDULUM_ROUTE` is not `local` (setup's `--route local`); a failed read changes nothing.
 A workflow that has run only from another branch also lists as active, so the loop leaves unlabelled Objectives to the Action.
-`serve` checks at start and every few minutes, and says how many queued Objectives it leaves the Action.
+`serve` checks at start and every few minutes, saying how many queued Objectives it leaves the Action.
 
 `--all` (or `PENDULUM_LOCAL_ALL=1`) takes every Objective even with the Action active, where both race for each unlabelled one.
 
@@ -152,7 +152,7 @@ Other machines and the Action leave a paused Objective alone until the dispatche
 Apply `pendulum:draft` or close the issue.
 Its stage notices within a minute, ends its harness, records its spend and exits with `exit: stopped`.
 The loop drops its lease and starts no review of its PR, which stays a draft.
-Once the stage has stopped, `pendulum resume <issue>` queues it again ([An Objective's lifecycle](USAGE.md#an-objectives-lifecycle)).
+Once stopped, `pendulum resume <issue>` queues it again ([An Objective's lifecycle](USAGE.md#an-objectives-lifecycle)).
 
 ### Drafts
 
@@ -176,23 +176,22 @@ Marking a plan-time Question's PR ready starts a review that can merge partial w
 
 ### Waiting on the queue
 
-A session supervising the queue leaves source work to the assigned worker.
-A pick or Running label can precede work; its stage start or lease confirms a start.
+A supervising session leaves source work to the worker; a stage start or lease, not a pick or Running label, confirms work began.
 
-`pendulum wait` is for such an agent: in the background, it exits when something needs a look.
-It reads every route's Objectives with the local token or your `gh` login.
+`pendulum wait`, in the background, exits when something needs a look, on every route, with the local token or your `gh` login.
 
 Each event is one JSON line on stdout, `{"event", "issue", "title", "url", "at", "cursor"}`; logs go to stderr.
 - `blocked`, `question` and `in-review` when Pendulum sets that state label;
 - `merged` when the issue closes with the newest PR on `pendulum/<issue>` merged, else `closed` (both with `"pr"`);
 - `handover` once a hand-over waits for a person (its Objective's PR merged, or none), with `"files"`, `"command"`, `"standing"`;
-- `drained` (`"issue": null`, listing `"blocked"` and `"question"`) when nothing is Queued, Running or In review.
+- `stalled` once per stall nothing takes on (never a live stage), with `"reason"` and `"command"` (`pendulum resume`, or `pendulum serve` on a lost loop's host);
+- `drained` (`"issue": null`, listing `"blocked"`, `"question"` and `"stalled"`) when nothing else is Queued, Running or In review.
 
-Name issues to wait on those only; `--on blocked,question,merged,handover,drained` filters the kinds.
-It exits 0 after the first read with events, or keeps going with `--follow`.
+Name issues to wait on those only; `--on blocked,stalled,drained` filters the kinds.
+It exits 0 after its first lines, or keeps going with `--follow`.
 `--timeout S` ends with a `timeout` line, exit 3; other failures, an `error` line, exit 1.
 Rerun with `--since <cursor>` to miss and repeat nothing, or a zoned time.
-A cursor more than ten pages back gets a `gap` line: older events may be missing.
+A cursor over ten pages back gets a `gap` line: events may be missing.
 Its conditional reads cost no rate limit while nothing changes.
 
 ### Filing a plan
@@ -370,7 +369,7 @@ Other settings, and your shell's variables, wait for a restart; `serve` logs eac
 ### The lease and deadlines
 
 Every pass that changes an Objective first takes its lease: one comment under `<!-- pendulum:<n>:lease -->` naming its holder.
-`serve` holds it for each stage and merge, and releases it when the stage ends with an exit record.
+`serve` holds it for each stage and merge, and releases it once the stage's exit record reads back.
 
 - **Expiry:** a running stage renews it every five minutes; one not renewed for 15 minutes expires.
   The renewal is stamped from GitHub's clock.

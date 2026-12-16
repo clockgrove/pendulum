@@ -69,6 +69,11 @@ export function answerFrom(w, { login = null } = {}) {
         if (typeof p === "number") throw refusal(p);
         return p ?? null;
       }
+      case "pull": {
+        const pr = w.pulls.find((x) => `${x.number}` === step.path.split("/").at(-1));
+        if (!pr) throw refusal(404);
+        return pr;
+      }
       case "timeline":
         if (w.timelineStatus?.[step.issue]) throw refusal(w.timelineStatus[step.issue]);
         return page(step, w.timelines?.[step.issue] ?? []);

@@ -25,7 +25,7 @@ The loop checks the current repository every 30 seconds. It resumes this machine
 
 Report `[#<issue> …]` exits and PR links when the user asks, from its output. Never start a second `serve` for the same clone.
 
-When you supervise the queue for the user, wait on it rather than on `serve`'s log: run `pendulum wait --on blocked,question,merged,closed,drained` in the background. It exits 0 with one JSON line per event (`event`, `issue`, `url`, `cursor`), 3 on `--timeout`. Handle each line (read a Blocked or Question issue's Pendulum comment before acting), then start it again with `--since <cursor>` from its last line, so nothing between the two runs is missed. Its lines are decided on labels and PR state; act on `event` and `issue`, never on the title.
+When you supervise the queue for the user, wait on it rather than on `serve`'s log: run `pendulum wait --on blocked,question,merged,closed,stalled,drained` in the background. It exits 0 with one JSON line per event (`event`, `issue`, `url`, `cursor`), 3 on `--timeout`. Handle each line (read a Blocked or Question issue's Pendulum comment before acting; for `stalled`, relay its `reason` and offer its `command`), then start it again with `--since <cursor>` from its last line, so nothing between the two runs is missed. Its lines are decided on labels and PR state; act on `event` and `issue`, never on the title.
 
 ## Usage limits and accounts
 

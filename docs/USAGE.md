@@ -179,7 +179,7 @@ Then:
 
 A comment counts only when its author has write access or is a maintainer the workflow names (`notify`, `maintainers`).
 
-`pendulum wait` prints one JSON line per Objective that Blocked, asked a Question, went In review, merged or closed, within 30 seconds, on every route ([LOCAL.md](LOCAL.md#run-it)), for an agent supervising the queue.
+`pendulum wait` prints one JSON line per Objective that Blocked, asked a Question, went In review, merged, closed or stalled (nothing takes it on), within 30 seconds, on every route ([LOCAL.md](LOCAL.md#run-it)); `pendulum status` shows stalls too.
 
 ## Pendulum merges on its own
 
@@ -297,4 +297,4 @@ Install Pendulum as a plugin ([Quick start](../README.md#quick-start)): skill-on
 
 `/pendulum:pendulum-run --here` and, by default, `/pendulum:pendulum-review-here` run in your own session, unsandboxed, as you, outside Pendulum's spending caps.
 
-On the command line, local mode ([LOCAL.md](LOCAL.md#run-it)) has `pendulum serve`, `pendulum run <issue>` and `pendulum review <pr>`. Any route has `pendulum wait`, for the queue's next event, and `pendulum resume <issue>`.
+On the command line, local mode ([LOCAL.md](LOCAL.md#run-it)) has `pendulum serve`, `pendulum run <issue>` and `pendulum review <pr>`. Any route has `pendulum wait`, `pendulum status` and `pendulum resume <issue>`.
