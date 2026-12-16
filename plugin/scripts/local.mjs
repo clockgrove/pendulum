@@ -6791,11 +6791,12 @@ async function waitForQueue(flags) {
   const { objectiveLabel, maxParts } = resolveInputs({ args: { repo: repoFull }, env: process.env });
   // Once it has run an hour, and each hour after: its GitHub calls by purpose, the 304s apart, and the quota left (#715).
   logCallsHourly();
+  const token = sessionToken(repoFull);
   const r = await waitQueue(repoOf(repoFull), {
-    // Pendulum's App, whose hand-over comments count as Pendulum's beside the token's own login (as `pendulum status`).
-    appId: localAppIdOf(repoFull, process.env),
+    // Pendulum's App, whose hand-over comments and records count as Pendulum's beside the token's own login (as `pendulum status`).
+    appId: await readAppIdFor(repoFull, process.env, token),
     // At --timeout a read in flight is ended, not waited for (lib/wait.mjs: the timeout line, exit 3).
-    opts: { token: sessionToken(repoFull), deadlineAt: deadline, ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}) },
+    opts: { token, deadlineAt: deadline, ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}) },
     objectiveLabel,
     maxParts,
     issues: flags._.slice(1).map(Number),
@@ -6865,6 +6866,17 @@ function localAppIdOf(repoFull, env) {
 }
 
 /**
+ * Pendulum's App id for `wait` and `status`: localAppIdOf, else the repository's variable read with `token`
+ * (app-id.mjs primePendulumApp), so a machine that never ran serve still knows the App's records on an Actions-route
+ * Objective. Null when neither has it: the App's records then read as no one's.
+ */
+async function readAppIdFor(repoFull, env, token) {
+  const local = localAppIdOf(repoFull, env);
+  if (local !== null || !token) return local;
+  return primePendulumApp(repoOf(repoFull), { token, env, read: { noRateWait: true, deadlineAt: Date.now() + APP_ID_READ_MS, signal: AbortSignal.timeout(APP_ID_READ_MS) } }).catch(() => null);
+}
+
+/**
  * `pendulum status`: the repository's open issues as a read-only triage view (lib/status.mjs) of the repository (--repo,
  * else the clone's origin; with --repo it runs outside a clone too), read with the local token, else the gh login. JSON
  * with --json, else Markdown, on stdout; Pendulum's log lines on stderr. Returns 0, or STOPPED_EXIT when the call budget
@@ -6890,8 +6902,9 @@ export async function statusCommand(flags, { out = (t) => process.stdout.write(t
   const repoFull = cloneRepo(checkout ?? here, flags.repo);
   logTo(process.stderr);
   const { objectiveLabel, maxParts } = resolveInputs({ args: { repo: repoFull }, env });
-  const appId = flags.app ?? localAppIdOf(repoFull, env);
-  const view = await readStatus(repoOf(repoFull), { token: token ?? sessionToken(repoFull), appId, objectiveLabel, maxParts, maxCalls: flags["max-calls"] ?? STATUS_MAX_CALLS, log: (line) => err(`${line}\n`) });
+  const readToken = token ?? sessionToken(repoFull);
+  const appId = flags.app ?? (await readAppIdFor(repoFull, env, readToken));
+  const view = await readStatus(repoOf(repoFull), { token: readToken, appId, objectiveLabel, maxParts, maxCalls: flags["max-calls"] ?? STATUS_MAX_CALLS, log: (line) => err(`${line}\n`) });
   // This clone's serve on this machine, when run in one: its own record, no GitHub call.
   const serve = checkout ? localServeStatus(checkout) : undefined;
   out(flags.json ? `${JSON.stringify(checkout ? { ...view, serve } : view, null, 2)}\n` : `${renderStatus(view)}${checkout ? `\n${localServeText(serve)}` : ""}`);
