@@ -3,7 +3,7 @@
 import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { appBudget, appCalls, callsWithin, DEFAULT_BUDGET, measuredCalls, newestReading, paceDecision, QUOTA_LINE, quotaLines, quotaVerdict, spentAtEnd, TICK_MS } from "../lib/app-quota.mjs";
+import { appBudget, appCalls, budgetCalls, callsWithin, DEFAULT_BUDGET, measuredCalls, newestReading, paceDecision, QUOTA_LINE, quotaLines, quotaVerdict, spentAtEnd, TICK_MS } from "../lib/app-quota.mjs";
 
 const line = (at, summary) => `${at} ${QUOTA_LINE}${JSON.stringify(summary)}`;
 const app = (remaining, routes = {}, reset = 1797402977) => ({ app: { routes, quotas: { core: { limit: 5050, used: 5050 - remaining, remaining, reset }, graphql: { limit: 5000, used: 1, remaining: 4999, reset: 1797402900 } } }, job: { routes: { "GET issues": { n: 9, free: 0 } }, quotas: { core: { limit: 1000, used: 9, remaining: 991, reset: 1797402000 } } } });
@@ -38,9 +38,15 @@ test("a scenario starts only while the quota covers a budget for each started sc
   assert.equal(paceDecision({ reading, budget: 300, running: 3, now: now + 600_001 }).start, true);
 });
 
-test("a process that ended on a spent quota counts none of its App calls: its refusals never inflate a budget", () => {
+test("a process that ended on a spent quota counts toward no budget, and its scenario's measurement sets none", () => {
   const lines = quotaLines([line("2026-12-16T06:20:00.0000000Z", app(40, { "GET issues": { n: 5, free: 0 } })), line("2026-12-16T06:21:00.0000000Z", app(0, { "GET issues": { n: 90, free: 0 } }))].join("\n"));
-  assert.equal(appCalls(lines), 5);
+  assert.deepEqual(budgetCalls(lines), { calls: 5, spent: 1 });
+  assert.equal(measuredCalls([{ status: "fulfilled", value: { calls: 5, jobs: 2, unread: 0, spent: 1 } }]), null);
+});
+
+test("a finished scenario that measured no App calls never sets a budget of 0", () => {
+  assert.equal(appBudget([0]), DEFAULT_BUDGET);
+  assert.equal(appBudget([0, 250]), 250);
 });
 
 test("the budget is capped below the quota's limit, so a scenario always fits a whole hour's quota", () => {
@@ -82,8 +88,19 @@ test("a stall whose own repository's App calls over the wait passed the budget s
   assert.equal(quotaVerdict(stall, { spent: spentAtEnd(lines, from, to), calls, budget: 600 }), stall);
 });
 
+test("a stall whose own flood drained the quota, its controller ending on a reading of 0, stays a fail", () => {
+  const at = (t) => Date.parse(`2026-12-16T${t}Z`);
+  const lines = quotaLines(line("2026-12-16T06:40:00.0000000Z", app(0, { "GET issues": { n: 4990, free: 0 } }, at("07:10:00") / 1000)));
+  const from = at("06:20:00");
+  const to = at("06:50:00");
+  const calls = callsWithin(lines, from, to);
+  assert.equal(calls, 4990);
+  const stall = { ok: false, what: "#3 to end: not within the scenario's bound", waitedFrom: from };
+  assert.equal(quotaVerdict(stall, { spent: spentAtEnd(lines, from, to), calls, budget: 600 }), stall);
+});
+
 test("a scenario's bare second repository (no Pendulum workflow, a 404) counts no calls; any other failed read measures nothing", () => {
-  const primary = { status: "fulfilled", value: { calls: 320, jobs: 14, unread: 1 } };
-  assert.deepEqual(measuredCalls([primary, { status: "rejected", reason: Object.assign(new Error("not found"), { status: 404 }) }]), { calls: 320, jobs: 14, unread: 1 });
+  const primary = { status: "fulfilled", value: { calls: 320, jobs: 14, unread: 1, spent: 0 } };
+  assert.deepEqual(measuredCalls([primary, { status: "rejected", reason: Object.assign(new Error("not found"), { status: 404 }) }]), { calls: 320, jobs: 14, unread: 1, spent: 0 });
   assert.equal(measuredCalls([primary, { status: "rejected", reason: Object.assign(new Error("server"), { status: 502 }) }]), null);
 });

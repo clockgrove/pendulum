@@ -134,6 +134,7 @@ if (values.list) {
 if ([values["select-for"], values["run-selected"], values.run].filter((v) => v !== undefined).length > 1) usage("give one of --select-for, --run-selected and --run");
 if (values.at !== undefined && values.run === undefined) usage("--at goes with --run");
 if (values.keep && values.run === undefined && values["run-selected"] === undefined) usage("--keep goes with --run or --run-selected");
+if (values["app-budget"] !== undefined && values.scenario === undefined) usage("--app-budget goes with --scenario (a release check derives its own)");
 if (values.run !== undefined) {
   const names = values.run.split(",").map((x) => x.trim()).filter(Boolean);
   const unknown = names.filter((n) => !SCENARIOS.some((s) => s.name === n));
@@ -446,7 +447,7 @@ async function runFresh(picked, line, ref) {
     // Read only while one waits, and stopped with the check.
     if (!stopping && queued > 0) {
       const m = measuredCalls(await Promise.allSettled([x.repo, x.second].filter(Boolean).map((r) => appCallsIn(r, { signal: abort.signal }))));
-      if (!m) log("its App calls not read in full; the start budget stays as it was");
+      if (!m) log("its App calls not measured (a read failed, or a job ended on a spent quota, its counts holding refusals); the start budget stays as it was");
       else {
         totals.push(m.calls);
         log(`its jobs made ${m.calls} App core calls (${m.jobs} job logs read${m.unread ? `, ${m.unread} not served` : ""}); the start budget is now ${appBudget(totals)}`);

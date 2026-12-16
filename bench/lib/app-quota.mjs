@@ -77,32 +77,43 @@ export function newestReading(lines) {
 
 /**
  * The App's core REST calls on quota lines `lines`: each line's `app` route counts (`n`: responses that are not a free 304)
- * summed, but for the `graphql` route family, which GraphQL's own quota counts. The line counts no status, so the 403s
- * of a spent quota are told by the line's own reading: a process whose last App core reading is 0 left ran into the
- * limit, and its counts are left out, the calls it made before the limit with its refusals, so none inflates a budget.
+ * summed, but for the `graphql` route family, which GraphQL's own quota counts. Every line counts, refusals included.
  */
 export function appCalls(lines) {
   let n = 0;
-  for (const l of lines) {
-    if (appCore(l)?.remaining === 0) continue;
+  for (const l of lines)
     for (const [route, counts] of Object.entries(l.summary?.app?.routes ?? {})) {
       const family = route.split(" ")[1];
       if (family !== "graphql" && Number.isFinite(counts?.n)) n += counts.n;
     }
-  }
   return n;
 }
 
-/** The App's core calls (appCalls) on the quota lines `lines` logged within [from, to] (ms). */
+/**
+ * The App calls on quota lines `lines` a budget may take (`calls`), and the lines it may not (`spent`). The line counts no
+ * status, so the 403s of a spent quota are told by the line's own reading: a process whose last App core reading is 0
+ * left ran into the limit, and its counts hold refusals. Such a line is not summed but counted in `spent`, and a
+ * measurement with any (measuredCalls) sets no budget.
+ */
+export function budgetCalls(lines) {
+  const spent = lines.filter((l) => appCore(l)?.remaining === 0);
+  return { calls: appCalls(lines.filter((l) => !spent.includes(l))), spent: spent.length };
+}
+
+/**
+ * The App's core calls (appCalls) on the quota lines `lines` logged within [from, to] (ms): every line, a process that
+ * ended on a spent quota included, so a flood of the repository's own is counted (quotaVerdict).
+ */
 export const callsWithin = (lines, from, to) => appCalls(lines.filter((l) => l.at !== null && l.at >= from && l.at <= to));
 
 /**
  * One scenario's App calls from its repositories' reads (`settled`: Promise.allSettled over appCallsIn, one per
- * repository): `{calls, jobs, unread}` summed, a repository with no Pendulum workflow (a 404, such as a scenario's bare
- * second repository) counting none; null when any other read failed, so a partial sum never becomes a budget.
+ * repository): `{calls, jobs, unread, spent}` summed, a repository with no Pendulum workflow (a 404, such as a scenario's
+ * bare second repository) counting none. Null when any other read failed or any line was left out as spent
+ * (budgetCalls): a partial sum never becomes a budget.
  */
 export function measuredCalls(settled) {
-  const sum = { calls: 0, jobs: 0, unread: 0 };
+  const sum = { calls: 0, jobs: 0, unread: 0, spent: 0 };
   for (const r of settled) {
     if (r.status === "rejected") {
       if (r.reason?.status === 404) continue;
@@ -110,11 +121,17 @@ export function measuredCalls(settled) {
     }
     for (const k of Object.keys(sum)) sum[k] += r.value[k];
   }
-  return sum;
+  return sum.spent ? null : sum;
 }
 
-/** The per-scenario App budget: the most App core calls any finished scenario of this check made, else DEFAULT_BUDGET. */
-export const appBudget = (totals) => (totals.length ? Math.max(...totals) : DEFAULT_BUDGET);
+/**
+ * The per-scenario App budget: the most App core calls any finished scenario of this check made, else DEFAULT_BUDGET. A
+ * total of none measured nothing: it never sets a budget of 0, which would pace nothing.
+ */
+export const appBudget = (totals) => {
+  const measured = totals.filter((n) => n > 0);
+  return measured.length ? Math.max(...measured) : DEFAULT_BUDGET;
+};
 
 /**
  * Whether the next scenario may start, given the newest App core `reading` (newestReading, or null), the per-scenario
@@ -197,24 +214,30 @@ export async function latestReading(repos) {
 }
 
 /**
- * The App core calls every Pendulum job of `repo` logged (appCalls over each job log), the jobs read, and those whose log
- * GitHub did not serve (a job cancelled before it wrote one). Rejects with `status` 404 when `repo` has no Pendulum
+ * The App core calls every Pendulum job of `repo` logged that a budget may take (budgetCalls over each job log), the
+ * jobs read, those whose log GitHub did not serve (a job cancelled before it wrote one), and the lines left out as
+ * spent. Rejects with `status` 404 when `repo` has no Pendulum
  * workflow (measuredCalls), and as soon as `signal` aborts.
  */
 export async function appCallsIn(repo, { signal = null } = {}) {
   let calls = 0;
   let jobs = 0;
   let unread = 0;
+  let spent = 0;
   signal?.throwIfAborted();
   for (const r of await runsOf(repo))
     for (const j of await jobsOf(repo, r.id)) {
       signal?.throwIfAborted();
       const text = await jobLog(repo, j.id, { signal }).catch((e) => (signal?.aborted ? Promise.reject(e) : null));
       if (text === null) unread += 1;
-      else calls += appCalls(quotaLines(text));
+      else {
+        const b = budgetCalls(quotaLines(text));
+        calls += b.calls;
+        spent += b.spent;
+      }
       jobs += 1;
     }
-  return { calls, jobs, unread };
+  return { calls, jobs, unread, spent };
 }
 
 /**
