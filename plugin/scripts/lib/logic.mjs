@@ -4761,6 +4761,8 @@ export const quotaWaiting = (record, now = Date.now()) => Number.isFinite(Date.p
  * - `start-retry`: the next try of a stage whose start failed another way (startRetryAt), three strikes then Blocked;
  * - `daily-cap`: the next 00:00 UTC, when daily_usd held Queued work back;
  * - `retry`: a read this run could not make, read again soon; never armed by a run a retry wake started;
+ * - `rate-limit`: GitHub's primary rate limit met spent this run, read again just after its reset (rateLimitDeadlines),
+ *   in place of any `retry`; a run such a wake (or a `retry` wake) started that meets it spent again arms the next one;
  * - `third-party`: a review stage's wait for a third-party reviewer reaching its bound (third-party-review.mjs);
  * - `job-grace`: the expiry of a work stint's lease on the runners (reconcile.mjs LEASE_MS) with no work job alive:
  *   a job that never started, or ended with no tick of its own, is judged then.
@@ -4771,23 +4773,37 @@ export const quotaWaiting = (record, now = Date.now()) => Number.isFinite(Date.p
  *   the rest of a run that reached a cap), on every repository.
  * Every wake's tick is a `workflow_dispatch`, so it also ticks the dispatcher.
  */
-export const DISPATCH_WAKE_KINDS = Object.freeze(["lease", "quota", "start-retry", "daily-cap", "retry", "third-party", "job-grace"]);
+export const DISPATCH_WAKE_KINDS = Object.freeze(["lease", "quota", "start-retry", "daily-cap", "retry", "rate-limit", "third-party", "job-grace"]);
 /** Every kind a wake job is named for and its tick carries (parseWake reads only these). */
 export const WAKE_KINDS = Object.freeze([...DISPATCH_WAKE_KINDS, "sweep"]);
 /**
  * The kinds a repository's dispatcher arms. A public repository's Actions minutes are free, so it sleeps to every kind. A private
- * one pays for each sleeper's minutes, so it sleeps only to the short ones (`quota`, `start-retry`, `retry`, `job-grace`); a stage's lease end,
+ * one pays for each sleeper's minutes, so it sleeps only to the short ones (`quota`, `start-retry`, `retry`, `rate-limit`, `job-grace`; a
+ * rate limit's reset is within GitHub's hour-long window, and without its wake every Objective waits for the cron); a stage's lease end,
  * the UTC day's turn, which can keep a sleeper up for hours, and a third-party reviewer's wait's bound, whose sleeper would bill
  * the minutes the wait frees, wait for an event or GitHub's cron backstop there. A merge-order wait has no bound: it ends on an
  * event (dispatch.mjs tickScope) or, when its holder stops within a tick, on that tick's `retry`. An unknown visibility counts as private.
  */
-export const wakeKinds = (isPublic) => (isPublic === true ? DISPATCH_WAKE_KINDS : Object.freeze(["quota", "start-retry", "retry", "job-grace"]));
+export const wakeKinds = (isPublic) => (isPublic === true ? DISPATCH_WAKE_KINDS : Object.freeze(["quota", "start-retry", "retry", "rate-limit", "job-grace"]));
 /** The kinds the sweep and the image job arm: `sweep` only, minutes each, so on every repository. */
 export const SWEEP_WAKE_KINDS = Object.freeze(["sweep"]);
 /** A wake fires at most this long after its deadline, and covers any deadline this long after its own. */
 export const WAKE_SLACK_MS = 60_000;
 /** How soon a `retry` wake reads again. */
 export const RETRY_WAKE_MS = 2 * 60_000;
+/** When a read that met GitHub's primary rate limit spent until `resetAt` (ms) is made again: WAKE_SLACK_MS past the reset, never sooner than RETRY_WAKE_MS from `now`, so a stale or misread reset cannot spin wakes. */
+export const rateLimitRetryAt = (resetAt, now) => Math.max(resetAt + WAKE_SLACK_MS, now + RETRY_WAKE_MS);
+
+/**
+ * A tick's deadlines once it met GitHub's primary rate limit spent, `spentAt` (ms) the earliest reset of its tokens' REST
+ * quotas still spent (dispatch.mjs; null when none): every `retry`, which would meet the same limit in RETRY_WAKE_MS,
+ * gives way to one `rate-limit` deadline at rateLimitRetryAt. Unchanged when nothing is spent.
+ */
+export function rateLimitDeadlines(deadlines, spentAt, now) {
+  if (!Number.isFinite(spentAt)) return deadlines;
+  return [...deadlines.filter((d) => d.kind !== "retry"), { issue: null, kind: "rate-limit", at: new Date(rateLimitRetryAt(spentAt, now)).toISOString() }];
+}
+
 /** The longest one wake job sleeps (hosted runners end a job at six hours): a later deadline is reached in hops. */
 export const WAKE_MAX_SLEEP_S = 350 * 60;
 
@@ -4825,6 +4841,7 @@ export function parseWake(text) {
  * WAKE_SLACK_MS after it: that wake's tick arms the rest, so sleepers never pile up and none is ever cancelled. A run a
  * wake started (`firedBy`, its tick's input) never arms that same deadline again (a runner clock behind the sleeper's
  * would loop on it), nor any retry after a retry wake (a read that keeps failing waits for the next event or the cron).
+ * A `rate-limit` deadline is armed after either: it is at a reset GitHub stated, at least RETRY_WAKE_MS ahead.
  */
 export function nextWake(deadlines, { now = Date.now(), armed = [], firedBy = null, kinds = WAKE_KINDS } = {}) {
   const fired = firedBy ? Date.parse(firedBy.at) : NaN;
