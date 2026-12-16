@@ -39,7 +39,7 @@ import { routeInputs, stageMoves } from "./lib/accounts.mjs";
 import { routeLimits } from "./lib/route-holds.mjs";
 import { accountGate, authorGate, choiceGate, planGate, startTime } from "./lib/objective-trust.mjs";
 import { stageStart } from "./lib/objective-cap.mjs";
-import { ranWith } from "./lib/choice.mjs";
+import { ranWith, stageEfforts } from "./lib/choice.mjs";
 import { SRT_GONE, agentUser, exec } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, stageReadsFile, prepareClone, refusalExit, srtConfined } from "./lib/local.mjs";
@@ -1082,6 +1082,10 @@ async function main() {
   let stoppedProofs = null;
   // A send-back's conflict pass (#1206): the brief and nothing else, on Pendulum's draft merge (update.mjs conflictBrief).
   const conflictPrompt = rebaseDraft ? conflictBrief({ branch, defaultBranch, draft: rebaseDraft }) : "";
+  // Each kind of pass's effort (choice.mjs stageEfforts): every pass that brings the PR up to date with its base (a
+  // send-back's conflict pass and its reruns, its rebase stage's fix passes, the catch-up conflict pass, the regeneration
+  // fix passes after a conflict) at rebase_effort, else at the worker's.
+  const efforts = stageEfforts(inputs, { rebaseMode, rebaseConflict });
   // A continued pause: its resumed session is told where it stands and the new hand-off folders; a fresh session on the
   // kept checkout gets the task card and what the checkout holds (lib/continue.mjs).
   const workPrompt = continued ? keptPrompt(prompt, { note: installNote }) : recovered ? `${prompt}\n\nThe interrupted work pass committed candidate source ${recovered.head} (tree ${recovered.tree}). This checkout has that clean commit. Continue from it. No command result carried over; run the required validation before delivery.` : prompt;
@@ -1135,7 +1139,8 @@ async function main() {
     const startHead = (attempt === 1 && keptStart) || (await outbox.agentGit(["rev-parse", "--verify", "HEAD^{commit}"]).catch(() => null))?.stdout?.trim() || null;
     passStart = startHead;
     log(`harness ${inputs.harness}${inputs.model ? ` (${inputs.model})` : ""}, attempt ${attempt}, wall clock ${Math.round(remainingMs(deadlineAt) / 60000)} min, budget ${passCap()}`);
-    await progress(`harness ${inputs.harness}${inputs.model ? ` (${inputs.model})` : ""} attempt ${attempt}`, { step: "work", harness: inputs.harness, model: inputs.model || null, attempt, rebase: rebaseMode });
+    // A send-back's conflict pass names the conflicted files and the branch they conflict with, for its card's row.
+    await progress(`harness ${inputs.harness}${inputs.model ? ` (${inputs.model})` : ""} attempt ${attempt}`, { step: "work", harness: inputs.harness, model: inputs.model || null, attempt, rebase: rebaseMode, ...(rebaseConflict ? { base: defaultBranch, files: rebaseDraft.conflicts.slice(0, 100), count: rebaseDraft.conflicts.length, effort: efforts.work || null } : {}) });
     await io.render();
     // The plan.md and plan.json this pass wrote, read on the hand-off's tick: once the plan needs another repository, or
     // states a proof no stage here can run, the harness is stopped there, so the Question costs the plan and not the work.
@@ -1169,7 +1174,7 @@ async function main() {
       onResume: live.onResume,
       harness: inputs.harness,
       model: inputs.model,
-      effort: inputs.effort,
+      effort: efforts.work,
       prompt: attempt === 1 && restored?.id ? resumedPrompt : full || rebaseConflict ? (rebaseConflict ? conflictPrompt : brief ? `${workPrompt}\n\n${brief}` : workPrompt) : "Your previous process died. Continue the Objective from where the branch and $PENDULUM_OUT/plan.md stand; do not redo finished items.",
       // A resume the provider refuses for the session alone runs fresh with the whole card (harness.mjs runHarness).
       freshPrompt: (attempt === 1 && restored?.id && !continued) || rebaseConflict ? conflictPrompt : brief ? `${workPrompt}\n\n${brief}` : workPrompt,
@@ -1291,7 +1296,7 @@ async function main() {
   // The conflict pass's generated files, before the push: the regeneration check on those paths, its red handed to fix
   // passes as a validation red is; still red, the pass is unresolved and nothing goes out.
   const regenerateFirst = async (met) => {
-    const g = await validationLoop({ onPhase: progress, progress, outbox, checkout, commands: [], checks: null, regeneration, harness: inputs.harness, effort: inputs.effort, model: inputs.model, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard: prompt, env: harnessEnv, deadlineAt, eventsFile, io, drift, progressCheck: openProgressCheck({ inputs, stage: decisionStage }) });
+    const g = await validationLoop({ onPhase: progress, progress, outbox, checkout, commands: [], checks: null, regeneration, harness: inputs.harness, effort: efforts.regeneration, model: inputs.model, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard: prompt, env: harnessEnv, deadlineAt, eventsFile, io, drift, progressCheck: openProgressCheck({ inputs, stage: decisionStage }) });
     records.push(...g.usage);
     passes += g.passes || 0;
     conflictPass = lastPass(g.usage) ?? conflictPass;
@@ -1311,7 +1316,7 @@ async function main() {
   const conflictRerun = async (brief) => {
     const resume = session.canResume ? session.id : null;
     const live = liveActivity(progress, { harness: inputs.harness, model: inputs.model, tick: () => io.tick() });
-    const pass = await runHarness({ onLine: live.onLine, onPass: live.onPass, onResume: live.onResume, harness: inputs.harness, model: inputs.model, effort: inputs.effort, prompt: brief, freshPrompt: brief, maxUsd: budgetLeft(), resume, cwd: checkout, env: harnessEnv, timeoutMs: remainingMs(deadlineAt), eventsFile, label: "conflict" });
+    const pass = await runHarness({ onLine: live.onLine, onPass: live.onPass, onResume: live.onResume, harness: inputs.harness, model: inputs.model, effort: efforts.conflict, prompt: brief, freshPrompt: brief, maxUsd: budgetLeft(), resume, cwd: checkout, env: harnessEnv, timeoutMs: remainingMs(deadlineAt), eventsFile, label: "conflict" });
     await live.finish();
     records.push(pass);
     conflictPass = pass;
@@ -1325,7 +1330,7 @@ async function main() {
   };
   const again = async (brief) => {
     if (!rerunnable()) return false;
-    await progress("conflict: one more pass on what Pendulum's check found unresolved or dropped", { step: "conflict", model: inputs.model || null });
+    await progress("conflict: one more pass on what Pendulum's check found unresolved or dropped", { step: "conflict", model: inputs.model || null, effort: efforts.conflict || null });
     return conflictRerun(brief);
   };
   const keptCheck = rebaseDraft ? openKeptCheck({ inputs, stage: decisionStage }) : null;
@@ -1352,7 +1357,7 @@ async function main() {
         let why = "";
         if (draft.conflicts.length) {
           log(`${defaultBranch} changed ${outbox.conflict.paths.join(", ")} during the run and ${branch} conflicts with it in ${conflictFiles(draft.conflicts)}; the harness resolves them`);
-          await progress(`conflict with ${defaultBranch}: harness ${inputs.harness} resolves it`, { step: "conflict", base: defaultBranch, model: inputs.model || null });
+          await progress(`conflict with ${defaultBranch}: harness ${inputs.harness} resolves it`, { step: "conflict", base: defaultBranch, files: draft.conflicts.slice(0, 100), count: draft.conflicts.length, model: inputs.model || null, effort: efforts.conflict || null });
           await conflictRerun(conflictBrief({ branch, defaultBranch, draft, cause }));
           // Cut off by its provider or the network after its reruns (usage.mjs cutOffStands): the provider's stop, not the work's.
           if (cutOffStands(conflictPass)) outbox.block((why = `the conflict pass on ${branch}'s conflict with ${defaultBranch} did not finish: ${cutOffStop(conflictPass).reason}; nothing was pushed`), { cause: "outage" });
@@ -1430,7 +1435,8 @@ async function main() {
       checkout,
       commands: inputs.validationRun,
       harness: inputs.harness,
-      effort: inputs.effort,
+      // A send-back's rebase stage's fix passes are rebase work (stageEfforts).
+      effort: efforts.fix,
       model: inputs.model,
       maxUsd: passCap(),
       spentUsd: sumSpend(records).usd,

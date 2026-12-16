@@ -25,7 +25,7 @@ export const ROWS = Object.freeze({
   setup: ["Set up", "setting up"],
   edit: ["Checked your edit", "checking your edit"],
   build: ["Built the change", "building the change"],
-  rebased: ["Rebased", "rebasing"],
+  rebased: ["Resolved conflicts", "resolving conflicts"],
   conflict: ["Resolved a conflict", "resolving a conflict"],
   drift: ["Drift advisory", "checking for drift"],
   ci: ["Waited for CI", "waiting for CI"],
@@ -50,7 +50,12 @@ export const ROWS = Object.freeze({
 /** The rows whose steps are AI runs: each open until an ended run of its kind closes it. */
 const AI = new Set(["build", "rebased", "conflict", "review", "answer", "fix", "scope"]);
 /** A line's step (the stage's `step` code) to its row's kind. */
-export const ROW_OF = Object.freeze({ setup: "setup", edit: "edit", work: "build", conflict: "conflict", rebase: "rebased", drift: "drift", ci: "ci", commands: "commands", triage: "flake", fix: "fix", handoff: "handoff", scope: "scope", review: "review", queue: "queue", thirdParty: "outside", answer: "answer", check: "check", comments: "comments", note: "note" });
+export const ROW_OF = Object.freeze({ setup: "setup", edit: "edit", work: "build", conflict: "conflict", rebase: "rebaseNote", drift: "drift", ci: "ci", commands: "commands", triage: "flake", fix: "fix", handoff: "handoff", scope: "scope", review: "review", queue: "queue", thirdParty: "outside", answer: "answer", check: "check", comments: "comments", note: "note" });
+/**
+ * The conflict check's note (update.mjs updateGuard, step `rebase`): a line of Run details alone, never a row, and no sign
+ * the stage is a rebase (a catch-up's or a review stage's check writes one too).
+ */
+const NOTE_ONLY = "rebaseNote";
 /** Rows whose count shows (×N) when more than one of their steps happened. */
 const COUNTED = new Set(["build", "rebased", "conflict", "ci", "commands", "crossOs", "pathChecks", "flake", "fix", "review", "answer"]);
 /** The CI waits' rows: each wait runs from the line that began its round, and its chart section says how it ended. */
@@ -94,7 +99,13 @@ export function lfsWords(e) {
   const done = Math.min(e.lfsDone ?? 0, e.lfsTotal);
   return done >= e.lfsTotal ? `${megabytes(e.lfsTotal)} MB` : `${megabytes(done)} of ${megabytes(e.lfsTotal)} MB`;
 }
+/** A reasoning effort as a step or a pass names it (low, xhigh, ...): a code (`code`); null for none. */
+const effortWord = (v) => code(v);
 const firstClause = (s) => String(s ?? "").split(/[;:(]/)[0].trim();
+/** The conflicted files a conflict pass's step names (update.mjs draft `conflicts`): repository paths, at most 100 (its `count` says how many conflicted). */
+const pathList = (v) => (Array.isArray(v) ? v.map((x) => clean(x, 300)).filter(Boolean).slice(0, 100) : []);
+/** How many conflicted files a row's name lists before "and N more". */
+const FILES_SHOWN = 3;
 
 /**
  * A base failure's wait on its step (#727, session.mjs baseWaitStep): the jobs it waits for to pass on the default
@@ -129,9 +140,11 @@ export function stepOf(step, t, line = "") {
       break;
     case "work":
       Object.assign(e, { model: modelId(s.model), freshAfterFail: s.freshAfterFail === true, counts: s.pass !== false });
+      // A send-back's conflict pass (worker.mjs): the branch it merged and the files that conflicted, and its effort.
+      if (s.rebase === true) Object.assign(e, { base: text(s.base, 100), files: pathList(s.files), conflicted: count(s.count), effort: effortWord(s.effort) });
       break;
     case "conflict":
-      Object.assign(e, { base: text(s.base, 100), model: modelId(s.model), counts: true });
+      Object.assign(e, { base: text(s.base, 100), files: pathList(s.files), conflicted: count(s.count), model: modelId(s.model), effort: effortWord(s.effort), counts: true });
       break;
     case "rebase":
       e.note = text(s.note, 1000);
@@ -209,10 +222,11 @@ export function passRow(p, { rebase = false } = {}) {
 export function progressData({ stage, subject = null, issue, started, now, lines = [], exit = null, live = true, spend = null, parts = null, passes = [], snap = null, rebase = false, pending = false, commit = null, held = [], zone = timeZone().zone }) {
   const events = lines.filter(([, , step]) => step?.logOnly !== true).map(([t, line, step]) => ({ ...stepOf(step, t, line), step }));
   const end = events.find((e) => e.step?.step === "exit");
-  const steps = events.filter((e) => e.step?.step !== "exit");
+  const steps = events.filter((e) => e.step?.step !== "exit" && e.kind !== NOTE_ONLY);
   // Running: the Now row is the last step still open (a span with no end yet; an AI step no ended run of its kind has
   // closed, or whose run is running again), else the last step written when it is still in progress: not closed itself,
   // and no line written beside a step (`aside`). A closed step is never the Now row; with none in progress there is none.
+  // A rebase stage: the stage says so (progress.rebaseStage), or its conflict pass's step does (a send-back's, worker.mjs).
   const stageRebase = rebase || steps.some((e) => e.kind === "rebased");
   const ended = (passes || []).filter((p) => p && !p.noRun && Number.isFinite(Date.parse(p.ended)));
   // The AI step whose run the live snapshot shows running (session.mjs liveActivity: its pass started, not yet ended),
@@ -288,7 +302,10 @@ export function progressData({ stage, subject = null, issue, started, now, lines
     r.usd = r.passes.length ? priced.reduce((s, p) => s + p.usd, 0) : null;
     r.unknown = r.passes.reduce((n, p) => n + (count(p.usdUnknown) || (typeof p.usd === "number" ? 0 : 1)), 0);
     // A pass through a bring-your-own-key provider (`byok`) names a model id the provider owns: never shown.
-    r.model = modelId(r.passes.find((p) => p.model && !p.decision && p.byok !== true)?.model) ?? r.events.findLast((e) => e.model)?.model ?? null;
+    const own = r.passes.find((p) => p.model && !p.decision && p.byok !== true);
+    r.model = modelId(own?.model) ?? r.events.findLast((e) => e.model)?.model ?? null;
+    // The reasoning effort its AI run ran at (the pass's record, as the ledger's `e`), else the one its step asked for.
+    r.effort = effortWord(own?.effort) ?? r.events.findLast((e) => e.effort)?.effort ?? null;
   }
   const cents = centsOf(all.map((r) => r.usd));
   all.forEach((r, i) => (r.cents = cents[i]));
@@ -312,6 +329,8 @@ export function progressData({ stage, subject = null, issue, started, now, lines
     endStep: end?.step ?? null,
     live,
     rows: all,
+    // The conflict check's notes (NOTE_ONLY), for Run details.
+    rebaseNotes: events.filter((e) => e.kind === NOTE_ONLY && e.note),
     current: current ? { ...current, row: current.kind, since: began[0]?.t ?? current.t } : null,
     snap,
     // The running AI step's own activity: a snapshot only while its run has not ended, and only for an AI step.
@@ -486,9 +505,9 @@ function rowName(r) {
   const [name] = ROWS[r.kind];
   const ev = r.events;
   let base = name;
-  if (r.kind === "conflict") {
+  if (r.kind === "conflict" || r.kind === "rebased") {
     const b = ev.findLast((e) => e.base)?.base;
-    if (b) base = `Resolved a conflict with ${codeSpan(b)}`;
+    base = conflictWords(ev) ?? (r.kind === "conflict" && b ? `Resolved a conflict with ${codeSpan(b)}` : base);
   }
   if (r.kind === "answer") {
     const comments = ev.reduce((n, e) => n + e.comments, 0);
@@ -509,7 +528,45 @@ function rowName(r) {
   const command = r.kind === "commands" ? ev.find((e) => e.command) : null;
   if (command) base = `${name}: ${command.regeneration ? "regeneration " : ""}${codeSpan(command.command)}`;
   const shown = COUNTED.has(r.kind) || r.kind === "judge" ? r.count : 0;
-  return `${base}${shown > 1 || (r.kind === "judge" && shown) ? ` ×${shown}` : ""}${r.model && ["build", "rebased", "conflict", "review", "answer"].includes(r.kind) ? ` · ${modelName(r.model)}` : ""}`;
+  // A conflict pass's effort beside its model: rebase_effort may set it apart from the worker's.
+  const effort = r.effort && ["rebased", "conflict"].includes(r.kind) ? ` at ${r.effort}` : "";
+  return `${base}${shown > 1 || (r.kind === "judge" && shown) ? ` ×${shown}` : ""}${r.model && ["build", "rebased", "conflict", "review", "answer"].includes(r.kind) ? ` · ${modelName(r.model)}${effort}` : ""}`;
+}
+
+/**
+ * A row's conflicted files (the last of its steps that names any): `{files, n}`, the names (at most 100) and how many
+ * conflicted (its `count`, else the names'); `n` 0 for none.
+ */
+const conflictedOf = (ev) => {
+  const e = ev.findLast((x) => x.files?.length);
+  return e ? { files: e.files, n: Math.max(e.conflicted, e.files.length) } : { files: [], n: 0 };
+};
+
+/**
+ * A conflict pass's row name from its steps' recorded facts (the branch merged in, the files that conflicted), never the
+ * agent's words: "Resolved conflicts with `main` in `a.js`", "... in 3 files: `a`, `b`, `c`", "... in 5 files: `a`, `b`,
+ * `c` and 2 more". null when its steps name no files (a stage from before they did, a rerun's own step).
+ */
+function conflictWords(ev) {
+  const { files, n } = conflictedOf(ev);
+  if (!n) return null;
+  const b = ev.findLast((e) => e.base)?.base;
+  const shown = files.slice(0, FILES_SHOWN).map((f) => codeSpan(f));
+  const list = n > shown.length ? `${shown.join(", ")} and ${n - shown.length} more` : shown.length > 1 ? `${shown.slice(0, -1).join(", ")} and ${shown.at(-1)}` : shown[0];
+  return `Resolved conflicts${b ? ` with ${codeSpan(b)}` : ""} in ${n > 1 ? `${n} files: ` : ""}${list}`;
+}
+
+/**
+ * A delivered rebase stage's headline state when its conflict pass ran: what Pendulum did, from the rebased row's facts
+ * ("Merged `main`, resolved conflicts in 3 files"); null for a clean rebase (no conflict pass), which keeps its name.
+ */
+function mergedWords(d) {
+  if (!d.rebaseStage || d.exit !== "delivered") return null;
+  const ev = d.rows.filter((r) => r.kind === "rebased").flatMap((r) => r.events);
+  const { n } = conflictedOf(ev);
+  if (!n) return null;
+  const b = ev.findLast((e) => e.base)?.base;
+  return `Merged ${b ? codeSpan(b) : "the default branch"}, resolved conflicts in ${many(n, "file")}`;
 }
 
 /** How a CI row's waits ended, from its steps: `red` (a red that stands, or a failed round), else the last outcome; null for none. */
@@ -591,8 +648,11 @@ function nowWords(d) {
   const c = d.current;
   // The stage's first step names itself: its checkout is prepared, with the Git LFS download's size once known (#1072).
   const lfs = c.checkout ? lfsWords(c) : null;
-  const doing = c.checkout ? `preparing the checkout${lfs ? ` · downloading Git LFS files, ${lfs}` : ""}` : c.command ? `${ROWS[c.kind][1]}: ${c.regeneration ? "regeneration " : ""}${codeSpan(c.command)}` : ROWS[c.kind][1];
-  const model = d.snapNow?.model ? modelName(d.snapNow.model) : c.model ? modelName(c.model) : null;
+  // A conflict pass names the branch it merged and how many files conflicted, and its effort beside its model.
+  const resolving = (c.kind === "rebased" || c.kind === "conflict") && c.files?.length ? `resolving conflicts${c.base ? ` with ${codeSpan(c.base)}` : ""} in ${many(conflictedOf([c]).n, "file")}` : null;
+  const doing = c.checkout ? `preparing the checkout${lfs ? ` · downloading Git LFS files, ${lfs}` : ""}` : c.command ? `${ROWS[c.kind][1]}: ${c.regeneration ? "regeneration " : ""}${codeSpan(c.command)}` : (resolving ?? ROWS[c.kind][1]);
+  const named = d.snapNow?.model ? modelName(d.snapNow.model) : c.model ? modelName(c.model) : null;
+  const model = named && resolving && c.effort ? `${named} at ${c.effort}` : named;
   const s = d.snapNow?.snap;
   // What the step's agent last reported (its run's activity snapshot), else how long the step has run. An ended run's
   // snapshot is never the Now row's: its step is closed. A turn that ended on background work names what it waits on (#920).
@@ -622,7 +682,8 @@ export function progressCard({ status = "", ran = null, harness = null, runId = 
   const usd = d.spend;
   const byBilling = d.parts?.usdByBilling;
   // Line 1: badge and state, where, how long, the cost.
-  const state = !d.live ? `✅ ${d.name}` : d.name === null ? `${stateBadge(d.exit)} Starting` : `${stateBadge(d.exit)} ${d.name} ${stateWords(d.exit)}`;
+  const merged = mergedWords(d);
+  const state = merged ? `${stateBadge(d.exit)} ${merged}` : !d.live ? `✅ ${d.name}` : d.name === null ? `${stateBadge(d.exit)} Starting` : `${stateBadge(d.exit)} ${d.name} ${stateWords(d.exit)}`;
   const target = d.subject ? d.subject.label : `issue #${d.issue}`;
   const wall = d.now - d.started;
   const cost = usd === null ? "" : running ? ` · **${moneyText(usd)}** so far` : ` · **${cellCost(usd, u.runs)}**`;
@@ -679,6 +740,12 @@ export function progressCard({ status = "", ran = null, harness = null, runId = 
   return { card: [...head, ...table].join("\n"), details: runDetails(d, { ran, harness, runId, runUrl, where, explain, notes, at }), chart: chartBlock, now, kind };
 }
 
+/**
+ * Whether the stage ran a pass at the rebase passes' effort (choice.mjs stageEfforts): a conflict pass (a row of its own,
+ * or the Now row), or a fix pass of a rebase stage. Only then do Run details name the rebase passes' effort.
+ */
+const rebasePassRan = (d) => [...d.rows, ...(d.current ? [{ kind: d.current.kind, passes: [d.current] }] : [])].some((r) => r.kind === "rebased" || r.kind === "conflict" || (d.rebaseStage && r.kind === "fix" && r.passes.length > 0));
+
 /** Every step of `kind` in the card's rows, in time order. */
 const eventsOf = (d, kind) => d.rows.filter((r) => r.kind === kind).flatMap((r) => r.events);
 
@@ -727,7 +794,8 @@ function runDetails(d, { ran, harness, runId, runUrl, where, explain, notes, at 
   // (session.mjs writeUsage: each model and effort when a rerun ran another); no effort: the harness's own.
   const one = (id, effort) => `${modelName(id)}${effort ? ` at ${plainText(effort)}` : ""}`;
   const reviewers = Array.isArray(ran?.reviewers) && ran.reviewers.length > 1 ? ran.reviewers.map((r) => one(r?.model, r?.effort)).join(", then ") : null;
-  const models = ran ? [["worker", ran.worker, ran.effort], ["sub-agents", ran.subagent, ran.subagentEffort], ["reviewer", ran.reviewer, ran.reviewerEffort]].filter(([, id]) => id).map(([k, id, effort]) => `${k} ${k === "reviewer" && reviewers ? reviewers : one(id, effort)}${k === "reviewer" ? reviewerOn : ""}`) : [];
+  // The rebase and conflict passes run the worker's model, at their own effort where the repository sets one (rebase_effort).
+  const models = ran ? [["worker", ran.worker, ran.effort], ...(ran.rebaseEffort && rebasePassRan(d) ? [["rebase passes", ran.worker, ran.rebaseEffort]] : []), ["sub-agents", ran.subagent, ran.subagentEffort], ["reviewer", ran.reviewer, ran.reviewerEffort]].filter(([, id]) => id).map(([k, id, effort]) => `${k} ${k === "reviewer" && reviewers ? reviewers : one(id, effort)}${k === "reviewer" ? reviewerOn : ""}`) : [];
   if (models.length) out.push(`- **Models:** ${models.join(" · ")}`);
   const session = setups.findLast((e) => e.session);
   if (session) out.push(`- **Session:** ${session.resumed ? "resumed" : "new"} (${plainText(session.session.replace(/^fresh \((.*)\)$/, "$1"))})`);
@@ -760,7 +828,7 @@ function runDetails(d, { ran, harness, runId, runUrl, where, explain, notes, at 
   for (const fix of d.rows.filter((r) => r.kind === "fix" && r.passes.length > 1)) out.push(`- **Fixed CI at ${at(fix.t)}, each run:** ${fix.passes.map((p, i) => `${i + 1}: ${typeof p.usd === "number" ? cellCost(p.usd, count(p.usdUnknown)) : "unknown"}`).join(" · ")}`);
   const premium = d.rows.flatMap((r) => r.passes).reduce((n, p) => n + (typeof p.premiumRequests === "number" ? p.premiumRequests : 0), 0);
   if (premium) out.push(`- **Copilot:** ${premium} premium requests`);
-  for (const e of eventsOf(d, "rebased").filter((x) => x.note)) out.push(`- **Rebase:** ${plainText(e.note)}`);
+  for (const e of d.rebaseNotes) out.push(`- **Rebase:** ${plainText(e.note)}`);
   for (const n of notes) out.push(`- ${plainText(n)}`);
   if (explain) out.push(d.live && !d.exit ? "- In Took, — means no recorded start and end; in Cost, — means no AI ran in that step or it cost nothing. Consecutive steps of one kind share a row; the full log below is in time order." : "- In Took, — means no recorded start and end; in Cost, — means no AI ran in that step or it cost nothing, and AI judge calls are counted in their own row. Other time is the stage's time no step's recorded start and end covers. Steps can overlap, so the Took column can add up to more than the total; the full log below is in time order.");
   return out.join("\n");

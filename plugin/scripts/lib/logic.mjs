@@ -3839,14 +3839,15 @@ export function stageSpendLine(usage) {
 /**
  * The progress comment's harness line: the stage's harness and its own model (the worker's, or the reviewer's), and with
  * `ran` (choice.mjs ranWith) the Objective's three models (`models`, null for a harness default) and their reasoning
- * efforts (`efforts`, null for the harness's own; none when all three are), the reviewer's harness
+ * efforts (`efforts`, null for the harness's own; none when all three are; `rebase`, the rebase and conflict passes', only
+ * where the repository's rebase_effort sets one apart from the worker's, choice.mjs rebaseEffortSet), the reviewer's harness
  * where it is not the work's (`reviewerHarness`, #1050), each model and effort the reviewer's calls ran when a rerun ran
  * another (`reviewers`, session.mjs writeUsage), the harness, model and
  * host labels that chose them (`labels`, none on the repository's defaults), when its host labels open any, those
  * hosts (`hosts`), and in local mode the account's name (`account`).
  */
 export const harnessMarker = (harness, model = "", ran = null) =>
-  `<!-- pendulum:harness ${JSON.stringify({ harness, ...(model ? { model } : {}), ...(ran ? { models: { worker: ran.worker ?? null, subagent: ran.subagent ?? null, reviewer: ran.reviewer ?? null }, ...(ran.effort || ran.subagentEffort || ran.reviewerEffort ? { efforts: { worker: ran.effort || null, subagent: ran.subagentEffort || null, reviewer: ran.reviewerEffort || null } } : {}), ...(ran.reviewerHarness ? { reviewerHarness: ran.reviewerHarness } : {}), ...(Array.isArray(ran.reviewers) && ran.reviewers.length > 1 ? { reviewers: ran.reviewers } : {}), ...(Array.isArray(ran.decision) && ran.decision.length ? { decision: ran.decision } : {}), labels: ran.labels ?? [], ...(ran.hosts?.length ? { hosts: ran.hosts } : {}) } : {}), ...(ran?.account ? { account: ran.account } : {}) })} -->`;
+  `<!-- pendulum:harness ${JSON.stringify({ harness, ...(model ? { model } : {}), ...(ran ? { models: { worker: ran.worker ?? null, subagent: ran.subagent ?? null, reviewer: ran.reviewer ?? null }, ...(ran.effort || ran.subagentEffort || ran.reviewerEffort || ran.rebaseEffort ? { efforts: { worker: ran.effort || null, subagent: ran.subagentEffort || null, reviewer: ran.reviewerEffort || null, ...(ran.rebaseEffort ? { rebase: ran.rebaseEffort } : {}) } } : {}), ...(ran.reviewerHarness ? { reviewerHarness: ran.reviewerHarness } : {}), ...(Array.isArray(ran.reviewers) && ran.reviewers.length > 1 ? { reviewers: ran.reviewers } : {}), ...(Array.isArray(ran.decision) && ran.decision.length ? { decision: ran.decision } : {}), labels: ran.labels ?? [], ...(ran.hosts?.length ? { hosts: ran.hosts } : {}) } : {}), ...(ran?.account ? { account: ran.account } : {}) })} -->`;
 const SPEND = /^<!-- pendulum:spend (\{[^\n]*\}) -->$/m;
 /**
  * What a progress comment's spend line records, as sumSpend's `{usd, unknown, byBilling}`: its known dollars (the total,

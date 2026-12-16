@@ -465,7 +465,7 @@ export function envLines(text) {
 }
 
 /** Inputs that hold the work harness's models: a re-render that moves to another harness takes that harness's defaults. */
-const MODEL_INPUTS = new Set(["model", "subagent_model", "subagent_effort", "effort"]);
+const MODEL_INPUTS = new Set(["model", "subagent_model", "subagent_effort", "effort", "rebase_effort"]);
 /** Inputs that hold the reviewer's model: they belong to the reviewer harness when one is set, else to the work harness (#1293). */
 const REVIEWER_INPUTS = new Set(["reviewer_model", "reviewer_effort"]);
 

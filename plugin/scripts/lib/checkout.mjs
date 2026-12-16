@@ -15,7 +15,7 @@ import { holdIfStopped } from "./stop.mjs";
 import { AGENT_MODELS, validationGroups } from "./logic.mjs";
 import { includedOids, lfsRoutedGrep, noReplace, noSmudge, serverBase } from "./lfs.mjs";
 import { parseYaml } from "./yaml.mjs";
-import { log } from "./inputs.mjs";
+import { CLAUDE_EFFORTS, log } from "./inputs.mjs";
 import { failureLines, withFailureLines } from "./failure-lines.mjs";
 import { noteFault } from "./faults.mjs";
 import { noteCommandRun } from "./objective-time.mjs";
@@ -52,8 +52,8 @@ export const ACTION_ROOT = PLUGIN_ROOT;
 
 /** Where each harness reads skills and agents from, relative to the checkout. */
 export const SKILL_DIRS = [".agents/skills", ".claude/skills"];
-/** The efforts Claude Code takes for an agent (its --agents schema, CLI 2.1.346); any other stops it at start. */
-export const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+/** The efforts Claude Code takes for an agent (inputs.mjs CLAUDE_EFFORTS), here for the agent files' callers. */
+export { CLAUDE_EFFORTS };
 export const AGENT_DIRS = { claude: ".claude/agents", codex: ".codex/agents", copilot: ".github/agents" };
 const AGENT_SOURCE = { claude: "agents/claude", codex: "agents/codex", copilot: "agents/copilot" };
 
