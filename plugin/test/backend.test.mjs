@@ -93,14 +93,23 @@ test("agent uid: its commands run in a confined systemd unit with an allowlisted
 });
 
 
-test("#909: every agent process names the package managers' stores in the agent's home, unless its env names its own", async () => {
-  const { asAgent, setAgent } = await import("../scripts/lib/proc.mjs");
+test("#909: every agent process names the package managers' stores in the agent's home, unless its env names its own, through the backend's command too", async () => {
+  const { asAgent, setAgent, sudoEnv } = await import("../scripts/lib/proc.mjs");
   const { storeEnv } = await import("../scripts/lib/agent.mjs");
   setAgent({ user: "pendulum-agent", home: "/a", tmp: "/a/tmp", allow: new Set(), store: storeEnv("/a") });
   try {
     const [, , out] = asAgent("npm", ["ci"], { PATH: "/usr/bin", YARN_CACHE_FOLDER: "/a/own" });
     assert.equal(out.npm_config_cache, "/a/.store/npm");
     assert.equal(out.YARN_CACHE_FOLDER, "/a/own");
+    // The install and validation (checkout.mjs sh): the backend's command, then exec with the caller's env, which names no
+    // store; sudo starts with what sudoEnv gives it, and systemd-run's --setenv=NAME passes that on (an absent one as empty).
+    const env = { PATH: "/usr/bin", CI: "true", YARN_CACHE_FOLDER: "/a/own" };
+    const [, args] = BACKENDS.actions.sandbox.command(["bash", "-eo", "pipefail", "-c", "npm ci"], env);
+    const sudo = sudoEnv(args, env);
+    assert.equal(sudo.npm_config_cache, "/a/.store/npm", "the store reaches the unit through sudo's own env");
+    assert.equal(sudo.GOMODCACHE, "/a/.store/go");
+    assert.equal(sudo.YARN_CACHE_FOLDER, "/a/own", "the repository's own store still wins");
+    assert.equal(sudoEnv(["-n", "/usr/bin/cp", "-a", "--", "/a/.store", "/t"], env).npm_config_cache, undefined, "a sudo that preserves no store name gets none");
   } finally {
     setAgent(null);
   }

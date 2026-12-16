@@ -192,11 +192,15 @@ function asAgentInNamespace(cmd, args, env, keys, cwd) {
 
 /**
  * The environment `sudo` itself is started with: only the names it preserves for the command, and a fixed PATH. sudo's
- * own processes keep the environment they were started with, so they never get Pendulum's.
+ * own processes keep the environment they were started with, so they never get Pendulum's. A store name an agent launch
+ * preserves (asAgent) takes the agent's store (agent.mjs STORE_DIRS) when `env` names none: the sandbox's command and
+ * git (backend.mjs) hand exec the caller's env, not asAgent's, and a name sudo preserves from nowhere reaches the unit
+ * empty (systemd-run's --setenv=NAME), so the package managers fell back to their own caches and no store was kept.
  */
 export function sudoEnv(args, env = process.env) {
   const keep = String(args.find((a) => String(a).startsWith("--preserve-env=")) || "").slice("--preserve-env=".length).split(",").filter(Boolean);
-  return { PATH: SAFE_PATH, ...Object.fromEntries(keep.filter((k) => env[k] !== undefined).map((k) => [k, env[k]])) };
+  const from = { ...(AGENT?.store || {}), ...env };
+  return { PATH: SAFE_PATH, ...Object.fromEntries(keep.filter((k) => from[k] !== undefined).map((k) => [k, from[k]])) };
 }
 const isSudo = (cmd) => cmd === "sudo" || cmd === "/usr/bin/sudo";
 
