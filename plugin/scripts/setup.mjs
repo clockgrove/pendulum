@@ -64,7 +64,6 @@ import { parseMaintainer, protectedPaths, unprotectedFiles } from "./lib/logic.m
 import { ciRunner, ciWorkflowTriggers, neededSecrets, pinRow, secretReferences, runnerLabels, setupRuns, unreadableRunners } from "./doctor.mjs";
 import { parseYaml, workflowEvents, writeGrants } from "./lib/yaml.mjs";
 import { ACCOUNT_HARNESSES, ROUTE_AUTO_ENV, ROUTE_CREDENTIAL_INPUTS, routeAccounts, routeAccountsText, routeCredentialRef, validAccountName } from "./lib/accounts.mjs";
-import { setupDefaultReviewer } from "./lib/choice.mjs";
 
 export const LABELS = [
   ["pendulum:objective", "1D76DB", "An Objective for Pendulum to build unattended"],
@@ -686,10 +685,8 @@ export function workflowText({ template, inputs, args, explicit = args, before =
     model: inputs.model,
     subagent_model: inputs.subagentModel,
     // The reviewer's model only as an owner set it (a flag, or the existing file's): a written default would name the
-    // reviewer, keeping it off Pendulum's default reviewer harness (choice.mjs reviewerHarnessOf). The existing file's
-    // copy of the harness's own default with no reviewer harness, which setup itself wrote, is dropped
-    // (choice.mjs setupDefaultReviewer): the reviewer stays where it ran; --reviewer-model keeps it.
-    reviewer_model: explicit.reviewer_model === undefined && !inputs.reviewerHarness && setupDefaultReviewer(inputs.reviewerSet, inputs.harness) ? "" : inputs.reviewerSet.model,
+    // reviewer, keeping it off Pendulum's default reviewer harness (choice.mjs reviewerHarnessOf).
+    reviewer_model: inputs.reviewerSet.model,
     reviewer_harness: inputs.reviewerHarness,
     max_concurrent: String(inputs.maxConcurrent),
     daily_usd: String(inputs.dailyUsd),

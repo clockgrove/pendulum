@@ -1704,7 +1704,7 @@ export class Local {
     // harness's readiness check, before it, weighs that harness's default reviewer model.
     const reviewerOn = (h, model = null) => (seen.has(h) ? seen.get(h) : seen.set(h, this.reviewerAccount(h, model)).get(h));
     // Pendulum's default reviewer harness only on an account that is ready, not held and a subscription login (#1050).
-    const chosen = await objectiveInputs({ repo: this.repo, issue, args, env, opts: this.opts, gh: read, reviewing: stage === "review", ...(stage === "review" ? { ready: (h) => !!reviewerOn(h).account && !reviewerOn(h).held && reviewerOn(h).subscription } : {}) });
+    const chosen = await objectiveInputs({ repo: this.repo, issue, args, env, opts: this.opts, gh: read, ...(stage === "review" ? { ready: (h) => !!reviewerOn(h).account && !reviewerOn(h).held && reviewerOn(h).subscription } : {}) });
     if (!chosen.ok) return chosen;
     const harness = chosen.inputs.harness;
     let reviewer = null;

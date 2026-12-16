@@ -153,15 +153,6 @@ export function reviewerHarnessOf({ label = "", setting = "", named = "", workHa
   return { harness: workHarness, from: "work", note: `review: ${d}, Pendulum's default reviewer harness, does not run here (no subscription login for it, or no CLI: the default never moves spend onto an API key), so the reviewer runs on ${workHarness}, the work's harness` };
 }
 
-/**
- * Whether the repository's reviewer settings (`set`, inputs.mjs reviewerSet) are only `harness`'s own default reviewer
- * model, the value setup wrote into every workflow for it: with no reviewer harness named it names the reviewer and
- * keeps it on `harness`, where before it ran on REVIEWER_HARNESS_DEFAULT. Pendulum does not guess which one is meant: a
- * review that would move Blocks (chosenInputs), doctor FAILs it, and setup's re-render drops it unless --reviewer-model
- * names it.
- */
-export const setupDefaultReviewer = (set, harness) => !!set?.model && !set.effort && harness !== REVIEWER_HARNESS_DEFAULT && set.model === MODEL_DEFAULTS[harness]?.reviewer_model;
-
 /** What names the repository's reviewer (inputs.mjs reviewerSet: its reviewer_model and reviewer_effort as set), for a log; "" for nothing. */
 export const reviewerNamed = (set = {}) =>
   [set?.model && `PENDULUM_REVIEWER_MODEL ${tick(set.model)}`, set?.effort && `PENDULUM_REVIEWER_EFFORT ${tick(set.effort)}`].filter(Boolean).join(" with ");
@@ -265,11 +256,6 @@ export function chosenInputs({ args = {}, env = process.env, choice = {}, gatewa
   const repoSet = setting ? base.reviewerSet : bare.reviewerSet;
   const named = choice.reviewer_model ? tick(`${CHOICE_PREFIXES.reviewer_model}${choice.reviewer_model}`) : reviewerNamed(repoSet);
   const rh = reviewerHarnessOf({ label: choice.reviewer_harness, setting, named, workHarness: r.harness, ready });
-  // Setup's own written default (setupDefaultReviewer) where Pendulum's default reviewer harness can run: the reviewer
-  // would move off it, so the review Blocks before any spend rather than guess.
-  if (reviewing && rh.from === "named" && !choice.reviewer_model && setupDefaultReviewer(repoSet, r.harness) && ready(REVIEWER_HARNESS_DEFAULT)) {
-    return { ok: false, reason: `PENDULUM_REVIEWER_MODEL ${tick(repoSet.model)} is ${r.harness}'s own default reviewer model, which setup wrote into the workflow; with no reviewer harness named it would run the reviewer on ${r.harness}, not on ${REVIEWER_HARNESS_DEFAULT}, Pendulum's default reviewer harness, which can run here`, fix: `In .github/workflows/pendulum.yml (or the repository variable of that name), set PENDULUM_REVIEWER_MODEL to "" to review on ${REVIEWER_HARNESS_DEFAULT}, or set PENDULUM_REVIEWER_HARNESS to ${r.harness} to review on ${tick(repoSet.model)}; then resume.` };
-  }
   const split = rh.harness !== r.harness;
   const own = rh.harness === repoHarness ? repoSet : {};
   const reviewer = reviewerOn(rh.harness, { label: choice.reviewer_model, own, worker: split ? "" : r.model });

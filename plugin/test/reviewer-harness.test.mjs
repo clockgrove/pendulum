@@ -204,17 +204,6 @@ test("the repository's reviewer_model names the reviewer: it runs that model, ne
   assert.deepEqual(resolveInputs({ env: ENV }).reviewerSet, { model: "", effort: "" });
 });
 
-test("the harness's own default reviewer model with no reviewer harness, as setup wrote it, never moves a review off the default reviewer harness", () => {
-  const env = { ...ENV, PENDULUM_REVIEWER_MODEL: "claude-fable-5-2" };
-  // Where the default reviewer harness can run, the review Blocks before any spend rather than guess; doctor FAILs it.
-  assert.equal(chosenInputs({ env, ready: () => true }).ok, false);
-  assert.equal(defaultsCheck(resolveInputs({ env })).status, "FAIL");
-  // Where it cannot (Actions, no Codex subscription login), the reviewer runs where it ran before; a work stage runs no reviewer.
-  assert.deepEqual([chosenInputs({ env, ready: () => false }).inputs.reviewerHarness, chosenInputs({ env, reviewing: false }).ok], ["claude", true]);
-  // Named on purpose (its harness named too), it runs.
-  assert.equal(chosenInputs({ env: { ...env, PENDULUM_REVIEWER_HARNESS: "claude" }, ready: () => true }).inputs.reviewerModel, "claude-fable-5-2");
-});
-
 test("a work stage records no reviewer, since it runs none: its card names only the models that ran", () => {
   const inputs = chosenInputs({ env: ENV, ready: () => true, reviewing: false }).inputs;
   assert.deepEqual([ranWith(inputs, [], null, "work").reviewer, ranWith(inputs, [], null, "work").reviewerEffort], [null, null]);
