@@ -257,7 +257,7 @@ jobs:
         if: always()
         with: { name: "pendulum-usage-${{ matrix.issue }}", path: "${{ steps.f.outputs.usage_dir }}", retention-days: 90 }
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: always() && steps.store.outputs.cache-hit != 'true' # Pendulum copied the store here after its own install, before any harness ran; none when nothing was installed
+        if: always() && steps.store.outputs.cache-hit != 'true' && steps.f.outputs.store_kept == 'true' # only a store this job kept: Pendulum copied it here after a clean fetch-only install, before any harness ran
         with: { path: "${{ runner.temp }}/pendulum-store", key: "${{ steps.store.outputs.cache-primary-key }}" }
       - name: Dispatch tick (this worker finished; a conflicting PR fires no review job)
         if: always()

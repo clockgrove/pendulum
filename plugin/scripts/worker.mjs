@@ -917,7 +917,9 @@ async function main() {
     // from a clean fetch of the default branch's lockfiles (seed.mjs cleanFetch), since every later job restores it.
     // An install that wrote no store (its managers' caches named elsewhere) is said, so a cache that never saves is explained.
     const fetched = cleanFetch({ resumed, continued: !!continued, restored: !!entry?.source, ok: i.ok, choice: installChoice(installTree, inputs.install) });
-    if (fetched && access.agent) await keepStore(access.agent).then((kept) => kept || log("install: no download store kept for the cache (none in the agent's home, or no runner temp directory)"), (e) => log(`install: the download store was not kept for the cache (${String(e?.message || e).slice(0, 160)})`));
+    // `store_kept` gates the work job's save: a job that kept nothing saves nothing, so a store restore-keys fell back to is
+    // never saved under this lockfile's key.
+    if (fetched && access.agent) await keepStore(access.agent).then((kept) => (kept ? setOutput("store_kept", "true") : log("install: no download store kept for the cache (none in the agent's home, or no runner temp directory)")), (e) => log(`install: the download store was not kept for the cache (${String(e?.message || e).slice(0, 160)})`));
     else if (i.ok && access.agent) log("install: the download store is not kept for the cache: not a fetch-only install of the default branch's lockfiles on a fresh branch");
     if (i.repaired) log(`install: ${i.first} the first time; repaired by ${i.repairs === 1 ? "a clean reinstall" : `${i.repairs} clean reinstalls`}`);
     const ended = installEnd(i, { continued: !!continued, command: install });

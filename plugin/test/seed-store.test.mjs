@@ -129,3 +129,14 @@ test("#909 Actions: a store is copied without links or other special files, and 
     assert.equal(existsSync(join(root, "saved-2")), false);
   });
 });
+
+test("#909 Actions: the work job saves only a store it kept, never one restore-keys fell back to under a new lockfile's key", async () => {
+  const { renderWorkflow } = await import("../scripts/setup.mjs");
+  const { parseYaml } = await import("../scripts/lib/yaml.mjs");
+  const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
+  const wf = parseYaml(renderWorkflow(read("../workflow-template.yml"), { action: "clockgrove/pendulum@v0.0.0" }));
+  const save = wf.jobs.work.steps.find((st) => String(st.uses).split("@")[0] === "actions/cache/save");
+  assert.deepEqual(save.if.split("&&").map((c) => c.trim()), ["always()", "steps.store.outputs.cache-hit != 'true'", "steps.f.outputs.store_kept == 'true'"]);
+  assert.equal(wf.jobs.work.steps.find((st) => st.id === "f")?.with?.mode, "work", "store_kept is the stage step's output");
+  assert.equal(parseYaml(read("../../action.yml")).outputs.store_kept.value, "${{ steps.run.outputs.store_kept }}");
+});
