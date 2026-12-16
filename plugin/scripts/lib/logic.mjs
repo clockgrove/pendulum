@@ -894,6 +894,28 @@ export function doneTidies(closed, { cards = {}, project = false, tends = () => 
   return out;
 }
 
+/** How far back the Done pass lists closed Objectives (dispatch.mjs, github.mjs recentlyClosedByLabel), in hours. */
+export const DONE_WINDOW_HOURS = 48;
+
+/**
+ * The board's closed cards (github.mjs boardRead `closed`: the cards of closed issues not in Done) a tick moves to Done,
+ * whatever labels the issue carries now and whoever closed it: a person who took the Objective label off and closed it
+ * left its card where the stop put it, and no pass that reads Objectives sees it again. Each as `{number, itemId,
+ * labels}`, `labels` the state labels left on it, which come off with the move. Only this repository's issues (`repo`,
+ * `owner/name`): a board may hold another's. One still carrying `objectiveLabel` and closed within the Done window
+ * (DONE_WINDOW_HOURS before `now`, ms) is the Done pass's, which moves its card with its finish (doneTidies).
+ */
+export function closedCardTidies(closed, { repo, objectiveLabel, now }) {
+  const out = [];
+  for (const c of closed || []) {
+    if (String(c.repo || "").toLowerCase() !== String(repo).toLowerCase()) continue;
+    const labels = c.labels || [];
+    if (labels.includes(objectiveLabel) && !(now - Date.parse(c.closedAt) >= DONE_WINDOW_HOURS * 3600_000)) continue;
+    out.push({ number: c.number, itemId: c.itemId, labels: labels.filter((n) => STATE_LABELS[n]) });
+  }
+  return out;
+}
+
 /**
  * The record a Done pass acting under a person's login posts (marker `done`) before it removes `labels`: the scorer
  * (bench/lib/objective.mjs) reads its `removed:` line, so those removals count as Pendulum's, not that person's.

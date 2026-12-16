@@ -14,12 +14,12 @@
 import { pathToFileURL } from "node:url";
 import { mintInstallationToken } from "./lib/app-token.mjs";
 import { imageOwedNow } from "./lib/image.mjs";
-import { CHECKS_APPEAR_MS, activePendulumJobs, addLabels, blockedByRelations, checksOn, closedPrsUpdatedSince, queueCheckTimeout, downloadArtifactResult, findPr, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, strictUpToDate, labelRemovedAt, labeledBy, listComments, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, requiredCheckSpecs, requiredChecks, rest, upsertComment } from "./lib/github.mjs";
+import { CHECKS_APPEAR_MS, activePendulumJobs, addLabels, blockedByRelations, checksOn, closedPrsUpdatedSince, queueCheckTimeout, downloadArtifactResult, findPr, boardRead, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, strictUpToDate, labelRemovedAt, labeledBy, listComments, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, setCardStatus, requiredCheckSpecs, requiredChecks, rest, upsertComment } from "./lib/github.mjs";
 import { log, mask, parseArgs, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { clockText, whenText } from "./lib/clock.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
-import { branchIssue, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, sandboxRecord, isSelf, selectReady, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
+import { branchIssue, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, sandboxRecord, isSelf, selectReady, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
 import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
 import { FINISH_RETRY_MS, lateThreadCard, lateThreadPrs, objectiveRecords, ownCard, pendulumOwn, postFinishCard } from "./lib/finish-card.mjs";
@@ -796,7 +796,11 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     log(`project lookup failed (${e.message.slice(0, 120)}); using labels`);
     return null;
   });
-  const cards = project ? await projectStatuses(project, repo, issues.map((i) => i.number), opts) : {};
+  // A sweep (a local loop's tick, the Action's scheduled one) also lists, in the same query, the board's cards of closed
+  // issues not in Done: the closed-card pass below moves them.
+  const sweep = !event || event.name === "schedule";
+  const board = project ? await boardRead(project, repo, issues.map((i) => i.number), opts, { closed: sweep }) : { cards: {}, closed: null };
+  const cards = board.cards;
   watch.mark("board");
 
   // Every Objective's facts, read once this tick and reconciled (lib/reconcile.mjs): its state for every pass below is
@@ -2162,7 +2166,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   let recent = [];
   if (!dryRun) {
     try {
-      recent = closedHere((await recentlyClosedByLabel(repo, inputs.objectiveLabel, 48, opts).catch(() => [])).filter(tends), scope, { sweep: !event || event.name === "schedule", now: new Date(now).getTime() });
+      recent = closedHere((await recentlyClosedByLabel(repo, inputs.objectiveLabel, DONE_WINDOW_HOURS, opts).catch(() => [])).filter(tends), scope, { sweep, now: new Date(now).getTime() });
       // Every closed one's card in one read, not one read each.
       const cards = project && recent.length ? await projectStatuses(project, repo, recent.map((c) => c.number), opts) : {};
       // Whether each one's finish is due is read from its exit records (reconcile.mjs: a closed issue with records whose
@@ -2254,6 +2258,24 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     }
   }
 
+  // Closed cards: every card on the board whose issue is closed ends in Done, whatever labels it carries now and
+  // whoever closed it. An issue whose Objective label a person took off and then closed is no Objective, so no pass
+  // above reads it again and its card stayed where the stop put it. A closed Objective still in the Done window is the
+  // Done pass's (logic.mjs closedCardTidies). One a write fails on stays on the list for the next sweep tick.
+  const carded = [];
+  if (!dryRun && project && board.closed?.length) {
+    for (const { number, itemId, labels } of closedCardTidies(board.closed, { repo: repo.full, objectiveLabel: inputs.objectiveLabel, now: new Date(now).getTime() })) {
+      try {
+        for (const l of labels) await removeLabel(repo, number, l, opts);
+        await setCardStatus(project, itemId, "Done", opts);
+        carded.push(number);
+      } catch (e) {
+        log(`  #${number}: its closed issue's card: ${String(e?.message || e).slice(0, 120)}; the next sweep tick tries again`);
+      }
+    }
+    if (carded.length) log(`closed, their cards moved to Done: ${carded.map((n) => `#${n}`).join(", ")}`);
+  }
+
   watch.mark("done");
   // Stopped: an open issue still marked Running or In review whose Objective label a person removed, or that a person made
   // a draft (`pendulum:draft`, stop.mjs). Its PR goes back to a draft without the review label (no review starts, the
@@ -2296,7 +2318,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   watch.mark("stopped");
   // The Queued Objectives this route leaves to the other one: a local loop says how many once (#455).
   const unrouted = inputs.issue ? [] : issues.filter((i) => !wanted.includes(i) && statuses[i.number] === "Queued").map((i) => i.number);
-  return { ...picked, unrouted, unmarked, skipped: [...draftSkips, ...picked.skipped], deadlines, relaunch: relaunch.filter((n) => !picked.ready.includes(n)), relaunched, relaunchesUsed, updated, nextParts, merged, running, ...spendFields(spendRead), relationSource, project: project?.title ?? null, reset, answered, released, done, finished, stopped, restarted, vanished, paused, sentBack, sendBacks, orderHeld, thirdPartyResumed, accountResumed, queue, queueWatch, narrowed, ms: watch.ms };
+  return { ...picked, unrouted, unmarked, skipped: [...draftSkips, ...picked.skipped], deadlines, relaunch: relaunch.filter((n) => !picked.ready.includes(n)), relaunched, relaunchesUsed, updated, nextParts, merged, running, ...spendFields(spendRead), relationSource, project: project?.title ?? null, reset, answered, released, done, carded, finished, stopped, restarted, vanished, paused, sentBack, sendBacks, orderHeld, thirdPartyResumed, accountResumed, queue, queueWatch, narrowed, ms: watch.ms };
 }
 
 /**
@@ -2595,7 +2617,7 @@ async function main() {
   }
   const eventName = process.env.GITHUB_EVENT_NAME || "";
   if (!closedIssueTicks(eventName, payload, { objectiveLabel: inputs.objectiveLabel })) {
-    log(`issue #${payload.issue?.number} closed: not an Objective and blocks none; nothing to do`);
+    log(`issue #${payload.issue?.number} closed: not an Objective and blocks none; nothing to do now (a card it left on the board moves to Done at the next scheduled tick)`);
     for (const [k, v] of [["issues", []], ["count", "0"], ["reason", ""], ["queue_watch", ""], ["wake_at", ""], ["wake_kind", ""], ["image_owed", ""]]) setOutput(k, v);
     return;
   }

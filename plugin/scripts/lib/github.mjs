@@ -2469,26 +2469,89 @@ export async function projectItem(project, repo, issueNumber, opts) {
 
 /** Statuses of many issues in one query (dispatch). Returns {number: status|null}. */
 export async function projectStatuses(project, repo, numbers, opts) {
-  const out = {};
-  const chunk = 25;
-  for (let i = 0; i < numbers.length; i += chunk) {
-    const slice = numbers.slice(i, i + chunk);
-    const fields = slice.map((n, j) => `i${j}: issue(number: ${n}) { number projectItems(first: 20) { nodes { project { id } fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } } }`).join("\n");
-    const data = await graphql(`query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields} } }`, { owner: repo.owner, name: repo.name }, opts);
+  return (await boardRead(project, repo, numbers, opts)).cards;
+}
+
+/** The board's filter for the cards of closed issues not in Done (boardSteps `closed`): GitHub's own Projects filter. */
+export const CLOSED_CARDS_QUERY = "is:issue is:closed -status:Done";
+/** How many of them one read lists: the next read lists the rest, since each one moved to Done leaves the filter. */
+export const CLOSED_CARDS_PAGE = 100;
+const STATUSES_CHUNK = 25;
+
+/**
+ * The board read (dispatch): `{cards, closed}`, `cards` the Status of each issue in `numbers` on `project` ({number:
+ * status|null}), and with `closed` asked for, `closed` the board's cards of closed issues not in Done (CLOSED_CARDS_QUERY,
+ * at most CLOSED_CARDS_PAGE), each `{itemId, number, repo, status, closedAt, labels}`, read in the first statuses
+ * query, so a tick with Objectives to read pays no call for them; null when not asked for, or when the read with them was
+ * refused (a host whose Projects take no filter) and the statuses were read alone.
+ */
+export async function boardRead(project, repo, numbers, opts, { closed = false } = {}) {
+  return drive(boardSteps(project, numbers, { closed }), (step) => statusesRead(project, repo, step, opts));
+}
+
+const statusName = (item) => item?.fieldValueByName?.name ?? null;
+
+/**
+ * boardRead as steps (steps.mjs): `{read: "statuses", numbers, closed}` for each chunk of 25 issues, the first one
+ * carrying the closed cards' list when `closed` is asked for (alone when `numbers` is empty). A first read with them that
+ * GitHub refuses (not a passing failure) is made again without them: the statuses never wait on that list.
+ */
+export function* boardSteps(project, numbers, { closed = false } = {}) {
+  const cards = {};
+  let list = null;
+  const chunks = [];
+  for (let i = 0; i < numbers.length; i += STATUSES_CHUNK) chunks.push(numbers.slice(i, i + STATUSES_CHUNK));
+  if (closed && !chunks.length) chunks.push([]);
+  for (const [k, slice] of chunks.entries()) {
+    let data;
+    const withClosed = closed && k === 0;
+    try {
+      data = yield { read: "statuses", numbers: slice, closed: withClosed };
+    } catch (e) {
+      // A passing failure fails the statuses as it always did; a refusal of the list itself (a host whose Projects take
+      // no filter) leaves the statuses to a read of their own.
+      if (!withClosed || transientError(e)) throw e;
+      log(`the board's closed cards could not be read (${String(e?.message || e).slice(0, 120)}); statuses read alone`);
+      if (!slice.length) break;
+      data = yield { read: "statuses", numbers: slice, closed: false };
+    }
     for (const v of Object.values(data?.repository || {})) {
       if (!v?.number) continue;
       const item = (v.projectItems?.nodes || []).find((it) => it.project?.id === project.id);
-      out[v.number] = item?.fieldValueByName?.name ?? null;
+      cards[v.number] = statusName(item);
+    }
+    if (withClosed && data?.board) {
+      list = (data.board.items?.nodes || [])
+        .filter((it) => Number.isSafeInteger(it?.content?.number))
+        .map((it) => ({ itemId: it.id, number: it.content.number, repo: it.content.repository?.nameWithOwner ?? null, status: statusName(it), closedAt: it.content.closedAt ?? null, labels: (it.content.labels?.nodes || []).map((l) => l.name) }));
     }
   }
-  return out;
+  return { cards, closed: list };
+}
+
+/** The read of one boardSteps step: its issues' Status on `project`, and the closed cards' list with `closed`. */
+async function statusesRead(project, repo, { numbers, closed }, opts) {
+  const fields = numbers.map((n, j) => `i${j}: issue(number: ${n}) { number projectItems(first: 20) { nodes { project { id } fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } } }`).join("\n");
+  const parts = [];
+  const params = [];
+  const variables = {};
+  if (numbers.length) {
+    parts.push(`repository(owner: $owner, name: $name) { ${fields} }`);
+    params.push("$owner: String!", "$name: String!");
+    Object.assign(variables, { owner: repo.owner, name: repo.name });
+  }
+  if (closed) {
+    parts.push(`board: node(id: $p) { ... on ProjectV2 { items(first: ${CLOSED_CARDS_PAGE}, query: $q) { nodes { id fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } } content { ... on Issue { number closedAt repository { nameWithOwner } labels(first: 50) { nodes { name } } } } } } } }`);
+    params.push("$p: ID!", "$q: String!");
+    Object.assign(variables, { p: project.id, q: CLOSED_CARDS_QUERY });
+  }
+  return (await graphql(`query(${params.join(", ")}) { ${parts.join(" ")} }`, variables, opts)) ?? {};
 }
 
 /** Move an issue's card to a Status column, adding it to the project when absent. */
 export async function moveCard(project, repo, issueNumber, status, opts) {
   if (!project) return false;
-  const option = project.field?.options?.find((o) => o.name.toLowerCase() === status.toLowerCase());
-  if (!option) throw new Error(`project has no Status option ${status}`);
+  statusOption(project, status);
   const item = await projectItem(project, repo, issueNumber, opts);
   if (!item) return false;
   let itemId = item.itemId;
@@ -2496,12 +2559,24 @@ export async function moveCard(project, repo, issueNumber, status, opts) {
     const added = await graphql(`mutation($p: ID!, $c: ID!) { addProjectV2ItemById(input: {projectId: $p, contentId: $c}) { item { id } } }`, { p: project.id, c: item.issueId }, opts);
     itemId = added.addProjectV2ItemById.item.id;
   }
+  await setCardStatus(project, itemId, status, opts);
+  return true;
+}
+
+function statusOption(project, status) {
+  const option = project.field?.options?.find((o) => o.name.toLowerCase() === status.toLowerCase());
+  if (!option) throw new Error(`project has no Status option ${status}`);
+  return option;
+}
+
+/** Set the card `itemId` on `project` (one already read, as boardRead's closed cards are) to a Status column: one call. */
+export async function setCardStatus(project, itemId, status, opts) {
+  const option = statusOption(project, status);
   await graphql(
     `mutation($p: ID!, $i: ID!, $f: ID!, $o: String!) { updateProjectV2ItemFieldValue(input: {projectId: $p, itemId: $i, fieldId: $f, value: {singleSelectOptionId: $o}}) { projectV2Item { id } } }`,
     { p: project.id, i: itemId, f: project.field.id, o: option.id },
     opts,
   );
-  return true;
 }
 
 export const COLUMNS = ["Queued", "Running", "In review", "Blocked", "Done"];
