@@ -1535,15 +1535,26 @@ function noRunUsage(harness, model, extra = {}) {
 /**
  * runHarness's single pass: runOnce, and a fresh session once after a refused resume: a Codex thread written through
  * another credential (usage.mjs rotatedPin), or a refusal of the request the session sends alone (usage.mjs
- * requestRefused: a 400, 413 or 422 with no auth, permission, quota or billing kind). The fresh pass's own refusal stands.
+ * requestRefused: a 400, 413 or 422 with no auth, permission, quota or billing kind), or a resume that never started
+ * (resumeUnstarted). The fresh pass's own refusal stands.
  */
 async function runResumable(opts) {
   const rec = await runOnce(opts);
-  if (!opts.resume || !(rec.pinRotated || requestRefused(rec.refusal)) || typeof opts.freshPrompt !== "string" || !opts.freshPrompt) return rec;
-  log(`${opts.label || "run"}: the provider refused to resume ${opts.resume.slice(0, 8)} (${rec.refusal ? refusalFields(rec.refusal) : "rotated credential"}): ${rec.pinRotated ? "its thread was written through another credential" : "the refusal may be its session's alone"}; running a fresh session once`);
+  const unstarted = resumeUnstarted(rec);
+  if (!opts.resume || !(rec.pinRotated || requestRefused(rec.refusal) || unstarted) || typeof opts.freshPrompt !== "string" || !opts.freshPrompt) return rec;
+  const why = unstarted ? `its harness ended (exit ${rec.exitCode ?? rec.signal}) before any event or session` : `${rec.refusal ? refusalFields(rec.refusal) : "rotated credential"}): ${rec.pinRotated ? "its thread was written through another credential" : "the refusal may be its session's alone"}`;
+  log(`${opts.label || "run"}: ${unstarted ? `the resume of ${opts.resume.slice(0, 8)} never started: ${why}` : `the provider refused to resume ${opts.resume.slice(0, 8)} (${why}`}; running a fresh session once`);
   const fresh = await runOnce({ ...opts, resume: null, prompt: opts.freshPrompt });
-  return { ...fresh, resumeRefused: { session: opts.resume, ...(rec.refusal ? { status: rec.refusal.status, type: rec.refusal.type, code: rec.refusal.code } : {}) } };
+  return { ...fresh, resumeRefused: { session: opts.resume, ...(unstarted ? { unstarted: true } : {}), ...(rec.refusal ? { status: rec.refusal.status, type: rec.refusal.type, code: rec.refusal.code } : {}) } };
 }
+
+/**
+ * A resumed pass that never started: it failed with no JSON line on stdout and no session, and nothing else ended it (a
+ * stop, the wall clock, the dollar cap, a provider's refusal or busy answer). The harness could not continue the
+ * session at all (codex-cli 0.177.3's `codex exec resume` failing `thread/resume` with JSON-RPC -32601 before any event,
+ * clockgrove#1411), so runResumable runs a fresh session once, as for a refused resume.
+ */
+export const resumeUnstarted = (rec) => !!rec.resumed && !rec.ok && rec.events === 0 && !rec.sessionId && !rec.timedOut && !rec.stopped && !rec.budgetExceeded && !rec.refusal && !rec.busy;
 
 async function runOnce(opts) {
   RUNNING += 1;
@@ -1908,6 +1919,8 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   // The worker's own background commands still running when the harness ended (runHarness: JOBS).
   const jobs = backgroundJobs(harness, r.stdout);
   if (jobs.length) rec.backgroundJobs = jobs;
+  // How many JSON lines the harness wrote on stdout: none from a resumed pass means it never started (resumeUnstarted).
+  rec.events = jsonLines(r.stdout).length;
   rec.stdoutTail = String(r.stdout).slice(-4000);
   rec.stderrTail = String(r.stderr).slice(-4000);
   // The pass's own dollars, or its unknown cost, join the stage's spend so far; its key spend is the relay's total there.
