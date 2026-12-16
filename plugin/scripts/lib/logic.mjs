@@ -3798,10 +3798,11 @@ export function rebaseTally(comments, issue, mine = trustedAuthor) {
 }
 /**
  * The models a stage's harness line publishes (harnessMarker: its own model and the Objective's worker, sub-agent and
- * reviewer models, as choice.mjs ranWith gives them and the usage record's `ran` keeps them); [] when it names none
+ * reviewer models, as choice.mjs ranWith gives them and the usage record's `ran` keeps them, and a reviewer rerun's
+ * (`reviewers`)); [] when it names none
  * (Copilot at its default, its event stream naming none: usage.mjs copilotRan), null when the record has no `ran` to say.
  */
-export const publishedModels = (ran) => (ran && typeof ran === "object" ? [ran.worker, ran.subagent, ran.reviewer].filter((m) => typeof m === "string" && m) : null);
+export const publishedModels = (ran) => (ran && typeof ran === "object" ? [ran.worker, ran.subagent, ran.reviewer, ...(Array.isArray(ran.reviewers) ? ran.reviewers.map((r) => r?.model) : [])].filter((m, i, all) => typeof m === "string" && m && all.indexOf(m) === i) : null);
 /** The routes a stage records it ran on (backend.mjs stageRoute), on its usage record and spend line (#570). */
 export const ROUTES = Object.freeze(["actions", "local", "sandbox"]);
 /** A route a stage records (ROUTES), or null. */
@@ -3839,12 +3840,13 @@ export function stageSpendLine(usage) {
  * The progress comment's harness line: the stage's harness and its own model (the worker's, or the reviewer's), and with
  * `ran` (choice.mjs ranWith) the Objective's three models (`models`, null for a harness default) and their reasoning
  * efforts (`efforts`, null for the harness's own; none when all three are), the reviewer's harness
- * where it is not the work's (`reviewerHarness`, #1050), the harness, model and
+ * where it is not the work's (`reviewerHarness`, #1050), each model and effort the reviewer's calls ran when a rerun ran
+ * another (`reviewers`, session.mjs writeUsage), the harness, model and
  * host labels that chose them (`labels`, none on the repository's defaults), when its host labels open any, those
  * hosts (`hosts`), and in local mode the account's name (`account`).
  */
 export const harnessMarker = (harness, model = "", ran = null) =>
-  `<!-- pendulum:harness ${JSON.stringify({ harness, ...(model ? { model } : {}), ...(ran ? { models: { worker: ran.worker ?? null, subagent: ran.subagent ?? null, reviewer: ran.reviewer ?? null }, ...(ran.effort || ran.subagentEffort || ran.reviewerEffort ? { efforts: { worker: ran.effort || null, subagent: ran.subagentEffort || null, reviewer: ran.reviewerEffort || null } } : {}), ...(ran.reviewerHarness ? { reviewerHarness: ran.reviewerHarness } : {}), labels: ran.labels ?? [], ...(ran.hosts?.length ? { hosts: ran.hosts } : {}) } : {}), ...(ran?.account ? { account: ran.account } : {}) })} -->`;
+  `<!-- pendulum:harness ${JSON.stringify({ harness, ...(model ? { model } : {}), ...(ran ? { models: { worker: ran.worker ?? null, subagent: ran.subagent ?? null, reviewer: ran.reviewer ?? null }, ...(ran.effort || ran.subagentEffort || ran.reviewerEffort ? { efforts: { worker: ran.effort || null, subagent: ran.subagentEffort || null, reviewer: ran.reviewerEffort || null } } : {}), ...(ran.reviewerHarness ? { reviewerHarness: ran.reviewerHarness } : {}), ...(Array.isArray(ran.reviewers) && ran.reviewers.length > 1 ? { reviewers: ran.reviewers } : {}), labels: ran.labels ?? [], ...(ran.hosts?.length ? { hosts: ran.hosts } : {}) } : {}), ...(ran?.account ? { account: ran.account } : {}) })} -->`;
 const SPEND = /^<!-- pendulum:spend (\{[^\n]*\}) -->$/m;
 /**
  * What a progress comment's spend line records, as sumSpend's `{usd, unknown, byBilling}`: its known dollars (the total,

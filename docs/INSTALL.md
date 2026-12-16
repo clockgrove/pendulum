@@ -153,7 +153,7 @@ App token minting, external actions, CLI subprocesses, failed connections and re
 
 A repository variable may set every input in this section except those marked "File" ([Settings in layers](#settings-in-layers)).
 
-`harness`, `model`, `subagent_model`, `reviewer_model` and `reviewer_harness` are the repository's defaults. Labels override each per Objective ([USAGE.md](USAGE.md), Choose the harness and models). `reviewer_model` and `reviewer_effort` are `reviewer_harness`'s, else `harness`'s; a model it cannot run Blocks. With none of the three: Codex given a ChatGPT login (local; never an API key), else `harness`.
+`harness`, `model`, `subagent_model`, `reviewer_model` and `reviewer_harness` are the repository's defaults; labels override each per Objective ([USAGE.md](USAGE.md#choose-the-harness-and-models)). `reviewer_model` and `reviewer_effort` are `reviewer_harness`'s, else `harness`'s; a model it cannot run Blocks, as does `harness`'s default alone where Codex reviews. With none set: Codex given a ChatGPT login (local; no API key), else `harness`.
 
 | Cap | Default | What it caps |
 | --- | --- | --- |

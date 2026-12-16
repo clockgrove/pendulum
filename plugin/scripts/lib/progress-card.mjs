@@ -723,8 +723,11 @@ function runDetails(d, { ran, harness, runId, runUrl, where, explain, notes, at 
   if (runId) out.push(`- **Run:** ${runUrl ? `[${runId}](${runUrl})` : runId} ${place}${harness ? ` · agent ${AGENTS[harness] ?? harness}` : ""}${account}${labels}`);
   // A reviewer on another harness than the work's (#1050) says which.
   const reviewerOn = ran?.reviewerHarness && ran.reviewerHarness !== harness ? ` on ${AGENTS[ran.reviewerHarness] ?? ran.reviewerHarness}` : "";
-  // Each role's model and reasoning effort as the stage set them (choice.mjs ranWith); no effort: the harness's own.
-  const models = ran ? [["worker", ran.worker, ran.effort], ["sub-agents", ran.subagent, ran.subagentEffort], ["reviewer", ran.reviewer, ran.reviewerEffort]].filter(([, id]) => id).map(([k, id, effort]) => `${k} ${modelName(id)}${effort ? ` at ${plainText(effort)}` : ""}${k === "reviewer" ? reviewerOn : ""}`) : [];
+  // Each role's model and reasoning effort as the stage set them (choice.mjs ranWith), the reviewer's as its calls ran
+  // (session.mjs writeUsage: each model and effort when a rerun ran another); no effort: the harness's own.
+  const one = (id, effort) => `${modelName(id)}${effort ? ` at ${plainText(effort)}` : ""}`;
+  const reviewers = Array.isArray(ran?.reviewers) && ran.reviewers.length > 1 ? ran.reviewers.map((r) => one(r?.model, r?.effort)).join(", then ") : null;
+  const models = ran ? [["worker", ran.worker, ran.effort], ["sub-agents", ran.subagent, ran.subagentEffort], ["reviewer", ran.reviewer, ran.reviewerEffort]].filter(([, id]) => id).map(([k, id, effort]) => `${k} ${k === "reviewer" && reviewers ? reviewers : one(id, effort)}${k === "reviewer" ? reviewerOn : ""}`) : [];
   if (models.length) out.push(`- **Models:** ${models.join(" · ")}`);
   const session = setups.findLast((e) => e.session);
   if (session) out.push(`- **Session:** ${session.resumed ? "resumed" : "new"} (${plainText(session.session.replace(/^fresh \((.*)\)$/, "$1"))})`);

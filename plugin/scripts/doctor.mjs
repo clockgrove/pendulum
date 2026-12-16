@@ -38,7 +38,7 @@ import { parseYaml, workflowEvents, writeGrants } from "./lib/yaml.mjs";
 import { appIdSetLine, appIdWhyText, learnAppId } from "./lib/app-id.mjs";
 import { AGENT_HOME, AGENT_USER, agentHomeProblem, agentLauncher } from "./lib/agent.mjs";
 import { parseUsage, promoCodex, unpricedCodex } from "./lib/usage.mjs";
-import { CHOICE_PREFIXES, HOST_PREFIX, REVIEWER_HARNESS_DEFAULT, hostsOf, repositoryReviewer, resolveHarnessVersion, reviewerNamed } from "./lib/choice.mjs";
+import { CHOICE_PREFIXES, HOST_PREFIX, REVIEWER_HARNESS_DEFAULT, hostsOf, repositoryReviewer, resolveHarnessVersion, reviewerNamed, setupDefaultReviewer } from "./lib/choice.mjs";
 import { drive } from "./lib/steps.mjs";
 import { TRIAGE_MODEL, triageKey } from "./lib/triage.mjs";
 import { DRIFT_MODEL } from "./lib/drift.mjs";
@@ -206,6 +206,9 @@ export function defaultsCheck(inputs) {
   // work harness where its reviewer_model or reviewer_effort is set, else Pendulum's default where a subscription login
   // for it reaches the review stage. A reviewer_model the reviewer_harness cannot run Blocks every review: a FAIL.
   const r = repositoryReviewer(inputs);
+  // Setup's own written default with no reviewer harness (choice.mjs setupDefaultReviewer): ambiguous, so reviews Block
+  // wherever Pendulum's default reviewer harness can run; a FAIL here on every route.
+  if (r.from === "named" && setupDefaultReviewer(inputs.reviewerSet, inputs.harness)) return FAIL("defaults", `PENDULUM_REVIEWER_MODEL ${JSON.stringify(inputs.reviewerSet.model)} is ${inputs.harness}'s own default reviewer model, which setup wrote into the workflow, and no reviewer harness is named: it would keep the reviewer on ${inputs.harness}, off ${REVIEWER_HARNESS_DEFAULT}, Pendulum's default reviewer harness, so reviews Block wherever ${REVIEWER_HARNESS_DEFAULT} can run`, `set PENDULUM_REVIEWER_MODEL to "" to review on ${REVIEWER_HARNESS_DEFAULT} (setup's re-render does this), or set PENDULUM_REVIEWER_HARNESS to ${inputs.harness} to review on it`);
   if (r.problem) return FAIL("defaults", `PENDULUM_REVIEWER_MODEL ${JSON.stringify(inputs.reviewerSet.model)} is set for the reviewer harness PENDULUM_REVIEWER_HARNESS names (${r.harness}), which cannot run it: ${r.problem.reason}; every review Blocks before it starts`, `set PENDULUM_REVIEWER_MODEL to a model ${r.harness} runs, or empty for ${r.harness}'s own default; or set PENDULUM_REVIEWER_HARNESS to the harness that runs it`);
   const at = r.effort ? ` at ${r.effort}` : "";
   const reviewer =

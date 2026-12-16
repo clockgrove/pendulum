@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileS
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { test } from "node:test";
-import { runHarness, seedSessionTotal } from "../scripts/lib/harness.mjs";
+import { SESSION_TOTALS_FILE, runHarness, seedSessionTotal } from "../scripts/lib/harness.mjs";
 import { writeUsage } from "../scripts/lib/session.mjs";
 import { capReached, harnessActivity, harnessMarker, selectReady, spendMarker, stageSpendLine, sumSpend, usdText } from "../scripts/lib/logic.mjs";
 import { CODEX_PRICES, UNKNOWN_WHY, claudeRunningTotals } from "../scripts/lib/usage.mjs";
@@ -283,6 +283,12 @@ test("#506 review: every result.json Pendulum writes for a stage whose own proce
   const killed = mkdtempSync(join(tmpdir(), "stand-in-killed-"));
   killedRecord({ why: "wall clock", stage: "work", env: { PENDULUM_HARNESS: "claude", PENDULUM_PROGRESS_RUN: "5552-abcdef012345", PENDULUM_STAGE_ACCOUNT: "alpha" }, usageDir: killed });
   assert.deepEqual((({ progressRun, account, standIn }) => ({ progressRun, account, standIn }))(read(killed)), { progressRun: "5552-abcdef012345", account: "alpha", standIn: true });
+  // A review stage whose reviewer ran on another harness: the stand-in names the reviewer the stage ran (its own `ran`, as
+  // its progress comment last showed it), never the env block's model.
+  const review = mkdtempSync(join(tmpdir(), "stand-in-review-"));
+  writeFileSync(join(review, SESSION_TOTALS_FILE), JSON.stringify({ spend: { usd: 1, unknown: 0 }, ran: { harness: "claude", reviewerHarness: "codex", worker: "claude-opus-5-5", reviewer: "gpt-6.3-astra", reviewerEffort: "high", labels: [] } }));
+  killedRecord({ why: "wall clock", stage: "review", env: { PENDULUM_HARNESS: "claude", PENDULUM_REVIEWER_MODEL: "claude-fable-5-2" }, usageDir: review });
+  assert.deepEqual([read(review).model, read(review).ran.reviewer, read(review).ran.reviewerHarness, read(review).ran.reviewerEffort], ["gpt-6.3-astra", "gpt-6.3-astra", "codex", "high"]);
   // A stage the network ended before it began (session.mjs): its run's key and account; it is the stage's own record.
   const early = mkdtempSync(join(tmpdir(), "stand-in-early-"));
   const saved = { run: process.env.GITHUB_RUN_ID, account: process.env.PENDULUM_STAGE_ACCOUNT, output: process.env.GITHUB_OUTPUT };

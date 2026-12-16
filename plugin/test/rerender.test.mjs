@@ -85,6 +85,14 @@ const envBlock = (text) => {
   return lines.slice(start, start + lines.slice(start).findIndex((l) => /^\S/.test(l)));
 };
 
+test("a re-render drops the reviewer model setup wrote as the harness's own default, unless a reviewer harness or --reviewer-model names it", () => {
+  const text = render({ harness: "claude" }).text.replace(/PENDULUM_REVIEWER_MODEL: .*/, "PENDULUM_REVIEWER_MODEL: claude-fable-5-2");
+  assert.equal(render({}, { text }).after.env.PENDULUM_REVIEWER_MODEL, "");
+  assert.equal(render({ reviewer_model: "claude-fable-5-2" }, { text }).after.env.PENDULUM_REVIEWER_MODEL, "claude-fable-5-2");
+  assert.equal(render({ reviewer_harness: "claude" }, { text }).after.env.PENDULUM_REVIEWER_MODEL, "claude-fable-5-2");
+  assert.equal(render({}, { text: text.replace("claude-fable-5-2", "claude-opus-5-5") }).after.env.PENDULUM_REVIEWER_MODEL, "claude-opus-5-5");
+});
+
 test("#821: a re-render keeps each env line the file states, its inline comment and its place; a key the template gained comes in beside its neighbour", () => {
   const text = scratch((t) =>
     t

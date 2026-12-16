@@ -655,7 +655,7 @@ export function objectiveModels(usage, cost) {
   const sub = work?.subagent ? work : review;
   const rev = review?.reviewer ? review : work;
   const str = (x) => (typeof x === "string" && x ? x : null);
-  return { worker: cost?.model ?? work?.worker ?? null, subagent: work?.subagent ?? review?.subagent ?? null, reviewer: review?.reviewer ?? work?.reviewer ?? null, efforts: { worker: str(work?.effort), subagent: str(sub?.subagentEffort), reviewer: str(rev?.reviewerEffort) }, reviewerHarness: (review ?? work)?.reviewerHarness ?? null, labels: [...new Set([...(work?.labels || []), ...(review?.labels || [])])].sort() };
+  return { worker: cost?.model ?? work?.worker ?? null, subagent: work?.subagent ?? review?.subagent ?? null, reviewer: review?.reviewer ?? work?.reviewer ?? null, ...(Array.isArray(review?.reviewers) && review.reviewers.length > 1 ? { reviewers: review.reviewers } : {}), efforts: { worker: str(work?.effort), subagent: str(sub?.subagentEffort), reviewer: str(rev?.reviewerEffort) }, reviewerHarness: (review ?? work)?.reviewerHarness ?? null, labels: [...new Set([...(work?.labels || []), ...(review?.labels || [])])].sort() };
 }
 
 /**
@@ -673,7 +673,7 @@ export function harnessCell(r) {
   const at = (effort) => (effort ? ` at ${effort}` : "");
   const parts = [`${r.harness ?? "?"}${(m.worker ?? r.model) ? ` ${m.worker ?? r.model}${at(m.efforts?.worker)}` : ""}`];
   if (m.subagent) parts.push(`sub-agents ${m.subagent}${at(m.efforts?.subagent)}`);
-  if (m.reviewer) parts.push(`reviewer ${m.reviewer}${at(m.efforts?.reviewer)}${m.reviewerHarness && m.reviewerHarness !== r.harness ? ` on ${m.reviewerHarness}` : ""}`);
+  if (m.reviewer) parts.push(`reviewer ${m.reviewers ? m.reviewers.map((x) => `${x.model}${at(x.effort)}`).join(", then ") : `${m.reviewer}${at(m.efforts?.reviewer)}`}${m.reviewerHarness && m.reviewerHarness !== r.harness ? ` on ${m.reviewerHarness}` : ""}`);
   if (r.accountUse?.length) parts.push(`account${r.accountUse.length > 1 ? "s" : ""} ${r.accountUse.map(useText).join(", ")}`);
   else if (r.accounts?.length) parts.push(`account${r.accounts.length > 1 ? "s" : ""} ${r.accounts.join(", ")}`);
   return `${parts.join("; ")}${m.labels?.length ? ` (by label: ${m.labels.join(", ")})` : ""}`;
