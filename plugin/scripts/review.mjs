@@ -3027,7 +3027,7 @@ async function main() {
         if (on.code !== 0) throw commandFailed(`the checkout could not be put on Pendulum's draft merge of ${defaultBranch}`, { code: on.code, stderr: on.error });
         if (on.warning) log(`warning: ${on.warning}`);
         log(`${branch} conflicts with ${defaultBranch} in ${conflictFiles(draft.conflicts)}: a conflict pass resolves them before the answer pass`);
-        await progress(`conflict with ${defaultBranch}: harness ${inputs.harness} resolves it`, { step: "conflict", base: defaultBranch, files: draft.conflicts, model: inputs.model || null, effort: rebaseRun(inputs).effort || null });
+        await progress(`conflict with ${defaultBranch}: harness ${inputs.harness} resolves it`, { step: "conflict", base: defaultBranch, files: draft.conflicts.slice(0, 100), count: draft.conflicts.length, model: inputs.model || null, effort: rebaseRun(inputs).effort || null });
         let last = null;
         const conflictPass = async (brief) => {
           const live = liveActivity(progress, { harness: inputs.harness, model: inputs.model, tick: io.tick });

@@ -145,3 +145,61 @@ test("a rebase stage's card says what its conflict pass did, from the recorded b
   const review = progressCard({ ...args, stage: "review", lines: conflict, passes: [{ label: "conflict", model: "gpt-6.3-astra", effort: "high", usd: 0.5, started: iso(t0 + 1_000), ended: iso(t0 + 60_000) }], exit: "delivered" }).card;
   assert.equal(rowOf(review, "Resolved"), "| 2:47 PM | Resolved conflicts with `main` in 2 files: `src/frame/draw.wgsl` and `src/frame/scene.js` · gpt-6.3-astra at high | 59 s | $0.50 |");
 });
+
+test("a conflict pass's row counts every conflicted file, though its step names at most 100", () => {
+  const t0 = Date.parse("2026-12-16T22:47:17Z");
+  const files = Array.from({ length: 150 }, (_, i) => `src/f${i}.js`);
+  // As worker.mjs writes it: the names cut to 100, `count` the files that conflicted.
+  const work = { step: "work", model: "gpt-6.3-astra", attempt: 1, rebase: true, base: "main", files: files.slice(0, 100), count: files.length, effort: "high" };
+  const lines = [[t0, "harness codex (gpt-6.3-astra) attempt 1", work]];
+  const passes = [{ label: "work-1", model: "gpt-6.3-astra", effort: "high", usd: 1, started: iso(t0), ended: iso(t0 + 60_000) }];
+  const args = { zone: ZONE, harness: "codex", stage: "work", issue: 18, subject: { label: "PR #49" }, started: t0, now: t0 + 120_000, lines, passes, spend: 1 };
+  const { card } = progressCard({ ...args, exit: "delivered" });
+  assert.equal(card.split("\n")[0], "**✅ Merged `main`, resolved conflicts in 150 files** · PR #49 · 2 min · **$1.00**");
+  assert.equal(rowOf(card, "Resolved"), "| 2:47 PM | Resolved conflicts with `main` in 150 files: `src/f0.js`, `src/f1.js`, `src/f2.js` and 147 more · gpt-6.3-astra at high | 1 min | $1.00 |");
+  assert.equal(progressCard({ ...args, passes: [], now: t0 + 30_000 }).now.step, "resolving conflicts with `main` in 150 files · gpt-6.3-astra at high · 30 s");
+});
+
+test("the conflict check's note is a line of Run details, never a row, and never makes a stage a rebase", () => {
+  const t0 = Date.parse("2026-12-16T22:47:17Z");
+  const note = { step: "rebase", note: "both sides' changes to src/a.js kept" };
+  const base = { zone: ZONE, harness: "codex", issue: 18, subject: { label: "PR #49" }, started: t0, now: t0 + 300_000, exit: "delivered", spend: 1 };
+  // A review stage's conflict pass before its answer, then the check's note: one conflict row, the note in Run details.
+  const review = progressCard({
+    ...base,
+    stage: "review",
+    lines: [[t0, "conflict with main: harness codex resolves it", { step: "conflict", base: "main", files: ["src/a.js"], count: 1, model: "gpt-6.3-astra", effort: "high" }], [t0 + 61_000, "conflict check: both sides kept", note]],
+    passes: [{ label: "conflict", model: "gpt-6.3-astra", effort: "high", usd: 0.5, started: iso(t0 + 1_000), ended: iso(t0 + 60_000) }],
+  });
+  assert.deepEqual(review.card.split("\n").filter((l) => l.split(" | ")[1]?.startsWith("Resolved")), ["| 2:47 PM | Resolved conflicts with `main` in `src/a.js` · gpt-6.3-astra at high | 59 s | $0.50 |"]);
+  assert.equal(review.details.split("\n").find((l) => l.startsWith("- **Rebase:**")), "- **Rebase:** both sides' changes to src/a.js kept");
+  // A work stage whose catch-up check left only a note: a Work stage, its own pass the change it built.
+  const work = progressCard({
+    ...base,
+    stage: "work",
+    lines: [[t0, "harness codex (gpt-6.3-astra) attempt 1", { step: "work", model: "gpt-6.3-astra", attempt: 1 }], [t0 + 200_000, "conflict check: both sides kept", note]],
+    passes: [{ label: "work-1", model: "gpt-6.3-astra", effort: "xhigh", usd: 1, started: iso(t0), ended: iso(t0 + 180_000) }],
+  });
+  assert.equal(work.card.split("\n")[0], "**✅ Work delivered** · PR #49 · 5 min · **$1.00**");
+  assert.equal(rowOf(work.card, "Built"), "| 2:47 PM | Built the change · gpt-6.3-astra | 3 min | $1.00 |");
+  assert.equal(rowOf(work.card, "Resolved"), undefined);
+  assert.equal(work.details.split("\n").find((l) => l.startsWith("- **Rebase:**")), "- **Rebase:** both sides' changes to src/a.js kept");
+});
+
+test("Run details name the rebase passes' effort only where the stage ran one", () => {
+  const t0 = Date.parse("2026-12-16T22:47:17Z");
+  const ran = { harness: "codex", worker: "gpt-6.3-astra", subagent: "gpt-6.3-astra", reviewer: null, labels: [], effort: "xhigh", subagentEffort: "medium", rebaseEffort: "high" };
+  const models = (args) => progressCard({ zone: ZONE, harness: "codex", issue: 18, started: t0, now: t0 + 300_000, exit: "delivered", spend: 1, ran, ...args }).details.split("\n").find((l) => l.startsWith("- **Models:**"));
+  const WITH = "- **Models:** worker gpt-6.3-astra at xhigh · rebase passes gpt-6.3-astra at high · sub-agents gpt-6.3-astra at medium";
+  const WITHOUT = "- **Models:** worker gpt-6.3-astra at xhigh · sub-agents gpt-6.3-astra at medium";
+  const pass = (label, effort) => ({ label, model: "gpt-6.3-astra", effort, usd: 1, started: iso(t0 + 1_000), ended: iso(t0 + 60_000) });
+  // A work stage that only built the change ran none, though rebase_effort is set.
+  assert.equal(models({ stage: "work", lines: [[t0, "harness codex attempt 1", { step: "work", model: "gpt-6.3-astra", attempt: 1 }]], passes: [pass("work-1", "xhigh")] }), WITHOUT);
+  // A review stage with no conflict pass ran none; with one, it did.
+  assert.equal(models({ stage: "review", lines: [], passes: [] }), WITHOUT);
+  assert.equal(models({ stage: "review", lines: [[t0, "conflict with main", { step: "conflict", base: "main", files: ["a.js"], count: 1, model: "gpt-6.3-astra" }]], passes: [pass("conflict", "high")] }), WITH);
+  // A clean rebase stage: none with no fix pass; its fix pass is at the rebase effort.
+  const fix = [t0, "validation pass 1 red: test; fix run", { step: "fix", check: "test" }];
+  assert.equal(models({ stage: "work", rebase: true, lines: [], passes: [] }), WITHOUT);
+  assert.equal(models({ stage: "work", rebase: true, lines: [fix], passes: [pass("validation-fix-1", "high")] }), WITH);
+});

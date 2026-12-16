@@ -1140,7 +1140,7 @@ async function main() {
     passStart = startHead;
     log(`harness ${inputs.harness}${inputs.model ? ` (${inputs.model})` : ""}, attempt ${attempt}, wall clock ${Math.round(remainingMs(deadlineAt) / 60000)} min, budget ${passCap()}`);
     // A send-back's conflict pass names the conflicted files and the branch they conflict with, for its card's row.
-    await progress(`harness ${inputs.harness}${inputs.model ? ` (${inputs.model})` : ""} attempt ${attempt}`, { step: "work", harness: inputs.harness, model: inputs.model || null, attempt, rebase: rebaseMode, ...(rebaseConflict ? { base: defaultBranch, files: rebaseDraft.conflicts, effort: efforts.work || null } : {}) });
+    await progress(`harness ${inputs.harness}${inputs.model ? ` (${inputs.model})` : ""} attempt ${attempt}`, { step: "work", harness: inputs.harness, model: inputs.model || null, attempt, rebase: rebaseMode, ...(rebaseConflict ? { base: defaultBranch, files: rebaseDraft.conflicts.slice(0, 100), count: rebaseDraft.conflicts.length, effort: efforts.work || null } : {}) });
     await io.render();
     // The plan.md and plan.json this pass wrote, read on the hand-off's tick: once the plan needs another repository, or
     // states a proof no stage here can run, the harness is stopped there, so the Question costs the plan and not the work.
@@ -1357,7 +1357,7 @@ async function main() {
         let why = "";
         if (draft.conflicts.length) {
           log(`${defaultBranch} changed ${outbox.conflict.paths.join(", ")} during the run and ${branch} conflicts with it in ${conflictFiles(draft.conflicts)}; the harness resolves them`);
-          await progress(`conflict with ${defaultBranch}: harness ${inputs.harness} resolves it`, { step: "conflict", base: defaultBranch, files: draft.conflicts, model: inputs.model || null, effort: efforts.conflict || null });
+          await progress(`conflict with ${defaultBranch}: harness ${inputs.harness} resolves it`, { step: "conflict", base: defaultBranch, files: draft.conflicts.slice(0, 100), count: draft.conflicts.length, model: inputs.model || null, effort: efforts.conflict || null });
           await conflictRerun(conflictBrief({ branch, defaultBranch, draft, cause }));
           // Cut off by its provider or the network after its reruns (usage.mjs cutOffStands): the provider's stop, not the work's.
           if (cutOffStands(conflictPass)) outbox.block((why = `the conflict pass on ${branch}'s conflict with ${defaultBranch} did not finish: ${cutOffStop(conflictPass).reason}; nothing was pushed`), { cause: "outage" });
