@@ -9,7 +9,7 @@ import { ledgerLine } from "../scripts/lib/ledger.mjs";
 import { startVerdict } from "../scripts/lib/act.mjs";
 import { drawn, owedWait, reviewLeased, reviewUnbegun } from "../scripts/dispatch.mjs";
 import { RUN_SHOWS_MS, reviewLost } from "../scripts/lib/relaunch.mjs";
-import { doneTidies } from "../scripts/lib/logic.mjs";
+import { DONE_WINDOW_HOURS, closedCardTidies, doneTidies } from "../scripts/lib/logic.mjs";
 import { reopenedIn } from "../scripts/lib/stop.mjs";
 import { mergeStepWrites } from "../scripts/lib/session.mjs";
 import { questionStands, readyMark } from "../scripts/review.mjs";
@@ -357,6 +357,24 @@ test("H4 and M5: the Done pass and the redraw read reconcile's facts: a finish i
   assert.equal(drawn({ labels: ["pendulum:objective", "pendulum:running"], state: "Running", card: "Running" }), true);
   assert.equal(drawn({ labels: ["pendulum:objective", "pendulum:running"], state: "Running", card: "Queued" }), false);
   assert.equal(drawn({ labels: ["pendulum:running", "pendulum:in-review"], state: "Running" }), false, "exactly one state label");
+});
+
+test("every card of a closed issue ends in Done whatever its labels: one a person unlabelled and closed is moved, one the Done pass still owns is left to it", () => {
+  const card = (number, labels, closedMin = -60, repo = "o/app") => ({ itemId: `PVTI_${number}`, number, repo, status: "Queued", closedAt: at(closedMin), labels });
+  const tidies = (cards) => closedCardTidies(cards, { repo: "O/App", objectiveLabel: "pendulum:objective", now: NOW });
+  // assetgrove #793 and #654: the Objective label taken off, then closed; their cards sat in Queued and Blocked for weeks.
+  assert.deepEqual(tidies([card(793, ["P1", "pendulum:local"]), { ...card(654, ["P1", "pendulum:local"]), status: "Blocked" }]), [
+    { number: 793, itemId: "PVTI_793", labels: [] },
+    { number: 654, itemId: "PVTI_654", labels: [] },
+  ]);
+  // A state label left on one comes off with the move.
+  assert.deepEqual(tidies([card(5, ["pendulum:blocked", "bug"])]), [{ number: 5, itemId: "PVTI_5", labels: ["pendulum:blocked"] }]);
+  // Another repository's card on the board is that repository's.
+  assert.deepEqual(tidies([card(6, [], -60, "o/other")]), []);
+  // A closed Objective inside the Done window is the Done pass's (its finish card first); past it, nobody else's.
+  const window = DONE_WINDOW_HOURS * 60;
+  assert.deepEqual(tidies([card(7, ["pendulum:objective", "pendulum:in-review"], -60), { ...card(8, ["pendulum:objective"]), closedAt: null }]), []);
+  assert.deepEqual(tidies([card(9, ["pendulum:objective", "pendulum:in-review"], -window - 1)]), [{ number: 9, itemId: "PVTI_9", labels: ["pendulum:in-review"] }]);
 });
 
 test("N1: a ready PR that conflicts goes back to a worker whatever exit came before: a send-back's stage that moved accounts never starts a review", () => {
