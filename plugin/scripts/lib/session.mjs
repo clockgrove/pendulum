@@ -9,7 +9,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { backend, spendInProgress, stageRoute } from "./backend.mjs";
-import { runValidation, sandboxStartStuck, scratchRun, withHandover } from "./checkout.mjs";
+import { installIntact, runValidation, sandboxStartStuck, scratchRun, withHandover } from "./checkout.mjs";
 import { withFailureLines } from "./failure-lines.mjs";
 import { planExitAsked } from "./ledger.mjs";
 import { EXIT_ASK_MIN_MS, SESSION_TOTALS_FILE, copilotCreditUsd, decisionSpend, finalText, reservedSpend, openPasses, passesRunning, runHarness, seedSessionTotal, setStageBilling, stagePasses, stageSpendNow, stageSpendSoFar, UsageLimitReached } from "./harness.mjs";
@@ -2098,6 +2098,13 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       if (put.error) return { green: false, stuck: { reason: `the read-only paths could not be put back as the branch's HEAD has them before validation: ${put.error.slice(0, 200)}`, cause: "pendulum", step: "commands" }, command: "read-only path restore", sha: await checkoutHead() };
       const back = [...put.restored, ...put.unstaged];
       if (back.length) log(`${label}: ${back.length} read-only path(s) put back as HEAD has them before validation: ${back.slice(0, 5).join(", ")}${back.length > 5 ? ` and ${back.length - 5} more` : ""}`);
+    }
+    // The stage's install as the commands will meet it (checkout.mjs installIntact): a harness run since it was made can
+    // have broken it (an item worktree's package manager rewriting the linked shims), which no fix pass of the work's
+    // should be handed. Repaired first; one that stays broken Blocks as the install, no fix pass.
+    if (scratch?.install && (!byChecks || commandsNow || regeneration)) {
+      const i = await installIntact(checkout, scratch.install, { env, tools: scratch.tools ?? [], timeoutMs: Math.max(1000, remainingMs(deadlineAt)) });
+      if (!i.ok) return { green: false, stuck: { reason: i.reason, cause: "setup", step: "commands" }, command: "install", sha: await checkoutHead() };
     }
     // A spent deadline is a 1 s cap, never 0 (exec reads 0 as no limit at all). A failed command's output reaches the
     // fix run in $PENDULUM_IN/checks/ and is kept whole in `usageDir` (checkout.mjs keepOutput); the prompt carries

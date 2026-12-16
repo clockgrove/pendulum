@@ -910,7 +910,9 @@ export function stageRegeneration({ command, outbox, at = () => outbox.base, aft
 
 // Run by `node` in the checkout's sandbox (installDeps), as Pendulum's other commands on the agent's tree are.
 // `check`: every direct dependency of each package.json (not below node_modules) that the install linked is whole: the
-// link resolves, its package.json is there and each bin it declares exists. A dependency not linked at all is skipped
+// link resolves, its package.json is there, each bin it declares exists and its node_modules/.bin entry still reaches a
+// file (shimGone: a run of the package manager in another tree that linked this node_modules rewrites the shims to name
+// that tree, and once it is gone `install` on an up-to-date lockfile leaves them so). A dependency not linked at all is skipped
 // (hoisted or filtered), and so are local packages (resolved outside node_modules: a workspace's bins may be build
 // output) and packages with install scripts (their files may come from the scripts Pendulum skips). Exit 3 with the
 // missing paths as JSON on the last line, 0 when nothing is missing. `clear`: each node_modules directory emptied,
@@ -941,7 +943,18 @@ if (mode === "clear") {
 }
 const missing = [];
 const read = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return null; } };
-const LOCAL = /^(workspace|link|file|portal):/;
+// A bin's entry in node_modules/.bin whose target is gone: a link that resolves nowhere, or a shim file whose
+// cmd-shim-target (the field pnpm's shims carry) names no file. An entry not there is not judged (another dependency's
+// bin of the same name may hold it).
+const shimGone = (f) => {
+  const st = fs.lstatSync(f, { throwIfNoEntry: false });
+  if (!st) return false;
+  if (st.isSymbolicLink()) return !fs.existsSync(f);
+  if (!st.isFile() || st.size > 65536) return false;
+  const m = /^# cmd-shim-target=(.+)$/m.exec(fs.readFileSync(f, "utf8"));
+  return !!m && !fs.existsSync(path.resolve(path.dirname(f), m[1].trim()));
+};
+const LOCAL =/^(workspace|link|file|portal):/;
 for (const d of dirs) {
   const pkg = read(path.join(d, "package.json")) || {};
   const optional = pkg.optionalDependencies || {};
@@ -957,8 +970,13 @@ for (const d of dirs) {
     if (!dep) { missing.push(path.relative(root, path.join(at, "package.json"))); continue; }
     const s = dep.scripts || {};
     if (s.preinstall || s.install || s.postinstall) continue;
-    const bins = typeof dep.bin === "string" ? [dep.bin] : Object.values(dep.bin || {});
-    for (const b of bins) if (typeof b === "string" && !fs.existsSync(path.join(at, b))) missing.push(path.relative(root, path.join(at, b)));
+    const bins = typeof dep.bin === "string" ? [[String(dep.name || name).split("/").pop(), dep.bin]] : Object.entries(dep.bin || {});
+    for (const [bin, b] of bins) {
+      if (typeof b !== "string") continue;
+      if (!fs.existsSync(path.join(at, b))) { missing.push(path.relative(root, path.join(at, b))); continue; }
+      const shim = path.join(d, "node_modules", ".bin", bin);
+      if (shimGone(shim)) missing.push(path.relative(root, shim));
+    }
   }
 }
 process.stdout.write("\n" + JSON.stringify({ missing }) + "\n");
@@ -975,6 +993,24 @@ async function installGaps(checkout, opts) {
   } catch {
     return [];
   }
+}
+
+/**
+ * The stage's install as its validation commands are about to meet it, whole or repaired first. A run in the stage since
+ * the install can break it: a worker's item worktree that linked the checkout's node_modules and ran the package manager
+ * there leaves pnpm's shims naming that worktree, which is gone by validation (#1411 on clockgrove), and an install on
+ * an up-to-date lockfile does not rewrite them. installGaps reads it; anything missing gets installDeps (its clean
+ * reinstall), so no command runs on a broken install and its red is never the work's. `command`: the stage's install
+ * (null: none, nothing read). Returns {ok: true} (with `repaired` when it was), or installDeps' {ok: false, reason}.
+ */
+export async function installIntact(checkout, command, { env = process.env, tools = [], timeoutMs } = {}) {
+  if (!command) return { ok: true };
+  const missing = await installGaps(checkout, { env, timeoutMs });
+  if (!missing.length) return { ok: true };
+  log(`install: ${missing.slice(0, 3).join(", ")}${missing.length > 3 ? ` and ${missing.length - 3} more` : ""} missing from the checkout's install before validation; reinstalling`);
+  const i = await installDeps(checkout, command, { env, tools, timeoutMs });
+  if (i.ok) log(`install: repaired before validation by ${!i.repaired ? "the install" : i.repairs === 1 ? "a clean reinstall" : `${i.repairs} clean reinstalls`}`);
+  return i;
 }
 
 /** What to do about INSTALLS entries whose program is not on PATH: each named, with its lockfile, and the fix. */

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { installDeps } from "../scripts/lib/checkout.mjs";
+import { installDeps, installIntact } from "../scripts/lib/checkout.mjs";
 
 // A checkout whose package.json needs `typescript` (bin tsc). `install` is a shell script standing in for the package
 // manager: the first run leaves the package's bin out (an interrupted or partial install), later runs per `heals`.
@@ -36,6 +36,35 @@ test("install: still incomplete after the reinstall, it fails as infrastructure 
   assert.deepEqual(r.missing, ["node_modules/typescript/bin/tsc"]);
   assert.match(r.reason, /^install failed \(infrastructure, not a validation result; validation did not run\)/);
   assert.match(r.reason, /again after a clean reinstall/);
+});
+
+test("#1411 clockgrove: a pnpm shim left naming a removed item worktree is reinstalled clean before validation, as install alone keeps it", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "install-"));
+  const checkout = join(dir, "repo");
+  mkdirSync(join(checkout, "node_modules", ".bin"), { recursive: true });
+  mkdirSync(join(checkout, "node_modules", "biome", "bin"), { recursive: true });
+  writeFileSync(join(checkout, "package.json"), JSON.stringify({ name: "app", devDependencies: { biome: "2.6.10" } }));
+  writeFileSync(join(checkout, "node_modules", "biome", "package.json"), JSON.stringify({ name: "biome", bin: { biome: "bin/biome" } }));
+  writeFileSync(join(checkout, "node_modules", "biome", "bin", "biome"), "#!/usr/bin/env node\n");
+  // The shim an implementer's pnpm run wrote through its worktree's linked node_modules, the worktree since removed.
+  writeFileSync(join(checkout, "node_modules", ".bin", "biome"), `#!/bin/sh\n# cmd-shim-target=${join(dir, "i9", "node_modules", "biome", "bin", "biome")}\n`);
+  const script = join(dir, "install.sh");
+  // Stands in for pnpm on an up-to-date lockfile: the package is linked, and a shim already there is kept.
+  writeFileSync(
+    script,
+    [
+      "set -e",
+      "mkdir -p node_modules/biome/bin node_modules/.bin node_modules/.pnpm-store",
+      `echo '{"name":"biome","bin":{"biome":"bin/biome"}}' > node_modules/biome/package.json`,
+      "echo '#!/usr/bin/env node' > node_modules/biome/bin/biome",
+      `[ -e node_modules/.bin/biome ] || printf '#!/bin/sh\\n# cmd-shim-target=%s\\n' "$PWD/node_modules/biome/bin/biome" > node_modules/.bin/biome`,
+    ].join("\n"),
+  );
+  const opts = { env: { ...process.env, pnpm_config_store_dir: join(checkout, "node_modules", ".pnpm-store") } };
+  const r = await installIntact(checkout, `bash ${script}`, opts);
+  assert.equal(r.repaired, true);
+  // Whole now: read again, nothing to repair.
+  assert.deepEqual(await installIntact(checkout, `bash ${script}`, opts), { ok: true });
 });
 
 test("#909: on a runner the review stage installs nothing until a step that runs the repository's code waits for it", async () => {
