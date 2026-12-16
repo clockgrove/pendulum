@@ -994,23 +994,26 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       if (unjudged.length) return unjudged.map((h) => named(h, h.over)).join(", ");
       const open = hunks.filter((h) => !h.over && !h.held);
       if (!open.length) return "";
-      // #740: where the result adds, in other files the other side changed, lines the other side removed from this one
-      // (`gone`, exact lines): {path, from, to, text} for each place (kept.mjs placesOf) in a file whose places hold at
-      // least half of those lines. A block moved to another file is there without what this side changed in it, which
-      // the moot question's judge, shown one file, could not see. Only lines the base's file holds once count: a brace,
-      // a bracket or a bare `return` it holds many times names no block. And a file must hold half of them: a new
-      // function elsewhere that shares a line or two with the one removed here is not that function moved. [] when no
-      // file does; null when the files could not be read (the question then says they were not checked).
-      const movedTo = async (lines) => {
+      // #740: where the result adds, in other files the other side changed, lines the other side removed from this one:
+      // {path, from, to, text} for each run (kept.mjs placesOf) of two or more of them that holds a line the hunk itself
+      // changes (`own`, the base's text of those lines). A block moved to another file is there without what this side
+      // changed in it, which the moot question's judge, shown one file, could not see. A run is made of the hunk's own
+      // lines and, of the rest (`gone`), those the base's file holds once: a brace or a bare `return` it holds many
+      // times names no block. And it must hold a line of the hunk's: the other side's change may remove far more than
+      // the hunk touches (a file split in three), and a new function elsewhere that shares lines with what was removed
+      // is not the hunk's code moved. [] when there is no such run; null when the files could not be read (the question
+      // then says they were not checked).
+      const movedTo = async (gone, own) => {
         const was = await read(change.before);
         if (was === null) return null;
         const times = new Map();
         for (const l of was.split("\n")) times.set(l, (times.get(l) || 0) + 1);
-        const gone = lines.filter((l) => times.get(l) === 1);
-        if (!gone.length) return [];
-        // The files of the result holding any of the lines (as fixed text: linesAt then takes whole lines only). git grep
-        // exits 1 when none does.
-        const found = await git(["grep", "-z", "-l", "-I", "-F", "-f", "-", head], { input: `${gone.join("\n")}\n`, maxBytes: readMaxBytes });
+        const mine = new Set(own.filter((l) => l.trim()));
+        const lines = [...new Set([...mine, ...gone.filter((l) => times.get(l) === 1)])];
+        if (!mine.size) return [];
+        // The files of the result holding any of the hunk's lines (as fixed text: linesAt then takes whole lines only).
+        // git grep exits 1 when none does.
+        const found = await git(["grep", "-z", "-l", "-I", "-F", "-f", "-", head], { input: `${[...mine].join("\n")}\n`, maxBytes: readMaxBytes });
         if (found.code === 1 && !found.truncated) return [];
         if (found.code !== 0 || found.truncated) return null;
         const holding = found.stdout.split("\0").filter(Boolean).map((x) => x.slice(head.length + 1));
@@ -1024,12 +1027,14 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
           const d = await diff(then, is, q, { extra: U0, max: readMaxBytes });
           const body = d === null ? null : await read(is);
           if (body === null) return null;
-          // The lines of them the result adds in runs of two or more (the places shown), each once.
-          const landed = linesAt(gone, hunksOf(d));
-          const at = new Set(landed);
+          // Each run of the lines the result adds there, kept when one of its lines is the hunk's.
           const all = body.split("\n");
-          const held = new Set(landed.filter((n) => at.has(n - 1) || at.has(n + 1)).map((n) => all[n - 1]));
-          if (held.size * 2 >= new Set(gone).size) out.push(...placesOf(landed, body).map((x) => ({ path: q, ...x })));
+          const runs = [];
+          for (const n of linesAt(lines, hunksOf(d))) {
+            if (runs.length && runs.at(-1).at(-1) === n - 1) runs.at(-1).push(n);
+            else runs.push([n]);
+          }
+          out.push(...placesOf(runs.filter((r) => r.length > 1 && r.some((n) => mine.has(all[n - 1]))).flat(), body).map((x) => ({ path: q, ...x })));
         }
         return out;
       };
@@ -1039,7 +1044,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       // lines) removes or replaces lines; the other side changed or removed at least one of those lines; the result
       // removes or replaces every one of them at its place, so the base's text stands nowhere the hunk changed it; and
       // the result has the lines the other side left alone as the hunk leaves them, removed or replaced by the hunk's
-      // own lines (kept.mjs aloneHeld), so the part of the hunk the other side had no say in is in the result. The
+      // own lines (kept.mjs aloneHeld; for a change replaced by a different number of lines only as far as lines can
+      // say, and the question is told so), so the part of the hunk the other side had no say in is in the result. The
       // question carries the other side's change to the lines both changed and exact-line facts: the lines left alone,
       // the added lines the result lacks (the hunk's own `missing`), and where the lines the other side removed here
       // are now: in this file, where its change put them (carried into the result's file, kept.mjs newLine), and in
@@ -1057,8 +1063,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         const [both, left] = [lines.filter(theirs), lines.filter((n) => !theirs(n))];
         const toHead = await ranges(change.before, now);
         if (!subs.length || subs.some((m) => !m.count) || !both.length || !allChanged(lines, toHead) || !aloneHeld(subs, moves, toHead)) return lostHunk(h, why);
-        const base = left.length ? await read(change.before) : "";
+        const base = await read(change.before);
         if (base === null) return lostHunk(h, why);
+        const was = base.split("\n");
         const touching = moves.filter((m) => m.count > 0 && both.some((n) => n >= m.from && n < m.from + m.count));
         const commits = (await git(["rev-list", "--abbrev-commit", "--abbrev=7", `${old}..${onto}`, "--", `:(literal)${p}`])).stdout.split("\n").filter(Boolean);
         const by = `${other}${commits.length ? ` (${listed(commits, 3)})` : ""} also changed or removed ${left.length ? `${both.length} of the ${lines.length} lines` : "every line"} it changes`;
@@ -1067,14 +1074,32 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         const gone = [...new Set(touching.flatMap(removedOf).filter((l) => l.trim()))];
         const put = linesAt(gone, moves);
         const carried = put.length && text !== null ? await ranges(otherEntry, now) : [];
+        // Each line the other side left alone, by what the result has at its place: the hunk's own lines (aloneHeld
+        // found them there), nothing, or other lines. `uneven`: a change of the hunk's the other side touched part of
+        // that replaces its lines by a different number, where lines cannot say which line an added one stands for.
+        const alone = { own: [], gone: [], replaced: [], uneven: false };
+        for (const m of subs) {
+          const ns = Array.from({ length: m.count }, (_, i) => m.from + i);
+          const part = ns.some(theirs);
+          if (part && ns.some((n) => !theirs(n)) && m.toCount > 0 && m.toCount !== m.count) alone.uneven = true;
+          for (const n of ns.filter((x) => !theirs(x))) {
+            const there = toHead.filter((t) => t.count > 0 && n >= t.from && n < t.from + t.count);
+            const kind = m.toCount > 0 && (!part || m.toCount === m.count) ? "own" : there.every((t) => t.toCount === 0) ? "gone" : "replaced";
+            alone[kind].push(was[n - 1]);
+          }
+        }
+        // The lines the hunk adds that the result lacks are always said: counted against both sides' needs where the
+        // path's files were counted, else the exact lines the result does not hold.
+        const held = new Set(String(text ?? "").split("\n"));
+        const asked = { ...h, missing: h.missing ?? [...new Set(addedOf(h.raw).filter((l) => l.trim() && !held.has(l)))] };
         const facts = {
-          alone: left.map((n) => base.split("\n")[n - 1]),
+          alone,
           back: text === null ? [] : placesOf([...new Set(put.map((n) => newLine(carried, n)))].sort((x, y) => x - y), text, 1),
-          elsewhere: await movedTo(gone),
+          elsewhere: await movedTo(gone, both.map((n) => was[n - 1])),
         };
         // Over the size: the other files' lines go first, then this file's (as #1240's places do); the question says
         // of each that it was not checked.
-        let question = { ...item([h]), main: touching.map((m) => m.text).join("\n"), ...facts };
+        let question = { ...item([asked]), main: touching.map((m) => m.text).join("\n"), ...facts };
         if (Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, elsewhere: null };
         if (Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, back: null };
         if (Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) return lostHunk(h, `${why}; ${by}, too much with the file to ask whether that made it moot`);

@@ -584,7 +584,7 @@ test("a hunk the other side changed part of, the rest gone from the merge at its
   assert.equal(await moot.t.box.push(), true, moot.t.box.error);
   // The question holds the branch's change to the line both changed, and the line it left alone as gone from the merge.
   const tag = /<<<BEGIN ([0-9a-f]{16})>>>/.exec(moot.moot)[1];
-  assert.ok(moot.moot.includes(`same base:\n<<<BEGIN ${tag}>>>\n@@ -7 +6,0 @@ Intro.\n-${ground}\n<<<END ${tag}>>>`) && moot.moot.includes(`own line for them:\n<<<BEGIN ${tag}>>>\n${sky}\n<<<END ${tag}>>>`), moot.moot);
+  assert.ok(moot.moot.includes(`same base:\n<<<BEGIN ${tag}>>>\n@@ -7 +6,0 @@ Intro.\n-${ground}\n<<<END ${tag}>>>`) && moot.moot.includes(`the merge removed them at their place:\n<<<BEGIN ${tag}>>>\n${sky}\n<<<END ${tag}>>>`), moot.moot);
   // A `lost` both models gave under the floor is asked about too, and moot settles it before any corrective pass.
   const leaning = await run("moot", "moot", doc(), 0.9, 0.55);
   assert.deepEqual([leaning.why, leaning.told, leaning.main], ["", [], [["hunks_kept", "first"], ["hunks_kept", "second"], ["hunk_moot", "first"], ["hunk_moot", "second"]]]);
@@ -674,7 +674,7 @@ test("a function the branch deleted for good stays moot beside an unrelated new 
   const m = twoModels("moot", "moot");
   assert.equal(await t.guard(m.judge), "");
   const said = m.asked.find((x) => x.question === "hunk_moot").input;
-  assert.deepEqual([said.includes("Another file the merge holds"), said.includes("No other file the branch changed has")], [false, true], said);
+  assert.deepEqual([said.includes("Another file the merge holds"), said.includes("In no other file the branch changed does the merge add")], [false, true], said);
 });
 
 test("the moot question's second opinion has its own time, whatever the check has left; cut off, or stopped by a usage limit, it is not moot", async () => {
@@ -715,4 +715,44 @@ test("#1206: a hunk of main's too large to ask about, every line of it rewritten
   back.write({ "data/pending.json": '{"pending":["b","c"]}\n' });
   const k = always("lost");
   assert.notEqual((await back.kept(k.judge)).why, "");
+});
+
+test("a file the branch split in three, with main's fix in the middle function: the moot question shows that function's new file, though it holds a third of what the branch removed", async () => {
+  const fn = (name, body) => [`export function ${name}(items) {`, `  const ${name}List = items.filter(Boolean);`, body, `  return ${name}List;`, "}", ""];
+  const [one, three] = [fn("one", "  oneList.sort();"), fn("three", "  threeList.reverse();")];
+  const two = (fix) => fn("two", fix ? "  twoList.push(...(items.extra ?? []));" : "  twoList.push(...items.extra);");
+  const text = (...fns) => `${fns.flat().join("\n")}\n`;
+  const t = await drafted({
+    base: { "src/a.js": text(one, two(false), three) },
+    commits: [{ "src/a.js": "// split into one.js, two.js and three.js\n", "src/one.js": text(one), "src/two.js": text(two(false)), "src/three.js": text(three) }],
+    main: { "src/a.js": text(one, two(true), three) },
+  });
+  t.write({ "src/a.js": "// split into one.js, two.js and three.js\n" });
+  const m = twoModels("conflict", "moot");
+  assert.notEqual(await t.guard(m.judge, async () => true), "");
+  const said = m.asked.find((x) => x.question === "hunk_moot").input;
+  const tag = /<<<BEGIN ([0-9a-f]{16})>>>/.exec(said)[1];
+  assert.ok(said.includes(`Another file the merge holds:\n<<<BEGIN ${tag}>>>\nsrc/two.js\n<<<END ${tag}>>>`) && !said.includes("src/one.js") && !said.includes("In no other file"), said);
+});
+
+test("the moot question says what the merge has where the other side left the hunk's lines alone: other lines, not removed; and that an added line it lacks may be one of theirs reworded", async () => {
+  const doc = (...entries) => `${["# Art", "", "## Placeholders", "", ...entries, "", "## Credits", "", "Thanks."].join("\n")}\n`;
+  const [ground, sky] = ["- `ground.png`: a flat ground tile", "- `sky-light.png`: the light sky"];
+  // Main replaces both entries with one reworded sky entry; the branch rewords the ground entry only; the merge keeps
+  // the branch's ground entry and drops the sky entry.
+  const mirror = await drafted({ base: { "README.md": doc(ground, sky) }, commits: [{ "README.md": doc("- `ground.png`: the sand tile", sky) }], main: { "README.md": doc("- `sky-light.png`: the sky at dusk, 64 px") } });
+  mirror.write({ "README.md": doc("- `ground.png`: the sand tile") });
+  const m = twoModels("conflict", "moot");
+  assert.notEqual((await mirror.kept(m.judge)).why, "");
+  const said = m.asked.find((x) => x.question === "hunk_moot" && x.side === "main").input;
+  const tag = /<<<BEGIN ([0-9a-f]{16})>>>/.exec(said)[1];
+  assert.ok(said.includes(`the merge replaced them at their place with other lines:\n<<<BEGIN ${tag}>>>\n${sky}\n<<<END ${tag}>>>`) && said.includes("may be the new form of a line the branch left alone") && said.includes(`<<<BEGIN ${tag}>>>\n- \`sky-light.png\`: the sky at dusk, 64 px\n<<<END ${tag}>>>`), said);
+  // Main deletes both entries, the branch rewords the ground entry; the merge puts other text where the sky entry was
+  // and the sky entry under Credits.
+  const gone = await drafted({ base: { "README.md": doc(ground, sky) }, commits: [{ "README.md": doc("- `ground.png`: the sand tile", sky) }], main: { "README.md": doc() } });
+  gone.write({ "README.md": doc("- `ground.png`: the sand tile", "- the sky entry is under Credits").replace("Thanks.", `${sky}\nThanks.`) });
+  const g = twoModels("conflict", "moot");
+  await gone.kept(g.judge);
+  const asked = g.asked.find((x) => x.question === "hunk_moot" && x.side === "main")?.input ?? "";
+  assert.ok(asked.includes("the merge replaced them at their place with other lines:") && !asked.includes("the merge removed them at their place"), asked);
 });

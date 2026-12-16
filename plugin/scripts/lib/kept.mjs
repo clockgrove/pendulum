@@ -59,12 +59,13 @@ export const mootQuestion = (side = "branch") => ({
     "An unattended coding agent resolved the conflicts of merging the default branch into its branch. " +
     `You are given one hunk of ${side === "main" ? "the default branch's" : "the branch's"} change to one file, from the base both sides started from (lines starting with - it removed, lines starting with + it added, the rest context), ` +
     `${side === "main" ? "the branch's" : "the default branch's"} change (the other side's) to the lines of the file both sides changed, from the same base (in the same form, no context), and the file as the merge has it: whole, or the lines around where the hunk applies. ` +
-    "Part of the hunk's effect is not in the merged file. You may also be given exact-line facts: the lines the hunk removes or replaces that the other side left alone, which the merge has as the hunk leaves them (removed, or replaced by the hunk's own line); " +
+    "Part of the hunk's effect is not in the merged file. You may also be given exact-line facts: the lines the hunk removes or replaces that the other side left alone, and what the merge has at their place (the hunk's own lines, nothing, or other lines); " +
     "the lines the hunk adds that the merged file does not hold as often as both sides' changes need; and where the lines the other side removed here are now, with the merged lines there: the place in this file its change moved them to, or a place in another file it changed where the merge adds them " +
     "(or that there is no such place, or that it was not checked: then they may stand somewhere you are not shown). These are facts about exact lines, not a verdict: an edited, renamed or reformatted copy is not an exact line. " +
     "Decide whether the other side made the missing part of the hunk moot: what the hunk edited is gone for good (the entry, case, function or text it changed was deleted, with nothing in the merge that is the same thing in another form or place), so the hunk's edit has nothing left to apply to; " +
     "or whether this is a conflict the resolution lost: what the hunk edited lives on (kept, moved to another place or file, renamed, inlined or carried into other code) without the hunk's edit, so the hunk's intent still applies and is missing. " +
     "Lines the other side removed here that stand at another place are the same thing moved: a hunk's edit to them that their new place lacks is a conflict. " +
+    "A line the hunk adds that the merge lacks may be the new form of a line the other side left alone, when the hunk replaces several lines by a different number: if what is missing is the hunk's edit to something the other side did not change, the other side cannot have made it moot, and it is a conflict. " +
     (side === "main"
       ? "The other side is the branch, the work this merge delivers. Where the branch's own version of what the hunk edited stands in the merged file at the place the hunk applied (its value for the same setting, its wording of the same sentence, its rewrite of the same code), the branch's version supersedes the default branch's edit and the hunk is moot. That holds only for what stands at that place: it is a conflict when the branch moved or copied what the hunk edited somewhere else and the hunk's edit is missing there. "
       : "The other side is the default branch. Where the default branch's version of what the hunk edited stands in the merged file (another value for the same setting, the same code or text rewritten), the branch's edit to it was dropped: that is a conflict, not moot. ") +
@@ -256,7 +257,7 @@ export const subsOf = (hunk, mine) => {
 };
 
 /** The old line numbers a `-U0` change removes or replaces. */
-const linesOf = (m) => Array.from({ length: m.count }, (_, i) => m.from + i);
+export const linesOf = (m) => Array.from({ length: m.count }, (_, i) => m.from + i);
 
 /**
  * Whether the merge has, at their place, the lines of a hunk the other side left alone as the hunk leaves them, on
@@ -267,7 +268,9 @@ const linesOf = (m) => Array.from({ length: m.count }, (_, i) => m.from + i);
  * - a change the other side touched some lines of, replacing as many lines as it removes (line for line): for each
  *   line the other side left alone, the merge's change there adds the hunk's line for it;
  * - any other such change: the merge removes or replaces each line the other side left alone, and the change adds no
- *   more lines than the other side touched of it, so none of its added lines must stand for a line left alone.
+ *   more lines than the other side touched of it, so its added lines need not stand for a line left alone. Whether
+ *   one does is not a thing lines can say (two lines replaced by one: which one was reworded?), so the moot question
+ *   is told this is such a change and which added lines the merge lacks, and judges it.
  */
 export function aloneHeld(subs, other, toHead) {
   const touched = (n) => other.some((m) => m.count > 0 && n >= m.from && n < m.from + m.count);
@@ -359,7 +362,7 @@ const spans = (ns) => runsOf(ns).map(([a, b]) => (a === b ? `${a}` : `${a}-${b}`
  * lines) and `places` (placesOf, #1240), when given, follow it.
  * `main` (mootQuestion): the other side's hunks that change lines the one hunk changes, from the same base, and with
  * it the exact-line facts outbox.mjs keptOn found, each said only when given: `alone` (the lines the hunk removes or
- * replaces that the other side left alone, which the merge has as the hunk leaves them, aloneHeld), `back` (placesOf,
+ * replaces that the other side left alone, by what the merge has at their place: {own, gone, replaced, uneven}), `back` (placesOf,
  * each {from, to, text}: the merge's lines where the other side's change put, in this file, lines it removed here) and
  * `elsewhere` (where the merge adds them in other files the other side changed, each {path, from, to, text}). For
  * each of the two, [] says there is no such place and null that it was not checked, and the question says which.
@@ -375,12 +378,15 @@ export function keptInput({ path, side = "branch", hunks = [], of = hunks.length
       ? []
       : [
           ...data(`${other} change to the lines both sides changed, from the same base:`, main),
-          ...(alone?.length ? data(`Lines the hunk removes or replaces that ${them} left alone; at their place the merge removed them, or holds the hunk's own line for them:`, alone.join("\n")) : []),
+          ...(alone?.own?.length ? data(`Lines the hunk replaces that ${them} left alone; the merge holds the hunk's own lines for them:`, alone.own.join("\n")) : []),
+          ...(alone?.gone?.length ? data(`Lines the hunk removes or replaces that ${them} left alone; the merge removed them at their place:`, alone.gone.join("\n")) : []),
+          ...(alone?.replaced?.length ? data(`Lines the hunk removes or replaces that ${them} left alone; the merge replaced them at their place with other lines:`, alone.replaced.join("\n")) : []),
+          ...(alone?.uneven ? [`The hunk replaces lines ${them} left alone together with lines both sides changed, by a different number of lines: a line the hunk adds may be the new form of a line ${them} left alone.`, ""] : []),
           ...(back ?? []).flatMap((b) => data(`Lines ${b.from} to ${b.to} of the file as the merge has it, where ${them}'s change put lines it removed here:`, b.text, EMPTY)),
           ...(back && !back.length ? [`${other} change puts none of the lines it removed here anywhere else in this file.`, ""] : []),
           ...(back === null ? [`Where else in this file the lines ${them} removed here may stand was not checked.`, ""] : []),
           ...(elsewhere ?? []).flatMap((e) => [...data("Another file the merge holds:", e.path), ...data(`Lines ${e.from} to ${e.to} of that file, where the merge adds lines ${them} removed here:`, e.text, EMPTY)]),
-          ...(elsewhere && !elsewhere.length ? [`No other file ${them} changed has, added by the merge, a run of the lines ${them} removed here.`, ""] : []),
+          ...(elsewhere && !elsewhere.length ? [`In no other file ${them} changed does the merge add a line the hunk changes beside another line ${them} removed here.`, ""] : []),
           ...(elsewhere === null ? [`Other files were not checked for the lines ${them} removed here: they may stand in one.`, ""] : []),
         ];
   return redactSecrets([...data("File:", path), ...parts, ...theirs, ...whole].join("\n").trimEnd());
