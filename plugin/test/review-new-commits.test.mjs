@@ -14,9 +14,10 @@ import { openOutbox } from "../scripts/lib/outbox.mjs";
 import { findingsOf, runSteps } from "./fixtures/review-steps.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { coveredHead, coveredTail, mirrorDiff, reviewScope } from "../scripts/lib/session.mjs";
-import { recoveryEpoch } from "../scripts/lib/stop.mjs";
+import { readRecoveryEpoch } from "../scripts/lib/stop.mjs";
+import { exitsBody } from "../scripts/lib/reconcile.mjs";
 import { judgeAnswers } from "../scripts/lib/finding-check.mjs";
-import { ANSWER_INPUT_BYTES, ANSWER_QUESTION, HELD_PASSES, answerCovered, answerDecider, answerGate, answerGateLine, answerInput, answerList, coverAfter, coverExit, headMovedSteps, reviewRead, roundHere } from "../scripts/review.mjs";
+import { ANSWER_INPUT_BYTES, ANSWER_QUESTION, ANSWER_SECOND_MARGIN_MS, HELD_PASSES, answerCovered, answerDecider, answerGate, answerGateLine, answerInput, answerList, coverAfter, coverExit, headMovedSteps, heldSince, reviewRead, roundHere, writeCovered } from "../scripts/review.mjs";
 
 const ROOT = join(import.meta.dirname, "..", "..");
 const quiet = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
@@ -509,9 +510,9 @@ test("#350: the worker's rebase keeps the review only for a rebase of the covere
   assert.match(src, /const answerAsk = answerDecider\(\{ inputs, stage: decisionStage \}\);/);
   assert.match(src, /const said = answerGateLine\(gate\?\.review \? \{ \.\.\.gate, doubted: c\.doubted\?\.paths \?\? null \} : gate, answerAsk\);\n\s+if \(said\) log\(said\);/, "the line names the doubt the record kept");
   // The held count since the resume, as readAnswerRounds counts rounds, read only for a stage whose review read held commits.
-  assert.match(src, /readRecoveryEpoch\(repo, issue, inputs\.objectiveLabel, token, \{ states: \["pendulum:restart"\], blocked: true, asked: true \}\)\.then\(\n\s+\(since\) => coveredHead\(\{ reviews, comments: marks\.comments, issue, since \}\)\.held \?\? 0,[\s\S]*?const held = !roundBase && scope\.answer && !alreadyReviewed \? await heldNow\(\) : 0;\n\s+const \{ gate, cover: c \} = await answerSettle\(outbox\.git, \{ base: outbox\.base, reviewedAt, head, answerQuestion, answerFrom, answerTo, held, comments: answered, checks: \[\.\.\.fixTexts, \.\.\.\(heldRed \? \[heldRed\.tail\] : \[\]\)\], verdicts: checkVerdicts, generated: \(paths\) => outbox\.generated\(paths\), ask: answerAsk, spent: answerSpent, deadlineAt, policy: inputs\.reviewPolicy \}\)/);
+  assert.match(src, /heldSince\(\{ reviews, comments: marks\.comments, issue, fallback: scope\.held, read: \(\) => readRecoveryEpoch\(repo, issue, inputs\.objectiveLabel, token, \{ states: \["pendulum:restart"\], blocked: true, asked: true \}\) \}\)[\s\S]*?const held = !roundBase && scope\.answer && !alreadyReviewed \? await heldNow\(\) : 0;\n\s+const \{ gate, cover: c \} = await answerSettle\(outbox\.git, \{ base: outbox\.base, reviewedAt, head, answerQuestion, answerFrom, answerTo, held, comments: answered, checks: \[\.\.\.fixTexts, \.\.\.\(heldRed \? \[heldRed\.tail\] : \[\]\)\], verdicts: checkVerdicts, generated: \(paths\) => outbox\.generated\(paths\), ask: answerAsk, spent: answerSpent, deadlineAt, policy: inputs\.reviewPolicy \}\);\n[^\n]*\n\s+const kept = await writeCovered\(c, \{ held, write: \(\) => recordCovered\(repo, pr\.number, issue, c\.record, token, \{ answer: c\.answer, held: c\.held, doubted: c\.doubted \?\? null \}\) \}\);/);
   assert.match(src, /const answerSpent = \(\) => \(over\(\) \? `known \$\$\{sumSpend\(records\)\.usd\.toFixed\(2\)\} of \$\$\{Number\(passCap\(\)\)\.toFixed\(2\)\}` : ""\);/, "the stage's own cap, in known dollars");
-  assert.match(src, /const covering = conflict \? null : coverExit\(decision, cover, \{ reviewedAt, answerFrom, prNumber: pr\.number \}\);/);
+  assert.match(src, /const covering = conflict && !cover\?\.unrecorded \? null : coverExit\(decision, cover, \{ reviewedAt, answerFrom, prNumber: pr\.number \}\);/);
   assert.match(src, /fixTexts\.push\(\.\.\.\(pre\.given \?\? \[\]\), pre\.lastOutput\)/);
   const worker = readFileSync(join(ROOT, "plugin", "scripts", "worker.mjs"), "utf8");
   assert.match(worker, /const scope = await reviewScope\(outbox\.git, \{ reviews: prReviews, comments: prComments, issue, base: outbox\.base, head: rebasedTo \}\);\n\s+if \(!scope\.covered\) \{/);
@@ -698,35 +699,112 @@ test("pendulum-demo-beach #6: held answers in a row are counted on the covered r
   assert.equal(coverAfter({ answerQuestion: true, answerFrom: c, answerTo: d, head: d, reviewedAt: c, gate: held, held: count }).held, 1);
 });
 
-test("pendulum-demo-beach #6: a person's resume gives the held answers back, as it gives the answer rounds back: the next hold after it gets a review pass", async (t) => {
+test("pendulum-demo-beach #6: a person's resume gives the held answers back, from the Objective's own records, as the answer rounds are given back: the next hold gets a review pass", async (t) => {
   const [c, d, e] = ["c", "d", "e"].map((x) => x.repeat(40));
   const held = { review: true, why: "the decision model (test/decider) read what the answer and fix passes wrote as more than the findings and failing checks asked", doubted: null };
   setSelf(SELF);
   t.after(() => setSelf(null));
-  // The Blocked stage's record: the third hold in a row, written before its Block's exit record.
+  // The Blocked stage's covered record: the third hold in a row, written before its Block's exit record.
   const blocked = coverAfter({ answerQuestion: false, answerFrom: c, answerTo: d, head: d, reviewedAt: c, gate: held, held: HELD_PASSES });
   assert.equal(blocked.block, true);
   const rec = { ...record(blocked.record, "2026-12-15T20:00:00Z"), body: `<!-- pendulum:7:covered:${coveredTail(blocked.record, blocked)}\nPendulum: covered.` };
-  const comments = [rec];
   const reviews = [review(c, "2026-12-15T19:00:00Z")];
-  // The epoch the answer rounds count from: the latest of the Objective's activation, restart, Block or PR Question.
-  const blockAt = "2026-12-15T20:01:00Z";
-  const byBlock = await recoveryEpoch([], 7, "pendulum:objective", async () => true, { states: ["pendulum:restart"], blockedAt: blockAt });
-  assert.equal(byBlock, blockAt);
-  // The record is older than the Block, so the Block alone already starts the count over, as it does the answer rounds.
-  assert.equal(coveredHead({ reviews, comments, issue: 7, since: byBlock }).held, 0);
-  assert.equal(coveredHead({ reviews, comments, issue: 7 }).held, HELD_PASSES + 1, "no epoch: every hold counts");
-  // The person's resume: the Objective label applied again after the Block, on the issue's timeline.
-  const since = await recoveryEpoch([{ event: "labeled", label: { name: "pendulum:objective" }, actor: { login: "kirk" }, created_at: "2026-12-15T21:00:00Z" }], 7, "pendulum:objective", async () => true, { states: ["pendulum:restart"], blockedAt: blockAt });
-  assert.equal(since, "2026-12-15T21:00:00Z");
-  const at = coveredHead({ reviews, comments, issue: 7, since });
-  assert.deepEqual([at.sha, at.answer, at.held], [c, true, 0], "the held commits still get their pass; the count starts over");
-  // The pass after the resume reads them; its answer held again is the first hold in a row: a review pass, not a Block.
+  // The issue as the stage reads it (readRecoveryEpoch with readAnswerRounds' options): the exit records Pendulum
+  // wrote, and the timeline with the person's resume, the Objective label applied again after the Block.
+  const exits = (list, at) => ({ id: 900, user: { login: SELF, type: "Bot" }, body: exitsBody(7, list), created_at: at, updated_at: at });
+  const resume = { event: "labeled", label: { name: "pendulum:objective" }, actor: { login: "kirk" }, created_at: "2026-12-15T21:00:00Z" };
+  const epoch = (comments, events) => readRecoveryEpoch({ full: "o/r" }, 7, "pendulum:objective", {}, { states: ["pendulum:restart"], blocked: true, asked: true, comments, events });
+  const count = (comments, events, recs = [rec]) => heldSince({ reviews, comments: recs, issue: 7, fallback: HELD_PASSES + 1, read: () => epoch(comments, events) });
+  const blockExit = exits([{ kind: "blocked", stage: "review", pr: 20, at: "2026-12-15T20:01:00Z" }], "2026-12-15T20:01:00Z");
+  assert.equal(await epoch([blockExit], [resume]), resume.created_at);
+  assert.equal(await count([blockExit], [resume]), 0, "after the resume the count starts over");
+  // The Block's own exit record alone starts it over too, as it does the answer rounds; so does a PR Question.
+  assert.equal(await count([blockExit], []), 0);
+  assert.equal(await count([exits([{ kind: "question", form: "pr", stage: "review", pr: 20, at: "2026-12-15T20:01:00Z" }], "2026-12-15T20:01:00Z")], []), 0);
+  // Neither, and no activation since the record: every hold counts.
+  assert.equal(await count([exits([{ kind: "delivered", stage: "review", pr: 20, at: "2026-12-15T19:30:00Z" }], "2026-12-15T19:30:00Z")], []), HELD_PASSES + 1);
+  // The pass after the resume still reads the held commits; its answer held again is the first hold in a row.
+  const at = coveredHead({ reviews, comments: [rec], issue: 7, since: await epoch([blockExit], [resume]) });
+  assert.deepEqual([at.sha, at.answer, at.held], [c, true, 0]);
   const next = coverAfter({ answerQuestion: false, answerFrom: d, answerTo: e, head: e, reviewedAt: d, gate: held, held: at.held });
   assert.deepEqual([next.review, next.block, next.held, next.record], [true, undefined, 1, d]);
   const decision = { exit: "delivered" };
   assert.equal(coverExit(decision, next, { reviewedAt: d, answerFrom: d, prNumber: 20 }), "review");
   // A record written after the resume counts as it is.
   const later = { ...rec, updated_at: "2026-12-15T22:00:00Z", created_at: "2026-12-15T22:00:00Z" };
-  assert.equal(coveredHead({ reviews, comments: [later], issue: 7, since }).held, HELD_PASSES + 1);
+  assert.equal(await count([blockExit], [resume], [later]), HELD_PASSES + 1);
+});
+
+test("pendulum-demo-beach #6: an epoch that cannot be read keeps the full count, never 0", async (t) => {
+  setSelf(SELF);
+  t.after(() => setSelf(null));
+  const c = "c".repeat(40);
+  const rec = { ...record(c, "2026-12-15T20:00:00Z"), body: `<!-- pendulum:7:covered:${coveredTail(c, { answer: true, held: 2 })}\nPendulum: covered.` };
+  const notes = [];
+  const read = async () => {
+    throw new Error("HTTP 502");
+  };
+  assert.equal(await heldSince({ reviews: [], comments: [rec], issue: 7, fallback: 2, read, note: (x) => notes.push(x) }), 2);
+  assert.equal(notes.length, 1);
+  // So the next hold Blocks, as with no resume at all.
+  const cover = coverAfter({ answerQuestion: false, answerFrom: c, answerTo: "d".repeat(40), head: "d".repeat(40), reviewedAt: c, gate: { review: true, why: "held" }, held: 2 });
+  assert.equal(cover.block, true);
+});
+
+test("pendulum-demo-beach #6: a held path's covered record that cannot be written is tried once more, then Blocks; elsewhere it is only logged", async () => {
+  const [c, d] = ["c", "d"].map((x) => x.repeat(40));
+  const failing = (n) => {
+    let calls = 0;
+    return { calls: () => calls, write: async () => (calls++ < n ? Promise.reject(Object.assign(new Error("HTTP 502"), { status: 502 })) : ["kept.txt"]) };
+  };
+  const hold = () => coverAfter({ answerQuestion: false, answerFrom: c, answerTo: d, head: d, reviewedAt: c, gate: { review: true, why: "held", doubted: ["kept.txt"] }, held: 1 });
+  // One failure, then the write: the stage goes on, the doubt kept.
+  let cover = hold();
+  let w = failing(1);
+  assert.deepEqual([await writeCovered(cover, { held: 1, write: w.write, note: () => {} }), w.calls(), cover.block, cover.review], [["kept.txt"], 2, undefined, true]);
+  // Both tries fail: the stage Blocks, even beside a rerun for open findings, naming the write.
+  cover = hold();
+  w = failing(2);
+  assert.equal(await writeCovered(cover, { held: 1, write: w.write, note: () => {} }), null);
+  assert.deepEqual([w.calls(), cover.block, cover.review, roundHere({ conflict: false, cover, overBudget: false, leftMs: Infinity, roundMs: 0, leftUsd: Infinity, roundUsd: 0 })], [2, true, false, false]);
+  const decision = { exit: "delivered", rerun: true };
+  assert.equal(coverExit(decision, cover, { reviewedAt: c, answerFrom: c, prNumber: 20 }), "block");
+  assert.deepEqual([decision.exit, decision.cause, decision.rerun], ["blocked", "pendulum", undefined]);
+  // A covered answer after a pass on held commits is on the held path too (its record ends the chain).
+  cover = coverAfter({ answerQuestion: false, answerFrom: c, answerTo: d, head: d, reviewedAt: c, gate: { review: false }, held: 2 });
+  w = failing(2);
+  await writeCovered(cover, { held: 2, write: w.write, note: () => {} });
+  assert.deepEqual([w.calls(), cover.block], [2, true]);
+  // Off the held path: one try, logged, the stage goes on.
+  cover = coverAfter({ answerQuestion: false, answerFrom: c, answerTo: d, head: d, reviewedAt: c, gate: { review: false }, held: 0 });
+  w = failing(2);
+  await writeCovered(cover, { held: 0, write: w.write, note: () => {} });
+  assert.deepEqual([w.calls(), cover.block, coverExit({ exit: "delivered" }, cover, { reviewedAt: c, answerFrom: c, prNumber: 20 })], [1, undefined, null]);
+  // Nothing to record: no write.
+  w = failing(0);
+  assert.deepEqual([await writeCovered({ review: false, answer: false, record: null }, { held: 2, write: w.write }), w.calls()], [null, 0]);
+});
+
+test("pendulum-demo-beach #6: the second opinion is cut at the stage's wall clock; a cut answer leaves the part undecided, a review pass", async () => {
+  const diff = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n";
+  const unsure = { verdict: "more_than_asked", confidence: 0.26 };
+  // A harness that answers only when its signal lets it: here it is cut first.
+  const signals = [];
+  const slow = {
+    model: "test/harness",
+    decide: (input, question, opts) =>
+      new Promise((resolve) => {
+        signals.push(opts?.signal);
+        opts?.signal?.addEventListener("abort", () => resolve({ verdict: null, confidence: null, error: "unavailable" }));
+      }),
+  };
+  const ask = answerDecider({ inputs: { triageModel: "test/decider" }, decider: { decide: async () => unsure }, second: slow });
+  const started = Date.now();
+  const g = await answerGate({ diff, ask, deadlineAt: Date.now() + ANSWER_SECOND_MARGIN_MS + 150 });
+  assert.deepEqual([g.review, g.verdict, g.confidence, g.again, signals.length, signals[0]?.aborted], [true, "more_than_asked", 0.26, { model: "test/harness", parts: 1 }, 1, true]);
+  assert.ok(Date.now() - started < ANSWER_SECOND_MARGIN_MS, "cut before the stage's end, less the margin");
+  // No time left past the margin: not asked at all.
+  signals.length = 0;
+  const g2 = await answerGate({ diff, ask, deadlineAt: Date.now() + ANSWER_SECOND_MARGIN_MS - 1 });
+  assert.deepEqual([g2.review, signals.length], [true, 0]);
 });
