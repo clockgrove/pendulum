@@ -52,6 +52,24 @@ test("a read that met GitHub's rate limit spent is read again just after its res
   assert.equal(rateLimitDeadlines(unread, null, T), unread, "nothing spent: the one short retry");
 });
 
+test("runs in a spent window that cannot list the armed wakes arm no rate-limit sleeper; with the list, one", async () => {
+  const { armWake } = await import("../scripts/dispatch.mjs");
+  const reset = T + 40 * min;
+  const tick = (t) => rateLimitDeadlines([{ issue: 2, kind: "retry", at: iso(t + RETRY_WAKE_MS) }], reset, t);
+  const unlisted = () => Promise.reject(new Error("403"));
+  const armedUnlisted = [];
+  for (const t of [T, T + min, T + 2 * min]) armedUnlisted.push(await armWake({}, tick(t), { now: t, readJobs: unlisted }));
+  assert.deepEqual(armedUnlisted.map((w) => w.kind), ["retry", "retry", "retry"], "the short retry each, never a sleeper to the reset");
+  assert.equal(await armWake({}, tick(T), { now: T, firedBy: { kind: "retry", at: iso(T) }, readJobs: unlisted }), null, "and none after a retry wake");
+  // Listed (the App's quota spent, the job token's read of the jobs answering): the first run arms it, the rest see it.
+  const wakes = [];
+  for (const t of [T, T + min, T + 2 * min]) {
+    const w = await armWake({}, tick(t), { now: t, readJobs: async () => ({ wakes: [...wakes] }) });
+    if (w) wakes.push(w);
+  }
+  assert.deepEqual(wakes, [{ kind: "rate-limit", at: iso(reset + WAKE_SLACK_MS), issue: null }]);
+});
+
 const SINCE = "2026-11-10T11:00:00.000Z";
 const at = (m) => iso(Date.parse(SINCE) + m * min);
 const fail = (m, code, stage = "work") => ({ stage, ok: false, at: at(m), ...(code ? { code } : {}) });
