@@ -14,6 +14,7 @@ import { openOutbox } from "../scripts/lib/outbox.mjs";
 import { findingsOf, runSteps } from "./fixtures/review-steps.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { coveredHead, coveredTail, mirrorDiff, reviewScope } from "../scripts/lib/session.mjs";
+import { recoveryEpoch } from "../scripts/lib/stop.mjs";
 import { judgeAnswers } from "../scripts/lib/finding-check.mjs";
 import { ANSWER_INPUT_BYTES, ANSWER_QUESTION, HELD_PASSES, answerCovered, answerDecider, answerGate, answerGateLine, answerInput, answerList, coverAfter, coverExit, headMovedSteps, reviewRead, roundHere } from "../scripts/review.mjs";
 
@@ -507,7 +508,8 @@ test("#350: the worker's rebase keeps the review only for a rebase of the covere
   // #367: the gate asks triage's decision model about what the stage wrote since the head its review read.
   assert.match(src, /const answerAsk = answerDecider\(\{ inputs, stage: decisionStage \}\);/);
   assert.match(src, /const said = answerGateLine\(gate\?\.review \? \{ \.\.\.gate, doubted: c\.doubted\?\.paths \?\? null \} : gate, answerAsk\);\n\s+if \(said\) log\(said\);/, "the line names the doubt the record kept");
-  assert.match(src, /await answerSettle\(outbox\.git, \{ base: outbox\.base, reviewedAt, head, answerQuestion, answerFrom, answerTo, held, comments: answered, checks: \[\.\.\.fixTexts, \.\.\.\(heldRed \? \[heldRed\.tail\] : \[\]\)\], verdicts: checkVerdicts, generated: \(paths\) => outbox\.generated\(paths\), ask: answerAsk, spent: answerSpent, deadlineAt, policy: inputs\.reviewPolicy \}\)/);
+  // The held count since the resume, as readAnswerRounds counts rounds, read only for a stage whose review read held commits.
+  assert.match(src, /readRecoveryEpoch\(repo, issue, inputs\.objectiveLabel, token, \{ states: \["pendulum:restart"\], blocked: true, asked: true \}\)\.then\(\n\s+\(since\) => coveredHead\(\{ reviews, comments: marks\.comments, issue, since \}\)\.held \?\? 0,[\s\S]*?const held = !roundBase && scope\.answer && !alreadyReviewed \? await heldNow\(\) : 0;\n\s+const \{ gate, cover: c \} = await answerSettle\(outbox\.git, \{ base: outbox\.base, reviewedAt, head, answerQuestion, answerFrom, answerTo, held, comments: answered, checks: \[\.\.\.fixTexts, \.\.\.\(heldRed \? \[heldRed\.tail\] : \[\]\)\], verdicts: checkVerdicts, generated: \(paths\) => outbox\.generated\(paths\), ask: answerAsk, spent: answerSpent, deadlineAt, policy: inputs\.reviewPolicy \}\)/);
   assert.match(src, /const answerSpent = \(\) => \(over\(\) \? `known \$\$\{sumSpend\(records\)\.usd\.toFixed\(2\)\} of \$\$\{Number\(passCap\(\)\)\.toFixed\(2\)\}` : ""\);/, "the stage's own cap, in known dollars");
   assert.match(src, /const covering = conflict \? null : coverExit\(decision, cover, \{ reviewedAt, answerFrom, prNumber: pr\.number \}\);/);
   assert.match(src, /fixTexts\.push\(\.\.\.\(pre\.given \?\? \[\]\), pre\.lastOutput\)/);
@@ -694,4 +696,37 @@ test("pendulum-demo-beach #6: held answers in a row are counted on the covered r
   assert.deepEqual(coveredHead({ reviews: [], comments: [recorded(covered, "2026-11-15T12:00:00Z")], issue: 7 }), { sha: d, at: "2026-11-15T12:00:00Z", answer: false, doubted: null });
   // Maintainers' decisions applied: a person spoke, so the count starts again.
   assert.equal(coverAfter({ answerQuestion: true, answerFrom: c, answerTo: d, head: d, reviewedAt: c, gate: held, held: count }).held, 1);
+});
+
+test("pendulum-demo-beach #6: a person's resume gives the held answers back, as it gives the answer rounds back: the next hold after it gets a review pass", async (t) => {
+  const [c, d, e] = ["c", "d", "e"].map((x) => x.repeat(40));
+  const held = { review: true, why: "the decision model (test/decider) read what the answer and fix passes wrote as more than the findings and failing checks asked", doubted: null };
+  setSelf(SELF);
+  t.after(() => setSelf(null));
+  // The Blocked stage's record: the third hold in a row, written before its Block's exit record.
+  const blocked = coverAfter({ answerQuestion: false, answerFrom: c, answerTo: d, head: d, reviewedAt: c, gate: held, held: HELD_PASSES });
+  assert.equal(blocked.block, true);
+  const rec = { ...record(blocked.record, "2026-12-15T20:00:00Z"), body: `<!-- pendulum:7:covered:${coveredTail(blocked.record, blocked)}\nPendulum: covered.` };
+  const comments = [rec];
+  const reviews = [review(c, "2026-12-15T19:00:00Z")];
+  // The epoch the answer rounds count from: the latest of the Objective's activation, restart, Block or PR Question.
+  const blockAt = "2026-12-15T20:01:00Z";
+  const byBlock = await recoveryEpoch([], 7, "pendulum:objective", async () => true, { states: ["pendulum:restart"], blockedAt: blockAt });
+  assert.equal(byBlock, blockAt);
+  // The record is older than the Block, so the Block alone already starts the count over, as it does the answer rounds.
+  assert.equal(coveredHead({ reviews, comments, issue: 7, since: byBlock }).held, 0);
+  assert.equal(coveredHead({ reviews, comments, issue: 7 }).held, HELD_PASSES + 1, "no epoch: every hold counts");
+  // The person's resume: the Objective label applied again after the Block, on the issue's timeline.
+  const since = await recoveryEpoch([{ event: "labeled", label: { name: "pendulum:objective" }, actor: { login: "kirk" }, created_at: "2026-12-15T21:00:00Z" }], 7, "pendulum:objective", async () => true, { states: ["pendulum:restart"], blockedAt: blockAt });
+  assert.equal(since, "2026-12-15T21:00:00Z");
+  const at = coveredHead({ reviews, comments, issue: 7, since });
+  assert.deepEqual([at.sha, at.answer, at.held], [c, true, 0], "the held commits still get their pass; the count starts over");
+  // The pass after the resume reads them; its answer held again is the first hold in a row: a review pass, not a Block.
+  const next = coverAfter({ answerQuestion: false, answerFrom: d, answerTo: e, head: e, reviewedAt: d, gate: held, held: at.held });
+  assert.deepEqual([next.review, next.block, next.held, next.record], [true, undefined, 1, d]);
+  const decision = { exit: "delivered" };
+  assert.equal(coverExit(decision, next, { reviewedAt: d, answerFrom: d, prNumber: 20 }), "review");
+  // A record written after the resume counts as it is.
+  const later = { ...rec, updated_at: "2026-12-15T22:00:00Z", created_at: "2026-12-15T22:00:00Z" };
+  assert.equal(coveredHead({ reviews, comments: [later], issue: 7, since }).held, HELD_PASSES + 1);
 });

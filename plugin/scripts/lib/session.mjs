@@ -3086,23 +3086,28 @@ async function mirrorCommit(mgit, sha) {
   if (f.code !== 0) throw new Error(`commit ${sha.slice(0, 7)} could not be fetched`);
 }
 
+/** A covered record's `held` (coveredTail) written at `at`: none counted when it was written by `since` (ISO, or null). */
+const heldAfter = (held, at, since) => (since && !(Date.parse(at) > Date.parse(since)) ? 0 : held);
+
 /**
  * The head Pendulum's review covers (#350): the later, by GitHub's times, of the head its last review read (the
  * review's `commit_id`; reviews from Pendulum or someone who can push, carrying the review marker) and Pendulum's own
  * covered record (recordCovered). `{sha, at, answer, held?, doubted}`, or null with neither. `answer`: the record says
  * the commits after it are an answer pass's that the answer gate held for review (review.mjs answerGate): the pass that
- * reads them is that answer's review; `held`, with it, how many gate holds in a row they are (coveredTail). `doubted`:
+ * reads them is that answer's review; `held`, with it, how many gate holds in a row they are (coveredTail), 0 for a
+ * record written before `since` (the Objective's last activation, restart, Block or PR Question: stop.mjs
+ * recoveryEpoch, as readAnswerRounds counts), since a person's resume or answer gives the holds back. `doubted`:
  * the record's `{to, paths}` (#1120), the head the gate judged and the files it doubted, or null (a review, or a record
  * that doubted all of it).
  */
-export function coveredHead({ reviews = [], comments = [], issue }) {
+export function coveredHead({ reviews = [], comments = [], issue, since = null }) {
   const seen = [];
   for (const r of reviews || []) {
     if (trustedAuthor(r) && (r.body || "").includes(marker(issue, "review")) && /^[0-9a-f]{40,64}$/.test(r.commit_id || "")) seen.push({ sha: r.commit_id, at: r.submitted_at, answer: false, doubted: null });
   }
   for (const c of comments || []) {
     const m = isSelf(c) ? COVERED_RE.exec(c.body || "") : null;
-    if (m && Number(m[1]) === Number(issue)) seen.push({ sha: m[2], at: c.updated_at || c.created_at, answer: !!m[3], ...(m[3] ? { held: Number(m[3]) } : {}), doubted: m[3] ? doubtOf(m[4]) : null });
+    if (m && Number(m[1]) === Number(issue)) seen.push({ sha: m[2], at: c.updated_at || c.created_at, answer: !!m[3], ...(m[3] ? { held: heldAfter(Number(m[3]), c.updated_at || c.created_at, since) } : {}), doubted: m[3] ? doubtOf(m[4]) : null });
   }
   const time = (x) => (Number.isFinite(Date.parse(x.at)) ? Date.parse(x.at) : 0);
   return seen.sort((a, b) => time(a) - time(b)).at(-1) ?? null;

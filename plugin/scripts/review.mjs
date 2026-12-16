@@ -119,6 +119,7 @@ import {
   recordMergeable,
   recordCovered,
   reviewScope,
+  coveredHead,
   sinceReview,
   writtenSince,
   mergeReadyOne,
@@ -134,7 +135,7 @@ import {
   ANSWER_ROUNDS,
 } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
-import { claimExit, commitExit, confirmRunning, holdIfStopped, draftActivationHold, labelTrust, objectiveReader, parked, reopenExit, stopCause, stopText, watchObjective, stageStopSignal, stageStopped } from "./lib/stop.mjs";
+import { claimExit, commitExit, confirmRunning, holdIfStopped, draftActivationHold, labelTrust, objectiveReader, parked, readRecoveryEpoch, reopenExit, stopCause, stopText, watchObjective, stageStopSignal, stageStopped } from "./lib/stop.mjs";
 import { timelineOf } from "./lib/relaunch.mjs";
 import { CODE_SCANNING, answeredReviewers, clearWait, exitUnaddressed, thirdPartyStep, waitEnd } from "./lib/third-party-review.mjs";
 import { baseCheckRun, baseCheckTick, baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
@@ -2704,10 +2705,19 @@ async function main() {
   let roundBase = null;
   // The finding check's verdict on each answer it judged (#1120, judgeAnswers below), which the gate reads (answerInput).
   const checkVerdicts = [];
+  // The covered record's holds in a row (session.mjs coveredHead `held`), counted only since the Objective's last
+  // activation, restart, Block or PR Question, as the answer rounds are (readAnswerRounds): a person's resume gives them
+  // back. Read once, and only for a stage whose review read held commits; a failed read keeps the count (scope.held).
+  let heldRead = null;
+  const heldNow = () =>
+    (heldRead ??= readRecoveryEpoch(repo, issue, inputs.objectiveLabel, token, { states: ["pendulum:restart"], blocked: true, asked: true }).then(
+      (since) => coveredHead({ reviews, comments: marks.comments, issue, since }).held ?? 0,
+      (e) => (log(`held answers: the Objective's recovery epoch could not be read (${String(e?.message || e).slice(0, 120)}); counting every hold`), scope.held),
+    ));
   const settleCover = async ({ answerQuestion = false, answerFrom, answerTo, comments: answered }) => {
     const head = outbox.failed ? null : outbox.expected();
-    // How many gate holds in a row the commits this stage's review read were (scope.held): 0 when it read none.
-    const held = !roundBase && scope.answer && !alreadyReviewed ? scope.held : 0;
+    // How many gate holds in a row the commits this stage's review read were: 0 when it read none (heldNow).
+    const held = !roundBase && scope.answer && !alreadyReviewed ? await heldNow() : 0;
     const { gate, cover: c } = await answerSettle(outbox.git, { base: outbox.base, reviewedAt, head, answerQuestion, answerFrom, answerTo, held, comments: answered, checks: [...fixTexts, ...(heldRed ? [heldRed.tail] : [])], verdicts: checkVerdicts, generated: (paths) => outbox.generated(paths), ask: answerAsk, spent: answerSpent, deadlineAt, policy: inputs.reviewPolicy });
     // The doubt the record kept (recordCovered) is the one the reason and the log name: one not recorded reads as all of it.
     if (c.record) {
