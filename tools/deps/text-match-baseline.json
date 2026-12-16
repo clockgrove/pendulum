@@ -48,7 +48,7 @@
   "plugin/scripts/lib/lfs.mjs": 7,
   "plugin/scripts/lib/local.mjs": 24,
   "plugin/scripts/lib/lock.mjs": 2,
-  "plugin/scripts/lib/logic.mjs": 85,
+  "plugin/scripts/lib/logic.mjs": 86,
   "plugin/scripts/lib/machine.mjs": 6,
   "plugin/scripts/lib/network.mjs": 11,
   "plugin/scripts/lib/one-repo.mjs": 5,

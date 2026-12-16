@@ -1080,6 +1080,36 @@ export function blockPrOf(body) {
 }
 
 /**
+ * Where a conflict pass's merge the conflict check stopped is kept on GitHub (outbox.mjs setAside): a custom ref, in no
+ * branch list and the trigger of no workflow. `pendulum accept-merge` reads it; restart, the Done pass and accept delete it.
+ */
+export const keptRef = (issue) => `refs/pendulum-kept/${issue}`;
+/** The most of a kept merge's doubted paths, and of each one's hunks, its record holds (keptMergeOf). */
+export const KEPT_MAX = Object.freeze({ paths: 20, hunks: 20, header: 200, path: 400, host: 120 });
+const SHA_ID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+
+/**
+ * A Block's `kept` field (reconcile.mjs exitRecord), from outbox.mjs setAside's record: `{sha, from, onto, host, ref,
+ * paths: [{path, side, hunks: [{at, header}]}]}`. `sha`: the merge of `from` (the branch) and `onto` (the default
+ * branch); `ref`: keptRef when GitHub holds it, else null (a reader uses it only when it is its Objective's keptRef); `host`: the machine whose Objective clone holds it too, or
+ * null (a runner keeps nothing); `paths`: the conflicted paths the conflict check doubted, each with its `side` (`branch`
+ * or `main`, whose change it doubts) and the hunks it named of that side's diff (`at` its 1-based index, `header` its `@@`
+ * line). Null when it names no commit, or no place that holds it.
+ */
+export function keptMergeOf(k) {
+  if (!k || typeof k !== "object" || ![k.sha, k.from, k.onto].every((x) => SHA_ID.test(x))) return null;
+  const text = (x, max) => (typeof x === "string" && x ? x.replace(/--!?>/g, "->").slice(0, max) : null);
+  const ref = typeof k.ref === "string" && k.ref ? k.ref : null;
+  const host = text(k.host, KEPT_MAX.host);
+  if (!ref && !host) return null;
+  const paths = (Array.isArray(k.paths) ? k.paths : [])
+    .map((p) => ({ path: text(p?.path, KEPT_MAX.path), side: p?.side === "main" ? "main" : "branch", hunks: (Array.isArray(p?.hunks) ? p.hunks : []).filter((h) => Number.isInteger(h?.at) && h.at > 0).slice(0, KEPT_MAX.hunks).map((h) => ({ at: h.at, header: text(h.header, KEPT_MAX.header) ?? "" })) }))
+    .filter((p) => p.path)
+    .slice(0, KEPT_MAX.paths);
+  return { sha: k.sha, from: k.from, onto: k.onto, host, ref, paths };
+}
+
+/**
  * The model each Pendulum agent file is pinned to (checkout.mjs agentModel): the stage's `subagent` or `reviewer` model,
  * with the label and the variable that choose it (choice.mjs CHOICE_PREFIXES, docs/USAGE.md); and the implementer's
  * reasoning effort (`effort`, checkout.mjs agentEffort): the stage's `subagentEffort`. The reviewer's effort is passed on

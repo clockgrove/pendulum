@@ -52,7 +52,7 @@ Ready Objectives start by priority (`P0` to `P2`, then lowest issue number), up 
 
 ### Split Objectives and the plan ledger
 
-The plan comment ends with the plan ledger: each checklist item with an id, the acceptance entries it serves, and the PR that delivered it, `open`, or dropped with a reason. Each work stage's PR claims the items it delivers; only its merge books them. What is left is computed from the ledger, never reported by the worker:
+The plan comment ends with the plan ledger: each checklist item with an id, the acceptance entries it serves, and the PR that delivered it, `open`, or dropped with a reason. Each work stage's PR claims the items it delivers; only its merge books them. What is left comes from the ledger, never the worker:
 
 - **Merged with items open:** the PR says `Refs #N`, the issue stays open, and the next part starts from the default branch.
 - **Merged with nothing open:** the PR says `Closes #N`, and the Objective is Done.
@@ -143,7 +143,7 @@ The state labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, 
   - **Running:** the stage reads its issue once a minute, records its spend and exits, normally within two minutes, with `exit: stopped`. Its PR becomes a draft without `pendulum:review`, and its card returns to Queued. If the stage died first, the dispatcher tidies it ten minutes after the stop.
   - **In review, no stage running:** at the next tick the dispatcher takes the PR out of the merge queue and makes it a draft.
   - **Queued, Blocked or Question:** Draft holds it at once.
-  - **Everything:** run `gh workflow disable pendulum.yml` and cancel its runs in the Actions tab. Stop `pendulum serve` with Ctrl-C, and any cloud sandboxes in your Vercel project.
+  - **Everything:** run `gh workflow disable pendulum.yml` and cancel its runs in Actions. Stop `pendulum serve` with Ctrl-C, and any cloud sandboxes in your Vercel project.
 - **Resume.** Fix the cause, then `pendulum resume <issue>`, which refuses while a stage runs (on GitHub: add `pendulum:draft` if absent, then remove it). Work continues on the existing branch and PR.
 - **Close.** A closed issue is done: the Done pass removes its state label, moves the card to Done and drafts any open PR.
 
@@ -155,7 +155,7 @@ The first work stage plans from the title, body, and harness, model and host lab
 - **A wording-only edit** keeps the plan and code; the progress comment says `edit judged wording-only by <decider> (<confidence>); plan kept`.
 - **Any other edit Blocks,** and any PR becomes a draft and leaves the merge queue. So does an edit with no decider to judge it, and any harness, model or host label change. Line endings and trailing spaces are no edit.
 - **To continue from the new text,** run `pendulum resume <issue>`; the work stage plans again on the same branch and PR. A manual run Blocks until then. To start over instead, apply `pendulum:restart`.
-- **Comments are not edits.** An answer to a Question or a recorded decision leaves the plan as it is.
+- **Comments are not edits.** An answer to a Question or a recorded decision keeps the plan.
 - **An unread comment holds the merge.** A comment by someone who can push that no pass has read holds a reviewed PR until the review stage applies it. If the decider reads every such comment as asking nothing (thanks, an approval), the PR merges. A review requesting changes always holds it.
 - **An editor or renamer who cannot push** Blocks the run. Someone who can push fixes it by saving the body or changing the title, then resumes.
 
@@ -193,7 +193,7 @@ Code lands with no human read. The gate is your CI's checks on the reviewed head
 
 ### Review policy
 
-`PENDULUM_REVIEW_POLICY: all` (the default): every finding holds the merge until it is settled, within two more answer rounds, each run by the review stage itself while the last round's time and dollars remain. Settled means fixed, declined with a reason the reviewer's re-check accepts (the finding is not real, or only a preference), answered by an acceptance entry, rule, maintainer's decision or open later plan item, or resolved by a person. One still unsettled after the last round, or a thread opened while the PR waits to merge and open after its round, holds the merge with a Question on the PR: answer in a comment, then mark the PR ready, which gives the rounds back. A decider then reads the answer's commits with each finding's re-check verdict; only files it doubts (beyond the findings, or under its confidence floor) get a second review.
+`PENDULUM_REVIEW_POLICY: all` (the default): every finding holds the merge until it is settled, within two more answer rounds, each run by the review stage while its time and dollars remain. Settled means fixed, declined with a reason the reviewer's re-check accepts (the finding is not real, or only a preference), answered by an acceptance entry, rule, maintainer's decision or open later plan item, or resolved by a person. One still unsettled after the last round, or a thread opened while the PR waits to merge and open after its round, holds the merge with a Question on the PR: answer in a comment, then mark the PR ready, which gives the rounds back. A decider then reads the answer's commits with each finding's re-check verdict; only files it doubts (beyond the findings, or under its confidence floor) get a second review.
 
 `PENDULUM_REVIEW_POLICY: safety-only` gives one review round and one answer round. Set it in the workflow's `env:` block or as `review_policy` under `with:`, never as a repository variable: it gates a merge.
 
@@ -230,7 +230,7 @@ The card counts no human actions or tests added.
 
 ## Siblings that touch the same files
 
-When two Objectives edit the same lines, Pendulum merges the default branch into the later; its worker resolves only conflicted files, checked to keep both sides. Adjacent JSON keys and Markdown sections keep both. After `rebase_limit` rebases in 24 hours, it Blocks naming the files. Without a merge queue, a PR merely behind gets GitHub's update-branch, no worker run.
+When two Objectives edit the same lines, Pendulum merges the default branch into the later; its worker resolves only conflicted files, checked to keep both sides. A doubted result Blocks; `pendulum accept-merge` shows it, `--accept <sha>` pushes it and resumes. Adjacent JSON keys and Markdown sections keep both. After `rebase_limit` rebases in 24 hours, it Blocks naming the files. Without a merge queue, a PR merely behind gets GitHub's update-branch, no worker run.
 
 An Objective's known files are its open PR's files and its plan.json items' `files`; before its plan, it overlaps nothing. Two PRs conflict when a trial merge (`git merge-tree`) of both heads clashes; different lines do not.
 
@@ -297,4 +297,4 @@ Install Pendulum as a plugin ([Quick start](../README.md#quick-start)): skill-on
 
 `/pendulum:pendulum-run --here` and, by default, `/pendulum:pendulum-review-here` run in your own session, unsandboxed, as you, outside Pendulum's spending caps.
 
-On the command line, local mode ([LOCAL.md](LOCAL.md#run-it)) has `pendulum serve`, `pendulum run <issue>` and `pendulum review <pr>`. Any route has `pendulum wait`, for the queue's next event, and `pendulum resume <issue>`.
+On the command line, local mode ([LOCAL.md](LOCAL.md#run-it)) has `pendulum serve`, `pendulum run <issue>` and `pendulum review <pr>`. Any route has `pendulum wait`, `pendulum resume <issue>` and `pendulum accept-merge <issue>`.

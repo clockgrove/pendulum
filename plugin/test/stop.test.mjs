@@ -53,23 +53,23 @@ test("stoppedRecords: a pass the stop ended before it reported dollars, and one 
 const kind = (s) => s.read ?? s.write;
 const show = (s) => [kind(s), s.number ?? s.issue ?? s.pr ?? s.id, s.label].filter((x) => x != null).join(" ");
 /** stopSteps on `issue` with no board, answered by kind (`more` replaces any): #7's PR #70, in the merge queue. */
-const stop = (issue, opt, more = {}) => stepsOf(stopSteps(issue, { project: null, ...opt }), inOrder({ pr: (s) => (s.issue === 7 ? { number: 70, node_id: "PR_70" } : null), queue: { state: "QUEUED" }, dequeue: {}, draft: {}, unlabel: {}, state: {}, card: {}, ...more }, kind));
+const stop = (issue, opt, more = {}) => stepsOf(stopSteps(issue, { project: null, ...opt }), inOrder({ pr: (s) => (s.issue === 7 ? { number: 70, node_id: "PR_70" } : null), queue: { state: "QUEUED" }, dequeue: {}, draft: {}, unlabel: {}, "drop-kept": {}, state: {}, card: {}, ...more }, kind));
 
-test("applyStop: the open PR leaves the merge queue and goes back to a draft without the review label; the state label comes off; a closed issue's labels are the Done pass's", async () => {
+test("applyStop: the open PR leaves the merge queue and goes back to a draft without the review label; the state label comes off; a closed issue's labels are the Done pass's, and its kept conflict merge goes", async () => {
   const open = await stop(7, {});
   assert.deepEqual(open.value, []);
   assert.deepEqual(open.asked.map(show), ["pr 7", "queue 70", "dequeue PR_70", "draft 70", "unlabel 70 pendulum:review", "state 7", "card 7"]);
   const closed = await stop(7, { closed: true });
-  assert.deepEqual(closed.asked.map(show), ["pr 7", "queue 70", "dequeue PR_70", "draft 70", "unlabel 70 pendulum:review"], "a closed issue: only its PR");
+  assert.deepEqual(closed.asked.map(show), ["pr 7", "queue 70", "dequeue PR_70", "draft 70", "unlabel 70 pendulum:review", "drop-kept 7"], "a closed issue: only its PR and its kept merge");
   const none = await stop(8, { closed: true });
-  assert.deepEqual(none.asked.map(show), ["pr 8"], "no PR, nothing to do");
+  assert.deepEqual(none.asked.map(show), ["pr 8", "drop-kept 8"], "no PR: only a kept merge to delete");
   // Each step is tried whatever the one before did; a PR given is not looked up, one not queued is not dequeued, and
   // its node id is read only when not given.
   const failed = await stop(7, { pr: { number: 70 } }, { queue: [{ state: "QUEUED" }], pull: { node_id: "PR_70" }, draft: refusal(502) });
   assert.deepEqual(failed.asked.map(show), ["queue 70", "pull 70", "dequeue PR_70", "draft 70", "unlabel 70 pendulum:review", "state 7", "card 7"]);
   assert.deepEqual(failed.value, ["PR #70 to draft: HTTP 502"]);
   const idle = await stop(7, { pr: { number: 70, node_id: "PR_70" }, closed: true }, { queue: null });
-  assert.deepEqual(idle.asked.map(show), ["queue 70", "draft 70", "unlabel 70 pendulum:review"]);
+  assert.deepEqual(idle.asked.map(show), ["queue 70", "draft 70", "unlabel 70 pendulum:review", "drop-kept 7"]);
 });
 
 test("the stopped pass: an Objective In review is tidied at once; a Running one only once its stage had time to stop itself", () => {

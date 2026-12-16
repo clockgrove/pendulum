@@ -46,6 +46,7 @@ import { triageKey } from "./lib/triage.mjs";
 import { PROBE_OWNER, branchLockfiles, commandStatus, gapFixes, secretPresence, staleProbeDirs, holdsStarts, missingWorkerSecrets, probeHold, probeInputs, PROBE_STOP_KEY, probeStopReason, readProbe, resumeGap, violationGaps, writeProbe } from "./lib/probe.mjs";
 import { STATUS_MAX_CALLS, readStatus, renderStatus } from "./lib/status.mjs";
 import { RESUME_SCHEMA, resumeObjective, resumeText } from "./lib/resume.mjs";
+import { ACCEPT_MERGE_SCHEMA, acceptMerge, acceptMergeText } from "./lib/accept-merge.mjs";
 import { CONTEXT_SCHEMA, contextReport, hasLocalRecords, readContext, renderContext } from "./lib/context-report.mjs";
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
 import { ReadCache, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
@@ -696,6 +697,11 @@ export const COMMANDS = {
     flags: { ...WHERE, since: { value: "CURSOR" }, on: { value: "KINDS" }, follow: "bool", interval: { value: "SECONDS", number: true }, timeout: { value: "SECONDS", number: true } },
     check: (f) => (f.since !== undefined && !parseCursor(f.since) ? `--since needs a cursor a line printed or a time with its zone, not ${JSON.stringify(f.since)}` : f.on !== undefined && !parseKinds(f.on) ? `--on takes ${WAIT_KINDS.join(", ")}, not ${JSON.stringify(f.on)}` : null),
     about: `one JSON line per event on the queue (or the issues named): ${WAIT_KINDS.join(", ")}; exits 0 after the first, ${WAIT_TIMEOUT_EXIT} at --timeout (with --follow, keeps going)`,
+  },
+  "accept-merge": {
+    args: ["issue"],
+    flags: { ...WHERE, accept: { value: "SHA" }, json: "bool", app: { value: "ID", number: true } },
+    about: `show the merge a Blocked Objective's conflict pass built and Pendulum's conflict check stopped, kept on GitHub (refs/pendulum-kept/<issue>) or in this machine's Objective clone: each hunk the check doubted, both sides' change and the merged lines, read only; --accept SHA (on a yes, that merge's full sha): Pendulum's push checks on it, pushed as the PR's branch with a lease on its head, the Objective resumed and the kept ref deleted; run in a clone; --json for ${ACCEPT_MERGE_SCHEMA}, the log on stderr; exits 0 shown or accepted, 1 refused with nothing written, 2 pushed but the resume not yet counted`,
   },
   "file-issue": {
     args: [],
@@ -6928,6 +6934,39 @@ export async function resumeObjectiveCommand(issue, flags, { out = (t) => proces
 }
 
 /**
+ * `pendulum accept-merge <issue>`: lib/accept-merge.mjs acceptMerge on Objective `issue` in the clone this runs in
+ * (--checkout), of its origin's repository (--repo must name the same one), as the person whose token it reads (the
+ * local token, else the gh login); with --accept, its push checks from the default branch's committed workflow. The
+ * result on stdout, as JSON with --json, else its lines; Pendulum's log on stderr. Returns its exit code.
+ */
+export async function acceptMergeCommand(issue, flags, { out = (t) => process.stdout.write(t), env = process.env } = {}) {
+  logTo(process.stderr);
+  const dir = cloneTop(resolve(flags.checkout || process.cwd()));
+  const repoFull = cloneRepo(dir);
+  if (flags.repo && flags.repo.toLowerCase() !== repoFull.toLowerCase()) throw new Error(`the clone at ${dir} is of ${repoFull}, not ${flags.repo}: run accept-merge in a clone of ${flags.repo}`);
+  const repo = repoOf(repoFull);
+  const opts = { token: sessionToken(repoFull) };
+  const { objectiveLabel, maxParts } = resolveInputs({ args: { repo: repoFull }, env });
+  const defaultBranch = (await rest(`repos/${repoFull}`, opts)).default_branch;
+  const appRead = { noRateWait: true, deadlineAt: Date.now() + APP_ID_READ_MS, signal: AbortSignal.timeout(APP_ID_READ_MS) };
+  const serve = localServeStatus(dir);
+  let tmp = null;
+  // What the push checks need, read only for --accept: the default branch's committed workflow, the pushing identity.
+  const context = async () => {
+    const inputs = await committedInputs(dir, repoFull, defaultBranch);
+    tmp = privateTmp({ ...process.env });
+    return { defaultBranch, protectedList: protectedPaths(inputs.protectedAdditions), setup: inputs.setup, setupContext: { env: process.env, roots: [dir] }, author: commitAuthor(await gitIdentity(null, opts.token)), base: tmp.pendulum };
+  };
+  try {
+    const r = await acceptMerge(repo, issue, opts, { dir, accept: flags.accept ?? null, defaultBranch, context, checkout: dir, serve, resumeWith: { label: objectiveLabel, maxParts, appId: flags.app ?? null, appRead, checkout: dir, serve } });
+    out(flags.json ? `${JSON.stringify(r, null, 2)}\n` : acceptMergeText(r));
+    return r.exit;
+  } finally {
+    if (tmp) dropOwned(tmp.pendulum);
+  }
+}
+
+/**
  * `pendulum doctor`: doctor.mjs --local on the clone (its top directory) and its repository, --repo else the clone's
  * origin (cloneRepo); with --repo, it runs outside a clone too. Returns doctor's exit code.
  */
@@ -7062,6 +7101,10 @@ async function main() {
   }
   if (cmd === "wait") {
     process.exitCode = await waitForQueue(flags);
+    return;
+  }
+  if (cmd === "accept-merge") {
+    process.exitCode = await acceptMergeCommand(Number(arg), flags);
     return;
   }
   if (cmd === "file-issue") {

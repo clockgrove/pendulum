@@ -8,7 +8,7 @@ import { spawn } from "node:child_process";
 import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { closeSync, constants as C, createReadStream, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { backend } from "./backend.mjs";
 import { conflictHandover, restoreCwd, restoreToHead } from "./local.mjs";
@@ -16,7 +16,7 @@ import { holdIfStopped } from "./stop.mjs";
 import { stageChanges } from "./checkout.mjs";
 import { LOCK_STALL_MS, lfsStoreDir, openLfsStore } from "./lfs-store.mjs";
 import { LEGACY_POINTER_HEAD, LFS_FETCH_WARN_BYTES, lfsRoutedGrep, LFS_REQUEST_CEILING, fetchListed, includedOids, lfsBatch, lfsEndpoint, lfsPinArgs, lfsPinConfig, lfsRefusal, lfsVersion, localMediaCapMb, noReplace, noSmudge, plainLfsBlobs, POINTER_HEAD } from "./lfs.mjs";
-import { WORKFLOWS_DIR, WORKSPACE_FILES, fenceDecidable, fixScopeReason, fixScopeRefused, membershipOnly, protectedReason, protectedTouched, pushRefusal, guardCovers, guardLinks, scriptsChanged, settingsFile, setupGuard, setupGuardReason, workflowScopeReason, workflowScopeRefused, workspaceDeclarations, workspaceLockDirs } from "./logic.mjs";
+import { WORKFLOWS_DIR, WORKSPACE_FILES, fenceDecidable, fixScopeReason, fixScopeRefused, membershipOnly, protectedReason, protectedTouched, pushRefusal, guardCovers, guardLinks, keptMergeOf, keptRef, scriptsChanged, settingsFile, setupGuard, setupGuardReason, workflowScopeReason, workflowScopeRefused, workspaceDeclarations, workspaceLockDirs } from "./logic.mjs";
 import { agentUser, exec, runnerCommand, sudoEnv } from "./proc.mjs";
 import { RETRY } from "./github.mjs";
 import { UsageLimitReached } from "./harness.mjs";
@@ -310,6 +310,15 @@ export async function openOutbox({ base: tmpBase = tmpdir(), ...opts }) {
   }
 }
 
+/**
+ * The merge each Objective's conflict pass set aside in this process (setAside), by issue: the `kept` record its Block's
+ * exit record carries (session.mjs applyExit reads it here, so no stage passes it along). Dropped once a later push of
+ * that stage went out, or a later pass left nothing to keep.
+ */
+const asides = new Map();
+/** The kept merge record (logic.mjs keptMergeOf) this process set aside for Objective `issue`'s Block, or null. */
+export const keptAside = (issue) => asides.get(issue) ?? null;
+
 async function outboxIn({ branch, defaultBranch, checkout, remote, token = () => null, agentEnv = process.env, local = false, sandboxed = false, srt = false, protectedList = [], seed = null, toolchain = { paths: [], scripts: [], unresolved: [] }, toolchainPaths = [], setup = "", setupContext = {}, deadlineAt = Infinity, readMaxBytes = 64 * 1024 * 1024, mirror, scratch, networkOrigin = originOf(remote), lfsStore = local ? lfsStoreDir(remote) : null, lfsStallMs = LOCK_STALL_MS, recordDir = null }) {
   // Pendulum's own git sees the real history (no replace refs or grafts), none of the box's global or system config,
   // and no hook: it runs only here, never in the agent's checkout. Its proxy is the stage's Node fetch's (gitProxyEnv).
@@ -435,6 +444,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     lfsLeftOut: null,
     head: null,
     conflicts: [],
+    // The conflict pass's merge kept for a person to accept (setAside), the Block's `kept` record; null: none.
+    aside: null,
     git,
     // The identity of the merge commits Pendulum makes in the mirror (catchUp); the stage sets its bot's.
     author: { name: "pendulum[bot]", email: "pendulum[bot]@users.noreply.github.com" },
@@ -662,11 +673,13 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * `judge` (no decider: the exact checks of box.result are the whole check). Paths outside the conflict are git's merge
    * and never asked about. `box.rebaseLost` (#763): the hunks surely lost or judged under the floor, each with its
    * `side`, when every path named is named for one, for the corrective pass (update.mjs updateGuard); `box.rebaseNote`
-   * the hunks judged moot.
+   * the hunks judged moot; `box.rebaseDoubted` each path not kept, {path, side, hunks: [{at, header}]}, the hunks named
+   * for it (a kept merge's record, setAside).
    */
   box.kept = async ({ draft, head, judge = null, maxMs = JUDGE_MAX_MS }) => {
     box.rebaseLost = [];
     box.rebaseNote = "";
+    box.rebaseDoubted = [];
     if (!judge || !draft.conflicts.length) return "";
     const base = await git(["merge-base", draft.from, draft.onto]);
     const old = base.code === 0 ? String(base.stdout).trim() : "";
@@ -690,6 +703,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     const failed = results.filter((r) => r.why);
     box.rebaseNote = results.map((r) => r.note).filter(Boolean).join("; ");
     if (failed.every((r) => r.lost.length)) box.rebaseLost = failed.flatMap((r) => r.lost);
+    box.rebaseDoubted = failed.flatMap((r) => r.doubted);
     return failed.map((r) => r.why).join("; ");
   };
 
@@ -752,6 +766,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     // every one.
     const sure = [];
     const sweeps = new Map();
+    // Each hunk named for a path, {p, at, header}: the doubted hunks a kept merge's record lists (box.rebaseDoubted).
+    const doubts = [];
     for (const p of paths) {
       const st = stages.get(p);
       const theirs = st[3] || "";
@@ -863,7 +879,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       // and what one hunk adds to it (kept.mjs hunkPart).
       const frame = Buffer.byteLength(keptInput(item([])));
       const cost = (h) => Buffer.byteLength(hunkPart(h, { of, side })) + 1;
-      const named = (h, why) => `hunk ${h.at} of ${of} (${h.header}): ${why}`;
+      const named = (h, why) => {
+        doubts.push({ p, at: h.at, header: h.header });
+        return `hunk ${h.at} of ${of} (${h.header}): ${why}`;
+      };
       // #763: a hunk surely lost, or judged under the floor (#830), kept for the corrective pass with what it is named under.
       const lostHunk = (h, why) => {
         const said = named(h, why);
@@ -1065,6 +1084,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     }
     for (const p of queued.slice(0, JUDGE_MAX_PATHS)) if (verdicts.get(p) === null) verdicts.set(p, out);
     const lost = [];
+    // Each path not kept, with the hunks named for it (none: the path was decided whole), for a kept merge's record.
+    const doubted = paths.filter((p) => verdicts.get(p)).map((p) => ({ path: p, side, hunks: doubts.filter((d, i) => d.p === p && doubts.findIndex((e) => e.p === p && e.at === d.at) === i).sort((a, b) => a.at - b.at).map(({ at, header }) => ({ at, header })) }));
     for (const p of paths) {
       const why = verdicts.get(p);
       if (!why) continue;
@@ -1086,35 +1107,72 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
           hunksLost.push({ path: p, side, at: h.at, of, header: h.header, text: h.text, view });
         }
       }
-      return { why: `the result drops ${side === "main" ? "the default branch's" : "the Objective's"} change to ${lost.length} path(s): ${lost.join("; ")}`, lost: hunksLost, note: "" };
+      return { why: `the result drops ${side === "main" ? "the default branch's" : "the Objective's"} change to ${lost.length} path(s): ${lost.join("; ")}`, lost: hunksLost, note: "", doubted };
     }
-    return { why: "", lost: [], note: mooted.length ? `${other} rewrote or removed every line of ${whose} ${mooted.join(", ")}, which the decision model judged moot` : "" };
+    return { why: "", lost: [], doubted: [], note: mooted.length ? `${other} rewrote or removed every line of ${whose} ${mooted.join(", ")}, which the decision model judged moot` : "" };
   };
 
+  // The Objective whose kept merge this outbox set aside (asides), or null.
+  let asideIssue = null;
   /**
-   * Local mode: keep `sha` (the merge a conflict pass's check stopped, box.result) on the branch
-   * `<branch>-conflict-pass` of the agent's checkout, the Objective's local clone, which a Blocked Objective keeps and the
-   * next stage's putOn leaves alone, so the pass's work is not lost; with none, an earlier one kept there is deleted: the
-   * branch is only ever the last stopped pass's. Written as the agent, in its sandbox, with no hooks. {name, sha, branch};
-   * {name, failed: true} when git could not write it (the log says why); {name, removed: true} when this pass left nothing
-   * to keep and an earlier one kept there was deleted; null elsewhere (an Actions runner keeps nothing) or with nothing to
-   * keep.
+   * Keep `sha` (the merge a conflict pass's check stopped, box.result), so the pass's work is not lost. Local mode: on the
+   * branch `<branch>-conflict-pass` of the agent's checkout, the Objective's local clone, which a Blocked Objective keeps
+   * and the next stage's putOn leaves alone; written as the agent, in its sandbox, with no hooks. With no `sha`, an
+   * earlier one kept there is deleted: the branch is only ever the last stopped pass's. With `doubted` ({issue, from,
+   * onto, paths}: the merge's two parents and the paths the conflict check doubted, box.rebaseDoubted), on every route,
+   * also on GitHub as keptRef(issue) (overwriting an earlier one), once the secret scan passes, unless the merge adds Git
+   * LFS objects (none is uploaded for it) or GitHub refuses the push (a workflow change this token may not push, a
+   * rule): then only the local branch keeps it. `box.aside` is the Block's `kept` record (logic.mjs keptMergeOf), or null
+   * when nothing holds it. Returns {name, sha, branch, ref, why} (`ref` null when GitHub does not hold it, `why` says why
+   * not; `name` null when no local branch was written); {name, failed: true} when neither could keep it; {name, removed:
+   * true} when this pass left nothing to keep and an earlier one kept there was deleted; null with nothing to keep, and
+   * on a runner for a merge with no `doubted`.
    */
-  box.setAside = async (sha = "") => {
-    if (!local) return null;
+  box.setAside = async (sha = "", doubted = null) => {
+    box.aside = null;
+    if (asideIssue !== null) asides.delete(asideIssue);
     const name = `${branch}-conflict-pass`;
     if (!sha) return (await dropAside()) ? { name, removed: true } : null;
-    const r = await box.agentGit(["-c", "core.hooksPath=/dev/null", "branch", "-f", name, sha]);
-    if (r.code !== 0) {
-      log(`the conflict pass's head could not be kept on ${name}: ${gitError(r.stderr) || `exit ${r.code}`}`);
-      return { name, failed: true };
+    // An Actions runner keeps nothing of its own: only GitHub can hold it there.
+    if (!local && !Number.isInteger(doubted?.issue)) return null;
+    let named = null;
+    if (local) {
+      const r = await box.agentGit(["-c", "core.hooksPath=/dev/null", "branch", "-f", name, sha]);
+      if (r.code === 0) named = name;
+      else log(`the conflict pass's head could not be kept on ${name}: ${gitError(r.stderr) || `exit ${r.code}`}`);
     }
-    return { name, sha, branch };
+    const { ref, why } = Number.isInteger(doubted?.issue) ? await keepOnGitHub(sha, doubted) : { ref: null, why: "" };
+    if (why) log(`the conflict pass's head ${sha.slice(0, 7)} is not kept on GitHub: ${why}`);
+    if (!named && !ref) return { name, failed: true };
+    if (doubted) box.aside = keptMergeOf({ sha, from: doubted.from, onto: doubted.onto, host: named ? hostname() : null, ref, paths: doubted.paths });
+    if (box.aside) asides.set((asideIssue = doubted.issue), box.aside);
+    return { name: named, sha, branch, ref, why };
+  };
+  /** keptRef(issue) on GitHub set to `sha`, a merge of `from` and `onto` (setAside): {ref} once pushed, else {ref: null, why}. */
+  const keepOnGitHub = async (sha, { issue, from, onto }) => {
+    const leak = await secretScan(git, `${onto}..${sha}`).catch(() => "its commits could not be read for worker secrets");
+    if (leak) return { ref: null, why: leak };
+    // The Git LFS pointers among the objects the merge adds to its two parents: their media is uploaded for no kept merge.
+    const added = await git(["rev-list", "--objects", sha, "--not", from, onto]);
+    if (added.code !== 0) return { ref: null, why: "the objects it adds could not be listed" };
+    // Each line is an object id, then the path it was reached by.
+    const ids = [...new Set(added.stdout.split("\n").map((l) => l.split(" ")[0]).filter(Boolean))];
+    const check = ids.length ? await git(["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"], { input: `${ids.join("\n")}\n` }) : { stdout: "" };
+    for (const [id, t, size] of check.stdout.split("\n").map((l) => l.split(" "))) {
+      if (t === "blob" && Number(size) < 1024 && parsePointer((await git(["cat-file", "blob", id])).stdout)) return { ref: null, why: "it adds Git LFS objects, which are uploaded for no kept merge" };
+    }
+    const ref = keptRef(issue);
+    const r = await net("push", ["push", "--no-verify", "--porcelain", "--force", "origin", `${sha}:${ref}`], { ref });
+    if (r.code === 0) return { ref, why: "" };
+    log(`git push of ${ref} refused (exit ${r.code}): ${redactSecrets(String(`${r.stdout}\n${r.stderr}`).trim().split("\n").filter(Boolean).join(" | ")).slice(0, 1000)}`);
+    return { ref: null, why: `GitHub refused the push of ${ref} (exit ${r.code})` };
   };
   // The branch setAside keeps, deleted once (a later push of this stage, or a stop with nothing to keep): best effort.
   let asideDropped = false;
   // Whether there was one to delete.
   const dropAside = async () => {
+    box.aside = null;
+    if (asideIssue !== null) asides.delete(asideIssue);
     if (!local || asideDropped) return false;
     asideDropped = true;
     const r = await box.agentGit(["-c", "core.hooksPath=/dev/null", "branch", "-q", "-D", `${branch}-conflict-pass`]).catch(() => null);

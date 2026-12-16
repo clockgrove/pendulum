@@ -54,9 +54,10 @@ export function correctiveBrief({ branch, defaultBranch, draft, lost }) {
  * - the regeneration check (`regenerate.check(paths)`) on the declared generated paths the draft took the default
  *   branch's side of.
  * `again(brief)` runs one more harness pass on the checkout and resolves whether it ran (null: none may run).
- * `progress`: where the check's note goes (outbox rebaseNote). In local mode a result the check stops is kept on a branch
- * of the Objective's clone (`issue`'s, outbox.mjs setAside), and the reason gives its full sha: a merge of the PR's head
- * and the default branch, which a person finishes and pushes with no force.
+ * `progress`: where the check's note goes (outbox rebaseNote). A result built exactly that the check on content stops is
+ * kept on GitHub (`issue`'s keptRef) and, in local mode, on a branch of the Objective's clone (outbox.mjs setAside,
+ * `outbox.aside` the Block's `kept` record), and the reason names `pendulum accept-merge` and its full sha; any other
+ * result only on that branch, which a person finishes and pushes with no force.
  */
 export async function updateGuard({ outbox, draft, branch, defaultBranch, judge = null, progress = null, limited = null, issue = null, regenerate = null, again = null }) {
   const { from, onto } = draft;
@@ -75,7 +76,14 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
     }
     return left;
   };
-  let left = exact() || (await check());
+  // Whether what stops the result is the check on content alone (a merge built exactly): only such a merge is kept for
+  // a person to accept (`pendulum accept-merge`).
+  let left = exact();
+  let doubted = false;
+  if (!left) {
+    left = await check();
+    doubted = !!left;
+  }
   // #763: hunks surely lost, or judged under the floor (#830), get one corrective pass told what it dropped, before any Block.
   const lost = left && !built.problem && !built.open.length ? outbox.rebaseLost || [] : [];
   if (lost.length && again) {
@@ -84,8 +92,10 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
     if (await again(correctiveBrief({ branch, defaultBranch, draft, lost }))) {
       built = await outbox.result(draft);
       left = exact();
+      doubted = false;
       if (!left) {
         left = await check();
+        doubted = !!left;
         // "did not restore" only for a hunk it was told of that the check names again; anything else stands on its own reason.
         const key = (h) => `${h.path}\0${h.side ?? ""}\0${h.at}\0${h.header}`;
         const again2 = new Set((outbox.rebaseLost || []).map(key));
@@ -106,16 +116,21 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
   }
   if (!left && regenerate?.check && draft.generated.length) left = await regenerate.check(draft.generated);
   if (!left) return "";
-  // Local mode keeps the merge Pendulum built in the Objective's clone (outbox.mjs setAside), and the Block says what it is.
-  const kept = await Promise.resolve(outbox.setAside?.(built.sha || "")).catch(() => null);
+  // The merge Pendulum built is kept (outbox.mjs setAside): one the check on content stopped on GitHub too, for
+  // `pendulum accept-merge`; any other only in local mode's Objective clone. The Block says where.
+  const aside = doubted && Number.isInteger(issue) ? { issue, from, onto, paths: outbox.rebaseDoubted || [] } : null;
+  const kept = await Promise.resolve(outbox.setAside?.(built.sha || "", aside)).catch(() => null);
   const clone = issue ? `the Objective's local clone (\`.pendulum/${issue}/repo\`)` : "the Objective's local clone";
+  const where = kept?.ref ? `\`${kept.ref}\` on GitHub` : `the branch \`${kept?.name}\` of ${clone}`;
   const resume = !kept
     ? ""
     : kept.removed
       ? `; this pass left nothing to keep, so the result of an earlier one kept on the branch \`${kept.name}\` of ${clone} was removed`
       : kept.failed
-        ? `; its result could not be kept on a branch of ${clone} (the local loop's log says why)`
-        : `; the conflict pass's result is kept as ${kept.sha} on the branch \`${kept.name}\` of ${clone}: a merge of the PR's head ${from.slice(0, 7)} and \`${defaultBranch}\` at ${onto.slice(0, 7)}. To deliver it, finish what is named above, check that it keeps the Objective's change and touches no secret or protected path (Pendulum's push checks did not run on it), push it as the PR's branch from your own checkout, where \`.pendulum\` is (a fast-forward, no force), and resume`;
+        ? "; its result could not be kept (the log says why)"
+        : aside && outbox.aside
+          ? `; the conflict pass's result is kept as ${kept.sha} on ${where}: a merge of the PR's head ${from.slice(0, 7)} and \`${defaultBranch}\` at ${onto.slice(0, 7)}. \`pendulum accept-merge ${issue}\`${kept.ref ? "" : " on that machine"} shows the hunks the check doubted, and with \`--accept ${kept.sha}\` pushes it as the PR's branch after Pendulum's push checks and resumes`
+          : `; the conflict pass's result is kept as ${kept.sha} on the branch \`${kept.name}\` of ${clone}: a merge of the PR's head ${from.slice(0, 7)} and \`${defaultBranch}\` at ${onto.slice(0, 7)}. To deliver it, finish what is named above, check that it keeps the Objective's change and touches no secret or protected path (Pendulum's push checks did not run on it), push it as the PR's branch from your own checkout, where \`.pendulum\` is (a fast-forward, no force), and resume`;
   const why = `the worker could not resolve the conflict with \`${defaultBranch}\` at ${onto.slice(0, 7)} in ${conflictFiles(draft.conflicts)}: ${left}; nothing of it was pushed${resume}`;
   outbox.block(why);
   log(why);
