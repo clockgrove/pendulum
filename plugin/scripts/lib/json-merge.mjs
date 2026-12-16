@@ -14,16 +14,18 @@ const at = (v, k) => (isObject(v) && Object.hasOwn(v, k) ? v[k] : ABSENT);
 /**
  * The three-way merge of parsed JSON values (ABSENT for a key a side does not have): a side that changed nothing takes
  * the other's; objects merge key by key, ours' keys in order and then those only theirs has; arrays both sides only
- * appended to merge as ours with theirs' new entries after. CONFLICT for anything else both sides changed.
+ * appended to merge as ours with theirs' new entries after. With `removals` (keepsBoth), an array of entries all
+ * different, from which each side only took entries out, merges as the base without the entries either took out.
+ * CONFLICT for anything else both sides changed.
  */
-export function mergeValues(base, ours, theirs) {
+export function mergeValues(base, ours, theirs, { removals = false } = {}) {
   if (same(ours, theirs)) return ours;
   if (same(base, ours)) return theirs;
   if (same(base, theirs)) return ours;
   if (isObject(base) && isObject(ours) && isObject(theirs)) {
     const out = {};
     for (const k of [...Object.keys(ours), ...Object.keys(theirs).filter((k) => !Object.hasOwn(ours, k))]) {
-      const v = mergeValues(at(base, k), at(ours, k), at(theirs, k));
+      const v = mergeValues(at(base, k), at(ours, k), at(theirs, k), { removals });
       if (v === CONFLICT) return CONFLICT;
       if (v !== ABSENT) Object.defineProperty(out, k, { value: v, enumerable: true, writable: true, configurable: true });
     }
@@ -31,7 +33,30 @@ export function mergeValues(base, ours, theirs) {
   }
   const prefix = (a) => Array.isArray(a) && a.length >= base.length && isDeepStrictEqual(a.slice(0, base.length), base);
   if (Array.isArray(base) && prefix(ours) && prefix(theirs)) return [...ours, ...theirs.slice(base.length)];
+  if (removals && [base, ours, theirs].every(Array.isArray)) {
+    // Each entry by its JSON text: the base's all different, and each side the base's entries it kept, in order.
+    const key = (v) => JSON.stringify(v);
+    const all = base.map(key);
+    const kept = (a) => {
+      const has = new Set(a.map(key));
+      return has.size === a.length && isDeepStrictEqual(base.filter((v) => has.has(key(v))), a) ? has : null;
+    };
+    const [o, t] = [kept(ours), kept(theirs)];
+    if (new Set(all).size === all.length && o && t) return base.filter((v) => o.has(key(v)) && t.has(key(v)));
+  }
   return CONFLICT;
+}
+
+/**
+ * Whether `merged` (a file's text in a merge) holds both sides' change to a JSON file: all four texts parse, the three
+ * sides' values merge (mergeValues, array removals too), and `merged` parses to exactly that value. Values only: key
+ * order within an object and the text's layout are not compared.
+ */
+export function keepsBoth({ base, ours, theirs, merged }) {
+  const [b, o, t, m] = [base, ours, theirs, merged].map((x) => (typeof x === "string" ? parse(x) : null));
+  if (!b || !o || !t || !m) return false;
+  const value = mergeValues(b.value, o.value, t.value, { removals: true });
+  return value !== CONFLICT && value !== ABSENT && isDeepStrictEqual(m.value, value);
 }
 
 const parse = (text) => {

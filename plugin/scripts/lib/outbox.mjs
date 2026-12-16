@@ -24,9 +24,9 @@ import { NetworkDown, OUTAGE, downFor, gitProxyEnv, networkBack, originOf, stopp
 import { commandFailed, gitError, heldSecrets, log, logName, redactSecrets, secretForms } from "./inputs.mjs";
 import { untarAsAgent } from "./untar.mjs";
 import { entriesProblem, patchFiles, patchTextProblem, rawEntries } from "./handover.mjs";
-import { addedOf, allChanged, hunkHeld, hunkPart, hunkView, hunksOf, keptInput, lineCounts, linesAt, linesGone, linesHeld, linesMissing, placesOf, removedOf, sameLines } from "./kept.mjs";
+import { addedOf, allChanged, aloneHeld, hunkHeld, hunkPart, hunkView, hunksOf, keptInput, lineCounts, linesAt, linesGone, linesHeld, linesMissing, newLine, placesOf, removedOf, sameLines, subsOf } from "./kept.mjs";
 import { PROSE_ATTRS, isProse, proseAttrs, sentenceMerge } from "./sentences.mjs";
-import { jsonMerge } from "./json-merge.mjs";
+import { jsonMerge, keepsBoth } from "./json-merge.mjs";
 import { GATEWAY } from "./adapters/decider.mjs";
 
 /** Why a push that carries a held secret is refused: Pendulum's own words, never the value. */
@@ -720,13 +720,17 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * in the result already (kept.mjs hunkHeld, at sentence grain in a prose file, #830; a moved block, #1197) is kept with
    * no question; the rest go to `judge` (kept.mjs) in questions of at most JUDGE_PATH_MAX_BYTES (groups of hunks, then each
    * alone where a group is not kept, #515), JUDGE_AT_ONCE at a time and JUDGE_MAX_PATHS paths and `maxMs` in all, with the
-   * moot question (#740) where the other side changed every line a hunk surely lost changes; a hunk too large to ask
-   * about is kept only on its exact lines (linesHeld, linesGone). A hunk asked about that adds lines is shown (#1235)
+   * moot question (#740) for a hunk judged lost where the other side changed or removed at least one line it changes and
+   * the result has the rest of it as the hunk leaves it (settle, kept.mjs aloneHeld); a hunk too large
+   * to ask about is kept only on its exact lines (linesHeld, linesGone). A hunk asked about that adds lines is shown (#1235)
    * which of them the result holds fewer times than both sides need, or that it holds them all, and where it adds them (kept.mjs
    * linesMissing, linesAt): information in the question, which keeps no hunk. A hunk of the default branch's change is also held when
-   * the branch changed every line it changes (kept.mjs sameLines: the Objective's version of those lines stands). {why, lost, note}: `why` names each path not kept, "" when every
+   * the result holds every line it adds and none it removes more often than the default branch's file does (exact lines);
+   * one the branch changed every line of is asked about like any other, and so reaches the moot question, unless it is
+   * too large to ask about (then held, kept.mjs sameLines). A JSON file whose value in the result is the three-way
+   * merge of both sides' values is kept with no question (json-merge.mjs keepsBoth). {why, lost, note}: `why` names each path not kept, "" when every
    * one is; `lost` (#763) every hunk judged surely lost or under the floor when each path named is named for one, each
-   * {path, side, at, of, header, text, view}, else []; `note` the hunks the model judged moot, for the progress comment.
+   * {path, side, at, of, header, text, view}, else []; `note` the hunks judged moot, each with who answered what, for the progress comment.
    */
   const keptOn = async ({ paths, old, head, onto, stages, from, side, attrs, judge, maxMs = JUDGE_MAX_MS }) => {
     const whose = side === "main" ? "the default branch's" : "the branch's";
@@ -790,8 +794,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         continue;
       }
       // This side's change to the path, from the base both sides started from; for a file the base had, the base and the
-      // other side's change, so a hunk not kept whose every changed line the other side changed too can be asked whether
-      // that made it moot (#740).
+      // other side's change, so a hunk not kept that the other side changed lines of too can be asked whether that made
+      // it moot (#740).
       prepare.set(p, { now, change: { before: st[1] || "", after: theirs }, main: st[1] ? { base: st[1], ours: st[2] || "" } : null, other: st[2] || "" });
       verdicts.set(p, null);
     }
@@ -847,7 +851,13 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     };
     let over = false;
     // The check's end, and the signal that ends every question still running then (kept.mjs openKeptCheck judge's budget).
-    const endsAt = Date.now() + maxMs;
+    // The clock stops while a moot question is open (`mootOpen` of them, since `mootSince`): `maxMs` is sized for the
+    // kept questions, and a moot question's two answers, the second a harness call of up to DECISION_RUN.timeoutMs, have
+    // that call's own bound instead (kept.mjs askSecond). The check then ends at most that long per moot question after
+    // `maxMs`. `arm()` sets the timer for what is left.
+    let endsAt = Date.now() + maxMs;
+    let [mootOpen, mootSince] = [0, 0];
+    let arm = () => {};
     const stop = new AbortController();
     // Every question to the decision model, at most JUDGE_AT_ONCE at a time across all paths: `skip()` true, or the time
     // run out, when its turn comes leaves it unasked (`{skipped}`; null for the time).
@@ -860,9 +870,14 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         return over ? null : { skipped: true };
       }
       active++;
+      if (it.main && mootOpen++ === 0) mootSince = Date.now();
       try {
         return await judge(it, { signal: stop.signal, endsAt });
       } finally {
+        if (it.main && --mootOpen === 0) {
+          endsAt += Date.now() - mootSince;
+          arm();
+        }
         active--;
         waiting.shift()?.();
       }
@@ -874,7 +889,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     const judgePath = async (p) => {
       const got = await ready(p);
       if (typeof got === "string") return got;
-      const { now, change, main, other } = prepare.get(p);
+      const { now, change, main, other: otherEntry } = prepare.get(p);
       const { file, hunks, text } = got;
       const of = hunks.length;
       const item = (hs) => ({ path: p, side, of, file: oid(now) ? file : null, hunks: hs.map(({ at, text, view, missing, landed, places }) => ({ at, text, view, missing, landed, places })) });
@@ -920,24 +935,35 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         if (!u0.has(k)) u0.set(k, hunksOf((await diff(b, a, p, { extra: U0, max: readMaxBytes })) ?? ""));
         return u0.get(k);
       };
+      const read = async (e) => {
+        const r = oid(e) ? await git(["cat-file", "blob", oid(e)], { maxBytes: readMaxBytes }) : { code: 0, stdout: "" };
+        return r.code === 0 && !r.truncated ? r.stdout : null;
+      };
+      // A JSON file is kept whole, with no question, when the result's value is exactly the three-way merge of the two
+      // sides' values (json-merge.mjs keepsBoth): each side's change to the value is in it by construction, whatever a
+      // line diff of a one-line or reflowed file shows. Two removals from one one-line array read as a lost hunk to
+      // a model shown lines.
+      if (text !== null && main && keepsBoth({ base: await read(change.before), ours: await read(change.after), theirs: await read(otherEntry), merged: text })) return "";
       if (text !== null) {
-        const read = async (e) => {
-          const r = oid(e) ? await git(["cat-file", "blob", oid(e)], { maxBytes: readMaxBytes }) : { code: 0, stdout: "" };
-          return r.code === 0 && !r.truncated ? r.stdout : null;
-        };
         const before = await read(change.before);
         const a = before === null ? null : await afterText();
         const kinds = await git(["check-attr", `--source=${attrs}`, "-z", ...PROSE_ATTRS, "--", p]);
         const prose = kinds.code === 0 && isProse(p, proseAttrs(kinds.stdout).get(p));
         if (a !== null) {
-          const otherText = await read(other);
+          const otherText = await read(otherEntry);
           const ours = main ? otherText : null;
           const [mine, toHead, onMain] = [await ranges(change.before, change.after), await ranges(change.before, now), main ? await ranges(main.base, main.ours) : []];
           for (const h of hunks) h.held = await hunkHeld({ head: text, before, after: a, hunk: h.raw, dir: scratch, prose, ours, mine, toHead, onMain });
-          // #1206: a hunk of the default branch's change is also held when the branch changed every line it changes (the
-          // Objective's version of those lines stands), or when the result holds every line it adds and none it removes
-          // more often than the default branch's file does (kept.mjs linesHeld, linesGone: exact lines).
-          if (side === "main") for (const h of hunks) h.held ||= sameLines(h.raw, mine, onMain) || ((!addedOf(h.raw).some((l) => l.trim()) || linesHeld(addedOf(h.raw), a, text)) && linesGone(removedOf(h.raw), a, text));
+          // #1206: a hunk of the default branch's change is also held when the result holds every line it adds and none it
+          // removes more often than the default branch's file does (kept.mjs linesHeld, linesGone: exact lines). A hunk
+          // whose every line the branch changed too is not held for that: the branch may have moved what the default
+          // branch fixed, so it is asked about, and the moot question (settle) says whether the branch's version stands.
+          if (side === "main") for (const h of hunks) h.held ||= (!addedOf(h.raw).some((l) => l.trim()) || linesHeld(addedOf(h.raw), a, text)) && linesGone(removedOf(h.raw), a, text);
+          // A hunk too large to ask about (`over`) has no question to reach, so one the branch changed every line of
+          // keeps the hold it had (kept.mjs sameLines): unheld it Blocked outright a merge that passed. A hunk is over
+          // the size only when it is itself tens of KiB, so this never passes a small fix lost inside a large rewrite;
+          // and the corrective pass would not help it, since the check after it could still ask nothing.
+          if (side === "main") for (const h of hunks.filter((x) => x.over)) h.held ||= sameLines(h.raw, mine, onMain);
           // #1235: a hunk that adds lines and is not in the result at its own place is the model's, as every such hunk is:
           // its question also says which of its added lines the result holds fewer times than both sides need
           // (linesMissing: [] says it holds them all, as when a block both sides added is kept once at the other side's
@@ -968,28 +994,119 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       if (unjudged.length) return unjudged.map((h) => named(h, h.over)).join(", ");
       const open = hunks.filter((h) => !h.over && !h.held);
       if (!open.length) return "";
-      // A hunk the model judged surely lost: when every change of it (the branch's -U0 hunks within its old lines)
-      // removes or replaces lines and the default branch changed or removed every one of those lines too, asked whether
-      // that made it moot; "" when it did, null when the time ran out first, else the hunk named with why.
+      // #740: where the result adds, in other files the other side changed, lines the other side removed from this one:
+      // {path, from, to, text} for each run (kept.mjs placesOf) of two or more of them that holds a line the hunk itself
+      // changes (`own`, the base's text of those lines). A block moved to another file is there without what this side
+      // changed in it, which the moot question's judge, shown one file, could not see. A run is made of the hunk's own
+      // lines and, of the rest (`gone`), those the base's file holds once: a brace or a bare `return` it holds many
+      // times names no block. And it must hold a line of the hunk's: the other side's change may remove far more than
+      // the hunk touches (a file split in three), and a new function elsewhere that shares lines with what was removed
+      // is not the hunk's code moved. [] when there is no such run; null when the files could not be read (the question
+      // then says they were not checked).
+      const movedTo = async (gone, own) => {
+        const was = await read(change.before);
+        if (was === null) return null;
+        const times = new Map();
+        for (const l of was.split("\n")) times.set(l, (times.get(l) || 0) + 1);
+        const mine = new Set(own.filter((l) => l.trim()));
+        const lines = [...new Set([...mine, ...gone.filter((l) => times.get(l) === 1)])];
+        if (!mine.size) return [];
+        // The files of the result holding any of the hunk's lines (as fixed text: linesAt then takes whole lines only).
+        // git grep exits 1 when none does.
+        const found = await git(["grep", "-z", "-l", "-I", "-F", "-f", "-", head], { input: `${[...mine].join("\n")}\n`, maxBytes: readMaxBytes });
+        if (found.code === 1 && !found.truncated) return [];
+        if (found.code !== 0 || found.truncated) return null;
+        const holding = found.stdout.split("\0").filter(Boolean).map((x) => x.slice(head.length + 1));
+        const names = await git(["diff", "--name-only", "--no-renames", "-z", old, onto]);
+        if (names.code !== 0 || names.truncated) return null;
+        const theirs = new Set(names.stdout.split("\0").filter(Boolean));
+        const out = [];
+        for (const q of holding.filter((x) => x !== p && theirs.has(x))) {
+          const [then, is] = [await entry(old, q), await entry(head, q)];
+          if (![then, is].every(plain)) continue;
+          const d = await diff(then, is, q, { extra: U0, max: readMaxBytes });
+          const body = d === null ? null : await read(is);
+          if (body === null) return null;
+          // Each run of the lines the result adds there, kept when one of its lines is the hunk's.
+          const all = body.split("\n");
+          const runs = [];
+          for (const n of linesAt(lines, hunksOf(d))) {
+            if (runs.length && runs.at(-1).at(-1) === n - 1) runs.at(-1).push(n);
+            else runs.push([n]);
+          }
+          out.push(...placesOf(runs.filter((r) => r.length > 1 && r.some((n) => mine.has(all[n - 1]))).flat(), body).map((x) => ({ path: q, ...x })));
+        }
+        return out;
+      };
+      // A hunk the model judged lost, surely or under the floor (on pendulum-demo-beach #5 a stage's own harness said
+      // `lost` at 0.55 of an edit to an entry the branch had deleted), is asked about once more, whether the other side made it moot (kept.mjs
+      // mootQuestion), when on the -U0 ranges from the base: every change of it (this side's -U0 hunks within its old
+      // lines) removes or replaces lines; the other side changed or removed at least one of those lines; the result
+      // removes or replaces every one of them at its place, so the base's text stands nowhere the hunk changed it; and
+      // the result has the lines the other side left alone as the hunk leaves them, removed or replaced by the hunk's
+      // own lines (kept.mjs aloneHeld; for a change replaced by a different number of lines only as far as lines can
+      // say, and the question is told so), so the part of the hunk the other side had no say in is in the result. The
+      // question carries the other side's change to the lines both changed and exact-line facts: the lines left alone,
+      // the added lines the result lacks (the hunk's own `missing`), and where the lines the other side removed here
+      // are now: in this file, where its change put them (carried into the result's file, kept.mjs newLine), and in
+      // other files (movedTo). "" when it is moot, null when the time ran out first, else the hunk named with why.
       const settle = async (h, ans) => {
-        // #830: a verdict under the floor goes back to the worker once, as a hunk surely lost does, before it can Block.
-        if (!ans.lost) return ans.unsure ? lostHunk(h, ans.why) : named(h, ans.why);
+        // #830: a verdict under the floor goes back to the worker once, as a hunk surely lost does, before it can Block;
+        // a `lost` under the floor only once the moot question has not settled it.
+        if (!ans.lost && !ans.leans) return ans.unsure ? lostHunk(h, ans.why) : named(h, ans.why);
         if (!main) return lostHunk(h, ans.why);
         const why = ans.why;
-        const end = h.raw.from + h.raw.count - 1;
-        const subs = (await ranges(change.before, change.after)).filter((m) => (m.count ? m.from >= h.raw.from && m.from + m.count - 1 <= end : m.from >= h.raw.from - 1 && m.from <= end));
+        const subs = subsOf(h.raw, await ranges(change.before, change.after));
         const lines = subs.flatMap((m) => Array.from({ length: m.count }, (_, i) => m.from + i));
         const moves = await ranges(main.base, main.ours);
-        if (!subs.length || subs.some((m) => !m.count) || !allChanged(lines, moves)) return lostHunk(h, why);
-        const touching = moves.filter((m) => m.count > 0 && lines.some((n) => n >= m.from && n < m.from + m.count));
+        const theirs = (n) => moves.some((m) => m.count > 0 && n >= m.from && n < m.from + m.count);
+        const [both, left] = [lines.filter(theirs), lines.filter((n) => !theirs(n))];
+        const toHead = await ranges(change.before, now);
+        if (!subs.length || subs.some((m) => !m.count) || !both.length || !allChanged(lines, toHead) || !aloneHeld(subs, moves, toHead)) return lostHunk(h, why);
+        const base = await read(change.before);
+        if (base === null) return lostHunk(h, why);
+        const was = base.split("\n");
+        const touching = moves.filter((m) => m.count > 0 && both.some((n) => n >= m.from && n < m.from + m.count));
         const commits = (await git(["rev-list", "--abbrev-commit", "--abbrev=7", `${old}..${onto}`, "--", `:(literal)${p}`])).stdout.split("\n").filter(Boolean);
-        const by = `${other}${commits.length ? ` (${listed(commits, 3)})` : ""} also changed or removed every line it changes`;
-        const question = { ...item([h]), main: touching.map((m) => m.text).join("\n") };
+        const by = `${other}${commits.length ? ` (${listed(commits, 3)})` : ""} also changed or removed ${left.length ? `${both.length} of the ${lines.length} lines` : "every line"} it changes`;
+        // The lines the other side removed here: where its change adds them again in this file, as the result has that
+        // place (a lone line too: an entry of one line moves as one line), and all of them in other files.
+        const gone = [...new Set(touching.flatMap(removedOf).filter((l) => l.trim()))];
+        const put = linesAt(gone, moves);
+        const carried = put.length && text !== null ? await ranges(otherEntry, now) : [];
+        // Each line the other side left alone, by what the result has at its place: the hunk's own lines (aloneHeld
+        // found them there), nothing, or other lines. `uneven`: a change of the hunk's the other side touched part of
+        // that replaces its lines by a different number, where lines cannot say which line an added one stands for.
+        const alone = { own: [], gone: [], replaced: [], uneven: false };
+        for (const m of subs) {
+          const ns = Array.from({ length: m.count }, (_, i) => m.from + i);
+          const part = ns.some(theirs);
+          if (part && ns.some((n) => !theirs(n)) && m.toCount > 0 && m.toCount !== m.count) alone.uneven = true;
+          for (const n of ns.filter((x) => !theirs(x))) {
+            const there = toHead.filter((t) => t.count > 0 && n >= t.from && n < t.from + t.count);
+            const kind = m.toCount > 0 && (!part || m.toCount === m.count) ? "own" : there.every((t) => t.toCount === 0) ? "gone" : "replaced";
+            alone[kind].push(was[n - 1]);
+          }
+        }
+        // The lines the hunk adds that the result lacks are always said: counted against both sides' needs where the
+        // path's files were counted, else the exact lines the result does not hold.
+        const held = new Set(String(text ?? "").split("\n"));
+        const asked = { ...h, missing: h.missing ?? [...new Set(addedOf(h.raw).filter((l) => l.trim() && !held.has(l)))] };
+        const facts = {
+          alone,
+          back: text === null ? [] : placesOf([...new Set(put.map((n) => newLine(carried, n)))].sort((x, y) => x - y), text, 1),
+          elsewhere: await movedTo(gone, both.map((n) => was[n - 1])),
+        };
+        // Over the size: the other files' lines go first, then this file's (as #1240's places do); the question says
+        // of each that it was not checked.
+        let question = { ...item([asked]), main: touching.map((m) => m.text).join("\n"), ...facts };
+        if (Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, elsewhere: null };
+        if (Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, back: null };
         if (Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) return lostHunk(h, `${why}; ${by}, too much with the file to ask whether that made it moot`);
         const a = await ask(question);
         if (!a) return null;
-        if (!a.moot) return lostHunk(h, `${why}; ${by}, and the decision model did not judge it moot: ${a.why}`);
-        mooted.push(`hunk ${h.at} of ${p}${commits.length ? ` (${listed(commits, 3)})` : ""}`);
+        if (!a.moot) return lostHunk(h, `${why}; ${by}, and the decision model did not judge it moot (${a.why})`);
+        mooted.push(`hunk ${h.at} of ${p} (${a.said})`);
         return "";
       };
       // The groups: the file whole counts once in each question (frame), each view with its hunk.
@@ -1061,7 +1178,14 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       return why;
     };
     let timer;
-    const deadline = new Promise((done) => (timer = setTimeout(done, maxMs)));
+    const deadline = new Promise((done) => {
+      arm = () => {
+        clearTimeout(timer);
+        // Paused while a moot question is open: its end arms the timer again.
+        timer = setTimeout(() => (mootOpen ? null : done()), Math.max(0, endsAt - Date.now()));
+      };
+      arm();
+    });
     const work = queued.slice(0, JUDGE_MAX_PATHS);
     let next = 0;
     const lane = async () => {
@@ -1112,7 +1236,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       }
       return { why: `the result drops ${side === "main" ? "the default branch's" : "the Objective's"} change to ${lost.length} path(s): ${lost.join("; ")}`, lost: hunksLost, note: "", doubted };
     }
-    return { why: "", lost: [], doubted: [], note: mooted.length ? `${other} rewrote or removed every line of ${whose} ${mooted.join(", ")}, which the decision model judged moot` : "" };
+    return { why: "", lost: [], doubted: [], note: mooted.length ? `the merge leaves out ${whose} ${mooted.join("; ")}: ${other} removed what it edited, which each decision model named judged moot` : "" };
   };
 
   // The Objective whose kept merge this outbox set aside (asides), or null.

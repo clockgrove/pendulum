@@ -71,7 +71,7 @@ Triage and drift have their own gateway model settings; every other call uses tr
 To add a decision call: define the question (`type: "choice"`, `name`, `instructions`, `choices`), open a decider with the stage's shared `stage` object, call `decide`, and act only on a verdict at the floor.
 
 - **The floor** is `triage_min_confidence` while the gateway's triage model answers, else 0.7 (`triage.mjs` `confidenceFloor`). The fence check never goes under 0.7.
-- **No answer equals no decider** for triage, drift and the answer, edit and comment checks. The answer gate reads it as undecided. The conflict check re-asks the harness if the gateway is unsure, then gives `no_answer` the corrective pass; other codes Block naming the file. The fix-progress check reads no answer, and a verdict under the floor, as `off`; only `not_closer` at the floor Blocks as the work's.
+- **No answer equals no decider** for triage, drift and the answer, edit and comment checks. The answer gate reads it as undecided. The conflict check re-asks the harness on an unsure or `moot` gateway answer; `no_answer` gets the corrective pass; others Block naming the file. The fix-progress check reads no answer, and a verdict under the floor, as `off`; only `not_closer` at the floor Blocks as the work's.
 - **Outside a stage** (dispatcher, launcher, `serve`) only the gateway answers. With no key the answer check waits for the work stage, and the lapse is resumed once (LOCAL.md, The lease and deadlines).
 - **One stage, one harness adapter:** deciders with the same `stage` share its concurrency cap, usage-limit stop and usage record.
 - **On `auto`, a gateway that refuses the key or credits** (`auth`, `billing`) hands the rest of the stage to the harness, logged once.

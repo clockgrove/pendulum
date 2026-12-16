@@ -104,8 +104,8 @@ function hunkReader() {
 }
 
 /**
- * #452: the branch changes TTL and adds markStale after isStale; main changes TTL too and adds touch() at the same place,
- * so the rebase conflicts on stale.ts. `resolve` writes the worker's resolution; with `adapt`, a second commit adapts
+ * #452: the branch changes TTL and adds markStale after isStale; main adds touch() at the same place, so the rebase
+ * conflicts on stale.ts. `resolve` writes the worker's resolution; with `adapt`, a second commit adapts
  * markStale to main's code: one of its lines gets another argument, and a new line calls main's touch().
  */
 const staleBase = ["const TTL = 60;", "const LIMIT = 10;", "const UNIT = 1000;", "const NAME = \"stale\";", "const KIND = \"item\";", "", "export function isStale(item, now) {", "  return now - item.at > TTL;", "}", "", "// helpers", "// more helpers", "// end", ""];
@@ -226,7 +226,7 @@ function always(verdict, moot = "conflict") {
 }
 
 test("#452: a conflict pass that keeps the branch's change and adapts it to main's new code is judged kept, in one question for the path, and pushed", async () => {
-  const t = await drafted({ base: { "src/stale.ts": staleBase.join("\n") }, commits: [{ "src/stale.ts": staleFile(300, markStale) }], main: { "src/stale.ts": staleFile(120, touch) } });
+  const t = await drafted({ base: { "src/stale.ts": staleBase.join("\n") }, commits: [{ "src/stale.ts": staleFile(300, markStale) }], main: { "src/stale.ts": staleFile(60, touch) } });
   const adapted = staleFile(300, touch, markStale).replace("  return items.filter((i) => isStale(i, now))", "  items = items.map((i) => touch(i, now));\n  return items.filter((i) => isStale(i, now, TTL))");
   t.write({ "src/stale.ts": adapted });
   const { asked, judge } = hunkReader();
@@ -294,7 +294,8 @@ test("#740: a hunk too large to ask about and a hunk main made moot are kept wit
   const kept = await pass(-1);
   assert.equal(kept.why, "");
   // big.txt is decided on its lines (every inserted line in the result); only the branch's cedar.json hunk is asked: lost,
-  // then moot with main's change to its one line. Main's side is the result's exactly or held: never asked.
+  // then moot with main's change to its one line (no second opinion to ask here, so the one sure answer stands). Main's
+  // side is the result's exactly or held: never asked.
   assert.deepEqual(kept.asked.map((a) => [a.path, a.question]), [["worlds/cedar.json", "hunks_kept"], ["worlds/cedar.json", "hunk_moot"]]);
   assert.notEqual(kept.note, "");
   // One line of the large insertion dropped: no longer kept on its lines, and too large to ask about.
@@ -360,7 +361,19 @@ test("#830: prose both sides edited merges at sentence grain; a conflict pass's 
   const doc = (p1, p2) => [p1, ...Array.from({ length: 8 }, (_, i) => `Filler ${i + 1}.`), p2, ""].join("\n");
   const t = await drafted({ base: { "docs/b.md": doc("Alpha one. Beta two. Gamma three.", "Delta four. Epsilon five.") }, commits: [{ "docs/b.md": doc("Alpha one. Beta 2. Gamma three.", "Delta 4. Epsilon five.") }], main: { "docs/b.md": doc("Alpha one. Beta two. Gamma 3.", "Delta IV. Epsilon five.") } });
   t.write({ "docs/b.md": doc("Alpha one. Beta 2. Gamma 3.", "Delta IV. Epsilon five.") });
-  const { asked, judge } = fakeJudge({ "docs/b.md": 0.5 });
+  // The model is unsure of the branch's hunk; of main's, once the branch's sentence stands in its place, it says lost
+  // and then moot: the Objective's wording of the sentence both sides set stands.
+  const asked = [];
+  const decider = {
+    name: "fake",
+    model: "fake/model",
+    async decide(input, question) {
+      asked.push({ input });
+      if (input.includes("of the branch's change")) return { verdict: "kept", confidence: 0.5 };
+      return { verdict: question.name === "hunk_moot" ? "moot" : "lost", confidence: 0.9 };
+    },
+  };
+  const { judge } = openKeptCheck({ inputs: { triageModel: "fake/model" }, decider });
   const told = [];
   const again = async () => {
     told.push(t.box.rebaseLost.map((h) => `${h.path} ${h.side} ${h.at}/${h.of}`));
@@ -368,19 +381,19 @@ test("#830: prose both sides edited merges at sentence grain; a conflict pass's 
     return true;
   };
   assert.equal(await t.guard(judge, again), "");
-  // Only the branch's second paragraph hunk was asked, kept under the floor; it went back to the worker, whose restored
-  // sentence git then finds as the branch left it, with no question.
-  assert.deepEqual(asked.map((a) => [...a.input.matchAll(/\nHunk (\d+) of (\d+) /g)].map((m) => `${m[1]}/${m[2]}`)), [["2/2"]]);
+  // First only the branch's second paragraph hunk was asked, kept under the floor; it went back to the worker, whose
+  // restored sentence git then finds as the branch left it, with no question. Main's hunk of that sentence is then asked.
+  assert.deepEqual(asked.map((a) => [...a.input.matchAll(/\nHunk (\d+) of (\d+) of the (branch|default branch)/g)].map((m) => `${m[3]} ${m[1]}/${m[2]}`)), [["branch 2/2"], ["default branch 2/2"], ["default branch 2/2"]]);
   assert.deepEqual(told, [["docs/b.md branch 2/2"]]);
 });
 
 test("#1166: a check question with no readable answer goes back to the worker, as an unsure verdict does, before any Block", async () => {
-  // The branch removes b from a one-line list, main removes a; the conflict pass's ["c"] is right, and git's merge of
-  // each side's hunk conflicts with it, so the model is asked. Its first answer and the one re-ask (decider.mjs
+  // The branch removes b from a one-line list (plain text: a JSON list is kept on its value, with no question), main
+  // removes a; the conflict pass's "c" is right, and git's merge of each side's hunk conflicts with it, so the model is asked. Its first answer and the one re-ask (decider.mjs
   // askedAgain) are unreadable; after the corrective pass it answers kept.
-  const file = "data/pending.json";
-  const t = await drafted({ base: { [file]: '["a","b","c"]\n' }, commits: [{ [file]: '["a","c"]\n' }], main: { [file]: '["b","c"]\n' } });
-  t.write({ [file]: '["c"]\n' });
+  const file = "data/pending.txt";
+  const t = await drafted({ base: { [file]: "a, b, c\n" }, commits: [{ [file]: "a, c\n" }], main: { [file]: "b, c\n" } });
+  t.write({ [file]: "c\n" });
   const none = { verdict: null, confidence: null, error: "no_answer" };
   const answers = [none, none];
   const decider = { name: "fake", model: "fake/model", decide: async () => answers.shift() ?? { verdict: "kept", confidence: 0.9 } };
@@ -471,7 +484,7 @@ test("#1206 T17: a resolution that keeps both sides and also rewords a line else
   const t = await drafted({ base: { [file]: text("b") }, commits: [{ [file]: text("branch b") }], main: { [file]: text("main b") } });
   t.write({ [file]: text("branch b\nmain b", "An intro line, trimmed.") });
   // The branch's hunk is the model's (git's merge of it conflicts with the joined line); the default branch's is held: the
-  // branch changed its one line too.
+  // result holds the line it adds, and the line it removes is gone.
   const { asked, judge } = hunkReader();
   assert.equal(await t.guard(judge), "");
   assert.deepEqual(asked.map((a) => a.side), ["branch"]);
@@ -524,4 +537,222 @@ test("#1235: two functions added at one place that share a line, the branch's ke
   const { asked, judge } = fakeJudge({}, "lost");
   const left = await t.kept(judge);
   assert.deepEqual([left.lost.map((h) => [h.path, h.side, h.at]), asked.some((a) => a.input.includes("The file holds every line hunk 1 adds"))], [[["m.js", "branch", 1]], true]);
+});
+
+/**
+ * The two models a moot verdict takes (kept.mjs openKeptCheck): the first says every hunk of the branch's change kept
+ * and every hunk of the default branch's lost, and answers the moot question `first` ("none": no readable answer); the
+ * second opinion answers it `second`. `lostAt`: both models' confidence in `lost`. `asked`: each question's side, kind and who was asked, with its
+ * input.
+ */
+function twoModels(first, second, firstAt = 0.9, lostAt = 0.9) {
+  const asked = [];
+  const model = (by, moot, at) => ({
+    name: by,
+    model: `fake/${by}`,
+    async decide(input, question) {
+      const side = input.includes("of the default branch's change") ? "main" : "branch";
+      asked.push({ side, question: question.name, by, input });
+      if (question.name === "hunk_moot") return moot === "none" ? { verdict: null, confidence: null, error: "no_answer" } : { verdict: moot, confidence: at };
+      return side === "main" ? { verdict: "lost", confidence: lostAt } : { verdict: "kept", confidence: 0.9 };
+    },
+  });
+  return { asked, judge: openKeptCheck({ inputs: { triageModel: "fake/first" }, decider: model("first", first, firstAt), second: model("second", second, 0.9) }).judge };
+}
+
+test("a hunk the other side changed part of, the rest gone from the merge at its place, is moot on two models' word: no corrective pass, no Block; one model's word, or the base's line still standing, is not", async () => {
+  // A list of two entries: the branch deletes the first; main rewords the first and deletes the second, one hunk.
+  const file = "src/README.md";
+  const doc = (...entries) => `${["# Art", "", "Intro.", "", "## Placeholders", "", ...entries, "", "## Credits", "", "Thanks."].join("\n")}\n`;
+  const [ground, sky] = ["- `ground.png`: a flat ground tile", "- `sky-light.png`: the light sky"];
+  const run = async (first, second, resolved = doc(), firstAt = 0.9, lostAt = 0.9) => {
+    const t = await drafted({ base: { [file]: doc(ground, sky) }, commits: [{ [file]: doc(sky) }], main: { [file]: doc("- `ground.png`: the ground tile, 64 px") } });
+    t.write({ [file]: resolved });
+    const { asked, judge } = twoModels(first, second, firstAt, lostAt);
+    const told = [];
+    const again = async () => {
+      told.push(t.box.rebaseLost.map((h) => [h.path, h.side, h.at, h.of]));
+      return true;
+    };
+    const why = await t.guard(judge, again);
+    return { t, why, told, main: asked.filter((a) => a.side === "main").map((a) => [a.question, a.by]), moot: asked.find((a) => a.question === "hunk_moot")?.input };
+  };
+  // The merge has neither entry. Both models say moot: delivered with no corrective pass, the drop on the note.
+  const moot = await run("moot", "moot");
+  assert.deepEqual([moot.why, moot.told, moot.main], ["", [], [["hunks_kept", "first"], ["hunk_moot", "first"], ["hunk_moot", "second"]]]);
+  assert.ok(moot.t.box.rebaseNote.includes(file) && moot.t.box.rebaseNote.includes("fake/second"), moot.t.box.rebaseNote);
+  assert.equal(await moot.t.box.push(), true, moot.t.box.error);
+  // The question holds the branch's change to the line both changed, and the line it left alone as gone from the merge.
+  const tag = /<<<BEGIN ([0-9a-f]{16})>>>/.exec(moot.moot)[1];
+  assert.ok(moot.moot.includes(`same base:\n<<<BEGIN ${tag}>>>\n@@ -7 +6,0 @@ Intro.\n-${ground}\n<<<END ${tag}>>>`) && moot.moot.includes(`the merge removed them at their place:\n<<<BEGIN ${tag}>>>\n${sky}\n<<<END ${tag}>>>`), moot.moot);
+  // A `lost` both models gave under the floor is asked about too, and moot settles it before any corrective pass.
+  const leaning = await run("moot", "moot", doc(), 0.9, 0.55);
+  assert.deepEqual([leaning.why, leaning.told, leaning.main], ["", [], [["hunks_kept", "first"], ["hunks_kept", "second"], ["hunk_moot", "first"], ["hunk_moot", "second"]]]);
+  // The first model's sure conflict stands, with no second opinion: one corrective pass told the hunk, then the Block.
+  const conflict = await run("conflict", "moot");
+  assert.deepEqual([conflict.told, conflict.main.slice(0, 2)], [[[[file, "main", 1, 1]]], [["hunks_kept", "first"], ["hunk_moot", "first"]]]);
+  assert.ok(!conflict.main.some(([, by]) => by === "second"));
+  assert.notEqual(conflict.why, "");
+  assert.equal(await conflict.t.box.push(), false);
+  // The first model's moot is not enough: the second opinion's conflict sends it back.
+  const split = await run("moot", "conflict");
+  assert.deepEqual([split.told.length, split.main.slice(0, 3).map(([, by]) => by)], [1, ["first", "first", "second"]]);
+  assert.notEqual(split.why, "");
+  // Nor is the second opinion's moot alone: after the first model's conflict under the floor, its moot under the
+  // floor or no answer it could read, the second opinion is not asked, and the hunk goes back.
+  for (const [first, at] of [["conflict", 0.4], ["moot", 0.6], ["none", 0.9]]) {
+    const r = await run(first, "moot", doc(), at);
+    assert.deepEqual([r.told.length, r.main.some(([, by]) => by === "second")], [1, false], first);
+    assert.notEqual(r.why, "");
+  }
+  // The merge keeps the second entry, which the branch never touched: the base's line stands, so no moot question.
+  const stands = await run("moot", "moot", doc(sky));
+  assert.deepEqual([stands.told.length, stands.main.some(([q]) => q === "hunk_moot")], [1, false]);
+  assert.notEqual(stands.why, "");
+});
+
+test("main rewrites eleven lines, the branch one of them, and the merge keeps the branch's line among the base's other ten: no moot question, the corrective pass", async () => {
+  const file = "notes.txt";
+  const text = (mid) => `${[...Array.from({ length: 9 }, (_, i) => `head ${i + 1}`), ...mid, ...Array.from({ length: 9 }, (_, i) => `tail ${i + 1}`)].join("\n")}\n`;
+  const old = Array.from({ length: 11 }, (_, i) => `old ${i + 10}`);
+  const tweaked = old.map((l, i) => (i === 2 ? "old 12, tweaked" : l));
+  const t = await drafted({ base: { [file]: text(old) }, commits: [{ [file]: text(tweaked) }], main: { [file]: text(old.map((_, i) => `new ${i + 10}`)) } });
+  t.write({ [file]: text(tweaked) });
+  const { asked, judge } = twoModels("moot", "moot");
+  const left = await t.kept(judge);
+  assert.deepEqual([left.lost.map((h) => [h.path, h.side, h.at]), asked.map((a) => a.question)], [[[file, "main", 1]], ["hunks_kept"]]);
+});
+
+test("#1206: a hunk of main's whose every line the branch changed is asked about: a function the branch moved to another file without main's fix Blocks on conflict, with its new place in the question; the branch's own value for one setting passes on moot", async () => {
+  // The branch moves total() from a.js to a new b.js; main fixes a line inside it. The merge has the branch's a.js.
+  const fn = (fix) => ["export function total(items) {", "  let sum = 0;", fix ? "  for (const i of items ?? []) sum += i.price;" : "  for (const i of items) sum += i.price;", "  return sum;", "}"];
+  const a = (...body) => `${["const TTL = 60;", "", ...body, "", "export const name = \"a\";"].join("\n")}\n`;
+  const moved = await drafted({ base: { "src/a.js": a(...fn(false)) }, commits: [{ "src/a.js": a("// total() lives in b.js"), "src/b.js": `${fn(false).join("\n")}\n` }], main: { "src/a.js": a(...fn(true)) } });
+  moved.write({ "src/a.js": a("// total() lives in b.js") });
+  const m = twoModels("conflict", "moot");
+  const told = [];
+  const why = await moved.guard(m.judge, async () => {
+    told.push(moved.box.rebaseLost.map((h) => [h.path, h.side, h.at, h.of]));
+    return true;
+  });
+  assert.notEqual(why, "");
+  assert.deepEqual([told, m.asked.slice(0, 2).map((x) => [x.side, x.question])], [[[["src/a.js", "main", 1, 1]]], [["main", "hunks_kept"], ["main", "hunk_moot"]]]);
+  const tag = /<<<BEGIN ([0-9a-f]{16})>>>/.exec(m.asked[1].input)[1];
+  assert.ok(m.asked[1].input.includes(`Another file the merge holds:\n<<<BEGIN ${tag}>>>\nsrc/b.js\n<<<END ${tag}>>>\n\nLines 1 to 5 of that file, where the merge adds lines the branch removed here:\n<<<BEGIN ${tag}>>>\n${fn(false).join("\n")}\n<<<END ${tag}>>>`), m.asked[1].input);
+  assert.equal(await moved.box.push(), false);
+  // Both sides set TTL, and the merge has the branch's value: both models say moot, and it is delivered.
+  const ttl = (n) => `${[`const TTL = ${n};`, "", "export const name = \"a\";"].join("\n")}\n`;
+  const set = await drafted({ base: { "src/a.js": ttl(60) }, commits: [{ "src/a.js": ttl(300) }], main: { "src/a.js": ttl(120) } });
+  set.write({ "src/a.js": ttl(300) });
+  const s = twoModels("moot", "moot");
+  assert.equal(await set.guard(s.judge), "");
+  assert.deepEqual(s.asked.map((x) => [x.side, x.question, x.by]), [["main", "hunks_kept", "first"], ["main", "hunk_moot", "first"], ["main", "hunk_moot", "second"]]);
+  assert.equal(await set.box.push(), true, set.box.error);
+});
+
+test("a hunk's change to a line the other side left alone must be in the merge for the moot question: a merge that deletes that line is a loss on either side, with no question", async () => {
+  // One side sets the url and the retries, two lines of one hunk; the other renames the url's line only. The merge keeps
+  // the renamed line and deletes the retries line: the line is gone from its place, but not as the first side left it.
+  const file = "client.conf";
+  const conf = (...mid) => `${["# client", "", ...mid, "", "timeout = 30"].join("\n")}\n`;
+  const [both, renamed] = [conf('url = "https://api.example/v2"', "retries = 5"), conf('endpoint = "https://api.example/v1"', "retries = 3")];
+  for (const [side, branch, main] of [["main", renamed, both], ["branch", both, renamed]]) {
+    const t = await drafted({ base: { [file]: conf('url = "https://api.example/v1"', "retries = 3") }, commits: [{ [file]: branch }], main: { [file]: main } });
+    t.write({ [file]: conf('endpoint = "https://api.example/v1"') });
+    const { asked, judge } = always("lost", "moot");
+    const left = await t.kept(judge);
+    assert.deepEqual([left.lost.some((h) => h.side === side), asked.some((a) => a.question === "hunk_moot" && a.input.includes(`of the ${side === "main" ? "default branch" : "branch"}'s change`))], [true, false], side);
+  }
+});
+
+test("a function the branch deleted for good stays moot beside an unrelated new function elsewhere that shares a return and a brace; the question says no other file holds it", async () => {
+  const fn = (fix) => ["export function total(items) {", "  let sum = 0;", fix ? "  for (const i of items ?? []) sum += i.price;" : "  for (const i of items) sum += i.price;", "  return sum;", "}"];
+  const a = (...body) => `${["const TTL = 60;", "", ...body, "", "export const name = \"a\";"].join("\n")}\n`;
+  const count = ["export function count(rows) {", "  const sum = rows.length;", "  return sum;", "}", ""].join("\n");
+  const t = await drafted({ base: { "src/a.js": a(...fn(false)) }, commits: [{ "src/a.js": a("// the caller totals now"), "src/c.js": count }], main: { "src/a.js": a(...fn(true)) } });
+  t.write({ "src/a.js": a("// the caller totals now") });
+  const m = twoModels("moot", "moot");
+  assert.equal(await t.guard(m.judge), "");
+  const said = m.asked.find((x) => x.question === "hunk_moot").input;
+  assert.deepEqual([said.includes("Another file the merge holds"), said.includes("In no other file the branch changed does the merge add")], [false, true], said);
+});
+
+test("the moot question's second opinion has its own time, whatever the check has left; cut off, or stopped by a usage limit, it is not moot", async () => {
+  // The whole check gets less than one decision call's time: the second opinion is asked all the same.
+  const ttl = (n) => `${[`const TTL = ${n};`, "", "export const name = \"a\";"].join("\n")}\n`;
+  const t = await drafted({ base: { "src/a.js": ttl(60) }, commits: [{ "src/a.js": ttl(300) }], main: { "src/a.js": ttl(120) } });
+  t.write({ "src/a.js": ttl(300) });
+  const built = await t.box.result(t.draft);
+  const m = twoModels("moot", "moot");
+  assert.equal(await t.box.kept({ draft: t.draft, head: built.sha, judge: m.judge, maxMs: 30_000 }), "");
+  assert.deepEqual(m.asked.map((x) => [x.question, x.by]), [["hunks_kept", "first"], ["hunk_moot", "first"], ["hunk_moot", "second"]]);
+  // The judge alone: the check's signal ended before the second opinion; and a second opinion its usage limit stopped.
+  const item = { path: "src/a.js", side: "main", of: 1, file: ttl(300), hunks: [{ at: 1, text: "@@ -1 +1 @@\n-const TTL = 60;\n+const TTL = 120;" }], main: "@@ -1 +1 @@\n-const TTL = 60;\n+const TTL = 300;" };
+  const sure = { name: "first", model: "fake/first", decide: async () => ({ verdict: "moot", confidence: 0.95 }) };
+  const stop = new AbortController();
+  const ended = { name: "first", model: "fake/first", decide: async () => (stop.abort(), { verdict: "moot", confidence: 0.95 }) };
+  let seconds = 0;
+  const never = { name: "second", model: "fake/second", decide: async () => (seconds++, { verdict: "moot", confidence: 0.95 }) };
+  const cut = await openKeptCheck({ inputs: { triageModel: "fake/first" }, decider: ended, second: never }).judge(item, { signal: stop.signal });
+  assert.deepEqual([cut.moot, seconds], [false, 0]);
+  const limited = { name: "second", model: "fake/second", decide: async () => ({ verdict: null, confidence: null, error: "rate_limited" }) };
+  assert.equal((await openKeptCheck({ inputs: { triageModel: "fake/first" }, decider: sure, second: limited }).judge(item)).moot, false);
+});
+
+test("#1206: a hunk of main's too large to ask about, every line of it rewritten by the branch, is held as before; a JSON list each side took its own entry out of is kept on its value, with no question", async () => {
+  const rows = (word) => Array.from({ length: 900 }, (_, i) => `${word} row ${i + 1}: ${"x".repeat(80)}`);
+  const file = (mid) => `${["head", "", ...mid, "", "tail"].join("\n")}\n`;
+  const big = await drafted({ base: { "data/rows.txt": file(rows("base")) }, commits: [{ "data/rows.txt": file(rows("branch")) }], main: { "data/rows.txt": file(rows("main")) } });
+  big.write({ "data/rows.txt": file(rows("branch")) });
+  const b = always("lost");
+  assert.deepEqual([(await big.kept(b.judge)).why, b.asked.length], ["", 0]);
+  const list = await drafted({ base: { "data/pending.json": '{"pending":["a","b","c"]}\n' }, commits: [{ "data/pending.json": '{"pending":["a","c"]}\n' }], main: { "data/pending.json": '{"pending":["b","c"]}\n' } });
+  list.write({ "data/pending.json": '{"pending":["c"]}\n' });
+  const l = always("lost");
+  assert.deepEqual([(await list.kept(l.judge)).why, l.asked.length], ["", 0]);
+  // An entry one side took out that the result still holds is not that value: asked as before.
+  const back = await drafted({ base: { "data/pending.json": '{"pending":["a","b","c"]}\n' }, commits: [{ "data/pending.json": '{"pending":["a","c"]}\n' }], main: { "data/pending.json": '{"pending":["b","c"]}\n' } });
+  back.write({ "data/pending.json": '{"pending":["b","c"]}\n' });
+  const k = always("lost");
+  assert.notEqual((await back.kept(k.judge)).why, "");
+});
+
+test("a file the branch split in three, with main's fix in the middle function: the moot question shows that function's new file, though it holds a third of what the branch removed", async () => {
+  const fn = (name, body) => [`export function ${name}(items) {`, `  const ${name}List = items.filter(Boolean);`, body, `  return ${name}List;`, "}", ""];
+  const [one, three] = [fn("one", "  oneList.sort();"), fn("three", "  threeList.reverse();")];
+  const two = (fix) => fn("two", fix ? "  twoList.push(...(items.extra ?? []));" : "  twoList.push(...items.extra);");
+  const text = (...fns) => `${fns.flat().join("\n")}\n`;
+  const t = await drafted({
+    base: { "src/a.js": text(one, two(false), three) },
+    commits: [{ "src/a.js": "// split into one.js, two.js and three.js\n", "src/one.js": text(one), "src/two.js": text(two(false)), "src/three.js": text(three) }],
+    main: { "src/a.js": text(one, two(true), three) },
+  });
+  t.write({ "src/a.js": "// split into one.js, two.js and three.js\n" });
+  const m = twoModels("conflict", "moot");
+  assert.notEqual(await t.guard(m.judge, async () => true), "");
+  const said = m.asked.find((x) => x.question === "hunk_moot").input;
+  const tag = /<<<BEGIN ([0-9a-f]{16})>>>/.exec(said)[1];
+  assert.ok(said.includes(`Another file the merge holds:\n<<<BEGIN ${tag}>>>\nsrc/two.js\n<<<END ${tag}>>>`) && !said.includes("src/one.js") && !said.includes("In no other file"), said);
+});
+
+test("the moot question says what the merge has where the other side left the hunk's lines alone: other lines, not removed; and that an added line it lacks may be one of theirs reworded", async () => {
+  const doc = (...entries) => `${["# Art", "", "## Placeholders", "", ...entries, "", "## Credits", "", "Thanks."].join("\n")}\n`;
+  const [ground, sky] = ["- `ground.png`: a flat ground tile", "- `sky-light.png`: the light sky"];
+  // Main replaces both entries with one reworded sky entry; the branch rewords the ground entry only; the merge keeps
+  // the branch's ground entry and drops the sky entry.
+  const mirror = await drafted({ base: { "README.md": doc(ground, sky) }, commits: [{ "README.md": doc("- `ground.png`: the sand tile", sky) }], main: { "README.md": doc("- `sky-light.png`: the sky at dusk, 64 px") } });
+  mirror.write({ "README.md": doc("- `ground.png`: the sand tile") });
+  const m = twoModels("conflict", "moot");
+  assert.notEqual((await mirror.kept(m.judge)).why, "");
+  const said = m.asked.find((x) => x.question === "hunk_moot" && x.side === "main").input;
+  const tag = /<<<BEGIN ([0-9a-f]{16})>>>/.exec(said)[1];
+  assert.ok(said.includes(`the merge replaced them at their place with other lines:\n<<<BEGIN ${tag}>>>\n${sky}\n<<<END ${tag}>>>`) && said.includes("may be the new form of a line the branch left alone") && said.includes(`<<<BEGIN ${tag}>>>\n- \`sky-light.png\`: the sky at dusk, 64 px\n<<<END ${tag}>>>`), said);
+  // Main deletes both entries, the branch rewords the ground entry; the merge puts other text where the sky entry was
+  // and the sky entry under Credits.
+  const gone = await drafted({ base: { "README.md": doc(ground, sky) }, commits: [{ "README.md": doc("- `ground.png`: the sand tile", sky) }], main: { "README.md": doc() } });
+  gone.write({ "README.md": doc("- `ground.png`: the sand tile", "- the sky entry is under Credits").replace("Thanks.", `${sky}\nThanks.`) });
+  const g = twoModels("conflict", "moot");
+  await gone.kept(g.judge);
+  const asked = g.asked.find((x) => x.question === "hunk_moot" && x.side === "main")?.input ?? "";
+  assert.ok(asked.includes("the merge replaced them at their place with other lines:") && !asked.includes("the merge removed them at their place"), asked);
 });
