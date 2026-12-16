@@ -5,7 +5,7 @@
 import { getPr, listComments, prComment, rest, strictUpToDate, transientError, updatePrBranch, githubNow } from "./github.mjs";
 import { log } from "./inputs.mjs";
 import { dropKept } from "./stop.mjs";
-import { STATES, closingBook, exitsOf, ledgerOf, prFact, project, readFacts, reconcile, releaseLease, renewLease, self, takeLease, writeExit, writes, LEASE_RENEW_MS, renewEvery, renewalNext } from "./reconcile.mjs";
+import { STATES, closingBook, exitReadBack, exitsOf, ledgerOf, prFact, project, readFacts, reconcile, releaseLease, renewLease, self, takeLease, writeExit, writes, LEASE_RENEW_MS, renewEvery, renewalNext } from "./reconcile.mjs";
 import { applyExit, mergeBlockReason, mergeReadyOne, rebaseBlock, rebaseNotice } from "./session.mjs";
 import { bookLedger } from "./handoff.mjs";
 import { REBASE_LIMIT } from "./logic.mjs";
@@ -108,10 +108,31 @@ export function keepLease(repo, issue, who, action, opts, { onLost = () => {}, e
   );
 }
 
-/** Release this stage's lease as it ends, unless its parent holds it (keepLease): a local loop releases its own. */
-export async function endLease(repo, issue, who, opts, { env = process.env } = {}) {
-  if (who.route === "local" && env.PENDULUM_LEASE_HOLDER) return;
-  await releaseLease(repo, issue, who.holder, opts).catch((e) => log(`#${issue} lease: ${String(e?.message || e).slice(0, 120)}`));
+/** How long a stage waits before it reads its exit record back a second time (endLease). */
+export const READ_BACK_RETRY_MS = 3000;
+
+/**
+ * Release this stage's lease as it ends, unless its parent holds it (keepLease): a local loop releases its own. A stage
+ * that ends on an exit (`exit`: `{kind, stage}`, its kind one of EXIT_KINDS) releases it only once that exit record
+ * reads back (exitReadBack), read a second time after READ_BACK_RETRY_MS when the first read does not show it; else
+ * the lease stays and expires into the lost-stage rule, which relaunches or Blocks it, never an Objective left with no
+ * lease and no record. Returns whether it released it. `readBack` and `release` are the GitHub calls (a test's own).
+ */
+export async function endLease(repo, issue, who, opts, { env = process.env, exit = null, readBack = exitReadBack, release = releaseLease, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  if (who.route === "local" && env.PENDULUM_LEASE_HOLDER) return false;
+  if (exit) {
+    let read = await readBack(repo, issue, who.holder, exit, opts);
+    if (!read) {
+      await sleep(READ_BACK_RETRY_MS);
+      read = await readBack(repo, issue, who.holder, exit, opts);
+    }
+    if (!read) {
+      log(`#${issue}: its \`${exit.kind}\` exit record did not read back; the lease stays and expires into the lost-stage rule`);
+      return false;
+    }
+  }
+  await release(repo, issue, who.holder, opts).catch((e) => log(`#${issue} lease: ${String(e?.message || e).slice(0, 120)}`));
+  return true;
 }
 
 /**

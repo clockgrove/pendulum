@@ -179,7 +179,7 @@ Then:
 
 A comment counts only when its author has write access or is a maintainer the workflow names (`notify`, `maintainers`).
 
-`pendulum wait` prints one JSON line per Objective that Blocked, asked a Question, went In review, merged or closed, within 30 seconds, on every route ([LOCAL.md](LOCAL.md#run-it)), for an agent supervising the queue.
+`pendulum wait` prints one JSON line per Objective that Blocked, asked a Question, went In review, merged, closed or stalled (nothing takes it on), within 30 seconds, on every route ([LOCAL.md](LOCAL.md#run-it)); `pendulum status` shows stalls too.
 
 ## Pendulum merges on its own
 
@@ -230,7 +230,7 @@ The card counts no human actions or tests added.
 
 ## Siblings that touch the same files
 
-When two Objectives edit the same lines, Pendulum merges the default branch into the later; its worker resolves only conflicted files, checked to keep both sides. A doubted result Blocks; `pendulum accept-merge` shows it, `--accept <sha>` pushes it and resumes. Adjacent JSON keys and Markdown sections keep both. After `rebase_limit` rebases in 24 hours, it Blocks naming the files. Without a merge queue, a PR merely behind gets GitHub's update-branch, no worker run.
+When two Objectives edit the same lines, Pendulum merges the default branch into the later; its worker resolves conflicted files, checked to keep both sides. A doubted result Blocks; `pendulum accept-merge` shows it, `--accept <sha>` pushes it and resumes. Adjacent JSON keys and Markdown sections keep both. After `rebase_limit` rebases in 24 hours, it Blocks. Without a merge queue, a PR merely behind gets GitHub's update-branch.
 
 An Objective's known files are its open PR's files and its plan.json items' `files`; before its plan, it overlaps nothing. Two PRs conflict when a trial merge (`git merge-tree`) of both heads clashes; different lines do not.
 
@@ -297,4 +297,4 @@ Install Pendulum as a plugin ([Quick start](../README.md#quick-start)): skill-on
 
 `/pendulum:pendulum-run --here` and, by default, `/pendulum:pendulum-review-here` run in your own session, unsandboxed, as you, outside Pendulum's spending caps.
 
-On the command line, local mode ([LOCAL.md](LOCAL.md#run-it)) has `pendulum serve`, `pendulum run <issue>` and `pendulum review <pr>`. Any route has `pendulum wait`, `pendulum resume <issue>` and `pendulum accept-merge <issue>`.
+On the command line, local mode ([LOCAL.md](LOCAL.md#run-it)) has `pendulum serve`, `pendulum run <issue>` and `pendulum review <pr>`. Any route has `pendulum wait`, `pendulum status`, `pendulum resume <issue>` and `pendulum accept-merge <issue>`.
