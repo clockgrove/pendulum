@@ -74,7 +74,7 @@ import { openEditCheck } from "./lib/edit-check.mjs";
 import { faultsMarker, openSandboxCheck, stageFaultKinds, stageFaults, stageReds, stageStreams } from "./lib/faults.mjs";
 import { deciderKind, settleDecisionCosts } from "./lib/decider.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
-import { keepSeed, seedOf, seedable } from "./lib/seed.mjs";
+import { cleanFetch, keepSeed, seedOf, seedable } from "./lib/seed.mjs";
 import { GATEWAY } from "./lib/adapters/decider.mjs";
 
 /** Every exit this stage applies waits while a stop of its Objective is under way: the stop's own exit stands (stop.mjs). */
@@ -913,9 +913,12 @@ async function main() {
     await progress(first ? "install (first time on this machine)" : "install", installStep);
     const i = await installDeps(checkout, install, { env: childBase, timeoutMs: remainingMs(deadlineAt), tools: installTools(installTree, inputs.install) });
     installStep.end = Date.now();
-    // What this install fetched, for the work job's cache to save (agent.mjs keepStore): before any harness runs.
+    // What this install fetched, for the work job's cache to save (agent.mjs keepStore): before any harness runs, and only
+    // from a clean fetch of the default branch's lockfiles (seed.mjs cleanFetch), since every later job restores it.
     // An install that wrote no store (its managers' caches named elsewhere) is said, so a cache that never saves is explained.
-    if (i.ok && access.agent) await keepStore(access.agent).then((kept) => kept || log("install: no download store kept for the cache (none in the agent's home, or no runner temp directory)"), (e) => log(`install: the download store was not kept for the cache (${String(e?.message || e).slice(0, 160)})`));
+    const fetched = cleanFetch({ resumed, continued: !!continued, restored: !!entry?.source, ok: i.ok, choice: installChoice(installTree, inputs.install) });
+    if (fetched && access.agent) await keepStore(access.agent).then((kept) => kept || log("install: no download store kept for the cache (none in the agent's home, or no runner temp directory)"), (e) => log(`install: the download store was not kept for the cache (${String(e?.message || e).slice(0, 160)})`));
+    else if (i.ok && access.agent) log("install: the download store is not kept for the cache: not a fetch-only install of the default branch's lockfiles on a fresh branch");
     if (i.repaired) log(`install: ${i.first} the first time; repaired by ${i.repairs === 1 ? "a clean reinstall" : `${i.repairs} clean reinstalls`}`);
     const ended = installEnd(i, { continued: !!continued, command: install });
     if (ended.block) {
@@ -927,7 +930,7 @@ async function main() {
     // A local Objective's first install on this machine, before any harness ran on its caches, when it only fetched on a
     // branch made from the default branch: what it fetched joins the machine's seed store (seed.mjs seedable). A failure
     // to add it costs later Objectives a download, not this stage.
-    const seed = seedable({ first, resumed, setup: !!inputs.setup, ok: i.ok, choice: installChoice(installTree, inputs.install) }) ? seedOf(process.env.PENDULUM_LOCAL_SEED) : null;
+    const seed = seedable({ first, setup: !!inputs.setup, resumed, continued: !!continued, restored: !!entry?.source, ok: i.ok, choice: installChoice(installTree, inputs.install) }) ? seedOf(process.env.PENDULUM_LOCAL_SEED) : null;
     if (seed) {
       try {
         keepSeed(seed.seed, seed.caches);

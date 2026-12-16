@@ -78,3 +78,54 @@ test("#909 local: a node_modules that is a link is neither emptied nor seeded th
     laySeed(seed, a);
     assert.deepEqual([readFileSync(join(outside, ".pnpm-store", "keep"), "utf8"), existsSync(join(seed, readFileSync(join(seed, "current"), "utf8"), "pnpm"))], ["theirs", false]);
   }));
+
+test("#909 Actions: the work job keeps its store only from a fetch-only install of the default branch's lockfiles on a fresh branch (cleanFetch)", async () => {
+  const { installChoice } = await import("../scripts/lib/checkout.mjs");
+  const { cleanFetch } = await import("../scripts/lib/seed.mjs");
+  const choiceWith = (lockfile, setting = "auto") =>
+    withRoot((root) => {
+      writeFileSync(join(root, lockfile), "");
+      return installChoice(root, setting);
+    });
+  const fresh = (choice) => ({ resumed: false, continued: false, restored: false, ok: true, choice });
+  const [npm, pnpm, uv, poetry] = ["package-lock.json", "pnpm-lock.yaml", "uv.lock", "poetry.lock"].map((f) => choiceWith(f));
+  assert.deepEqual([npm, pnpm].map((c) => cleanFetch(fresh(c))), [true, true], "a fresh npm or pnpm install");
+  assert.deepEqual([uv, poetry].map((c) => cleanFetch(fresh(c))), [false, false], "uv and poetry build source packages");
+  assert.equal(cleanFetch(fresh(choiceWith("package-lock.json", "npm ci"))), false, "a command the repository gives");
+  assert.deepEqual(
+    [{ resumed: true }, { continued: true }, { restored: true }, { ok: false }].map((x) => cleanFetch({ ...fresh(npm), ...x })),
+    [false, false, false, false],
+    "an existing branch, a paused pass's kept checkout, an interrupted pass's restored source, a failed install",
+  );
+  assert.deepEqual([seedable({ ...fresh(npm), first: true }), seedable({ ...fresh(npm), first: true, continued: true })], [true, false], "local mode's seed follows the same rule");
+});
+
+test("#909 Actions: a store is copied without links or other special files, and a store that is itself a link is not copied", async () => {
+  const { storeCopy } = await import("../scripts/lib/agent.mjs");
+  const { execFileSync } = await import("node:child_process");
+  const owner = `${process.getuid()}:${process.getgid()}`;
+  const copy = (from, to) => {
+    const [sh, ...args] = storeCopy(from, to, owner);
+    try {
+      execFileSync(sh, args, { stdio: "ignore" });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  withRoot((root) => {
+    const store = join(root, "store");
+    mkdirSync(join(store, "npm", "_cacache"), { recursive: true });
+    writeFileSync(join(store, "npm", "_cacache", "entry"), "x");
+    symlinkSync("/etc/passwd", join(store, "npm", "out"));
+    symlinkSync(root, join(store, "dir-link"));
+    execFileSync("mkfifo", [join(store, "fifo")]);
+    assert.equal(copy(store, join(root, "saved")), true);
+    assert.deepEqual(readdirSync(join(root, "saved")).sort(), ["npm"]);
+    assert.deepEqual(readdirSync(join(root, "saved", "npm")), ["_cacache"]);
+    assert.equal(readFileSync(join(root, "saved", "npm", "_cacache", "entry"), "utf8"), "x");
+    symlinkSync(store, join(root, "linked"));
+    assert.equal(copy(join(root, "linked"), join(root, "saved-2")), false);
+    assert.equal(existsSync(join(root, "saved-2")), false);
+  });
+});

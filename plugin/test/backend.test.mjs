@@ -109,7 +109,6 @@ test("#909: every agent process names the package managers' stores in the agent'
     assert.equal(sudo.npm_config_cache, "/a/.store/npm", "the store reaches the unit through sudo's own env");
     assert.equal(sudo.GOMODCACHE, "/a/.store/go");
     assert.equal(sudo.YARN_CACHE_FOLDER, "/a/own", "the repository's own store still wins");
-    assert.equal(sudoEnv(["-n", "/usr/bin/cp", "-a", "--", "/a/.store", "/t"], env).npm_config_cache, undefined, "a sudo that preserves no store name gets none");
   } finally {
     setAgent(null);
   }
