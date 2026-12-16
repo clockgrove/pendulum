@@ -30,6 +30,9 @@ export const MODEL_DEFAULTS = {
   copilot: { model: "", subagent_model: "", subagent_effort: "", reviewer_model: "" },
 };
 
+/** The efforts Claude Code takes, for a session (`--effort`) or an agent (its --agents schema, CLI 2.1.346); any other stops it at start. */
+export const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+
 /** This plugin's version (its manifest), the tag the Action default and setup's fallback pin name. */
 export const PENDULUM_VERSION = JSON.parse(readFileSync(new URL("../../.claude-plugin/plugin.json", import.meta.url), "utf8")).version;
 
@@ -61,6 +64,7 @@ export const DEFAULTS = {
   subagent_effort: "", // empty: MODEL_DEFAULTS for the harness (the implementer sub-agents' effort, pinned in their agent file)
   reviewer_model: "", // empty: MODEL_DEFAULTS for the reviewer's harness; set, the reviewer's wherever it runs (reviewerSet)
   reviewer_effort: "", // empty: MODEL_DEFAULTS for the reviewer's harness (the reviewer's effort, on every reviewer call)
+  rebase_effort: "", // empty: the worker's effort (`effort`) on every pass that brings a PR up to date with its base (choice.mjs rebaseEffortOf)
   credential: "api", // api | plan (your own repository) | login (a developer's machine only)
   max_concurrent: "3",
   rebase_limit: "5", // send-backs for a rebase one Objective gets in 24 h before it Blocks (logic.mjs staleDecision)
@@ -252,7 +256,7 @@ export const WORKFLOW_ONLY_SETTINGS = new Set(
 /** The settings a repository variable of the same name sets over the workflow's env block (#284): caps, money, the harness, models, effort, validation, sweep, scheduling. */
 export const VARIABLE_SETTINGS = new Set([...WORKFLOW_SETTINGS].filter((k) => !WORKFLOW_ONLY_SETTINGS.has(k)));
 /** The worker's harness, models and effort: a layer that sets another harness drops the lower layers' (settingLayers). */
-export const MODEL_SETTINGS = ["PENDULUM_MODEL", "PENDULUM_SUBAGENT_MODEL", "PENDULUM_SUBAGENT_EFFORT", "PENDULUM_REVIEWER_MODEL", "PENDULUM_REVIEWER_EFFORT", "PENDULUM_EFFORT"];
+export const MODEL_SETTINGS = ["PENDULUM_MODEL", "PENDULUM_SUBAGENT_MODEL", "PENDULUM_SUBAGENT_EFFORT", "PENDULUM_REVIEWER_MODEL", "PENDULUM_REVIEWER_EFFORT", "PENDULUM_EFFORT", "PENDULUM_REBASE_EFFORT"];
 /**
  * The settings this machine's own environment sets over the repository's in local mode (local.mjs baseEnv): the harness,
  * models and session settings, set to a non-empty value, and local mode's own settings (PENDULUM_LOCAL_*), set at all;
@@ -762,6 +766,8 @@ export function resolveInputs({ args = {}, env = process.env } = {}) {
     subagentEffort: own("subagent_effort") || md.subagent_effort || "",
     reviewerModel: own("reviewer_model") || md.reviewer_model || own("model") || md.model || "",
     reviewerEffort: own("reviewer_effort") || md.reviewer_effort || "",
+    // The rebase passes' effort as set, never a default (choice.mjs rebaseEffortOf): empty runs them at the worker's.
+    rebaseEffort: String(own("rebase_effort") ?? "").trim(),
     reviewerFallback: md.reviewer_fallback ? { model: md.reviewer_fallback, effort: md.reviewer_fallback_effort } : null,
     // The repository's own reviewer model and effort as set, never a default (choice.mjs chosenInputs): the reviewer's
     // wherever it runs. One set with no reviewer harness named keeps the reviewer on the work harness (reviewerHarnessOf);

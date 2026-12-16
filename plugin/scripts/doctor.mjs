@@ -38,7 +38,7 @@ import { parseYaml, workflowEvents, writeGrants } from "./lib/yaml.mjs";
 import { appIdSetLine, appIdWhyText, learnAppId } from "./lib/app-id.mjs";
 import { AGENT_HOME, AGENT_USER, agentHomeProblem, agentLauncher } from "./lib/agent.mjs";
 import { parseUsage, promoCodex, unpricedCodex } from "./lib/usage.mjs";
-import { CHOICE_PREFIXES, HOST_PREFIX, REVIEWER_HARNESS_DEFAULT, hostsOf, repositoryReviewer, resolveHarnessVersion, reviewerNamed } from "./lib/choice.mjs";
+import { CHOICE_PREFIXES, HOST_PREFIX, REVIEWER_HARNESS_DEFAULT, hostsOf, rebaseEffortProblem, rebaseEffortSet, repositoryReviewer, resolveHarnessVersion, reviewerNamed } from "./lib/choice.mjs";
 import { drive } from "./lib/steps.mjs";
 import { TRIAGE_MODEL, triageKey } from "./lib/triage.mjs";
 import { DRIFT_MODEL } from "./lib/drift.mjs";
@@ -201,6 +201,9 @@ export async function reviewerCredentialChecks({ inputs, probe = false, local, e
 export function defaultsCheck(inputs) {
   // #1238: Claude Code takes only its own efforts for an agent; any other is left out, so the sub-agents run at the session's.
   if (inputs.harness === "claude" && inputs.subagentEffort && !CLAUDE_EFFORTS.includes(inputs.subagentEffort)) return WARN("defaults", `subagent_effort ${JSON.stringify(inputs.subagentEffort)} is not one Claude Code takes, so the sub-agents run at the session's effort`, `set subagent_effort to one of ${CLAUDE_EFFORTS.join(", ")}, or leave it empty`);
+  // The rebase passes' effort (choice.mjs rebaseEffortOf): one Claude Code does not take is left out, so they run at the worker's.
+  const rebaseProblem = rebaseEffortProblem(inputs);
+  if (rebaseProblem) return WARN("defaults", `${rebaseProblem}, so the rebase and conflict passes run at the worker's effort${inputs.effort ? ` (${inputs.effort})` : ""}`, `set rebase_effort to one of ${CLAUDE_EFFORTS.join(", ")}, or leave it empty for the worker's effort`);
   const m = (v) => v || `${inputs.harness}'s own default`;
   // The reviewer's harness and model (#1050, choice.mjs repositoryReviewer): the repository's reviewer_harness, else the
   // work harness where its reviewer_model or reviewer_effort is set, else Pendulum's default where a subscription login
@@ -212,7 +215,7 @@ export function defaultsCheck(inputs) {
     r.harness !== inputs.harness
       ? `reviewer on ${r.harness}${r.from === "setting" ? "" : ` (Pendulum's default; on ${inputs.harness} where no ${r.harness} subscription login reaches the review)`} with ${r.model || `${r.harness}'s own default`}${at}, its fix and answer passes on ${inputs.harness}`
       : `reviewer ${m(r.model)}${at}${r.from === "named" && inputs.harness !== REVIEWER_HARNESS_DEFAULT ? ` on ${inputs.harness}, not on Pendulum's default reviewer harness (${REVIEWER_HARNESS_DEFAULT}), since ${reviewerNamed(inputs.reviewerSet)} names it (leave PENDULUM_REVIEWER_MODEL and PENDULUM_REVIEWER_EFFORT empty to review on ${REVIEWER_HARNESS_DEFAULT} where its subscription login reaches the review)` : ""}`;
-  return PASS("defaults", `harness ${inputs.harness}, worker ${m(inputs.model)}, sub-agents ${m(inputs.subagentModel)}${inputs.subagentEffort ? ` at ${inputs.subagentEffort}` : ""}, ${reviewer}: the repository's defaults; an Objective overrides any of them for itself with a ${Object.values(CHOICE_PREFIXES).map((p) => `${p}<${p === CHOICE_PREFIXES.harness ? "name" : "id"}>`).join(", ")} label (docs/USAGE.md); one on another harness needs that harness's credential too, and Blocks naming it when it is missing`);
+  return PASS("defaults", `harness ${inputs.harness}, worker ${m(inputs.model)}, sub-agents ${m(inputs.subagentModel)}${inputs.subagentEffort ? ` at ${inputs.subagentEffort}` : ""}, ${rebaseEffortSet(inputs) ? `rebase and conflict passes at ${inputs.rebaseEffort}, ` : ""}${reviewer}: the repository's defaults; an Objective overrides any of them for itself with a ${Object.values(CHOICE_PREFIXES).map((p) => `${p}<${p === CHOICE_PREFIXES.harness ? "name" : "id"}>`).join(", ")} label (docs/USAGE.md); one on another harness needs that harness's credential too, and Blocks naming it when it is missing`);
 }
 
 /**

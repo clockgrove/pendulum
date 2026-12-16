@@ -25,7 +25,7 @@ export const ROWS = Object.freeze({
   setup: ["Set up", "setting up"],
   edit: ["Checked your edit", "checking your edit"],
   build: ["Built the change", "building the change"],
-  rebased: ["Rebased", "rebasing"],
+  rebased: ["Resolved conflicts", "resolving conflicts"],
   conflict: ["Resolved a conflict", "resolving a conflict"],
   drift: ["Drift advisory", "checking for drift"],
   ci: ["Waited for CI", "waiting for CI"],
@@ -94,7 +94,13 @@ export function lfsWords(e) {
   const done = Math.min(e.lfsDone ?? 0, e.lfsTotal);
   return done >= e.lfsTotal ? `${megabytes(e.lfsTotal)} MB` : `${megabytes(done)} of ${megabytes(e.lfsTotal)} MB`;
 }
+/** A reasoning effort as a step or a pass names it (low, xhigh, ...): a code (`code`); null for none. */
+const effortWord = (v) => code(v);
 const firstClause = (s) => String(s ?? "").split(/[;:(]/)[0].trim();
+/** The conflicted files a conflict pass's step names (update.mjs draft `conflicts`): repository paths, at most 100. */
+const pathList = (v) => (Array.isArray(v) ? v.map((x) => clean(x, 300)).filter(Boolean).slice(0, 100) : []);
+/** How many conflicted files a row's name lists before "and N more". */
+const FILES_SHOWN = 3;
 
 /**
  * A base failure's wait on its step (#727, session.mjs baseWaitStep): the jobs it waits for to pass on the default
@@ -129,9 +135,11 @@ export function stepOf(step, t, line = "") {
       break;
     case "work":
       Object.assign(e, { model: modelId(s.model), freshAfterFail: s.freshAfterFail === true, counts: s.pass !== false });
+      // A send-back's conflict pass (worker.mjs): the branch it merged and the files that conflicted, and its effort.
+      if (s.rebase === true) Object.assign(e, { base: text(s.base, 100), files: pathList(s.files), effort: effortWord(s.effort) });
       break;
     case "conflict":
-      Object.assign(e, { base: text(s.base, 100), model: modelId(s.model), counts: true });
+      Object.assign(e, { base: text(s.base, 100), files: pathList(s.files), model: modelId(s.model), effort: effortWord(s.effort), counts: true });
       break;
     case "rebase":
       e.note = text(s.note, 1000);
@@ -288,7 +296,10 @@ export function progressData({ stage, subject = null, issue, started, now, lines
     r.usd = r.passes.length ? priced.reduce((s, p) => s + p.usd, 0) : null;
     r.unknown = r.passes.reduce((n, p) => n + (count(p.usdUnknown) || (typeof p.usd === "number" ? 0 : 1)), 0);
     // A pass through a bring-your-own-key provider (`byok`) names a model id the provider owns: never shown.
-    r.model = modelId(r.passes.find((p) => p.model && !p.decision && p.byok !== true)?.model) ?? r.events.findLast((e) => e.model)?.model ?? null;
+    const own = r.passes.find((p) => p.model && !p.decision && p.byok !== true);
+    r.model = modelId(own?.model) ?? r.events.findLast((e) => e.model)?.model ?? null;
+    // The reasoning effort its AI run ran at (the pass's record, as the ledger's `e`), else the one its step asked for.
+    r.effort = effortWord(own?.effort) ?? r.events.findLast((e) => e.effort)?.effort ?? null;
   }
   const cents = centsOf(all.map((r) => r.usd));
   all.forEach((r, i) => (r.cents = cents[i]));
@@ -486,9 +497,9 @@ function rowName(r) {
   const [name] = ROWS[r.kind];
   const ev = r.events;
   let base = name;
-  if (r.kind === "conflict") {
+  if (r.kind === "conflict" || r.kind === "rebased") {
     const b = ev.findLast((e) => e.base)?.base;
-    if (b) base = `Resolved a conflict with ${codeSpan(b)}`;
+    base = conflictWords(ev) ?? (r.kind === "conflict" && b ? `Resolved a conflict with ${codeSpan(b)}` : base);
   }
   if (r.kind === "answer") {
     const comments = ev.reduce((n, e) => n + e.comments, 0);
@@ -509,7 +520,39 @@ function rowName(r) {
   const command = r.kind === "commands" ? ev.find((e) => e.command) : null;
   if (command) base = `${name}: ${command.regeneration ? "regeneration " : ""}${codeSpan(command.command)}`;
   const shown = COUNTED.has(r.kind) || r.kind === "judge" ? r.count : 0;
-  return `${base}${shown > 1 || (r.kind === "judge" && shown) ? ` ×${shown}` : ""}${r.model && ["build", "rebased", "conflict", "review", "answer"].includes(r.kind) ? ` · ${modelName(r.model)}` : ""}`;
+  // A conflict pass's effort beside its model: rebase_effort may set it apart from the worker's.
+  const effort = r.effort && ["rebased", "conflict"].includes(r.kind) ? ` at ${r.effort}` : "";
+  return `${base}${shown > 1 || (r.kind === "judge" && shown) ? ` ×${shown}` : ""}${r.model && ["build", "rebased", "conflict", "review", "answer"].includes(r.kind) ? ` · ${modelName(r.model)}${effort}` : ""}`;
+}
+
+/** A row's conflicted files (its steps' `files`, the last step's that names any): [] for none. */
+const conflictedOf = (ev) => ev.findLast((e) => e.files?.length)?.files ?? [];
+
+/**
+ * A conflict pass's row name from its steps' recorded facts (the branch merged in, the files that conflicted), never the
+ * agent's words: "Resolved conflicts with `main` in `a.js`", "... in 3 files: `a`, `b`, `c`", "... in 5 files: `a`, `b`,
+ * `c` and 2 more". null when its steps name no files (a stage from before they did, a rerun's own step).
+ */
+function conflictWords(ev) {
+  const files = conflictedOf(ev);
+  if (!files.length) return null;
+  const b = ev.findLast((e) => e.base)?.base;
+  const shown = files.slice(0, FILES_SHOWN).map((f) => codeSpan(f));
+  const list = files.length > FILES_SHOWN ? `${shown.join(", ")} and ${files.length - FILES_SHOWN} more` : shown.length > 1 ? `${shown.slice(0, -1).join(", ")} and ${shown.at(-1)}` : shown[0];
+  return `Resolved conflicts${b ? ` with ${codeSpan(b)}` : ""} in ${files.length > 1 ? `${files.length} files: ` : ""}${list}`;
+}
+
+/**
+ * A delivered rebase stage's headline state when its conflict pass ran: what Pendulum did, from the rebased row's facts
+ * ("Merged `main`, resolved conflicts in 3 files"); null for a clean rebase (no conflict pass), which keeps its name.
+ */
+function mergedWords(d) {
+  if (!d.rebaseStage || d.exit !== "delivered") return null;
+  const ev = d.rows.filter((r) => r.kind === "rebased").flatMap((r) => r.events);
+  const files = conflictedOf(ev);
+  if (!files.length) return null;
+  const b = ev.findLast((e) => e.base)?.base;
+  return `Merged ${b ? codeSpan(b) : "the default branch"}, resolved conflicts in ${many(files.length, "file")}`;
 }
 
 /** How a CI row's waits ended, from its steps: `red` (a red that stands, or a failed round), else the last outcome; null for none. */
@@ -591,8 +634,11 @@ function nowWords(d) {
   const c = d.current;
   // The stage's first step names itself: its checkout is prepared, with the Git LFS download's size once known (#1072).
   const lfs = c.checkout ? lfsWords(c) : null;
-  const doing = c.checkout ? `preparing the checkout${lfs ? ` · downloading Git LFS files, ${lfs}` : ""}` : c.command ? `${ROWS[c.kind][1]}: ${c.regeneration ? "regeneration " : ""}${codeSpan(c.command)}` : ROWS[c.kind][1];
-  const model = d.snapNow?.model ? modelName(d.snapNow.model) : c.model ? modelName(c.model) : null;
+  // A conflict pass names the branch it merged and how many files conflicted, and its effort beside its model.
+  const resolving = (c.kind === "rebased" || c.kind === "conflict") && c.files?.length ? `resolving conflicts${c.base ? ` with ${codeSpan(c.base)}` : ""} in ${many(c.files.length, "file")}` : null;
+  const doing = c.checkout ? `preparing the checkout${lfs ? ` · downloading Git LFS files, ${lfs}` : ""}` : c.command ? `${ROWS[c.kind][1]}: ${c.regeneration ? "regeneration " : ""}${codeSpan(c.command)}` : (resolving ?? ROWS[c.kind][1]);
+  const named = d.snapNow?.model ? modelName(d.snapNow.model) : c.model ? modelName(c.model) : null;
+  const model = named && resolving && c.effort ? `${named} at ${c.effort}` : named;
   const s = d.snapNow?.snap;
   // What the step's agent last reported (its run's activity snapshot), else how long the step has run. An ended run's
   // snapshot is never the Now row's: its step is closed. A turn that ended on background work names what it waits on (#920).
@@ -622,7 +668,8 @@ export function progressCard({ status = "", ran = null, harness = null, runId = 
   const usd = d.spend;
   const byBilling = d.parts?.usdByBilling;
   // Line 1: badge and state, where, how long, the cost.
-  const state = !d.live ? `✅ ${d.name}` : d.name === null ? `${stateBadge(d.exit)} Starting` : `${stateBadge(d.exit)} ${d.name} ${stateWords(d.exit)}`;
+  const merged = mergedWords(d);
+  const state = merged ? `${stateBadge(d.exit)} ${merged}` : !d.live ? `✅ ${d.name}` : d.name === null ? `${stateBadge(d.exit)} Starting` : `${stateBadge(d.exit)} ${d.name} ${stateWords(d.exit)}`;
   const target = d.subject ? d.subject.label : `issue #${d.issue}`;
   const wall = d.now - d.started;
   const cost = usd === null ? "" : running ? ` · **${moneyText(usd)}** so far` : ` · **${cellCost(usd, u.runs)}**`;
@@ -727,7 +774,8 @@ function runDetails(d, { ran, harness, runId, runUrl, where, explain, notes, at 
   // (session.mjs writeUsage: each model and effort when a rerun ran another); no effort: the harness's own.
   const one = (id, effort) => `${modelName(id)}${effort ? ` at ${plainText(effort)}` : ""}`;
   const reviewers = Array.isArray(ran?.reviewers) && ran.reviewers.length > 1 ? ran.reviewers.map((r) => one(r?.model, r?.effort)).join(", then ") : null;
-  const models = ran ? [["worker", ran.worker, ran.effort], ["sub-agents", ran.subagent, ran.subagentEffort], ["reviewer", ran.reviewer, ran.reviewerEffort]].filter(([, id]) => id).map(([k, id, effort]) => `${k} ${k === "reviewer" && reviewers ? reviewers : one(id, effort)}${k === "reviewer" ? reviewerOn : ""}`) : [];
+  // The rebase and conflict passes run the worker's model, at their own effort where the repository sets one (rebase_effort).
+  const models = ran ? [["worker", ran.worker, ran.effort], ...(ran.rebaseEffort ? [["rebase passes", ran.worker, ran.rebaseEffort]] : []), ["sub-agents", ran.subagent, ran.subagentEffort], ["reviewer", ran.reviewer, ran.reviewerEffort]].filter(([, id]) => id).map(([k, id, effort]) => `${k} ${k === "reviewer" && reviewers ? reviewers : one(id, effort)}${k === "reviewer" ? reviewerOn : ""}`) : [];
   if (models.length) out.push(`- **Models:** ${models.join(" · ")}`);
   const session = setups.findLast((e) => e.session);
   if (session) out.push(`- **Session:** ${session.resumed ? "resumed" : "new"} (${plainText(session.session.replace(/^fresh \((.*)\)$/, "$1"))})`);

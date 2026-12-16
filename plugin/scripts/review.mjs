@@ -35,7 +35,7 @@ import { reviewerAccountRefusal, routeInputs, routeStageAccount, stageMoves } fr
 import { harnessLimits, routeLimits } from "./lib/route-holds.mjs";
 import { accountGate, authorGate, choiceGate, planGate } from "./lib/objective-trust.mjs";
 import { stageStart } from "./lib/objective-cap.mjs";
-import { REVIEWER_ACCOUNT_ENV, chosenInputs, ranWith, reviewerStageEnv, stageAccountName } from "./lib/choice.mjs";
+import { REVIEWER_ACCOUNT_ENV, chosenInputs, ranWith, rebaseEffortOf, reviewerStageEnv, stageAccountName } from "./lib/choice.mjs";
 import { credentialChecks } from "./doctor.mjs";
 import { exitFromOut, handoverCarrier, handoverChecker, heldRefusal, handoverPosted, handoverRebase, noReviewReason, openHandoff, postNote, postReplies, publishPr, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewMissed, reviewPost, reviewRerun, reviewRetry, reviewsCover } from "./lib/handoff.mjs";
 import { TRIAGE_MODEL, confidenceFloor, openTriage, triageKey, triageGoal } from "./lib/triage.mjs";
@@ -653,6 +653,14 @@ export async function thirdPartyGate({ repo, issue, pr, labels, names, own, skip
 /** The harness, model and effort of a worker pass the review job runs (the answer pass): the worker's own, effort included. */
 export function workerRun(inputs) {
   return { harness: inputs.harness, model: inputs.model, effort: inputs.effort };
+}
+
+/**
+ * The harness, model and effort of the conflict pass the review job runs before its answer pass, on a branch the default
+ * branch has moved past: the worker's, at the rebase passes' effort (choice.mjs rebaseEffortOf).
+ */
+export function rebaseRun(inputs) {
+  return { ...workerRun(inputs), effort: rebaseEffortOf(inputs) };
 }
 
 /**
@@ -3019,11 +3027,11 @@ async function main() {
         if (on.code !== 0) throw commandFailed(`the checkout could not be put on Pendulum's draft merge of ${defaultBranch}`, { code: on.code, stderr: on.error });
         if (on.warning) log(`warning: ${on.warning}`);
         log(`${branch} conflicts with ${defaultBranch} in ${conflictFiles(draft.conflicts)}: a conflict pass resolves them before the answer pass`);
-        await progress(`conflict with ${defaultBranch}: harness ${inputs.harness} resolves it`, { step: "conflict", base: defaultBranch, model: inputs.model || null });
+        await progress(`conflict with ${defaultBranch}: harness ${inputs.harness} resolves it`, { step: "conflict", base: defaultBranch, files: draft.conflicts, model: inputs.model || null, effort: rebaseRun(inputs).effort || null });
         let last = null;
         const conflictPass = async (brief) => {
           const live = liveActivity(progress, { harness: inputs.harness, model: inputs.model, tick: io.tick });
-          last = await runHarness({ onLine: live.onLine, onPass: live.onPass, onResume: live.onResume, ...workerRun(inputs), prompt: brief, maxUsd: Math.max(0, passCap() - sumSpend(records).usd), cwd: checkout, env: passEnv, timeoutMs: remainingMs(deadlineAt), eventsFile, label: "conflict" });
+          last = await runHarness({ onLine: live.onLine, onPass: live.onPass, onResume: live.onResume, ...rebaseRun(inputs), prompt: brief, maxUsd: Math.max(0, passCap() - sumSpend(records).usd), cwd: checkout, env: passEnv, timeoutMs: remainingMs(deadlineAt), eventsFile, label: "conflict" });
           mark(last, last);
           await live.finish();
           records.push(last);

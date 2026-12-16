@@ -5,7 +5,7 @@
 // objectiveSha), so one added, removed or changed after the plan stops the Objective like an edit.
 // A `pendulum:host:<host>` label (#278) opens one more network host to that Objective's sandboxes alone, under the same
 // rule: it counts once a person who can push applied it, and the plan's record covers it.
-import { DEFAULTS, MODEL_DEFAULTS, resolveInputs } from "./inputs.mjs";
+import { CLAUDE_EFFORTS, DEFAULTS, MODEL_DEFAULTS, resolveInputs } from "./inputs.mjs";
 import { CODEX_PRICES, bareModel, codexRow } from "./usage.mjs";
 import { isSandboxHost, wildcardRefusal } from "./local.mjs";
 
@@ -209,10 +209,10 @@ export function reviewerStageEnv(base, from = base) {
 }
 
 /** The inputs an Objective's choice sets (inputs.mjs resolveInputs): its harness, and the models and efforts that go with it. */
-export const CHOSEN_FIELDS = ["harness", "model", "effort", "subagentModel", "subagentEffort", "reviewerModel", "reviewerEffort", "reviewerFallback", "reviewerHarness", "reviewerFrom", "workReviewerModel"];
+export const CHOSEN_FIELDS = ["harness", "model", "effort", "rebaseEffort", "subagentModel", "subagentEffort", "reviewerModel", "reviewerEffort", "reviewerFallback", "reviewerHarness", "reviewerFrom", "workReviewerModel"];
 
 /** The settings that belong to a harness: a switch of harness takes the new one's own defaults for each. */
-const HARNESS_BOUND = ["model", "subagent_model", "subagent_effort", "reviewer_model", "reviewer_effort", "effort"];
+const HARNESS_BOUND = ["model", "subagent_model", "subagent_effort", "reviewer_model", "reviewer_effort", "effort", "rebase_effort"];
 const FIELD = { model: "model", subagent_model: "subagentModel", reviewer_model: "reviewerModel" };
 
 /**
@@ -426,8 +426,32 @@ export const preparedHarnesses = (prepared) => [...new Set(String(prepared ?? ""
 export const ranWith = (inputs, labels = [], account = null, stage = "review") => {
   const h = hostsOf(labels);
   const reviews = stage !== "work";
-  return { harness: inputs.harness, ...(reviews && inputs.reviewerHarness && inputs.reviewerHarness !== inputs.harness ? { reviewerHarness: inputs.reviewerHarness } : {}), worker: inputs.model || null, subagent: inputs.subagentModel || null, reviewer: (reviews && inputs.reviewerModel) || null, labels: choiceLabels(labels), hosts: h.ok ? h.hosts : [], effort: inputs.effort || null, subagentEffort: inputs.subagentEffort || null, reviewerEffort: (reviews && inputs.reviewerEffort) || null, ...(stageAccountName(account) ? { account } : {}) };
+  return { harness: inputs.harness, ...(reviews && inputs.reviewerHarness && inputs.reviewerHarness !== inputs.harness ? { reviewerHarness: inputs.reviewerHarness } : {}), worker: inputs.model || null, subagent: inputs.subagentModel || null, reviewer: (reviews && inputs.reviewerModel) || null, labels: choiceLabels(labels), hosts: h.ok ? h.hosts : [], effort: inputs.effort || null, subagentEffort: inputs.subagentEffort || null, reviewerEffort: (reviews && inputs.reviewerEffort) || null, ...(rebaseEffortSet(inputs) ? { rebaseEffort: rebaseEffortOf(inputs) } : {}), ...(stageAccountName(account) ? { account } : {}) };
 };
+/**
+ * The reasoning effort of every pass that brings a PR up to date with its base (`rebase_effort`): a send-back's conflict
+ * pass and its reruns (worker.mjs), the fix passes of a send-back's rebase stage, the catch-up conflict pass a work stage
+ * runs when the default branch changed a workflow file, the regeneration fix passes after a conflict, and the conflict
+ * pass before a review stage's answer pass (review.mjs). The repository's rebase_effort where set and one the harness
+ * takes (Claude Code: CLAUDE_EFFORTS; doctor.mjs defaultsCheck warns of any other), else the worker's effort.
+ */
+export const rebaseEffortOf = (inputs) => (rebaseEffortSet(inputs) ? inputs.rebaseEffort : inputs?.effort || "");
+/**
+ * The reasoning effort of each kind of worker pass a work stage runs (worker.mjs), the stage's facts given: `rebaseMode`,
+ * a send-back's rebase stage; `rebaseConflict`, its update conflicted. `work`: the work loop's passes, a send-back's
+ * conflict pass where it conflicted; `conflict`: a conflict pass's reruns and the catch-up conflict pass; `regeneration`:
+ * the regeneration check's fix passes after a conflict; `fix`: the validation fix passes, rebase work in a send-back's
+ * rebase stage (its head was green before the default branch moved). Every other pass is the worker's (`inputs.effort`).
+ */
+export const stageEfforts = (inputs, { rebaseMode = false, rebaseConflict = false } = {}) => {
+  const rebase = rebaseEffortOf(inputs);
+  const worker = inputs?.effort || "";
+  return { work: rebaseMode && rebaseConflict ? rebase : worker, conflict: rebase, regeneration: rebase, fix: rebaseMode ? rebase : worker };
+};
+/** Whether the repository's rebase_effort applies (rebaseEffortOf): set, not the worker's own, and one the harness takes. */
+export const rebaseEffortSet = (inputs) => !!inputs?.rebaseEffort && inputs.rebaseEffort !== inputs.effort && !rebaseEffortProblem(inputs);
+/** Why the harness cannot take the repository's rebase_effort (Claude Code takes CLAUDE_EFFORTS only), or "" for none. */
+export const rebaseEffortProblem = (inputs) => (inputs?.harness === "claude" && inputs.rebaseEffort && !CLAUDE_EFFORTS.includes(inputs.rebaseEffort) ? `rebase_effort ${tick(inputs.rebaseEffort)} is not one Claude Code takes (${CLAUDE_EFFORTS.join(", ")})` : "");
 /**
  * The three models of a stage's `ran` (ranWith), each as `seen` has it where `seen` has the role (usage.mjs copilotRan:
  * the one model Copilot's own stream names, or null for more than one), else as `ran` has it, null for none.
