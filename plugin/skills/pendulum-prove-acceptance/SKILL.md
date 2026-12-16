@@ -16,6 +16,8 @@ Prove each entry through the path the repository's testing guide calls real: the
 
 Do not edit, skip, loosen, retry or delete an existing test to make it pass, unless the issue asks for that change by name. Do not raise a timeout, widen an assertion, add `skip` or `only`, or move a test out of CI. If a test contradicts the issue, the issue wins and the plan comment records the contradiction as an assumption; if it contradicts a recorded decision, the Question rule applies.
 
+When the Objective's change rightly alters what an existing check sees (new content inside a region, a case or an input it measures), adapt only that part. Exclude exactly what the change added, by the structure the code exposes, never a cutoff, margin or band that also drops neighbours; everything else stays covered at the same thresholds. Before handing off, plant a defect the old check caught inside the kept part, watch the adapted check fail, and remove it. Name the planted defect and that result in pr.md, and record the adaptation as an assumption.
+
 ## Never dodge a policy check
 
 Meet a failing license, vulnerability or supply-chain check; never remove, override or pin away a needed dependency, or edit the policy. If only a policy change would meet it, apply the Question rule and name the decision.
