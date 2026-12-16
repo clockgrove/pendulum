@@ -145,7 +145,7 @@ The state labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, 
   - **Queued, Blocked or Question:** Draft holds it at once.
   - **Everything:** run `gh workflow disable pendulum.yml` and cancel its runs in Actions. Stop `pendulum serve` with Ctrl-C, and any cloud sandboxes in your Vercel project.
 - **Resume.** Fix the cause, then `pendulum resume <issue>`, which refuses while a stage runs (on GitHub: add `pendulum:draft` if absent, then remove it). Work continues on the existing branch and PR.
-- **Close.** A closed issue is done: the Done pass removes its state label, moves the card to Done and drafts any open PR. A card on the board whose issue is closed ends in Done whatever labels the issue carries, one whose Objective label was removed before the close included: `pendulum serve`'s next tick or the Action's next scheduled one moves it.
+- **Close.** A closed issue is done: its state label comes off, any open PR becomes a draft, its card moves to Done.
 
 ## Edit an Objective
 
