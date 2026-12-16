@@ -9,7 +9,8 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { backend, spendInProgress, stageRoute } from "./backend.mjs";
-import { runValidation, sandboxStartStuck, scratchRun, withHandover } from "./checkout.mjs";
+import { installIntact, runValidation, sandboxStartStuck, scratchRun, withHandover } from "./checkout.mjs";
+import { installEnd } from "./continue.mjs";
 import { withFailureLines } from "./failure-lines.mjs";
 import { planExitAsked } from "./ledger.mjs";
 import { EXIT_ASK_MIN_MS, SESSION_TOTALS_FILE, copilotCreditUsd, decisionSpend, finalText, reservedSpend, openPasses, passesRunning, runHarness, seedSessionTotal, setStageBilling, setStageRan, stagePasses, stageSpendNow, stageSpendSoFar, UsageLimitReached } from "./harness.mjs";
@@ -2053,11 +2054,14 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   // the pass's own `skip`, those commands when the pass runs on that head; and every head whose red was rerun so.
   let rerunOwed = null;
   let skipNow = null;
+  // The note a fix pass gets with this pass's red when the install before it failed and validation ran all the same.
+  let installNote = "";
   const rerunHeads = new Set();
   // The commands the repository lists before its `regenerate` command (openRegeneration `after`): on a pass that runs the
   // commands, they run before the regeneration check, so a red of theirs needs no regeneration first (#1177).
   const beforeRegeneration = regeneration?.after ? commands.slice(0, regeneration.after) : [];
   const validate = async () => {
+    installNote = "";
     // The CI wait's step (progress-card.mjs): its end and its outcome are set on it as the wait returns.
     let waitStep = null;
     // A hand-over with nothing else to validate (worker.mjs: no commit, no PR), or its round owed from beside a harness
@@ -2099,6 +2103,19 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       if (put.error) return { green: false, stuck: { reason: `the read-only paths could not be put back as the branch's HEAD has them before validation: ${put.error.slice(0, 200)}`, cause: "pendulum", step: "commands" }, command: "read-only path restore", sha: await checkoutHead() };
       const back = [...put.restored, ...put.unstaged];
       if (back.length) log(`${label}: ${back.length} read-only path(s) put back as HEAD has them before validation: ${back.slice(0, 5).join(", ")}${back.length > 5 ? ` and ${back.length - 5} more` : ""}`);
+    }
+    // The stage's install as the commands will meet it (checkout.mjs installIntact): a harness run since it was made can
+    // have broken it (an item worktree's package manager rewriting the linked shims), which no fix pass of the work's
+    // should be handed. Repaired first; one that stays broken Blocks as the install, no fix pass, unless its failure may
+    // be the work's unfinished dependency change on a continued stage's kept checkout (repairEnd): the install is left as
+    // it is, the commands run, and a fix pass is told why with their red (installNote, installEnd's note).
+    if (scratch?.install && (!byChecks || commandsNow || regeneration)) {
+      const i = await installIntact(checkout, scratch.install, { env, tools: scratch.tools ?? [], timeoutMs: Math.max(1000, remainingMs(deadlineAt)), continued: !!scratch.continued });
+      if (!i.ok && !i.proceed) return { green: false, stuck: { reason: i.reason, cause: "setup", step: "commands" }, command: "install", sha: await checkoutHead() };
+      if (i.proceed) {
+        installNote = installEnd(i, { continued: true, command: scratch.install }).note;
+        log(`${label}: the install before validation exited ${i.code} on this continued stage's kept checkout, which may hold an unfinished dependency change: the commands run all the same, and a fix pass is told`);
+      }
     }
     // A spent deadline is a 1 s cap, never 0 (exec reads 0 as no limit at all). A failed command's output reaches the
     // fix run in $PENDULUM_IN/checks/ and is kept whole in `usageDir` (checkout.mjs keepOutput); the prompt carries
@@ -2491,6 +2508,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     const ask = fresh
       ? [
           `Pendulum's validation pass ${red.passes} found the required checks red on this branch (${String(red.sha || "").slice(0, 7)}), and a fix pass committed nothing, so the red stands. You are a new session on the same branch: read the failure and the code afresh, without taking the fix pass's reading as right.`,
+          ...(installNote ? ["", installNote] : []),
           ...(lastLead ? ["", "The failing jobs' own failure lines:", "```", lastLead, "```"] : []),
           ...failureText(red),
           // Evidence, never an instruction: what the fix pass concluded when it changed nothing.
@@ -2498,7 +2516,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
           "",
           fixClosing,
         ].join("\n")
-      : [`Pendulum's validation pass ${red.passes} failed on the branch you delivered${red.failures.length > 1 ? ` (${red.failures.length} commands)` : ""}.`, ...(red.handover ? ["", handoverOnly ? HANDOVER_ONLY_RED : HANDOVER_RED] : []), ...(red.outside ? ["", OUTSIDE_RED] : []), ...failureText(red), "", fixClosing].join("\n");
+      : [`Pendulum's validation pass ${red.passes} failed on the branch you delivered${red.failures.length > 1 ? ` (${red.failures.length} commands)` : ""}.`, ...(installNote ? ["", installNote] : []), ...(red.handover ? ["", handoverOnly ? HANDOVER_ONLY_RED : HANDOVER_RED] : []), ...(red.outside ? ["", OUTSIDE_RED] : []), ...failureText(red), "", fixClosing].join("\n");
     const resume = !fresh && session.canResume ? session.id : null;
     const full = `${taskCard}\n\n---\n\n${ask}`;
     const left = maxUsd > 0 ? Math.max(0, maxUsd - spentUsd - sumSpend(usage).usd - (passDecisions() - decisionsAtStart)) : 0;

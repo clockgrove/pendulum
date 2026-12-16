@@ -910,7 +910,9 @@ export function stageRegeneration({ command, outbox, at = () => outbox.base, aft
 
 // Run by `node` in the checkout's sandbox (installDeps), as Pendulum's other commands on the agent's tree are.
 // `check`: every direct dependency of each package.json (not below node_modules) that the install linked is whole: the
-// link resolves, its package.json is there and each bin it declares exists. A dependency not linked at all is skipped
+// link resolves, its package.json is there, each bin it declares exists and its node_modules/.bin entry still reaches a
+// file (shimGone: a run of the package manager in another tree that linked this node_modules rewrites the shims to name
+// that tree, and once it is gone `install` on an up-to-date lockfile leaves them so). A dependency not linked at all is skipped
 // (hoisted or filtered), and so are local packages (resolved outside node_modules: a workspace's bins may be build
 // output) and packages with install scripts (their files may come from the scripts Pendulum skips). Exit 3 with the
 // missing paths as JSON on the last line, 0 when nothing is missing. `clear`: each node_modules directory emptied,
@@ -941,6 +943,21 @@ if (mode === "clear") {
 }
 const missing = [];
 const read = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return null; } };
+// A bin's entry in node_modules/.bin whose target is gone: a link, or a shim file's cmd-shim-target (the field pnpm's
+// shims carry), naming no file. Excused only where the file lies in one of this checkout's own node_modules folders
+// (mods) outside this dependency's (own): another dependency's file, skipped here, that its install scripts or build
+// would make. A missing file anywhere else (a tree the package manager once ran in, since removed, inside the checkout
+// or out of it) is gone; an entry not there is not judged.
+const within = (p, d) => p === d || p.startsWith(d + path.sep);
+const shimGone = (f, own) => {
+  const st = fs.lstatSync(f, { throwIfNoEntry: false });
+  let target = null;
+  if (st?.isSymbolicLink()) target = fs.readlinkSync(f);
+  else if (st?.isFile() && st.size <= 65536) target = /^# cmd-shim-target=(.+)$/m.exec(fs.readFileSync(f, "utf8"))?.[1].trim() ?? null;
+  if (!target) return false;
+  const t = path.resolve(path.dirname(f), target);
+  return !fs.existsSync(t) && !(mods.some((m) => within(t, m)) && !own.some((d) => within(t, d)));
+};
 const LOCAL = /^(workspace|link|file|portal):/;
 for (const d of dirs) {
   const pkg = read(path.join(d, "package.json")) || {};
@@ -957,8 +974,13 @@ for (const d of dirs) {
     if (!dep) { missing.push(path.relative(root, path.join(at, "package.json"))); continue; }
     const s = dep.scripts || {};
     if (s.preinstall || s.install || s.postinstall) continue;
-    const bins = typeof dep.bin === "string" ? [dep.bin] : Object.values(dep.bin || {});
-    for (const b of bins) if (typeof b === "string" && !fs.existsSync(path.join(at, b))) missing.push(path.relative(root, path.join(at, b)));
+    const bins = typeof dep.bin === "string" ? [[String(dep.name || name).split("/").pop(), dep.bin]] : Object.entries(dep.bin || {});
+    for (const [bin, b] of bins) {
+      if (typeof b !== "string") continue;
+      if (!fs.existsSync(path.join(at, b))) { missing.push(path.relative(root, path.join(at, b))); continue; }
+      const shim = path.join(d, "node_modules", ".bin", bin);
+      if (shimGone(shim, [at, real])) missing.push(path.relative(root, shim));
+    }
   }
 }
 process.stdout.write("\n" + JSON.stringify({ missing }) + "\n");
@@ -975,6 +997,46 @@ async function installGaps(checkout, opts) {
   } catch {
     return [];
   }
+}
+
+/**
+ * The stage's install as its validation commands are about to meet it, whole or repaired first. A run in the stage since
+ * the install can break it: a worker's item worktree that linked the checkout's node_modules and ran the package manager
+ * there leaves pnpm's shims naming that worktree, which is gone by validation (#1411 on clockgrove), and an install on
+ * an up-to-date lockfile does not rewrite them. installGaps reads it; anything missing gets installDeps (its clean
+ * reinstall), so no command runs on a broken install and its red is never the work's. On a continued stage's kept
+ * checkout (`continued`) the install runs once first, nothing cleared: one that exits non-zero there may be the work's
+ * unfinished dependency change (repairEnd), so the install is left as it is and the result says `proceed`. `command`:
+ * the stage's install (null: none, nothing read). Returns {ok: true} (with `repaired` when it was), {ok: false, proceed:
+ * true, reason}, or installDeps' {ok: false, reason}.
+ */
+export async function installIntact(checkout, command, { env = process.env, tools = [], timeoutMs, continued = false } = {}) {
+  if (!command) return { ok: true };
+  const missing = await installGaps(checkout, { env, timeoutMs });
+  if (!missing.length) return { ok: true };
+  log(`install: ${missing.slice(0, 3).join(", ")}${missing.length > 3 ? ` and ${missing.length - 3} more` : ""} missing from the checkout's install before validation; reinstalling`);
+  if (continued) {
+    const first = await installDeps(checkout, command, { env, tools, timeoutMs, once: true });
+    if (first.ok) return { ok: true, repaired: true };
+    if (repairEnd(first, { continued }).proceed) return { ...first, proceed: true };
+    if (first.absent?.length) return first;
+  }
+  const i = await installDeps(checkout, command, { env, tools, timeoutMs });
+  if (i.ok) log(`install: repaired before validation by ${!i.repaired ? "the install" : i.repairs === 1 ? "a clean reinstall" : `${i.repairs} clean reinstalls`}`);
+  return i.ok ? { ...i, repaired: true } : i;
+}
+
+/**
+ * What a repair before validation that failed (installDeps' {ok: false, code, absent}) means for the pass, by
+ * continue.mjs installEnd's rule: an install that exited non-zero on a continued stage's kept checkout may be the work's
+ * unfinished dependency change, so validation runs and its red goes to the fix pass, told so (`proceed`). Anything else
+ * (not a continued stage, a program the install needs missing, a timeout, an install that exited 0 and still left files
+ * missing) Blocks as setup (`block`). {} when it succeeded.
+ */
+export function repairEnd(result, { continued = false } = {}) {
+  if (result.ok) return {};
+  const exited = Number.isInteger(result.code) && result.code !== 0;
+  return continued && exited && !result.absent?.length ? { proceed: true } : { block: result.reason };
 }
 
 /** What to do about INSTALLS entries whose program is not on PATH: each named, with its lockfile, and the fix. */
@@ -1069,7 +1131,7 @@ export const FETCH_RETRY_MS = 2 * 60_000;
  * whose program for one of them is not on PATH where the install runs names it (`absent`, the programs) and is not
  * reinstalled: only setup can bring the program.
  */
-export async function installDeps(checkout, command, { timeoutMs, env = process.env, now = Date.now, tools = [], probe = null, signal = null } = {}) {
+export async function installDeps(checkout, command, { timeoutMs, env = process.env, now = Date.now, tools = [], probe = null, signal = null, once = false } = {}) {
   const started = now();
   const left = () => (timeoutMs ? Math.max(1000, timeoutMs - (now() - started)) : timeoutMs);
   const deadlineAt = timeoutMs ? OUTAGE.now() + timeoutMs : Infinity;
@@ -1090,6 +1152,8 @@ export async function installDeps(checkout, command, { timeoutMs, env = process.
   const absent = [];
   for (const t of tools) if (!(await sh(checkout, `command -v ${t.tool} >/dev/null 2>&1`, { env, timeoutMs: left(), echo: false })).ok) absent.push(t);
   if (absent.length) return { ok: false, reason: infra(`${what(first)}: ${absentTools(absent)}${stepText(first)}`), missing: [], absent: absent.map((t) => t.tool) };
+  // `once`: no clean reinstall, so what the failed try left stays (installIntact on a continued stage's kept checkout).
+  if (once) return { ok: false, reason: infra(`${what(first)}${stepText(first)}`), missing: first.missing, code: first.code ?? null };
   const since = OUTAGE.now();
   const windowMs = first.up && tools.length && tools.every((t) => t.fetchOnly) ? FETCH_RETRY_MS : 0;
   let last = first;
@@ -1115,7 +1179,7 @@ export async function installDeps(checkout, command, { timeoutMs, env = process.
     if (signal?.aborted) return { ok: false, reason: "install stopped: the stage ended without needing it", missing: [] };
   }
   const again = repairs === 1 ? "a clean reinstall" : `${repairs} clean reinstalls over ${minutesText(OUTAGE.now() - since)}`;
-  return { ok: false, reason: infra(`${what(first)}, and again after ${again}${cleared.ok ? "" : " (node_modules could not be cleared)"}: ${what(last)}${stepText({ ...last, met: last.met ?? first.met })}`), missing: last.missing, repairs };
+  return { ok: false, reason: infra(`${what(first)}, and again after ${again}${cleared.ok ? "" : " (node_modules could not be cleared)"}: ${what(last)}${stepText({ ...last, met: last.met ?? first.met })}`), missing: last.missing, repairs, code: last.timedOut ? null : (last.code ?? null) };
 }
 
 /**

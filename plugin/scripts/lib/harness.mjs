@@ -1415,15 +1415,20 @@ export const BUSY_PASS_PROMPT = "Your previous run stopped because the model pro
 async function runCutOff(opts) {
   const startedAt = Date.now();
   const lost = [];
+  let resumed = opts.resume || null;
   let rec = await runResumable(opts);
   // A pass its harness reported cut off by its provider or the network (outageCut) is no death and no answer: once its
   // provider answers, the same pass runs again, resuming its session when it has one (a reviewer's runs from its own
   // prompt), on what is left of its budget and wall clock, at most OUTAGE.passReruns times. The wait throws NetworkDown
   // past the stage's limit: the stage then ends on it. A run still cut off once those are spent is the pass's last: its
   // record carries `cutOff` (usage.mjs cutOffStands), which every later path reads, so none runs the pass again.
+  let uncut = false;
   for (;;) {
     const cut = await outageCut(rec, opts);
-    if (!cut) break;
+    if (!cut) {
+      uncut = true;
+      break;
+    }
     if (lost.length >= OUTAGE.passReruns) {
       rec = { ...rec, cutOff: { origin: cut.origin ?? null, code: cut.code } };
       break;
@@ -1441,7 +1446,22 @@ async function runCutOff(opts) {
     lost.push(rec);
     const session = !opts.reviewer && rec.sessionId ? rec.sessionId : null;
     log(`${opts.label || "run"}: the pass was cut off by its provider or this machine's network (${cut.code}${cut.origin ? ` reaching ${new URL(cut.origin).host}` : ""}); running it again${session ? ` from its session ${session.slice(0, 8)}` : ""}`);
+    resumed = session ?? opts.resume ?? null;
     rec = await runResumable({ ...opts, maxUsd, timeoutMs, ...(session ? { resume: session, prompt: LOST_PASS_PROMPT } : {}) });
+  }
+  // A resume that never started, with no cut to explain it (resumeUnstarted): one fresh session with the caller's full
+  // prompt, on what is left of the pass's budget and wall clock; the run that never started is replaced, as a refused
+  // resume's is (runResumable).
+  if (uncut && resumed && resumeUnstarted(rec) && typeof opts.freshPrompt === "string" && opts.freshPrompt) {
+    const spent = [...lost, rec].reduce((s, r) => s + (Number.isFinite(r.usd) ? Math.max(0, r.usd) : 0), 0);
+    const maxUsd = opts.maxUsd > 0 ? opts.maxUsd - spent : opts.maxUsd;
+    const timeoutMs = Number.isFinite(opts.timeoutMs) ? opts.timeoutMs - (Date.now() - startedAt) : opts.timeoutMs;
+    if (!(opts.maxUsd > 0 && maxUsd <= 0) && !(Number.isFinite(timeoutMs) && timeoutMs <= 0)) {
+      log(`${opts.label || "run"}: the resume of ${resumed.slice(0, 8)} never started (its harness exited ${rec.exitCode ?? rec.signal} before any event or session); running a fresh session once`);
+      // Through runCutOff again, so an outage that cuts the fresh session off is waited out as any pass's is.
+      const fresh = await runCutOff({ ...opts, resume: null, prompt: opts.freshPrompt, maxUsd, timeoutMs });
+      rec = { ...fresh, resumeRefused: { session: resumed, unstarted: true } };
+    }
   }
   return lost.length ? joinLost(lost, rec) : rec;
 }
@@ -1544,6 +1564,7 @@ function noRunUsage(harness, model, extra = {}) {
  * runHarness's single pass: runOnce, and a fresh session once after a refused resume: a Codex thread written through
  * another credential (usage.mjs rotatedPin), or a refusal of the request the session sends alone (usage.mjs
  * requestRefused: a 400, 413 or 422 with no auth, permission, quota or billing kind). The fresh pass's own refusal stands.
+ * A resume that never started (resumeUnstarted) runs fresh in runCutOff, once no outage explains it.
  */
 async function runResumable(opts) {
   const rec = await runOnce(opts);
@@ -1552,6 +1573,15 @@ async function runResumable(opts) {
   const fresh = await runOnce({ ...opts, resume: null, prompt: opts.freshPrompt });
   return { ...fresh, resumeRefused: { session: opts.resume, ...(rec.refusal ? { status: rec.refusal.status, type: rec.refusal.type, code: rec.refusal.code } : {}) } };
 }
+
+/**
+ * A resumed pass that never started: it failed with no JSON line on stdout and no session, and nothing else ended it (a
+ * stop, the wall clock, a hang judgement, the dollar cap, a provider's refusal or busy answer; runCutOff asks only once
+ * outageCut found no cut). The harness could not continue the session at all (codex-cli 0.177.3's `codex exec resume`
+ * failing `thread/resume` with JSON-RPC -32601 before any event, clockgrove#1411), so runCutOff runs a fresh session
+ * once, as runResumable does for a refused resume.
+ */
+export const resumeUnstarted = (rec) => !!rec.resumed && !rec.ok && rec.events === 0 && !rec.sessionId && !rec.timedOut && !rec.idle && !rec.stopped && !rec.budgetExceeded && !rec.refusal && !rec.busy;
 
 async function runOnce(opts) {
   RUNNING += 1;
@@ -1916,6 +1946,8 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   // The worker's own background commands still running when the harness ended (runHarness: JOBS).
   const jobs = backgroundJobs(harness, r.stdout);
   if (jobs.length) rec.backgroundJobs = jobs;
+  // How many JSON lines the harness wrote on stdout: none from a resumed pass means it never started (resumeUnstarted).
+  rec.events = jsonLines(r.stdout).length;
   rec.stdoutTail = String(r.stdout).slice(-4000);
   rec.stderrTail = String(r.stderr).slice(-4000);
   // The pass's own dollars, or its unknown cost, join the stage's spend so far; its key spend is the relay's total there.

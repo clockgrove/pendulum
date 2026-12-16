@@ -3111,7 +3111,7 @@ async function main() {
       // It ran fresh: the decisions it read are a fresh pass's.
       if (rec.resumeRefused) {
         fed = answerFed({ fresh: true, decisions, listed: listedFor(null), afterPush: afterPush.length > 0 });
-        reentry = { ...(reentry || {}), resumed: false, reason: "resume refused by the provider" };
+        reentry = { ...(reentry || {}), resumed: false, reason: rec.resumeRefused.unstarted ? "the resume could not start" : "resume refused by the provider" };
       }
       // A resumed session the CLI could not continue falls back to a fresh answer pass with the full card, budget left.
       if (answerFreshAfter(resumeAnswer, rec) && !mark(rec, rec).budgetExceeded) {

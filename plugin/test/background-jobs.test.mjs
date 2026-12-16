@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { SETTLE, commandsRan, runHarness } from "../scripts/lib/harness.mjs";
+import { SETTLE, commandsRan, resumeUnstarted, runHarness } from "../scripts/lib/harness.mjs";
 import { backgroundJobs, cutOffStands } from "../scripts/lib/usage.mjs";
 import { OUTAGE, resetNetwork, waitOutages } from "../scripts/lib/network.mjs";
 
@@ -25,7 +25,7 @@ const refused400 = refused401.replaceAll('"api_error_status":401', '"api_error_s
 // budget: Claude Code's own dollar cap; refuse401: a provider's refusal of the pass; bg-cut: its provider's connection
 // lost (claude-2.1.325-connection-refused.jsonl), with the job still running;
 // no-session: bg-kill with no session id anywhere. Without a job: ok answers with the session's running total,
-// refuse400 refuses the resumed session's request; held answers as ok once the file FAKE_GO names exists (5 s at most).
+// refuse400 refuses the resumed session's request; unstarted exits 1 with no line on stdout (a resume its CLI cannot do); held answers as ok once the file FAKE_GO names exists (5 s at most).
 const claude = `#!${process.execPath}
 const fs = require("node:fs");
 const dir = process.env.FAKE_STATE;
@@ -39,6 +39,7 @@ const put = (o) => console.log(JSON.stringify(o));
 const command = process.env.FAKE_CMD;
 const result = (extra = {}) => put({ type: "result", subtype: "success", is_error: false, session_id: sid, num_turns: 1, total_cost_usd: process.argv.includes("--resume") ? 0.5 : 0.25, usage: { input_tokens: 1, output_tokens: 1 }, ...extra });
 if (mode === "refuse400") { process.stdout.write(fs.readFileSync(dir + "/refuse400.jsonl")); process.exit(1); }
+if (mode === "unstarted") { process.stderr.write("Error: the session cannot be resumed\\n"); process.exit(1); }
 put({ type: "system", subtype: "init", session_id: sid, claude_code_version: "2.1.325" });
 if (mode === "ok") { result(); process.exit(0); }
 // wake (#685): the turn ends, then the session stays open on a timer of its own (a ScheduleWakeup fallback). Its
@@ -185,4 +186,18 @@ test("#685 runHarness: a session kept open by its own wake-up after a turn that 
   } finally {
     SETTLE.graceMs = grace;
   }
+});
+
+test("clockgrove#1411: a resumed pass that ends with no event and no session runs once more as a fresh session", async () => {
+  const { rec, calls } = await pass(["unstarted", "ok"], { resume: "s0", prompt: "fix the red", freshPrompt: "the task card\n\nfix the red" });
+  assert.equal(calls.length, 2);
+  assert.equal(rec.resumed, false);
+  assert.equal(rec.ok, true);
+  assert.equal(rec.resumeRefused.unstarted, true);
+});
+
+test("resumeUnstarted: a resumed pass judged hung before its first event did start, so it is not run again fresh on a new wall clock", () => {
+  const died = { resumed: true, ok: false, events: 0, sessionId: null };
+  assert.equal(resumeUnstarted(died), true);
+  assert.equal(resumeUnstarted({ ...died, idle: true }), false);
 });
