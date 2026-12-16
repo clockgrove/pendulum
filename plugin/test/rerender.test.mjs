@@ -246,6 +246,38 @@ test("findProject pages a recorded board's linked repositories until this one sh
   assert.equal((await stepsOf(findProjectSteps(repo, ""), inOrder({ projects: listed([]), "owner projects": refusal(502) }, (s) => s.read))).value, null, "an owner-side read that fails is no board");
 });
 
+test("the board read lists the closed cards not in Done in its first statuses query, and a refusal of that list leaves the statuses to a read of their own", async () => {
+  const { boardSteps } = await import("../scripts/lib/github.mjs");
+  const project = { id: "PVT_1" };
+  const status = (n, name) => ({ number: n, projectItems: { nodes: [{ project: { id: "PVT_other" }, fieldValueByName: { name: "Done" } }, { project: { id: "PVT_1" }, fieldValueByName: name ? { name } : null }] } });
+  const statuses = (step) => ({ repository: Object.fromEntries(step.numbers.map((n, j) => [`i${j}`, status(n, n === 3 ? null : "Queued")])) });
+  const item = (n, more = {}) => ({ id: `PVTI_${n}`, fieldValueByName: { name: "Queued" }, content: { number: n, closedAt: "2026-12-04T07:40:23Z", repository: { nameWithOwner: "o/app" }, labels: { nodes: [{ name: "P1" }, { name: "pendulum:local" }] }, ...more } });
+  const withBoard = (step) => ({ ...statuses(step), board: { items: { nodes: [item(793), { id: "PVTI_draft", fieldValueByName: null, content: {} }] } } });
+  const numbers = Array.from({ length: 30 }, (_, i) => i + 1);
+
+  // Thirty Objectives: two statuses reads; only the first carries the list, so the list costs no call of its own.
+  const both = await stepsOf(boardSteps(project, numbers, { closed: true }), (step) => (step.closed ? withBoard(step) : statuses(step)));
+  assert.deepEqual(both.asked.map((s) => [s.numbers.length, s.closed]), [[25, true], [5, false]]);
+  assert.deepEqual([both.value.cards[1], both.value.cards[3], both.value.cards[30], Object.keys(both.value.cards).length], ["Queued", null, "Queued", 30]);
+  assert.deepEqual(both.value.closed, [{ itemId: "PVTI_793", number: 793, repo: "o/app", status: "Queued", closedAt: "2026-12-04T07:40:23Z", labels: ["P1", "pendulum:local"] }], "a card with no issue behind it is left out");
+
+  // No Objective open: the list alone, one read.
+  const alone = await stepsOf(boardSteps(project, [], { closed: true }), (step) => ({ board: withBoard(step).board }));
+  assert.deepEqual([alone.asked.map((s) => [s.numbers.length, s.closed]), alone.value.closed.map((c) => c.number)], [[[0, true]], [793]]);
+  // Not asked for: the reads stay as they were, and none with no Objective.
+  const plain = await stepsOf(boardSteps(project, numbers.slice(0, 2)), statuses);
+  assert.deepEqual([plain.asked.map((s) => s.closed), plain.value.closed], [[false], null]);
+  assert.deepEqual((await stepsOf(boardSteps(project, []), statuses)).asked, []);
+
+  // A host whose Projects refuse the filter: the statuses are read alone and the list is none.
+  const refused = await stepsOf(boardSteps(project, numbers.slice(0, 2), { closed: true }), inOrder({ true: refusal(400), false: statuses }, (s) => String(s.closed)));
+  assert.deepEqual([refused.asked.map((s) => s.closed), refused.value.cards, refused.value.closed], [[true, false], { 1: "Queued", 2: "Queued" }, null]);
+  assert.deepEqual((await stepsOf(boardSteps(project, [], { closed: true }), inOrder({ true: refusal(400) }, (s) => String(s.closed)))).value, { cards: {}, closed: null });
+  // A passing failure fails the statuses as before: no second read.
+  const passing = await stepsOf(boardSteps(project, numbers.slice(0, 2), { closed: true }), inOrder({ true: refusal(502) }, (s) => String(s.closed)));
+  assert.deepEqual([passing.error?.status, passing.asked.length], [502, 1]);
+});
+
 test("setup's project step skips the board on a repository a user owns: no GitHub App can move its cards (#199)", async () => {
   const { projectSteps } = await import("../scripts/setup.mjs");
   const { value, asked } = await stepsOf(projectSteps({ owner: "me", name: "app", full: "me/app" }), inOrder({ repo: { default_branch: "main", owner: { type: "User" } } }, (s) => s.read));
