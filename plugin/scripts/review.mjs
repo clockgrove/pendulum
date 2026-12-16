@@ -39,7 +39,7 @@ import { REVIEWER_ACCOUNT_ENV, chosenInputs, ranWith, reviewerStageEnv, stageAcc
 import { credentialChecks } from "./doctor.mjs";
 import { exitFromOut, handoverCarrier, handoverChecker, heldRefusal, handoverPosted, handoverRebase, noReviewReason, openHandoff, postNote, postReplies, publishPr, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewMissed, reviewPost, reviewRerun, reviewRetry, reviewsCover } from "./lib/handoff.mjs";
 import { TRIAGE_MODEL, confidenceFloor, openTriage, triageKey, triageGoal } from "./lib/triage.mjs";
-import { deciderKind, openDecider, settleDecisionCosts } from "./lib/decider.mjs";
+import { deciderKind, openDecider, openSecondOpinion, settleDecisionCosts } from "./lib/decider.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
 import { openWorkerSecrets, packShellSecrets } from "./lib/worker-secrets.mjs";
 import { lfsCardNote, openLfsRequests } from "./lib/lfs-request.mjs";
@@ -119,6 +119,7 @@ import {
   recordMergeable,
   recordCovered,
   reviewScope,
+  coveredHead,
   sinceReview,
   writtenSince,
   mergeReadyOne,
@@ -131,9 +132,10 @@ import {
   mirrorOwnStat,
   redLines,
   lastPass,
+  ANSWER_ROUNDS,
 } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
-import { claimExit, commitExit, confirmRunning, holdIfStopped, draftActivationHold, labelTrust, objectiveReader, parked, reopenExit, stopCause, stopText, watchObjective, stageStopSignal, stageStopped } from "./lib/stop.mjs";
+import { claimExit, commitExit, confirmRunning, holdIfStopped, draftActivationHold, labelTrust, objectiveReader, parked, readRecoveryEpoch, reopenExit, stopCause, stopText, watchObjective, stageStopSignal, stageStopped } from "./lib/stop.mjs";
 import { timelineOf } from "./lib/relaunch.mjs";
 import { CODE_SCANNING, answeredReviewers, clearWait, exitUnaddressed, thirdPartyStep, waitEnd } from "./lib/third-party-review.mjs";
 import { baseCheckRun, baseCheckTick, baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
@@ -767,6 +769,8 @@ export const answerList = (open, { placeholder, first }) => open.filter((c) => !
 export const ANSWER_INPUT_BYTES = 32 * 1024;
 /** The most of the diff written since the reviewed head the answer gate reads; a larger one cannot be read whole. */
 export const ANSWER_READ_BYTES = 16 * 1024 * 1024;
+/** How long before the stage's wall clock the answer gate's second opinion is cut (answerGate), for the stage's end after it. */
+export const ANSWER_SECOND_MARGIN_MS = 5_000;
 /** How many parts of a diff over ANSWER_INPUT_BYTES the answer gate asks about at once. */
 export const ANSWER_AT_ONCE = 4;
 
@@ -835,11 +839,23 @@ const BINARY_DIFF = /^(?:Binary files .* differ|GIT binary patch)$/m;
 /**
  * The decision model the answer gate asks: red-check triage's `triage_model` with a gateway key, else the stage's
  * own harness (`stage`), through the one decision interface (decider.mjs openDecider), opened at the first question.
- * `off`: why there is none (the key's code, or `route-off`), and then no decider. `decider` stands in for the vendor (tests).
+ * `off`: why there is none (the key's code, or `route-off`), and then no decider. `second()`: the second opinion an
+ * unsure answer is asked again of (answerGate), as the conflict check asks it (kept.mjs openKeptCheck): the stage's own
+ * harness (decider.mjs openSecondOpinion), opened at its first question, `{model, floor, decider}` with its own floor;
+ * null when the stage's harness answered the first question (it would be asking the same model again) or there is none.
+ * `decider` and `second` (a decider) stand in for the vendors (tests).
  */
-export function answerDecider({ inputs, env = process.env, home = homedir(), stage = null, decider = null }) {
-  const d = openDecider({ inputs, env, home, model: inputs?.triageModel || TRIAGE_MODEL, stage, decider });
-  return { model: d.model, off: d.off, floor: () => confidenceFloor(inputs, d), decider: d.off ? null : d };
+export function answerDecider({ inputs, env = process.env, home = homedir(), stage = null, decider = null, second = null }) {
+  const model = inputs?.triageModel || TRIAGE_MODEL;
+  const d = openDecider({ inputs, env, home, model, stage, decider });
+  let again = null;
+  const secondOpinion = () => {
+    if (second) return { model: second.model ?? "second", floor: () => confidenceFloor(inputs, null), decider: second };
+    if (d.off || d.asked().name === "harness") return null;
+    again ??= openSecondOpinion({ inputs, env, home, model, stage });
+    return again.off ? null : { model: again.asked().model ?? again.model, floor: () => confidenceFloor(inputs, again), decider: again };
+  };
+  return { model: d.model, off: d.off, floor: () => confidenceFloor(inputs, d), decider: d.off ? null : d, second: secondOpinion };
 }
 
 /** Up to `n` names joined, and how many more. */
@@ -976,34 +992,42 @@ export function answerParts(diff, fits) {
 
 /**
  * How each part of what the answer and fix passes wrote ends at the answer gate (answerGate, #1120): `covered`, read as
- * only what was asked at the confidence floor or more; `undecided`, read so under the floor, or no answer; `more`, read
- * as more than was asked; `unjudged`, too large to ask about, or left unasked by the stage's bounds.
+ * only what was asked at the confidence floor or more; `undecided`, either verdict under the floor, or no answer;
+ * `more`, read as more than was asked at the floor or more; `unjudged`, too large to ask about, or left unasked by the
+ * stage's bounds.
  */
 export const PART_OUTCOMES = Object.freeze(["covered", "undecided", "more", "unjudged"]);
 
 /**
- * Whether what a review stage's answer and fix passes wrote after the review (#350, #367) stays the review's answer, and
- * what of it a review pass reads when it does not (#1120): the decision model (`ask`, answerDecider) reads the `diff`
- * they wrote, the findings they answered (`comments`) with the finding check's verdict on each answer (`verdicts`,
- * answerInput) and the failures they were given (`checks`). A diff whose question would be over ANSWER_INPUT_BYTES is
- * asked about in parts (answerParts, ANSWER_AT_ONCE at a time), each with the findings, verdicts and failures, and every
- * part is asked: each ends one of PART_OUTCOMES. `covered` is `only_asked` at triage's confidence floor (`ask.floor`) or
- * more; `undecided` is `only_asked` under it, a missing confidence, or a failed, thrown, timed-out or unreadable call;
- * `more` is `more_than_asked`; `unjudged` is a single hunk too large to ask about with the findings and failures (the
- * model not asked) or a part the stage's bounds left unasked: before each question, the first included, `spent()` (the
- * stage's max_usd reached in known dollars: truthy, a string saying how much) or `deadlineAt` (the stage's wall clock,
- * ms) passed leaves that part and every later one not asked. Every part not covered is doubted: `review` true, and
- * `doubted` the files those parts hold, which alone get the review pass (coverAfter, session.mjs reviewScope); the parts
- * covered get none. `doubted` is null, the whole of what was written doubted, when it cannot be told apart by file: no
- * decision model, a diff git prints as binary (its content unseen), a diff that cannot be told (`diff` null, `why` says
- * why), or a doubted part with text before any file's section or with no file (only regenerated output changed). A
- * doubt also names the regenerated files (answerGenerated), so the review pass lists them as it lists generated files.
- * `generated(paths)`: the Set of those paths the default branch declares generated (outbox.mjs generated); each is named
- * as regenerated output, never shown, and its hunks count toward no part (answerGenerated, #709). None read, or a failed
- * read, leaves every file shown.
- * `{review, why, verdict, confidence, error, doubted, off?, parts?, tally?, notJudged?}`: `verdict` and `confidence` are
- * the first doubted part's answer the model gave (none doubted: `only_asked` at the lowest confidence); with parts,
- * `tally` counts the parts by outcome; `notJudged` names the parts too large or left unasked.
+ * Whether what a review stage's answer and fix passes wrote after the review (#350, #367) stays the review's answer,
+ * and what of it a review pass reads when it does not (#1120): the decision model (`ask`, answerDecider) reads the
+ * `diff` they wrote, the findings they answered (`comments`) with the finding check's verdict on each answer
+ * (`verdicts`, answerInput) and the failures they were given (`checks`). A diff whose question would be over
+ * ANSWER_INPUT_BYTES is asked about in parts (answerParts, ANSWER_AT_ONCE at a time), each with the findings, verdicts
+ * and failures, and every part is asked: each ends one of PART_OUTCOMES. `covered` is `only_asked` at triage's
+ * confidence floor (`ask.floor`) or more; `more` is `more_than_asked` at it or more; `undecided` is either verdict
+ * under it, a missing confidence, or a failed, thrown, timed-out or unreadable call. An unsure answer (a verdict under
+ * the floor, or one that could not be read: `no_answer`) is asked again of the second opinion (`ask.second`, the
+ * stage's own harness), as the conflict check asks it (kept.mjs openKeptCheck), unless the stage's bounds below are
+ * met, and cut ANSWER_SECOND_MARGIN_MS before its wall clock: its sure answer, at its own floor, decides the part,
+ * `covered` or `more`; any other, a cut one included, leaves it `undecided`. On
+ * pendulum-demo-beach #6 the gateway's model said `more_than_asked` at 0.26, and that unsure answer was read as a sure
+ * one. `unjudged` is a single hunk too large to ask about with the findings and failures (the model not asked) or a
+ * part the stage's bounds left unasked: before each question, the first included, `spent()` (the stage's max_usd
+ * reached in known dollars: truthy, a string saying how much) or `deadlineAt` (the stage's wall clock, ms) passed
+ * leaves that part and every later one not asked. Every part not covered is doubted: `review` true, and `doubted` the
+ * files those parts hold, which alone get the review pass (coverAfter, session.mjs reviewScope); the parts covered get
+ * none. `doubted` is null, the whole of what was written doubted, when it cannot be told apart by file: no decision
+ * model, a diff git prints as binary (its content unseen), a diff that cannot be told (`diff` null, `why` says why), or
+ * a doubted part with text before any file's section or with no file (only regenerated output changed). A doubt also
+ * names the regenerated files (answerGenerated), so the review pass lists them as it lists generated files.
+ * `generated(paths)`: the Set of those paths the default branch declares generated (outbox.mjs generated); each is
+ * named as regenerated output, never shown, and its hunks count toward no part (answerGenerated, #709). None read, or a
+ * failed read, leaves every file shown. `{review, why, verdict, confidence, error, doubted, off?, parts?, tally?,
+ * again?, notJudged?}`: `verdict` and `confidence` are the first doubted part's deciding answer (the second opinion's
+ * when it was sure; none doubted: `only_asked` at the lowest confidence); with parts, `tally` counts the parts by
+ * outcome; `again`, `{model, parts}`: the second opinion and how many parts it was asked about; `notJudged` names the
+ * parts too large or left unasked.
  */
 export async function answerGate({ diff: written, why = "", comments = [], checks = [], verdicts = [], generated = null, ask = null, spent = null, deadlineAt = Infinity, now = Date.now }) {
   const whole = (reason, more = {}) => ({ review: true, why: reason, verdict: null, confidence: null, error: null, doubted: null, ...more });
@@ -1018,20 +1042,46 @@ export async function answerGate({ diff: written, why = "", comments = [], check
   const floor = ask.floor?.() ?? confidenceFloor();
   const many = parts.length > 1;
   const what = (p, i) => (many ? `part ${i + 1} of ${parts.length} of what the answer and fix passes wrote (${p.name})` : "what the answer and fix passes wrote");
-  // One part's answer: its outcome, and why when it is doubted, naming the part when there are several.
-  const judge = async (p, i) => {
+  // One answer of `asker`'s, typed: its verdict (one of the question's choices, else null), confidence and error code.
+  const askOf = async (asker, text, signal = undefined) => {
     let a;
     try {
-      a = await ask.decider.decide(many ? input(p.diff, true) : input(diff, false), ANSWER_QUESTION);
+      a = await asker.decide(text, ANSWER_QUESTION, signal ? { signal } : undefined);
     } catch {
       a = { verdict: null, confidence: null, error: "vendor" };
     }
     const verdict = ANSWER_QUESTION.choices.some((c) => c.value === a?.verdict) ? a.verdict : null;
-    const confidence = typeof a?.confidence === "number" ? a.confidence : null;
-    if (verdict === "only_asked" && confidence !== null && confidence >= floor.min) return { outcome: "covered", verdict, confidence, error: null };
-    if (verdict === "only_asked") return { outcome: "undecided", why: `the decision model (${ask.model}) left ${what(p, i)} undecided: only what was asked, at ${confidence === null ? "no stated confidence" : `confidence ${confidence.toFixed(2)}`}, under the ${floor.text}`, verdict, confidence, error: null };
-    if (verdict) return { outcome: "more", why: `the decision model (${ask.model}) read ${what(p, i)} as more than the findings and failing checks asked`, verdict, confidence, error: null };
-    return { outcome: "undecided", why: `the decision model (${ask.model}) gave no answer on ${what(p, i)} (${a?.error || "no_answer"})`, verdict: null, confidence: null, error: a?.error || "no_answer" };
+    return { verdict, confidence: typeof a?.confidence === "number" ? a.confidence : null, error: verdict ? null : a?.error || "no_answer" };
+  };
+  // An answer at `floor` (`{min, text}`) by `who` on `part`: `sure` at the floor or more; `unsure` under it, or one it
+  // could not read (`no_answer`, kept.mjs keptVerdict's rule); else no answer (an outage, a refusal: neither is unsure).
+  const readAt = (a, floor, who, part) => {
+    const sure = a.verdict !== null && a.confidence !== null && a.confidence >= floor.min;
+    const at = a.confidence === null ? "no stated confidence" : `confidence ${a.confidence.toFixed(2)}`;
+    if (sure && a.verdict === "only_asked") return { outcome: "covered", sure };
+    if (sure) return { outcome: "more", sure, why: `${who} read ${part} as more than the findings and failing checks asked` };
+    if (a.verdict) return { outcome: "undecided", unsure: true, why: `${who} left ${part} undecided: ${a.verdict === "only_asked" ? "only what was asked" : "more than was asked"}, at ${at}, under the ${floor.text}` };
+    return { outcome: "undecided", unsure: a.error === "no_answer", why: `${who} gave no answer on ${part} (${a.error})` };
+  };
+  // One part's answer: its outcome, and why when it is doubted, naming the part when there are several. An unsure answer
+  // is asked again of the second opinion (answerDecider `second`) while the stage's bounds leave a question: its sure
+  // answer decides the part, either way; anything else leaves the part undecided, both answers in its why.
+  const judge = async (p, i) => {
+    const text = many ? input(p.diff, true) : input(diff, false);
+    const a = await askOf(ask.decider, text);
+    const first = readAt(a, floor, `the decision model (${ask.model})`, what(p, i));
+    // The second ask is cut at the stage's wall clock less ANSWER_SECOND_MARGIN_MS (kept.mjs bounds its own so): a cut
+    // answer is no sure one, so the part stays undecided and gets its review pass.
+    const left = deadlineAt - now() - ANSWER_SECOND_MARGIN_MS;
+    const other = first.unsure && !bound() && left > 0 ? ask.second?.() : null;
+    if (!other) return { ...first, ...a };
+    const b = await askOf(other.decider, text, Number.isFinite(left) ? AbortSignal.timeout(Math.min(left, 2 ** 31 - 1)) : undefined);
+    const otherFloor = other.floor?.() ?? confidenceFloor();
+    const said = (x) => (x.verdict ? `${x.verdict}${x.confidence === null ? "" : ` ${x.confidence.toFixed(2)}`}` : `no verdict (${x.error})`);
+    log(`answer gate (${other.model}, second opinion after ${ask.model} said ${said(a)}): ${many ? `part ${i + 1} of ${parts.length} (${p.name})` : "the whole diff"}: ${said(b)}`);
+    const second = readAt(b, otherFloor, `the second opinion (${other.model}), asked after the decision model (${ask.model}) said ${said(a)},`, what(p, i));
+    if (second.sure) return { ...second, ...b, again: other.model };
+    return { ...first, ...a, again: other.model, why: `${first.why}; the second opinion (${other.model}) said ${said(b)}${b.verdict ? `, under its ${otherFloor.text}` : ""}` };
   };
   // Why no further part may be asked: the stage's wall clock, or its max_usd spent in known dollars; "" while neither.
   const bound = () => {
@@ -1061,7 +1111,10 @@ export async function answerGate({ diff: written, why = "", comments = [], check
   const outcomes = got.map((g) => g?.outcome ?? "unjudged");
   const counted = many ? { parts: parts.length, tally: Object.fromEntries(PART_OUTCOMES.map((o) => [o, outcomes.filter((x) => x === o).length])) } : {};
   const doubtedAt = parts.map((_, i) => i).filter((i) => outcomes[i] !== "covered");
-  if (!doubtedAt.length) return { review: false, why: "", verdict: "only_asked", confidence: Math.min(...got.map((g) => g.confidence)), error: null, doubted: [], ...counted };
+  // The second opinion, when any part was asked again: who, and of how many parts.
+  const asked = got.filter((g) => g?.again);
+  const again = asked.length ? { again: { model: asked[0].again, parts: asked.length } } : {};
+  if (!doubtedAt.length) return { review: false, why: "", verdict: "only_asked", confidence: Math.min(...got.map((g) => g.confidence)), error: null, doubted: [], ...counted, ...again };
   // What the model held, first in order and the rest named; then what it could not be asked.
   const held = doubtedAt.filter((i) => got[i]?.why);
   const first = held.length ? got[held[0]] : null;
@@ -1072,14 +1125,15 @@ export async function answerGate({ diff: written, why = "", comments = [], check
   ];
   const paths = doubtedAt.flatMap((i) => parts[i].paths);
   const notJudged = [...over, ...unasked];
-  return { review: true, why: reasons.join("; "), verdict: first?.verdict ?? null, confidence: first?.confidence ?? null, error: first?.error ?? null, doubted: paths.includes(null) || !paths.length ? null : [...new Set([...paths, ...regenerated.map((g) => g.path)])], ...counted, ...(notJudged.length ? { notJudged } : {}) };
+  return { review: true, why: reasons.join("; "), verdict: first?.verdict ?? null, confidence: first?.confidence ?? null, error: first?.error ?? null, doubted: paths.includes(null) || !paths.length ? null : [...new Set([...paths, ...regenerated.map((g) => g.path)])], ...counted, ...again, ...(notJudged.length ? { notJudged } : {}) };
 }
 
 /**
  * The answer gate's line in the job log: the model's answer and what follows from it, or null when there is nothing to
  * say. With no decision model (`gate.off`, no key) the gate is not judged and every answer that committed goes to a
  * review pass: said once per stage (`ask`, answerDecider, remembers it), never asked of the gateway. With parts, how many
- * ended each way (PART_OUTCOMES); a doubt names the files its review pass reads (`doubted`), or says it reads them all.
+ * ended each way (PART_OUTCOMES); a doubt names the files its review pass reads (`doubted`), or says it reads them all;
+ * the second opinion (`again`), when asked, is named with how many parts it was asked about.
  */
 export function answerGateLine(gate, ask) {
   if (!gate || (!gate.review && !gate.verdict)) return null;
@@ -1090,7 +1144,8 @@ export function answerGateLine(gate, ask) {
   }
   const tally = gate.tally ? `: ${PART_OUTCOMES.filter((o) => gate.tally[o]).map((o) => `${gate.tally[o]} ${o}`).join(", ")}` : "";
   const pass = gate.doubted ? `review pass on ${gate.doubted.length === 1 ? "1 file" : `${gate.doubted.length} files`} (${listed(gate.doubted)})` : "review pass on all of it";
-  return `answer gate (${ask?.model}): ${gate.verdict ? `${gate.verdict}${typeof gate.confidence === "number" ? ` ${gate.confidence.toFixed(2)}` : ""}` : `no verdict${gate.error ? ` (${gate.error})` : ""}`}${gate.parts ? ` (in ${gate.parts} parts${tally})` : ""} → ${gate.review ? `${pass}: ${gate.why}` : "covered by the review"}`;
+  const again = gate.again ? `, asked again of ${gate.again.model} on ${gate.again.parts === 1 ? "1 part" : `${gate.again.parts} parts`}` : "";
+  return `answer gate (${ask?.model}${again}): ${gate.verdict ? `${gate.verdict}${typeof gate.confidence === "number" ? ` ${gate.confidence.toFixed(2)}` : ""}` : `no verdict${gate.error ? ` (${gate.error})` : ""}`}${gate.parts ? ` (in ${gate.parts} parts${tally})` : ""} → ${gate.review ? `${pass}: ${gate.why}` : "covered by the review"}`;
 }
 
 /**
@@ -1114,18 +1169,19 @@ export async function answerCovered(mgit, { base, from, head, comments = [], che
 /**
  * The answer gate at a review stage's end (#350, #367): what the stage wrote after the head its review read
  * (`reviewedAt`), up to `head` or, when the answer pass applied maintainers' decisions in new commits, up to `answerFrom`
- * (answerCovered), and what the stage covers (coverAfter). `answering`: this stage's review read commits an earlier gate
- * held; its own answer is gated too, and held a second time it is a person's (coverAfter `block`). Under the
+ * (answerCovered), and what the stage covers (coverAfter). `held`: how many gate holds in a row the commits this stage's
+ * review read were (session.mjs coveredHead `held`; 0 when it read none an earlier gate held); its own answer is gated
+ * too, and held past HELD_PASSES such passes it is a person's (coverAfter `block`). Under the
  * safety-only review policy (`policy`) what the stage wrote gets no gate, so no review pass, unless it touches a file a
  * finding among `comments` names (findingWritten). `verdicts`: the finding
  * check's on this stage's answers (answerGate). `{gate, cover}`.
  */
-export async function answerSettle(mgit, { base, reviewedAt, head, answerQuestion = false, answerFrom, answerTo, answering = false, comments = [], checks = [], verdicts = [], generated = null, ask = null, spent = null, deadlineAt = Infinity, policy = "all" }) {
+export async function answerSettle(mgit, { base, reviewedAt, head, answerQuestion = false, answerFrom, answerTo, held = 0, comments = [], checks = [], verdicts = [], generated = null, ask = null, spent = null, deadlineAt = Infinity, policy = "all" }) {
   // An answer that applied decisions is reviewed anyway: the gate is on what this stage wrote before it.
   const upTo = answerQuestion && answerTo && answerTo !== answerFrom ? answerFrom : head;
   const gated = upTo && upTo !== reviewedAt && (policy !== SAFETY_ONLY || (await findingWritten(mgit, { base, from: reviewedAt, head: upTo, comments })));
   const gate = gated ? await answerCovered(mgit, { base, from: reviewedAt, head: upTo, comments, checks, verdicts, generated, ask, spent, deadlineAt }) : null;
-  return { gate, cover: coverAfter({ answerQuestion, answerFrom, answerTo, head, reviewedAt, gate, answering }) };
+  return { gate, cover: coverAfter({ answerQuestion, answerFrom, answerTo, head, reviewedAt, gate, held }) };
 }
 
 /**
@@ -1154,19 +1210,74 @@ export const roundHere = ({ conflict, cover, overBudget, limited = false, thirdP
   !conflict && !!cover && !cover.review && !cover.block && !overBudget && !limited && !thirdParty && leftMs >= roundMs && leftUsd >= roundUsd;
 
 /**
+ * How many gate holds in a row the commits a review stage's review read were, counted since the Objective's last
+ * activation, restart, Block or PR Question (`read()`: stop.mjs readRecoveryEpoch, as readAnswerRounds counts the
+ * answer rounds), so a person's resume gives them back (session.mjs coveredHead `since`). A read that fails keeps
+ * `fallback`, the count the record says (reviewScope `held`): never 0, which would start the chain over unbounded.
+ */
+export async function heldSince({ reviews = [], comments = [], issue, read, fallback, note = log }) {
+  let since;
+  try {
+    since = await read();
+  } catch (e) {
+    note(`held answers: the Objective's recovery epoch could not be read (${String(e?.message || e).slice(0, 120)}); counting every hold`);
+    return fallback;
+  }
+  return coveredHead({ reviews, comments, issue, since }).held ?? 0;
+}
+
+/**
+ * The covered record a review stage's `cover` (coverAfter) leaves, written by `write()` (session.mjs recordCovered,
+ * returning the doubt it kept). On the held path (`cover.answer`, a hold recorded, or `held` above 0: the stage's
+ * review read held commits) the record carries the count of holds in a row to the next stage, so a failed write is
+ * tried once more and then fails closed: `cover.block` and `cover.unrecorded` (the error), which coverExit Blocks on.
+ * Elsewhere a failed write is only logged. Returns the doubt kept: null when none was written.
+ */
+export async function writeCovered(cover, { held = 0, write, note = log }) {
+  if (!cover.record) return null;
+  const tries = cover.answer || held > 0 ? 2 : 1;
+  let error = null;
+  for (let i = 0; i < tries; i++) {
+    try {
+      return await write();
+    } catch (e) {
+      error = e;
+      note(`covered record: ${String(e?.message || e).slice(0, 120)}${i + 1 < tries ? "; trying once more" : ""}`);
+    }
+  }
+  if (tries > 1) Object.assign(cover, { review: false, block: true, unrecorded: error });
+  return null;
+}
+
+/**
+ * The most review passes in a row on answers the gate held (coverAfter): the answer rounds' bound (session.mjs
+ * ANSWER_ROUNDS). Each such pass reads new commits answering new findings, so only this count bounds the chain.
+ */
+export const HELD_PASSES = ANSWER_ROUNDS;
+
+/**
  * A delivered review stage's exit after the answer gate (`cover`, coverAfter), applied to `decision`: commits that need a
- * review pass put the review back on (`rerun`, returns "review"); an answer held a second time (`cover.block`) Blocks for
- * a person, naming why (returns "block"). Null when the exit stands (not delivered, already a rerun, or nothing held).
+ * review pass put the review back on (`rerun`, returns "review"); an answer held past HELD_PASSES review passes in a row
+ * (`cover.block`) Blocks for a person, naming why (returns "block"), as does a held path's covered record that could
+ * not be written (`cover.unrecorded`, writeCovered), even beside a rerun. Null when the exit stands (not delivered,
+ * already a rerun, or nothing held).
  */
 export function coverExit(decision, cover, { reviewedAt, answerFrom, prNumber }) {
+  // A held path's record not written (writeCovered) Blocks even beside a rerun: the next stage could not count this hold.
+  if (decision.exit === "delivered" && cover?.unrecorded) {
+    const e = cover.unrecorded;
+    Object.assign(decision, { exit: "blocked", cause: "pendulum", reason: `the covered record on PR #${prNumber}, which carries the answer gate's count of held answers to the next stage, could not be written: ${String(e?.stderr || e?.message || e).slice(0, 160)}; a person reviews the commits after ${String(reviewedAt).slice(0, 7)} before the merge`, outage: outageMet(e) });
+    delete decision.rerun;
+    return "block";
+  }
   if (decision.exit !== "delivered" || decision.rerun || !cover) return null;
   if (cover.block) {
-    Object.assign(decision, { exit: "blocked", cause: "work", reason: `the answer gate held the answer to a review pass on commits it had held before (${cover.why}); a second review pass would loop, so a person reviews the commits after ${String(reviewedAt).slice(0, 7)} on PR #${prNumber} before the merge` });
+    Object.assign(decision, { exit: "blocked", cause: "work", reason: `the answer gate held this answer too (${cover.why}), after ${HELD_PASSES} review passes in a row on answers it held; another pass would loop, so a person reviews the commits after ${String(reviewedAt).slice(0, 7)} on PR #${prNumber} before the merge` });
     return "block";
   }
   if (!cover.review) return null;
   decision.rerun = true;
-  decision.reason = cover.answer ? `${cover.why}; the review runs again on ${cover.doubted ? `the changes to ${listed(cover.doubted.paths)} in ` : ""}the commits after ${String(reviewedAt).slice(0, 7)} before the merge` : `the answer pass applied the maintainers' decisions in new commits after ${String(answerFrom).slice(0, 7)}; the review runs again on them before the merge`;
+  decision.reason = cover.answer ? `${cover.why}; the review runs again on ${cover.doubted ? `the changes to ${listed(cover.doubted.paths)} in ` : ""}the commits after ${String(reviewedAt).slice(0, 7)} before the merge (pass ${cover.held} of ${HELD_PASSES} on an answer the gate held)` : `the answer pass applied the maintainers' decisions in new commits after ${String(answerFrom).slice(0, 7)}; the review runs again on them before the merge`;
   return "review";
 }
 
@@ -1182,23 +1293,31 @@ export const answerApplied = ({ answerQuestion, answerFrom, answerTo }) => !!(an
  * own answer and fix passes being the review's answer, with no review of their own. Two kinds of commits are new work
  * that gets a review pass before the merge (`review` true): an answer pass's that applied maintainers' decisions
  * (`answerQuestion`: a Question's answer, a comment no pass had read) and committed (`answerTo` past `answerFrom`), the
- * stage covering up to `answerFrom` (up to `reviewedAt` when the gate holds what came before that pass); and answer
- * and fix passes that wrote more than the findings and failures asked (`gate` review, answerGate, of what was written up
- * to `answerFrom` when the answer applied decisions, else up to `head`), the stage covering up to the head its review
- * read (`reviewedAt`), recorded as `answer` so the pass that reads them is their review (`answering`: this stage's review
- * is that pass). That pass's own answer is gated too: held again, it is no review pass but a Block for a person (`block`
- * true), the record staying on the head that pass read, so no gate loops. `record`: the head to record (session.mjs
- * recordCovered) when the review's own commit_id does not already say it, else null. `doubted` (#1120), with the gate's
- * review: `{to, paths}`, the head the gate judged and the files it doubted (answerGate `doubted`), which alone that pass
- * reads while the PR's head is `to` or a rebase of it; null when it doubted all of it, or decisions were applied after.
+ * stage covering up to `answerFrom` (up to `reviewedAt` when the gate holds what came before that pass); and answer and
+ * fix passes that wrote more than the findings and failures asked (`gate` review, answerGate, of what was written up to
+ * `answerFrom` when the answer applied decisions, else up to `head`), the stage covering up to the head its review read
+ * (`reviewedAt`), recorded as `answer` so the pass that reads them is their review, with `held` (session.mjs
+ * coveredTail): how many gate holds in a row they are. That pass's own answer is gated too, on its own new commits only
+ * (the gate reads from the head that pass read, so no commits are held twice): held again it gets its own review pass
+ * (`held` one more, `held` given here being how many holds in a row this stage's review read: 0 for none), up to
+ * HELD_PASSES passes in a row; held after those it is no review pass but a Block for a person (`block` true), the
+ * record staying on the head the last pass read, so no gate loops. On pendulum-demo-beach #6 the second hold, on new
+ * commits answering a new finding, Blocked at once. Decisions applied start the count again: a person spoke. `record`:
+ * the head to record (session.mjs recordCovered) when the review's own commit_id does not already say it, else null.
+ * `doubted` (#1120), with the gate's review: `{to, paths}`, the head the gate judged and the files it doubted
+ * (answerGate `doubted`), which alone that pass reads while the PR's head is `to` or a rebase of it; null when it
+ * doubted all of it, or decisions were applied after.
  */
-export function coverAfter({ answerQuestion, answerFrom, answerTo, head, reviewedAt, gate = null, answering = false }) {
+export function coverAfter({ answerQuestion, answerFrom, answerTo, head, reviewedAt, gate = null, held = 0 }) {
   if (answerApplied({ answerQuestion, answerFrom, answerTo })) {
     // What came before that answer pass (a fix pass after the review) held by the gate too: the pass reads from the review.
-    if (gate?.review) return { review: true, answer: true, record: reviewedAt, why: gate.why };
+    if (gate?.review) return { review: true, answer: true, held: 1, record: reviewedAt, why: gate.why };
     return { review: true, answer: false, record: answerFrom !== reviewedAt ? answerFrom : null };
   }
-  if (head && head !== reviewedAt && gate?.review) return answering ? { review: false, block: true, answer: true, record: reviewedAt, why: gate.why } : { review: true, answer: true, record: reviewedAt, why: gate.why, doubted: gate.doubted ? { to: head, paths: gate.doubted } : null };
+  if (head && head !== reviewedAt && gate?.review) {
+    if (held >= HELD_PASSES) return { review: false, block: true, answer: true, held: held + 1, record: reviewedAt, why: gate.why };
+    return { review: true, answer: true, held: held + 1, record: reviewedAt, why: gate.why, doubted: gate.doubted ? { to: head, paths: gate.doubted } : null };
+  }
   return { review: false, answer: false, record: head && head !== reviewedAt ? head : null };
 }
 
@@ -2630,7 +2749,8 @@ async function main() {
   }
   // What this stage's review covers as it goes (#350, coverAfter), recorded on the PR (recordCovered): its own answer and
   // fix passes, unless they applied maintainers' decisions in new commits or wrote more than the findings and failures
-  // asked (answerGate); the answer to a pass that read such commits (`scope.answer`), held again, Blocks (coverExit).
+  // asked (answerGate); the answer to a pass that read such commits (`scope.answer`), held again, gets its own pass, up
+  // to HELD_PASSES in a row (`scope.held`), and then Blocks (coverExit).
   // Where it starts: on a covered PR the head it was found covered at (the fix passes before the answer pass are the
   // stage's own), else the head the review went up on.
   let reviewedAt = alreadyReviewed ? startHead : (postedAt ?? read.head);
@@ -2639,15 +2759,28 @@ async function main() {
   let roundBase = null;
   // The finding check's verdict on each answer it judged (#1120, judgeAnswers below), which the gate reads (answerInput).
   const checkVerdicts = [];
+  // The covered record's holds in a row (session.mjs coveredHead `held`), counted only since the Objective's last
+  // activation, restart, Block or PR Question, as the answer rounds are (readAnswerRounds): a person's resume gives them
+  // back. Read once, and only for a stage whose review read held commits; a failed read keeps the count (scope.held).
+  let heldRead = null;
+  const heldNow = () => (heldRead ??= heldSince({ reviews, comments: marks.comments, issue, fallback: scope.held, read: () => readRecoveryEpoch(repo, issue, inputs.objectiveLabel, token, { states: ["pendulum:restart"], blocked: true, asked: true }) }));
+  // A held path's covered record not written (writeCovered) ends a stage that would otherwise wait: it Blocks (coverExit).
+  const unrecordedEnd = async (c) => {
+    if (!c.unrecorded) return false;
+    const blocked = { exit: "delivered" };
+    coverExit(blocked, c, { reviewedAt, answerFrom: reviewedAt, prNumber: pr.number });
+    log(blocked.reason);
+    await finish("blocked", blocked.reason, blocked.outage ?? null);
+    return true;
+  };
   const settleCover = async ({ answerQuestion = false, answerFrom, answerTo, comments: answered }) => {
     const head = outbox.failed ? null : outbox.expected();
-    const answering = !roundBase && !!scope.answer && !alreadyReviewed;
-    const { gate, cover: c } = await answerSettle(outbox.git, { base: outbox.base, reviewedAt, head, answerQuestion, answerFrom, answerTo, answering, comments: answered, checks: [...fixTexts, ...(heldRed ? [heldRed.tail] : [])], verdicts: checkVerdicts, generated: (paths) => outbox.generated(paths), ask: answerAsk, spent: answerSpent, deadlineAt, policy: inputs.reviewPolicy });
+    // How many gate holds in a row the commits this stage's review read were: 0 when it read none (heldNow).
+    const held = !roundBase && scope.answer && !alreadyReviewed ? await heldNow() : 0;
+    const { gate, cover: c } = await answerSettle(outbox.git, { base: outbox.base, reviewedAt, head, answerQuestion, answerFrom, answerTo, held, comments: answered, checks: [...fixTexts, ...(heldRed ? [heldRed.tail] : [])], verdicts: checkVerdicts, generated: (paths) => outbox.generated(paths), ask: answerAsk, spent: answerSpent, deadlineAt, policy: inputs.reviewPolicy });
     // The doubt the record kept (recordCovered) is the one the reason and the log name: one not recorded reads as all of it.
-    if (c.record) {
-      const kept = await recordCovered(repo, pr.number, issue, c.record, token, { answer: c.answer, doubted: c.doubted ?? null }).catch((e) => (log(`covered record: ${String(e?.message || e).slice(0, 120)}`), null));
-      if (c.doubted) c.doubted = kept;
-    }
+    const kept = await writeCovered(c, { held, write: () => recordCovered(repo, pr.number, issue, c.record, token, { answer: c.answer, held: c.held, doubted: c.doubted ?? null }) });
+    if (c.doubted) c.doubted = kept;
     const said = answerGateLine(gate?.review ? { ...gate, doubted: c.doubted?.paths ?? null } : gate, answerAsk);
     if (said) log(said);
     return c;
@@ -2663,7 +2796,7 @@ async function main() {
   const third = await thirdPartyGate({ repo, issue, pr, labels: issueData.labels, names: inputs.thirdPartyReviewers, own: async () => [reviewerLogin, await progress.self()].filter(Boolean), skip: over() || overBudget, progress, waitMs: inputs.thirdPartyWaitMs, opts: token, beforeEnd: holdIfStopped });
   if (third.wait) {
     // What this stage covers so far (a fix pass after the reviewer), recorded for the stage that takes the wait up.
-    await settleCover({ answerFrom: outbox.expected() || read.head, answerTo: outbox.expected() || read.head, comments: [] });
+    if (await unrecordedEnd(await settleCover({ answerFrom: outbox.expected() || read.head, answerTo: outbox.expected() || read.head, comments: [] }))) return;
     const reason = `waiting for ${third.wait.missing.join(", ")} to review ${pr.head.sha.slice(0, 7)}, until ${whenText(third.wait.until)}`;
     log(`${reason}; this stage ends, and the review goes on when the dispatcher puts the review label back`);
     await finish("waiting", reason, null, null, { event: "third-party", on: third.wait.missing.join(", "), until: new Date(third.wait.until).toISOString() });
@@ -2774,7 +2907,7 @@ async function main() {
     // green or giving a red its fix pass. A wait that cannot be set up is waited out here, as before.
     const endOnChecks = async () => {
       const sha = overlap.sha();
-      await settleCover({ answerFrom: outbox.expected() || read.head, answerTo: outbox.expected() || read.head, comments: [] });
+      if (await unrecordedEnd(await settleCover({ answerFrom: outbox.expected() || read.head, answerTo: outbox.expected() || read.head, comments: [] }))) return true;
       // A stop's end stands: no In review label and no handed-off marker after it.
       await holdIfStopped();
       const ended = await waitEnd({ repo, issue, prNumber: pr.number, labels: issueData.labels, token: token.token });
@@ -3285,8 +3418,8 @@ async function main() {
     }
     // The answer pass applied maintainers' decisions in new commits, or the answer gate held what the stage wrote (#350,
     // #367): no merge before a review pass reads them. The review runs again (the label re-applied) on the changes since
-    // the head this stage covers; an answer to such a pass held again Blocks for a person (coverExit).
-    const covering = conflict ? null : coverExit(decision, cover, { reviewedAt, answerFrom, prNumber: pr.number });
+    // the head this stage covers; an answer held past HELD_PASSES such passes in a row Blocks for a person (coverExit).
+    const covering = conflict && !cover?.unrecorded ? null : coverExit(decision, cover, { reviewedAt, answerFrom, prNumber: pr.number });
     if (covering) log(decision.reason);
     if (covering === "review") await exitStep(decision, "the answer pass's new commits need a review pass and the review label could not be re-applied to run it", () => addLabels(repo, pr.number, [REVIEW_LABEL], token));
     let stoppedAtMerge = null;
