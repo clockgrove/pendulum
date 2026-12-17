@@ -2,10 +2,10 @@
 // the lease, and the actions that are the same on every route (the merge, a branch update, a send-back's notice, a
 // Block, a merged part's next part, a finished Objective's issue). Every pass calls these, so the merge has one caller
 // and a refusal one meaning, whoever met it.
-import { getPr, listComments, prComment, rest, strictUpToDate, transientError, updatePrBranch, githubNow } from "./github.mjs";
+import { getPr, listComments, prComment, primeWriters, rest, strictUpToDate, transientError, updatePrBranch, githubNow } from "./github.mjs";
 import { log } from "./inputs.mjs";
 import { dropKept } from "./stop.mjs";
-import { STATES, closingBook, exitReadBack, exitsOf, ledgerOf, prFact, project, readFacts, reconcile, releaseLease, renewLease, self, takeLease, writeExit, writes, LEASE_RENEW_MS, renewEvery, renewalNext } from "./reconcile.mjs";
+import { STATES, closingBook, exitReadBack, exitsOf, holds, leaseOf, ledgerOf, prFact, project, readFacts, reconcile, releaseLease, renewLease, self, takeLease, writeExit, writes, LEASE_RENEW_MS, renewEvery, renewalNext } from "./reconcile.mjs";
 import { applyExit, mergeBlockReason, mergeReadyOne, rebaseBlock, rebaseNotice } from "./session.mjs";
 import { bookLedger } from "./handoff.mjs";
 import { REBASE_LIMIT } from "./logic.mjs";
@@ -83,6 +83,43 @@ export async function beginStage(repo, issue, stage, opts, { read = {}, sleep = 
     await sleep(Math.max(1000, Math.min(seen ? LEASE_WAIT_MS : LEASE_POLL_MS, held.expires - now() + 1000, left())));
     seen = held;
   }
+}
+
+/** Whether `lease` is the pick (`start <stage>`) of the pass whose stage `holder` is (stageHolder), off the local route. */
+const ownPick = (lease, stage, holder) => !!lease && !lease.unread && lease.route !== "local" && lease.action === `start ${stage}` && holds(holder, lease.holder);
+
+/**
+ * Whether a stage that meets a person's stop (`stop`, stop.mjs stopCause) before it begins ends its pick (takePick):
+ * only when the Objective's `lease` is still the pick of the pass that started this stage (`who`: its holder and route,
+ * reconcile.mjs self), live or expired, and never a local loop's (its loop ends its own lease: local.mjs leaseEnd) nor
+ * another run's. Not for a closed issue with no exit record (`exits`, null when unread): Done with none, it needs no
+ * stop on record, which the Done pass would follow with a finish card and a `finished` record.
+ */
+export function pickEnds({ lease, exits, stop, stage, who }) {
+  if (who.route === "local") return false;
+  if (stop === "closed" && !exits?.length) return false;
+  return ownPick(lease, stage, who.holder);
+}
+
+/**
+ * A stage that meets a person's stop (stop.mjs stopCause) before it begins, on an Objective still under its own pick
+ * (pickEnds), takes that pick over, so it ends as a stopped stage ends: a `stopped` exit record, and its lease released
+ * once that reads back (endLease). Left alone, the pick's lease expires with no exit record since, which reconcile
+ * reads as a lost stage, and no pass applies the lost-stage rule while the stop stands (#1326). Returns the holder it
+ * took the lease as (`who`, as beginStage's), or null when it has no pick to end, or the take adopted none (a lease it
+ * wrote afresh is released again, so no record follows it).
+ */
+export async function takePick(repo, issue, stage, stop, opts, { now = githubNow } = {}) {
+  const who = self();
+  if (who.route === "local") return null;
+  const writersKnown = await primeWriters(repo, opts);
+  const comments = await listComments(repo, issue, opts);
+  const lease = leaseOf(comments, issue, now(), { writersKnown });
+  if (!pickEnds({ lease, exits: exitsOf(comments, issue, { writersKnown }).records ?? null, stop, stage, who })) return null;
+  const took = await takeLease(repo, issue, { ...who, action: stage }, opts, { now, adopt: (l) => ownPick(l, stage, who.holder) });
+  if (took.ok && took.adopted) return who;
+  if (took.ok) await releaseLease(repo, issue, who.holder, opts);
+  return null;
 }
 
 /**

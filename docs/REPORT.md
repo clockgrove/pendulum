@@ -239,7 +239,7 @@ The report reads findings lines only from Pendulum's own review progress comment
 
 ## Faults
 
-A stage records its faults at its end in its usage record (`faults`) and progress comment (`<!-- pendulum:faults {...} -->`): `kinds` (`sandbox-start`: the sandbox failed to start a command), `unjudged`, `failed` (a count) and `reds`. Pendulum's commands mark their start (never a red); the decision model judges a harness's failed commands at triage's floor (no answer: `unjudged`). A red is its command, or its check, failed step and annotated tests (`path`, `title`), never its text.
+A stage's end records its faults in its usage record (`faults`) and progress comment (`<!-- pendulum:faults {...} -->`): `kinds` (`sandbox-start`: a sandbox failed to start a command; `subagent-stopped`: its harness stopped a sub-agent), `unjudged`, `failed` (a count) and `reds`. Pendulum's commands mark their start (never red); the decision model judges failed harness commands at triage's floor (none: `unjudged`). A red is its command, or its check, failed step and annotated tests (`path`, `title`), never text.
 
 - `repeated`: per kind, `stages`, `objectives`, `first`, `last`, `unjudged`; `unrecorded`: stages with no faults line.
 - `reds`: in more than one Objective.

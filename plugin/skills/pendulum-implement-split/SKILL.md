@@ -20,7 +20,7 @@ An implementer that fails twice on the same item is a planning fault: re-read th
 
 ## Order
 
-Independent items with disjoint owned files run concurrently: start their implementers together and wait for all. An item sharing a file with, or needing the export of, an earlier item gets its implementer once that one lands. Run no more at once than the sub-agent limit allows. An item that changes no file (a live run, a measurement) you run yourself.
+Independent items with disjoint owned files run concurrently, up to the sub-agent limit; wait for every report before integrating or moving on (Claude Code runs implementers in the background: end your turn; each report wakes you). An item needing an earlier item's file or export starts once that one lands. An item that changes no file (a live run, a measurement) you run yourself.
 
 ## Integrate once
 

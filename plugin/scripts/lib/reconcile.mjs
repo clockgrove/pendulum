@@ -186,7 +186,7 @@ function leaseComments(comments, issue, now) {
  * `stamp` (ms, GitHub's clock), with no GitHub call: `{unread: true}` when who holds it cannot be read; else `drop`,
  * the live leases of holders known gone (`gone`: a local loop's dead process on this very machine), which are over now;
  * `held`, the lease in force once they are; `own`, whether that is this holder's to renew in place (its own live one,
- * or one `adopt(lease)` says is this stage's to take over: a pick's `start <stage>` lease); and `body`, the lease
+ * or one `adopt(lease)` says is this stage's to take over: a pick's `start <stage>` lease; `adopted`, the latter); and `body`, the lease
  * written. Its `since` is the held one's when own (the stint is the pick's); a gone holder's lease's, live or expired,
  * when this take-over goes on from it (the stint is that loop's, so the exit its stage wrote under it still reads as
  * after this lease: reconcile's `exited`, #1163); else `stamp`.
@@ -205,7 +205,7 @@ export function leaseTake(comments, issue, who, stamp, { gone = () => false, ado
   const adopted = !!held && held.holder !== who.holder && !!adopt(held);
   const own = (held?.live && held.holder === who.holder) || adopted;
   const since = own ? held.since : (heir?.since ?? new Date(stamp).toISOString());
-  return { drop: drop.map((l) => l.commentId), held, own, body: leaseBody(issue, { ...who, since, renewed: stamp }) };
+  return { drop: drop.map((l) => l.commentId), held, own, adopted, body: leaseBody(issue, { ...who, since, renewed: stamp }) };
 }
 
 /**
@@ -213,7 +213,7 @@ export function leaseTake(comments, issue, who, stamp, { gone = () => false, ado
  * deleted; its own live lease, or one adopted, is renewed in place with the new action; with another holder's live
  * lease nothing is written (`{ok: false, other}`); else a lease comment is written
  * and read back, and the oldest unexpired holder wins: the loser deletes its own. Expired leases go once this one
- * holds. Returns `{ok, lease, other, unread}`.
+ * holds. Returns `{ok, lease, other, unread, adopted}` (`adopted`: another holder's lease taken over in place).
  */
 export async function takeLease(repo, issue, who, opts, { now = githubNow, gone = () => false, adopt = () => false } = {}) {
   const writersKnown = await primeWriters(repo, opts);
@@ -224,7 +224,7 @@ export async function takeLease(repo, issue, who, opts, { now = githubNow, gone 
   const { held, own, body } = take;
   if (own) {
     await rest(`repos/${repo.full}/issues/comments/${held.commentId}`, { ...opts, method: "PATCH", body: { body } });
-    return { ok: true, lease: { ...held, holder: who.holder, route: who.route, action: who.action, renewed: stamp, expires: stamp + LEASE_MS, live: true } };
+    return { ok: true, adopted: take.adopted, lease: { ...held, holder: who.holder, route: who.route, action: who.action, renewed: stamp, expires: stamp + LEASE_MS, live: true } };
   }
   if (held?.live) return { ok: false, other: held };
   const mine = await rest(`repos/${repo.full}/issues/${issue}/comments`, { ...opts, method: "POST", body: { body } });

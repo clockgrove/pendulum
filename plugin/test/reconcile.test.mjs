@@ -600,6 +600,16 @@ test("#1163: a loop that takes over a gone loop's lease goes on from its stint: 
   }
 });
 
+test("#1326: a take says whether it adopted another holder's pick in place, or found no pick and writes its own", () => {
+  const pick = { holder: "run:5", route: "actions", action: "start work" };
+  const who = { holder: "run:5:work:7", route: "actions", action: "work" };
+  const adopt = (l) => l.action === "start work";
+  const taken = leaseTake([leased(1, pick, -2, -1)], 7, who, NOW, { adopt });
+  assert.deepEqual([taken.own, taken.adopted, leaseOf([comment(1, taken.body, { created: at(-2) })], 7, NOW).holder], [true, true, who.holder]);
+  const fresh = leaseTake([], 7, who, NOW, { adopt });
+  assert.deepEqual([fresh.own, fresh.adopted], [false, false]);
+});
+
 test("a pass's holder: the one its parent handed it, else its route and workflow run, so a pick's lease is its job's", () => {
   assert.equal(holderOf({ PENDULUM_LEASE_HOLDER: "box:1:ab:m:b", GITHUB_RUN_ID: "5" }, "local"), "box:1:ab:m:b");
   // The dispatcher's job and the work job it starts, the launcher's and its sandbox stage: one workflow run, one holder.

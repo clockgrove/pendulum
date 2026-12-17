@@ -120,10 +120,13 @@ function triggerAt(ev) {
   }
 }
 
-/** Whether a run's spend line (logic.mjs spendParts) records its exit as `skipped` with no harness pass. */
+/**
+ * Whether a run's spend line (logic.mjs spendParts) records it ended with no harness pass, `skipped` or `stopped`: a
+ * stop a person made before any pass (one met before the stage began ends `stopped`, worker.mjs) is no stage's work.
+ */
 const skipped = (body) => {
   const parts = spendParts(body);
-  return parts?.exit === "skipped" && parts.noPass === true;
+  return (parts?.exit === "skipped" || parts?.exit === "stopped") && parts.noPass === true;
 };
 
 /**
@@ -133,8 +136,8 @@ const skipped = (body) => {
 function progressRuns(comments, issue) {
   return (comments || [])
     .filter((c) => (c.body || "").startsWith(MARK(issue)))
-    // A run whose spend line records it skipped with no harness pass was a duplicate trigger (ready_for_review beside the
-    // label, a draft PR) and did no work.
+    // A run whose spend line records it skipped or stopped with no harness pass was a duplicate trigger (ready_for_review
+    // beside the label, a draft PR) or a person's stop, and did no work.
     .filter((c) => !skipped(c.body))
     .map((c) => {
       const m = /^<!-- pendulum:\d+:progress:(\w+):?([A-Za-z0-9-]*)/.exec(c.body);
