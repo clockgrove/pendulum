@@ -863,6 +863,8 @@ async function main() {
     } else if (await protectedConflict(up.draft)) return;
     else {
       firstDraft = up.draft;
+      // No work source while the draft, with its markers, is checked out (continue.mjs), as for a send-back's.
+      if (local) recordSourceAttempt(join(usageDir, ".."), usageDir, {});
       log(`${branch} conflicts with ${defaultBranch} in ${conflictFiles(up.draft.conflicts)}: Pendulum's merge goes to a conflict pass before the work pass`);
     }
   }
@@ -1159,7 +1161,12 @@ async function main() {
   // first). Files left unresolved get one more pass, and hunks the conflict check judged surely lost or under its floor the
   // one corrective pass (#763): each a worker pass within the stage's max_usd and deadline, like the catch-up conflict pass
   // below; none after a cap, a refusal or a second death.
-  const rerunnable = () => !(rec?.timedOut || rec?.budgetExceeded || rec?.refusal || died >= 2 || remainingMs(deadlineAt) <= 0);
+  // Spend after the pass (the conflict check's judge calls) counts: with no budget left none runs, since a harness reads
+  // a cap of 0 as none.
+  const rerunnable = () => {
+    if (rec && passCap() > 0 && budgetLeft() <= 0) rec.budgetExceeded = true;
+    return !(rec?.timedOut || rec?.budgetExceeded || rec?.refusal || died >= 2 || remainingMs(deadlineAt) <= 0);
+  };
   const conflictRerun = async (brief) => {
     const resume = session.canResume ? session.id : null;
     const live = liveActivity(progress, { harness: inputs.harness, model: inputs.model, tick: () => io.tick() });
@@ -1194,8 +1201,6 @@ async function main() {
   let firstStopWhy = "";
   if (firstDraft) {
     await progress(`conflict with ${defaultBranch}: harness ${inputs.harness} resolves it before the work pass`, { step: "conflict", base: defaultBranch, files: firstDraft.conflicts.slice(0, 100), count: firstDraft.conflicts.length, model: inputs.model || null, effort: efforts.conflict || null });
-    // $PENDULUM_IN as a send-back's conflict pass has it.
-    await io.render();
     await conflictRerun(conflictBrief({ branch, defaultBranch, draft: firstDraft, cause: "since its last stage" }));
     const firstCheck = openKeptCheck({ inputs, stage: decisionStage });
     firstUnresolved = await updateGuard({ outbox, draft: firstDraft, branch, defaultBranch, judge: firstCheck?.judge ?? null, progress, limited: firstCheck?.limited ?? null, issue, regenerate: inputs.regenerate ? { check: regenerateFirst } : null, again });
@@ -1410,7 +1415,8 @@ async function main() {
   // does (#1206): Pendulum's draft merge in the checkout, one pass on its conflicted files, the merge built and checked
   // (update.mjs updateGuard), and Pendulum pushes again. A second conflict is refused there. A plan-time Question spends
   // nothing on it: its draft just does not go up.
-  const catchConflict = () => !pushed && !!outbox.conflict && !outbox.failed;
+  // Never after a conflict pass before the work pass that stopped the stage (#1321): it Blocks on that.
+  const catchConflict = () => !firstStop && !pushed && !!outbox.conflict && !outbox.failed;
   if (catchConflict() && remainingMs(deadlineAt) <= 0) rec.timedOut = true;
   if (catchConflict() && !planNeeds && !rec.budgetExceeded && !rec.timedOut && !rec.refusal) {
     const cause = `because ${defaultBranch} changed ${outbox.conflict.paths.join(", ")} during the run`;
@@ -1476,7 +1482,7 @@ async function main() {
   let validation = null;
   // Hard stops only; a harness that errored but left commits still gets Pendulum's validation pass.
   const early = decideExit({ harness: { ok: true, died, timedOut: rec.timedOut, budgetExceeded: rec.budgetExceeded, refusal: rec.refusal }, pr: pr ? { exists: true, draft: pr.draft, body: pr.body } : null, commits: delta.count, protectedHits: hits, unresolved, conflictPass, sessionCap: sessionCapNote(process.env.PENDULUM_STAGE_SESSION_CAP) });
-  if (early.exit !== "blocked" && !planNeeds) {
+  if (early.exit !== "blocked" && !planNeeds && !firstStop) {
     // Cross-OS CI (lib/cross-os.mjs), when the repository turned it on and there is a PR: its legs on each head this stage
     // validates, once the repository's other validation is green or handed off (session.mjs workValidation). Not on a
     // send-back's clean rebase, which changes no line of the branch's own (the merge queue runs the repository's CI on the
@@ -1550,7 +1556,7 @@ async function main() {
   // Nothing pushed but a hand-over: validated with its change applied on the checkout as it is (#1105), before it goes
   // on the issue; a red of its own goes to a fix pass, and one still red Blocks with it.
   let handoverRed = "";
-  if (!pr && !delta.count && !planNeeds && rec.ok && !rec.timedOut && !rec.budgetExceeded && !rec.refusal && (await io.handoverBuilt().catch(() => null))) {
+  if (!firstStop && !pr && !delta.count && !planNeeds && rec.ok && !rec.timedOut && !rec.budgetExceeded && !rec.refusal && (await io.handoverBuilt().catch(() => null))) {
     // The checkout's HEAD and tracked files (committed or not): a fix pass may change neither, since nothing else goes out.
     const headOf = async () => `${(await outbox.agentGit(["rev-parse", "--verify", "HEAD^{commit}"]).catch(() => null))?.stdout?.trim() ?? ""} ${await worktreeTree(checkout, harnessEnv, { tracked: true })}`;
     const before = await headOf();
