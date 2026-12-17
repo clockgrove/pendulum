@@ -128,7 +128,7 @@ test("a pass's record joins the stage's passes as its dollars join the stage's s
       return { usd: 0, calls: 0, unknown: 0, pings: 1 };
     } };
     setActiveRelay(relay);
-    const rec = await runHarness({ harness: "codex", model: "gpt-6.1-sol", prompt: "p", maxUsd: 0, cwd: process.env.FAKE_STATE, env: { HOME: process.env.HOME, PATH: process.env.PATH, FAKE_STATE: process.env.FAKE_STATE, PENDULUM_SHELL_SECRETS: JSON.stringify({ AI_GATEWAY_API_KEY: relay.token }) }, timeoutMs: 60_000, label: "work-1" });
+    const rec = await runHarness({ harness: "codex", model: "gpt-6.1-sol", prompt: "p", maxUsd: 0, cwd: process.env.FAKE_STATE, env: { HOME: process.env.HOME, PATH: process.env.PATH, FAKE_STATE: process.env.FAKE_STATE, PENDULUM_SHELL_SECRETS: JSON.stringify({ VERCEL_AI_GATEWAY_API_KEY: relay.token }) }, timeoutMs: 60_000, label: "work-1" });
     process.stdout.write(JSON.stringify({ seen, usd: rec.usd, after: stagePasses().length }) + "\\n");
   `;
   const s = stageProcess(script, { FAKE_STATE: root, CODEX_HOME: join(root, "codex"), PATH: `${join(root, "bin")}:${process.env.PATH}` });

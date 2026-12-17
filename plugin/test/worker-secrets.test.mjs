@@ -11,10 +11,10 @@ const KEY = "vck_worker_0123456789abcdef";
 const PENDULUM_KEY = "vck_pendulum_0123456789abcdef";
 
 test("worker_secrets: NAME or NAME=SOURCE; never a credential, a token, a reserved or process name, or Pendulum's key as SOURCE", () => {
-  const { entries, refused } = parseWorkerSecrets("VERCEL_AI_GATEWAY_API_KEY=WORKER_VERCEL_AI_GATEWAY_API_KEY AI_GATEWAY_API_KEY=WORKER_AI_GATEWAY_API_KEY, FAL_KEY\nREPLICATE_API_TOKEN");
+  const { entries, refused } = parseWorkerSecrets("VERCEL_AI_GATEWAY_API_KEY=WORKER_VERCEL_AI_GATEWAY_API_KEY OPENROUTER_API_KEY=WORKER_OPENROUTER_API_KEY, FAL_KEY\nREPLICATE_API_TOKEN");
   assert.deepEqual(entries, [
     { name: "VERCEL_AI_GATEWAY_API_KEY", source: "WORKER_VERCEL_AI_GATEWAY_API_KEY" },
-    { name: "AI_GATEWAY_API_KEY", source: "WORKER_AI_GATEWAY_API_KEY" },
+    { name: "OPENROUTER_API_KEY", source: "WORKER_OPENROUTER_API_KEY" },
     { name: "FAL_KEY", source: "FAL_KEY" },
     { name: "REPLICATE_API_TOKEN", source: "REPLICATE_API_TOKEN" },
   ]);
@@ -26,12 +26,12 @@ test("worker_secrets: NAME or NAME=SOURCE; never a credential, a token, a reserv
     assert.equal(parseWorkerSecrets(`${k}=X_KEY`).entries.length, 0, `${k} refused as a name`);
   }
   // Pendulum's own key: never a SOURCE (so bare PENDULUM_VERCEL_AI_GATEWAY_KEY is refused); the adopter's own
-  // AI_GATEWAY_API_KEY, the name Vercel's SDK reads, is no longer Pendulum's, so it may be its own SOURCE.
+  // VERCEL_AI_GATEWAY_API_KEY and OPENROUTER_API_KEY are not Pendulum's, so each may be its own SOURCE.
   for (const k of PENDULUM_SECRET_KEYS) {
     assert.deepEqual(parseWorkerSecrets(k).refused, [{ entry: k, code: "pendulum-key" }]);
-    for (const name of ["MY_KEY", "VERCEL_AI_GATEWAY_API_KEY", "AI_GATEWAY_API_KEY"]) assert.equal(parseWorkerSecrets(`${name}=${k}`).refused[0].code, "pendulum-key");
+    for (const name of ["MY_KEY", "VERCEL_AI_GATEWAY_API_KEY", "OPENROUTER_API_KEY"]) assert.equal(parseWorkerSecrets(`${name}=${k}`).refused[0].code, "pendulum-key");
   }
-  assert.deepEqual(parseWorkerSecrets("VERCEL_AI_GATEWAY_API_KEY AI_GATEWAY_API_KEY").entries.length, 2);
+  assert.deepEqual(parseWorkerSecrets("VERCEL_AI_GATEWAY_API_KEY OPENROUTER_API_KEY").entries.length, 2);
   const codes = (spec) => parseWorkerSecrets(spec).refused.map((r) => r.code);
   assert.deepEqual(codes("PENDULUM_READ_TOKEN ANTHROPIC_BASE_URL CLAUDE_CODE_X OPENAI_BASE_URL GH_HOST"), ["reserved-name", "reserved-name", "reserved-name", "reserved-name", "reserved-name"]);
   assert.deepEqual(codes("PATH LD_PRELOAD NODE_OPTIONS GIT_DIR https_proxy"), ["process-setting", "process-setting", "process-setting", "process-setting", "process-setting"]);
@@ -44,11 +44,11 @@ test("worker_secrets: NAME or NAME=SOURCE; never a credential, a token, a reserv
 });
 
 test("values: SOURCE=value lines; a missing SOURCE is named, a value equal to Pendulum's key is withheld", () => {
-  const values = parseSecretValues(`WORKER_AI_GATEWAY_API_KEY=${KEY}\n\n# comment\nFAL_KEY=${PENDULUM_KEY}\r\nnot a line\nEMPTY=\nURL=https://x/?a=b`);
-  assert.deepEqual([...values.keys()], ["WORKER_AI_GATEWAY_API_KEY", "FAL_KEY", "URL"]);
+  const values = parseSecretValues(`WORKER_VERCEL_AI_GATEWAY_API_KEY=${KEY}\n\n# comment\nFAL_KEY=${PENDULUM_KEY}\r\nnot a line\nEMPTY=\nURL=https://x/?a=b`);
+  assert.deepEqual([...values.keys()], ["WORKER_VERCEL_AI_GATEWAY_API_KEY", "FAL_KEY", "URL"]);
   assert.equal(values.get("URL"), "https://x/?a=b", "only the first = splits");
-  const ws = workerSecrets({ spec: "AI_GATEWAY_API_KEY=WORKER_AI_GATEWAY_API_KEY FAL_KEY GONE_KEY", lookup: (s) => values.get(s), pendulumKey: PENDULUM_KEY });
-  assert.deepEqual(ws.env, { AI_GATEWAY_API_KEY: KEY });
+  const ws = workerSecrets({ spec: "VERCEL_AI_GATEWAY_API_KEY=WORKER_VERCEL_AI_GATEWAY_API_KEY FAL_KEY GONE_KEY", lookup: (s) => values.get(s), pendulumKey: PENDULUM_KEY });
+  assert.deepEqual(ws.env, { VERCEL_AI_GATEWAY_API_KEY: KEY });
   assert.deepEqual(ws.missing, ["GONE_KEY"]);
   assert.deepEqual(ws.pendulumKey, ["FAL_KEY"]);
   assert.equal(sameSecret(KEY, KEY), true);
@@ -56,14 +56,14 @@ test("values: SOURCE=value lines; a missing SOURCE is named, a value equal to Pe
 });
 
 test("the worker's harness alone gets them: scrubbedEnv drops the carrier, runHarness unpacks it, a refused name never travels", () => {
-  const packed = packShellSecrets({ AI_GATEWAY_API_KEY: KEY });
+  const packed = packShellSecrets({ VERCEL_AI_GATEWAY_API_KEY: KEY });
   assert.deepEqual(Object.keys(packed), [SHELL_SECRETS_ENV]);
   assert.deepEqual(packShellSecrets({}), {});
   const env = { PATH: "/usr/bin", ANTHROPIC_API_KEY: "sk", ...packed, PENDULUM_INPUT_WORKER_SECRET_VALUES: `W=${KEY}`, PENDULUM_WORKER_SECRET_VALUES: `W=${KEY}` };
   const scrubbed = scrubbedEnv(env);
   assert.deepEqual(scrubbed, { PATH: "/usr/bin" }, "setup, install, validation and Pendulum's git see none of it");
   const { shell, env: rest } = takeShellSecrets(env);
-  assert.deepEqual(shell, { AI_GATEWAY_API_KEY: KEY });
+  assert.deepEqual(shell, { VERCEL_AI_GATEWAY_API_KEY: KEY });
   assert.equal(SHELL_SECRETS_ENV in rest, false);
   // Whoever packed it, a credential's name is dropped on the way to the harness.
   assert.deepEqual(takeShellSecrets(packShellSecrets({ ANTHROPIC_API_KEY: "x", GITHUB_TOKEN: "y", FAL_KEY: "z" })).shell, { FAL_KEY: "z" });
@@ -71,9 +71,9 @@ test("the worker's harness alone gets them: scrubbedEnv drops the carrier, runHa
 });
 
 test("opted-in names reach the model's commands on every harness; the model credential never does", () => {
-  const opted = ["AI_GATEWAY_API_KEY", "FAL_KEY"];
-  assert.deepEqual(hiddenFromShell(opted), SHELL_SECRET_KEYS.filter((k) => k !== "AI_GATEWAY_API_KEY"));
-  assert.deepEqual(hiddenFromShell(["VERCEL_AI_GATEWAY_API_KEY"]), SHELL_SECRET_KEYS.filter((k) => k !== "VERCEL_AI_GATEWAY_API_KEY"), "the new relayed name too");
+  const opted = ["VERCEL_AI_GATEWAY_API_KEY", "FAL_KEY"];
+  assert.deepEqual(hiddenFromShell(opted), SHELL_SECRET_KEYS.filter((k) => k !== "VERCEL_AI_GATEWAY_API_KEY"));
+  assert.deepEqual(hiddenFromShell(["OPENROUTER_API_KEY"]), SHELL_SECRET_KEYS.filter((k) => k !== "OPENROUTER_API_KEY"), "OpenRouter's relayed name too");
   assert.deepEqual(hiddenFromShell(["ANTHROPIC_API_KEY", "CODEX_API_KEY", "PENDULUM_APP_TOKEN"]), SHELL_SECRET_KEYS, "a credential's name is never unhidden");
   const denied = (settings) => settings.sandbox.credentials.envVars.filter((v) => v.mode === "deny").map((v) => v.name);
   const runner = claudeRunner({ harness: "claude", agent: AGENT, clone: "/home/pendulum-agent/repo", env: {} });
@@ -81,16 +81,16 @@ test("opted-in names reach the model's commands on every harness; the model cred
   for (const route of [{ runner }, { local: { ...local, claudeDir: "/d" } }]) {
     const { args } = harnessCommand({ harness: "claude", prompt: "p", ...route, shellSecrets: opted });
     const deny = denied(JSON.parse(args[args.indexOf("--settings") + 1]));
-    assert.ok(!deny.includes("AI_GATEWAY_API_KEY"), "Claude's sandbox lets the opted-in name through");
+    assert.ok(!deny.includes("VERCEL_AI_GATEWAY_API_KEY"), "Claude's sandbox lets the opted-in name through");
     for (const k of [...MODEL_SECRET_KEYS, ...RUNNER_SECRET_KEYS]) assert.ok(deny.includes(k), `Claude's sandbox still denies ${k}`);
   }
   for (const route of [null, local]) {
     const x = harnessCommand({ harness: "codex", prompt: "P", local: route, shellSecrets: opted });
     const exclude = x.args.find((a) => a.startsWith("shell_environment_policy.exclude="));
-    assert.ok(!exclude.includes('"AI_GATEWAY_API_KEY"') && exclude.includes('"CODEX_API_KEY"'), "codex excludes the credential, not the opted-in name");
+    assert.ok(!exclude.includes('"VERCEL_AI_GATEWAY_API_KEY"') && exclude.includes('"CODEX_API_KEY"'), "codex excludes the credential, not the opted-in name");
     const p = harnessCommand({ harness: "copilot", prompt: "P", local: route, shellSecrets: opted });
     const secret = p.args.find((a) => a.startsWith("--secret-env-vars=")).slice("--secret-env-vars=".length).split(",");
-    assert.ok(!secret.includes("AI_GATEWAY_API_KEY") && secret.includes("COPILOT_GITHUB_TOKEN"), "copilot removes the credential, not the opted-in name");
+    assert.ok(!secret.includes("VERCEL_AI_GATEWAY_API_KEY") && secret.includes("COPILOT_GITHUB_TOKEN"), "copilot removes the credential, not the opted-in name");
   }
   // Without an opt-in nothing changes.
   const { args } = harnessCommand({ harness: "claude", prompt: "p", runner });
@@ -109,7 +109,7 @@ test("validation's HEAD read: Pendulum's git gets neither the worker secrets' ca
     // srt stands where local mode's sandbox would: it records the environment Pendulum's git starts with.
     const out = join(dir, "env.txt");
     writeFileSync(join(dir, "srt"), `#!/bin/sh\nenv > "${out}"\n`, { mode: 0o755 });
-    await runValidation(dir, [], { env: { HOME: process.env.HOME, PATH: `${dir}:${process.env.PATH}`, PENDULUM_LOCAL: "1", PENDULUM_LOCAL_SRT_GIT: join(dir, "none"), ...packShellSecrets({ AI_GATEWAY_API_KEY: KEY }), ANTHROPIC_API_KEY: "sk-model-credential" } });
+    await runValidation(dir, [], { env: { HOME: process.env.HOME, PATH: `${dir}:${process.env.PATH}`, PENDULUM_LOCAL: "1", PENDULUM_LOCAL_SRT_GIT: join(dir, "none"), ...packShellSecrets({ VERCEL_AI_GATEWAY_API_KEY: KEY }), ANTHROPIC_API_KEY: "sk-model-credential" } });
     const seen = readFileSync(out, "utf8");
     assert.ok(seen.includes("PENDULUM_LOCAL_SRT_GIT="), "srt ran with the stage's sandbox settings");
     assert.ok(!seen.includes(KEY) && !seen.includes(SHELL_SECRETS_ENV), "no worker secret");
@@ -122,19 +122,34 @@ test("validation's HEAD read: Pendulum's git gets neither the worker secrets' ca
 test("local mode: PENDULUM_LOCAL_ENV never hands a worker secret's NAME or SOURCE to every stage; doctor warns", async () => {
   const { localBaseEnv } = await import("../scripts/lib/local.mjs");
   const { localEnvWorkerNames } = await import("../scripts/doctor.mjs");
-  const shell = { PATH: "/bin", WORKER_AI_GATEWAY_API_KEY: KEY, AI_GATEWAY_API_KEY: KEY, VERCEL_AI_GATEWAY_API_KEY: KEY, DATABASE_URL: "postgres://x" };
-  const base = localBaseEnv(shell, ["WORKER_AI_GATEWAY_API_KEY", "AI_GATEWAY_API_KEY", "VERCEL_AI_GATEWAY_API_KEY", "DATABASE_URL"], { workerSecrets: "AI_GATEWAY_API_KEY=WORKER_AI_GATEWAY_API_KEY" });
+  const shell = { PATH: "/bin", WORKER_VERCEL_AI_GATEWAY_API_KEY: KEY, VERCEL_AI_GATEWAY_API_KEY: KEY, DATABASE_URL: "postgres://x" };
+  const base = localBaseEnv(shell, ["WORKER_VERCEL_AI_GATEWAY_API_KEY", "VERCEL_AI_GATEWAY_API_KEY", "DATABASE_URL"], { workerSecrets: "VERCEL_AI_GATEWAY_API_KEY=WORKER_VERCEL_AI_GATEWAY_API_KEY" });
   assert.equal(base.DATABASE_URL, "postgres://x", "other names still pass");
   assert.ok(!Object.values(base).includes(KEY), "neither the SOURCE nor the NAME");
-  assert.deepEqual(localEnvWorkerNames("AI_GATEWAY_API_KEY=WORKER_AI_GATEWAY_API_KEY", "DATABASE_URL, WORKER_AI_GATEWAY_API_KEY"), ["WORKER_AI_GATEWAY_API_KEY"]);
-  const checks = workerSecretChecks({ inputs: { workerSecrets: "AI_GATEWAY_API_KEY=W" }, env: { W: KEY, PENDULUM_LOCAL_ENV: "W" }, pendulumKey: () => "" });
+  assert.deepEqual(localEnvWorkerNames("VERCEL_AI_GATEWAY_API_KEY=WORKER_VERCEL_AI_GATEWAY_API_KEY", "DATABASE_URL, WORKER_VERCEL_AI_GATEWAY_API_KEY"), ["WORKER_VERCEL_AI_GATEWAY_API_KEY"]);
+  const checks = workerSecretChecks({ inputs: { workerSecrets: "VERCEL_AI_GATEWAY_API_KEY=W" }, env: { W: KEY, PENDULUM_LOCAL_ENV: "W" }, pendulumKey: () => "" });
   assert.deepEqual(checks.map((c) => c.status), ["WARN"]);
   assert.match(checks[0].detail, /PENDULUM_LOCAL_ENV names W/);
 });
 
+test("a gateway key named AI_GATEWAY_API_KEY is refused before any run: doctor FAILs and every harness's stage Blocks, naming the rename (#1347)", async () => {
+  const { openWorkerRelay, unprefixedGatewayKey } = await import("../scripts/lib/worker-relay.mjs");
+  const renamed = unprefixedGatewayKey({ AI_GATEWAY_API_KEY: KEY });
+  assert.deepEqual([renamed.name, renamed.to], ["AI_GATEWAY_API_KEY", "VERCEL_AI_GATEWAY_API_KEY"]);
+  assert.ok(renamed.reason.endsWith(renamed.to), "the message names the rename");
+  const inputs = { workerSecrets: "AI_GATEWAY_API_KEY=W FAL_KEY", workerSecretValues: `W=${KEY}\nFAL_KEY=fal-0123456789` };
+  assert.deepEqual(workerSecretChecks({ inputs, env: { GITHUB_ACTIONS: "true" }, pendulumKey: () => "" }).map((c) => [c.status, c.detail]), [["FAIL", renamed.reason]]);
+  for (const harness of ["claude", "codex", "copilot"]) {
+    const opened = await openWorkerRelay({ inputs: { harness, maxUsd: 1 }, shell: { AI_GATEWAY_API_KEY: KEY, FAL_KEY: "fal-0123456789" }, usageDir: "/nope", env: {}, runnerDir: "/nope/runner" });
+    assert.deepEqual([opened.blocked, opened.relay, opened.shell, opened.masked], [`${renamed.reason}, then resume`, null, { FAL_KEY: "fal-0123456789" }, [KEY]], harness);
+  }
+  // Any other value under that name is an ordinary worker secret.
+  assert.equal(unprefixedGatewayKey({ AI_GATEWAY_API_KEY: "postgres://x" }), null);
+});
+
 test("a key pasted into worker_secrets is never printed: names with a key's prefix are refused, long entries never quoted", async () => {
   const pasted = ["vck_4f9a2bE7cD1x9QpLmN0rStUvWxYz", "github_pat_11ABCDEFG0123456789_abcdefghijk", "ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8", "sk-proj-abc", "xoxb-1234-5678", "AbCdEf0123456789AbCdEf0123456789AbCdEf0123456789"];
-  const spec = `AI_GATEWAY_API_KEY=${pasted[0]} ${pasted[1]} OTHER=${pasted[2]} ${pasted[3]} ${pasted[4]} LONG=${pasted[5]} ${pasted[5]}`;
+  const spec = `VERCEL_AI_GATEWAY_API_KEY=${pasted[0]} ${pasted[1]} OTHER=${pasted[2]} ${pasted[3]} ${pasted[4]} LONG=${pasted[5]} ${pasted[5]}`;
   const write = process.stdout.write;
   let logged = "";
   process.stdout.write = (s) => {
@@ -318,11 +333,11 @@ test("local serve relays a stage's output with every held value redacted, even o
 
 test("the reviewer never gets a worker secret: harnessShell drops the carrier and every variable holding a held value", async () => {
   const { dropHeldSecrets, holdSecrets } = await import("../scripts/lib/inputs.mjs");
-  const passEnv = { PATH: "/bin", PENDULUM_ISSUE: "7", STRAY: KEY, ...packShellSecrets({ AI_GATEWAY_API_KEY: KEY, FAL_KEY: "fal-0123456789" }) };
+  const passEnv = { PATH: "/bin", PENDULUM_ISSUE: "7", STRAY: KEY, ...packShellSecrets({ VERCEL_AI_GATEWAY_API_KEY: KEY, FAL_KEY: "fal-0123456789" }) };
   holdSecrets([KEY, "fal-0123456789"]);
   try {
     const pass = harnessShell(passEnv);
-    assert.deepEqual(pass.shell, { AI_GATEWAY_API_KEY: KEY, FAL_KEY: "fal-0123456789" }, "a fix or answer pass gets them");
+    assert.deepEqual(pass.shell, { VERCEL_AI_GATEWAY_API_KEY: KEY, FAL_KEY: "fal-0123456789" }, "a fix or answer pass gets them");
     assert.equal(SHELL_SECRETS_ENV in pass.env, false, "the carrier never reaches the child's own env");
     const reviewer = harnessShell(passEnv, { reviewer: true });
     assert.deepEqual(reviewer.shell, {});
@@ -348,16 +363,16 @@ test("runHarness: a pass gets the worker secrets on Claude Code, Codex and Copil
 const fs = require("node:fs");
 try { fs.readFileSync(0); } catch {}
 const vals = Object.values(process.env);
-fs.appendFileSync(${JSON.stringify(seen)}, JSON.stringify({ cli: ${JSON.stringify(cli)}, key: vals.includes(${JSON.stringify(KEY)}), named: process.env.FAL_KEY === ${JSON.stringify(KEY)}, gateway: "AI_GATEWAY_API_KEY" in process.env || "VERCEL_AI_GATEWAY_API_KEY" in process.env, carrier: ${JSON.stringify(SHELL_SECRETS_ENV)} in process.env }) + "\\n");
+fs.appendFileSync(${JSON.stringify(seen)}, JSON.stringify({ cli: ${JSON.stringify(cli)}, key: vals.includes(${JSON.stringify(KEY)}), named: process.env.FAL_KEY === ${JSON.stringify(KEY)}, gateway: "VERCEL_AI_GATEWAY_API_KEY" in process.env, carrier: ${JSON.stringify(SHELL_SECRETS_ENV)} in process.env }) + "\\n");
 `, { mode: 0o755 });
   }
   const saved = process.env.PATH;
   process.env.PATH = `${bin}:${saved}`;
   holdSecrets([KEY]);
   try {
-    // FAL_KEY is handed over as it is; AI_GATEWAY_API_KEY only ever as a running relay's token (#97), so with no relay
+    // FAL_KEY is handed over as it is; VERCEL_AI_GATEWAY_API_KEY only ever as a running relay's token (#97), so with no relay
     // running it reaches no harness at all.
-    const env = { PATH: process.env.PATH, HOME: bin, ...packShellSecrets({ FAL_KEY: KEY, AI_GATEWAY_API_KEY: "vck_not_relayed_0123456789", VERCEL_AI_GATEWAY_API_KEY: "vck_not_relayed_0123456789" }) };
+    const env = { PATH: process.env.PATH, HOME: bin, ...packShellSecrets({ FAL_KEY: KEY, VERCEL_AI_GATEWAY_API_KEY: "vck_not_relayed_0123456789" }) };
     for (const harness of ["claude", "codex", "copilot"]) {
       for (const reviewer of [false, true]) await runHarness({ harness, prompt: "p", maxUsd: 0, cwd: bin, env, timeoutMs: 30_000, label: reviewer ? "review" : "answer", reviewer, agent: reviewer && harness !== "codex" ? "reviewer" : undefined });
     }
