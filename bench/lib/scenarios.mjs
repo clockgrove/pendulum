@@ -730,7 +730,12 @@ export const SCENARIOS = [
       const { waitQueue } = await import("../../plugin/scripts/lib/wait.mjs");
       const lines = [];
       const [owner, name] = c.repo.split("/");
-      await waitQueue({ owner, name, full: c.repo }, { opts: { token: ghLoginToken() }, appId: APP_ID, issues: [n], kinds: ["held"], timeoutMs: 3 * 60_000, emit: (l) => lines.push(l) });
+      // The repository's settings as `pendulum wait` resolves them (local.mjs repoSettings, #1312): the default branch's
+      // workflow under its variables, so max_parts and the rest are the dispatcher's.
+      const { repoSettings, stateInputs } = await import("../../plugin/scripts/local.mjs");
+      const { inputs, notes } = await repoSettings(c.repo, { token: ghLoginToken() });
+      if (notes.length) c.evidence.settings = notes;
+      await waitQueue({ owner, name, full: c.repo }, { opts: { token: ghLoginToken() }, appId: APP_ID, objectiveLabel: inputs.objectiveLabel, maxParts: inputs.maxParts, settings: stateInputs(inputs), issues: [n], kinds: ["held"], timeoutMs: 3 * 60_000, emit: (l) => lines.push(l) });
       const told = lines.filter((l) => l.event === "held");
       c.evidence.wait = told.map(({ cap, issues, until, spent, limit }) => ({ cap, issues, until, spent, limit }));
       if (told.length !== 1 || told[0].cap !== "daily_usd" || !told[0].issues.includes(n) || told[0].until !== note.until) return c.fail(`pendulum wait printed ${JSON.stringify(lines.map((l) => [l.event, l.issues ?? l.issue]))}, not one held line naming #${n}`);

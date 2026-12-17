@@ -11,7 +11,7 @@ import { pendulumNotice } from "./answer-check.mjs";
 import { primePendulumApp } from "./app-id.mjs";
 import { addLabels, getIssue, inMergeQueue, removeLabel, rest } from "./github.mjs";
 import { BLOCK_NEXT, pendulumAppId, selfLogin, setPendulumApp, setSelf } from "./logic.mjs";
-import { GO_AFTER, readFacts, reconcile } from "./reconcile.mjs";
+import { GO_AFTER, readFacts, reconcile, stateSettings } from "./reconcile.mjs";
 import { blockedReasonOf } from "./status.mjs";
 import { RESTART_LABEL, labelTrust } from "./stop.mjs";
 import { drive } from "./steps.mjs";
@@ -205,9 +205,10 @@ export function* resumeSteps(n, { repo, checkout = null, serve = undefined, read
  * login is Pendulum's own for this process (logic.mjs setSelf, as github.mjs primeSelf reads it), since local mode
  * writes its records as that person, and Pendulum's App is its App (logic.mjs setPendulumApp): `appId` when given (the
  * --app flag), else app-id.mjs primePendulumApp (the environment, the local copy, then the repository variable, read
- * with `appRead`'s options). `label`: the Objective label; `maxParts`: the max_parts setting (readFacts).
+ * with `appRead`'s options). `label`: the Objective label; `maxParts`: the max_parts setting (readFacts); `settings`: the
+ * auto_merge and claim pause settings as the repository sets them (reconcile.mjs stateSettings).
  */
-export function resumeIO(repo, n, opts, { label, maxParts, appId = null, appRead = {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+export function resumeIO(repo, n, opts, { label, maxParts, settings = {}, appId = null, appRead = {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   return async (s) => {
     if (s.read === "user") {
       const u = await rest("user", opts);
@@ -223,7 +224,7 @@ export function resumeIO(repo, n, opts, { label, maxParts, appId = null, appRead
     }
     if (s.read === "facts") {
       const issue = await getIssue(repo, n, opts);
-      return { url: issue?.html_url ?? null, facts: await readFacts(repo, n, opts, { issue, label, maxParts }) };
+      return { url: issue?.html_url ?? null, facts: await readFacts(repo, n, opts, { issue, label, maxParts, ...stateSettings(settings) }) };
     }
     if (s.read === "permission") return labelTrust(repo, opts)(s.actor);
     if (s.read === "queue") return inMergeQueue(repo, s.pr, opts);
@@ -241,10 +242,10 @@ export function resumeIO(repo, n, opts, { label, maxParts, appId = null, appRead
  * stands: Pendulum's App id, once known, is kept (resumeIO never unsets it), and its own login (logic.mjs setSelf),
  * which the resume sets to the token's for its reads, is saved before and restored after. Returns resumeSteps' result.
  */
-export async function resumeObjective(repo, n, opts, { label, maxParts, appId = null, appRead = {}, checkout = null, serve = undefined, readBack = READ_BACK, io = null } = {}) {
+export async function resumeObjective(repo, n, opts, { label, maxParts, settings = {}, appId = null, appRead = {}, checkout = null, serve = undefined, readBack = READ_BACK, io = null } = {}) {
   const self = selfLogin();
   try {
-    return await drive(resumeSteps(n, { repo: repo.full, checkout, serve, readBack }), io ?? resumeIO(repo, n, opts, { label, maxParts, appId, appRead }));
+    return await drive(resumeSteps(n, { repo: repo.full, checkout, serve, readBack }), io ?? resumeIO(repo, n, opts, { label, maxParts, settings, appId, appRead }));
   } finally {
     setSelf(self);
   }

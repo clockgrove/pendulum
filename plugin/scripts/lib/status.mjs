@@ -20,7 +20,7 @@ import { sendBacksOf } from "./updates.mjs";
 import { githubNow, labeledAtIn, openIssuesOf, statusChecks } from "./github.mjs";
 import { DEFAULTS, settingLayers } from "./inputs.mjs";
 import { attentionOf, attentionText, draftedOf } from "./attention.mjs";
-import { GO_AFTER, exitsOf, factsOf, reconcile, stageCardOf } from "./reconcile.mjs";
+import { GO_AFTER, exitsOf, factsOf, reconcile, stageCardOf, stateSettings } from "./reconcile.mjs";
 import { HANDOVER_LABEL } from "./handover.mjs";
 import { heldOf, holdFix } from "./cap-hold.mjs";
 import { headSteps, owedSteps, owedText, standingRun } from "./owed.mjs";
@@ -315,7 +315,8 @@ function queuedNow(f) {
 
 /**
  * Read the view of `repo` ({owner, name, full}) within `maxCalls` GitHub calls: `token`, `appId` (Pendulum's App, whose
- * notices count as Pendulum's own beside the token's login), `objectiveLabel`. A call budget stop keeps what was read
+ * notices count as Pendulum's own beside the token's login), `objectiveLabel`, `maxParts` and `settings` (auto_merge and the
+ * claim pause, reconcile.mjs stateSettings) as the repository sets them (local.mjs repoSettings, #1312). A call budget stop keeps what was read
  * and leaves the rest unknown (`stoppedAt`). Every request is a GET or a GraphQL query: statusReads' steps, made on
  * GitHub (report.mjs githubReads).
  */
@@ -330,7 +331,7 @@ export function readStatus(repo, { token, ...o } = {}) {
  * comments; with its `path`, or a linked-PR query's `query` and `variables`; `standing`, the owed hand-overs' check, no
  * request). Returns readStatus's view.
  */
-export function* statusReads(repo, { appId = null, objectiveLabel = "pendulum:objective", maxParts = Number(DEFAULTS.max_parts), maxCalls = STATUS_MAX_CALLS, log = () => {} } = {}) {
+export function* statusReads(repo, { appId = null, objectiveLabel = "pendulum:objective", maxParts = Number(DEFAULTS.max_parts), settings = {}, maxCalls = STATUS_MAX_CALLS, log = () => {} } = {}) {
   // Pendulum's App, whose records (the lease, the exit records) count as Pendulum's beside the token's own login.
   if (appId) setPendulumApp(Number(appId));
   const budget = new Budget(maxCalls, log, "pendulum status");
@@ -433,7 +434,7 @@ export function* statusReads(repo, { appId = null, objectiveLabel = "pendulum:ob
       }
     }
     // Each Objective's now line (nowOf) and stall (attentionRead): the facts its state needs, each read once, GETs only.
-    yield* nowReads(repo, view.objectives, open, { budget, own, commentsOf, objectiveLabel, maxParts });
+    yield* nowReads(repo, view.objectives, open, { budget, own, commentsOf, objectiveLabel, maxParts, settings });
     yield* owedReads(repo, view, { budget, own, commentsOf });
   } catch (e) {
     if (!(e instanceof BudgetStop)) throw e;
@@ -522,7 +523,7 @@ function* getPages(budget, read, path, extra = {}) {
  * cap-hold.mjs) and the repository's max_concurrent (once: the default branch's workflow, under the repository
  * variable). Sets each row's `now`.
  */
-function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveLabel, maxParts }) {
+function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveLabel, maxParts, settings }) {
   const byNumber = new Map(open.map((i) => [i.number, i]));
   const running = objectives.filter((o) => o.state === "Running").length;
   const required = new Map();
@@ -609,7 +610,7 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveL
     }
     o.now = nowOf(f);
     // A Running or In-review one may have stalled: its facts from these reads, reconciled (attentionRead).
-    if (o.state === "Running" || o.state === "In review") o.attention = yield* attentionRead(repo, byNumber.get(n), { comments: yield* commentsOf(repo.full, n), openPr: p, budget, objectiveLabel, maxParts });
+    if (o.state === "Running" || o.state === "In review") o.attention = yield* attentionRead(repo, byNumber.get(n), { comments: yield* commentsOf(repo.full, n), openPr: p, budget, objectiveLabel, maxParts, settings });
   }
 }
 
@@ -622,7 +623,7 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveL
  * cannot vouch for (not its own login, not Pendulum's App) read as unknown: a lease no one can read is never taken for
  * none. A refused read is null, never a guess.
  */
-function* attentionRead(repo, issue, { comments, openPr, budget, objectiveLabel, maxParts }) {
+function* attentionRead(repo, issue, { comments, openPr, budget, objectiveLabel, maxParts, settings }) {
   if (!issue || !Array.isArray(comments)) return null;
   const n = issue.number;
   const exits = exitsOf(comments, n, { writersKnown: false });
@@ -633,7 +634,7 @@ function* attentionRead(repo, issue, { comments, openPr, budget, objectiveLabel,
     pr = yield* getOne(budget, "pull", `repos/${repo.full}/pulls/${named}`);
     if (unread(pr)) return null;
   }
-  const facts = { ...factsOf({ issue, comments, pr, now: githubNow(), label: objectiveLabel, writersKnown: false, maxParts }), progress: stageCardOf(comments, n) };
+  const facts = { ...factsOf({ issue, comments, pr, now: githubNow(), label: objectiveLabel, writersKnown: false, maxParts, ...stateSettings(settings) }), progress: stageCardOf(comments, n) };
   const decision = reconcile(facts);
   if (decision.action === "wait" && decision.event === "ready" && facts.pr) {
     const events = yield* getPages(budget, "timeline", `repos/${repo.full}/issues/${facts.pr.number}/timeline`, { issue: facts.pr.number });

@@ -17,7 +17,7 @@ import { pendulumNotice } from "./answer-check.mjs";
 import { HANDOVER_LABEL } from "./handover.mjs";
 import { headSteps, owedIo, owedSteps } from "./owed.mjs";
 import { pendulumAppId, selfLogin, setPendulumApp } from "./logic.mjs";
-import { exitedUnder, labelsKey, readFacts, reconcile, STATE_LABELS } from "./reconcile.mjs";
+import { exitedUnder, labelsKey, readFacts, reconcile, stateSettings, STATE_LABELS } from "./reconcile.mjs";
 import { DRAFT_LABEL, isDraft } from "./stop.mjs";
 import { HOLD_CAPS, heldOf, holdsOf } from "./cap-hold.mjs";
 
@@ -205,7 +205,7 @@ export function handoverLine(o, e) {
  * before a failure is thrown. Returns {code, cursor}: 0 after the first read that told something (with `follow`, it
  * never returns so), WAIT_TIMEOUT_EXIT after the timeout line. Its reads, each conditional (`cache`), are waitSteps'.
  */
-export async function waitQueue(repo, { opts, objectiveLabel = "pendulum:objective", maxParts, appId = null, ...rest }) {
+export async function waitQueue(repo, { opts, objectiveLabel = "pendulum:objective", maxParts, settings = {}, appId = null, ...rest }) {
   const cache = new Map();
   // Pendulum's own hand-over comments: its login (primed once), or its App by id.
   const own = (c) => pendulumNotice(c, appId);
@@ -216,7 +216,7 @@ export async function waitQueue(repo, { opts, objectiveLabel = "pendulum:objecti
       return drive(owedSteps(repo, step.data, { own, head: await drive(headSteps(), io) }), io);
     }
     if (step.read === "events") return restCall(`repos/${repo.full}/issues/events?per_page=${WAIT_PAGE}${step.page > 1 ? `&page=${step.page}` : ""}`, { ...opts, cache });
-    if (step.read === "state") return objectiveRead(repo, step, { opts: { ...opts, cache }, objectiveLabel, maxParts, appId });
+    if (step.read === "state") return objectiveRead(repo, step, { opts: { ...opts, cache }, objectiveLabel, maxParts, settings, appId });
     if (step.read === "open") return restCall(`repos/${repo.full}/issues?state=open&labels=${encodeURIComponent(objectiveLabel)}&per_page=100`, { ...opts, paginate: true, cache });
     return restCall(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${step.issue}`)}&per_page=1`, opts);
   });
@@ -240,14 +240,15 @@ const stageEnded = (lease, exits) => {
  * sets it, so the App's lease, exit records, cards and plan ledger count as Pendulum's on an Action's Objective. Under a
  * live lease whose stage wrote its exit record already (reconcile.mjs exitedUnder), the state is the record's, not the
  * lease's stage: that stage sets its label and notice after the record, so the label's cue reads the Block, Question
- * or In review the record says.
+ * or In review the record says. `maxParts` and `settings` (auto_merge and the claim pause, reconcile.mjs stateSettings)
+ * are the repository's settings as the dispatcher reads them (local.mjs repoSettings, #1312).
  * `{state, attention, expires, pr, held}`: `expires`, a live lease's expiry (ms), when the wait reads it again; `pr`, its
  * PR's number, whose close or draft among the events is the cue to; `held`, its newest spend-cap hold note (cap-hold.mjs
  * heldOf, from the comments its facts read), live or not, or null.
  */
-export async function objectiveRead(repo, step, { opts, objectiveLabel, maxParts, appId = null, given = {}, timeline = listTimeline }) {
+export async function objectiveRead(repo, step, { opts, objectiveLabel, maxParts, settings = {}, appId = null, given = {}, timeline = listTimeline }) {
   if (appId && pendulumAppId() !== Number(appId)) setPendulumApp(Number(appId));
-  const facts = await readFacts(repo, step.issue, opts, { label: objectiveLabel, maxParts, ...given, ...(step.data ? { issue: step.data } : {}) });
+  const facts = await readFacts(repo, step.issue, opts, { label: objectiveLabel, maxParts, ...stateSettings(settings), ...given, ...(step.data ? { issue: step.data } : {}) });
   const decision = reconcile(facts);
   const state = facts.lease?.live && stageEnded(facts.lease, facts.exits) ? reconcile({ ...facts, lease: null }).state : decision.state;
   let attention = null;
