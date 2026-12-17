@@ -826,15 +826,20 @@ export async function runRegeneration(checkout, command, { generated, paths = []
   };
   const headNow = async () => (await git(["rev-parse", "HEAD"])).stdout.trim();
   const sources = regenerationSources(from);
+  // The declared paths HEAD has, which the removal below takes out of the working tree: what a red says was removed.
+  let removed = [];
   const red = async (r, why, facts = {}) => {
-    const regeneration = { removed: paths, unwritten: [], outside: [], stale: [], ...facts, from };
+    const regeneration = { removed, unwritten: [], outside: [], stale: [], ...facts, from };
     const output = `${why ? `${why}${sources.long ? `\n${sources.long}` : ""}\n` : ""}${r?.output ?? ""}`.trim().slice(-20_000);
     const failed = { command, ok: false, code: r?.code ?? 1, timedOut: !!r?.timedOut, output, full: output, regeneration, reason: facts.reason || "" };
     return { green: false, results: [failed], failed, failures: [failed], head: await headNow() };
   };
   const start = await headNow();
   const nul = (list) => list.map((p) => `${p}\0`).join("");
+  const atHead = paths.length ? await git(["--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", ...paths]) : { code: 0, stdout: "" };
+  const present = atHead.code === 0 ? new Set(atHead.stdout.split("\0").filter(Boolean)) : null;
   if (paths.length && (await inBox(["sh", "-c", 'cd "$1" && xargs -0 rm -f --', "sh", checkout], nul(paths))).code !== 0) return red(null, "regeneration: Pendulum could not remove the generated files before the command");
+  removed = present ? paths.filter((p) => present.has(p)) : [];
   const before = await snapshot();
   if (!before) return red(null, "regeneration: Pendulum could not read the checkout's tree before the command");
   // A validation command's environment (runValidation): the HEAD under test, and a throwaway database where one is set up.
@@ -853,10 +858,10 @@ export async function runRegeneration(checkout, command, { generated, paths = []
   if (!r.ok) {
     const end = r.timedOut ? "timed out" : `exited ${r.code}`;
     // The files it was to write and did not: the ones whose absence may be what it failed on.
-    const removed = paths.length ? ` Before it ran, Pendulum removed the ${paths.length} declared generated file(s) the branch's change touches, for it to write again: ${paths.join(", ")}${missing.length ? `; it did not write ${missing.length === paths.length ? "any of them" : missing.join(", ")} (${putBack}), and a command that reads one of those fails without it` : ""}.` : "";
+    const told = removed.length ? ` Before it ran, Pendulum removed the ${removed.length} declared generated file(s) the branch's change touches, for it to write again: ${removed.join(", ")}${missing.length ? `; it did not write ${missing.length === removed.length ? "any of them" : missing.join(", ")} (${putBack}), and a command that reads one of those fails without it` : ""}.` : "";
     const where = sources.short || "declared on the default branch";
-    const reason = !paths.length ? "" : missing.length ? `regeneration ${end} without writing ${missing.length} of the ${paths.length} declared generated file(s) Pendulum removed for it (${where}): ${missing.join(", ")}` : `regeneration ${end} with ${paths.length} declared generated file(s) removed for it to write (${where}): ${paths.join(", ")}`;
-    return red(r, `regeneration: the command ${end}, so the generated files are not regenerated.${removed}`, { unwritten: missing, reason });
+    const reason = !removed.length ? "" : missing.length ? `regeneration ${end} without writing ${missing.length} of the ${removed.length} declared generated file(s) Pendulum removed for it (${where}): ${missing.join(", ")}` : `regeneration ${end} with ${removed.length} declared generated file(s) removed for it to write (${where}): ${removed.join(", ")}`;
+    return red(r, `regeneration: the command ${end}, so the generated files are not regenerated.${told}`, { unwritten: missing, reason });
   }
   const wrote = after ? await names(before, after) : null;
   const uncommitted = after ? await names("HEAD", after) : null;
@@ -902,6 +907,8 @@ export async function regenerationPaths(changed, conflicts, generated) {
  */
 export function openRegeneration({ command, generated, touched, also = () => [], after = 0, record = null, source = null }) {
   let passed = "";
+  // The command the check last ran ("" before it runs one): what a red of it names.
+  let ran = "";
   const check = async (checkout, opts = {}) => {
     const change = await touched();
     if (!change) {
@@ -925,6 +932,7 @@ export function openRegeneration({ command, generated, touched, also = () => [],
     log(`regeneration: the branch's change touches ${paths.length} declared generated path(s); running \`${run}\``);
     const { onCommand, ...rest } = opts;
     const ended = await onCommand?.(run);
+    ran = run;
     const r = await runRegeneration(checkout, run, { ...rest, generated, paths, from: src?.from ?? null });
     ended?.(r);
     if (r.green) passed = r.head;
@@ -932,7 +940,7 @@ export function openRegeneration({ command, generated, touched, also = () => [],
     if (record && r.green && key && r.head === change.head && r.tree === change.tree && (await worktreeTree(checkout, opts.env, { fresh: true })) === change.tree) record.keep(key);
     return r;
   };
-  return { command, check, after };
+  return { command, check, after, ran: () => ran };
 }
 
 /**
@@ -944,14 +952,23 @@ export function openRegeneration({ command, generated, touched, also = () => [],
  * the stage's `command` is the workflow's as the stage started, while `at()` moves as the stage merges the default
  * branch, so a change to both that lands mid-stage would otherwise have the old command meet the new declarations
  * (clockgrove#1433: a file newly declared was removed, and the old command, which does not write it, failed without
- * it). The stage's own `command` runs only when that commit's workflow sets none Pendulum can read.
+ * it). The stage's own `command` runs when that commit's workflow sets none Pendulum can read, when the workflow's
+ * top-level env block is not where the stage's command came from (outbox.mjs box.regenerateAt on the head the stage
+ * opened on sets another), and when the stage's branch is not the repository's default branch (outbox `trusted`).
  */
 export function stageRegeneration({ command, outbox, at = () => outbox.base, after = 0, record = null }) {
+  // Whether the workflow's env block is where this stage's command came from: what it set on the default branch's head
+  // the stage opened on, read once. A command given another way (`pendulum run`'s flag) is never replaced.
+  let origin = null;
   const source = async () => {
     const rev = at();
-    const set = await outbox.regenerateAt(rev);
     const from = { branch: outbox.defaultBranch, sha: rev };
-    return set.command ? { command: set.command, from } : { command, from: { ...from, stage: true, why: set.why } };
+    const own = (why) => ({ command, from: { ...from, stage: true, why } });
+    origin ??= outbox.regenerateAt(outbox.opened);
+    const first = await origin;
+    if (first.command !== command) return own(`is not where this stage's command came from (on ${outbox.defaultBranch}@${String(outbox.opened).slice(0, 7)}, where the stage opened, it ${first.command ? `set \`${first.command}\`` : first.why})`);
+    const set = await outbox.regenerateAt(rev);
+    return set.command ? { command: set.command, from } : own(set.why);
   };
   return openRegeneration({ command, generated: (paths) => outbox.generated(paths, at()), touched: () => outbox.touched(at()), also: () => outbox.generatedMet, after, record, source });
 }

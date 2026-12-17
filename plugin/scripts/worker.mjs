@@ -1304,7 +1304,7 @@ async function main() {
     if (g.harness?.timedOut) rec.timedOut = true;
     if (g.harness?.budgetExceeded) rec.budgetExceeded = true;
     if (g.harness?.refusal) rec.refusal = g.harness.refusal;
-    return g.green ? "" : `the generated files it left (${met.join(", ")}) are not what the regeneration command \`${g.command || inputs.regenerate}\` writes on the rebased branch`;
+    return g.green ? "" : `the generated files it left (${met.join(", ")}) are not what the regeneration command \`${regeneration?.ran() || inputs.regenerate}\` writes on the rebased branch`;
   };
   // A send-back's conflict pass (#1206): Pendulum builds the merge from the conflicted files the pass left and checks it
   // (update.mjs updateGuard), whatever ended the pass; nothing of it is pushed unless it holds. Blocked naming the files
