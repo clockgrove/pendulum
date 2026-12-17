@@ -89,6 +89,20 @@ test("#402: rebase_limit is a cap a repository variable may set (a whole number 
   for (const k of ["PENDULUM_REBASE_LIMIT", "PENDULUM_GUESS_HOURS", "PENDULUM_LOCAL_MEDIA_MAX_MB"]) assert.ok(HOT_SETTINGS.includes(k), k);
 });
 
+test("clockgrove#1433: serve takes a changed regeneration command at its next tick, with the validation it is placed among", async () => {
+  const was = { PENDULUM_VALIDATION: "lint, sh gen.sh", PENDULUM_REGENERATE: "sh gen.sh" };
+  const now = { PENDULUM_VALIDATION: "lint, sh wire.sh && sh gen.sh", PENDULUM_REGENERATE: "sh wire.sh && sh gen.sh" };
+  const loop = Object.assign(Object.create(Local.prototype), { settingsBranch: "main", settingsReadAt: Date.now(), variables: {}, wf: { ...was }, settingsRead: { wf: now, pins: [] } });
+  const write = process.stdout.write;
+  process.stdout.write = () => true;
+  try {
+    await loop.refreshSettings();
+  } finally {
+    process.stdout.write = write;
+  }
+  assert.deepEqual({ validation: loop.wf.PENDULUM_VALIDATION, regenerate: loop.wf.PENDULUM_REGENERATE }, { validation: now.PENDULUM_VALIDATION, regenerate: now.PENDULUM_REGENERATE });
+});
+
 test("on Actions the workflow's `vars` input lays the repository's variables over the env block before any script reads a setting, and the launcher hands them to the cloud sandbox's stage (#284)", () => {
   const block = { PENDULUM_HARNESS: "claude", PENDULUM_MODEL: "claude-opus-5-5", PENDULUM_MAX_CONCURRENT: "3", PENDULUM_MAX_USD: "25", PENDULUM_TIMEOUT_MINUTES: "240", PENDULUM_AUTO_MERGE: "true" };
   const vars = { PENDULUM_MAX_CONCURRENT: "6", PENDULUM_MAX_USD: "10", PENDULUM_AUTO_MERGE: "false", PENDULUM_TIMEOUT_MINUTES: "300", ANTHROPIC_OIDC_EXCHANGE_URL: "https://x" };

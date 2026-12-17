@@ -11,7 +11,7 @@ import { closeSync, constants as C, createReadStream, existsSync, fstatSync, mkd
 import { hostname, tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { backend } from "./backend.mjs";
-import { conflictHandover, restoreCwd, restoreToHead } from "./local.mjs";
+import { WORKFLOW_FILE, conflictHandover, restoreCwd, restoreToHead, workflowEnv } from "./local.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { stageChanges } from "./checkout.mjs";
 import { LOCK_STALL_MS, lfsStoreDir, openLfsStore } from "./lfs-store.mjs";
@@ -452,6 +452,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
 
   const box = {
     mirror,
+    defaultBranch,
     start,
     base,
     resumed: !!expected,
@@ -629,6 +630,23 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   box.generated = async (paths, rev = base) => {
     const declared = await box.attributes(paths, GENERATED_ATTR, rev);
     return new Set([...(declared ?? [])].filter(([, v]) => v !== "unset").map(([p]) => p));
+  };
+
+  /**
+   * The regeneration command `rev`'s tree sets (PENDULUM_REGENERATE in the env block of its WORKFLOW_FILE, local.mjs
+   * workflowEnv), read in Pendulum's mirror beside box.generated's declarations of the same commit, so the two come from
+   * one point in time (checkout.mjs stageRegeneration). {command} when it sets one as plain text; {command: null, why}
+   * otherwise: no such file, one that does not parse, or no plain-text value (unset, empty, or an expression).
+   */
+  box.regenerateAt = async (rev = base) => {
+    const r = rev ? await git(["show", `${rev}:${WORKFLOW_FILE}`], { maxBytes: readMaxBytes }) : { code: null };
+    if (r.code !== 0 || r.truncated) return { command: null, why: `has no ${WORKFLOW_FILE} Pendulum could read` };
+    try {
+      const command = String(workflowEnv(r.stdout, { warn: () => {} }).PENDULUM_REGENERATE ?? "").trim();
+      return command ? { command } : { command: null, why: `sets no PENDULUM_REGENERATE as plain text in ${WORKFLOW_FILE}'s env block` };
+    } catch {
+      return { command: null, why: `has a ${WORKFLOW_FILE} that does not parse` };
+    }
   };
 
   /**

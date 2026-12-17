@@ -784,6 +784,21 @@ export async function worktreeTree(checkout, env = process.env, { tracked = fals
 
 
 /**
+ * Where the regeneration check's two inputs came from, as its red says it (runRegeneration `from`, stageRegeneration):
+ * `branch` and `sha`, the default branch's commit whose .gitattributes declare the generated paths and whose workflow
+ * set the command, read together; with `stage` (and `why`, what that workflow lacks), the command is the stage's own
+ * setting as the stage started instead. {long, short}: the sentence a red's output carries and the clause its one-line
+ * reason carries; both empty with no `from`.
+ */
+export function regenerationSources(from) {
+  if (!from?.sha) return { long: "", short: "" };
+  const at = `${from.branch}@${String(from.sha).slice(0, 7)}`;
+  const declared = `The declarations are \`pendulum-generated\` in .gitattributes on ${at}`;
+  if (!from.stage) return { long: `${declared}; the command is PENDULUM_REGENERATE in the workflow on the same commit.`, short: `declared and set on ${at}` };
+  return { long: `${declared}; the command is this stage's PENDULUM_REGENERATE as the stage started, since the workflow on ${at} ${from.why}.`, short: `declared on ${at}, command from this stage's start` };
+}
+
+/**
  * The regeneration check's one run (openRegeneration): the repository's `regenerate` command run from the checkout's
  * root, as a validation command is, then read exactly, on git's own trees. `paths`: the declared generated paths the
  * branch's change touches; each is removed from the working tree first, so the command must write it again (one that
@@ -794,8 +809,12 @@ export async function worktreeTree(checkout, env = process.env, { tracked = fals
  * (put back as HEAD has it, a Git LFS file as its pointer), a path outside the declared ones, a declared file not committed as written (the command's
  * output stays in the checkout for the fix pass). The checkout's tree before and after is a tree object written through
  * a scratch index (ignored files are no part of it); a green carries the one after (`tree`).
+ * A red's failure also carries `regeneration` ({removed: `paths`, unwritten, outside, stale, from}: the facts it was
+ * decided on, `from` as given, regenerationSources) and `reason`: one line naming them, which a Block quotes before the
+ * command's own output (session.mjs redShape), so a command that fails without a file Pendulum removed is told by the
+ * files and where the command and the declarations came from, not by the tool's error alone.
  */
-export async function runRegeneration(checkout, command, { generated, paths = [], ...opts } = {}) {
+export async function runRegeneration(checkout, command, { generated, paths = [], from = null, ...opts } = {}) {
   const env = opts.env || process.env;
   const gitEnv = scrubbedEnv(env);
   const inBox = (inner, input) => exec(...backend(gitEnv).sandbox.git(inner, gitEnv), { env: gitEnv, input, maxBytes: 64 * 1024 * 1024 }).catch((e) => ({ code: null, stdout: "", stderr: String(e?.message || e) }));
@@ -806,9 +825,11 @@ export async function runRegeneration(checkout, command, { generated, paths = []
     return r.code === 0 ? r.stdout.split("\0").filter(Boolean) : null;
   };
   const headNow = async () => (await git(["rev-parse", "HEAD"])).stdout.trim();
-  const red = async (r, why) => {
-    const failed = { command, ok: false, code: r?.code ?? 1, timedOut: !!r?.timedOut, output: `${why ? `${why}\n` : ""}${r?.output ?? ""}`.trim().slice(-20_000) };
-    failed.full = failed.output;
+  const sources = regenerationSources(from);
+  const red = async (r, why, facts = {}) => {
+    const regeneration = { removed: paths, unwritten: [], outside: [], stale: [], ...facts, from };
+    const output = `${why ? `${why}${sources.long ? `\n${sources.long}` : ""}\n` : ""}${r?.output ?? ""}`.trim().slice(-20_000);
+    const failed = { command, ok: false, code: r?.code ?? 1, timedOut: !!r?.timedOut, output, full: output, regeneration, reason: facts.reason || "" };
     return { green: false, results: [failed], failed, failures: [failed], head: await headNow() };
   };
   const start = await headNow();
@@ -824,11 +845,19 @@ export async function runRegeneration(checkout, command, { generated, paths = []
   const missing = (unwritten || []).filter((p) => paths.includes(p));
   // No Git LFS smudge (lfs.mjs noSmudge): a media file comes back as its pointer, as Pendulum's other moves leave it.
   const restored = missing.length ? await inBox(noSmudge(["sh", "-c", 'cd "$1" && xargs -0 git checkout -q HEAD --', "sh", checkout]), nul(missing)) : { code: 0 };
+  const putBack = restored.code === 0 ? "put back as HEAD has them" : "Pendulum could not put them back as HEAD has them (`git checkout HEAD -- <path>` does)";
   if (!r.ok && r.started === false) {
     noteFault("sandbox-start");
-    return { green: false, results: [{ command, ...r, full: "", sandboxStart: true }], failed: null, failures: [], head: start, sandboxStart: [command] };
+    return { green: false, results: [{ command, ...r, full: "" }], failed: null, failures: [], head: start, sandboxStart: [command] };
   }
-  if (!r.ok) return red(r, `regeneration: the command ${r.timedOut ? "timed out" : `exited ${r.code}`}, so the generated files are not regenerated`);
+  if (!r.ok) {
+    const end = r.timedOut ? "timed out" : `exited ${r.code}`;
+    // The files it was to write and did not: the ones whose absence may be what it failed on.
+    const removed = paths.length ? ` Before it ran, Pendulum removed the ${paths.length} declared generated file(s) the branch's change touches, for it to write again: ${paths.join(", ")}${missing.length ? `; it did not write ${missing.length === paths.length ? "any of them" : missing.join(", ")} (${putBack}), and a command that reads one of those fails without it` : ""}.` : "";
+    const where = sources.short || "declared on the default branch";
+    const reason = !paths.length ? "" : missing.length ? `regeneration ${end} without writing ${missing.length} of the ${paths.length} declared generated file(s) Pendulum removed for it (${where}): ${missing.join(", ")}` : `regeneration ${end} with ${paths.length} declared generated file(s) removed for it to write (${where}): ${paths.join(", ")}`;
+    return red(r, `regeneration: the command ${end}, so the generated files are not regenerated.${removed}`, { unwritten: missing, reason });
+  }
   const wrote = after ? await names(before, after) : null;
   const uncommitted = after ? await names("HEAD", after) : null;
   if (!wrote || !uncommitted || !unwritten) return red({ ...r, code: 1 }, "regeneration: Pendulum could not read the checkout's tree after the command");
@@ -836,11 +865,12 @@ export async function runRegeneration(checkout, command, { generated, paths = []
   const outside = wrote.filter((p) => !declared.has(p));
   const stale = uncommitted.filter((p) => declared.has(p) && !missing.includes(p));
   const why = [
-    missing.length ? `regeneration: the command did not write ${missing.length} generated file(s) the branch's change touches: ${missing.join(", ")}. Pendulum removes each before the command, which must write it again${restored.code === 0 ? "" : "; Pendulum could not put them back as HEAD has them (`git checkout HEAD -- <path>` does)"}` : "",
+    missing.length ? `regeneration: the command did not write ${missing.length} generated file(s) the branch's change touches: ${missing.join(", ")}. Pendulum removes each before the command, which must write it again${restored.code === 0 ? "" : `; ${putBack}`}` : "",
     outside.length ? `regeneration: the command changed ${outside.length} path(s) outside the declared \`pendulum-generated\` paths: ${outside.join(", ")}. It may write only paths the default branch's .gitattributes declares; those changes are still in the checkout, uncommitted` : "",
     stale.length ? `regeneration: ${stale.length} generated file(s) are not committed as the command writes them on this tree: ${stale.join(", ")}. The command's output is in the checkout: commit those files as it left them` : "",
   ].filter(Boolean);
-  if (why.length) return red({ ...r, code: 1 }, why.join("\n"));
+  const reason = missing.length ? `regeneration did not write ${missing.length} declared generated file(s) removed for it to write (${sources.short || "declared on the default branch"}): ${missing.join(", ")}` : "";
+  if (why.length) return red({ ...r, code: 1 }, why.join("\n"), { unwritten: missing, outside, stale, reason });
   return { green: true, results: [{ command, ...r, full: "" }], failed: null, failures: [], head: await headNow(), tree: after };
 }
 
@@ -866,8 +896,11 @@ export async function regenerationPaths(changed, conflicts, generated) {
  * red, never a pass. `after` (inputs.mjs regenerateAfter): how many of the validation commands run before it on a pass
  * that runs them, the ones the repository lists before its `regenerate` command (#1177); 0: it runs first.
  * `opts.onCommand(command)` (optional), as runValidation's: called as the command starts, what it returns with its result.
+ * `source()` (optional, stageRegeneration): the command to run and where it and the declarations come from
+ * ({command, from}, regenerationSources), read once the check is due; its command, when it gives one, runs instead of
+ * `command`, the stage's own setting.
  */
-export function openRegeneration({ command, generated, touched, also = () => [], after = 0, record = null }) {
+export function openRegeneration({ command, generated, touched, also = () => [], after = 0, record = null, source = null }) {
   let passed = "";
   const check = async (checkout, opts = {}) => {
     const change = await touched();
@@ -879,16 +912,20 @@ export function openRegeneration({ command, generated, touched, also = () => [],
     if (change.head === passed) return null;
     const paths = await regenerationPaths(change.paths, also(), generated);
     if (!paths.length) return null;
-    const key = change.tree ? { tree: change.tree, command, paths } : null;
+    const src = source ? await source() : null;
+    const run = src?.command || command;
+    if (run !== command) log(`regeneration: the workflow on ${src.from.branch}@${src.from.sha.slice(0, 7)}, whose .gitattributes declare the generated paths, sets PENDULUM_REGENERATE to \`${run}\`, not this stage's \`${command}\`; running its own`);
+    else if (src?.from?.stage) log(`regeneration: the workflow on ${src.from.branch}@${src.from.sha.slice(0, 7)} ${src.from.why}; running this stage's own PENDULUM_REGENERATE`);
+    const key = change.tree ? { tree: change.tree, command: run, paths } : null;
     if (key && record?.has(key)) {
-      log(`regeneration: tree ${change.tree.slice(0, 7)} has a recorded green of \`${command}\`; not running it again`);
+      log(`regeneration: tree ${change.tree.slice(0, 7)} has a recorded green of \`${run}\`; not running it again`);
       passed = change.head;
       return null;
     }
-    log(`regeneration: the branch's change touches ${paths.length} declared generated path(s); running \`${command}\``);
+    log(`regeneration: the branch's change touches ${paths.length} declared generated path(s); running \`${run}\``);
     const { onCommand, ...rest } = opts;
-    const ended = await onCommand?.(command);
-    const r = await runRegeneration(checkout, command, { ...rest, generated, paths });
+    const ended = await onCommand?.(run);
+    const r = await runRegeneration(checkout, run, { ...rest, generated, paths, from: src?.from ?? null });
     ended?.(r);
     if (r.green) passed = r.head;
     // Recorded only when the checkout is the head's tree as git reads it afresh (worktreeTree `fresh`), never as its own index says.
@@ -903,9 +940,20 @@ export function openRegeneration({ command, generated, touched, also = () => [],
  * (the default branch as fetched, unless the stage says), counting every declared generated path a merge Pendulum made
  * this stage took the default branch's side of (outbox.mjs draft, `generatedMet`), whichever update made it: a
  * send-back's, a work pass's, an answer pass's or a catch-up's.
+ * The command and the declarations come from the one commit `at()` (outbox.mjs box.regenerateAt beside box.generated):
+ * the stage's `command` is the workflow's as the stage started, while `at()` moves as the stage merges the default
+ * branch, so a change to both that lands mid-stage would otherwise have the old command meet the new declarations
+ * (clockgrove#1433: a file newly declared was removed, and the old command, which does not write it, failed without
+ * it). The stage's own `command` runs only when that commit's workflow sets none Pendulum can read.
  */
 export function stageRegeneration({ command, outbox, at = () => outbox.base, after = 0, record = null }) {
-  return openRegeneration({ command, generated: (paths) => outbox.generated(paths, at()), touched: () => outbox.touched(at()), also: () => outbox.generatedMet, after, record });
+  const source = async () => {
+    const rev = at();
+    const set = await outbox.regenerateAt(rev);
+    const from = { branch: outbox.defaultBranch, sha: rev };
+    return set.command ? { command: set.command, from } : { command, from: { ...from, stage: true, why: set.why } };
+  };
+  return openRegeneration({ command, generated: (paths) => outbox.generated(paths, at()), touched: () => outbox.touched(at()), also: () => outbox.generatedMet, after, record, source });
 }
 
 // Run by `node` in the checkout's sandbox (installDeps), as Pendulum's other commands on the agent's tree are.
