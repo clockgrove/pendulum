@@ -1,6 +1,6 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -202,11 +202,13 @@ test("worker relay: a Vercel AI Gateway key and an OpenRouter key share one rela
   const VCK = "vck_worker_relay_0123456789abcdef";
   const gw = await standIn({ "/v1/chat/completions": { body: { id: "gen_abcdef12", choices: [] } }, "/v1/generation": { body: { data: { total_cost: 0.01 } } } });
   const or = await standIn({ "/api/v1/chat/completions": { body: { id: "gen-1-abcdef03", choices: [], usage: { cost: 0.004 } } } });
-  const root = mkdtempSync(join(tmpdir(), "or-sock-"));
-  chmodSync(root, 0o1777);
+  // The socket's root as gateway-relay.test.mjs picks it: short, so the socket path stays under the Unix limit.
+  const root = mkdtempSync(join(realpathSync("/tmp"), "fxr-"));
+  const dir = mkdtempSync(join(tmpdir(), "or-relay-"));
+  chmodSync(root, 0o1700);
   let opened = null;
   try {
-    opened = await openWorkerRelay({ inputs: { harness: "claude", maxUsd: 5 }, shell: { VERCEL_AI_GATEWAY_API_KEY: VCK, OPENROUTER_API_KEY: KEY, FAL_KEY: "f" }, usageDir: join(root, "u"), env: { PATH: "/nope" }, open: (o) => openRelay({ ...o, origin: gw.origin, openrouterOrigin: or.origin, lookupDelaysMs: [1] }), socketRoot: root, socketRootUid: process.getuid() });
+    opened = await openWorkerRelay({ inputs: { harness: "claude", maxUsd: 5 }, shell: { VERCEL_AI_GATEWAY_API_KEY: VCK, OPENROUTER_API_KEY: KEY, FAL_KEY: "f" }, usageDir: join(dir, "u"), env: { PATH: "/nope" }, open: (o) => openRelay({ ...o, origin: gw.origin, openrouterOrigin: or.origin, lookupDelaysMs: [1] }), socketRoot: root, socketRootUid: process.getuid() });
     assert.equal(opened.blocked, null, opened.blocked);
     const { relay } = opened;
     assert.deepEqual(opened.shell, { FAL_KEY: "f", VERCEL_AI_GATEWAY_API_KEY: relay.token, OPENROUTER_API_KEY: relay.token });
@@ -223,5 +225,6 @@ test("worker relay: a Vercel AI Gateway key and an OpenRouter key share one rela
     await gw.close();
     await or.close();
     rmSync(root, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
   }
 });
