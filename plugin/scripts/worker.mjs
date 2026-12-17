@@ -422,7 +422,7 @@ async function main() {
   if (stop) {
     const skip = stop === "draft" ? `a draft (${DRAFT_LABEL})` : stop === "restart" ? `a restart is pending (${RESTART_LABEL})` : `not an open ${inputs.objectiveLabel} issue`;
     log(stop === "draft" ? `#${issue} is a draft (${DRAFT_LABEL}); Pendulum never runs a draft; nothing to do` : stop === "restart" ? `#${issue} has ${RESTART_LABEL}: the dispatcher restarts it first; nothing to do here` : `#${issue} is not an open ${inputs.objectiveLabel} issue; nothing to do`);
-    leased = await takePick(repo, issue, "work", token).catch((e) => {
+    leased = await takePick(repo, issue, "work", stop, token).catch((e) => {
       log(`#${issue}: its pick's lease could not be taken over (${String(e?.message || e).slice(0, 120)}); it expires into the lost-stage rule`);
       return null;
     });

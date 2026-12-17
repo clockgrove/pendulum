@@ -13,7 +13,7 @@ import { pendulumNotice } from "./answer-check.mjs";
 import { primePendulumApp } from "./app-id.mjs";
 import { addLabels, getIssue, inMergeQueue, removeLabel, rest } from "./github.mjs";
 import { BLOCK_NEXT, pendulumAppId, selfLogin, setPendulumApp, setSelf } from "./logic.mjs";
-import { GO_AFTER, readFacts, reconcile, stateSettings } from "./reconcile.mjs";
+import { GO_AFTER, exitedUnder, readFacts, reconcile, stateSettings } from "./reconcile.mjs";
 import { blockedReasonOf } from "./status.mjs";
 import { RESTART_LABEL, labelTrust } from "./stop.mjs";
 import { drive } from "./steps.mjs";
@@ -52,7 +52,8 @@ export function blockNext(last, comments, n, own) {
  * a stop, the removal alone starts it again). `next`: the way on its newest Blocked notice records (logic.mjs
  * blockNextOf), null when none. Always `from`: its state now (`Draft` when Draft is on) and its newest exit record.
  * A live lease's holder, its expiry and a lost stage are reconcile's own reading, with Draft taken as off. A lost stage
- * (`lost`: its lease's route and the lost-stage rule's action and why) is refused while Draft is off, the rule's to
+ * (`lost`: its lease's route, the lost-stage rule's action and why, and `paused`: a local loop's stage paused under its
+ * lease, which waits for that loop's serve as a lost one does) is refused while Draft is off, the rule's to
  * take; with Draft on, which holds that rule off, the verdict is Draft's removal alone, after which the rule takes it.
  */
 export function resumeVerdict(facts, { next = null } = {}) {
@@ -69,10 +70,12 @@ export function resumeVerdict(facts, { next = null } = {}) {
   const bare = reconcile({ ...facts, issue: { ...issue, draft: false }, go: null });
   // A local loop's lost stage waits for that machine's serve; any other's is relaunched or Blocked by the lost-stage rule.
   // No pass applies that rule while Draft is on (#1326): then the go is Draft's removal alone, and the rule takes it.
+  // A local loop's stage paused under its lease (its `paused` record) is read by the same rule: it waits for that serve.
   if (bare.lost) {
-    const lost = { route: lease.route, action: bare.action, why: bare.why };
+    const lost = { route: lease.route, action: bare.action, why: bare.why, paused: lease.route === "local" && last?.kind === "paused" && exitedUnder(lease, exits) };
     if (issue.draft) return { from, lost, writes: ["remove"], needsGo: false };
-    return lease.route === "local" && bare.action !== "block" ? { ...refuse("away", `its stage was lost with no exit record: ${bare.why}`), lost } : { ...refuse("lost", `its stage was lost with no exit record, and the lost-stage rule owns it: ${bare.why}`), lost };
+    if (lease.route === "local" && bare.action !== "block") return { ...refuse("away", `${lost.paused ? "its stage paused on the machine whose loop holds it" : "its stage was lost with no exit record"}: ${bare.why}`), lost };
+    return { ...refuse("lost", `its stage was lost with no exit record, and the lost-stage rule owns it: ${bare.why}`), lost };
   }
   if (!last) return refuse("never-ran", issue.draft ? "it is a draft no stage has run on: starting one is the pendulum-file skill's Start a draft" : `no stage has run on it yet: ${bare.state}, ${bare.why}`);
   if (last.kind === "blocked" && (next === "none" || next === "replan")) return refuse(next, next === "none" ? "its Blocked notice says neither a resume nor a restart gets past this Block" : "its Blocked notice says a resume meets the same missing plan ledger; only a restart plans it again");
@@ -277,7 +280,7 @@ export function resumeText(r) {
   const toText = r.to ? `${r.to.state}, ${r.to.action}` : "";
   switch (r.outcome) {
     case "resumed":
-      return `#${r.issue} resumed: ${stateText(r.from)} → ${toText}${r.lost ? `; \`${DRAFT_LABEL}\` removed, and the lost-stage rule takes its lost stage (${r.lost.why})` : ""}.${then}\n`;
+      return `#${r.issue} resumed: ${stateText(r.from)} → ${toText}${r.lost ? `; \`${DRAFT_LABEL}\` removed, and ${r.lost.paused ? "its paused stage waits for the serve that paused it" : "the lost-stage rule takes its lost stage"} (${r.lost.why})` : ""}.${then}\n`;
     case "already":
       return `#${r.issue} was resumed already (a person's go at ${r.go}): ${toText}; nothing written.${then}\n`;
     case "refused":
