@@ -125,7 +125,8 @@ export const DECIDE_RETRY = { ms: 2_000, sleep: (ms) => new Promise((r) => setTi
  * before it was sent, costs nothing and is no call), `model`, `started`, `ended`, and `settled`, a promise (never
  * rejected) of what they cost in usage.mjs's unknown-spend shape: `usd` the known dollars (null when none was priced),
  * `usdUnknown` the tries of unknown cost with `usdUnknownWhy` their reasons (DECISION_UNKNOWN). A lookup runs aside, up to
- * `lookupMaxMs`.
+ * `lookupMaxMs`. `call()` (optional), asked before each try is sent, counts it against the caller's calls and says
+ * whether it may be sent; refused, the answer is `budget`.
  */
 export function gatewayDecider({ key, model, endpoint = GATEWAY_DECISIONS, origin = GATEWAY_ORIGIN, timeoutMs = 30_000, lookupDelaysMs = LOOKUP_DELAYS_MS, lookupMaxMs = LOOKUP_MAX_MS, fetchImpl = (...a) => globalThis.fetch(...a) }) {
   // One try's dollars, or `{why}` (unknown, DECISION_UNKNOWN): the reported cost as is; else the larger of its base and
@@ -140,7 +141,7 @@ export function gatewayDecider({ key, model, endpoint = GATEWAY_DECISIONS, origi
     name: VERCEL_AI_GATEWAY.kind,
     model,
     basis: BASIS,
-    async decide(input, question, { signal = null } = {}) {
+    async decide(input, question, { signal = null, call = null } = {}) {
       const body = JSON.stringify({ model, input, questions: [question] });
       const started = new Date().toISOString();
       const tries = [];
@@ -155,6 +156,11 @@ export function gatewayDecider({ key, model, endpoint = GATEWAY_DECISIONS, origi
       let error = "vendor";
       for (let attempt = 1; attempt <= 2; attempt += 1) {
         if (signal?.aborted) break;
+        // The caller's count of calls (outbox.mjs judgeCalls) refused this try: none is sent.
+        if (call && !call()) {
+          error = "budget";
+          break;
+        }
         try {
           const res = await fetchImpl(endpoint, { method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" }, body, redirect: "manual", signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs) });
           const text = await res.text().catch(() => null);

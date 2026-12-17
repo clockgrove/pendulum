@@ -73,7 +73,7 @@ export const JUDGE_PATH_MAX_BYTES = 64 * 1024;
 const U0 = ["-U0", "--inter-hunk-context=0", "--diff-algorithm=myers"];
 /** The gitattributes attribute that declares a path generated: written whole by the repository's `regenerate` command. */
 export const GENERATED_ATTR = "pendulum-generated";
-/** What a hunk over JUDGE_PATH_MAX_BYTES is told beside "not judged": the declaring step, for a file that is generated. */
+/** What a hunk over JUDGE_PATH_MAX_BYTES, or a path whose hunks need more questions than its check has calls left (JUDGE_MAX_CALLS), is told beside "not judged": the declaring step, for a file that is generated. */
 export const DECLARE_GENERATED = `if the file is generated, declare it instead: give its path the \`${GENERATED_ATTR}\` attribute in \`.gitattributes\` on the default branch and set PENDULUM_REGENERATE to the command that writes it (docs/INSTALL.md, Generated files); its conflicts then take the default branch's side and the command writes it again`;
 /** The most of one file's diff the fence check is given (box.outside): a larger change is not judged, and stays refused. */
 export const FENCE_DIFF_MAX = 32 * 1024;
@@ -83,6 +83,33 @@ export const FENCE_MAX_PATHS = 10;
 export const JUDGE_MAX_PATHS = 40;
 export const JUDGE_AT_ONCE = 4;
 export const JUDGE_MAX_MS = 3 * 60_000;
+/**
+ * The most model calls one conflict check makes (box.kept: both sides; every gateway try, ask again, second opinion and
+ * harness run counted, judgeCalls): once made, it asks nothing more, and a path whose groups of hunks need more
+ * questions than it has left is asked nothing; either Blocks naming the path and its hunks, with DECLARE_GENERATED for
+ * the second. Twice the 99th percentile of the decision calls (the same unit: gateway tries and harness runs) a whole
+ * rebase stage made in 218 conflicting rebases of clockgrove and assetgrove: 44, against a median of 5 and a largest of
+ * 59, apart from clockgrove#1433's 2,051 on one undeclared generated file, which Blocked anyway. And at least two calls a
+ * path (JUDGE_MAX_PATHS a side, one question each). The moot question stops the check's clock (JUDGE_MAX_MS), so time
+ * alone does not bound the calls.
+ */
+export const JUDGE_MAX_CALLS = 88;
+/**
+ * A conflict check's count of model calls against JUDGE_MAX_CALLS (`max`): `take()`, asked before each call (decider.mjs
+ * `call`), counts it and says whether it may be made; `made`: how many were.
+ */
+export function judgeCalls(max = JUDGE_MAX_CALLS) {
+  const calls = {
+    max,
+    made: 0,
+    take: () => {
+      if (calls.made >= max) return false;
+      calls.made++;
+      return true;
+    },
+  };
+  return calls;
+}
 /** Up to `n` names joined, and how many more. */
 const listed = (xs, n = 5) => `${xs.slice(0, n).join(", ")}${xs.length > n ? ` and ${xs.length - n} more` : ""}`;
 /**
@@ -677,31 +704,37 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * and never asked about. `box.rebaseLost` (#763): the hunks surely lost or judged under the floor, each with its
    * `side`, when every path named is named for one, for the corrective pass (update.mjs updateGuard); `box.rebaseNote`
    * the hunks judged moot; `box.rebaseDoubted` each path not kept, {path, side, hunks: [{at, header}]}, the hunks named
-   * for it (a kept merge's record, setAside).
+   * for it (a kept merge's record, setAside). The check makes at most `maxCalls` decision calls across both sides.
    */
-  box.kept = async ({ draft, head, judge = null, maxMs = JUDGE_MAX_MS }) => {
+  box.kept = async ({ draft, head, judge = null, maxMs = JUDGE_MAX_MS, maxCalls = JUDGE_MAX_CALLS }) => {
     box.rebaseLost = [];
     box.rebaseNote = "";
     box.rebaseDoubted = [];
     if (!judge || !draft.conflicts.length) return "";
+    const calls = judgeCalls(maxCalls);
     const base = await git(["merge-base", draft.from, draft.onto]);
     const old = base.code === 0 ? String(base.stdout).trim() : "";
     const sides = [
       { side: "branch", from: draft.from, onto: draft.onto, order: [1, 3, 2] },
       { side: "main", from: draft.onto, onto: draft.from, order: [1, 2, 3] },
     ];
+    // Both sides judged first; then each side's sweep of the paths it named (keptOn), with the calls judging left, so a
+    // sweep never takes the call a path of either side needs; then each side's result.
     const results = [];
-    for (const { side, from, onto, order } of sides) {
-      const stages = new Map(draft.conflicts.map((p) => {
-        const st = draft.stages.get(p) ?? {};
-        return [p, { 1: st[order[0]] || "", 2: st[order[1]] || "", 3: st[order[2]] || "" }];
-      }));
-      try {
-        results.push(await keptOn({ paths: draft.conflicts, old: old || draft.onto, head, onto, stages, from, side, attrs: draft.onto, judge, maxMs }));
-      } catch (e) {
-        log(`conflict check: ${String(e?.message || e).slice(0, 200)}`);
-        return "Pendulum could not compare the merge with the two sides of the conflict";
+    try {
+      const judged = [];
+      for (const { side, from, onto, order } of sides) {
+        const stages = new Map(draft.conflicts.map((p) => {
+          const st = draft.stages.get(p) ?? {};
+          return [p, { 1: st[order[0]] || "", 2: st[order[1]] || "", 3: st[order[2]] || "" }];
+        }));
+        judged.push(await keptOn({ paths: draft.conflicts, old: old || draft.onto, head, onto, stages, from, side, attrs: draft.onto, judge, maxMs, calls }));
       }
+      for (const j of judged) await j.sweep();
+      for (const j of judged) results.push(await j.finish());
+    } catch (e) {
+      log(`conflict check: ${String(e?.message || e).slice(0, 200)}`);
+      return "Pendulum could not compare the merge with the two sides of the conflict";
     }
     const failed = results.filter((r) => r.why);
     box.rebaseNote = results.map((r) => r.note).filter(Boolean).join("; ");
@@ -719,7 +752,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * side adds that the result does not have. Else this side's hunks from the base: a hunk whose change git's merge finds
    * in the result already (kept.mjs hunkHeld, at sentence grain in a prose file, #830; a moved block, #1197) is kept with
    * no question; the rest go to `judge` (kept.mjs) in questions of at most JUDGE_PATH_MAX_BYTES (groups of hunks, then each
-   * alone where a group is not kept, #515), JUDGE_AT_ONCE at a time and JUDGE_MAX_PATHS paths and `maxMs` in all, with the
+   * alone where a group is not kept, #515), JUDGE_AT_ONCE at a time and JUDGE_MAX_PATHS paths and `maxMs` in all, as many
+   * decision calls as `calls` (judgeCalls) allows, none for a path whose groups outnumber the calls left, with the
    * moot question (#740) for a hunk judged lost where the other side changed or removed at least one line it changes and
    * the result has the rest of it as the hunk leaves it (settle, kept.mjs aloneHeld); a hunk too large
    * to ask about is kept only on its exact lines (linesHeld, linesGone). A hunk asked about that adds lines is shown (#1235)
@@ -728,11 +762,13 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * the result holds every line it adds and none it removes more often than the default branch's file does (exact lines);
    * one the branch changed every line of is asked about like any other, and so reaches the moot question, unless it is
    * too large to ask about (then held, kept.mjs sameLines). A JSON file whose value in the result is the three-way
-   * merge of both sides' values is kept with no question (json-merge.mjs keepsBoth). {why, lost, note}: `why` names each path not kept, "" when every
+   * merge of both sides' values is kept with no question (json-merge.mjs keepsBoth). It judges, and resolves {sweep, finish}:
+   * `sweep()` asks the named paths' other hunks alone with the calls left (run once both sides are judged), and `finish()`
+   * resolves {why, lost, note, doubted}: `why` names each path not kept, "" when every
    * one is; `lost` (#763) every hunk judged surely lost or under the floor when each path named is named for one, each
    * {path, side, at, of, header, text, view}, else []; `note` the hunks judged moot, each with who answered what, for the progress comment.
    */
-  const keptOn = async ({ paths, old, head, onto, stages, from, side, attrs, judge, maxMs = JUDGE_MAX_MS }) => {
+  const keptOn = async ({ paths, old, head, onto, stages, from, side, attrs, judge, maxMs = JUDGE_MAX_MS, calls = judgeCalls() }) => {
     const whose = side === "main" ? "the default branch's" : "the branch's";
     const who = side === "main" ? "the default branch" : "the branch";
     const other = side === "main" ? "the branch" : "the default branch";
@@ -800,6 +836,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       verdicts.set(p, null);
     }
     const queued = paths.filter((p) => verdicts.get(p) === null);
+    // Each path's count of hunks, once read, for the reason a path the check's calls ran out on gets.
+    const sized = new Map();
     queued.slice(JUDGE_MAX_PATHS).forEach((p) => verdicts.set(p, `not judged: the decision model is asked about ${JUDGE_MAX_PATHS} paths at most`));
     const out = `not judged: the check's ${maxMs / 60_000} minutes ran out`;
     // A judged path's hunks (kept.mjs hunksOf), each with the lines around it (kept.mjs hunkView) when the head's file is
@@ -865,14 +903,16 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     const waiting = [];
     const ask = async (it, skip = () => false) => {
       while (active >= JUDGE_AT_ONCE) await new Promise((go) => waiting.push(go));
-      if (over || skip()) {
+      // The check's calls all made (judgeCalls), as for the time run out: unasked, null. The judge counts each model call
+      // it makes (`call`), and is null when the count refused its first.
+      if (over || skip() || calls.made >= calls.max) {
         waiting.shift()?.();
-        return over ? null : { skipped: true };
+        return over || calls.made >= calls.max ? null : { skipped: true };
       }
       active++;
       if (it.main && mootOpen++ === 0) mootSince = Date.now();
       try {
-        return await judge(it, { signal: stop.signal, endsAt });
+        return await judge(it, { signal: stop.signal, endsAt, call: calls.take });
       } finally {
         if (it.main && --mootOpen === 0) {
           endsAt += Date.now() - mootSince;
@@ -994,6 +1034,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       if (unjudged.length) return unjudged.map((h) => named(h, h.over)).join(", ");
       const open = hunks.filter((h) => !h.over && !h.held);
       if (!open.length) return "";
+      sized.set(p, of);
       // #740: where the result adds, in other files the other side changed, lines the other side removed from this one:
       // {path, from, to, text} for each run (kept.mjs placesOf) of two or more of them that holds a line the hunk itself
       // changes (`own`, the base's text of those lines). A block moved to another file is there without what this side
@@ -1104,7 +1145,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         if (Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, back: null };
         if (Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) return lostHunk(h, `${why}; ${by}, too much with the file to ask whether that made it moot`);
         const a = await ask(question);
-        if (!a) return null;
+        // Unasked for the check's calls (not its time): the hunk stays judged lost, for the corrective pass.
+        if (!a) return over ? null : lostHunk(h, `${why}; ${by}, and the moot question could not be asked: the check made the ${calls.max} decision calls it may`);
         if (!a.moot) return lostHunk(h, `${why}; ${by}, and the decision model did not judge it moot (${a.why})`);
         mooted.push(`hunk ${h.at} of ${p} (${a.said})`);
         return "";
@@ -1120,6 +1162,11 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         }
         size += cost(h);
       }
+      // A path whose groups alone need more questions than the check has calls left could not be judged whatever they
+      // answer: asked nothing (on clockgrove#1433 a generated file's 650 hunks were 65 groups).
+      const left = calls.max - calls.made;
+      if (left <= 0) return null;
+      if (groups.length > left) return `not judged: its ${open.length} hunks to ask about (of ${of}) take ${groups.length} questions, more than the ${left} decision calls the check has left of its ${calls.max}; ${DECLARE_GENERATED}`;
       let failed = false;
       const stop = () => failed;
       // #763: the hunks decided alone, or kept with their group: the rest are asked alone once the path is named for a
@@ -1193,9 +1240,6 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         const p = work[next++];
         const why = await judgePath(p);
         if (!over && why !== null) verdicts.set(p, why);
-        // #763: the path is named already; its other hunks surely lost, or judged under the floor, are only for the
-        // corrective pass.
-        if (!over && why) await sweeps.get(p)?.();
       }
     };
     try {
@@ -1209,34 +1253,53 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     } finally {
       clearTimeout(timer);
     }
-    for (const p of queued.slice(0, JUDGE_MAX_PATHS)) if (verdicts.get(p) === null) verdicts.set(p, out);
-    const lost = [];
-    // Each path not kept, with the hunks named for it (none: the path was decided whole), for a kept merge's record.
-    const doubted = paths.filter((p) => verdicts.get(p)).map((p) => ({ path: p, side, hunks: doubts.filter((d, i) => d.p === p && doubts.findIndex((e) => e.p === p && e.at === d.at) === i).sort((a, b) => a.at - b.at).map(({ at, header }) => ({ at, header })) }));
-    for (const p of paths) {
-      const why = verdicts.get(p);
-      if (!why) continue;
-      const commits = (await git(["rev-list", "--abbrev-commit", "--abbrev=7", `${old}..${from}`, "--", `:(literal)${p}`])).stdout.split("\n").filter(Boolean);
-      lost.push(`${p}${commits.length ? ` (${listed(commits, 3)})` : ""}: ${why}`);
-    }
-    const hunksLost = [];
-    if (lost.length) {
-      // #763: every path named for a hunk surely lost or judged under the floor: those hunks, each with the head's lines
-      // around it, for one corrective pass (update.mjs updateGuard).
-      const found = [...sure];
-      const named = paths.filter((p) => verdicts.get(p));
-      if (named.every((p) => found.some((s) => s.p === p && s.said === verdicts.get(p)))) {
-        const each = named.flatMap((p) => found.filter((s, i) => s.p === p && found.findIndex((t) => t.p === p && t.h === s.h) === i).sort((a, b) => a.h.at - b.h.at));
-        for (const { p, h, of, file } of each) {
-          const { now, change } = prepare.get(p);
-          const d = file === null ? "" : await diff(change.before, now, p, { extra: U0, max: readMaxBytes });
-          const view = file === null || d === null ? null : hunkView({ file, hunk: h.raw, moves: hunksOf(d), max: JUDGE_PATH_MAX_BYTES, context: JUDGE_VIEW_LINES, whole: false });
-          hunksLost.push({ path: p, side, at: h.at, of, header: h.header, text: h.text, view });
-        }
+    // Whether judging ran out of time (a path left undecided then is the time's, else the calls').
+    const timedOut = over;
+    // #763: a path named for a hunk surely lost has its other hunks asked alone, only for the corrective pass: after both
+    // sides are judged (box.kept), with the calls they left and the check's time again, so it costs no path its judgement.
+    const sweep = async () => {
+      const named = work.filter((p) => verdicts.get(p) && sweeps.has(p));
+      if (over || !named.length || calls.made >= calls.max) return;
+      endsAt = Date.now() + maxMs;
+      arm();
+      try {
+        for (const p of named) if (!over && calls.made < calls.max) await sweeps.get(p)();
+      } finally {
+        clearTimeout(timer);
       }
-      return { why: `the result drops ${side === "main" ? "the default branch's" : "the Objective's"} change to ${lost.length} path(s): ${lost.join("; ")}`, lost: hunksLost, note: "", doubted };
-    }
-    return { why: "", lost: [], doubted: [], note: mooted.length ? `the merge leaves out ${whose} ${mooted.join("; ")}: ${other} removed what it edited, which each decision model named judged moot` : "" };
+    };
+    const finish = async () => {
+      const spent = (p) => `not judged: the check made the ${calls.max} decision calls it may${sized.has(p) ? ` before deciding its ${sized.get(p)} hunk(s)` : ""}`;
+      for (const p of queued.slice(0, JUDGE_MAX_PATHS)) if (verdicts.get(p) === null) verdicts.set(p, timedOut ? out : spent(p));
+      const lost = [];
+      // Each path not kept, with the hunks named for it (none: the path was decided whole), for a kept merge's record.
+      const doubted = paths.filter((p) => verdicts.get(p)).map((p) => ({ path: p, side, hunks: doubts.filter((d, i) => d.p === p && doubts.findIndex((e) => e.p === p && e.at === d.at) === i).sort((a, b) => a.at - b.at).map(({ at, header }) => ({ at, header })) }));
+      for (const p of paths) {
+        const why = verdicts.get(p);
+        if (!why) continue;
+        const commits = (await git(["rev-list", "--abbrev-commit", "--abbrev=7", `${old}..${from}`, "--", `:(literal)${p}`])).stdout.split("\n").filter(Boolean);
+        lost.push(`${p}${commits.length ? ` (${listed(commits, 3)})` : ""}: ${why}`);
+      }
+      const hunksLost = [];
+      if (lost.length) {
+        // #763: every path named for a hunk surely lost or judged under the floor: those hunks, each with the head's lines
+        // around it, for one corrective pass (update.mjs updateGuard).
+        const found = [...sure];
+        const named = paths.filter((p) => verdicts.get(p));
+        if (named.every((p) => found.some((s) => s.p === p && s.said === verdicts.get(p)))) {
+          const each = named.flatMap((p) => found.filter((s, i) => s.p === p && found.findIndex((t) => t.p === p && t.h === s.h) === i).sort((a, b) => a.h.at - b.h.at));
+          for (const { p, h, of, file } of each) {
+            const { now, change } = prepare.get(p);
+            const d = file === null ? "" : await diff(change.before, now, p, { extra: U0, max: readMaxBytes });
+            const view = file === null || d === null ? null : hunkView({ file, hunk: h.raw, moves: hunksOf(d), max: JUDGE_PATH_MAX_BYTES, context: JUDGE_VIEW_LINES, whole: false });
+            hunksLost.push({ path: p, side, at: h.at, of, header: h.header, text: h.text, view });
+          }
+        }
+        return { why: `the result drops ${side === "main" ? "the default branch's" : "the Objective's"} change to ${lost.length} path(s): ${lost.join("; ")}`, lost: hunksLost, note: "", doubted };
+      }
+      return { why: "", lost: [], doubted: [], note: mooted.length ? `the merge leaves out ${whose} ${mooted.join("; ")}: ${other} removed what it edited, which each decision model named judged moot` : "" };
+    };
+    return { sweep, finish };
   };
 
   // The Objective whose kept merge this outbox set aside (asides), or null.

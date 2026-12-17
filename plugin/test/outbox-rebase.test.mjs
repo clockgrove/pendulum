@@ -756,3 +756,55 @@ test("the moot question says what the merge has where the other side left the hu
   const asked = g.asked.find((x) => x.question === "hunk_moot" && x.side === "main")?.input ?? "";
   assert.ok(asked.includes("the merge replaced them at their place with other lines:") && !asked.includes("the merge removed them at their place"), asked);
 });
+
+test("clockgrove#1433: an undeclared generated file, `linguist-generated` or not, is judged as text: with more groups of hunks than the calls left it is asked nothing and Blocks saying how to declare it", async () => {
+  // Three lines twenty apart, each replaced on the branch by 250 long lines and on main by one, so each of the branch's
+  // hunks needs a question of its own.
+  const file = "src/wire.generated.ts";
+  const lines = (edit) => `${Array.from({ length: 60 }, (_, i) => (i % 20 === 10 ? edit(i) : `line ${i}`)).join("\n")}\n`;
+  const long = (i) => Array.from({ length: 250 }, (_, j) => `branch ${i} ${j} ${"x".repeat(70)}`).join("\n");
+  const t = await drafted({ base: { ".gitattributes": `${file} linguist-generated\n`, [file]: lines((i) => `line ${i}`) }, commits: [{ [file]: lines(long) }], main: { [file]: lines((i) => `main ${i}`) } });
+  assert.deepEqual([t.draft.conflicts, t.draft.generated], [[file], []]);
+  t.write({ [file]: lines((i) => `${long(i)}\nmain ${i}, joined`) });
+  const built = await t.box.result(t.draft);
+  const { asked, judge } = always("kept");
+  const why = await t.box.kept({ draft: t.draft, head: built.sha, judge, maxCalls: 1 });
+  assert.match(why, /^the result drops the Objective's change to 1 path\(s\): src\/wire\.generated\.ts \([0-9a-f]{7}\): not judged: its 3 hunks to ask about \(of 3\) take 3 questions, more than the 1 decision calls the check has left of its 1; if the file is generated, declare it instead: give its path the `pendulum-generated` attribute/);
+  assert.equal(asked.length, 0);
+  assert.deepEqual(t.box.rebaseLost, [], "no corrective pass for a path not judged");
+});
+
+test("clockgrove#1433: the check's calls go to judging both sides first: a path its calls ran out on is named so, and a sweep never costs another path its judgement or a lost hunk its corrective pass", async () => {
+  // a.txt: the branch edits lines 0, 10, 20, 30 and 40, main line 0; the resolution keeps main's line 0 and drops the
+  // branch's line 20. b.txt and c.txt: one line each side changed, kept whole.
+  const lines = (edit) => `${Array.from({ length: 50 }, (_, i) => edit(i) ?? `line ${i}`).join("\n")}\n`;
+  const t = await drafted({
+    base: { "a.txt": lines(() => null), "b.txt": "b\n", "c.txt": "c\n" },
+    commits: [{ "a.txt": lines((i) => (i % 10 === 0 ? `branch ${i}` : null)), "b.txt": "branch\n", "c.txt": "branch\n" }],
+    main: { "a.txt": lines((i) => (i === 0 ? "main 0" : null)), "b.txt": "main\n", "c.txt": "main\n" },
+  });
+  t.write({ "a.txt": lines((i) => (i === 0 ? "main 0" : i % 10 === 0 && i !== 20 ? `branch ${i}` : null)), "b.txt": "branch and main\n", "c.txt": "branch and main\n" });
+  const built = await t.box.result(t.draft);
+  const check = async (paths, maxCalls) => {
+    const { asked, judge } = fakeJudge({ "a.txt": "lost" });
+    const why = await t.box.kept({ draft: { ...t.draft, conflicts: paths }, head: built.sha, judge, maxCalls });
+    return { why, asked: asked.map((a) => a.path), lost: t.box.rebaseLost.map((h) => `${h.path} ${h.side} ${h.at}/${h.of}`) };
+  };
+  // The branch's a.txt: its group, hunk 1 alone, and whether main made hunk 1 moot; b.txt once a side; main's a.txt held.
+  // Five calls judge both sides, the sweep of hunk 3 has none left, and the corrective pass is told hunk 1.
+  const five = await check(["a.txt", "b.txt"], 5);
+  assert.deepEqual([five.asked.length, five.asked.filter((p) => p === "b.txt").length], [5, 2]);
+  assert.match(five.why, /^the result drops the Objective's change to 1 path\(s\): a\.txt \([0-9a-f]{7}\): hunk 1 of 5 /);
+  assert.deepEqual(five.lost, ["a.txt branch 1/5"]);
+  // A sixth call goes to the sweep, after both sides, and the corrective pass is told hunk 3 too.
+  assert.deepEqual((await check(["a.txt", "b.txt"], 6)).lost, ["a.txt branch 1/5", "a.txt branch 3/5"]);
+  // Two calls: hunk 1 judged lost, and the moot question the cap leaves unasked keeps it lost, for the corrective pass.
+  const unasked = await check(["a.txt"], 2);
+  assert.match(unasked.why, /hunk 1 of 5 \(@@ [^)]*\): the decision model \(fake\/model\) judged it lost at 0\.90; .*, and the moot question could not be asked: the check made the 2 decision calls it may$/);
+  assert.deepEqual(unasked.lost, ["a.txt branch 1/5"]);
+  // b.txt and c.txt take one call a side: the branch's side spends both, and the default branch's side asks nothing.
+  const two = await check(["b.txt", "c.txt"], 2);
+  assert.deepEqual(two.asked.sort(), ["b.txt", "c.txt"]);
+  assert.match(two.why, /^the result drops the default branch's change to 2 path\(s\): b\.txt \([0-9a-f]{7}\): not judged: the check made the 2 decision calls it may before deciding its 1 hunk\(s\); c\.txt \([0-9a-f]{7}\): not judged: the check made the 2 decision calls it may before deciding its 1 hunk\(s\)$/);
+  assert.deepEqual(two.lost, [], "no corrective pass for a path not judged");
+});

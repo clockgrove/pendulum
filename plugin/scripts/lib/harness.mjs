@@ -2313,12 +2313,13 @@ export const effortRefused = (r) => !!r && r.status === 400 && r.param === "reas
  * failed run's usage limit is there alone (usage.mjs codexLimit), and its request sizes price a call past the
  * long-context threshold (usage.mjs rolloutLong); the thread's rollout files are removed after it. On a runner the
  * call's thread is ephemeral (no rollout), so such a call is of unknown cost (`long-context`).
- * A model that refuses the low effort is asked once more with none (`effortRefused`). `signal` ends it early. Its spend
+ * A model that refuses the low effort is asked once more with none (`effortRefused`), if `call()` (optional: the
+ * caller's count of calls) allows that run. `signal` ends it early. Its spend
  * counts in the stage's spend so far (and decisionSpend); the adapter keeps its record (keepDecision). Returns the usage
  * record with `answer` (answerText) and, when `schema` was given to a harness with structured output (decisionCommand),
  * `structured`: the answer that output holds (structuredAnswer), or null when it holds none.
  */
-export async function runDecision({ harness, model = null, prompt, env: given = process.env, timeoutMs = DECISION_RUN.timeoutMs, maxUsd = DECISION_RUN.maxUsd, label = "decision", effort = "low", signal = null, reserve = false, schema = null }) {
+export async function runDecision({ harness, model = null, prompt, env: given = process.env, timeoutMs = DECISION_RUN.timeoutMs, maxUsd = DECISION_RUN.maxUsd, label = "decision", effort = "low", signal = null, reserve = false, schema = null, call = null }) {
   const at = () => new Date().toISOString();
   // A model whose own usage limit refused an earlier call of this stage: its stand-in (runLimited), on this call's effort.
   if (limitedModels.has(model) && standIn(harness, model)) model = standIn(harness, model).model;
@@ -2365,17 +2366,18 @@ export async function runDecision({ harness, model = null, prompt, env: given = 
   // the subtype for the log.
   else if (launch.structured && !rec.refusal && SCHEMA_UNMET.has(rec.subtype)) Object.assign(rec, { ok: true, structured: null });
   else if (r.code !== 0 && rec.ok) Object.assign(rec, { ok: false, error: `${CLI[harness].bin} exited ${r.code ?? r.signal}` });
-  if (effort && effortRefused(rec.refusal)) {
+  // The caller's count of calls (outbox.mjs judgeCalls) is asked before each run again; refused, this run's record stands.
+  if (effort && effortRefused(rec.refusal) && (!call || call())) {
     log(`${label}: ${harness} refused the ${effort} reasoning effort for ${model || "its default model"}; asking once more with the model's own`);
-    const again = await runDecision({ harness, model, prompt, env: given, timeoutMs: Math.max(1_000, timeoutMs - (Date.now() - Date.parse(started))), maxUsd, label, effort: null, signal, reserve, schema });
+    const again = await runDecision({ harness, model, prompt, env: given, timeoutMs: Math.max(1_000, timeoutMs - (Date.now() - Date.parse(started))), maxUsd, label, effort: null, signal, reserve, schema, call });
     // The refused run's own spend stays with it (`earlier`), for the adapter to keep beside the second's; `effortRefused`
     // tells the adapter to ask no later call with that effort.
     return { ...again, earlier: keepDecision(rec), effortRefused: true };
   }
-  if (modelLimited(rec.refusal) && standIn(harness, model)) {
+  if (modelLimited(rec.refusal) && standIn(harness, model) && (!call || call())) {
     limitedModels.add(model);
     log(`${label}: ${harness} reached ${model}'s own usage limit (${refusalFields(rec.refusal)}), not the subscription's; asking ${standIn(harness, model).model} instead`);
-    const again = await runDecision({ harness, model: standIn(harness, model).model, prompt, env: given, timeoutMs: Math.max(1_000, timeoutMs - (Date.now() - Date.parse(started))), maxUsd, label, effort, signal, reserve, schema });
+    const again = await runDecision({ harness, model: standIn(harness, model).model, prompt, env: given, timeoutMs: Math.max(1_000, timeoutMs - (Date.now() - Date.parse(started))), maxUsd, label, effort, signal, reserve, schema, call });
     return { ...again, earlier: keepDecision(rec) };
   }
   return rec;

@@ -107,8 +107,9 @@ export function runError(rec) {
  * most HARNESS_CALLS run at once; the rest wait their turn, each slot handed straight to the next in line. A model that
  * refused the low reasoning effort is asked with its own from then on. `limited()`: the provider's refusal that stopped
  * the adapter (usage.mjs providerRefusal's), for a caller that ends its stage on it (kept.mjs, the send-back's check).
- * `decide(input, question, {signal, reserve})`: `signal` ends the call early (no answer: `unavailable`); `reserve`: the
- * drift reserve pays it (harness.mjs carveDriftReserve).
+ * `decide(input, question, {signal, reserve, call})`: `signal` ends the call early (no answer: `unavailable`); `reserve`: the
+ * drift reserve pays it (harness.mjs carveDriftReserve); `call()`: the caller's count, asked before each run again
+ * (harness.mjs runDecision).
  */
 export function harnessDecider({ harness, model = null, env = process.env, record = null }) {
   let quiet = null;
@@ -138,12 +139,12 @@ export function harnessDecider({ harness, model = null, env = process.env, recor
       record?.(kept);
     } else h.foldDecision(kept, one);
   };
-  const ask = async (input, question, signal, reserve, again) => {
+  const ask = async (input, question, signal, reserve, again, call) => {
     if (quiet) return no(quiet);
     let rec;
     try {
       const h = await import("../harness.mjs");
-      rec = await h.runDecision({ harness, model, prompt: decisionPrompt(input, question, undefined, { again }), env: typeof env === "function" ? env() : env, effort, signal, reserve, schema: answerSchema(question) });
+      rec = await h.runDecision({ harness, model, prompt: decisionPrompt(input, question, undefined, { again }), env: typeof env === "function" ? env() : env, effort, signal, reserve, schema: answerSchema(question), call });
       if (rec?.effortRefused) effort = null;
       if (rec?.earlier) keep(h, rec.earlier);
       if (rec && !rec.noRun) keep(h, rec);
@@ -165,12 +166,12 @@ export function harnessDecider({ harness, model = null, env = process.env, recor
     name: "harness",
     model: `${harness}${model ? ` ${model}` : ""}`,
     limited: () => limit,
-    async decide(input, question, { signal = null, reserve = false, again = false } = {}) {
+    async decide(input, question, { signal = null, reserve = false, again = false, call = null } = {}) {
       if (quiet) return no(quiet);
       await slot();
       try {
         if (signal?.aborted) return no("unavailable");
-        return await ask(input, question, signal, reserve, again);
+        return await ask(input, question, signal, reserve, again, call);
       } finally {
         free();
       }
