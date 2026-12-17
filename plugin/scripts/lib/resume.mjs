@@ -3,9 +3,11 @@
 // trusted Draft removal after the Objective's newest exit record. Draft is applied first when it is absent, then
 // removed; after a person's stop (Draft on) it is only removed. Before any write the facts are read and the resume is
 // refused, with nothing written, when reconcile's own rules say a go would not count or would not be this command's to
-// give (a live lease, a lost stage, a restart pending, a Block no resume gets past, a PR in the merge queue, a caller
-// who cannot push). After the writes the facts are read again, and the go counts only when they show it. Decided on
-// structure only: labels, exit records, the lease, timeline events and the Blocked notice's record.
+// give (a live lease, a lost stage with Draft off, a restart pending, a Block no resume gets past, a PR in the merge
+// queue, a caller who cannot push). With Draft on, a lost stage's go is Draft's removal alone, after which the
+// lost-stage rule takes it (no pass applies that rule while Draft is on). After the writes the facts are read again,
+// and the go counts only when they show it. Decided on structure only: labels, exit records, the lease, timeline events
+// and the Blocked notice's record.
 import { DRAFT_LABEL, resumeCommand } from "./activation.mjs";
 import { pendulumNotice } from "./answer-check.mjs";
 import { primePendulumApp } from "./app-id.mjs";
@@ -49,7 +51,9 @@ export function blockNext(last, comments, n, own) {
  * the go must show on the timeline for the resume to count (after an exit a go resumes, reconcile.mjs GO_AFTER; after
  * a stop, the removal alone starts it again). `next`: the way on its newest Blocked notice records (logic.mjs
  * blockNextOf), null when none. Always `from`: its state now (`Draft` when Draft is on) and its newest exit record.
- * A live lease's holder, its expiry and a lost stage are reconcile's own reading, with Draft taken as off.
+ * A live lease's holder, its expiry and a lost stage are reconcile's own reading, with Draft taken as off. A lost stage
+ * (`lost`: its lease's route and the lost-stage rule's action and why) is refused while Draft is off, the rule's to
+ * take; with Draft on, which holds that rule off, the verdict is Draft's removal alone, after which the rule takes it.
  */
 export function resumeVerdict(facts, { next = null } = {}) {
   const { issue, lease, exits } = facts;
@@ -64,7 +68,12 @@ export function resumeVerdict(facts, { next = null } = {}) {
   if (lease?.live) return refuse("lease", `${lease.holder} holds it for ${lease.action} until ${new Date(lease.expires).toISOString()}; a stage still runs`);
   const bare = reconcile({ ...facts, issue: { ...issue, draft: false }, go: null });
   // A local loop's lost stage waits for that machine's serve; any other's is relaunched or Blocked by the lost-stage rule.
-  if (bare.lost) return lease.route === "local" && bare.action !== "block" ? refuse("away", `its stage was lost with no exit record: ${bare.why}`) : refuse("lost", `its stage was lost with no exit record, and the lost-stage rule owns it: ${bare.why}`);
+  // No pass applies that rule while Draft is on (#1326): then the go is Draft's removal alone, and the rule takes it.
+  if (bare.lost) {
+    const lost = { route: lease.route, action: bare.action, why: bare.why };
+    if (issue.draft) return { from, lost, writes: ["remove"], needsGo: false };
+    return lease.route === "local" && bare.action !== "block" ? { ...refuse("away", `its stage was lost with no exit record: ${bare.why}`), lost } : { ...refuse("lost", `its stage was lost with no exit record, and the lost-stage rule owns it: ${bare.why}`), lost };
+  }
   if (!last) return refuse("never-ran", issue.draft ? "it is a draft no stage has run on: starting one is the pendulum-file skill's Start a draft" : `no stage has run on it yet: ${bare.state}, ${bare.why}`);
   if (last.kind === "blocked" && (next === "none" || next === "replan")) return refuse(next, next === "none" ? "its Blocked notice says neither a resume nor a restart gets past this Block" : "its Blocked notice says a resume meets the same missing plan ledger; only a restart plans it again");
   const needsGo = GO_AFTER.has(last.kind);
@@ -89,6 +98,11 @@ export function resumeNext(r, { serve = undefined, checkout = null } = {}) {
   const again = (why) => ({ why, command: resumeCommand(r.issue, repo) });
   const serveCmd = checkout ? `pendulum serve --checkout ${checkout}` : "pendulum serve";
   const local = r.route === "local" && serve?.running !== true && serve?.running !== null ? [{ why: serve === undefined ? `a local Objective runs only under a serve of ${repo} on its machine: start one in a clone there if none runs` : "no serve runs in this clone, and a local Objective runs only under one", command: serveCmd }] : [];
+  // Draft removed from a stage lost with no exit record (resumeVerdict `lost`): the lost-stage rule takes it from here.
+  if (r.outcome === "resumed" && r.lost) {
+    if (r.lost.route === "local" && r.lost.action !== "block") return [{ why: "on the machine whose loop held it (`lost.why` names it): its serve takes the stage up again", command: serveCmd }, wait("one JSON line when it Blocks, asks a Question, goes In review, merges or closes")];
+    return [wait(r.lost.action === "block" ? "the lost-stage rule Blocks it; resume after the Block" : "the lost-stage rule relaunches it or Blocks it; resume after a Block")];
+  }
   if (r.outcome === "resumed" || r.outcome === "already") return [wait("one JSON line when it Blocks, asks a Question, goes In review, merges or closes"), ...local];
   if (r.outcome === "unconfirmed" || r.outcome === "failed") return [again("reads the facts again and writes only what is still missing")];
   switch (r.refused?.code) {
@@ -123,12 +137,13 @@ export function resumeNext(r, { serve = undefined, checkout = null } = {}) {
  * (whether its open PR is in the merge queue), `{write: "add"}` and `{write: "remove"}` (Draft), `{pause: ms}` (before
  * a read back). `repo`: `OWNER/NAME`. A read that fails before any write refuses (`unread`, nothing written); one after
  * the writes leaves the result unconfirmed. Returns the result: `{schema, repo, issue, url, checkout, app, outcome,
- * exit, refused, from, writes, go, to, route, error, stopped, next}`; `outcome` is resumed, already, refused,
+ * exit, refused, from, lost, writes, go, to, route, error, stopped, next}`; `lost` is resumeVerdict's (null when its
+ * stage is not lost); `outcome` is resumed, already, refused,
  * unconfirmed (written, the go not read back) or failed (a write failed; `error` says why); `stopped`: Draft was added
  * and not removed, so the Objective is stopped until a removal lands.
  */
 export function* resumeSteps(n, { repo, checkout = null, serve = undefined, readBack = READ_BACK }) {
-  const out = { schema: RESUME_SCHEMA, repo, issue: n, url: null, checkout, app: null, outcome: null, exit: null, refused: null, from: null, writes: [], go: null, to: null, route: null, error: null, next: [] };
+  const out = { schema: RESUME_SCHEMA, repo, issue: n, url: null, checkout, app: null, outcome: null, exit: null, refused: null, from: null, lost: null, writes: [], go: null, to: null, route: null, error: null, next: [] };
   const done = (outcome, more = {}) => {
     const r = { ...out, ...more, outcome, exit: RESUME_EXIT[outcome] };
     // Draft added and its removal not written: the Objective is stopped now, as a person's stop leaves it.
@@ -158,6 +173,7 @@ export function* resumeSteps(n, { repo, checkout = null, serve = undefined, read
   Object.assign(out, { url, route: facts.issue.local ? "local" : "actions" });
   const v = resumeVerdict(facts, { next: blockNext(facts.exits.at(-1), facts.read?.comments, n, (c) => pendulumNotice(c, out.app)) });
   out.from = v.from;
+  out.lost = v.lost ?? null;
   // Off the local route Pendulum's records are its App's: with no App id they read as none, so any verdict on them
   // (never run, no lease) would be wrong. Closed, no Objective and a restart pending need no record.
   if (out.app === null && !facts.issue.local && !["closed", "not-objective", "restart"].includes(v.refuse?.code)) return done("refused", { refused: { code: "app", reason: "Pendulum's App id is unknown here (no --app, no PENDULUM_LOCAL_APP_ID, no local copy, and the PENDULUM_APP_ID variable not read), so its exit records, lease and notices cannot be told from anyone else's" } });
@@ -261,7 +277,7 @@ export function resumeText(r) {
   const toText = r.to ? `${r.to.state}, ${r.to.action}` : "";
   switch (r.outcome) {
     case "resumed":
-      return `#${r.issue} resumed: ${stateText(r.from)} → ${toText}.${then}\n`;
+      return `#${r.issue} resumed: ${stateText(r.from)} → ${toText}${r.lost ? `; \`${DRAFT_LABEL}\` removed, and the lost-stage rule takes its lost stage (${r.lost.why})` : ""}.${then}\n`;
     case "already":
       return `#${r.issue} was resumed already (a person's go at ${r.go}): ${toText}; nothing written.${then}\n`;
     case "refused":

@@ -24,7 +24,7 @@ import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolv
 import { useObjectiveZone } from "./lib/clock.mjs";
 import { cutOffStands, unknownRuns, unpricedCodex } from "./lib/usage.mjs";
 import { REVIEW_LABEL, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, cutOffStop, decideExit, exitValidation, validationOutweighs, decisionsRead, planAskedOf, planDecidedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote } from "./lib/logic.mjs";
-import { TASK_CARD_TEMPLATE, checkoutStep, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, diedRetry, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, harnessAsker, lastPass, PLAN_LEDGER_FAILED, checkoutState, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskFile, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, recordResolution, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedRebase, unreadNow, validationLoop, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
+import { TASK_CARD_TEMPLATE, checkoutStep, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, diedRetry, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, harnessAsker, lastPass, PLAN_LEDGER_FAILED, checkoutState, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskFile, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, recordResolution, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedEnd, stoppedRebase, unreadNow, validationLoop, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
 import { openBaseRuns } from "./lib/base-runs.mjs";
@@ -44,7 +44,7 @@ import { SRT_GONE, agentUser, exec } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, stageReadsFile, prepareClone, refusalExit, srtConfined } from "./lib/local.mjs";
 import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/network.mjs";
-import { beginStage, endLease, keepLease } from "./lib/act.mjs";
+import { beginStage, endLease, keepLease, takePick } from "./lib/act.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
 import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { donePrs, exitFromOut, sanitize, handoverCarrier, handoverChecker, heldRefusal, handoverOnIssue, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger } from "./lib/handoff.mjs";
@@ -410,31 +410,29 @@ async function main() {
   let issueData = await getIssue(repo, issue, token);
   // Its visible times from here on in the zone its body names, if any (lib/clock.mjs); the progress comment's too.
   useObjectiveZone(issueData?.body);
-  const labels = (issueData.labels || []).map((l) => l.name);
-  // A draft (pendulum:draft) never runs, its Objective label on or not (lib/stop.mjs stopCause): nothing is claimed or spent.
-  if (stopCause(issueData, inputs.objectiveLabel) === "draft") {
-    log(`#${issue} is a draft (${DRAFT_LABEL}); Pendulum never runs a draft; nothing to do`);
-    await finish("skipped", `a draft (${DRAFT_LABEL})`);
-    return;
-  }
-  if (issueData.state !== "open" || !labels.includes(inputs.objectiveLabel)) {
-    log(`#${issue} is not an open ${inputs.objectiveLabel} issue; nothing to do`);
-    await finish("skipped", `not an open ${inputs.objectiveLabel} issue`);
-    return;
-  }
-
-  // A restart is pending (pendulum:restart): the dispatcher restarts it from its current text first.
-  if (stopCause(issueData, inputs.objectiveLabel) === "restart") {
-    log(`#${issue} has ${RESTART_LABEL}: the dispatcher restarts it first; nothing to do here`);
-    await finish("skipped", `a restart is pending (${RESTART_LABEL})`);
+  // This stage's own holder (reconcile.mjs stageHolder), unless its parent handed it one (a local loop's stage): the
+  // pass that started it never shares it, so that pass's next tick waits for this stage's lease.
+  if (!process.env.PENDULUM_LEASE_HOLDER) setHolder(stageHolder(self().holder, "work", issue));
+  // A person's stop (lib/stop.mjs stopCause) runs nothing and spends nothing: a draft (pendulum:draft, its Objective
+  // label on or not), an issue closed or with its Objective label off, a restart pending (the dispatcher restarts it
+  // from its current text first). A pick of this stage the stop met ends as a stage stopped while it ran ends (#1326):
+  // its lease taken over (act.mjs takePick), a `stopped` exit record, the lease released and the Objective left
+  // stopped (session.mjs stoppedEnd), so reconcile reads a stop, never a lost stage. With no pick it holds nothing.
+  const stop = stopCause(issueData, inputs.objectiveLabel);
+  if (stop) {
+    const skip = stop === "draft" ? `a draft (${DRAFT_LABEL})` : stop === "restart" ? `a restart is pending (${RESTART_LABEL})` : `not an open ${inputs.objectiveLabel} issue`;
+    log(stop === "draft" ? `#${issue} is a draft (${DRAFT_LABEL}); Pendulum never runs a draft; nothing to do` : stop === "restart" ? `#${issue} has ${RESTART_LABEL}: the dispatcher restarts it first; nothing to do here` : `#${issue} is not an open ${inputs.objectiveLabel} issue; nothing to do`);
+    leased = await takePick(repo, issue, "work", token).catch((e) => {
+      log(`#${issue}: its pick's lease could not be taken over (${String(e?.message || e).slice(0, 120)}); it expires into the lost-stage rule`);
+      return null;
+    });
+    if (leased) await stoppedEnd({ cause: stop, label: inputs.objectiveLabel, repo, issue, finish, opts: token });
+    else await finish("skipped", skip);
     return;
   }
 
   // The Objective's facts, reconciled: this stage starts only when its work is the next action, and under its lease
   // (act.mjs beginStage), which whoever picked it handed over (the dispatcher's job, a local loop) or it takes now.
-  // This stage's own holder (reconcile.mjs stageHolder), unless its parent handed it one (a local loop's stage): the
-  // pass that started it never shares it, so that pass's next tick waits for this stage's lease.
-  if (!process.env.PENDULUM_LEASE_HOLDER) setHolder(stageHolder(self().holder, "work", issue));
   const begun = await beginStage(repo, issue, "work", token, { read: { issue: issueData, label: inputs.objectiveLabel, maxParts: inputs.maxParts }, left: () => remainingMs(deadlineAt) });
   if (!begun.ok) {
     log(`#${issue}: ${begun.skip}; nothing to do here`);
