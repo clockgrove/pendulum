@@ -376,14 +376,17 @@ export function cacheLifetimeMs(harness, env = {}) {
   return ttl === "1h" ? 60 * 60_000 : 5 * 60_000;
 }
 
+/** The longest delay a JavaScript timer takes; a longer one fires at once. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
 /**
  * How long Claude Code's `-p` waits, after the session's last turn, for the sub-agents still running in the background
  * before it stops them (CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS, in ms; ten minutes when unset, 2.1.349): the pass's own
  * wall clock, so a sub-agent is never stopped before the pass's cap ends the harness itself (#1324). Every Agent call of
  * Claude Code runs in the background: the worker ends its turn while its implementers run and is woken by each report.
- * 0 (no ceiling) for a pass with no wall clock.
+ * A wall clock is at least 1 ms (0 is no ceiling) and at most a timer's longest delay; 0 only for a pass with none.
  */
-export const backgroundWaitMs = (timeoutMs) => String(Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.ceil(timeoutMs) : 0);
+export const backgroundWaitMs = (timeoutMs) => String(Number.isFinite(timeoutMs) ? Math.min(MAX_TIMER_MS, Math.max(1, Math.ceil(timeoutMs))) : 0);
 
 /**
  * A runner's Claude Code run (Actions, a cloud sandbox VM): the agent's checkout (`clone`), the runner layout
@@ -1642,6 +1645,12 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
     log(`${label}: the Objective was stopped; not starting the run`);
     return { ...noRunUsage(harness, model), label, usd: 0, ok: false, noRun: true, stopped: true, error: "stopped: the Objective was stopped", basis: "no run: the Objective was stopped", started: now, ended: now, finalText: "", timedOut: false, exitCode: null, signal: null, idle: false, stdoutTail: "", stderrTail: "" };
   }
+  // A pass with no wall clock left starts no run: the launch would get no timer (proc.mjs execOnce) and run unbounded.
+  if (Number.isFinite(timeoutMs) && timeoutMs <= 0) {
+    const now = new Date().toISOString();
+    log(`${label}: no wall clock left; not starting the run`);
+    return { ...noRunUsage(harness, model), label, usd: 0, ok: false, noRun: true, timedOut: true, error: "wall clock reached", basis: "no run: no wall clock left", started: now, ended: now, finalText: "", exitCode: null, signal: null, idle: false, stdoutTail: "", stderrTail: "" };
+  }
   const signal = own ? AbortSignal.any([own, stageStopSignal()]) : stageStopSignal();
   // The worker's shell secrets (lib/worker-secrets.mjs): out of every env here but the harness child's own, and out of a
   // reviewer call's altogether.
@@ -1957,9 +1966,10 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   // The worker's own background commands still running when the harness ended (runHarness: JOBS).
   const jobs = backgroundJobs(harness, r.stdout);
   if (jobs.length) rec.backgroundJobs = jobs;
-  // Sub-agents the harness stopped before they reported (usage.mjs stoppedSubAgents), unless Pendulum's own stop or wall
-  // clock ended the pass: their unreported work is lost, so the log names them and the stage records the fault (#1324).
-  const cut = r.stopped || r.timedOut ? [] : stoppedSubAgents(harness, r.stdout);
+  // Sub-agents the harness stopped before they reported (usage.mjs stoppedSubAgents), unless the pass ended on a cap or a
+  // stop of its own (Pendulum's stop, wall clock or hung kill, a sub-agent's refused model, the dollar cap: each stops the
+  // sub-agents with it): their unreported work is lost, so the log names them and the stage records the fault (#1324).
+  const cut = r.stopped || r.timedOut || r.idle || subRefused || rec.budgetExceeded ? [] : stoppedSubAgents(harness, r.stdout);
   if (cut.length) {
     rec.stoppedSubAgents = cut;
     noteFault("subagent-stopped");

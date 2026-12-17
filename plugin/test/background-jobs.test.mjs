@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { SETTLE, commandsRan, harnessCommand, resumeUnstarted, runHarness } from "../scripts/lib/harness.mjs";
 import { backgroundJobs, cutOffStands, stoppedSubAgents } from "../scripts/lib/usage.mjs";
 import { OUTAGE, resetNetwork, waitOutages } from "../scripts/lib/network.mjs";
+import { stageFaultKinds } from "../scripts/lib/faults.mjs";
 
 const line = (o) => JSON.stringify(o);
 const QUALIFY = "pnpm run qualify:wave5 --out $TMPDIR/q5 > $TMPDIR/q5.log 2>&1";
@@ -31,7 +32,7 @@ const fs = require("node:fs");
 const dir = process.env.FAKE_STATE;
 const input = fs.readFileSync(0, "utf8");
 const n = fs.readdirSync(dir).filter((f) => f.startsWith("call-")).length + 1;
-fs.writeFileSync(dir + "/call-" + n + ".json", JSON.stringify({ argv: process.argv.slice(2), input }));
+fs.writeFileSync(dir + "/call-" + n + ".json", JSON.stringify({ argv: process.argv.slice(2), input, ceiling: process.env.CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS }));
 const plan = JSON.parse(process.env.FAKE_PLAN);
 const mode = plan[Math.min(n, plan.length) - 1];
 const sid = mode === "no-session" ? undefined : "s1";
@@ -42,6 +43,16 @@ if (mode === "refuse400") { process.stdout.write(fs.readFileSync(dir + "/refuse4
 if (mode === "unstarted") { process.stderr.write("Error: the session cannot be resumed\\n"); process.exit(1); }
 put({ type: "system", subtype: "init", session_id: sid, claude_code_version: "2.1.325" });
 if (mode === "ok") { result(); process.exit(0); }
+// agent-cut (#1324): Claude Code stops a background sub-agent (its task_notification \`stopped\`), then the session ends
+// well; -budget at its dollar cap instead; -hang waits on, for the pass's wall clock or stop to end it.
+if (mode.startsWith("agent-cut")) {
+  put({ type: "system", subtype: "task_started", task_id: "a1", task_type: "local_agent", description: "i3 edit-track command", is_backgrounded: true, session_id: sid });
+  put({ type: "system", subtype: "task_notification", task_id: "a1", status: "stopped", session_id: sid });
+  if (mode === "agent-cut-budget") { result({ subtype: "error_max_budget_usd", is_error: true }); process.exit(1); }
+  if (mode === "agent-cut-hang") { setInterval(() => {}, 1000); return; }
+  result();
+  process.exit(0);
+}
 // wake (#685): the turn ends, then the session stays open on a timer of its own (a ScheduleWakeup fallback). Its
 // result is spaced JSON, as any JSON writer may print it: the event's fields decide, not its spelling.
 if (mode === "wake") { console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false, session_id: sid, num_turns: 1, total_cost_usd: 0.25, usage: { input_tokens: 1, output_tokens: 1 } }, null, 1).replace(/\\n */g, " ")); setInterval(() => {}, 1000); return; }
@@ -163,8 +174,31 @@ test("backgroundJobs: Claude Code's last live set of background tasks, its comma
 test("#1324 Claude Code waits for its background sub-agents as long as the pass may run, never its own ten minutes", () => {
   const ceiling = (timeoutMs) => harnessCommand({ harness: "claude", model: "claude-opus-5-5", prompt: "P", maxUsd: 1, timeoutMs }).env.CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS;
   assert.equal(ceiling(224 * 60_000), String(224 * 60_000));
-  // A pass with no wall clock: no ceiling (0) either.
+  // A pass with no wall clock: no ceiling (0) either; one with none left never reads as none.
   assert.equal(ceiling(Infinity), "0");
+  assert.equal(ceiling(0), "1");
+});
+
+test("#1324 runHarness: a sub-agent its harness stopped is the stage's fault, not one the pass's own cap or stop ended", async () => {
+  const fault = () => stageFaultKinds().includes("subagent-stopped");
+  const timed = await pass(["agent-cut-hang"], { timeoutMs: 1_500 });
+  const stop = new AbortController();
+  setTimeout(() => stop.abort(), 1_000);
+  const stopped = await pass(["agent-cut-hang"], { signal: stop.signal });
+  const budget = await pass(["agent-cut-budget"]);
+  assert.deepEqual([timed.rec.timedOut, stopped.rec.stopped, budget.rec.budgetExceeded], [true, true, true]);
+  for (const { rec } of [timed, stopped, budget]) assert.equal(rec.stoppedSubAgents, undefined);
+  assert.equal(fault(), false);
+  const { rec, calls } = await pass(["agent-cut"]);
+  assert.deepEqual(rec.stoppedSubAgents, [{ id: "a1", description: "i3 edit-track command" }]);
+  assert.equal(fault(), true);
+  // Claude Code was told to wait as long as the pass's wall clock.
+  assert.equal(calls[0].ceiling, "600000");
+});
+
+test("#1324 runHarness: a pass with no wall clock left starts no run, which would have none", async () => {
+  const { rec, calls } = await pass(["ok"], { timeoutMs: 0 });
+  assert.deepEqual([calls.length, rec.timedOut, rec.noRun], [0, true, true]);
 });
 
 test("#1324 stoppedSubAgents: the sub-agents Claude Code stopped before they reported, not one the session stopped itself", () => {
