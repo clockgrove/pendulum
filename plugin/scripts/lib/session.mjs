@@ -3163,7 +3163,7 @@ async function replayOnto(mgit, { base, covered, head }) {
   const r = await replay(mgit, { from, onto, theirs: covered });
   // A conflict is git's exit 1; any other failure is git's own (a git before 2.40 has no --merge-base).
   if (!r.tree) return { why: `git merge-tree failed (exit ${r.code}) replaying ${covered.slice(0, 7)}` };
-  if (!r.clean) return { why: `the reviewed head ${covered.slice(0, 7)} does not replay cleanly onto ${onto.slice(0, 7)}` };
+  if (!r.clean) return { why: `the reviewed head ${covered.slice(0, 7)} does not replay cleanly onto ${onto.slice(0, 7)}`, conflicted: { tree: r.tree, paths: r.conflicts } };
   return { tree: r.tree, headTree };
 }
 
@@ -3172,16 +3172,30 @@ async function replayOnto(mgit, { base, covered, head }) {
  * mirror (#350, replayOnto). `{rebase: true}`: head is the covered head, or exactly its replay (a clean rebase, GitHub's
  * update-branch merge). Else `{rebase: false, diff}`: head against the replay, which is the commits written since without
  * the default branch's changes, or `diff` null when the replay conflicts or a commit cannot be had (then the whole PR is
- * reviewed again), with `why`.
+ * reviewed again), with `why`. `resolved` (#1315, conflictOnly): Pendulum's records prove `head` is a send-back's
+ * conflict stage's merge of the default branch into `covered`, with its conflicts resolved and nothing else written but
+ * its fix passes; a replay that conflicts is then diffed as git leaves it, its conflicted files holding git's conflict
+ * markers (both sides' lines), so the diff is each resolution and what was written after it, and `conflicts` names
+ * those files. Every line of `head` that is neither the reviewed change nor the default branch's, merged by git alone, is
+ * in that diff; a conflicted file the diff does not hold (one side's deletion against the other's change, the changed
+ * side kept: no markers) leaves `diff` null, the whole PR reviewed.
  */
-export async function sinceReview(mgit, { base, covered, head, maxBytes = 16 * 1024 * 1024 }) {
+export async function sinceReview(mgit, { base, covered, head, maxBytes = 16 * 1024 * 1024, resolved = false }) {
   if (covered === head) return { rebase: true };
   const r = await replayOnto(mgit, { base, covered, head });
-  if (r.why) return { rebase: false, diff: null, why: r.why };
-  if (r.tree === r.headTree) return { rebase: true };
-  const d = await mgit(["diff", "--no-color", "--no-ext-diff", "--no-textconv", r.tree, head], { maxBytes });
+  if (r.why && !(resolved && r.conflicted)) return { rebase: false, diff: null, why: r.why };
+  if (!r.why && r.tree === r.headTree) return { rebase: true };
+  const d = await mgit(["diff", "--no-color", "--no-ext-diff", "--no-textconv", r.why ? r.conflicted.tree : r.tree, head], { maxBytes });
   if (d.code !== 0 || d.truncated) return { rebase: false, diff: null, why: d.truncated ? `the diff since the reviewed head is over ${maxBytes} bytes` : `git diff failed (${d.code})` };
-  return { rebase: false, diff: String(d.stdout) };
+  if (!r.why) return { rebase: false, diff: String(d.stdout) };
+  // A conflict git writes no markers for (a file one side deleted and the other changed: git keeps the changed side) is
+  // in no diff when the resolution keeps that side: the file's fate would go unread, so the whole PR is reviewed.
+  const named = await mgit(["diff", "--name-only", "-z", "--no-renames", r.conflicted.tree, head]);
+  if (named.code !== 0) return { rebase: false, diff: null, why: `git diff failed (${named.code})` };
+  const shown = new Set(String(named.stdout).split("\0").filter(Boolean));
+  const unshown = r.conflicted.paths.filter((p) => !shown.has(p));
+  if (unshown.length) return { rebase: false, diff: null, why: `the resolution of ${unshown.slice(0, 5).join(", ")} is in no diff against git's conflicted merge` };
+  return { rebase: false, diff: String(d.stdout), conflicts: r.conflicted.paths };
 }
 
 /**
@@ -3316,17 +3330,28 @@ export function bodyChanges(mgit, read) {
  * it (sinceReview), or null for the whole PR. `head`: the head it was decided for; `answer` and `held`: coveredHead's.
  * `doubted` (#1120): the files the answer gate doubted (coveredHead `doubted`), while `head` is the head it judged or a
  * rebase of it, so nothing was written since that the gate did not judge (review.mjs reviewRead reads those files'
- * changes alone); else null.
+ * changes alone); else null. `conflicts` (#1315): the head is a send-back's conflict stage's resolution of the covered
+ * head's merge with the default branch (conflictOnly), and `diff` is that resolution and what its fix passes wrote, the
+ * files the merge conflicted in named; a replay that conflicts without that proof leaves `diff` null (the whole PR).
  */
 export async function reviewScope(mgit, { reviews, comments, issue, base, head, maxBytes }) {
   const at = coveredHead({ reviews, comments, issue });
   if (!at) return { head, first: true, covered: false, since: null, diff: null, answer: false };
-  const s = await sinceReview(mgit, { base, covered: at.sha, head, maxBytes });
+  const s = await sinceReview(mgit, { base, covered: at.sha, head, maxBytes, resolved: conflictOnly(resolutionOf(comments, issue), at, head) });
   const held = at.answer ? { held: at.held } : {};
   if (s.rebase) return { head, first: false, covered: true, since: at.sha, diff: null, answer: at.answer, ...held };
   const judged = at.doubted && typeof s.diff === "string" && (at.doubted.to === head || (await sinceReview(mgit, { base, covered: at.doubted.to, head, maxBytes })).rebase);
-  return { head, first: false, covered: false, since: at.sha, diff: s.diff, answer: at.answer, ...held, doubted: judged ? at.doubted.paths : null, why: s.why ?? null };
+  return { head, first: false, covered: false, since: at.sha, diff: s.diff, answer: at.answer, ...held, doubted: judged ? at.doubted.paths : null, why: s.why ?? null, ...(s.conflicts ? { conflicts: s.conflicts } : {}) };
 }
+
+/**
+ * Whether Pendulum's records prove `head` holds only a send-back's conflict resolution of the head its review covers
+ * (#1315): its resolution record (`rec`, resolutionOf) starts at the covered head (`at`, coveredHead) and ends at `head`,
+ * and the covered record names no held answer after it. The worker's rebase stage alone writes that record, and runs no
+ * pass but its conflict pass and its fix passes; anything else (no record, another start, a commit after it, an answer
+ * pass) is not proven, and a replay that conflicts gets the whole PR reviewed.
+ */
+export const conflictOnly = (rec, at, head) => !!rec && !!at && !at.answer && rec.from === at.sha && rec.to === head;
 
 /**
  * The saved session's running total for result.json: the last one a run of it reported with dollars, or for Codex with its tokens (a pass that ended
@@ -4502,6 +4527,28 @@ export async function recordCovered(repo, prNumber, issue, sha, opts, { answer =
   return doubted;
 }
 
+const RESOLUTION = (issue) => `<!-- pendulum:${issue}:resolution:`;
+
+/**
+ * Record on the PR the head a send-back's conflict stage delivered (#1315): Pendulum merged the default branch into
+ * `from`, the PR's head when the stage started, its conflict pass resolved the files that conflicted and its fix passes
+ * made validation green, as `to`. Only the worker's rebase stage writes it (that stage runs no other pass), and one
+ * stands at a time. Its review reads what the resolution changed when `from` is the head Pendulum's review covers and
+ * `to` the head it reviews (reviewScope, conflictOnly).
+ */
+export function recordResolution(repo, prNumber, issue, { from, to }, opts) {
+  return recordOnPr(repo, prNumber, issue, resolutionLine(issue, { from, to }), opts, { replace: RESOLUTION(issue) });
+}
+
+/** The resolution record's line in Pendulum's records comment (recordResolution, resolutionOf). */
+export const resolutionLine = (issue, { from, to }) => `${RESOLUTION(issue)}${from}:${to} --> Pendulum: ${to.slice(0, 7)} merges the default branch into ${from.slice(0, 7)}, its conflicts resolved and validation made green with nothing else written; its review reads what the resolution changed.`;
+
+/** The resolution record (recordResolution) from the PR's `comments` as read: Pendulum's own records comment only; `{from, to}` or null. */
+export function resolutionOf(comments, issue) {
+  const ids = recordIds(comments, issue, RESOLUTION(issue));
+  return ids?.length === 2 ? { from: ids[0], to: ids[1] } : null;
+}
+
 /** The head recorded as mergeable on the PR, from Pendulum's own comment only, or null. */
 export async function recordedMergeable(repo, prNumber, issue, opts) {
   return mergeableOf(await listComments(repo, prNumber, opts), issue);
@@ -4509,8 +4556,19 @@ export async function recordedMergeable(repo, prNumber, issue, opts) {
 
 /** recordedMergeable from the PR's `comments` as read: the mergeable line of Pendulum's own records comment. */
 export function mergeableOf(comments, issue) {
+  const ids = recordIds(comments, issue, MERGEABLE(issue));
+  return ids?.length === 1 ? ids[0] : null;
+}
+
+/**
+ * The commit ids, `:`-separated, of the line that starts with `prefix` (a record's marker) in Pendulum's own records
+ * comment among the PR's `comments`, up to the marker's end; null with no such line or one holding anything but commit ids.
+ */
+function recordIds(comments, issue, prefix) {
   const mine = (comments || []).find((c) => isSelf(c) && (c.body || "").startsWith(RECORDS(issue)));
-  return new RegExp(`^${MERGEABLE(issue)}([0-9a-f]{40,64}) -->`, "m").exec(mine?.body || "")?.[1] ?? null;
+  const line = String(mine?.body || "").split("\n").find((l) => l.startsWith(prefix));
+  const ids = line ? line.slice(prefix.length).split(" -->")[0].split(":") : [];
+  return ids.length && ids.every((id) => /^[0-9a-f]{40,64}$/.test(id)) ? ids : null;
 }
 
 const errCode = (e) => (Number.isInteger(e?.status) && e.status > 0 ? `HTTP ${e.status}` : e?.transport ? "network" : "error");

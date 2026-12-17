@@ -24,7 +24,7 @@ import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolv
 import { useObjectiveZone } from "./lib/clock.mjs";
 import { cutOffStands, unknownRuns, unpricedCodex } from "./lib/usage.mjs";
 import { REVIEW_LABEL, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, cutOffStop, decideExit, exitValidation, validationOutweighs, decisionsRead, marker, planAskedOf, planDecidedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote } from "./lib/logic.mjs";
-import { TASK_CARD_TEMPLATE, checkoutStep, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, diedRetry, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, harnessAsker, lastPass, PLAN_LEDGER_FAILED, checkoutState, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskFile, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedRebase, unreadNow, validationLoop, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
+import { TASK_CARD_TEMPLATE, checkoutStep, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, diedRetry, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, harnessAsker, lastPass, PLAN_LEDGER_FAILED, checkoutState, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskFile, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, recordResolution, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedRebase, unreadNow, validationLoop, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
 import { openBaseRuns } from "./lib/base-runs.mjs";
@@ -1665,6 +1665,12 @@ async function main() {
     // postHandedOff, read back by review.mjs).
     if (validation?.handedOff) await postHandedOff(repo, pr.number, issue, head, token);
     else await postValidated(repo, pr.number, issue, head, token);
+    // A send-back's conflict stage (#1315): its head is Pendulum's merge of the default branch into the head it started
+    // from, resolved by its conflict pass, with only its fix passes after. Recorded before the review label goes on, so
+    // the review reads what the resolution changed (session.mjs conflictOnly); unrecorded, it reviews the whole PR.
+    // Only the head Pendulum pushed: one GitHub shows after someone else's push is not the stage's resolution.
+    if (rebaseMode && rebaseOnto && head !== outbox.expected()) log(`resolution record: ${head.slice(0, 7)} is not the head this stage pushed; the review reads the whole PR`);
+    else if (rebaseMode && rebaseOnto) await recordResolution(repo, pr.number, issue, { from: rebaseOnto.from, to: outbox.expected() }, token).catch((e) => log(`resolution record: ${String(e?.message || e).slice(0, 120)}; the review reads the whole PR`));
     pr = await markReady(repo, pr, token);
     // A conflicting PR gets no pull_request runs at all (GitHub cannot build its merge ref), so it may reach
     // rebase mode without a review pass. Reviewed already: the rebased head Pendulum pushed is recorded as mergeable, and

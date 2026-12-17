@@ -11,7 +11,7 @@ import { backend } from "./backend.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { addLabels, collaboratorPermission, closingIssues, createPr, findPr, getPr, listComments, postReply, removeLabel, rest, updatePr, upsertComment } from "./github.mjs";
 import { HANDOVER_FILE, HANDOVER_LABEL, closedHarnessText, handoverBranch, handoverLine, handoverMarker, handoverOf, handoverRefusedReason, handoverText, handoverValidated, patchFiles, patchId, rebaseHandoverText, validationOf, withoutHandoverLine } from "./handover.mjs";
-import { acceptanceEntries, decisionsSection, entryKey, findingLine, findingMark, isBodyFindingId, isSelf, marker, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
+import { acceptanceEntries, decisionsSection, entryKey, findingLine, findingMark, isBodyFindingId, isPlaceholder, isSelf, marker, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
 import { cutOffStands, refusalFields } from "./usage.mjs";
 import { exec } from "./proc.mjs";
 import { exitsOf, mergedPartsOf } from "./reconcile.mjs";
@@ -697,13 +697,44 @@ export function inFiles({ issue, issueTitle, issueBody, decisions = [], plan = n
 
 /**
  * $PENDULUM_IN for a reviewer call: the issue and every maintainer decision, uncut, each under its key (logic.mjs
- * decisionsSection), so the decisions the reviewer's prompt cuts for length are there to read before it judges.
+ * decisionsSection), so the decisions the reviewer's prompt cuts for length are there to read before it judges; and, on
+ * a pass on the commits since the reviewed head, the earlier review's findings and their answers (`earlier`,
+ * earlierReview) as EARLIER_FILE.
  */
-export function reviewerIn({ issue, issueTitle, issueBody, decisions = [] }) {
+export function reviewerIn({ issue, issueTitle, issueBody, decisions = [], earlier = null }) {
   return {
     "issue.md": `# #${issue}: ${issueTitle || ""}\n\n${issueBody || "(no body)"}\n`,
     "decisions.md": decisions.length ? `${decisionsSection(decisions, Infinity, { reviewer: true })}\n` : "No maintainer decisions recorded.\n",
+    ...(earlier ? { [EARLIER_FILE]: earlier } : {}),
   };
+}
+
+/** The file of $PENDULUM_IN that holds the earlier review's findings and their answers (earlierReview, #1315). */
+export const EARLIER_FILE = "earlier-review.md";
+
+/**
+ * The earlier review's findings and the answers to them (#1315), for a pass on the commits since the reviewed head
+ * (review.mjs sinceBrief): each of Pendulum's own reviews on the PR (its review marker, by Pendulum or someone who can
+ * push), oldest first, with its body (the acceptance as judged, the findings GitHub took on no line) and each of its line
+ * findings with the replies in that finding's thread by Pendulum or someone who can push (anyone else's text never
+ * steers the reviewer), from GitHub's lists of the PR's `reviews` and review `comments`, their authors verified.
+ * Pendulum's marker lines are left out and every text is sanitised. Null when Pendulum has no review there.
+ */
+export function earlierReview(reviews, comments, issue) {
+  const own = (reviews || []).filter((r) => trustedAuthor(r) && String(r.body || "").includes(marker(issue, "review")));
+  if (!own.length) return null;
+  const text = (body) => sanitize(String(body || "").replace(/^<!-- pendulum:[^\n]*-->[ \t]*\n?/gm, "").trim());
+  const time = (r) => (Number.isFinite(Date.parse(r.submitted_at)) ? Date.parse(r.submitted_at) : 0);
+  const all = comments || [];
+  const parts = [`# Pendulum's earlier review of this PR\n\nEach review Pendulum's reviewer posted on this PR before this pass, oldest first: its body, then each line finding with the answers in its thread.`];
+  for (const r of [...own].sort((a, b) => time(a) - time(b))) {
+    parts.push(`## Review of ${String(r.commit_id || "").slice(0, 7) || "an unknown head"}\n\n${text(r.body) || "(no body)"}`);
+    for (const c of all.filter((x) => !x.in_reply_to_id && x.pull_request_review_id === r.id && !isPlaceholder(x.body))) {
+      const answers = all.filter((x) => x.in_reply_to_id === c.id && trustedAuthor(x)).map((x) => `#### Answer by ${x.user?.login || "someone"}\n\n${text(x.body)}`);
+      parts.push([`### Finding on ${c.path}${Number.isInteger(c.line ?? c.original_line) ? `:${c.line ?? c.original_line}` : ""}\n\n${text(c.body)}`, ...(answers.length ? answers : ["(no answer in its thread)"])].join("\n\n"));
+    }
+  }
+  return `${parts.join("\n\n")}\n`;
 }
 
 /**
@@ -1542,6 +1573,8 @@ export async function openHandoff({ repo, issue, issueData, env, opts, outbox, b
   let times = {};
   let decisions = [];
   let reviewComments = [];
+  // The earlier review's findings and their answers a reviewer call reads (earlierReview), or null.
+  let earlier = null;
   let prNumber = null;
   let plan = null;
   // The files the plan comment records (ledger.mjs planFilesOf), as of the last render.
@@ -1616,14 +1649,15 @@ export async function openHandoff({ repo, issue, issueData, env, opts, outbox, b
     /** What makes the hand-over `handover()` last gave S, for the publish that writes it (handoverKept). */
     handoverKept: () => handoverKept(laid),
     /** What this stage feeds the harness: the maintainers' decisions, the review comments to answer, the PR. */
-    set({ decisions: d, reviewComments: c, prNumber: n } = {}) {
+    set({ decisions: d, reviewComments: c, prNumber: n, earlier: e } = {}) {
       if (d) decisions = d;
       if (c) reviewComments = c;
       if (n) prNumber = n;
+      if (e !== undefined) earlier = e;
     },
     render,
     /** $PENDULUM_IN as a reviewer call reads it (reviewerIn): written from what this stage holds, with no read of GitHub. */
-    reviewer: () => writeIn(dirs, reviewerIn({ issue, issueTitle: issueData.title, issueBody: issueData.body, decisions }), env),
+    reviewer: () => writeIn(dirs, reviewerIn({ issue, issueTitle: issueData.title, issueBody: issueData.body, decisions, earlier }), env),
     collect,
     /**
      * The plan a fix pass's scope is read from (outbox.mjs fence), as of the last render: the plan comment, Pendulum's
