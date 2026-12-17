@@ -141,9 +141,13 @@ test("#1338: a mirror fetch that fails the same way on each resume, github.com a
   const end = outageBlock({ off, now: t, own: null, back: true, repeated: true });
   assert.equal(end.cause, "pendulum");
   assert.ok(end.reason.startsWith(said), "git's own cause, as the crash posted it");
-  // A stage that served a pass between got past it: the count starts again.
+  // A pass served between is no progress past the request that fails: the count goes on (a review POST after its pass).
   t += MIN;
   loop.outagePaused(7, { ...fetch(t), served: true });
+  assert.equal(loop.offline.get(7).answered.pauses, max + 2);
+  // Another request failing is another failure: the count starts again.
+  t += MIN;
+  loop.outagePaused(7, fetch(t, { endpoint: "git ls-remote" }));
   assert.equal(loop.offline.get(7).answered.pauses, 1);
   // A host that did not answer a probe is no such failure: no count and no wait, the outage bound alone.
   for (let i = 0; i < 2 * max; i += 1) {

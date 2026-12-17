@@ -3410,8 +3410,8 @@ export class Local {
    * answers while one endpoint fails, so pausedHere resumes it after a doubling wait instead (serverWait), and resume
    * asks GitHub's status page whether to go on (serverVerdict), Blocking it at OUTAGE.blockMs from the first whatever the
    * page says. A pause on a failure its host answered a probe after (`answered`: a cut connection, a git transfer with no
-   * final answer) is counted in `answered` ({pauses, max, at, request, said}) while each comes on the same request with
-   * nothing served between, resumed after a doubling wait (answeredWait), and Blocked past PENDULUM_LOCAL_LAPSE_MAX
+   * final answer) is counted in `answered` ({pauses, max, at, request, said}) while each comes on the same request, a pass
+   * served between or not, resumed after a doubling wait (answeredWait), and Blocked past PENDULUM_LOCAL_LAPSE_MAX
    * (answeredOut). No lapse is counted; the lease stays. The memory is this loop's: another serve on the machine resumes
    * the Objective with the bound counted afresh.
    */
@@ -3435,8 +3435,9 @@ export class Local {
       ? { since: Math.min(own, before?.since ?? own), pauses: (before?.pauses ?? 0) + 1, at: now, request: requestKey(o), requestSince: sameRequest ? before.requestSince : own, tried: sameRequest && !!before.tried }
       : before && { since: before.since, pauses: before.pauses, at: before.at };
     // A failure its host answered a probe after (`o.answered`): counted while each such pause is on the same request,
-    // with no other pause and no harness pass served between (answeredOut); anything else starts it afresh.
-    const sameFailure = !!o.answered && !result?.served && earlier?.answered?.request === requestKey(o);
+    // with no other pause between (answeredOut), a harness pass served between included, as `server` is: a request that
+    // fails after its pass (the review POST) would otherwise loop a paid pass a time; anything else starts it afresh.
+    const sameFailure = !!o.answered && earlier?.answered?.request === requestKey(o);
     const answered = o.answered ? { pauses: sameFailure ? earlier.answered.pauses + 1 : 1, max: this.bounded("PENDULUM_LOCAL_LAPSE_MAX"), at: now, request: requestKey(o), said: o.said || null } : null;
     (this.offline ??= new Map()).set(issue, { since: serverDown(o.code) ? server.since : since, stage: result?.stage || "work", origin: o.origin ?? null, host: o.host || "the network", code: o.code || "no answer", ...(o.endpoint ? { endpoint: o.endpoint } : {}), ...(Number.isFinite(reset) ? { reset } : {}), ...(server ? { server } : {}), ...(answered ? { answered } : {}) });
     this.lapsed?.delete(issue);
