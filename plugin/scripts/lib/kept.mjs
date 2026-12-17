@@ -433,8 +433,9 @@ export function openKeptCheck({ inputs, env = process.env, stage = null, decider
     if (a.thrown) log(`conflict check (${who}): the decision model could not be asked: ${a.thrown}`);
     return { a, who };
   };
-  // `budget` (outbox.mjs keptOn): `signal`, which ends every ask when the check's time runs out, and `endsAt`, that time.
-  const judge = async (item, { signal = null, endsAt = Infinity } = {}) => {
+  // `budget` (outbox.mjs keptOn): `signal`, which ends every ask when the check's time runs out, `endsAt`, that time, and
+  // `call()`, which counts the second opinion against the check's decision calls (outbox.mjs judgeCalls) and says whether it may be made.
+  const judge = async (item, { signal = null, endsAt = Infinity, call = () => true } = {}) => {
     const which = `${item.hunks?.length === 1 ? `hunk ${item.hunks[0].at}/${item.of ?? 1}` : `${item.hunks?.length ?? 0} hunk(s)`}${item.main ? " (moot?)" : ""}`;
     const { a, who } = await askOf(ask, item, signal);
     log(`conflict check (${who}): ${item.path} ${which}: ${saidOf(a)}`);
@@ -445,11 +446,11 @@ export function openKeptCheck({ inputs, env = process.env, stage = null, decider
     // before it: an unsure hunk keeps its corrective pass instead of running the check's time out. A moot question's
     // has one decision call's time of its own, whatever the check has left (outbox.mjs keptOn stops its clock while a
     // moot question is open): it was fitting only in the check's first third, and a hunk asked later went to the
-    // corrective pass unanswered. Neither is asked once the check's signal has ended.
+    // corrective pass unanswered. Neither is asked once the check's signal has ended or its calls are spent.
     const askSecond = async (other, after) => {
       const { timeoutMs } = (await import("./harness.mjs")).DECISION_RUN;
       const left = item.main ? timeoutMs + SECOND_MARGIN_MS : endsAt - Date.now() - SECOND_MARGIN_MS;
-      if (signal?.aborted || left < timeoutMs) return null;
+      if (signal?.aborted || left < timeoutMs || !call()) return null;
       const cut = AbortSignal.timeout(Math.min(left, 2 ** 31 - 1));
       const { a: b, who: by } = await askOf(other, item, signal ? AbortSignal.any([signal, cut]) : cut);
       log(`conflict check (${by}, second opinion after ${who} ${after}): ${item.path} ${which}: ${saidOf(b)}`);

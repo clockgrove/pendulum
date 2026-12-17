@@ -11,7 +11,7 @@ import { test } from "node:test";
 import { JUDGE_PATH_MAX_BYTES } from "../scripts/lib/outbox.mjs";
 import { KEPT_QUESTION, hunkHeld, hunksOf, openKeptCheck } from "../scripts/lib/kept.mjs";
 import { sentenceMerge } from "../scripts/lib/sentences.mjs";
-import { updateGuard } from "../scripts/lib/update.mjs";
+import { conflictBrief, updateGuard } from "../scripts/lib/update.mjs";
 import { open, repos } from "./fixtures/outbox.mjs";
 
 /**
@@ -755,4 +755,39 @@ test("the moot question says what the merge has where the other side left the hu
   await gone.kept(g.judge);
   const asked = g.asked.find((x) => x.question === "hunk_moot" && x.side === "main")?.input ?? "";
   assert.ok(asked.includes("the merge replaced them at their place with other lines:") && !asked.includes("the merge removed them at their place"), asked);
+});
+
+test("clockgrove#1433: a conflicted generated file Pendulum has no command for goes to the conflict pass to regenerate, and is never judged hunk by hunk", async () => {
+  // gen.json is linguist-generated, golden.txt pendulum-generated in a repository with no regenerate command.
+  const t = await drafted({
+    base: { ".gitattributes": "gen.json linguist-generated\ngolden.txt pendulum-generated\n", "gen.json": '{"a":0}\n', "golden.txt": "0\n" },
+    commits: [{ "gen.json": '{"a":1}\n', "golden.txt": "1\n" }],
+    main: { "gen.json": '{"a":2}\n', "golden.txt": "2\n" },
+  });
+  assert.deepEqual([t.draft.conflicts, t.draft.regenerate, t.draft.generated], [["gen.json", "golden.txt"], ["gen.json", "golden.txt"], []]);
+  assert.match(conflictBrief({ branch: "pendulum/1", defaultBranch: "main", draft: t.draft }), /These 2 files are generated .*"gen\.json", "golden\.txt"\. Never merge their markers by hand\./);
+  t.write({ "gen.json": '{"a":3}\n', "golden.txt": "3\n" });
+  const { asked, judge } = always("lost");
+  assert.equal(await t.guard(judge), "");
+  assert.equal(asked.length, 0);
+});
+
+test("clockgrove#1433: a conflict check asks nothing about a path whose groups of hunks outnumber its calls left, and stops at its calls; both Block naming the path", async () => {
+  // a.txt: three lines twenty apart, each replaced on the branch by 250 long lines and on main by one, so each of the
+  // branch's hunks needs a question of its own. b.txt and c.txt: one line each side changed.
+  const lines = (edit) => `${Array.from({ length: 60 }, (_, i) => (i % 20 === 10 ? edit(i) : `line ${i}`)).join("\n")}\n`;
+  const long = (i) => Array.from({ length: 250 }, (_, j) => `branch ${i} ${j} ${"x".repeat(70)}`).join("\n");
+  const t = await drafted({ base: { "a.txt": lines((i) => `line ${i}`), "b.txt": "b\n", "c.txt": "c\n" }, commits: [{ "a.txt": lines(long), "b.txt": "branch\n", "c.txt": "branch\n" }], main: { "a.txt": lines((i) => `main ${i}`), "b.txt": "main\n", "c.txt": "main\n" } });
+  t.write({ "a.txt": lines((i) => `${long(i)}\nmain ${i}, joined`), "b.txt": "branch and main\n", "c.txt": "branch and main\n" });
+  const built = await t.box.result(t.draft);
+  const { asked, judge } = always("kept");
+  const check = (paths, maxCalls) => t.box.kept({ draft: { ...t.draft, conflicts: paths }, head: built.sha, judge, maxCalls });
+  const big = await check(["a.txt"], 1);
+  assert.match(big, /^the result drops the Objective's change to 1 path\(s\): a\.txt \([0-9a-f]{7}\): not judged: its 3 hunks to ask about \(of 3\) take 3 questions, more than the 1 decision calls the check has left of its 1; if the file is generated, declare it instead/);
+  assert.equal(asked.length, 0);
+  // b.txt and c.txt take one call a side: the branch's side spends both, and the default branch's side asks nothing.
+  const two = await check(["b.txt", "c.txt"], 2);
+  assert.deepEqual(asked.map((a) => a.path).sort(), ["b.txt", "c.txt"]);
+  assert.match(two, /^the result drops the default branch's change to 2 path\(s\): b\.txt \([0-9a-f]{7}\): not judged: the check made the 2 decision calls it may before deciding its 1 hunk\(s\); c\.txt \([0-9a-f]{7}\): not judged: the check made the 2 decision calls it may before deciding its 1 hunk\(s\)$/);
+  assert.deepEqual(t.box.rebaseLost, [], "no corrective pass for a path not judged");
 });

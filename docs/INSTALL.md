@@ -80,17 +80,17 @@ Include a test runner that takes a file or filter. A reviewer finding is settled
 
 ## Generated files
 
-A generated file (a golden file, a snapshot) changed on both sides cannot be merged hunk by hunk. Declare it, and Pendulum takes the default branch's version and regenerates:
+A generated file changed on both sides cannot be merged hunk by hunk. Declare it:
 
 1. **Declare the paths** in `.gitattributes` on the default branch: `test/golden/*.json pendulum-generated`. Only the default branch's attributes count.
 2. **Set the command** as `regenerate` (`PENDULUM_REGENERATE`, setup's `--regenerate`), such as `npm run goldens:write`. Workflow file only.
 
 The command runs from the repository root like a validation command. It must exit 0, write every declared file in place each time, and change no other path. Pendulum first deletes the declared files the branch touches.
 
-- **Conflicts:** Pendulum's merge of the default branch takes the default branch's side of each declared path, and the regeneration check runs the command on the merge.
-- **Regeneration check:** whenever the branch touches a declared path, Pendulum runs the command before validating each new head (locally, each new tree, command or setup); listed among the `validation` commands, it runs in that place instead. Only commands that read no declared path belong before it; one that does goes red on stale generated files. It is green only if the command keeps the rules above and leaves every declared path as committed; otherwise, a validation red names the paths.
+- **Conflicts:** Pendulum's merge takes the default branch's side of each declared path, and the regeneration check runs the command on the merge. With no command, or for a `linguist-generated` path, the conflict pass regenerates it and validation checks it.
+- **Regeneration check:** whenever the branch touches a declared path, Pendulum runs the command before validating each new head (locally, each new tree, command or setup); listed among the `validation` commands, it runs there instead. Only commands that read no declared path belong before it; one that does goes red on stale generated files. Green only when the command keeps these rules and leaves every declared path as committed; else a validation red names them.
 
-An undeclared conflicting file is judged as text; a hunk over 64 KiB Blocks, naming this fix. Doctor's `regenerate` row checks the command and warns when the command and declared paths do not come as a pair.
+Other conflicting files are judged as text in at most 60 decision calls; a hunk over 64 KiB, or a file needing more calls than remain, Blocks naming this fix. Doctor's `regenerate` row checks the command and that the declared paths come with it.
 
 ## Path checks
 

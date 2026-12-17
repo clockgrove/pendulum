@@ -56,7 +56,7 @@ async function stopped({ resolved = "a\nmain\nc\n", hook = null, generated = fal
     writeFileSync(join(r.origin, "hooks", "pre-receive"), hook);
     chmodSync(join(r.origin, "hooks", "pre-receive"), 0o755);
   }
-  const box = await open(r, { local: true });
+  const box = await open(r, { local: true, regenerates: generated });
   let draft;
   if (pushed) draft = (await box.update({ name: "pendulum", email: "p@p" })).draft;
   else {

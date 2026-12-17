@@ -12,16 +12,21 @@ import { conflictFiles } from "./logic.mjs";
  * The conflict pass's brief, and nothing else (no task card): the draft merge the checkout is on, its conflicted files,
  * where each side is, and that Pendulum builds the merge from those files' bytes. `cause` says why the branch fell
  * behind; `open` (#1206): the files a pass before left unresolved (unchanged from the draft, or still holding its
- * marker lines), for the one more pass they get.
+ * marker lines), for the one more pass they get. Of them, the generated files Pendulum has no command for
+ * (`draft.regenerate`, outbox.mjs generatedConflict) are to be regenerated, never merged by hand.
  */
 export function conflictBrief({ branch, defaultBranch, draft, cause = "after a sibling merged", open = null }) {
   const files = open ?? draft.conflicts;
   const list = files.map((p) => `- ${JSON.stringify(p)}`).join("\n");
+  const made = files.filter((p) => (draft.regenerate ?? []).includes(p));
+  const regenerate = made.length
+    ? `\n\n${made.length > 1 ? `These ${made.length} files are` : "This file is"} generated (the default branch's .gitattributes says so), and Pendulum knows no command that writes ${made.length > 1 ? "them" : "it"}: ${made.map((p) => JSON.stringify(p)).join(", ")}. Never merge ${made.length > 1 ? "their" : "its"} markers by hand. Put either side's version in place (\`git show ${draft.onto}:<path> > <path>\`), then run the repository's own generator for ${made.length > 1 ? "them" : "it"} from the repository's root (the file's header, the package scripts or the docs name it), so ${made.length > 1 ? "each is" : "it is"} what the generator writes from the merged sources. Pendulum does not judge ${made.length > 1 ? "them" : "it"} hunk by hunk; its validation runs on the result.`
+    : "";
   const head = open
     ? `Pendulum's check found ${files.length > 1 ? "these conflicted files" : "this conflicted file"} of its draft merge still unresolved: unchanged from the draft, or still holding a marker line \`<<<<<<< ${draft.from}\` or \`>>>>>>> ${draft.onto}\`.`
     : `Your branch ${branch} fell behind ${defaultBranch} ${cause}, and they conflict. Pendulum merged origin/${defaultBranch} (${draft.onto}) into it and committed the merge as a draft, which your checkout is on: everything is merged except ${files.length > 1 ? `these ${files.length} files, which hold` : "this file, which holds"} git's conflict markers (\`<<<<<<< ${draft.from}\`, \`=======\`, \`>>>>>>> ${draft.onto}\`).`;
   const how = `Edit only ${files.length > 1 ? "these files" : "this file"}: resolve each conflict keeping both the default branch's change and this branch's intent, and leave no marker line. A file one side deleted can be kept, adapted or deleted. The branch's version is \`git show ${draft.from}:<path>\`, the default branch's \`git show ${draft.onto}:<path>\`, and the branch's whole change \`git diff ${draft.onto}...${draft.from}\`. Pendulum builds the merge commit from these files as your working tree has them: you need not commit, and nothing else you change (any other file, a commit, a rebase, merge, reset or stash) is taken. Never fetch or pull. You may run the tests that cover these files. Then stop. Do not ask questions.`;
-  return `${head}\n\n${list}\n\n${how}`;
+  return `${head}\n\n${list}${regenerate}\n\n${how}`;
 }
 
 /**
