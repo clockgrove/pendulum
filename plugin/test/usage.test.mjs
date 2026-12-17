@@ -178,7 +178,7 @@ test("on every route the model's commands never see a credential: Codex excludes
     const exclude = x.args.filter((a) => a.startsWith("shell_environment_policy.exclude="));
     assert.equal(exclude.length, 1, `codex ${route ? "local" : "runner"}: one exclude list`);
     assert.equal(x.args[x.args.indexOf(exclude[0]) - 1], "-c");
-    for (const k of ["CODEX_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "COPILOT_GITHUB_TOKEN", "PENDULUM_APP_TOKEN", "AI_GATEWAY_API_KEY", "VERCEL_TOKEN"]) assert.ok(exclude[0].includes(JSON.stringify(k)), `codex: ${k} excluded`);
+    for (const k of ["CODEX_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "COPILOT_GITHUB_TOKEN", "PENDULUM_APP_TOKEN", "AI_GATEWAY_API_KEY", "VERCEL_AI_GATEWAY_API_KEY", "VERCEL_TOKEN"]) assert.ok(exclude[0].includes(JSON.stringify(k)), `codex: ${k} excluded`);
     const p = harnessCommand({ harness: "copilot", prompt: "P", local: route });
     const secret = p.args.filter((a) => a.startsWith("--secret-env-vars="));
     assert.equal(secret.length, 1, `copilot ${route ? "local" : "runner"}: one secret list`);

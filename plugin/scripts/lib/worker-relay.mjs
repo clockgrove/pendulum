@@ -11,7 +11,7 @@ import { CALL_LOG, GATEWAY_KEY_SHAPE, RELAYED_LABEL, RELAYED_NAMES, RELAY_PROVID
 import { OPENROUTER } from "./adapters/openrouter.mjs";
 import { VERCEL_AI_GATEWAY } from "./adapters/vercel-ai-gateway.mjs";
 import { nameLabel } from "./worker-secrets.mjs";
-import { holdSecrets, log } from "./inputs.mjs";
+import { UNPREFIXED_GATEWAY_KEY, holdSecrets, log } from "./inputs.mjs";
 import { SAFE_PATH, agentUser, exec, processRecord, whichSync } from "./proc.mjs";
 import { copilotRelayExtra, copilotRelayShimIn, localCopilotRelayShim, writeRelayShim } from "./relay-shim.mjs";
 import { openSandboxProxy } from "./sandbox-proxy.mjs";
@@ -225,44 +225,65 @@ export function dropSocketDir(usageDir, { uid = process.getuid?.() ?? 0, root = 
 }
 
 /**
- * The worker secrets a Vercel AI Gateway or OpenRouter key must not reach as they are: any but RELAYED_NAMES themselves whose NAME is
- * one of them in another case, or whose value has such a key's shape (GATEWAY_KEY_SHAPE), whatever its NAME. Such a
- * key is only ever relayed, under one of RELAYED_NAMES; under another name it is withheld. Names only.
+ * The refusal of a worker secret named exactly UNPREFIXED_GATEWAY_KEY (inputs.mjs) whose value has a gateway key's shape
+ * (GATEWAY_KEY_SHAPE): {name, to, reason}, `to` the relayed name of the provider whose key shape the value has, or null.
+ * Never withheld in silence: doctor FAILs on it (workerSecretChecks, so the work stage's job checks Block before any
+ * run) and so does openWorkerRelay, in every stage that opens the worker's secrets. Names only, never the value.
  */
-export const unrelayedGatewayKeys = (shell = {}) => Object.entries(shell).filter(([n, v]) => !RELAYED_NAMES.includes(n) && (RELAYED_NAMES.includes(n.toUpperCase()) || GATEWAY_KEY_SHAPE.test(String(v)))).map(([n]) => n);
+export function unprefixedGatewayKey(shell = {}) {
+  const v = shell[UNPREFIXED_GATEWAY_KEY];
+  if (typeof v !== "string" || !GATEWAY_KEY_SHAPE.test(v)) return null;
+  const p = Object.values(RELAY_PROVIDERS).find((x) => x.keyShape.test(v));
+  const to = p.names[0];
+  return { name: UNPREFIXED_GATEWAY_KEY, to, reason: `${UNPREFIXED_GATEWAY_KEY} holds ${p === RELAY_PROVIDERS[OPENROUTER.kind] ? "an" : "a"} ${p.label} key, which Pendulum relays only as ${to}: rename the worker_secrets entry ${UNPREFIXED_GATEWAY_KEY} to ${to}` };
+}
+
+/**
+ * The worker secrets a Vercel AI Gateway or OpenRouter key must not reach as they are: any but RELAYED_NAMES themselves whose NAME is
+ * one of them in another case, or whose value has such a key's shape (GATEWAY_KEY_SHAPE), whatever its NAME, except
+ * the one unprefixedGatewayKey refuses. Such a key is only ever relayed, under one of RELAYED_NAMES; under another name
+ * it is withheld. Names only.
+ */
+export const unrelayedGatewayKeys = (shell = {}) => {
+  const refused = unprefixedGatewayKey(shell)?.name;
+  return Object.entries(shell).filter(([n, v]) => n !== refused && !RELAYED_NAMES.includes(n) && (RELAYED_NAMES.includes(n.toUpperCase()) || GATEWAY_KEY_SHAPE.test(String(v)))).map(([n]) => n);
+};
 
 
 /**
  * Open the stage's relay when `shell` (the worker's shell secrets, worker-secrets.mjs) carries one of RELAYED_NAMES; the
- * token goes under each such name that holds its provider's relayed key (the first of that provider's names, new name
- * first), and one relay holds one key per provider (RELAY_PROVIDERS), so another name of that provider holding another
- * value is withheld. Returns
+ * token goes under each such name, and one relay holds one key per provider (RELAY_PROVIDERS). Returns
  * {shell, relay, blocked, masked}: `shell` with the token in the key's place and any other gateway-shaped key withheld
- * (unrelayedGatewayKeys); `blocked` a reason when the key cannot be relayed here (the key is then out of `shell`, and the
- * caller Blocks before any run); `masked` the values the stage masks in what it saves (the key, which `shell` no longer
- * holds). `socketRoot`: where the socket's directory goes (RELAY_SOCKET_ROOT), `socketRootUid` its owner (root; a test's
+ * (unrelayedGatewayKeys); `blocked` a reason when the key cannot be relayed here, or is under the unprefixed name
+ * (unprefixedGatewayKey) (the key is then out of `shell`, and the caller Blocks before any run); `masked` the values
+ * the stage masks in what it saves (the key, which `shell` no longer holds). `socketRoot`: where the socket's directory goes (RELAY_SOCKET_ROOT), `socketRootUid` its owner (root; a test's
  * stand-in its own).
  */
 export async function openWorkerRelay({ inputs, shell, usageDir, env = process.env, open = openRelay, which = whichSync, runnerDir = RELAY_RUNNER_DIR, copilotHome = COPILOT_RUNNER_HOME, socketRoot = RELAY_SOCKET_ROOT, socketRootUid = 0 }) {
   if (inputs.harness === "copilot" && agentUser() && backend(env).name !== "local") dropSharedCopilotRelay(runnerDir);
   const withheld = unrelayedGatewayKeys(shell || {});
   const masked = withheld.map((n) => shell[n]);
+  // A gateway key under the unprefixed name: out of the shell, and the stage Blocks naming the rename.
+  const renamed = unprefixedGatewayKey(shell || {});
+  if (renamed) {
+    // As every other Block: no gateway key stays in the shell, and each is masked.
+    const keys = [renamed.name, ...RELAYED_NAMES.filter((n) => shell[n])];
+    const rest = Object.fromEntries(Object.entries(shell).filter(([n]) => !keys.includes(n) && !withheld.includes(n)));
+    return { shell: rest, relay: null, blocked: `${renamed.reason}, then resume`, masked: [...masked, ...keys.map((n) => shell[n])] };
+  }
   if (withheld.length) log(`gateway relay: ${withheld.map(nameLabel).join(", ")} withheld: a Vercel AI Gateway or OpenRouter key reaches the worker only relayed, as ${RELAYED_LABEL}`);
   const kept = Object.fromEntries(Object.entries(shell || {}).filter(([n]) => !withheld.includes(n)));
   const named = RELAYED_NAMES.filter((n) => kept[n]);
   if (!named.length) return { shell: kept, relay: null, blocked: null, masked };
-  // Each provider's key: its first name's value; the names of it holding that value get the token.
+  // Each provider's key: the value under its relayed name, which gets the token.
   const keys = {};
   const as = [];
   for (const p of Object.values(RELAY_PROVIDERS)) {
-    const mine = p.names.filter((n) => kept[n]);
-    if (!mine.length) continue;
-    keys[p.kind] = kept[mine[0]];
-    const same = mine.filter((n) => kept[n] === keys[p.kind]);
-    const other = mine.filter((n) => kept[n] !== keys[p.kind]);
-    if (other.length) log(`gateway relay: ${other.join(", ")} withheld: it holds another key than ${same.join(" and ")}, and one relay holds one ${p.label} key`);
-    as.push(...same);
-    masked.push(keys[p.kind], ...other.map((n) => kept[n]));
+    const name = p.names.find((n) => kept[n]);
+    if (!name) continue;
+    keys[p.kind] = kept[name];
+    as.push(name);
+    masked.push(keys[p.kind]);
   }
   const rest = { ...kept };
   for (const n of named) delete rest[n];

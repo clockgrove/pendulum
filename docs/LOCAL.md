@@ -517,7 +517,7 @@ A worker spends through the repository's own key only on opt-in:
 - `PENDULUM_WORKER_SECRETS: VERCEL_AI_GATEWAY_API_KEY=WORKER_VERCEL_AI_GATEWAY_API_KEY` in the workflow's env block (or your shell);
 - `export WORKER_VERCEL_AI_GATEWAY_API_KEY=...` in `pendulum serve`'s shell.
 
-`VERCEL_AI_GATEWAY_API_KEY` (or `AI_GATEWAY_API_KEY`) and `OPENROUTER_API_KEY` go through Pendulum's relay, outside the sandbox: the worker gets a relay token under that name and `PENDULUM_GATEWAY_URL`. OpenRouter's relayed `/api/v1` endpoints: chat/completions, completions, embeddings, decisions, models; each with `provider.data_collection` deny.
+`VERCEL_AI_GATEWAY_API_KEY` and `OPENROUTER_API_KEY` go through Pendulum's relay, outside the sandbox: the worker gets a relay token under that name and `PENDULUM_GATEWAY_URL`. OpenRouter's relayed `/api/v1` endpoints: chat/completions, completions, embeddings, decisions, models; each with `provider.data_collection` deny.
 It needs `socat` and `bwrap`, no `PENDULUM_LOCAL_DOMAINS` entry.
 Any other secret reaches the harness as is; add its provider's host to `PENDULUM_LOCAL_DOMAINS`.
 

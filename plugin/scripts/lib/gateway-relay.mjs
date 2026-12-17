@@ -1,5 +1,5 @@
 // The metering relay for an opted-in Vercel AI Gateway or OpenRouter key (#97). A repository that opts its own gateway key
-// in to the worker's shell (lib/worker-secrets.mjs, NAME VERCEL_AI_GATEWAY_API_KEY or AI_GATEWAY_API_KEY, or OpenRouter's
+// in to the worker's shell (lib/worker-secrets.mjs, NAME VERCEL_AI_GATEWAY_API_KEY, or OpenRouter's
 // OPENROUTER_API_KEY: RELAYED_NAMES, RELAY_PROVIDERS) no longer hands the key to the sandbox: Pendulum's stage process holds it and runs this relay; the worker's shell gets a per-stage token
 // under that name and the relay's address
 // in PENDULUM_GATEWAY_URL. Each call the relay forwards is priced and counted into the Objective's spend (the pass's usage
@@ -78,11 +78,11 @@ export const GATEWAY_ORIGIN = "https://ai-gateway.vercel.sh";
  * relay's token under the name its `worker_secrets` entry uses.
  */
 export const RELAYED_NAMES = RELAYED_SECRET_KEYS;
-/** How a line names them: "VERCEL_AI_GATEWAY_API_KEY, AI_GATEWAY_API_KEY or OPENROUTER_API_KEY". */
+/** How a line names them: "VERCEL_AI_GATEWAY_API_KEY or OPENROUTER_API_KEY". */
 export const RELAYED_LABEL = `${RELAYED_NAMES.slice(0, -1).join(", ")} or ${RELAYED_NAMES.at(-1)}`;
 /**
- * The providers the relay forwards to, by kind: each one's label, host, the worker secret names that carry its key (new
- * name first), its key's shape, and its generation ids' shape. One relay holds a key for each provider the worker
+ * The providers the relay forwards to, by kind: each one's label, host, the worker secret name that carries its key,
+ * its key's shape, and its generation ids' shape. One relay holds a key for each provider the worker
  * secrets name, and a route reaches only a provider it holds a key for.
  */
 export const RELAY_PROVIDERS = Object.freeze({
@@ -97,7 +97,7 @@ export const RELAY_URL_ENV = "PENDULUM_GATEWAY_URL";
 export const STATE_DIR_ENV = "PENDULUM_STATE_DIR";
 /** A path the relay answers without the token, with its probe id: Pendulum's probes check a command reaches this relay. */
 export const RELAY_PING = "/.pendulum-relay/ping";
-/** A value with a Vercel AI Gateway or OpenRouter key's shape (worker-relay.mjs relays it, or withholds it under any other name). */
+/** A value with a Vercel AI Gateway or OpenRouter key's shape (worker-relay.mjs relays it, refuses it under the unprefixed name, withholds it under any other). */
 export const GATEWAY_KEY_SHAPE = /^(vck_|sk-or-)/i;
 /** The most of one JSON answer the relay keeps to price it (a stream keeps only its first and last events). */
 export const MAX_PRICED_BYTES = 128 * 1024 * 1024;

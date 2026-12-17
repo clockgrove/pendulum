@@ -29,7 +29,7 @@ import { SAFE_PATH, agentUser, exec, onPath, whichSync } from "./lib/proc.mjs";
 import { RELAYED_LABEL, RELAYED_NAMES, RELAY_PROVIDERS } from "./lib/gateway-relay.mjs";
 import { crossOs, workflowProblem } from "./lib/cross-os.mjs";
 import { CHECK_ATTR, namesOf, pathChecks } from "./lib/path-checks.mjs";
-import { unrelayedGatewayKeys } from "./lib/worker-relay.mjs";
+import { unprefixedGatewayKey, unrelayedGatewayKeys } from "./lib/worker-relay.mjs";
 import { backend } from "./lib/backend.mjs";
 import { LFS_FETCH_WARN_BYTES, defaultFetch, lfsVersion, usesLfs } from "./lib/lfs.mjs";
 import { ROUTE_CREDENTIAL_INPUTS, ROUTE_SECRETS, accountEnv, accountSecretText, accountToken, chatgptLogin, defaultAccount, jobLevelCredentials, loadAccounts, routeAccounts, routeAccountsText, routeAutoSetting, routeCredentialEnv, routeCredentialSecrets, routeInputs, routeSecretSuffix, routeStageAccount, sandboxRoots } from "./lib/accounts.mjs";
@@ -306,7 +306,8 @@ export function gatewayRelayChecks({ inputs, env = process.env, which = whichSyn
 /**
  * The worker secrets (lib/worker-secrets.mjs), when `worker_secrets` names any: each refused entry, each SOURCE with no
  * value here and each value equal to Pendulum's own decision key (Vercel AI Gateway or OpenRouter) (compared in constant time, in this process; the worker
- * withholds it) is a WARN; else one PASS naming what reaches the worker's shell. Values: `worker_secret_values` (a job,
+ * withholds it) is a WARN, and a gateway key under the unprefixed name (worker-relay.mjs unprefixedGatewayKey) a FAIL;
+ * else one PASS naming what reaches the worker's shell. Values: `worker_secret_values` (a job,
  * a stage), else, off Actions, this shell's variables (a developer's doctor run for local mode). Names only, never a value.
  */
 /** The PENDULUM_LOCAL_ENV names that are a worker secret's NAME or SOURCE (`spec`, worker_secrets). */
@@ -321,9 +322,12 @@ export function workerSecretChecks({ inputs, env = process.env, pendulumKey = ()
   const ws = workerSecrets({ spec: inputs.workerSecrets, lookup: (s) => values.get(s) ?? (env.GITHUB_ACTIONS ? undefined : env[s]), pendulumKey: pendulumKey() });
   const out = [];
   for (const r of ws.refused) out.push(WARN("worker secrets", `refused ${refusedEntry(r)}: ${REFUSAL_TEXT[r.code]}`, "remove it from worker_secrets (PENDULUM_WORKER_SECRETS); pass a key of its own as NAME=SOURCE"));
+  // A gateway key under the unprefixed name: a FAIL, so the work stage's job checks Block before any run.
+  const renamed = unprefixedGatewayKey(ws.env);
+  if (renamed) out.push(FAIL("worker secrets", renamed.reason, `in worker_secrets (PENDULUM_WORKER_SECRETS) rename ${renamed.name}=SOURCE to ${renamed.to}=SOURCE`));
   if (ws.missing.length) out.push(WARN("worker secrets", `no value here for ${ws.missing.map(nameLabel).join(", ")}`, "on Actions and in a cloud sandbox add a SOURCE=value line for each to the repository secret PENDULUM_WORKER_SECRET_VALUES (the workflow passes it as worker_secret_values); in local mode export each in the shell that runs pendulum serve"));
   if (ws.pendulumKey.length) out.push(WARN("worker secrets", `${ws.pendulumKey.map(nameLabel).join(", ")}: the same value as Pendulum's own decision key (Vercel AI Gateway or OpenRouter), so the worker does not get it`, "give the worker a dedicated key with a budget of its own; Pendulum's PENDULUM_VERCEL_AI_GATEWAY_KEY and PENDULUM_OPENROUTER_API_KEY stay Pendulum's"));
-  const given = ws.entries.filter((e) => ws.env[e.name] !== undefined);
+  const given = ws.entries.filter((e) => ws.env[e.name] !== undefined && e.name !== renamed?.name);
   // PENDULUM_LOCAL_ENV naming a worker secret would hand it to every local stage's every command (lib/local.mjs
   // localBaseEnv leaves such names out; the warning says why the stage does not get it).
   const shared = localEnvWorkerNames(inputs.workerSecrets, env.PENDULUM_LOCAL_ENV);

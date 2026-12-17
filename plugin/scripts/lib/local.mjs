@@ -11,7 +11,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { dropOwned, ownedTemp, sweepOwned } from "./fsafe.mjs";
 import { addLabels, listComments, primeSelf, prComment, rest } from "./github.mjs";
 import { isSelf, marker, protectedTouched, selfLogin } from "./logic.mjs";
-import { PENDULUM_CONTROL_KEYS, RELAYED_SECRET_KEYS, commandFailed, isPendulumSecret, log } from "./inputs.mjs";
+import { GATEWAY_KEY_NAMES, PENDULUM_CONTROL_KEYS, commandFailed, isPendulumSecret, log } from "./inputs.mjs";
 import { GATEWAY, HOSTED } from "./adapters/decider.mjs";
 import { parseWorkerSecrets } from "./worker-secrets.mjs";
 import { SKIP_SMUDGE_ENV } from "./lfs.mjs";
@@ -2536,7 +2536,7 @@ export function localSandbox(env = {}) {
  * The env a local child starts from: an allow-list, not the developer's whole shell, so AWS_*, NPM_TOKEN
  * and the like never reach the harness. `extra` names more variables the adopter's commands need
  * (PENDULUM_LOCAL_ENV, such as DATABASE_URL); Pendulum's own service keys (inputs.mjs PENDULUM_SECRET_KEYS) and the
- * relayed key's name (RELAYED_SECRET_KEYS) are never among them, since the workflow file that can name them is repository content, nor any of its control variables
+ * adopter's gateway key's names (GATEWAY_KEY_NAMES) are never among them, since the workflow file that can name them is repository content, nor any of its control variables
  * (inputs.mjs PENDULUM_CONTROL_KEYS: a stage's own, which serve alone sets). Nor is a worker secret's NAME or SOURCE
  * (`workerSecrets`, the worker_secrets setting): that reaches the work lineage's harness alone (lib/worker-secrets.mjs),
  * never every stage's every command; doctor warns when PENDULUM_LOCAL_ENV names one.
@@ -2544,7 +2544,7 @@ export function localSandbox(env = {}) {
 export function localBaseEnv(env = process.env, extra = [], { workerSecrets = "" } = {}) {
   const keep = /^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LANGUAGE|LC_[A-Z]+|TERM|COLORTERM|TMPDIR|TZ|XDG_[A-Z_]+|HTTPS?_PROXY|NO_PROXY|https?_proxy|no_proxy|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|MISE_[A-Z_]+|NVM_DIR|VOLTA_HOME|PNPM_HOME|COREPACK_HOME|BUN_INSTALL|CARGO_HOME|RUSTUP_HOME|GOPATH|GOROOT|JAVA_HOME|CLAUDE_CONFIG_DIR|CODEX_HOME)$/;
   const worker = new Set(parseWorkerSecrets(workerSecrets).entries.flatMap((e) => [e.name, e.source]));
-  const wanted = new Set(extra.filter((k) => !isPendulumSecret(k) && !RELAYED_SECRET_KEYS.includes(k) && !PENDULUM_CONTROL_KEYS.includes(k) && !worker.has(k)));
+  const wanted = new Set(extra.filter((k) => !isPendulumSecret(k) && !GATEWAY_KEY_NAMES.includes(k) && !PENDULUM_CONTROL_KEYS.includes(k) && !worker.has(k)));
   const out = {};
   for (const [k, v] of Object.entries(env)) if (keep.test(k) || wanted.has(k)) out[k] = v;
   // Tool telemetry would only hit the sandbox's network allow-list (a Codex sandbox reports each refusal as an error).
