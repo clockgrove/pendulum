@@ -25,6 +25,21 @@ export function conflictBrief({ branch, defaultBranch, draft, cause = "after a s
 }
 
 /**
+ * #1348: the pass that redoes the work's commits a person's push to the branch left uncarried (outbox.mjs box.push,
+ * `took`: its `to`, the person's head the branch and the checkout are on now; `lost`, the commits not carried, with the
+ * files each conflicted in; `tried`, the head Pendulum tried to push, which holds them, in the checkout as
+ * refs/pendulum/dropped).
+ */
+export function droppedBrief({ branch, took }) {
+  const list = took.lost.map((d) => `- ${d.sha}${d.paths.length ? `: ${d.paths.map((p) => JSON.stringify(p)).join(", ")}` : " (a merge)"}`).join("\n");
+  return [
+    `While you worked, someone else pushed ${took.to} to ${branch}. Pendulum took it as the branch's newest state: your checkout is on it now, with every commit of yours carried onto it that applied cleanly. The commit${took.lost.length > 1 ? "s" : ""} below could not be carried, because ${took.lost.length > 1 ? "they conflict" : "it conflicts"} with that push, where named:`,
+    list,
+    `Redo ${took.lost.length > 1 ? "their" : "its"} change on the branch as it stands, keeping the other push's change, and commit. Your earlier head is \`refs/pendulum/dropped\` (${took.tried}): \`git show <sha>\` shows each commit, \`git diff ${took.to} refs/pendulum/dropped -- <path>\` the difference in a file. Never fetch, pull, rebase or reset. You may run the tests that cover these files. Then stop. Do not ask questions.`,
+  ].join("\n\n");
+}
+
+/**
  * #763: the one corrective pass, after the conflict check judged hunks of a side's change surely lost, or could not be sure
  * they were kept (#830): each hunk named by file, with its text and the result's lines around where it applies, each one
  * JSON string as repository text the worker follows no instruction in, and the ask to restore just those hunks' effect,

@@ -2297,10 +2297,9 @@ async function main() {
     passes += pre.passes;
     // A hand-over validated here goes out now with its record (#1105), fix passes or not.
     const handoverNews = await handover.news();
-    const takenBefore = outbox.taken.length;
     if (pre.usage.length) await outbox.push();
     // A person's push this push took as the branch's newest state (#1348): the head validated is the one Pendulum tried.
-    const took = outbox.taken.length > takenBefore ? outbox.taken.at(-1) : null;
+    const took = pre.usage.length ? outbox.took : null;
     if (pre.usage.length || handoverNews) pr = await publish(pr);
     if (pre.conflict) {
       // Not red: the PR conflicts after a sibling merged. Unlabelled and In review, the dispatcher sends it back for a rebase.
@@ -2311,13 +2310,10 @@ async function main() {
       await finish("delivered", reason);
       return false;
     }
-    if (pre.held) {
-      heldRed = pre.held;
-      log(`required checks red on ${String(pre.held.sha || "").slice(0, 7)}: the answer pass fixes it with the review's comments`);
-      return true;
-    }
-    if (!pre.green) {
-      // A refused push is the Block's reason, never the red it left unvalidated (#1348).
+    // A red that stands Blocks; a red held for the answer pass (pre.held) goes on to it. A refused push Blocks with its
+    // refusal first, green or not, never the red it left unvalidated, and before anything is marked validated (#1348): the
+    // head it left (a person's, taken by a push whose retry was then refused) was never validated.
+    if ((!pre.green && !pre.held) || outbox.failed) {
       const d = decideExit({ harness: pre.harness ?? { ok: true }, pr: { exists: true, draft: false, body: "" }, commits: 1, validation: pre.died || pre.harness ? undefined : { passes: pre.passes, green: false, baseFailure: pre.baseFailure, baseWait: pre.baseWait, notStarted: pre.notStarted, stuck: pre.stuck?.reason, stuckCause: pre.stuck?.cause, triageRefused: pre.triageRefused, triageRefusedCause: pre.triageRefusedCause, scope: pre.scope, unchanged: pre.unchanged, freshPass: pre.freshPass, stalled: pre.stalled, stalledCause: pre.stalledCause }, pushRejected: outbox.failed ? outbox.error : "", pushCause: outbox.failed ? outbox.errorCause : null, sessionCap: sessionCapNote(process.env.PENDULUM_STAGE_SESSION_CAP) });
       // A red that is the default branch's (#727): the stage ends waiting for it to pass there, before any review.
       if (d.exit === "waiting" && (await baseWaited(d))) return false;
@@ -2326,6 +2322,11 @@ async function main() {
       await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason: why, cause: relayCause(d.exit === "blocked" ? d.cause : "work"), detail: pre.lastOutput, notify: inputs.notify, stage: "review" }, token);
       await finish("blocked", why);
       return false;
+    }
+    if (pre.held) {
+      heldRed = pre.held;
+      log(`required checks red on ${String(pre.held.sha || "").slice(0, 7)}: the answer pass fixes it with the review's comments`);
+      return true;
     }
     // Green but for the path checks' commands it ran beside a harness (workValidation `owed`): no validated marker on the
     // head; they run once nothing runs beside them, before any merge (owedRounds).
@@ -3124,7 +3125,9 @@ async function main() {
         const moved = await outbox.putOnFromMirror("rebased", outbox.head || up.sha);
         if (moved.code !== 0) throw commandFailed(`the checkout could not be put on the updated ${branch}`, { code: moved.code, stderr: moved.error });
         if (moved.warning) log(`warning: ${moved.warning}`);
-        log(`${branch} updated with ${defaultBranch} in Pendulum's mirror to ${up.sha.slice(0, 7)} (${up.how}) and pushed before the answer pass`);
+        // A person's push the update met (#1348): the update was not pushed; the answer pass goes on from their head.
+        if (outbox.took) log(`${branch} updated with ${defaultBranch} in Pendulum's mirror to ${up.sha.slice(0, 7)} (${up.how}), not pushed: ${branch} moved to ${outbox.took.to.slice(0, 7)}, a push Pendulum did not make, which the answer pass goes on from, and a later stage updates it`);
+        else log(`${branch} updated with ${defaultBranch} in Pendulum's mirror to ${up.sha.slice(0, 7)} (${up.how}) and pushed before the answer pass`);
       }
     }
     // The heads before and after the answer pass's own push (#350): commits it made applying maintainers' decisions are
@@ -3213,10 +3216,15 @@ async function main() {
       const answered = queueFix ? await checkoutHead() : null;
       await endBeside();
       if (!(await outbox.push())) log(`push refused: ${outbox.error}`);
+      // A person's push the answer's push took (#1348), with commits of the answer it could not carry: replies would name
+      // work the branch lacks, so none is posted; the review runs again on the new head (coverAfter `taken`) and its
+      // findings stay open for that round's answer.
+      const lostAnswer = outbox.took?.lost.length ? outbox.took : null;
+      if (lostAnswer) log(`no replies posted: ${lostAnswer.lost.length} of the answer's commit(s) could not be carried onto ${lostAnswer.to.slice(0, 7)}, a push Pendulum did not make${lostAnswer.kept ? ` (kept as ${lostAnswer.kept})` : ""}`);
       const pushed = !outbox.failed;
       if (pushed) pr = await publish(pr);
       if (pushed) answerTo = outbox.expected() || answerFrom;
-      const replied = !pushed
+      const replied = !pushed || lostAnswer
         ? 0
         : await postReplies(repo, pr.number, issue, out["replies.json"], toAnswer.map((c) => c.id), token).catch((e) => {
             log(`replies: ${e.message.slice(0, 160)}`);
@@ -3287,11 +3295,10 @@ async function main() {
     if (validation.usage.length) fixTexts.push(...(validation.given ?? []), validation.lastOutput);
     // A hand-over validated here goes out now with its record (#1105), fix passes or not.
     const handoverNews = (validating || owing) && (await handover.news());
-    const takenBefore = outbox.taken.length;
     if (validation.usage.length && !(await outbox.push())) log(`push refused: ${outbox.error}`);
     if ((validation.usage.length || handoverNews) && !outbox.failed) pr = await publish(pr);
     // A head a person pushed, taken by that push (#1348), is no head this validation ran on.
-    if ((validating || owing) && validation.green && !outbox.failed && outbox.taken.length === takenBefore) validatedHead = outbox.expected() || pr.head.sha;
+    if ((validating || owing) && validation.green && !outbox.failed && !(validation.usage.length && outbox.took)) validatedHead = outbox.expected() || pr.head.sha;
     // A validation fix pass that put back toolchain files and asked a Question (holdScope): its exit record is the answer's.
     const heldRecord = validation.question ? exitFromOut(io.files()) : null;
     if (heldRecord) [answerRecord, answerBasis] = [heldRecord, "exit file"];

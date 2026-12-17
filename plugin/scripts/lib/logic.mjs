@@ -969,20 +969,27 @@ export const pushRefusal = ({ branch, out = [], code = 1, where = "the job log" 
 const MOVED_STATUS = ["stale info", "non-fast-forward", "fetch first"].map((r) => `[rejected] (${r})`);
 
 /**
- * Whether a refused push of `branch` was refused only because the branch moved on GitHub to a head Pendulum did not
- * write (#1348): a person's push during the stage, which the stage takes as the branch's newest state rather than Block
- * on. Decided on git's porcelain line for the ref alone (`out`: the push's lines; its flag `!`, git's own `[rejected]`
- * with one of git's reasons above, never the remote's `[remote rejected]` text), GitHub's head now as ls-remote reads it
- * (`now`: serverHead's commit id, "" when the branch is gone), the head the push was leased on (`expected`, "" for a new branch)
- * and the heads this stage pushed (`written`).
+ * Whether git refused the push of `branch` saying its remote ref is not the head the push was leased on or built from:
+ * git's porcelain line for the ref (`out`: the push's lines) with its flag `!` and git's own `[rejected]` status with one
+ * of the reasons above, never the remote's `[remote rejected]` or `[remote failure]`.
  */
-export const branchMoved = ({ out = [], branch, expected = "", now = "", written = [] }) => {
-  if (!now || now === expected || written.includes(now)) return false;
-  return out.some((l) => {
+export const movedStatus = ({ out = [], branch }) =>
+  out.some((l) => {
     const [flag, refs, rest = ""] = String(l).split("\t");
     return flag === "!" && !!refs?.endsWith(`:refs/heads/${branch}`) && MOVED_STATUS.includes(rest.trim());
   });
-};
+
+/**
+ * Whether a refused push of `branch` was refused only because the branch moved on GitHub to a head Pendulum did not
+ * write (#1348): a person's push during the stage, which the stage takes as the branch's newest state rather than Block
+ * on. git's status says so (movedStatus), GitHub's head now as ls-remote reads it (`now`: serverHead's commit id, ""
+ * when the branch is gone) is neither the head the push was leased on (`expected`, "" for a new branch) nor one this
+ * stage pushed (`written`).
+ */
+export const branchMoved = ({ out = [], branch, expected = "", now = "", written = [] }) => !!now && now !== expected && !written.includes(now) && movedStatus({ out, branch });
+
+/** Where a take (#1348) keeps on GitHub the head Pendulum tried to push, `sha`, when commits of it could not be carried. */
+export const droppedRef = (branch, sha) => `refs/pendulum-dropped/${branch}/${sha}`;
 
 /** The PR label the App applies after validation is green; `pull_request(labeled)` on it fires the review job. */
 export const REVIEW_LABEL = "pendulum:review";

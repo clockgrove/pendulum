@@ -37,7 +37,7 @@ test("outbox: the branch goes from the agent's checkout through Pendulum's mirro
 
 test("#1348 outbox: a push to the branch mid-stage is taken as its new head, Pendulum's commits carried onto it, never overwritten", async () => {
   const r = repos();
-  const box = await open(r);
+  const box = await open(r, { sandboxed: true });
   r.put(r.work, "app.txt", "v2\n");
   r.run(r.work, "commit", "-q", "-m", "work");
   assert.equal(await box.push(), true, box.error);
@@ -55,8 +55,10 @@ test("#1348 outbox: a push to the branch mid-stage is taken as its new head, Pen
   r.run(r.work, "commit", "-q", "-m", "same fix");
   r.put(r.work, "other.txt", "y\n");
   r.run(r.work, "commit", "-q", "-m", "conflicting");
+  const conflicting = r.run(r.work, "rev-parse", "HEAD");
   r.put(r.work, "more.txt", "z\n");
   r.run(r.work, "commit", "-q", "-m", "own");
+  const tried = r.run(r.work, "rev-parse", "HEAD");
   assert.equal(await box.push(), true, box.error);
   const head = r.run(r.origin, "rev-parse", "pendulum/1");
   assert.equal(r.run(r.origin, "rev-parse", "pendulum/1^"), theirs, "their push stays, with the one commit left carried onto it");
@@ -64,7 +66,12 @@ test("#1348 outbox: a push to the branch mid-stage is taken as its new head, Pen
   assert.equal(r.run(r.origin, "show", "pendulum/1:more.txt"), "z");
   assert.equal(box.expected(), head);
   assert.equal(r.run(r.work, "rev-parse", "HEAD"), head, "the checkout goes on from the new head");
-  assert.deepEqual(box.taken.map((t) => [t.from, t.to, t.head, t.carried, t.dropped.map((d) => d.paths)]), [[ours, theirs, head, 1, [[], ["other.txt"]]]]);
+  assert.deepEqual(box.taken.map((t) => [t.from, t.to, t.tried, t.head, t.carried, t.dropped.map((d) => [d.why, d.paths])]), [[ours, theirs, tried, head, 1, [["held", []], ["conflict", ["other.txt"]]]]]);
+  // The commit it could not carry is the stage's to know of, and kept: on GitHub and in the checkout.
+  assert.deepEqual(box.took.lost.map((d) => d.sha), [conflicting]);
+  assert.equal(box.took.kept, `refs/pendulum-dropped/pendulum/1/${tried}`);
+  assert.equal(r.run(r.origin, "rev-parse", box.took.kept), tried);
+  assert.equal(r.run(r.work, "rev-parse", "refs/pendulum/dropped"), tried);
   assert.equal(await box.takenSince(head), null);
   assert.equal((await box.takenSince(ours)).to, theirs, "a review that read the earlier head never read their push");
   // Nothing left to carry: the person's head is the branch, and nothing goes out.
@@ -78,7 +85,67 @@ test("#1348 outbox: a push to the branch mid-stage is taken as its new head, Pen
   assert.equal(await box.push(), true, box.error);
   assert.equal(r.run(r.origin, "rev-parse", "pendulum/1"), again);
   assert.equal(box.expected(), again);
+  assert.deepEqual(box.took.lost, []);
   assert.equal(box.failed, false);
+});
+
+test("#1348 outbox: a take carries only the work's commits, never the default branch's its catch-up merge brought", async () => {
+  const r = repos();
+  const box = await withWorkflow(r, { sandboxed: true });
+  r.put(r.work, "app.txt", "v2\n");
+  r.run(r.work, "commit", "-q", "-m", "work");
+  assert.equal(await box.push(), true, box.error);
+  // The default branch changes its workflow file, and a person pushes to the branch, both during the stage.
+  r.put(r.other, ".github/workflows/ci.yml", "on: push # v2\n");
+  r.run(r.other, "commit", "-q", "-m", "ci v2");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  r.run(r.other, "fetch", "-q", "origin", "pendulum/1");
+  r.run(r.other, "checkout", "-q", "-b", "theirs", "origin/pendulum/1");
+  r.put(r.other, "person.txt", "p\n");
+  r.run(r.other, "commit", "-q", "-m", "person");
+  r.run(r.other, "push", "-q", "origin", "HEAD:pendulum/1");
+  const theirs = r.run(r.other, "rev-parse", "HEAD");
+  r.put(r.work, "more.txt", "m\n");
+  r.run(r.work, "commit", "-q", "-m", "more");
+  assert.equal(await box.push(), true, box.error);
+  assert.equal(r.run(r.origin, "log", "--format=%s", `${theirs}..pendulum/1`), "more", "the work's commit alone, not main's");
+  assert.equal(r.run(r.origin, "show", "pendulum/1:.github/workflows/ci.yml"), "on: push # v1", "main's workflow change is not copied as Pendulum's");
+  assert.deepEqual(box.took.dropped.map((d) => [d.why, d.own]), [["merge", true]], "its own catch-up merge, named, not lost");
+  assert.deepEqual(box.took.lost, []);
+  assert.ok(!(await box.delta()).files.includes(".github/workflows/ci.yml"));
+});
+
+test("#1348 outbox: Pendulum's own update meeting a moved branch is neither pushed nor carried; a person's clone keeps the refusal", async () => {
+  const r = repos();
+  r.put(r.work, "app.txt", "v2\n");
+  r.run(r.work, "commit", "-q", "-m", "work");
+  assert.equal(await (await open(r, { sandboxed: true })).push(), true);
+  r.put(r.other, "other.txt", "x\n");
+  r.run(r.other, "commit", "-q", "-m", "sibling");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  const box = await open(r, { sandboxed: true });
+  const sha = await box.rebase({ name: "pendulum", email: "f@f" });
+  r.run(r.other, "fetch", "-q", "origin", "pendulum/1");
+  r.run(r.other, "checkout", "-q", "-b", "theirs", "origin/pendulum/1");
+  r.put(r.other, "person.txt", "p\n");
+  r.run(r.other, "commit", "-q", "-m", "person");
+  r.run(r.other, "push", "-q", "origin", "HEAD:pendulum/1");
+  const theirs = r.run(r.other, "rev-parse", "HEAD");
+  assert.equal(await box.push({ sha }), true, box.error);
+  assert.equal(r.run(r.origin, "rev-parse", "pendulum/1"), theirs, "the update is left to a later stage");
+  assert.equal(box.head, theirs, "the caller puts the checkout on the person's head");
+  assert.deepEqual([box.took.carried, box.took.dropped.map((d) => [d.sha, d.why]), box.took.lost], [0, [[sha, "update"]], []]);
+  // In a person's own clone (pendulum deliver, accept-merge) Pendulum moves no checkout: the refusal stands, as moved.
+  const mine = await open(r);
+  r.put(r.other, "person2.txt", "q\n");
+  r.run(r.other, "commit", "-q", "-m", "person again");
+  r.run(r.other, "push", "-q", "origin", "HEAD:pendulum/1");
+  const later = r.run(r.other, "rev-parse", "HEAD");
+  r.put(r.work, "mine.txt", "m\n");
+  r.run(r.work, "commit", "-q", "-m", "mine");
+  assert.equal(await mine.push(), false);
+  assert.equal(mine.errorKind, "moved");
+  assert.equal(r.run(r.origin, "rev-parse", "pendulum/1"), later);
 });
 
 test("outbox: a protected path or a plain blob LFS should hold is refused before anything is sent; only this stage's changes count", async () => {

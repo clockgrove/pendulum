@@ -819,6 +819,9 @@ test("#1348 branchMoved: a lease refused because the branch moved to a head Pend
   const out = ["To https://github.com/acme/app.git", "!\trefs/heads/incoming:refs/heads/pendulum/7\t[rejected] (stale info)", "Done"];
   assert.equal(branchMoved({ out, branch: "pendulum/7", expected: a, now: b, written: [a] }), true);
   assert.equal(branchMoved({ out, branch: "pendulum/7", expected: a, now: b, written: [a, b] }), false, "a head Pendulum pushed is its own");
+  assert.equal(branchMoved({ out: ["!\trefs/heads/incoming:refs/heads/pendulum/7\t[remote rejected] (stale info)"], branch: "pendulum/7", expected: a, now: b }), false, "the remote's refusal, whatever its text");
+  assert.equal(branchMoved({ out, branch: "pendulum/7", expected: a, now: a }), false, "GitHub still reads the leased head");
+  assert.equal(branchMoved({ out, branch: "pendulum/7", expected: a, now: "" }), false, "a deleted branch");
 });
 
 test("pushRefusal: git's status word, git's own reason and the exit code; never the remote's text", () => {

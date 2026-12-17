@@ -4,7 +4,7 @@
 // and a refusal one meaning, whoever met it.
 import { getPr, listComments, prComment, primeWriters, rest, strictUpToDate, transientError, updatePrBranch, githubNow } from "./github.mjs";
 import { log } from "./inputs.mjs";
-import { dropKept } from "./stop.mjs";
+import { dropDropped, dropKept } from "./stop.mjs";
 import { STATES, closingBook, exitReadBack, exitsOf, holds, leaseOf, ledgerOf, prFact, project, readFacts, reconcile, releaseLease, renewLease, self, takeLease, writeExit, writes, LEASE_RENEW_MS, renewEvery, renewalNext } from "./reconcile.mjs";
 import { applyExit, mergeBlockReason, mergeReadyOne, rebaseBlock, rebaseNotice } from "./session.mjs";
 import { bookLedger } from "./handoff.mjs";
@@ -275,6 +275,7 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
       });
       // A kept conflict merge of the part that merged (logic.mjs keptRef) is no next part's: best effort.
       await dropKept(repo, issue, opts).catch((e) => log(`  #${issue}: its kept conflict merge was not deleted: ${String(e?.message || e).slice(0, 120)}`));
+      await dropDropped(repo, issue, opts).catch((e) => log(`  #${issue}: the heads its takes kept were not deleted: ${String(e?.message || e).slice(0, 120)}`));
       await writeExit(repo, issue, { kind: "followed", stage, followed: decision.followed, reason: decision.reopened ? `PR #${decision.followed} merged and a person reopened the issue; new work starts from the default branch` : `PR #${decision.followed} merged; the next part starts from the default branch` }, opts);
       await project(repo, issue, "Queued", opts, { labels: facts.labels, note: log });
       log(`  #${issue}: ${decision.reopened ? `reopened after PR #${decision.followed} merged; new work is queued` : `split part PR #${decision.followed} merged; the next part is queued`}`);
