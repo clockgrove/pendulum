@@ -19,6 +19,7 @@ import { sumSpend } from "../scripts/lib/logic.mjs";
 import { dropHeldSecrets, holdSecrets, logTo } from "../scripts/lib/inputs.mjs";
 import { setAgent } from "../scripts/lib/proc.mjs";
 import { KEPT_QUESTION, openKeptCheck } from "../scripts/lib/kept.mjs";
+import { judgeCalls } from "../scripts/lib/outbox.mjs";
 
 // The gateway's pause before its one retry is taken at once: the tries are what these tests count, not the 2 s.
 DECIDE_RETRY.sleep = async () => {};
@@ -663,5 +664,33 @@ test("conflict check: a usage limit on the second opinion stops the stage's harn
     assert.equal(v.kept, false);
     assert.equal(calls().length, 1);
     assert.notEqual(check.limited(), null, "updateGuard ends the send-back as a pass meeting the limit does");
+  });
+});
+
+test("clockgrove#1433: a conflict check's count is asked before every model call a question leads to: each gateway try, the ask again, the stage's harness after a refused key; refused, that call is not made", async () => {
+  // A 429: the gateway's two tries are two calls; with one left, the second is not sent and the answer is `budget`.
+  const limited = fakeGateway({ status: 429, type: "rate_limit_exceeded" });
+  await withFetch(limited.fetch, async () => {
+    const gateway = () => openDecider({ inputs: { ...KEY_INPUTS, decisionRoute: "gateway" }, env: ON_ACTIONS, model: "m" });
+    const ten = judgeCalls(10);
+    assert.equal((await gateway().decide(INPUT, KEPT_QUESTION, { call: ten.take })).error, "rate_limited");
+    assert.deepEqual([limited.seen.decisions, ten.made], [2, 2]);
+    const one = judgeCalls(1);
+    assert.equal((await gateway().decide(INPUT, KEPT_QUESTION, { call: one.take })).error, "budget");
+    assert.deepEqual([limited.seen.decisions, one.made], [3, 1]);
+  });
+  // A refused key on `auto`: the gateway once, then the stage's harness, whose unreadable answer is asked once more: three
+  // calls; with two, the ask again is not made.
+  const refused = fakeGateway({ status: 401, type: "authentication_error" });
+  await withFetch(refused.fetch, async () => {
+    const asked = async (max) => {
+      const { bin, calls: runs } = fakeHarness("claude", claudeSays("Hard to say."));
+      const count = judgeCalls(max);
+      const a = await openDecider({ inputs: KEY_INPUTS, env: ON_ACTIONS, model: "m", stage: stageOf(bin, "claude").stage }).decide(INPUT, KEPT_QUESTION, { call: count.take });
+      return [a.error, runs().length, count.made];
+    };
+    assert.deepEqual(await asked(10), ["no_answer", 2, 3]);
+    assert.deepEqual(await asked(2), ["budget", 1, 2]);
+    assert.equal(refused.seen.decisions, 2, "the gateway asked once each time");
   });
 });

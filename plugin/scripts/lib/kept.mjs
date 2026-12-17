@@ -422,10 +422,10 @@ export function openKeptCheck({ inputs, env = process.env, stage = null, decider
     return again.off ? null : again;
   };
   // One ask, and who answered it, read after the call: a gateway that refuses its key on this call hands it to the harness.
-  const askOf = async (asker, item, signal) => {
+  const askOf = async (asker, item, signal, call) => {
     let a;
     try {
-      a = await asker.decide(keptInput(item), item.main ? mootQuestion(item.side) : KEPT_QUESTION, { signal });
+      a = await asker.decide(keptInput(item), item.main ? mootQuestion(item.side) : KEPT_QUESTION, { signal, call });
     } catch (e) {
       a = { verdict: null, confidence: null, error: "vendor", thrown: String(e?.message || e).slice(0, 160) };
     }
@@ -434,10 +434,12 @@ export function openKeptCheck({ inputs, env = process.env, stage = null, decider
     return { a, who };
   };
   // `budget` (outbox.mjs keptOn): `signal`, which ends every ask when the check's time runs out, `endsAt`, that time, and
-  // `call()`, which counts the second opinion against the check's decision calls (outbox.mjs judgeCalls) and says whether it may be made.
-  const judge = async (item, { signal = null, endsAt = Infinity, call = () => true } = {}) => {
+  // `call()`, the check's count of model calls (outbox.mjs judgeCalls), which every call the decider makes asks first
+  // (decider.mjs). null: the count refused the question's first call, so it was not asked.
+  const judge = async (item, { signal = null, endsAt = Infinity, call = null } = {}) => {
     const which = `${item.hunks?.length === 1 ? `hunk ${item.hunks[0].at}/${item.of ?? 1}` : `${item.hunks?.length ?? 0} hunk(s)`}${item.main ? " (moot?)" : ""}`;
-    const { a, who } = await askOf(ask, item, signal);
+    const { a, who } = await askOf(ask, item, signal, call);
+    if (a.error === "budget") return null;
     log(`conflict check (${who}): ${item.path} ${which}: ${saidOf(a)}`);
     // The floor the verdict is read at: the one given, else who answered (triage.mjs confidenceFloor).
     const floor = min ?? confidenceFloor(inputs, ask).min;
@@ -450,9 +452,10 @@ export function openKeptCheck({ inputs, env = process.env, stage = null, decider
     const askSecond = async (other, after) => {
       const { timeoutMs } = (await import("./harness.mjs")).DECISION_RUN;
       const left = item.main ? timeoutMs + SECOND_MARGIN_MS : endsAt - Date.now() - SECOND_MARGIN_MS;
-      if (signal?.aborted || left < timeoutMs || !call()) return null;
+      if (signal?.aborted || left < timeoutMs) return null;
       const cut = AbortSignal.timeout(Math.min(left, 2 ** 31 - 1));
-      const { a: b, who: by } = await askOf(other, item, signal ? AbortSignal.any([signal, cut]) : cut);
+      const { a: b, who: by } = await askOf(other, item, signal ? AbortSignal.any([signal, cut]) : cut, call);
+      if (b.error === "budget") return null;
       log(`conflict check (${by}, second opinion after ${who} ${after}): ${item.path} ${which}: ${saidOf(b)}`);
       return { b, by, otherFloor: min ?? confidenceFloor(inputs, other).min };
     };

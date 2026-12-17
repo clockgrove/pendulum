@@ -239,7 +239,7 @@ test("#1206 T24: a conflict only in a declared generated path runs no pass: the 
   files(r.other, { "b.txt": "b1\n", "golden.json": golden("a0", "b1") });
   r.run(r.other, "commit", "-q", "-m", "main");
   r.run(r.other, "push", "-q", "origin", "HEAD:main");
-  const box = await open(r, { regenerates: true });
+  const box = await open(r);
   const up = await box.update({ name: "pendulum", email: "p@p" });
   assert.ok(up.sha, "no conflict is left for a pass");
   assert.deepEqual([up.draft.conflicts, up.draft.generated], [[], ["golden.json"]]);

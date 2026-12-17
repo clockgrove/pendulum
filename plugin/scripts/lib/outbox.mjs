@@ -73,22 +73,8 @@ export const JUDGE_PATH_MAX_BYTES = 64 * 1024;
 const U0 = ["-U0", "--inter-hunk-context=0", "--diff-algorithm=myers"];
 /** The gitattributes attribute that declares a path generated: written whole by the repository's `regenerate` command. */
 export const GENERATED_ATTR = "pendulum-generated";
-/** GitHub Linguist's attribute for a generated file: one Pendulum has no command for, which the conflict pass regenerates. */
-export const LINGUIST_GENERATED_ATTR = "linguist-generated";
 /** What a hunk over JUDGE_PATH_MAX_BYTES, or a path whose hunks need more questions than its check has calls left (JUDGE_MAX_CALLS), is told beside "not judged": the declaring step, for a file that is generated. */
-export const DECLARE_GENERATED = `if the file is generated, declare it instead: give its path the \`${GENERATED_ATTR}\` attribute in \`.gitattributes\` on the default branch and set PENDULUM_REGENERATE to the command that writes it, or give it \`${LINGUIST_GENERATED_ATTR}\` (docs/INSTALL.md, Generated files); its conflicts are then regenerated, never judged hunk by hunk`;
-/**
- * How Pendulum's merge (box.draft) resolves a conflicted path, by what the default branch's .gitattributes says of it:
- * "take" when it is declared `pendulum-generated` (`declared`) and the repository has a `regenerate` command
- * (`regenerates`): the default branch's side, then the command writes it again; "regenerate" when it is generated with
- * no command Pendulum knows (`pendulum-generated` without one, or `linguist-generated`, `linguist`): the conflict pass
- * puts one side in place and runs the repository's generator, and the conflict check never judges it hunk by hunk (its
- * hunks are the generator's, not either side's; on clockgrove#1433 one generated file's 376 and 650 took 2,051 judge
- * calls); null for any other file.
- */
-export const generatedConflict = ({ declared = false, linguist = false, regenerates = false }) => (declared && regenerates ? "take" : declared || linguist ? "regenerate" : null);
-/** Whether a `linguist-generated` value (box.attributes) marks the path generated: set bare or `=true`, never `-` or `=false`. */
-export const linguistGenerated = (value) => value === "set" || value === "true";
+export const DECLARE_GENERATED = `if the file is generated, declare it instead: give its path the \`${GENERATED_ATTR}\` attribute in \`.gitattributes\` on the default branch and set PENDULUM_REGENERATE to the command that writes it (docs/INSTALL.md, Generated files); its conflicts then take the default branch's side and the command writes it again`;
 /** The most of one file's diff the fence check is given (box.outside): a larger change is not judged, and stays refused. */
 export const FENCE_DIFF_MAX = 32 * 1024;
 /** The most fenced files the fence check asks about in one reading of the fence; the rest stay refused. */
@@ -98,28 +84,26 @@ export const JUDGE_MAX_PATHS = 40;
 export const JUDGE_AT_ONCE = 4;
 export const JUDGE_MAX_MS = 3 * 60_000;
 /**
- * The most decision calls one conflict check makes (box.kept: both sides, second opinions included): a check that has
- * made this many asks nothing more, and a path whose groups of hunks need more questions than it has left is asked
- * nothing; either Blocks naming the path and its hunks. Measured on 218 conflicting rebases of clockgrove and assetgrove:
- * a whole rebase stage's decision calls had a median of 5, a 95th percentile of 24 and a largest of 59 (43
- * for one that delivered), apart from clockgrove#1433, whose generated file of 376 and 650 hunks took 2,051 calls and
- * Blocked anyway. The moot question stops the check's clock (JUDGE_MAX_MS), so time alone does not bound the calls.
+ * The most model calls one conflict check makes (box.kept: both sides; every gateway try, ask again, second opinion and
+ * harness run counted, judgeCalls): once made, it asks nothing more, and a path whose groups of hunks need more
+ * questions than it has left is asked nothing; either Blocks naming the path and its hunks, with DECLARE_GENERATED for
+ * the second. Twice the 99th percentile of the decision calls (the same unit: gateway tries and harness runs) a whole
+ * rebase stage made in 218 conflicting rebases of clockgrove and assetgrove: 44, against a median of 5 and a largest of
+ * 59, apart from clockgrove#1433's 2,051 on one undeclared generated file, which Blocked anyway. And at least two calls a
+ * path (JUDGE_MAX_PATHS a side, one question each). The moot question stops the check's clock (JUDGE_MAX_MS), so time
+ * alone does not bound the calls.
  */
-export const JUDGE_MAX_CALLS = 60;
+export const JUDGE_MAX_CALLS = 88;
 /**
- * A conflict check's count of decision calls against JUDGE_MAX_CALLS (`max`): `take()` counts one and says whether it
- * may be made; `made` how many were, `spent` whether one was refused.
+ * A conflict check's count of model calls against JUDGE_MAX_CALLS (`max`): `take()`, asked before each call (decider.mjs
+ * `call`), counts it and says whether it may be made; `made`: how many were.
  */
 export function judgeCalls(max = JUDGE_MAX_CALLS) {
   const calls = {
     max,
     made: 0,
-    spent: false,
     take: () => {
-      if (calls.made >= max) {
-        calls.spent = true;
-        return false;
-      }
+      if (calls.made >= max) return false;
       calls.made++;
       return true;
     },
@@ -340,8 +324,7 @@ async function indexBundle(file, git) {
  * lower it). `recordDir`: in local mode, the stage's usage directory, where each network git command is named while it
  * runs (proc.mjs exec `record`), so a later start reaps one a killed stage left (local.mjs reapLeftRuns).
  * `personClone`: the checkout is a person's own clone (`pendulum accept-merge`'s push), where Pendulum keeps and
- * deletes no branch of its own (setAside). `regenerates`: the repository has a `regenerate` command, so its merge takes
- * the default branch's side of a declared generated path (box.draft, generatedConflict).
+ * deletes no branch of its own (setAside).
  */
 export async function openOutbox({ base: tmpBase = tmpdir(), ...opts }) {
   const mirror = mkdtempSync(join(tmpBase, "mirror-"));
@@ -365,7 +348,7 @@ const asides = new Map();
 /** The kept merge record (logic.mjs keptMergeOf) this process set aside for Objective `issue`'s Block, or null. */
 export const keptAside = (issue) => asides.get(issue) ?? null;
 
-async function outboxIn({ branch, defaultBranch, checkout, remote, token = () => null, agentEnv = process.env, local = false, sandboxed = false, srt = false, protectedList = [], seed = null, toolchain = { paths: [], scripts: [], unresolved: [] }, toolchainPaths = [], setup = "", setupContext = {}, deadlineAt = Infinity, readMaxBytes = 64 * 1024 * 1024, mirror, scratch, networkOrigin = originOf(remote), lfsStore = local ? lfsStoreDir(remote) : null, lfsStallMs = LOCK_STALL_MS, recordDir = null, personClone = false, regenerates = false }) {
+async function outboxIn({ branch, defaultBranch, checkout, remote, token = () => null, agentEnv = process.env, local = false, sandboxed = false, srt = false, protectedList = [], seed = null, toolchain = { paths: [], scripts: [], unresolved: [] }, toolchainPaths = [], setup = "", setupContext = {}, deadlineAt = Infinity, readMaxBytes = 64 * 1024 * 1024, mirror, scratch, networkOrigin = originOf(remote), lfsStore = local ? lfsStoreDir(remote) : null, lfsStallMs = LOCK_STALL_MS, recordDir = null, personClone = false }) {
   // Pendulum's own git sees the real history (no replace refs or grafts), none of the box's global or system config,
   // and no hook: it runs only here, never in the agent's checkout. Its proxy is the stage's Node fetch's (gitProxyEnv).
   const gitEnv = () => noReplace(addConfig({ PATH: process.env.PATH, HOME: mirror, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TEMPLATE_DIR: "", GIT_TERMINAL_PROMPT: "0", GIT_LFS_SKIP_PUSH: "1", LANG: "C", ...gitProxyEnv(process.env, remote), ...credentialEnv(token()) }, [["core.hooksPath", "/dev/null"], ["core.fsmonitor", "false"]]));
@@ -721,17 +704,13 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * and never asked about. `box.rebaseLost` (#763): the hunks surely lost or judged under the floor, each with its
    * `side`, when every path named is named for one, for the corrective pass (update.mjs updateGuard); `box.rebaseNote`
    * the hunks judged moot; `box.rebaseDoubted` each path not kept, {path, side, hunks: [{at, header}]}, the hunks named
-   * for it (a kept merge's record, setAside). A generated path the conflict pass regenerated (`draft.regenerate`) is
-   * never asked about: validation proves it. The check makes at most `maxCalls` decision calls across both sides.
+   * for it (a kept merge's record, setAside). The check makes at most `maxCalls` decision calls across both sides.
    */
   box.kept = async ({ draft, head, judge = null, maxMs = JUDGE_MAX_MS, maxCalls = JUDGE_MAX_CALLS }) => {
     box.rebaseLost = [];
     box.rebaseNote = "";
     box.rebaseDoubted = [];
-    const regenerated = new Set(draft.regenerate ?? []);
-    const judged = draft.conflicts.filter((p) => !regenerated.has(p));
-    if (regenerated.size) log(`conflict check: ${listed([...regenerated])} generated, regenerated by the conflict pass: not judged hunk by hunk; validation checks ${regenerated.size > 1 ? "them" : "it"}`);
-    if (!judge || !judged.length) return "";
+    if (!judge || !draft.conflicts.length) return "";
     const calls = judgeCalls(maxCalls);
     const base = await git(["merge-base", draft.from, draft.onto]);
     const old = base.code === 0 ? String(base.stdout).trim() : "";
@@ -739,18 +718,23 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       { side: "branch", from: draft.from, onto: draft.onto, order: [1, 3, 2] },
       { side: "main", from: draft.onto, onto: draft.from, order: [1, 2, 3] },
     ];
+    // Both sides judged first; then each side's sweep of the paths it named (keptOn), with the calls judging left, so a
+    // sweep never takes the call a path of either side needs; then each side's result.
     const results = [];
-    for (const { side, from, onto, order } of sides) {
-      const stages = new Map(judged.map((p) => {
-        const st = draft.stages.get(p) ?? {};
-        return [p, { 1: st[order[0]] || "", 2: st[order[1]] || "", 3: st[order[2]] || "" }];
-      }));
-      try {
-        results.push(await keptOn({ paths: judged, old: old || draft.onto, head, onto, stages, from, side, attrs: draft.onto, judge, maxMs, calls }));
-      } catch (e) {
-        log(`conflict check: ${String(e?.message || e).slice(0, 200)}`);
-        return "Pendulum could not compare the merge with the two sides of the conflict";
+    try {
+      const judged = [];
+      for (const { side, from, onto, order } of sides) {
+        const stages = new Map(draft.conflicts.map((p) => {
+          const st = draft.stages.get(p) ?? {};
+          return [p, { 1: st[order[0]] || "", 2: st[order[1]] || "", 3: st[order[2]] || "" }];
+        }));
+        judged.push(await keptOn({ paths: draft.conflicts, old: old || draft.onto, head, onto, stages, from, side, attrs: draft.onto, judge, maxMs, calls }));
       }
+      for (const j of judged) await j.sweep();
+      for (const j of judged) results.push(await j.finish());
+    } catch (e) {
+      log(`conflict check: ${String(e?.message || e).slice(0, 200)}`);
+      return "Pendulum could not compare the merge with the two sides of the conflict";
     }
     const failed = results.filter((r) => r.why);
     box.rebaseNote = results.map((r) => r.note).filter(Boolean).join("; ");
@@ -778,7 +762,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * the result holds every line it adds and none it removes more often than the default branch's file does (exact lines);
    * one the branch changed every line of is asked about like any other, and so reaches the moot question, unless it is
    * too large to ask about (then held, kept.mjs sameLines). A JSON file whose value in the result is the three-way
-   * merge of both sides' values is kept with no question (json-merge.mjs keepsBoth). {why, lost, note}: `why` names each path not kept, "" when every
+   * merge of both sides' values is kept with no question (json-merge.mjs keepsBoth). It judges, and resolves {sweep, finish}:
+   * `sweep()` asks the named paths' other hunks alone with the calls left (run once both sides are judged), and `finish()`
+   * resolves {why, lost, note, doubted}: `why` names each path not kept, "" when every
    * one is; `lost` (#763) every hunk judged surely lost or under the floor when each path named is named for one, each
    * {path, side, at, of, header, text, view}, else []; `note` the hunks judged moot, each with who answered what, for the progress comment.
    */
@@ -917,10 +903,11 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     const waiting = [];
     const ask = async (it, skip = () => false) => {
       while (active >= JUDGE_AT_ONCE) await new Promise((go) => waiting.push(go));
-      // The check's decision calls spent (judgeCalls), as for the time run out: unasked, null.
-      if (over || calls.spent || skip() || !calls.take()) {
+      // The check's calls all made (judgeCalls), as for the time run out: unasked, null. The judge counts each model call
+      // it makes (`call`), and is null when the count refused its first.
+      if (over || skip() || calls.made >= calls.max) {
         waiting.shift()?.();
-        return over || calls.spent ? null : { skipped: true };
+        return over || calls.made >= calls.max ? null : { skipped: true };
       }
       active++;
       if (it.main && mootOpen++ === 0) mootSince = Date.now();
@@ -1177,10 +1164,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       // A path whose groups alone need more questions than the check has calls left could not be judged whatever they
       // answer: asked nothing (on clockgrove#1433 a generated file's 650 hunks were 65 groups).
       const left = calls.max - calls.made;
-      if (left <= 0) {
-        calls.spent = true;
-        return null;
-      }
+      if (left <= 0) return null;
       if (groups.length > left) return `not judged: its ${open.length} hunks to ask about (of ${of}) take ${groups.length} questions, more than the ${left} decision calls the check has left of its ${calls.max}; ${DECLARE_GENERATED}`;
       let failed = false;
       const stop = () => failed;
@@ -1251,13 +1235,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     const work = queued.slice(0, JUDGE_MAX_PATHS);
     let next = 0;
     const lane = async () => {
-      while (!over && !calls.spent && next < work.length) {
+      while (!over && next < work.length) {
         const p = work[next++];
         const why = await judgePath(p);
         if (!over && why !== null) verdicts.set(p, why);
-        // #763: the path is named already; its other hunks surely lost, or judged under the floor, are only for the
-        // corrective pass.
-        if (!over && why) await sweeps.get(p)?.();
       }
     };
     try {
@@ -1271,35 +1252,53 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     } finally {
       clearTimeout(timer);
     }
-    const spent = (p) => `not judged: the check made the ${calls.max} decision calls it may${sized.has(p) ? ` before deciding its ${sized.get(p)} hunk(s)` : ""}`;
-    for (const p of queued.slice(0, JUDGE_MAX_PATHS)) if (verdicts.get(p) === null) verdicts.set(p, calls.spent ? spent(p) : out);
-    const lost = [];
-    // Each path not kept, with the hunks named for it (none: the path was decided whole), for a kept merge's record.
-    const doubted = paths.filter((p) => verdicts.get(p)).map((p) => ({ path: p, side, hunks: doubts.filter((d, i) => d.p === p && doubts.findIndex((e) => e.p === p && e.at === d.at) === i).sort((a, b) => a.at - b.at).map(({ at, header }) => ({ at, header })) }));
-    for (const p of paths) {
-      const why = verdicts.get(p);
-      if (!why) continue;
-      const commits = (await git(["rev-list", "--abbrev-commit", "--abbrev=7", `${old}..${from}`, "--", `:(literal)${p}`])).stdout.split("\n").filter(Boolean);
-      lost.push(`${p}${commits.length ? ` (${listed(commits, 3)})` : ""}: ${why}`);
-    }
-    const hunksLost = [];
-    if (lost.length) {
-      // #763: every path named for a hunk surely lost or judged under the floor: those hunks, each with the head's lines
-      // around it, for one corrective pass (update.mjs updateGuard).
-      const found = [...sure];
-      const named = paths.filter((p) => verdicts.get(p));
-      if (named.every((p) => found.some((s) => s.p === p && s.said === verdicts.get(p)))) {
-        const each = named.flatMap((p) => found.filter((s, i) => s.p === p && found.findIndex((t) => t.p === p && t.h === s.h) === i).sort((a, b) => a.h.at - b.h.at));
-        for (const { p, h, of, file } of each) {
-          const { now, change } = prepare.get(p);
-          const d = file === null ? "" : await diff(change.before, now, p, { extra: U0, max: readMaxBytes });
-          const view = file === null || d === null ? null : hunkView({ file, hunk: h.raw, moves: hunksOf(d), max: JUDGE_PATH_MAX_BYTES, context: JUDGE_VIEW_LINES, whole: false });
-          hunksLost.push({ path: p, side, at: h.at, of, header: h.header, text: h.text, view });
-        }
+    // Whether judging ran out of time (a path left undecided then is the time's, else the calls').
+    const timedOut = over;
+    // #763: a path named for a hunk surely lost has its other hunks asked alone, only for the corrective pass: after both
+    // sides are judged (box.kept), with the calls they left and the check's time again, so it costs no path its judgement.
+    const sweep = async () => {
+      const named = work.filter((p) => verdicts.get(p) && sweeps.has(p));
+      if (over || !named.length || calls.made >= calls.max) return;
+      endsAt = Date.now() + maxMs;
+      arm();
+      try {
+        for (const p of named) if (!over && calls.made < calls.max) await sweeps.get(p)();
+      } finally {
+        clearTimeout(timer);
       }
-      return { why: `the result drops ${side === "main" ? "the default branch's" : "the Objective's"} change to ${lost.length} path(s): ${lost.join("; ")}`, lost: hunksLost, note: "", doubted };
-    }
-    return { why: "", lost: [], doubted: [], note: mooted.length ? `the merge leaves out ${whose} ${mooted.join("; ")}: ${other} removed what it edited, which each decision model named judged moot` : "" };
+    };
+    const finish = async () => {
+      const spent = (p) => `not judged: the check made the ${calls.max} decision calls it may${sized.has(p) ? ` before deciding its ${sized.get(p)} hunk(s)` : ""}`;
+      for (const p of queued.slice(0, JUDGE_MAX_PATHS)) if (verdicts.get(p) === null) verdicts.set(p, timedOut ? out : spent(p));
+      const lost = [];
+      // Each path not kept, with the hunks named for it (none: the path was decided whole), for a kept merge's record.
+      const doubted = paths.filter((p) => verdicts.get(p)).map((p) => ({ path: p, side, hunks: doubts.filter((d, i) => d.p === p && doubts.findIndex((e) => e.p === p && e.at === d.at) === i).sort((a, b) => a.at - b.at).map(({ at, header }) => ({ at, header })) }));
+      for (const p of paths) {
+        const why = verdicts.get(p);
+        if (!why) continue;
+        const commits = (await git(["rev-list", "--abbrev-commit", "--abbrev=7", `${old}..${from}`, "--", `:(literal)${p}`])).stdout.split("\n").filter(Boolean);
+        lost.push(`${p}${commits.length ? ` (${listed(commits, 3)})` : ""}: ${why}`);
+      }
+      const hunksLost = [];
+      if (lost.length) {
+        // #763: every path named for a hunk surely lost or judged under the floor: those hunks, each with the head's lines
+        // around it, for one corrective pass (update.mjs updateGuard).
+        const found = [...sure];
+        const named = paths.filter((p) => verdicts.get(p));
+        if (named.every((p) => found.some((s) => s.p === p && s.said === verdicts.get(p)))) {
+          const each = named.flatMap((p) => found.filter((s, i) => s.p === p && found.findIndex((t) => t.p === p && t.h === s.h) === i).sort((a, b) => a.h.at - b.h.at));
+          for (const { p, h, of, file } of each) {
+            const { now, change } = prepare.get(p);
+            const d = file === null ? "" : await diff(change.before, now, p, { extra: U0, max: readMaxBytes });
+            const view = file === null || d === null ? null : hunkView({ file, hunk: h.raw, moves: hunksOf(d), max: JUDGE_PATH_MAX_BYTES, context: JUDGE_VIEW_LINES, whole: false });
+            hunksLost.push({ path: p, side, at: h.at, of, header: h.header, text: h.text, view });
+          }
+        }
+        return { why: `the result drops ${side === "main" ? "the default branch's" : "the Objective's"} change to ${lost.length} path(s): ${lost.join("; ")}`, lost: hunksLost, note: "", doubted };
+      }
+      return { why: "", lost: [], doubted: [], note: mooted.length ? `the merge leaves out ${whose} ${mooted.join("; ")}: ${other} removed what it edited, which each decision model named judged moot` : "" };
+    };
+    return { sweep, finish };
   };
 
   // The Objective whose kept merge this outbox set aside (asides), or null.
@@ -1451,11 +1450,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   /**
    * #1206: Pendulum's merge of `onto` (the default branch's head) into `from` (the branch's head), computed in its mirror
    * by git merge-tree: no worktree, no hooks, nothing in progress anywhere. Each conflicted path is decided on git's
-   * stages: one `onto` declares generated (GENERATED_ATTR) in a repository with a `regenerate` command takes `onto`'s
-   * side (none: removed), and the regeneration check runs on it (`generated`, kept in box.generatedMet once the merge is
-   * committed); one generated with no command Pendulum knows (generatedConflict "regenerate") is not merged by structure,
-   * and when left for the conflict pass is also in `regenerate`, which that pass regenerates and the conflict check never
-   * judges hunk by hunk (box.kept); one that merges clean by structure (fineMerge) takes that merge (`settled`); a regular text file whose merged blob holds Pendulum's own marker lines
+   * stages: one `onto` declares generated (GENERATED_ATTR) takes `onto`'s side (none: removed), and the regeneration check
+   * runs on it (`generated`, kept in box.generatedMet once the merge is committed); one that merges clean by structure
+   * (fineMerge) takes that merge (`settled`); a regular text file whose merged blob holds Pendulum's own marker lines
    * (`<<<<<<< <from>`, `>>>>>>> <onto>`: git's, labelled with the two commit ids, in the file's own line ending: holdsMark)
    * is left for the conflict pass (`conflicts`), as is a text file one side deleted and the other changed,
    * written with those marker lines around the side that kept it. A protected or read-only path (local.mjs
@@ -1463,7 +1460,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * conflict git writes without markers) is a person's (`person`, each {path, why}). With neither, the merged tree is
    * committed with parents `from` and `onto` (`sha`, with Pendulum's identity, `box.author`): the result when
    * `conflicts` is empty, else the draft the conflict pass's checkout is put on. {from, onto, sha, conflicts, stages
-   * (path to {1, 2, 3} entries, `<mode> <blob>`), settled, generated, regenerate, handover, person}; rejects when git fails.
+   * (path to {1, 2, 3} entries, `<mode> <blob>`), settled, generated, handover, person}; rejects when git fails.
    */
   box.draft = async ({ from, onto }) => {
     const r = await git(["-c", "merge.conflictStyle=merge", "merge-tree", "--write-tree", "--no-messages", "-z", from, onto]);
@@ -1479,12 +1476,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     }
     if (r.code === 1 && !stages.size) throw new Error("git merge-tree reported a conflict and named no conflicted file");
     const paths = [...stages.keys()].sort();
-    const out = { from, onto, sha: "", conflicts: [], stages, settled: [], generated: [], regenerate: [], handover: conflictHandover(paths, { protectedList, srt }), person: [] };
+    const out = { from, onto, sha: "", conflicts: [], stages, settled: [], generated: [], handover: conflictHandover(paths, { protectedList, srt }), person: [] };
     if (out.handover.length) return out;
     const marks = [`<<<<<<< ${from}`, `>>>>>>> ${onto}`];
     const declared = await box.generated(paths, onto);
-    const linguist = (await box.attributes(paths, LINGUIST_GENERATED_ATTR, onto)) ?? new Map();
-    const generatedKind = (p) => generatedConflict({ declared: declared.has(p), linguist: linguistGenerated(linguist.get(p)), regenerates });
     const merges = (await box.attributes(paths, "merge", onto)) ?? new Map(paths.map((p) => [p, "unread"]));
     const kinds = await git(["check-attr", `--source=${onto}`, "-z", ...PROSE_ATTRS, "--", ...paths]);
     const kind = kinds.code === 0 ? proseAttrs(kinds.stdout) : new Map();
@@ -1496,7 +1491,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     };
     for (const p of paths) {
       const st = stages.get(p);
-      if (generatedKind(p) === "take") {
+      if (declared.has(p)) {
         rows.push(st[3] ? `${st[3]}\t${p}` : `0 ${"0".repeat(from.length)}\t${p}`);
         out.generated.push(p);
         continue;
@@ -1511,7 +1506,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         out.person.push({ path: p, why: "a binary or Git LFS file" });
         continue;
       }
-      if (sides.every(Boolean) && st[2].split(" ")[0] === st[3].split(" ")[0] && !merges.has(p) && !generatedKind(p)) {
+      if (sides.every(Boolean) && st[2].split(" ")[0] === st[3].split(" ")[0] && !merges.has(p)) {
         const how = isProse(p, kind.get(p)) ? sentenceMerge : jsonMerge;
         const text = await how({ ours: texts[0], base: texts[1], theirs: texts[2], dir: scratch });
         if (text !== null) {
@@ -1524,7 +1519,6 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       const now = merged && regularEntry(merged) ? await blob(merged) : null;
       if (now !== null && holdsMark(now, marks)) {
         out.conflicts.push(p);
-        if (generatedKind(p)) out.regenerate.push(p);
         continue;
       }
       // One side deleted the file and the other changed it: git keeps the changed side with no marker, so Pendulum writes
@@ -1534,7 +1528,6 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         const body = !kept || kept.at(-1) === "\n" ? kept : `${kept}\n`;
         await put(p, (st[2] || st[3]).split(" ")[0], st[2] ? `${marks[0]}\n${body}=======\n${marks[1]}\n` : `${marks[0]}\n=======\n${body}${marks[1]}\n`);
         out.conflicts.push(p);
-        if (generatedKind(p)) out.regenerate.push(p);
         continue;
       }
       out.person.push({ path: p, why: "a conflict git writes without conflict markers (a rename or a move)" });
