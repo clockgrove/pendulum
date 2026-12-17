@@ -1315,6 +1315,31 @@ export function backgroundJobs(harness, stdout) {
 }
 
 /**
+ * The sub-agents Claude Code stopped before they reported (#1324), from the harness's stream: `[{id, description}]`,
+ * [] when there are none. A `local_agent` task (its `task_started`) whose `task_notification` has status `stopped`, and
+ * that no TaskStop call in the session, its own or a sub-agent's, named (its `task_id`): Claude Code's `-p` stops what
+ * still runs a set time after the session's last turn (harness.mjs backgroundWaitMs) and at its dollar cap,
+ * and never tells the session. `description` is the model's text. Codex reports no such stop (a sub-agent lives inside
+ * its parent's turn, which waits for it), nor does Copilot (a sub-agent is a tool call of the turn, `subagent.started` to
+ * `subagent.completed`): [] for both.
+ */
+export function stoppedSubAgents(harness, stdout) {
+  if (harness !== "claude") return [];
+  const agents = new Map();
+  const stops = new Set();
+  const stopped = [];
+  for (const e of jsonLines(stdout)) {
+    if (e?.type === "assistant") {
+      for (const c of e.message?.content || []) if (c?.type === "tool_use" && c.name === "TaskStop" && typeof c.input?.task_id === "string") stops.add(c.input.task_id);
+    } else if (e?.type === "system" && typeof e.task_id === "string") {
+      if (e.subtype === "task_started" && e.task_type === "local_agent") agents.set(e.task_id, typeof e.description === "string" ? e.description : "");
+      else if (e.subtype === "task_notification" && e.status === "stopped" && agents.has(e.task_id)) stopped.push(e.task_id);
+    }
+  }
+  return [...new Set(stopped)].filter((id) => !stops.has(id)).map((id) => ({ id, description: agents.get(id) }));
+}
+
+/**
  * The cache split of the first model request of a Claude run: its first assistant message's `usage` (stream-json
  * repeats one message per content block, all with the same usage). `cache_creation` splits the writes by TTL, so the
  * record shows which TTL the request used. Null when the run printed no assistant message with usage.

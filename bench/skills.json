@@ -48,9 +48,9 @@
       "words": 695
     },
     "pendulum-implement-split": {
-      "sha256": "43d8d0f960f9dee74324fec61d95a0cebb150afa28f8d1a5112bdc008ac281a1",
+      "sha256": "abcff42dd1cdb328f370aa5409e809d58cf95ebc99d72b7d1f6272528f1d5be0",
       "lines": 40,
-      "words": 697,
+      "words": 700,
       "files": {
         "agents/openai.yaml": {
           "sha256": "c74f2fc74862dce1f78001b7a84f6a40282786637751cff4227eff3f31a81d28",
@@ -111,9 +111,9 @@
           "words": 894
         },
         "reference.md": {
-          "sha256": "1fe78165d722fc35f35cec6e3a69a514f3043110c210bc0fd99ab8e990b0187c",
+          "sha256": "671057d494ef0c19a74c381b7c26a245000c6271490338d8e37ac66e83631ec2",
           "lines": 24,
-          "words": 1267
+          "words": 1277
         }
       }
     },

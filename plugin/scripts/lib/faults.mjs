@@ -6,6 +6,8 @@
 //   false), so the decision model classifies the failed commands' outputs once, at the stage's end (openSandboxCheck).
 //   Pendulum's own validation commands mark their start in their sandbox (checkout.mjs sh), so one whose sandbox did
 //   not start is noted as it happens (noteFault), never asked about and never a red.
+// - `subagent-stopped`: the harness stopped a sub-agent of the session before it reported (#1324), read from the harness's
+//   stream as the pass ends (usage.mjs stoppedSubAgents) and noted then (noteFault).
 // - the validation reds the stage saw, each by its structured identity: a failing command as the repository configures
 //   it, or a failing check, its failed step and each failing test the runner annotated (path and title), never by the
 //   failure's text.
@@ -22,7 +24,7 @@ import { FINDINGS_MAX, lastRecord, recordLine } from "./logic.mjs";
 import { SAME_INPUT_CAP, TRIAGE_MODEL, confidenceFloor } from "./triage.mjs";
 
 /** The fault kinds a stage records. */
-export const FAULT_KINDS = Object.freeze(["sandbox-start"]);
+export const FAULT_KINDS = Object.freeze(["sandbox-start", "subagent-stopped"]);
 
 /** The shell tools whose failures count as failed commands: Claude Code's and Copilot's (drift.mjs COPILOT_SHELL). */
 const CLAUDE_SHELL = new Set(["Bash"]);
@@ -181,7 +183,7 @@ export function openSandboxCheck({ inputs = {}, env = process.env, home = homedi
 
 /** The fault kinds this stage met that Pendulum read from structure itself (noteFault), each once. */
 const SEEN = new Set();
-/** Record that the stage met fault `kind` (FAULT_KINDS), as Pendulum read it: a validation command's sandbox that did not start. */
+/** Record that the stage met fault `kind` (FAULT_KINDS), as Pendulum read it: a validation command's sandbox that did not start, a sub-agent its harness stopped. */
 export const noteFault = (kind) => {
   if (FAULT_KINDS.includes(kind)) SEEN.add(kind);
 };
