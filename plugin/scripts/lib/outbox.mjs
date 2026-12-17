@@ -24,7 +24,7 @@ import { NetworkDown, OUTAGE, downFor, gitProxyEnv, networkBack, originOf, stopp
 import { commandFailed, gitError, heldSecrets, log, logName, redactSecrets, secretForms } from "./inputs.mjs";
 import { untarAsAgent } from "./untar.mjs";
 import { entriesProblem, patchFiles, patchTextProblem, rawEntries } from "./handover.mjs";
-import { addedOf, allChanged, aloneHeld, contextPart, hunkHeld, hunkPart, hunkView, hunksOf, keptInput, lineCounts, linesAt, linesGone, linesHeld, linesMissing, nearOf, newLine, placesOf, removedOf, sameLines, subsOf, withNear, WORD_DIFF, editsOf } from "./kept.mjs";
+import { addedOf, allChanged, aloneHeld, contextPart, hunkHeld, hunkPart, hunkView, hunksOf, keptInput, lineCounts, linesAt, linesGone, linesHeld, linesMissing, nearOf, newLine, placesOf, removedOf, sameLines, subsOf, withNear, WORD_DIFF, editsOf, mergedAt, wordsIn } from "./kept.mjs";
 import { PROSE_ATTRS, isProse, proseAttrs, sentenceMerge } from "./sentences.mjs";
 import { jsonMerge, keepsBoth } from "./json-merge.mjs";
 import { GATEWAY } from "./adapters/decider.mjs";
@@ -1167,18 +1167,28 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         // Over the size: the other files' lines go first, then this file's (as #1240's places do); the question says
         // of each that it was not checked.
         // The side's other hunks to the file that make one of this hunk's word edits (kept.mjs editsOf, on git's word
-        // diff of the side's change), nearest first, each with whether the merge has it exactly (hunkHeld): a moot
-        // question that sees only this hunk reads the other side's version standing here as moot even where the merge
-        // keeps the same edit elsewhere (a port moved in two places, kept in one; a rename kept at the definition only).
+        // diff of the side's change), nearest first: a moot question that sees only this hunk reads the other side's
+        // version standing here as moot even where the merge keeps the same edit elsewhere (a port moved in two places,
+        // kept in one; a rename kept at the definition only). Only an edit whose old words still stand in the merged
+        // lines here (the other side kept what it applies to) and whose new words stand in the merged lines where the
+        // other hunk applies (the merge has it there, as written or adapted: `app.listen(9090, host)`), on exact words
+        // (kept.mjs wordsIn); else the question is as without them: where the branch replaced the call or the value
+        // with its own, nothing of the old words is left here for the edit to apply to.
         // They go last for size, after the other files' and this file's lines.
         const words = hunksOf((await diff(change.before, change.after, p, { extra: WORD_DIFF, max: readMaxBytes })) ?? "");
-        const own = editsOf(h.raw, words);
+        const here = mergedAt(lines, toHead, was);
+        const own = new Set([...editsOf(h.raw, words)].filter((e) => wordsIn(e.split("\u0000")[0], here)));
+        const sides = await ranges(change.before, change.after);
         const same = hunks
           .filter((x) => x !== h && !x.over)
-          .map((x) => ({ x, edits: [...editsOf(x.raw, words)].filter((e) => own.has(e)).map((e) => e.split("\u0000")) }))
+          .map((x) => {
+            const there = mergedAt(subsOf(x.raw, sides).flatMap((m) => Array.from({ length: m.count }, (_, i) => m.from + i)), toHead, was);
+            const edits = [...editsOf(x.raw, words)].filter((e) => own.has(e)).map((e) => e.split("\u0000")).filter(([, b]) => wordsIn(b, there));
+            return { x, edits };
+          })
           .filter((y) => y.edits.length)
           .sort((a, b) => Math.abs(a.x.raw.from - h.raw.from) - Math.abs(b.x.raw.from - h.raw.from))
-          .map(({ x, edits }) => ({ at: x.at, text: x.text, edits, held: !!x.held }));
+          .map(({ x, edits }) => ({ at: x.at, text: x.text, edits }));
         let question = { ...item([asked]), main: touching.map((m) => m.text).join("\n"), ...facts, same, sameLeft: 0 };
         if (Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, elsewhere: null };
         if (Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, back: null };

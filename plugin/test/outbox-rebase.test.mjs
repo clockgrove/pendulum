@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { JUDGE_PATH_MAX_BYTES } from "../scripts/lib/outbox.mjs";
-import { KEPT_QUESTION, hunkHeld, hunksOf, keptInput, nearOf, openKeptCheck, withNear } from "../scripts/lib/kept.mjs";
+import { EDIT_WORDS, KEPT_QUESTION, WORD_DIFF, editsOf, hunkHeld, hunksOf, keptInput, mootQuestion, nearOf, openKeptCheck, withNear } from "../scripts/lib/kept.mjs";
 import { sentenceMerge } from "../scripts/lib/sentences.mjs";
 import { updateGuard } from "../scripts/lib/update.mjs";
 import { open, repos } from "./fixtures/outbox.mjs";
@@ -315,7 +315,7 @@ function byCount({ group = "lost", alone = () => "kept" } = {}) {
     model: "fake/model",
     async decide(input, question) {
       const at = [...input.matchAll(/^Hunk (\d+) of \d+ /gm)].map((m) => Number(m[1]));
-      asked.push({ input, question: question.name, at });
+      asked.push({ input, question: question.name, instructions: question.instructions, at });
       if (question.name === "hunk_moot") return { verdict: "conflict", confidence: 0.9 };
       return { verdict: at.length > 1 ? group : alone(at[0]), confidence: 0.9 };
     },
@@ -374,22 +374,55 @@ test("#1327: the other side's hunks nearest the hunks asked about are the last a
   assert.deepEqual(withNear(q, near, full).near, [h(12).text, h(20).text, h(105).text, h(200).text]);
 });
 
-test("#1327: a moot question about a hunk of main's is shown main's other hunks that make the same word edit, and whether the merge keeps each: a port moved in two places and kept in one, a rename kept at the definition only", async () => {
+test("#1327: the word edits two hunks can share are a value or name within one line: a word at one line's end and the next line's start pair with nothing, a long run is dropped", () => {
+  const dir = mkdtempSync(join(tmpdir(), "edits-"));
+  writeFileSync(join(dir, "a"), "port 8080 end\nstart here\nx = compute(a, b);\nlisten 8080;\n");
+  writeFileSync(join(dir, "b"), "port 9090\nmore here\nx = 42 + y * z - w;\nlisten 9090;\n");
+  // git diff --no-index exits 1 on a difference.
+  let out = "";
+  try {
+    execFileSync("git", ["diff", "--no-index", ...WORD_DIFF, "a", "b"], { cwd: dir, encoding: "utf8" });
+  } catch (e) {
+    out = e.stdout;
+  }
+  const words = hunksOf(out);
+  assert.deepEqual([...editsOf({ from: 1, count: 4 }, words)].map((e) => e.split("\u0000")), [["8080", "9090"]]);
+  assert.equal(EDIT_WORDS, 4);
+});
+
+test("#1327: a moot question about a hunk of main's is shown main's other hunks that make the same word edit where the old words still stand here and the new words there: a port moved in two places and kept in one, as written or adapted, a rename kept at the definition only; none where the branch replaced what the edit applied to", async () => {
   const fill = (n) => Array.from({ length: n }, (_, i) => `// filler ${i + 1} ${"x".repeat(30)}`).join("\n");
+  // Every moot question the check asks about a hunk of main's, by its input.
   const moot = async (path, { base, branch, main, merge }) => {
     const t = await drafted({ base: { [path]: base }, commits: [{ [path]: branch }], main: { [path]: main } });
     t.write({ [path]: merge });
     const j = byCount({ group: "lost", alone: () => "lost" });
     const { why } = await t.kept(j.judge);
     assert.notEqual(why, "");
-    return j.asked.find((a) => a.question === "hunk_moot").input;
+    return j.asked.filter((a) => a.question === "hunk_moot");
   };
-  const port = (url, port) => `export const API_URL = "http://localhost:${url}";\n${fill(12)}\nexport const server = { host: "localhost", port: ${port} };\n`;
-  const ported = await moot("src/config.js", { base: port("8080/api", 8080), branch: port("8080/api/v2", 8080), main: port("9090/api", 9090), merge: port("8080/api/v2", 9090) });
-  assert.match(ported, /For context, not asked about: hunk 2 of 2 of the default branch's change to the file, which makes the same edit as the hunk asked about \("8080" to "9090"\) and which the merge has exactly as the hunk leaves it:\n<<<BEGIN [0-9a-f]+>>>\n[^]*\+export const server = \{ host: "localhost", port: 9090 \};/);
+  const shares = (n, of, edit, line) => new RegExp(`For context, not asked about: hunk ${n} of ${of} of the default branch's change to the file, which makes one of the hunk's own edits, and whose new words the merged file has where it applies:\\n<<<BEGIN [0-9a-f]+>>>\\n[^]*\\+${line}[^]*The edits hunk ${n} shares with the hunk asked about, one a line, old words then new words, each quoted:\\n<<<BEGIN [0-9a-f]+>>>\\n${edit}\\n<<<END`);
+  const port = (url, listen, filler = 12) => `export const API_URL = ${url};\n${fill(filler)}\napp.listen(${listen});\n`;
+  // The branch moves the API on; main moves the port in both places; the merge keeps the branch's URL with 8080 in it.
+  const [small] = await moot("src/config.js", { base: port('"http://localhost:8080/api"', "8080"), branch: port('"http://localhost:8080/api/v2"', "8080"), main: port('"http://localhost:9090/api"', "9090"), merge: port('"http://localhost:8080/api/v2"', "9090") });
+  assert.match(small.input, shares(2, 2, '"8080" "9090"', "app\\.listen\\(9090\\);"));
+  // In a file given in views, the merge has the port at the listen call adapted to the branch's new argument.
+  const asked = await moot("src/config.js", { base: port('"http://localhost:8080/api"', "8080", 1000), branch: port('"http://localhost:8080/api/v2"', "8080, host", 1000), main: port('"http://localhost:9090/api"', "9090", 1000), merge: port('"http://localhost:8080/api/v2"', "9090, host", 1000) });
+  const large = asked.find((a) => /^-export const API_URL/m.test(a.input));
+  assert.match(large.input, shares(2, 2, '"8080" "9090"', "app\\.listen\\(9090\\);"));
+  // The listen call's own moot question: no 8080 stands there, so nothing is shared.
+  assert.doesNotMatch(asked.find((a) => a !== large).input, /For context, not asked about/);
   const load = (name, call) => `export function ${name}(text) {\n  return JSON.parse(text);\n}\n${fill(1000)}\nexport const config = ${call};\n`;
-  const renamed = await moot("src/load.js", { base: load("parse", "parse(raw)"), branch: load("parse", "parse(raw, { strict: true })"), main: load("parseConfig", "parseConfig(raw)"), merge: load("parseConfig", "parse(raw, { strict: true })") });
-  assert.match(renamed, /For context, not asked about: hunk 1 of 2 of the default branch's change to the file, which makes the same edit as the hunk asked about \("parse" to "parseConfig"\) and which the merge has exactly as the hunk leaves it:\n<<<BEGIN [0-9a-f]+>>>\n[^]*\+export function parseConfig\(text\) \{/);
+  const [renamed] = await moot("src/load.js", { base: load("parse", "parse(raw)"), branch: load("parse", "parse(raw, { strict: true })"), main: load("parseConfig", "parseConfig(raw)"), merge: load("parseConfig", "parse(raw, { strict: true })") });
+  assert.match(renamed.input, shares(1, 2, '"parse" "parseConfig"', "export function parseConfig\\(text\\) \\{"));
+  // The branch replaced the call, or the URL, with its own: the old words are gone here, and the question is as
+  // without the same edit elsewhere, which main's change to the whole file leaves moot here.
+  const [call] = await moot("src/load.js", { base: load("parse", "parse(raw)"), branch: load("parse", "readYaml(raw)"), main: load("parseConfig", "parseConfig(raw)"), merge: load("parseConfig", "readYaml(raw)") });
+  const [url] = await moot("src/config.js", { base: port('"http://localhost:8080/api"', "8080"), branch: port("config.healthUrl", "8080"), main: port('"http://localhost:9090/api"', "9090"), merge: port("config.healthUrl", "9090") });
+  for (const q of [call, url]) {
+    assert.doesNotMatch(q.input, /For context, not asked about/);
+    assert.equal(q.instructions, mootQuestion("main").instructions);
+  }
 });
 
 test("#763: a conflict pass that keeps an entry the branch removed from a JSON array gets one corrective pass naming every hunk; restored it pushes, lost again it Blocks", async () => {
