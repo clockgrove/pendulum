@@ -2466,7 +2466,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     const byId = new Map((detail?.jobs || []).map((j) => [j.id, j]));
     const jobs = v.fromChecks
       ? (v.failedRuns?.length ? v.failedRuns : [{ name: `required checks ${checks.names.join(", ")}` }]).filter((r) => !byId.get(r.id)?.aggregate).map((r) => ({ name: r.name, sig: byId.get(r.id)?.sig ?? null }))
-      : failures.map((f) => ({ name: f.command, sig: failureSignature(f.command, f.full || f.output || "") }));
+      : failures.map((f) => ({ name: f.command, sig: commandSignature(f) }));
     const passed = v.fromChecks ? (v.runs || []).filter((r) => r.conclusion === "success").map((r) => r.name) : (v.results || []).filter((r) => r.ok).map((r) => r.command);
     const head = v.sha || v.head || "";
     return { head, at: `${label} pass ${passes}${head ? ` on ${head.slice(0, 7)}` : ""}`, jobs, passed, lead: lead || failureLead(jobs.map((j) => ({ name: j.name, line: j.sig?.line, lines: j.sig?.lines }))), ...(!v.fromChecks && outsideNow.size ? { outside: [...outsideNow] } : {}) };
@@ -2958,6 +2958,17 @@ export function redOfDetail(detail, { failures = null, failed = null, refusal = 
       : [failed];
   const lead = failureLead(leadJobs(detail?.jobs)) || failureLead(refusal?.jobs);
   return { failures: out, lead, tail: leadDetail(lead, failed?.output ?? "", failed?.lines) };
+}
+
+/**
+ * A failed command's signature as a red's shape carries it (validationLoop redShape): its output's (triage.mjs
+ * failureSignature), its leading line the failure's own `reason` when it says its cause in one (checkout.mjs
+ * runRegeneration), so the Block's quoted lead names that cause before the command's own output; the class and the
+ * folded lines stay the output's, which the progress check compares.
+ */
+export function commandSignature(f) {
+  const sig = failureSignature(f.command, f.full || f.output || "");
+  return f.reason ? { ...sig, line: f.reason } : sig;
 }
 
 /**
