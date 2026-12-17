@@ -2373,7 +2373,7 @@ async function main() {
   const scope = await reviewScope(outbox.git, { reviews, comments: marks.comments, issue, base: outbox.base, head: startHead, maxBytes: REVIEW_DIFF_BYTES });
   const alreadyReviewed = scope.covered;
   const foundationDue = foundation && (!alreadyReviewed || !covered.foundation);
-  if (alreadyReviewed) log(`PR #${pr.number} already has Pendulum's one review pass${scope.since === startHead ? "" : ` (its head only rebases the covered ${scope.since.slice(0, 7)})`}; ${foundationDue ? "the foundation pass runs alone, then " : ""}validating and merging without a second pass`);
+  if (alreadyReviewed) log(`PR #${pr.number} already has Pendulum's one review pass${scope.since === startHead ? "" : ` (its head only rebases the covered ${scope.since.slice(0, 7)})`}; ${foundationDue ? "the foundation pass runs alone, then " : ""}no second reviewer pass: its open findings are answered, then it is validated and merged`);
   else if (scope.since) log(`PR #${pr.number}: commits since the head Pendulum's review covers (${scope.since.slice(0, 7)}) go to the reviewer${scope.diff === null ? `, the whole PR (${scope.why})` : scope.conflicts ? `, the send-back's resolution of its conflicts in ${conflictFiles(scope.conflicts)} and its fix passes` : ", the changes since that head"}`);
   // A head already reviewed whose stage applies maintainers' decisions (a Question's answer, a comment no pass had read):
   // its answer pass starts as a reviewer would, beside the checks (#700). Its commits are validated after it, or, when
