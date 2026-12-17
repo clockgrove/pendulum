@@ -8,6 +8,7 @@ import { progressBody, progressCard } from "../scripts/lib/progress-card.mjs";
 import { orderNote, overlapMarker, overlapOf } from "../scripts/lib/overlap.mjs";
 import { blockMarker, rebaseCostMarker } from "../scripts/lib/logic.mjs";
 import { questionComments, rebaseNotice } from "../scripts/lib/session.mjs";
+import { heldOf, holdBody, holdRecord } from "../scripts/lib/cap-hold.mjs";
 
 /** Issue 7's Question comment as applyExit posts it: its marker line, then its body. */
 const questionComment = (o) => questionComments({ issue: 7, ...o }).map((c) => `${c.mark}\n${c.body}`)[0];
@@ -68,6 +69,14 @@ test("waiting on another Objective: the sibling ahead in the merge order, its PR
 test("queued: an open dependency holds it, else max_concurrent when the repository's Running ones fill it", () => {
   assert.deepEqual(nowOf({ state: "Queued", blockers: ["#902"], running: 0, max: 3 }), { kind: "waiting-on", issue: "#902", issues: ["#902"], why: "a dependency (blocked by) is open", since: null, url: null });
   assert.deepEqual(nowOf({ state: "Queued", blockers: [], running: 3, max: 3 }), { kind: "queued", holds: "max_concurrent", running: 3, max: 3 });
+});
+
+test("queued: the dispatcher's daily_usd hold note says what holds a ready Objective; with none, nothing does", () => {
+  const rec = holdRecord({ spent: 165.05, limit: 100, since: Date.parse("2026-12-15T23:25:00Z"), now: Date.parse("2026-12-15T23:25:00Z") });
+  const held = heldOf([{ id: 3, user: ME, html_url: "h1", body: holdBody(19, rec) }], 19, own);
+  const now = nowOf({ state: "Queued", number: 19, blockers: [], running: 0, max: 3, held });
+  assert.deepEqual([now.kind, now.holds, now.held.until, now.held.limit, now.held.spend, now.held.url], ["queued", "daily_usd", "2026-12-16T00:00:00.000Z", 100, rec.spend, "h1"]);
+  assert.deepEqual(nowOf({ state: "Queued", number: 19, blockers: [], running: 0, max: 3, held: heldOf([], 19, own) }), { kind: "queued", holds: null, running: 0, max: 3 });
 });
 
 test("question: the newest notice of Pendulum's own, its words after the operator's mention, and where it is answered", () => {

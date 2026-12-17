@@ -176,9 +176,9 @@
       }
     },
     "pendulum-serve": {
-      "sha256": "b9b7d77388a425a32dbcb1a0a6439c8de22de3175a604388f9604cfa2ffb3d3f",
+      "sha256": "b81e884eb7d8ed781105d5c7f817648abe1764b0263de5ec619ac96828bc359d",
       "lines": 37,
-      "words": 687,
+      "words": 691,
       "files": {
         "reference.md": {
           "sha256": "5f134201c4b992515b127f7874cb3e6d1f2e8a4c51fd67c61907dd5b60d6ac99",

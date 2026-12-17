@@ -925,6 +925,12 @@ export const doneRecord = (labels) => `Pendulum: this Objective is closed, so it
 /** The `code` of a selectReady skip daily_usd made: the queued work it held starts when the UTC day turns. */
 export const DAILY_CAP = "daily-cap";
 /**
+ * The `code` of a selectReady skip that decided nothing of the Objective's readiness: its blocked-by relations or a
+ * blocker's state unread, a backoff (`deferred`) or the caller's own hold (`held`). Whether daily_usd holds it is
+ * unknown this tick, so its hold note (cap-hold.mjs) is left as it is.
+ */
+export const UNDECIDED = "undecided";
+/**
  * When the dispatcher wakes for the queued work daily_usd held back (selectReady's skips of code DAILY_CAP): the next
  * UTC midnight after `now` (ms). Null when it held none back, or when today's spend could not be read (`usageError`:
  * that hold is a retry, not the day's cap).
@@ -945,7 +951,8 @@ export const dailyCapWake = (skipped, { usageError = null, now }) => (!usageErro
  *  running:     the repository's Running Objectives, every route's (max_concurrent caps the repository as a whole);
  *               when absent, the Running ones among `issues`
  * Returns {ready: [numbers], skipped: [{number, reason, code?}], running, reason}: `reason` is for people; `code`
- * DAILY_CAP marks the entries daily_usd held back, which the dispatcher wakes for at the UTC day's turn.
+ * DAILY_CAP marks the entries daily_usd held back, which the dispatcher wakes for at the UTC day's turn, and UNDECIDED
+ * those whose readiness this tick could not decide.
  */
 export function selectReady({ issues, repo = null, statuses = {}, held = {}, maxConcurrent, dailyUsd, spentToday = 0, unknownToday = 0, billingToday = null, deferred = {}, running: repoRunning = null }) {
   const skipped = [];
@@ -962,21 +969,21 @@ export function selectReady({ issues, repo = null, statuses = {}, held = {}, max
     // lasts until fixed, so its reason names the cause and the fix and promises no next tick.
     if (issue.relationsUnread) {
       const { why, next } = issue.relationsUnread;
-      skipped.push({ number: issue.number, reason: next ? `blocked-by relations not read (${why}); next tick` : `blocked-by relations not read: ${why}` });
+      skipped.push({ number: issue.number, reason: next ? `blocked-by relations not read (${why}); next tick` : `blocked-by relations not read: ${why}`, code: UNDECIDED });
       continue;
     }
     if (deferred[issue.number]) {
-      skipped.push({ number: issue.number, reason: deferred[issue.number] });
+      skipped.push({ number: issue.number, reason: deferred[issue.number], code: UNDECIDED });
       continue;
     }
     const open = openBlockersOf(issue, repo);
     if (open.count) {
       const unseen = open.unseen ? [`${open.unseen} issue${open.unseen === 1 ? "" : "s"} whose state was not read`] : [];
-      skipped.push({ number: issue.number, reason: `blocked by ${[...open.names, ...unseen].join(", ")}` });
+      skipped.push({ number: issue.number, reason: `blocked by ${[...open.names, ...unseen].join(", ")}`, ...(open.names.length ? {} : { code: UNDECIDED }) });
       continue;
     }
     if (Object.hasOwn(held, issue.number)) {
-      skipped.push({ number: issue.number, reason: held[issue.number] });
+      skipped.push({ number: issue.number, reason: held[issue.number], code: UNDECIDED });
       continue;
     }
     candidates.push(issue);

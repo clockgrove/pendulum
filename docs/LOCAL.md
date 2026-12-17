@@ -179,21 +179,22 @@ Marking a plan-time Question's PR ready starts a review that can merge partial w
 
 A supervising session leaves source work to the worker; a stage start or lease, not a pick or Running label, confirms work began.
 
-`pendulum wait`, in the background, exits when something needs a look, on every route, with the local token or your `gh` login.
+`pendulum wait` exits when something needs a look, on every route, with the local token or your `gh` login.
 
 Each event is one JSON line on stdout, `{"event", "issue", "title", "url", "at", "cursor"}`; logs go to stderr.
 - `blocked`, `question` and `in-review` when Pendulum sets that state label;
 - `merged` when the issue closes with the newest PR on `pendulum/<issue>` merged, else `closed` (both with `"pr"`);
 - `handover` once a hand-over waits for a person (its Objective's PR merged, or none), with `"files"`, `"command"`, `"standing"`;
 - `stalled` once per stall nothing takes on (never a live stage), with `"reason"` and `"command"` (`pendulum resume`, or `pendulum serve` on a lost loop's host);
+- `held` once per `daily_usd` hold on ready work, with `"issues"`, `"until"`, `"fix"`;
 - `drained` (`"issue": null`, listing `"blocked"`, `"question"` and `"stalled"`) when nothing else is Queued, Running or In review.
 
-Name issues to wait on those only; `--on blocked,stalled,drained` filters the kinds.
-It exits 0 after its first lines, or keeps going with `--follow`.
+Name issues to wait on those only; `--on blocked,stalled,held,drained` filters the kinds.
+It exits 0 after its first lines; `--follow` keeps going.
 `--timeout S` ends with a `timeout` line, exit 3; other failures, an `error` line, exit 1.
-Rerun with `--since <cursor>` to miss and repeat nothing, or a zoned time.
+`--since <cursor>` (or a zoned time) misses and repeats nothing.
 A cursor over ten pages back gets a `gap` line: events may be missing.
-Its conditional reads cost no rate limit while nothing changes.
+Unchanged, its conditional reads cost no rate limit.
 
 ### Filing a plan
 
@@ -250,7 +251,7 @@ The state label and Project card are drawn from those and decide nothing.
 
 Each stage writes its dollars into its progress comment, so `daily_usd` counts local and Actions spend together.
 Once the UTC day's spend reaches `daily_usd`, no new stage starts until the next day; running stages, reviews and answer passes go on.
-A `--here` run writes no spend and is not counted: its Delivery comment is no stage.
+A `--here` run writes no spend: its Delivery comment is no stage.
 
 Each figure says how it is billed:
 - "API-equivalent at list prices, on the subscription": a claude.ai login, `CLAUDE_CODE_OAUTH_TOKEN`, or a Codex ChatGPT login.

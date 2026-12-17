@@ -4,10 +4,11 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { WAIT_KINDS, jsonLine, objectiveRead, parseCursor, waitSteps } from "../scripts/lib/wait.mjs";
+import { WAIT_KINDS, cursorText, jsonLine, objectiveRead, parseCursor, waitSteps } from "../scripts/lib/wait.mjs";
+import { heldOf, holdBody, holdFix, holdReason, holdRecord } from "../scripts/lib/cap-hold.mjs";
 import { exitsBody, leaseBody } from "../scripts/lib/reconcile.mjs";
 import { ledgerLine } from "../scripts/lib/ledger.mjs";
-import { setPendulumApp, setSelf, spendMarker } from "../scripts/lib/logic.mjs";
+import { setPendulumApp, setSelf, spendMarker, spendText } from "../scripts/lib/logic.mjs";
 import { noAnswer, stepsOf } from "./fixtures/steps.mjs";
 import { openIssuesOf } from "../scripts/lib/github.mjs";
 
@@ -19,7 +20,8 @@ const idOf = (c) => parseCursor(c).id;
 /** One repository's issues, PRs and issue events; `answer(step)` is GitHub's answer to a waitSteps read. */
 function repoState() {
   // `stalls`: each Objective's stall (attention.mjs attentionOf) as its facts would give it, by issue number.
-  const s = { issues: new Map(), events: [], prs: {}, stalls: new Map(), nextId: 36_000_000_000, at: T0 };
+  // `holds`: each Objective's newest spend-cap hold note (cap-hold.mjs heldOf) as its facts would give it.
+  const s = { issues: new Map(), events: [], prs: {}, stalls: new Map(), holds: new Map(), nextId: 36_000_000_000, at: T0 };
   const issue = (number, labels = [OBJ], extra = {}) => s.issues.set(number, { number, title: `Objective ${number}`, html_url: `https://github.com/acme/widgets/issues/${number}`, state: "open", labels: labels.map((name) => ({ name })), ...extra });
   const event = (number, event, label = null, id = null) => {
     const i = s.issues.get(number);
@@ -40,7 +42,7 @@ function repoState() {
     // The Objective's reading as its facts give it: here the fixture's labels stand for the facts.
     if (step.read === "state") {
       const state = { "pendulum:running": "Running", "pendulum:blocked": "Blocked", "pendulum:question": "Question", "pendulum:in-review": "In review" }[s.issues.get(step.issue).labels.map((l) => l.name).find((l) => l !== OBJ)] ?? "Queued";
-      return { state, attention: step.attention ? (s.stalls.get(step.issue) ?? null) : null, expires: null, pr: null };
+      return { state, attention: step.attention ? (s.stalls.get(step.issue) ?? null) : null, expires: null, pr: null, held: s.holds.get(step.issue) ?? null };
     }
     if (step.read === "open") return [...s.issues.values()].filter((i) => i.state === "open" && i.labels.some((l) => l.name === OBJ));
     if (step.read === "pulls") return (s.prs[`pendulum/${step.issue}`] || []).slice(0, 1);
@@ -76,7 +78,7 @@ test("a Block is told on the poll after it, once, with the newest event as the c
   gh.issue(5, [OBJ, "pendulum:running"]);
   gh.issue(6, [OBJ]);
   gh.event(5, "labeled", "pendulum:running");
-  const r = await waiting(gh, [() => {}, () => gh.state(5, "pendulum:blocked")], { kinds: WAIT_KINDS.filter((k) => k !== "drained" && k !== "stalled") });
+  const r = await waiting(gh, [() => {}, () => gh.state(5, "pendulum:blocked")], { kinds: WAIT_KINDS.filter((k) => !["drained", "stalled", "held"].includes(k)) });
   assert.equal(r.code, 0);
   const last = gh.s.events.at(-1).id;
   assert.deepEqual(r.lines.map(({ cursor, ...l }) => l), [{ event: "blocked", issue: 5, title: "Objective 5", url: "https://github.com/acme/widgets/issues/5", at: gh.s.events.at(-1).created_at }]);
@@ -165,6 +167,139 @@ test("stalled: told once per anchor and carried on the cursor; an Objective whos
   const anew = await waiting(gh, [], { since: cursor, kinds: ["stalled"] });
   assert.deepEqual(anew.lines.map((l) => [l.event, l.issue, l.since]), [["stalled", 5, "2026-11-14T14:20:00.000Z"]]);
   assert.deepEqual(parseCursor(anew.lines[0].cursor).stalled, ["5:exit-missing:1794666000"], "the stall gone by is no longer carried");
+});
+
+/** A hold note's reading (heldOf) as the dispatcher writes it: daily_usd reached, from `since`, written at `at`. */
+const holdOf = (n, { since = T0 - 3_600_000, at = since, spent = 165.05 } = {}) => {
+  const body = holdBody(n, holdRecord({ spent, unknown: 8, byBilling: { subscription: spent }, limit: 100, since, now: at }));
+  return heldOf([{ id: 900 + n, body, user: { login: "pendulum-app[bot]" }, html_url: `https://github.com/acme/widgets/issues/${n}#issuecomment-${900 + n}` }], n, () => true);
+};
+
+test("held: a spend cap holding ready work is told once per hold, with the cap, spend, lift time and setting, and carried on the cursor", async () => {
+  const gh = repoState();
+  gh.issue(19, [OBJ], { comments: 3 });
+  gh.issue(20, [OBJ], { comments: 1 });
+  gh.event(20, "labeled", OBJ);
+  // #19's blockers closed and the dispatcher noted the daily_usd hold on it: its comment count moves.
+  const r = await waiting(gh, [() => {}, () => (gh.s.holds.set(19, holdOf(19)), (gh.s.issues.get(19).comments = 4)), () => {}], { follow: true, timeoutMs: 95_000 });
+  assert.deepEqual(r.lines.map((l) => [l.event, l.issue]), [["held", null], ["timeout", null]]);
+  const { cursor, at, ...line } = r.lines[0];
+  assert.deepEqual(line, {
+    event: "held",
+    issue: null,
+    cap: "daily_usd",
+    since: "2026-11-14T13:00:00.000Z",
+    until: "2026-11-15T00:00:00.000Z",
+    spent: 165.05,
+    unknown: 8,
+    spend: line.spend,
+    limit: 100,
+    issues: [19],
+    setting: "PENDULUM_DAILY_USD",
+    reason: line.reason,
+    fix: line.fix,
+    url: "https://github.com/acme/widgets/issues/19#issuecomment-919",
+  });
+  assert.deepEqual([line.spend, line.reason, line.fix], [spendText({ usd: 165.05, unknown: 8, byBilling: { subscription: 165.05 } }), holdReason(line), holdFix("daily_usd", "2026-11-15T00:00:00.000Z")]);
+  assert.deepEqual(parseCursor(cursor).held, ["daily_usd:1794661200"]);
+
+  // From the cursor, the same hold is not told again, though another Objective joins it.
+  gh.s.holds.set(20, holdOf(20, { at: T0 }));
+  const again = await waiting(gh, [], { since: parseCursor(cursor), timeoutMs: 30_000 });
+  assert.deepEqual(again.lines.map((l) => l.event), ["timeout"]);
+  assert.deepEqual(parseCursor(again.lines[0].cursor).held, ["daily_usd:1794661200"], "still held: the anchor goes on");
+
+  // Lifted (the cap raised, both started): the dispatcher deleted both notes; nothing told, and the anchor is no longer carried.
+  gh.s.holds.delete(19);
+  gh.s.holds.delete(20);
+  const lifted = await waiting(gh, [], { since: parseCursor(cursor), timeoutMs: 30_000 });
+  assert.deepEqual(lifted.lines.map((l) => l.event), ["timeout"]);
+  assert.deepEqual(parseCursor(lifted.lines[0].cursor).held, []);
+
+  // It recurs: a new hold, told again.
+  gh.s.holds.set(20, holdOf(20, { since: T0 + 60_000 }));
+  const anew = await waiting(gh, [], { since: parseCursor(lifted.lines[0].cursor) });
+  assert.deepEqual(anew.lines.map((l) => [l.event, l.issues, l.since]), [["held", [20], "2026-11-14T14:01:00.000Z"]]);
+});
+
+test("held: a running wait sees the lift (the note deleted moves the count) and a new hold, even one posted as the old note is deleted", async () => {
+  const gh = repoState();
+  gh.issue(19, [OBJ], { comments: 4, updated_at: "2026-11-14T13:00:00Z" });
+  gh.s.holds.set(19, holdOf(19));
+  const i = gh.s.issues.get(19);
+  const r = await waiting(
+    gh,
+    [
+      // The cap raised: the note deleted.
+      () => (gh.s.holds.delete(19), (i.comments = 3), (i.updated_at = "2026-11-14T14:00:30Z")),
+      // It recurs: a new note.
+      () => (gh.s.holds.set(19, holdOf(19, { since: T0 + 60_000 })), (i.comments = 4), (i.updated_at = "2026-11-14T14:01:00Z")),
+      // A new note posted as the old one is deleted, in one tick: the count is as it was; the issue's time moved.
+      () => (gh.s.holds.set(19, holdOf(19, { since: T0 + 90_000 })), (i.updated_at = "2026-11-14T14:01:30Z")),
+    ],
+    { kinds: ["held"], follow: true, timeoutMs: 125_000 },
+  );
+  assert.deepEqual(r.lines.map((l) => [l.event, l.since ?? null]), [
+    ["held", "2026-11-14T13:00:00.000Z"],
+    ["held", "2026-11-14T14:01:00.000Z"],
+    ["held", "2026-11-14T14:01:30.000Z"],
+    ["timeout", null],
+  ]);
+  assert.deepEqual(parseCursor(r.lines.at(-1).cursor).held, ["daily_usd:1794664890"]);
+});
+
+test("held: a wait from a time cursor no event follows tells a hold once, and the cursor it prints is an id cursor that carries it", async () => {
+  const gh = repoState();
+  gh.issue(19, [OBJ], { comments: 4 });
+  gh.event(19, "labeled", OBJ);
+  gh.s.holds.set(19, holdOf(19));
+  const r = await waiting(gh, [], { since: parseCursor("2026-11-14T14:30:00Z"), kinds: ["held"] });
+  assert.deepEqual(r.lines.map((l) => [l.event, l.issues]), [["held", [19]]]);
+  const c = parseCursor(r.lines[0].cursor);
+  assert.deepEqual([c.id, c.held], [gh.s.events.at(-1).id, ["daily_usd:1794661200"]]);
+  const again = await waiting(gh, [], { since: c, kinds: ["held"], timeoutMs: 30_000 });
+  assert.deepEqual(again.lines.map((l) => l.event), ["timeout"], "the anchor came with the cursor: told once");
+});
+
+test("held: a hold whose UTC day is over is not told; a narrowed wait tells only the Objectives it watches; --on leaves it out", async () => {
+  const gh = repoState();
+  gh.issue(19, [OBJ], { comments: 3 });
+  gh.issue(21, [OBJ], { comments: 3 });
+  gh.s.holds.set(19, holdOf(19, { since: T0 - 86_400_000 }));
+  const over = await waiting(gh, [], { timeoutMs: 30_000 });
+  assert.deepEqual(over.lines.map((l) => l.event), ["timeout"], "yesterday's note, not deleted yet, holds nothing today");
+  gh.s.holds.set(19, holdOf(19));
+  gh.s.holds.set(21, holdOf(21));
+  const narrowed = await waiting(gh, [], { issues: [21] });
+  assert.deepEqual(narrowed.lines.map((l) => [l.event, l.issues]), [["held", [21]]]);
+  const off = await waiting(gh, [], { kinds: ["blocked", "stalled", "drained"], timeoutMs: 30_000 });
+  assert.deepEqual(off.lines.map((l) => l.event), ["timeout"]);
+});
+
+test("held: the cursor round-trips its hold anchors and refuses a malformed list", () => {
+  const c = parseCursor(cursorText({ id: 500 }, false, [490], ["5:exit-missing:1"], ["daily_usd:1794661200"]));
+  assert.deepEqual(c, { id: 500, drained: false, seen: [500, 490], stalled: ["5:exit-missing:1"], held: ["daily_usd:1794661200"] });
+  assert.equal(parseCursor(cursorText({ id: 500 })).held.length, 0, "none told: left out, read back as none");
+  const bad = Buffer.from(JSON.stringify({ id: 500, drained: null, seen: [], held: [7] })).toString("base64url");
+  assert.equal(parseCursor(bad), null);
+});
+
+test("held: objectiveRead returns the Objective's newest hold note, from Pendulum or a writer, not from a stranger", async () => {
+  const N = 19;
+  const rec = holdRecord({ spent: 120, limit: 100, since: T0, now: T0 });
+  const note = (login, type = "User") => ({ id: 7, body: holdBody(N, rec), user: { login, type }, created_at: new Date(T0).toISOString(), html_url: "u" });
+  const data = { number: N, state: "open", labels: [{ name: "pendulum:objective" }] };
+  const repo = { owner: "acme", name: "widgets", full: "acme/widgets" };
+  const read = (comments) => objectiveRead(repo, { read: "state", issue: N, data }, { opts: {}, objectiveLabel: "pendulum:objective", maxParts: 6, given: { comments, pr: null, events: [], writersKnown: true } });
+  setSelf("kirk");
+  try {
+    const own = await read([note("kirk")]);
+    assert.equal(own.state, "Queued");
+    assert.deepEqual({ cap: own.held.cap, spent: own.held.spent, limit: own.held.limit, until: own.held.until, id: own.held.id }, { cap: "daily_usd", spent: 120, limit: 100, until: "2026-11-15T00:00:00.000Z", id: 7 });
+    assert.equal((await read([note("mallory")])).held, null, "a stranger's pasted marker holds nothing");
+  } finally {
+    setSelf(null);
+  }
 });
 
 test("drained: a stalled Objective counts as left for a person, and the drained line lists it", async () => {

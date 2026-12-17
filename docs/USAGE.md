@@ -179,7 +179,7 @@ Then:
 
 A comment counts only when its author has write access or is a maintainer the workflow names (`notify`, `maintainers`).
 
-`pendulum wait` prints one JSON line per Objective that Blocked, asked a Question, went In review, merged, closed or stalled (nothing takes it on), within 30 seconds, on every route ([LOCAL.md](LOCAL.md#run-it)); `pendulum status` shows stalls too.
+`pendulum wait` prints one JSON line per Objective that Blocked, asked a Question, went In review, merged, closed, stalled (nothing takes it on) or held (`daily_usd`), within 30 seconds, on every route ([LOCAL.md](LOCAL.md#run-it)); `pendulum status` shows stalls too.
 
 ## Pendulum merges on its own
 
