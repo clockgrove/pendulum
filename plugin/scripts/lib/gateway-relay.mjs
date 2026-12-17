@@ -75,8 +75,7 @@ import { markUnknown } from "./usage.mjs";
 export const GATEWAY_ORIGIN = "https://ai-gateway.vercel.sh";
 /**
  * The worker secret NAMEs whose value is relayed, never handed over (inputs.mjs RELAYED_SECRET_KEYS): the shell gets the
- * relay's token under the name its `worker_secrets` entry uses. AI_GATEWAY_API_KEY goes once Assetgrove, Clockgrove and
- * raccoon-world have renamed to VERCEL_AI_GATEWAY_API_KEY.
+ * relay's token under the name its `worker_secrets` entry uses.
  */
 export const RELAYED_NAMES = RELAYED_SECRET_KEYS;
 /** How a line names them: "VERCEL_AI_GATEWAY_API_KEY, AI_GATEWAY_API_KEY or OPENROUTER_API_KEY". */
