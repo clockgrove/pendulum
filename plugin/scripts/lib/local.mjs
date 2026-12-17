@@ -2693,6 +2693,9 @@ export const LOCAL_TOKEN_PERMISSIONS = "Contents, Issues and Pull requests read 
  */
 export const variablesRefusedLine = (status) => `the local token cannot read this repository's variables (HTTP ${status}), so its PENDULUM_* repository variables do not apply on this machine and the workflow's values stand; give the token Variables: read (docs/LOCAL.md, Set it up); serve asks again within the hour, at once after a restart or with a new token`;
 
+/** Pendulum's workflow file in an adopter repository: the settings every route reads from the default branch. */
+export const WORKFLOW_FILE = ".github/workflows/pendulum.yml";
+
 const workflowWarned = new Set();
 /**
  * The adopter workflow's top-level `env:` block, so a local run uses the repository's own configuration, read from the
@@ -2720,6 +2723,30 @@ export function workflowEnv(text, { warn = (line) => workflowWarned.has(line) ||
     if (typeof value === "string" && !value.includes("${{")) out[k] = value;
   }
   return out;
+}
+
+/**
+ * The regeneration command a workflow file's text sets, for a stage that follows the default branch's
+ * (checkout.mjs stageRegeneration): {command} when PENDULUM_REGENERATE in its top-level env block (workflowEnv) is plain
+ * text and nothing else in the file can set the command a stage runs: no job's or step's `env:` sets
+ * PENDULUM_REGENERATE and no step of Pendulum's Action (`uses: clockgrove/pendulum@...`) gives `regenerate` in its
+ * `with:`, either of which wins over the top-level block on a runner (inputs.mjs input). {command: null, why} otherwise.
+ */
+export function workflowRegenerate(text) {
+  let doc;
+  try {
+    doc = parseYaml(text);
+  } catch {
+    return { command: null, why: `has a ${WORKFLOW_FILE} that does not parse` };
+  }
+  const mapping = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+  const jobs = mapping(doc) && mapping(doc.jobs) ? Object.values(doc.jobs) : [];
+  const steps = jobs.flatMap((j) => (Array.isArray(j?.steps) ? j.steps : []));
+  const setsEnv = (o) => mapping(o?.env) && Object.hasOwn(o.env, "PENDULUM_REGENERATE");
+  const ours = (st) => typeof st?.uses === "string" && st.uses.trim().split("@")[0] === "clockgrove/pendulum";
+  if ([...jobs, ...steps].some(setsEnv) || steps.some((st) => ours(st) && mapping(st.with) && Object.hasOwn(st.with, "regenerate"))) return { command: null, why: `sets the command in a job, a step or the Action's \`regenerate\` input, which wins over its top-level env block` };
+  const command = String(workflowEnv(text, { warn: () => {} }).PENDULUM_REGENERATE ?? "").trim();
+  return command ? { command } : { command: null, why: `sets no PENDULUM_REGENERATE as plain text in ${WORKFLOW_FILE}'s env block` };
 }
 
 /** The working tree's workflow env block (workflowEnv); none when the file is absent, or does not parse (said once per process, on stderr). */

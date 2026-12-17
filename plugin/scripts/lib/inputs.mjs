@@ -802,6 +802,9 @@ export function resolveInputs({ args = {}, env = process.env } = {}) {
     validationRun: validationRun(list(get("validation")), get("budget_command"), get("regenerate")),
     // The regeneration command (docs/INSTALL.md, Generated files): the reviewed workflow file's alone, never the branch's.
     regenerate: String(get("regenerate") || "").trim(),
+    // Whether that command is the settings' PENDULUM_REGENERATE (the workflow's env block, inputTier 2), not a flag or the
+    // Action's `with:`: only then does a stage follow the default branch's workflow as it moves (checkout.mjs stageRegeneration).
+    regenerateFromWorkflow: inputTier("regenerate", { args, env }) === 2,
     // Where the regeneration check runs among validationRun's commands: after this many (regenerateAfter).
     regenerateAfter: regenerateAfter(list(get("validation")), get("regenerate")),
     protectedAdditions: list(get("protected_paths")),

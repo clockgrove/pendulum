@@ -777,7 +777,7 @@ async function main() {
   // against the base a send-back's conflicting merge was onto, else the default branch as fetched.
   const regenerateAt = () => rebaseOnto?.base || outbox.base;
   // Local mode keeps the machine's record of greens by tree (regenerated.mjs, #1222); a runner keeps none.
-  const regeneration = inputs.regenerate ? stageRegeneration({ command: inputs.regenerate, outbox, at: regenerateAt, after: inputs.regenerateAfter, record: stageRegenerated({ repo: repo.full, inputs }) }) : null;
+  const regeneration = inputs.regenerate ? stageRegeneration({ command: inputs.regenerate, fromWorkflow: inputs.regenerateFromWorkflow, outbox, at: regenerateAt, after: inputs.regenerateAfter, record: stageRegenerated({ repo: repo.full, inputs }) }) : null;
   // Only the dispatcher's send-back (its rebase marker on the PR) means "rebase and nothing else";
   // a relabel after a Question or Blocked exit brings new decisions and runs the harness.
   // Pendulum's own marker only (isSelf): a writer's pasted one is no send-back.
@@ -1304,7 +1304,7 @@ async function main() {
     if (g.harness?.timedOut) rec.timedOut = true;
     if (g.harness?.budgetExceeded) rec.budgetExceeded = true;
     if (g.harness?.refusal) rec.refusal = g.harness.refusal;
-    return g.green ? "" : `the generated files it left (${met.join(", ")}) are not what the regeneration command \`${inputs.regenerate}\` writes on the rebased branch`;
+    return g.green ? "" : `the generated files it left (${met.join(", ")}) are not what the regeneration command \`${regeneration?.ran() || inputs.regenerate}\` writes on the rebased branch`;
   };
   // A send-back's conflict pass (#1206): Pendulum builds the merge from the conflicted files the pass left and checks it
   // (update.mjs updateGuard), whatever ended the pass; nothing of it is pushed unless it holds. Blocked naming the files
