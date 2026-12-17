@@ -19,8 +19,9 @@ import { log, mask, parseArgs, resolveInputs, setOutput } from "./lib/inputs.mjs
 import { clockText, whenText } from "./lib/clock.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
-import { branchIssue, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, sandboxRecord, unlistedDeadlines, isSelf, selectReady, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
+import { branchIssue, DAILY_CAP, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, sandboxRecord, unlistedDeadlines, isSelf, selectReady, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
+import { holdWrites, writeHolds } from "./lib/cap-hold.mjs";
 import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
 import { FINISH_RETRY_MS, lateThreadCard, lateThreadPrs, objectiveRecords, ownCard, pendulumOwn, postFinishCard } from "./lib/finish-card.mjs";
 import { drive } from "./lib/steps.mjs";
@@ -1155,8 +1156,11 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // for a spend that can be read, as a Queued pick does), and none past max_concurrent.
   const spentNow = relaunches ? await spend : null;
   const dayCapped = relaunchCapped(spentNow, inputs.dailyUsd);
+  // The lost stages daily_usd held back this tick: noted on their issues with the Queued ones it holds (cap-hold.mjs).
+  const relaunchCapHeld = [];
   const capHold = (n) => {
     if (!dayCapped) return false;
+    relaunchCapHeld.push(n);
     if (!spentNow.usageError) due(null, "daily-cap", nextUtcMidnight(now.getTime()));
     log(`  #${n}: its stage was lost; relaunched once daily_usd allows (${spentNow.usageError ? "today's spend unread" : `${spendText({ usd: spentNow.spentToday, unknown: spentNow.unknownToday, byBilling: spentNow.billingToday })} of $${Number(inputs.dailyUsd)}`})`);
     return true;
@@ -2020,6 +2024,13 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // Queued work daily_usd held back starts when the UTC day turns (a spend that could not be read is a retry, above).
   const capWake = dailyCapWake(picked.skipped, { usageError, now: now.getTime() });
   if (capWake) due(null, "daily-cap", capWake);
+  // The Objectives daily_usd holds, each noted on its issue once per hold, and each note it no longer holds marked
+  // lifted (cap-hold.mjs), so `pendulum wait` tells the hold from GitHub on any machine. An unread spend writes nothing.
+  if (!usageError && !dryRun) {
+    const capHeld = [...picked.skipped.filter((s) => s.code === DAILY_CAP).map((s) => s.number), ...relaunchCapHeld];
+    const read = Object.entries(recon).map(([n, r]) => ({ n: Number(n), comments: r.facts.read?.comments ?? null })).filter((x) => Array.isArray(x.comments));
+    await writeHolds(repo, holdWrites({ read, held: capHeld, spend: { spent: spentToday, unknown: unknownToday, byBilling: billingToday }, limit: inputs.dailyUsd, now: now.getTime() }), opts, log);
+  }
   // Siblings on the same files (#277, #340, lib/overlap.mjs): every pick starts, since each has work of its own to
   // write; one whose known files overlap an active sibling's gets a note saying so (announceStarts, below). What
   // waits is a conflicting PR's merge and its rebase, in the merge order (overlap.mjs orderSteps, the pass above).

@@ -7,7 +7,9 @@
 // is told once, when it starts waiting: its Objective's PR merged, or it was published with no PR to wait for. Decided
 // on structure only: the event's type, the label it names, the issue's labels and its PR's merge time, and for a
 // hand-over owed.mjs's read of it (whether anything applied it, and where it stands on the default branch). A stall
-// (attention.mjs attentionOf: an Objective nothing on any route takes on) is a state, told once per anchor.
+// (attention.mjs attentionOf: an Objective nothing on any route takes on) is a state, told once per anchor. So is a
+// spend cap holding ready work (`held`, cap-hold.mjs): the dispatcher's note on each Objective it holds, read with the
+// Objective's facts, told once per hold (its cap and start), again only after it lifted and a new hold began.
 import { listTimeline, openIssuesOf, primeSelf, rest as restCall } from "./github.mjs";
 import { attentionAnchor, attentionOf, draftedOf } from "./attention.mjs";
 import { drive } from "./steps.mjs";
@@ -17,9 +19,10 @@ import { headSteps, owedIo, owedSteps } from "./owed.mjs";
 import { pendulumAppId, selfLogin, setPendulumApp } from "./logic.mjs";
 import { exitedUnder, labelsKey, readFacts, reconcile, STATE_LABELS } from "./reconcile.mjs";
 import { DRAFT_LABEL, isDraft } from "./stop.mjs";
+import { HOLD_CAPS, heldOf, holdsOf } from "./cap-hold.mjs";
 
 /** What `pendulum wait` tells, in this order in its usage. */
-export const WAIT_KINDS = ["blocked", "question", "in-review", "merged", "closed", "handover", "stalled", "drained"];
+export const WAIT_KINDS = ["blocked", "question", "in-review", "merged", "closed", "handover", "stalled", "held", "drained"];
 /** The exit code when --timeout passes with nothing told. */
 export const WAIT_TIMEOUT_EXIT = 3;
 /** How often it reads by default: within a minute of the change, as #272 asks. */
@@ -36,6 +39,8 @@ export const WAIT_LOOKBACK_MS = 5 * 60_000;
 export const WAIT_SEEN = 50;
 /** The most stall anchors a cursor carries (attention.mjs attentionAnchor): one per stalled Objective at most. */
 export const WAIT_STALLS = 50;
+/** The most hold anchors a cursor carries (cap-hold.mjs holdAnchor): one per cap that holds work (HOLD_CAPS). */
+export const WAIT_HOLDS = Object.keys(HOLD_CAPS).length;
 
 /** The states a wait tells, by the Objective's state as reconcile reads it from its facts. */
 const STATE_KINDS = { Blocked: "blocked", Question: "question", "In review": "in-review" };
@@ -45,9 +50,10 @@ const names = (issue) => (issue?.labels || []).map((l) => (typeof l === "string"
 
 /**
  * A `--since` cursor: the `cursor` of a line `pendulum wait` printed, base64url JSON (Node's Buffer and JSON, no format of
- * our own) of {id, drained, seen, stalled}: the newest event id read, the watched queue's state there (null when
- * unknown), the other ids read within WAIT_LOOKBACK_MS of it, as distances below `id`, and the stalls told already
- * (attentionAnchor; absent for none). Parsed as {id, drained, seen, stalled} (`seen` with the id itself). Also a bare
+ * our own) of {id, drained, seen, stalled, held}: the newest event id read, the watched queue's state there (null when
+ * unknown), the other ids read within WAIT_LOOKBACK_MS of it, as distances below `id`, the stalls told already
+ * (attentionAnchor; absent for none) and the spend-cap holds told already (cap-hold.mjs holdAnchor; absent for none).
+ * Parsed as {id, drained, seen, stalled, held} (`seen` with the id itself). Also a bare
  * event id (state unknown, nothing else read), or a time with its zone, which GitHub's events are compared with, as
  * {at} (ms). Null for anything else.
  */
@@ -66,22 +72,24 @@ export function parseCursor(text) {
   } catch {
     return null;
   }
-  const { id, drained = null, seen = [], stalled = [] } = o ?? {};
-  if (!Number.isSafeInteger(id) || id < 0 || ![true, false, null].includes(drained) || !Array.isArray(seen) || !Array.isArray(stalled)) return null;
+  const { id, drained = null, seen = [], stalled = [], held = [] } = o ?? {};
+  if (!Number.isSafeInteger(id) || id < 0 || ![true, false, null].includes(drained) || !Array.isArray(seen) || !Array.isArray(stalled) || !Array.isArray(held)) return null;
   if (!seen.every((d) => Number.isSafeInteger(d) && d > 0 && d < id)) return null;
   if (stalled.length > WAIT_STALLS || !stalled.every((a) => typeof a === "string" && a.length <= 80)) return null;
-  return { id, drained, seen: [id, ...seen.map((d) => id - d)], stalled };
+  if (held.length > WAIT_HOLDS || !held.every((a) => typeof a === "string" && a.length <= 80)) return null;
+  return { id, drained, seen: [id, ...seen.map((d) => id - d)], stalled, held };
 }
 
 /**
  * A cursor as a line prints it, which --since takes back: with the queue's state at it, when known, `seen`, the other
- * ids read, and `stalled`, the stall anchors told (none: left out).
+ * ids read, `stalled`, the stall anchors told, and `held`, the hold anchors told (none: left out).
  */
-export function cursorText(c, drained = null, seen = [], stalled = []) {
+export function cursorText(c, drained = null, seen = [], stalled = [], held = []) {
   if (c.id === undefined) return new Date(c.at).toISOString();
   const below = [...seen].filter((id) => id < c.id).sort((a, b) => b - a);
   const told = [...stalled].slice(-WAIT_STALLS);
-  return Buffer.from(JSON.stringify({ id: c.id, drained, seen: below.map((id) => c.id - id), ...(told.length ? { stalled: told } : {}) })).toString("base64url");
+  const holds = [...held].slice(-WAIT_HOLDS);
+  return Buffer.from(JSON.stringify({ id: c.id, drained, seen: below.map((id) => c.id - id), ...(told.length ? { stalled: told } : {}), ...(holds.length ? { held: holds } : {}) })).toString("base64url");
 }
 
 /**
@@ -178,7 +186,8 @@ export function handoverLine(o, e) {
 /**
  * Wait on the queue of `repo` (repoOf) and print one JSON line per event through `emit`: {event, issue, title, url, at,
  * cursor} (and `pr` for merged and closed; `blocked` and `question`, the numbers left, for drained; for handover,
- * handoverLine's fields). Every line of one
+ * handoverLine's fields; for held, `issue` null and cap-hold.mjs holdsOf's fields: `cap`, `issues`, `since`, `until`,
+ * `spent`, `unknown`, `spend`, `limit`, `setting`, `reason`, `fix`, `url`). Every line of one
  * read carries the same `cursor`, the newest event read: `--since` it to go on with nothing missed or told twice.
  * Without `since` it starts from now. `issues` (numbers) narrows it to those Objectives, drained included; `kinds` to
  * those kinds. Drained is a state, not a replay of events: a read with any new event reads the open Objectives (a
@@ -232,8 +241,9 @@ const stageEnded = (lease, exits) => {
  * live lease whose stage wrote its exit record already (reconcile.mjs exitedUnder), the state is the record's, not the
  * lease's stage: that stage sets its label and notice after the record, so the label's cue reads the Block, Question
  * or In review the record says.
- * `{state, attention, expires, pr}`: `expires`, a live lease's expiry (ms), when the wait reads it again; `pr`, its PR's
- * number, whose close or draft among the events is the cue to.
+ * `{state, attention, expires, pr, held}`: `expires`, a live lease's expiry (ms), when the wait reads it again; `pr`, its
+ * PR's number, whose close or draft among the events is the cue to; `held`, its newest spend-cap hold note (cap-hold.mjs
+ * heldOf, from the comments its facts read), live or not, or null.
  */
 export async function objectiveRead(repo, step, { opts, objectiveLabel, maxParts, appId = null, given = {}, timeline = listTimeline }) {
   if (appId && pendulumAppId() !== Number(appId)) setPendulumApp(Number(appId));
@@ -245,7 +255,7 @@ export async function objectiveRead(repo, step, { opts, objectiveLabel, maxParts
     const drafted = decision.action === "wait" && decision.event === "ready" && facts.pr ? draftedOf(await timeline(repo, facts.pr.number, opts), { local: facts.issue.local }) : null;
     attention = attentionOf({ ...facts, drafted }, decision, { repo: repo.full });
   }
-  return { state, attention, expires: facts.lease?.live ? facts.lease.expires : null, pr: facts.pr?.number ?? null };
+  return { state, attention, expires: facts.lease?.live ? facts.lease.expires : null, pr: facts.pr?.number ?? null, held: heldOf(facts.read?.comments, step.issue) };
 }
 
 /**
@@ -261,6 +271,8 @@ export function* waitSteps(repo, { objectiveLabel = "pendulum:objective", issues
   // The kinds asked for, as a set: a stall (`stalled`) and drained are states read each poll, not events.
   const on = new Set(kinds);
   const stalls = on.has("stalled");
+  // A spend cap's hold (`held`) is a state too, read from the same readings: no read of its own.
+  const holds = on.has("held");
   // What this wait last read of each watched open Objective (objectiveRead's reading), with `key`: its comment count
   // and labels as the listing gave them then. Its facts are read again only when that key changed, its live lease
   // fell due, or a cue names it (a state label, its PR's close or draft): a lease's renewal or a card's edit moves
@@ -303,6 +315,14 @@ export function* waitSteps(repo, { objectiveLabel = "pendulum:objective", issues
     }
     return { lines, told: next };
   };
+  // The hold anchors told (cap-hold.mjs holdAnchor), carried on the cursor so a restart tells none again.
+  let heldTold = new Set(since?.held ?? []);
+  /** The `held` lines for the watched open issues `mine`, from their readings' hold notes, and the anchors held now. */
+  const holdLines = (mine) => {
+    const found = holdsOf(mine.map((i) => ({ issue: i.number, held: known.get(i.number)?.held ?? null })), now());
+    const lines = found.filter((h) => !heldTold.has(h.anchor)).map(({ anchor, ...h }) => ({ event: "held", issue: null, at: at(), ...h }));
+    return { lines, told: new Set(found.map((h) => h.anchor)) };
+  };
   let cursor = since;
   // Carried on only by a wait that keeps it current: one whose kinds leave drained out never reads it again.
   let wasDrained = kinds.includes("drained") ? (since?.drained ?? null) : null;
@@ -319,7 +339,7 @@ export function* waitSteps(repo, { objectiveLabel = "pendulum:objective", issues
     for (const id of [...seen.keys()]) if (!keep.has(id)) seen.delete(id);
   };
   const at = () => new Date(now()).toISOString();
-  const text = () => (cursor ? cursorText(cursor, wasDrained, seen.keys(), told) : null);
+  const text = () => (cursor ? cursorText(cursor, wasDrained, seen.keys(), told, heldTold) : null);
   // A read cut off at the deadline ends as a timeout; any other failure gets its line, with the cursor to go on from.
   const failed = (e) => {
     if (aborted()) {
@@ -358,6 +378,7 @@ export function* waitSteps(repo, { objectiveLabel = "pendulum:objective", issues
     cursor = r.cursor;
     wasDrained = r.drained;
     told = r.told;
+    heldTold = r.heldTold;
     remember(r.read);
     const c = text();
     for (const line of r.lines) emit({ ...line, cursor: c });
@@ -424,20 +445,26 @@ export function* waitSteps(repo, { objectiveLabel = "pendulum:objective", issues
     }
     let drained = wasDrained;
     let toldNext = told;
-    // Drained is read again after new events, every watched Objective; a stall at each poll, only those due or cued.
+    let heldNext = heldTold;
+    // Drained is read again after new events, every watched Objective; a stall or a hold at each poll, only those due or cued.
     const all = events.length > 0 && on.has("drained");
-    if (all || stalls) {
+    if (all || stalls || holds) {
       const d = yield* openRead(states, { all, cued: prCued });
       if (stalls) {
         const st = stallLines(d.mine);
         lines.push(...st.lines);
         toldNext = st.told;
       }
+      if (holds) {
+        const h = holdLines(d.mine);
+        lines.push(...h.lines);
+        heldNext = h.told;
+      }
       if (on.has("drained")) {
         if (d.drained && wasDrained !== true) lines.push({ event: "drained", issue: null, at: at(), blocked: d.blocked, question: d.question, stalled: d.stalled });
         drained = d.drained;
       }
     }
-    return { lines, cursor: next, drained, read, told: toldNext };
+    return { lines, cursor: next, drained, read, told: toldNext, heldTold: heldNext };
   }
 }

@@ -22,6 +22,7 @@ import { DEFAULTS, settingLayers } from "./inputs.mjs";
 import { attentionOf, attentionText, draftedOf } from "./attention.mjs";
 import { GO_AFTER, exitsOf, factsOf, reconcile, stageCardOf } from "./reconcile.mjs";
 import { HANDOVER_LABEL } from "./handover.mjs";
+import { heldOf, holdFix } from "./cap-hold.mjs";
 import { headSteps, owedSteps, owedText, standingRun } from "./owed.mjs";
 
 /** The view's JSON schema: its name and major version. */
@@ -233,7 +234,8 @@ const unknownNow = (why) => ({ kind: "unknown", why });
  * (questionOf), wait (overlap.mjs overlapOf), pr ({number, url, sha, base}), required (check names), checks (check runs
  * and statuses on the head), runs (workflow runs on the head), pushedAt (the head's push, ISO), blockers (the open
  * issues that block it, each `#n`, or `owner/name#n` in another repository: logic.mjs blockerName), running (the
- * repository's Running Objectives), max (max_concurrent)}; a fact that could not be read is `{unknown: why}`, and a
+ * repository's Running Objectives), max (max_concurrent), held (its newest spend-cap hold note, cap-hold.mjs heldOf)};
+ * a fact that could not be read is `{unknown: why}`, and a
  * decision that needs it is unknown too, never a guess. Returns one of:
  * - `running`: {stage, kind, rebase, step, since, asOf, url, ended} (ended: the stage's exit, no stage has posted since;
  *   kind and rebase: progressNowOf's, a rebase's `sendBack` the PR's newest send-back count, sendBackOf: `f.sendBack`);
@@ -246,7 +248,8 @@ const unknownNow = (why) => ({ kind: "unknown", why });
  *   workflow run going there;
  * - `checks-done`: {sha, failed, pr}: every required check reported on the head;
  * - `blocked`, `question` ({stage, text, form, url}), `draft`;
- * - `queued`: {holds ("max_concurrent" or null), running, max};
+ * - `queued`: {holds ("daily_usd", "max_concurrent" or null), running, max}, and with daily_usd `held` ({since, until,
+ *   spend, limit, fix, url}: the dispatcher's note, not lifted; its `until` is reported, never compared with a clock);
  * - `unknown`: {why}.
  */
 export function nowOf(f) {
@@ -304,8 +307,10 @@ function reviewNow(f) {
 function queuedNow(f) {
   if (unread(f.blockers)) return unknownNow(`its dependencies: ${unread(f.blockers)}`);
   if (f.blockers?.length) return { kind: "waiting-on", issue: f.blockers[0], issues: f.blockers, why: "a dependency (blocked by) is open", since: null, url: null };
-  if (unread(f.max)) return { kind: "queued", holds: null, running: f.running, max: null, maxWhy: unread(f.max) };
-  return { kind: "queued", holds: f.running >= f.max ? "max_concurrent" : null, running: f.running, max: f.max };
+  const h = f.held && !unread(f.held) && !f.held.lifted ? f.held : null;
+  const held = h ? { holds: h.cap, held: { since: h.since, until: h.until, spend: h.spend, limit: h.limit, fix: holdFix(h.cap, h.until), url: h.url } } : null;
+  if (unread(f.max)) return { kind: "queued", holds: null, running: f.running, max: null, maxWhy: unread(f.max), ...held };
+  return { kind: "queued", holds: f.running >= f.max ? "max_concurrent" : null, running: f.running, max: f.max, ...held };
 }
 
 /**
@@ -513,8 +518,9 @@ function* getPages(budget, read, path, extra = {}) {
  * `pendulum/<n>`: its opening time is the row's `openPr`); for a running rebase, that PR's comments (its send-back
  * count, sendBackOf); for an In-review one with no sibling wait, its base's required checks (once per base), the check runs and statuses on its
  * head, then only when a required check has none, the head's workflow runs and, with none going, the head's push (the
- * branch's activity); for a Queued one, its open dependencies, then the repository's max_concurrent (once: the default
- * branch's workflow, under the repository variable). Sets each row's `now`.
+ * branch's activity); for a Queued one, its open dependencies, then with none its comments (a spend cap's hold note,
+ * cap-hold.mjs) and the repository's max_concurrent (once: the default branch's workflow, under the repository
+ * variable). Sets each row's `now`.
  */
 function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveLabel, maxParts }) {
   const byNumber = new Map(open.map((i) => [i.number, i]));
@@ -594,6 +600,9 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveL
         f.blockers = !open ? rel : open.names.length || !open.unseen ? open.names : { unknown: `${open.unseen} blocking issue${open.unseen === 1 ? "" : "s"} whose state was not read` };
       }
       if (!f.blockers?.length && !unread(f.blockers)) {
+        // Ready: a spend cap may hold it (daily_usd), as the dispatcher's note on it says.
+        const cs = yield* commentsOf(repo.full, n);
+        f.held = Array.isArray(cs) ? heldOf(cs, n, own) : cs;
         max ??= yield* maxConcurrentRead(repo, budget);
         f.max = max;
       }
@@ -719,6 +728,7 @@ function nowWords(o) {
     case "queued": {
       const limit = n.max === null ? `max_concurrent unknown (${n.maxWhy})` : `${n.running} of max_concurrent ${n.max} Running`;
       const machine = o.route === "local" ? "; a local loop also waits for its machine's stage budget, which is not on GitHub" : "";
+      if (n.held) return `queued: held by ${n.holds} (today's spend ${n.held.spend} of $${n.held.limit}, since ${n.held.since}; ${n.held.url}). ${n.held.fix}; ${limit}${machine}`;
       return `queued: ${n.holds ? "held by max_concurrent, " : "no open dependency; "}${limit}${machine}`;
     }
     default:

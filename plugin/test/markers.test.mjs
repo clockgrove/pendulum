@@ -18,6 +18,7 @@ const OWNERS = {
   finding: ["lib/logic.mjs"],
   findings: ["lib/logic.mjs"],
   harness: ["lib/cost-join.mjs", "lib/finish-card.mjs", "lib/logic.mjs", "lib/route-holds.mjs"],
+  held: ["lib/cap-hold.mjs"],
   hold: ["lib/route-holds.mjs"],
   image: ["lib/image.mjs"],
   lease: ["lib/reconcile.mjs"],

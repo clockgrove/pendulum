@@ -692,6 +692,60 @@ export const SCENARIOS = [
     },
   },
   {
+    name: "daily-cap-hold",
+    issues: "daily_usd held",
+    minutes: 70,
+    proves: "once today's spend reaches daily_usd, a ready Objective is not started: the dispatcher notes the hold on its issue, and `pendulum wait` tells it as one `held` line naming it, read from GitHub alone; once the cap is lifted it starts, merges, and the note reads lifted",
+    cost: "two small Objectives, one after the other",
+    changes: "sets the repository variable PENDULUM_DAILY_USD to 0.01 before the first Objective, then to 0 (no cap) once the hold is told",
+    covers: ["plugin/scripts/lib/cap-hold.mjs", "plugin/scripts/lib/wait.mjs"],
+    bases: ["digitExtentOf", "digitSumOddness"],
+    steps: ["set PENDULUM_DAILY_USD to 0.01; file A and wait for it to end (its stages spend past the cap)", "file B; assert Pendulum's hold note on B and B never picked", "run `pendulum wait --on held` (lib/wait.mjs waitQueue) on B; assert one `held` line naming B, with daily_usd and its until", "set PENDULUM_DAILY_USD to 0, tick the dispatcher; assert B merges and its note reads lifted"],
+    objectives: ([a, b]) => [mathObjective(a, "the difference between the largest and the smallest decimal digit of an integer's absolute value", `\`${a}(0)\` returns 0, \`${a}(7)\` returns 0, \`${a}(1592)\` returns 8 and \`${a}(-305)\` returns 5 (the sign is ignored)`), mathObjective(b, "1 when the sum of an integer's decimal digits is odd, else 0", `\`${b}(0)\` returns 0, \`${b}(7)\` returns 1, \`${b}(1592)\` returns 1 and \`${b}(-305)\` returns 0 (the sign is ignored)`)],
+    async run(c) {
+      const [oa, ob] = this.objectives(c.names);
+      await c.setVariable("PENDULUM_DAILY_USD", "0.01");
+      const a = await c.file(oa);
+      const endA = await c.ended(a.number);
+      if (endA !== "closed") return c.fail(`#${a.number} ended ${endA}`);
+      const b = await c.file(ob);
+      const n = b.number;
+      // Pendulum's own hold note (its App's), read as wait reads it (cap-hold.mjs heldOf).
+      const { heldOf } = await import("../../plugin/scripts/lib/cap-hold.mjs");
+      const app = (x) => String(x.performed_via_github_app?.id) === String(APP_ID);
+      let picked = null;
+      const noted = async () => {
+        const v = await c.issue(n);
+        picked ??= v.labels.find((l) => PICKED.includes(l)) ?? (v.state === "CLOSED" ? "closed" : null);
+        return picked ? "picked" : heldOf(await c.issueComments(n), n, app);
+      };
+      let note = await c.waitFor(`daily_usd's hold note on #${n}`, noted, { every: 20_000, until: Date.now() + 8 * 60_000, soft: true });
+      if (!note) {
+        await c.dispatchTick();
+        note = await c.waitFor(`the hold note after a tick`, noted, { every: 20_000, until: Date.now() + 6 * 60_000, soft: true });
+      }
+      if (note === "picked") return c.notExercised(`#${n} was picked (${picked}): today's spend never reached $0.01 (runs of unknown cost count nothing)`);
+      if (!note) return c.fail(`no hold note of Pendulum's on #${n}`);
+      c.evidence.note = { cap: note.cap, spent: note.spent, limit: note.limit, until: note.until, url: note.url };
+      const { waitQueue } = await import("../../plugin/scripts/lib/wait.mjs");
+      const lines = [];
+      const [owner, name] = c.repo.split("/");
+      await waitQueue({ owner, name, full: c.repo }, { opts: { token: ghLoginToken() }, appId: APP_ID, issues: [n], kinds: ["held"], timeoutMs: 3 * 60_000, emit: (l) => lines.push(l) });
+      const told = lines.filter((l) => l.event === "held");
+      c.evidence.wait = told.map(({ cap, issues, until, spent, limit }) => ({ cap, issues, until, spent, limit }));
+      if (told.length !== 1 || told[0].cap !== "daily_usd" || !told[0].issues.includes(n) || told[0].until !== note.until) return c.fail(`pendulum wait printed ${JSON.stringify(lines.map((l) => [l.event, l.issues ?? l.issue]))}, not one held line naming #${n}`);
+      await c.setVariable("PENDULUM_DAILY_USD", "0");
+      await c.dispatchTick();
+      const endB = await c.ended(n);
+      const pr = await c.prOf(n);
+      if (endB !== "closed" || !(pr && (await c.pull(pr.number))?.merged)) return c.fail(`#${n} ended ${endB} after the cap was lifted${pr ? "" : " with no PR"}`);
+      const after = heldOf(await c.issueComments(n), n, app);
+      c.evidence.lifted = after?.lifted ?? null;
+      if (!after?.lifted) return c.fail(`#${n} merged, but its hold note was never marked lifted`);
+      return c.pass(`#${n} held by daily_usd and told once by pendulum wait; started once lifted, merged, note lifted at ${after.lifted}`);
+    },
+  },
+  {
     name: "foundation-review",
     issues: "#906",
     minutes: 45,
