@@ -6279,9 +6279,17 @@ async function deliverOn(issue, flags, card) {
     log(`#${issue}: question at plan time (${planNeeds}); nothing pushed`);
     return 1;
   }
-  // A plan past max_parts (ledger.mjs partsBlock, #1325) Blocks before anything is pushed, as in the worker; the session
-  // ran before Pendulum saw its plan, so this is the earliest point on this route.
-  const partsHold = partsBlock({ ledger: planOf(ownComments, issue)?.ledger ?? null, planText: files[PLAN_FILE], parts: mergedPartsOf(exitsOf(ownComments, issue).records ?? []).length, maxParts: inputs.maxParts });
+  // A plan past max_parts (ledger.mjs partsBlock, #1325) Blocks before anything is pushed while the branch holds no
+  // commit of its part (none ahead of the default branch), as in the worker; the session ran before Pendulum saw its
+  // plan, so this is the earliest point on this route. A built part delivers; a later part's cap is reconcile's.
+  const unbuilt = (() => {
+    try {
+      return Number(sh("git", ["-C", dir, "rev-list", "--count", `origin/${defaultBranch}..HEAD`])) === 0;
+    } catch {
+      return false;
+    }
+  })();
+  const partsHold = unbuilt && partsBlock({ ledger: planOf(ownComments, issue)?.ledger ?? null, planText: files[PLAN_FILE], parts: mergedPartsOf(exitsOf(ownComments, issue).records ?? []).length, maxParts: inputs.maxParts });
   if (partsHold) {
     await planSync(repo, issue, opts, planRecord)(files["plan.md"], files[PLAN_FILE] ?? null);
     await postNote(repo, issue, files["note.md"], opts);

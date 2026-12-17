@@ -1027,11 +1027,17 @@ async function main() {
   const facts = proofFacts({ validation: inputs.validation, ciChecks: inputs.ciChecks, withChecks: backend().gate.commandsWithChecks, decided, off: planCheck.off, hosts: backend().hosts(process.env) });
   const unprovedOf = (planJson) => (rebaseMode || typeof planJson !== "string" ? [] : unprovable(planProofsIn(planJson), proofEntries, facts));
   const proofsOf = (planJson) => proofQuestion(unprovedOf(planJson), facts);
-  // A plan whose parts, with those merged, pass max_parts (ledger.mjs partsBlock, #1325) Blocks before anything is built,
-  // stopped as the plan-time Questions are; its merged parts and ledger are read once, from the issue's comments.
+  // A plan whose parts, with those merged, pass max_parts (ledger.mjs partsBlock, #1325) Blocks while the branch holds
+  // no commit of its part yet (none ahead of the default branch), stopped as the plan-time Questions are. Once the part is
+  // built it delivers, and a later part's cap is reconcile's, as before. Merged parts and ledger are read once.
   const priorLedger = planOf(ownComments, issue)?.ledger ?? null;
   const mergedParts = mergedPartsOf(exitsOf(ownComments, issue).records ?? []).length;
   const partsHeld = (planJson) => (rebaseMode || typeof planJson !== "string" ? null : partsBlock({ ledger: priorLedger, planText: planJson, parts: mergedParts, maxParts: inputs.maxParts }));
+  const unbuilt = async () => {
+    const r = await outbox.agentGit(["rev-list", "--count", `origin/${defaultBranch}..HEAD`]).catch(() => null);
+    return r?.code === 0 && Number(r.stdout.trim()) === 0;
+  };
+  let partsStopped = null;
   const prompt = buildPrompt({
     templatePath: TASK_CARD_TEMPLATE(PLUGIN_ROOT),
     harness: inputs.harness,
@@ -1271,8 +1277,17 @@ async function main() {
         if (planStop.signal.aborted) return;
         const repoNeed = !!needsOf(plan, new Set([...answered.keys(), ...replied])).reason;
         const overParts = !repoNeed && !proofsOf(planJson) && partsHeld(planJson);
-        if (!repoNeed && !proofsOf(planJson) && !overParts) return;
-        log(overParts ? `plan-time Block: ${overParts.reason}; stopping the harness` : `plan-time Question: ${repoNeed ? "the plan needs another repository" : "the plan states an acceptance entry's proof no stage here can run"}; stopping the harness`);
+        if (overParts) {
+          unbuilt().then((none) => {
+            if (!none || planStop.signal.aborted) return;
+            log(`plan-time Block: ${overParts.reason}; stopping the harness`);
+            [stoppedPlan, stoppedProofs, partsStopped] = [plan, planJson, overParts];
+            planStop.abort();
+          });
+          return;
+        }
+        if (!repoNeed && !proofsOf(planJson)) return;
+        log(`plan-time Question: ${repoNeed ? "the plan needs another repository" : "the plan states an acceptance entry's proof no stage here can run"}; stopping the harness`);
         stoppedPlan = plan;
         stoppedProofs = planJson;
         planStop.abort();
@@ -1412,7 +1427,7 @@ async function main() {
   const planNeeds = [needs.reason, proofQuestion(unprovedList, facts)].filter(Boolean).join("; ");
   if (planNeeds) log(`plan-time Question: ${planNeeds}`);
   // A plan past max_parts (partsBlock): the stage Blocks as a plan-time Question stops, with nothing validated or asked.
-  const partsHold = planNeeds ? null : (partsHeld(io.files()[PLAN_FILE]) ?? partsHeld(stoppedProofs));
+  const partsHold = planNeeds ? null : (partsStopped ?? ((await unbuilt()) ? partsHeld(io.files()[PLAN_FILE]) : null));
   if (partsHold) log(`plan-time Block: ${partsHold.reason}`);
   const planHeld = planNeeds || partsHold?.reason || "";
   const keptCheck = rebaseDraft ? openKeptCheck({ inputs, stage: decisionStage }) : null;

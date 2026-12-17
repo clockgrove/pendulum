@@ -32,7 +32,7 @@ Commit as you go on `pendulum/<issue>`, each message naming its checklist item.
 
 Build only the plan's lowest open part (pendulum-objective-plan, Parts) and deliver it through pendulum-prove-acceptance and pendulum-deliver-pr, claiming exactly its items in your exit record's `delivers`. Its merge books them; while plan items stay open, Pendulum starts the next part from the default branch, with `$PENDULUM_IN/plan.md`, `plan.json` and the merged parts in `parts.md`; that part fixes each finding the design note records in its code and the merged parts'. Each PR stands alone: validation green, the acceptance entries it proves named in its body, nothing the next part needs left broken. The part whose claim leaves no item open closes the issue. When the part cannot finish within the task card's hour and dollar budget, move its unfinished items to a later part in plan.json.
 
-The task card caps the parts (`max_parts`). Pendulum counts the merged parts and the plan's open parts; past the cap it stops you at the plan and Blocks, so the owner raises the cap or narrows the issue.
+The task card caps the parts (`max_parts`). Pendulum counts the merged parts and the plan's open parts; past the cap, before your part has a commit, it stops you at the plan and Blocks, so the owner raises the cap or narrows the issue.
 
 ## Before leaving
 

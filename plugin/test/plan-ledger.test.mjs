@@ -345,6 +345,12 @@ test("#1325: a PR claims exactly the lowest open part; a plan with no parts ship
   const old = { ...first(), items: first().items.map(whole) };
   const kept = planExit({ ledger: old, planText: planIn(old), entries: ENTRIES, claim: ["i2"], exit: "delivered", parts: 1 });
   assert.deepEqual([outcome(kept), kept.ledger.items.some((i) => i.part != null)], [[null, ["i2"]], false]);
+  // Its answer pass may write `"part": 1` on the open items with another change: the ledger keeps no part, so the next pass's subset claim still stands.
+  const relabelled = JSON.parse(planIn(old));
+  relabelled.items = relabelled.items.map((i) => (i.done ? i : { ...i, part: 1, ...(i.id === "i2" ? { text: "do i2 better" } : {}) }));
+  const answered = planExit({ ledger: old, planText: JSON.stringify(relabelled), entries: ENTRIES, claim: ["i2"], exit: "delivered", parts: 1 });
+  assert.deepEqual([outcome(answered), answered.write, answered.ledger.items.some((i) => i.part != null)], [[null, ["i2"]], true, false]);
+  assert.deepEqual(outcome(planExit({ ledger: answered.ledger, planText: JSON.stringify(relabelled), entries: ENTRIES, claim: ["i2"], exit: "delivered", parts: 1 })), [null, ["i2"]]);
   for (const part of [0, -1, 1.5, "2"]) assert.deepEqual(outcome(plan([{ ...item("i1", ["1", "2", "B"]), part }], ["i1"])), ["plan", null], JSON.stringify(part));
 });
 

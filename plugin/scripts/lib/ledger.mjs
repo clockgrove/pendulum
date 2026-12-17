@@ -203,12 +203,13 @@ export function partsNeeded({ ledger = null, planText, parts = 0 }) {
 
 /**
  * The plan-time hold on a plan past `maxParts` (#1325), or null: the PRs it needs (partsNeeded) above the max_parts
- * setting Block the stage before anything is built, so the owner raises max_parts or narrows the issue.
+ * setting Block the stage, so the owner raises max_parts or narrows the issue. Its caller holds it only while the part
+ * is unbuilt (worker.mjs, local.mjs): a built part delivers.
  */
 export function partsBlock({ ledger = null, planText, parts = 0, maxParts }) {
   const needed = typeof planText === "string" ? partsNeeded({ ledger, planText, parts }) : null;
   if (needed === null || !(needed > maxParts)) return null;
-  return { partsNeeded: needed, reason: `the plan needs ${needed} PRs (${parts ? `${parts} merged and ` : ""}${needed - parts} open part${needed - parts === 1 ? "" : "s"}), more than max_parts (${maxParts}) allows; nothing was built: raise max_parts or narrow the issue, then resume` };
+  return { partsNeeded: needed, reason: `the plan needs ${needed} PRs (${parts ? `${parts} merged and ` : ""}${needed - parts} open part${needed - parts === 1 ? "" : "s"}), more than max_parts (${maxParts}) allows: raise max_parts or narrow the issue, then resume` };
 }
 
 /**
@@ -220,8 +221,8 @@ export function partsBlock({ ledger = null, planText, parts = 0, maxParts }) {
  * when it has some, every live item serves one, every entry is served by a live item and has one proof (`proofs`,
  * kept as the plan states them). An open item marked `done`
  * (doneFault: `issue`, `merged`, `followed`) is booked to that PR at once. At most ITEMS_MAX live items, and records
- * that fit RECORDS_ROOM. Its open parts are numbered from the merged `parts` (numberParts), unless the ledger
- * predates parts (unparted). The revision
+ * that fit RECORDS_ROOM. Its open parts are numbered from the merged `parts` (numberParts); a ledger that predates
+ * parts (unparted) keeps none. The revision
  * (what was added, changed, found done and dropped, `at`, by `pr`) is recorded when anything changed; the newest
  * REVISIONS_MAX are kept. Returns `{ledger, changed}` or `{error}`.
  */
@@ -299,8 +300,9 @@ export function revise(ledger, plan, entries = [], { at = new Date().toISOString
   proofs.sort((a, b) => entries.findIndex((e) => e.id === a.entry) - entries.findIndex((e) => e.id === b.entry));
   const unproved = entries.filter((e) => !proofs.some((p) => p.entry === e.id)).map((e) => e.id);
   if (unproved.length) return { error: `acceptance entr${unproved.length === 1 ? "y" : "ies"} ${unproved.join(", ")} ${unproved.length === 1 ? "has" : "have"} no proof in plan.json's \`proofs\`` };
-  // A ledger planned before parts keeps the plan's labels as given; every other has its open parts numbered.
-  if (!unparted(ledger)) numberParts(items, parts);
+  // A ledger planned before parts stays without them, whatever the plan now says; every other has its open parts numbered.
+  if (unparted(ledger)) for (const i of items) delete i.part;
+  else numberParts(items, parts);
   const live = items.filter((i) => !i.dropped).length;
   if (!live) return { error: "the plan has no item left that is not dropped" };
   if (live > ITEMS_MAX) return { error: `the plan has ${live} items, more than the ${ITEMS_MAX} one ledger holds: split the Objective into smaller ones` };
