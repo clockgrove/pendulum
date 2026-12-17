@@ -48,7 +48,7 @@ import { beginStage, endLease, keepLease, takePick } from "./lib/act.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
 import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { donePrs, exitFromOut, sanitize, handoverCarrier, handoverChecker, heldRefusal, handoverOnIssue, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger } from "./lib/handoff.mjs";
-import { PLAN_FILE, claimOf, leftAfter, parsePlan, planExit, planProofsIn } from "./lib/ledger.mjs";
+import { PLAN_FILE, claimOf, leftAfter, parsePlan, partsBlock, planExit, planProofsIn } from "./lib/ledger.mjs";
 import { askKey, decidedEntries, lateQuestion, proofFacts, proofQuestion, reaskedUnprovable, unprovable } from "./lib/proofs.mjs";
 import { plannedHandovers } from "./lib/handover.mjs";
 import { openTriage, pendulumKeys, triageGoal } from "./lib/triage.mjs";
@@ -1027,6 +1027,17 @@ async function main() {
   const facts = proofFacts({ validation: inputs.validation, ciChecks: inputs.ciChecks, withChecks: backend().gate.commandsWithChecks, decided, off: planCheck.off, hosts: backend().hosts(process.env) });
   const unprovedOf = (planJson) => (rebaseMode || typeof planJson !== "string" ? [] : unprovable(planProofsIn(planJson), proofEntries, facts));
   const proofsOf = (planJson) => proofQuestion(unprovedOf(planJson), facts);
+  // A plan whose parts, with those merged, pass max_parts (ledger.mjs partsBlock, #1325) Blocks while the branch holds
+  // no commit of its part yet (none ahead of the default branch), stopped as the plan-time Questions are. Once the part is
+  // built it delivers, and a later part's cap is reconcile's, as before. Merged parts and ledger are read once.
+  const priorLedger = planOf(ownComments, issue)?.ledger ?? null;
+  const mergedParts = mergedPartsOf(exitsOf(ownComments, issue).records ?? []).length;
+  const partsHeld = (planJson) => (rebaseMode || typeof planJson !== "string" ? null : partsBlock({ ledger: priorLedger, planText: planJson, parts: mergedParts, maxParts: inputs.maxParts }));
+  const unbuilt = async () => {
+    const r = await outbox.agentGit(["rev-list", "--count", `origin/${defaultBranch}..HEAD`]).catch(() => null);
+    return r?.code === 0 && Number(r.stdout.trim()) === 0;
+  };
+  let partsStopped = null;
   const prompt = buildPrompt({
     templatePath: TASK_CARD_TEMPLATE(PLUGIN_ROOT),
     harness: inputs.harness,
@@ -1265,6 +1276,16 @@ async function main() {
         planHandover(plan);
         if (planStop.signal.aborted) return;
         const repoNeed = !!needsOf(plan, new Set([...answered.keys(), ...replied])).reason;
+        const overParts = !repoNeed && !proofsOf(planJson) && partsHeld(planJson);
+        if (overParts) {
+          unbuilt().then((none) => {
+            if (!none || planStop.signal.aborted) return;
+            log(`plan-time Block: ${overParts.reason}; stopping the harness`);
+            [stoppedPlan, stoppedProofs, partsStopped] = [plan, planJson, overParts];
+            planStop.abort();
+          });
+          return;
+        }
         if (!repoNeed && !proofsOf(planJson)) return;
         log(`plan-time Question: ${repoNeed ? "the plan needs another repository" : "the plan states an acceptance entry's proof no stage here can run"}; stopping the harness`);
         stoppedPlan = plan;
@@ -1405,6 +1426,10 @@ async function main() {
   const unprovedList = unprovedOf(io.files()[PLAN_FILE]).length ? unprovedOf(io.files()[PLAN_FILE]) : unprovedOf(stoppedProofs);
   const planNeeds = [needs.reason, proofQuestion(unprovedList, facts)].filter(Boolean).join("; ");
   if (planNeeds) log(`plan-time Question: ${planNeeds}`);
+  // A plan past max_parts (partsBlock): the stage Blocks as a plan-time Question stops, with nothing validated or asked.
+  const partsHold = planNeeds ? null : (partsStopped ?? ((await unbuilt()) ? partsHeld(io.files()[PLAN_FILE]) : null));
+  if (partsHold) log(`plan-time Block: ${partsHold.reason}`);
+  const planHeld = planNeeds || partsHold?.reason || "";
   const keptCheck = rebaseDraft ? openKeptCheck({ inputs, stage: decisionStage }) : null;
   const unresolved = rebaseDraft ? await updateGuard({ outbox, draft: rebaseDraft, branch, defaultBranch, judge: keptCheck?.judge ?? null, progress, limited: keptCheck?.limited ?? null, issue, regenerate: inputs.regenerate ? { check: regenerateFirst } : null, again }) : firstUnresolved;
   let pushed = await outbox.push();
@@ -1416,7 +1441,7 @@ async function main() {
   // Never after a conflict pass before the work pass that stopped the stage (#1321): it Blocks on that.
   const catchConflict = () => !firstStop && !pushed && !!outbox.conflict && !outbox.failed;
   if (catchConflict() && remainingMs(deadlineAt) <= 0) rec.timedOut = true;
-  if (catchConflict() && !planNeeds && !rec.budgetExceeded && !rec.timedOut && !rec.refusal) {
+  if (catchConflict() && !planHeld && !rec.budgetExceeded && !rec.timedOut && !rec.refusal) {
     const cause = `because ${defaultBranch} changed ${outbox.conflict.paths.join(", ")} during the run`;
     const draft = await outbox.draft({ from: outbox.head, onto: outbox.conflict.default }).catch((e) => ({ problem: String(e?.message || e) }));
     const caught = draft.problem ? "" : draft.handover.length ? `in protected paths, which its agent never resolves: ${draft.handover.slice(0, 10).join(", ")}` : draft.person.length ? `where no edit of a text file resolves it: ${draft.person.slice(0, 10).map((x) => `${x.path} (${x.why})`).join(", ")}` : "";
@@ -1444,7 +1469,7 @@ async function main() {
     }
   }
   // A conflict no pass resolved, and no cap or plan-time Question to name: Blocked with it, not as a run that left no commits.
-  if (catchConflict() && !planNeeds && !rec.timedOut && !rec.budgetExceeded && !rec.refusal) outbox.block(outbox.error);
+  if (catchConflict() && !planHeld && !rec.timedOut && !rec.budgetExceeded && !rec.refusal) outbox.block(outbox.error);
   if (!pushed) log(`push refused: ${outbox.error}`);
   else if (outbox.merged) log(`${defaultBranch} changed ${outbox.merged.paths.join(", ")} since the branch's base: Pendulum merged ${defaultBranch}@${outbox.merged.default.slice(0, 7)} into ${branch} before pushing${outbox.synced ? "" : " (the checkout could not take the merge; the next push builds on it)"}${outbox.lfsWarning ? `; warning: ${outbox.lfsWarning}` : ""}`);
   let { pr: found, delta } = await observe(repo, outbox, { branch }, token);
@@ -1480,7 +1505,7 @@ async function main() {
   let validation = null;
   // Hard stops only; a harness that errored but left commits still gets Pendulum's validation pass.
   const early = decideExit({ harness: { ok: true, died, timedOut: rec.timedOut, budgetExceeded: rec.budgetExceeded, refusal: rec.refusal }, pr: pr ? { exists: true, draft: pr.draft, body: pr.body } : null, commits: delta.count, protectedHits: hits, unresolved, conflictPass, sessionCap: sessionCapNote(process.env.PENDULUM_STAGE_SESSION_CAP) });
-  if (early.exit !== "blocked" && !planNeeds && !firstStop) {
+  if (early.exit !== "blocked" && !planHeld && !firstStop) {
     // Cross-OS CI (lib/cross-os.mjs), when the repository turned it on and there is a PR: its legs on each head this stage
     // validates, once the repository's other validation is green or handed off (session.mjs workValidation). Not on a
     // send-back's clean rebase, which changes no line of the branch's own (the merge queue runs the repository's CI on the
@@ -1554,7 +1579,7 @@ async function main() {
   // Nothing pushed but a hand-over: validated with its change applied on the checkout as it is (#1105), before it goes
   // on the issue; a red of its own goes to a fix pass, and one still red Blocks with it.
   let handoverRed = "";
-  if (!firstStop && !pr && !delta.count && !planNeeds && rec.ok && !rec.timedOut && !rec.budgetExceeded && !rec.refusal && (await io.handoverBuilt().catch(() => null))) {
+  if (!firstStop && !pr && !delta.count && !planHeld && rec.ok && !rec.timedOut && !rec.budgetExceeded && !rec.refusal && (await io.handoverBuilt().catch(() => null))) {
     // The checkout's HEAD and tracked files (committed or not): a fix pass may change neither, since nothing else goes out.
     const headOf = async () => `${(await outbox.agentGit(["rev-parse", "--verify", "HEAD^{commit}"]).catch(() => null))?.stdout?.trim() ?? ""} ${await worktreeTree(checkout, harnessEnv, { tracked: true })}`;
     const before = await headOf();
@@ -1572,7 +1597,7 @@ async function main() {
   // the guard's and validation's, decide. A provider's refusal is not asked again.
   const refusal = rec?.refusal || validation?.harness?.refusal || null;
   // A conflict pass before the work pass that stopped the stage (#1321) leaves no work pass to ask: its cause decides.
-  const asked = rebaseMode ? { record: { exit: "delivered", reason: "", questions: [] }, usage: [] } : firstStop ? { record: { exit: "blocked", reason: firstStopWhy, questions: [] }, usage: [] } : refusal ? { record: null, usage: [] } : planNeeds ? { record: exitFromOut(io.files()), usage: [] } : await exitRecord({ text: io.files()["exit.json"], harness: inputs.harness, model: inputs.model, effort: inputs.effort, session, cwd: checkout, env: harnessEnv, eventsFile, deadlineAt, maxUsd: passCap(), spentUsd: sumSpend(records).usd, after: lastPass(records) });
+  const asked = rebaseMode ? { record: { exit: "delivered", reason: "", questions: [] }, usage: [] } : firstStop ? { record: { exit: "blocked", reason: firstStopWhy, questions: [] }, usage: [] } : refusal ? { record: null, usage: [] } : planHeld ? { record: exitFromOut(io.files()), usage: [] } : await exitRecord({ text: io.files()["exit.json"], harness: inputs.harness, model: inputs.model, effort: inputs.effort, session, cwd: checkout, env: harnessEnv, eventsFile, deadlineAt, maxUsd: passCap(), spentUsd: sumSpend(records).usd, after: lastPass(records) });
   records.push(...asked.usage);
   if (asked.usage.length) log(`exit record asked from the harness: ${asked.record.exit}`);
   if (carried.length && asked.record) asked.record = { ...asked.record, delivers: claimWith(asked.record.delivers || []) };
@@ -1618,6 +1643,10 @@ async function main() {
     handoverCarried: handover.carried()?.number ?? null,
   });
   if (publishRefused && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", reason: publishRefused, cause: "work" });
+  if (partsHold) {
+    for (const k of ["fix", "next", "question", "deniedHosts", "missingSecrets", "unprovenEntries", "ownBlock"]) delete decision[k];
+    Object.assign(decision, { exit: "blocked", reason: partsHold.reason, cause: "work" });
+  }
   // The second pass after one with nothing done stopped the same way (#926, #1031): the Block quotes both reasons.
   if (stoppedTwice && decision.exit === "blocked" && asked.record?.exit === "blocked") decision.reason = `${decision.reason}; ${causelessAgain(firstWhy)}`;
   // The plan ledger (lib/ledger.mjs): the plan this stage leaves (plan.json, checked against the ledger on the plan
@@ -1638,7 +1667,7 @@ async function main() {
   let planEnd = null;
   let lateUnproved = [];
   let lateAsked = false;
-  if (pr && !rebaseMode && !planNeeds) {
+  if (pr && !rebaseMode && !planHeld) {
     const read = await exitStep(decision, PLAN_LEDGER_FAILED, async () => {
       const comments = await listComments(repo, issue, token);
       return { exits: exitsOf(comments, issue).records ?? [], ledger: planOf(comments, issue)?.ledger ?? null };

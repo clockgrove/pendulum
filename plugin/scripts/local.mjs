@@ -66,7 +66,7 @@ import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, 
 import { LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, previousKeyDirProblem, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
 import { JOB_TOKEN_LOGIN, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp } from "./lib/logic.mjs";
 import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
-import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, planExit, planIn, planRefusal, planProofsIn } from "./lib/ledger.mjs";
+import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, partsBlock, planExit, planIn, planRefusal, planProofsIn } from "./lib/ledger.mjs";
 import { askKey, decidedEntries, proofFacts, proofQuestion, unprovable } from "./lib/proofs.mjs";
 import { applyExit, appliedExit, endStep, validateHandover, latestCommit, deadline as stageDeadline, remainingMs, noticePost, servedSilent, reviewerSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
 import { checkHandover, handoverBuild, handoverLay, openOutbox, scratchHistory } from "./lib/outbox.mjs";
@@ -6277,6 +6277,25 @@ async function deliverOn(issue, flags, card) {
     const askedKeys = [...(needs.repos ?? []), ...unproved.map((u) => askKey(u))];
     if (askedKeys.length) await report().planAsked(askedKeys);
     log(`#${issue}: question at plan time (${planNeeds}); nothing pushed`);
+    return 1;
+  }
+  // A plan past max_parts (ledger.mjs partsBlock, #1325) Blocks before anything is pushed while the branch holds no
+  // commit of its part (none ahead of the default branch), as in the worker; the session ran before Pendulum saw its
+  // plan, so this is the earliest point on this route. A built part delivers; a later part's cap is reconcile's.
+  const unbuilt = (() => {
+    try {
+      return Number(sh("git", ["-C", dir, "rev-list", "--count", `origin/${defaultBranch}..HEAD`])) === 0;
+    } catch {
+      return false;
+    }
+  })();
+  const partsHold = unbuilt && partsBlock({ ledger: planOf(ownComments, issue)?.ledger ?? null, planText: files[PLAN_FILE], parts: mergedPartsOf(exitsOf(ownComments, issue).records ?? []).length, maxParts: inputs.maxParts });
+  if (partsHold) {
+    await planSync(repo, issue, opts, planRecord)(files["plan.md"], files[PLAN_FILE] ?? null);
+    await postNote(repo, issue, files["note.md"], opts);
+    const held = { maxParts: inputs.maxParts, issue, pr: asking, exit: "blocked", reason: partsHold.reason, cause: "work", notify: inputs.notify, stage: "work" };
+    card.applied = appliedExit(held, await applyExit(repo, held, opts));
+    log(`#${issue}: blocked at plan time (${partsHold.reason}); nothing pushed`);
     return 1;
   }
   // A Question that names no test of the Question rule is checked in the session before anything is delivered.
