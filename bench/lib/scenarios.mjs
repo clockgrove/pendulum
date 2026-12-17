@@ -26,6 +26,8 @@ import { LAND_EXIT, landLine, landPr } from "../../plugin/scripts/lib/land.mjs";
 import { PROBE_STOP_KEY } from "../../plugin/scripts/lib/probe.mjs";
 import { checksWaitOf, exitsOf, leaseMarker } from "../../plugin/scripts/lib/reconcile.mjs";
 import { movesOf, updateLinesOf } from "../../plugin/scripts/lib/updates.mjs";
+import { ROWS } from "../../plugin/scripts/lib/progress-card.mjs";
+import { progressNowOf } from "../../plugin/scripts/lib/status.mjs";
 
 const run = promisify(execFile);
 const WORKFLOW = "pendulum.yml";
@@ -269,6 +271,12 @@ export const mathObjective = (fn, goal, cases, { extra = [], also = [], by } = {
  * never a rebase, so a send-back leaves one; a rebased branch has none.
  */
 const mergesOn = async (c, pr) => (await ghApi(`repos/${c.repo}/pulls/${pr}/commits?per_page=100`, { paginate: true })).filter((x) => x.parents?.length === 2).map((x) => x.sha);
+
+/** One commit of the operator's adding `path` (`text`) on `parent`, made with GitHub's git data API; no ref moves. */
+const operatorCommit = async (c, { parent, path, text, message }) => {
+  const tree = await c.api(`repos/${c.repo}/git/trees`, { method: "POST", body: { base_tree: (await c.api(`repos/${c.repo}/git/commits/${parent}`)).tree.sha, tree: [{ path, mode: "100644", type: "blob", content: text }] } });
+  return c.api(`repos/${c.repo}/git/commits`, { method: "POST", body: { message, tree: tree.sha, parents: [parent] } });
+};
 
 /** conflict-pass: a predicate in its own module, and its own entry out of the one-line pending list. */
 const pendingObjective = (fn, goal, cases) => ({
@@ -1077,6 +1085,111 @@ export const SCENARIOS = [
       if (later.length) return c.fail(`${later.length} worker job(s) ran after the label came off: ${later.map((j) => `${j.name} run ${j.run_id}`).join(", ")}`);
       if (merged.head.sha !== head) return c.fail(`the head moved during the hold (${head.slice(0, 8)} to ${merged.head.sha.slice(0, 8)})`);
       return c.pass(`held out of the queue with ${HOLD_LABEL} on, said on the issue; merged after it came off with no worker run`);
+    },
+  },
+  {
+    name: "mid-stage-push",
+    covers: ["plugin/scripts/lib/outbox.mjs"],
+    issues: "#1348",
+    minutes: 45,
+    proves: "a person's push to an Objective's branch while its work stage runs is taken as the branch's newest state: GitHub refuses the stage's leased push as stale, Pendulum carries its own commits onto the person's head and pushes them on it, and the Objective merges with the person's commit on its PR and no Block",
+    cost: "one small Objective (a work and a review stage)",
+    changes: "creates the Objective's branch pendulum/<issue> as the operator, one commit off main adding notes/<fn>.md, while the work stage builds the change",
+    bases: ["digitTurnCount"],
+    steps: ["file the Objective; once its work stage's progress card says it is building the change, create pendulum/<issue> off main with one commit of the operator's adding notes/<fn>.md (not exercised when the branch already exists)", "wait for the Objective to end; assert merged, closed, no Blocked notice, the operator's commit among the PR's commits and notes/<fn>.md on main", "sweep"],
+    objectives: ([fn]) => [mathObjective(fn, "how many times an integer's decimal digits change direction (rise then fall, or fall then rise)", `\`${fn}(0)\` returns 0, \`${fn}(121)\` returns 1, \`${fn}(13131)\` returns 3 and \`${fn}(-1221)\` returns 1 (the sign is ignored; equal neighbours change nothing)`, { extra: [`\`notes/${fn}.md\`, if a maintainer adds it to the branch, is theirs: keep it as they wrote it.`], also: [`notes/${fn}.md`] })],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      const f = await c.file(o);
+      const n = f.number;
+      const branch = `pendulum/${n}`;
+      const own = (x) => x.user?.type === "Bot";
+      // The work stage's Now row while its harness builds the change (progress-card.mjs ROWS, status.mjs progressNowOf):
+      // its outbox has read the branch (absent) and has not pushed yet.
+      await c.whileRuns(n, `#${n}'s work stage building the change`, async () => {
+        const now = progressNowOf(await c.issueComments(n), n, own);
+        return now?.stage === "work" && !now.ended && String(now.step ?? "").startsWith(ROWS.build[1]);
+      }, { every: 10_000 });
+      const main = (await c.api(`repos/${c.repo}/git/ref/heads/main`)).object.sha;
+      const commit = await operatorCommit(c, { parent: main, path: `notes/${o.fn}.md`, text: `A maintainer's note on ${o.fn}, pushed to ${branch} while its work stage ran.\n`, message: `notes/${o.fn}.md: a maintainer's push mid-stage (mid-stage-push scenario)` });
+      try {
+        await c.api(`repos/${c.repo}/git/refs`, { method: "POST", body: { ref: `refs/heads/${branch}`, sha: commit.sha } });
+      } catch (e) {
+        if (e.status === 422) return c.notExercised(`${branch} already existed when the operator pushed: the work stage pushed first`);
+        throw e;
+      }
+      c.evidence.pushed = commit.sha;
+      c.log(`${branch} created by the operator at ${commit.sha.slice(0, 8)} while #${n}'s work stage builds the change`);
+      const end = await c.ended(n);
+      const pr = await c.prOf(n);
+      const merged = pr ? await c.pull(pr.number) : null;
+      const blocks = await c.blockMarks(n);
+      c.evidence.blocks = blocks;
+      if (end !== "closed" || !merged?.merged) return c.fail(`#${n} ended ${end}${pr ? `, PR #${pr.number} ${merged?.merged ? "merged" : "not merged"}` : ", no PR"}${blocks ? `; ${blocks} Blocked notice(s)` : ""}`);
+      if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${n}`);
+      const commits = (await ghApi(`repos/${c.repo}/pulls/${pr.number}/commits?per_page=100`, { paginate: true })).map((x) => x.sha);
+      if (!commits.includes(commit.sha)) return c.fail(`PR #${pr.number}'s commits do not include the operator's ${commit.sha.slice(0, 8)}: Pendulum replaced the person's push`);
+      if ((await c.exact(`notes/${o.fn}.md`)) === null) return c.fail(`notes/${o.fn}.md is not on main after PR #${pr.number} merged`);
+      return c.pass(`the operator's push to ${branch} mid-stage was taken as its head: PR #${pr.number} carries it and merged, no Block`);
+    },
+  },
+  {
+    name: "mid-stage-push-review",
+    covers: ["plugin/scripts/lib/outbox.mjs"],
+    issues: "#1348",
+    minutes: 75,
+    proves: "a person's push to an Objective's existing branch while its review stage's answer pass runs is taken as the branch's newest state: the answer's leased push is refused as stale, Pendulum carries the answer's commits onto the person's head and pushes them, the review runs again on the commits it never read, and the Objective merges with the person's commit on its PR and no Block",
+    cost: "one small Objective (a work stage, a review stage with one answer pass, and the review stage the push sends it back to)",
+    changes: "posts a maintainer's comment on the Objective's PR (an answer pass applies it), then pushes one commit of the operator's adding notes/<fn>.md onto the PR's head while that answer pass runs",
+    bases: ["digitFlipCount"],
+    steps: ["file the Objective; once its PR opens, comment on it as a maintainer asking for a header comment in src/<fn>.mjs", "once the review stage's progress card says it is answering the review, push one commit adding notes/<fn>.md onto the PR's head (not exercised when the head moved first: the answer was pushed already)", "wait for the Objective to end; assert merged, closed, no Blocked notice, the operator's commit on the PR followed straight by the answer's commit carried onto it (it changes src/<fn>.mjs, authored before it was committed again), and notes/<fn>.md on main", "sweep"],
+    objectives: ([fn]) => [mathObjective(fn, "how many times an integer's decimal digits switch between even and odd", `\`${fn}(0)\` returns 0, \`${fn}(12)\` returns 1, \`${fn}(2468)\` returns 0 and \`${fn}(-1234)\` returns 3 (the sign is ignored)`, { extra: [`\`notes/${fn}.md\`, if a maintainer adds it to the branch, is theirs: keep it as they wrote it.`], also: [`notes/${fn}.md`] })],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      const f = await c.file(o);
+      const n = f.number;
+      const branch = `pendulum/${n}`;
+      const own = (x) => x.user?.type === "Bot";
+      const pr = await c.prOrEnd(n, { every: 10_000 });
+      // A maintainer's word no pass has read: the review stage's answer pass applies it in a commit, and pushes it.
+      await c.api(`repos/${c.repo}/issues/${pr.number}/comments`, { method: "POST", body: { body: `Please start \`src/${o.fn}.mjs\` with a one-line comment saying what \`${o.fn}\` computes.` } });
+      // A review with nothing to answer ends with no answer pass: nothing to push into, so not exercised.
+      const reached = await c.waitFor(`#${n}'s review stage answering the review, or #${n}'s end`, async () => {
+        const now = progressNowOf(await c.issueComments(n), n, own);
+        if (now?.stage === "review" && !now.ended && String(now.step ?? "").startsWith(ROWS.answer[1])) return "answer";
+        return objectiveEnd(await c.issue(n)) ? "ended" : null;
+      }, { every: 5_000 });
+      if (reached === "ended") return c.notExercised(`#${n} ended with no answer pass running in its review stage`);
+      const head = (await c.pull(pr.number)).head.sha;
+      const commit = await operatorCommit(c, { parent: head, path: `notes/${o.fn}.md`, text: `A maintainer's note on ${o.fn}, pushed to ${branch} while its answer pass ran.\n`, message: `notes/${o.fn}.md: a maintainer's push mid-review (mid-stage-push-review scenario)` });
+      try {
+        // A fast-forward only: refused when the answer was pushed first.
+        await c.api(`repos/${c.repo}/git/refs/heads/${branch}`, { method: "PATCH", body: { sha: commit.sha, force: false } });
+      } catch (e) {
+        if (e.status === 422) return c.notExercised(`${branch} moved past ${head.slice(0, 8)} before the operator's push: the answer was pushed first`);
+        throw e;
+      }
+      c.evidence.pushed = commit.sha;
+      c.log(`${branch} moved by the operator to ${commit.sha.slice(0, 8)} while #${n}'s answer pass runs`);
+      const end = await c.ended(n);
+      const merged = await c.pull(pr.number);
+      const blocks = await c.blockMarks(n);
+      c.evidence.blocks = blocks;
+      if (end !== "closed" || !merged.merged) return c.fail(`#${n} ended ${end}, PR #${pr.number} ${merged.merged ? "merged" : "not merged"}${blocks ? `; ${blocks} Blocked notice(s)` : ""}`);
+      if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${n}`);
+      const commits = (await ghApi(`repos/${c.repo}/pulls/${pr.number}/commits?per_page=100`, { paginate: true })).map((x) => x.sha);
+      const at = commits.indexOf(commit.sha);
+      if (at < 0) return c.fail(`PR #${pr.number}'s commits do not include the operator's ${commit.sha.slice(0, 8)}: Pendulum replaced the person's push`);
+      if (at === commits.length - 1) return c.notExercised(`no commit of Pendulum's came after the operator's ${commit.sha.slice(0, 8)}: the answer pass pushed nothing after it`);
+      // The carry: a take puts the answer's commits straight onto the operator's head, so the next commit is the answer's,
+      // made for the maintainer's comment (src/<fn>.mjs) and authored before Pendulum committed it again onto that head
+      // (its author kept, Pendulum the committer). A later stage's own commit has neither.
+      const next = await c.api(`repos/${c.repo}/commits/${commits[at + 1]}`);
+      c.evidence.carried = next.sha;
+      if (!(next.files ?? []).some((x) => x.filename === `src/${o.fn}.mjs`)) return c.fail(`the commit after the operator's, ${next.sha.slice(0, 8)}, does not change src/${o.fn}.mjs: the answer's commit was not carried onto the push`);
+      if (!(Date.parse(next.commit.author.date) < Date.parse(next.commit.committer.date))) return c.fail(`the commit after the operator's, ${next.sha.slice(0, 8)}, was authored when it was committed (${next.commit.author.date}): a new commit, not the answer's carried onto the push`);
+      if ((await c.exact(`notes/${o.fn}.md`)) === null) return c.fail(`notes/${o.fn}.md is not on main after PR #${pr.number} merged`);
+      return c.pass(`the operator's push to ${branch} during the answer pass was taken as its head: the answer was carried onto it, PR #${pr.number} merged with both, no Block`);
     },
   },
   {

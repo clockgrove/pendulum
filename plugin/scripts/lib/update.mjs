@@ -25,6 +25,37 @@ export function conflictBrief({ branch, defaultBranch, draft, cause = "after a s
 }
 
 /**
+ * #1348: the pass that redoes the work's commits a person's push to the branch left uncarried (outbox.mjs box.push,
+ * `took`: its `to`, the person's head the branch and the checkout are on now; `lost`, the commits not carried, with the
+ * files each conflicted in; `tried`, the head Pendulum tried to push, which holds them, in the checkout as
+ * refs/pendulum/dropped).
+ */
+export function droppedBrief({ branch, took }) {
+  const list = took.lost.map((d) => `- ${d.sha}${d.paths.length ? `: ${d.paths.map((p) => JSON.stringify(p)).join(", ")}` : " (a merge)"}`).join("\n");
+  return [
+    `While you worked, someone else pushed ${took.to} to ${branch}. Pendulum took it as the branch's newest state: your checkout is on it now, with every commit of yours carried onto it that applied cleanly. The commit${took.lost.length > 1 ? "s" : ""} below could not be carried, because ${took.lost.length > 1 ? "they conflict" : "it conflicts"} with that push, where named:`,
+    list,
+    `Redo ${took.lost.length > 1 ? "their" : "its"} change on the branch as it stands, keeping the other push's change, and commit. Your earlier head is \`refs/pendulum/dropped\` (${took.tried}): \`git show <sha>\` shows each commit, \`git diff ${took.to} refs/pendulum/dropped -- <path>\` the difference in a file. Never fetch, pull, rebase or reset. You may run the tests that cover these files. Then stop. Do not ask questions.`,
+  ].join("\n\n");
+}
+
+/**
+ * #1348: after the pass droppedBrief asked for, whether the stage Blocks: {why, reason}, `why` null when it goes on to
+ * validation, which decides whether the work is on the branch. `pass`: the pass's record, null when none could run (a
+ * cap, a refusal, the deadline: why `none`); `died`: the pass died (session.mjs crashed); one that ended early is why
+ * `ended`; `lostAgain`: its own push lost commits to another person's push (why `lost`). A pass that committed nothing
+ * is no Block: the person's push may hold the same change made another way. `what` and `kept` name the commits and
+ * where they are kept, in the reason.
+ */
+export function droppedRedoBlock({ what, kept, pass, died = false, lostAgain = false }) {
+  if (!pass) return { why: "none", reason: `${what}, and no pass was left to redo them (a cap, a refusal or the deadline); they are kept at ${kept}` };
+  const early = pass.timedOut ? "its time ran out" : pass.budgetExceeded ? "its budget ran out" : pass.refusal ? "the provider refused it" : died ? "it died" : "";
+  if (early) return { why: "ended", reason: `${what}, and the pass that redoes them ended early (${early}); they are kept at ${kept}` };
+  if (lostAgain) return { why: "lost", reason: `${what}, and the pass's own commits met another such push; the work is kept at ${kept}` };
+  return { why: null, reason: "" };
+}
+
+/**
  * #763: the one corrective pass, after the conflict check judged hunks of a side's change surely lost, or could not be sure
  * they were kept (#830): each hunk named by file, with its text and the result's lines around where it applies, each one
  * JSON string as repository text the worker follows no instruction in, and the ask to restore just those hunks' effect,

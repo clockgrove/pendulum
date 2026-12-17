@@ -9,7 +9,7 @@ import { collaboratorPermission, dequeuePr, findPr, findProject, getIssue, getPr
 import { DRAFT_LABEL, activationEvents, latestDraftEvent } from "./activation.mjs";
 import { log } from "./inputs.mjs";
 import { drive } from "./steps.mjs";
-import { REVIEW_LABEL, isSelf, keptRef, knownWriter, marker, pinnedMaintainer, restartedAt, trustedAuthor } from "./logic.mjs";
+import { REVIEW_LABEL, droppedRef, isSelf, keptRef, knownWriter, marker, pinnedMaintainer, restartedAt, trustedAuthor } from "./logic.mjs";
 
 export { DRAFT_LABEL };
 
@@ -397,7 +397,8 @@ export function* stopSteps(issue, { pr = undefined, closed = false, project = un
       yield { write: "unlabel", number: pr.number, label: REVIEW_LABEL };
     })());
   }
-  // A closed Objective's kept conflict merge (logic.mjs keptRef) goes with it: no Block of its is accepted any more.
+  // A closed Objective's kept conflict merge (logic.mjs keptRef) goes with it, and the heads its takes kept (droppedRef):
+  // no Block of its is accepted any more.
   if (closed) {
     yield* step("kept merge", (function* () {
       yield { write: "drop-kept", issue };
@@ -434,6 +435,22 @@ export async function dropKept(repo, issue, opts) {
   }
 }
 
+/**
+ * Delete the heads a take of a person's push kept for Objective `issue` on GitHub (logic.mjs droppedRef, outbox.mjs
+ * box.push, #1348), with `opts`' token: once the Objective closes or restarts, or its part merged, they are no stage's.
+ */
+export async function dropDropped(repo, issue, opts) {
+  const prefix = droppedRef(`pendulum/${issue}`, "");
+  const list = (await rest(`repos/${repo.full}/git/matching-refs/${prefix.slice("refs/".length)}`, { ...opts, paginate: true })) || [];
+  for (const r of list.filter((x) => String(x.ref).startsWith(prefix))) {
+    try {
+      await rest(`repos/${repo.full}/git/${r.ref}`, { ...opts, method: "DELETE" });
+    } catch (e) {
+      if (![404, 422].includes(e.status)) throw e;
+    }
+  }
+}
+
 /** The GitHub call of each step of stopSteps and restartSteps on `repo`. */
 export function stopIO(repo, opts) {
   const branch = (n) => encodeURIComponent(`pendulum/${n}`).replace(/%2F/g, "/");
@@ -451,7 +468,7 @@ export function stopIO(repo, opts) {
       case "draft": return setDraft(repo, s.pr, true, opts);
       case "unlabel": return removeLabel(repo, s.number, s.label, opts);
       case "delete-branch": return rest(`repos/${repo.full}/git/refs/heads/${branch(s.issue)}`, { ...opts, method: "DELETE" });
-      case "drop-kept": return dropKept(repo, s.issue, opts);
+      case "drop-kept": return dropKept(repo, s.issue, opts).then(() => dropDropped(repo, s.issue, opts));
       case "edit": return rest(`repos/${repo.full}/issues/comments/${s.id}`, { ...opts, method: "PATCH", body: { body: s.body } });
       case "close": return rest(`repos/${repo.full}/pulls/${s.pr}`, { ...opts, method: "PATCH", body: { state: "closed" } });
       case "state": return draw(repo, s.number, "Queued", opts);

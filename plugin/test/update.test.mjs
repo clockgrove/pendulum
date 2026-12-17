@@ -11,7 +11,7 @@ import { join, resolve as resolvePath } from "node:path";
 import { test } from "node:test";
 import { installDeps, stageRegeneration } from "../scripts/lib/checkout.mjs";
 import { configureGit } from "../scripts/lib/session.mjs";
-import { updateGuard } from "../scripts/lib/update.mjs";
+import { droppedRedoBlock, updateGuard } from "../scripts/lib/update.mjs";
 import { open, quiet, repos } from "./fixtures/outbox.mjs";
 
 const RESOLVED = "a\nbranch\nmain\nc\n";
@@ -454,4 +454,15 @@ test("#1206 T21, T22: an ordinary pass's push is refused when the agent rewrote 
     git("commit", "-q", "-m", "work");
   });
   assert.deepEqual(onTop, { pushed: true, moved: true });
+});
+
+test("#1348 droppedRedoBlock: a redo of commits a person's push left uncarried that commits nothing goes on to validation", () => {
+  const at = { what: "1 of the work's commit(s) conflict with abc1234", kept: "def5678" };
+  const why = (more) => droppedRedoBlock({ ...at, ...more }).why;
+  // The person's push may hold the same change made another way: validation decides, never a Block.
+  assert.equal(why({ pass: { ok: true } }), null);
+  assert.equal(why({ pass: null }), "none");
+  for (const pass of [{ timedOut: true }, { budgetExceeded: true }, { refusal: "r" }]) assert.equal(why({ pass }), "ended");
+  assert.equal(why({ pass: { ok: false }, died: true }), "ended");
+  assert.equal(why({ pass: { ok: true }, lostAgain: true }), "lost");
 });

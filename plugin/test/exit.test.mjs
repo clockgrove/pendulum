@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { appJwt, normalizePem } from "../scripts/lib/app-token.mjs";
 import { input, parseArgs, resolveInputs } from "../scripts/lib/inputs.mjs";
-import { CUT_OFF_BASIS, EXIT_PROMPT, findingLine, acceptanceEntries, bodyFindings, reviewBody, capReached, commandPaths, decideExit, exitValidation, validationOutweighs, deniedHostsFix, fenceDecidable, isHostName, diffLines, entryKey, fixScopeReason, fixScopeRefused, isPlaceholder, marker, parseExitRecord, protectedPaths, reviewOfValue, reviewSchema, setupPaths, snapComments, pushRefusal, toolchainFile, workflowScopeRefused, workspaceDeclarations } from "../scripts/lib/logic.mjs";
+import { CUT_OFF_BASIS, EXIT_PROMPT, findingLine, acceptanceEntries, bodyFindings, reviewBody, capReached, commandPaths, decideExit, exitValidation, validationOutweighs, deniedHostsFix, fenceDecidable, isHostName, diffLines, entryKey, fixScopeReason, fixScopeRefused, isPlaceholder, marker, parseExitRecord, protectedPaths, reviewOfValue, reviewSchema, setupPaths, snapComments, pushRefusal, branchMoved, toolchainFile, workflowScopeRefused, workspaceDeclarations } from "../scripts/lib/logic.mjs";
 import { noReviewReason, reviewMissed, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewPost, reviewProduced, reviewRetry, unjudgedEntries } from "../scripts/lib/handoff.mjs";
 import { GITHUB_COMMENT_MAX, exitRecord, questionComments, scopeRefusal } from "../scripts/lib/session.mjs";
 import { settledOpen } from "../scripts/review.mjs";
@@ -812,6 +812,16 @@ test("#414: toolchain by exact lists and the toolchain_paths setting, never by a
   assert.equal(exit({ validation: { passes: 1, green: false, scope: reason, scopeCause: "nonsense" } }).cause, "work");
   assert.equal(exit({ pushRejected: reason, pushCause: "pendulum" }).cause, "pendulum");
   assert.equal(exit({ pushRejected: reason }).cause, "work");
+});
+
+test("#1348 branchMoved: a lease refused because the branch moved to a head Pendulum did not write is taken, not a Block", () => {
+  const [a, b] = ["a".repeat(40), "b".repeat(40)];
+  const out = ["To https://github.com/acme/app.git", "!\trefs/heads/incoming:refs/heads/pendulum/7\t[rejected] (stale info)", "Done"];
+  assert.equal(branchMoved({ out, branch: "pendulum/7", expected: a, now: b, written: [a] }), true);
+  assert.equal(branchMoved({ out, branch: "pendulum/7", expected: a, now: b, written: [a, b] }), false, "a head Pendulum pushed is its own");
+  assert.equal(branchMoved({ out: ["!\trefs/heads/incoming:refs/heads/pendulum/7\t[remote rejected] (stale info)"], branch: "pendulum/7", expected: a, now: b }), false, "the remote's refusal, whatever its text");
+  assert.equal(branchMoved({ out, branch: "pendulum/7", expected: a, now: a }), false, "GitHub still reads the leased head");
+  assert.equal(branchMoved({ out, branch: "pendulum/7", expected: a, now: "" }), false, "a deleted branch");
 });
 
 test("pushRefusal: git's status word, git's own reason and the exit code; never the remote's text", () => {

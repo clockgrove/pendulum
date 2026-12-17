@@ -13,7 +13,7 @@ import { PLACEHOLDER_MARKER, setSelf } from "../scripts/lib/logic.mjs";
 import { openOutbox } from "../scripts/lib/outbox.mjs";
 import { findingsOf, runSteps } from "./fixtures/review-steps.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
-import { coveredHead, coveredTail, mirrorDiff, recordsBody, resolutionLine, reviewScope } from "../scripts/lib/session.mjs";
+import { coveredHead, coveredTail, answerLanded, mirrorDiff, queueTryEnd, recordsBody, resolutionLine, reviewScope } from "../scripts/lib/session.mjs";
 import { earlierReview } from "../scripts/lib/handoff.mjs";
 import { readRecoveryEpoch } from "../scripts/lib/stop.mjs";
 import { exitsBody } from "../scripts/lib/reconcile.mjs";
@@ -511,13 +511,23 @@ test("#350: the worker's rebase keeps the review only for a rebase of the covere
   assert.match(src, /const answerAsk = answerDecider\(\{ inputs, stage: decisionStage \}\);/);
   assert.match(src, /const said = answerGateLine\(gate\?\.review \? \{ \.\.\.gate, doubted: c\.doubted\?\.paths \?\? null \} : gate, answerAsk\);\n\s+if \(said\) log\(said\);/, "the line names the doubt the record kept");
   // The held count since the resume, as readAnswerRounds counts rounds, read only for a stage whose review read held commits.
-  assert.match(src, /heldSince\(\{ reviews, comments: marks\.comments, issue, fallback: scope\.held, read: \(\) => readRecoveryEpoch\(repo, issue, inputs\.objectiveLabel, token, \{ states: \["pendulum:restart"\], blocked: true, asked: true \}\) \}\)[\s\S]*?const held = !roundBase && scope\.answer && !alreadyReviewed \? await heldNow\(\) : 0;\n\s+const \{ gate, cover: c \} = await answerSettle\(outbox\.git, \{ base: outbox\.base, reviewedAt, head, answerQuestion, answerFrom, answerTo, held, comments: answered, checks: \[\.\.\.fixTexts, \.\.\.\(heldRed \? \[heldRed\.tail\] : \[\]\)\], verdicts: checkVerdicts, generated: \(paths\) => outbox\.generated\(paths\), ask: answerAsk, spent: answerSpent, deadlineAt, policy: inputs\.reviewPolicy \}\);\n[^\n]*\n\s+const kept = await writeCovered\(c, \{ held, write: \(\) => recordCovered\(repo, pr\.number, issue, c\.record, token, \{ answer: c\.answer, held: c\.held, doubted: c\.doubted \?\? null \}\) \}\);/);
+  assert.match(src, /heldSince\(\{ reviews, comments: marks\.comments, issue, fallback: scope\.held, read: \(\) => readRecoveryEpoch\(repo, issue, inputs\.objectiveLabel, token, \{ states: \["pendulum:restart"\], blocked: true, asked: true \}\) \}\)[\s\S]*?const held = !roundBase && scope\.answer && !alreadyReviewed \? await heldNow\(\) : 0;\n[^\n]*\n\s+const taken = await outbox\.takenSince\(reviewedAt\);\n\s+const \{ gate, cover: c \} = await answerSettle\(outbox\.git, \{ base: outbox\.base, reviewedAt, head, taken: taken\?\.to \?\? null, answerQuestion, answerFrom, answerTo, held, comments: answered, checks: \[\.\.\.fixTexts, \.\.\.\(heldRed \? \[heldRed\.tail\] : \[\]\)\], verdicts: checkVerdicts, generated: \(paths\) => outbox\.generated\(paths\), ask: answerAsk, spent: answerSpent, deadlineAt, policy: inputs\.reviewPolicy \}\);\n[^\n]*\n\s+const kept = await writeCovered\(c, \{ held, write: \(\) => recordCovered\(repo, pr\.number, issue, c\.record, token, \{ answer: c\.answer, held: c\.held, doubted: c\.doubted \?\? null \}\) \}\);/);
   assert.match(src, /const answerSpent = \(\) => \(over\(\) \? `known \$\$\{sumSpend\(records\)\.usd\.toFixed\(2\)\} of \$\$\{Number\(passCap\(\)\)\.toFixed\(2\)\}` : ""\);/, "the stage's own cap, in known dollars");
   assert.match(src, /const covering = conflict && !cover\?\.unrecorded \? null : coverExit\(decision, cover, \{ reviewedAt, answerFrom, prNumber: pr\.number \}\);/);
   assert.match(src, /fixTexts\.push\(\.\.\.\(pre\.given \?\? \[\]\), pre\.lastOutput\)/);
   const worker = readFileSync(join(ROOT, "plugin", "scripts", "worker.mjs"), "utf8");
   assert.match(worker, /const scope = await reviewScope\(outbox\.git, \{ reviews: prReviews, comments: prComments, issue, base: outbox\.base, head: rebasedTo \}\);\n\s+if \(!scope\.covered\) \{/);
   assert.ok(worker.indexOf("const scope = await reviewScope(") < worker.indexOf("await recordMergeable(repo, pr.number, issue, rebasedTo, token);"));
+});
+
+test("#1348: an answer whose commits a person's push left uncarried is recorded nowhere as applied", () => {
+  const lost = { to: "b".repeat(40), lost: [{ sha: "c".repeat(40), why: "conflict", paths: ["a.txt"] }] };
+  assert.equal(answerLanded({ failed: false, took: null }), true);
+  assert.equal(answerLanded({ failed: false, took: { ...lost, lost: [] } }), true, "a take that carried all of it");
+  assert.equal(answerLanded({ failed: false, took: lost }), false);
+  assert.equal(answerLanded({ failed: true }), false);
+  // Not landed: a queue fix's commit is recorded neither `fixed` nor `idle` (left handed for the next stage).
+  assert.equal(queueTryEnd({ before: "a", after: "b", pushed: answerLanded({ failed: false, took: lost }), rec: { ok: true } }), null);
 });
 
 test("#350: a moved head honours a stop before the review label goes back on", async () => {

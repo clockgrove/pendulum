@@ -65,7 +65,7 @@ import { crossOs, crossOsChecks } from "./lib/cross-os.mjs";
 import { CHECK_ATTR, openPathChecks, pathChecks } from "./lib/path-checks.mjs";
 import { pathChecksOnPr } from "./lib/handoff.mjs";
 import { openKeptCheck } from "./lib/kept.mjs";
-import { conflictBrief, updateGuard } from "./lib/update.mjs";
+import { conflictBrief, droppedBrief, droppedRedoBlock, updateGuard } from "./lib/update.mjs";
 import { answerAtStart, openAnswerCheck, reopenQuestion } from "./lib/answer-check.mjs";
 import { declaredQuestion, planNeeds as planNeedsOf, plannedRepos, repliedRepos } from "./lib/one-repo.mjs";
 import { judgedAnswers, openPlanAnswerCheck } from "./lib/plan-answer.mjs";
@@ -835,7 +835,7 @@ async function main() {
       progress.rebaseStage();
       // Validation runs on it.
       if (rebasedTo) await takeRebase(rebasedTo);
-      log(`rebase mode: ${behind} commit(s) behind ${defaultBranch}; ${rebaseConflict ? `Pendulum's merge conflicts in ${conflictFiles(up.draft.conflicts)}, the harness resolves them` : `${up.how === "rebase" ? "rebased" : "merged"} cleanly to ${rebasedTo.slice(0, 7)} in Pendulum's mirror, no harness run`}`);
+      log(`rebase mode: ${behind} commit(s) behind ${defaultBranch}; ${rebaseConflict ? `Pendulum's merge conflicts in ${conflictFiles(up.draft.conflicts)}, the harness resolves them` : `${up.how === "rebase" ? "rebased" : "merged"} cleanly to ${rebasedTo.slice(0, 7)} in Pendulum's mirror, no harness run${outbox.took ? `; not pushed: ${branch} moved to ${outbox.took.to.slice(0, 7)}, a push Pendulum did not make, which the stage goes on from, and a later stage updates it` : ""}`}`);
       if (rebaseConflict && (await protectedConflict(up.draft))) return;
       if (rebaseConflict) {
         rebaseDraft = up.draft;
@@ -1433,6 +1433,27 @@ async function main() {
   const keptCheck = rebaseDraft ? openKeptCheck({ inputs, stage: decisionStage }) : null;
   const unresolved = rebaseDraft ? await updateGuard({ outbox, draft: rebaseDraft, branch, defaultBranch, judge: keptCheck?.judge ?? null, progress, limited: keptCheck?.limited ?? null, issue, regenerate: inputs.regenerate ? { check: regenerateFirst } : null, again }) : firstUnresolved;
   let pushed = await outbox.push();
+  // #1348: a person's push to the branch during the run, which the push took as its newest state, with commits of the
+  // work it could not carry (they conflict with that push): one conflict pass redoes them on the person's head, within the
+  // stage's caps, and Pendulum pushes again; validation then decides whether the work is there (a pass that commits
+  // nothing may find the person's push holds it). The stage Blocks, naming the commits and where they are kept, only when
+  // no pass can run, it ends early, or its own push loses commits again (update.mjs droppedRedoBlock).
+  const lostTook = pushed && outbox.took?.lost.length ? outbox.took : null;
+  if (lostTook && !planHeld) {
+    const kept = `${lostTook.tried.slice(0, 7)}${lostTook.kept ? ` (on GitHub as ${lostTook.kept})` : ""}`;
+    const what = `${lostTook.lost.length} of the work's commit(s) conflict with ${lostTook.to.slice(0, 7)}, a push to ${branch} Pendulum did not make`;
+    let redo = null;
+    if (rerunnable()) {
+      log(`${what}: the harness redoes them on it`);
+      await progress(`conflict with a push to ${branch}: harness ${inputs.harness} redoes ${lostTook.lost.length} commit(s) on it`, { step: "conflict", files: [...new Set(lostTook.lost.flatMap((d) => d.paths))].slice(0, 100), count: lostTook.lost.length, model: inputs.model || null, effort: efforts.conflict || null });
+      await conflictRerun(droppedBrief({ branch, took: lostTook }));
+      redo = conflictPass;
+      pushed = await outbox.push();
+    }
+    const blocked = pushed ? droppedRedoBlock({ what, kept, pass: redo, died: !!redo && crashed(redo), lostAgain: !!redo && !!outbox.took?.lost.length }) : null;
+    if (blocked?.why) outbox.block(blocked.reason);
+    pushed = pushed && !outbox.failed;
+  }
   // The default branch changed a workflow file during the run and the new branch conflicts with Pendulum's merge of it
   // (outbox.mjs catchUp): GitHub would refuse the branch as it is, so it goes through the conflict path a send-back's
   // does (#1206): Pendulum's draft merge in the checkout, one pass on its conflicted files, the merge built and checked
@@ -1503,6 +1524,8 @@ async function main() {
 
   // 7. Pendulum's own validation passes, failures back to the harness while its fix passes make progress (validationLoop).
   let validation = null;
+  // How many people's pushes the outbox had taken when validation ended (#1348): one taken after is on no validated head.
+  let takenAfter = null;
   // Hard stops only; a harness that errored but left commits still gets Pendulum's validation pass.
   const early = decideExit({ harness: { ok: true, died, timedOut: rec.timedOut, budgetExceeded: rec.budgetExceeded, refusal: rec.refusal }, pr: pr ? { exists: true, draft: pr.draft, body: pr.body } : null, commits: delta.count, protectedHits: hits, unresolved, conflictPass, sessionCap: sessionCapNote(process.env.PENDULUM_STAGE_SESSION_CAP) });
   if (early.exit !== "blocked" && !planHeld && !firstStop) {
@@ -1569,6 +1592,7 @@ async function main() {
     if (validation.died) death(validation.harness);
     // A hand-over validated here goes out now with its record, fix passes or not.
     const handoverNews = await handover.news();
+    takenAfter = outbox.taken.length;
     if (validation.usage.length) {
       await outbox.push();
       ({ pr, delta } = await observe(repo, outbox, { branch, prNumber: pr?.number }, token));
@@ -1767,6 +1791,9 @@ async function main() {
     // A head handed off with its checks running is not validated: the review stage waits for them (session.mjs
     // postHandedOff, read back by review.mjs).
     if (validation?.handedOff) await postHandedOff(repo, pr.number, issue, head, token);
+    // A person's push taken after validation ended (#1348): its head was never validated, so it gets no marker, and the
+    // review stage validates it before its review.
+    else if (takenAfter !== null && outbox.taken.length > takenAfter) log(`no validated marker on ${head.slice(0, 7)}: it holds a push Pendulum took after its validation ended; the review stage validates it`);
     else await postValidated(repo, pr.number, issue, head, token);
     // A send-back's conflict stage (#1315): its head is Pendulum's merge of the default branch into the head it started
     // from, resolved by its conflict pass, with only its fix passes after. Recorded before the review label goes on, so
