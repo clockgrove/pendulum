@@ -29,7 +29,7 @@ import { runError } from "./adapters/decider-harness.mjs";
 import { listReviewComments, postReply, rest, resolveThread, reviewThreads } from "./github.mjs";
 import { parseReplies, sanitize } from "./handoff.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
-import { CODE_SCANNING, acceptanceEntries, commandText, dependencyFile, dependencyKind, findingDecision, governingLock, handledReply, isBodyFindingId, lockCandidates, lockfileChanged, marker, packageInstallChanged, promptDiff } from "./logic.mjs";
+import { CODE_SCANNING, acceptanceEntries, commandText, coverReads, dependencyFile, dependencyKind, findingDecision, governingLock, handledReply, isBodyFindingId, lockCandidates, lockfileChanged, marker, packageInstallChanged, packageOutsideLockChanged, promptDiff } from "./logic.mjs";
 import { runValidation } from "./checkout.mjs";
 import { backend } from "./backend.mjs";
 import { USAGE_LIMIT, runHarness, scrubbedEnv } from "./harness.mjs";
@@ -504,9 +504,9 @@ export const redOnHead = ({ head, run, code, output, headGreen }) =>
  * output}` (fails on the head; `output`, runValidation's), `{passes: true, before, run}` (passes without the fix too: no evidence), or `{unchecked: why}`
  * (the reply then goes to the reviewer's re-check, checkAnswers). The reasons for `unchecked`:
  * not a validation command, no test argument, a red on a head known green, a `before` not known green, a dependency manifest or lockfile changed
- * since `before` (dependencyFile: a lockfile changed in what an install puts in place, logic.mjs lockfileChanged; a
- * package.json only where no lockfile governs it at both ends and a field an install reads changed, governingLock and
- * packageInstallChanged),
+ * since `before` (dependencyFile: an npm lockfile changed in what an install puts in place, logic.mjs lockfileChanged,
+ * or any other lockfile; a package.json a lockfile records as a project where what no lockfile records changed, one
+ * with none where a field an install reads changed: governingLock, packageOutsideLockChanged, packageInstallChanged),
  * a checkout not at the head or not clean, a run that timed out or changed tracked files, a `before` the checkout lacks,
  * too little time. Once the checkout cannot be put back on the head, no further test runs.
  */
@@ -569,33 +569,36 @@ export function namedTestRunner({ checkout, commands = [], env = process.env, he
     // Without the fix: the tree of `before`, but the test's own files as the head has them.
     const changed = await git(["diff", "--name-only", "-z", before, head, "--"]);
     if (changed.code !== 0) return { unchecked: `the commit the finding was raised on, ${short(before)}, is not in the checkout` };
-    // The run without the fix keeps the head's node_modules, which a lockfile decides (logic.mjs): a lockfile changed in
-    // what an install puts in place (lockfileChanged: an npm one's release bump is not) counts; a package.json counts only
-    // where no lockfile governs it at both ends (governingLock) and a field an install reads changed (packageInstallChanged).
-    // A file added, deleted or unreadable at either end counts.
+    // The run without the fix keeps the head's node_modules, which a lockfile decides (logic.mjs). An npm lockfile counts
+    // only where it changed in what an install puts in place (lockfileChanged: a release bump does not); any other
+    // lockfile counts. A package.json that a lockfile there at both ends records as a project (governingLock) counts only
+    // where what no lockfile records changed (packageOutsideLockChanged); one with none, where a field an install reads
+    // changed (packageInstallChanged). A file added, deleted or unreadable at either end counts.
     const textAt = async (sha, p) => {
       const r = await git(["show", `${sha}:${p}`]);
       return r.code === 0 && !r.truncated ? r.stdout : null;
     };
-    const lockPresent = new Map();
-    const presentAtBoth = async (p) => {
+    const governed = async (p) => {
       const candidates = lockCandidates(p);
       const at = async (sha) => {
         const r = await git(["ls-tree", "-r", "--name-only", "-z", sha, "--", ...candidates]);
         return r.code === 0 && !r.truncated ? new Set(r.stdout.split("\0").filter(Boolean)) : new Set();
       };
       const [was, now] = [await at(before), await at(head)];
-      return candidates.filter((c) => was.has(c) && now.has(c));
+      const present = candidates.filter((c) => was.has(c) && now.has(c));
+      // An ancestor's lockfile, read at the head: the one that governs is unchanged, so the same at both ends.
+      const texts = new Map();
+      for (const c of coverReads(p, present)) texts.set(c, await textAt(head, c));
+      return governingLock(p, present, texts).length > 0;
     };
     const deps = [];
     for (const p of changed.stdout.split("\0")) {
       if (!p || !dependencyFile(p)) continue;
       const kind = dependencyKind(p);
-      if (kind === "lockfile" && !lockfileChanged(p, await textAt(before, p), await textAt(head, p))) continue;
+      if (kind === "npm-lock" && !lockfileChanged(p, await textAt(before, p), await textAt(head, p))) continue;
       if (kind === "package") {
-        if (!lockPresent.has(p)) lockPresent.set(p, await presentAtBoth(p));
-        if (governingLock(p, lockPresent.get(p)).length) continue;
-        if (!packageInstallChanged(await textAt(before, p), await textAt(head, p))) continue;
+        const [was, now] = [await textAt(before, p), await textAt(head, p)];
+        if (!((await governed(p)) ? packageOutsideLockChanged(was, now) : packageInstallChanged(was, now))) continue;
       }
       deps.push(p);
     }

@@ -13,7 +13,7 @@ import { FOUND, RECHECK_LABEL, answerFedSteps, checkAnswers, checkSteps, handled
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { resolveSteps, threadsOf } from "../scripts/lib/github.mjs";
 import { parseReplies, replyOf, reviewPost } from "../scripts/lib/handoff.mjs";
-import { PLACEHOLDER_MARKER, decideExit, findingDecision, findingsOf, governingLock, handledReply, lockfileChanged, maintainerDecisions, marker, packageInstallChanged, setMaintainers, setSelf, setVerified, setWriters } from "../scripts/lib/logic.mjs";
+import { PLACEHOLDER_MARKER, decideExit, findingDecision, findingsOf, governingLock, handledReply, lockfileChanged, maintainerDecisions, marker, packageInstallChanged, packageOutsideLockChanged, pnpmImporters, setMaintainers, setSelf, setVerified, setWriters } from "../scripts/lib/logic.mjs";
 import { openOutbox } from "../scripts/lib/outbox.mjs";
 import { exec } from "../scripts/lib/proc.mjs";
 import { ANSWER_ROUNDS, FINDING_CHECK_TRIES, answerDiff, answerRoundsOf, bodyChanges, checkCause, checkState, decisionWriter, findingsExitSteps, lastTests, nextRoundAt, progressReporter } from "../scripts/lib/session.mjs";
@@ -809,21 +809,32 @@ const pkg = (fields = {}) => `${JSON.stringify({ name: "app", version: "1.0.0", 
 const npmLock = (v, range, extra = {}) =>
   `${JSON.stringify({ name: "app", version: v, lockfileVersion: 3, requires: true, packages: { "": { name: "app", version: v, workspaces: ["packages/*"] }, "node_modules/left": { version: "1.0.0" }, "node_modules/x": { resolved: "packages/x", link: true }, "node_modules/y": { resolved: "packages/y", link: true }, "packages/x": { version: v, dependencies: { left: "^1.0.0", y: range }, peerDependencies: { y: range } }, "packages/y": { version: v }, ...extra } }, null, 2)}\n`;
 
-test("#1334: a lockfile decides: an npm lockfile's release bump is no change; without a lockfile a package.json's install fields, version included, do", () => {
+test("#1334: a lockfile decides: an npm lockfile's release bump is no change, any other lockfile git lists is one; a lockfile governs a package.json it records as a project, and what it does not record still counts; without one the install fields do", () => {
   const was = npmLock("1.0.0", "^1.0.0");
   assert.equal(lockfileChanged("package-lock.json", was, npmLock("1.1.0", "^1.1.0")), false, "versions and members' ranges on each other");
   assert.equal(lockfileChanged("package-lock.json", was, was), false);
   for (const now of [npmLock("1.1.0", "^1.1.0", { "node_modules/left": { version: "1.0.1" } }), was.replace('"left": "^1.0.0"', '"left": "^2.0.0"'), "{ not json", null]) assert.equal(lockfileChanged("package-lock.json", was, now), true, now);
-  assert.equal(lockfileChanged("pnpm-lock.yaml", "a: 1\n", "a: 1 \n"), true, "other lockfiles byte for byte");
-  assert.deepEqual(governingLock("packages/x/package.json", ["pnpm-lock.yaml", "packages/x/yarn.lock"]), ["packages/x/yarn.lock"], "the nearest directory's");
+  for (const lock of ["pnpm-lock.yaml", "bun.lockb", "bun.lock"]) assert.equal(lockfileChanged(lock, "a: 1\n", "a: 1\n"), true, `${lock} git lists as changed`);
+  assert.deepEqual(governingLock("packages/x/package.json", ["pnpm-lock.yaml", "packages/x/yarn.lock"]), ["packages/x/yarn.lock"], "its own directory's");
   assert.deepEqual(governingLock("packages/x/package.json", ["Cargo.lock"]), [], "a lockfile no package.json install reads");
+  // An ancestor's lockfile governs only where it records the directory as a project.
+  const importers = "lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies: {}\n\n  'packages/x':\n    dependencies: {}\n\n  packages/y: {}\n\npackages: {}\n";
+  assert.deepEqual(pnpmImporters(importers), [".", "packages/x", "packages/y"]);
+  assert.equal(pnpmImporters("importers:\n  packages/x: {a: 1}\n"), null, "a line it cannot read with confidence");
+  const covered = (lock, text, path = "packages/x/package.json") => governingLock(path, [lock], new Map([[lock, text]])).length > 0;
+  assert.deepEqual([covered("pnpm-lock.yaml", importers), covered("pnpm-lock.yaml", importers, "e2e/package.json"), covered("pnpm-lock.yaml", "importers:\n  packages/x: {a: 1}\n")], [true, false, false]);
+  assert.deepEqual([covered("package-lock.json", was), covered("package-lock.json", was, "e2e/package.json"), covered("package-lock.json", "{ not json"), covered("yarn.lock", "packages/x")], [true, false, false, false]);
+  // Under a lockfile, what it does not record of the package.json still counts.
   const pk = pkg();
+  assert.equal(packageOutsideLockChanged(pk, pkg({ version: "2.0.0", dependencies: { left: "^2.0.0" } })), false, "the lockfile records these");
+  for (const fields of [{ scripts: { test: "node scripts/test.mjs", postinstall: "node build.mjs" } }, { bin: "cli.mjs" }, { pnpm: { onlyBuiltDependencies: ["left"] } }, { patchedDependencies: { left: "patches/left.patch" } }]) assert.equal(packageOutsideLockChanged(pk, pkg(fields)), true, JSON.stringify(fields));
+  assert.equal(packageOutsideLockChanged(pk, "{ not json"), true);
   for (const fields of [{ description: "The app." }, { scripts: { test: "node scripts/test.mjs --bail" } }]) assert.equal(packageInstallChanged(pk, pkg(fields)), false, JSON.stringify(fields));
   for (const fields of [{ version: "1.1.0" }, { dependencies: { left: "^2.0.0" } }, { overrides: { left: "1.0.1" } }, { scripts: { test: "node scripts/test.mjs", dependencies: "node build.mjs" } }]) assert.equal(packageInstallChanged(pk, pkg(fields)), true, JSON.stringify(fields));
   for (const [a, b] of [[null, pk], [pk, "{ not json"], ["[]", "[]"]]) assert.equal(packageInstallChanged(a, b), true, `${a} -> ${b}`);
 });
 
-test("#1334: a package.json change under an unchanged lockfile leaves the named test checkable (assetgrove#1116's lockstep release); a changed lockfile, or a change with no lockfile, does not", async () => {
+test("#1334: a package.json change under an unchanged lockfile leaves the named test checkable (assetgrove#1116's lockstep release); a changed lockfile, an install script added, or a change no lockfile records as a project does not", async () => {
   const run = async (changed) => {
     const repo = testRepo({ changed });
     const r = await namedTestRunner({ checkout: repo.dir, commands: repo.commands, env: repo.env, head: repo.head, knownGreen: greenAt(repo.before) })(fixedWith(100, "test/guard.test.mjs").test, { before: repo.before });
@@ -831,7 +842,8 @@ test("#1334: a package.json change under an unchanged lockfile leaves the named 
     return { ...r, before: repo.before };
   };
   const member = (version, range) => pkg({ name: "x", version, workspaces: undefined, peerDependencies: { app: range } });
-  const pnpm = (more = {}) => ({ "package-lock.json": [null, null], "pnpm-lock.yaml": ["lockfileVersion: '9.0'\n", "lockfileVersion: '9.0'\n"], ...more });
+  const lock = "lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies: {}\n\n  packages/x: {}\n";
+  const pnpm = (more = {}) => ({ "package-lock.json": [null, null], "pnpm-lock.yaml": [lock, lock], ...more });
   const release = { "package.json": [pkg(), pkg({ version: "1.1.0" })], "packages/x/package.json": [member("1.0.0", "^1.0.0"), member("1.1.0", "^1.1.0")] };
   for (const changed of [pnpm(release), pnpm({ "package.json": [pkg(), pkg({ dependencies: { left: "^2.0.0" } })] }), { ...release, "package-lock.json": [npmLock("1.0.0", "^1.0.0"), npmLock("1.1.0", "^1.1.0")] }]) {
     const r = await run(changed);
@@ -840,6 +852,10 @@ test("#1334: a package.json change under an unchanged lockfile leaves the named 
   const unchecked = (r, paths) => assert.equal(r.unchecked, `a dependency manifest or lockfile changed since ${r.before.slice(0, 7)} (${paths}), so the code without the fix cannot run as it was`);
   unchecked(await run(pnpm({ "package.json": [pkg(), pkg({ dependencies: { left: "^2.0.0" } })], "pnpm-lock.yaml": ["lockfileVersion: '9.0'\n", "lockfileVersion: '9.0'\nimporters: {}\n"] })), "pnpm-lock.yaml");
   unchecked(await run({ "package-lock.json": [null, null], "package.json": [pkg(), pkg({ version: "1.1.0" })] }), "package.json");
+  // A package.json no lockfile records (installed on its own by setup), under a root lockfile; and one a lockfile governs
+  // that gains an install script, which no lockfile records.
+  unchecked(await run({ "e2e/package.json": [pkg({ name: "e2e", workspaces: undefined }), pkg({ name: "e2e", workspaces: undefined, dependencies: { left: "^2.0.0" } })] }), "e2e/package.json");
+  unchecked(await run(pnpm({ "package.json": [pkg(), pkg({ scripts: { test: "node scripts/test.mjs", postinstall: "node build.mjs" } })] })), "package.json");
 });
 
 test("#516: a named test that fails on the head keeps the finding open with no re-check, and the Question past the rounds names it", async () => {

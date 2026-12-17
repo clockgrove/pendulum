@@ -273,16 +273,20 @@ const INSTALL_FIELDS = [
 ];
 const INSTALL_SCRIPTS = ["preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare", "dependencies", "pnpm:devPreinstall"];
 
-// The lockfiles an install of a package.json reads (LOCK_PAIRS), and npm's, whose JSON is read by npmLockChanged.
+// The lockfiles an install of a package.json reads (LOCK_PAIRS); npm's, whose JSON lockfileChanged and lockCovers read;
+// pnpm's, whose `importers` lockCovers reads.
 const PACKAGE_LOCKS = Object.entries(LOCK_PAIRS).filter(([, manifests]) => manifests.some((m) => m === "package.json")).map(([lock]) => lock);
 const NPM_LOCKS = new Set(["package-lock.json", "npm-shrinkwrap.json"]);
+const PNPM_LOCK = "pnpm-lock.yaml";
 
 /**
- * How the finding check judges a change to dependency file `path` (dependencyFile): `lockfile` (lockfileChanged), `package`
- * (a package.json: governingLock, else packageInstallChanged), or `other` (any change counts).
+ * How the finding check judges a change to dependency file `path` (dependencyFile): `npm-lock` (lockfileChanged),
+ * `lockfile` (any other lockfile: any change counts), `package` (a package.json: governingLock, then
+ * packageOutsideLockChanged or packageInstallChanged), or `other` (any change counts).
  */
 export const dependencyKind = (path) => {
   const name = fileName(String(path));
+  if (NPM_LOCKS.has(name)) return "npm-lock";
   return LOCKFILES.has(name) ? "lockfile" : name === "package.json" ? "package" : "other";
 };
 
@@ -295,13 +299,60 @@ export function lockCandidates(path) {
 }
 
 /**
- * The lockfile that governs package.json `path`, given `present` (the lockCandidates paths there at both ends of the
- * change): the nearest directory, its own first, with one there at both ends, as each lockfile there; [] for none.
+ * The keys of a pnpm-lock.yaml's top-level `importers` (its projects, `.` the lockfile's own directory), read line by
+ * line: [] when it has none; null when a line two spaces in is not a plain or quoted key, alone or with `{}`.
  */
-export function governingLock(path, present) {
+export function pnpmImporters(text) {
+  if (typeof text !== "string") return null;
+  const lines = text.split("\n").map((l) => (l.at(-1) === "\r" ? l.slice(0, -1) : l));
+  const at = lines.findIndex((l) => l === "importers:");
+  if (at < 0) return [];
+  const keys = [];
+  for (const l of lines.slice(at + 1)) {
+    if (l.trim() === "" || l.trimStart()[0] === "#") continue;
+    if (l[0] !== " ") break;
+    if (l[1] !== " " || l[2] === " ") continue;
+    const end = l.at(-1) === ":" ? -1 : l.slice(-4) === ": {}" ? -4 : 0;
+    if (!end) return null;
+    let key = l.slice(2, end);
+    if ((key[0] === "'" || key[0] === '"') && key.length > 1 && key.at(-1) === key[0]) key = key.slice(1, -1);
+    else if (key[0] === "'" || key[0] === '"' || key.split(": ").length > 1 || key.at(-1) === " ") return null;
+    keys.push(key);
+  }
+  return keys;
+}
+
+/**
+ * Whether lockfile `lock` (its text `text`) records package.json `path` as one of its projects: one in its own directory
+ * does; an ancestor's npm lockfile only with a `packages` entry for the directory, its pnpm-lock.yaml only with an
+ * `importers` key for it (pnpmImporters); any other ancestor's (Yarn's, Bun's), or one that cannot be read, does not.
+ */
+export function lockCovers(lock, text, path) {
+  const dir = dirOf(String(path).replace(/^\.\//, ""));
+  const root = dirOf(lock);
+  if (dir === root) return true;
+  if (!dir.startsWith(root)) return false;
+  const rel = dir.slice(root.length, -1);
+  const name = fileName(lock);
+  if (NPM_LOCKS.has(name)) {
+    const doc = jsonObject(text);
+    return !!doc?.packages && typeof doc.packages === "object" && Object.hasOwn(doc.packages, rel);
+  }
+  return name === PNPM_LOCK && !!pnpmImporters(text)?.some((k) => k === rel);
+}
+
+/** The lockCandidates in `present` whose text lockCovers needs: an npm or pnpm lockfile above the package.json's directory. */
+export const coverReads = (path, present) => present.filter((c) => dirOf(c) !== dirOf(String(path).replace(/^\.\//, "")) && (NPM_LOCKS.has(fileName(c)) || fileName(c) === PNPM_LOCK));
+
+/**
+ * The lockfiles that govern package.json `path`, given `present` (the lockCandidates paths there at both ends of the
+ * change) and `texts` (each one's text at the head, by path, for coverReads): the nearest that records it as a project
+ * (lockCovers), each such one in that directory; [] for none.
+ */
+export function governingLock(path, present, texts = new Map()) {
   const have = new Set(present);
   const byDir = new Map();
-  for (const c of lockCandidates(path)) if (have.has(c)) byDir.set(dirOf(c), [...(byDir.get(dirOf(c)) ?? []), c]);
+  for (const c of lockCandidates(path)) if (have.has(c) && lockCovers(c, texts.get(c), path)) byDir.set(dirOf(c), [...(byDir.get(dirOf(c)) ?? []), c]);
   return [...byDir.values()][0] ?? [];
 }
 
@@ -315,6 +366,24 @@ const jsonObject = (text) => {
   }
 };
 
+// What a lockfile does not record of a package.json, so counts though one governs it: the scripts an install runs, the
+// links its `bin` makes, and which dependencies' own scripts run or are patched.
+const OUTSIDE_LOCK_FIELDS = ["bin", "trustedDependencies", "patchedDependencies"];
+const OUTSIDE_LOCK_PNPM = ["onlyBuiltDependencies", "neverBuiltDependencies", "ignoredBuiltDependencies", "patchedDependencies"];
+const fieldOf = (doc, k) => JSON.stringify(doc && typeof doc === "object" && !Array.isArray(doc) && Object.hasOwn(doc, k) ? doc[k] : null);
+const scriptsDiffer = (a, b) => INSTALL_SCRIPTS.some((k) => fieldOf(a.scripts, k) !== fieldOf(b.scripts, k));
+
+/**
+ * Whether a package.json's change from text `before` to `after`, where a lockfile governs it (governingLock), changes
+ * what that lockfile does not record: an install script, `bin`, `trustedDependencies`, `patchedDependencies`, or
+ * `pnpm`'s built-dependency lists and patches. A side that is not a string or not a JSON object is a change.
+ */
+export function packageOutsideLockChanged(before, after) {
+  const [a, b] = [jsonObject(before), jsonObject(after)];
+  if (!a || !b) return true;
+  return scriptsDiffer(a, b) || OUTSIDE_LOCK_FIELDS.some((k) => fieldOf(a, k) !== fieldOf(b, k)) || OUTSIDE_LOCK_PNPM.some((k) => fieldOf(a.pnpm, k) !== fieldOf(b.pnpm, k));
+}
+
 /**
  * Whether a package.json's change from text `before` to `after`, where no lockfile governs it (governingLock), can change
  * what an install puts in place: a field an install reads (INSTALL_FIELDS, or a script it runs) differs. A side that is
@@ -324,9 +393,7 @@ const jsonObject = (text) => {
 export function packageInstallChanged(before, after) {
   const [a, b] = [jsonObject(before), jsonObject(after)];
   if (!a || !b) return true;
-  const field = (doc, k) => JSON.stringify(Object.hasOwn(doc, k) ? doc[k] : null);
-  const script = (doc, k) => JSON.stringify(doc.scripts && typeof doc.scripts === "object" && Object.hasOwn(doc.scripts, k) ? doc.scripts[k] : null);
-  return INSTALL_FIELDS.some((k) => field(a, k) !== field(b, k)) || INSTALL_SCRIPTS.some((k) => script(a, k) !== script(b, k));
+  return INSTALL_FIELDS.some((k) => fieldOf(a, k) !== fieldOf(b, k)) || scriptsDiffer(a, b);
 }
 
 const RANGE_FIELDS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
@@ -365,15 +432,14 @@ function npmLockCore(text) {
 }
 
 /**
- * Whether lockfile `path` changed from text `before` to `after` in what an install puts in place. An npm lockfile
- * (package-lock.json, npm-shrinkwrap.json) that differs only in its release versions and its members' ranges on each
- * other (npmLockCore) has not; one that does not parse has. Any other lockfile, bun.lock included (not strict JSON), is
- * compared byte for byte. A side that is not a string (added, deleted, unread) is a change.
+ * Whether lockfile `path`, which git lists as changed, changed from text `before` to `after` in what an install puts
+ * in place. An npm lockfile (package-lock.json, npm-shrinkwrap.json) that differs only in its release versions and its
+ * members' ranges on each other (npmLockCore) has not; one that does not parse has. Any other lockfile has (bun.lockb
+ * is binary, so its decoded text could hide a change). A side that is not a string (added, deleted, unread) is a change.
  */
 export function lockfileChanged(path, before, after) {
-  if (typeof before !== "string" || typeof after !== "string") return true;
+  if (!NPM_LOCKS.has(fileName(String(path))) || typeof before !== "string" || typeof after !== "string") return true;
   if (before === after) return false;
-  if (!NPM_LOCKS.has(fileName(String(path)))) return true;
   const [a, b] = [npmLockCore(before), npmLockCore(after)];
   return !a || !b || JSON.stringify(a) !== JSON.stringify(b);
 }
