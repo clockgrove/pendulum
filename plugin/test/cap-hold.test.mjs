@@ -27,11 +27,11 @@ function repoState(numbers) {
     }
     // The repository's issue comments, each with the issue it is on.
     if (step.read === "recent") return [...issues].flatMap(([n, cs]) => cs.map((c) => ({ ...c, issue_url: `https://api.github.com/repos/acme/widgets/issues/${n}` })));
-    if (step.write === "post") return issues.get(step.issue).push({ id: (id += 1), body: step.body, user: { login: step.by ?? "pendulum[bot]" }, html_url: `u${id}` });
+    if (step.write === "post") return issues.get(step.issue).push({ id: (id += 1), body: step.body, user: { login: step.by ?? "pendulum[bot]" }, html_url: `u${id}`, ...(step.at ? { created_at: step.at, updated_at: step.at } : {}) });
     if (step.write === "delete") return issues.set(step.issue, issues.get(step.issue).filter((c) => c.id !== step.id));
     throw noAnswer(step);
   };
-  const post = (n, rec, by) => answer({ write: "post", issue: n, body: holdBody(n, rec), by });
+  const post = (n, rec, by, at) => answer({ write: "post", issue: n, body: holdBody(n, rec), by, at });
   return { issues, unreadable, answer, post };
 }
 
@@ -39,9 +39,9 @@ function repoState(numbers) {
  * One tick: `read` the Objectives whose comments it read (as GitHub has them now, unless `stale` gives them as an
  * earlier listing did), `evaluated` and `held` as selectReady left them. Its steps, as `read #n`, `post #n`, `delete #n`.
  */
-async function tick(gh, { read = [...gh.issues.keys()], stale = {}, evaluated = read, undecided = [], held, keep = [], sweep = false, now }) {
+async function tick(gh, { read = [...gh.issues.keys()], stale = {}, evaluated = read, undecided = [], held, keep = [], sweep = false, listedAt = null, now }) {
   const given = read.map((n) => ({ n, comments: stale[n] ?? gh.issues.get(n).map((c) => ({ ...c })) }));
-  const { value, error, asked } = await stepsOf(holdSteps({ read: given, evaluated, undecided, held, keep, sweep, spend, limit: 100, now, own: mine, mine: ours }), gh.answer);
+  const { value, error, asked } = await stepsOf(holdSteps({ read: given, evaluated, undecided, held, keep, sweep, listedAt, spend, limit: 100, now, own: mine, mine: ours }), gh.answer);
   if (error) throw error;
   return { noted: value, asked: asked.map((s) => (s.read === "recent" ? `read recent since ${s.since}` : `${s.read ? "read" : s.write} #${s.issue}`)) };
 }
@@ -150,6 +150,22 @@ test("a sweep deletes the notes of Objectives no tick weighs any more (stopped, 
   // Without a sweep, a tick touches only what it weighed.
   gh.post(21, holdRecord({ ...spend, limit: 100, since: T0, now: T0 }));
   assert.deepEqual((await tick(gh, { read: [19], held: [19], now: T0 + 120_000 })).asked, []);
+});
+
+test("a sweep leaves a note written since the tick listed its Objectives (another tick's, on one filed after the listing), and sweeps an older one", async () => {
+  const gh = repoState([30, 31]);
+  const listedAt = T0 + 60_000;
+  const rec = holdRecord({ ...spend, limit: 100, since: T0, now: T0 });
+  // #30 filed and held by another route's tick 2 s after this tick's listing: not in `keep`, its note new.
+  gh.post(30, rec, undefined, new Date(listedAt + 2000).toISOString());
+  // #31 drafted long before the listing: its note is from before it.
+  gh.post(31, rec, undefined, new Date(T0 - 120_000).toISOString());
+  const r = await tick(gh, { read: [], held: [], sweep: true, listedAt, now: listedAt + 5000 });
+  assert.deepEqual(r.asked, ["read recent since 2026-12-14T00:00:00Z", "delete #31"]);
+  assert.deepEqual([notes(gh, 30).length, notes(gh, 31).length], [1, 0]);
+  // A note written within the clock skew before the listing is left too.
+  gh.post(31, rec, undefined, new Date(listedAt - 30_000).toISOString());
+  assert.deepEqual((await tick(gh, { read: [], held: [], sweep: true, listedAt, now: listedAt + 5000 })).asked, ["read recent since 2026-12-14T00:00:00Z"]);
 });
 
 test("heldOf reads only an author's it trusts, and a record it can read", () => {

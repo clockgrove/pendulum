@@ -2052,14 +2052,15 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // (selectReady's UNDECIDED skips, the lost stages whose relaunch it could not decide); one owed a note has its comments
   // read afresh first. Open Objectives it did not weigh keep theirs (another route's, a narrowed tick's). The repository's
   // recent comments, read again as the day's spend read them (conditional, so unchanged pages cost no rate limit), give
-  // the notes left on Objectives no tick weighs any more (stopped, closed, unlabelled): deleted. An unread spend writes nothing.
+  // the notes left on Objectives no tick weighs any more (stopped, closed, unlabelled): deleted, unless written since the
+  // listing (`listedAt`), which may be on one filed after it. An unread spend writes nothing.
   if (!usageError && !dryRun) {
     const capHeld = [...picked.skipped.filter((s) => s.code === DAILY_CAP).map((s) => s.number), ...relaunchCapHeld];
     const undecided = [...picked.skipped.filter((s) => s.code === UNDECIDED).map((s) => s.number), ...[...lostUnsure].filter((n) => !relaunched.includes(n) && !relaunchCapHeld.includes(n))];
     const weighed = new Set(wanted.map((i) => i.number));
     const keep = open.map((i) => i.number).filter((n) => !weighed.has(n));
     const read = Object.entries(recon).map(([n, r]) => ({ n: Number(n), comments: r.facts.read?.comments ?? null })).filter((x) => Array.isArray(x.comments));
-    const steps = holdSteps({ read, evaluated: [...weighed], undecided, held: capHeld, keep, sweep: true, spend: { spent: spentToday, unknown: unknownToday, byBilling: billingToday }, limit: inputs.dailyUsd, now: now.getTime() });
+    const steps = holdSteps({ read, evaluated: [...weighed], undecided, held: capHeld, keep, sweep: true, listedAt, spend: { spent: spentToday, unknown: unknownToday, byBilling: billingToday }, limit: inputs.dailyUsd, now: now.getTime() });
     await drive(steps, (step) => {
       if (step.read === "comments") return listComments(repo, step.issue, { ...opts, fresh: true });
       // The very read the day's spend made (todaysSpend: its URL, token and cache), so its pages answer 304s.

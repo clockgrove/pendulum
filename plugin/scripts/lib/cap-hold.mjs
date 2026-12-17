@@ -15,7 +15,7 @@
 // its note found by a read of the repository's recent comments and deleted. Only Pendulum's own notes are deleted. A
 // tick whose spend could not be read writes nothing: that hold is a retry, not the cap. Nothing here decides a pick.
 import { recordAuthor } from "./reconcile.mjs";
-import { lastRecord, marker, nextUtcMidnight, ownRecord, recordLine, spendText } from "./logic.mjs";
+import { CLOCK_SKEW_MS, lastRecord, marker, nextUtcMidnight, ownRecord, recordLine, spendText } from "./logic.mjs";
 
 /** The caps that hold ready work (and the setting each is changed by). */
 export const HOLD_CAPS = Object.freeze({ daily_usd: "PENDULUM_DAILY_USD" });
@@ -94,7 +94,9 @@ const issueOf = (c) => {
  * - `keep`: open Objectives the tick did not weigh that a later tick will (another route's, one a narrowed tick left).
  * - `sweep`: read the repository's comments since yesterday's UTC start for notes on Objectives neither weighed nor
  *   kept (a draft, a closed or unlabelled one): each is deleted, so no note outlives its hold; on an undecided or kept
- *   one, a note whose UTC day is over is deleted too.
+ *   one, a note whose UTC day is over is deleted too. A note written (created or updated) since `listedAt` (ms, when the
+ *   tick listed its Objectives) less CLOCK_SKEW_MS is left alone: it may be on an Objective filed, labelled or undrafted
+ *   after the listing, which another tick holds and this one could not weigh.
  * Rules: one weighed and not held has its notes deleted; an undecided one, only those whose UTC day is over. One held whose comments, as the tick read them, carry a note
  * of this cap for this UTC day keeps it, and any other note of its is deleted. Any other held one has its comments
  * read afresh first: a note there is kept as above; with none, a note is posted (then any older one deleted), its
@@ -102,7 +104,7 @@ const issueOf = (c) => {
  * whichever tick posts), else `now`; a failed read posts nothing. Only Pendulum's own notes (`ours`) are deleted.
  * `spend` is the tick's read ({spent, unknown, byBilling}), `limit` the cap's value. Returns the numbers noted.
  */
-export function* holdSteps({ read, evaluated, undecided = [], held, keep = [], sweep = false, spend, limit, cap = "daily_usd", now, own = recordAuthor, mine = ownRecord }) {
+export function* holdSteps({ read, evaluated, undecided = [], held, keep = [], sweep = false, listedAt = null, spend, limit, cap = "daily_usd", now, own = recordAuthor, mine = ownRecord }) {
   const holding = new Set(held);
   const unsure = new Set(undecided);
   const weighed = new Set([...evaluated].filter((n) => !unsure.has(n)));
@@ -158,9 +160,11 @@ export function* holdSteps({ read, evaluated, undecided = [], held, keep = [], s
   } catch {
     return noted;
   }
+  const listedFrom = (listedAt ?? now) - CLOCK_SKEW_MS;
+  const written = (c) => Math.max(...[c.created_at, c.updated_at].map((t) => Date.parse(t ?? "")).filter(Number.isFinite), -Infinity);
   for (const c of recent) {
     const n = issueOf(c);
-    if (n === null || decided.has(n)) continue;
+    if (n === null || decided.has(n) || !(written(c) < listedFrom)) continue;
     yield* drop(n, notesOf([c], n, own, mine).filter((h) => !later.has(n) || !holdLive(h, now)));
   }
   return noted;
