@@ -110,9 +110,34 @@ test("#1348 outbox: a take carries only the work's commits, never the default br
   assert.equal(await box.push(), true, box.error);
   assert.equal(r.run(r.origin, "log", "--format=%s", `${theirs}..pendulum/1`), "more", "the work's commit alone, not main's");
   assert.equal(r.run(r.origin, "show", "pendulum/1:.github/workflows/ci.yml"), "on: push # v1", "main's workflow change is not copied as Pendulum's");
-  assert.deepEqual(box.took.dropped.map((d) => [d.why, d.own]), [["merge", true]], "its own catch-up merge, named, not lost");
+  assert.deepEqual(box.took.dropped.map((d) => d.why), ["update"], "its own catch-up merge, named, not lost");
   assert.deepEqual(box.took.lost, []);
   assert.ok(!(await box.delta()).files.includes(".github/workflows/ci.yml"));
+});
+
+test("#1348 outbox: a merge of the default branch Pendulum built, met by a maintainer's own merge of it, is no lost work", async () => {
+  const r = repos();
+  const box = await open(r, { sandboxed: true });
+  r.put(r.work, "app.txt", "v2\n");
+  r.run(r.work, "commit", "-q", "-m", "work");
+  assert.equal(await box.push(), true, box.error);
+  r.put(r.other, "main.txt", "m\n");
+  r.run(r.other, "commit", "-q", "-m", "sibling");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  // The stage's own merge of main (a conflict pass's built merge, say), and a maintainer's merge of the same main.
+  r.run(r.work, "fetch", "-q", "origin", "main");
+  r.run(r.work, "merge", "-q", "--no-edit", "origin/main");
+  const built = r.run(r.work, "rev-parse", "HEAD");
+  r.run(r.other, "fetch", "-q", "origin", "pendulum/1");
+  r.run(r.other, "checkout", "-q", "-b", "theirs", "origin/pendulum/1");
+  r.run(r.other, "merge", "-q", "--no-edit", "main");
+  r.run(r.other, "push", "-q", "origin", "HEAD:pendulum/1");
+  const theirs = r.run(r.other, "rev-parse", "HEAD");
+  assert.equal(await box.push(), true, box.error);
+  assert.equal(r.run(r.origin, "rev-parse", "pendulum/1"), theirs);
+  assert.deepEqual(box.took.dropped.map((d) => [d.sha, d.why]), [[built, "update"]]);
+  assert.deepEqual(box.took.lost, [], "no redo pass: the maintainer did the same job");
+  assert.equal(box.took.kept, undefined);
 });
 
 test("#1348 outbox: Pendulum's own update meeting a moved branch is neither pushed nor carried; a person's clone keeps the refusal", async () => {

@@ -100,6 +100,7 @@ import {
   progressReporter,
   checkoutStep,
   remainingMs,
+  answerLanded,
   ownReviewIds,
   unaddressedReviewComments,
   answerDiff,
@@ -3220,11 +3221,13 @@ async function main() {
       // work the branch lacks, so none is posted; the review runs again on the new head (coverAfter `taken`) and its
       // findings stay open for that round's answer.
       const lostAnswer = outbox.took?.lost.length ? outbox.took : null;
-      if (lostAnswer) log(`no replies posted: ${lostAnswer.lost.length} of the answer's commit(s) could not be carried onto ${lostAnswer.to.slice(0, 7)}, a push Pendulum did not make${lostAnswer.kept ? ` (kept as ${lostAnswer.kept})` : ""}`);
+      if (lostAnswer) log(`no replies posted and nothing recorded as applied (decisions read, a queue fix): ${lostAnswer.lost.length} of the answer's commit(s) could not be carried onto ${lostAnswer.to.slice(0, 7)}, a push Pendulum did not make${lostAnswer.kept ? ` (kept as ${lostAnswer.kept})` : ""}`);
       const pushed = !outbox.failed;
+      // The answer is on GitHub whole: what records it as applied (replies, read decisions, a queue fix `fixed`) reads this.
+      const landed = answerLanded({ failed: outbox.failed, took: outbox.took });
       if (pushed) pr = await publish(pr);
       if (pushed) answerTo = outbox.expected() || answerFrom;
-      const replied = !pushed || lostAnswer
+      const replied = !landed
         ? 0
         : await postReplies(repo, pr.number, issue, out["replies.json"], toAnswer.map((c) => c.id), token).catch((e) => {
             log(`replies: ${e.message.slice(0, 160)}`);
@@ -3243,7 +3246,7 @@ async function main() {
       // recorded `fixed`; ran and committed nothing, ok or not, recorded `idle`, which the next read Blocks; an early end
       // records nothing and leaves the drop handed, for the next stage.
       if (queueFix) {
-        await recordQueueTry(repo, issue, pr.number, queueFix, { before: headBefore, after: answered, pushed, rec, question: heldQuestion || answerRecord?.exit === "question" }, token).catch((e) => log(`queue fix record: ${e.message.slice(0, 120)}`));
+        await recordQueueTry(repo, issue, pr.number, queueFix, { before: headBefore, after: answered, pushed: landed, rec, question: heldQuestion || answerRecord?.exit === "question" }, token).catch((e) => log(`queue fix record: ${e.message.slice(0, 120)}`));
         queueFix = null;
       }
       // The question check may have turned QUESTION: items into assumptions: the PR body and plan comment follow pr.md and plan.md.
@@ -3251,8 +3254,9 @@ async function main() {
         await io.collect();
         pr = await publish(pr);
       }
-      // Read means applied: only a pass that finished and did not stop blocked records the decisions it was given.
-      if (rec.ok && !outbox.failed && answerRecord.exit !== "blocked") {
+      // Read means applied: only a pass that finished, did not stop blocked and is on GitHub whole (none of its commits lost
+      // to a person's push, #1348) records the decisions it was given; answerFedHandled follows what it records.
+      if (rec.ok && landed && answerRecord.exit !== "blocked") {
         jobRead = decisionsRead(fed);
         await progress.decisionsRead(jobRead);
       }

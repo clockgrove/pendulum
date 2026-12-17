@@ -1142,7 +1142,7 @@ export const SCENARIOS = [
     cost: "one small Objective (a work stage, a review stage with one answer pass, and the review stage the push sends it back to)",
     changes: "posts a maintainer's comment on the Objective's PR (an answer pass applies it), then pushes one commit of the operator's adding notes/<fn>.md onto the PR's head while that answer pass runs",
     bases: ["digitFlipCount"],
-    steps: ["file the Objective; once its PR opens, comment on it as a maintainer asking for a header comment in src/<fn>.mjs", "once the review stage's progress card says it is answering the review, push one commit adding notes/<fn>.md onto the PR's head (not exercised when the head moved first: the answer was pushed already)", "wait for the Objective to end; assert merged, closed, no Blocked notice, the operator's commit on the PR with a commit of Pendulum's after it, and notes/<fn>.md on main", "sweep"],
+    steps: ["file the Objective; once its PR opens, comment on it as a maintainer asking for a header comment in src/<fn>.mjs", "once the review stage's progress card says it is answering the review, push one commit adding notes/<fn>.md onto the PR's head (not exercised when the head moved first: the answer was pushed already)", "wait for the Objective to end; assert merged, closed, no Blocked notice, the operator's commit on the PR followed straight by the answer's commit carried onto it (it changes src/<fn>.mjs, authored before it was committed again), and notes/<fn>.md on main", "sweep"],
     objectives: ([fn]) => [mathObjective(fn, "how many times an integer's decimal digits switch between even and odd", `\`${fn}(0)\` returns 0, \`${fn}(12)\` returns 1, \`${fn}(2468)\` returns 0 and \`${fn}(-1234)\` returns 3 (the sign is ignored)`, { extra: [`\`notes/${fn}.md\`, if a maintainer adds it to the branch, is theirs: keep it as they wrote it.`], also: [`notes/${fn}.md`] })],
     async run(c) {
       const [o] = this.objectives(c.names);
@@ -1181,6 +1181,13 @@ export const SCENARIOS = [
       const at = commits.indexOf(commit.sha);
       if (at < 0) return c.fail(`PR #${pr.number}'s commits do not include the operator's ${commit.sha.slice(0, 8)}: Pendulum replaced the person's push`);
       if (at === commits.length - 1) return c.notExercised(`no commit of Pendulum's came after the operator's ${commit.sha.slice(0, 8)}: the answer pass pushed nothing after it`);
+      // The carry: a take puts the answer's commits straight onto the operator's head, so the next commit is the answer's,
+      // made for the maintainer's comment (src/<fn>.mjs) and authored before Pendulum committed it again onto that head
+      // (its author kept, Pendulum the committer). A later stage's own commit has neither.
+      const next = await c.api(`repos/${c.repo}/commits/${commits[at + 1]}`);
+      c.evidence.carried = next.sha;
+      if (!(next.files ?? []).some((x) => x.filename === `src/${o.fn}.mjs`)) return c.fail(`the commit after the operator's, ${next.sha.slice(0, 8)}, does not change src/${o.fn}.mjs: the answer's commit was not carried onto the push`);
+      if (!(Date.parse(next.commit.author.date) < Date.parse(next.commit.committer.date))) return c.fail(`the commit after the operator's, ${next.sha.slice(0, 8)}, was authored when it was committed (${next.commit.author.date}): a new commit, not the answer's carried onto the push`);
       if ((await c.exact(`notes/${o.fn}.md`)) === null) return c.fail(`notes/${o.fn}.md is not on main after PR #${pr.number} merged`);
       return c.pass(`the operator's push to ${branch} during the answer pass was taken as its head: the answer was carried onto it, PR #${pr.number} merged with both, no Block`);
     },

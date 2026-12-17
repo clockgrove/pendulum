@@ -13,7 +13,7 @@ import { PLACEHOLDER_MARKER, setSelf } from "../scripts/lib/logic.mjs";
 import { openOutbox } from "../scripts/lib/outbox.mjs";
 import { findingsOf, runSteps } from "./fixtures/review-steps.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
-import { coveredHead, coveredTail, mirrorDiff, recordsBody, resolutionLine, reviewScope } from "../scripts/lib/session.mjs";
+import { coveredHead, coveredTail, answerLanded, mirrorDiff, queueTryEnd, recordsBody, resolutionLine, reviewScope } from "../scripts/lib/session.mjs";
 import { earlierReview } from "../scripts/lib/handoff.mjs";
 import { readRecoveryEpoch } from "../scripts/lib/stop.mjs";
 import { exitsBody } from "../scripts/lib/reconcile.mjs";
@@ -518,6 +518,16 @@ test("#350: the worker's rebase keeps the review only for a rebase of the covere
   const worker = readFileSync(join(ROOT, "plugin", "scripts", "worker.mjs"), "utf8");
   assert.match(worker, /const scope = await reviewScope\(outbox\.git, \{ reviews: prReviews, comments: prComments, issue, base: outbox\.base, head: rebasedTo \}\);\n\s+if \(!scope\.covered\) \{/);
   assert.ok(worker.indexOf("const scope = await reviewScope(") < worker.indexOf("await recordMergeable(repo, pr.number, issue, rebasedTo, token);"));
+});
+
+test("#1348: an answer whose commits a person's push left uncarried is recorded nowhere as applied", () => {
+  const lost = { to: "b".repeat(40), lost: [{ sha: "c".repeat(40), why: "conflict", paths: ["a.txt"] }] };
+  assert.equal(answerLanded({ failed: false, took: null }), true);
+  assert.equal(answerLanded({ failed: false, took: { ...lost, lost: [] } }), true, "a take that carried all of it");
+  assert.equal(answerLanded({ failed: false, took: lost }), false);
+  assert.equal(answerLanded({ failed: true }), false);
+  // Not landed: a queue fix's commit is recorded neither `fixed` nor `idle` (left handed for the next stage).
+  assert.equal(queueTryEnd({ before: "a", after: "b", pushed: answerLanded({ failed: false, took: lost }), rec: { ok: true } }), null);
 });
 
 test("#350: a moved head honours a stop before the review label goes back on", async () => {

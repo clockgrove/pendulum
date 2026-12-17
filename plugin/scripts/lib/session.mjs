@@ -5486,6 +5486,13 @@ export const recordQueueIdle = (repo, issue, prNumber, record, opts) => writeQue
 export const QUEUE_TRY_ENDS = Object.freeze(["committed", "idle"]);
 
 /**
+ * #1348: whether the answer pass's work is on GitHub whole, so what records it as applied may be written (its replies,
+ * the decisions it read, a queue fix recorded `fixed`): its push went out (`failed` false) and lost none of its commits
+ * to a person's push it took (`took`: outbox.mjs box.took, its `lost`).
+ */
+export const answerLanded = ({ failed, took = null }) => !failed && !took?.lost?.length;
+
+/**
  * How the queue's fix pass (review.mjs's answer pass) ended, from structure: `committed` when the checkout's HEAD moved
  * (`before`, `after`) and the push went up; `idle` when the pass ran (its harness started and returned: `rec`, ok or
  * not, a crash, an error, a cap or a refusal included) and the HEAD is where it was. Else null, an early end recorded as
