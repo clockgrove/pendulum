@@ -262,6 +262,41 @@ export const dependencyFile = (path) => {
   return /\.(?:txt|in)$/.test(name) && path.split("/").slice(0, -1).some((d) => d === "requirements" || d === "constraints");
 };
 
+// The package.json fields an install reads, by npm, pnpm, Yarn or Bun: the dependency lists and their metadata, the
+// overrides, the workspace layout and catalogs, the package manager and engine pins, platform filters, a workspace
+// member's `name` and `bin` (its links in node_modules), and the scripts an install runs.
+const INSTALL_FIELDS = [
+  "dependencies", "devDependencies", "peerDependencies", "peerDependenciesMeta", "optionalDependencies", "bundleDependencies", "bundledDependencies", "dependenciesMeta",
+  "overrides", "resolutions", "patchedDependencies", "trustedDependencies", "catalog", "catalogs", "workspaces", "pnpm", "installConfig",
+  "packageManager", "engines", "devEngines", "os", "cpu", "libc", "name", "bin", "directories",
+];
+const INSTALL_SCRIPTS = ["preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare", "pnpm:devPreinstall"];
+
+/** Whether a change to dependency file `path` is judged by the fields an install reads (packageInstallChanged): a package.json. */
+export const installFieldsJudge = (path) => fileName(String(path)) === "package.json";
+
+/**
+ * Whether a package.json's change from text `before` to `after` can change what an install puts in place: a field an
+ * install reads (INSTALL_FIELDS, or a script it runs) differs. A side that is not a string (the file added, deleted or
+ * unread), or not a JSON object, is a change. A `version`, `description` or test script change alone is not.
+ */
+export function packageInstallChanged(before, after) {
+  const read = (text) => {
+    if (typeof text !== "string") return null;
+    try {
+      const doc = JSON.parse(text);
+      return doc && typeof doc === "object" && !Array.isArray(doc) ? doc : null;
+    } catch {
+      return null;
+    }
+  };
+  const [a, b] = [read(before), read(after)];
+  if (!a || !b) return true;
+  const field = (doc, k) => JSON.stringify(Object.hasOwn(doc, k) ? doc[k] : null);
+  const script = (doc, k) => JSON.stringify(doc.scripts && typeof doc.scripts === "object" && Object.hasOwn(doc.scripts, k) ? doc.scripts[k] : null);
+  return INSTALL_FIELDS.some((k) => field(a, k) !== field(b, k)) || INSTALL_SCRIPTS.some((k) => script(a, k) !== script(b, k));
+}
+
 /**
  * What the shell command `command` (`setup`, an explicit `install`, a package.json script) refers to in the repository
  * (shell.mjs commandRefs, `ctx` its context): {paths, guarded, scripts, unresolved}, with the manifests,

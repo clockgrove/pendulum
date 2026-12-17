@@ -5872,7 +5872,10 @@ export function* findingsExitSteps(decision, { issue, prNumber, open = [], unjud
   if (!round.taken) {
     // Past the answer rounds an unsettled finding holds the merge with a Question on the PR (#1190): the maintainer
     // decides each one (fix it, or decline it) and marks the PR ready; the review's answer pass applies that answer.
-    Object.assign(decision, { exit: "question", reason: `question: ${judged.length} reviewer finding(s) still unsettled on PR #${prNumber} after ${round.rounds} answer round(s): ${where(judged)}. Decide each in a comment on the PR or the issue: fix it, or decline it with a reason` });
+    // Every finding open here was given to an answer pass: this stage's, or, in a stage that only judges answers, the
+    // one that wrote them. The recorded rounds are the ones after it (none under safety-only).
+    const after = `its answer pass${round.rounds ? ` and ${round.rounds} more answer round(s)` : ""}`;
+    Object.assign(decision, { exit: "question", reason: `question: ${judged.length} reviewer finding(s) still unsettled on PR #${prNumber} after ${after}: ${where(judged)}. Decide each in a comment on the PR or the issue: fix it, or decline it with a reason` });
     delete decision.cause;
     delete decision.question;
     return decision;

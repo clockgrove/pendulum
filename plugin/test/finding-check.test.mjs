@@ -13,7 +13,7 @@ import { FOUND, RECHECK_LABEL, answerFedSteps, checkAnswers, checkSteps, handled
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { resolveSteps, threadsOf } from "../scripts/lib/github.mjs";
 import { parseReplies, replyOf, reviewPost } from "../scripts/lib/handoff.mjs";
-import { PLACEHOLDER_MARKER, decideExit, findingDecision, findingsOf, handledReply, maintainerDecisions, marker, setMaintainers, setSelf, setVerified, setWriters } from "../scripts/lib/logic.mjs";
+import { PLACEHOLDER_MARKER, decideExit, findingDecision, findingsOf, handledReply, maintainerDecisions, marker, packageInstallChanged, setMaintainers, setSelf, setVerified, setWriters } from "../scripts/lib/logic.mjs";
 import { openOutbox } from "../scripts/lib/outbox.mjs";
 import { exec } from "../scripts/lib/proc.mjs";
 import { ANSWER_ROUNDS, FINDING_CHECK_TRIES, answerDiff, answerRoundsOf, bodyChanges, checkCause, checkState, decisionWriter, findingsExitSteps, lastTests, nextRoundAt, progressReporter } from "../scripts/lib/session.mjs";
@@ -660,7 +660,7 @@ test("#474: the same decision text from a commenter without write access settles
   assert.deepEqual(steps, [], "nothing read or written on GitHub");
   assert.deepEqual(open.map((c) => c.id), [100]);
   assert.equal(exit.exit, "question");
-  assert.match(exit.reason, new RegExp(`^question: 1 reviewer finding\\(s\\) still unsettled on PR #12 after ${ANSWER_ROUNDS} answer round\\(s\\): docs/review\\.md:88\\. `));
+  assert.match(exit.reason, new RegExp(`^question: 1 reviewer finding\\(s\\) still unsettled on PR #12 after its answer pass and ${ANSWER_ROUNDS} more answer round\\(s\\): docs/review\\.md:88\\. `));
   // The author's permission unknown (no read yet): objectiveDecisions reads it; one in this window's reads, or on the
   // writer list, or pinned, needs none.
   setWriters(REPO.full, []);
@@ -714,10 +714,11 @@ test("#474: a held secret in a decision never reaches the re-check, even where t
  * A repository as the review stage's checkout holds it after its answer pass. `before`, the commit the finding was raised
  * on: a guard that lets null through, the repository's own test command (`node scripts/test.mjs`, which runs each test
  * file it is given and fails on the first that throws) and a test that passes either way. `head`: the guard fixed, its
- * test (failing without the fix), a test that fails, a slow one; with `lockfile`, a lockfile changed too. Returns {dir,
+ * test (failing without the fix), a test that fails, a slow one. `changed`: path to its text on `before` and on `head`
+ * (null: no file there), for files that change too. Returns {dir,
  * before, head, commands, env, git}: the validation commands as the stage holds them and the env its validation runs with.
  */
-function testRepo({ lockfile = false } = {}) {
+function testRepo({ changed = {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "fc-516-"));
   const git = (...a) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8" }).trim();
   const put = (path, text) => {
@@ -730,12 +731,13 @@ function testRepo({ lockfile = false } = {}) {
   put("src/guard.mjs", "export const guard = (x) => x;\n");
   put("test/other.test.mjs", 'if (1 + 1 !== 2) throw new Error("arithmetic");\n');
   put("package-lock.json", '{"lockfileVersion": 3}\n');
+  for (const [path, [was]] of Object.entries(changed)) if (was !== null) put(path, was);
   const before = commit("before");
   put("src/guard.mjs", 'export const guard = (x) => {\n  if (x == null) throw new Error("x");\n  return x;\n};\n');
   put("test/guard.test.mjs", 'import { guard } from "../src/guard.mjs";\nlet threw = false;\ntry {\n  guard(null);\n} catch {\n  threw = true;\n}\nif (!threw) throw new Error("null input is not refused");\n');
   put("test/store.test.mjs", 'throw new Error("the store still keeps a second copy");\n');
   put("test/slow.test.mjs", "await new Promise((r) => setTimeout(r, 3000));\n");
-  if (lockfile) put("package-lock.json", '{"lockfileVersion": 3, "packages": {}}\n');
+  for (const [path, [, now]] of Object.entries(changed)) now === null ? git("rm", "-q", path) : put(path, now);
   const head = commit("fix");
   return { dir, before, head, git, commands: ["npm run lint", "serial: node scripts/test.mjs", "node scripts/test.mjs | tee out.txt"], env: { PATH: process.env.PATH, HOME: process.env.HOME } };
 }
@@ -800,6 +802,33 @@ test("#516: a named test that fails without the fix and passes with it resolves 
   assert.doesNotMatch(answerPrompt({ taskCard: "", prNumber: 12, comments }), /"test"/);
 });
 
+/** A package.json's text: a workspace root with one dependency, `fields` over it. */
+const pkg = (fields = {}) => `${JSON.stringify({ name: "app", version: "1.0.0", description: "An app.", scripts: { test: "node scripts/test.mjs" }, workspaces: ["packages/*"], dependencies: { left: "^1.0.0" }, ...fields }, null, 2)}\n`;
+
+test("#1334: a package.json change counts as a dependency change only where a field an install reads changed; one added, removed or unreadable always does", () => {
+  const was = pkg();
+  for (const fields of [{ version: "1.1.0" }, { description: "The app." }, { scripts: { test: "node scripts/test.mjs --bail" } }, { private: true }]) assert.equal(packageInstallChanged(was, pkg(fields)), false, JSON.stringify(fields));
+  assert.equal(packageInstallChanged(was, was), false);
+  assert.equal(packageInstallChanged(was, JSON.stringify(JSON.parse(was))), false, "the same fields written another way");
+  for (const fields of [{ dependencies: { left: "^2.0.0" } }, { devDependencies: { pad: "1.0.0" } }, { overrides: { left: "1.0.1" } }, { workspaces: ["packages/*", "tools/*"] }, { packageManager: "pnpm@9.1.0" }, { name: "app2" }, { scripts: { test: "node scripts/test.mjs", postinstall: "node build.mjs" } }]) assert.equal(packageInstallChanged(was, pkg(fields)), true, JSON.stringify(fields));
+  for (const [a, b] of [[null, was], [was, null], [undefined, was], [was, "{ not json"], ["[]", "[]"], ["null", was]]) assert.equal(packageInstallChanged(a, b), true, `${a} -> ${b}`);
+});
+
+test("#1334: a version-only package.json change since the finding was raised leaves its named test checkable; a dependency, a manifest added or a lockfile changed does not", async () => {
+  const run = async (changed) => {
+    const repo = testRepo({ changed });
+    const r = await namedTestRunner({ checkout: repo.dir, commands: repo.commands, env: repo.env, head: repo.head, knownGreen: greenAt(repo.before) })(fixedWith(100, "test/guard.test.mjs").test, { before: repo.before });
+    atHeadClean(repo);
+    return { ...r, before: repo.before };
+  };
+  const bumped = await run({ "package.json": [pkg(), pkg({ version: "1.1.0" })], "packages/x/package.json": [pkg({ name: "x" }), pkg({ name: "x", version: "1.1.0" })] });
+  assert.equal(bumped.fixed, true, JSON.stringify(bumped));
+  const unchecked = (r, paths) => assert.equal(r.unchecked, `a dependency manifest or lockfile changed since ${r.before.slice(0, 7)} (${paths}), so the code without the fix cannot run as it was`);
+  unchecked(await run({ "package.json": [pkg(), pkg({ version: "1.1.0", dependencies: { left: "^2.0.0" } })], "packages/x/package.json": [pkg({ name: "x" }), pkg({ name: "x", version: "1.1.0" })] }), "package.json");
+  unchecked(await run({ "packages/y/package.json": [null, pkg({ name: "y" })] }), "packages/y/package.json");
+  unchecked(await run({ "package-lock.json": ['{"lockfileVersion": 3}\n', '{"lockfileVersion": 3, "packages": {}}\n'] }), "package-lock.json");
+});
+
 test("#516: a named test that fails on the head keeps the finding open with no re-check, and the Question past the rounds names it", async () => {
   const repo = testRepo();
   await asPendulum(async () => {
@@ -823,7 +852,7 @@ test("#516: a named test that fails on the head keeps the finding open with no r
     }
     const asked = (await exitOn(record, { open, found: r.result.found })).result;
     assert.equal(asked.exit, "question");
-    assert.ok(asked.reason.startsWith(`question: 1 reviewer finding(s) still unsettled on PR #12 after 2 answer round(s): src/store.mjs:9 (${note}).`), asked.reason);
+    assert.ok(asked.reason.startsWith(`question: 1 reviewer finding(s) still unsettled on PR #12 after its answer pass and 2 more answer round(s): src/store.mjs:9 (${note}).`), asked.reason);
   });
 });
 
@@ -960,7 +989,7 @@ test("#516: a command that ignores its arguments fails on a before that was red 
     // Not validated (or the stage's held red): no evidence.
     const runTest = namedTestRunner({ checkout: dir, commands: repo.commands, env: repo.env, head, knownGreen: greenAt() });
     const r = await checked(w, { findings: await list(w), repliesText: replies, check: fake.check, runTest, diffOf });
-    assert.deepEqual(r.result, { resolved: [], open: [100], unjudged: [], found: [{ id: 100, kind: "not-fixed", note: `not checkable: ${before.slice(0, 7)}, where the finding was raised, is not known green, so a failure there would not be the finding's; judged not fixed by ${WHO}: Read at the head.` }], outcomes: [{ id: 100, outcome: "not-fixed" }], verdicts: [{ id: 100, verdict: "unresolved" }] });
+    assert.deepEqual(r.result, { resolved: [], open: [100], unjudged: [], found: [{ id: 100, kind: "not-fixed", note: `judged not fixed by ${WHO}: Read at the head. Not checkable: ${before.slice(0, 7)}, where the finding was raised, is not known green, so a failure there would not be the finding's` }], outcomes: [{ id: 100, outcome: "not-fixed" }], verdicts: [{ id: 100, verdict: "unresolved" }] });
     assert.equal(fake.asked.length, 1);
     assert.deepEqual(r.steps, [], "no evidence");
     atHeadClean(repo);
@@ -1249,6 +1278,8 @@ test("#1190: under safety-only every open finding, an App's included, is settled
     const open = [{ id: 200, path: "src/b.ts", line: 9, body: "The empty list is not handled." }, { id: 202, path: "src/c.ts", line: 3, from: "coderabbitai[bot]", body: "Consider a guard here." }];
     const d = await exitOn(null, { open, policy: "safety-only", found: [{ id: 200, kind: "not-fixed", note: "judged not resolved" }] });
     assert.deepEqual([d.result.exit, d.result.cause, d.names], ["question", undefined, ["rounds"]], "no answer round past the one answer pass: nothing listed, filed or resolved");
+    // #1334: the Question says the answer pass ran, not "after 0 answer round(s)".
+    assert.equal(d.result.reason, "question: 2 reviewer finding(s) still unsettled on PR #12 after its answer pass: src/b.ts:9 (judged not resolved); src/c.ts:3. Decide each in a comment on the PR or the issue: fix it, or decline it with a reason");
   }));
 
 test("#927: a named test's command red on a head where the full validation passed is unchecked (its arguments failed), not a failed fix", () => {
