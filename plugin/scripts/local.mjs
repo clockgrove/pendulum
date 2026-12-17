@@ -1064,6 +1064,32 @@ export function settingsEnv({ workflow = {}, variables = {}, env = process.env, 
 /** The settings beside max_parts a reader of an Objective's state gives readFacts (reconcile.mjs stateSettings), from resolveInputs's. */
 export const stateInputs = (inputs) => ({ autoMerge: inputs.autoMerge, pauseMs: inputs.claimPauseMs });
 
+/**
+ * The worker secrets' values a secret scan holds (inputs.mjs holdSecrets): those of the repository's list (`repoList`,
+ * the committed workflow's worker_secrets) and of this shell's (`shellList`, the one serve hands a stage, which wins for
+ * what a stage is given) together, each read from `env`. A shell may add to what is scanned for, never narrow it.
+ */
+export function scannedSecretValues(repoList, shellList, env = process.env) {
+  return [...new Set([repoList, shellList].flatMap((l) => [...parseSecretValues(localSecretValues(l, env)).values()]))];
+}
+
+/**
+ * `pendulum wait`'s refresh of the repository's settings (lib/wait.mjs waitQueue `refresh`): `read` is repoSettings's
+ * read, `say` says its notes. Answers `{maxParts, settings}` read now, or null to keep the last after a failed read of
+ * the workflow (which would leave only the shell's); a change from `was` is said once.
+ */
+export function settingsRefresh(read, { say = (notes) => notes.forEach((n) => log(n)) } = {}) {
+  return async (was) => {
+    const r = await read();
+    say(r.notes);
+    if (r.reads.workflow === "failed") return null;
+    const next = { maxParts: r.inputs.maxParts, settings: stateInputs(r.inputs) };
+    const shown = (x) => JSON.stringify({ max_parts: x.maxParts, auto_merge: !!x.settings?.autoMerge, claim_pause_ms: x.settings?.pauseMs });
+    if (was && shown(was) !== shown(next)) say([`the repository's settings changed (${shown(was)} → ${shown(next)}): each watched Objective is read again under them`]);
+    return next;
+  };
+}
+
 /** What a reader says when the repository's variables are not read: the workflow's values stand. */
 const variablesUnreadNote = (why) => `the repository's variables could not be read (${why}), so a PENDULUM_* variable that sets max_parts or another setting is not taken here and the workflow's values stand; the dispatcher takes them`;
 
@@ -1098,7 +1124,7 @@ export async function repoSettings(repoFull, { token, env = process.env, read = 
     const text = await readWorkflow();
     if (text === null) {
       reads.workflow = "none";
-      notes.push(`the default branch has no .github/workflows/pendulum.yml: its settings are the repository's variables over Pendulum's defaults`);
+      notes.push(`the default branch has no .github/workflows/pendulum.yml (or it is not visible to this token): its settings are the repository's variables over Pendulum's defaults`);
     } else workflow = workflowEnv(text, { warn: (line) => notes.push(line) });
   } catch (e) {
     return shellOnly(`the default branch's .github/workflows/pendulum.yml: ${String(e?.message || e).slice(0, 160)}`);
@@ -2651,9 +2677,11 @@ export class Local {
     // The work and review stages: the worker secrets' values from this shell (lib/worker-secrets.mjs), which the worker
     // carries to its harness only and the review stage to its fix and answer passes only (never the reviewer), as the
     // workflow's `worker_secret_values` reaches a runner's; nothing before the stage gets them.
-    const values = script === "worker.mjs" || script === "review.mjs" ? localSecretValues(input("worker_secrets", { env }), process.env) : "";
-    // This process posts what the stage leaves too: none of those values. Its host redacts every one it relays.
-    holdSecrets([...parseSecretValues(values).values()]);
+    const hands = script === "worker.mjs" || script === "review.mjs";
+    const values = hands ? localSecretValues(input("worker_secrets", { env }), process.env) : "";
+    // This process posts what the stage leaves too: none of those values, nor those of the repository's own list this
+    // shell has (scannedSecretValues). Its host redacts every one it relays.
+    holdSecrets(hands ? scannedSecretValues(this.wf?.PENDULUM_WORKER_SECRETS, input("worker_secrets", { env }), process.env) : []);
     const root = this.stageRoot();
     const pr = args.includes("--pr") ? Number(args[args.indexOf("--pr") + 1]) : null;
     // What any loop of this checkout needs to collect the stage's end (stageEnded): this process, this loop started
@@ -5298,7 +5326,7 @@ export class Local {
       await this.layPackageManager(issue, clone, env.COREPACK_HOME);
       // The worker secrets' values as serve hands a work stage them, opened as the worker opens them.
       const values = localSecretValues(input("worker_secrets", { env }), process.env);
-      holdSecrets([...parseSecretValues(values).values()]);
+      holdSecrets(scannedSecretValues(this.wf?.PENDULUM_WORKER_SECRETS, input("worker_secrets", { env }), process.env));
       const inputs = resolveInputs({ args: { repo: this.repoFull }, env: values ? { ...env, PENDULUM_INPUT_WORKER_SECRET_VALUES: values } : env });
       // An opted-in Vercel AI Gateway key stays in this process behind the relay, opened with the stage's cap; the shell gets
       // its token (lib/worker-relay.mjs). A relay that cannot start is this machine's, never the repository's gap.
@@ -5833,17 +5861,26 @@ async function sessionInputs({ dir, repoFull, repo, opts }) {
  */
 async function committedInputs(dir, repoFull, defaultBranch, opts = null) {
   await gitIn(dir, ["fetch", "-q", "origin", defaultBranch]);
-  const workflow = await gitIn(dir, ["show", `origin/${defaultBranch}:.github/workflows/pendulum.yml`]).then(
-    (r) => workflowEnv(r.stdout),
-    (e) => (log(`origin/${defaultBranch}'s .github/workflows/pendulum.yml could not be read (${String(e?.message || e).slice(0, 160)}): Pendulum's defaults stand for its settings`), {}),
+  const text = await gitIn(dir, ["show", `origin/${defaultBranch}:.github/workflows/pendulum.yml`]).then(
+    (r) => r.stdout,
+    (e) => (log(`origin/${defaultBranch}'s .github/workflows/pendulum.yml could not be read (${String(e?.message || e).slice(0, 160)}): Pendulum's defaults stand for its settings`), null),
   );
+  // One that does not parse holds protected paths, maintainers and worker secrets no one can read: nothing goes on, as
+  // serve, run and review do not start on it (never the defaults, which would protect less).
+  let workflow = {};
+  try {
+    workflow = text === null ? {} : workflowEnv(text);
+  } catch (e) {
+    throw new Error(`origin/${defaultBranch}'s ${e.message}: nothing was done; fix the file on ${defaultBranch} and run this again`);
+  }
   let variables = {};
   if (opts) {
     const r = await repositoryVariables(repoOf(repoFull), { token: opts.token }).catch((e) => ({ failed: String(e?.message || e).slice(0, 160) }));
     if (r.refused || r.failed) log(variablesUnreadNote(r.refused ? `HTTP ${r.refused}: the token has no Variables: read` : r.failed));
     else variables = r.vars;
   }
-  return resolveInputs({ args: { repo: repoFull }, env: settingsEnv({ workflow, variables, env: process.env, keep: true }) });
+  // The committed workflow's own worker_secrets too (workflow-only, #284), which a secret scan holds beside this shell's.
+  return { ...resolveInputs({ args: { repo: repoFull }, env: settingsEnv({ workflow, variables, env: process.env, keep: true }) }), repoWorkerSecrets: String(workflow.PENDULUM_WORKER_SECRETS ?? "") };
 }
 
 /** Where `pendulum issue` writes the issue for a session by default, and where `deliver` reads what the session was given. */
@@ -6905,18 +6942,26 @@ async function waitForQueue(flags) {
   // Once it has run an hour, and each hour after: its GitHub calls by purpose, the 304s apart, and the quota left (#715).
   logCallsHourly();
   const token = sessionToken(repoFull);
-  // The repository's settings as the dispatcher and serve read them (repoSettings, #1312); a read that fails is said here.
-  const { inputs, notes } = await repoSettings(repoFull, { token, read: { deadlineAt: deadline, ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}) } });
-  for (const line of notes) log(line);
+  const signal = timeoutMs ? AbortSignal.timeout(timeoutMs) : null;
+  // The repository's settings as the dispatcher and serve read them (repoSettings, #1312), each read conditional (a 304
+  // costs no rate limit) and bounded by --timeout; a read that fails is said here, once a message.
+  const cache = new Map();
+  const read = () => repoSettings(repoFull, { token, read: { deadlineAt: deadline, cache, ...(signal ? { signal } : {}) } });
+  const said = new Set();
+  const say = (notes) => notes.filter((n) => !said.has(n)).forEach((n) => (said.add(n), log(n)));
+  const { inputs, notes } = await read();
+  say(notes);
   const { objectiveLabel, maxParts } = inputs;
   const r = await waitQueue(repoOf(repoFull), {
     // Pendulum's App, whose hand-over comments and records count as Pendulum's beside the token's own login (as `pendulum status`).
     appId: await readAppIdFor(repoFull, process.env, token),
     // At --timeout a read in flight is ended, not waited for (lib/wait.mjs: the timeout line, exit 3).
-    opts: { token, deadlineAt: deadline, ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}) },
+    opts: { token, deadlineAt: deadline, ...(signal ? { signal } : {}) },
     objectiveLabel,
     maxParts,
     settings: stateInputs(inputs),
+    // Read again after each poll's sleep, so a long wait (--follow) follows a change of them as the dispatcher does.
+    refresh: settingsRefresh(read, { say }),
     issues: flags._.slice(1).map(Number),
     kinds: parseKinds(flags.on),
     since: flags.since !== undefined ? parseCursor(flags.since) : null,
@@ -7095,7 +7140,7 @@ export async function acceptMergeCommand(issue, flags, { out = (t) => process.st
   // refuses a merge that carries one.
   const context = async () => {
     const inputs = await committedInputs(dir, repoFull, defaultBranch);
-    holdSecrets([...parseSecretValues(localSecretValues(inputs.workerSecrets, process.env)).values()]);
+    holdSecrets(scannedSecretValues(inputs.repoWorkerSecrets, inputs.workerSecrets, process.env));
     tmp = privateTmp({ ...process.env });
     return { defaultBranch, protectedList: protectedPaths(inputs.protectedAdditions), setup: inputs.setup, setupContext: { env: process.env, roots: [dir] }, author: commitAuthor(await gitIdentity(null, opts.token)), base: tmp.pendulum };
   };

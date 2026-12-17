@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { WORKFLOW_ONLY_SETTINGS, VARIABLE_SETTINGS, WORKFLOW_SETTINGS, layerLines, organizationVariablesLine, resolveInputs, valueProblem, machineSettings, settingLayers, variableSettings } from "../scripts/lib/inputs.mjs";
-import { HOT_SETTINGS, Local, repoSettings, startVariablesStep, stateInputs, statusCommand } from "../scripts/local.mjs";
+import { HOT_SETTINGS, Local, repoSettings, scannedSecretValues, settingsRefresh, startVariablesStep, stateInputs, statusCommand } from "../scripts/local.mjs";
 import { variablesRefusal } from "../scripts/lib/github.mjs";
 import { variablesRefusedLine } from "../scripts/lib/local.mjs";
 import { SPENT_GUESS_MS } from "../scripts/lib/holds.mjs";
@@ -241,4 +241,23 @@ test("#1312: a failed read of the repository's settings is said, in status's vie
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("#1312: wait's refresh of the settings takes a change and says it; a failed read keeps the last, said", async () => {
+  const said = [];
+  let workflow = async () => SPLIT_WORKFLOW;
+  const refresh = settingsRefresh(() => settingsOf({}, { workflow: () => workflow() }), { say: (notes) => said.push(...notes) });
+  const was = { maxParts: 6, settings: { autoMerge: true, pauseMs: 24 * 3600_000 } };
+  assert.deepEqual(await refresh(was), { maxParts: 2, settings: was.settings });
+  assert.equal(said.length, 1, "the change is said");
+  workflow = async () => Promise.reject(Object.assign(new Error("HTTP 502"), { status: 502 }));
+  assert.equal(await refresh({ maxParts: 2, settings: was.settings }), null, "the last settings stand");
+  assert.equal(said.length, 2, "the failed read is said");
+});
+
+test("#1312: a secret scan holds the repository's worker secrets and the shell's together: a shell list adds, never narrows", () => {
+  const env = { STRIPE_KEY: "sk_live_abc", NPM_TOKEN: "npm_xyz", OTHER: "o" };
+  assert.deepEqual(scannedSecretValues("STRIPE_KEY NPM_TOKEN", "NPM_TOKEN", env).sort(), ["npm_xyz", "sk_live_abc"]);
+  assert.deepEqual(scannedSecretValues("NPM_TOKEN", "OTHER", env).sort(), ["npm_xyz", "o"]);
+  assert.deepEqual(scannedSecretValues("", "", env), []);
 });

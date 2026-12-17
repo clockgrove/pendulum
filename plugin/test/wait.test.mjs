@@ -387,3 +387,22 @@ test("#989: an issue GitHub's open list still returns after it closed is not ope
   const listed = [{ number: 43, state: "closed" }, { number: 44, state: "open" }, { number: 45, state: "open", pull_request: {} }];
   assert.deepEqual(openIssuesOf(listed).map((i) => i.number), [44]);
 });
+
+test("#1312: a wait re-reads the repository's settings after each sleep, and a change has each watched Objective read again under them", async () => {
+  const gh = repoState();
+  gh.issue(5, [OBJ, "pendulum:running"]);
+  // The settings' key after each sleep: unchanged twice, then max_parts changed, then unchanged.
+  const keys = ["start", "start", "max_parts 2", "max_parts 2"];
+  let t = T0;
+  const asked = [];
+  const run = waitSteps("acme/widgets", { refresh: "start", follow: true, timeoutMs: 125_000, emit: () => {}, now: () => t, sleep: async (ms) => (t += ms) });
+  const { error } = await stepsOf(run, (step) => {
+    asked.push(step.read === "state" ? `state ${step.issue}` : step.read);
+    return step.read === "settings" ? (keys.length > 1 ? keys.shift() : keys[0]) : gh.answer(step);
+  });
+  assert.equal(error, undefined);
+  // #5 read at the start, kept while the settings stand, read again on the poll after they change, then kept.
+  const seen = asked.filter((x) => x === "settings" || x === "state 5");
+  assert.deepEqual(seen.slice(0, 6), ["state 5", "settings", "settings", "settings", "state 5", "settings"]);
+  assert.equal(seen.filter((x) => x === "state 5").length, 2, "never again while they stand");
+});

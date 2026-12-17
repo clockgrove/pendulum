@@ -1073,10 +1073,11 @@ export class ReadCache extends Map {
  * The repository's own Actions variables, {NAME: value}, for the variable layer of its settings (inputs.mjs
  * settingLayers): one list call, 30 a page, conditional with `cache` (rest). A token without Variables: read (a local
  * fine-grained token made before it was asked for) gets 403 or 404: `{refused: status}`. Any other failure throws.
+ * `deadlineAt`, `signal` and `noRateWait` bound the read as rest's do, so a caller's deadline holds for it too.
  */
-export async function repositoryVariables(repo, { token, cache = null } = {}) {
+export async function repositoryVariables(repo, { token, cache = null, deadlineAt = Infinity, signal = null, noRateWait = false } = {}) {
   try {
-    const list = await rest(`repos/${repo.full}/actions/variables?per_page=30`, { token, paginate: true, cache });
+    const list = await rest(`repos/${repo.full}/actions/variables?per_page=30`, { token, paginate: true, cache, deadlineAt, signal, noRateWait });
     return { vars: Object.fromEntries((list || []).filter((v) => v && typeof v.name === "string").map((v) => [v.name, String(v.value ?? "")])) };
   } catch (e) {
     const refused = variablesRefusal(e);

@@ -204,19 +204,28 @@ export function handoverLine(o, e) {
  * passed with nothing told, or `opts.signal` aborted a read (the command's deadline); an `error` line (with `message`)
  * before a failure is thrown. Returns {code, cursor}: 0 after the first read that told something (with `follow`, it
  * never returns so), WAIT_TIMEOUT_EXIT after the timeout line. Its reads, each conditional (`cache`), are waitSteps'.
+ * `maxParts` and `settings` are the repository's settings as read at the start (local.mjs repoSettings); `refresh`, when
+ * given, reads them again after each poll's sleep (`{maxParts, settings}`, or null to keep the last), and a change has
+ * every watched Objective's facts read again on the next poll (waitSteps `refresh`).
  */
-export async function waitQueue(repo, { opts, objectiveLabel = "pendulum:objective", maxParts, settings = {}, appId = null, ...rest }) {
+export async function waitQueue(repo, { opts, objectiveLabel = "pendulum:objective", maxParts, settings = {}, refresh = null, appId = null, ...rest }) {
   const cache = new Map();
+  let now = { maxParts, settings };
+  const key = () => JSON.stringify([now.maxParts, stateSettings(now.settings)]);
   // Pendulum's own hand-over comments: its login (primed once), or its App by id.
   const own = (c) => pendulumNotice(c, appId);
   const io = owedIo(repo, opts);
-  return drive(waitSteps(repo.full, { objectiveLabel, ...rest, aborted: () => !!opts?.signal?.aborted }), async (step) => {
+  return drive(waitSteps(repo.full, { objectiveLabel, ...rest, refresh: refresh ? key() : null, aborted: () => !!opts?.signal?.aborted }), async (step) => {
+    if (step.read === "settings") {
+      now = (await refresh(now)) ?? now;
+      return key();
+    }
     if (step.read === "handover") {
       if (!selfLogin()) await primeSelf(opts);
       return drive(owedSteps(repo, step.data, { own, head: await drive(headSteps(), io) }), io);
     }
     if (step.read === "events") return restCall(`repos/${repo.full}/issues/events?per_page=${WAIT_PAGE}${step.page > 1 ? `&page=${step.page}` : ""}`, { ...opts, cache });
-    if (step.read === "state") return objectiveRead(repo, step, { opts: { ...opts, cache }, objectiveLabel, maxParts, settings, appId });
+    if (step.read === "state") return objectiveRead(repo, step, { opts: { ...opts, cache }, objectiveLabel, maxParts: now.maxParts, settings: now.settings, appId });
     if (step.read === "open") return restCall(`repos/${repo.full}/issues?state=open&labels=${encodeURIComponent(objectiveLabel)}&per_page=100`, { ...opts, paginate: true, cache });
     return restCall(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${step.issue}`)}&per_page=1`, opts);
   });
@@ -264,9 +273,11 @@ export async function objectiveRead(repo, step, { opts, objectiveLabel, maxParts
  * page 1 alone at the start), `{read: "state", issue, data, attention}` (the Objective's reading, objectiveRead), `{read: "open"}` (the open issues with the Objective label, every page) and
  * `{read: "pulls", issue}` (the newest PR on pendulum/<issue>, closedAs), `{read: "handover", issue, data}` (owed.mjs
  * owedSteps' answer for the issue `data`); each sleep `{await}`. `aborted()` is whether
- * the command's deadline ended a read that failed.
+ * the command's deadline ended a read that failed. With `refresh` (the key of the repository's settings the wait starts
+ * on), after each sleep `{read: "settings"}`: those settings read again, answered with their key; a key unlike the last
+ * forgets every reading kept, so each watched Objective is read again under the new settings.
  */
-export function* waitSteps(repo, { objectiveLabel = "pendulum:objective", issues = null, kinds = WAIT_KINDS, since = null, follow = false, intervalMs = WAIT_POLL_MS, timeoutMs = null, emit, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = () => Date.now(), aborted = () => false }) {
+export function* waitSteps(repo, { objectiveLabel = "pendulum:objective", refresh = null, issues = null, kinds = WAIT_KINDS, since = null, follow = false, intervalMs = WAIT_POLL_MS, timeoutMs = null, emit, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = () => Date.now(), aborted = () => false }) {
   const watched = issues?.length ? new Set(issues) : null;
   const deadline = timeoutMs ? now() + timeoutMs : Infinity;
   // The kinds asked for, as a set: a stall (`stalled`) and drained are states read each poll, not events.
@@ -327,6 +338,8 @@ export function* waitSteps(repo, { objectiveLabel = "pendulum:objective", issues
     return { lines, told: new Set(found.map((h) => h.anchor)) };
   };
   let cursor = since;
+  // The repository's settings' key as last read (`refresh`).
+  let settingsKey = refresh;
   // Carried on only by a wait that keeps it current: one whose kinds leave drained out never reads it again.
   let wasDrained = kinds.includes("drained") ? (since?.drained ?? null) : null;
   // The ids read within WAIT_LOOKBACK_MS of the newest one read (id -> its time, null until read here), at most
@@ -392,6 +405,11 @@ export function* waitSteps(repo, { objectiveLabel = "pendulum:objective", issues
       return { code: WAIT_TIMEOUT_EXIT, cursor: c };
     }
     yield { await: sleep(Math.min(intervalMs, left)) };
+    if (refresh !== null && now() < deadline) {
+      const k = yield { read: "settings" };
+      if (k !== settingsKey) known.clear();
+      settingsKey = k;
+    }
   }
 
   /** One read: its lines and the cursor, drained state and ids read it leads to, nothing changed until it all answered. */
