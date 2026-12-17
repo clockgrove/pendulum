@@ -103,6 +103,11 @@ test("clockgrove#1433: serve takes a changed regeneration command at its next ti
   assert.deepEqual({ validation: loop.wf.PENDULUM_VALIDATION, regenerate: loop.wf.PENDULUM_REGENERATE }, { validation: now.PENDULUM_VALIDATION, regenerate: now.PENDULUM_REGENERATE });
 });
 
+test("a stage follows the workflow's regeneration command only when the settings' PENDULUM_REGENERATE is its source, never a flag or the Action's `with:`", () => {
+  const from = (args, env) => resolveInputs({ args, env }).regenerateFromWorkflow;
+  assert.deepEqual([from({}, { PENDULUM_REGENERATE: "sh a.sh" }), from({}, { PENDULUM_REGENERATE: "sh a.sh", PENDULUM_INPUT_REGENERATE: "sh b.sh" }), from({ regenerate: "sh c.sh" }, { PENDULUM_REGENERATE: "sh a.sh" }), from({}, { PENDULUM_REGENERATE: "sh a.sh", PENDULUM_INPUT_REGENERATE: "" })], [true, false, false, true]);
+});
+
 test("on Actions the workflow's `vars` input lays the repository's variables over the env block before any script reads a setting, and the launcher hands them to the cloud sandbox's stage (#284)", () => {
   const block = { PENDULUM_HARNESS: "claude", PENDULUM_MODEL: "claude-opus-5-5", PENDULUM_MAX_CONCURRENT: "3", PENDULUM_MAX_USD: "25", PENDULUM_TIMEOUT_MINUTES: "240", PENDULUM_AUTO_MERGE: "true" };
   const vars = { PENDULUM_MAX_CONCURRENT: "6", PENDULUM_MAX_USD: "10", PENDULUM_AUTO_MERGE: "false", PENDULUM_TIMEOUT_MINUTES: "300", ANTHROPIC_OIDC_EXCHANGE_URL: "https://x" };

@@ -952,21 +952,17 @@ export function openRegeneration({ command, generated, touched, also = () => [],
  * the stage's `command` is the workflow's as the stage started, while `at()` moves as the stage merges the default
  * branch, so a change to both that lands mid-stage would otherwise have the old command meet the new declarations
  * (clockgrove#1433: a file newly declared was removed, and the old command, which does not write it, failed without
- * it). The stage's own `command` runs when that commit's workflow sets none Pendulum can read, when the workflow's
- * top-level env block is not where the stage's command came from (outbox.mjs box.regenerateAt on the head the stage
- * opened on sets another), and when the stage's branch is not the repository's default branch (outbox `trusted`).
+ * it). The stage's own `command` runs when that commit's workflow sets none Pendulum can read there (outbox.mjs
+ * box.regenerateAt, local.mjs workflowRegenerate), and always when `fromWorkflow` is false: the command came from a
+ * flag or the Action's `with:` (inputs.mjs `regenerateFromWorkflow`, by its input tier), which the workflow's env block
+ * does not set.
  */
-export function stageRegeneration({ command, outbox, at = () => outbox.base, after = 0, record = null }) {
-  // Whether the workflow's env block is where this stage's command came from: what it set on the default branch's head
-  // the stage opened on, read once. A command given another way (`pendulum run`'s flag) is never replaced.
-  let origin = null;
+export function stageRegeneration({ command, outbox, at = () => outbox.base, after = 0, record = null, fromWorkflow = true }) {
   const source = async () => {
     const rev = at();
     const from = { branch: outbox.defaultBranch, sha: rev };
     const own = (why) => ({ command, from: { ...from, stage: true, why } });
-    origin ??= outbox.regenerateAt(outbox.opened);
-    const first = await origin;
-    if (first.command !== command) return own(`is not where this stage's command came from (on ${outbox.defaultBranch}@${String(outbox.opened).slice(0, 7)}, where the stage opened, it ${first.command ? `set \`${first.command}\`` : first.why})`);
+    if (!fromWorkflow) return own("is not where this stage's command came from (a flag or the Action's `regenerate` input set it)");
     const set = await outbox.regenerateAt(rev);
     return set.command ? { command: set.command, from } : own(set.why);
   };

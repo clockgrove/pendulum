@@ -207,6 +207,22 @@ export const findingReads = ({ git, base, head, repo, prNumber, token }) => ({
  * `decisions`: the stage's trusted decisions, each shown under its key (logic.mjs decisionsSection), which a judgment
  * names for an entry that decision assigns elsewhere (handoff.mjs reviewPost keeps only a key among them).
  */
+/**
+ * The review stage's Block for a PR whose base is not the repository's default branch, as GitHub's PR read gives both
+ * (`base.ref`, `base.repo.default_branch`): {reason, cause, base, defaultBranch}; null when they are the same branch.
+ * Pendulum opens every PR onto the default branch, and the stage reads the base as that branch: its .gitattributes
+ * declare what is generated and checked, its workflow sets the regeneration command. A PR moved onto another branch,
+ * which any writer may do, would have that branch decide them, so the stage runs nothing and the person who moved it
+ * moves it back. A read that names no default branch is no proof of one: Blocked too.
+ */
+export function baseBranchBlock(pr) {
+  const base = pr?.base?.ref || null;
+  const defaultBranch = pr?.base?.repo?.default_branch || null;
+  if (base && defaultBranch && base === defaultBranch) return null;
+  const said = (b) => (b ? `\`${b}\`` : "no branch GitHub named");
+  return { reason: `PR #${pr?.number} targets ${said(base)}, not the repository's default branch, ${said(defaultBranch)}. Pendulum's PRs go onto the default branch, and its review reads that branch's workflow and .gitattributes; change the PR's base back to ${said(defaultBranch)}, then resume`, cause: "setup", base, defaultBranch };
+}
+
 export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, harness, decisions = [], part = null, handover = null, since = null, scoped = null, policy = "all", generated = null, lfsLeftOut = null }) {
   const agentFile = `${AGENT_DIRS[harness]}/reviewer${harness === "codex" ? ".toml" : harness === "copilot" ? ".agent.md" : ".md"}`;
   const entries = acceptanceEntries(issueBody);
@@ -1795,6 +1811,16 @@ async function main() {
     await finish("blocked", noTools.reason);
     return;
   }
+  // A PR moved off the default branch (baseBranchBlock): Blocked before any merge, attribute read or validation, since
+  // this stage takes the PR's base for the default branch whose settings, workflow and .gitattributes it trusts.
+  const offBase = baseBranchBlock(pr);
+  if (offBase) {
+    log(`blocked: ${offBase.reason}`);
+    await dropLabel();
+    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason: offBase.reason, cause: offBase.cause, notify: inputs.notify, stage: "review" }, token);
+    await finish("blocked", offBase.reason);
+    return;
+  }
   // A person's ready mark on a Question (readyMark): its answer, or no answer and the Question again.
   const humanReady = readyMark({ action: eventAction(), sender: eventSender(), decision: begun.decision });
   // The stopped stage's end when the usual one runs out of time (session.mjs stopStage): written at once, its stream
@@ -1996,8 +2022,7 @@ async function main() {
   const srt = srtConfined(inputs.harness, process.env);
   // The progress card, on the issue before the checkout is prepared (#1072, session.mjs checkoutStep).
   const preparing = await checkoutStep(progress);
-  // The PR's base is this stage's default branch; only the repository's own declares or sets anything (outbox `trustedBranch`).
-  const outbox = await openOutbox({ branch, defaultBranch, trustedBranch: pr.base?.repo?.default_branch ?? null, checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, seed: access.agent ? join(pendulumTree, ".git") : null, local: backend().name === "local", sandboxed: true, srt, protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [checkout] }, deadlineAt, base: tmp.pendulum, recordDir: usageDir });
+  const outbox = await openOutbox({ branch, defaultBranch, checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, seed: access.agent ? join(pendulumTree, ".git") : null, local: backend().name === "local", sandboxed: true, srt, protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [checkout] }, deadlineAt, base: tmp.pendulum, recordDir: usageDir });
   // Before each push, the issue once more: a stopped or restarted Objective pushes nothing (stop.mjs confirmRunning).
   outbox.beforePush = () => beforeExit?.();
   // Each move of the PR's branch onto the default branch this stage pushes (Pendulum's update before the answer pass, its
@@ -2337,7 +2362,7 @@ async function main() {
   // The regeneration check (checkout.mjs stageRegeneration): on every head this stage validates whose change touches a
   // declared generated path, or holds one Pendulum's merge took the default branch's side of (#1206, the answer pass's
   // update, clean or not), as in the work stage, with local mode's record of greens by tree (regenerated.mjs, #1222).
-  const regeneration = inputs.regenerate ? stageRegeneration({ command: inputs.regenerate, outbox, after: inputs.regenerateAfter, record: stageRegenerated({ repo: repo.full, inputs }) }) : null;
+  const regeneration = inputs.regenerate ? stageRegeneration({ command: inputs.regenerate, fromWorkflow: inputs.regenerateFromWorkflow, outbox, after: inputs.regenerateAfter, record: stageRegenerated({ repo: repo.full, inputs }) }) : null;
   const validate = reviewValidation({ inputs, outbox, dispatch: ({ workflow, checks, kind }) => crossOsChecks({ setting: { workflow, checks }, kind, repo, issue, prNumber: pr.number, branch, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall }) });
   const startHead = outbox.expected() || pr.head.sha;
   const scope = await reviewScope(outbox.git, { reviews, comments: marks.comments, issue, base: outbox.base, head: startHead, maxBytes: REVIEW_DIFF_BYTES });

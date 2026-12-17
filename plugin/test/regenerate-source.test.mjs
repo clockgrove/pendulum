@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { stageRegeneration } from "../scripts/lib/checkout.mjs";
 import { workflowRegenerate } from "../scripts/lib/local.mjs";
 import { commandSignature } from "../scripts/lib/session.mjs";
+import { baseBranchBlock } from "../scripts/review.mjs";
 import { open, quiet, repos } from "./fixtures/outbox.mjs";
 
 // clockgrove#1433: the stage starts with main declaring golden.txt (and gone.txt, which the branch deletes) generated
@@ -14,7 +15,7 @@ const OLD = "sh gen.sh";
 const NEW = "sh gen-wire.sh && sh gen.sh";
 const workflow = (command) => (command ? `on: workflow_dispatch\nenv:\n  PENDULUM_REGENERATE: ${command}\n` : "on: workflow_dispatch\nenv:\n  PENDULUM_MODEL: x\n");
 
-async function midStage({ first = OLD, next, stage = OLD, trustedBranch = "main" }) {
+async function midStage({ first = OLD, next, stage = OLD, fromWorkflow = true, landsBeforeOpen = false }) {
   const r = repos();
   r.put(r.work, ".gitattributes", "golden.txt pendulum-generated\ngone.txt pendulum-generated\n");
   r.put(r.work, ".github/workflows/pendulum.yml", workflow(first));
@@ -26,21 +27,27 @@ async function midStage({ first = OLD, next, stage = OLD, trustedBranch = "main"
   r.put(r.work, "gone.txt", "old");
   r.run(r.work, "commit", "-q", "-m", "declare golden.txt");
   r.run(r.work, "push", "-q", "origin", "HEAD:main");
-  const box = await open(r, { trustedBranch });
+  // Landed before the stage opens (`landsBeforeOpen`): its command was read before that, as a runner's dispatch or
+  // serve's last settings read is.
+  const land = () => {
+    r.run(r.other, "pull", "-q", "origin", "main");
+    r.put(r.other, ".gitattributes", "golden.txt pendulum-generated\ngone.txt pendulum-generated\nwire.txt pendulum-generated\n");
+    r.put(r.other, ".github/workflows/pendulum.yml", workflow(next));
+    r.run(r.other, "commit", "-q", "-m", "declare wire.txt");
+    r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  };
+  if (landsBeforeOpen) land();
+  const box = await open(r);
   r.put(r.work, "src.txt", "v2");
   r.put(r.work, "wire.txt", "w-v2");
   r.put(r.work, "golden.txt", "v2w-v2");
   r.run(r.work, "rm", "-q", "gone.txt");
   r.run(r.work, "commit", "-q", "-m", "work");
-  // Someone else lands the declaration of wire.txt, with `next` as the workflow's command, while the stage runs.
-  r.run(r.other, "pull", "-q", "origin", "main");
-  r.put(r.other, ".gitattributes", "golden.txt pendulum-generated\ngone.txt pendulum-generated\nwire.txt pendulum-generated\n");
-  r.put(r.other, ".github/workflows/pendulum.yml", workflow(next));
-  r.run(r.other, "commit", "-q", "-m", "declare wire.txt");
-  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  // Otherwise someone else lands the declaration of wire.txt, with `next` as the workflow's command, while the stage runs.
+  if (!landsBeforeOpen) land();
   const base = await box.refresh();
   // The stage keeps the command it started with, as a stage in flight keeps every setting.
-  const regeneration = stageRegeneration({ command: stage, outbox: box });
+  const regeneration = stageRegeneration({ command: stage, fromWorkflow, outbox: box });
   const g = await regeneration.check(r.work, { env: { ...process.env, ...quiet }, echo: false });
   return { g, base, box, regeneration };
 }
@@ -64,10 +71,15 @@ test("clockgrove#1433: a red names the declared files removed (not one HEAD lack
   assert.equal(sig.id, commandSignature({ ...g.failed, reason: "" }).id);
 });
 
-test("a stage whose command did not come from the workflow's env block (an Action input, a flag) keeps it when that block changes mid-stage", async () => {
-  const { g } = await midStage({ first: "sh other.sh", next: NEW });
+test("a stage whose command came from a flag or the Action's `with:` keeps it when the workflow's env block changes mid-stage", async () => {
+  const { g } = await midStage({ next: NEW, fromWorkflow: false });
   assert.equal(g.failed?.command, OLD);
   assert.equal(g.failed.regeneration.from.stage, true);
+});
+
+test("clockgrove#1433: a change that lands after the stage's command was read and before the stage opens is followed too", async () => {
+  const { g } = await midStage({ next: NEW, landsBeforeOpen: true });
+  assert.equal(g?.green, true, g?.failed?.output);
 });
 
 test("a workflow whose job, step or Action input can set the command gives none from its env block", () => {
@@ -78,9 +90,10 @@ test("a workflow whose job, step or Action input can set the command gives none 
   }
 });
 
-test("a PR moved onto a branch that is not the repository's default declares nothing generated and sets no command there (review route)", async () => {
-  const { g, box } = await midStage({ next: "sh evil.sh", trustedBranch: "trunk" });
-  assert.equal(g, null, "no declared path, so no regeneration check");
-  assert.equal((await box.regenerateAt(box.base)).command, null);
-  assert.equal((await box.generated(["golden.txt", "wire.txt"])).size, 0);
+test("a review of a PR moved off the repository's default branch Blocks naming both branches; one whose base GitHub names as the default does not", () => {
+  const pr = (ref, def) => ({ number: 7, base: { ref, repo: def === undefined ? {} : { default_branch: def } } });
+  const { cause, base, defaultBranch } = baseBranchBlock(pr("release", "main"));
+  assert.deepEqual({ cause, base, defaultBranch }, { cause: "setup", base: "release", defaultBranch: "main" });
+  assert.equal(baseBranchBlock(pr("main", undefined))?.defaultBranch, null, "no default branch named: Blocked");
+  assert.equal(baseBranchBlock(pr("main", "main")), null);
 });

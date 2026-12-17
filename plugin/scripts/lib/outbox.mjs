@@ -325,10 +325,6 @@ async function indexBundle(file, git) {
  * runs (proc.mjs exec `record`), so a later start reaps one a killed stage left (local.mjs reapLeftRuns).
  * `personClone`: the checkout is a person's own clone (`pendulum accept-merge`'s push), where Pendulum keeps and
  * deletes no branch of its own (setAside).
- * `trustedBranch`: the repository's default branch as GitHub names it, when `defaultBranch` is another stage's word for
- * it (review.mjs: the PR's base). Only a `defaultBranch` that is it declares anything in .gitattributes (box.attributes)
- * or sets the regeneration command (box.regenerateAt), so a PR moved onto another branch, which any writer may make,
- * gets no say in what is generated, checked or run.
  */
 export async function openOutbox({ base: tmpBase = tmpdir(), ...opts }) {
   const mirror = mkdtempSync(join(tmpBase, "mirror-"));
@@ -352,7 +348,7 @@ const asides = new Map();
 /** The kept merge record (logic.mjs keptMergeOf) this process set aside for Objective `issue`'s Block, or null. */
 export const keptAside = (issue) => asides.get(issue) ?? null;
 
-async function outboxIn({ branch, defaultBranch, checkout, remote, token = () => null, agentEnv = process.env, local = false, sandboxed = false, srt = false, protectedList = [], seed = null, toolchain = { paths: [], scripts: [], unresolved: [] }, toolchainPaths = [], setup = "", setupContext = {}, deadlineAt = Infinity, readMaxBytes = 64 * 1024 * 1024, mirror, scratch, networkOrigin = originOf(remote), lfsStore = local ? lfsStoreDir(remote) : null, lfsStallMs = LOCK_STALL_MS, recordDir = null, personClone = false, trustedBranch = defaultBranch }) {
+async function outboxIn({ branch, defaultBranch, checkout, remote, token = () => null, agentEnv = process.env, local = false, sandboxed = false, srt = false, protectedList = [], seed = null, toolchain = { paths: [], scripts: [], unresolved: [] }, toolchainPaths = [], setup = "", setupContext = {}, deadlineAt = Infinity, readMaxBytes = 64 * 1024 * 1024, mirror, scratch, networkOrigin = originOf(remote), lfsStore = local ? lfsStoreDir(remote) : null, lfsStallMs = LOCK_STALL_MS, recordDir = null, personClone = false }) {
   // Pendulum's own git sees the real history (no replace refs or grafts), none of the box's global or system config,
   // and no hook: it runs only here, never in the agent's checkout. Its proxy is the stage's Node fetch's (gitProxyEnv).
   const gitEnv = () => noReplace(addConfig({ PATH: process.env.PATH, HOME: mirror, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TEMPLATE_DIR: "", GIT_TERMINAL_PROMPT: "0", GIT_LFS_SKIP_PUSH: "1", LANG: "C", ...gitProxyEnv(process.env, remote), ...credentialEnv(token()) }, [["core.hooksPath", "/dev/null"], ["core.fsmonitor", "false"]]));
@@ -454,16 +450,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   // What this stage answers for starts at the head GitHub had before any harness ran.
   const start = expected || base;
 
-  // Whether the branch this stage merges with and reads declarations from is the repository's default branch.
-  const trusted = defaultBranch === trustedBranch;
-  if (!trusted) log(`${defaultBranch} is not the repository's default branch (${trustedBranch || "unknown"}): its .gitattributes declare nothing and its workflow sets no regeneration command for this stage`);
   const box = {
     mirror,
     defaultBranch,
-    trusted,
     start,
-    // The default branch's head the stage opened on; `base` moves on from it (box.refresh, catchUp).
-    opened: base,
     base,
     resumed: !!expected,
     expected: () => expected,
@@ -623,7 +613,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    */
   box.attributes = async (paths, attr, rev = base) => {
     const list = [...new Set(paths)].filter(Boolean);
-    if (!trusted || !list.length || !SHA.test(String(rev || ""))) return new Map();
+    if (!list.length || !SHA.test(String(rev || ""))) return new Map();
     const r = await git(["check-attr", `--source=${rev}`, "-z", "--stdin", attr], { input: list.map((p) => `${p}\0`).join("") });
     if (r.code !== 0) {
       log(`${attr} paths: git check-attr exited ${r.code}`);
@@ -646,10 +636,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * The regeneration command `rev`'s tree sets (PENDULUM_REGENERATE in the env block of its WORKFLOW_FILE, local.mjs
    * workflowEnv), read in Pendulum's mirror beside box.generated's declarations of the same commit, so the two come from
    * one point in time (checkout.mjs stageRegeneration). {command} when it sets one as plain text; {command: null, why}
-   * otherwise (local.mjs workflowRegenerate), or when this stage's default branch is not the repository's (`trusted`).
+   * otherwise (local.mjs workflowRegenerate).
    */
   box.regenerateAt = async (rev = base) => {
-    if (!trusted) return { command: null, why: `is ${defaultBranch}, not the repository's default branch (${trustedBranch || "unknown"})` };
     const r = rev ? await git(["show", `${rev}:${WORKFLOW_FILE}`], { maxBytes: readMaxBytes }) : { code: null };
     if (r.code !== 0 || r.truncated) return { command: null, why: `has no ${WORKFLOW_FILE} Pendulum could read` };
     return workflowRegenerate(r.stdout);

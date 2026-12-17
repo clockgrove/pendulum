@@ -777,7 +777,7 @@ async function main() {
   // against the base a send-back's conflicting merge was onto, else the default branch as fetched.
   const regenerateAt = () => rebaseOnto?.base || outbox.base;
   // Local mode keeps the machine's record of greens by tree (regenerated.mjs, #1222); a runner keeps none.
-  const regeneration = inputs.regenerate ? stageRegeneration({ command: inputs.regenerate, outbox, at: regenerateAt, after: inputs.regenerateAfter, record: stageRegenerated({ repo: repo.full, inputs }) }) : null;
+  const regeneration = inputs.regenerate ? stageRegeneration({ command: inputs.regenerate, fromWorkflow: inputs.regenerateFromWorkflow, outbox, at: regenerateAt, after: inputs.regenerateAfter, record: stageRegenerated({ repo: repo.full, inputs }) }) : null;
   // Only the dispatcher's send-back (its rebase marker on the PR) means "rebase and nothing else";
   // a relabel after a Question or Blocked exit brings new decisions and runs the harness.
   // Pendulum's own marker only (isSelf): a writer's pasted one is no send-back.
