@@ -300,26 +300,30 @@ export function lockCandidates(path) {
 
 /**
  * The keys of a pnpm-lock.yaml's top-level `importers` (its projects, `.` the lockfile's own directory), read line by
- * line: [] when it has none; null when a line two spaces in is not a plain or quoted key, alone or with `{}`.
+ * line from every `importers:` block at column 0, in every document (recent pnpm writes one for its own dependencies
+ * before a `---` and the lockfile proper): [] when it has none; null when a line two spaces in under one is not a plain or
+ * quoted key, alone or with `{}`.
  */
 export function pnpmImporters(text) {
   if (typeof text !== "string") return null;
-  const lines = text.split("\n").map((l) => (l.at(-1) === "\r" ? l.slice(0, -1) : l));
-  const at = lines.findIndex((l) => l === "importers:");
-  if (at < 0) return [];
-  const keys = [];
-  for (const l of lines.slice(at + 1)) {
+  const keys = new Set();
+  let inImporters = false;
+  for (const raw of text.split("\n")) {
+    const l = raw.at(-1) === "\r" ? raw.slice(0, -1) : raw;
     if (l.trim() === "" || l.trimStart()[0] === "#") continue;
-    if (l[0] !== " ") break;
-    if (l[1] !== " " || l[2] === " ") continue;
+    if (l[0] !== " ") {
+      inImporters = l === "importers:";
+      continue;
+    }
+    if (!inImporters || l[1] !== " " || l[2] === " ") continue;
     const end = l.at(-1) === ":" ? -1 : l.slice(-4) === ": {}" ? -4 : 0;
     if (!end) return null;
     let key = l.slice(2, end);
     if ((key[0] === "'" || key[0] === '"') && key.length > 1 && key.at(-1) === key[0]) key = key.slice(1, -1);
     else if (key[0] === "'" || key[0] === '"' || key.split(": ").length > 1 || key.at(-1) === " ") return null;
-    keys.push(key);
+    keys.add(key);
   }
-  return keys;
+  return [...keys];
 }
 
 /**

@@ -820,6 +820,18 @@ test("#1334: a lockfile decides: an npm lockfile's release bump is no change, an
   // An ancestor's lockfile governs only where it records the directory as a project.
   const importers = "lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies: {}\n\n  'packages/x':\n    dependencies: {}\n\n  packages/y: {}\n\npackages: {}\n";
   assert.deepEqual(pnpmImporters(importers), [".", "packages/x", "packages/y"]);
+  // Recent pnpm's two documents (assetgrove's pnpm-lock.yaml at e96b673, cut down): its own dependencies, then after
+  // `---` the lockfile proper, whose importers record the member.
+  const twoDocs = [
+    "---", "lockfileVersion: '9.0'", "", "importers:", "", "  .:", "    configDependencies: {}", "    packageManagerDependencies:", "      pnpm:", "        specifier: 12.18.0", "        version: 12.18.0", "",
+    "packages:", "", "  '@pnpm/exe.android-arm64@12.18.0':", "    cpu: [arm64]", "", "snapshots:", "", "  '@pnpm/exe.android-arm64@12.18.0':", "    optional: true", "",
+    "---", "lockfileVersion: '9.0'", "", "settings:", "  autoInstallPeers: true", "  excludeLinksFromLockfile: false", "", "importers:", "", "  .:", "    dependencies:", "      typescript:", "        specifier: 7.0.2", "        version: 7.0.2", "",
+    "  packages/assetgrove-godot:", "    peerDependencies:", "      '@clockgrove/assetgrove':", "        specifier: ^1.0.0-rc.3", "        version: link:../..", "",
+    "packages:", "", "  typescript@7.0.2:", "    hasBin: true", "", "snapshots:", "", "  typescript@7.0.2: {}", "",
+  ].join("\n");
+  assert.deepEqual(pnpmImporters(twoDocs), [".", "packages/assetgrove-godot"]);
+  assert.deepEqual(governingLock("packages/assetgrove-godot/package.json", ["pnpm-lock.yaml"], new Map([["pnpm-lock.yaml", twoDocs]])), ["pnpm-lock.yaml"]);
+  assert.equal(pnpmImporters(`${twoDocs}---\nimporters:\n  packages/x: {a: 1}\n`), null, "an unreadable line in any document's importers");
   assert.equal(pnpmImporters("importers:\n  packages/x: {a: 1}\n"), null, "a line it cannot read with confidence");
   const covered = (lock, text, path = "packages/x/package.json") => governingLock(path, [lock], new Map([[lock, text]])).length > 0;
   assert.deepEqual([covered("pnpm-lock.yaml", importers), covered("pnpm-lock.yaml", importers, "e2e/package.json"), covered("pnpm-lock.yaml", "importers:\n  packages/x: {a: 1}\n")], [true, false, false]);
