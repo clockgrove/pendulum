@@ -262,39 +262,120 @@ export const dependencyFile = (path) => {
   return /\.(?:txt|in)$/.test(name) && path.split("/").slice(0, -1).some((d) => d === "requirements" || d === "constraints");
 };
 
-// The package.json fields an install reads, by npm, pnpm, Yarn or Bun: the dependency lists and their metadata, the
-// overrides, the workspace layout and catalogs, the package manager and engine pins, platform filters, a workspace
-// member's `name` and `bin` (its links in node_modules), and the scripts an install runs.
+// The package.json fields an install reads where no lockfile governs it, by npm, pnpm, Yarn or Bun: the dependency lists
+// and their metadata, the overrides, the workspace layout and catalogs, the package manager and engine pins, platform
+// filters, a workspace member's `name`, `version` (a sibling's range picks it or the registry's copy) and `bin` (its links
+// in node_modules), and the scripts an install runs.
 const INSTALL_FIELDS = [
   "dependencies", "devDependencies", "peerDependencies", "peerDependenciesMeta", "optionalDependencies", "bundleDependencies", "bundledDependencies", "dependenciesMeta",
   "overrides", "resolutions", "patchedDependencies", "trustedDependencies", "catalog", "catalogs", "workspaces", "pnpm", "installConfig",
-  "packageManager", "engines", "devEngines", "os", "cpu", "libc", "name", "bin", "directories",
+  "packageManager", "engines", "devEngines", "os", "cpu", "libc", "name", "version", "bin", "directories",
 ];
-const INSTALL_SCRIPTS = ["preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare", "pnpm:devPreinstall"];
+const INSTALL_SCRIPTS = ["preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare", "dependencies", "pnpm:devPreinstall"];
 
-/** Whether a change to dependency file `path` is judged by the fields an install reads (packageInstallChanged): a package.json. */
-export const installFieldsJudge = (path) => fileName(String(path)) === "package.json";
+// The lockfiles an install of a package.json reads (LOCK_PAIRS), and npm's, whose JSON is read by npmLockChanged.
+const PACKAGE_LOCKS = Object.entries(LOCK_PAIRS).filter(([, manifests]) => manifests.some((m) => m === "package.json")).map(([lock]) => lock);
+const NPM_LOCKS = new Set(["package-lock.json", "npm-shrinkwrap.json"]);
 
 /**
- * Whether a package.json's change from text `before` to `after` can change what an install puts in place: a field an
- * install reads (INSTALL_FIELDS, or a script it runs) differs. A side that is not a string (the file added, deleted or
- * unread), or not a JSON object, is a change. A `version`, `description` or test script change alone is not.
+ * How the finding check judges a change to dependency file `path` (dependencyFile): `lockfile` (lockfileChanged), `package`
+ * (a package.json: governingLock, else packageInstallChanged), or `other` (any change counts).
+ */
+export const dependencyKind = (path) => {
+  const name = fileName(String(path));
+  return LOCKFILES.has(name) ? "lockfile" : name === "package.json" ? "package" : "other";
+};
+
+/** The paths a lockfile governing package.json `path` could sit at (PACKAGE_LOCKS), its own directory's first, then each one up. */
+export function lockCandidates(path) {
+  const dirs = String(path).replace(/^\.\//, "").split("/").slice(0, -1);
+  const out = [];
+  for (let k = dirs.length; k >= 0; k -= 1) out.push(...PACKAGE_LOCKS.map((l) => [...dirs.slice(0, k), l].join("/")));
+  return out;
+}
+
+/**
+ * The lockfile that governs package.json `path`, given `present` (the lockCandidates paths there at both ends of the
+ * change): the nearest directory, its own first, with one there at both ends, as each lockfile there; [] for none.
+ */
+export function governingLock(path, present) {
+  const have = new Set(present);
+  const byDir = new Map();
+  for (const c of lockCandidates(path)) if (have.has(c)) byDir.set(dirOf(c), [...(byDir.get(dirOf(c)) ?? []), c]);
+  return [...byDir.values()][0] ?? [];
+}
+
+const jsonObject = (text) => {
+  if (typeof text !== "string") return null;
+  try {
+    const doc = JSON.parse(text);
+    return doc && typeof doc === "object" && !Array.isArray(doc) ? doc : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Whether a package.json's change from text `before` to `after`, where no lockfile governs it (governingLock), can change
+ * what an install puts in place: a field an install reads (INSTALL_FIELDS, or a script it runs) differs. A side that is
+ * not a string (the file added, deleted or unread), or not a JSON object, is a change. A `description` or test script
+ * change alone is not.
  */
 export function packageInstallChanged(before, after) {
-  const read = (text) => {
-    if (typeof text !== "string") return null;
-    try {
-      const doc = JSON.parse(text);
-      return doc && typeof doc === "object" && !Array.isArray(doc) ? doc : null;
-    } catch {
-      return null;
-    }
-  };
-  const [a, b] = [read(before), read(after)];
+  const [a, b] = [jsonObject(before), jsonObject(after)];
   if (!a || !b) return true;
   const field = (doc, k) => JSON.stringify(Object.hasOwn(doc, k) ? doc[k] : null);
   const script = (doc, k) => JSON.stringify(doc.scripts && typeof doc.scripts === "object" && Object.hasOwn(doc.scripts, k) ? doc.scripts[k] : null);
   return INSTALL_FIELDS.some((k) => field(a, k) !== field(b, k)) || INSTALL_SCRIPTS.some((k) => script(a, k) !== script(b, k));
+}
+
+const RANGE_FIELDS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
+
+// An npm lockfile less what a release bump changes: its top-level `version`, its root's (`packages[""]`) and each
+// workspace member's (a `packages` key with no node_modules segment), and a member's ranges on another member (a name
+// npm links to a member: a top-level `node_modules/<name>` entry with `link: true` resolved to one). Null when it is not
+// a JSON object, or its `packages` is there and not one.
+function npmLockCore(text) {
+  const doc = jsonObject(text);
+  if (!doc || (doc.packages !== undefined && (!doc.packages || typeof doc.packages !== "object" || Array.isArray(doc.packages)))) return null;
+  const { version: _version, ...rest } = doc;
+  if (!doc.packages) return rest;
+  const member = (key) => key !== "" && !key.split("/").includes("node_modules");
+  const names = new Set();
+  for (const [key, entry] of Object.entries(doc.packages)) {
+    const parts = key.split("/");
+    if (parts[0] !== "node_modules" || parts.filter((x) => x === "node_modules").length !== 1 || entry?.link !== true) continue;
+    if (typeof entry.resolved === "string" && member(entry.resolved) && Object.hasOwn(doc.packages, entry.resolved)) names.add(parts.slice(1).join("/"));
+  }
+  const packages = {};
+  for (const [key, entry] of Object.entries(doc.packages)) {
+    if (!(key === "" || member(key)) || !entry || typeof entry !== "object" || Array.isArray(entry)) {
+      packages[key] = entry;
+      continue;
+    }
+    const { version: _v, ...kept } = entry;
+    if (key !== "") {
+      for (const f of RANGE_FIELDS) {
+        if (kept[f] && typeof kept[f] === "object" && !Array.isArray(kept[f])) kept[f] = Object.fromEntries(Object.entries(kept[f]).filter(([n]) => !names.has(n)));
+      }
+    }
+    packages[key] = kept;
+  }
+  return { ...rest, packages };
+}
+
+/**
+ * Whether lockfile `path` changed from text `before` to `after` in what an install puts in place. An npm lockfile
+ * (package-lock.json, npm-shrinkwrap.json) that differs only in its release versions and its members' ranges on each
+ * other (npmLockCore) has not; one that does not parse has. Any other lockfile, bun.lock included (not strict JSON), is
+ * compared byte for byte. A side that is not a string (added, deleted, unread) is a change.
+ */
+export function lockfileChanged(path, before, after) {
+  if (typeof before !== "string" || typeof after !== "string") return true;
+  if (before === after) return false;
+  if (!NPM_LOCKS.has(fileName(String(path)))) return true;
+  const [a, b] = [npmLockCore(before), npmLockCore(after)];
+  return !a || !b || JSON.stringify(a) !== JSON.stringify(b);
 }
 
 /**

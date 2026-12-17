@@ -13,7 +13,7 @@ import { FOUND, RECHECK_LABEL, answerFedSteps, checkAnswers, checkSteps, handled
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { resolveSteps, threadsOf } from "../scripts/lib/github.mjs";
 import { parseReplies, replyOf, reviewPost } from "../scripts/lib/handoff.mjs";
-import { PLACEHOLDER_MARKER, decideExit, findingDecision, findingsOf, handledReply, maintainerDecisions, marker, packageInstallChanged, setMaintainers, setSelf, setVerified, setWriters } from "../scripts/lib/logic.mjs";
+import { PLACEHOLDER_MARKER, decideExit, findingDecision, findingsOf, governingLock, handledReply, lockfileChanged, maintainerDecisions, marker, packageInstallChanged, setMaintainers, setSelf, setVerified, setWriters } from "../scripts/lib/logic.mjs";
 import { openOutbox } from "../scripts/lib/outbox.mjs";
 import { exec } from "../scripts/lib/proc.mjs";
 import { ANSWER_ROUNDS, FINDING_CHECK_TRIES, answerDiff, answerRoundsOf, bodyChanges, checkCause, checkState, decisionWriter, findingsExitSteps, lastTests, nextRoundAt, progressReporter } from "../scripts/lib/session.mjs";
@@ -714,8 +714,8 @@ test("#474: a held secret in a decision never reaches the re-check, even where t
  * A repository as the review stage's checkout holds it after its answer pass. `before`, the commit the finding was raised
  * on: a guard that lets null through, the repository's own test command (`node scripts/test.mjs`, which runs each test
  * file it is given and fails on the first that throws) and a test that passes either way. `head`: the guard fixed, its
- * test (failing without the fix), a test that fails, a slow one. `changed`: path to its text on `before` and on `head`
- * (null: no file there), for files that change too. Returns {dir,
+ * test (failing without the fix), a test that fails, a slow one; a package-lock.json at both. `changed`: path to its
+ * text on `before` and on `head` (null: no file there), over those. Returns {dir,
  * before, head, commands, env, git}: the validation commands as the stage holds them and the env its validation runs with.
  */
 function testRepo({ changed = {} } = {}) {
@@ -730,14 +730,15 @@ function testRepo({ changed = {} } = {}) {
   put("scripts/test.mjs", 'import { pathToFileURL } from "node:url";\nimport { resolve } from "node:path";\nconst files = process.argv.slice(2).filter((a) => !a.startsWith("-"));\nfor (const f of files) await import(pathToFileURL(resolve(f)).href);\nconsole.log(`ran ${files.length} test file(s)`);\n');
   put("src/guard.mjs", "export const guard = (x) => x;\n");
   put("test/other.test.mjs", 'if (1 + 1 !== 2) throw new Error("arithmetic");\n');
-  put("package-lock.json", '{"lockfileVersion": 3}\n');
-  for (const [path, [was]] of Object.entries(changed)) if (was !== null) put(path, was);
+  const files = Object.entries({ "package-lock.json": ['{"lockfileVersion": 3}\n', '{"lockfileVersion": 3}\n'], ...changed });
+  for (const [path, [was]] of files) if (was !== null) put(path, was);
   const before = commit("before");
   put("src/guard.mjs", 'export const guard = (x) => {\n  if (x == null) throw new Error("x");\n  return x;\n};\n');
   put("test/guard.test.mjs", 'import { guard } from "../src/guard.mjs";\nlet threw = false;\ntry {\n  guard(null);\n} catch {\n  threw = true;\n}\nif (!threw) throw new Error("null input is not refused");\n');
   put("test/store.test.mjs", 'throw new Error("the store still keeps a second copy");\n');
   put("test/slow.test.mjs", "await new Promise((r) => setTimeout(r, 3000));\n");
-  for (const [path, [, now]] of Object.entries(changed)) now === null ? git("rm", "-q", path) : put(path, now);
+  for (const [path, [was, now]] of files) if (now !== null) put(path, now);
+  else if (was !== null) git("rm", "-q", path);
   const head = commit("fix");
   return { dir, before, head, git, commands: ["npm run lint", "serial: node scripts/test.mjs", "node scripts/test.mjs | tee out.txt"], env: { PATH: process.env.PATH, HOME: process.env.HOME } };
 }
@@ -804,29 +805,41 @@ test("#516: a named test that fails without the fix and passes with it resolves 
 
 /** A package.json's text: a workspace root with one dependency, `fields` over it. */
 const pkg = (fields = {}) => `${JSON.stringify({ name: "app", version: "1.0.0", description: "An app.", scripts: { test: "node scripts/test.mjs" }, workspaces: ["packages/*"], dependencies: { left: "^1.0.0" }, ...fields }, null, 2)}\n`;
+/** An npm workspace's package-lock.json as npm writes it: root and members at `v`, member x's ranges on member y at `range`, `extra` entries. */
+const npmLock = (v, range, extra = {}) =>
+  `${JSON.stringify({ name: "app", version: v, lockfileVersion: 3, requires: true, packages: { "": { name: "app", version: v, workspaces: ["packages/*"] }, "node_modules/left": { version: "1.0.0" }, "node_modules/x": { resolved: "packages/x", link: true }, "node_modules/y": { resolved: "packages/y", link: true }, "packages/x": { version: v, dependencies: { left: "^1.0.0", y: range }, peerDependencies: { y: range } }, "packages/y": { version: v }, ...extra } }, null, 2)}\n`;
 
-test("#1334: a package.json change counts as a dependency change only where a field an install reads changed; one added, removed or unreadable always does", () => {
-  const was = pkg();
-  for (const fields of [{ version: "1.1.0" }, { description: "The app." }, { scripts: { test: "node scripts/test.mjs --bail" } }, { private: true }]) assert.equal(packageInstallChanged(was, pkg(fields)), false, JSON.stringify(fields));
-  assert.equal(packageInstallChanged(was, was), false);
-  assert.equal(packageInstallChanged(was, JSON.stringify(JSON.parse(was))), false, "the same fields written another way");
-  for (const fields of [{ dependencies: { left: "^2.0.0" } }, { devDependencies: { pad: "1.0.0" } }, { overrides: { left: "1.0.1" } }, { workspaces: ["packages/*", "tools/*"] }, { packageManager: "pnpm@9.1.0" }, { name: "app2" }, { scripts: { test: "node scripts/test.mjs", postinstall: "node build.mjs" } }]) assert.equal(packageInstallChanged(was, pkg(fields)), true, JSON.stringify(fields));
-  for (const [a, b] of [[null, was], [was, null], [undefined, was], [was, "{ not json"], ["[]", "[]"], ["null", was]]) assert.equal(packageInstallChanged(a, b), true, `${a} -> ${b}`);
+test("#1334: a lockfile decides: an npm lockfile's release bump is no change; without a lockfile a package.json's install fields, version included, do", () => {
+  const was = npmLock("1.0.0", "^1.0.0");
+  assert.equal(lockfileChanged("package-lock.json", was, npmLock("1.1.0", "^1.1.0")), false, "versions and members' ranges on each other");
+  assert.equal(lockfileChanged("package-lock.json", was, was), false);
+  for (const now of [npmLock("1.1.0", "^1.1.0", { "node_modules/left": { version: "1.0.1" } }), was.replace('"left": "^1.0.0"', '"left": "^2.0.0"'), "{ not json", null]) assert.equal(lockfileChanged("package-lock.json", was, now), true, now);
+  assert.equal(lockfileChanged("pnpm-lock.yaml", "a: 1\n", "a: 1 \n"), true, "other lockfiles byte for byte");
+  assert.deepEqual(governingLock("packages/x/package.json", ["pnpm-lock.yaml", "packages/x/yarn.lock"]), ["packages/x/yarn.lock"], "the nearest directory's");
+  assert.deepEqual(governingLock("packages/x/package.json", ["Cargo.lock"]), [], "a lockfile no package.json install reads");
+  const pk = pkg();
+  for (const fields of [{ description: "The app." }, { scripts: { test: "node scripts/test.mjs --bail" } }]) assert.equal(packageInstallChanged(pk, pkg(fields)), false, JSON.stringify(fields));
+  for (const fields of [{ version: "1.1.0" }, { dependencies: { left: "^2.0.0" } }, { overrides: { left: "1.0.1" } }, { scripts: { test: "node scripts/test.mjs", dependencies: "node build.mjs" } }]) assert.equal(packageInstallChanged(pk, pkg(fields)), true, JSON.stringify(fields));
+  for (const [a, b] of [[null, pk], [pk, "{ not json"], ["[]", "[]"]]) assert.equal(packageInstallChanged(a, b), true, `${a} -> ${b}`);
 });
 
-test("#1334: a version-only package.json change since the finding was raised leaves its named test checkable; a dependency, a manifest added or a lockfile changed does not", async () => {
+test("#1334: a package.json change under an unchanged lockfile leaves the named test checkable (assetgrove#1116's lockstep release); a changed lockfile, or a change with no lockfile, does not", async () => {
   const run = async (changed) => {
     const repo = testRepo({ changed });
     const r = await namedTestRunner({ checkout: repo.dir, commands: repo.commands, env: repo.env, head: repo.head, knownGreen: greenAt(repo.before) })(fixedWith(100, "test/guard.test.mjs").test, { before: repo.before });
     atHeadClean(repo);
     return { ...r, before: repo.before };
   };
-  const bumped = await run({ "package.json": [pkg(), pkg({ version: "1.1.0" })], "packages/x/package.json": [pkg({ name: "x" }), pkg({ name: "x", version: "1.1.0" })] });
-  assert.equal(bumped.fixed, true, JSON.stringify(bumped));
+  const member = (version, range) => pkg({ name: "x", version, workspaces: undefined, peerDependencies: { app: range } });
+  const pnpm = (more = {}) => ({ "package-lock.json": [null, null], "pnpm-lock.yaml": ["lockfileVersion: '9.0'\n", "lockfileVersion: '9.0'\n"], ...more });
+  const release = { "package.json": [pkg(), pkg({ version: "1.1.0" })], "packages/x/package.json": [member("1.0.0", "^1.0.0"), member("1.1.0", "^1.1.0")] };
+  for (const changed of [pnpm(release), pnpm({ "package.json": [pkg(), pkg({ dependencies: { left: "^2.0.0" } })] }), { ...release, "package-lock.json": [npmLock("1.0.0", "^1.0.0"), npmLock("1.1.0", "^1.1.0")] }]) {
+    const r = await run(changed);
+    assert.equal(r.fixed, true, JSON.stringify(r));
+  }
   const unchecked = (r, paths) => assert.equal(r.unchecked, `a dependency manifest or lockfile changed since ${r.before.slice(0, 7)} (${paths}), so the code without the fix cannot run as it was`);
-  unchecked(await run({ "package.json": [pkg(), pkg({ version: "1.1.0", dependencies: { left: "^2.0.0" } })], "packages/x/package.json": [pkg({ name: "x" }), pkg({ name: "x", version: "1.1.0" })] }), "package.json");
-  unchecked(await run({ "packages/y/package.json": [null, pkg({ name: "y" })] }), "packages/y/package.json");
-  unchecked(await run({ "package-lock.json": ['{"lockfileVersion": 3}\n', '{"lockfileVersion": 3, "packages": {}}\n'] }), "package-lock.json");
+  unchecked(await run(pnpm({ "package.json": [pkg(), pkg({ dependencies: { left: "^2.0.0" } })], "pnpm-lock.yaml": ["lockfileVersion: '9.0'\n", "lockfileVersion: '9.0'\nimporters: {}\n"] })), "pnpm-lock.yaml");
+  unchecked(await run({ "package-lock.json": [null, null], "package.json": [pkg(), pkg({ version: "1.1.0" })] }), "package.json");
 });
 
 test("#516: a named test that fails on the head keeps the finding open with no re-check, and the Question past the rounds names it", async () => {
