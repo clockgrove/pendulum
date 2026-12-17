@@ -730,7 +730,10 @@ export const SCENARIOS = [
       const { waitQueue } = await import("../../plugin/scripts/lib/wait.mjs");
       const lines = [];
       const [owner, name] = c.repo.split("/");
-      await waitQueue({ owner, name, full: c.repo }, { opts: { token: ghLoginToken() }, appId: APP_ID, issues: [n], kinds: ["held"], timeoutMs: 3 * 60_000, emit: (l) => lines.push(l) });
+      // max_parts as `pendulum wait` resolves it (local.mjs waitForQueue); the scenario sets none, so the default.
+      const { resolveInputs } = await import("../../plugin/scripts/lib/inputs.mjs");
+      const { maxParts } = resolveInputs({ args: { repo: c.repo }, env: process.env });
+      await waitQueue({ owner, name, full: c.repo }, { opts: { token: ghLoginToken() }, appId: APP_ID, maxParts, issues: [n], kinds: ["held"], timeoutMs: 3 * 60_000, emit: (l) => lines.push(l) });
       const told = lines.filter((l) => l.event === "held");
       c.evidence.wait = told.map(({ cap, issues, until, spent, limit }) => ({ cap, issues, until, spent, limit }));
       if (told.length !== 1 || told[0].cap !== "daily_usd" || !told[0].issues.includes(n) || told[0].until !== note.until) return c.fail(`pendulum wait printed ${JSON.stringify(lines.map((l) => [l.event, l.issues ?? l.issue]))}, not one held line naming #${n}`);
