@@ -248,6 +248,19 @@ test("held: a running wait sees the lift (the note deleted moves the count) and 
   assert.deepEqual(parseCursor(r.lines.at(-1).cursor).held, ["daily_usd:1794664890"]);
 });
 
+test("held: a wait from a time cursor no event follows tells a hold once, and the cursor it prints is an id cursor that carries it", async () => {
+  const gh = repoState();
+  gh.issue(19, [OBJ], { comments: 4 });
+  gh.event(19, "labeled", OBJ);
+  gh.s.holds.set(19, holdOf(19));
+  const r = await waiting(gh, [], { since: parseCursor("2026-11-14T14:30:00Z"), kinds: ["held"] });
+  assert.deepEqual(r.lines.map((l) => [l.event, l.issues]), [["held", [19]]]);
+  const c = parseCursor(r.lines[0].cursor);
+  assert.deepEqual([c.id, c.held], [gh.s.events.at(-1).id, ["daily_usd:1794661200"]]);
+  const again = await waiting(gh, [], { since: c, kinds: ["held"], timeoutMs: 30_000 });
+  assert.deepEqual(again.lines.map((l) => l.event), ["timeout"], "the anchor came with the cursor: told once");
+});
+
 test("held: a hold whose UTC day is over is not told; a narrowed wait tells only the Objectives it watches; --on leaves it out", async () => {
   const gh = repoState();
   gh.issue(19, [OBJ], { comments: 3 });

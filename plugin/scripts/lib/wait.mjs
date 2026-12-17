@@ -396,7 +396,10 @@ export function* waitSteps(repo, { objectiveLabel = "pendulum:objective", issues
   /** One read: its lines and the cursor, drained state and ids read it leads to, nothing changed until it all answered. */
   function* poll() {
     const { events, read, gap } = yield* eventsAfterSteps(repo, cursor, seen);
-    const next = events.length ? { id: Math.max(cursor.id ?? 0, events.at(-1).id) } : cursor;
+    // A time cursor (`--since <time>`) becomes an id cursor at its first read, as a wait from now starts on one: the newest
+    // event read, so the cursor it prints carries the anchors told (stalled, held), which a time cursor cannot.
+    const top = read.reduce((m, e) => Math.max(m, e.id), 0);
+    const next = cursor.id === undefined ? (top ? { id: top } : cursor) : events.length ? { id: Math.max(cursor.id, events.at(-1).id) } : cursor;
     const lines = gap ? [{ event: "gap", issue: null, at: at() }] : [];
     const states = new Map();
     const cued = new Map();

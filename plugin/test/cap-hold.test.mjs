@@ -6,11 +6,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { heldOf, holdBody, holdFix, holdLive, holdReason, holdRecord, holdSteps, holdsOf, notesOf } from "../scripts/lib/cap-hold.mjs";
 import { noAnswer, refusal, stepsOf } from "./fixtures/steps.mjs";
+import { DAILY_CAP, UNDECIDED, relationFacts, selectReady } from "../scripts/lib/logic.mjs";
 
 const T0 = Date.parse("2026-12-15T23:25:00Z");
 const MIDNIGHT = "2026-12-16T00:00:00.000Z";
 const spend = { spent: 165.05, unknown: 8, byBilling: { subscription: 165.04, api: 0.01 } };
 const mine = () => true;
+/** Pendulum's own comments (logic.mjs ownRecord): the ones it posts here. A person's (`kirk`, who can push) are not. */
+const ours = (c) => c.user?.login === "pendulum[bot]";
 
 /** One repository's issue comments (number -> comments) and the steps a tick asked of it. */
 function repoState(numbers) {
@@ -22,11 +25,13 @@ function repoState(numbers) {
       if (unreadable.has(step.issue)) throw refusal(502);
       return issues.get(step.issue).map((c) => ({ ...c }));
     }
-    if (step.write === "post") return issues.get(step.issue).push({ id: (id += 1), body: step.body, user: { login: "kirk" }, html_url: `u${id}` });
+    // The repository's issue comments, each with the issue it is on.
+    if (step.read === "recent") return [...issues].flatMap(([n, cs]) => cs.map((c) => ({ ...c, issue_url: `https://api.github.com/repos/acme/widgets/issues/${n}` })));
+    if (step.write === "post") return issues.get(step.issue).push({ id: (id += 1), body: step.body, user: { login: step.by ?? "pendulum[bot]" }, html_url: `u${id}` });
     if (step.write === "delete") return issues.set(step.issue, issues.get(step.issue).filter((c) => c.id !== step.id));
     throw noAnswer(step);
   };
-  const post = (n, rec) => answer({ write: "post", issue: n, body: holdBody(n, rec) });
+  const post = (n, rec, by) => answer({ write: "post", issue: n, body: holdBody(n, rec), by });
   return { issues, unreadable, answer, post };
 }
 
@@ -34,11 +39,11 @@ function repoState(numbers) {
  * One tick: `read` the Objectives whose comments it read (as GitHub has them now, unless `stale` gives them as an
  * earlier listing did), `evaluated` and `held` as selectReady left them. Its steps, as `read #n`, `post #n`, `delete #n`.
  */
-async function tick(gh, { read = [...gh.issues.keys()], stale = {}, evaluated = read, held, now }) {
+async function tick(gh, { read = [...gh.issues.keys()], stale = {}, evaluated = read, undecided = [], held, keep = [], sweep = false, now }) {
   const given = read.map((n) => ({ n, comments: stale[n] ?? gh.issues.get(n).map((c) => ({ ...c })) }));
-  const { value, error, asked } = await stepsOf(holdSteps({ read: given, evaluated, held, spend, limit: 100, now, own: mine }), gh.answer);
+  const { value, error, asked } = await stepsOf(holdSteps({ read: given, evaluated, undecided, held, keep, sweep, spend, limit: 100, now, own: mine, mine: ours }), gh.answer);
   if (error) throw error;
-  return { noted: value, asked: asked.map((s) => `${s.read ? "read" : s.write} #${s.issue}`) };
+  return { noted: value, asked: asked.map((s) => (s.read === "recent" ? `read recent since ${s.since}` : `${s.read ? "read" : s.write} #${s.issue}`)) };
 }
 const notes = (gh, n) => notesOf(gh.issues.get(n), n, mine);
 
@@ -99,6 +104,52 @@ test("a failed fresh read posts nothing; an Objective the tick did not weigh kee
   gh.post(20, holdRecord({ ...spend, limit: 100, since: T0, now: T0 + 1000 }));
   assert.deepEqual((await tick(gh, { held: [20], now: T0 + 2000 })).asked, ["delete #20"], "the newest kept, the older one deleted");
   assert.equal(notes(gh, 20).length, 1);
+});
+
+test("selectReady marks the skips that decided nothing (UNDECIDED), which the hold pass leaves alone, apart from a named blocker and the cap", () => {
+  const issue = (number, extra = {}) => ({ number, labels: [], body: "", ...extra });
+  const summary = { issue_dependencies_summary: { blocked_by: 1, total_blocked_by: 1, blocking: 0, total_blocking: 0 } };
+  // #1 relations unread; #2 a backoff; #3 the caller's hold; #4 a counted blocker not read; #5 an open blocker; #6 ready.
+  const issues = [issue(1, relationFacts({ error: { status: 404 } })), issue(2), issue(3), issue(4, { ...summary, blockedBy: [] }), issue(5, { blockedBy: [{ number: 9, state: "open" }] }), issue(6)];
+  const { skipped } = selectReady({ issues, statuses: {}, deferred: { 2: "retrying" }, held: { 3: "restarting" }, maxConcurrent: 5, dailyUsd: 100, spentToday: 100 });
+  assert.deepEqual(skipped.map((s) => [s.number, s.code ?? null]), [[1, UNDECIDED], [2, UNDECIDED], [3, UNDECIDED], [4, UNDECIDED], [5, null], [6, DAILY_CAP]]);
+});
+
+test("an Objective whose weighing bailed on an unread fact keeps its note as it is, unless its UTC day is over", async () => {
+  const gh = repoState([19, 20]);
+  gh.post(19, holdRecord({ ...spend, limit: 100, since: T0, now: T0 }));
+  gh.post(20, holdRecord({ ...spend, limit: 100, since: T0 - 86_400_000, now: T0 - 86_400_000 }));
+  // Both weighed, neither held, both undecided (relations unread, a relaunch whose read failed): only yesterday's goes.
+  const r = await tick(gh, { held: [], undecided: [19, 20], now: T0 + 60_000 });
+  assert.deepEqual(r.asked, ["delete #20"]);
+  assert.deepEqual([notes(gh, 19).length, notes(gh, 20).length], [1, 0]);
+  // Decided the next tick (still held): the note stands, nothing posted.
+  assert.deepEqual((await tick(gh, { held: [19], now: T0 + 120_000 })).asked, []);
+});
+
+test("a tick deletes only Pendulum's own notes: a person's note counts as the hold's, and stays", async () => {
+  const gh = repoState([19, 20]);
+  gh.post(19, holdRecord({ ...spend, limit: 100, since: T0, now: T0 }), "kirk");
+  gh.post(20, holdRecord({ ...spend, limit: 100, since: T0, now: T0 }), "kirk");
+  // #19 no longer held: its note is a person's, never deleted. #20 held: the person's live note counts, nothing posted.
+  assert.deepEqual((await tick(gh, { held: [20], now: T0 + 60_000 })).asked, []);
+  assert.deepEqual([notes(gh, 19).length, notes(gh, 20).length], [1, 1]);
+  // Swept too: a person's note on an Objective no tick weighs stays.
+  assert.deepEqual((await tick(gh, { read: [], held: [], sweep: true, now: T0 + 60_000 })).asked, ["read recent since 2026-12-14T00:00:00Z"]);
+});
+
+test("a sweep deletes the notes of Objectives no tick weighs any more (stopped, closed, unlabelled); kept and undecided ones keep a live one", async () => {
+  const gh = repoState([19, 21, 22, 23]);
+  for (const n of [21, 22, 23]) gh.post(n, holdRecord({ ...spend, limit: 100, since: T0, now: T0 }));
+  gh.post(22, holdRecord({ ...spend, limit: 100, since: T0 - 86_400_000, now: T0 - 86_400_000 }));
+  // #19 weighed and held (its note posted). #21 drafted, closed or unlabelled: in no set. #22 another route's (kept),
+  // with yesterday's note too. #23 undecided this tick.
+  const r = await tick(gh, { read: [19], evaluated: [19, 23], undecided: [23], held: [19], keep: [22], sweep: true, now: T0 + 60_000 });
+  assert.deepEqual(r.asked, ["read #19", "post #19", "read recent since 2026-12-14T00:00:00Z", "delete #21", "delete #22"]);
+  assert.deepEqual([19, 21, 22, 23].map((n) => notes(gh, n).map((h) => h.until)), [[MIDNIGHT], [], [MIDNIGHT], [MIDNIGHT]]);
+  // Without a sweep, a tick touches only what it weighed.
+  gh.post(21, holdRecord({ ...spend, limit: 100, since: T0, now: T0 }));
+  assert.deepEqual((await tick(gh, { read: [19], held: [19], now: T0 + 120_000 })).asked, []);
 });
 
 test("heldOf reads only an author's it trusts, and a record it can read", () => {

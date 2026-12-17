@@ -19,7 +19,7 @@ import { log, mask, parseArgs, resolveInputs, setOutput } from "./lib/inputs.mjs
 import { clockText, whenText } from "./lib/clock.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
-import { branchIssue, DAILY_CAP, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, sandboxRecord, unlistedDeadlines, isSelf, selectReady, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
+import { branchIssue, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, sandboxRecord, unlistedDeadlines, isSelf, selectReady, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
 import { holdSteps } from "./lib/cap-hold.mjs";
 import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
@@ -1158,6 +1158,9 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const dayCapped = relaunchCapped(spentNow, inputs.dailyUsd);
   // The lost stages daily_usd held back this tick: noted on their issues with the Queued ones it holds (cap-hold.mjs).
   const relaunchCapHeld = [];
+  // The lost stages whose relaunch this tick could not decide (a read it needed failed, a write that failed, a job that
+  // may still end): neither held nor released, so a hold note of theirs is left as it is (cap-hold.mjs holdSteps).
+  const lostUnsure = new Set();
   const capHold = (n) => {
     if (!dayCapped) return false;
     relaunchCapHeld.push(n);
@@ -1189,6 +1192,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       } catch (e) {
         log(`  #${n}: its relaunch could not be written (${String(e?.message || e).slice(0, 120)}); next tick tries again`);
         retry(`#${n}'s relaunch`);
+        lostUnsure.add(n);
         return false;
       }
     }
@@ -1212,6 +1216,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       const events = timelines[n];
       if (!events) {
         retry(`#${n}'s timeline`);
+        lostUnsure.add(n);
         continue;
       }
       // Its newest exit record is that Block (cause outage), and the notice is newer than the record before it: a
@@ -1279,6 +1284,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           return null;
         });
     const alive = live?.work;
+    if (!alive) for (const i of runningIssues) lostUnsure.add(i.number);
     // The runs and jobs the stints' work jobs are read from, once a tick for every Objective (relaunch.mjs stintReads).
     let stintReadsTick = null;
     const runReads = () => (stintReadsTick ??= stintReads(repo, readToken));
@@ -1299,7 +1305,10 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         if (early && (!relaunches || restarting[issue.number])) continue;
         if (sandbox && backend().trigger.routes(issue)) {
           const read = await recordRead(issue.number);
-          if (!read) continue;
+          if (!read) {
+            lostUnsure.add(issue.number);
+            continue;
+          }
           const { record } = read;
           boxRecord = record;
           boxRecords.set(issue.number, record);
@@ -1346,6 +1355,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         if (!(await timeline())) {
           log(`  #${issue.number}: its timeline is unread; left alone this tick`);
           retry(`#${issue.number}'s timeline`);
+          lostUnsure.add(issue.number);
           continue;
         }
         if (await draftHeld(issue.number, events)) continue;
@@ -1373,7 +1383,10 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
             continue;
           }
           const fresh = await reread(issue);
-          if (!fresh) continue;
+          if (!fresh) {
+            lostUnsure.add(issue.number);
+            continue;
+          }
           if (fresh.decision.state !== "Running" || fresh.decision.action !== "wait" || !stintUnended(fresh, lease, "work")) {
             log(`  #${issue.number}: its work job ended, but its facts no longer show that stint Running with no exit record; left alone this tick`);
             continue;
@@ -1467,6 +1480,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       const labelled = r.facts.pr.review ? await objectiveLabeledAt(repo, r.facts.pr.number, REVIEW_LABEL, opts).catch(() => undefined) : null;
       if (labelled === undefined) {
         retry(`PR #${r.facts.pr.number}'s review label`);
+        lostUnsure.add(i.number);
         continue;
       }
       unbegunAt[i.number] = [labelled, r.decision.resumes ? r.facts.exits.at(-1)?.at : null].filter(Boolean).sort().at(-1) ?? r.facts.exits.at(-1)?.at;
@@ -1481,6 +1495,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           retry("live jobs");
           return null;
         });
+    if (!live) for (const i of lostReviews) lostUnsure.add(i.number);
     const reviewReads = stintReads(repo, readToken);
     for (const issue of live ? lostReviews : []) {
       const n = issue.number;
@@ -1493,11 +1508,13 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         const verdict = reviewLost({ lease: held, job, anchor: unbegunAt[n], now: Date.now() });
         if (verdict !== "lost") {
           due(n, "job-grace", verdict.wait);
+          lostUnsure.add(n);
           continue;
         }
         if (held?.live) {
           // Read again first: a job that wrote its exit and ended after this tick's read is not judged on the older one.
           const fresh = await reread(issue);
+          if (!fresh) lostUnsure.add(n);
           const now_ = fresh?.facts.lease;
           if (!stintUnended(fresh, held, "review") || fresh.facts.exits.length !== facts.exits.length) continue;
           // Its holder is gone, whatever its lease's last renewal says.
@@ -1507,7 +1524,10 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       }
       if (sandbox) {
         const read = await recordRead(n);
-        if (!read) continue;
+        if (!read) {
+          lostUnsure.add(n);
+          continue;
+        }
         if (stageHolds(read.record, Date.now(), inputs.timeoutMinutes * 60_000)) {
           leaseDue(n, read.record);
           continue;
@@ -1517,6 +1537,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       const events = timelines[n];
       if (!events) {
         retry(`#${n}'s timeline`);
+        lostUnsure.add(n);
         continue;
       }
       if (await draftHeld(n, events)) continue;
@@ -1537,6 +1558,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           } catch (e) {
             log(`  #${n}: its review's relaunch could not be written (${String(e?.message || e).slice(0, 120)}); next tick tries again`);
             retry(`#${n}'s relaunch`);
+            lostUnsure.add(n);
             continue;
           }
         }
@@ -2026,13 +2048,22 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   if (capWake) due(null, "daily-cap", capWake);
   // The Objectives daily_usd holds, each noted on its issue while it holds it, and the notes of those it no longer holds
   // deleted (cap-hold.mjs), so `pendulum wait` tells the hold from GitHub on any machine. Only the Objectives this tick
-  // weighed against the cap are touched; one owed a note has its comments read afresh first. An unread spend writes nothing.
+  // weighed against the cap are touched, and of those not the ones whose weighing bailed on an unread fact or a backoff
+  // (selectReady's UNDECIDED skips, the lost stages whose relaunch it could not decide); one owed a note has its comments
+  // read afresh first. Open Objectives it did not weigh keep theirs (another route's, a narrowed tick's). The repository's
+  // recent comments, read again as the day's spend read them (conditional, so unchanged pages cost no rate limit), give
+  // the notes left on Objectives no tick weighs any more (stopped, closed, unlabelled): deleted. An unread spend writes nothing.
   if (!usageError && !dryRun) {
     const capHeld = [...picked.skipped.filter((s) => s.code === DAILY_CAP).map((s) => s.number), ...relaunchCapHeld];
+    const undecided = [...picked.skipped.filter((s) => s.code === UNDECIDED).map((s) => s.number), ...[...lostUnsure].filter((n) => !relaunched.includes(n) && !relaunchCapHeld.includes(n))];
+    const weighed = new Set(wanted.map((i) => i.number));
+    const keep = open.map((i) => i.number).filter((n) => !weighed.has(n));
     const read = Object.entries(recon).map(([n, r]) => ({ n: Number(n), comments: r.facts.read?.comments ?? null })).filter((x) => Array.isArray(x.comments));
-    const steps = holdSteps({ read, evaluated: wanted.map((i) => i.number), held: capHeld, spend: { spent: spentToday, unknown: unknownToday, byBilling: billingToday }, limit: inputs.dailyUsd, now: now.getTime() });
+    const steps = holdSteps({ read, evaluated: [...weighed], undecided, held: capHeld, keep, sweep: true, spend: { spent: spentToday, unknown: unknownToday, byBilling: billingToday }, limit: inputs.dailyUsd, now: now.getTime() });
     await drive(steps, (step) => {
       if (step.read === "comments") return listComments(repo, step.issue, { ...opts, fresh: true });
+      // The very read the day's spend made (todaysSpend: its URL, token and cache), so its pages answer 304s.
+      if (step.read === "recent") return rest(`repos/${repo.full}/issues/comments?since=${step.since}&per_page=100`, { token: reads.token, cache: reads.cache, paginate: true });
       const write = step.write === "post" ? rest(`repos/${repo.full}/issues/${step.issue}/comments`, { ...opts, method: "POST", body: { body: step.body } }) : rest(`repos/${repo.full}/issues/comments/${step.id}`, { ...opts, method: "DELETE" });
       return write.then(
         () => log(`  #${step.issue}: ${step.write === "post" ? "daily_usd holds it; noted on the issue" : "a daily_usd hold note of its deleted (no longer held, or one too many)"}`),
