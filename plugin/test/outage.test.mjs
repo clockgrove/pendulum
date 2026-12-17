@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
-import { RETRY, answerError, createAgain, transportError, withRetry } from "../scripts/lib/github.mjs";
+import { RETRY, answerError, createAgain, landedReview, transportError, withRetry } from "../scripts/lib/github.mjs";
 import { NetworkDown, OUTAGE, RATE_LIMIT_SPENT, causeCode, networkBack, proxyFailureCode, quotaKey, resetNetwork, stopWaiting, tunnelCode, unreachable, unreachableCode, waitOutages } from "../scripts/lib/network.mjs";
 import { answerFreshAfter, crashed, diedRetry, exitRecord, harnessAsker, outageExit, runnerToolsEnd } from "../scripts/lib/session.mjs";
 import { CUT_OFF_BASIS, decideExit } from "../scripts/lib/logic.mjs";
@@ -452,6 +452,89 @@ test("#353: a label write GitHub answers 500 on every try ends the stage on GitH
       assert.equal(refused.exit, "blocked");
       assert.equal(refused.outage, null);
       assert.equal(thrown(() => sessionLib.outageFirst(refused)), null);
+    },
+  );
+});
+
+// --- #1338: a connection cut mid-request, or a create GitHub answered 5xx, past the retries is an outage, not a crash. ---
+
+/** A request to `what` whose connection was cut mid-way (undici's `fetch failed` with its cause's `code`), as the client reads it. */
+const cutTry = (what, code) => transportError(what, Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("other side closed"), { code }) }));
+
+test("#1338: a read whose connection is reset on every try, GitHub answering a probe between, ends the stage paused on GitHub's outage, not a crash", async () => {
+  await offline(
+    () => null,
+    async ({ probes, now }) => {
+      waitOutages({ until: (since) => since + OUTAGE.stageWaitMs });
+      const first = now();
+      const what = "GET repos/o/r/pulls/1496";
+      let sent = 0;
+      const e = await withRetry(what, async () => {
+        sent += 1;
+        throw cutTry(what, "ECONNRESET");
+      }, async () => true, { origin: ORIGIN }).then(() => assert.fail("answered"), (x) => x);
+      assert.equal(sent, RETRY.tries, "a try each, the host answering");
+      assert.equal(probes.length, RETRY.tries, "each cut asks whether the host answers");
+      assert.ok(unreachable(e), String(e));
+      assert.deepEqual({ origin: e.origin, code: e.code, since: e.since, endpoint: e.endpoint }, { origin: ORIGIN, code: "ECONNRESET", since: first, endpoint: what });
+      const ends = [];
+      await outageExit(e, { local: true, records: [], finish: async (...a) => ends.push(a), block: async () => assert.fail("nothing written to GitHub") });
+      assert.equal(ends[0][0], "paused");
+      assert.deepEqual(ends[0][2], { host: "api.github.test", code: "ECONNRESET", since: new Date(first).toISOString(), origin: ORIGIN, endpoint: what });
+    },
+  );
+});
+
+test("#1338: a create cut mid-request while its host does not answer waits for the host, then is looked for before it goes again", async () => {
+  await offline(
+    (origin, probes) => (probes.length < 4 ? "ENETUNREACH" : null),
+    async ({ probes, lines }) => {
+      waitOutages({ until: (since) => since + OUTAGE.stageWaitMs });
+      const what = "POST repos/o/r/issues/7/comments";
+      let sent = 0;
+      let looked = 0;
+      const made = await withRetry(what, async () => {
+        sent += 1;
+        if (probes.length < 4) throw cutTry(what, "UND_ERR_SOCKET");
+        return { id: 9 };
+      }, createAgain(async () => (looked += 1, null)), { origin: ORIGIN });
+      assert.deepEqual(made, { id: 9 });
+      assert.deepEqual([sent, looked], [2, 1], "the cut try, one look for it once the host answers, then one more");
+      assert.equal(netLines(lines).length, 2, "one line lost, one back");
+      assert.deepEqual(retryLines(lines), [], "the wait for the host is no try");
+    },
+  );
+});
+
+test("#1338: a review GitHub answers 500 is looked for before it goes again: found, it is not posted twice; never answered, it is GitHub's outage", async () => {
+  await offline(
+    () => assert.fail("no probe: GitHub answered"),
+    async ({ now }) => {
+      waitOutages({ until: (since) => since + OUTAGE.stageWaitMs });
+      const what = "POST repos/o/r/pulls/1495/reviews";
+      const body = "<!-- pendulum:1471:review -->\nTwo findings.";
+      const from = now();
+      const at = (ms) => new Date(ms).toISOString();
+      // An identical review on an earlier head, and one older than this post: neither is this post.
+      const older = [{ id: 1, body, commit_id: "a".repeat(40), submitted_at: at(from + 1000) }, { id: 2, body, commit_id: "b".repeat(40), submitted_at: at(from - 60_000) }];
+      const mine = { id: 3, body, commit_id: "b".repeat(40), submitted_at: at(from + 1000) };
+      const landed = (list) => createAgain(async () => landedReview(list, { body, commitId: "b".repeat(40), from }));
+      const fail = () => {
+        throw answerError(what, 500, new Headers(), '{"message":"Server Error"}');
+      };
+      let sent = 0;
+      const found = await withRetry(what, async () => (sent += 1, fail()), landed([...older, mine]), { origin: ORIGIN });
+      assert.equal(sent, 1, "not posted twice");
+      assert.deepEqual(Object.getOwnPropertySymbols(found).map((k) => found[k]), [mine], "the review GitHub made is the answer");
+      sent = 0;
+      const e = await withRetry(what, async () => (sent += 1, fail()), landed(older), { origin: ORIGIN }).then(() => assert.fail("answered"), (x) => x);
+      assert.equal(sent, RETRY.tries, "looked for, absent, posted again");
+      assert.ok(unreachable(e), String(e));
+      assert.deepEqual({ code: e.code, endpoint: e.endpoint }, { code: "HTTP 500", endpoint: what });
+      // A create nothing can look for is not sent again, and ends on the outage too.
+      sent = 0;
+      const unchecked = await withRetry(what, async () => (sent += 1, fail()), createAgain(null), { origin: ORIGIN }).then(() => assert.fail("answered"), (x) => x);
+      assert.deepEqual([sent, unreachable(unchecked)], [1, true]);
     },
   );
 });
