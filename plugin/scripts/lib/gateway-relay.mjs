@@ -66,7 +66,7 @@ import http from "node:http";
 import https from "node:https";
 import zlib from "node:zlib";
 import { dirname, join } from "node:path";
-import { OPENROUTER, OPENROUTER_API, OPENROUTER_GEN_ID, OPENROUTER_ORIGIN, costChunk, errorChunk, inFlightWaitMs, IN_FLIGHT_TRIES, openrouterCostOf, openrouterRefusalOf, withPrivacy } from "./adapters/openrouter.mjs";
+import { OPENROUTER, OPENROUTER_API, OPENROUTER_GEN_ID, OPENROUTER_ORIGIN, costChunk, errorChunk, inFlightWaitMs, IN_FLIGHT_TRIES, openrouterCostOf, openrouterRecordCost, openrouterRefusalOf, withPrivacy } from "./adapters/openrouter.mjs";
 import { VERCEL_AI_GATEWAY } from "./adapters/vercel-ai-gateway.mjs";
 import { RELAYED_SECRET_KEYS, RELAYED_OPENROUTER_KEYS, secretForms } from "./inputs.mjs";
 import { markUnknown } from "./usage.mjs";
@@ -88,7 +88,7 @@ export const RELAYED_LABEL = `${RELAYED_NAMES.slice(0, -1).join(", ")} or ${RELA
  */
 export const RELAY_PROVIDERS = Object.freeze({
   [VERCEL_AI_GATEWAY.kind]: Object.freeze({ kind: VERCEL_AI_GATEWAY.kind, label: VERCEL_AI_GATEWAY.label, origin: GATEWAY_ORIGIN, names: RELAYED_SECRET_KEYS.filter((n) => !RELAYED_OPENROUTER_KEYS.includes(n)), keyShape: /^vck_/i, genId: /^gen_[A-Za-z0-9]{6,64}$/, generation: "/v1/generation", models: "/v1/models" }),
-  [OPENROUTER.kind]: Object.freeze({ kind: OPENROUTER.kind, label: OPENROUTER.label, origin: OPENROUTER_ORIGIN, names: RELAYED_OPENROUTER_KEYS, keyShape: /^sk-or-/i, genId: OPENROUTER_GEN_ID, generation: `${OPENROUTER_API}/generation`, models: `${OPENROUTER_API}/models` }),
+  [OPENROUTER.kind]: Object.freeze({ kind: OPENROUTER.kind, label: OPENROUTER.label, origin: OPENROUTER_ORIGIN, names: RELAYED_OPENROUTER_KEYS, keyShape: /^sk-or-/i, genId: OPENROUTER_GEN_ID, generation: `${OPENROUTER_API}/generation`, recordCost: openrouterRecordCost, models: `${OPENROUTER_API}/models` }),
 });
 /** The provider of a worker secret NAME the relay relays (RELAYED_NAMES), or null. */
 export const relayedProviderOf = (name) => Object.values(RELAY_PROVIDERS).find((p) => p.names.includes(name)) ?? null;
@@ -245,17 +245,18 @@ export function errorTypeOf(doc, { topLevel = false } = {}) {
 }
 
 /**
- * One try at a generation's record (`<path>?id=`, its `total_cost`: the gateway's `/v1/generation`, OpenRouter's
- * `/api/v1/generation`, the same answer) with `key`, ended by `signal`: {usd}, {none}
+ * One try at a generation's record (`<path>?id=`, its `data.total_cost`: the gateway's `/v1/generation`, OpenRouter's
+ * `/api/v1/generation`, the same answer; `cost(data)` reads it, OpenRouter's adding the provider's charge on the user's
+ * own key, openrouterRecordCost) with `key`, ended by `signal`: {usd}, {none}
  * (the gateway answered 404: no record), or {failed} (anything else: a 5xx, a 429, a redirect, a network error, a record
  * with no cost yet), with the wait its Retry-After asks for (`retryAfterMs`). The relay's lookups and the gateway
  * decider's (adapters/decider-vercel-ai-gateway.mjs) both price a call by it.
  */
-export async function generationCost(id, { key, origin = GATEWAY_ORIGIN, path = "/v1/generation", fetchImpl = globalThis.fetch, signal = null }) {
+export async function generationCost(id, { key, origin = GATEWAY_ORIGIN, path = "/v1/generation", cost = (data) => num(data?.total_cost), fetchImpl = globalThis.fetch, signal = null }) {
   try {
     const r = await fetchImpl(`${origin}${path}?id=${encodeURIComponent(id)}`, { headers: { authorization: `Bearer ${key}`, accept: "application/json" }, redirect: "manual", ...(signal ? { signal } : {}) });
     if (r.ok) {
-      const usd = num((await r.json())?.data?.total_cost);
+      const usd = cost((await r.json())?.data);
       return usd !== null ? { usd } : { failed: true };
     }
     const after = Number(r.headers?.get?.("retry-after"));
@@ -878,7 +879,7 @@ export async function openRelay({ key = null, openrouterKey = null, dir, socketD
   const lookupOnce = (id, timeoutMs) => {
     const p = idProvider(id);
     if (!p || !keys[p.kind]) return Promise.resolve({ none: true });
-    return generationCost(id, { key: keys[p.kind], origin: origins[p.kind], path: p.generation, fetchImpl, signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), s.lookupsEnd.signal]) });
+    return generationCost(id, { key: keys[p.kind], origin: origins[p.kind], path: p.generation, cost: p.recordCost, fetchImpl, signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), s.lookupsEnd.signal]) });
   };
   // A generation's cost from its record, tried at lookupDelaysMs (the gateway writes it seconds after the answer), all
   // within lookupMaxMs: {usd} (null: none found), `failed` (the last try was no answer at all) and `cut` (the pass's

@@ -113,6 +113,22 @@ test("OpenRouter decider: an answer with no usage.cost is priced from its genera
   }
 });
 
+test("OpenRouter decider: a BYOK generation record is priced at its fee plus the provider's charge, and is of unknown cost without that charge", async () => {
+  const record = (upstream) => (r) => ({ body: { data: { id: r.url.split("id=")[1], is_byok: true, total_cost: 0.0001, upstream_inference_prompt_cost: 0.001, upstream_inference_completions_cost: 0.002, ...(upstream === undefined ? {} : { upstream_inference_cost: upstream }) } } });
+  for (const [upstream, settled] of [
+    [0.003, { usd: 0.0031 }],
+    [undefined, { usd: null, usdUnknown: 1, usdUnknownWhy: ["decision-lookup"] }],
+  ]) {
+    const or = await standIn({ "/api/v1/decisions": answered("yes"), "/api/v1/generation": record(upstream) });
+    try {
+      const a = await openrouterDecider({ key: KEY, model: "m/x", origin: or.origin, lookupDelaysMs: [1, 1], lookupMaxMs: 50 }).decide("x", Q);
+      assert.deepEqual(await a.spend.settled, settled);
+    } finally {
+      await or.close();
+    }
+  }
+});
+
 test("decision provider: the Vercel AI Gateway's key wins when both are set; OpenRouter's answers alone; locally from ~/.config/pendulum/openrouter-api-key", () => {
   const env = { GITHUB_ACTIONS: "true" };
   const both = deciderKeyState({ inputs: { vercelAiGatewayKey: "vck_a", openrouterApiKey: KEY }, env });
@@ -240,17 +256,27 @@ test("relay: a 402 that names no spent limit is that call's alone, its body pass
 test("relay: on the user's own provider key (usage.is_byok) a call costs OpenRouter's fee plus the provider's charge, and is of unknown cost when the charge is missing; never a reported $0", async () => {
   const byok = (upstream) => ({ cost: 0.0001, is_byok: true, ...(upstream === undefined ? {} : { cost_details: { upstream_inference_cost: upstream } }) });
   const or = await standIn({
-    "/api/v1/chat/completions": (r) => (r.body.stream ? { sse: [{ id: "gen-7-abcdef07", choices: [] }, { id: "gen-7-abcdef07", choices: [], usage: byok(0.002) }, "[DONE]"] } : { body: { id: "gen-8-abcdef08", choices: [], usage: byok(r.body.model === "known/m" ? 0.003 : undefined) } }),
-    "/api/v1/generation": { body: { data: { total_cost: 0.0001 } } },
+    "/api/v1/chat/completions": (r) => {
+      if (r.body.stream) return { sse: [{ id: "gen-7-abcdef07", choices: [] }, { id: "gen-7-abcdef07", choices: [], usage: byok(0.002) }, "[DONE]"] };
+      // An answer with no usage: priced from its generation's record.
+      if (r.body.model === "record/m") return { body: { id: "gen-10-abcdef10", choices: [] } };
+      if (r.body.model === "partial/m") return { body: { id: "gen-11-abcdef11", choices: [] } };
+      return { body: { id: "gen-8-abcdef08", choices: [], usage: byok(r.body.model === "known/m" ? 0.003 : undefined) } };
+    },
+    // A BYOK record: total_cost is OpenRouter's fee, upstream_inference_cost the provider's charge (missing on gen-11).
+    "/api/v1/generation": (r) => ({ body: { data: { id: r.url.split("id=")[1], is_byok: true, total_cost: 0.0001, ...(r.url.endsWith("gen-10-abcdef10") ? { upstream_inference_cost: 0.002 } : {}) } } }),
   });
   const dir = mkdtempSync(join(tmpdir(), "or-byok-"));
-  const relay = await openRelay({ openrouterKey: KEY, openrouterOrigin: or.origin, dir: join(dir, "r"), maxUsd: 10, lookupDelaysMs: [5] });
+  // Short lookup bounds: the record that never gives a cost ends its lookups, and the pass, at once.
+  const relay = await openRelay({ openrouterKey: KEY, openrouterOrigin: or.origin, dir: join(dir, "r"), maxUsd: 10, lookupDelaysMs: [5], lookupMaxMs: 50, holdMaxMs: 50, endPassLookupMs: 200 });
   try {
     relay.beginPass(5);
-    for (const b of [{ model: "known/m" }, { model: "known/m", stream: true }, { model: "bare/m" }]) assert.equal((await call(relay, { body: JSON.stringify({ ...b, messages: [] }) })).status, 200);
+    for (const b of [{ model: "known/m" }, { model: "known/m", stream: true }, { model: "bare/m" }, { model: "record/m" }, { model: "partial/m" }]) assert.equal((await call(relay, { body: JSON.stringify({ ...b, messages: [] }) })).status, 200);
     const pass = await relay.endPass();
-    assert.deepEqual([pass.usd, pass.calls, pass.unknown], [0.0052, 3, 1]);
-    assert.equal(or.seen.filter((x) => x.path === "/api/v1/generation").length, 0, "the generation's record would say the fee alone: not looked up");
+    assert.deepEqual([pass.usd, pass.calls, pass.unknown], [0.0073, 5, 2]);
+    const looked = or.seen.filter((x) => x.path === "/api/v1/generation").map((x) => x.url.split("id=")[1]);
+    assert.ok(looked.includes("gen-10-abcdef10"), "an answer with no usage is priced from its record");
+    assert.ok(!looked.includes("gen-7-abcdef07") && !looked.includes("gen-8-abcdef08"), "a BYOK answer is never looked up: its record says the fee alone");
   } finally {
     await relay.close();
     await or.close();

@@ -6,7 +6,7 @@
 // every request. A call refused before any model ran is $0; any other call with no figure is of unknown cost, never $0 or
 // an estimate.
 import { hostedDecider } from "./decider-hosted.mjs";
-import { IN_FLIGHT_TRIES, OPENROUTER, OPENROUTER_API, OPENROUTER_GEN_ID, OPENROUTER_ORIGIN, OPENROUTER_PRIVACY, inFlightWaitMs, openrouterCostOf, openrouterRefusalOf } from "./openrouter.mjs";
+import { IN_FLIGHT_TRIES, OPENROUTER, OPENROUTER_API, OPENROUTER_GEN_ID, OPENROUTER_ORIGIN, OPENROUTER_PRIVACY, inFlightWaitMs, openrouterCostOf, openrouterRecordCost, openrouterRefusalOf } from "./openrouter.mjs";
 import { LOOKUP_DELAYS_MS, LOOKUP_MAX_MS, generationCost } from "../gateway-relay.mjs";
 
 /** The request's JSON: the input as the one `state` entry, the question by its name, with each choice's description as its criterion. */
@@ -66,7 +66,7 @@ export function openrouterDecider({ key, model, origin = OPENROUTER_ORIGIN, time
     parse: parseAnswer,
     cost: answerCost,
     genId: OPENROUTER_GEN_ID,
-    lookupOnce: (id, signal) => generationCost(id, { key, origin, path: `${OPENROUTER_API}/generation`, fetchImpl, signal }),
+    lookupOnce: (id, signal) => generationCost(id, { key, origin, path: `${OPENROUTER_API}/generation`, cost: openrouterRecordCost, fetchImpl, signal }),
     lookupDelaysMs,
     lookupMaxMs,
     wait: inFlightWaitMs,

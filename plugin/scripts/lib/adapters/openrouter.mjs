@@ -109,6 +109,19 @@ export function openrouterCostOf(doc, first = null, headerId = null) {
   return { usd: num(u?.cost), id };
 }
 
+/**
+ * What a generation's record (`GET /api/v1/generation`, its `data`) says the call cost: `total_cost`; on the user's own
+ * provider key (`is_byok`) that is OpenRouter's fee alone, so the provider's charge (`upstream_inference_cost`) is added,
+ * and with either missing the cost is unknown (null).
+ */
+export function openrouterRecordCost(data) {
+  const d = obj(data);
+  const total = num(d?.total_cost);
+  if (d?.is_byok !== true) return total;
+  const upstream = num(d.upstream_inference_cost);
+  return total !== null && upstream !== null ? Math.round((total + upstream) * 1e10) / 1e10 : null;
+}
+
 /** Whether a stream's chunk carries the call's cost (`usage.cost`), or an error after the answer's status was sent. */
 export const costChunk = (e) => num(obj(obj(e)?.usage)?.cost) !== null;
 export const errorChunk = (e) => !!obj(obj(e)?.error);
