@@ -55,7 +55,7 @@ import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLa
 import { PRIORITIES, issueTypesOf, metaOf, metaProblems } from "./lib/issue-meta.mjs";
 import { act, endLease } from "./lib/act.mjs";
 import { EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, mergedPartsOf, holds as holdsLease, leaseOf, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
-import { MODEL_DEFAULTS, PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, localRoute, heldSecrets, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers } from "./lib/inputs.mjs";
+import { MODEL_DEFAULTS, PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, localRoute, heldSecrets, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers, WORKFLOW_SETTINGS } from "./lib/inputs.mjs";
 import { clockText, logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
 import { localSecretValues, openWorkerSecrets, packShellSecrets, parseSecretValues, parseWorkerSecrets, takeShellSecrets } from "./lib/worker-secrets.mjs";
 import { RELAY_SOCKET_DIR_ENV, closeWorkerRelay, dropSocketDir, handSocketDir, localRelayDir, relaySocketDir, openWorkerRelay, readSocketDirRecord } from "./lib/worker-relay.mjs";
@@ -1016,6 +1016,142 @@ function copilotToken() {
 const copilotTokenOf = (account) => (account?.declared ? accountToken(account) : copilotToken());
 /** Local settings for this process only, never copied into a stage's env: the token, where the App's key is, and automatic account choice. */
 const HOST_ONLY = ["PENDULUM_LOCAL_TOKEN", "PENDULUM_LOCAL_APP_ID", "PENDULUM_LOCAL_APP_KEY", AUTO_ACCOUNT_ENV];
+
+/**
+ * The repository's settings (`wf`: settingLayers's values, the default branch's workflow under its variables) with this
+ * shell's (`env`) over them only where serve's stages take the shell's: the host-only names left out, the workflow's
+ * models dropped when `harness` is another than the workflow's, this machine's harness, model and session settings
+ * (inputs.mjs MACHINE_SETTINGS; a MACHINE_FALLBACK_SETTINGS one only where the repository names none) and its own
+ * PENDULUM_LOCAL_* settings (a host list added to the workflow's). No other PENDULUM_* name of the shell is taken, so
+ * serve (baseEnv) and every reader of an Objective's state outside it (settingsEnv, #1312) resolve a setting alike.
+ */
+export function servedSettings(wf = {}, env = process.env, harness = "claude") {
+  const out = { ...wf };
+  // Host-only settings stay out of a stage's env from the workflow too, not only from this shell.
+  for (const k of HOST_ONLY) delete out[k];
+  // The workflow's models belong to its harness: a developer who picks another one locally gets that one's defaults.
+  if ((out.PENDULUM_HARNESS || "claude").toLowerCase() !== harness) for (const k of MODEL_SETTINGS) delete out[k];
+  // The developer's own harness, model and session settings win over the repository's (inputs.mjs MACHINE_SETTINGS).
+  // The zone visible times are written in is the shell's only where the repository's names none (MACHINE_FALLBACK_SETTINGS).
+  for (const k of MACHINE_SETTINGS) if (k !== "PENDULUM_HARNESS" && env[k] && !(out[k] && MACHINE_FALLBACK_SETTINGS.includes(k))) out[k] = env[k];
+  // The developer's own PENDULUM_LOCAL_* settings win over the workflow's; a host list adds to it (UNION_LOCAL_SETTINGS).
+  for (const [k, v] of Object.entries(env)) if (k.startsWith("PENDULUM_LOCAL_") && !HOST_ONLY.includes(k)) out[k] = UNION_LOCAL_SETTINGS.includes(k) ? unionList(wf[k], v) : v;
+  return out;
+}
+
+/** Whether `name` is a shell variable that would set one of the repository's settings, or the Objective label, in resolveInputs. */
+const settingName = (name) => {
+  const k = String(name).replace(/^PENDULUM_INPUT_/, "PENDULUM_");
+  return WORKFLOW_SETTINGS.has(k) || k === "PENDULUM_OBJECTIVE_LABEL";
+};
+
+/**
+ * The env a command outside serve resolves its inputs with (resolveInputs) when it reads or draws an Objective's state
+ * (`pendulum wait`, `status`, `resume`, `accept-merge`, the session commands), so it reads every setting as serve's
+ * stages and the dispatcher do (#1312): the default branch's workflow env block (`workflow`, workflowEnv's) under the
+ * repository's variables (`variables`, as GitHub lists them; settingLayers), this shell's (`env`) over them only where
+ * servedSettings takes it, and the harness serve would run (the shell's, else the repository's). The shell's other
+ * PENDULUM_* setting names (max_parts, auto_merge, claim_pause_hours, the Objective label and the rest) are not read, as
+ * serve never reads them. `keep`: the shell's names that are no setting stay too, for a command that reads a secret.
+ */
+export function settingsEnv({ workflow = {}, variables = {}, env = process.env, keep = false } = {}) {
+  const layers = settingLayers({ workflow: workflowSettings(workflow).kept, variables });
+  const harness = String(env.PENDULUM_HARNESS || layers.values.PENDULUM_HARNESS || "claude").trim().toLowerCase();
+  const shell = keep ? Object.fromEntries(Object.entries(env).filter(([k]) => !settingName(k))) : {};
+  return { ...shell, ...servedSettings(layers.values, env, harness), PENDULUM_HARNESS: harness };
+}
+
+/** The settings beside max_parts a reader of an Objective's state gives readFacts (reconcile.mjs stateSettings), from resolveInputs's. */
+export const stateInputs = (inputs) => ({ autoMerge: inputs.autoMerge, pauseMs: inputs.claimPauseMs });
+
+/**
+ * The worker secrets' values accept-merge's secret scan holds (inputs.mjs holdSecrets): those of the repository's list
+ * (`repoList`, the committed workflow's worker_secrets) and of this shell's (`shellList`) together, each read from `env`,
+ * since the branch it merges may come from an Actions stage that had the repository's. A shell adds, never narrows.
+ * Not serve's stages: one there is handed the shell's list alone and never sees another value.
+ */
+export function scannedSecretValues(repoList, shellList, env = process.env) {
+  return [...new Set([repoList, shellList].flatMap((l) => [...parseSecretValues(localSecretValues(l, env)).values()]))];
+}
+
+/**
+ * `pendulum wait`'s refresh of the repository's settings (lib/wait.mjs waitQueue `refresh`): `read` is repoSettings's
+ * read, `say(notes, key)` says its notes once a key (noteKey). Answers `{maxParts, settings}` read now, or null to keep
+ * the last (`was`) when a read did not get through (a failed workflow or variables read would leave only a lower
+ * layer's, and flip the settings back at the next good one); a steady refusal of the variables passes. A change from
+ * `was` is said.
+ */
+export function settingsRefresh(read, { say = (notes) => notes.forEach((n) => log(n)) } = {}) {
+  return async (was) => {
+    const r = await read();
+    say(r.notes, noteKey(r));
+    if (was && ![r.reads.workflow, r.reads.variables].every((x) => ["read", "none", "refused"].includes(x))) return null;
+    if (!was && r.reads.workflow === "failed") return null;
+    const next = { maxParts: r.inputs.maxParts, settings: stateInputs(r.inputs) };
+    const shown = (x) => JSON.stringify({ max_parts: x.maxParts, auto_merge: !!x.settings?.autoMerge, claim_pause_ms: x.settings?.pauseMs });
+    if (was && shown(was) !== shown(next)) say([`the repository's settings changed (${shown(was)} → ${shown(next)}): each watched Objective is read again under them`]);
+    return next;
+  };
+}
+
+/**
+ * The key repoSettings's notes are said once by (`pendulum wait`): how each read went when one did not get through, so
+ * the same failure with another error's words is not said again; else the notes themselves.
+ */
+export const noteKey = (r) => ([r.reads.workflow, r.reads.variables].some((x) => x === "failed" || x === "refused") ? `reads ${r.reads.workflow} ${r.reads.variables}` : r.notes.join("\n"));
+
+/** What a reader says when the repository's variables are not read: the workflow's values stand. */
+const variablesUnreadNote = (why) => `the repository's variables could not be read (${why}), so a PENDULUM_* variable that sets max_parts or another setting is not taken here and the workflow's values stand; the dispatcher takes them`;
+
+/**
+ * The repository's settings for a command that reads an Objective's state from GitHub outside serve (#1312): one read
+ * of .github/workflows/pendulum.yml on the default branch (the contents API, so it runs outside a clone too) and one of
+ * the repository's variables, resolved by settingsEnv. Returns `{inputs, reads, notes}`: `reads` says how each read went
+ * (`workflow`: read, none or failed; `variables`: read, refused, failed or, after a failed workflow read, unread), and
+ * `notes` names each that did not get through and what stands instead, for the command to say in its output. A workflow
+ * that cannot be read or parsed leaves this shell's values and Pendulum's defaults, as before #1312; variables that
+ * cannot be read, the workflow's.
+ * `readWorkflow` answers the file's text (null when it has none) and `readVariables` github.mjs repositoryVariables's
+ * answer; both throw on a failed read. `read`: options for the two GitHub reads (a deadline, a signal).
+ */
+export async function repoSettings(repoFull, { token, env = process.env, read = {}, readWorkflow = null, readVariables = null } = {}) {
+  const repo = repoOf(repoFull);
+  readWorkflow ??= async () => {
+    try {
+      const file = await rest(`repos/${repo.full}/contents/.github/workflows/pendulum.yml`, { token, ...read });
+      return typeof file?.content === "string" ? Buffer.from(file.content, "base64").toString("utf8") : "";
+    } catch (e) {
+      if (e?.status === 404 && !e.rateLimited) return null;
+      throw e;
+    }
+  };
+  readVariables ??= () => repositoryVariables(repo, { token, ...read });
+  const shellOnly = (why) => ({ inputs: resolveInputs({ args: { repo: repoFull }, env }), reads: { workflow: "failed", variables: "unread" }, notes: [`the repository's settings could not be read (${why}), so max_parts, auto_merge, claim_pause_hours and the rest are this shell's or Pendulum's defaults here, which may not be the dispatcher's`] });
+  const notes = [];
+  const reads = { workflow: "read", variables: "read" };
+  let workflow = {};
+  try {
+    const text = await readWorkflow();
+    if (text === null) {
+      reads.workflow = "none";
+      notes.push(`the default branch has no .github/workflows/pendulum.yml (or it is not visible to this token): its settings are the repository's variables over Pendulum's defaults`);
+    } else workflow = workflowEnv(text, { warn: (line) => notes.push(line) });
+  } catch (e) {
+    return shellOnly(`the default branch's .github/workflows/pendulum.yml: ${String(e?.message || e).slice(0, 160)}`);
+  }
+  let variables = {};
+  try {
+    const r = await readVariables();
+    if (r?.refused) {
+      reads.variables = "refused";
+      notes.push(variablesUnreadNote(`HTTP ${r.refused}: the token has no Variables: read`));
+    } else variables = r?.vars ?? {};
+  } catch (e) {
+    reads.variables = "failed";
+    notes.push(variablesUnreadNote(String(e?.message || e).slice(0, 160)));
+  }
+  return { inputs: resolveInputs({ args: { repo: repoFull }, env: settingsEnv({ workflow, variables, env }) }), reads, notes };
+}
 
 /** How often serve tries a refused local token again (a 401 GitHub gave for a moment). */
 export const REFUSED_PROBE = { ms: 60_000 };
@@ -2115,18 +2251,11 @@ export class Local {
 
   /** The env every child starts from: an allow-list plus the repository's PENDULUM_* settings, never the whole shell. */
   baseEnv() {
-    const wf = { ...this.wf };
-    // Host-only settings stay out of a stage's env from the workflow too, not only from this shell.
-    for (const k of HOST_ONLY) delete wf[k];
-    // The workflow's models belong to its harness: a developer who picks another one locally gets that one's defaults.
-    if ((wf.PENDULUM_HARNESS || "claude").toLowerCase() !== this.harness) for (const k of MODEL_SETTINGS) delete wf[k];
-    // The developer's own harness, model and session settings win over the repository's (inputs.mjs MACHINE_SETTINGS).
-    // The zone visible times are written in is the shell's only where the repository's names none (MACHINE_FALLBACK_SETTINGS).
-    for (const k of MACHINE_SETTINGS) if (k !== "PENDULUM_HARNESS" && process.env[k] && !(wf[k] && MACHINE_FALLBACK_SETTINGS.includes(k))) wf[k] = process.env[k];
+    // The repository's settings with this shell's over them where it wins (servedSettings): the same layering every
+    // reader of an Objective's state outside serve resolves with (settingsEnv).
+    const wf = servedSettings(this.wf, process.env, this.harness);
     // A worker secret's NAME or SOURCE never joins every stage's env through PENDULUM_LOCAL_ENV (lib/local.mjs localBaseEnv).
     const env = { ...localBaseEnv(process.env, list(process.env.PENDULUM_LOCAL_ENV || this.wf.PENDULUM_LOCAL_ENV), { workerSecrets: wf.PENDULUM_WORKER_SECRETS || "" }), ...wf };
-    // The developer's own PENDULUM_LOCAL_* settings win over the workflow's; a host list adds to it (UNION_LOCAL_SETTINGS).
-    for (const [k, v] of Object.entries(process.env)) if (k.startsWith("PENDULUM_LOCAL_") && !HOST_ONLY.includes(k)) env[k] = UNION_LOCAL_SETTINGS.includes(k) ? unionList(this.wf[k], v) : v;
     // The Pendulum App's id alone (never its key), so a stage knows the notices its App posted (answer-check.mjs pendulumNotice).
     const appId = String(process.env.PENDULUM_LOCAL_APP_ID || "").trim();
     // Pendulum's App id as serve read it (keepAppId), so a stage knows the App's own records (app-id.mjs primePendulumApp).
@@ -2559,7 +2688,8 @@ export class Local {
     // carries to its harness only and the review stage to its fix and answer passes only (never the reviewer), as the
     // workflow's `worker_secret_values` reaches a runner's; nothing before the stage gets them.
     const values = script === "worker.mjs" || script === "review.mjs" ? localSecretValues(input("worker_secrets", { env }), process.env) : "";
-    // This process posts what the stage leaves too: none of those values. Its host redacts every one it relays.
+    // This process posts what the stage leaves too: none of those values. Its host redacts every one it relays. Only
+    // the handed ones: a stage here never sees another, and holding one would refuse a push that writes it.
     holdSecrets([...parseSecretValues(values).values()]);
     const root = this.stageRoot();
     const pr = args.includes("--pr") ? Number(args[args.indexOf("--pr") + 1]) : null;
@@ -5722,21 +5852,44 @@ function sessionClone(flags) {
 
 /**
  * A session command's inputs: the workflow as committed on the default branch (never the working tree), so its
- * maintainers and protected paths are the repository's, with the writers and pinned maintainers primed for the check of
+ * maintainers and protected paths are the repository's, under the repository's variables, so the max_parts its exit
+ * draws the state with is the dispatcher's (#1312), with the writers and pinned maintainers primed for the check of
  * who wrote the issue (objective-trust.mjs).
  */
 async function sessionInputs({ dir, repoFull, repo, opts }) {
   const defaultBranch = (await rest(`repos/${repo.full}`, opts)).default_branch;
-  const inputs = await committedInputs(dir, repoFull, defaultBranch);
+  const inputs = await committedInputs(dir, repoFull, defaultBranch, opts);
   await primeWriters(repo, opts, { maintainers: inputs.maintainers });
   return { defaultBranch, inputs };
 }
 
-/** The inputs of the workflow as committed on the default branch (fetched now), never the working tree's. */
-async function committedInputs(dir, repoFull, defaultBranch) {
+/**
+ * The inputs of the workflow as committed on the default branch (fetched now), never the working tree's, resolved as
+ * serve resolves them (settingsEnv): with `opts`, the repository's variables over it (read with its token; a read that
+ * does not get through is said, and the workflow's values stand), this shell's settings only where serve takes them.
+ */
+async function committedInputs(dir, repoFull, defaultBranch, opts = null) {
   await gitIn(dir, ["fetch", "-q", "origin", defaultBranch]);
-  const committed = await gitIn(dir, ["show", `origin/${defaultBranch}:.github/workflows/pendulum.yml`]).then((r) => workflowSettings(workflowEnv(r.stdout)).kept, () => ({}));
-  return resolveInputs({ args: { repo: repoFull }, env: { ...process.env, ...committed } });
+  const text = await gitIn(dir, ["show", `origin/${defaultBranch}:.github/workflows/pendulum.yml`]).then(
+    (r) => r.stdout,
+    (e) => (log(`origin/${defaultBranch}'s .github/workflows/pendulum.yml could not be read (${String(e?.message || e).slice(0, 160)}): Pendulum's defaults stand for its settings`), null),
+  );
+  // One that does not parse holds protected paths, maintainers and worker secrets no one can read: nothing goes on, as
+  // serve, run and review do not start on it (never the defaults, which would protect less).
+  let workflow = {};
+  try {
+    workflow = text === null ? {} : workflowEnv(text);
+  } catch (e) {
+    throw new Error(`origin/${defaultBranch}'s ${e.message}: nothing was done; fix the file on ${defaultBranch} and run this again`);
+  }
+  let variables = {};
+  if (opts) {
+    const r = await repositoryVariables(repoOf(repoFull), { token: opts.token }).catch((e) => ({ failed: String(e?.message || e).slice(0, 160) }));
+    if (r.refused || r.failed) log(variablesUnreadNote(r.refused ? `HTTP ${r.refused}: the token has no Variables: read` : r.failed));
+    else variables = r.vars;
+  }
+  // The committed workflow's own worker_secrets too (workflow-only, #284), which a secret scan holds beside this shell's.
+  return { ...resolveInputs({ args: { repo: repoFull }, env: settingsEnv({ workflow, variables, env: process.env, keep: true }) }), repoWorkerSecrets: String(workflow.PENDULUM_WORKER_SECRETS ?? "") };
 }
 
 /** Where `pendulum issue` writes the issue for a session by default, and where `deliver` reads what the session was given. */
@@ -6795,17 +6948,34 @@ async function waitForQueue(flags) {
   const timeoutMs = flags.timeout ? flags.timeout * 1000 : null;
   const deadline = timeoutMs ? Date.now() + timeoutMs : Infinity;
   waitOutages({ until: () => deadline });
-  const { objectiveLabel, maxParts } = resolveInputs({ args: { repo: repoFull }, env: process.env });
   // Once it has run an hour, and each hour after: its GitHub calls by purpose, the 304s apart, and the quota left (#715).
   logCallsHourly();
   const token = sessionToken(repoFull);
+  const signal = timeoutMs ? AbortSignal.timeout(timeoutMs) : null;
+  // The repository's settings as the dispatcher and serve read them (repoSettings, #1312), each read conditional (a 304
+  // costs no rate limit) and bounded by --timeout; a read that fails is said here, once a message.
+  const cache = new Map();
+  const read = () => repoSettings(repoFull, { token, read: { deadlineAt: deadline, cache, ...(signal ? { signal } : {}) } });
+  const said = new Set();
+  const say = (notes, key = notes.join("\n")) => {
+    if (!notes.length || said.has(key)) return;
+    said.add(key);
+    for (const n of notes) log(n);
+  };
+  const first = await read();
+  say(first.notes, noteKey(first));
+  const { inputs } = first;
+  const { objectiveLabel, maxParts } = inputs;
   const r = await waitQueue(repoOf(repoFull), {
     // Pendulum's App, whose hand-over comments and records count as Pendulum's beside the token's own login (as `pendulum status`).
     appId: await readAppIdFor(repoFull, process.env, token),
     // At --timeout a read in flight is ended, not waited for (lib/wait.mjs: the timeout line, exit 3).
-    opts: { token, deadlineAt: deadline, ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}) },
+    opts: { token, deadlineAt: deadline, ...(signal ? { signal } : {}) },
     objectiveLabel,
     maxParts,
+    settings: stateInputs(inputs),
+    // Read again after each poll's sleep, so a long wait (--follow) follows a change of them as the dispatcher does.
+    refresh: settingsRefresh(read, { say }),
     issues: flags._.slice(1).map(Number),
     kinds: parseKinds(flags.on),
     since: flags.since !== undefined ? parseCursor(flags.since) : null,
@@ -6889,7 +7059,7 @@ async function readAppIdFor(repoFull, env, token) {
  * with --json, else Markdown, on stdout; Pendulum's log lines on stderr. Returns 0, or STOPPED_EXIT when the call budget
  * stopped the reads (the view printed is partial).
  */
-export async function statusCommand(flags, { out = (t) => process.stdout.write(t), err = (t) => process.stderr.write(t), token = null, env = process.env } = {}) {
+export async function statusCommand(flags, { out = (t) => process.stdout.write(t), err = (t) => process.stderr.write(t), token = null, env = process.env, settings = repoSettings, readView = readStatus } = {}) {
   const here = resolve(flags.checkout || process.cwd());
   let checkout = null;
   try {
@@ -6908,10 +7078,13 @@ export async function statusCommand(flags, { out = (t) => process.stdout.write(t
   }
   const repoFull = cloneRepo(checkout ?? here, flags.repo);
   logTo(process.stderr);
-  const { objectiveLabel, maxParts } = resolveInputs({ args: { repo: repoFull }, env });
   const readToken = token ?? sessionToken(repoFull);
+  // The repository's settings as the dispatcher and serve read them (repoSettings, #1312); a read that fails is in the view.
+  const { inputs, notes } = await settings(repoFull, { token: readToken, env });
+  const { objectiveLabel, maxParts } = inputs;
   const appId = flags.app ?? (await readAppIdFor(repoFull, env, readToken));
-  const view = await readStatus(repoOf(repoFull), { token: readToken, appId, objectiveLabel, maxParts, maxCalls: flags["max-calls"] ?? STATUS_MAX_CALLS, log: (line) => err(`${line}\n`) });
+  const view = await readView(repoOf(repoFull), { token: readToken, appId, objectiveLabel, maxParts, settings: stateInputs(inputs), maxCalls: flags["max-calls"] ?? STATUS_MAX_CALLS, log: (line) => err(`${line}\n`) });
+  view.unknown.unshift(...notes);
   // This clone's serve on this machine, when run in one: its own record, no GitHub call.
   const serve = checkout ? localServeStatus(checkout) : undefined;
   out(flags.json ? `${JSON.stringify(checkout ? { ...view, serve } : view, null, 2)}\n` : `${renderStatus(view)}${checkout ? `\n${localServeText(serve)}` : ""}`);
@@ -6941,12 +7114,16 @@ export async function resumeObjectiveCommand(issue, flags, { out = (t) => proces
       checkout = null;
     }
   }
-  const { objectiveLabel, maxParts } = resolveInputs({ args: { repo: repoFull }, env });
+  const token = sessionToken(repoFull);
+  // The repository's settings as the dispatcher and serve read them (repoSettings, #1312); a read that fails is said here.
+  const { inputs, notes } = await repoSettings(repoFull, { token, env });
+  for (const line of notes) log(line);
+  const { objectiveLabel, maxParts } = inputs;
   // Pendulum's App id: --app, else app-id.mjs primePendulumApp (the environment, the local copy, then the repository
   // variable, a bounded read). This clone's serve on this machine, for a local Objective's next command: its own record,
   // no GitHub call.
   const appRead = { noRateWait: true, deadlineAt: Date.now() + APP_ID_READ_MS, signal: AbortSignal.timeout(APP_ID_READ_MS) };
-  const r = await resumeObjective(repoOf(repoFull), issue, { token: sessionToken(repoFull) }, { label: objectiveLabel, maxParts, appId: flags.app ?? null, appRead, checkout, serve: checkout ? localServeStatus(checkout) : undefined });
+  const r = await resumeObjective(repoOf(repoFull), issue, { token }, { label: objectiveLabel, maxParts, settings: stateInputs(inputs), appId: flags.app ?? null, appRead, checkout, serve: checkout ? localServeStatus(checkout) : undefined });
   out(flags.json ? `${JSON.stringify(r, null, 2)}\n` : resumeText(r));
   return r.exit;
 }
@@ -6964,7 +7141,10 @@ export async function acceptMergeCommand(issue, flags, { out = (t) => process.st
   if (flags.repo && flags.repo.toLowerCase() !== repoFull.toLowerCase()) throw new Error(`the clone at ${dir} is of ${repoFull}, not ${flags.repo}: run accept-merge in a clone of ${flags.repo}`);
   const repo = repoOf(repoFull);
   const opts = { token: sessionToken(repoFull) };
-  const { objectiveLabel, maxParts } = resolveInputs({ args: { repo: repoFull }, env });
+  // The repository's settings as the dispatcher and serve read them (repoSettings, #1312); a read that fails is said here.
+  const { inputs: settings, notes } = await repoSettings(repoFull, { token: opts.token, env });
+  for (const line of notes) log(line);
+  const { objectiveLabel, maxParts } = settings;
   const defaultBranch = (await rest(`repos/${repoFull}`, opts)).default_branch;
   const appRead = { noRateWait: true, deadlineAt: Date.now() + APP_ID_READ_MS, signal: AbortSignal.timeout(APP_ID_READ_MS) };
   const serve = localServeStatus(dir);
@@ -6974,12 +7154,12 @@ export async function acceptMergeCommand(issue, flags, { out = (t) => process.st
   // refuses a merge that carries one.
   const context = async () => {
     const inputs = await committedInputs(dir, repoFull, defaultBranch);
-    holdSecrets([...parseSecretValues(localSecretValues(inputs.workerSecrets, process.env)).values()]);
+    holdSecrets(scannedSecretValues(inputs.repoWorkerSecrets, inputs.workerSecrets, process.env));
     tmp = privateTmp({ ...process.env });
     return { defaultBranch, protectedList: protectedPaths(inputs.protectedAdditions), setup: inputs.setup, setupContext: { env: process.env, roots: [dir] }, author: commitAuthor(await gitIdentity(null, opts.token)), base: tmp.pendulum };
   };
   try {
-    const r = await acceptMerge(repo, issue, opts, { dir, accept: flags.accept ?? null, defaultBranch, context, checkout: dir, serve, resumeWith: { label: objectiveLabel, maxParts, appId: flags.app ?? null, appRead, checkout: dir, serve } });
+    const r = await acceptMerge(repo, issue, opts, { dir, accept: flags.accept ?? null, defaultBranch, context, checkout: dir, serve, resumeWith: { label: objectiveLabel, maxParts, settings: stateInputs(settings), appId: flags.app ?? null, appRead, checkout: dir, serve } });
     out(flags.json ? `${JSON.stringify(r, null, 2)}\n` : acceptMergeText(r));
     return r.exit;
   } finally {

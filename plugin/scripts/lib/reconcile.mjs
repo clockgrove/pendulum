@@ -708,6 +708,13 @@ export function partCap(maxParts) {
   return maxParts;
 }
 
+/**
+ * The settings beside max_parts that a pass gives readFacts or factsOf, as the dispatcher's tick gives them
+ * (dispatch.mjs): `autoMerge` (auto_merge) and `pauseMs` (claim_pause_hours in ms), each only when the pass read it, so
+ * one it did not read keeps factsOf's default (#1312).
+ */
+export const stateSettings = ({ autoMerge, pauseMs } = {}) => ({ ...(autoMerge === undefined ? {} : { autoMerge: !!autoMerge }), ...(Number.isFinite(pauseMs) && pauseMs > 0 ? { pauseMs } : {}) });
+
 /** The exits after which a person's go (stop.mjs requeuedIn) puts the Objective back to its work stage. */
 export const GO_AFTER = new Set(["blocked", "question", "delivered", "waiting", "paused", "finished"]);
 

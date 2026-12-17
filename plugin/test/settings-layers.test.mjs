@@ -4,10 +4,17 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { WORKFLOW_ONLY_SETTINGS, VARIABLE_SETTINGS, WORKFLOW_SETTINGS, layerLines, organizationVariablesLine, resolveInputs, valueProblem, machineSettings, settingLayers, variableSettings } from "../scripts/lib/inputs.mjs";
-import { HOT_SETTINGS, Local, startVariablesStep } from "../scripts/local.mjs";
+import { HOT_SETTINGS, Local, repoSettings, scannedSecretValues, settingsRefresh, startVariablesStep, stateInputs, statusCommand } from "../scripts/local.mjs";
 import { variablesRefusal } from "../scripts/lib/github.mjs";
 import { variablesRefusedLine } from "../scripts/lib/local.mjs";
 import { SPENT_GUESS_MS } from "../scripts/lib/holds.mjs";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { objectiveRead } from "../scripts/lib/wait.mjs";
+import { exitsBody } from "../scripts/lib/reconcile.mjs";
+import { ledgerLine } from "../scripts/lib/ledger.mjs";
+import { setSelf } from "../scripts/lib/logic.mjs";
 
 // A repository's settings in layers: Pendulum's defaults, the workflow's env block, repository variables, this machine (#284).
 
@@ -164,4 +171,107 @@ test("serve's start on a refused token (401): named, with where to replace it, e
   loop.readVariables = async () => (readWith.push(loop.token), readWith.length === 1 ? ((loop.variablesError = refused), "failed") : "refused");
   await loop.startVariables();
   assert.deepEqual(readWith, ["t", "fresh"]);
+});
+
+// #1312: a reader of an Objective's state outside serve (pendulum wait, status, resume, accept-merge) resolves the
+// repository's settings as the dispatcher and serve do: the default branch's workflow under its variables.
+const SPLIT_WORKFLOW = 'on: workflow_dispatch\nenv:\n  PENDULUM_MAX_PARTS: "2"\n  PENDULUM_MODEL: sonnet\njobs: {}\n';
+const settingsOf = (env, { workflow = async () => SPLIT_WORKFLOW, variables = async () => ({ vars: {} }) } = {}) => repoSettings("acme/widgets", { env, readWorkflow: workflow, readVariables: variables });
+
+test("#1312: wait takes max_parts from the repository's workflow, as the dispatcher does: part 1 of a split under max_parts 2 merged with work left Blocks", async () => {
+  const { inputs, reads, notes } = await settingsOf({});
+  assert.deepEqual([inputs.maxParts, reads, notes], [2, { workflow: "read", variables: "read" }, []]);
+  assert.equal((await settingsOf({}, { variables: async () => ({ vars: { PENDULUM_MAX_PARTS: "3" } }) })).inputs.maxParts, 3, "a repository variable over the workflow");
+  // Part 1 (PR #31) followed, part 2 (PR #40) merged, item i3 left: the dispatcher's split cap (reconcile.mjs) at 2.
+  const repo = { owner: "acme", name: "widgets", full: "acme/widgets" };
+  const me = { user: { login: "kirk", type: "User" } };
+  const at = (min) => new Date(Date.now() + min * 60_000).toISOString();
+  const records = [{ kind: "followed", stage: "dispatch", followed: 31, at: at(-90) }, { kind: "delivered", stage: "work", pr: 40, delivers: ["i2"], at: at(-30) }];
+  const ledger = { items: ["i1", "i2", "i3"].map((id) => ({ id, text: `item ${id}`, acceptance: ["1"], ...(id === "i1" ? { pr: 31 } : {}) })), revisions: [], proofs: [{ entry: "1", by: "diff" }] };
+  const comments = [
+    { id: 1, body: `<!-- pendulum:7:plan -->\n## Plan\n\n${ledgerLine(ledger)}\n### Plan ledger`, created_at: at(-100), updated_at: at(-100), ...me },
+    { id: 2, body: exitsBody(7, records, { env: {} }), created_at: at(-90), updated_at: at(-30), ...me },
+  ];
+  const data = { number: 7, state: "open", labels: [{ name: "pendulum:objective" }, { name: "pendulum:in-review" }] };
+  const pr = { number: 40, state: "closed", merged_at: at(-1), head: { sha: "a".repeat(40) }, labels: [] };
+  const read = (i) => objectiveRead(repo, { read: "state", issue: 7, data }, { opts: {}, objectiveLabel: i.objectiveLabel, maxParts: i.maxParts, settings: stateInputs(i), given: { comments, pr, events: [], writersKnown: true } });
+  setSelf("kirk");
+  try {
+    assert.equal((await read(inputs)).state, "Blocked");
+    // The shell alone, as wait read it before: max_parts 6, and part 3 Queued while the dispatcher Blocks.
+    assert.equal((await read(resolveInputs({ args: { repo: "acme/widgets" }, env: {} }))).state, "Queued");
+  } finally {
+    setSelf(null);
+  }
+});
+
+test("#1312: a reader takes the shell's setting only where serve's stages do: its model wins, its max_parts, auto_merge and Objective label never", async () => {
+  const shell = { PENDULUM_MAX_PARTS: "5", PENDULUM_AUTO_MERGE: "false", PENDULUM_OBJECTIVE_LABEL: "mine", PENDULUM_MODEL: "opus" };
+  const { inputs } = await settingsOf(shell);
+  const pick = (i) => [i.maxParts, i.autoMerge, i.objectiveLabel, i.model];
+  assert.deepEqual(pick(inputs), [2, true, "pendulum:objective", "opus"]);
+  // Serve's stages, on the same layers and the same shell (baseEnv), read each alike.
+  const loop = Object.assign(Object.create(Local.prototype), { wf: settingLayers({ workflow: { PENDULUM_MAX_PARTS: "2", PENDULUM_MODEL: "sonnet" } }).values, harness: "claude", holder: "h" });
+  const saved = Object.fromEntries(Object.keys(shell).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, shell);
+  try {
+    assert.deepEqual(pick(resolveInputs({ args: { repo: "acme/widgets" }, env: loop.baseEnv() })), pick(inputs));
+  } finally {
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+});
+
+test("#1312: a failed read of the repository's settings is said, in status's view too, and falls back to the shell and the defaults", async () => {
+  const down = Object.assign(new Error("GET repos/acme/widgets/contents/.github/workflows/pendulum.yml (502)"), { status: 502 });
+  const failed = await settingsOf({ PENDULUM_MAX_PARTS: "4" }, { workflow: async () => Promise.reject(down), variables: async () => assert.fail("no variables read after a failed workflow read") });
+  assert.deepEqual([failed.inputs.maxParts, failed.reads, failed.notes.length], [4, { workflow: "failed", variables: "unread" }, 1]);
+  // Variables refused (403): the workflow's values stand, said.
+  const refused = await settingsOf({}, { variables: async () => ({ refused: 403 }) });
+  assert.deepEqual([refused.inputs.maxParts, refused.reads, refused.notes.length], [2, { workflow: "read", variables: "refused" }, 1]);
+  // pendulum status: the settings it read reach its view's reads, and the note leads its unknown list.
+  const dir = mkdtempSync(join(tmpdir(), "status-settings-"));
+  let given = null;
+  let printed = "";
+  try {
+    const code = await statusCommand({ _: ["status"], repo: "acme/widgets", checkout: dir, app: 9, json: true }, { token: "t", env: {}, out: (t) => (printed += t), err: () => {}, settings: async () => refused, readView: async (repo, o) => ((given = o), { unknown: ["the open issues past page 9"], stoppedAt: null }) });
+    assert.equal(code, 0);
+    assert.deepEqual([given.maxParts, given.objectiveLabel, given.settings], [2, "pendulum:objective", { autoMerge: true, pauseMs: 24 * 3600_000 }]);
+    assert.deepEqual(JSON.parse(printed).unknown, [...refused.notes, "the open issues past page 9"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("#1312: wait's refresh of the settings takes a change and says it; a failed read keeps the last, said", async () => {
+  const said = [];
+  let workflow = async () => SPLIT_WORKFLOW;
+  const refresh = settingsRefresh(() => settingsOf({}, { workflow: () => workflow() }), { say: (notes) => said.push(...notes) });
+  const was = { maxParts: 6, settings: { autoMerge: true, pauseMs: 24 * 3600_000 } };
+  assert.deepEqual(await refresh(was), { maxParts: 2, settings: was.settings });
+  assert.equal(said.length, 1, "the change is said");
+  workflow = async () => Promise.reject(Object.assign(new Error("HTTP 502"), { status: 502 }));
+  assert.equal(await refresh({ maxParts: 2, settings: was.settings }), null, "the last settings stand");
+  assert.equal(said.length, 2, "the failed read is said");
+  // A variables read that fails (502) with a variable over the workflow: the last settings stand, and no change is said.
+  workflow = async () => SPLIT_WORKFLOW;
+  let variables = async () => ({ vars: { PENDULUM_MAX_PARTS: "3" } });
+  const lines = [];
+  const withVariable = settingsRefresh(() => settingsOf({}, { variables: () => variables() }), { say: (notes, key) => lines.push(key) });
+  const three = await withVariable(was);
+  assert.equal(three.maxParts, 3);
+  lines.length = 0;
+  variables = async () => Promise.reject(Object.assign(new Error("HTTP 502"), { status: 502 }));
+  assert.equal(await withVariable(three), null, "never the workflow's 2 for one failed read");
+  assert.deepEqual(lines, ["reads read failed"], "the failure said, keyed by its kind; no change line");
+  // A steady refusal of the variables passes: the workflow's values, as at the start.
+  variables = async () => ({ refused: 403 });
+  assert.equal((await withVariable(three)).maxParts, 2);
+});
+
+test("#1312: accept-merge's secret scan holds the repository's worker secrets and the shell's together: a shell list adds, never narrows", () => {
+  const env = { STRIPE_KEY: "sk_live_abc", NPM_TOKEN: "npm_xyz", OTHER: "o" };
+  assert.deepEqual(scannedSecretValues("STRIPE_KEY NPM_TOKEN", "NPM_TOKEN", env).sort(), ["npm_xyz", "sk_live_abc"]);
+  assert.deepEqual(scannedSecretValues("NPM_TOKEN", "OTHER", env).sort(), ["npm_xyz", "o"]);
+  assert.deepEqual(scannedSecretValues("", "", env), []);
 });
