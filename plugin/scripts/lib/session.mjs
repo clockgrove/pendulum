@@ -71,7 +71,7 @@ import {
 } from "./github.mjs";
 import { checkReds, commandReds, noteRed } from "./faults.mjs";
 import { stageCommandRuns, stepsMarker, stepsRecord } from "./objective-time.mjs";
-import { input, log, redactSecrets, secretForms, setOutput, commandFailed } from "./inputs.mjs";
+import { input, log, postedError, redactSecrets, secretForms, setOutput, commandFailed } from "./inputs.mjs";
 import { resumeHow } from "./activation.mjs";
 import { endCard } from "./finish-card.mjs";
 import { lineClock, logTime, timeZone, whenText } from "./clock.mjs";
@@ -4118,9 +4118,20 @@ export function runnerToolsEnd(env = process.env) {
 
 /**
  * The outage record a paused or ended stage writes in result.json (outageOf's fields as ISO times; `reset` and `quota`
- * for a rate limit).
+ * for a rate limit; `answered` and `said`, lostOf's).
  */
-const outageRecord = (lost) => ({ host: lost.host, code: lost.code, since: new Date(lost.since).toISOString(), ...(lost.origin ? { origin: lost.origin } : {}), ...(lost.endpoint ? { endpoint: lost.endpoint } : {}), ...(Number.isFinite(lost.resetAt) ? { reset: new Date(lost.resetAt).toISOString(), quota: lost.quota } : {}) });
+const outageRecord = (lost) => ({ host: lost.host, code: lost.code, since: new Date(lost.since).toISOString(), ...(lost.origin ? { origin: lost.origin } : {}), ...(lost.endpoint ? { endpoint: lost.endpoint } : {}), ...(Number.isFinite(lost.resetAt) ? { reset: new Date(lost.resetAt).toISOString(), quota: lost.quota } : {}), ...(lost.answered ? { answered: true, said: lost.said } : {}) });
+
+/**
+ * The outage `e` names (outageOf), with `said`, its error as a crash's Block quoted it (postedError), for one its host
+ * answered a probe after (`answered`: a cut connection, a git transfer with no final answer, #1338). Such a failure may
+ * stand (a full disk, a token git refuses), so serve Blocks on the cause once it repeats (local.mjs answeredOut), and a
+ * Block off the local route names it.
+ */
+const lostOf = (e) => {
+  const lost = outageOf(e);
+  return lost.answered ? { ...lost, said: postedError(e, { log: "the stage's log" }).slice(0, 200) } : lost;
+};
 
 /**
  * Off the local route, a stage that ended on GitHub's spent rate limit: its Block is a GitHub write too, so it waits for the
@@ -4140,7 +4151,7 @@ async function afterReset(lost, deadlineAt) {
 const outageBlock = (lost) =>
   Number.isFinite(lost.resetAt)
     ? { reason: `${outageReason(lost)}, past the stage's deadline. Resume to run it again after the reset.`, cause: "provider-quota" }
-    : { reason: `${outageReason(lost)}; ${serverDown(lost.code) ? "the stage ended on it" : "the stage waited for the network until its time ran out"}. ${RELAUNCH_NOTE}`, cause: "outage" };
+    : { reason: `${outageReason(lost)}; ${serverDown(lost.code) ? "the stage ended on it" : lost.answered ? `the stage ended on it, ${lost.host} answering a probe (${lost.said})` : "the stage waited for the network until its time ran out"}. ${RELAUNCH_NOTE}`, cause: "outage" };
 
 /**
  * A stage this machine's network ended (network.mjs: a NetworkDown past the stage's wait, or a bare connect-level
@@ -4156,7 +4167,7 @@ const outageBlock = (lost) =>
  */
 export async function outageExit(e, { local, records, finish, block, deadlineAt = Infinity }) {
   stopWaiting();
-  const lost = outageOf(e);
+  const lost = lostOf(e);
   const reason = outageReason(lost);
   const outage = outageRecord(lost);
   const ran = stoppedRecords(stagePasses(), openPasses());
@@ -4218,7 +4229,7 @@ export async function usageLimitExit(e, { local, records, finish, block, pause =
  */
 export async function earlyOutageEnd(e, { local, usageDir = null, harness, model, block = null, deadlineAt = Infinity }) {
   stopWaiting();
-  const lost = outageOf(e);
+  const lost = lostOf(e);
   const end = local ? { reason: outageReason(lost) } : outageBlock(lost);
   const outage = outageRecord(lost);
   const exit = local ? "paused" : "blocked";

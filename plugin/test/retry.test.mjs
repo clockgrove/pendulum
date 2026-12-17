@@ -93,9 +93,9 @@ test("rest: an idempotent write (PATCH, DELETE) is retried; a DELETE whose retry
   assert.equal(repeatable("PUT", "repos/o/r/pulls/5/merge"), false, "a merge is an action");
   assert.equal(repeatable("PUT", "repos/o/r/pulls/5/update-branch"), false);
   assert.equal(repeatable("POST", "repos/o/r/issues/7/comments"), false, "a create");
-  assert.equal(goneOnRetry("DELETE", 404, 2), true, "the first try removed it");
-  assert.equal(goneOnRetry("DELETE", 404, 1), false);
-  assert.equal(goneOnRetry("GET", 404, 2), false);
+  assert.equal(goneOnRetry("DELETE", 404, true), true, "the first try removed it");
+  assert.equal(goneOnRetry("DELETE", 404, false), false);
+  assert.equal(goneOnRetry("GET", 404, true), false);
   const what = "PATCH repos/o/r/issues/comments/1";
   const patched = await retried(what, [answer(what, 503, { message: "Service Unavailable" }), { id: 1 }]);
   assert.deepEqual([patched.value, patched.sent], [{ id: 1 }, 2]);
@@ -125,6 +125,9 @@ test("rest: a create is never sent twice when it may have landed; it goes again 
   assert.equal(await createAgain(async () => null)(gateway), true);
   assert.equal(await createAgain(async () => Promise.reject(new Error("read failed")))(gateway), false);
   assert.equal(createAgain(async () => null).reads(gateway), true, "the check reads first, after RETRY.gatewayMs");
+  // #1338: after any 5xx too, so a create GitHub made is in its list by the time the check reads it.
+  const failed = await retried(review, [answer(review, 500, { message: "Server Error" }), { id: 5 }], createAgain(async () => null));
+  assert.deepEqual([failed.value, failed.waits], [{ id: 5 }, [RETRY.gatewayMs]]);
 });
 
 test("graphql: a query is retried; a mutation is not resent after a 502, but is after GitHub's RATE_LIMITED refusal", async () => {

@@ -393,6 +393,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       r.failingSince = failingSince;
       if (r.code !== 0 && remoteOrigin && (waitingOutages() || stoppedWaiting()) && gitTransport(r, ref)) {
         const down = await unreachableNow([remoteOrigin]);
+        // The host answered after this failure (`answered`: serve bounds the pauses on one, local.mjs answeredOut).
+        r.answered = !down;
         // Stopped waiting: the stage ends on the outage (NetworkDown), never on a push refused for it.
         if (down && stoppedWaiting()) throw downFor(down.origin) ?? new NetworkDown({ ...down, since: OUTAGE.now() });
         if (down) {
@@ -416,9 +418,11 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * answer from the remote's host past its retries (gitTransport: a reset, a dropped or cut transfer, the remote's host
    * answering a probe in between, as a Wi-Fi that comes and goes does) is that host's outage too (#1338), as a GitHub
    * API failure past the client's retries is (github.mjs outlasted): the stage ends on it, paused locally and an
-   * `outage` Block elsewhere (network.mjs unreachable), never a crash. A path's remote has no host: a failure.
+   * `outage` Block elsewhere (network.mjs unreachable), never a crash; `answered` when the host answered a probe after
+   * its last try, which serve counts (local.mjs answeredOut), since a failure that stands (a full disk, a token git
+   * refuses) looks the same. A path's remote has no host: a failure.
    */
-  const netFailed = (what, args, r) => commandFailed(what, r, remoteOrigin && gitTransport(r) ? { offline: true, origin: remoteOrigin, code: `git exit ${r.code}`, since: r.failingSince ?? OUTAGE.now(), endpoint: `git ${args[0]}` } : {});
+  const netFailed = (what, args, r) => commandFailed(what, r, remoteOrigin && gitTransport(r) ? { offline: true, origin: remoteOrigin, code: `git exit ${r.code}`, since: r.failingSince ?? OUTAGE.now(), endpoint: `git ${args[0]}`, ...(r.answered ? { answered: true } : {}) } : {});
   const netMust = async (what, args) => {
     const r = await net(what, args);
     if (r.code !== 0) throw netFailed(`git ${args[0]} in Pendulum's mirror failed`, args, r);

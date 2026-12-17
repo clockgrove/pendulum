@@ -808,13 +808,14 @@ export async function stepCutOff(hosts, { startedMs, endedMs = OUTAGE.now(), see
 
 /**
  * The outage a NetworkDown (or a bare connect-level error) names, for an exit: {origin, host, code, since} (ms), plus
- * `resetAt` (ms) and `quota` (quotaResource's name) for GitHub's spent rate limit.
+ * `resetAt` (ms) and `quota` (quotaResource's name) for GitHub's spent rate limit, and `answered` for a failure its host
+ * answered a probe after (github.mjs withRetry, outbox.mjs netFailed).
  */
 export function outageOf(e, now = OUTAGE.now()) {
   // An error that names no outage (a bare connect failure): the one this process last gave up on, if any.
   const known = e?.origin && Number.isFinite(e?.since) ? e : (e?.origin && GIVEN_UP.get(e.origin)) || [...GIVEN_UP.values()].at(-1) || e;
   const origin = known?.origin ?? null;
-  return { origin, host: origin ? hostOf(origin) : "the network", code: known?.code || causeCode(e) || "no answer", since: Number.isFinite(known?.since) ? known.since : now, ...(typeof known?.endpoint === "string" ? { endpoint: known.endpoint } : {}), ...(Number.isFinite(known?.resetAt) ? { resetAt: known.resetAt, quota: quotaName(known.key) } : {}) };
+  return { origin, host: origin ? hostOf(origin) : "the network", code: known?.code || causeCode(e) || "no answer", since: Number.isFinite(known?.since) ? known.since : now, ...(typeof known?.endpoint === "string" ? { endpoint: known.endpoint } : {}), ...(known?.answered === true ? { answered: true } : {}), ...(Number.isFinite(known?.resetAt) ? { resetAt: known.resetAt, quota: quotaName(known.key) } : {}) };
 }
 
 /** A paused or Blocked stage's reason for an outage (outageOf's fields, `since` and `resetAt` in ms). */

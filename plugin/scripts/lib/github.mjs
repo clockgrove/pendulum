@@ -281,7 +281,8 @@ async function tailOf(stream, maxBytes) {
  * Retry-After is usually a minute) and a blip of 5xx answers or dropped connections, and stays far inside the 15 minutes
  * a stage keeps after its deadline for its exit (session.mjs deadline). A wait beyond what is left is not taken: the
  * error goes to the caller at once, as without retries. `gatewayMs`: the least wait before a create's check for itself
- * (createAgain) after a 502 or 504, a gateway's answer while GitHub may still be making it. `sleep`, `now` and `random`
+ * (createAgain) after a 5xx or a cut connection, an answer GitHub may have sent while still making it, or before its
+ * lists show it (#1338). `sleep`, `now` and `random`
  * (jitter); tests replace them.
  */
 export const RETRY = { tries: 4, maxWaitMs: 90_000, baseMs: 2_000, gatewayMs: 10_000, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), now: () => Date.now(), random: Math.random };
@@ -406,10 +407,12 @@ const jitter = (ms, asked) => Math.round(ms * (asked ? 1 + 0.3 * RETRY.random() 
 const LANDED = Symbol("landed");
 
 /**
- * Run `attempt(n)` (one request) until it answers, its failure is not transient (transientError), the bound (RETRY,
+ * Run `attempt(n, reached)` (one request) until it answers, its failure is not transient (transientError), the bound (RETRY,
  * `deadlineAt`) is spent, or `again(e)` (asked after the wait) says no. `again` returns true to send again, false to
  * throw `e`, or {value} to end with that value (under LANDED). The wait is GitHub's ask (`e.waitMs`), a minute for a
  * rate limit that names none, else 2, 4, 8 s. Each retry is logged once, with its cause and try number; never a token.
+ * `reached`: whether an earlier try of this call may have reached GitHub (it failed with anything but notDone), whatever
+ * `n` says: a wait for the network is no try, but a request it follows may have taken effect (goneOnRetry).
  *
  * In a process that waits outages out (network.mjs waitOutages), a request that never left this machine (`unsent` with
  * no answer) is no try: it waits for `origin` to answer again (networkBack, one probe loop and one log line for all its
@@ -418,7 +421,8 @@ const LANDED = Symbol("landed");
  * Once the process has stopped waiting (stopWaiting: a stage ending on the outage), such a request fails at once.
  * A request whose connection was cut mid-way (network.mjs resetCode) may have reached GitHub: there, while a probe of
  * `origin` gets no answer, it waits for the host the same way, and that is no try either; it then goes again only as
- * `again` says, since a create may have landed (#1338). With the host answering it is a try like any other.
+ * `again` says, since a create may have landed (#1338). With the host answering it is a try like any other, and its
+ * error says so (`answered`).
  *
  * GitHub's primary rate limit spent (`e.code` RATE_LIMIT_SPENT) is, in such a process, an outage of its quota (`quota`,
  * network.mjs quotaKey: the host, GraphQL, search or REST's core, and the token) until its reset: no try either, whatever
@@ -442,6 +446,8 @@ export async function withRetry(what, attempt, again, { deadlineAt = Infinity, n
   let end = bound();
   // When this call first met a 5xx, GitHub's rate limit or a cut connection (outlasted).
   let failingSince = null;
+  // Whether a try has gone out that may have taken effect (`reached`).
+  let reached = false;
   for (let n = 1; ; n += 1) {
     let e;
     if (origin && waitingOutages() && outageOn(origin)) {
@@ -456,13 +462,14 @@ export async function withRetry(what, attempt, again, { deadlineAt = Infinity, n
     const spent = quota ? spentOn(quota) : null;
     if (spent) throw spent;
     try {
-      const answer = await attempt(n);
+      const answer = await attempt(n, reached);
       // An answer from elsewhere (an edit through GraphQL, #1019) leaves the quota spent.
       if (quota && answer?.spentStill !== true) clearSpent(quota);
       return answer;
     } catch (err) {
       e = err;
     }
+    if (!notDone(e)) reached = true;
     // Ended by its caller: no wait and no retry follows.
     if (signal?.aborted) throw e;
     if (quota && e?.code === RATE_LIMIT_SPENT && Number.isFinite(e.resetAt) && (waitingOutages() || stoppedWaiting())) {
@@ -484,12 +491,13 @@ export async function withRetry(what, attempt, again, { deadlineAt = Infinity, n
     const cut = cutOff(e);
     if (serverError(e) || githubLimit(e) || cut) failingSince ??= OUTAGE.now();
     if (!transientError(e) || (noRateWait && e.rateLimited)) throw e;
-    // A create that may have landed and that nothing looks for (createAgain): not sent again, and no crash either.
-    if (again.possible && !again.possible(e)) throw outlasted(e, what, origin, failingSince, quota);
+    const may = !again.possible || again.possible(e);
     // Cut mid-request while the host does not answer: this machine's network is down. No try; `again` decides after.
+    // With the host answering, the cut is `answered` (serve bounds the pauses on such a failure: local.mjs answeredOut).
     if (origin && cut && waitingOutages()) {
       const down = outageOn(origin)?.code ?? (await OUTAGE.probe(origin));
-      if (down !== null) {
+      if (down === null) e.answered = true;
+      else if (may) {
         await networkBack(origin, down, { deadlineAt, signal });
         end = bound();
         const go = await again(e);
@@ -499,12 +507,14 @@ export async function withRetry(what, attempt, again, { deadlineAt = Infinity, n
         continue;
       }
     }
+    // A create that may have landed and that nothing looks for (createAgain): not sent again, and no crash either.
+    if (!may) throw outlasted(e, what, origin, failingSince, quota);
     if (n >= RETRY.tries) throw outlasted(e, what, origin, failingSince, quota);
     // GitHub's ask: its header, or the minute it documents for a rate limit that names none. Spread only upward. A rate
     // limit whose stated wait is not ahead (a stale x-ratelimit-reset, Retry-After: 0) waits that minute too
     // (LIMIT_WAIT_MS): a wait of 0 would send every try at once into the same limit. A near reset GitHub states stands.
     const asked = e.waitMs !== undefined || (e.rateLimited && e.status > 0);
-    const gateway = (e.status === 502 || e.status === 504) && !!again.reads?.(e);
+    const gateway = (serverError(e) || cut) && !!again.reads?.(e);
     const stated = e.rateLimited && !(e.waitMs > 0) ? LIMIT_WAIT_MS : e.waitMs;
     const base = Math.max(stated ?? (asked ? LIMIT_WAIT_MS : RETRY.baseMs * 2 ** (n - 1)), gateway ? RETRY.gatewayMs : 0);
     // The bound is held against the unspread wait: jitter never costs a retry, it is cut back to what is left instead.
@@ -674,7 +684,7 @@ export const createAgain = (landed) => {
   };
   // Whether a retry could happen at all: else no wait is taken and nothing is logged.
   again.possible = (e) => notDone(e) || typeof landed === "function";
-  // Whether the next try first reads for the create: after a gateway's 502 or 504 it waits RETRY.gatewayMs at least.
+  // Whether the next try first reads for the create: after a 5xx or a cut connection it waits RETRY.gatewayMs at least.
   again.reads = (e) => !notDone(e) && typeof landed === "function";
   return again;
 };
@@ -715,8 +725,11 @@ export function landedComment(list, body) {
   return (list || []).find((c) => sameText(c?.body) === text && (anyAuthor || !selfLogin() || isSelf(c))) || null;
 }
 
-/** A DELETE whose retry (try `n`) GitHub answers 404 after a transient failure: the first try removed it, so it is done. */
-export const goneOnRetry = (method, status, n) => method === "DELETE" && status === 404 && n > 1;
+/**
+ * A DELETE GitHub answers 404 after an earlier try of it may have reached GitHub (`reached`, withRetry's) and failed
+ * transiently: that try removed it, so it is done.
+ */
+export const goneOnRetry = (method, status, reached) => method === "DELETE" && status === 404 && reached === true;
 
 /**
  * GitHub's failed REST answer to `what` (its method and path) as a GitHubError: its status, its message (the JSON's
@@ -875,7 +888,7 @@ export async function rest(path, { method = "GET", body, token, paginate = false
   }
   // The token each try carried and when it went: the getter is read per try, so a refresh between tries is the next try's.
   let sent = { token: null, at: 0 };
-  const one = async (n) => {
+  const one = async (_n, reached) => {
     sent = { token: await currentToken(token), at: Date.now() };
     const key = reads ? readKey(url, { raw: raw ? accept : null, token: sent.token }) : null;
     const kept = key ? reads.get(key) : undefined;
@@ -903,7 +916,7 @@ export async function rest(path, { method = "GET", body, token, paginate = false
       }
       return { r, text, link: r.headers.get("link") };
     }
-    if (goneOnRetry(method, r.status, n)) return { r, text: "" };
+    if (goneOnRetry(method, r.status, reached)) return { r, text: "" };
     // A comment gone (404 to its edit or delete) is out of the issue's kept copy too (#1021).
     if (r.status === 404 && method !== "GET") noteCommentWrite({ method, path, status: 404 });
     const err = answerError(`${method} ${path}`, r.status, r.headers, text);

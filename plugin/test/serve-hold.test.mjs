@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Local, MACHINE_PROBE_EVERY_MS, PAUSED_EXIT, START_BACKOFF_MAX_MS, START_BACKOFF_MS, START_DISK_FLOOR, asksStatusPage, heldHere, holderId, holderUnknown, lapseJudged, lapseReason, lapseResumes, machineIdentity, mergeEnd, outageBlock, outageBlocks, outageDue, pausedRead, releaseStops, resumeLeaves, runExit, serverVerdictOf, startBackoffMs, startBlockReason, startCause, startCount, unstartStep } from "../scripts/local.mjs";
+import { Local, MACHINE_PROBE_EVERY_MS, PAUSED_EXIT, START_BACKOFF_MAX_MS, START_BACKOFF_MS, START_DISK_FLOOR, answeredOut, asksStatusPage, heldHere, holderId, holderUnknown, lapseJudged, lapseReason, lapseResumes, machineIdentity, mergeEnd, outageBlock, outageBlocks, outageDue, pausedRead, releaseStops, resumeLeaves, runExit, serverVerdictOf, startBackoffMs, startBlockReason, startCause, startCount, unstartStep } from "../scripts/local.mjs";
 import { stopHold } from "../scripts/lib/local.mjs";
 import { stopStep } from "../scripts/dispatch.mjs";
 import { statusOf } from "../scripts/lib/adapters/github-status.mjs";
@@ -105,6 +105,42 @@ test("outagePaused: pauses on GitHub's spent rate limit one after another count 
   loop.offline.get(7).resumedAt = lost + 20 * MIN;
   loop.outagePaused(7, net(lost + 21 * MIN));
   assert.equal(loop.offline.get(7).since, lost);
+});
+
+test("#1338: a mirror fetch that fails the same way on each resume, github.com answering, Blocks on git's own cause at the lapse bound; a host that does not answer stays an outage", () => {
+  const loop = bareLoop();
+  let t = Date.parse("2026-11-15T22:40:00Z");
+  loop.clock = () => t;
+  const said = "git fetch in Pendulum's mirror failed (exit 128): fatal: write error: No space left on device; this machine's log has its output";
+  const fetch = (at, more = {}) => ({ exit: "paused", stage: "work", code: 0, outage: { host: "github.com", origin: "https://github.com", code: "git exit 128", since: iso(at), endpoint: "git fetch", answered: true, said, ...more } });
+  const max = loop.bounded("PENDULUM_LOCAL_LAPSE_MAX");
+  // Resumed at once (github.com answers), and the stage fails at the same fetch again.
+  const pauses = (n, result) => {
+    for (let i = 0; i < n; i += 1) {
+      t += MIN;
+      loop.outagePaused(7, result(t));
+      loop.offline.get(7).resumedAt = t;
+    }
+  };
+  pauses(max - 1, fetch);
+  assert.equal(answeredOut(loop.offline.get(7), max), false, "below the bound: resumed");
+  pauses(1, fetch);
+  const off = loop.offline.get(7);
+  assert.equal(answeredOut(off, max), true);
+  assert.ok(t - off.since < OUTAGE.blockMs, "long before the outage bound");
+  const end = outageBlock({ off, now: t, own: null, back: true, repeated: true });
+  assert.equal(end.cause, "pendulum");
+  assert.ok(end.reason.startsWith(said), "git's own cause, as the crash posted it");
+  // A stage that served a pass between got past it: the count starts again.
+  t += MIN;
+  loop.outagePaused(7, { ...fetch(t), served: true });
+  assert.equal(loop.offline.get(7).answered.pauses, 1);
+  // A host that did not answer a probe is no such failure: no count, the outage bound alone.
+  for (let i = 0; i < 2 * max; i += 1) {
+    t += MIN;
+    loop.outagePaused(7, fetch(t, { answered: undefined, said: undefined, code: "ECONNREFUSED" }));
+  }
+  assert.equal(answeredOut(loop.offline.get(7), max), false);
 });
 
 test("outageDue: a network pause resumes once its host answers a probe; GitHub's spent rate limit at its reset with no probe; either at once past the 12 h bound (#228, #250)", async () => {

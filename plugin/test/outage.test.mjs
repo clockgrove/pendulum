@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
-import { RETRY, answerError, createAgain, landedReview, transportError, withRetry } from "../scripts/lib/github.mjs";
+import { RETRY, answerError, createAgain, goneOnRetry, landedReview, transportError, withRetry } from "../scripts/lib/github.mjs";
 import { NetworkDown, OUTAGE, RATE_LIMIT_SPENT, causeCode, networkBack, proxyFailureCode, quotaKey, resetNetwork, stopWaiting, tunnelCode, unreachable, unreachableCode, waitOutages } from "../scripts/lib/network.mjs";
 import { answerFreshAfter, crashed, diedRetry, exitRecord, harnessAsker, outageExit, runnerToolsEnd } from "../scripts/lib/session.mjs";
 import { CUT_OFF_BASIS, decideExit } from "../scripts/lib/logic.mjs";
@@ -480,7 +480,8 @@ test("#1338: a read whose connection is reset on every try, GitHub answering a p
       const ends = [];
       await outageExit(e, { local: true, records: [], finish: async (...a) => ends.push(a), block: async () => assert.fail("nothing written to GitHub") });
       assert.equal(ends[0][0], "paused");
-      assert.deepEqual(ends[0][2], { host: "api.github.test", code: "ECONNRESET", since: new Date(first).toISOString(), origin: ORIGIN, endpoint: what });
+      // GitHub answered each probe: the pause says so, with the error a crash would have posted, for serve's count.
+      assert.deepEqual(ends[0][2], { host: "api.github.test", code: "ECONNRESET", since: new Date(first).toISOString(), origin: ORIGIN, endpoint: what, answered: true, said: e.message });
     },
   );
 });
@@ -535,6 +536,25 @@ test("#1338: a review GitHub answers 500 is looked for before it goes again: fou
       sent = 0;
       const unchecked = await withRetry(what, async () => (sent += 1, fail()), createAgain(null), { origin: ORIGIN }).then(() => assert.fail("answered"), (x) => x);
       assert.deepEqual([sent, unreachable(unchecked)], [1, true]);
+    },
+  );
+});
+
+test("#1338: a DELETE whose answer was cut, sent again after the wait for its host, is done on GitHub's 404: the wait is no try, but the first may have removed it", async () => {
+  await offline(
+    (origin, probes) => (probes.length < 2 ? "ENETUNREACH" : null),
+    async () => {
+      waitOutages({ until: (since) => since + OUTAGE.stageWaitMs });
+      const what = "DELETE repos/o/r/issues/7/labels/pendulum%3Areview";
+      const tries = [];
+      const done = await withRetry(what, async (n, reached) => {
+        tries.push([n, reached]);
+        if (tries.length === 1) throw cutTry(what, "ECONNRESET");
+        if (goneOnRetry("DELETE", 404, reached)) return "gone";
+        throw answerError(what, 404, new Headers(), '{"message":"Label does not exist"}');
+      }, async () => true, { origin: ORIGIN });
+      assert.equal(done, "gone");
+      assert.deepEqual(tries, [[1, false], [1, true]], "the wait counted no try, and the second knows the first went out");
     },
   );
 });
