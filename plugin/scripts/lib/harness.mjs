@@ -106,7 +106,7 @@ export function scrubbedEnv(base = process.env, extra = {}) {
   // harness itself, after this (runHarness), so one from anywhere else never reaches a child.
   for (const k of [...MODEL_SECRET_KEYS, ...RUNNER_SECRET_KEYS, ...GITHUB_TOKEN_KEYS, ...PENDULUM_SECRET_KEYS, ...RELAYED_SECRET_KEYS, ...PENDULUM_CONTROL_KEYS]) delete e[k];
   for (const k of Object.keys(e)) if (e[k] === undefined || e[k] === null) delete e[k];
-  for (const k of Object.keys(e)) if (/^PENDULUM_INPUT_(APP_ID|APP_PRIVATE_KEY|APP_TOKEN|ANTHROPIC_API_KEY|CLAUDE_CODE_OAUTH_TOKEN|CODEX_API_KEY|CODEX_VERCEL_GATEWAY_KEY|COPILOT_GITHUB_TOKEN|VERCEL_AI_GATEWAY_KEY|GITHUB_TOKEN|ANTHROPIC_OIDC_EXCHANGE_URL|VERCEL_TOKEN|VERCEL_TEAM_ID|VERCEL_PROJECT_ID)$/.test(k)) delete e[k];
+  for (const k of Object.keys(e)) if (/^PENDULUM_INPUT_(APP_ID|APP_PRIVATE_KEY|APP_TOKEN|ANTHROPIC_API_KEY|CLAUDE_CODE_OAUTH_TOKEN|CODEX_API_KEY|CODEX_VERCEL_GATEWAY_KEY|COPILOT_GITHUB_TOKEN|VERCEL_AI_GATEWAY_KEY|OPENROUTER_API_KEY|GITHUB_TOKEN|ANTHROPIC_OIDC_EXCHANGE_URL|VERCEL_TOKEN|VERCEL_TEAM_ID|VERCEL_PROJECT_ID)$/.test(k)) delete e[k];
   // Every secret input under both names inputs.mjs input() reads it by: PENDULUM_INPUT_<NAME> and PENDULUM_<NAME>.
   for (const name of SECRET_INPUTS) {
     delete e[`PENDULUM_INPUT_${name.toUpperCase()}`];
@@ -1960,7 +1960,7 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
     const pass = await relay.endPass();
     addKeySpend(rec, pass);
     metered.more(rec);
-    if (pass.calls || pass.usd || pass.gatewayRefused || pass.unknown) log(`${label}: $${pass.usd.toFixed(4)} through the relayed gateway key (${pass.calls} call${pass.calls === 1 ? "" : "s"})${pass.capped ? "; the relay refused calls at max_usd" : ""}${pass.unknown ? `; ${pass.unknown} call${pass.unknown === 1 ? "" : "s"} of unknown cost, not counted` : ""}${pass.gatewayRefused ? `; ${gatewayRefusalText(pass.gatewayRefused)}, so later calls get that refusal` : ""}`);
+    if (pass.calls || pass.usd || pass.gatewayRefused || pass.unknown) log(`${label}: $${pass.usd.toFixed(4)} through the relayed key (${pass.calls} call${pass.calls === 1 ? "" : "s"})${pass.capped ? "; the relay refused calls at max_usd" : ""}${pass.unknown ? `; ${pass.unknown} call${pass.unknown === 1 ? "" : "s"} of unknown cost, not counted` : ""}${pass.gatewayRefused ? `; ${gatewayRefusalText(pass.gatewayRefused)}, so later calls get that refusal` : ""}`);
     // Commands ran but none reached the relay's forwarder: the harness's sandbox no longer starts them through the shim.
     if (!pass.pings && commandsRan(harness, r.stdout)) {
       rec.workerKeyUnreached = true;

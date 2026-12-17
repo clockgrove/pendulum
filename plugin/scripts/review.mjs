@@ -38,7 +38,7 @@ import { stageStart } from "./lib/objective-cap.mjs";
 import { REVIEWER_ACCOUNT_ENV, chosenInputs, ranWith, rebaseEffortOf, reviewerStageEnv, stageAccountName } from "./lib/choice.mjs";
 import { credentialChecks } from "./doctor.mjs";
 import { EARLIER_FILE, earlierReview, exitFromOut, handoverCarrier, handoverChecker, heldRefusal, handoverPosted, handoverRebase, noReviewReason, openHandoff, postNote, postReplies, publishPr, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewMissed, reviewPost, reviewRerun, reviewRetry, reviewsCover } from "./lib/handoff.mjs";
-import { TRIAGE_MODEL, confidenceFloor, openTriage, triageKey, triageGoal } from "./lib/triage.mjs";
+import { TRIAGE_MODEL, confidenceFloor, openTriage, pendulumKeys, triageGoal } from "./lib/triage.mjs";
 import { deciderKind, openDecider, openSecondOpinion, settleDecisionCosts } from "./lib/decider.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
 import { openWorkerSecrets, packShellSecrets } from "./lib/worker-secrets.mjs";
@@ -148,7 +148,7 @@ import { useObjectiveZone, whenText } from "./lib/clock.mjs";
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { faultsMarker, openSandboxCheck, stageFaultKinds, stageFaults, stageReds, stageStreams } from "./lib/faults.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
-import { GATEWAY } from "./lib/adapters/decider.mjs";
+import { HOSTED_LABEL } from "./lib/adapters/decider.mjs";
 import { crossOsChecks, crossOsRoute } from "./lib/cross-os.mjs";
 import { CHECK_ATTR, openPathChecks, pathChecks } from "./lib/path-checks.mjs";
 import { pathChecksOnPr } from "./lib/handoff.mjs";
@@ -2000,7 +2000,7 @@ async function main() {
         decisionEnv = { ...scrubbedEnv(process.env, { CI: "true", TMPDIR: access.agent ? access.agent.tmp : tmp.agent }), ...decisionCred };
       }
     } catch (e) {
-      log(`edit check: ${inputs.harness}'s credential could not be read (${String(e?.message || e).slice(0, 160)}); only the ${GATEWAY.label} can answer it`);
+      log(`edit check: ${inputs.harness}'s credential could not be read (${String(e?.message || e).slice(0, 160)}); only ${HOSTED_LABEL} can answer it`);
       return openEditCheck({ inputs });
     }
     return openEditCheck({ inputs, stage: decisionStage });
@@ -2178,8 +2178,8 @@ async function main() {
   // The secrets this repository opted in to the worker's shell (lib/worker-secrets.mjs): the fix and answer passes
   // continue the worker's session, so they get them as the work stage's passes do (passEnv). The reviewer never does: it
   // runs on harnessEnv (reviewerEnv on its own harness, #1050), and its calls are marked `reviewer` (runHarness strips them there too).
-  // An opted-in Vercel AI Gateway key stays in this process behind the relay; the passes get its token (lib/worker-relay.mjs).
-  const opened = await openWorkerRelay({ inputs: { ...inputs, maxUsd: passCap() }, shell: openWorkerSecrets(inputs, { pendulumKey: () => triageKey({ inputs }) }), usageDir });
+  // An opted-in Vercel AI Gateway or OpenRouter key stays in this process behind the relay; the passes get its token (lib/worker-relay.mjs).
+  const opened = await openWorkerRelay({ inputs: { ...inputs, maxUsd: passCap() }, shell: openWorkerSecrets(inputs, { pendulumKey: () => pendulumKeys({ inputs }) }), usageDir });
   relay = opened.relay;
   const shellSecrets = opened.shell;
   // The token, the other values, and the key itself (which the shell no longer holds): masked in what the stage saves.
@@ -3401,7 +3401,7 @@ async function main() {
       if (!asked) throw e;
       log(`after the Question: ${String(e?.message || e).slice(0, 160)}`);
     }
-    // The Vercel AI Gateway refused a relayed call for its own budget or credits: a Block names it first, not a cap of Pendulum's.
+    // A provider refused a relayed call for its own budget or credits: a Block names it first, not a cap of Pendulum's.
     if (decision.exit === "blocked") {
       decision.reason = relayReason(decision.reason);
       decision.cause = relayCause(decision.cause);

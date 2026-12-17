@@ -26,7 +26,7 @@ import { APP_ID_VARIABLE, UNION_LOCAL_SETTINGS, localRoute, unionList, valueProb
 import { machineZone } from "./lib/clock.mjs";
 import { REVIEW_LABEL, commandRefs, commandText, dependenciesRefused, parseMaintainer, protectedPaths, refusalReason, selfLogin, setupGuard, unprotectedFiles } from "./lib/logic.mjs";
 import { SAFE_PATH, agentUser, exec, onPath, whichSync } from "./lib/proc.mjs";
-import { RELAYED_LABEL, RELAYED_NAMES } from "./lib/gateway-relay.mjs";
+import { RELAYED_LABEL, RELAYED_NAMES, RELAY_PROVIDERS } from "./lib/gateway-relay.mjs";
 import { crossOs, workflowProblem } from "./lib/cross-os.mjs";
 import { CHECK_ATTR, namesOf, pathChecks } from "./lib/path-checks.mjs";
 import { unrelayedGatewayKeys } from "./lib/worker-relay.mjs";
@@ -40,10 +40,11 @@ import { AGENT_HOME, AGENT_USER, agentHomeProblem, agentLauncher } from "./lib/a
 import { parseUsage, promoCodex, unpricedCodex } from "./lib/usage.mjs";
 import { CHOICE_PREFIXES, HOST_PREFIX, REVIEWER_HARNESS_DEFAULT, hostsOf, rebaseEffortProblem, rebaseEffortSet, repositoryReviewer, resolveHarnessVersion, reviewerNamed } from "./lib/choice.mjs";
 import { drive } from "./lib/steps.mjs";
-import { TRIAGE_MODEL, triageKey } from "./lib/triage.mjs";
+import { TRIAGE_MODEL, pendulumKeys } from "./lib/triage.mjs";
 import { DRIFT_MODEL } from "./lib/drift.mjs";
-import { deciderKind } from "./lib/decider.mjs";
-import { GATEWAY } from "./lib/adapters/decider.mjs";
+import { deciderKeyState, deciderKind, providerKeyState } from "./lib/decider.mjs";
+import { GATEWAY, HOSTED, hostedOf } from "./lib/adapters/decider.mjs";
+import { OPENROUTER, OPENROUTER_KEY_SHAPE, readKeyLimits } from "./lib/adapters/openrouter.mjs";
 import { GENERATED_ATTR, MERGE_BASE_GIT, gitAtLeast, gitVersion } from "./lib/outbox.mjs";
 import { HOLDS_LABEL, HOLDS_TITLE } from "./lib/route-holds.mjs";
 import { openRedIssues } from "./lib/red-hold.mjs";
@@ -286,15 +287,15 @@ export function ownerLimitChecks({ inputs, local = false, stage = {} }) {
 }
 
 /**
- * The gateway relay (lib/gateway-relay.mjs), when the worker secrets carry the Vercel AI Gateway key: it is relayed, never handed
+ * The gateway relay (lib/gateway-relay.mjs), when the worker secrets carry a Vercel AI Gateway or OpenRouter key: it is relayed, never handed
  * over, so a harness the relay does not reach yet, or a machine without its forwarder's tools, Blocks every stage.
  */
 export function gatewayRelayChecks({ inputs, env = process.env, which = whichSync }) {
-  // A Vercel AI Gateway key under any other name (another case, or a gateway key's value): withheld from the worker.
+  // Such a key under any other name (another case, or such a key's value): withheld from the worker.
   const values = parseSecretValues(inputs.workerSecretValues);
   const ws = workerSecrets({ spec: inputs.workerSecrets, lookup: (src) => values.get(src) ?? (env.GITHUB_ACTIONS ? undefined : env[src]), pendulumKey: "" });
   const odd = unrelayedGatewayKeys(ws.env);
-  const out = odd.length ? [WARN("gateway relay", `${odd.map(nameLabel).join(", ")}: a Vercel AI Gateway key under a name other than ${RELAYED_LABEL}, so the worker never gets it (a gateway key is only ever relayed)`, `opt the key in as ${RELAYED_NAMES[0]}=SOURCE (or ${RELAYED_NAMES.slice(1).join(", ")}), the names Pendulum relays`)] : [];
+  const out = odd.length ? [WARN("gateway relay", `${odd.map(nameLabel).join(", ")}: a Vercel AI Gateway or OpenRouter key under a name other than ${RELAYED_LABEL}, so the worker never gets it (such a key is only ever relayed)`, `opt the key in as ${Object.values(RELAY_PROVIDERS).map((p) => `${p.names[0]}=SOURCE`).join(" or ")}, the names Pendulum relays`)] : [];
   const relayed = parseWorkerSecrets(inputs.workerSecrets).entries.filter((e) => RELAYED_NAMES.includes(e.name)).map((e) => e.name);
   if (!relayed.length) return out;
   const relayedAs = relayed.join(" and ");
@@ -304,7 +305,7 @@ export function gatewayRelayChecks({ inputs, env = process.env, which = whichSyn
 
 /**
  * The worker secrets (lib/worker-secrets.mjs), when `worker_secrets` names any: each refused entry, each SOURCE with no
- * value here and each value equal to Pendulum's own Vercel AI Gateway key (compared in constant time, in this process; the worker
+ * value here and each value equal to Pendulum's own decision key (Vercel AI Gateway or OpenRouter) (compared in constant time, in this process; the worker
  * withholds it) is a WARN; else one PASS naming what reaches the worker's shell. Values: `worker_secret_values` (a job,
  * a stage), else, off Actions, this shell's variables (a developer's doctor run for local mode). Names only, never a value.
  */
@@ -314,14 +315,14 @@ export function localEnvWorkerNames(spec, localEnv) {
   return String(localEnv || "").split(/[\s,]+/).filter((n) => n && named.has(n));
 }
 
-export function workerSecretChecks({ inputs, env = process.env, pendulumKey = () => triageKey({ inputs, env }) }) {
+export function workerSecretChecks({ inputs, env = process.env, pendulumKey = () => pendulumKeys({ inputs, env }) }) {
   if (!String(inputs.workerSecrets || "").trim()) return [];
   const values = parseSecretValues(inputs.workerSecretValues);
   const ws = workerSecrets({ spec: inputs.workerSecrets, lookup: (s) => values.get(s) ?? (env.GITHUB_ACTIONS ? undefined : env[s]), pendulumKey: pendulumKey() });
   const out = [];
   for (const r of ws.refused) out.push(WARN("worker secrets", `refused ${refusedEntry(r)}: ${REFUSAL_TEXT[r.code]}`, "remove it from worker_secrets (PENDULUM_WORKER_SECRETS); pass a key of its own as NAME=SOURCE"));
   if (ws.missing.length) out.push(WARN("worker secrets", `no value here for ${ws.missing.map(nameLabel).join(", ")}`, "on Actions and in a cloud sandbox add a SOURCE=value line for each to the repository secret PENDULUM_WORKER_SECRET_VALUES (the workflow passes it as worker_secret_values); in local mode export each in the shell that runs pendulum serve"));
-  if (ws.pendulumKey.length) out.push(WARN("worker secrets", `${ws.pendulumKey.map(nameLabel).join(", ")}: the same value as Pendulum's own Vercel AI Gateway key, so the worker does not get it`, "give the worker a dedicated key with a budget of its own; Pendulum's PENDULUM_VERCEL_AI_GATEWAY_KEY stays Pendulum's"));
+  if (ws.pendulumKey.length) out.push(WARN("worker secrets", `${ws.pendulumKey.map(nameLabel).join(", ")}: the same value as Pendulum's own decision key (Vercel AI Gateway or OpenRouter), so the worker does not get it`, "give the worker a dedicated key with a budget of its own; Pendulum's PENDULUM_VERCEL_AI_GATEWAY_KEY and PENDULUM_OPENROUTER_API_KEY stay Pendulum's"));
   const given = ws.entries.filter((e) => ws.env[e.name] !== undefined);
   // PENDULUM_LOCAL_ENV naming a worker secret would hand it to every local stage's every command (lib/local.mjs
   // localBaseEnv leaves such names out; the warning says why the stage does not get it).
@@ -358,6 +359,8 @@ export async function copilotWriteProbe({ repo, token }) {
  * reads at start) with the key bills nothing. 401 or 403 FAIL (the key is rejected); any other non-200 or no answer WARN.
  */
 export async function gatewayKeyProbe(key, { fetchFn = fetch } = {}) {
+  // An OpenRouter key here would go to Vercel: never sent.
+  if (OPENROUTER_KEY_SHAPE.test(String(key))) return FAIL("codex gateway key", "PENDULUM_CODEX_VERCEL_GATEWAY_KEY holds an OpenRouter key (sk-or-), not sent to the Vercel AI Gateway", "set a Vercel AI Gateway key there (gh secret set PENDULUM_CODEX_VERCEL_GATEWAY_KEY)");
   let status = 0;
   try {
     status = (await fetchFn(`${VERCEL_GATEWAY_CODEX_URL}/models`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(15_000) })).status;
@@ -729,24 +732,78 @@ export function pluginVersionCheck(text, version = PENDULUM_VERSION) {
 }
 
 /**
- * Which decider this repository's stages use (lib/decider.mjs): the Vercel AI Gateway's decision models with a usable key, else
- * the stage's own harness on its login (decision_route auto), else none. A PASS each way; a local key file Pendulum
- * refuses (any code but no-key) is a WARN, since the gateway was meant.
+ * Which decider this repository's stages use (lib/decider.mjs): a hosted provider's decision models with a usable key (the
+ * Vercel AI Gateway's, else OpenRouter's), else the stage's own harness on its login (decision_route auto), else none. A
+ * PASS each way; a local key file Pendulum refuses (any code but no-key) is a WARN, since a hosted provider was meant.
  */
 export function deciderCheck({ inputs, env = process.env, home = homedir() }) {
   const kind = deciderKind({ inputs, env, home });
+  const keyNames = HOSTED.map((h) => h.label).join(" or ");
   const offText = "every red goes to the fix pass, no drift check runs, every answer commit after the review gets a review pass, a send-back's conflict pass is checked by matching commits, a writer's comment resumes a Question unjudged, a red after a fix pass the exact checks cannot judge Blocks, any edit to an Objective's text after its plan makes it stale, a fix pass's toolchain change outside its scope is refused unjudged, a plan-time Question about another repository is answered by no comment, and a writer's comment no pass has read holds a reviewed PR's merge until the review stage applies it";
-  if (kind.name === "off") return PASS("decision calls", kind.route === "off" ? `off (decision_route off): ${offText}` : `off: decision_route gateway and no Vercel AI Gateway key (${kind.code}), so ${offText}`);
-  if (kind.name === GATEWAY.kind) return PASS("decision calls", `the ${GATEWAY.label}'s decision models (triage ${inputs.triageModel || TRIAGE_MODEL}, drift ${inputs.driftModel || DRIFT_MODEL})`);
+  if (kind.name === "off") return PASS("decision calls", kind.route === "off" ? `off (decision_route off): ${offText}` : `off: decision_route gateway and no ${keyNames} key (${kind.code}), so ${offText}`);
+  const hosted = hostedOf(kind.name);
+  // A key file Pendulum refuses (any code but no-key) is a WARN, even when another provider's key answers.
+  const refused = HOSTED.map((p) => ({ p, code: providerKeyState(p, { inputs, env, home }).code })).filter((x) => x.code && x.code !== "no-key");
+  const fileFix = (list) => `fix ${list.map((x) => `~/.config/pendulum/${x.p.keyFile}`).join(" and ")} as docs/LOCAL.md says (a regular file, chmod 600, in a ~/.config/pendulum no harness can read), or remove it`;
+  if (hosted) {
+    const text = `${hosted === GATEWAY ? "the " : ""}${hosted.label}'s decision models (triage ${inputs.triageModel || TRIAGE_MODEL}, drift ${inputs.driftModel || DRIFT_MODEL})${hosted !== GATEWAY ? ", sent with provider.data_collection deny" : ""}`;
+    if (refused.length) return WARN("decision calls", `${text}; ${refused.map((x) => `${x.p.keyFile} refused (${x.code})`).join(", ")}`, fileFix(refused));
+    return PASS("decision calls", text);
+  }
   const harness = inputs.harness ? `the stage's own harness (${inputs.harness})` : "the stage's own harness";
   // On Copilot each such call is a prompt of its own: one premium request, billed to the seat as AI credits (#565).
   const copilot = inputs.harness === "copilot";
-  const text = `${harness} on its login, one short call with no tools per question (triage, drift, the answer gate, the conflict check, the answer check, the fix-progress check, the edit check, the fence check, the comment check, the plan-answer check): no Vercel AI Gateway key (${kind.code})${copilot ? "; on Copilot each call costs one premium request, billed to the seat as AI credits" : ""}`;
-  if (kind.code !== "no-key") return WARN("decision calls", text, "fix ~/.config/pendulum/vercel-ai-gateway-key as docs/LOCAL.md says (a regular file, chmod 600, in a ~/.config/pendulum no harness can read), or remove it");
+  const text = `${harness} on its login, one short call with no tools per question (triage, drift, the answer gate, the conflict check, the answer check, the fix-progress check, the edit check, the fence check, the comment check, the plan-answer check): no ${keyNames} key (${kind.code})${copilot ? "; on Copilot each call costs one premium request, billed to the seat as AI credits" : ""}`;
+  if (refused.length) return WARN("decision calls", text, fileFix(refused));
   // Pendulum's own key, never a worker secret: the worker's keys are the worker's.
-  const ownKey = env.GITHUB_ACTIONS ? "the workflow's `vercel_ai_gateway_key` input (the repository secret PENDULUM_VERCEL_AI_GATEWAY_KEY)" : "~/.config/pendulum/vercel-ai-gateway-key as docs/LOCAL.md says";
-  if (copilot) return WARN("decision calls", text, `give Pendulum its own Vercel AI Gateway key (${ownKey}) so the gateway's decision models answer them, or set decision_route off to make none`);
+  const ownKey = env.GITHUB_ACTIONS ? "the workflow's `vercel_ai_gateway_key` or `openrouter_api_key` input (the repository secret PENDULUM_VERCEL_AI_GATEWAY_KEY or PENDULUM_OPENROUTER_API_KEY)" : "~/.config/pendulum/vercel-ai-gateway-key or openrouter-api-key as docs/LOCAL.md says";
+  if (copilot) return WARN("decision calls", text, `give Pendulum its own Vercel AI Gateway or OpenRouter key (${ownKey}) so a hosted provider's decision models answer them, or set decision_route off to make none`);
   return PASS("decision calls", text);
+}
+
+/** Dollars as a doctor row shows them. */
+const usd = (n) => `$${n.toFixed(2)}`;
+
+/**
+ * One OpenRouter key's limits (adapters/openrouter.mjs readKeyLimits, `r`) as a row named `row` about `what`: FAIL when
+ * OpenRouter refuses the key or its limit (or the first budget that would refuse, a guardrail's or the workspace's) has
+ * nothing left, so every call is refused; WARN when they could not be read, or for the worker's key (`worker`) with no
+ * limit, since any code the worker runs can spend it; else PASS naming the limit, its period and what is left.
+ */
+export function openrouterLimitRow(row, what, r, { worker = false } = {}) {
+  const keys = "https://openrouter.ai/settings/keys";
+  if (r?.error === "auth") return FAIL(row, `OpenRouter refused ${what} (GET /api/v1/key)`, `make a new key at ${keys} and set it where Pendulum reads it`);
+  if (!r?.limits) return WARN(row, `${what}: its limits could not be read (${r?.error ?? "no answer"})`, "run doctor again; a call would meet the same answer if it persists");
+  const l = r.limits;
+  const b = l.budget && l.budget.scope !== "key_limit" ? l.budget : null;
+  const left = [l.remaining, b?.remaining].filter((n) => n !== null && n !== undefined);
+  const least = left.length ? Math.min(...left) : null;
+  const limit = l.limit === null ? "no limit of its own" : `${l.reset ? `a ${l.reset}` : "an all-time"} limit of ${usd(l.limit)}`;
+  const text = `${what}: ${limit}, ${usd(l.usage)} used all-time${least !== null ? `, ${usd(least)} left` : ""}${b ? ` (the ${b.scope} budget, ${b.limit === null ? "no limit read" : usd(b.limit)}, refuses first)` : ""}`;
+  if (least !== null && least <= 0) return FAIL(row, `${text}: spent, so OpenRouter refuses every call`, `raise the limit at ${keys} (or the budget that refuses), or wait for its reset`);
+  if (worker && l.limit === null) return WARN(row, `${text}: any code the worker runs can spend it with no limit OpenRouter enforces`, `set a limit on that key at ${keys}`);
+  return PASS(row, text);
+}
+
+/**
+ * OpenRouter's key limits, read for free (GET /api/v1/key): Pendulum's own key when it answers the decision calls
+ * (lib/decider.mjs deciderKeyState), and the worker's relayed OPENROUTER_API_KEY when the worker secrets give it a value.
+ */
+export async function openrouterLimitChecks({ inputs, env = process.env, home = homedir(), read = readKeyLimits }) {
+  const out = [];
+  // A key of another provider's shape (a Vercel AI Gateway key) is never sent to OpenRouter: it FAILs unread.
+  const checked = async (row, what, key, opts) => {
+    const other = Object.values(RELAY_PROVIDERS).find((p) => p.kind !== OPENROUTER.kind && p.keyShape.test(String(key)));
+    if (other) return FAIL(row, `${what} holds a ${other.label} key, not sent to OpenRouter`, `put an OpenRouter key (sk-or-) there; a ${other.label} key goes under its own name`);
+    return openrouterLimitRow(row, what, await read(key), opts);
+  };
+  const own = deciderKeyState({ inputs, env, home });
+  if (own.key && own.provider === OPENROUTER) out.push(await checked("openrouter key", "Pendulum's OpenRouter key (decision calls)", own.key));
+  const values = parseSecretValues(inputs.workerSecretValues);
+  const ws = workerSecrets({ spec: inputs.workerSecrets, lookup: (src) => values.get(src) ?? (env.GITHUB_ACTIONS ? undefined : env[src]), pendulumKey: "" });
+  const name = RELAY_PROVIDERS[OPENROUTER.kind].names.find((n) => ws.env[n]);
+  if (name) out.push(await checked("openrouter worker key", `the worker's relayed ${name}`, ws.env[name], { worker: true }));
+  return out;
 }
 
 /**
@@ -888,6 +945,8 @@ export async function githubChecks({ inputs, repo, token, app, notice = false, e
   if (local && !job && token && deciderKind({ inputs, env }).name !== "off") out.push(await probeRerun({ repo, token }));
   // Which decider answers the decision calls (red-check triage, the drift advisory): where the key is read, a job or local mode.
   if (job || local) out.push(deciderCheck({ inputs, env }));
+  // OpenRouter's key limits (GET /api/v1/key, free): Pendulum's decision key and the worker's relayed key.
+  if (job || local) out.push(...(await openrouterLimitChecks({ inputs, env })));
 
   // The workflow as the default branch on GitHub has it (what the next run uses), not a local copy that may be behind.
   const repoData = await getRepo(repo, { token });
@@ -2271,7 +2330,7 @@ export function gitCheck(present, version) {
   if (!version) return WARN("git", "present; its version could not be read", `use git ${min} or later`);
   const v = version.join(".");
   if (gitAtLeast(version, MERGE_BASE_GIT)) return PASS("git", v);
-  return WARN("git", `git ${v} is older than ${min} and has no \`git merge-tree --merge-base\`: with a decider (the Vercel AI Gateway's model, or the stage's harness) every send-back's conflict pass Blocks (with decision_route off its commits are matched), and a review after a rebase reads the whole PR again`, `install git ${min} or later`);
+  return WARN("git", `git ${v} is older than ${min} and has no \`git merge-tree --merge-base\`: with a decider (a hosted provider's model, or the stage's harness) every send-back's conflict pass Blocks (with decision_route off its commits are matched), and a review after a rebase reads the whole PR again`, `install git ${min} or later`);
 }
 
 export { srtVersion };

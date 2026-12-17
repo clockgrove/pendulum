@@ -143,8 +143,8 @@ function actionInputEnv() {
 
 const CREDENTIALS = ["anthropic_api_key", "claude_code_oauth_token", "codex_api_key", "codex_vercel_gateway_key", "copilot_github_token"];
 const ALL_ACCOUNTS = JSON.stringify({ claude: ["claude", "claude-2"], codex: ["codex", "codex-2"], copilot: ["copilot-2"] });
-// v0.9.32's rendered workflow (the last before #267): the secrets each job names, on each route.
-const V0932_RUNNER = { dispatch: ["PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY"], "queue-watch": ["PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY"], work: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", "COPILOT_GITHUB_TOKEN", "PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY", "PENDULUM_CODEX_VERCEL_GATEWAY_KEY", "PENDULUM_VERCEL_AI_GATEWAY_KEY", "PENDULUM_WORKER_SECRET_VALUES"] };
+// v0.9.32's rendered workflow (the last before #267), plus OpenRouter's decision key (#1318): the secrets each job names, on each route.
+const V0932_RUNNER = { dispatch: ["PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY"], "queue-watch": ["PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY"], work: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", "COPILOT_GITHUB_TOKEN", "PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY", "PENDULUM_CODEX_VERCEL_GATEWAY_KEY", "PENDULUM_OPENROUTER_API_KEY", "PENDULUM_VERCEL_AI_GATEWAY_KEY", "PENDULUM_WORKER_SECRET_VALUES"] };
 V0932_RUNNER.review = V0932_RUNNER.work;
 const VERCEL = ["VERCEL_PROJECT_ID", "VERCEL_TEAM_ID", "VERCEL_TOKEN"];
 const V0932_SANDBOX = { dispatch: V0932_RUNNER.dispatch, "queue-watch": V0932_RUNNER.dispatch, launch: [...V0932_RUNNER.work, ...VERCEL].sort(), "launch-gate": V0932_RUNNER.dispatch, "launch-event": [...V0932_RUNNER.work, ...VERCEL].sort(), image: [...V0932_RUNNER.dispatch, ...VERCEL].sort(), sweep: [...V0932_RUNNER.dispatch, ...VERCEL].sort() };

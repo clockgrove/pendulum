@@ -163,13 +163,13 @@ A repository variable may set every input in this section except those marked "F
 | `max_concurrent` | 3 | Worker jobs at once. |
 | `timeout_minutes` | 240 | One stage's wall clock. |
 
-- **Counting:** each stage writes its spend into its progress comment. The caps, the day's total and the finish card count that spend line. The day's total and `max_objective_usd` also count the sandbox's vendor cost and decision calls made outside a stage.
+- **Counting:** each stage writes its spend into its progress comment. The caps, day's total and finish card count that spend line. The day's total and `max_objective_usd` also count the sandbox's vendor cost and decision calls made outside a stage.
 - **Drift reserve:** a job's passes get `max_usd` less 10% (at least $0.30, at most `max_usd`), which only the drift advisory spends.
-- **Unknown cost:** a run whose cost was not reported shows as "plus N runs of unknown cost", never $0 or an estimate. Causes include a run killed before it reported, a zeroed Claude Code result, a resumed session on Claude Code before 2.1.277, a Codex model with no price, unreported Copilot credits, and an unpriced gateway call. No cap counts it; only your provider's budget bounds it.
+- **Unknown cost:** a run whose cost was not reported shows as "plus N runs of unknown cost", never $0 or an estimate. Causes include a run killed before it reported, a zeroed Claude Code result, a resumed session on Claude Code before 2.1.277, a Codex model with no price, unreported Copilot credits, and an unpriced hosted call. No cap counts it; only your provider's budget bounds it.
 
 Each figure also names its billing (`billing` and `usdByBilling` in `result.json`):
 
-- **Shown bare (billed per use):** Anthropic API keys and Console logins, federation, `ANTHROPIC_AUTH_TOKEN`, Bedrock, Vertex, Codex API keys, and Vercel AI Gateway keys.
+- **Shown bare (billed per use):** Anthropic API keys and Console logins, federation, `ANTHROPIC_AUTH_TOKEN`, Bedrock, Vertex, Codex API keys, and Vercel AI Gateway or OpenRouter keys.
 - **"API-equivalent at list prices, on the subscription":** Claude Code on `credential: plan` or a subscription login; Codex on a ChatGPT login.
 - **"Copilot AI credits, billed to the seat":** Copilot credits at `copilot_credit_usd`.
 - **"billing not recorded":** anything else, such as your own `ANTHROPIC_BASE_URL` with no key, or a Claude pass on paid extra usage.
@@ -181,7 +181,7 @@ The caps count every figure whatever its billing.
 | `effort`, `rebase_effort` | The worker's effort, then its rebase passes' (empty: `effort`). Claude Code is pinned to `medium` so a CLI default change cannot move cost. |
 | `subagent_effort`, `reviewer_effort` | The sub-agents' and reviewer's effort. Codex: `medium` and `high`; Claude Code and Copilot: the CLI's. A missed Claude review reruns on `claude-opus-5-5` at `xhigh`. |
 | `compaction_window` | Tokens at which sessions compact; Claude Code and Codex only. Default: `action.yml`. |
-| `decision_route` | Who answers decision calls (red-check triage, the drift advisory). `auto`: the Vercel AI Gateway with `vercel_ai_gateway_key`, else the stage's own harness and credential. `gateway`: the gateway only. `off`: none; each check uses its fixed rule. Caps, costs and each check's rule: [ADAPTERS.md](ADAPTERS.md#decision-model). |
+| `decision_route` | Who answers decision calls (red-check triage, the drift advisory). `auto`: the Vercel AI Gateway with `vercel_ai_gateway_key`, else OpenRouter with `openrouter_api_key`, else the stage's harness and credential. `gateway`: those only. `off`: none; each check uses its fixed rule. Caps, costs and each check's rule: [ADAPTERS.md](ADAPTERS.md#decision-model). |
 | `toolchain_paths` | Extra paths a fix pass treats as toolchain, like lockfiles: changed only when plan.json's `files` or a review comment's file list them, or the fence check judges the change part of the fix. Comma-separated; a trailing `/` is a directory from the root; a file name matches at any depth unless it starts with `/`. |
 | `rebase_limit` | `5`: rebases in 24 hours a PR gets before its Objective Blocks. |
 | `guess_hours` | `1, 4, 24`: hours automatic account choice skips an account whose limit gave no reset, for the first, second, and later in a row. At most 192 each. |

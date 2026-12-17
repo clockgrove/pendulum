@@ -9,7 +9,7 @@
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { openDecider } from "./decider.mjs";
-import { GATEWAY } from "./adapters/decider.mjs";
+import { hostedName, hostedOf } from "./adapters/decider.mjs";
 import { redactSecrets } from "./inputs.mjs";
 import { TRIAGE_MODEL, confidenceFloor } from "./triage.mjs";
 
@@ -74,8 +74,8 @@ export function openEditCheck({ inputs = {}, env = process.env, home = homedir()
   return { model, off: null, elsewhere: false, judge, asked: () => ask.asked() };
 }
 
-/** Who answered, as a line names it: the gateway's model (adapters/decider.mjs GATEWAY), or the stage's harness and model. */
-const deciderName = (asked) => (asked?.name === GATEWAY.kind ? `the ${GATEWAY.label} (${asked.model})` : asked?.name === "harness" ? `the stage's harness (${asked.model})` : `${asked?.name || "the decider"}${asked?.model ? ` (${asked.model})` : ""}`);
+/** Who answered, as a line names it: a hosted provider's model (adapters/decider.mjs HOSTED), or the stage's harness and model. */
+const deciderName = (asked) => (hostedOf(asked?.name) ? `${hostedName(asked.name)} (${asked.model})` : asked?.name === "harness" ? `the stage's harness (${asked.model})` : `${asked?.name || "the decider"}${asked?.model ? ` (${asked.model})` : ""}`);
 
 /** The progress line a kept edit leaves: the verdict, who judged it and the confidence it gave. */
 export const keptLine = ({ asked, confidence }) => `edit judged wording-only by ${deciderName(asked)}${typeof confidence === "number" ? ` (${confidence.toFixed(2)})` : ""}; plan kept`;

@@ -14,7 +14,7 @@ import { listComments, rest } from "./github.mjs";
 import { log } from "./inputs.mjs";
 import { drive } from "./steps.mjs";
 import { decisionSpendEntries, decisionSpendMarker, isSelf, selfLogin, trustedAuthor } from "./logic.mjs";
-import { GATEWAY, roundCallUsd } from "./adapters/decider.mjs";
+import { HOSTED_LABEL, roundCallUsd } from "./adapters/decider.mjs";
 import { LOOKUP_MAX_MS } from "./gateway-relay.mjs";
 
 /** The roles that write a decisions comment of their own: one comment per role and Objective, its only writer. */
@@ -77,7 +77,7 @@ export async function takeDecisionSpend(repo, issue, { timeoutMs = SETTLE_MS } =
 
 const money = (n) => `$${n.toFixed(4)}`;
 /** A day's line as a reader sees it, then its marker. */
-const dayLines = (d) => `- ${d.date}: ${d.calls} call${d.calls === 1 ? "" : "s"} through the ${GATEWAY.label}, ${money(d.usd)} known${d.usdUnknown ? ` plus ${d.usdUnknown} of unknown cost` : ""}\n${decisionSpendMarker(d)}`;
+const dayLines = (d) => `- ${d.date}: ${d.calls} call${d.calls === 1 ? "" : "s"} through ${HOSTED_LABEL}, ${money(d.usd)} known${d.usdUnknown ? ` plus ${d.usdUnknown} of unknown cost` : ""}\n${decisionSpendMarker(d)}`;
 
 /** The text a record carries for `days` (takeDecisionSpend's): "" for none. */
 export const decisionSpendText = (days) => (days.length ? `\nPendulum's decision calls about this Objective outside a stage, by UTC day:\n${days.map(dayLines).join("\n")}` : "");

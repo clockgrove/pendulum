@@ -1,5 +1,5 @@
-// The gateway relay for a stage (#97): opened when the worker secrets carry the Vercel AI Gateway key (lib/gateway-relay.mjs
-// RELAYED_NAMES), wherever the stage runs. The key stays in this process; the worker's shell gets the relay's token in its
+// The gateway relay for a stage (#97): opened when the worker secrets carry a Vercel AI Gateway or OpenRouter key
+// (lib/gateway-relay.mjs RELAYED_NAMES), wherever the stage runs. The key stays in this process; the worker's shell gets the relay's token in its
 // place and the relay's address in PENDULUM_GATEWAY_URL (harness.mjs). Never falls back to handing the key over: where the
 // relay cannot reach the harness's commands, the stage Blocks before the run.
 import { createHash, randomBytes } from "node:crypto";
@@ -7,7 +7,9 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { dirname, join, resolve } from "node:path";
 import { backend } from "./backend.mjs";
 import { preparePendulumHome } from "./claude-runner.mjs";
-import { CALL_LOG, GATEWAY_KEY_SHAPE, RELAYED_LABEL, RELAYED_NAMES, openRelay, setActiveRelay } from "./gateway-relay.mjs";
+import { CALL_LOG, GATEWAY_KEY_SHAPE, RELAYED_LABEL, RELAYED_NAMES, RELAY_PROVIDERS, openRelay, setActiveRelay } from "./gateway-relay.mjs";
+import { OPENROUTER } from "./adapters/openrouter.mjs";
+import { VERCEL_AI_GATEWAY } from "./adapters/vercel-ai-gateway.mjs";
 import { nameLabel } from "./worker-secrets.mjs";
 import { holdSecrets, log } from "./inputs.mjs";
 import { SAFE_PATH, agentUser, exec, processRecord, whichSync } from "./proc.mjs";
@@ -223,8 +225,8 @@ export function dropSocketDir(usageDir, { uid = process.getuid?.() ?? 0, root = 
 }
 
 /**
- * The worker secrets a Vercel AI Gateway key must not reach as they are: any but RELAYED_NAMES themselves whose NAME is
- * one of them in another case, or whose value has a gateway key's shape (GATEWAY_KEY_SHAPE), whatever its NAME. Such a
+ * The worker secrets a Vercel AI Gateway or OpenRouter key must not reach as they are: any but RELAYED_NAMES themselves whose NAME is
+ * one of them in another case, or whose value has such a key's shape (GATEWAY_KEY_SHAPE), whatever its NAME. Such a
  * key is only ever relayed, under one of RELAYED_NAMES; under another name it is withheld. Names only.
  */
 export const unrelayedGatewayKeys = (shell = {}) => Object.entries(shell).filter(([n, v]) => !RELAYED_NAMES.includes(n) && (RELAYED_NAMES.includes(n.toUpperCase()) || GATEWAY_KEY_SHAPE.test(String(v)))).map(([n]) => n);
@@ -232,8 +234,9 @@ export const unrelayedGatewayKeys = (shell = {}) => Object.entries(shell).filter
 
 /**
  * Open the stage's relay when `shell` (the worker's shell secrets, worker-secrets.mjs) carries one of RELAYED_NAMES; the
- * token goes under each such name that holds the relayed key (the first, new name first), and one relay holds one key,
- * so such a name holding another value is withheld. Returns
+ * token goes under each such name that holds its provider's relayed key (the first of that provider's names, new name
+ * first), and one relay holds one key per provider (RELAY_PROVIDERS), so another name of that provider holding another
+ * value is withheld. Returns
  * {shell, relay, blocked, masked}: `shell` with the token in the key's place and any other gateway-shaped key withheld
  * (unrelayedGatewayKeys); `blocked` a reason when the key cannot be relayed here (the key is then out of `shell`, and the
  * caller Blocks before any run); `masked` the values the stage masks in what it saves (the key, which `shell` no longer
@@ -244,19 +247,34 @@ export async function openWorkerRelay({ inputs, shell, usageDir, env = process.e
   if (inputs.harness === "copilot" && agentUser() && backend(env).name !== "local") dropSharedCopilotRelay(runnerDir);
   const withheld = unrelayedGatewayKeys(shell || {});
   const masked = withheld.map((n) => shell[n]);
-  if (withheld.length) log(`gateway relay: ${withheld.map(nameLabel).join(", ")} withheld: a Vercel AI Gateway key reaches the worker only relayed, as ${RELAYED_LABEL}`);
+  if (withheld.length) log(`gateway relay: ${withheld.map(nameLabel).join(", ")} withheld: a Vercel AI Gateway or OpenRouter key reaches the worker only relayed, as ${RELAYED_LABEL}`);
   const kept = Object.fromEntries(Object.entries(shell || {}).filter(([n]) => !withheld.includes(n)));
   const named = RELAYED_NAMES.filter((n) => kept[n]);
   if (!named.length) return { shell: kept, relay: null, blocked: null, masked };
-  const key = kept[named[0]];
-  const as = named.filter((n) => kept[n] === key);
-  const other = named.filter((n) => kept[n] !== key);
-  if (other.length) log(`gateway relay: ${other.join(", ")} withheld: it holds another key than ${as.join(" and ")}, and one relay holds one key`);
-  masked.push(key, ...other.map((n) => kept[n]));
+  // Each provider's key: its first name's value; the names of it holding that value get the token.
+  const keys = {};
+  const as = [];
+  for (const p of Object.values(RELAY_PROVIDERS)) {
+    const mine = p.names.filter((n) => kept[n]);
+    if (!mine.length) continue;
+    keys[p.kind] = kept[mine[0]];
+    const same = mine.filter((n) => kept[n] === keys[p.kind]);
+    const other = mine.filter((n) => kept[n] !== keys[p.kind]);
+    if (other.length) log(`gateway relay: ${other.join(", ")} withheld: it holds another key than ${same.join(" and ")}, and one relay holds one ${p.label} key`);
+    as.push(...same);
+    masked.push(keys[p.kind], ...other.map((n) => kept[n]));
+  }
   const rest = { ...kept };
   for (const n of named) delete rest[n];
   const relayedAs = as.join(" and ");
   const out = (o) => ({ masked, ...o });
+  // A key under another provider's name (an OpenRouter key as VERCEL_AI_GATEWAY_API_KEY, or the reverse) would be sent
+  // to the wrong host: withheld, and the stage Blocks naming where it goes.
+  const crossed = Object.values(RELAY_PROVIDERS).flatMap((p) => {
+    const q = keys[p.kind] ? Object.values(RELAY_PROVIDERS).find((x) => x !== p && x.keyShape.test(String(keys[p.kind]))) : null;
+    return q ? [`${p.names.filter((n) => kept[n]).join(" and ")} holds ${q === RELAY_PROVIDERS[OPENROUTER.kind] ? "an" : "a"} ${q.label} key, which the relay would send to ${p.label}; set it as ${q.names[0]} instead, then resume`] : [];
+  });
+  if (crossed.length) return out({ shell: rest, relay: null, blocked: `the gateway relay withheld it: ${crossed.join("; ")}` });
   const local = backend(env).name === "local";
   const agent = agentUser();
   // No sandbox (a developer's own session): the commands share this machine's loopback, so the relay listens there.
@@ -310,7 +328,7 @@ export async function openWorkerRelay({ inputs, shell, usageDir, env = process.e
   }
   let relay;
   try {
-    relay = await open({ key, dir, socketDir, group, chgrp, tcp: !sandboxed, maxUsd: inputs.maxUsd, callLog: join(usageDir, CALL_LOG), log });
+    relay = await open({ key: keys[VERCEL_AI_GATEWAY.kind] ?? null, openrouterKey: keys[OPENROUTER.kind] ?? null, dir, socketDir, group, chgrp, tcp: !sandboxed, maxUsd: inputs.maxUsd, callLog: join(usageDir, CALL_LOG), log });
   } catch (e) {
     if (socketDir) rmSync(socketDir, { recursive: true, force: true });
     return out({ shell: rest, relay: null, blocked: `the gateway relay for ${relayedAs} could not start: ${String(e?.message || e).slice(0, 240)}` });

@@ -1,6 +1,6 @@
-// The metering relay for an opted-in Vercel AI Gateway key (#97). A repository that opts its own gateway key in to the worker's
-// shell (lib/worker-secrets.mjs, NAME VERCEL_AI_GATEWAY_API_KEY or AI_GATEWAY_API_KEY, RELAYED_NAMES) no longer hands the
-// key to the sandbox: Pendulum's stage process holds it and runs this relay; the worker's shell gets a per-stage token
+// The metering relay for an opted-in Vercel AI Gateway or OpenRouter key (#97). A repository that opts its own gateway key
+// in to the worker's shell (lib/worker-secrets.mjs, NAME VERCEL_AI_GATEWAY_API_KEY or AI_GATEWAY_API_KEY, or OpenRouter's
+// OPENROUTER_API_KEY: RELAYED_NAMES, RELAY_PROVIDERS) no longer hands the key to the sandbox: Pendulum's stage process holds it and runs this relay; the worker's shell gets a per-stage token
 // under that name and the relay's address
 // in PENDULUM_GATEWAY_URL. Each call the relay forwards is priced and counted into the Objective's spend (the pass's usage
 // record: max_usd, daily_usd, `usd`, the progress line, the scorecard), and the relay refuses calls once the cap is
@@ -12,7 +12,9 @@
 //   (relay-shim.mjs). The token gates every call: another local user or process that reaches the socket or the port
 //   gets nothing without it.
 // - What it forwards: only the gateway's generation endpoints (POST; an image edit's multipart body as sent) and its
-//   read-only model list (GET) on ROUTES, only to GATEWAY_ORIGIN, with the key in place of the token and an allowlist of
+//   read-only model list (GET) on ROUTES, only to GATEWAY_ORIGIN, and OpenRouter's (under /api/v1, each JSON body with
+//   `provider.data_collection: "deny"` merged in) only to openrouter.ai; to each provider only with its own key, in
+//   place of the token, and an allowlist of
 //   request and response headers. Never another path or method, a method override, a redirect it follows, an absolute
 //   URL, CONNECT or an upgrade. The key is cut out of every response in each form a text can carry it.
 // - A video job (the AI SDK's start and status calls, #843): its cost is known only when it ends, so the relay follows
@@ -28,7 +30,10 @@
 //   response's or an image edit's `providerMetadata.gateway`, a stream's last event's), and the generation's cost looked up with the same key
 //   (`/v1/generation?id=` by the answer's top-level generation id, or its x-generation-id header on a stream); the larger
 //   of the two counts. A reported cost is booked at once and the lookup reconciles it aside (the gateway records a
-//   generation seconds after the answer); with no reported cost the call waits for the lookup. A request body echoed
+//   generation seconds after the answer); with no reported cost the call waits for the lookup. OpenRouter's the same way:
+//   its answer's `usage.cost` (on the user's own provider key, plus the provider's charge), its `/api/v1/generation`; its
+//   spent credit, key, guardrail or workspace limit (a 402 or 403 naming it) is its refusal, and its in-flight budget (a
+//   402 that says so) is waited out and the call sent again (IN_FLIGHT_TRIES sends). A request body echoed
 //   into a response (a tool's schema, a tool call's input) is never read.
 // - A call that cost nothing, by structure: one that never left this machine (its socket never connected, or never
 //   finished its TLS handshake: `unsent`); a refusal before any model ran (the gateway's known 4xx, or its error type
@@ -48,7 +53,8 @@
 //   once per pass; boundOf), and is admitted while the pass's booked dollars, the reservations of the calls in flight
 //   and its bound fit in the budget; else it waits, in arrival order, holding no reservation and no body, until
 //   settlements free enough. Its reservation is freed once its cost is booked and any lookup that may add to it has
-//   ended. A call the price list cannot bound runs alone, as every call did before; so does one whose bound does not fit
+//   ended. A call the price list cannot bound runs alone, as every call did before (every OpenRouter call: its routing
+//   may pick a provider dearer than the model's listed price); so does one whose bound does not fit
 //   even with nothing else in flight, so the cap can be passed by that one call's cost. A call booked above its bound
 //   is marked in the call log, and its model runs alone for the rest of the pass. Spend the gateway did not report is
 //   unknown and never counted against the cap, so the cap can be passed by it; the harness's own spend in a running
@@ -60,27 +66,40 @@ import http from "node:http";
 import https from "node:https";
 import zlib from "node:zlib";
 import { dirname, join } from "node:path";
-import { RELAYED_SECRET_KEYS, secretForms } from "./inputs.mjs";
+import { OPENROUTER, OPENROUTER_API, OPENROUTER_GEN_ID, OPENROUTER_ORIGIN, costChunk, errorChunk, inFlightWaitMs, IN_FLIGHT_TRIES, openrouterCostOf, openrouterRecordCost, openrouterRefusalOf, withPrivacy } from "./adapters/openrouter.mjs";
+import { VERCEL_AI_GATEWAY } from "./adapters/vercel-ai-gateway.mjs";
+import { RELAYED_SECRET_KEYS, RELAYED_OPENROUTER_KEYS, secretForms } from "./inputs.mjs";
 import { markUnknown } from "./usage.mjs";
 
-/** The one host the relay forwards to. */
+/** The Vercel AI Gateway's host (RELAY_PROVIDERS has OpenRouter's). */
 export const GATEWAY_ORIGIN = "https://ai-gateway.vercel.sh";
 /**
- * The worker secret NAMEs whose value is relayed, never handed over, new name first (inputs.mjs RELAYED_SECRET_KEYS):
- * the shell gets the relay's token under the name its `worker_secrets` entry uses. AI_GATEWAY_API_KEY goes once
- * Assetgrove, Clockgrove and raccoon-world have renamed to VERCEL_AI_GATEWAY_API_KEY.
+ * The worker secret NAMEs whose value is relayed, never handed over (inputs.mjs RELAYED_SECRET_KEYS): the shell gets the
+ * relay's token under the name its `worker_secrets` entry uses. AI_GATEWAY_API_KEY goes once Assetgrove, Clockgrove and
+ * raccoon-world have renamed to VERCEL_AI_GATEWAY_API_KEY.
  */
 export const RELAYED_NAMES = RELAYED_SECRET_KEYS;
-/** How a line names them: "VERCEL_AI_GATEWAY_API_KEY or AI_GATEWAY_API_KEY". */
-export const RELAYED_LABEL = RELAYED_NAMES.join(" or ");
+/** How a line names them: "VERCEL_AI_GATEWAY_API_KEY, AI_GATEWAY_API_KEY or OPENROUTER_API_KEY". */
+export const RELAYED_LABEL = `${RELAYED_NAMES.slice(0, -1).join(", ")} or ${RELAYED_NAMES.at(-1)}`;
+/**
+ * The providers the relay forwards to, by kind: each one's label, host, the worker secret names that carry its key (new
+ * name first), its key's shape, and its generation ids' shape. One relay holds a key for each provider the worker
+ * secrets name, and a route reaches only a provider it holds a key for.
+ */
+export const RELAY_PROVIDERS = Object.freeze({
+  [VERCEL_AI_GATEWAY.kind]: Object.freeze({ kind: VERCEL_AI_GATEWAY.kind, label: VERCEL_AI_GATEWAY.label, origin: GATEWAY_ORIGIN, names: RELAYED_SECRET_KEYS.filter((n) => !RELAYED_OPENROUTER_KEYS.includes(n)), keyShape: /^vck_/i, genId: /^gen_[A-Za-z0-9]{6,64}$/, generation: "/v1/generation", models: "/v1/models" }),
+  [OPENROUTER.kind]: Object.freeze({ kind: OPENROUTER.kind, label: OPENROUTER.label, origin: OPENROUTER_ORIGIN, names: RELAYED_OPENROUTER_KEYS, keyShape: /^sk-or-/i, genId: OPENROUTER_GEN_ID, generation: `${OPENROUTER_API}/generation`, recordCost: openrouterRecordCost, models: `${OPENROUTER_API}/models` }),
+});
+/** The provider of a worker secret NAME the relay relays (RELAYED_NAMES), or null. */
+export const relayedProviderOf = (name) => Object.values(RELAY_PROVIDERS).find((p) => p.names.includes(name)) ?? null;
 /** The relay's address in the worker's shell (`http://127.0.0.1:<port>`): the AI SDK's createGateway takes `${it}/v4/ai` as baseURL. */
 export const RELAY_URL_ENV = "PENDULUM_GATEWAY_URL";
 /** The worker's own state directory, outside the checkout, kept for the stage. */
 export const STATE_DIR_ENV = "PENDULUM_STATE_DIR";
 /** A path the relay answers without the token, with its probe id: Pendulum's probes check a command reaches this relay. */
 export const RELAY_PING = "/.pendulum-relay/ping";
-/** A value with a Vercel AI Gateway key's shape (worker-relay.mjs relays it, or withholds it under any other name). */
-export const GATEWAY_KEY_SHAPE = /^vck_/i;
+/** A value with a Vercel AI Gateway or OpenRouter key's shape (worker-relay.mjs relays it, or withholds it under any other name). */
+export const GATEWAY_KEY_SHAPE = /^(vck_|sk-or-)/i;
 /** The most of one JSON answer the relay keeps to price it (a stream keeps only its first and last events). */
 export const MAX_PRICED_BYTES = 128 * 1024 * 1024;
 /** When a generation's cost is looked up after the call (the gateway records it a little later). */
@@ -136,25 +155,34 @@ export const EDITS_MAX_BYTES = 128 * 1024 * 1024;
  * image edit: the gateway's `providerMetadata.gateway` at the top level if it adds one, else as `openai`), `free` (the
  * model list). An image edit's body is multipart form data (the AI SDK's OpenAI provider, fetch with FormData) or JSON
  * with data URLs; either passes as sent, its content-type and boundary untouched, up to a few reference images. `job`: a
- * video job's `start` or `status` call (the header's video-job bullet), each answer one JSON body.
+ * video job's `start` or `status` call (the header's video-job bullet), each answer one JSON body. `openrouter`: OpenRouter's
+ * OpenAI-compatible calls under /api/v1 (its `usage.cost`, in a stream's last chunk that carries it), each JSON body
+ * sent with `provider.data_collection: "deny"` merged in. `provider`: the one RELAY_PROVIDERS entry it goes to.
  */
+const VERCEL = VERCEL_AI_GATEWAY.kind;
 export const ROUTES = [
-  { method: "POST", path: /^\/v[1-9]\/ai\/(language-model|image-model|embedding-model|decision-model|reranking-model)$/, family: "sdk", maxBytes: 64 * 1024 * 1024 },
-  { method: "POST", path: /^\/v[1-9]\/ai\/video-model$/, family: "sdk", costEvent: "result", maxBytes: 64 * 1024 * 1024 },
-  { method: "POST", path: /^\/v[1-9]\/ai\/video-model\/start$/, family: "sdk", job: "start", maxBytes: 64 * 1024 * 1024 },
-  { method: "POST", path: /^\/v[1-9]\/ai\/video-model\/status$/, family: "sdk", job: "status", maxBytes: 64 * 1024 * 1024 },
-  { method: "POST", path: /^\/v1\/(chat\/completions|responses|embeddings|messages|images\/generations)$/, family: "openai", maxBytes: 64 * 1024 * 1024 },
-  { method: "POST", path: /^\/v1\/images\/edits$/, family: "image", maxBytes: EDITS_MAX_BYTES },
-  { method: "GET", path: /^\/v[1-9]\/ai\/config$|^\/v1\/models$/, family: "free", maxBytes: 0 },
+  { method: "POST", path: /^\/v[1-9]\/ai\/(language-model|image-model|embedding-model|decision-model|reranking-model)$/, family: "sdk", provider: VERCEL, maxBytes: 64 * 1024 * 1024 },
+  { method: "POST", path: /^\/v[1-9]\/ai\/video-model$/, family: "sdk", costEvent: "result", provider: VERCEL, maxBytes: 64 * 1024 * 1024 },
+  { method: "POST", path: /^\/v[1-9]\/ai\/video-model\/start$/, family: "sdk", job: "start", provider: VERCEL, maxBytes: 64 * 1024 * 1024 },
+  { method: "POST", path: /^\/v[1-9]\/ai\/video-model\/status$/, family: "sdk", job: "status", provider: VERCEL, maxBytes: 64 * 1024 * 1024 },
+  { method: "POST", path: /^\/v1\/(chat\/completions|responses|embeddings|messages|images\/generations)$/, family: "openai", provider: VERCEL, maxBytes: 64 * 1024 * 1024 },
+  { method: "POST", path: /^\/v1\/images\/edits$/, family: "image", provider: VERCEL, maxBytes: EDITS_MAX_BYTES },
+  { method: "GET", path: /^\/v[1-9]\/ai\/config$|^\/v1\/models$/, family: "free", provider: VERCEL, maxBytes: 0 },
+  { method: "POST", path: /^\/api\/v1\/(chat\/completions|completions|embeddings|decisions)$/, family: "openrouter", provider: OPENROUTER.kind, maxBytes: 64 * 1024 * 1024 },
+  { method: "GET", path: /^\/api\/v1\/models$/, family: "free", provider: OPENROUTER.kind, maxBytes: 0 },
 ];
+/** The most of a 402's body the relay reads to tell OpenRouter's in-flight refusal; one longer is no such refusal. */
+const IN_FLIGHT_BODY_MAX = 64 * 1024;
+
 /**
  * The request headers passed on; every other one is dropped. The AI SDK's own (ai@7.0.165, @ai-sdk/gateway 4.0.138, as
  * recorded in plugin/test/fixtures/ai-sdk-7.0.165-requests.json): ai-gateway-protocol-version, ai-gateway-auth-method,
  * the model in ai-model-id or, for a language model, ai-language-model-id, ai-<kind>-model-specification-version,
  * ai-language-model-streaming, and ai-o11y-* on Vercel. The gateway refuses a call without its model header (400).
  * idempotency-key: the AI SDK sends one with a video job's start, so a start it retries is not a second job.
+ * http-referer and x-title: OpenRouter's optional attribution of a call to an app, sent on its routes alone.
  */
-export const REQUEST_HEADERS = /^(content-type|accept|accept-language|user-agent|idempotency-key|anthropic-version|anthropic-beta|ai-(gateway-protocol-version|gateway-auth-method|model-id|[a-z]+-model-(id|specification-version|streaming)|o11y-[a-z-]+))$/;
+export const REQUEST_HEADERS = /^(content-type|accept|accept-language|user-agent|idempotency-key|anthropic-version|anthropic-beta|http-referer|x-title|ai-(gateway-protocol-version|gateway-auth-method|model-id|[a-z]+-model-(id|specification-version|streaming)|o11y-[a-z-]+))$/;
 /** The response headers passed back; every other one is dropped. */
 const RESPONSE_HEADERS = /^(content-type|retry-after|x-vercel-id|x-request-id|request-id|x-ratelimit-[a-z-]+)$/;
 
@@ -162,7 +190,9 @@ const num = (v) => {
   const n = typeof v === "string" && v.trim() !== "" ? Number(v) : v;
   return typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : null;
 };
-export const GEN_ID = /^gen_[A-Za-z0-9]{6,64}$/;
+export const GEN_ID = RELAY_PROVIDERS[VERCEL_AI_GATEWAY.kind].genId;
+/** The provider whose generation id `id` is (each provider's ids have a shape of their own), or null. */
+const idProvider = (id) => (typeof id === "string" ? (Object.values(RELAY_PROVIDERS).find((p) => p.genId.test(id)) ?? null) : null);
 /** The answers that bill nothing: the gateway refused the call before any model ran. */
 export const UNBILLED = new Set([400, 401, 403, 404, 413, 422, 429]);
 /**
@@ -215,16 +245,18 @@ export function errorTypeOf(doc, { topLevel = false } = {}) {
 }
 
 /**
- * One try at a generation's record (`/v1/generation?id=`, its `total_cost`) with `key`, ended by `signal`: {usd}, {none}
+ * One try at a generation's record (`<path>?id=`, its `data.total_cost`: the gateway's `/v1/generation`, OpenRouter's
+ * `/api/v1/generation`, the same answer; `cost(data)` reads it, OpenRouter's adding the provider's charge on the user's
+ * own key, openrouterRecordCost) with `key`, ended by `signal`: {usd}, {none}
  * (the gateway answered 404: no record), or {failed} (anything else: a 5xx, a 429, a redirect, a network error, a record
  * with no cost yet), with the wait its Retry-After asks for (`retryAfterMs`). The relay's lookups and the gateway
  * decider's (adapters/decider-vercel-ai-gateway.mjs) both price a call by it.
  */
-export async function generationCost(id, { key, origin = GATEWAY_ORIGIN, fetchImpl = globalThis.fetch, signal = null }) {
+export async function generationCost(id, { key, origin = GATEWAY_ORIGIN, path = "/v1/generation", cost = (data) => num(data?.total_cost), fetchImpl = globalThis.fetch, signal = null }) {
   try {
-    const r = await fetchImpl(`${origin}/v1/generation?id=${encodeURIComponent(id)}`, { headers: { authorization: `Bearer ${key}`, accept: "application/json" }, redirect: "manual", ...(signal ? { signal } : {}) });
+    const r = await fetchImpl(`${origin}${path}?id=${encodeURIComponent(id)}`, { headers: { authorization: `Bearer ${key}`, accept: "application/json" }, redirect: "manual", ...(signal ? { signal } : {}) });
     if (r.ok) {
-      const usd = num((await r.json())?.data?.total_cost);
+      const usd = cost((await r.json())?.data);
       return usd !== null ? { usd } : { failed: true };
     }
     const after = Number(r.headers?.get?.("retry-after"));
@@ -237,10 +269,10 @@ export async function generationCost(id, { key, origin = GATEWAY_ORIGIN, fetchIm
   }
 }
 
-/** An error answer's generation id, from the gateway's own places: its top-level `generationId` or `id`, or the header. */
-export function errorGenerationId(doc, headerId = null) {
+/** An error answer's generation id, from the provider's own places: its top-level `generationId` or `id`, or the header; `genId` its shape. */
+export function errorGenerationId(doc, headerId = null, genId = GEN_ID) {
   const d = doc && typeof doc === "object" && !Array.isArray(doc) ? doc : null;
-  return [d?.generationId, d?.id, headerId].find((v) => typeof v === "string" && GEN_ID.test(v)) || null;
+  return [d?.generationId, d?.id, headerId].find((v) => typeof v === "string" && genId.test(v)) || null;
 }
 
 /**
@@ -277,11 +309,21 @@ export function gatewayRefusalOf(doc, cut = (t) => t) {
     .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-  return { type: e.type, message: one.length > 160 ? `${one.slice(0, 159).trimEnd()}…` : one };
+  return { type: e.type, message: one.length > 160 ? `${one.slice(0, 159).trimEnd()}…` : one, provider: VERCEL_AI_GATEWAY.label };
 }
 
-/** How a Block reason or a log line names the gateway's refusal: `Vercel AI Gateway refused: <type> (<message>)`. */
-export const gatewayRefusalText = (r) => `Vercel AI Gateway refused: ${r.type}${r.message ? ` (${r.message})` : ""}`;
+/**
+ * A provider's refusal for its own budget or credits in an answer, or null: the gateway's 402 (gatewayRefusalOf), or
+ * OpenRouter's spent credit, key, guardrail or workspace limit (a 402 or 403, adapters/openrouter.mjs
+ * openrouterRefusalOf). `{type, message, provider}`.
+ */
+export function providerRefusalOf(provider, status, doc, cut = (t) => t) {
+  if (provider === OPENROUTER.kind) return openrouterRefusalOf(status, doc, cut);
+  return status === 402 ? gatewayRefusalOf(doc, cut) : null;
+}
+
+/** How a Block reason or a log line names a provider's refusal: `Vercel AI Gateway refused: <type> (<message>)`, or OpenRouter's. */
+export const gatewayRefusalText = (r) => `${r.provider || VERCEL_AI_GATEWAY.label} refused: ${r.type}${r.message ? ` (${r.message})` : ""}`;
 
 /** A Blocked stage's reason with the gateway's refusal in this stage named first (the worker may have stopped on it). */
 export function withGatewayRefusal(reason, refused) {
@@ -304,8 +346,8 @@ export function stageBlockCause(cause, totals) {
   if (totals?.gatewayRefused) return "gateway-budget";
   return cause;
 }
-/** What a call after the gateway's budget or credits refusal is told, after the refusal itself. */
-const GATEWAY_REFUSED_MORE = "Pendulum's gateway relay refuses further calls in this stage: this is the Vercel AI Gateway's own budget or credits, not Pendulum's max_usd. Stop and report it";
+/** What a call after a provider's budget or credits refusal is told, after the refusal itself. */
+const refusedMore = (label) => `Pendulum's gateway relay refuses further calls to ${label} in this stage: this is ${label}'s own budget or credits, not Pendulum's max_usd. Stop and report it`;
 /** A video job's status answers that say it ended (@ai-sdk/gateway's gatewayVideoStatusResponseSchema): its cost is booked then. */
 export const JOB_ENDS = new Set(["completed", "error", "cancelled"]);
 /** How often the relay polls an unbooked video job's status at a pass's end: the AI SDK's own interval (generateVideo's poll intervalMs default). */
@@ -422,7 +464,7 @@ export function carriesOf(doc) {
 /** The request field that caps a route's output tokens, by the API each route speaks; none for the others. */
 const OUTPUT_CAPS = [
   [/\/ai\/(language|decision)-model$/, ["maxOutputTokens"]],
-  [/^\/v1\/chat\/completions$/, ["max_tokens", "max_completion_tokens"]],
+  [/^(\/api)?\/v1\/(chat\/)?completions$/, ["max_tokens", "max_completion_tokens"]],
   [/^\/v1\/responses$/, ["max_output_tokens"]],
   [/^\/v1\/messages$/, ["max_tokens"]],
 ];
@@ -548,15 +590,16 @@ export function costOf(doc, family, first = null, headerId = null) {
     const id = [gw?.generationId, d?.id, top(first)?.id, fromHeader].find((v) => typeof v === "string" && GEN_ID.test(v)) || null;
     return { usd: num(gw?.cost), id };
   }
+  if (family === "openrouter") return openrouterCostOf(doc, first, headerId);
   return { usd: null, id: null };
 }
 
 /**
- * The key cut out of a byte stream in each form a text can carry it (inputs.mjs secretForms: itself, JSON-escaped,
+ * The key (or each of a list of keys) cut out of a byte stream in each form a text can carry it (inputs.mjs secretForms: itself, JSON-escaped,
  * URL-encoded, base64 at each offset): each occurrence becomes `***`, also one split across two chunks.
  */
 export function keyCutter(key) {
-  const forms = [...new Set([String(key), ...secretForms(key)])].filter(Boolean).map((f) => Buffer.from(f, "utf8"));
+  const forms = [...new Set([key].flat().flatMap((k) => [String(k), ...secretForms(k)]))].filter(Boolean).map((f) => Buffer.from(f, "utf8"));
   const longest = Math.max(...forms.map((f) => f.length));
   const mask = Buffer.from("***");
   let carry = Buffer.alloc(0);
@@ -652,13 +695,13 @@ export function tokenMatches(header, token) {
 
 /**
  * The relay's own refusal: `pendulum_relay`, or `pendulum_max_usd` for Pendulum's dollar cap. `gateway`: an earlier answer's
- * gateway refusal repeated (its type and message, `source: "vercel-ai-gateway"`), so a client tells the two 402s apart.
+ * provider refusal repeated (its type and message, `source` the provider's kind), so a client tells the two 402s apart.
  */
 const refusal = (res, status, message, { type = "pendulum_relay", gateway = null, retryAfter = null } = {}) => {
   if (res.headersSent) return res.destroy();
   // What the client still sends is read and dropped, so the refusal reaches it.
   res.req?.resume?.();
-  const error = gateway ? { message: `${gatewayRefusalText(gateway)}. ${message}`, type: gateway.type, source: "vercel-ai-gateway" } : { message: `Pendulum's gateway relay: ${message}`, type };
+  const error = gateway ? { message: `${gatewayRefusalText(gateway)}. ${message}`, type: gateway.type, source: Object.values(RELAY_PROVIDERS).find((p) => p.label === gateway.provider)?.kind ?? VERCEL_AI_GATEWAY.kind } : { message: `Pendulum's gateway relay: ${message}`, type };
   const body = JSON.stringify({ error });
   res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(body), ...(retryAfter ? { "retry-after": String(retryAfter) } : {}) });
   res.end(body);
@@ -669,9 +712,12 @@ const refusal = (res, status, message, { type = "pendulum_relay", gateway = null
  * `result`: the one that carries the gateway's cost and generation id) and how many it carried (`finishes`), and whether
  * it carried an `error` event (the AI SDK protocol's and Anthropic's `type: "error"`: the provider failed after the
  * answer's status was sent), never the whole stream. A stream of several such events names no one cost: the relay
- * prices it from its generation's record.
+ * prices it from its generation's record. OpenRouter's (`openrouter`): its cost event is a chunk that carries
+ * `usage.cost` (the last), its error a chunk with an `error` object.
  */
-function eventReader(costEvent = "finish") {
+function eventReader(costEvent = "finish", openrouter = false) {
+  const isCost = openrouter ? costChunk : (e) => e.type === costEvent;
+  const isError = openrouter ? errorChunk : (e) => e.type === "error";
   let pending = "";
   let first = null;
   let finish = null;
@@ -689,11 +735,11 @@ function eventReader(costEvent = "finish") {
     if (!e || typeof e !== "object") return;
     first ??= e;
     // The gateway's cost rides on its `finish` (or `result`) event; no other event's metadata is read.
-    if (e.type === costEvent) {
+    if (isCost(e)) {
       finish = e;
       finishes += 1;
     }
-    if (e.type === "error") errored = true;
+    if (isError(e)) errored = true;
   };
   return {
     push(text) {
@@ -727,16 +773,21 @@ function eventReader(costEvent = "finish") {
  * cap (EDITS_MAX_BYTES; a test sets it small, as it sets the other limits and delays). Returns the relay: {url, port,
  * tcpPort, socketPath, dir, socketDir, token, probeId, beginPass(budget), endPass(), totals(), close()}.
  */
-export async function openRelay({ key, dir, socketDir = null, group = null, chgrp = null, tcp = false, maxUsd = 0, origin = GATEWAY_ORIGIN, fetchImpl = globalThis.fetch, lookupDelaysMs = LOOKUP_DELAYS_MS, lookupMaxMs = LOOKUP_MAX_MS, lookupOutageMs = LOOKUP_OUTAGE_MS, lookupRetryMs = LOOKUP_RETRY_MS, endPassLookupMs = ENDPASS_LOOKUP_MS, holdMaxMs = HOLD_MAX_MS, upstreamTimeoutMs = UPSTREAM_TIMEOUT_MS, bodyTimeoutMs = BODY_TIMEOUT_MS, editsMaxBytes = EDITS_MAX_BYTES, jobPollMs = JOB_POLL_MS, maxPricedBytes = MAX_PRICED_BYTES, callLog = null, callLogMaxLines = CALL_LOG_MAX_LINES, pricesTimeoutMs = PRICES_TIMEOUT_MS, log = () => {} }) {
-  if (typeof key !== "string" || !key) throw new Error("the relay needs the key");
+export async function openRelay({ key = null, openrouterKey = null, dir, socketDir = null, group = null, chgrp = null, tcp = false, maxUsd = 0, origin = GATEWAY_ORIGIN, openrouterOrigin = OPENROUTER_ORIGIN, fetchImpl = globalThis.fetch, lookupDelaysMs = LOOKUP_DELAYS_MS, lookupMaxMs = LOOKUP_MAX_MS, lookupOutageMs = LOOKUP_OUTAGE_MS, lookupRetryMs = LOOKUP_RETRY_MS, endPassLookupMs = ENDPASS_LOOKUP_MS, holdMaxMs = HOLD_MAX_MS, upstreamTimeoutMs = UPSTREAM_TIMEOUT_MS, bodyTimeoutMs = BODY_TIMEOUT_MS, editsMaxBytes = EDITS_MAX_BYTES, jobPollMs = JOB_POLL_MS, maxPricedBytes = MAX_PRICED_BYTES, callLog = null, callLogMaxLines = CALL_LOG_MAX_LINES, pricesTimeoutMs = PRICES_TIMEOUT_MS, log = () => {} }) {
+  // Each provider's key and host (RELAY_PROVIDERS): a route reaches only a provider the relay holds a key for.
+  const keys = { [VERCEL]: typeof key === "string" && key ? key : null, [OPENROUTER.kind]: typeof openrouterKey === "string" && openrouterKey ? openrouterKey : null };
+  const origins = { [VERCEL]: origin, [OPENROUTER.kind]: openrouterOrigin };
+  const held = Object.values(keys).filter(Boolean);
+  if (!held.length) throw new Error("the relay needs a key");
+  const heldLabel = Object.values(RELAY_PROVIDERS).filter((p) => keys[p.kind]).map((p) => p.label).join(" and ");
   const token = `pendulum-relay-${randomBytes(32).toString("base64url")}`;
   const probeId = randomBytes(12).toString("hex");
-  const keyForms = keyCutter(key);
+  const keyForms = keyCutter(held);
   const cutText = (t) => {
-    const c = keyCutter(key);
+    const c = keyCutter(held);
     return Buffer.concat([c.push(Buffer.from(String(t), "utf8")), c.end()]).toString("utf8");
   };
-  const s = { pings: 0, spent: 0, late: 0, calls: 0, failed: 0, refused: { cap: 0, token: 0, pass: 0, route: 0, gateway: 0, gone: 0, job: 0 }, jobs: 0, gatewayRefused: null, lookupsEndBy: null, lookupsEnd: new AbortController(), lookupDown: false, unknown: 0, lateUnknown: 0, logged: 0, unlogged: 0, queue: [], live: new Set(), capped: false, pass: null, inflight: new Set(), pending: new Set(), checks: new Set(), reconciles: new Set(), said: new Set() };
+  const s = { pings: 0, spent: 0, late: 0, calls: 0, failed: 0, refused: { cap: 0, token: 0, pass: 0, route: 0, gateway: 0, gone: 0, job: 0 }, jobs: 0, gatewayRefused: null, refusedBy: new Map(), lookupsEndBy: null, lookupsEnd: new AbortController(), lookupDown: false, unknown: 0, lateUnknown: 0, logged: 0, unlogged: 0, queue: [], live: new Set(), capped: false, pass: null, inflight: new Set(), pending: new Set(), checks: new Set(), reconciles: new Set(), said: new Set() };
   const once = (what, line) => {
     if (s.said.has(what)) return;
     s.said.add(what);
@@ -824,7 +875,12 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
   };
   // One try at a generation's record, given `timeoutMs` (generationCost). A try already waiting on the gateway when the
   // pass's lookup time ends is stopped there too.
-  const lookupOnce = (id, timeoutMs) => generationCost(id, { key, origin, fetchImpl, signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), s.lookupsEnd.signal]) });
+  // The provider is the id's (idProvider): only one the relay holds a key for is asked.
+  const lookupOnce = (id, timeoutMs) => {
+    const p = idProvider(id);
+    if (!p || !keys[p.kind]) return Promise.resolve({ none: true });
+    return generationCost(id, { key: keys[p.kind], origin: origins[p.kind], path: p.generation, cost: p.recordCost, fetchImpl, signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), s.lookupsEnd.signal]) });
+  };
   // A generation's cost from its record, tried at lookupDelaysMs (the gateway writes it seconds after the answer), all
   // within lookupMaxMs: {usd} (null: none found), `failed` (the last try was no answer at all) and `cut` (the pass's
   // end stopped it: endPass gives the lookups ENDPASS_LOOKUP_MS, then none is tried again). `wait`: for a complete
@@ -1060,7 +1116,7 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
       const p = s.pass;
       // A model booked above its bound after this call was bounded: its bound is no longer trusted, so it runs alone.
       if (head.model && head.pass?.distrust.has(head.model)) head.bound = null;
-      const closed = !p || p.ended || p.budget === null || !!s.gatewayRefused || p.usd >= p.budget;
+      const closed = !p || p.ended || p.budget === null || s.refusedBy.has(head.provider) || p.usd >= p.budget;
       const alone = [...s.live].some((x) => x.alone);
       // A video job being booked: its dollars are not in the pass's yet, so nothing is admitted against them (settle
       // looks at the line again once it is booked).
@@ -1110,11 +1166,11 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
       s.queue.unshift(slot);
       pump();
     });
-  // The gateway's price list, read once per pass at its first billable call: null when it could not be read.
-  const pricesOf = (pass) =>
-    (pass.prices ??= (async () => {
+  // A provider's price list, read once per pass at its first billable call to it: null when it could not be read.
+  const pricesOf = (pass, kind) =>
+    (pass.prices[kind] ??= (async () => {
       try {
-        const r = await fetchImpl(`${origin}/v1/models`, { headers: { authorization: `Bearer ${key}`, accept: "application/json" }, redirect: "manual", signal: AbortSignal.timeout(pricesTimeoutMs) });
+        const r = await fetchImpl(`${origins[kind]}${RELAY_PROVIDERS[kind].models}`, { headers: { authorization: `Bearer ${keys[kind]}`, accept: "application/json" }, redirect: "manual", signal: AbortSignal.timeout(pricesTimeoutMs) });
         if (r.ok) return priceList(await r.json());
         await Promise.resolve(r.body?.cancel?.()).catch(() => {});
         return null;
@@ -1122,7 +1178,7 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
         return null;
       }
     })().then((list) => {
-      if (!list) once("prices", "gateway relay: the gateway's price list (/v1/models) could not be read; with a dollar cap on, billable calls run one at a time this pass");
+      if (!list) once(`prices-${kind}`, `gateway relay: ${RELAY_PROVIDERS[kind].label}'s price list (${RELAY_PROVIDERS[kind].models}) could not be read; with a dollar cap on, its billable calls run one at a time this pass`);
       return list;
     }));
 
@@ -1145,12 +1201,15 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
       s.refused.token += 1;
       return refusal(res, 401, `the request lacks this run's relay token: send the value of ${RELAYED_LABEL} as a Bearer token`);
     }
-    const route = Object.keys(req.headers).some((h) => /^x-(http-)?method-override$/i.test(h)) ? null : routeOf(req.method, req.url);
+    const found = Object.keys(req.headers).some((h) => /^x-(http-)?method-override$/i.test(h)) ? null : routeOf(req.method, req.url);
+    // Only to a provider the relay holds a key for.
+    const route = found && keys[found.provider] ? found : null;
     if (!route) {
       s.refused.route += 1;
       record({ status: 403, refused: "route" });
-      return refusal(res, 403, `${String(req.method).slice(0, 10)} ${String(req.url).split("?")[0].slice(0, 80)} is not relayed: only the Vercel AI Gateway's generation calls (POST) and its model list (GET)`);
+      return refusal(res, 403, `${String(req.method).slice(0, 10)} ${String(req.url).split("?")[0].slice(0, 80)} is not relayed: only ${heldLabel}'s generation calls (POST) and model list (GET)${keys[OPENROUTER.kind] ? `, OpenRouter's under ${OPENROUTER_API}` : ""}`);
     }
+    const provider = RELAY_PROVIDERS[route.provider];
     // Every call, the model list included, only while a pass runs.
     if (!s.pass || s.pass.ended) {
       s.refused.pass += 1;
@@ -1160,13 +1219,14 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
     // refusal (the job it polls is billed whatever happens), and it books the job when its answer says the job ended.
     const poll = route.job === "status";
     const billable = route.family !== "free" && !poll;
-    // The gateway refused an earlier call for its own budget or credits: every later billable call gets that refusal.
+    // The provider refused an earlier call for its own budget or credits: every later billable call to it gets that refusal.
     const gatewayRefused = () => {
+      const r = s.refusedBy.get(route.provider);
       s.refused.gateway += 1;
-      record({ method: req.method, path: req.url, status: 402, refused: "gateway", type: s.gatewayRefused.type });
-      return refusal(res, 402, GATEWAY_REFUSED_MORE, { gateway: s.gatewayRefused });
+      record({ method: req.method, path: req.url, status: 402, refused: "gateway", type: r.type });
+      return refusal(res, 402, refusedMore(provider.label), { gateway: r });
     };
-    if (billable && s.gatewayRefused) return gatewayRefused();
+    if (billable && s.refusedBy.has(route.provider)) return gatewayRefused();
     // The body's cap: its route's, an image edit's editsMaxBytes. One its declared length puts over it is refused before
     // it is read or waits.
     const maxBytes = route.family === "image" ? editsMaxBytes : route.maxBytes;
@@ -1177,7 +1237,7 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
     }
     // With a cap on, a billable call takes its place in line before its body is read (the gate above). The body's
     // deadline stops while it waits and starts again once it is first in line.
-    const slot = billable && capOn ? { state: "waiting", bound: null, booked: 0, alone: false, over: false, model: null, pass: null, asides: [], go: null } : null;
+    const slot = billable && capOn ? { provider: route.provider, state: "waiting", bound: null, booked: 0, alone: false, over: false, model: null, pass: null, asides: [], go: null } : null;
     if (slot) {
       clearTimeout(bodyTimer);
       await enqueue(slot);
@@ -1210,6 +1270,18 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
     }
     // Read whole: the deadline is done (a body refused over its cap keeps it while the rest is drained).
     clearTimeout(bodyTimer);
+    // OpenRouter: every call goes with `provider.data_collection: "deny"` merged over the caller's, so no provider that
+    // stores or trains on prompts serves it; a body that is no JSON object cannot carry it and is refused.
+    if (route.family === "openrouter") {
+      const sent = withPrivacy(Buffer.concat(chunks));
+      if (!sent) {
+        free();
+        s.refused.route += 1;
+        record({ method: req.method, path: req.url, status: 400, refused: "body" });
+        return refusal(res, 400, `an OpenRouter call is relayed only with a JSON object body: Pendulum adds provider.data_collection "deny" to each`);
+      }
+      chunks.splice(0, chunks.length, sent);
+    }
     // A video job's start or status body, read for the job alone: a start's webhook, a poll's operation.
     let job = null;
     let jobPass = null;
@@ -1241,11 +1313,14 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
     const model = billable || poll ? modelOf(req.headers, chunks.length ? Buffer.concat(chunks) : null, String(req.headers["content-type"] || "")) : null;
     if (slot) {
       // Bounded from the pass's price list (a model that settled above its bound in this pass is not), then admitted
-      // once it fits; the checks below run after the wait.
+      // once it fits; the checks below run after the wait. An OpenRouter call is never bounded: its routing picks the
+      // provider, and a dearer one than the model's listed price may serve it (or a fallback model, plugin or preset the
+      // body names), so it runs alone.
       const pass = s.pass && !s.pass.ended ? s.pass : null;
-      const prices = pass ? await pricesOf(pass) : null;
+      const bounded = pass && route.provider !== OPENROUTER.kind && !pass.distrust.has(model);
+      const prices = bounded ? await pricesOf(pass, route.provider) : null;
       Object.assign(slot, { model, pass });
-      await offer(slot, pass && !pass.distrust.has(model) ? boundOf({ path: req.url, model, body: Buffer.concat(chunks), type: String(req.headers["content-type"] || ""), prices }) : null);
+      await offer(slot, bounded ? boundOf({ path: req.url, model, body: Buffer.concat(chunks), type: String(req.headers["content-type"] || ""), prices }) : null);
     }
     const started = Date.now();
     if (billable) {
@@ -1262,7 +1337,7 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
       // so it can be passed by this call's cost and by spend the gateway never reports. And checked after the wait above:
       // a pass that ended meanwhile gave its totals, so the call is refused, never sent.
       const p = running && !running.ended && s.pass === running ? running : null;
-      if (p && s.gatewayRefused) {
+      if (p && s.refusedBy.has(route.provider)) {
         free();
         return gatewayRefused();
       }
@@ -1275,7 +1350,7 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
           p.capped = true;
           record({ method: req.method, path: req.url, model, status: 402, refused: "max_usd" });
           once("cap", `gateway relay: max_usd reached ($${p.usd.toFixed(4)} through the key this pass, $${p.budget.toFixed(4)} was left); further calls are refused`);
-          return refusal(res, 402, `Pendulum's dollar cap is reached: the Objective's max_usd ($${p.usd.toFixed(2)} spent through the key in this pass, of the $${p.budget.toFixed(2)} left); no further call is relayed. Stop and report it: the cap is Pendulum's, for this Objective, not the Vercel AI Gateway's budget`, { type: "pendulum_max_usd" });
+          return refusal(res, 402, `Pendulum's dollar cap is reached: the Objective's max_usd ($${p.usd.toFixed(2)} spent through the key in this pass, of the $${p.budget.toFixed(2)} left); no further call is relayed. Stop and report it: the cap is Pendulum's, for this Objective, not ${provider.label}'s budget`, { type: "pendulum_max_usd" });
         }
         s.refused.pass += 1;
         record({ method: req.method, path: req.url, model, status: 403, refused: "pass" });
@@ -1303,30 +1378,79 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
     unsent.delete(req);
     if (billable) s.calls += 1;
     const headers = {};
-    for (const [k, v] of Object.entries(req.headers)) if (REQUEST_HEADERS.test(k.toLowerCase()) && (k.toLowerCase() !== "idempotency-key" || route.job === "start")) headers[k] = v;
-    headers.authorization = `Bearer ${key}`;
+    // OpenRouter's attribution headers go to OpenRouter alone; its body was written again as JSON (withPrivacy), so it says so.
+    const openrouter = route.provider === OPENROUTER.kind;
+    for (const [k, v] of Object.entries(req.headers)) {
+      const name = k.toLowerCase();
+      if (!REQUEST_HEADERS.test(name) || (name === "idempotency-key" && route.job !== "start") || ((name === "http-referer" || name === "x-title") && !openrouter) || (name === "content-type" && route.family === "openrouter")) continue;
+      headers[k] = v;
+    }
+    if (route.family === "openrouter") headers["content-type"] = "application/json";
+    headers.authorization = `Bearer ${keys[route.provider]}`;
     headers["accept-encoding"] = "identity";
     // Sent: from here the call may be billed whatever the client does, so it runs to its end (never aborted on a client's
     // hang-up) and is priced then; an end that leaves its cost unknown is a call of unknown cost.
     const done = (async () => {
       let upstream;
-      try {
-        upstream = await upstreamRequest(`${origin}${req.url}`, { method: req.method, headers, body: route.method === "GET" ? null : Buffer.concat(chunks), timeoutMs: upstreamTimeoutMs });
-      } catch (e) {
-        // `relayTimeout` and `unsent` are upstreamRequest's own facts about the call, not read from the error's text.
-        const code = String(e?.relayTimeout ? "timeout" : e?.code || e?.cause?.code || e?.name || "error").slice(0, 40);
-        const unsent = e?.unsent === true;
-        if (!res.headersSent && !res.destroyed) refusal(res, 502, unsent ? `the Vercel AI Gateway could not be reached (${code}): the call never left this machine, so nothing was billed, and it can be tried again` : `the Vercel AI Gateway call failed (${code})`);
-        return { sentError: true, error: code, unsent };
+      // OpenRouter's in-flight budget (a 402 whose limit_source says so) is transient: the relay waits its Retry-After and
+      // sends the call again, IN_FLIGHT_TRIES sends at most, so the worker sees it only if it outlasts them.
+      for (let sends = 1; ; sends += 1) {
+        try {
+          upstream = await upstreamRequest(`${origins[route.provider]}${req.url}`, { method: req.method, headers, body: route.method === "GET" ? null : Buffer.concat(chunks), timeoutMs: upstreamTimeoutMs });
+        } catch (e) {
+          // `relayTimeout` and `unsent` are upstreamRequest's own facts about the call, not read from the error's text.
+          const code = String(e?.relayTimeout ? "timeout" : e?.code || e?.cause?.code || e?.name || "error").slice(0, 40);
+          const unsent = e?.unsent === true;
+          if (!res.headersSent && !res.destroyed) refusal(res, 502, unsent ? `${provider.label} could not be reached (${code}): the call never left this machine, so nothing was billed, and it can be tried again` : `the ${provider.label} call failed (${code})`);
+          return { sentError: true, error: code, unsent };
+        }
+        if (route.family !== "openrouter" || upstream.status !== 402) break;
+        // Read up to IN_FLIGHT_BODY_MAX: a longer body is no in-flight refusal, and goes on to the worker whole.
+        const it = upstream.body?.[Symbol.asyncIterator]?.() ?? null;
+        const parts = [];
+        let size = 0;
+        let over = false;
+        try {
+          for (let r = it ? await it.next() : { done: true }; !r.done; r = await it.next()) {
+            const b = Buffer.from(r.value);
+            parts.push(b);
+            size += b.length;
+            if (size > IN_FLIGHT_BODY_MAX) {
+              over = true;
+              break;
+            }
+          }
+        } catch {
+          // what came is what the worker gets
+        }
+        const kept = Buffer.concat(parts);
+        let doc = null;
+        try {
+          doc = over ? null : JSON.parse(kept.toString("utf8"));
+        } catch {
+          doc = null;
+        }
+        const ms = inFlightWaitMs(402, doc, upstream.headers.get("retry-after"));
+        if (ms !== null && sends < IN_FLIGHT_TRIES && !res.destroyed) {
+          once("inflight", `gateway relay: OpenRouter's in-flight budget is full (a 402 that says so); the relay waits its Retry-After and sends the call again, ${IN_FLIGHT_TRIES} sends at most`);
+          await sleep(ms);
+          // The worker hung up while it waited: nothing was billed, so nothing is sent again.
+          if (!res.destroyed) continue;
+        }
+        upstream.body = over ? (async function* () {
+          yield kept;
+          for (let r = await it.next(); !r.done; r = await it.next()) yield r.value;
+        })() : [kept];
+        break;
       }
       const outHeaders = {};
       for (const [k, v] of upstream.headers) if (RESPONSE_HEADERS.test(k.toLowerCase()) && !keyForms.carries(v)) outHeaders[k] = v;
       if (!res.destroyed) res.writeHead(upstream.status, outHeaders);
-      const cutter = keyCutter(key);
+      const cutter = keyCutter(held);
       const sse = /event-stream/i.test(upstream.headers.get("content-type") || "");
       // Read to price it: a billable call's answer, and a video job's status answer, which may book the job.
       const read = billable || poll;
-      const events = read && sse ? eventReader(route.costEvent) : null;
+      const events = read && sse ? eventReader(route.costEvent, route.family === "openrouter") : null;
       const decoder = new TextDecoder();
       const kept = [];
       let keptBytes = 0;
@@ -1398,7 +1522,8 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
     });
     // What one call cost, and how that was found: {usd, basis, id?, unpriced?, why?, type?}.
     const price = async (o) => {
-      const headerId = typeof o.headerId === "string" && GEN_ID.test(o.headerId) ? o.headerId : null;
+      const genId = provider.genId;
+      const headerId = typeof o.headerId === "string" && genId.test(o.headerId) ? o.headerId : null;
       const call = { method: req.method, path: req.url, model };
       // Never sent: the request cannot have left this machine (upstreamRequest `unsent`: its socket never connected, or
       // never finished its TLS handshake), so the gateway saw nothing and billed nothing. $0, and no unknown cost.
@@ -1411,24 +1536,26 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
         s.failed += 1;
         return { usd: 0, basis: "redirect" };
       }
-      // A known refusal (a bad or unauthorised request, a missing model, too large, unprocessable, rate limited): the
-      // gateway refused the call, which is not billed. Should it name a generation all the same, that is looked up
-      // aside, and a cost its record gives is booked.
-      if (UNBILLED.has(o.status) && !o.broken) {
-        s.failed += 1;
-        const id = errorGenerationId(o.overflow || o.stream ? null : o.doc, headerId);
-        if (id) reconcileUp(id, 0, call, slot);
-        return { usd: 0, basis: "refused", type: errorTypeOf(o.doc), ...(id ? { id } : {}) };
-      }
-      // The gateway's budget or credits refusal (a 402 with its error type): refused before any model ran, so $0. The
-      // pass goes on (the worker sees the gateway's answer and decides); later billable calls get the same refusal.
-      const refused = o.status === 402 && !o.broken && !o.overflow && !o.first ? gatewayRefusalOf(o.doc, cutText) : null;
+      // The provider's budget or credits refusal (the gateway's 402 with its error type; OpenRouter's 402, or its 403
+      // for a key, guardrail or workspace budget): refused before any model ran, so $0. The pass goes on (the worker sees
+      // the answer and decides); later billable calls to that provider get the same refusal.
+      const refused = (o.status === 402 || o.status === 403) && !o.broken && !o.overflow && !o.first ? providerRefusalOf(route.provider, o.status, o.doc, cutText) : null;
       if (refused) {
         s.failed += 1;
         s.gatewayRefused ??= refused;
+        if (!s.refusedBy.has(route.provider)) s.refusedBy.set(route.provider, refused);
         if (s.pass) s.pass.gatewayRefused ??= refused;
-        once("gateway", `gateway relay: ${gatewayRefusalText(refused)}; the call cost $0, and later calls in this stage get the same refusal`);
+        once(`gateway-${route.provider}`, `gateway relay: ${gatewayRefusalText(refused)}; the call cost $0, and later calls to ${provider.label} in this stage get the same refusal`);
         return { usd: 0, basis: "gateway-refused", type: refused.type };
+      }
+      // A known refusal (a bad or unauthorised request, a missing model, too large, unprocessable, rate limited; on
+      // OpenRouter also a 402 for its in-flight budget the relay's sends outlasted): the provider refused the call, which
+      // is not billed. Should it name a generation all the same, that is looked up aside, and a cost its record gives is booked.
+      if ((UNBILLED.has(o.status) || (route.family === "openrouter" && o.status === 402)) && !o.broken) {
+        s.failed += 1;
+        const id = errorGenerationId(o.overflow || o.stream ? null : o.doc, headerId, genId);
+        if (id) reconcileUp(id, 0, call, slot);
+        return { usd: 0, basis: "refused", type: errorTypeOf(o.doc), ...(id ? { id } : {}) };
       }
       const ok = !o.sentError && o.status >= 200 && o.status < 300;
       // A stream's `finish` event carries the gateway's cost: once it came, the call is priced however the socket ended.
@@ -1437,7 +1564,7 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
       // was sent. A failed call, which the caller did not shape.
       const streamFailed = ok && !o.broken && o.stream && o.errored && !o.doc;
       const complete = ok && (!o.broken || finished) && !streamFailed;
-      if (complete && route.job === "start") return startJob(o, headerId, call, `${origin}${req.url.replace(/\/start$/, "/status")}`, headers);
+      if (complete && route.job === "start") return startJob(o, headerId, call, `${origins[route.provider]}${req.url.replace(/\/start$/, "/status")}`, headers);
       // A complete answer too large to read its cost: priced by its header's generation when it names one; else the
       // caller can ask for such an answer, so it never passes as an unknown cost.
       if (complete && o.overflow) {
@@ -1455,8 +1582,8 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
         const whole = !o.sentError && !o.broken && !o.overflow && !o.stream && !o.first;
         const type = whole ? errorTypeOf(o.doc) : null;
         // Its generation, when the answer names one: the error body's, the header's, a stream's first or finish event's.
-        const streamId = o.stream ? [costOf(o.doc, route.family, o.first, headerId).id, o.first?.id].find((v) => typeof v === "string" && GEN_ID.test(v)) || null : null;
-        const id = o.sentError ? null : errorGenerationId(o.overflow || o.stream ? null : o.doc, headerId) || streamId;
+        const streamId = o.stream ? [costOf(o.doc, route.family, o.first, headerId).id, o.first?.id].find((v) => typeof v === "string" && genId.test(v)) || null : null;
+        const id = o.sentError ? null : errorGenerationId(o.overflow || o.stream ? null : o.doc, headerId, genId) || streamId;
         if (type && o.status >= 400 && o.status < 500 && PRE_MODEL_ERRORS.has(type)) {
           s.failed += 1;
           if (id) reconcileUp(id, 0, call, slot);
@@ -1570,6 +1697,8 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
     socketDir: socketDir ?? dir,
     token,
     probeId,
+    /** The hosts the relay forwards to: one per provider it holds a key for. */
+    hosts: Object.values(RELAY_PROVIDERS).filter((p) => keys[p.kind]).map((p) => new URL(origins[p.kind]).hostname),
     /** A command reached the relay's way in another than its forwarder (sandbox-proxy.mjs): counted as the forwarder's ping is. */
     ping() {
       s.pings += 1;
@@ -1581,7 +1710,7 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
     beginPass(budget) {
       s.lookupsEndBy = null;
       s.lookupsEnd = new AbortController();
-      s.pass = { budget: capOn ? Math.max(0, Number(budget) || 0) : null, usd: 0, calls: 0, unknown: 0, capped: false, pings: 0, jobs: new Map(), prices: null, distrust: new Set() };
+      s.pass = { budget: capOn ? Math.max(0, Number(budget) || 0) : null, usd: 0, calls: 0, unknown: 0, capped: false, pings: 0, jobs: new Map(), prices: {}, distrust: new Set() };
       pump();
     },
     /**

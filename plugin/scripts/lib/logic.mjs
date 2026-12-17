@@ -8,7 +8,7 @@ import { BILLING, BILLING_WORDS, UNKNOWN_WHY, addBilling, billingCode, billingRe
 import { missingSecretsOf } from "./worker-secrets.mjs";
 import { lineClock, logTime, whenText } from "./clock.mjs";
 import { timeRead } from "./stage-time.mjs";
-import { GATEWAY } from "./adapters/decider.mjs";
+import { HOSTED } from "./adapters/decider.mjs";
 
 /** usage.mjs refusalCause, which harness.mjs reads too (usage.mjs noResetLimit). */
 export { refusalCause };
@@ -730,7 +730,7 @@ export const fixScopeReason = (all, unknown = [], judged = [], { checks = false,
   const listed = `answer in a maintainer comment that the plan must list ${named} in its files (an item's \`files\` in plan.json), and resume: the next work stage's plan lists them, which puts them in the fix passes' scope`;
   const allow = checks
     ? `to allow it, ${listed}; or, for a file setup and install neither name nor run, say in a maintainer comment why the fix needs that change and resume: the next fix pass's fence check reads the maintainers' comments`
-    : `no decision model can judge such a change here (decision_route off, or no ${GATEWAY.label} key), so no comment lets it go by itself; to allow it, ${listed}`;
+    : `no decision model can judge such a change here (decision_route off, or no ${HOSTED.map((h) => h.label).join(" or ")} key), so no comment lets it go by itself; to allow it, ${listed}`;
   return `${own ? `${own}; and ` : ""}a fix pass changed ${named} (toolchain, lockfile or CI configuration), which neither the plan's files nor the review comments it answers list${judged.length ? `; the fence check: ${judged.slice(0, 3).join("; ")}${judged.length > 3 ? `; and ${judged.length - 3} more` : ""}` : ""}; ${allow}${unknown.length ? `. The setup or install command runs ${unknown.slice(0, 3).join(", ")}${unknown.length > 3 ? ` and ${unknown.length - 3} more` : ""}, which Pendulum cannot resolve to repository files, so every file counts as one it may run; name each file literally in the command, or move the command into a script file` : ""}`;
 };
 
@@ -1065,7 +1065,7 @@ export function clip(text, max = REASON_MAX) {
 export const BLOCK_CAUSES = Object.freeze({
   "max-usd": Object.freeze({ external: true, what: "Pendulum's max_usd cap reached" }),
   "max-objective-usd": Object.freeze({ external: true, what: "Pendulum's max_objective_usd cap reached: the Objective's known spend across its stages" }),
-  "gateway-budget": Object.freeze({ external: true, what: "the Vercel AI Gateway refused for its own budget or credits" }),
+  "gateway-budget": Object.freeze({ external: true, what: "the Vercel AI Gateway or OpenRouter refused for its own budget or credits" }),
   "provider-quota": Object.freeze({ external: true, what: "a provider's quota, usage limit, plan limit or billing refusal: the model provider (a subscription's usage limit included), GitHub's Git LFS storage, GitHub's API rate limit spent until a reset past the stage's deadline, or the sandbox vendor's plan" }),
   outage: Object.freeze({ external: true, what: "a provider or GitHub outage Pendulum waited or retried through by its rules, this machine's own network included (lib/network.mjs)" }),
   setup: Object.freeze({ external: false, what: "a setup gap: a credential or payment method, a secret, a host, an install, any other Git LFS refusal, the repository's settings or rules, the author's access" }),
@@ -3701,7 +3701,7 @@ export function decisionSpendEntries(body) {
 }
 /**
  * A body's decision spend as spendOf's `{usd, unknown, byBilling}`: every line's, or `date`'s only. A decision call
- * outside a stage is the gateway's (adapters/decider.mjs GATEWAY), billed to its key: its dollars are `api` (usage.mjs BILLING).
+ * outside a stage is a hosted provider's (adapters/decider.mjs HOSTED), billed to its key: its dollars are `api` (usage.mjs BILLING).
  */
 export function decisionSpendOf(body, { date = null } = {}) {
   const lines = decisionSpendEntries(body).filter((e) => date === null || e.date === date);

@@ -7,6 +7,7 @@
   "plugin/scripts/lib/accounts.mjs": 6,
   "plugin/scripts/lib/activation.mjs": 1,
   "plugin/scripts/lib/adapters/decider-harness.mjs": 1,
+  "plugin/scripts/lib/adapters/openrouter.mjs": 1,
   "plugin/scripts/lib/adapters/sandbox-vercel.mjs": 3,
   "plugin/scripts/lib/adapters/sandbox.mjs": 7,
   "plugin/scripts/lib/adapters/vercel-sdk.mjs": 1,

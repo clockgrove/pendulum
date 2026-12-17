@@ -9,7 +9,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { GATEWAY } from "./adapters/decider.mjs";
+import { hostedOf } from "./adapters/decider.mjs";
+import { OPENROUTER_REFUSALS } from "./adapters/openrouter.mjs";
 
 /**
  * Codex prices, USD per million tokens: the one table (codex-prices.json beside this file), which the bench reads too.
@@ -55,19 +56,19 @@ export const UNKNOWN_WHY = {
   "sub-agent": "a Codex sub-agent thread could not be read or priced",
   // Copilot reported no AI credits, or reported them partial, pending, unavailable, negative, or zero for a run that used tokens.
   credits: "Copilot did not report the run's AI credits in full",
-  // Calls through the relayed Vercel AI Gateway key whose cost the gateway never reported (gateway-relay.mjs).
+  // Calls through a relayed Vercel AI Gateway or OpenRouter key whose cost the provider never reported (gateway-relay.mjs).
   relay: "calls through the relayed gateway key whose cost the gateway did not report",
   // A cloud sandbox's usage the vendor did not report (adapters/sandbox.mjs stageVendorCost).
   sandbox: "the sandbox vendor did not report the stage's usage",
   // Decision calls through the Vercel AI Gateway (adapters/decider-vercel-ai-gateway.mjs DECISION_UNKNOWN), by what came back: a call
   // that failed after it was sent, with no figure and no record to price it;
-  decision: "decision calls through the Vercel AI Gateway that failed after they were sent, with no cost reported",
+  decision: "decision calls through the Vercel AI Gateway or OpenRouter that failed after they were sent, with no cost reported",
   // the gateway answered and gave no cost: none in its answer, and no generation named or no record of it;
-  "decision-no-cost": "decision calls the Vercel AI Gateway answered without a cost: none in the answer and no generation record",
+  "decision-no-cost": "decision calls the Vercel AI Gateway or OpenRouter answered without a cost: none in the answer and no generation record",
   // the generation the call named was looked up and every lookup failed, or the lookup's bound passed;
-  "decision-lookup": "decision calls through the Vercel AI Gateway whose generation lookup failed before it gave a cost",
+  "decision-lookup": "decision calls through the Vercel AI Gateway or OpenRouter whose generation lookup failed before it gave a cost",
   // the stage wrote its usage before the call's price came (decider.mjs settleDecisionCosts' bound).
-  "decision-unsettled": "decision calls through the Vercel AI Gateway whose price had not come when the stage wrote its usage",
+  "decision-unsettled": "decision calls through the Vercel AI Gateway or OpenRouter whose price had not come when the stage wrote its usage",
   // The scorer's: a usage record from before records named their progress comment, beside a comment of its stage with
   // dollars that no record names; it may be that comment's stage, so its figure is not added to the comment's
   // (cost-join.mjs withLines).
@@ -186,11 +187,11 @@ export function passBilling(billing, rec) {
 
 /**
  * The kind the stage's harness passes share (BILLING): one kind, or `unknown` when they differ, name none or none ran. An
- * gateway decision record (`decider` the gateway's kind, adapters/decider.mjs GATEWAY, billed `api` to the gateway key) runs no harness: it is in
+ * hosted decision record (`decider` a hosted provider's kind, adapters/decider.mjs HOSTED, billed `api` to its key) runs no harness: it is in
  * usdByBilling's `api` part, not in this kind.
  */
 export function stageBilling(records, billing) {
-  const kinds = new Set((records || []).filter((r) => r && !r.noRun && r.decider !== GATEWAY.kind).map((r) => (isKind(r.billing) || isKind(billing) ? passBilling(billing, r) : "unknown")));
+  const kinds = new Set((records || []).filter((r) => r && !r.noRun && !hostedOf(r.decider)).map((r) => (isKind(r.billing) || isKind(billing) ? passBilling(billing, r) : "unknown")));
   return kinds.size === 1 ? [...kinds][0] : "unknown";
 }
 
@@ -726,10 +727,10 @@ export const modelLimited = (r) => usageLimited(r) && r.modelScoped === true;
 
 /** Provider error types and codes (REFUSED_KINDS) that are a quota or billing refusal, by whose account. */
 const PROVIDER_QUOTA_KINDS = new Set(["usage_limit_reached", "insufficient_quota", "billing_error", "quota", ...COPILOT_USER_LIMITS]);
-const GATEWAY_BUDGET_KINDS = new Set(["quota_for_entity_exceeded", "insufficient_funds"]);
+const GATEWAY_BUDGET_KINDS = new Set(["quota_for_entity_exceeded", "insufficient_funds", ...OPENROUTER_REFUSALS]);
 
 /**
- * A provider refusal's cause (providerRefusal): the Vercel AI Gateway's budget or credits, the provider's quota or
+ * A provider refusal's cause (providerRefusal): the Vercel AI Gateway's or OpenRouter's budget or credits, the provider's quota or
  * billing (those kinds, or HTTP 402), else a setup gap (a key, an authorization, a payment method, a request the
  * settings make).
  */
