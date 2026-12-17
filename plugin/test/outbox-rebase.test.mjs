@@ -386,11 +386,12 @@ test("#1327: the word edits two hunks can share are a value or name within one l
     out = e.stdout;
   }
   const words = hunksOf(out);
-  assert.deepEqual([...editsOf({ from: 1, count: 4 }, words)].map((e) => e.split("\u0000")), [["8080", "9090"]]);
+  // The value with its anchor: the word before it on its line and the one after.
+  assert.deepEqual([...editsOf({ from: 1, count: 4 }, words)], [["8080\u00009090", [{ before: ["listen"], after: [";"] }]]]);
   assert.equal(EDIT_WORDS, 4);
 });
 
-test("#1327: a moot question about a hunk of main's is shown main's other hunks that make the same word edit where the old words still stand here and the new words there: a port moved in two places and kept in one, as written or adapted, a rename kept at the definition only; none where the branch replaced what the edit applied to", async () => {
+test("#1327: a moot question about a hunk of main's is shown main's other hunks that make the same word edit where the old words still stand here and the new words there: a port moved in two places and kept in one, as written or adapted, a rename kept at the definition only; none where the branch replaced what the edit applied to, or where only a bare value is shared", async () => {
   const fill = (n) => Array.from({ length: n }, (_, i) => `// filler ${i + 1} ${"x".repeat(30)}`).join("\n");
   // Every moot question the check asks about a hunk of main's, by its input.
   const moot = async (path, { base, branch, main, merge }) => {
@@ -419,7 +420,11 @@ test("#1327: a moot question about a hunk of main's is shown main's other hunks 
   // without the same edit elsewhere, which main's change to the whole file leaves moot here.
   const [call] = await moot("src/load.js", { base: load("parse", "parse(raw)"), branch: load("parse", "readYaml(raw)"), main: load("parseConfig", "parseConfig(raw)"), merge: load("parseConfig", "readYaml(raw)") });
   const [url] = await moot("src/config.js", { base: port('"http://localhost:8080/api"', "8080"), branch: port("config.healthUrl", "8080"), main: port('"http://localhost:9090/api"', "9090"), merge: port("config.healthUrl", "9090") });
-  for (const q of [call, url]) {
+  // Main moves two unrelated settings from 1 to 2; the branch gives the version its own value, which holds a `1` of its
+  // own: the version's 1 is gone from its anchor, and nothing links it to the retries kept at 2.
+  const settings = (retries, version) => `export const settings = {\n  retries: ${retries},\n${fill(12)}\n  version: ${version},\n};\n`;
+  const [digit] = await moot("src/settings.js", { base: settings(1, 1), branch: settings(1, '"1.5-beta"'), main: settings(2, 2), merge: settings(2, '"1.5-beta"') });
+  for (const q of [call, url, digit]) {
     assert.doesNotMatch(q.input, /For context, not asked about/);
     assert.equal(q.instructions, mootQuestion("main").instructions);
   }

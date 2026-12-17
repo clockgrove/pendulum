@@ -24,7 +24,7 @@ import { NetworkDown, OUTAGE, downFor, gitProxyEnv, networkBack, originOf, stopp
 import { commandFailed, gitError, heldSecrets, log, logName, redactSecrets, secretForms } from "./inputs.mjs";
 import { untarAsAgent } from "./untar.mjs";
 import { entriesProblem, patchFiles, patchTextProblem, rawEntries } from "./handover.mjs";
-import { addedOf, allChanged, aloneHeld, contextPart, hunkHeld, hunkPart, hunkView, hunksOf, keptInput, lineCounts, linesAt, linesGone, linesHeld, linesMissing, nearOf, newLine, placesOf, removedOf, sameLines, subsOf, withNear, WORD_DIFF, editsOf, mergedAt, wordsIn } from "./kept.mjs";
+import { addedOf, allChanged, aloneHeld, contextPart, hunkHeld, hunkPart, hunkView, hunksOf, keptInput, lineCounts, linesAt, linesGone, linesHeld, linesMissing, nearOf, newLine, placesOf, removedOf, sameLines, subsOf, withNear, WORD_DIFF, editsOf, mergedAt, standsIn } from "./kept.mjs";
 import { PROSE_ATTRS, isProse, proseAttrs, sentenceMerge } from "./sentences.mjs";
 import { jsonMerge, keepsBoth } from "./json-merge.mjs";
 import { GATEWAY } from "./adapters/decider.mjs";
@@ -1171,19 +1171,20 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         // version standing here as moot even where the merge keeps the same edit elsewhere (a port moved in two places,
         // kept in one; a rename kept at the definition only). Only an edit whose old words still stand in the merged
         // lines here (the other side kept what it applies to) and whose new words stand in the merged lines where the
-        // other hunk applies (the merge has it there, as written or adapted: `app.listen(9090, host)`), on exact words
-        // (kept.mjs wordsIn); else the question is as without them: where the branch replaced the call or the value
-        // with its own, nothing of the old words is left here for the edit to apply to.
+        // other hunk applies (the merge has it there, as written or adapted: `app.listen(9090, host)`), on exact words,
+        // each at its own anchor, the words before it on its line (kept.mjs standsIn): `version: "1.5-beta"` does not
+        // keep the old `1` of `version: 1`. Else the question is as without them: where the branch replaced the call
+        // or the value with its own, nothing of the old words is left here for the edit to apply to.
         // They go last for size, after the other files' and this file's lines.
         const words = hunksOf((await diff(change.before, change.after, p, { extra: WORD_DIFF, max: readMaxBytes })) ?? "");
         const here = mergedAt(lines, toHead, was);
-        const own = new Set([...editsOf(h.raw, words)].filter((e) => wordsIn(e.split("\u0000")[0], here)));
+        const own = new Set([...editsOf(h.raw, words)].filter(([e, at]) => at.some((x) => standsIn(e.split("\u0000")[0], x, here))).map(([e]) => e));
         const sides = await ranges(change.before, change.after);
         const same = hunks
           .filter((x) => x !== h && !x.over)
           .map((x) => {
             const there = mergedAt(subsOf(x.raw, sides).flatMap((m) => Array.from({ length: m.count }, (_, i) => m.from + i)), toHead, was);
-            const edits = [...editsOf(x.raw, words)].filter((e) => own.has(e)).map((e) => e.split("\u0000")).filter(([, b]) => wordsIn(b, there));
+            const edits = [...editsOf(x.raw, words)].filter(([e, at]) => own.has(e) && at.some((y) => standsIn(e.split("\u0000")[1], y, there))).map(([e]) => e.split("\u0000"));
             return { x, edits };
           })
           .filter((y) => y.edits.length)

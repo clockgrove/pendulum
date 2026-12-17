@@ -183,30 +183,44 @@ const wordy = (text) => [...WORDS.segment(text)].some((x) => x.isWordLike);
 export const EDIT_WORDS = 4;
 
 /**
+ * #1327: how many of the words a line has right before an edit (or, at the line's start, right after it) anchor it: the
+ * key, callee or host the value or name belongs to (`retries:`, `listen(`, `localhost:`, `config =`). Two lines that
+ * change the same bare literal (`1` to `2`, `false` to `true`) share no edit unless each still stands at its own anchor.
+ */
+export const ANCHOR_WORDS = 2;
+
+/**
  * #1327: the edits `hunk` (git's old side, {from, count}) makes word by word, as git's word diff of its side's change
  * says them (`words`: hunksOf a `--word-diff=porcelain -U0` diff of it, WORD_DIFF): each run of old words replaced by a
- * run of new words within one line of the hunk's old lines, as "old\u0000new", a run that holds a letter or digit on
- * either side (a value, name or text, not a bracket alone) and at most EDIT_WORDS words on each. Within one line: a
- * change that runs over a line's end (the porcelain's `~` inside the run of `-` and `+` lines, `-8080 end`, `~`,
- * `-start`, `+9090`) does not say which new words stand for which old ones, and gives none. Exact words: what the moot
- * question is told two hunks share.
+ * run of new words within one line of the hunk's old lines, keyed "old\u0000new", a run that holds a letter or digit on
+ * either side (a value, name or text, not a bracket alone) and at most EDIT_WORDS words on each; each key with the
+ * anchors it has in the hunk ({before, after}: the ANCHOR_WORDS words of the same line before it and after it, as
+ * wordsOf splits them, [] at the line's start or end), for standsIn. Within one line: a change that runs over a line's
+ * end (the porcelain's `~` inside the run of `-` and `+` lines, `-8080 end`, `~`, `-start`, `+9090`) does not say
+ * which new words stand for which old ones, and gives none. Exact words: what the moot question is told two hunks share.
  */
 export function editsOf(hunk, words) {
   const end = hunk.count ? hunk.from + hunk.count - 1 : hunk.from;
-  const out = new Set();
+  const out = new Map();
+  const changed = (l) => l[0] === "-" || l[0] === "+" || l[0] === "~";
   for (const w of words.filter((x) => x.count && x.from <= end && x.from + x.count - 1 >= hunk.from)) {
-    // The runs of changed words and line ends, between words both sides have.
-    const runs = [[]];
-    for (const line of String(w.text).split("\n").slice(1)) {
-      if (line[0] === "-" || line[0] === "+" || line[0] === "~") runs.at(-1).push(line);
-      else runs.push([]);
-    }
-    for (const run of runs) {
-      const ends = (l) => l[0] === "~";
-      const mid = run.slice(run.findIndex((l) => !ends(l)), run.length - [...run].reverse().findIndex((l) => !ends(l)));
+    const lines = String(w.text).split("\n").slice(1);
+    // Each run of changed words and line ends, between words both sides have (` ` lines, the same line's).
+    for (let s = 0; s < lines.length; s++) {
+      if (!changed(lines[s])) continue;
+      let e = s;
+      while (e < lines.length && changed(lines[e])) e++;
+      const run = lines.slice(s, e);
+      const [lead, tail] = [run.findIndex((l) => l[0] !== "~"), [...run].reverse().findIndex((l) => l[0] !== "~")];
+      const mid = lead < 0 ? [] : run.slice(lead, run.length - tail);
+      const before = lead === 0 && s > 0 && lines[s - 1][0] === " " ? wordsOf(lines[s - 1].slice(1)).slice(-ANCHOR_WORDS) : [];
+      const after = tail === 0 && e < lines.length && lines[e][0] === " " ? wordsOf(lines[e].slice(1)).slice(0, ANCHOR_WORDS) : [];
+      s = e - 1;
       if (mid.length !== 2 || mid[0][0] !== "-" || mid[1][0] !== "+") continue;
       const [a, b] = [mid[0].slice(1), mid[1].slice(1)];
-      if (wordy(a + b) && wordsOf(a).length <= EDIT_WORDS && wordsOf(b).length <= EDIT_WORDS) out.add(`${a}\u0000${b}`);
+      if (!wordy(a + b) || wordsOf(a).length > EDIT_WORDS || wordsOf(b).length > EDIT_WORDS) continue;
+      const key = `${a}\u0000${b}`;
+      out.set(key, [...(out.get(key) ?? []), { before, after }]);
     }
   }
   return out;
@@ -235,11 +249,23 @@ export function wordsOf(text) {
   return out;
 }
 
-/** #1327: whether the words of `part` (wordsOf) stand in `text`, in order and next to each other; false for none. */
-export function wordsIn(part, text) {
-  const [p, t] = [wordsOf(part), wordsOf(text)];
+/**
+ * #1327: whether the words of `part` (wordsOf) stand on one line of `text`, in order and next to each other, at `anchor`
+ * (editsOf's {before, after}): right after its `before` words; with none (the edit began its line), right before its
+ * `after` words; with neither, as the whole line. False for no words.
+ */
+export function standsIn(part, { before = [], after = [] }, text) {
+  const p = wordsOf(part);
   if (!p.length) return false;
-  for (let i = 0; i + p.length <= t.length; i++) if (p.every((x, j) => x === t[i + j])) return true;
+  const want = before.length ? [...before, ...p] : [...p, ...after];
+  for (const line of String(text).split("\n")) {
+    const t = wordsOf(line);
+    if (!before.length && !after.length) {
+      if (t.length === p.length && p.every((x, j) => x === t[j])) return true;
+      continue;
+    }
+    for (let i = 0; i + want.length <= t.length; i++) if (want.every((x, j) => x === t[i + j])) return true;
+  }
   return false;
 }
 
