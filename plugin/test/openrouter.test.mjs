@@ -275,8 +275,8 @@ test("relay: on the user's own provider key (usage.is_byok) a call costs OpenRou
     const pass = await relay.endPass();
     assert.deepEqual([pass.usd, pass.calls, pass.unknown], [0.0073, 5, 2]);
     const looked = or.seen.filter((x) => x.path === "/api/v1/generation").map((x) => x.url.split("id=")[1]);
-    assert.ok(looked.includes("gen-10-abcdef10"), "an answer with no usage is priced from its record");
-    assert.ok(!looked.includes("gen-7-abcdef07") && !looked.includes("gen-8-abcdef08"), "a BYOK answer is never looked up: its record says the fee alone");
+    // An answer with no usage is priced from its record; a BYOK answer is never looked up (its record says the fee alone).
+    assert.deepEqual(["gen-10-abcdef10", "gen-7-abcdef07", "gen-8-abcdef08"].map((id) => looked.includes(id)), [true, false, false]);
   } finally {
     await relay.close();
     await or.close();
