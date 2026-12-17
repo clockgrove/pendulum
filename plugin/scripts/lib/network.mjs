@@ -5,7 +5,10 @@
 // host gets an answer. One probe loop per host, however many calls wait on it, and one log line when the host is lost and one
 // when it answers again. Any HTTP answer, a 5xx or a 429 included, is GitHub (or the provider) answering: the client's
 // own retries handle those (github.mjs RETRY), until a 5xx outlasts them: then GitHub is down for the caller, an outage
-// of its host (github.mjs outlasted) named by the status (#353). One exception: GitHub's primary rate limit spent (#250). That answer
+// of its host (github.mjs outlasted) named by the status (#353). A connection cut mid-request (resetCode) may have reached
+// the host, so it goes again only as its caller allows, after waiting for the host while a probe of it gets no answer; one
+// that outlasts the retries is an outage of its host too, named by its code (#1338), as is a git network command with no
+// final answer past its own (outbox.mjs netFailed). One exception: GitHub's primary rate limit spent (#250). That answer
 // says no request will pass until its reset, a known moment, so it is an outage of known length of that one quota (the
 // host, the quota GitHub counts the request against, the token: quotaKey): a process that waits outages out sends nothing
 // more against that quota until the reset (plus a little jitter), one sleep and two log lines for all its callers, no
@@ -24,6 +27,17 @@ const PROXY_502 = "ERR_PROXY_502";
 
 /** Node fetch's connect-level failures: no byte of the request left this machine, or its connect timed out. */
 const UNREACHABLE = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH", "UND_ERR_CONNECT_TIMEOUT"]);
+
+/**
+ * Node fetch's failures of a connection cut while its request was under way (#1338): reset or aborted by the network, a
+ * socket undici found closed, an answer whose headers or body stopped coming. The request may have reached the host, so
+ * this is no proof that nothing was done (not UNREACHABLE), but no answer from the host either: this machine's network,
+ * a Wi-Fi that comes and goes. A proxy's or the caller's abort (UND_ERR_ABORTED) is not one.
+ */
+const RESET = new Set(["ECONNRESET", "ECONNABORTED", "EPIPE", "ETIMEDOUT", "UND_ERR_SOCKET", "UND_ERR_CLOSED", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"]);
+
+/** Whether a code (causeCode) is a connection cut mid-request (RESET). */
+export const resetCode = (code) => RESET.has(code);
 
 /**
  * The first system or undici code on an error or its causes (fetch wraps them as TypeError("fetch failed")). No
@@ -794,13 +808,14 @@ export async function stepCutOff(hosts, { startedMs, endedMs = OUTAGE.now(), see
 
 /**
  * The outage a NetworkDown (or a bare connect-level error) names, for an exit: {origin, host, code, since} (ms), plus
- * `resetAt` (ms) and `quota` (quotaResource's name) for GitHub's spent rate limit.
+ * `resetAt` (ms) and `quota` (quotaResource's name) for GitHub's spent rate limit, and `answered` for a failure its host
+ * answered a probe after (github.mjs withRetry, outbox.mjs netFailed).
  */
 export function outageOf(e, now = OUTAGE.now()) {
   // An error that names no outage (a bare connect failure): the one this process last gave up on, if any.
   const known = e?.origin && Number.isFinite(e?.since) ? e : (e?.origin && GIVEN_UP.get(e.origin)) || [...GIVEN_UP.values()].at(-1) || e;
   const origin = known?.origin ?? null;
-  return { origin, host: origin ? hostOf(origin) : "the network", code: known?.code || causeCode(e) || "no answer", since: Number.isFinite(known?.since) ? known.since : now, ...(typeof known?.endpoint === "string" ? { endpoint: known.endpoint } : {}), ...(Number.isFinite(known?.resetAt) ? { resetAt: known.resetAt, quota: quotaName(known.key) } : {}) };
+  return { origin, host: origin ? hostOf(origin) : "the network", code: known?.code || causeCode(e) || "no answer", since: Number.isFinite(known?.since) ? known.since : now, ...(typeof known?.endpoint === "string" ? { endpoint: known.endpoint } : {}), ...(known?.answered === true ? { answered: true } : {}), ...(Number.isFinite(known?.resetAt) ? { resetAt: known.resetAt, quota: quotaName(known.key) } : {}) };
 }
 
 /** A paused or Blocked stage's reason for an outage (outageOf's fields, `since` and `resetAt` in ms). */

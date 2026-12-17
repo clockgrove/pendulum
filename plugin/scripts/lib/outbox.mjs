@@ -393,6 +393,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       r.failingSince = failingSince;
       if (r.code !== 0 && remoteOrigin && (waitingOutages() || stoppedWaiting()) && gitTransport(r, ref)) {
         const down = await unreachableNow([remoteOrigin]);
+        // The host answered after this failure (`answered`: serve bounds the pauses on one, local.mjs answeredOut).
+        r.answered = !down;
         // Stopped waiting: the stage ends on the outage (NetworkDown), never on a push refused for it.
         if (down && stoppedWaiting()) throw downFor(down.origin) ?? new NetworkDown({ ...down, since: OUTAGE.now() });
         if (down) {
@@ -411,9 +413,19 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       if (landed && (await landed().catch(() => false))) return { ...r, code: 0, landed: true };
     }
   };
+  /**
+   * The error of a git network command (`args`) that `r`, net's last try, failed: commandFailed's. One with no final
+   * answer from the remote's host past its retries (gitTransport: a reset, a dropped or cut transfer, the remote's host
+   * answering a probe in between, as a Wi-Fi that comes and goes does) is that host's outage too (#1338), as a GitHub
+   * API failure past the client's retries is (github.mjs outlasted): the stage ends on it, paused locally and an
+   * `outage` Block elsewhere (network.mjs unreachable), never a crash; `answered` when the host answered a probe after
+   * its last try, which serve counts (local.mjs answeredOut), since a failure that stands (a full disk, a token git
+   * refuses) looks the same. A path's remote has no host: a failure.
+   */
+  const netFailed = (what, args, r) => commandFailed(what, r, remoteOrigin && gitTransport(r) ? { offline: true, origin: remoteOrigin, code: `git exit ${r.code}`, since: r.failingSince ?? OUTAGE.now(), endpoint: `git ${args[0]}`, ...(r.answered ? { answered: true } : {}) } : {});
   const netMust = async (what, args) => {
     const r = await net(what, args);
-    if (r.code !== 0) throw commandFailed(`git ${args[0]} in Pendulum's mirror failed`, r);
+    if (r.code !== 0) throw netFailed(`git ${args[0]} in Pendulum's mirror failed`, args, r);
     return r.stdout.trim();
   };
   // A git command as the agent, in its checkout and its sandbox.
@@ -426,8 +438,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   await must(["config", "remote.origin.url", remote]);
   /** GitHub's head of a branch, read from the server (never a remote-tracking ref), or "" when it does not exist. */
   const serverHead = async (ref) => {
-    const r = await net("ls-remote", ["ls-remote", "origin", `refs/heads/${ref}`]);
-    if (r.code !== 0) throw commandFailed("the branch on GitHub could not be read", r);
+    const args = ["ls-remote", "origin", `refs/heads/${ref}`];
+    const r = await net("ls-remote", args);
+    if (r.code !== 0) throw netFailed("the branch on GitHub could not be read", args, r);
     // ls-remote matches a pattern by its tail (refs/heads/x/refs/heads/<ref> too): only the exact ref counts.
     const line = r.stdout.split("\n").map((l) => l.split("\t")).find(([, name]) => name === `refs/heads/${ref}`);
     return line && /^[0-9a-f]{40,64}$/.test(line[0]) ? line[0] : "";

@@ -543,15 +543,26 @@ export function lapseReason({ stage, result, failure, count, judged }) {
  * as serve's tick decides it (pausedHere) and `run --wait` in place (waitPaused). Paused on GitHub's spent rate limit:
  * once its reset has passed, with no probe (GitHub answers while the limit is spent). Paused on GitHub's 5xx or a
  * provider's busy answer: after its doubling wait (serverWait), not on a probe, which answers while one endpoint fails.
- * Paused on this machine's network: once the host it could not reach answers a probe (`probe`, network.mjs probe: null
- * when it answers). Either of the last two at once past OUTAGE.blockMs, so resume Blocks it (a provider unreachable
- * while GitHub answers would otherwise stay Running with no notice).
+ * Paused on a failure its host answered a probe after (`answered`): after its own doubling wait (answeredWait), then
+ * once the host answers a probe; at once past its count (answeredOut), so resume Blocks it. Paused on this machine's
+ * network: once the host it could not reach answers a probe (`probe`, network.mjs probe: null when it answers). Each of
+ * the last three at once past OUTAGE.blockMs, so resume Blocks it (a provider unreachable while GitHub answers would
+ * otherwise stay Running with no notice).
  */
 export async function outageDue(off, now, probe = probeHost) {
   if (Number.isFinite(off.reset)) return now >= off.reset;
   if (serverDown(off.code) && off.server) return now - off.since >= OUTAGE.blockMs || now >= off.server.at + serverWait(off.server.pauses);
-  return !off.origin || now - off.since >= OUTAGE.blockMs || (await probe(off.origin)) === null;
+  if (answeredOut(off) || now - off.since >= OUTAGE.blockMs) return true;
+  if (off.answered && now < off.answered.at + answeredWait(off.answered.pauses)) return false;
+  return !off.origin || (await probe(off.origin)) === null;
 }
+
+/**
+ * The wait before resuming the `pauses`th pause in a row on a failure its host answered a probe after (answeredOut):
+ * 2, 4, 8… minutes, the 5xx path's doubling (serverWait) a step on, so a network that comes and goes for minutes, which
+ * the host answering a probe between does not rule out, has passed before the count runs out.
+ */
+export const answeredWait = (pauses) => serverWait(pauses + 1);
 
 /** Whether a pause (`off`) is one on a host, which an outage's bound Blocks: never one on a usage limit or on account labels. */
 const onHost = (off) => !!off && !off.harness && !off.pinWait;
@@ -561,11 +572,25 @@ export const asksStatusPage = (off, now) => onHost(off) && serverDown(off.code) 
 export const outageBlocks = (off, now, own) => onHost(off) && (!!own || now - off.since >= OUTAGE.blockMs);
 
 /**
- * The Block of a pause on an outage (resume, once outageBlocks): GitHub's 5xx on one request whose status page said
- * operational before and after one more try (`own`) is the request's (cause `pendulum`); a 5xx past the bound names the
- * pauses; a host this machine could not reach names whether the network is `back`. Each a cause `outage`.
+ * Whether a pause (`off`) on one request that failed while its host answered a probe (`off.answered`, outagePaused: a
+ * cut connection, a git transfer with no final answer, #1338) comes after its count's last wait: past `max`
+ * (PENDULUM_LOCAL_LAPSE_MAX when it paused) in a row, each resumed after its doubling wait (answeredWait), no stage
+ * getting past it between. With the host answering, a failure that stands (a full disk, a token git refuses) cannot be
+ * told from a network that comes and goes for that long, so resume Blocks it on the failure itself (outageBlock
+ * `repeated`) rather than resuming it into the same failure until OUTAGE.blockMs. A pause on a host that did not answer
+ * has no such count.
  */
-export function outageBlock({ off, now, own, back }) {
+export const answeredOut = (off) => onHost(off) && !!off.answered && off.answered.pauses > off.answered.max;
+
+/**
+ * The Block of a pause on an outage (resume, once outageBlocks or answeredOut): the same failure with its host answering
+ * on each of its pauses in a row (`repeated`, answeredOut) is the failure's own, quoted as a crash's was (`said`), cause
+ * `pendulum`; GitHub's 5xx on one request whose status page said operational before and after one more try (`own`) is
+ * the request's (cause `pendulum`); a 5xx past the bound names the pauses; a host this machine could not reach names
+ * whether the network is `back`. Each a cause `outage`.
+ */
+export function outageBlock({ off, now, own, back, repeated = false }) {
+  if (repeated) return { reason: `${off.answered.said || lostText(off.host, off.code)}; the ${off.stage || "work"} stage ended on it ${off.answered.pauses} times in a row at ${off.endpoint || "the same request"}, ${off.host} answering a probe each time, so it is not this machine's network. Resume to run it again once that is fixed.`, cause: "pendulum" };
   const reason = own
     ? `${lostText(off.host, off.code, off.endpoint)} from ${whenText(off.server.requestSince ?? off.since)}; ${own}, before and after one more try, so the failure is this request's, not a GitHub incident. Resume to run it again once that request is fixed.`
     : serverDown(off.code)
@@ -3384,8 +3409,11 @@ export class Local {
    * every pause of the Objective however far apart, until a stage ends any other way (withLease): a probe of the host
    * answers while one endpoint fails, so pausedHere resumes it after a doubling wait instead (serverWait), and resume
    * asks GitHub's status page whether to go on (serverVerdict), Blocking it at OUTAGE.blockMs from the first whatever the
-   * page says. No lapse is counted; the lease stays. The memory is this loop's: another serve on the machine resumes the
-   * Objective with the bound counted afresh.
+   * page says. A pause on a failure its host answered a probe after (`answered`: a cut connection, a git transfer with no
+   * final answer) is counted in `answered` ({pauses, max, at, request, said}) while each comes on the same request, a pass
+   * served between or not, resumed after a doubling wait (answeredWait), and Blocked past PENDULUM_LOCAL_LAPSE_MAX
+   * (answeredOut). No lapse is counted; the lease stays. The memory is this loop's: another serve on the machine resumes
+   * the Objective with the bound counted afresh.
    */
   outagePaused(issue, result) {
     if (result?.usageLimit) return this.limitPaused(issue, result);
@@ -3406,13 +3434,20 @@ export class Local {
     const server = serverDown(o.code)
       ? { since: Math.min(own, before?.since ?? own), pauses: (before?.pauses ?? 0) + 1, at: now, request: requestKey(o), requestSince: sameRequest ? before.requestSince : own, tried: sameRequest && !!before.tried }
       : before && { since: before.since, pauses: before.pauses, at: before.at };
-    (this.offline ??= new Map()).set(issue, { since: serverDown(o.code) ? server.since : since, stage: result?.stage || "work", origin: o.origin ?? null, host: o.host || "the network", code: o.code || "no answer", ...(o.endpoint ? { endpoint: o.endpoint } : {}), ...(Number.isFinite(reset) ? { reset } : {}), ...(server ? { server } : {}) });
+    // A failure its host answered a probe after (`o.answered`): counted while each such pause is on the same request,
+    // with no other pause between (answeredOut), a harness pass served between included, as `server` is: a request that
+    // fails after its pass (the review POST) would otherwise loop a paid pass a time; anything else starts it afresh.
+    const sameFailure = !!o.answered && earlier?.answered?.request === requestKey(o);
+    const answered = o.answered ? { pauses: sameFailure ? earlier.answered.pauses + 1 : 1, max: this.bounded("PENDULUM_LOCAL_LAPSE_MAX"), at: now, request: requestKey(o), said: o.said || null } : null;
+    (this.offline ??= new Map()).set(issue, { since: serverDown(o.code) ? server.since : since, stage: result?.stage || "work", origin: o.origin ?? null, host: o.host || "the network", code: o.code || "no answer", ...(o.endpoint ? { endpoint: o.endpoint } : {}), ...(Number.isFinite(reset) ? { reset } : {}), ...(server ? { server } : {}), ...(answered ? { answered } : {}) });
     this.lapsed?.delete(issue);
     const what = Number.isFinite(reset)
       ? `GitHub's ${o.quota || "core"} API rate limit on ${o.host || "GitHub"} is spent until ${whenText(reset)}; the lease stays and this loop resumes it after the reset`
       : serverDown(o.code)
         ? `${lostText(o.host || "GitHub", o.code, o.endpoint)} since ${whenText(server.since)}; the lease stays and this loop resumes it in ${minutesText(serverWait(server.pauses))} (pause ${server.pauses})${isGithubOrigin(o.origin) ? ", going by GitHub's status page" : ""}`
-        : `${lostText(o.host || "the network", o.code || "no answer")} since ${whenText(since)}; the lease stays and this loop resumes it once that host answers`;
+        : answered
+          ? `${lostText(o.host || "the network", o.code || "no answer")} since ${whenText(since)}, the host answering a probe; the lease stays and this loop ${answeredOut({ answered }) ? `Blocks it: the same failure ${answered.pauses} times in a row` : `resumes it in ${minutesText(answeredWait(answered.pauses))} (pause ${answered.pauses} of ${answered.max} before it Blocks)`}`
+          : `${lostText(o.host || "the network", o.code || "no answer")} since ${whenText(since)}; the lease stays and this loop resumes it once that host answers`;
     log(`#${issue}: the ${result?.stage || "work"} stage paused: ${what}`);
   }
 
@@ -4089,12 +4124,13 @@ export class Local {
     const verdict = asksStatusPage(off, now) ? await this.serverVerdict(issue, off) : null;
     const own = verdict?.block ?? null;
     const draftOpts = { ...this.opts, cache: (this.timelines ??= new ReadCache()) };
-    if (outageBlocks(off, now, own)) {
+    const repeated = answeredOut(off);
+    if (repeated || outageBlocks(off, now, own)) {
       const data = await getIssue(this.repo, issue, this.opts).catch(() => null);
       if (!data || stopCause(data, this.objectiveLabel()) || await readDraftActivationHold(this.repo, issue, this.objectiveLabel(), draftOpts)) return { exit: "skipped" };
       // GitHub answers here; the host the stage could not reach may still not (a provider), and the notice says which.
       const back = serverDown(off.code) || !off.origin || (await probeHost(off.origin)) === null;
-      const { reason, cause } = outageBlock({ off, now, own, back });
+      const { reason, cause } = outageBlock({ off, now, own, back, repeated });
       log(`#${issue}: ${reason}`);
       try {
         await this.block(issue, off.stage || "work", reason, { cause });

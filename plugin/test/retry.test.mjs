@@ -1,6 +1,7 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +10,7 @@ import { REFUSED_PROBE, after401, tokenMiss, tokenStep } from "../scripts/local.
 import { RETRY, againFor, answerError, commentCreate, createAgain, goneOnRetry, graphqlError, isMutation, landedComment, repeatable, transientError, transportError, withRetry } from "../scripts/lib/github.mjs";
 import { gitTransport, openOutbox, pushOutage, refusedPushLog } from "../scripts/lib/outbox.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
+import { unreachable } from "../scripts/lib/network.mjs";
 
 // #168: a transient GitHub or git transport failure is retried within a bound; a create is never duplicated; a
 // refusal is never retried; a 401 under serve stops new work and names the token's source. GitHub's answers are plain
@@ -91,9 +93,9 @@ test("rest: an idempotent write (PATCH, DELETE) is retried; a DELETE whose retry
   assert.equal(repeatable("PUT", "repos/o/r/pulls/5/merge"), false, "a merge is an action");
   assert.equal(repeatable("PUT", "repos/o/r/pulls/5/update-branch"), false);
   assert.equal(repeatable("POST", "repos/o/r/issues/7/comments"), false, "a create");
-  assert.equal(goneOnRetry("DELETE", 404, 2), true, "the first try removed it");
-  assert.equal(goneOnRetry("DELETE", 404, 1), false);
-  assert.equal(goneOnRetry("GET", 404, 2), false);
+  assert.equal(goneOnRetry("DELETE", 404, true), true, "the first try removed it");
+  assert.equal(goneOnRetry("DELETE", 404, false), false);
+  assert.equal(goneOnRetry("GET", 404, true), false);
   const what = "PATCH repos/o/r/issues/comments/1";
   const patched = await retried(what, [answer(what, 503, { message: "Service Unavailable" }), { id: 1 }]);
   assert.deepEqual([patched.value, patched.sent], [{ id: 1 }, 2]);
@@ -123,6 +125,9 @@ test("rest: a create is never sent twice when it may have landed; it goes again 
   assert.equal(await createAgain(async () => null)(gateway), true);
   assert.equal(await createAgain(async () => Promise.reject(new Error("read failed")))(gateway), false);
   assert.equal(createAgain(async () => null).reads(gateway), true, "the check reads first, after RETRY.gatewayMs");
+  // #1338: after any 5xx too, so a create GitHub made is in its list by the time the check reads it.
+  const failed = await retried(review, [answer(review, 500, { message: "Server Error" }), { id: 5 }], createAgain(async () => null));
+  assert.deepEqual([failed.value, failed.waits], [{ id: 5 }, [RETRY.gatewayMs]]);
 });
 
 test("graphql: a query is retried; a mutation is not resent after a 502, but is after GitHub's RATE_LIMITED refusal", async () => {
@@ -196,7 +201,7 @@ function dropConnection(r, hook, times) {
   writeFileSync(join(r.origin, "hooks", hook), `#!/bin/sh\n${read}if [ -s "${count}" ]; then sed -i 1d "${count}"; kill -9 $PPID; sleep 1; exit 1; fi\nexit 0\n`, { mode: 0o755 });
 }
 
-const open = (r) => openOutbox({ branch: "pendulum/1", defaultBranch: "main", checkout: r.work, remote: r.origin, agentEnv: { ...process.env, ...quiet }, base: r.root });
+const open = (r, more = {}) => openOutbox({ branch: "pendulum/1", defaultBranch: "main", checkout: r.work, remote: r.origin, agentEnv: { ...process.env, ...quiet }, base: r.root, ...more });
 
 test("outbox: a push that landed though its answer was lost is not sent again", async () => {
   const r = repos();
@@ -285,6 +290,30 @@ test("#965 gitTransport: a failure goes again within the bound unless the push's
   assert.equal(gitTransport(fail("", "To o\n!\trefs/heads/incoming:refs/heads/f\t[rejected] (stale info)\nDone\n"), "refs/heads/f"), false);
   assert.equal(gitTransport(fail("", "To o\n!\trefs/heads/incoming:refs/heads/f\t[remote failure] (remote failed to report status)\nDone\n"), "refs/heads/f"), true);
   assert.equal(gitTransport({ code: null, stdout: "", stderr: "", timedOut: true }), false, "a command Pendulum timed out is not sent again");
+});
+
+test("#1338: a mirror fetch whose transfer is cut on every try, the remote answering, ends the stage on the remote host's outage, not a crash", { timeout: 60_000 }, async () => {
+  const r = repos();
+  const clock = fakeClock();
+  try {
+    const box = await open(r, { networkOrigin: "https://github.test" });
+    // The default branch moves on with a pack to send, and the mirror's transfer of it is cut short ("early EOF").
+    writeFileSync(join(r.work, "media.bin"), randomBytes(64 * 1024));
+    r.run(r.work, "checkout", "-q", "main");
+    r.run(r.work, "add", "media.bin");
+    r.run(r.work, "commit", "-q", "-m", "media");
+    r.run(r.work, "push", "-q", "origin", "HEAD:main");
+    const cut = join(r.root, "cut-upload-pack");
+    writeFileSync(cut, '#!/bin/sh\ngit-upload-pack "$@" | head -c 1200\n', { mode: 0o755 });
+    r.run(box.mirror, "config", "remote.origin.uploadpack", cut);
+    const e = await box.refresh().then(() => assert.fail("fetched"), (x) => x);
+    assert.deepEqual(clock.waits, [2000, 4000, 8000], "every try, then no more");
+    assert.ok(unreachable(e), e.message);
+    assert.deepEqual({ origin: e.origin, code: e.code, endpoint: e.endpoint }, { origin: "https://github.test", code: "git exit 128", endpoint: "git fetch" });
+    box.close();
+  } finally {
+    clock.restore();
+  }
 });
 
 // ------------------------------------------------------------------ serve and a 401
