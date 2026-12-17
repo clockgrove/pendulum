@@ -23,7 +23,7 @@ Pendulum turns a GitHub issue into a reviewed, merged pull request (PR). The cod
 
 ## One run on GitHub Actions
 
-**The issue,** one of eleven that built a WebGPU beach demo:
+**The issue:**
 
 <img src="assets/screenshots/objective-issue.png" width="720" alt="A GitHub issue with Goal and Acceptance headings; its timeline shows pendulum:draft removed, then Pendulum adding pendulum:running.">
 
