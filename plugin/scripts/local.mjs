@@ -1065,9 +1065,10 @@ export function settingsEnv({ workflow = {}, variables = {}, env = process.env, 
 export const stateInputs = (inputs) => ({ autoMerge: inputs.autoMerge, pauseMs: inputs.claimPauseMs });
 
 /**
- * The worker secrets' values a secret scan holds (inputs.mjs holdSecrets): those of the repository's list (`repoList`,
- * the committed workflow's worker_secrets) and of this shell's (`shellList`, the one serve hands a stage, which wins for
- * what a stage is given) together, each read from `env`. A shell may add to what is scanned for, never narrow it.
+ * The worker secrets' values accept-merge's secret scan holds (inputs.mjs holdSecrets): those of the repository's list
+ * (`repoList`, the committed workflow's worker_secrets) and of this shell's (`shellList`) together, each read from `env`,
+ * since the branch it merges may come from an Actions stage that had the repository's. A shell adds, never narrows.
+ * Not serve's stages: one there is handed the shell's list alone and never sees another value.
  */
 export function scannedSecretValues(repoList, shellList, env = process.env) {
   return [...new Set([repoList, shellList].flatMap((l) => [...parseSecretValues(localSecretValues(l, env)).values()]))];
@@ -1075,20 +1076,29 @@ export function scannedSecretValues(repoList, shellList, env = process.env) {
 
 /**
  * `pendulum wait`'s refresh of the repository's settings (lib/wait.mjs waitQueue `refresh`): `read` is repoSettings's
- * read, `say` says its notes. Answers `{maxParts, settings}` read now, or null to keep the last after a failed read of
- * the workflow (which would leave only the shell's); a change from `was` is said once.
+ * read, `say(notes, key)` says its notes once a key (noteKey). Answers `{maxParts, settings}` read now, or null to keep
+ * the last (`was`) when a read did not get through (a failed workflow or variables read would leave only a lower
+ * layer's, and flip the settings back at the next good one); a steady refusal of the variables passes. A change from
+ * `was` is said.
  */
 export function settingsRefresh(read, { say = (notes) => notes.forEach((n) => log(n)) } = {}) {
   return async (was) => {
     const r = await read();
-    say(r.notes);
-    if (r.reads.workflow === "failed") return null;
+    say(r.notes, noteKey(r));
+    if (was && ![r.reads.workflow, r.reads.variables].every((x) => ["read", "none", "refused"].includes(x))) return null;
+    if (!was && r.reads.workflow === "failed") return null;
     const next = { maxParts: r.inputs.maxParts, settings: stateInputs(r.inputs) };
     const shown = (x) => JSON.stringify({ max_parts: x.maxParts, auto_merge: !!x.settings?.autoMerge, claim_pause_ms: x.settings?.pauseMs });
     if (was && shown(was) !== shown(next)) say([`the repository's settings changed (${shown(was)} → ${shown(next)}): each watched Objective is read again under them`]);
     return next;
   };
 }
+
+/**
+ * The key repoSettings's notes are said once by (`pendulum wait`): how each read went when one did not get through, so
+ * the same failure with another error's words is not said again; else the notes themselves.
+ */
+export const noteKey = (r) => ([r.reads.workflow, r.reads.variables].some((x) => x === "failed" || x === "refused") ? `reads ${r.reads.workflow} ${r.reads.variables}` : r.notes.join("\n"));
 
 /** What a reader says when the repository's variables are not read: the workflow's values stand. */
 const variablesUnreadNote = (why) => `the repository's variables could not be read (${why}), so a PENDULUM_* variable that sets max_parts or another setting is not taken here and the workflow's values stand; the dispatcher takes them`;
@@ -2677,11 +2687,10 @@ export class Local {
     // The work and review stages: the worker secrets' values from this shell (lib/worker-secrets.mjs), which the worker
     // carries to its harness only and the review stage to its fix and answer passes only (never the reviewer), as the
     // workflow's `worker_secret_values` reaches a runner's; nothing before the stage gets them.
-    const hands = script === "worker.mjs" || script === "review.mjs";
-    const values = hands ? localSecretValues(input("worker_secrets", { env }), process.env) : "";
-    // This process posts what the stage leaves too: none of those values, nor those of the repository's own list this
-    // shell has (scannedSecretValues). Its host redacts every one it relays.
-    holdSecrets(hands ? scannedSecretValues(this.wf?.PENDULUM_WORKER_SECRETS, input("worker_secrets", { env }), process.env) : []);
+    const values = script === "worker.mjs" || script === "review.mjs" ? localSecretValues(input("worker_secrets", { env }), process.env) : "";
+    // This process posts what the stage leaves too: none of those values. Its host redacts every one it relays. Only
+    // the handed ones: a stage here never sees another, and holding one would refuse a push that writes it.
+    holdSecrets([...parseSecretValues(values).values()]);
     const root = this.stageRoot();
     const pr = args.includes("--pr") ? Number(args[args.indexOf("--pr") + 1]) : null;
     // What any loop of this checkout needs to collect the stage's end (stageEnded): this process, this loop started
@@ -5326,7 +5335,7 @@ export class Local {
       await this.layPackageManager(issue, clone, env.COREPACK_HOME);
       // The worker secrets' values as serve hands a work stage them, opened as the worker opens them.
       const values = localSecretValues(input("worker_secrets", { env }), process.env);
-      holdSecrets(scannedSecretValues(this.wf?.PENDULUM_WORKER_SECRETS, input("worker_secrets", { env }), process.env));
+      holdSecrets([...parseSecretValues(values).values()]);
       const inputs = resolveInputs({ args: { repo: this.repoFull }, env: values ? { ...env, PENDULUM_INPUT_WORKER_SECRET_VALUES: values } : env });
       // An opted-in Vercel AI Gateway key stays in this process behind the relay, opened with the stage's cap; the shell gets
       // its token (lib/worker-relay.mjs). A relay that cannot start is this machine's, never the repository's gap.
@@ -6948,9 +6957,14 @@ async function waitForQueue(flags) {
   const cache = new Map();
   const read = () => repoSettings(repoFull, { token, read: { deadlineAt: deadline, cache, ...(signal ? { signal } : {}) } });
   const said = new Set();
-  const say = (notes) => notes.filter((n) => !said.has(n)).forEach((n) => (said.add(n), log(n)));
-  const { inputs, notes } = await read();
-  say(notes);
+  const say = (notes, key = notes.join("\n")) => {
+    if (!notes.length || said.has(key)) return;
+    said.add(key);
+    for (const n of notes) log(n);
+  };
+  const first = await read();
+  say(first.notes, noteKey(first));
+  const { inputs } = first;
   const { objectiveLabel, maxParts } = inputs;
   const r = await waitQueue(repoOf(repoFull), {
     // Pendulum's App, whose hand-over comments and records count as Pendulum's beside the token's own login (as `pendulum status`).

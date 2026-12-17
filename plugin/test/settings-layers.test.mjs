@@ -253,9 +253,23 @@ test("#1312: wait's refresh of the settings takes a change and says it; a failed
   workflow = async () => Promise.reject(Object.assign(new Error("HTTP 502"), { status: 502 }));
   assert.equal(await refresh({ maxParts: 2, settings: was.settings }), null, "the last settings stand");
   assert.equal(said.length, 2, "the failed read is said");
+  // A variables read that fails (502) with a variable over the workflow: the last settings stand, and no change is said.
+  workflow = async () => SPLIT_WORKFLOW;
+  let variables = async () => ({ vars: { PENDULUM_MAX_PARTS: "3" } });
+  const lines = [];
+  const withVariable = settingsRefresh(() => settingsOf({}, { variables: () => variables() }), { say: (notes, key) => lines.push(key) });
+  const three = await withVariable(was);
+  assert.equal(three.maxParts, 3);
+  lines.length = 0;
+  variables = async () => Promise.reject(Object.assign(new Error("HTTP 502"), { status: 502 }));
+  assert.equal(await withVariable(three), null, "never the workflow's 2 for one failed read");
+  assert.deepEqual(lines, ["reads read failed"], "the failure said, keyed by its kind; no change line");
+  // A steady refusal of the variables passes: the workflow's values, as at the start.
+  variables = async () => ({ refused: 403 });
+  assert.equal((await withVariable(three)).maxParts, 2);
 });
 
-test("#1312: a secret scan holds the repository's worker secrets and the shell's together: a shell list adds, never narrows", () => {
+test("#1312: accept-merge's secret scan holds the repository's worker secrets and the shell's together: a shell list adds, never narrows", () => {
   const env = { STRIPE_KEY: "sk_live_abc", NPM_TOKEN: "npm_xyz", OTHER: "o" };
   assert.deepEqual(scannedSecretValues("STRIPE_KEY NPM_TOKEN", "NPM_TOKEN", env).sort(), ["npm_xyz", "sk_live_abc"]);
   assert.deepEqual(scannedSecretValues("NPM_TOKEN", "OTHER", env).sort(), ["npm_xyz", "o"]);
