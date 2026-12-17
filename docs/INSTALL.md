@@ -16,7 +16,7 @@ What Pendulum adds, and how to set it up, check, tune, upgrade or remove it. [US
 GitHub holds every Objective's state on every route: branch, PR, issue comments and labels, board, usage artifact.
 
 - **Actions (the default):** each job runs on a fresh GitHub-hosted runner, or on your own (`--runs-on`), and is discarded. On your own runner Pendulum installs no system packages, only the harness CLI (`npm install -g` into the job's Node.js), and creates a `pendulum-agent` user, adds it to `/etc/cron.deny` and `/etc/at.deny`, and sets the runner's home and temp directory to mode 700. These outlast the job.
-- **Local mode:** the same worker and reviewer on your machine, through `pendulum serve` or `pendulum run <issue>`, every command sandboxed. The Action leaves an Objective labelled `pendulum:local` alone. Setup's `--route local` (`PENDULUM_ROUTE: local`) leaves the workflow only `workflow_dispatch`: Actions starts no runs and `serve` takes every Objective, with no fallback: nothing runs while no `serve` does. See [LOCAL.md](LOCAL.md).
+- **Local mode:** the same worker and reviewer on your machine, through `pendulum serve` or `pendulum run <issue>`, every command sandboxed. The Action leaves an Objective labelled `pendulum:local` alone. Setup's `--route local` (`PENDULUM_ROUTE: local`) leaves the workflow only `workflow_dispatch`: Actions starts no runs and `serve` takes every Objective; nothing runs while no `serve` does. See [LOCAL.md](LOCAL.md).
 - **Cloud sandbox (opt-in):** one pausable Vercel Sandbox per Objective, stopped between stages. Turn it on with setup's `--sandbox vercel` and the `VERCEL_TOKEN`, `VERCEL_TEAM_ID` and `VERCEL_PROJECT_ID` secrets. Its cost goes in a vendor-cost comment and counts toward `daily_usd`. See [ADAPTERS.md](ADAPTERS.md).
 
 The rest of this page is the Actions route.
@@ -74,23 +74,23 @@ In a session in your repository's clone, ask to set up Pendulum (`/pendulum:pend
 
 `validation` (`PENDULUM_VALIDATION`, setup's `--validation`) lists the repository's validation commands, comma- or newline-separated. The task card names them; the agent runs only the tests its change touches. Without `ci_checks`, and in local mode, Pendulum runs them itself, all at once. A review round instead takes green or pending `ci_checks` as validation (`review_validation: checks`, default); `local` also runs the commands each round; doctor names which. Mark a command `serial:` to run it alone, after the ones before it (`'pnpm build, serial: pnpm test'`, quoted in YAML). Local mode prefers `PENDULUM_LOCAL_VALIDATION`.
 
-`budget_command` (`PENDULUM_BUDGET_COMMAND`) is the test-budget command. Pendulum runs it after the validation commands, and a red goes to the fix pass.
+`budget_command` (`PENDULUM_BUDGET_COMMAND`) is the test-budget command, run after the validation commands; a red goes to the fix pass.
 
-Include a test runner that takes a file or filter. A reviewer finding is settled by test only when the reply names a listed command and one test's arguments. Pendulum runs that line on the PR's head and on the code the finding was raised on; failing there and passing on the head resolves it. For example, `PENDULUM_VALIDATION: "npm run lint, npx vitest run"` lets a reply name `npx vitest run src/parse.test.ts`.
+Include a test runner that takes a file or filter. A reviewer finding is settled by test only when the reply names a listed command and one test's arguments. Pendulum runs that line on the PR's head and on the code the finding was raised on; failing there and passing on the head resolves it. With `PENDULUM_VALIDATION: "npm run lint, npx vitest run"`, a reply can name `npx vitest run src/parse.test.ts`.
 
 ## Generated files
 
-A generated file changed on both sides cannot be merged hunk by hunk. Declare it, and Pendulum takes the default branch's version and regenerates:
+A generated file (a golden file, a snapshot) changed on both sides cannot be merged hunk by hunk. Declare it, and Pendulum takes the default branch's version and regenerates:
 
 1. **Declare the paths** in `.gitattributes` on the default branch: `test/golden/*.json pendulum-generated`. Only the default branch's attributes count.
 2. **Set the command** as `regenerate` (`PENDULUM_REGENERATE`, setup's `--regenerate`), such as `npm run goldens:write`. Workflow file only.
 
 The command runs from the repository root like a validation command. It must exit 0, write every declared file in place each time, and change no other path. Pendulum first deletes the declared files the branch touches.
 
-- **Conflicts:** Pendulum's merge takes the default branch's side of each declared path, and the regeneration check runs the command on the merge.
-- **Regeneration check:** whenever the branch touches a declared path, Pendulum runs the command before validating each new head (locally, each new tree, command or setup); listed among the `validation` commands, it runs there instead. Only commands that read no declared path belong before it; one that does goes red on stale generated files. Green only when the command keeps these rules and leaves every declared path as committed; else a validation red names them.
+- **Conflicts:** Pendulum's merge of the default branch takes the default branch's side of each declared path, and the regeneration check runs the command on the merge.
+- **Regeneration check:** whenever the branch touches a declared path, Pendulum runs the command before validating each new head (locally, each new tree, command or setup); listed among the `validation` commands, it runs in that place instead. Only commands that read no declared path belong before it; one that does goes red on stale generated files. It is green only if the command keeps the rules above and leaves every declared path as committed; otherwise, a validation red names the paths.
 
-An undeclared conflicting file is judged as text in at most 88 decision calls; a hunk over 64 KiB, or a file needing more calls than remain, Blocks naming this fix. Doctor's `regenerate` row checks the command and warns when it and the declared paths do not come as a pair.
+An undeclared conflicting file is judged as text in at most 88 model calls; a hunk over 64 KiB, or a file needing more calls than remain, Blocks, naming this fix. Doctor's `regenerate` row checks the command and warns when the command and declared paths do not come as a pair.
 
 ## Path checks
 
@@ -106,15 +106,15 @@ Once a head's other validation passes, the work and review stages run the checks
 
 ## Claude on your subscription
 
-On a repository of your own, Claude Code can bill your Claude subscription instead of an API key: the `plan` credential.
+On your own repository, Claude Code can bill your Claude subscription instead of an API key: the `plan` credential.
 
-1. **Get a token:** run `claude setup-token` on your machine. It prints a token valid for a year and saves it nowhere.
+1. **Get a token:** run `claude setup-token` on your machine. It prints a year-long token and saves it nowhere.
 2. **Save it:** `gh secret set CLAUDE_CODE_OAUTH_TOKEN`, pasting at the prompt (`--body` leaves it in shell history). A declared account other than `claude` uses `CLAUDE_CODE_OAUTH_TOKEN_<NAME>` ([Several accounts](#several-accounts)).
 3. **Select it:** render the workflow with setup's `--credential plan`. Only the workflow file sets `PENDULUM_CREDENTIAL`.
 
-Every Claude call then uses only this token; an `ANTHROPIC_API_KEY` beside it goes unused. A pass that hits the plan's usage limit waits for the reset up to `usage_limit_waits` times. Doctor fails without the secret.
+Every Claude call then uses only this token, never an `ANTHROPIC_API_KEY` beside it. A pass that hits the plan's usage limit waits for the reset up to `usage_limit_waits` times. Doctor fails without the secret.
 
-**Your own repository only.** Pendulum does not check who owns the repository. Your plan's terms cover individual use: use the token only for your own work, never for a product. Every Objective in the repository bills your subscription, whoever filed it; doctor warns of this on Actions. `credential: login` is refused on Actions.
+**Your own repository only.** Pendulum does not check who owns the repository. Your plan's terms cover individual use: use the token only for your own work, never for a product. Every Objective in the repository bills your subscription, whoever filed it (doctor warns on Actions). `credential: login` is refused on Actions.
 
 ## The plugin and the Action are one tree
 

@@ -798,6 +798,10 @@ test("clockgrove#1433: the check's calls go to judging both sides first: a path 
   assert.deepEqual(five.lost, ["a.txt branch 1/5"]);
   // A sixth call goes to the sweep, after both sides, and the corrective pass is told hunk 3 too.
   assert.deepEqual((await check(["a.txt", "b.txt"], 6)).lost, ["a.txt branch 1/5", "a.txt branch 3/5"]);
+  // Two calls: hunk 1 judged lost, and the moot question the cap leaves unasked keeps it lost, for the corrective pass.
+  const unasked = await check(["a.txt"], 2);
+  assert.match(unasked.why, /hunk 1 of 5 \(@@ [^)]*\): the decision model \(fake\/model\) judged it lost at 0\.90; .*, and the moot question could not be asked: the check made the 2 decision calls it may$/);
+  assert.deepEqual(unasked.lost, ["a.txt branch 1/5"]);
   // b.txt and c.txt take one call a side: the branch's side spends both, and the default branch's side asks nothing.
   const two = await check(["b.txt", "c.txt"], 2);
   assert.deepEqual(two.asked.sort(), ["b.txt", "c.txt"]);

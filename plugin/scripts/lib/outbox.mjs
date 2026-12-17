@@ -1145,7 +1145,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         if (Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, back: null };
         if (Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) return lostHunk(h, `${why}; ${by}, too much with the file to ask whether that made it moot`);
         const a = await ask(question);
-        if (!a) return null;
+        // Unasked for the check's calls (not its time): the hunk stays judged lost, for the corrective pass.
+        if (!a) return over ? null : lostHunk(h, `${why}; ${by}, and the moot question could not be asked: the check made the ${calls.max} decision calls it may`);
         if (!a.moot) return lostHunk(h, `${why}; ${by}, and the decision model did not judge it moot (${a.why})`);
         mooted.push(`hunk ${h.at} of ${p} (${a.said})`);
         return "";
