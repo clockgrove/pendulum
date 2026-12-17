@@ -3,7 +3,7 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ITEMS_MAX, NO_LEDGER, NO_LEDGER_FIX, book, ledgerIn, ledgerLine, partBrief, planExit, planExitAsked, planFilesOf, planIn, planJsonFiles } from "../scripts/lib/ledger.mjs";
+import { ITEMS_MAX, NO_LEDGER, NO_LEDGER_FIX, book, ledgerIn, ledgerLine, partBrief, partsBlock, planExit, planExitAsked, planFilesOf, planIn, planJsonFiles } from "../scripts/lib/ledger.mjs";
 import { COMMENT_MAX, inFiles, planEdits, planOf, planWrite, withLedger } from "../scripts/lib/handoff.mjs";
 import { USAGE_LIMIT } from "../scripts/lib/harness.mjs";
 import { planCheckAtExit, planFixChanged } from "../scripts/lib/session.mjs";
@@ -13,7 +13,7 @@ import { mergeOf } from "./fixtures/merge-steps.mjs";
 import { splitPartBrief } from "../scripts/review.mjs";
 
 const ENTRIES = [{ id: "1", text: "a" }, { id: "2", text: "b" }, { id: "B", text: "c" }];
-/** A plan item; each is its own part (i1 part 1, i2 part 2), as items that share no entry and no file must be. */
+/** A plan item; these fixtures split the plan, each item its own part (i1 part 1, i2 part 2), unless given another. */
 const item = (id, acceptance, part = Number(id.slice(1)) || 1) => ({ id, text: `do ${id}`, acceptance, files: [`src/${id}.mjs`], part });
 const PLAN = { items: [item("i1", ["1"]), item("i2", ["2"]), item("i3", ["B"])] };
 /** plan.json's text; a plan with no `proofs` states each entry its items name as proved by the diff, once by key. */
@@ -252,12 +252,13 @@ test("#858: the stage is handed the acceptance entries by id with their text, in
 
 test("#858: a plan fault at exit is put back to the session once; a fixed plan then stands, a second fault Blocks listing each id with its text", async () => {
   const entries = acceptanceEntries(BOLD);
-  const guessed = text({ items: [item("i1", ["1"]), item("i2", ["Checks that guard behaviour keep guarding it.", "3"])] });
-  const fixed = text({ items: [item("i1", ["1"]), item("i2", ["2", "3"])] });
+  const whole = ({ part: _, ...i }) => i;
+  const guessed = text({ items: [whole(item("i1", ["1"])), whole(item("i2", ["Checks that guard behaviour keep guarding it.", "3"]))] });
+  const fixed = text({ items: [whole(item("i1", ["1"])), whole(item("i2", ["2", "3"]))] });
   const run = async (answer) => {
     let planText = guessed;
     const asked = [];
-    const end = await planExitAsked(() => planExit({ ledger: null, planText, entries, claim: ["i1"], exit: "delivered" }), entries, async (prompt) => {
+    const end = await planExitAsked(() => planExit({ ledger: null, planText, entries, claim: ["i1", "i2"], exit: "delivered" }), entries, async (prompt) => {
       asked.push(prompt);
       planText = answer;
       return true;
@@ -267,7 +268,7 @@ test("#858: a plan fault at exit is put back to the session once; a fixed plan t
   const ok = await run(fixed);
   assert.equal(ok.asked.length, 1);
   assert.match(ok.asked[0], /names acceptance entry Checks that guard behaviour keep guarding it\., which the issue does not have[\s\S]*- 2: \*\*Checks that guard behaviour keep guarding it\.\*\* Each reads its own data\./);
-  assert.deepEqual([ok.end.fault, ok.end.delivers, ok.end.ledger.items[1].acceptance], ["", ["i1"], ["2", "3"]]);
+  assert.deepEqual([ok.end.fault, ok.end.delivers, ok.end.ledger.items[1].acceptance], ["", ["i1", "i2"], ["2", "3"]]);
   const again = await run(guessed);
   assert.equal(again.asked.length, 1);
   assert.match(again.end.fault, /^the plan \(plan\.json\) cannot stand: item i2 names acceptance entry Checks that guard behaviour keep guarding it\., .*\. The issue's acceptance entries, by id: 1 — \*\*The closed plans leave\.\*\* `docs\/waves\/` holds no plan for waves 0 to 5\.; 2 — \*\*Checks that guard behaviour keep guarding it\.\*\* Each reads its own data\.; 3 — `pnpm check` passes\.$/);
@@ -320,23 +321,41 @@ test("#957 a part is the last only when no plan item is left after it, even when
   assert.notEqual(splitPartBrief(part), splitPartBrief({ ...part, last: true, open: [] }));
 });
 
-test("#1325: a part's items are one outcome, joined by an entry or a file; a PR claims exactly the lowest open part", () => {
-  const plan = (items, claim) => exitOf({ planText: text({ items }), claim });
+test("#1325: a PR claims exactly the lowest open part; a plan with no parts ships as one PR; a ledger from before parts is not held to one", () => {
+  const plan = (items, claim, more = {}) => exitOf({ planText: text({ items }), claim, ...more });
   const outcome = (end) => [end.kind ?? null, end.delivers];
-  // One part of three items joined only through each other (i1–i2 by entry 1, i2–i3 by a file) stands, claimed whole.
-  const joined = [item("i1", ["1"], 1), { ...item("i2", ["1", "2"], 1), files: ["src/i2.mjs", "src/b.mjs"] }, { ...item("i3", ["B"], 1), files: ["src/b.mjs"] }];
-  assert.deepEqual(outcome(plan(joined, ["i1", "i2", "i3"])), [null, ["i1", "i2", "i3"]]);
-  // Items that share neither are separate outcomes: one part (no `part` is part 1) cannot hold them; two parts can.
-  const { part: _, ...bare } = item("i3", ["B"]);
-  for (const i3 of [item("i3", ["B"], 1), bare]) assert.deepEqual(outcome(plan([item("i1", ["1", "2"], 1), i3], ["i1", "i3"])), ["plan", null]);
+  const whole = ({ part: _, ...i }) => i;
+  // The three-entry, three-item plan with no parts is one PR: it claims all of it, and only that.
+  const one = PLAN.items.map(whole);
+  assert.deepEqual(outcome(plan(one, ["i1", "i2", "i3"])), [null, ["i1", "i2", "i3"]]);
+  assert.deepEqual(outcome(plan(one, ["i1"])), ["claim", null]);
+  // Split by the plan: the PR claims the lowest part, not both parts, not some of it, not the later one.
   const two = [item("i1", ["1", "2"], 1), item("i2", ["2"], 1), item("i3", ["B"], 2)];
   assert.deepEqual(outcome(plan(two, ["i1", "i2"])), [null, ["i1", "i2"]]);
-  // The PR claims the lowest part: not both parts, not some of it, not the later one.
   for (const claim of [["i1", "i2", "i3"], ["i1"], ["i3"]]) assert.deepEqual([...outcome(plan(two, claim)), plan(two, claim).write], ["claim", null, false], claim.join());
-  // Once part 1 merged, the next PR claims part 2; a later stage's plan.json and the plan comment keep each part.
-  const ledger = book(plan(two, ["i1", "i2"]).ledger, 40, ["i1", "i2"]);
+  // Labels are numbered as the PRs (a gap closes) and round-trip through a later stage's plan.json and the plan comment.
+  const ledger = book(plan([...two.slice(0, 2), item("i3", ["B"], 7)], ["i1", "i2"]).ledger, 40, ["i1", "i2"]);
   assert.deepEqual(JSON.parse(planIn(ledger)).items.map((i) => [i.id, i.part]), [["i1", 1], ["i2", 1], ["i3", 2]]);
   assert.deepEqual(ledgerIn(ledgerLine(ledger)), ledger);
-  assert.deepEqual(outcome(planExit({ ledger, planText: planIn(ledger), entries: ENTRIES, claim: ["i3"], exit: "delivered", parts: 1 })), [null, ["i3"]]);
+  // After part 1 merged, the next PR claims part 2, and an item added with no part (or a null one) joins it.
+  const next = (items, claim) => planExit({ ledger, planText: text({ items }), entries: ENTRIES, claim, exit: "delivered", parts: 1 });
+  const added = next([...JSON.parse(planIn(ledger)).items, whole(item("i4", ["B"])), { ...item("i5", ["B"]), part: null }], ["i3", "i4", "i5"]);
+  assert.deepEqual([outcome(added), added.ledger.items.map((i) => [i.id, i.part])], [[null, ["i3", "i4", "i5"]], [["i1", 1], ["i2", 1], ["i3", 2], ["i4", 2], ["i5", 2]]]);
+  // A ledger written before parts: a later part's subset claim stands as it did, and no part is added for it.
+  const old = { ...first(), items: first().items.map(whole) };
+  const kept = planExit({ ledger: old, planText: planIn(old), entries: ENTRIES, claim: ["i2"], exit: "delivered", parts: 1 });
+  assert.deepEqual([outcome(kept), kept.ledger.items.some((i) => i.part != null)], [[null, ["i2"]], false]);
   for (const part of [0, -1, 1.5, "2"]) assert.deepEqual(outcome(plan([{ ...item("i1", ["1", "2", "B"]), part }], ["i1"])), ["plan", null], JSON.stringify(part));
+});
+
+test("#1325: a plan whose merged and open parts pass max_parts Blocks at plan time, before anything is built", () => {
+  const plan = text({ items: [item("i1", ["1"], 1), item("i2", ["2"], 2), item("i3", ["B"], 3)] });
+  const held = (more) => partsBlock({ planText: plan, maxParts: 3, ...more });
+  assert.deepEqual([held({}), held({ maxParts: 2 })?.partsNeeded], [null, 3]);
+  // The merged parts count, and a booked item is no open part; a plan that does not read, or none yet, holds nothing.
+  assert.equal(held({ parts: 1 })?.partsNeeded, 4);
+  assert.equal(held({ parts: 1, ledger: { items: [{ id: "i1", text: "do i1", acceptance: ["1"], pr: 40 }] } }), null);
+  assert.deepEqual([held({ planText: "## Plan" }), held({ planText: undefined })], [null, null]);
+  // Unlabelled items are one part, however many.
+  assert.equal(partsBlock({ planText: text({ items: PLAN.items.map(({ part: _, ...i }) => i) }), maxParts: 1 }), null);
 });
