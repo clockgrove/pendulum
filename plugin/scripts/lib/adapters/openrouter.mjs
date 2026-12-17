@@ -59,14 +59,14 @@ export const limitSourceOf = (doc) => {
 };
 
 /**
- * OpenRouter's refusal for a spent limit, or null: a 402 that is not the in-flight budget (the account's credits; a 402
- * with no `limit_source` is "insufficient credits" too), or a 403 whose `limit_source` is one of OPENROUTER_REFUSALS.
+ * OpenRouter's refusal for a spent limit, or null: a 402 or 403 whose `limit_source` is one of OPENROUTER_REFUSALS. A 402
+ * that names no limit (or is no JSON) is refused for that call alone: it names nothing spent for the rest of the stage.
  * `{type, message, provider}`: `type` the limit_source, its message on one line with `cut` (the key cut out).
  */
 export function openrouterRefusalOf(status, doc, cut = (t) => t) {
   const source = limitSourceOf(doc);
-  if (!((status === 402 && source !== OPENROUTER_IN_FLIGHT) || (status === 403 && source && OPENROUTER_REFUSALS.has(source)))) return null;
-  return { type: source ?? "openrouter_credits", message: oneLine(cut(obj(obj(doc)?.error)?.message ?? "")), provider: OPENROUTER.label };
+  if (!((status === 402 || status === 403) && source && OPENROUTER_REFUSALS.has(source))) return null;
+  return { type: source, message: oneLine(cut(obj(obj(doc)?.error)?.message ?? "")), provider: OPENROUTER.label };
 }
 
 /**
@@ -94,46 +94,24 @@ export function withPrivacy(body) {
 /**
  * What an answer says it cost, `{usd, id}` (either null): `usage.cost` in USD at the body's top level (a stream's last
  * chunk that carries `usage`), and its generation id, the body's `id` (or a stream's first chunk's) or the
- * `x-generation-id` header.
+ * `x-generation-id` header. On the user's own provider key (`usage.is_byok`), `usage.cost` is OpenRouter's fee alone: the
+ * cost is it plus `usage.cost_details.upstream_inference_cost`, the provider's charge, and unknown (no id to look up,
+ * whose record would say the fee alone) when either is missing.
  */
 export function openrouterCostOf(doc, first = null, headerId = null) {
   const d = obj(doc);
+  const u = obj(d?.usage);
+  if (u?.is_byok === true) {
+    const [fee, upstream] = [num(u.cost), num(obj(u.cost_details)?.upstream_inference_cost)];
+    return { usd: fee !== null && upstream !== null ? Math.round((fee + upstream) * 1e10) / 1e10 : null, id: null };
+  }
   const id = [d?.id, obj(first)?.id, headerId].find((v) => typeof v === "string" && OPENROUTER_GEN_ID.test(v)) || null;
-  return { usd: num(obj(d?.usage)?.cost), id };
+  return { usd: num(u?.cost), id };
 }
 
 /** Whether a stream's chunk carries the call's cost (`usage.cost`), or an error after the answer's status was sent. */
 export const costChunk = (e) => num(obj(obj(e)?.usage)?.cost) !== null;
 export const errorChunk = (e) => !!obj(obj(e)?.error);
-
-/** OpenRouter's per-token rates and per-use fees (`/api/v1/models` `pricing`), by the gateway price list's keys (gateway-relay.mjs ratesOf). */
-const RATE_KEYS = { prompt: "input", input_cache_read: "input", input_cache_write: "input", input_cache_write_1h: "input", completion: "output", internal_reasoning: "output", request: "request", web_search: "web_search" };
-
-/**
- * OpenRouter's model list (`GET /api/v1/models`) as the relay's price list: a Map of model id to an entry in the gateway's
- * shape (`pricing` with its keys, `max_tokens`), so the relay bounds a call the same way. A price that is no listed
- * per-token rate or per-use fee (an image or audio price, a variable `-1`) is kept under its own name when it is not
- * 0, so that model is not bounded and its calls run alone. Null when the answer is no such list.
- */
-export function openrouterPriceList(doc) {
-  const data = Array.isArray(obj(doc)?.data) ? doc.data : null;
-  if (!data) return null;
-  const out = new Map();
-  for (const m of data) {
-    if (!obj(m) || typeof m.id !== "string") continue;
-    const pricing = {};
-    for (const [k, v] of Object.entries(obj(m.pricing) ?? {})) {
-      const to = RATE_KEYS[k];
-      // A rate that is no figure (a variable `-1`) stays as it is, so no later one hides it.
-      if (to && to in pricing && num(pricing[to]) === null) continue;
-      if (to) pricing[to] = num(v) === null ? v : String(Math.max(num(pricing[to]) ?? 0, num(v)));
-      else if (num(v) !== 0) pricing[k] = v;
-    }
-    const most = num(obj(m.top_provider)?.max_completion_tokens) || num(m.context_length) || null;
-    out.set(m.id, { id: m.id, pricing, ...(most ? { max_tokens: most } : {}), ...(Array.isArray(m.supported_parameters) ? { supported_parameters: m.supported_parameters } : {}) });
-  }
-  return out;
-}
 
 /**
  * A key's limits from `GET /api/v1/key`'s answer: `{limit, reset, remaining, usage, daily, weekly, monthly, budget}`,

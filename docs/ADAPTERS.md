@@ -31,7 +31,7 @@ Rules:
 - **The id and the tags are the only vendor-side state.** Pendulum records the id in GitHub and finds strays by tag.
 - **Errors are `SandboxError` with a `code`** from `ERROR_CODES`: `invalid`, `auth`, `not_found`, `conflict`, `rate_limited`, `quota`, `unsupported`, `unavailable`, `vendor`. Callers decide on the code, never the message.
 - **Users.** No `user` is the default user (sudo): Pendulum's process. `"root"` is root. Any other is an `addUser` user: the harness.
-- **Env values never go on a command line,** because every user in the VM can read command lines. Only variable names go on the sudo line, and there is no sandbox-wide env.
+- **Env values never go on a command line,** since any VM user can read them. Only variable names go on the sudo line, and there is no sandbox-wide env.
 - **The network policy is per sandbox.** Pendulum and the harness reach the same hosts.
 - **Credentials come from env and are never printed:** `VERCEL_TOKEN`, `VERCEL_TEAM_ID`, `VERCEL_PROJECT_ID`.
 - **The SDK loads only when an adapter opens,** installed from the adapter's lockfile into Pendulum's cache (`vercel-sdk.mjs`). A failed install is `unavailable`.
@@ -68,15 +68,15 @@ Triage and drift have their own model settings; every other call uses triage's. 
 | `decide(input, question, {signal, issue, repo})` → `{verdict, confidence, error?}` | One `choice` question. `verdict` is a choice or null. Never throws. `signal` ends it early. `issue` and `repo` name the Objective a call outside a stage books to. |
 | `asked()`, `limited()` | Who answers now (`{name, model}`), and the harness refusal that stopped the stage's calls, or null. |
 
-To add a decision call: define the question (`type: "choice"`, `name`, `instructions`, `choices`), open a decider with the stage's shared `stage` object, call `decide`, and act only on a verdict at the floor.
+To add a decision call: define the question (`type: "choice"`, `name`, `instructions`, `choices`), open a decider with the stage's `stage` object, call `decide`, and act only on a verdict at the floor.
 
 - **The floor** is `triage_min_confidence` while a hosted triage model answers, else 0.7 (`triage.mjs` `confidenceFloor`). The fence check never goes under 0.7.
 - **No answer equals no decider** for triage, drift and the answer, edit and comment checks. The answer gate reads it as undecided. The conflict check re-asks the harness on an unsure or `moot` hosted answer; `no_answer` gets the corrective pass; others Block naming the file. The fix-progress check reads no answer, and a verdict under the floor, as `off`; only `not_closer` at the floor Blocks as the work's.
 - **Outside a stage** (dispatcher, launcher, `serve`) only a hosted provider answers. With no key the answer check waits for the work stage, and the lapse is resumed once (LOCAL.md, The lease and deadlines).
 - **One stage, one harness adapter:** deciders with the same `stage` share its concurrency cap, usage-limit stop and usage record.
-- **On `auto`, a hosted provider refusing the key or credits** (`auth`, `billing`) hands the rest of the stage to the harness, logged once.
+- **On `auto`, a hosted provider refusing the key or credits** (`auth`, `billing`) hands the stage's rest to the harness, logged once.
 - **A worker key** (`worker_secrets`) never answers decision calls, and `decide` strips every held secret, worker secrets' too, from its input on every route.
-- **On Copilot each harness call is a premium request.** Doctor warns; the fix is a hosted provider's key or `decision_route: off`.
+- **On Copilot each harness call is a premium request.** Doctor warns; the fix is a hosted key or `decision_route: off`.
 
 ### The `vercel-ai-gateway` vendor
 
@@ -94,8 +94,8 @@ To add a decision call: define the question (`type: "choice"`, `name`, `instruct
 Key: `openrouter_api_key` (secret `PENDULUM_OPENROUTER_API_KEY`), locally `~/.config/pendulum/openrouter-api-key`. As the gateway's, except:
 
 - **Each request sends `provider: {data_collection: "deny"}`.**
-- **Cost:** `usage.cost`, else `/api/v1/generation`'s `total_cost`.
-- **A 402 `openrouter_in_flight_budget`** is resent after its `Retry-After`, four sends at most. Another 402, or a 403 key, guardrail or workspace budget, is `billing` or `auth`, reason logged.
+- **Cost:** `usage.cost` (with BYOK, plus `upstream_inference_cost`), else `/api/v1/generation`'s `total_cost`.
+- **A 402 `openrouter_in_flight_budget`** is resent after its `Retry-After`, four sends at most, then `rate_limited`. A 402 or 403 naming spent credits, key, guardrail or workspace budget is `billing` or `auth`, reason logged; another, that call's alone.
 - **Doctor reads its limits** (`GET /api/v1/key`).
 
 ### The `harness` vendor
@@ -113,10 +113,10 @@ One short call per question on the stage's harness, model and login (`harness.mj
 - **The prompt** holds the question and a strict JSON Schema (`choice`, `confidence` 0 to 1). The input sits between random-marker lines, marked untrusted.
 - **The CLI holds the answer to it** (Claude Code's `structured_output`, Codex's last message). Copilot's text must be that object alone, one code fence at most.
 - **Turns:** each Claude Code reply the schema refuses uses one; running out (`error_max_turns`, `error_max_structured_output_retries`) is `no_answer`.
-- **Confidence is the model's own word,** not calibrated. Callers keep the default floor, 0.7.
+- **Confidence is the model's own word,** uncalibrated; callers keep the floor, 0.7.
 - **The login.** Locally, the stage's account in its outer sandbox. On a runner, the agent user with the stage's credential, in its own home under the unit's private `/tmp`. No worker secret reaches it.
 - **Codex rollouts.** Off a runner the call reads a ChatGPT plan's usage limit from its rollout (`usage.mjs` `codexLimit`), then deletes it.
-- **Usage.** A stage's calls fold into one usage record labelled `decision`, counted in the stage's spend and `max_usd`. It is no pass: run counts and phase costs leave it out.
+- **Usage.** A stage's calls fold into one usage record labelled `decision`, counted in the stage's spend and `max_usd`. It is no pass: run counts and phase costs omit it.
 - **A usage limit or refused credential** ends that stage's calls. The conflict check (`update.mjs` `updateGuard`) and the fence check (`session.mjs` `holdScope`) then end the stage as a limited pass does, with nothing pushed (`session.mjs` `usageLimitExit`).
 - **On a runner the call shares the agent's uid and PID namespace.** The reap after a pass kills it (`vendor`: the red goes to a fix pass); a leftover worker process could kill it or fake a verdict, buying one CI rerun or drift line at most, no secret.
 
@@ -125,7 +125,7 @@ One short call per question on the stage's harness, model and login (`harness.mj
 Rules:
 
 - **No vendor-side state.** Each question is one stateless call.
-- **Errors are codes** from `DECIDER_ERRORS`: `auth`, `billing`, `rate_limited`, `unavailable`, `invalid`, `refused`, `no_answer`, `vendor`, `budget`. Callers decide on the verdict and the code, never a message.
+- **Errors are codes** from `DECIDER_ERRORS`: `auth`, `billing`, `rate_limited`, `unavailable`, `invalid`, `refused`, `no_answer`, `vendor`, `budget`. Callers act on the verdict and code, never a message.
 - **An essential call's unreadable answer is asked once more** (`decider.mjs` `askedAgain`, both routes): `no_answer` only, never the drift advisory, nor after a stop or usage limit. On the harness route the second ask says the first answer could not be read, and each unreadable answer's text goes to the log. The second call is counted like the first; a second `no_answer` is the answer, so checks still fail closed.
 - **A hosted key never leaves Pendulum's process.** `scrubbedEnv` keeps it out of every child.
 - **Doctor names the decider** (`decision calls`): the hosted models, the stage's harness, or off. A refused local key file is a warning.

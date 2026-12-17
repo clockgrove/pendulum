@@ -31,16 +31,15 @@ const UNBILLED = new Set([400, 401, 402, 403, 404, 413, 422, 429]);
 
 /**
  * What one answer cost, before any lookup: `{usd, id, reported}`. $0 for a redirect (never followed) and for UNBILLED; a
- * 2xx answer's `usage.cost` (`reported`), except a $0 for an answer that counts tokens under the user's own provider key
- * (`usage.is_byok`), which is unknown; else unknown, looked up by the generation it names (its `id`, or the
- * `x-generation-id` header).
+ * 2xx answer's cost (openrouterCostOf: `usage.cost`, on the user's own provider key plus the provider's charge) as
+ * `reported`; else unknown, looked up by the generation it names (its `id`, or the `x-generation-id` header; none on the
+ * user's own provider key).
  */
 export function answerCost(status, doc, headerId = null) {
   if (status >= 300 && status < 400) return { usd: 0, id: null, reported: false };
   const { usd, id } = openrouterCostOf(doc, null, headerId);
   if (UNBILLED.has(status)) return { usd: 0, id: null, reported: false };
   const ok = status >= 200 && status < 300;
-  if (ok && usd === 0 && doc?.usage?.is_byok === true) return { usd: null, id: null, reported: false };
   if (ok && usd !== null) return { usd, id, reported: true };
   return { usd: null, id, reported: false };
 }
@@ -50,8 +49,9 @@ export const BASIS = "OpenRouter's cost of each decision call (its answer's usag
 
 /**
  * OpenRouter's decider (decider-hosted.mjs hostedDecider). One retry on a 429, a 5xx or a network error; a 402 for the
- * in-flight budget waits its Retry-After and is sent again (IN_FLIGHT_TRIES sends at most); a spent credit, key,
- * guardrail or workspace limit is `billing` (402) or `auth` (403) with OpenRouter's reason as `refused`.
+ * in-flight budget waits its Retry-After and is sent again (IN_FLIGHT_TRIES sends at most, then `rate_limited`); a spent
+ * credit, key, guardrail or workspace limit is `billing` (402) or `auth` (403) with OpenRouter's reason as `refused`;
+ * any other 402 is `vendor` and any other 403 `refused`, for that call alone.
  */
 export function openrouterDecider({ key, model, origin = OPENROUTER_ORIGIN, timeoutMs = 30_000, lookupDelaysMs = LOOKUP_DELAYS_MS, lookupMaxMs = LOOKUP_MAX_MS, fetchImpl = (...a) => globalThis.fetch(...a) }) {
   return hostedDecider({

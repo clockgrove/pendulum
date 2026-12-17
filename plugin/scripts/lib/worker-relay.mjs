@@ -268,6 +268,13 @@ export async function openWorkerRelay({ inputs, shell, usageDir, env = process.e
   for (const n of named) delete rest[n];
   const relayedAs = as.join(" and ");
   const out = (o) => ({ masked, ...o });
+  // A key under another provider's name (an OpenRouter key as VERCEL_AI_GATEWAY_API_KEY, or the reverse) would be sent
+  // to the wrong host: withheld, and the stage Blocks naming where it goes.
+  const crossed = Object.values(RELAY_PROVIDERS).flatMap((p) => {
+    const q = keys[p.kind] ? Object.values(RELAY_PROVIDERS).find((x) => x !== p && x.keyShape.test(String(keys[p.kind]))) : null;
+    return q ? [`${p.names.filter((n) => kept[n]).join(" and ")} holds ${q === RELAY_PROVIDERS[OPENROUTER.kind] ? "an" : "a"} ${q.label} key, which the relay would send to ${p.label}; set it as ${q.names[0]} instead, then resume`] : [];
+  });
+  if (crossed.length) return out({ shell: rest, relay: null, blocked: `the gateway relay withheld it: ${crossed.join("; ")}` });
   const local = backend(env).name === "local";
   const agent = agentUser();
   // No sandbox (a developer's own session): the commands share this machine's loopback, so the relay listens there.

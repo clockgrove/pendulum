@@ -31,9 +31,9 @@
 //   (`/v1/generation?id=` by the answer's top-level generation id, or its x-generation-id header on a stream); the larger
 //   of the two counts. A reported cost is booked at once and the lookup reconciles it aside (the gateway records a
 //   generation seconds after the answer); with no reported cost the call waits for the lookup. OpenRouter's the same way:
-//   its answer's `usage.cost` (a stream's last chunk that carries it), its `/api/v1/generation`, its price list
-//   `/api/v1/models`; its spent credit, key, guardrail or workspace limit (a 402 or 403) is its refusal, and its in-flight
-//   budget (a 402 that says so) is waited out and the call sent again (IN_FLIGHT_TRIES sends). A request body echoed
+//   its answer's `usage.cost` (on the user's own provider key, plus the provider's charge), its `/api/v1/generation`; its
+//   spent credit, key, guardrail or workspace limit (a 402 or 403 naming it) is its refusal, and its in-flight budget (a
+//   402 that says so) is waited out and the call sent again (IN_FLIGHT_TRIES sends). A request body echoed
 //   into a response (a tool's schema, a tool call's input) is never read.
 // - A call that cost nothing, by structure: one that never left this machine (its socket never connected, or never
 //   finished its TLS handshake: `unsent`); a refusal before any model ran (the gateway's known 4xx, or its error type
@@ -53,7 +53,8 @@
 //   once per pass; boundOf), and is admitted while the pass's booked dollars, the reservations of the calls in flight
 //   and its bound fit in the budget; else it waits, in arrival order, holding no reservation and no body, until
 //   settlements free enough. Its reservation is freed once its cost is booked and any lookup that may add to it has
-//   ended. A call the price list cannot bound runs alone, as every call did before; so does one whose bound does not fit
+//   ended. A call the price list cannot bound runs alone, as every call did before (every OpenRouter call: its routing
+//   may pick a provider dearer than the model's listed price); so does one whose bound does not fit
 //   even with nothing else in flight, so the cap can be passed by that one call's cost. A call booked above its bound
 //   is marked in the call log, and its model runs alone for the rest of the pass. Spend the gateway did not report is
 //   unknown and never counted against the cap, so the cap can be passed by it; the harness's own spend in a running
@@ -65,7 +66,7 @@ import http from "node:http";
 import https from "node:https";
 import zlib from "node:zlib";
 import { dirname, join } from "node:path";
-import { OPENROUTER, OPENROUTER_API, OPENROUTER_GEN_ID, OPENROUTER_ORIGIN, costChunk, errorChunk, inFlightWaitMs, IN_FLIGHT_TRIES, openrouterCostOf, openrouterPriceList, openrouterRefusalOf, withPrivacy } from "./adapters/openrouter.mjs";
+import { OPENROUTER, OPENROUTER_API, OPENROUTER_GEN_ID, OPENROUTER_ORIGIN, costChunk, errorChunk, inFlightWaitMs, IN_FLIGHT_TRIES, openrouterCostOf, openrouterRefusalOf, withPrivacy } from "./adapters/openrouter.mjs";
 import { VERCEL_AI_GATEWAY } from "./adapters/vercel-ai-gateway.mjs";
 import { RELAYED_SECRET_KEYS, RELAYED_OPENROUTER_KEYS, secretForms } from "./inputs.mjs";
 import { markUnknown } from "./usage.mjs";
@@ -170,13 +171,16 @@ export const ROUTES = [
   { method: "POST", path: /^\/api\/v1\/(chat\/completions|completions|embeddings|decisions)$/, family: "openrouter", provider: OPENROUTER.kind, maxBytes: 64 * 1024 * 1024 },
   { method: "GET", path: /^\/api\/v1\/models$/, family: "free", provider: OPENROUTER.kind, maxBytes: 0 },
 ];
+/** The most of a 402's body the relay reads to tell OpenRouter's in-flight refusal; one longer is no such refusal. */
+const IN_FLIGHT_BODY_MAX = 64 * 1024;
+
 /**
  * The request headers passed on; every other one is dropped. The AI SDK's own (ai@7.0.165, @ai-sdk/gateway 4.0.138, as
  * recorded in plugin/test/fixtures/ai-sdk-7.0.165-requests.json): ai-gateway-protocol-version, ai-gateway-auth-method,
  * the model in ai-model-id or, for a language model, ai-language-model-id, ai-<kind>-model-specification-version,
  * ai-language-model-streaming, and ai-o11y-* on Vercel. The gateway refuses a call without its model header (400).
  * idempotency-key: the AI SDK sends one with a video job's start, so a start it retries is not a second job.
- * http-referer and x-title: OpenRouter's optional attribution of a call to an app.
+ * http-referer and x-title: OpenRouter's optional attribution of a call to an app, sent on its routes alone.
  */
 export const REQUEST_HEADERS = /^(content-type|accept|accept-language|user-agent|idempotency-key|anthropic-version|anthropic-beta|http-referer|x-title|ai-(gateway-protocol-version|gateway-auth-method|model-id|[a-z]+-model-(id|specification-version|streaming)|o11y-[a-z-]+))$/;
 /** The response headers passed back; every other one is dropped. */
@@ -1166,7 +1170,7 @@ export async function openRelay({ key = null, openrouterKey = null, dir, socketD
     (pass.prices[kind] ??= (async () => {
       try {
         const r = await fetchImpl(`${origins[kind]}${RELAY_PROVIDERS[kind].models}`, { headers: { authorization: `Bearer ${keys[kind]}`, accept: "application/json" }, redirect: "manual", signal: AbortSignal.timeout(pricesTimeoutMs) });
-        if (r.ok) return (kind === OPENROUTER.kind ? openrouterPriceList : priceList)(await r.json());
+        if (r.ok) return priceList(await r.json());
         await Promise.resolve(r.body?.cancel?.()).catch(() => {});
         return null;
       } catch {
@@ -1308,11 +1312,14 @@ export async function openRelay({ key = null, openrouterKey = null, dir, socketD
     const model = billable || poll ? modelOf(req.headers, chunks.length ? Buffer.concat(chunks) : null, String(req.headers["content-type"] || "")) : null;
     if (slot) {
       // Bounded from the pass's price list (a model that settled above its bound in this pass is not), then admitted
-      // once it fits; the checks below run after the wait.
+      // once it fits; the checks below run after the wait. An OpenRouter call is never bounded: its routing picks the
+      // provider, and a dearer one than the model's listed price may serve it (or a fallback model, plugin or preset the
+      // body names), so it runs alone.
       const pass = s.pass && !s.pass.ended ? s.pass : null;
-      const prices = pass ? await pricesOf(pass, route.provider) : null;
+      const bounded = pass && route.provider !== OPENROUTER.kind && !pass.distrust.has(model);
+      const prices = bounded ? await pricesOf(pass, route.provider) : null;
       Object.assign(slot, { model, pass });
-      await offer(slot, pass && !pass.distrust.has(model) ? boundOf({ path: req.url, model, body: Buffer.concat(chunks), type: String(req.headers["content-type"] || ""), prices }) : null);
+      await offer(slot, bounded ? boundOf({ path: req.url, model, body: Buffer.concat(chunks), type: String(req.headers["content-type"] || ""), prices }) : null);
     }
     const started = Date.now();
     if (billable) {
@@ -1370,7 +1377,14 @@ export async function openRelay({ key = null, openrouterKey = null, dir, socketD
     unsent.delete(req);
     if (billable) s.calls += 1;
     const headers = {};
-    for (const [k, v] of Object.entries(req.headers)) if (REQUEST_HEADERS.test(k.toLowerCase()) && (k.toLowerCase() !== "idempotency-key" || route.job === "start")) headers[k] = v;
+    // OpenRouter's attribution headers go to OpenRouter alone; its body was written again as JSON (withPrivacy), so it says so.
+    const openrouter = route.provider === OPENROUTER.kind;
+    for (const [k, v] of Object.entries(req.headers)) {
+      const name = k.toLowerCase();
+      if (!REQUEST_HEADERS.test(name) || (name === "idempotency-key" && route.job !== "start") || ((name === "http-referer" || name === "x-title") && !openrouter) || (name === "content-type" && route.family === "openrouter")) continue;
+      headers[k] = v;
+    }
+    if (route.family === "openrouter") headers["content-type"] = "application/json";
     headers.authorization = `Bearer ${keys[route.provider]}`;
     headers["accept-encoding"] = "identity";
     // Sent: from here the call may be billed whatever the client does, so it runs to its end (never aborted on a client's
@@ -1390,26 +1404,43 @@ export async function openRelay({ key = null, openrouterKey = null, dir, socketD
           return { sentError: true, error: code, unsent };
         }
         if (route.family !== "openrouter" || upstream.status !== 402) break;
+        // Read up to IN_FLIGHT_BODY_MAX: a longer body is no in-flight refusal, and goes on to the worker whole.
+        const it = upstream.body?.[Symbol.asyncIterator]?.() ?? null;
         const parts = [];
+        let size = 0;
+        let over = false;
         try {
-          for await (const c of upstream.body ?? []) parts.push(Buffer.from(c));
+          for (let r = it ? await it.next() : { done: true }; !r.done; r = await it.next()) {
+            const b = Buffer.from(r.value);
+            parts.push(b);
+            size += b.length;
+            if (size > IN_FLIGHT_BODY_MAX) {
+              over = true;
+              break;
+            }
+          }
         } catch {
           // what came is what the worker gets
         }
         const kept = Buffer.concat(parts);
         let doc = null;
         try {
-          doc = JSON.parse(kept.toString("utf8"));
+          doc = over ? null : JSON.parse(kept.toString("utf8"));
         } catch {
           doc = null;
         }
         const ms = inFlightWaitMs(402, doc, upstream.headers.get("retry-after"));
-        if (ms === null || sends >= IN_FLIGHT_TRIES || res.destroyed) {
-          upstream.body = [kept];
-          break;
+        if (ms !== null && sends < IN_FLIGHT_TRIES && !res.destroyed) {
+          once("inflight", `gateway relay: OpenRouter's in-flight budget is full (a 402 that says so); the relay waits its Retry-After and sends the call again, ${IN_FLIGHT_TRIES} sends at most`);
+          await sleep(ms);
+          // The worker hung up while it waited: nothing was billed, so nothing is sent again.
+          if (!res.destroyed) continue;
         }
-        once("inflight", `gateway relay: OpenRouter's in-flight budget is full (a 402 that says so); the relay waits its Retry-After and sends the call again, ${IN_FLIGHT_TRIES} sends at most`);
-        await sleep(ms);
+        upstream.body = over ? (async function* () {
+          yield kept;
+          for (let r = await it.next(); !r.done; r = await it.next()) yield r.value;
+        })() : [kept];
+        break;
       }
       const outHeaders = {};
       for (const [k, v] of upstream.headers) if (RESPONSE_HEADERS.test(k.toLowerCase()) && !keyForms.carries(v)) outHeaders[k] = v;

@@ -54,8 +54,9 @@ export const DECIDE_RETRY = { ms: 2_000, sleep: (ms) => new Promise((r) => setTi
  * (`{usd, id, reported}`, usd null: unknown), `genId` the shape of a generation id the provider can look up and
  * `lookupOnce(id, signal)` one try at its record. `wait(status, doc, retryAfter)` (optional): the ms to wait before
  * sending again a call the provider refused for a transient limit (OpenRouter's in-flight budget), null for any other
- * answer; such a send is no retry of the two below, `waitTries` sends at most. `refusal(status, doc)` (optional): the
- * provider's own refusal for a spent limit, `{type, message}`, carried on the answer as `refused`.
+ * answer; such a send is no retry of the two below and no call of its own, `waitTries` sends at most, then
+ * `rate_limited`. `refusal(status, doc)` (optional): the provider's own refusal for a spent limit, `{type, message}`,
+ * carried on the answer as `refused`; with it, a 402 or 403 is `billing` or `auth` only when it names one.
  *
  * One retry on a 429, a 5xx or a network error, after DECIDE_RETRY's pause. The verdict comes back as soon as the
  * provider answers; the answer carries `spend`: `calls` (the tries that reached the provider: one that never left this
@@ -93,10 +94,14 @@ export function hostedDecider({ name, model, basis, key, endpoint, timeoutMs = 3
       let error = "vendor";
       let refused = null;
       let waits = 0;
+      // A send again after a transient limit is the same call: counted once, by the caller and in `spend.calls`.
+      let resend = false;
       for (let attempt = 1; attempt <= 2; attempt += 1) {
         if (signal?.aborted) break;
         // The caller's count of calls (outbox.mjs judgeCalls) refused this try: none is sent.
-        if (call && !call()) {
+        const again = resend;
+        resend = false;
+        if (!again && call && !call()) {
           error = "budget";
           break;
         }
@@ -109,20 +114,27 @@ export function hostedDecider({ name, model, basis, key, endpoint, timeoutMs = 3
           } catch {
             doc = null;
           }
+          // A transient limit (no model ran, nothing billed): wait as the provider asks and send again, as no retry of the
+          // two; one that outlasts waitTries sends is `rate_limited`.
+          const transient = !res.ok && wait ? wait(res.status, doc, res.headers.get("retry-after")) : null;
+          if (transient !== null && waits < waitTries - 1) {
+            waits += 1;
+            attempt -= 1;
+            resend = true;
+            await sleep(transient, null, signal ? { signal } : {}).catch(() => {});
+            continue;
+          }
           // A body that broke off is no answer the cost can be read from: only the generation it names prices it.
           const cost = text === null ? { usd: null, id: res.headers.get("x-generation-id"), reported: false } : costOf(res.status, doc, res.headers.get("x-generation-id"));
           tries.push(price(cost, res.ok && text !== null));
           if (res.ok) return done(doc ? parse(doc, question) : { verdict: null, confidence: null, error: "vendor" });
-          // A transient limit (no model ran): wait as the provider asks and send again, as no retry of the two.
-          const ms = wait && waits < waitTries - 1 ? wait(res.status, doc, res.headers.get("retry-after")) : null;
-          if (ms !== null) {
-            waits += 1;
-            attempt -= 1;
-            await sleep(ms, null, signal ? { signal } : {}).catch(() => {});
-            continue;
-          }
           error = errorOf(res.status);
-          refused = refusal?.(res.status, doc) ?? null;
+          // With a refusal reader, `auth` and `billing` (which hand the stage's later calls to its harness) are only a
+          // spent limit it names; another 402 or 403 is this call's alone.
+          if (refusal && (res.status === 402 || res.status === 403)) {
+            refused = refusal(res.status, doc);
+            if (!refused) error = transient !== null ? "rate_limited" : res.status === 403 ? "refused" : "vendor";
+          }
           if (res.status !== 429 && res.status < 500) break;
         } catch (e) {
           // Sent, then timed out, reset or ended: the provider may have run the model, so the try is of unknown cost.
