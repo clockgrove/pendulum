@@ -395,6 +395,23 @@ test("#1206 T20: an answer pass on a PR the default branch conflicts with: Pendu
   assert.deepEqual(moved, ["resolved"], "the move is recorded as Pendulum's merge its conflict pass resolved");
 });
 
+test("#1321: a resumed work pass on a conflicting PR: Pendulum's hook refuses the agent's own rebase before it rewrites anything; the conflict pass's merge goes out first, then the work on top", async () => {
+  const t = await conflicted();
+  const head = t.git("rev-parse", "HEAD");
+  assert.throws(() => t.git("rebase", "-q", t.onto));
+  assert.equal(t.git("rev-parse", "HEAD"), head, "the checkout is still on Pendulum's draft");
+  t.resolve();
+  assert.equal(await updateGuard({ outbox: t.box, draft: t.draft, branch: "pendulum/1", defaultBranch: "main", issue: 1 }), "");
+  assert.equal(await t.box.push(), true, t.box.error);
+  const merged = t.r.run(t.r.origin, "rev-parse", "pendulum/1");
+  t.r.put(t.r.work, "work.txt", "the work pass's change\n");
+  t.git("add", "work.txt");
+  t.git("commit", "-q", "-m", "work");
+  assert.equal(await t.box.push(), true, t.box.error);
+  assert.equal(t.r.run(t.r.origin, "rev-parse", "pendulum/1^"), merged);
+  assert.deepEqual(t.r.run(t.r.origin, "rev-list", "--parents", "-n", "1", merged).split(" ").slice(1), [t.from, t.onto]);
+});
+
 /** An ordinary pass on a PR's branch main has moved past and conflicts with, in a sandboxed checkout: `pass(git)`, then Pendulum's push. */
 async function ordinary(pass) {
   const r = repos();

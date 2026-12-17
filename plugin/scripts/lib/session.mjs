@@ -677,7 +677,15 @@ if [ -n "$bad" ]; then
   exit 1
 fi
 ${lfsHook()}`;
-  await putFiles(checkout, { ".git/hooks/pre-commit": { text: script, mode: 0o755, replace: true } }, env);
+  // #1321: only Pendulum brings the branch up to date with the default branch (its merge and conflict pass), and its push
+  // refuses a head that does not contain the branch as it last pushed it: a rebase is refused before it rewrites anything,
+  // so the worker learns it at once instead of losing its pass. Pendulum's own git runs with no hooks (outbox.mjs).
+  const noRebase = `#!/usr/bin/env bash
+# Written by Pendulum per run. Refuses a rebase in the agent's checkout.
+echo "pendulum: refusing the rebase: Pendulum alone brings this branch up to date with the default branch (its own merge, and a conflict pass when they conflict), and its push refuses a branch whose history was rewritten; work on the branch as it is, and never rebase, reset or amend a commit" >&2
+exit 1
+`;
+  await putFiles(checkout, { ".git/hooks/pre-commit": { text: script, mode: 0o755, replace: true }, ".git/hooks/pre-rebase": { text: noRebase, mode: 0o755, replace: true } }, env);
   return { name, email };
 }
 
