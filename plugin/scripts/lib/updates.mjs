@@ -44,6 +44,14 @@ export function sendBacksOf(comments, issue, own = ownDefault) {
 }
 
 /**
+ * #1321: whether Objective `issue`'s PR is on a send-back now: one of Pendulum's own (`own`) send-back notices among its
+ * `comments` names the PR's head `head` (session.mjs rebaseNotice's marker), the notice the dispatcher reads as not yet
+ * answered (session.mjs rebaseSeen `already`). One naming an older head was answered by the push its stage made, so a
+ * later resume of the Objective (after a Block or a Question) is no send-back.
+ */
+export const sentBackAt = (comments, issue, head, own = ownDefault) => !!head && (comments || []).some((c) => own(c) && String(c?.body || "").includes(marker(issue, "rebase", head)));
+
+/**
  * Every move of Objective `issue`'s PRs' branches onto the default branch that Pendulum recorded (logic.mjs movedIn),
  * from the issue's `comments`: the `moved` records on its progress comments and its overlap note, Pendulum's own
  * (`own`) only, each move once, oldest first.

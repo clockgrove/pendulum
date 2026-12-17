@@ -8,7 +8,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { lastRecord, marker, movedIn, movedLine, setSelf } from "../scripts/lib/logic.mjs";
 import { laidOver, movedNote, noteBody, orderNote, orderWaitOn, overlapMarker, overlapOf } from "../scripts/lib/overlap.mjs";
-import { endUpdateSteps, movesOf, updateLineBody, updateLineRecord, updateSteps } from "../scripts/lib/updates.mjs";
+import { endUpdateSteps, movesOf, sentBackAt, updateLineBody, updateLineRecord, updateSteps } from "../scripts/lib/updates.mjs";
+import { rebaseNotice } from "../scripts/lib/session.mjs";
 import { cardStages } from "../scripts/lib/finish-card.mjs";
 import { progressNowOf } from "../scripts/lib/status.mjs";
 import { deliveryCard, endDelivery } from "../scripts/local.mjs";
@@ -164,4 +165,14 @@ test("#1127: deliver's comment, made for a move, ends with the exit it applied, 
   assert.equal(progressNowOf([done.comment], 40, () => true), null);
   assert.equal((await ended({ exit: "question", reason: "q" }, "nothing was delivered: x")).exit, "stopped");
   assert.equal((await ended(null, null)).exit, "stopped");
+});
+
+test("#1321: a send-back is the PR's now only while Pendulum's own notice names its head; a resume after its stage pushed is no send-back", () => {
+  const own = (c) => c.user.login === SELF;
+  const notice = (head, user = ME) => ({ id: 1, user, created_at: READY, body: rebaseNotice(40, { head: { sha: head }, base: { ref: "main" }, mergeable_state: "dirty" }) });
+  assert.equal(sentBackAt([notice(sha("1"))], 40, sha("1"), own), true);
+  assert.equal(sentBackAt([notice(sha("1"))], 40, sha("2"), own), false, "its stage pushed: answered");
+  assert.equal(sentBackAt([notice(sha("1"), { login: "writer", type: "User" })], 40, sha("1"), own), false, "a writer's pasted notice");
+  assert.equal(sentBackAt([notice(sha("1"))], 41, sha("1"), own), false, "another Objective's");
+  assert.equal(sentBackAt([notice(sha("1"))], 40, null, own), false, "no PR head");
 });

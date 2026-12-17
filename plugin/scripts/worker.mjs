@@ -23,7 +23,7 @@ import { ReadCache, keepStageReads, mirrorComments, addLabels, findPr, getIssue,
 import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";
 import { cutOffStands, unknownRuns, unpricedCodex } from "./lib/usage.mjs";
-import { REVIEW_LABEL, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, cutOffStop, decideExit, exitValidation, validationOutweighs, decisionsRead, marker, planAskedOf, planDecidedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote } from "./lib/logic.mjs";
+import { REVIEW_LABEL, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, cutOffStop, decideExit, exitValidation, validationOutweighs, decisionsRead, planAskedOf, planDecidedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote } from "./lib/logic.mjs";
 import { TASK_CARD_TEMPLATE, checkoutStep, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, diedRetry, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, harnessAsker, lastPass, PLAN_LEDGER_FAILED, checkoutState, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskFile, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, recordResolution, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedRebase, unreadNow, validationLoop, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
@@ -32,7 +32,7 @@ import { openSharedReds } from "./lib/shared-reds.mjs";
 import { DRAFT_LABEL, RESTART_LABEL, claimExit, draftActivationHold, goTrust, labelTrust, objectiveReader, commitExit, confirmRunning, holdIfStopped, parked, stopCause, watchObjective, stageStopSignal, stageStopped } from "./lib/stop.mjs";
 import { openOutbox } from "./lib/outbox.mjs";
 import { stageRegenerated } from "./lib/regenerated.mjs";
-import { moveRecorder, sendBacksOf } from "./lib/updates.mjs";
+import { moveRecorder, sendBacksOf, sentBackAt } from "./lib/updates.mjs";
 import { allowAgentEnv, keepStore } from "./lib/agent.mjs";
 import { jobChecks } from "./doctor.mjs";
 import { routeInputs, stageMoves } from "./lib/accounts.mjs";
@@ -784,12 +784,14 @@ async function main() {
   if (openPr) await progress.self();
   // Read once: the covered record on it says what Pendulum's review covers (session.mjs coveredHead).
   const prComments = openPr ? await listComments(repo, openPr.number, token).catch(() => []) : [];
-  const sentBack = prComments.some((c) => isSelf(c) && (c.body || "").includes(marker(issue, "rebase").replace(/ -->$/, "")));
+  // Only a notice naming the PR's head now (updates.mjs sentBackAt): an older one was answered by its stage's push, and a
+  // resume since (#1321) is a work pass, with its conflict pass first when the branch conflicts.
+  const sentBack = sentBackAt(prComments, issue, openPr?.head?.sha, isSelf);
   // Each move of the PR's branch onto the default branch this stage pushes goes on its progress comment and is counted
   // (#1127, updates.mjs moveRecorder): a send-back's update answered what its notice's record names; any other move
   // (Pendulum's update before the pass, its merge as it pushes, a pass's own merge) the default branch the PR had fallen
   // behind.
-  const sendBack = sentBack ? (sendBacksOf(prComments, issue).at(-1) ?? null) : null;
+  const sendBack = sentBack ? (sendBacksOf(prComments, issue).filter((s) => s.from === openPr.head.sha).at(-1) ?? sendBacksOf(prComments, issue).at(-1) ?? null) : null;
   outbox.onMoved = moveRecorder({ repo, issue, branch: defaultBranch, progress, prOf: () => pr?.number ?? openPr?.number ?? null, waited: () => (rebaseMode ? sendBack : null), notify: inputs.notify, log }, token);
   // A plan made again needs the harness: no rebase-only stage for it. A continued pause was no send-back: it goes on.
   // Pendulum's own clean rebase (outbox.mjs rebase): exactly that commit is pushed (with its merge of a default branch
@@ -1110,7 +1112,9 @@ async function main() {
   };
   // The work pass's pause, while it runs (not a send-back's conflict pass): the four guards as they stand when it ends on
   // its usage limit, which the next work stage here weighs (lib/continue.mjs).
-  if (local && !rebaseMode && inputs.harness === "codex") recordSourceAttempt(join(usageDir, ".."), usageDir, await sourceGuards());
+  // A conflict pass before the work pass (#1321) leaves no work source to restore, as a send-back's does: its draft
+  // holds the conflict markers. The work pass's own record follows the merge's push, below.
+  if (local && !rebaseMode && inputs.harness === "codex") recordSourceAttempt(join(usageDir, ".."), usageDir, firstDraft ? {} : await sourceGuards());
   // A pass that stopped blocked after progress (logic.mjs unfinishedBlock) gets another pass on the same branch, briefed
   // on what is left (#1047), for as long as passes keep making progress. `granted`: the passes either rule added; `carried`: the plan items
   // the passes before claimed; `doneCommits`: their commits; `lastWhy`: the last one's reason; `brief`: the note below
@@ -1185,19 +1189,44 @@ async function main() {
   // death, no work pass runs and the stage Blocks on that (decideExit), as a send-back's does.
   let firstUnresolved = "";
   let firstStop = false;
+  // Why it stopped the stage, as it happened: what decideExit reads first (a cap, a refusal, a second death, a refused
+  // push, an unresolved file) decides the Block; this is the exit record's reason behind it.
+  let firstStopWhy = "";
   if (firstDraft) {
     await progress(`conflict with ${defaultBranch}: harness ${inputs.harness} resolves it before the work pass`, { step: "conflict", base: defaultBranch, files: firstDraft.conflicts.slice(0, 100), count: firstDraft.conflicts.length, model: inputs.model || null, effort: efforts.conflict || null });
+    // $PENDULUM_IN as a send-back's conflict pass has it.
+    await io.render();
     await conflictRerun(conflictBrief({ branch, defaultBranch, draft: firstDraft, cause: "since its last stage" }));
     const firstCheck = openKeptCheck({ inputs, stage: decisionStage });
     firstUnresolved = await updateGuard({ outbox, draft: firstDraft, branch, defaultBranch, judge: firstCheck?.judge ?? null, progress, limited: firstCheck?.limited ?? null, issue, regenerate: inputs.regenerate ? { check: regenerateFirst } : null, again });
     const pushedFirst = !firstUnresolved && (await outbox.push());
-    firstStop = !pushedFirst || !!(rec.timedOut || rec.budgetExceeded || rec.refusal) || died >= 2;
+    // What its checks spent after the pass (the conflict check's judge, regeneration fix passes) counts too: a work pass
+    // with no budget left never starts, since a harness reads a cap of 0 as none.
+    if (passCap() > 0 && budgetLeft() <= 0) rec.budgetExceeded = true;
+    const capped = rec.timedOut ? "its time cap" : rec.budgetExceeded ? "its dollar cap" : rec.refusal ? "a provider's refusal" : died >= 2 ? "a second death" : "";
+    firstStopWhy = firstUnresolved || (!pushedFirst ? `Pendulum's merge of ${defaultBranch} into ${branch}, its conflicts resolved, was not pushed${outbox.error ? `: ${outbox.error}` : ""}; no work pass ran` : capped ? `the conflict pass before the work pass reached ${capped}; Pendulum's merge of ${defaultBranch} was pushed, and no work pass ran` : "");
+    firstStop = !!firstStopWhy;
     if (pushedFirst) log(`Pendulum's merge of ${defaultBranch} into ${branch}, its conflicts resolved, pushed as ${outbox.expected().slice(0, 7)}${firstStop ? "" : "; the work pass goes on from it"}`);
-    // The work pass is a fresh one of its own: its record, session and Block cause are not the conflict pass's.
+    // The merged tree's install: the default branch may have changed what it installs (its lockfiles, its toolchain).
+    if (!firstStop && install) {
+      const step = { step: "setup", span: true };
+      await progress("install on Pendulum's merge", step);
+      const i = await installDeps(checkout, install, { env: childBase, timeoutMs: remainingMs(deadlineAt), tools: installTools(installTree, inputs.install) });
+      step.end = Date.now();
+      const ended = installEnd(i, { continued: false, command: install });
+      if (ended.block) {
+        await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: openPr, exit: "blocked", reason: ended.block, cause: "setup", notify: inputs.notify, stage: "install" }, token);
+        await finish("blocked", ended.block);
+        return;
+      }
+    }
+    // The work pass is a fresh one of its own: its record, deaths, session and Block cause are not the conflict pass's.
     if (!firstStop) {
       rec = null;
       conflictPass = null;
       session.id = null;
+      deaths.length = 0;
+      died = 0;
       // The work pass's source attempt is on the merge now (local mode's Codex record, above).
       if (local && inputs.harness === "codex") recordSourceAttempt(join(usageDir, ".."), usageDir, await sourceGuards());
     }
@@ -1212,6 +1241,11 @@ async function main() {
   let firstWhy = null;
   let firstNote = "";
   for (let attempt = 1; attempt <= 2 + granted && !(rebaseMode && !rebaseConflict) && !firstStop; attempt += 1) {
+    // A later pass with no budget left never starts: a harness reads a cap of 0 as none.
+    if (attempt > 1 && passCap() > 0 && budgetLeft() <= 0) {
+      rec.budgetExceeded = true;
+      break;
+    }
     const startHead = (attempt === 1 && keptStart) || (await outbox.agentGit(["rev-parse", "--verify", "HEAD^{commit}"]).catch(() => null))?.stdout?.trim() || null;
     passStart = startHead;
     log(`harness ${inputs.harness}${inputs.model ? ` (${inputs.model})` : ""}, attempt ${attempt}, wall clock ${Math.round(remainingMs(deadlineAt) / 60000)} min, budget ${passCap()}`);
@@ -1534,7 +1568,7 @@ async function main() {
   // the guard's and validation's, decide. A provider's refusal is not asked again.
   const refusal = rec?.refusal || validation?.harness?.refusal || null;
   // A conflict pass before the work pass that stopped the stage (#1321) leaves no work pass to ask: its cause decides.
-  const asked = rebaseMode ? { record: { exit: "delivered", reason: "", questions: [] }, usage: [] } : firstStop ? { record: { exit: "blocked", reason: firstUnresolved || outbox.error || "the conflict pass before the work pass stopped the stage", questions: [] }, usage: [] } : refusal ? { record: null, usage: [] } : planNeeds ? { record: exitFromOut(io.files()), usage: [] } : await exitRecord({ text: io.files()["exit.json"], harness: inputs.harness, model: inputs.model, effort: inputs.effort, session, cwd: checkout, env: harnessEnv, eventsFile, deadlineAt, maxUsd: passCap(), spentUsd: sumSpend(records).usd, after: lastPass(records) });
+  const asked = rebaseMode ? { record: { exit: "delivered", reason: "", questions: [] }, usage: [] } : firstStop ? { record: { exit: "blocked", reason: firstStopWhy, questions: [] }, usage: [] } : refusal ? { record: null, usage: [] } : planNeeds ? { record: exitFromOut(io.files()), usage: [] } : await exitRecord({ text: io.files()["exit.json"], harness: inputs.harness, model: inputs.model, effort: inputs.effort, session, cwd: checkout, env: harnessEnv, eventsFile, deadlineAt, maxUsd: passCap(), spentUsd: sumSpend(records).usd, after: lastPass(records) });
   records.push(...asked.usage);
   if (asked.usage.length) log(`exit record asked from the harness: ${asked.record.exit}`);
   if (carried.length && asked.record) asked.record = { ...asked.record, delivers: claimWith(asked.record.delivers || []) };
