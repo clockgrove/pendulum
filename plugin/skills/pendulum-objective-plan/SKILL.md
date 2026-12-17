@@ -13,9 +13,13 @@ Read the whole issue (`$PENDULUM_IN/issue.md`), the recorded decisions (`$PENDUL
 Write the plan to `$PENDULUM_OUT/plan.md` before code and keep it current. On a rerun, start from `$PENDULUM_IN/plan.md` and `plan.json`. plan.md holds, in order:
 
 1. **Goal in your own words.** Two or three sentences; the issue wins any disagreement.
-2. **Checklist.** Ordered items, each with an id (`i1`), small enough for one implementer sub-agent, its plan.json item listing the files it owns in `files`, `[]` for none (Pendulum orders Objectives sharing files by them). Items touching the same file are one item or run in sequence. Mark each item done as it lands.
+2. **Checklist.** Ordered items, each with an id (`i1`), small enough for one implementer sub-agent, its plan.json item listing the files it owns in `files`, `[]` for none. Items touching the same file are one item or run in sequence.
 3. **Assumptions.** Every one, numbered: a default you chose, a behaviour left unsaid, a library, an invented name.
 4. **Design note.** Answer the repository's design checklist, if any. Search the repository, not memory, for the consumers of each contract, invariant, error code, schema or shared test fixture the plan changes; list each in an item's `files`. For each new stored record, loop, retry or job, answer: who may write it; its bound or deadline, and what happens there (does a retry reschedule itself?); the sibling module that already does that job (`path:line`), and whether the plan follows it. A gap the issue leaves is an Assumption; the Question rule applies.
+
+## Parts
+
+Decide each item's `part` from the plan's facts, never size or budget. Separate outcomes are separate parts (task card), as is an entry whose items change only another package or adopter, or whose proof needs another runner (an engine, a device, a live service).
 
 ## The simplest-reading rule
 
@@ -31,7 +35,7 @@ An Objective works in one repository; for a change in another, do not work aroun
 
 Pendulum never pushes a protected path: for each file there the plan changes, add the line `Needs-Handover: <path>` and why, and hand the change over (pendulum-deliver-pr); the hand-over proves what it shows.
 
-Proofs name the task card's commands and checks, or a command you run here (`stage`, listing its `hosts`, `[]` for none). Another repository's change, or a proof you cannot run (`unrun`), is a plan-time Question: state it so, write a `question` exit record and stop before code.
+A proof you cannot run (`unrun`) or another repository's change is a plan-time Question: write a `question` exit record and stop before code.
 
 ## Mechanism the base lacks
 

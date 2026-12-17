@@ -13,7 +13,8 @@ import { mergeOf } from "./fixtures/merge-steps.mjs";
 import { splitPartBrief } from "../scripts/review.mjs";
 
 const ENTRIES = [{ id: "1", text: "a" }, { id: "2", text: "b" }, { id: "B", text: "c" }];
-const item = (id, acceptance) => ({ id, text: `do ${id}`, acceptance, files: [`src/${id}.mjs`] });
+/** A plan item; each is its own part (i1 part 1, i2 part 2), as items that share no entry and no file must be. */
+const item = (id, acceptance, part = Number(id.slice(1)) || 1) => ({ id, text: `do ${id}`, acceptance, files: [`src/${id}.mjs`], part });
 const PLAN = { items: [item("i1", ["1"]), item("i2", ["2"]), item("i3", ["B"])] };
 /** plan.json's text; a plan with no `proofs` states each entry its items name as proved by the diff, once by key. */
 const text = (plan) => JSON.stringify({ proofs: [...new Map(plan.items.flatMap((i) => i.acceptance).map((a) => [entryKey(a), a])).values()].map((entry) => ({ entry, by: "diff" })), ...plan });
@@ -83,7 +84,7 @@ test("plan revision: a part adds items and drops open ones with a reason; a book
   // Written back as Pendulum handed it ($PENDULUM_IN/plan.json), the plan changes nothing.
   const same = revised(JSON.parse(planIn(was)), ["i2"]);
   assert.deepEqual([same.fault, same.write, same.ledger.revisions.length], ["", false, 1]);
-  const next = revised({ items: [PLAN.items[0], item("i2", ["2", "B"]), item("i4", ["B"])], drop: [{ id: "i3", reason: "i2 covers it" }] });
+  const next = revised({ items: [PLAN.items[0], item("i2", ["2", "B"]), item("i4", ["B"], 2)], drop: [{ id: "i3", reason: "i2 covers it" }] }, ["i2", "i4"]);
   assert.equal(next.fault, "");
   assert.deepEqual(next.ledger.revisions.at(-1), { at: "2026-12-05T00:00:00Z", pr: 41, added: ["i4"], changed: ["i2"], dropped: [{ id: "i3", reason: "i2 covers it" }] });
   assert.deepEqual(next.ledger.items.map((i) => [i.id, i.pr ?? i.dropped ?? "open"]), [["i1", 40], ["i2", "open"], ["i3", "i2 covers it"], ["i4", "open"]]);
@@ -100,7 +101,7 @@ test("the plan comment shows the ledger below the plan: its text stays the plan,
   const posted = planOf([{ id: 1, user: { login: "pendulum[bot]", type: "Bot" }, created_at: "2026-12-04T00:00:00Z", body }], 7);
   assert.equal(posted.text, "## Plan\n- [x] i1");
   assert.deepEqual(posted.ledger, ledger);
-  assert.match(body, /\n\| i1 \| do i1 \| 1 \| #40 \|\n\| i2 \| do i2 \| 2 \| open \|\n/);
+  assert.match(body, /\n\| i1 \| do i1 \| 1 \| #40 \|\n\| i2 \| do i2 \| 2 \| open: part 2 \|\n/);
   // A revision names its PR last: GitHub shows a reference in a list with the PR's title, which would split the line.
   assert.equal(body.split("\n").at(-1), "1. 2026-12-04: added i1, i2, i3 (PR #40)");
   // Part 2 claims i2: entry B, served only by i3, a later part's, is deferred; entry 1 was delivered by #40.
@@ -148,7 +149,7 @@ test("a part that claims nothing is told of no deferred entry", () => {
 });
 
 test("the plan comment never passes GitHub's limit: the plan text is cut, the ledger kept whole; a plan past ITEMS_MAX items Blocks", () => {
-  const long = (n) => item(`i${n}`, ["1", "2", "B"]);
+  const long = (n) => item(`i${n}`, ["1", "2", "B"], n + 1);
   const big = exitOf({ planText: text({ items: Array.from({ length: ITEMS_MAX }, (_, n) => ({ ...long(n), text: "x".repeat(400) })) }), claim: ["i0"] });
   assert.equal(big.fault, "");
   const ledger = { ...big.ledger, revisions: Array.from({ length: 20 }, () => ({ at: "2026-12-04T00:00:00Z", added: big.ledger.items.map((i) => i.id) })) };
@@ -256,7 +257,7 @@ test("#858: a plan fault at exit is put back to the session once; a fixed plan t
   const run = async (answer) => {
     let planText = guessed;
     const asked = [];
-    const end = await planExitAsked(() => planExit({ ledger: null, planText, entries, claim: ["i1", "i2"], exit: "delivered" }), entries, async (prompt) => {
+    const end = await planExitAsked(() => planExit({ ledger: null, planText, entries, claim: ["i1"], exit: "delivered" }), entries, async (prompt) => {
       asked.push(prompt);
       planText = answer;
       return true;
@@ -266,7 +267,7 @@ test("#858: a plan fault at exit is put back to the session once; a fixed plan t
   const ok = await run(fixed);
   assert.equal(ok.asked.length, 1);
   assert.match(ok.asked[0], /names acceptance entry Checks that guard behaviour keep guarding it\., which the issue does not have[\s\S]*- 2: \*\*Checks that guard behaviour keep guarding it\.\*\* Each reads its own data\./);
-  assert.deepEqual([ok.end.fault, ok.end.delivers, ok.end.ledger.items[1].acceptance], ["", ["i1", "i2"], ["2", "3"]]);
+  assert.deepEqual([ok.end.fault, ok.end.delivers, ok.end.ledger.items[1].acceptance], ["", ["i1"], ["2", "3"]]);
   const again = await run(guessed);
   assert.equal(again.asked.length, 1);
   assert.match(again.end.fault, /^the plan \(plan\.json\) cannot stand: item i2 names acceptance entry Checks that guard behaviour keep guarding it\., .*\. The issue's acceptance entries, by id: 1 — \*\*The closed plans leave\.\*\* `docs\/waves\/` holds no plan for waves 0 to 5\.; 2 — \*\*Checks that guard behaviour keep guarding it\.\*\* Each reads its own data\.; 3 — `pnpm check` passes\.$/);
@@ -317,4 +318,25 @@ test("#957 a part is the last only when no plan item is left after it, even when
   const last = partBrief(book(book(ledger, 42, ["i3"]), 43, ["i4"]), ["i5"], { parts: 4 });
   assert.deepEqual([last.last, last.open], [true, []]);
   assert.notEqual(splitPartBrief(part), splitPartBrief({ ...part, last: true, open: [] }));
+});
+
+test("#1325: a part's items are one outcome, joined by an entry or a file; a PR claims exactly the lowest open part", () => {
+  const plan = (items, claim) => exitOf({ planText: text({ items }), claim });
+  const outcome = (end) => [end.kind ?? null, end.delivers];
+  // One part of three items joined only through each other (i1–i2 by entry 1, i2–i3 by a file) stands, claimed whole.
+  const joined = [item("i1", ["1"], 1), { ...item("i2", ["1", "2"], 1), files: ["src/i2.mjs", "src/b.mjs"] }, { ...item("i3", ["B"], 1), files: ["src/b.mjs"] }];
+  assert.deepEqual(outcome(plan(joined, ["i1", "i2", "i3"])), [null, ["i1", "i2", "i3"]]);
+  // Items that share neither are separate outcomes: one part (no `part` is part 1) cannot hold them; two parts can.
+  const { part: _, ...bare } = item("i3", ["B"]);
+  for (const i3 of [item("i3", ["B"], 1), bare]) assert.deepEqual(outcome(plan([item("i1", ["1", "2"], 1), i3], ["i1", "i3"])), ["plan", null]);
+  const two = [item("i1", ["1", "2"], 1), item("i2", ["2"], 1), item("i3", ["B"], 2)];
+  assert.deepEqual(outcome(plan(two, ["i1", "i2"])), [null, ["i1", "i2"]]);
+  // The PR claims the lowest part: not both parts, not some of it, not the later one.
+  for (const claim of [["i1", "i2", "i3"], ["i1"], ["i3"]]) assert.deepEqual([...outcome(plan(two, claim)), plan(two, claim).write], ["claim", null, false], claim.join());
+  // Once part 1 merged, the next PR claims part 2; a later stage's plan.json and the plan comment keep each part.
+  const ledger = book(plan(two, ["i1", "i2"]).ledger, 40, ["i1", "i2"]);
+  assert.deepEqual(JSON.parse(planIn(ledger)).items.map((i) => [i.id, i.part]), [["i1", 1], ["i2", 1], ["i3", 2]]);
+  assert.deepEqual(ledgerIn(ledgerLine(ledger)), ledger);
+  assert.deepEqual(outcome(planExit({ ledger, planText: planIn(ledger), entries: ENTRIES, claim: ["i3"], exit: "delivered", parts: 1 })), [null, ["i3"]]);
+  for (const part of [0, -1, 1.5, "2"]) assert.deepEqual(outcome(plan([{ ...item("i1", ["1", "2", "B"]), part }], ["i1"])), ["plan", null], JSON.stringify(part));
 });
