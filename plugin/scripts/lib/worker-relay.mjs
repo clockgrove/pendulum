@@ -11,7 +11,7 @@ import { CALL_LOG, GATEWAY_KEY_SHAPE, RELAYED_LABEL, RELAYED_NAMES, RELAY_PROVID
 import { OPENROUTER } from "./adapters/openrouter.mjs";
 import { VERCEL_AI_GATEWAY } from "./adapters/vercel-ai-gateway.mjs";
 import { nameLabel } from "./worker-secrets.mjs";
-import { holdSecrets, log } from "./inputs.mjs";
+import { UNPREFIXED_GATEWAY_KEY, holdSecrets, log } from "./inputs.mjs";
 import { SAFE_PATH, agentUser, exec, processRecord, whichSync } from "./proc.mjs";
 import { copilotRelayExtra, copilotRelayShimIn, localCopilotRelayShim, writeRelayShim } from "./relay-shim.mjs";
 import { openSandboxProxy } from "./sandbox-proxy.mjs";
@@ -224,21 +224,18 @@ export function dropSocketDir(usageDir, { uid = process.getuid?.() ?? 0, root = 
   return true;
 }
 
-/** The worker secret NAME Vercel's AI SDK reads by default: it names no provider, so Pendulum never relays it. */
-export const UNPREFIXED_GATEWAY_NAME = "AI_GATEWAY_API_KEY";
-
 /**
- * The refusal of a worker secret named exactly UNPREFIXED_GATEWAY_NAME whose value has a gateway key's shape
+ * The refusal of a worker secret named exactly UNPREFIXED_GATEWAY_KEY (inputs.mjs) whose value has a gateway key's shape
  * (GATEWAY_KEY_SHAPE): {name, to, reason}, `to` the relayed name of the provider whose key shape the value has, or null.
  * Never withheld in silence: doctor FAILs on it (workerSecretChecks, so the work stage's job checks Block before any
  * run) and so does openWorkerRelay, in every stage that opens the worker's secrets. Names only, never the value.
  */
 export function unprefixedGatewayKey(shell = {}) {
-  const v = shell[UNPREFIXED_GATEWAY_NAME];
+  const v = shell[UNPREFIXED_GATEWAY_KEY];
   if (typeof v !== "string" || !GATEWAY_KEY_SHAPE.test(v)) return null;
   const p = Object.values(RELAY_PROVIDERS).find((x) => x.keyShape.test(v));
   const to = p.names[0];
-  return { name: UNPREFIXED_GATEWAY_NAME, to, reason: `${UNPREFIXED_GATEWAY_NAME} holds ${p === RELAY_PROVIDERS[OPENROUTER.kind] ? "an" : "a"} ${p.label} key, which Pendulum relays only as ${to}: rename the worker_secrets entry ${to}` };
+  return { name: UNPREFIXED_GATEWAY_KEY, to, reason: `${UNPREFIXED_GATEWAY_KEY} holds ${p === RELAY_PROVIDERS[OPENROUTER.kind] ? "an" : "a"} ${p.label} key, which Pendulum relays only as ${to}: rename the worker_secrets entry ${UNPREFIXED_GATEWAY_KEY} to ${to}` };
 }
 
 /**
@@ -269,8 +266,10 @@ export async function openWorkerRelay({ inputs, shell, usageDir, env = process.e
   // A gateway key under the unprefixed name: out of the shell, and the stage Blocks naming the rename.
   const renamed = unprefixedGatewayKey(shell || {});
   if (renamed) {
-    const rest = Object.fromEntries(Object.entries(shell).filter(([n]) => n !== renamed.name && !withheld.includes(n)));
-    return { shell: rest, relay: null, blocked: `${renamed.reason}, then resume`, masked: [...masked, shell[renamed.name]] };
+    // As every other Block: no gateway key stays in the shell, and each is masked.
+    const keys = [renamed.name, ...RELAYED_NAMES.filter((n) => shell[n])];
+    const rest = Object.fromEntries(Object.entries(shell).filter(([n]) => !keys.includes(n) && !withheld.includes(n)));
+    return { shell: rest, relay: null, blocked: `${renamed.reason}, then resume`, masked: [...masked, ...keys.map((n) => shell[n])] };
   }
   if (withheld.length) log(`gateway relay: ${withheld.map(nameLabel).join(", ")} withheld: a Vercel AI Gateway or OpenRouter key reaches the worker only relayed, as ${RELAYED_LABEL}`);
   const kept = Object.fromEntries(Object.entries(shell || {}).filter(([n]) => !withheld.includes(n)));

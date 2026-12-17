@@ -20,7 +20,7 @@ import { NetworkDown, OUTAGE, SRT_WAIT, givenUp, minutesText, networkBack, noteB
 import { MAX_ROLLOUT_BYTES, codexRolloutFiles, codexSessionRoot, codexThreads, localRollouts, plainThread, withSubAgents } from "./codex-threads.mjs";
 import { backend } from "./backend.mjs";
 import { accountSecretText, chatgptLogin, routeCredentialEnv, routeInputs, routeStageAccount } from "./accounts.mjs";
-import { CODEX_VERCEL_GATEWAY_ENV, PENDULUM_CONTROL_KEYS, PENDULUM_SECRET_KEYS, RELAYED_SECRET_KEYS, GITHUB_TOKEN_KEYS, MODEL_DEFAULTS, MODEL_SECRET_KEYS, RUNNER_SECRET_KEYS, SECRET_INPUTS, input, localLimits, log, maskable } from "./inputs.mjs";
+import { CODEX_VERCEL_GATEWAY_ENV, GATEWAY_KEY_NAMES, PENDULUM_CONTROL_KEYS, PENDULUM_SECRET_KEYS, RELAYED_SECRET_KEYS, GITHUB_TOKEN_KEYS, MODEL_DEFAULTS, MODEL_SECRET_KEYS, RUNNER_SECRET_KEYS, SECRET_INPUTS, input, localLimits, log, maskable } from "./inputs.mjs";
 import { SHELL_SECRETS_ENV, harnessShell } from "./worker-secrets.mjs";
 import { RELAYED_NAMES, RELAY_URL_ENV, STATE_DIR_ENV, activeRelay, addKeySpend, gatewayRefusalText } from "./gateway-relay.mjs";
 import { relayProbeCommand } from "./relay-shim.mjs";
@@ -58,8 +58,8 @@ export const VENDOR_TELEMETRY_OFF = {
 /**
  * The credential lists (inputs.mjs, where local.mjs and worker-secrets.mjs read them too): the model's
  * (MODEL_SECRET_KEYS), the runner's (RUNNER_SECRET_KEYS), GitHub's (GITHUB_TOKEN_KEYS), Pendulum's own service keys
- * (PENDULUM_SECRET_KEYS), which are for Pendulum's process only, never any child's, and the relayed key's name
- * (RELAYED_SECRET_KEYS), which a child gets only as an opted-in worker secret holding the relay's token.
+ * (PENDULUM_SECRET_KEYS), which are for Pendulum's process only, never any child's, and the adopter's gateway key's names
+ * (GATEWAY_KEY_NAMES: RELAYED_SECRET_KEYS and the unprefixed one), which a child gets only as an opted-in worker secret.
  */
 export { PENDULUM_SECRET_KEYS, RELAYED_SECRET_KEYS, GITHUB_TOKEN_KEYS, MODEL_SECRET_KEYS, RUNNER_SECRET_KEYS };
 
@@ -69,15 +69,15 @@ export { PENDULUM_SECRET_KEYS, RELAYED_SECRET_KEYS, GITHUB_TOKEN_KEYS, MODEL_SEC
  * environment policy, Copilot by --secret-env-vars. Not GitHub's names: the agent's read-only `gh` login is meant for its
  * commands.
  */
-export const SHELL_SECRET_KEYS = [...MODEL_SECRET_KEYS, ...RUNNER_SECRET_KEYS, ...PENDULUM_SECRET_KEYS, ...RELAYED_SECRET_KEYS];
+export const SHELL_SECRET_KEYS = [...MODEL_SECRET_KEYS, ...RUNNER_SECRET_KEYS, ...PENDULUM_SECRET_KEYS, ...GATEWAY_KEY_NAMES];
 
 /**
  * SHELL_SECRET_KEYS less the worker secrets a repository opted in to its worker's shell (lib/worker-secrets.mjs): only the
- * relayed key's names (RELAYED_SECRET_KEYS, holding the relay's token for the adopter's own key) can
+ * gateway key's names (GATEWAY_KEY_NAMES: a relayed one holds the relay's token for the adopter's own key) can
  * be one; a model, runner or GitHub credential's name, or Pendulum's own key's, never leaves the list, whatever
  * `shellSecrets` says.
  */
-export const hiddenFromShell = (shellSecrets = []) => SHELL_SECRET_KEYS.filter((k) => !(RELAYED_SECRET_KEYS.includes(k) && shellSecrets.includes(k)));
+export const hiddenFromShell = (shellSecrets = []) => SHELL_SECRET_KEYS.filter((k) => !(GATEWAY_KEY_NAMES.includes(k) && shellSecrets.includes(k)));
 
 /** inputs.mjs PENDULUM_CONTROL_KEYS, which scrubbedEnv removes from every child. */
 export { PENDULUM_CONTROL_KEYS };
@@ -105,7 +105,7 @@ export function scrubbedEnv(base = process.env, extra = {}) {
   delete e[SHELL_SECRETS_ENV];
   // PENDULUM_CONTROL_KEYS include the relay's address and the worker's state directory: Pendulum sets those for a
   // harness itself, after this (runHarness), so one from anywhere else never reaches a child.
-  for (const k of [...MODEL_SECRET_KEYS, ...RUNNER_SECRET_KEYS, ...GITHUB_TOKEN_KEYS, ...PENDULUM_SECRET_KEYS, ...RELAYED_SECRET_KEYS, ...PENDULUM_CONTROL_KEYS]) delete e[k];
+  for (const k of [...MODEL_SECRET_KEYS, ...RUNNER_SECRET_KEYS, ...GITHUB_TOKEN_KEYS, ...PENDULUM_SECRET_KEYS, ...GATEWAY_KEY_NAMES, ...PENDULUM_CONTROL_KEYS]) delete e[k];
   for (const k of Object.keys(e)) if (e[k] === undefined || e[k] === null) delete e[k];
   for (const k of Object.keys(e)) if (/^PENDULUM_INPUT_(APP_ID|APP_PRIVATE_KEY|APP_TOKEN|ANTHROPIC_API_KEY|CLAUDE_CODE_OAUTH_TOKEN|CODEX_API_KEY|CODEX_VERCEL_GATEWAY_KEY|COPILOT_GITHUB_TOKEN|VERCEL_AI_GATEWAY_KEY|OPENROUTER_API_KEY|GITHUB_TOKEN|ANTHROPIC_OIDC_EXCHANGE_URL|VERCEL_TOKEN|VERCEL_TEAM_ID|VERCEL_PROJECT_ID)$/.test(k)) delete e[k];
   // Every secret input under both names inputs.mjs input() reads it by: PENDULUM_INPUT_<NAME> and PENDULUM_<NAME>.

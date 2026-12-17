@@ -136,12 +136,14 @@ test("a gateway key named AI_GATEWAY_API_KEY is refused before any run: doctor F
   const { openWorkerRelay, unprefixedGatewayKey } = await import("../scripts/lib/worker-relay.mjs");
   const renamed = unprefixedGatewayKey({ AI_GATEWAY_API_KEY: KEY });
   assert.deepEqual([renamed.name, renamed.to], ["AI_GATEWAY_API_KEY", "VERCEL_AI_GATEWAY_API_KEY"]);
-  assert.ok(renamed.reason.endsWith(renamed.to), "the message names the rename");
+  assert.ok(renamed.reason.endsWith(`${renamed.name} to ${renamed.to}`), "the message names the rename");
   const inputs = { workerSecrets: "AI_GATEWAY_API_KEY=W FAL_KEY", workerSecretValues: `W=${KEY}\nFAL_KEY=fal-0123456789` };
   assert.deepEqual(workerSecretChecks({ inputs, env: { GITHUB_ACTIONS: "true" }, pendulumKey: () => "" }).map((c) => [c.status, c.detail]), [["FAIL", renamed.reason]]);
+  // Every gateway key goes out of the shell with it, and each is masked, as on every other Block.
+  const shell = { AI_GATEWAY_API_KEY: KEY, VERCEL_AI_GATEWAY_API_KEY: PENDULUM_KEY, OPENROUTER_API_KEY: "sk-or-v1-worker0123", FAL_KEY: "fal-0123456789" };
   for (const harness of ["claude", "codex", "copilot"]) {
-    const opened = await openWorkerRelay({ inputs: { harness, maxUsd: 1 }, shell: { AI_GATEWAY_API_KEY: KEY, FAL_KEY: "fal-0123456789" }, usageDir: "/nope", env: {}, runnerDir: "/nope/runner" });
-    assert.deepEqual([opened.blocked, opened.relay, opened.shell, opened.masked], [`${renamed.reason}, then resume`, null, { FAL_KEY: "fal-0123456789" }, [KEY]], harness);
+    const opened = await openWorkerRelay({ inputs: { harness, maxUsd: 1 }, shell, usageDir: "/nope", env: {}, runnerDir: "/nope/runner" });
+    assert.deepEqual([opened.blocked, opened.relay, opened.shell, opened.masked], [`${renamed.reason}, then resume`, null, { FAL_KEY: "fal-0123456789" }, [KEY, PENDULUM_KEY, "sk-or-v1-worker0123"]], harness);
   }
   // Any other value under that name is an ordinary worker secret.
   assert.equal(unprefixedGatewayKey({ AI_GATEWAY_API_KEY: "postgres://x" }), null);

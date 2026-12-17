@@ -182,8 +182,8 @@ test("local triage: on with the key file, the key in no stage env; off says so o
     assert.equal(typeof on.red, "function");
     assert.deepEqual(env, { PATH: "/usr/bin", HOME: home }, "reading the key puts nothing in the environment");
     // A stage's env starts from localBaseEnv: the developer's shell and the workflow's PENDULUM_LOCAL_ENV cannot carry it.
-    const shell = { PATH: "/usr/bin", HOME: home, VERCEL_AI_GATEWAY_API_KEY: "k-env", PENDULUM_VERCEL_AI_GATEWAY_KEY: "k-env", PENDULUM_INPUT_VERCEL_AI_GATEWAY_KEY: "k-env", DATABASE_URL: "postgres://x" };
-    const stage = localBaseEnv(shell, ["VERCEL_AI_GATEWAY_API_KEY", "PENDULUM_VERCEL_AI_GATEWAY_KEY", "PENDULUM_INPUT_VERCEL_AI_GATEWAY_KEY", "DATABASE_URL"]);
+    const shell = { PATH: "/usr/bin", HOME: home, AI_GATEWAY_API_KEY: "k-env", VERCEL_AI_GATEWAY_API_KEY: "k-env", PENDULUM_VERCEL_AI_GATEWAY_KEY: "k-env", PENDULUM_INPUT_VERCEL_AI_GATEWAY_KEY: "k-env", DATABASE_URL: "postgres://x" };
+    const stage = localBaseEnv(shell, ["AI_GATEWAY_API_KEY", "VERCEL_AI_GATEWAY_API_KEY", "PENDULUM_VERCEL_AI_GATEWAY_KEY", "PENDULUM_INPUT_VERCEL_AI_GATEWAY_KEY", "DATABASE_URL"]);
     assert.equal(stage.DATABASE_URL, "postgres://x");
     for (const [k, v] of Object.entries(stage)) assert.ok(!/AI_GATEWAY/.test(k) && v !== "k-env" && v !== "k-file", `${k} carries the key`);
     // And a child of the stage (the harness, a command) never gets it under any name.
@@ -194,7 +194,7 @@ test("local triage: on with the key file, the key in no stage env; off says so o
 });
 
 test("no secret input reaches a child under either name input() reads it by", () => {
-  const env = scrubbedEnv({ VERCEL_AI_GATEWAY_API_KEY: "k", PENDULUM_INPUT_TRIAGE_MODEL: "m", PENDULUM_TRIAGE_MODEL: "m", PATH: "/usr/bin" });
+  const env = scrubbedEnv({ AI_GATEWAY_API_KEY: "k", VERCEL_AI_GATEWAY_API_KEY: "k", PENDULUM_INPUT_TRIAGE_MODEL: "m", PENDULUM_TRIAGE_MODEL: "m", PATH: "/usr/bin" });
   assert.deepEqual(Object.keys(env).sort(), ["PATH", "PENDULUM_INPUT_TRIAGE_MODEL", "PENDULUM_TRIAGE_MODEL"]);
   for (const name of SECRET_INPUTS) {
     const upper = name.toUpperCase();
