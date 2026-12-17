@@ -4,15 +4,16 @@
 // raised. max_usd (a stage's) and max_objective_usd (an Objective's) Block, which `pendulum wait` tells as `blocked`.
 //
 // The dispatcher, on every route (the Action's tick and a local loop's serve run the same tick), keeps one note on each
-// Objective the cap holds: a comment that starts with its marker (`<!-- pendulum:<n>:held -->`), then its record
-// (logic.mjs recordLine `held`: the cap, the day's spend and its text, the cap's value, when the hold began and when it
-// lifts, and the setting to change), then a line for people. A new hold is a new comment, so the issue's comment count moves and every reader that keys on it
-// (`pendulum wait`, serve's kept reads) reads it; once the cap no longer holds the Objective (it started, the cap was
-// raised, the day turned, it is no longer ready), the tick edits the note to say so (`lifted`). A tick whose spend could
-// not be read writes nothing: that hold is a retry, not the cap. Nothing here decides a pick: the notes only tell.
+// Objective the cap holds, only while it holds it: a comment that starts with its marker (`<!-- pendulum:<n>:held -->`),
+// then its record (logic.mjs recordLine `held`: the cap, the day's spend and its text, the cap's value, when the hold
+// began and when it lifts, and the setting to change), then a line for people. A hold's note is posted once, and
+// deleted once the tick finds the Objective no longer held (it started, the cap was raised, the day turned, it is no
+// longer ready), so nothing stays behind; either write moves the issue's comment count, which every reader keys on
+// (`pendulum wait`, serve's kept reads). Before it posts, the tick reads the Objective's comments afresh, so a note its
+// own read missed (a read handed over from an earlier listing) is never posted twice. A tick whose spend could not be
+// read writes nothing: that hold is a retry, not the cap. Nothing here decides a pick: the notes only tell.
 import { recordAuthor } from "./reconcile.mjs";
 import { lastRecord, marker, nextUtcMidnight, recordLine, spendText } from "./logic.mjs";
-import { rest } from "./github.mjs";
 
 /** The caps that hold ready work (and the setting each is changed by). */
 export const HOLD_CAPS = Object.freeze({ daily_usd: "PENDULUM_DAILY_USD" });
@@ -29,12 +30,7 @@ export const holdFix = (cap, until) =>
 export const holdReason = (rec) => `today's spend (UTC) is ${rec.spend}, which has reached ${rec.cap} ($${rec.limit}); no Queued Objective starts and no lost stage relaunches until it lifts`;
 
 /** The note on Objective `n` for hold record `rec` (holdRecord): its marker, its record line, then a line for people. */
-export function holdBody(n, rec) {
-  const line = rec.lifted
-    ? `Pendulum: ${rec.cap} no longer holds this Objective (held from ${rec.since} to ${rec.lifted}).`
-    : `Pendulum: this Objective is ready to start, and ${holdReason(rec)}. ${holdFix(rec.cap, rec.until)}.`;
-  return `${MARK(n)}\n${recordLine("held", rec)}\n${line}`;
-}
+export const holdBody = (n, rec) => `${MARK(n)}\n${recordLine("held", rec)}\nPendulum: this Objective is ready to start, and ${holdReason(rec)}. ${holdFix(rec.cap, rec.until)}.`;
 
 /**
  * A hold's record: `cap`, the day's known dollars (`spent`), its runs of unknown cost (`unknown`) and the two as text
@@ -54,62 +50,82 @@ export const holdRecord = ({ cap = "daily_usd", spent, unknown = 0, byBilling = 
 });
 
 /**
- * Issue `n`'s newest hold note among `comments` (oldest first) by Pendulum or someone who can push (`own`,
- * reconcile.mjs recordAuthor): its record with `id` (the comment's) and `url`; null when none holds a readable one.
+ * Issue `n`'s hold notes among `comments` (oldest first) by Pendulum or someone who can push (`own`, reconcile.mjs
+ * recordAuthor), newest first: each its record with `id` (the comment's) and `url`. A note whose record cannot be read
+ * is none.
  */
-export function heldOf(comments, n, own = recordAuthor) {
+export function notesOf(comments, n, own = recordAuthor) {
   const mark = MARK(n);
+  const out = [];
   for (const c of [...(comments || [])].reverse()) {
     const body = String(c?.body || "");
     if (!body.startsWith(mark) || !own(c)) continue;
     const d = lastRecord(body, "held");
     if (!d || !Object.hasOwn(HOLD_CAPS, d.cap) || !Number.isFinite(Date.parse(d.since)) || !Number.isFinite(Date.parse(d.until))) continue;
-    return { ...d, id: c.id, url: c.html_url ?? null };
-  }
-  return null;
-}
-
-/** Whether hold note `h` (heldOf) still holds at `now` (ms): not lifted, and its UTC day not over. */
-export const holdLive = (h, now) => !!h && !h.lifted && now < Date.parse(h.until);
-
-/**
- * The note writes a tick owes (pure): `read` is each Objective the tick read (`{n, comments}`), `held` the numbers the
- * cap holds now (the DAILY_CAP skips and the relaunches it held), `spend` the tick's read ({spent, unknown, byBilling}),
- * `limit` the cap's value. A held one with no live note for this UTC day gets a new one (`post`; an older note still
- * unlifted is lifted first), its `since` the earliest live note's among the held ones (one hold, however many Objectives
- * join it), else `now`; any other one read with a live-looking note (not lifted) has it lifted. Notes count by `own`'s
- * authors (heldOf). `[{issue, method, id?, body}]`.
- */
-export function holdWrites({ read, held, spend, limit, cap = "daily_usd", now, own = recordAuthor }) {
-  const holding = new Set(held);
-  const until = nextUtcMidnight(now);
-  const notes = new Map(read.map(({ n, comments }) => [n, heldOf(comments, n, own)]));
-  const today = (h) => holdLive(h, now) && h.cap === cap && Date.parse(h.until) === until;
-  const starts = [...holding].map((n) => notes.get(n)).filter(today).map((h) => Date.parse(h.since));
-  const since = starts.length ? Math.min(...starts) : now;
-  const lift = (n, h) => ({ issue: n, method: "PATCH", id: h.id, body: holdBody(n, { ...stripped(h), lifted: iso(Math.min(now, Date.parse(h.until))) }) });
-  const out = [];
-  for (const { n } of read) {
-    const h = notes.get(n);
-    if (holding.has(n)) {
-      if (today(h)) continue;
-      if (h && !h.lifted) out.push(lift(n, h));
-      out.push({ issue: n, method: "POST", body: holdBody(n, holdRecord({ cap, ...spend, limit, since, now })) });
-    } else if (h && !h.lifted) out.push(lift(n, h));
+    out.push({ ...d, id: c.id, url: c.html_url ?? null });
   }
   return out;
 }
-const stripped = ({ id, url, ...rec }) => rec;
 
-/** Make holdWrites' writes on `repo`, each failure said in the log; they decide nothing. */
-export async function writeHolds(repo, writes, opts, log) {
-  for (const w of writes) {
-    const path = w.method === "PATCH" ? `repos/${repo.full}/issues/comments/${w.id}` : `repos/${repo.full}/issues/${w.issue}/comments`;
-    await rest(path, { ...opts, method: w.method, body: { body: w.body } }).then(
-      () => log(`  #${w.issue}: ${w.method === "POST" ? "daily_usd holds it; noted on the issue" : "its daily_usd hold note marked lifted"}`),
-      (e) => log(`  #${w.issue}: its daily_usd hold note could not be written (${String(e?.message || e).slice(0, 120)})`),
-    );
+/** Issue `n`'s newest hold note (notesOf), or null. */
+export const heldOf = (comments, n, own = recordAuthor) => notesOf(comments, n, own)[0] ?? null;
+
+/** Whether hold note `h` (heldOf) still holds at `now` (ms): its UTC day not over. */
+export const holdLive = (h, now) => !!h && now < Date.parse(h.until);
+
+/**
+ * A tick's hold notes as steps (steps.mjs): `{read: "comments", issue}` (the Objective's comments, read afresh: an
+ * error is thrown in), `{write: "post", issue, body}` and `{write: "delete", issue, id}`. `read` is each Objective the
+ * tick read (`{n, comments}`, as the tick has them: they may be older than now), `evaluated` the numbers the tick
+ * weighed against the cap (selectReady's Objectives, and the lost stages it would relaunch), `held` those the cap holds
+ * now (the DAILY_CAP skips and the relaunches it held), `spend` the tick's read ({spent, unknown, byBilling}), `limit`
+ * the cap's value.
+ * - One weighed and not held has every note deleted. One the tick did not weigh is left as it is.
+ * - One held whose comments, as the tick read them, carry a note of this cap for this UTC day keeps it, and any other
+ *   note of its is deleted. Any other held one has its comments read afresh first: a note there is kept as above;
+ *   with none, a note is posted (then any older one deleted), its `since` the earliest of this day's notes the tick
+ *   read on any Objective (one hold, however many Objectives join it, whichever tick posts), else `now`. A failed read
+ *   posts nothing (the next tick tries again).
+ * Returns the numbers noted. Notes count by `own`'s authors (notesOf).
+ */
+export function* holdSteps({ read, evaluated, held, spend, limit, cap = "daily_usd", now, own = recordAuthor }) {
+  const holding = new Set(held);
+  const until = nextUtcMidnight(now);
+  const notes = new Map(read.map(({ n, comments }) => [n, notesOf(comments, n, own)]));
+  const today = (h) => holdLive(h, now) && h.cap === cap && Date.parse(h.until) === until;
+  const extra = (list, keep) => list.filter((h) => h !== keep).map((h) => h.id);
+  const drop = function* (n, ids) {
+    for (const id of ids) yield { write: "delete", issue: n, id };
+  };
+  for (const n of new Set(evaluated)) if (!holding.has(n)) yield* drop(n, (notes.get(n) ?? []).map((h) => h.id));
+  const owed = [];
+  for (const n of holding) {
+    const kept = (notes.get(n) ?? []).find(today);
+    if (kept) yield* drop(n, extra(notes.get(n), kept));
+    else owed.push(n);
   }
+  if (!owed.length) return [];
+  // The comments of each owed one, read now: a note the tick's own read missed is found, never posted again.
+  const fresh = new Map();
+  for (const n of owed) {
+    try {
+      fresh.set(n, notesOf((yield { read: "comments", issue: n }) || [], n, own));
+    } catch {
+      // Unread: nothing posted for it this tick.
+    }
+  }
+  const starts = [...notes].filter(([n]) => !fresh.has(n)).flatMap(([, l]) => l).concat([...fresh.values()].flat()).filter(today).map((h) => Date.parse(h.since));
+  const since = starts.length ? Math.min(...starts) : now;
+  const noted = [];
+  for (const [n, list] of fresh) {
+    const kept = list.find(today);
+    if (!kept) {
+      yield { write: "post", issue: n, body: holdBody(n, holdRecord({ cap, ...spend, limit, since, now })) };
+      noted.push(n);
+    }
+    yield* drop(n, extra(list, kept));
+  }
+  return noted;
 }
 
 /** A hold's key `pendulum wait` tells it once by: its cap and start (seconds). */

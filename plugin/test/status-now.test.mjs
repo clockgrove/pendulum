@@ -71,13 +71,12 @@ test("queued: an open dependency holds it, else max_concurrent when the reposito
   assert.deepEqual(nowOf({ state: "Queued", blockers: [], running: 3, max: 3 }), { kind: "queued", holds: "max_concurrent", running: 3, max: 3 });
 });
 
-test("queued: the dispatcher's daily_usd hold note says what holds a ready Objective, until it is marked lifted", () => {
+test("queued: the dispatcher's daily_usd hold note says what holds a ready Objective; with none, nothing does", () => {
   const rec = holdRecord({ spent: 165.05, limit: 100, since: Date.parse("2026-12-15T23:25:00Z"), now: Date.parse("2026-12-15T23:25:00Z") });
   const held = heldOf([{ id: 3, user: ME, html_url: "h1", body: holdBody(19, rec) }], 19, own);
   const now = nowOf({ state: "Queued", number: 19, blockers: [], running: 0, max: 3, held });
   assert.deepEqual([now.kind, now.holds, now.held.until, now.held.limit, now.held.spend, now.held.url], ["queued", "daily_usd", "2026-12-16T00:00:00.000Z", 100, rec.spend, "h1"]);
-  const lifted = heldOf([{ id: 3, user: ME, html_url: "h1", body: holdBody(19, { ...rec, lifted: "2026-12-16T00:01:00.000Z" }) }], 19, own);
-  assert.deepEqual(nowOf({ state: "Queued", number: 19, blockers: [], running: 0, max: 3, held: lifted }), { kind: "queued", holds: null, running: 0, max: 3 });
+  assert.deepEqual(nowOf({ state: "Queued", number: 19, blockers: [], running: 0, max: 3, held: heldOf([], 19, own) }), { kind: "queued", holds: null, running: 0, max: 3 });
 });
 
 test("question: the newest notice of Pendulum's own, its words after the operator's mention, and where it is answered", () => {

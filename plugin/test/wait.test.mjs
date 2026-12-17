@@ -170,9 +170,8 @@ test("stalled: told once per anchor and carried on the cursor; an Objective whos
 });
 
 /** A hold note's reading (heldOf) as the dispatcher writes it: daily_usd reached, from `since`, written at `at`. */
-const holdOf = (n, { since = T0 - 3_600_000, at = since, spent = 165.05, lifted = null } = {}) => {
-  const rec = holdRecord({ spent, unknown: 8, byBilling: { subscription: spent }, limit: 100, since, now: at });
-  const body = holdBody(n, lifted ? { ...rec, lifted } : rec);
+const holdOf = (n, { since = T0 - 3_600_000, at = since, spent = 165.05 } = {}) => {
+  const body = holdBody(n, holdRecord({ spent, unknown: 8, byBilling: { subscription: spent }, limit: 100, since, now: at }));
   return heldOf([{ id: 900 + n, body, user: { login: "pendulum-app[bot]" }, html_url: `https://github.com/acme/widgets/issues/${n}#issuecomment-${900 + n}` }], n, () => true);
 };
 
@@ -210,9 +209,9 @@ test("held: a spend cap holding ready work is told once per hold, with the cap, 
   assert.deepEqual(again.lines.map((l) => l.event), ["timeout"]);
   assert.deepEqual(parseCursor(again.lines[0].cursor).held, ["daily_usd:1794661200"], "still held: the anchor goes on");
 
-  // Lifted (the cap raised, both started): nothing told, and the anchor is no longer carried.
-  gh.s.holds.set(19, holdOf(19, { lifted: new Date(T0).toISOString() }));
-  gh.s.holds.set(20, holdOf(20, { at: T0, lifted: new Date(T0).toISOString() }));
+  // Lifted (the cap raised, both started): the dispatcher deleted both notes; nothing told, and the anchor is no longer carried.
+  gh.s.holds.delete(19);
+  gh.s.holds.delete(20);
   const lifted = await waiting(gh, [], { since: parseCursor(cursor), timeoutMs: 30_000 });
   assert.deepEqual(lifted.lines.map((l) => l.event), ["timeout"]);
   assert.deepEqual(parseCursor(lifted.lines[0].cursor).held, []);
@@ -223,13 +222,39 @@ test("held: a spend cap holding ready work is told once per hold, with the cap, 
   assert.deepEqual(anew.lines.map((l) => [l.event, l.issues, l.since]), [["held", [20], "2026-11-14T14:01:00.000Z"]]);
 });
 
+test("held: a running wait sees the lift (the note deleted moves the count) and a new hold, even one posted as the old note is deleted", async () => {
+  const gh = repoState();
+  gh.issue(19, [OBJ], { comments: 4, updated_at: "2026-11-14T13:00:00Z" });
+  gh.s.holds.set(19, holdOf(19));
+  const i = gh.s.issues.get(19);
+  const r = await waiting(
+    gh,
+    [
+      // The cap raised: the note deleted.
+      () => (gh.s.holds.delete(19), (i.comments = 3), (i.updated_at = "2026-11-14T14:00:30Z")),
+      // It recurs: a new note.
+      () => (gh.s.holds.set(19, holdOf(19, { since: T0 + 60_000 })), (i.comments = 4), (i.updated_at = "2026-11-14T14:01:00Z")),
+      // A new note posted as the old one is deleted, in one tick: the count is as it was; the issue's time moved.
+      () => (gh.s.holds.set(19, holdOf(19, { since: T0 + 90_000 })), (i.updated_at = "2026-11-14T14:01:30Z")),
+    ],
+    { kinds: ["held"], follow: true, timeoutMs: 125_000 },
+  );
+  assert.deepEqual(r.lines.map((l) => [l.event, l.since ?? null]), [
+    ["held", "2026-11-14T13:00:00.000Z"],
+    ["held", "2026-11-14T14:01:00.000Z"],
+    ["held", "2026-11-14T14:01:30.000Z"],
+    ["timeout", null],
+  ]);
+  assert.deepEqual(parseCursor(r.lines.at(-1).cursor).held, ["daily_usd:1794664890"]);
+});
+
 test("held: a hold whose UTC day is over is not told; a narrowed wait tells only the Objectives it watches; --on leaves it out", async () => {
   const gh = repoState();
   gh.issue(19, [OBJ], { comments: 3 });
   gh.issue(21, [OBJ], { comments: 3 });
   gh.s.holds.set(19, holdOf(19, { since: T0 - 86_400_000 }));
   const over = await waiting(gh, [], { timeoutMs: 30_000 });
-  assert.deepEqual(over.lines.map((l) => l.event), ["timeout"], "yesterday's note, never marked lifted, holds nothing today");
+  assert.deepEqual(over.lines.map((l) => l.event), ["timeout"], "yesterday's note, not deleted yet, holds nothing today");
   gh.s.holds.set(19, holdOf(19));
   gh.s.holds.set(21, holdOf(21));
   const narrowed = await waiting(gh, [], { issues: [21] });

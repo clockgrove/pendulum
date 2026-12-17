@@ -21,7 +21,7 @@ import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
 import { branchIssue, DAILY_CAP, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, sandboxRecord, unlistedDeadlines, isSelf, selectReady, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
-import { holdWrites, writeHolds } from "./lib/cap-hold.mjs";
+import { holdSteps } from "./lib/cap-hold.mjs";
 import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
 import { FINISH_RETRY_MS, lateThreadCard, lateThreadPrs, objectiveRecords, ownCard, pendulumOwn, postFinishCard } from "./lib/finish-card.mjs";
 import { drive } from "./lib/steps.mjs";
@@ -2024,12 +2024,21 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // Queued work daily_usd held back starts when the UTC day turns (a spend that could not be read is a retry, above).
   const capWake = dailyCapWake(picked.skipped, { usageError, now: now.getTime() });
   if (capWake) due(null, "daily-cap", capWake);
-  // The Objectives daily_usd holds, each noted on its issue once per hold, and each note it no longer holds marked
-  // lifted (cap-hold.mjs), so `pendulum wait` tells the hold from GitHub on any machine. An unread spend writes nothing.
+  // The Objectives daily_usd holds, each noted on its issue while it holds it, and the notes of those it no longer holds
+  // deleted (cap-hold.mjs), so `pendulum wait` tells the hold from GitHub on any machine. Only the Objectives this tick
+  // weighed against the cap are touched; one owed a note has its comments read afresh first. An unread spend writes nothing.
   if (!usageError && !dryRun) {
     const capHeld = [...picked.skipped.filter((s) => s.code === DAILY_CAP).map((s) => s.number), ...relaunchCapHeld];
     const read = Object.entries(recon).map(([n, r]) => ({ n: Number(n), comments: r.facts.read?.comments ?? null })).filter((x) => Array.isArray(x.comments));
-    await writeHolds(repo, holdWrites({ read, held: capHeld, spend: { spent: spentToday, unknown: unknownToday, byBilling: billingToday }, limit: inputs.dailyUsd, now: now.getTime() }), opts, log);
+    const steps = holdSteps({ read, evaluated: wanted.map((i) => i.number), held: capHeld, spend: { spent: spentToday, unknown: unknownToday, byBilling: billingToday }, limit: inputs.dailyUsd, now: now.getTime() });
+    await drive(steps, (step) => {
+      if (step.read === "comments") return listComments(repo, step.issue, { ...opts, fresh: true });
+      const write = step.write === "post" ? rest(`repos/${repo.full}/issues/${step.issue}/comments`, { ...opts, method: "POST", body: { body: step.body } }) : rest(`repos/${repo.full}/issues/comments/${step.id}`, { ...opts, method: "DELETE" });
+      return write.then(
+        () => log(`  #${step.issue}: ${step.write === "post" ? "daily_usd holds it; noted on the issue" : "a daily_usd hold note of its deleted (no longer held, or one too many)"}`),
+        (e) => log(`  #${step.issue}: its daily_usd hold note could not be ${step.write === "post" ? "posted" : "deleted"} (${String(e?.message || e).slice(0, 120)})`),
+      );
+    });
   }
   // Siblings on the same files (#277, #340, lib/overlap.mjs): every pick starts, since each has work of its own to
   // write; one whose known files overlap an active sibling's gets a note saying so (announceStarts, below). What

@@ -249,7 +249,7 @@ const unknownNow = (why) => ({ kind: "unknown", why });
  * - `checks-done`: {sha, failed, pr}: every required check reported on the head;
  * - `blocked`, `question` ({stage, text, form, url}), `draft`;
  * - `queued`: {holds ("daily_usd", "max_concurrent" or null), running, max}, and with daily_usd `held` ({since, until,
- *   spend, limit, fix, url}: the dispatcher's note, not lifted; its `until` is reported, never compared with a clock);
+ *   spend, limit, fix, url}: the dispatcher's note, there only while it holds; its `until` is reported, never compared with a clock);
  * - `unknown`: {why}.
  */
 export function nowOf(f) {
@@ -307,7 +307,7 @@ function reviewNow(f) {
 function queuedNow(f) {
   if (unread(f.blockers)) return unknownNow(`its dependencies: ${unread(f.blockers)}`);
   if (f.blockers?.length) return { kind: "waiting-on", issue: f.blockers[0], issues: f.blockers, why: "a dependency (blocked by) is open", since: null, url: null };
-  const h = f.held && !unread(f.held) && !f.held.lifted ? f.held : null;
+  const h = f.held && !unread(f.held) ? f.held : null;
   const held = h ? { holds: h.cap, held: { since: h.since, until: h.until, spend: h.spend, limit: h.limit, fix: holdFix(h.cap, h.until), url: h.url } } : null;
   if (unread(f.max)) return { kind: "queued", holds: null, running: f.running, max: null, maxWhy: unread(f.max), ...held };
   return { kind: "queued", holds: f.running >= f.max ? "max_concurrent" : null, running: f.running, max: f.max, ...held };

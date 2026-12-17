@@ -9,7 +9,7 @@
 // hand-over owed.mjs's read of it (whether anything applied it, and where it stands on the default branch). A stall
 // (attention.mjs attentionOf: an Objective nothing on any route takes on) is a state, told once per anchor. So is a
 // spend cap holding ready work (`held`, cap-hold.mjs): the dispatcher's note on each Objective it holds, read with the
-// Objective's facts, told once per hold (its cap and start), again only after it lifted and a new hold began.
+// Objective's facts, told once per hold (its cap and start), again only after its notes were deleted (it lifted) and a new hold began.
 import { listTimeline, openIssuesOf, primeSelf, rest as restCall } from "./github.mjs";
 import { attentionAnchor, attentionOf, draftedOf } from "./attention.mjs";
 import { drive } from "./steps.mjs";
@@ -278,10 +278,12 @@ export function* waitSteps(repo, { objectiveLabel = "pendulum:objective", issues
   // fell due, or a cue names it (a state label, its PR's close or draft): a lease's renewal or a card's edit moves
   // only the issue's time, so a long stage is read again once per lease, never every poll.
   const known = new Map();
-  const keyOf = (i) => `${i.comments ?? ""}|${labelsKey(i)}`;
+  // One whose reading carried a hold note (cap-hold.mjs) keys on its `updated_at` too: a new hold's note posted as an
+  // old one is deleted leaves the count as it was, and no stage edits a held Objective's comments.
+  const keyOf = (i, held = null) => `${i.comments ?? ""}|${labelsKey(i)}${held ? `|${i.updated_at ?? ""}` : ""}`;
   const due = (i) => {
     const k = known.get(i.number);
-    return !k || k.key !== keyOf(i) || (k.expires !== null && now() >= k.expires);
+    return !k || k.key !== keyOf(i, k.held) || (k.expires !== null && now() >= k.expires);
   };
   const readOne = (n, data = null) => ({ read: "state", issue: n, ...(data ? { data } : {}), ...(stalls ? { attention: true } : {}) });
   // The open listing (a conditional read), and the watched Objectives' readings: every one (`all`), else those due or
@@ -296,7 +298,7 @@ export function* waitSteps(repo, { objectiveLabel = "pendulum:objective", issues
       fresh.add(i.number);
     }
     // A reading made before this listing (a state cue's) is kept with no key, so the next poll reads it again.
-    for (const i of mine) if (states.has(i.number)) known.set(i.number, { ...states.get(i.number), key: fresh.has(i.number) ? keyOf(i) : null });
+    for (const i of mine) if (states.has(i.number)) known.set(i.number, { ...states.get(i.number), key: fresh.has(i.number) ? keyOf(i, states.get(i.number).held) : null });
     for (const n of [...known.keys()]) if (!mine.some((i) => i.number === n)) known.delete(n);
     return { ...drainedOf(open, watched, new Map(mine.map((i) => [i.number, states.get(i.number) ?? known.get(i.number)]))), mine };
   };
