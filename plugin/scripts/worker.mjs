@@ -1668,7 +1668,9 @@ async function main() {
     // A send-back's conflict stage (#1315): its head is Pendulum's merge of the default branch into the head it started
     // from, resolved by its conflict pass, with only its fix passes after. Recorded before the review label goes on, so
     // the review reads what the resolution changed (session.mjs conflictOnly); unrecorded, it reviews the whole PR.
-    if (rebaseMode && rebaseOnto) await recordResolution(repo, pr.number, issue, { from: rebaseOnto.from, to: head }, token).catch((e) => log(`resolution record: ${String(e?.message || e).slice(0, 120)}; the review reads the whole PR`));
+    // Only the head Pendulum pushed: one GitHub shows after someone else's push is not the stage's resolution.
+    if (rebaseMode && rebaseOnto && head !== outbox.expected()) log(`resolution record: ${head.slice(0, 7)} is not the head this stage pushed; the review reads the whole PR`);
+    else if (rebaseMode && rebaseOnto) await recordResolution(repo, pr.number, issue, { from: rebaseOnto.from, to: outbox.expected() }, token).catch((e) => log(`resolution record: ${String(e?.message || e).slice(0, 120)}; the review reads the whole PR`));
     pr = await markReady(repo, pr, token);
     // A conflicting PR gets no pull_request runs at all (GitHub cannot build its merge ref), so it may reach
     // rebase mode without a review pass. Reviewed already: the rebased head Pendulum pushed is recorded as mergeable, and

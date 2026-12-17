@@ -876,6 +876,33 @@ test("#1315: a conflicting replay that no record of Pendulum's proves conflict-o
   }
 });
 
+test("#1315: a conflict git writes no markers for (main deleted a file the PR changed, the resolution keeps it) gets the whole PR reviewed", async () => {
+  const r = repos();
+  setSelf(SELF);
+  try {
+    r.run("checkout", "-q", "main");
+    r.run("pull", "-q", "--ff-only", "origin", "main");
+    r.run("rm", "-q", "app.txt");
+    r.run("commit", "-q", "-m", "main deletes app.txt");
+    r.run("push", "-q", "origin", "HEAD:main");
+    r.run("checkout", "-q", "pendulum/7");
+    try {
+      r.run("merge", "-q", "--no-edit", "main");
+    } catch {
+      // The delete-versus-change conflict Pendulum's merge leaves for its conflict pass.
+    }
+    // The conflict pass keeps the PR's app.txt: exactly the side git's conflicted merge holds.
+    r.run("add", "app.txt");
+    r.run("commit", "-q", "--no-edit");
+    const head = r.push();
+    const s = await scopeNow(r, { reviews: [review(r.reviewed)], comments: [resolution(r.reviewed, head)] });
+    assert.deepEqual([s.covered, s.since, s.diff, s.conflicts ?? null], [false, r.reviewed, null, null]);
+  } finally {
+    setSelf(null);
+    rmSync(r.root, { recursive: true, force: true });
+  }
+});
+
 test("#1315: the scoped pass reads the earlier review's findings with the answers of Pendulum or a writer, never anyone else's", () => {
   setSelf(SELF);
   try {

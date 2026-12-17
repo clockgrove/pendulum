@@ -2486,7 +2486,8 @@ async function main() {
           },
         )
       : null;
-  if (earlier) io.set({ earlier });
+  // Set every time, null included: a later reviewer call that reads the whole PR gets no file its prompt does not name.
+  io.set({ earlier });
   if (scoped) log(`the answer gate doubted ${listed(scoped.doubted)} of the commits since ${sinceReviewed.slice(0, 7)}: the reviewer reads only those files' changes, the other ${scoped.rest.length} named`);
   // The files the default branch declares generated (`pendulum-generated`): listed in the reviewer's prompt, not shown.
   const generated = await outbox.generated(diffPaths(reviewDiff)).catch(() => new Set());

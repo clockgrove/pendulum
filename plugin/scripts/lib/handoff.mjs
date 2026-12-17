@@ -1653,7 +1653,7 @@ export async function openHandoff({ repo, issue, issueData, env, opts, outbox, b
       if (d) decisions = d;
       if (c) reviewComments = c;
       if (n) prNumber = n;
-      if (e) earlier = e;
+      if (e !== undefined) earlier = e;
     },
     render,
     /** $PENDULUM_IN as a reviewer call reads it (reviewerIn): written from what this stage holds, with no read of GitHub. */

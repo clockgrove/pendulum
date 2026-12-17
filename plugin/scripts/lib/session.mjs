@@ -3177,7 +3177,8 @@ async function replayOnto(mgit, { base, covered, head }) {
  * its fix passes; a replay that conflicts is then diffed as git leaves it, its conflicted files holding git's conflict
  * markers (both sides' lines), so the diff is each resolution and what was written after it, and `conflicts` names
  * those files. Every line of `head` that is neither the reviewed change nor the default branch's, merged by git alone, is
- * in that diff.
+ * in that diff; a conflicted file the diff does not hold (one side's deletion against the other's change, the changed
+ * side kept: no markers) leaves `diff` null, the whole PR reviewed.
  */
 export async function sinceReview(mgit, { base, covered, head, maxBytes = 16 * 1024 * 1024, resolved = false }) {
   if (covered === head) return { rebase: true };
@@ -3186,7 +3187,15 @@ export async function sinceReview(mgit, { base, covered, head, maxBytes = 16 * 1
   if (!r.why && r.tree === r.headTree) return { rebase: true };
   const d = await mgit(["diff", "--no-color", "--no-ext-diff", "--no-textconv", r.why ? r.conflicted.tree : r.tree, head], { maxBytes });
   if (d.code !== 0 || d.truncated) return { rebase: false, diff: null, why: d.truncated ? `the diff since the reviewed head is over ${maxBytes} bytes` : `git diff failed (${d.code})` };
-  return { rebase: false, diff: String(d.stdout), ...(r.why ? { conflicts: r.conflicted.paths } : {}) };
+  if (!r.why) return { rebase: false, diff: String(d.stdout) };
+  // A conflict git writes no markers for (a file one side deleted and the other changed: git keeps the changed side) is
+  // in no diff when the resolution keeps that side: the file's fate would go unread, so the whole PR is reviewed.
+  const named = await mgit(["diff", "--name-only", "-z", "--no-renames", r.conflicted.tree, head]);
+  if (named.code !== 0) return { rebase: false, diff: null, why: `git diff failed (${named.code})` };
+  const shown = new Set(String(named.stdout).split("\0").filter(Boolean));
+  const unshown = r.conflicted.paths.filter((p) => !shown.has(p));
+  if (unshown.length) return { rebase: false, diff: null, why: `the resolution of ${unshown.slice(0, 5).join(", ")} is in no diff against git's conflicted merge` };
+  return { rebase: false, diff: String(d.stdout), conflicts: r.conflicted.paths };
 }
 
 /**
