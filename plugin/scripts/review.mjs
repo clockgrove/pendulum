@@ -1205,12 +1205,13 @@ export async function answerCovered(mgit, { base, from, head, comments = [], che
  * finding among `comments` names (findingWritten). `verdicts`: the finding
  * check's on this stage's answers (answerGate). `{gate, cover}`.
  */
-export async function answerSettle(mgit, { base, reviewedAt, head, answerQuestion = false, answerFrom, answerTo, held = 0, comments = [], checks = [], verdicts = [], generated = null, ask = null, spent = null, deadlineAt = Infinity, policy = "all" }) {
-  // An answer that applied decisions is reviewed anyway: the gate is on what this stage wrote before it.
+export async function answerSettle(mgit, { base, reviewedAt, head, taken = null, answerQuestion = false, answerFrom, answerTo, held = 0, comments = [], checks = [], verdicts = [], generated = null, ask = null, spent = null, deadlineAt = Infinity, policy = "all" }) {
+  // An answer that applied decisions is reviewed anyway: the gate is on what this stage wrote before it. A person's push
+  // taken after the review read (`taken`, coverAfter) gets a review pass whatever the gate says, so none is asked.
   const upTo = answerQuestion && answerTo && answerTo !== answerFrom ? answerFrom : head;
-  const gated = upTo && upTo !== reviewedAt && (policy !== SAFETY_ONLY || (await findingWritten(mgit, { base, from: reviewedAt, head: upTo, comments })));
+  const gated = !taken && upTo && upTo !== reviewedAt && (policy !== SAFETY_ONLY || (await findingWritten(mgit, { base, from: reviewedAt, head: upTo, comments })));
   const gate = gated ? await answerCovered(mgit, { base, from: reviewedAt, head: upTo, comments, checks, verdicts, generated, ask, spent, deadlineAt }) : null;
-  return { gate, cover: coverAfter({ answerQuestion, answerFrom, answerTo, head, reviewedAt, gate, held }) };
+  return { gate, cover: coverAfter({ answerQuestion, answerFrom, answerTo, head, reviewedAt, gate, held, taken }) };
 }
 
 /**
@@ -1306,7 +1307,11 @@ export function coverExit(decision, cover, { reviewedAt, answerFrom, prNumber })
   }
   if (!cover.review) return null;
   decision.rerun = true;
-  decision.reason = cover.answer ? `${cover.why}; the review runs again on ${cover.doubted ? `the changes to ${listed(cover.doubted.paths)} in ` : ""}the commits after ${String(reviewedAt).slice(0, 7)} before the merge (pass ${cover.held} of ${HELD_PASSES} on an answer the gate held)` : `the answer pass applied the maintainers' decisions in new commits after ${String(answerFrom).slice(0, 7)}; the review runs again on them before the merge`;
+  decision.reason = cover.taken
+    ? `${String(cover.taken).slice(0, 7)} was pushed to the PR's branch during this stage, after the head its review read (${String(reviewedAt).slice(0, 7)}), and taken as the branch's newest state; the review runs again on the commits after that head before the merge`
+    : cover.answer
+      ? `${cover.why}; the review runs again on ${cover.doubted ? `the changes to ${listed(cover.doubted.paths)} in ` : ""}the commits after ${String(reviewedAt).slice(0, 7)} before the merge (pass ${cover.held} of ${HELD_PASSES} on an answer the gate held)`
+      : `the answer pass applied the maintainers' decisions in new commits after ${String(answerFrom).slice(0, 7)}; the review runs again on them before the merge`;
   return "review";
 }
 
@@ -1337,7 +1342,11 @@ export const answerApplied = ({ answerQuestion, answerFrom, answerTo }) => !!(an
  * (answerGate `doubted`), which alone that pass reads while the PR's head is `to` or a rebase of it; null when it
  * doubted all of it, or decisions were applied after.
  */
-export function coverAfter({ answerQuestion, answerFrom, answerTo, head, reviewedAt, gate = null, held = 0 }) {
+export function coverAfter({ answerQuestion, answerFrom, answerTo, head, reviewedAt, gate = null, held = 0, taken = null }) {
+  // #1348: a head a person pushed during the stage, taken as the branch's newest state after the head the review read
+  // (`taken`, outbox.mjs box.takenSince): no review read its commits, so they get a review pass before the merge, as a
+  // push GitHub shows at the stage's start does (reviewScope); the record stays where the review read.
+  if (taken) return { review: true, answer: false, record: null, taken };
   if (answerApplied({ answerQuestion, answerFrom, answerTo })) {
     // What came before that answer pass (a fix pass after the review) held by the gate too: the pass reads from the review.
     if (gate?.review) return { review: true, answer: true, held: 1, record: reviewedAt, why: gate.why };
@@ -2288,7 +2297,10 @@ async function main() {
     passes += pre.passes;
     // A hand-over validated here goes out now with its record (#1105), fix passes or not.
     const handoverNews = await handover.news();
+    const takenBefore = outbox.taken.length;
     if (pre.usage.length) await outbox.push();
+    // A person's push this push took as the branch's newest state (#1348): the head validated is the one Pendulum tried.
+    const took = outbox.taken.length > takenBefore ? outbox.taken.at(-1) : null;
     if (pre.usage.length || handoverNews) pr = await publish(pr);
     if (pre.conflict) {
       // Not red: the PR conflicts after a sibling merged. Unlabelled and In review, the dispatcher sends it back for a rebase.
@@ -2305,7 +2317,8 @@ async function main() {
       return true;
     }
     if (!pre.green) {
-      const d = decideExit({ harness: pre.harness ?? { ok: true }, pr: { exists: true, draft: false, body: "" }, commits: 1, validation: pre.died || pre.harness ? undefined : { passes: pre.passes, green: false, baseFailure: pre.baseFailure, baseWait: pre.baseWait, notStarted: pre.notStarted, stuck: pre.stuck?.reason, stuckCause: pre.stuck?.cause, triageRefused: pre.triageRefused, triageRefusedCause: pre.triageRefusedCause, scope: pre.scope, unchanged: pre.unchanged, freshPass: pre.freshPass, stalled: pre.stalled, stalledCause: pre.stalledCause }, sessionCap: sessionCapNote(process.env.PENDULUM_STAGE_SESSION_CAP) });
+      // A refused push is the Block's reason, never the red it left unvalidated (#1348).
+      const d = decideExit({ harness: pre.harness ?? { ok: true }, pr: { exists: true, draft: false, body: "" }, commits: 1, validation: pre.died || pre.harness ? undefined : { passes: pre.passes, green: false, baseFailure: pre.baseFailure, baseWait: pre.baseWait, notStarted: pre.notStarted, stuck: pre.stuck?.reason, stuckCause: pre.stuck?.cause, triageRefused: pre.triageRefused, triageRefusedCause: pre.triageRefusedCause, scope: pre.scope, unchanged: pre.unchanged, freshPass: pre.freshPass, stalled: pre.stalled, stalledCause: pre.stalledCause }, pushRejected: outbox.failed ? outbox.error : "", pushCause: outbox.failed ? outbox.errorCause : null, sessionCap: sessionCapNote(process.env.PENDULUM_STAGE_SESSION_CAP) });
       // A red that is the default branch's (#727): the stage ends waiting for it to pass there, before any review.
       if (d.exit === "waiting" && (await baseWaited(d))) return false;
       await dropLabel();
@@ -2320,7 +2333,7 @@ async function main() {
       owedRounds = pre.owed;
       return true;
     }
-    const v = await validatedOn({ repo, issue, prNumber: pr.number, sha: pre.sha || outbox.expected() || pr.head.sha, token });
+    const v = await validatedOn({ repo, issue, prNumber: pr.number, sha: pre.sha || took?.tried || outbox.expected() || pr.head.sha, token });
     pr = v.pr;
     if (v.moved) {
       log(v.moved);
@@ -2831,7 +2844,9 @@ async function main() {
     const head = outbox.failed ? null : outbox.expected();
     // How many gate holds in a row the commits this stage's review read were: 0 when it read none (heldNow).
     const held = !roundBase && scope.answer && !alreadyReviewed ? await heldNow() : 0;
-    const { gate, cover: c } = await answerSettle(outbox.git, { base: outbox.base, reviewedAt, head, answerQuestion, answerFrom, answerTo, held, comments: answered, checks: [...fixTexts, ...(heldRed ? [heldRed.tail] : [])], verdicts: checkVerdicts, generated: (paths) => outbox.generated(paths), ask: answerAsk, spent: answerSpent, deadlineAt, policy: inputs.reviewPolicy });
+    // A person's push this stage took after the head its review read (#1348): its commits get a review pass.
+    const taken = await outbox.takenSince(reviewedAt);
+    const { gate, cover: c } = await answerSettle(outbox.git, { base: outbox.base, reviewedAt, head, taken: taken?.to ?? null, answerQuestion, answerFrom, answerTo, held, comments: answered, checks: [...fixTexts, ...(heldRed ? [heldRed.tail] : [])], verdicts: checkVerdicts, generated: (paths) => outbox.generated(paths), ask: answerAsk, spent: answerSpent, deadlineAt, policy: inputs.reviewPolicy });
     // The doubt the record kept (recordCovered) is the one the reason and the log name: one not recorded reads as all of it.
     const kept = await writeCovered(c, { held, write: () => recordCovered(repo, pr.number, issue, c.record, token, { answer: c.answer, held: c.held, doubted: c.doubted ?? null }) });
     if (c.doubted) c.doubted = kept;
@@ -3272,9 +3287,11 @@ async function main() {
     if (validation.usage.length) fixTexts.push(...(validation.given ?? []), validation.lastOutput);
     // A hand-over validated here goes out now with its record (#1105), fix passes or not.
     const handoverNews = (validating || owing) && (await handover.news());
+    const takenBefore = outbox.taken.length;
     if (validation.usage.length && !(await outbox.push())) log(`push refused: ${outbox.error}`);
     if ((validation.usage.length || handoverNews) && !outbox.failed) pr = await publish(pr);
-    if ((validating || owing) && validation.green && !outbox.failed) validatedHead = outbox.expected() || pr.head.sha;
+    // A head a person pushed, taken by that push (#1348), is no head this validation ran on.
+    if ((validating || owing) && validation.green && !outbox.failed && outbox.taken.length === takenBefore) validatedHead = outbox.expected() || pr.head.sha;
     // A validation fix pass that put back toolchain files and asked a Question (holdScope): its exit record is the answer's.
     const heldRecord = validation.question ? exitFromOut(io.files()) : null;
     if (heldRecord) [answerRecord, answerBasis] = [heldRecord, "exit file"];

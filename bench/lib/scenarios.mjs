@@ -26,6 +26,8 @@ import { LAND_EXIT, landLine, landPr } from "../../plugin/scripts/lib/land.mjs";
 import { PROBE_STOP_KEY } from "../../plugin/scripts/lib/probe.mjs";
 import { checksWaitOf, exitsOf, leaseMarker } from "../../plugin/scripts/lib/reconcile.mjs";
 import { movesOf, updateLinesOf } from "../../plugin/scripts/lib/updates.mjs";
+import { ROWS } from "../../plugin/scripts/lib/progress-card.mjs";
+import { progressNowOf } from "../../plugin/scripts/lib/status.mjs";
 
 const run = promisify(execFile);
 const WORKFLOW = "pendulum.yml";
@@ -1077,6 +1079,53 @@ export const SCENARIOS = [
       if (later.length) return c.fail(`${later.length} worker job(s) ran after the label came off: ${later.map((j) => `${j.name} run ${j.run_id}`).join(", ")}`);
       if (merged.head.sha !== head) return c.fail(`the head moved during the hold (${head.slice(0, 8)} to ${merged.head.sha.slice(0, 8)})`);
       return c.pass(`held out of the queue with ${HOLD_LABEL} on, said on the issue; merged after it came off with no worker run`);
+    },
+  },
+  {
+    name: "mid-stage-push",
+    covers: ["plugin/scripts/lib/outbox.mjs"],
+    issues: "#1348",
+    minutes: 45,
+    proves: "a person's push to an Objective's branch while its work stage runs is taken as the branch's newest state: GitHub refuses the stage's leased push as stale, Pendulum carries its own commits onto the person's head and pushes them on it, and the Objective merges with the person's commit on its PR and no Block",
+    cost: "one small Objective (a work and a review stage)",
+    changes: "creates the Objective's branch pendulum/<issue> as the operator, one commit off main adding notes/<fn>.md, while the work stage builds the change",
+    bases: ["digitTurnCount"],
+    steps: ["file the Objective; once its work stage's progress card says it is building the change, create pendulum/<issue> off main with one commit of the operator's adding notes/<fn>.md (not exercised when the branch already exists)", "wait for the Objective to end; assert merged, closed, no Blocked notice, the operator's commit among the PR's commits and notes/<fn>.md on main", "sweep"],
+    objectives: ([fn]) => [mathObjective(fn, "how many times an integer's decimal digits change direction (rise then fall, or fall then rise)", `\`${fn}(0)\` returns 0, \`${fn}(121)\` returns 1, \`${fn}(13131)\` returns 3 and \`${fn}(-1221)\` returns 1 (the sign is ignored; equal neighbours change nothing)`, { extra: [`\`notes/${fn}.md\`, if a maintainer adds it to the branch, is theirs: keep it as they wrote it.`], also: [`notes/${fn}.md`] })],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      const f = await c.file(o);
+      const n = f.number;
+      const branch = `pendulum/${n}`;
+      const own = (x) => x.user?.type === "Bot";
+      // The work stage's Now row while its harness builds the change (progress-card.mjs ROWS, status.mjs progressNowOf):
+      // its outbox has read the branch (absent) and has not pushed yet.
+      await c.whileRuns(n, `#${n}'s work stage building the change`, async () => {
+        const now = progressNowOf(await c.issueComments(n), n, own);
+        return now?.stage === "work" && !now.ended && String(now.step ?? "").startsWith(ROWS.build[1]);
+      }, { every: 10_000 });
+      const main = (await c.api(`repos/${c.repo}/git/ref/heads/main`)).object.sha;
+      const tree = await c.api(`repos/${c.repo}/git/trees`, { method: "POST", body: { base_tree: (await c.api(`repos/${c.repo}/git/commits/${main}`)).tree.sha, tree: [{ path: `notes/${o.fn}.md`, mode: "100644", type: "blob", content: `A maintainer's note on ${o.fn}, pushed to ${branch} while its work stage ran.\n` }] } });
+      const commit = await c.api(`repos/${c.repo}/git/commits`, { method: "POST", body: { message: `notes/${o.fn}.md: a maintainer's push mid-stage (mid-stage-push scenario)`, tree: tree.sha, parents: [main] } });
+      try {
+        await c.api(`repos/${c.repo}/git/refs`, { method: "POST", body: { ref: `refs/heads/${branch}`, sha: commit.sha } });
+      } catch (e) {
+        if (e.status === 422) return c.notExercised(`${branch} already existed when the operator pushed: the work stage pushed first`);
+        throw e;
+      }
+      c.evidence.pushed = commit.sha;
+      c.log(`${branch} created by the operator at ${commit.sha.slice(0, 8)} while #${n}'s work stage builds the change`);
+      const end = await c.ended(n);
+      const pr = await c.prOf(n);
+      const merged = pr ? await c.pull(pr.number) : null;
+      const blocks = await c.blockMarks(n);
+      c.evidence.blocks = blocks;
+      if (end !== "closed" || !merged?.merged) return c.fail(`#${n} ended ${end}${pr ? `, PR #${pr.number} ${merged?.merged ? "merged" : "not merged"}` : ", no PR"}${blocks ? `; ${blocks} Blocked notice(s)` : ""}`);
+      if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${n}`);
+      const commits = (await ghApi(`repos/${c.repo}/pulls/${pr.number}/commits?per_page=100`, { paginate: true })).map((x) => x.sha);
+      if (!commits.includes(commit.sha)) return c.fail(`PR #${pr.number}'s commits do not include the operator's ${commit.sha.slice(0, 8)}: Pendulum replaced the person's push`);
+      if ((await c.exact(`notes/${o.fn}.md`)) === null) return c.fail(`notes/${o.fn}.md is not on main after PR #${pr.number} merged`);
+      return c.pass(`the operator's push to ${branch} mid-stage was taken as its head: PR #${pr.number} carries it and merged, no Block`);
     },
   },
   {

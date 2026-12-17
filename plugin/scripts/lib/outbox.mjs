@@ -16,7 +16,7 @@ import { holdIfStopped } from "./stop.mjs";
 import { stageChanges } from "./checkout.mjs";
 import { LOCK_STALL_MS, lfsStoreDir, openLfsStore } from "./lfs-store.mjs";
 import { LEGACY_POINTER_HEAD, LFS_FETCH_WARN_BYTES, lfsRoutedGrep, LFS_REQUEST_CEILING, fetchListed, includedOids, lfsBatch, lfsEndpoint, lfsPinArgs, lfsPinConfig, lfsRefusal, lfsVersion, localMediaCapMb, noReplace, noSmudge, plainLfsBlobs, POINTER_HEAD } from "./lfs.mjs";
-import { WORKFLOWS_DIR, WORKSPACE_FILES, fenceDecidable, fixScopeReason, fixScopeRefused, membershipOnly, protectedReason, protectedTouched, pushRefusal, guardCovers, guardLinks, keptMergeOf, keptRef, scriptsChanged, settingsFile, setupGuard, setupGuardReason, workflowScopeReason, workflowScopeRefused, workspaceDeclarations, workspaceLockDirs } from "./logic.mjs";
+import { WORKFLOWS_DIR, WORKSPACE_FILES, branchMoved, fenceDecidable, fixScopeReason, fixScopeRefused, membershipOnly, protectedReason, protectedTouched, pushRefusal, guardCovers, guardLinks, keptMergeOf, keptRef, scriptsChanged, settingsFile, setupGuard, setupGuardReason, workflowScopeReason, workflowScopeRefused, workspaceDeclarations, workspaceLockDirs } from "./logic.mjs";
 import { agentUser, exec, runnerCommand, sudoEnv } from "./proc.mjs";
 import { RETRY } from "./github.mjs";
 import { UsageLimitReached } from "./harness.mjs";
@@ -460,8 +460,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   // The default branch's head as Pendulum last fetched it: the stage's start, moved on by box.refresh (a re-fetch) and by
   // catchUp (the tip it merged into the branch). Either way it is a head GitHub's default branch had.
   let base = await must(["rev-parse", `refs/remotes/origin/${defaultBranch}`]);
-  // What this stage answers for starts at the head GitHub had before any harness ran.
-  const start = expected || base;
+  // What this stage answers for starts at the head GitHub had before any harness ran, or at the head a person pushed
+  // during the stage, which the stage took as the branch's newest state (box.push, #1348).
+  let start = expected || base;
 
   const box = {
     mirror,
@@ -502,7 +503,14 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     generatedMet: [],
     // Why the last push's Git LFS hand-over (its catch-up merge, or the default branch it conflicts with) fell short, or "".
     lfsWarning: "",
+    // #1348: each head a person pushed to the branch during the stage that a push of Pendulum's took as the branch's
+    // newest state, oldest first: {from: the head Pendulum had read, to: the person's head, tried: the head Pendulum
+    // tried to push, head: what it pushed instead (`to` with its own commits carried onto it), carried: how many,
+    // dropped: [{sha, paths}] (its commits the person's head already held, `paths` empty, or that conflict with it)}.
+    taken: [],
   };
+  // The heads this outbox pushed: a head GitHub has that is one of them is Pendulum's own, never a person's push (#1348).
+  const written = new Set();
   // New-branch conflicts with the default branch seen so far (catchUp): the second is refused.
   let conflicts = 0;
   // The catch-up merges (catchUp) this outbox pushed, by commit id: a validated head that is one of them is Pendulum's
@@ -2660,6 +2668,58 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   };
 
   /**
+   * #1348: the branch moved on GitHub to `now`, a head Pendulum did not write (logic.mjs branchMoved: a person's push
+   * during the stage). That head is taken as the branch's newest state: fetched into the mirror, and Pendulum's own commits
+   * on `head` that GitHub has not got (beyond the head Pendulum read and the new one; merges left out: a merge of the
+   * default branch is made again by a later push if it is still owed) carried onto it oldest first, each replayed on its
+   * own change (replay: git merge-tree, no worktree, no hooks), with its author and message and Pendulum's identity as
+   * committer. One the new head already holds (its replay changes nothing) is dropped; one that conflicts with it is
+   * dropped too, the person's push winning, its paths named. What this stage answers for (`start`) and the fix-pass fence
+   * start at the new head from here: the person's changes are never the stage's. {now, head, carried, dropped}, `head`
+   * being `now` itself when nothing is left to carry; null when the new head cannot be fetched or a replay cannot run
+   * (a git before MERGE_BASE_GIT), and the refusal stands.
+   */
+  const carry = async (head, now) => {
+    if ((await git(["cat-file", "-e", `${now}^{commit}`])).code !== 0) {
+      const f = await net("fetch", ["fetch", "-q", "--no-tags", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`]);
+      if (f.code !== 0) return null;
+      // It moved again between the read and the fetch: the fetched head, then (the next push's lease names it).
+      const got = await git(["rev-parse", "--verify", "-q", `refs/remotes/origin/${branch}^{commit}`]);
+      if (got.code !== 0) return null;
+      now = got.stdout.trim();
+    } else await must(["update-ref", `refs/remotes/origin/${branch}`, now]);
+    const list = await git(["rev-list", "--reverse", "--topo-order", "--no-merges", head, "--not", expected || base, now]);
+    if (list.code !== 0) return null;
+    const treeOf = (rev) => must(["rev-parse", `${rev}^{tree}`]);
+    let at = now;
+    let carried = 0;
+    const dropped = [];
+    for (const c of list.stdout.split("\n").map((l) => l.trim()).filter(Boolean)) {
+      const r = await replay(git, { from: `${c}^`, onto: at, theirs: c });
+      if (!r.tree) return null;
+      if (!r.clean) {
+        dropped.push({ sha: c, paths: r.conflicts });
+        continue;
+      }
+      if (r.tree === (await treeOf(at))) {
+        dropped.push({ sha: c, paths: [] });
+        continue;
+      }
+      const [name, email, date, ...msg] = (await must(["show", "-s", "--format=%an%x00%ae%x00%ad%x00%B", "--date=raw", c])).split("\0");
+      const who = { GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_AUTHOR_DATE: date, GIT_COMMITTER_NAME: box.author.name, GIT_COMMITTER_EMAIL: box.author.email };
+      at = await must(["commit-tree", r.tree, "-p", at, "-F", "-"], { env: { ...gitEnv(), ...who }, input: `${msg.join("\0").trim()}\n` });
+      carried += 1;
+    }
+    start = now;
+    box.start = now;
+    if (fence) {
+      fence.since = now;
+      fence.prior = await names([`${base}...${now}`]).catch(() => fence.prior);
+    }
+    return { now, head: at, carried, dropped };
+  };
+
+  /**
    * Push the agent's HEAD to pendulum/<issue>. True when GitHub's head is now that commit (or already was); false with
    * box.error set, and the outbox refuses every later push.
    */
@@ -2808,12 +2868,46 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         }
       }
     }
-    const lease = `--force-with-lease=refs/heads/${branch}:${expected}`;
     // A push whose answer was lost may have landed: GitHub's head being this commit says so, and it is not sent again
     // (the lease would refuse it as stale). One its porcelain line reports done (exit non-zero for a later step) is read back.
-    const r = await net("push", ["push", "--no-verify", "--porcelain", lease, "origin", `refs/heads/incoming:refs/heads/${branch}`], { ref: `refs/heads/${branch}`, landed: async () => (await serverHead(branch)) === head });
+    const send = () => net("push", ["push", "--no-verify", "--porcelain", `--force-with-lease=refs/heads/${branch}:${expected}`, "origin", `refs/heads/incoming:refs/heads/${branch}`], { ref: `refs/heads/${branch}`, landed: async () => (await serverHead(branch)) === head });
     // A retry the lease refused because an earlier try landed meanwhile: GitHub's head is the checked one, so it is pushed.
-    const done = String(r.stdout).split("\n").some((l) => /^[ +*=-]\t/.test(l) && l.split("\t")[1]?.endsWith(`:refs/heads/${branch}`)) || (r.code !== 0 && (await serverHead(branch).catch(() => "")) === head);
+    const sent = async (r) => String(r.stdout).split("\n").some((l) => /^[ +*=-]\t/.test(l) && l.split("\t")[1]?.endsWith(`:refs/heads/${branch}`)) || (r.code !== 0 && (await serverHead(branch).catch(() => "")) === head);
+    let r = await send();
+    let done = await sent(r);
+    // #1348: refused because the branch moved since Pendulum read it, to a head Pendulum did not write (a person's push
+    // during the stage), never a Block: that head is taken as the branch's newest state, Pendulum's own commits carried
+    // onto it (carry), and the result pushed with the lease on it. A branch that moves again on each try is refused as
+    // before once GIT_RETRY's tries are spent, the bound every git network command of the stage has.
+    let took = null;
+    for (let n = 1; r.code !== 0 && !done && n <= GIT_RETRY.tries; n += 1) {
+      const now = await serverHead(branch).catch(() => "");
+      if (!branchMoved({ out: String(`${r.stdout}\n${r.stderr}`).split("\n"), branch, expected, now, written: [...written] })) break;
+      const c = await carry(head, now).catch((e) => {
+        log(`${branch} moved on GitHub to ${now.slice(0, 7)}, which could not be taken: ${String(e?.message || e).slice(0, 160)}`);
+        return null;
+      });
+      if (!c) break;
+      const conflicted = c.dropped.filter((d) => d.paths.length);
+      const held = c.dropped.length - conflicted.length;
+      log(`${branch} moved on GitHub to ${c.now.slice(0, 7)} since Pendulum read ${expected ? expected.slice(0, 7) : "it (new)"}, a push Pendulum did not make: taken as the branch's newest state; ${c.carried} of Pendulum's commit(s) carried onto it${held ? `, ${held} dropped as already there` : ""}${conflicted.length ? `, ${conflicted.length} dropped as conflicting with it (the push wins): ${conflicted.map((d) => `${d.sha.slice(0, 7)} in ${d.paths.slice(0, 5).join(", ")}`).join("; ")}` : ""}`);
+      took = { from: took?.from ?? expected, to: c.now, tried: took?.tried ?? head, head: c.head, carried: c.carried + (took?.carried ?? 0), dropped: [...(took?.dropped ?? []), ...c.dropped] };
+      expected = c.now;
+      head = c.head;
+      box.head = head;
+      // A catch-up merge of Pendulum's is not carried (a merge): the next push makes it again if it is still owed.
+      caught.merged = null;
+      box.merged = null;
+      await must(["update-ref", "refs/heads/incoming", head]);
+      await must(["symbolic-ref", "HEAD", "refs/heads/incoming"]);
+      // Nothing of Pendulum's left to carry: the person's head is the branch, and nothing goes out.
+      if (head === expected) {
+        r = { code: 0, stdout: "", stderr: "" };
+        break;
+      }
+      r = await send();
+      done = await sent(r);
+    }
     if (r.code !== 0 && !done) {
       const out = String(`${r.stdout}\n${r.stderr}`).split("\n");
       // GitHub's own text goes to the log here, on every stage's path (refusedPushLog): the Blocked reason is Pendulum's
@@ -2843,19 +2937,33 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     }
     if (now !== head) return refuse(`after the push GitHub's ${branch} is ${now.slice(0, 7) || "missing"}, not the checked ${head.slice(0, 7)}`, { kind: "unconfirmed" });
     expected = head;
+    if (head !== took?.to) written.add(head);
     // A conflict pass kept aside by an earlier Block (setAside) is superseded by what went out.
     await dropAside();
     if (caught.merged) catchUps.add(head);
     await git(["update-ref", `refs/remotes/origin/${branch}`, head]);
+    if (took) {
+      box.taken.push(took);
+      unsynced = null;
+      // The agent's checkout is put on the branch as it now stands (a commit Pendulum made, `sha`, is the caller's to
+      // put it on, at box.head), so its next commits build on the person's push. One that cannot be leaves a checkout
+      // whose next push would replace that push: nothing more goes out.
+      if (!sha) {
+        const on = await box.putOnFromMirror("moved", head).catch((e) => ({ code: 1, error: String(e?.message || e) }));
+        if (on.code !== 0) return refuse(`the checkout could not be put on ${branch}'s new head ${head.slice(0, 7)}, which holds a push Pendulum did not make: ${String(on.error).slice(0, 200)}`, { cause: "pendulum" });
+        if (on.warning) box.lfsWarning = on.warning;
+      }
+    }
     // The agent's checkout takes Pendulum's merge, so its next commits build on it (sync). A push of a commit Pendulum
     // made (`sha`, its rebase) leaves the checkout to the caller, which re-points it.
-    if ((caught.merged || onto) && !sha) await sync(head, agentHead);
+    else if ((caught.merged || onto) && !sha) await sync(head, agentHead);
     else unsynced = null;
     // A push that moved the branch onto the default branch (#1127): the stage records it (`box.onMoved`), whoever made the
     // move, read from git: Pendulum's own update pushed as `sha` (its rebase, or its clean merge: two parents), its
     // catch-up merge, the merge it built from a conflict pass's files (box.result, on the head pushed), or a pass's own.
-    if (before && box.onMoved) {
-      const move = await movedOnto(before, head, caught.tip || base).catch(() => null);
+    // From a person's push taken on the way (#1348), only what Pendulum's own push did counts.
+    if ((took?.to ?? before) && box.onMoved) {
+      const move = await movedOnto(took?.to ?? before, head, caught.tip || base).catch(() => null);
       const how = async () => {
         if (sha) return (await must(["rev-list", "--parents", "-n", "1", sha])).split(" ").length > 2 ? "merge" : "rebase";
         if (caught.merged) return "merge";
@@ -2880,6 +2988,15 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     const [was, now] = [await forkOf(from), await forkOf(to)];
     if (!was || !now || was === now) return null;
     return (await git(["merge-base", "--is-ancestor", was, now])).code === 0 ? { from, to, onto: now } : null;
+  };
+
+  /**
+   * The newest person's head this stage took (box.taken, #1348) that `sha` does not hold, by git ancestry in the mirror
+   * (a head that cannot be read holds none), or null: what a review stage's reviewer, having read `sha`, never read.
+   */
+  box.takenSince = async (sha) => {
+    for (const t of [...box.taken].reverse()) if (!sha || (await git(["merge-base", "--is-ancestor", t.to, sha])).code !== 0) return t;
+    return null;
   };
 
   /** Whether `sha` is a catch-up merge (catchUp) this outbox made and pushed: Pendulum's own commit, never the agent's. */

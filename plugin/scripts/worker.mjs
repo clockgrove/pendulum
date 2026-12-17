@@ -1503,6 +1503,8 @@ async function main() {
 
   // 7. Pendulum's own validation passes, failures back to the harness while its fix passes make progress (validationLoop).
   let validation = null;
+  // How many people's pushes the outbox had taken when validation ended (#1348): one taken after is on no validated head.
+  let takenAfter = null;
   // Hard stops only; a harness that errored but left commits still gets Pendulum's validation pass.
   const early = decideExit({ harness: { ok: true, died, timedOut: rec.timedOut, budgetExceeded: rec.budgetExceeded, refusal: rec.refusal }, pr: pr ? { exists: true, draft: pr.draft, body: pr.body } : null, commits: delta.count, protectedHits: hits, unresolved, conflictPass, sessionCap: sessionCapNote(process.env.PENDULUM_STAGE_SESSION_CAP) });
   if (early.exit !== "blocked" && !planHeld && !firstStop) {
@@ -1569,6 +1571,7 @@ async function main() {
     if (validation.died) death(validation.harness);
     // A hand-over validated here goes out now with its record, fix passes or not.
     const handoverNews = await handover.news();
+    takenAfter = outbox.taken.length;
     if (validation.usage.length) {
       await outbox.push();
       ({ pr, delta } = await observe(repo, outbox, { branch, prNumber: pr?.number }, token));
@@ -1767,6 +1770,9 @@ async function main() {
     // A head handed off with its checks running is not validated: the review stage waits for them (session.mjs
     // postHandedOff, read back by review.mjs).
     if (validation?.handedOff) await postHandedOff(repo, pr.number, issue, head, token);
+    // A person's push taken after validation ended (#1348): its head was never validated, so it gets no marker, and the
+    // review stage validates it before its review.
+    else if (takenAfter !== null && outbox.taken.length > takenAfter) log(`no validated marker on ${head.slice(0, 7)}: it holds a push Pendulum took after its validation ended; the review stage validates it`);
     else await postValidated(repo, pr.number, issue, head, token);
     // A send-back's conflict stage (#1315): its head is Pendulum's merge of the default branch into the head it started
     // from, resolved by its conflict pass, with only its fix passes after. Recorded before the review label goes on, so

@@ -35,24 +35,50 @@ test("outbox: the branch goes from the agent's checkout through Pendulum's mirro
   assert.equal(r.run(r.origin, "rev-parse", "pendulum/1"), head);
 });
 
-test("outbox: someone else's push since Pendulum's last one is never overwritten; the refusal is sticky", async () => {
+test("#1348 outbox: a push to the branch mid-stage is taken as its new head, Pendulum's commits carried onto it, never overwritten", async () => {
   const r = repos();
   const box = await open(r);
   r.put(r.work, "app.txt", "v2\n");
   r.run(r.work, "commit", "-q", "-m", "work");
   assert.equal(await box.push(), true, box.error);
+  const ours = r.run(r.work, "rev-parse", "HEAD");
+  // A person pushes to the branch while a fix pass runs: the same fix as the pass's, and a file of their own.
   r.run(r.other, "fetch", "-q", "origin", "pendulum/1");
   r.run(r.other, "checkout", "-q", "-b", "pendulum/1", "origin/pendulum/1");
+  r.put(r.other, "fix.txt", "fixed\n");
   r.put(r.other, "other.txt", "x\n");
   r.run(r.other, "commit", "-q", "-m", "someone else");
   r.run(r.other, "push", "-q", "origin", "pendulum/1");
   const theirs = r.run(r.other, "rev-parse", "HEAD");
-  r.put(r.work, "app.txt", "v3\n");
-  r.run(r.work, "commit", "-q", "--amend", "-m", "rewritten");
-  assert.equal(await box.push(), false);
-  assert.match(box.error, /^push rejected: .*stale info|^push rejected: /);
-  assert.equal(r.run(r.origin, "rev-parse", "pendulum/1"), theirs, "their commit stays");
-  assert.equal(await box.push(), false, "a rejected push Blocks the stage: no retry");
+  // The pass's commits: the same fix (already there), one that conflicts with the push, and one of its own.
+  r.put(r.work, "fix.txt", "fixed\n");
+  r.run(r.work, "commit", "-q", "-m", "same fix");
+  r.put(r.work, "other.txt", "y\n");
+  r.run(r.work, "commit", "-q", "-m", "conflicting");
+  r.put(r.work, "more.txt", "z\n");
+  r.run(r.work, "commit", "-q", "-m", "own");
+  assert.equal(await box.push(), true, box.error);
+  const head = r.run(r.origin, "rev-parse", "pendulum/1");
+  assert.equal(r.run(r.origin, "rev-parse", "pendulum/1^"), theirs, "their push stays, with the one commit left carried onto it");
+  assert.equal(r.run(r.origin, "show", "pendulum/1:other.txt"), "x", "the conflict goes the person's way");
+  assert.equal(r.run(r.origin, "show", "pendulum/1:more.txt"), "z");
+  assert.equal(box.expected(), head);
+  assert.equal(r.run(r.work, "rev-parse", "HEAD"), head, "the checkout goes on from the new head");
+  assert.deepEqual(box.taken.map((t) => [t.from, t.to, t.head, t.carried, t.dropped.map((d) => d.paths)]), [[ours, theirs, head, 1, [[], ["other.txt"]]]]);
+  assert.equal(await box.takenSince(head), null);
+  assert.equal((await box.takenSince(ours)).to, theirs, "a review that read the earlier head never read their push");
+  // Nothing left to carry: the person's head is the branch, and nothing goes out.
+  r.run(r.other, "pull", "-q", "--ff-only", "origin", "pendulum/1");
+  r.put(r.other, "more.txt", "z2\n");
+  r.run(r.other, "commit", "-q", "-m", "again");
+  r.run(r.other, "push", "-q", "origin", "pendulum/1");
+  const again = r.run(r.other, "rev-parse", "HEAD");
+  r.put(r.work, "more.txt", "z2\n");
+  r.run(r.work, "commit", "-q", "-m", "the same again");
+  assert.equal(await box.push(), true, box.error);
+  assert.equal(r.run(r.origin, "rev-parse", "pendulum/1"), again);
+  assert.equal(box.expected(), again);
+  assert.equal(box.failed, false);
 });
 
 test("outbox: a protected path or a plain blob LFS should hold is refused before anything is sent; only this stage's changes count", async () => {
