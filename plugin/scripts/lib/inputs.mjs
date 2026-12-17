@@ -599,8 +599,8 @@ export const RELAYED_OPENROUTER_KEYS = ["OPENROUTER_API_KEY"];
  * The names of the adopter's own Vercel AI Gateway and OpenRouter keys (gateway-relay.mjs RELAYED_NAMES): each reaches a
  * worker only through Pendulum's relay, so like Pendulum's own keys it is kept out of every child and every harness shell
  * (harness.mjs scrubbedEnv, hiddenFromShell) and a local stage's base env, except as an opted-in worker secret, which
- * holds the relay's token. VERCEL_AI_GATEWAY_API_KEY is the name adopters move to; AI_GATEWAY_API_KEY, the one Vercel's
- * AI SDK reads by default, goes once Assetgrove, Clockgrove and raccoon-world have renamed.
+ * holds the relay's token. Both Vercel names are relayed: VERCEL_AI_GATEWAY_API_KEY, and AI_GATEWAY_API_KEY, the one
+ * Vercel's AI SDK reads by default.
  */
 export const RELAYED_SECRET_KEYS = ["VERCEL_AI_GATEWAY_API_KEY", "AI_GATEWAY_API_KEY", ...RELAYED_OPENROUTER_KEYS];
 /**
