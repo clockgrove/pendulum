@@ -15,7 +15,7 @@ import { asClaudeAgent, agentServicePorts, archiveSession, captureSession, captu
 import { CONFINEMENT_PROBE, DECOY_LAUNCH, PROBE_MARKER, PROBE_PASS, codexRunnerConfig, codexRunnerEnv, codexRunnerLayout, offListHost, presentPaths, resetCodexState } from "./codex-runner.mjs";
 import { COPILOT_DECOY_LAUNCH, PROBE_PERSIST, PROBE_RESULT, RELAY_RULE, TOOLCHAIN_RULE, copilotLaunch, copilotRunnerEnv, copilotRunnerFlags, copilotRunnerLayout, probeEnv, probeMarker, probeModel, probeResult, resetCopilotState, resetProbe, stageNode } from "./copilot-runner.mjs";
 import { wholeJson } from "./adapters/decider-harness.mjs";
-import { BILLING, COPILOT_CREDIT_USD, UNKNOWN_WHY, addBilling, codexPlanLimits, passBilling, answeredError, backgroundJobs, busyCode, jsonLines, markUnknown, mergeUsage, noResetLimit, parseUsage, quotaReading, refusalFields, requestRefused, cutOffStands, runningTokens, sinceSession, subAgentRefusal, unknownOf, unknownRuns, usageLimited, modelLimited } from "./usage.mjs";
+import { BILLING, COPILOT_CREDIT_USD, UNKNOWN_WHY, addBilling, codexPlanLimits, passBilling, answeredError, backgroundJobs, busyCode, stoppedSubAgents, jsonLines, markUnknown, mergeUsage, noResetLimit, parseUsage, quotaReading, refusalFields, requestRefused, cutOffStands, runningTokens, sinceSession, subAgentRefusal, unknownOf, unknownRuns, usageLimited, modelLimited } from "./usage.mjs";
 import { NetworkDown, OUTAGE, SRT_WAIT, givenUp, minutesText, networkBack, noteBusy, passCutOff, serverWait, stoppedWaiting, waitBound, waitingOutages } from "./network.mjs";
 import { MAX_ROLLOUT_BYTES, codexRolloutFiles, codexSessionRoot, codexThreads, localRollouts, plainThread, withSubAgents } from "./codex-threads.mjs";
 import { backend } from "./backend.mjs";
@@ -26,6 +26,7 @@ import { RELAYED_NAMES, RELAY_URL_ENV, STATE_DIR_ENV, activeRelay, addKeySpend, 
 import { relayProbeCommand } from "./relay-shim.mjs";
 import { RELAY_PROXY_URL, bridged } from "./sandbox-proxy.mjs";
 import { parked, stageStopSignal, stageStopped, stopping } from "./stop.mjs";
+import { noteFault } from "./faults.mjs";
 import { harnessActivity } from "./logic.mjs";
 import { logTime, whenText } from "./clock.mjs";
 import { contextSettings, promptWithRules } from "./context.mjs";
@@ -376,6 +377,15 @@ export function cacheLifetimeMs(harness, env = {}) {
 }
 
 /**
+ * How long Claude Code's `-p` waits, after the session's last turn, for the sub-agents still running in the background
+ * before it stops them (CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS, in ms; ten minutes when unset, 2.1.349): the pass's own
+ * wall clock, so a sub-agent is never stopped before the pass's cap ends the harness itself (#1324). Every Agent call of
+ * Claude Code runs in the background: the worker ends its turn while its implementers run and is woken by each report.
+ * 0 (no ceiling) for a pass with no wall clock.
+ */
+export const backgroundWaitMs = (timeoutMs) => String(Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.ceil(timeoutMs) : 0);
+
+/**
  * A runner's Claude Code run (Actions, a cloud sandbox VM): the agent's checkout (`clone`), the runner layout
  * (lib/claude-runner.mjs: Pendulum's HOME for Claude Code, its per-start state, the caches) and the hosts its commands
  * may reach (`allowed_domains`, and the Objective's own host labels: local.mjs openedStageHosts). Null for any other harness, in local mode and before the agent uid exists.
@@ -423,8 +433,9 @@ export function copilotRunner({ harness, agent, clone, env = process.env, copilo
  * so the prompt names the file). `usageFile` is where Copilot writes its final usage. `schema`, the JSON Schema the
  * run's answer must match, goes to Claude Code as --json-schema; Codex reads it from `schemaFile` (--output-schema takes
  * a path only). `structured`: whether the CLI was asked to hold the answer to it (Copilot has no such option).
+ * `timeoutMs`: the pass's wall clock, how long Claude Code waits for its background sub-agents (backgroundWaitMs).
  */
-export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, usageFile, effort, compaction = null, local = null, runner = null, cacheTtl = null, cacheMs = null, creditUsd = COPILOT_CREDIT_USD, shellSecrets = [], gateway = null, proxyPort = null, schema = null, schemaFile = null }) {
+export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, usageFile, effort, compaction = null, local = null, runner = null, cacheTtl = null, cacheMs = null, creditUsd = COPILOT_CREDIT_USD, shellSecrets = [], gateway = null, proxyPort = null, schema = null, schemaFile = null, timeoutMs = null }) {
   // The credentials kept from the model's commands: every one, less the worker secrets opted in to its shell.
   const hidden = hiddenFromShell(shellSecrets);
   // Fewer and smaller model calls (lib/context.mjs): the harness's rules, and the settings that go with them.
@@ -465,7 +476,7 @@ export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, 
       if (resume) args.push("--resume", resume);
       // The answer's JSON Schema (runHarness `schema`): Claude Code's StructuredOutput tool, checked against it.
       if (schema) args.push("--json-schema", JSON.stringify(schema));
-      return { cmd: "claude", args, stdin: prompt, canResume: true, structured: !!schema, env: { ...AGENT_SHELL_TELEMETRY_OFF, ...VENDOR_TELEMETRY_OFF.claude.env, ...context.env, ...(compaction ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(compaction) } : {}), ...(cacheTtl ? { CLAUDE_CODE_PROMPT_CACHE_TTL: cacheTtl } : {}), ...(own ? { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: "1", ...HARNESS_GIT_ENV } : {}), ...(runner ? runnerEnv(runner) : {}), ...(local?.claudeEnv ? { CLAUDE_ENV_FILE: local.claudeEnv } : {}) } };
+      return { cmd: "claude", args, stdin: prompt, canResume: true, structured: !!schema, env: { ...AGENT_SHELL_TELEMETRY_OFF, ...VENDOR_TELEMETRY_OFF.claude.env, ...context.env, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: backgroundWaitMs(timeoutMs), ...(compaction ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(compaction) } : {}), ...(cacheTtl ? { CLAUDE_CODE_PROMPT_CACHE_TTL: cacheTtl } : {}), ...(own ? { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: "1", ...HARNESS_GIT_ENV } : {}), ...(runner ? runnerEnv(runner) : {}), ...(local?.claudeEnv ? { CLAUDE_ENV_FILE: local.claudeEnv } : {}) } };
     }
     case "codex": {
       // `codex exec resume <id>` continues a thread; the prompt comes on stdin (`-`) either way.
@@ -1679,7 +1690,7 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   // runner (local mode, or no checkout) Codex runs as Pendulum's own user, never as the agent, so it reads the file
   // written here.
   const answerFile = schema && harness === "codex" ? answerSchemaFile(schema, { agent: runner ? agentUid : null, env }) : null;
-  const built = harnessCommand({ harness, model, prompt: resume ? prompt : promptWithRules(harness, prompt, { agent }), maxUsd, resume, agent, usageFile, effort, compaction, cacheTtl, cacheMs: cacheLifetimeMs(harness, env), creditUsd, local: localSandbox, runner, shellSecrets, gateway: codexGatewayOf(harness, env), proxyPort: proxied?.proxyPort ?? null, schema, schemaFile: answerFile?.path ?? null });
+  const built = harnessCommand({ harness, model, prompt: resume ? prompt : promptWithRules(harness, prompt, { agent }), maxUsd, resume, agent, usageFile, effort, compaction, cacheTtl, cacheMs: cacheLifetimeMs(harness, env), creditUsd, local: localSandbox, runner, shellSecrets, gateway: codexGatewayOf(harness, env), proxyPort: proxied?.proxyPort ?? null, schema, schemaFile: answerFile?.path ?? null, timeoutMs });
   const { stdin, env: extraEnv } = built;
   if (answerFile?.env) Object.assign(extraEnv, answerFile.env);
   const [cmd, args] = answerFile?.env ? ["/bin/sh", ["-c", ANSWER_SCHEMA_SH, "pendulum-answer", built.cmd, ...built.args]] : [built.cmd, built.args];
@@ -1946,6 +1957,14 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   // The worker's own background commands still running when the harness ended (runHarness: JOBS).
   const jobs = backgroundJobs(harness, r.stdout);
   if (jobs.length) rec.backgroundJobs = jobs;
+  // Sub-agents the harness stopped before they reported (usage.mjs stoppedSubAgents), unless Pendulum's own stop or wall
+  // clock ended the pass: their unreported work is lost, so the log names them and the stage records the fault (#1324).
+  const cut = r.stopped || r.timedOut ? [] : stoppedSubAgents(harness, r.stdout);
+  if (cut.length) {
+    rec.stoppedSubAgents = cut;
+    noteFault("subagent-stopped");
+    log(`${label}: ${harness} stopped ${cut.length === 1 ? "a sub-agent" : `${cut.length} sub-agents`} before ${cut.length === 1 ? "it" : "they"} reported; ${cut.length === 1 ? "its" : "their"} unreported work is lost: ${cut.map((a) => JSON.stringify(a.description || a.id)).join(", ")}`);
+  }
   // How many JSON lines the harness wrote on stdout: none from a resumed pass means it never started (resumeUnstarted).
   rec.events = jsonLines(r.stdout).length;
   rec.stdoutTail = String(r.stdout).slice(-4000);

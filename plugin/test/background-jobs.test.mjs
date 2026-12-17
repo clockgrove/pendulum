@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { SETTLE, commandsRan, resumeUnstarted, runHarness } from "../scripts/lib/harness.mjs";
-import { backgroundJobs, cutOffStands } from "../scripts/lib/usage.mjs";
+import { SETTLE, commandsRan, harnessCommand, resumeUnstarted, runHarness } from "../scripts/lib/harness.mjs";
+import { backgroundJobs, cutOffStands, stoppedSubAgents } from "../scripts/lib/usage.mjs";
 import { OUTAGE, resetNetwork, waitOutages } from "../scripts/lib/network.mjs";
 
 const line = (o) => JSON.stringify(o);
@@ -158,6 +158,31 @@ test("backgroundJobs: Claude Code's last live set of background tasks, its comma
   assert.deepEqual(backgroundJobs("claude", withSets.join("\n")), [{ id: "f1", description: "unit tests", command: "pnpm test" }]);
   assert.deepEqual(backgroundJobs("claude", [calls, ...started, live([])].join("\n")), []);
   assert.deepEqual(backgroundJobs("codex", [calls, ...started].join("\n")), []);
+});
+
+test("#1324 Claude Code waits for its background sub-agents as long as the pass may run, never its own ten minutes", () => {
+  const ceiling = (timeoutMs) => harnessCommand({ harness: "claude", model: "claude-opus-5-5", prompt: "P", maxUsd: 1, timeoutMs }).env.CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS;
+  assert.equal(ceiling(224 * 60_000), String(224 * 60_000));
+  // A pass with no wall clock: no ceiling (0) either.
+  assert.equal(ceiling(Infinity), "0");
+});
+
+test("#1324 stoppedSubAgents: the sub-agents Claude Code stopped before they reported, not one the session stopped itself", () => {
+  const started = (id, task_type, description) => line({ type: "system", subtype: "task_started", task_id: id, task_type, description, is_backgrounded: task_type === "local_agent" });
+  const ended = (id, status) => line({ type: "system", subtype: "task_notification", task_id: id, status });
+  const stream = [
+    started("a1", "local_agent", "i3 edit-track command"),
+    started("a2", "local_agent", "i4 card fields"),
+    started("a3", "local_agent", "a lookup"),
+    started("b1", "local_bash", "pnpm test"),
+    ended("a2", "completed"),
+    line({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "TaskStop", input: { task_id: "a3" } }] } }),
+    ended("a3", "stopped"),
+    ended("a1", "stopped"),
+    ended("b1", "stopped"),
+  ].join("\n");
+  assert.deepEqual(stoppedSubAgents("claude", stream), [{ id: "a1", description: "i3 edit-track command" }]);
+  assert.deepEqual(stoppedSubAgents("codex", stream), []);
 });
 
 test("commandsRan: a shell command in the parsed stream, whatever its keys' order or spacing", () => {
