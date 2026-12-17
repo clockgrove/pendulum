@@ -1,6 +1,7 @@
 // The one decision interface (docs/ADAPTERS.md, Decision model). Every typed question Pendulum asks a model (red-check
 // triage, the drift advisory, and each judgement built on them) opens its decider here: with Pendulum's key for the
-// gateway adapter (adapters/decider.mjs GATEWAY), the gateway's decision model answers; without one, the stage's own
+// hosted provider it names (adapters/decider.mjs HOSTED: the Vercel AI Gateway first, then OpenRouter), that provider's
+// decision model answers; without one, the stage's own
 // harness on the login the stage runs on (adapters/decider-harness.mjs). Both answer `decide(input, question)` the same
 // way, so a caller never knows which, and nothing here names a vendor. This runs in Pendulum's own process, never in a
 // harness: the key stays here, and scrubbedEnv (harness.mjs) keeps it out of every child.
@@ -8,27 +9,28 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { GATEWAY, openVendor, roundCallUsd } from "./adapters/decider.mjs";
+import { GATEWAY, HOSTED, openVendor, roundCallUsd } from "./adapters/decider.mjs";
 import { bookDecisionSpend } from "./decision-spend.mjs";
 import { log, mask, redactSecrets } from "./inputs.mjs";
 import { gatewayKeyFile, keyDirExposedBy } from "./local.mjs";
 
 /**
- * Pendulum's key for the gateway, or why there is none (a code). On Actions its input only (GATEWAY.keyInput); off Actions
- * its file in ~/.config/pendulum only (GATEWAY.keyFile, local.mjs gatewayKeyFile), which Pendulum's own process reads and
- * no sandbox can (the sandboxes deny that literal path), so the key is in no process's environment. The file is held to local mode's rules for key files
- * (lib/local.mjs localApp): ~/.config/pendulum a real directory, the key a regular file (no symlink) with one link and
- * no group or world bits, and no home of the harness (`inputs.harness`, which the outer sandbox leaves readable) equals
- * or holds ~/.config/pendulum. Codes: no-key, key-dir-exposed, key-dir-symlink, key-file-not-regular, key-file-links,
+ * Pendulum's key for one hosted provider (`provider`, adapters/decider.mjs HOSTED), or why there is none (a code). On
+ * Actions its input only (`provider.keyInput`); off Actions its file in ~/.config/pendulum only (`provider.keyFile`,
+ * local.mjs gatewayKeyFile), which Pendulum's own process reads and no sandbox can (the sandboxes deny that literal
+ * path), so the key is in no process's environment. The file is held to local mode's rules for key files (lib/local.mjs
+ * localApp): ~/.config/pendulum a real directory, the key a regular file (no symlink) with one link and no group or world
+ * bits, and no home of the harness (`inputs.harness`, which the outer sandbox leaves readable) equals or holds
+ * ~/.config/pendulum. Codes: no-key, key-dir-exposed, key-dir-symlink, key-file-not-regular, key-file-links,
  * key-file-mode, key-file-empty, key-file-<errno> (any other fs error, for example key-file-eacces).
  */
-export function deciderKeyState({ inputs = {}, env = process.env, home = homedir() } = {}) {
+export function providerKeyState(provider, { inputs = {}, env = process.env, home = homedir() } = {}) {
   const none = (code) => ({ key: "", code });
   if (env.GITHUB_ACTIONS) {
-    const key = String(inputs[GATEWAY.keyInput] || "").trim();
+    const key = String(inputs[provider.keyInput] || "").trim();
     return key ? { key, code: null } : none("no-key");
   }
-  const file = gatewayKeyFile(home);
+  const file = gatewayKeyFile(home, provider);
   const dir = dirname(file);
   const errno = (e) => (e?.code === "ENOENT" ? "no-key" : `key-file-${String(e?.code || "error").toLowerCase()}`);
   let st;
@@ -55,18 +57,32 @@ export function deciderKeyState({ inputs = {}, env = process.env, home = homedir
 }
 
 /**
- * Which decider a repository's stages use, for doctor and the logs (openDecider's choice): the gateway (GATEWAY.kind) with a usable
- * key, else `harness` (the stage's own harness on its login) on the `auto` route, else `off`; `code` is why there is no
- * key (deciderKeyState), `route` the decision route.
+ * Pendulum's key for the decision calls, `{key, code, provider}`: the first hosted provider in HOSTED's order with a
+ * usable key (providerKeyState), so with keys for both the Vercel AI Gateway answers and OpenRouter only without one.
+ * With none, `key` is "" and `code` why: the first provider's code that is not `no-key` (a key file Pendulum refused),
+ * else `no-key`; `provider` is then the gateway, whose key is the one named first.
+ */
+export function deciderKeyState(opts = {}) {
+  const states = HOSTED.map((provider) => ({ ...providerKeyState(provider, opts), provider }));
+  return states.find((s) => s.key) ?? { key: "", code: states.find((s) => s.code !== "no-key")?.code ?? "no-key", provider: states.find((s) => s.code !== "no-key")?.provider ?? GATEWAY };
+}
+
+/** Every key Pendulum holds for a hosted provider (providerKeyState), so a worker secret equal to any of them is withheld. */
+export const deciderKeys = (opts = {}) => HOSTED.map((p) => providerKeyState(p, opts).key).filter(Boolean);
+
+/**
+ * Which decider a repository's stages use, for doctor and the logs (openDecider's choice): the hosted provider whose key
+ * deciderKeyState picks (its kind), else `harness` (the stage's own harness on its login) on the `auto` route, else
+ * `off`; `code` is why there is no key (deciderKeyState), `route` the decision route, `provider` the hosted provider.
  */
 export function deciderKind({ inputs = {}, env = process.env, home = homedir() } = {}) {
   const route = DECISION_ROUTES.includes(inputs?.decisionRoute) ? inputs.decisionRoute : "auto";
   if (route === "off") return { name: "off", code: "route-off", route };
-  const { key, code } = deciderKeyState({ inputs, env, home });
-  return { name: key ? GATEWAY.kind : route === "auto" ? "harness" : "off", code: key ? null : code, route };
+  const { key, code, provider } = deciderKeyState({ inputs, env, home });
+  return { name: key ? provider.kind : route === "auto" ? "harness" : "off", code: key ? null : code, route, provider };
 }
 
-/** The decision routes (the `decision_route` setting): `auto` (the gateway with a key, else the stage's harness), `gateway` (the gateway only) and `off`. */
+/** The decision routes (the `decision_route` setting): `auto` (a hosted provider with a key, else the stage's harness), `gateway` (the hosted provider only) and `off`. */
 export const DECISION_ROUTES = Object.freeze(["auto", "gateway", "off"]);
 
 /** The gateway's answers that end the gateway for the rest of the stage on the `auto` route: its key or its credits refused. */
@@ -275,7 +291,7 @@ function routedDecider({ inputs = {}, env = process.env, home = homedir(), model
   const route = DECISION_ROUTES.includes(inputs?.decisionRoute) ? inputs.decisionRoute : "auto";
   const none = (code) => ({ name: null, model, off: code, asked: fixed(null, model), limited: () => null, decide: async () => ({ verdict: null, confidence: null, error: "no_answer" }) });
   if (route === "off") return none("route-off");
-  const { key, code } = deciderKeyState({ inputs, env, home });
+  const { key, code, provider } = deciderKeyState({ inputs, env, home });
   const withHarness = route === "auto" && !!stage?.harness;
   const harnessLabel = withHarness ? `${stage.harness}${stage.model ? ` ${stage.model}` : ""}` : null;
   // A non-essential call (the drift advisory) is asked only while one call's own cap fits in what is left of the stage's
@@ -305,21 +321,21 @@ function routedDecider({ inputs = {}, env = process.env, home = homedir(), model
     mask(key);
     // One vendor per decider, opened at the first question: concurrent first questions share it.
     let opened = null;
-    const gateway = async (input, question, opts) => ((await overReserve()) ? budget : gatewayCall(await (opened ??= openVendor({ vendor: GATEWAY.kind, key, model })), input, question, opts, stage, !essential));
-    if (!withHarness) return { name: GATEWAY.kind, model, off: null, asked: fixed(GATEWAY.kind, model), limited: () => null, decide: gateway };
+    const gateway = async (input, question, opts) => ((await overReserve()) ? budget : gatewayCall(await (opened ??= openVendor({ vendor: provider.kind, key, model })), input, question, opts, stage, !essential));
+    if (!withHarness) return { name: provider.kind, model, off: null, asked: fixed(provider.kind, model), limited: () => null, decide: gateway };
     const state = shared(stage);
     return {
-      name: GATEWAY.kind,
+      name: provider.kind,
       model,
       off: null,
-      // Who answers now: the gateway, or after it refused Pendulum's key or credits, the stage's harness.
-      asked: () => (state.gatewayRefused ? { name: "harness", model: harnessLabel } : { name: GATEWAY.kind, model }),
+      // Who answers now: the hosted provider, or after it refused Pendulum's key or credits, the stage's harness.
+      asked: () => (state.gatewayRefused ? { name: "harness", model: harnessLabel } : { name: provider.kind, model }),
       limited,
       decide: async (input, question, opts) => {
         if (state.gatewayRefused) return harnessDecide(input, question, opts);
         const a = await gateway(input, question, opts);
         if (!GATEWAY_REFUSED.has(a.error)) return a;
-        if (!state.gatewayRefused) log(`decision calls: the ${GATEWAY.label} refused Pendulum's key (${a.error}); the stage's own harness (${stage.harness}) answers them for the rest of this stage`);
+        if (!state.gatewayRefused) log(`decision calls: ${provider === GATEWAY ? "the " : ""}${provider.label} refused Pendulum's key (${a.error}${a.refused ? `: ${a.refused.type}${a.refused.message ? `, ${a.refused.message}` : ""}` : ""}); the stage's own harness (${stage.harness}) answers them for the rest of this stage`);
         state.gatewayRefused = a.error;
         return harnessDecide(input, question, opts);
       },
@@ -328,7 +344,7 @@ function routedDecider({ inputs = {}, env = process.env, home = homedir(), model
   if (!withHarness) return none(code);
   if (!harnessSaid) {
     harnessSaid = true;
-    log(`decision calls: no ${GATEWAY.label} key (${code}); the stage's own harness (${stage.harness}) answers them on its login`);
+    log(`decision calls: no ${HOSTED.map((h) => h.label).join(" or ")} key (${code}); the stage's own harness (${stage.harness}) answers them on its login`);
   }
   return { name: "harness", model: harnessLabel, off: null, keyCode: code, asked: fixed("harness", harnessLabel), limited, decide: harnessDecide };
 }

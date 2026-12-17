@@ -237,7 +237,7 @@ test("render (spec 4.3): delivered, each step's Took and cents on its row, AI ju
       "- **Run:** 1794976879130 on GitHub Actions · agent Claude Code",
       "- **Models:** worker Opus 5.5 · sub-agents Sonnet 5.5 · reviewer Fable 5.2",
       "- **Session:** new (resume policy is fresh)",
-      "- **Unknown cost:** 7 AI judge calls went through the Vercel AI Gateway, which did not report their cost. They are counted as unknown, never as $0.",
+      "- **Unknown cost:** 7 AI judge calls went through the Vercel AI Gateway or OpenRouter, which did not report their cost. They are counted as unknown, never as $0.",
       "- **Cost notes:** This usage ran on your subscription, which is not billed per token: its dollars are what the same tokens would cost at the API's list prices.",
       "- In Took, — means no recorded start and end; in Cost, — means no AI ran in that step or it cost nothing, and AI judge calls are counted in their own row. Other time is the stage's time no step's recorded start and end covers. Steps can overlap, so the Took column can add up to more than the total; the full log below is in time order.",
     ].join("\n"),

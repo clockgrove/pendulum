@@ -378,14 +378,14 @@ test("the shim wraps only a command sandbox: --unshare-net before the separator,
 });
 
 test("a gateway-shaped key under another name, or a relayed name in another case, is withheld; the key stays in the mask list", async () => {
-  assert.deepEqual(unrelayedGatewayKeys({ VERCEL_AI_GATEWAY_API_KEY: KEY, AI_GATEWAY_API_KEY: KEY, vercel_ai_gateway_api_key: "y", ai_gateway_api_key: "x", IMAGE_KEY: "VCK_abc", FAL_KEY: "fal-1" }), ["vercel_ai_gateway_api_key", "ai_gateway_api_key", "IMAGE_KEY"]);
+  assert.deepEqual(unrelayedGatewayKeys({ VERCEL_AI_GATEWAY_API_KEY: KEY, AI_GATEWAY_API_KEY: KEY, vercel_ai_gateway_api_key: "y", ai_gateway_api_key: "x", IMAGE_KEY: "VCK_abc", FAL_KEY: "fal-1", OPENROUTER_API_KEY: "sk-or-v1-a", openrouter_api_key: "z", LLM_KEY: "sk-or-v1-b" }), ["vercel_ai_gateway_api_key", "ai_gateway_api_key", "IMAGE_KEY", "openrouter_api_key", "LLM_KEY"]);
   const r = await openWorkerRelay({ inputs: { harness: "claude", maxUsd: 1 }, shell: { IMAGE_KEY: "vck_other_0123456789", FAL_KEY: "fal-1" }, usageDir: "/nope" });
   assert.deepEqual(r.shell, { FAL_KEY: "fal-1" });
   assert.deepEqual(r.masked, ["vck_other_0123456789"]);
   const { gatewayRelayChecks } = await import("../scripts/doctor.mjs");
   const warn = gatewayRelayChecks({ inputs: { workerSecrets: "IMAGE_KEY=S", workerSecretValues: "S=vck_other_0123456789", harness: "claude" }, env: { GITHUB_ACTIONS: "true" } });
   assert.deepEqual(warn.map((c) => c.status), ["WARN"]);
-  assert.match(warn[0].detail, /IMAGE_KEY: a Vercel AI Gateway key under a name other than VERCEL_AI_GATEWAY_API_KEY or AI_GATEWAY_API_KEY/);
+  assert.match(warn[0].detail, /IMAGE_KEY: a Vercel AI Gateway or OpenRouter key under a name other than VERCEL_AI_GATEWAY_API_KEY, AI_GATEWAY_API_KEY or OPENROUTER_API_KEY/);
   assert.ok(!JSON.stringify(warn).includes("vck_other"));
 });
 

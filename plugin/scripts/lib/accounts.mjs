@@ -8,7 +8,7 @@
 import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir, platform as osPlatform } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import { SHARED_TMP, pendulumKeyDir, gatewayKeyFile, harnessLogins, keyDirExposedBy } from "./local.mjs";
+import { SHARED_TMP, pendulumKeyDir, deciderKeyFiles, harnessLogins, keyDirExposedBy } from "./local.mjs";
 
 export const ACCOUNT_HARNESSES = ["claude", "codex", "copilot"];
 /** The label a person moves a stage to an account with (#265): GitHub caps a label at 50 characters, so a name gets 33. */
@@ -195,10 +195,10 @@ export function loadAccounts({ home = homedir(), env = process.env, roots = [], 
   }
   const keyReal = real(keyDir);
   const exposed = keyDirExposedBy("copilot", { ...env, COPILOT_HOME: "" }, home);
-  // Pendulum's own secrets there, which a Copilot stage would get as its token: this file, the Vercel AI Gateway key, the
+  // Pendulum's own secrets there, which a Copilot stage would get as its token: this file, the decision providers' keys, the
   // repositories' GitHub tokens and the App's private key (PENDULUM_LOCAL_APP_KEY, by its real path).
   const appKey = String(env.PENDULUM_LOCAL_APP_KEY || "").trim().replace(/^~(?=\/)/, home);
-  const own = [accountsFile(home), gatewayKeyFile(home), ...(appKey ? [real(resolve(appKey))] : [])].filter(Boolean);
+  const own = [accountsFile(home), ...deciderKeyFiles(home), ...(appKey ? [real(resolve(appKey))] : [])].filter(Boolean);
   // Each also by the file itself (its device and inode), whatever its name is spelled: on a case-insensitive file system
   // (macOS) `Accounts.json` or `TOKENS/acme/app` is that file under another name, which no path comparison catches.
   // Listed once, and only when an account declares a token file.
@@ -212,7 +212,7 @@ export function loadAccounts({ home = homedir(), env = process.env, roots = [], 
     if (keyReal !== keyDir) bad(a.name, "~/.config/pendulum is not a real directory (a link): the sandboxes deny that literal path");
     else if (!a.tokenFile.startsWith(`${keyDir}/`)) bad(a.name, "its token file is not under ~/.config/pendulum, which no sandbox can read; move it there, don't copy it");
     else if (exposed) bad(a.name, "~/.config/pendulum is inside a harness home or login, which that harness's sandbox can read");
-    else if (own.includes(a.tokenFile) || within(a.tokenFile, join(keyDir, "tokens")) || isOwn(a.tokenFile)) bad(a.name, "its token file is one of Pendulum's own secrets (the accounts file, the Vercel AI Gateway key, a GitHub token or the App's key)");
+    else if (own.includes(a.tokenFile) || within(a.tokenFile, join(keyDir, "tokens")) || isOwn(a.tokenFile)) bad(a.name, "its token file is one of Pendulum's own secrets (the accounts file, a decision provider's key, a GitHub token or the App's key)");
     else {
       const st = statQuiet(a.tokenFile);
       if (!st) bad(a.name, "its token file does not exist; Pendulum never makes one");

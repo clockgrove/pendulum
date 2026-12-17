@@ -3,6 +3,7 @@
 // not a refactor. No vendor-side state: each question is one stateless call. Callers open a decider through
 // lib/decider.mjs, which picks the vendor by the decision route, and name none: a vendor's origin, model ids, error
 // shapes and pricing stay in its own module.
+import { OPENROUTER } from "./openrouter.mjs";
 import { VERCEL_AI_GATEWAY } from "./vercel-ai-gateway.mjs";
 
 /**
@@ -35,21 +36,40 @@ export const DECIDER_ERRORS = Object.freeze(["auth", "billing", "rate_limited", 
 export const errorOf = (status) => (status === 401 || status === 403 ? "auth" : status === 402 ? "billing" : status === 429 ? "rate_limited" : status >= 500 ? "unavailable" : status >= 400 ? "invalid" : "vendor");
 
 /**
- * The gateway adapter: the one the decision route's `gateway`, and `auto` with its key, open (lib/decider.mjs).
- * `{kind, label, keyInput, keyFile, models}`: its kind (DECIDER_VENDORS), the name a line gives it, the resolved input
- * and the ~/.config/pendulum file Pendulum's own key for it comes from, and its default model for each model setting
- * (`triage`, `drift`). Callers read these, never a vendor's own names.
+ * The gateway adapter: the one the decision route's `gateway`, and `auto` with its key, open (lib/decider.mjs) when
+ * Pendulum has a key for it. `{kind, label, keyInput, keyFile, models}`: its kind (DECIDER_VENDORS), the name a line
+ * gives it, the resolved input and the ~/.config/pendulum file Pendulum's own key for it comes from, and its default
+ * model for each model setting (`triage`, `drift`). Callers read these, never a vendor's own names.
  */
 export const GATEWAY = VERCEL_AI_GATEWAY;
 
-/** The vendors: the gateway's decision model (GATEWAY), and the stage's own harness on its own login. */
-export const DECIDER_VENDORS = Object.freeze([VERCEL_AI_GATEWAY.kind, "harness"]);
+/**
+ * The hosted providers a decision call can go to, in the order a key picks them: the Vercel AI Gateway, then OpenRouter.
+ * With keys for both, the gateway answers (docs/ADAPTERS.md, Decision model). Each has GATEWAY's fields.
+ */
+export const HOSTED = Object.freeze([VERCEL_AI_GATEWAY, OPENROUTER]);
+/** The hosted provider of kind `kind`, or null (the stage's harness, or none). */
+export const hostedOf = (kind) => HOSTED.find((h) => h.kind === kind) ?? null;
+/** How a line names the hosted providers: "the Vercel AI Gateway or OpenRouter". */
+export const HOSTED_LABEL = `the ${HOSTED.map((h) => h.label).join(" or ")}`;
+/** How a sentence names one hosted provider (`kind`, or the provider itself): "the Vercel AI Gateway", "OpenRouter". */
+export const hostedName = (h) => {
+  const p = typeof h === "string" ? hostedOf(h) : h;
+  return p === VERCEL_AI_GATEWAY ? `the ${p.label}` : (p?.label ?? "");
+};
+
+/** The vendors: each hosted provider's decision model (HOSTED), and the stage's own harness on its own login. */
+export const DECIDER_VENDORS = Object.freeze([...HOSTED.map((h) => h.kind), "harness"]);
 
 /** The adapter for `vendor` (DECIDER_VENDORS). The vendor module loads only here. */
 export async function openVendor({ vendor = GATEWAY.kind, ...options }) {
   if (vendor === VERCEL_AI_GATEWAY.kind) {
     const { gatewayDecider } = await import("./decider-vercel-ai-gateway.mjs");
     return gatewayDecider(options);
+  }
+  if (vendor === OPENROUTER.kind) {
+    const { openrouterDecider } = await import("./decider-openrouter.mjs");
+    return openrouterDecider(options);
   }
   if (vendor === "harness") {
     const { harnessDecider } = await import("./decider-harness.mjs");

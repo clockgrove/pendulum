@@ -117,13 +117,14 @@ export const DEFAULTS = {
   codex_api_key: "",
   codex_vercel_gateway_key: "", // Codex through the Vercel AI Gateway (harness.mjs credentialEnv); wins over codex_api_key when set
   copilot_github_token: "",
-  vercel_ai_gateway_key: "", // the decision calls' Vercel AI Gateway models (decider.mjs); empty: the stage's own harness answers them
+  vercel_ai_gateway_key: "", // the decision calls' Vercel AI Gateway models (decider.mjs); empty: OpenRouter's with openrouter_api_key, else the stage's own harness answers them
+  openrouter_api_key: "", // the decision calls' OpenRouter models (decider.mjs), when vercel_ai_gateway_key is empty
   decision_route: "auto", // auto | gateway | off: who answers the decision calls (decider.mjs DECISION_ROUTES)
   worker_secrets: "", // the secrets the worker's shell gets, `NAME` or `NAME=SOURCE` each (lib/worker-secrets.mjs); empty: none
   worker_secret_values: "", // their values on Actions and in a cloud sandbox, `SOURCE=value` lines (a secret input)
   triage_model: "", // empty: the gateway's default (triage.mjs TRIAGE_MODEL)
   triage_min_confidence: "", // empty: triage.mjs MIN_CONFIDENCE, measured on TRIAGE_MODEL; goes with triage_model (settingLayers, resolveInputs)
-  drift_model: "", // empty: drift.mjs DRIFT_MODEL (the drift advisory, on with vercel_ai_gateway_key)
+  drift_model: "", // empty: drift.mjs DRIFT_MODEL (the drift advisory, on with a decision model)
   github_token: "",
   app_token: "",
   route: "", // `local` (localRoute): every Objective is a local serve's and the Action takes none; empty: the Action takes those without pendulum:local
@@ -148,7 +149,7 @@ export const DEFAULTS = {
   time_zone: "", // the IANA zone visible times are written in (lib/clock.mjs); empty: the machine's own in local mode, UTC on Actions and in the cloud sandbox
 };
 
-export const SECRET_INPUTS = new Set(["app_private_key", "anthropic_api_key", "claude_code_oauth_token", "codex_api_key", "codex_vercel_gateway_key", "copilot_github_token", "vercel_ai_gateway_key", "worker_secret_values", "github_token", "app_token", "vercel_token"]);
+export const SECRET_INPUTS = new Set(["app_private_key", "anthropic_api_key", "claude_code_oauth_token", "codex_api_key", "codex_vercel_gateway_key", "copilot_github_token", "vercel_ai_gateway_key", "openrouter_api_key", "worker_secret_values", "github_token", "app_token", "vercel_token"]);
 /**
  * Local mode's own settings a repository's workflow env block may set (docs/LOCAL.md, Configuration); the developer's
  * shell wins over each.
@@ -587,19 +588,21 @@ export function applyVariables(env = process.env, { say = log } = {}) {
   return layers;
 }
 /**
- * Pendulum's own service keys: its Vercel AI Gateway key for the decision calls, the `vercel_ai_gateway_key` input's
- * workflow-level name and the repository secret's. For Pendulum's process only, never any child's, and never a worker
+ * Pendulum's own service keys for the decision calls, the Vercel AI Gateway's and OpenRouter's: the
+ * `vercel_ai_gateway_key` and `openrouter_api_key` inputs' workflow-level names and the repository secrets'. For Pendulum's process only, never any child's, and never a worker
  * secret's SOURCE (lib/worker-secrets.mjs).
  */
-export const PENDULUM_SECRET_KEYS = ["PENDULUM_VERCEL_AI_GATEWAY_KEY"];
+export const PENDULUM_SECRET_KEYS = ["PENDULUM_VERCEL_AI_GATEWAY_KEY", "PENDULUM_OPENROUTER_API_KEY"];
+/** The name of the adopter's own OpenRouter key, relayed as the gateway key is (RELAYED_SECRET_KEYS). */
+export const RELAYED_OPENROUTER_KEYS = ["OPENROUTER_API_KEY"];
 /**
- * The names of the adopter's own Vercel AI Gateway key (gateway-relay.mjs RELAYED_NAMES): it reaches a worker only
- * through Pendulum's relay, so like Pendulum's own keys it is kept out of every child and every harness shell
+ * The names of the adopter's own Vercel AI Gateway and OpenRouter keys (gateway-relay.mjs RELAYED_NAMES): each reaches a
+ * worker only through Pendulum's relay, so like Pendulum's own keys it is kept out of every child and every harness shell
  * (harness.mjs scrubbedEnv, hiddenFromShell) and a local stage's base env, except as an opted-in worker secret, which
  * holds the relay's token. VERCEL_AI_GATEWAY_API_KEY is the name adopters move to; AI_GATEWAY_API_KEY, the one Vercel's
  * AI SDK reads by default, goes once Assetgrove, Clockgrove and raccoon-world have renamed.
  */
-export const RELAYED_SECRET_KEYS = ["VERCEL_AI_GATEWAY_API_KEY", "AI_GATEWAY_API_KEY"];
+export const RELAYED_SECRET_KEYS = ["VERCEL_AI_GATEWAY_API_KEY", "AI_GATEWAY_API_KEY", ...RELAYED_OPENROUTER_KEYS];
 /**
  * The env name Codex reads its Vercel AI Gateway key from (its provider's `env_key`): the `codex_vercel_gateway_key`
  * input's own workflow-level name, and the repository secret's. Never Pendulum's own (PENDULUM_SECRET_KEYS).
@@ -841,6 +844,7 @@ export function resolveInputs({ args = {}, env = process.env } = {}) {
     codexVercelGatewayKey: get("codex_vercel_gateway_key"),
     copilotGithubToken: get("copilot_github_token"),
     vercelAiGatewayKey: get("vercel_ai_gateway_key"),
+    openrouterApiKey: get("openrouter_api_key"),
     // The secrets the worker's shell gets (lib/worker-secrets.mjs): the opt-in, and their values where a runner has them.
     workerSecrets: get("worker_secrets"),
     workerSecretValues: get("worker_secret_values"),

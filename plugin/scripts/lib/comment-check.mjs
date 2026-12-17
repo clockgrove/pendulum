@@ -15,7 +15,7 @@
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { openDecider } from "./decider.mjs";
-import { GATEWAY } from "./adapters/decider.mjs";
+import { hostedName, hostedOf } from "./adapters/decider.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
 import { MIN_CONFIDENCE, TRIAGE_MODEL, confidenceFloor } from "./triage.mjs";
 
@@ -107,8 +107,8 @@ export function openCommentCheck({ inputs = {}, env = process.env, home = homedi
   return { model: ask.model, off: null, floor, judge, asked: () => ask.asked(), limited };
 }
 
-/** Who answered, as a line names it: the gateway's model (adapters/decider.mjs GATEWAY), or the stage's harness and model. */
-const deciderName = (asked) => (asked?.name === GATEWAY.kind ? `the ${GATEWAY.label} (${asked.model})` : asked?.name === "harness" ? `the stage's harness (${asked.model})` : `${asked?.name || "the decider"}${asked?.model ? ` (${asked.model})` : ""}`);
+/** Who answered, as a line names it: a hosted provider's model (adapters/decider.mjs HOSTED), or the stage's harness and model. */
+const deciderName = (asked) => (hostedOf(asked?.name) ? `${hostedName(asked.name)} (${asked.model})` : asked?.name === "harness" ? `the stage's harness (${asked.model})` : `${asked?.name || "the decider"}${asked?.model ? ` (${asked.model})` : ""}`);
 const said = (v) => (v.verdict ? `${v.verdict}${typeof v.confidence === "number" ? ` ${v.confidence.toFixed(2)}` : ""}` : `no verdict (${v.error || "no_answer"})`);
 
 /**

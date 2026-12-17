@@ -13,7 +13,7 @@ How to write an Objective, follow it, and act on a Block or Question. [INSTALL.m
 - **Tick:** one dispatcher pass. On Actions, ticks run on events, with a ten-minute schedule as backstop. `pendulum serve` ticks every 30 seconds, every two minutes when idle.
 - **Local loop:** `pendulum serve` in your clone, running Objectives labelled `pendulum:local` (all with `--all`) on your machine ([LOCAL.md](LOCAL.md)).
 - **Task card:** the worker's brief: the issue, budget, skills in order, validation commands and protected paths.
-- **Decider:** a model Pendulum asks one structured question, such as whether a red check is flaky. `decision_route` picks it: the Vercel AI Gateway, the stage's own harness, or none ([ADAPTERS.md](ADAPTERS.md), Decision model).
+- **Decider:** a model Pendulum asks one structured question, such as whether a red check is flaky. `decision_route` picks it: the Vercel AI Gateway or OpenRouter, the stage's own harness, or none ([ADAPTERS.md](ADAPTERS.md), Decision model).
 - **Blocked:** Pendulum could not finish; the issue gets the reason and `pendulum:blocked`.
 - **Question:** the work needs a decision that should be yours. The issue gets `pendulum:question`.
 - **Hand-over:** a protected-path change, posted on the issue for you to apply.
@@ -119,7 +119,7 @@ While a stage runs, its progress comment is edited in place.
 
 <img src="../assets/screenshots/objective-progress.png" width="720" alt="Pendulum's plan comment and ledger, then the work and review progress comments.">
 
-- **Headline:** the state (⏳ running, ✅ delivered, ⛔ Blocked, ❓ Question, ⏸️ paused or waiting, ⏹️ stopped), stage, PR, elapsed time and cost. The second line says what the dollars are (your subscription, at API prices; billed to your API key; or Copilot AI credits, billed to your seat) and counts runs of unknown cost, never shown as $0. A finish card also names what the worker's Vercel AI Gateway calls spent on your worker key.
+- **Headline:** the state (⏳ running, ✅ delivered, ⛔ Blocked, ❓ Question, ⏸️ paused or waiting, ⏹️ stopped), stage, PR, elapsed time and cost. The second line says what the dollars are (your subscription, at API prices; billed to your API key; or Copilot AI credits, billed to your seat) and counts runs of unknown cost, never shown as $0. A finish card also names what the worker's relayed calls spent on your worker key.
 - **What to do:** added for a Blocked, Question, paused or waiting stage.
 - **Step table:** each step (Built the change, Validated locally per command, Waited for CI, Fixed CI, Reviewed the change) with time and cost. Consecutive steps of one kind fold into one row (×N); `—` means no AI ran. The last row is the step in progress.
 - **At the end:** Other time and Total rows, and a collapsed timeline chart.

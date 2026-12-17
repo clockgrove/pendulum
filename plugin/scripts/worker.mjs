@@ -51,7 +51,7 @@ import { donePrs, exitFromOut, sanitize, handoverCarrier, handoverChecker, heldR
 import { PLAN_FILE, claimOf, leftAfter, parsePlan, planExit, planProofsIn } from "./lib/ledger.mjs";
 import { askKey, decidedEntries, lateQuestion, proofFacts, proofQuestion, reaskedUnprovable, unprovable } from "./lib/proofs.mjs";
 import { plannedHandovers } from "./lib/handover.mjs";
-import { openTriage, triageKey, triageGoal } from "./lib/triage.mjs";
+import { openTriage, pendulumKeys, triageGoal } from "./lib/triage.mjs";
 import { missingSecretsFix, openWorkerSecrets, packShellSecrets } from "./lib/worker-secrets.mjs";
 import { openLfsRequests } from "./lib/lfs-request.mjs";
 import { closeWorkerRelay, openWorkerRelay } from "./lib/worker-relay.mjs";
@@ -75,7 +75,7 @@ import { faultsMarker, openSandboxCheck, stageFaultKinds, stageFaults, stageReds
 import { deciderKind, settleDecisionCosts } from "./lib/decider.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
 import { cleanFetch, keepSeed, seedOf, seedable } from "./lib/seed.mjs";
-import { GATEWAY } from "./lib/adapters/decider.mjs";
+import { HOSTED_LABEL } from "./lib/adapters/decider.mjs";
 
 /** Every exit this stage applies waits while a stop of its Objective is under way: the stop's own exit stands (stop.mjs). */
 // `beforeExit`: the stage's last read of its issue (stop.mjs confirmRunning), once its watch runs. A stop racing an exit
@@ -180,7 +180,7 @@ async function main() {
   let decisionCred = {};
   // The worker secrets' values (lib/worker-secrets.mjs), masked in the uploaded stream like every other secret.
   let shellSecretValues = [];
-  // The gateway relay for an opted-in Vercel AI Gateway key (lib/worker-relay.mjs), closed and booked when the stage ends.
+  // The gateway relay for an opted-in Vercel AI Gateway or OpenRouter key (lib/worker-relay.mjs), closed and booked when the stage ends.
   let relay = null;
   // The listener for the agent's Git LFS requests (lfs-request.mjs), stopped and recorded when the stage ends.
   let lfsAsked = null;
@@ -620,7 +620,7 @@ async function main() {
     try {
       await readyDecisionEnv();
     } catch (e) {
-      log(`edit check: ${inputs.harness}'s credential could not be read (${String(e?.message || e).slice(0, 160)}); only the ${GATEWAY.label} can answer it`);
+      log(`edit check: ${inputs.harness}'s credential could not be read (${String(e?.message || e).slice(0, 160)}); only ${HOSTED_LABEL} can answer it`);
       return openEditCheck({ inputs });
     }
     return openEditCheck({ inputs, stage: decisionStage });
@@ -967,8 +967,8 @@ async function main() {
   // Git LFS files the repository's .lfsconfig leaves out, on the agent's request (#1074): its helper in $PENDULUM_LFS.
   if (lfs.used && lfs.ok) lfsAsked = await openLfsRequests({ io, env: childBase, outbox, progress, deadlineAt });
   // The secrets this repository opted in to the worker's shell (lib/worker-secrets.mjs): carried to the harness alone.
-  // An opted-in Vercel AI Gateway key stays in this process behind the relay; the shell gets its token (lib/worker-relay.mjs).
-  const opened = await openWorkerRelay({ inputs: { ...inputs, maxUsd: passCap() }, shell: openWorkerSecrets(inputs, { pendulumKey: () => triageKey({ inputs }) }), usageDir });
+  // An opted-in Vercel AI Gateway or OpenRouter key stays in this process behind the relay; the shell gets its token (lib/worker-relay.mjs).
+  const opened = await openWorkerRelay({ inputs: { ...inputs, maxUsd: passCap() }, shell: openWorkerSecrets(inputs, { pendulumKey: () => pendulumKeys({ inputs }) }), usageDir });
   relay = opened.relay;
   const shellSecrets = opened.shell;
   // The token, the other values, and the key itself (which the shell no longer holds): masked in what the stage saves.
@@ -1717,7 +1717,7 @@ async function main() {
       await exitStep(decision, "the review label could not be applied, so no review job would run", () => addLabels(repo, pr.number, [REVIEW_LABEL], token));
     }
   }
-  // The Vercel AI Gateway refused a relayed call for its own budget or credits: a Block names it first.
+  // A provider refused a relayed call for its own budget or credits: a Block names it first.
   if (decision.exit === "blocked" && relay) {
     decision.reason = stageBlockReason(decision.reason, relay.totals());
     decision.cause = stageBlockCause(decision.cause, relay.totals());

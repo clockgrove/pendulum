@@ -258,7 +258,7 @@ test("finish card: what the dollars are comes from #508's usdByBilling, on recor
   assert.match(local, / · on your subscription; the dollars are what the API would charge$/m);
   const api = renderFinishCard(withSelf(() => data({ records: real.records.map((r) => ({ ...r, usdByBilling: { api: r.usd } })) })));
   assert.match(api, / · billed to your API key$/m);
-  assert.match(api, /These dollars are billed to your API key or Vercel AI Gateway key\./);
+  assert.match(api, /These dollars are billed to your API key, Vercel AI Gateway key or OpenRouter key\./);
   // A mix: the second line splits the total by kind.
   const mixed = renderFinishCard(withSelf(() => data({ records: [{ ...real.records[0], usdByBilling: { api: 0.35637 } }, { ...real.records[1], usdByBilling: { subscription: 0.163442 } }] })));
   assert.match(mixed, / · \$0\.52: \$0\.36 billed to your API key, \$0\.16 on your subscription \(what the API would charge\)$/m);

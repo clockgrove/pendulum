@@ -42,7 +42,7 @@ const requestKey = (o) => `${o.origin ?? o.host ?? ""} ${o.endpoint ?? ""}`;
 const pausesText = (n) => `${n} pause${n === 1 ? "" : "s"}`;
 import { PLUGIN_ROOT, installCommand, installDeps, installTools, runnerFileEnv, sh as sandboxSh, throughOutages } from "./lib/checkout.mjs";
 import { mkdtemp, rm } from "node:fs/promises";
-import { triageKey } from "./lib/triage.mjs";
+import { pendulumKeys } from "./lib/triage.mjs";
 import { PROBE_OWNER, branchLockfiles, commandStatus, gapFixes, secretPresence, staleProbeDirs, holdsStarts, missingWorkerSecrets, probeHold, probeInputs, PROBE_STOP_KEY, probeStopReason, readProbe, resumeGap, violationGaps, writeProbe } from "./lib/probe.mjs";
 import { STATUS_MAX_CALLS, readStatus, renderStatus } from "./lib/status.mjs";
 import { RESUME_SCHEMA, resumeObjective, resumeText } from "./lib/resume.mjs";
@@ -59,7 +59,7 @@ import { MODEL_DEFAULTS, PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCA
 import { clockText, logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
 import { localSecretValues, openWorkerSecrets, packShellSecrets, parseSecretValues, parseWorkerSecrets, takeShellSecrets } from "./lib/worker-secrets.mjs";
 import { RELAY_SOCKET_DIR_ENV, closeWorkerRelay, dropSocketDir, handSocketDir, localRelayDir, relaySocketDir, openWorkerRelay, readSocketDirRecord } from "./lib/worker-relay.mjs";
-import { GATEWAY_ORIGIN, RELAYED_NAMES } from "./lib/gateway-relay.mjs";
+import { RELAYED_NAMES } from "./lib/gateway-relay.mjs";
 import { passMaxUsd } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
@@ -104,7 +104,7 @@ import { inheritSourceAttempt, lastStage } from "./lib/continue.mjs";
 import { PROBE_EVERY_MS, accountHolds, holdsDir, windowOf } from "./lib/holds.mjs";
 import { personHolds, releaseRouteHold } from "./lib/route-holds.mjs";
 import { WAIT_KINDS, WAIT_POLL_MS, WAIT_TIMEOUT_EXIT, jsonLine, parseCursor, parseKinds, waitQueue } from "./lib/wait.mjs";
-import { GATEWAY } from "./lib/adapters/decider.mjs";
+import { HOSTED_LABEL } from "./lib/adapters/decider.mjs";
 
 const sh = (cmd, args, opts = {}) => execFileSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...opts }).trim();
 const onPath = (bin) => whichSync(bin) !== null;
@@ -531,7 +531,7 @@ export const lapseResumes = ({ verdict, count, max }) => (verdict === "same_agai
 /** What ended a stage that lapsed (Local.lapse): its exit code or signal, Pendulum's set-up of it failing, or the loop itself throwing (`error`). */
 export const lapseSaid = ({ stage, result, failure }, error) => (!failure ? `the ${stage} stage ended with no exit record (${result?.signal ? `signal ${result.signal}` : `exit code ${result?.code ?? "none"}`})` : failure.stageSetup ? `Pendulum's set-up of the ${stage} stage failed (${error})` : `Pendulum's local loop threw (${error})`);
 /** The lapse check's verdict as a lapse's line names it, after the model it asked; "" with no verdict. */
-export const lapseJudged = (verdict, model) => (verdict ? `; the lapse check (${model ?? `the ${GATEWAY.label}`}) judged it ${verdict === "same_again" ? "likely to end the same way again" : "transient"}` : "");
+export const lapseJudged = (verdict, model) => (verdict ? `; the lapse check (${model ?? HOSTED_LABEL}) judged it ${verdict === "same_again" ? "likely to end the same way again" : "transient"}` : "");
 /** A lapse's Block (Local.lapse): what ended the stage (postedError's), the lapses in a row, the verdict (`judged`) and its log on this machine, with the home folder as ~. */
 export function lapseReason({ stage, result, failure, count, judged }) {
   const times = count === 1 ? "" : count === 2 ? " twice in a row" : ` ${count} times in a row`;
@@ -5337,9 +5337,9 @@ export class Local {
       const values = localSecretValues(input("worker_secrets", { env }), process.env);
       holdSecrets([...parseSecretValues(values).values()]);
       const inputs = resolveInputs({ args: { repo: this.repoFull }, env: values ? { ...env, PENDULUM_INPUT_WORKER_SECRET_VALUES: values } : env });
-      // An opted-in Vercel AI Gateway key stays in this process behind the relay, opened with the stage's cap; the shell gets
+      // An opted-in Vercel AI Gateway or OpenRouter key stays in this process behind the relay, opened with the stage's cap; the shell gets
       // its token (lib/worker-relay.mjs). A relay that cannot start is this machine's, never the repository's gap.
-      const opened = await openWorkerRelay({ inputs: { ...inputs, maxUsd: passMaxUsd(inputs.maxUsd) }, shell: openWorkerSecrets(inputs, { pendulumKey: () => triageKey({ inputs }) }), usageDir, env });
+      const opened = await openWorkerRelay({ inputs: { ...inputs, maxUsd: passMaxUsd(inputs.maxUsd) }, shell: openWorkerSecrets(inputs, { pendulumKey: () => pendulumKeys({ inputs }) }), usageDir, env });
       relay = opened.relay;
       holdSecrets(opened.masked);
       if (opened.blocked) throw Object.assign(new Error(opened.blocked), { probeTool: true });
@@ -5368,8 +5368,8 @@ export class Local {
       for (const c of inputs.validation.map(commandText)) await run("validation", c, (probe) => throughOutages("validation", () => sandboxSh(clone, c, { env: base, extraEnv: { ...shell, PENDULUM_DB_WRAP: "1", GITHUB_SHA: now.rev }, timeoutMs: remainingMs(deadlineAt), echo: false, probe }), { deadlineAt }));
       const found = violationGaps(commands.flatMap((c) => c.lines));
       const spec = input("worker_secrets", { env }) || "";
-      // With the relay, the gateway is reached through it alone: its host refused to a command is no gap.
-      const gaps = gapFixes({ ...found, secrets: missingWorkerSecrets(spec, process.env), commands }, { route: "local", spec, relayed: relay ? [new URL(GATEWAY_ORIGIN).hostname] : [] });
+      // With the relay, each provider it holds a key for is reached through it alone: its host refused to a command is no gap.
+      const gaps = gapFixes({ ...found, secrets: missingWorkerSecrets(spec, process.env), commands }, { route: "local", spec, relayed: relay?.hosts ?? [] });
       const record = { key: now.key, inputs: { lockfiles: now.lockfiles, settings: now.settings, hosts: now.hosts, secrets: now.secrets }, rev: now.rev, at: new Date().toISOString(), passed: gaps.length === 0, hold: holdsStarts(gaps), gaps: gaps.length, rows: gaps, commands: commands.map(({ lines: _l, ...c }) => c) };
       writeProbe(this.dev, record);
       return record;

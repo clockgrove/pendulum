@@ -191,14 +191,14 @@ export function basisText(usd, byBilling) {
 /** The sentence that says what each kind of dollars is, for Run details. */
 export const BASIS_NOTE = Object.freeze({
   subscription: "This usage ran on your subscription, which is not billed per token: its dollars are what the same tokens would cost at the API's list prices.",
-  api: "These dollars are billed to your API key or Vercel AI Gateway key.",
+  api: "These dollars are billed to your API key, Vercel AI Gateway key or OpenRouter key.",
   credits: "Copilot AI credits are billed to your Copilot seat.",
   unknown: "Pendulum did not record how these dollars were billed.",
 });
 
 /** The causes of unknown cost (usage.mjs UNKNOWN_WHY codes) in plain words: [codes, short, sentence (by count)]. */
 const CAUSES = [
-  [["decision", "decision-no-cost", "decision-lookup", "decision-unsettled", "relay"], "AI judge calls", (n) => `${many(n, "AI judge call")} went through the Vercel AI Gateway, which did not report ${n === 1 ? "its" : "their"} cost.`],
+  [["decision", "decision-no-cost", "decision-lookup", "decision-unsettled", "relay"], "AI judge calls", (n) => `${many(n, "AI judge call")} went through the Vercel AI Gateway or OpenRouter, which did not report ${n === 1 ? "its" : "their"} cost.`],
   [["unreported", "running", "stopped"], "ended before it reported", (n) => `${many(n, "AI run")} ended (or ${n === 1 ? "was" : "were"} still running) before ${n === 1 ? "it" : "they"} reported ${n === 1 ? "its" : "their"} cost.`],
   [["zeroed", "resumed-total"], "untrusted total", (n) => `${many(n, "AI run")} reported a total that could not be trusted.`],
   [["no-price", "price-ended", "long-context"], "no list price", (n) => `${many(n, "AI run")} had no usable list price for ${n === 1 ? "its" : "their"} model.`],
@@ -212,7 +212,7 @@ const causeOf = (code) => CAUSES.find(([codes]) => codes.includes(code)) ?? OTHE
 export const causesShort = (codes = []) => [...new Set(codes.map((c) => causeOf(c)[1]))].join(", ");
 /**
  * One sentence per cause of unknown cost, with its count (`counts`: [code, runs] pairs): "7 AI judge calls went through
- * the Vercel AI Gateway, which did not report their cost. They are counted as unknown, never as $0."
+ * the Vercel AI Gateway or OpenRouter, which did not report their cost. They are counted as unknown, never as $0."
  */
 export function causeSentences(counts = []) {
   const by = new Map();

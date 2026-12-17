@@ -111,7 +111,7 @@ export const isSecretEnv = (k) => BARE_SECRETS.has(k) || [...SECRET_INPUTS, ...M
 const NOT_FOR_STAGE = new Set(["mode", "issue", "pr", "account", "repo", "sandbox", "app_id", ...SECRET_INPUTS, ...MORE_SECRETS]);
 /** The harness's credentials, by harness: only the one the stage's harness needs goes into the sandbox. */
 const HARNESS_SECRETS = { claude: ["anthropicApiKey", "claudeCodeOauthToken"], codex: ["codexVercelGatewayKey", "codexApiKey"], copilot: ["copilotGithubToken"] };
-const INPUT_NAME = { anthropicApiKey: "ANTHROPIC_API_KEY", claudeCodeOauthToken: "CLAUDE_CODE_OAUTH_TOKEN", codexApiKey: "CODEX_API_KEY", codexVercelGatewayKey: "CODEX_VERCEL_GATEWAY_KEY", copilotGithubToken: "COPILOT_GITHUB_TOKEN", vercelAiGatewayKey: "VERCEL_AI_GATEWAY_KEY" };
+const INPUT_NAME = { anthropicApiKey: "ANTHROPIC_API_KEY", claudeCodeOauthToken: "CLAUDE_CODE_OAUTH_TOKEN", codexApiKey: "CODEX_API_KEY", codexVercelGatewayKey: "CODEX_VERCEL_GATEWAY_KEY", copilotGithubToken: "COPILOT_GITHUB_TOKEN", vercelAiGatewayKey: "VERCEL_AI_GATEWAY_KEY", openrouterApiKey: "OPENROUTER_API_KEY" };
 /** The secrets that carry each harness's credential to the launch job (workflow-template.yml), for a refusal's fix. */
 const HARNESS_SECRET_NAMES = { claude: "ANTHROPIC_API_KEY (CLAUDE_CODE_OAUTH_TOKEN with credential: plan)", codex: "PENDULUM_CODEX_VERCEL_GATEWAY_KEY or CODEX_API_KEY", copilot: "COPILOT_GITHUB_TOKEN" };
 /**
@@ -432,7 +432,7 @@ export function stageEnvironment({ inputs, defaults = inputs, env = process.env,
   for (const k of GITHUB_CONTEXT) if (env[k]) out[k] = env[k];
   // Codex with both keys gets the gateway's only: the one it runs on (harness.mjs credentialEnv).
   const harnessKeys = (HARNESS_SECRETS[inputs.harness] || []).filter((k) => !(k === "codexApiKey" && inputs.codexVercelGatewayKey));
-  for (const key of [...harnessKeys, "vercelAiGatewayKey"]) if (inputs[key]) out[`PENDULUM_INPUT_${INPUT_NAME[key]}`] = inputs[key];
+  for (const key of [...harnessKeys, "vercelAiGatewayKey", "openrouterApiKey"]) if (inputs[key]) out[`PENDULUM_INPUT_${INPUT_NAME[key]}`] = inputs[key];
   // The worker secrets' values (lib/worker-secrets.mjs): the worker hands them to its harness alone, the review stage to
   // its fix and answer passes alone.
   if (inputs.workerSecretValues) out.PENDULUM_INPUT_WORKER_SECRET_VALUES = inputs.workerSecretValues;

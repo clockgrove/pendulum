@@ -77,8 +77,9 @@ import { endCard } from "./finish-card.mjs";
 import { lineClock, logTime, timeZone, whenText } from "./clock.mjs";
 import { SHORT_DETAIL, progressBody, progressCard } from "./progress-card.mjs";
 import { carryDecisionSpend } from "./decision-spend.mjs";
-import { GATEWAY } from "./adapters/decider.mjs";
-import { RELAYED_NAMES } from "./gateway-relay.mjs";
+import { hostedOf } from "./adapters/decider.mjs";
+import { RELAYED_NAMES, relayedProviderOf } from "./gateway-relay.mjs";
+import { OPENROUTER } from "./adapters/openrouter.mjs";
 import { CUT_OFF_BASIS, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, commandText, cutOffStop, movedLine, recordLine, activityLine, checksWaitLine, latestRuns, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
 import { REAP_NOW_MS, agentUser, atStop, exec, git, reapAgentNow, runnerCommand, trapStops } from "./proc.mjs";
 import { restSync } from "./rest-sync.mjs";
@@ -988,9 +989,14 @@ export function shellSecretsNote(names = []) {
   const state = "\n\nKeep your own state between commands (a run ledger, caches) in `$PENDULUM_STATE_DIR`: outside the checkout, kept for this stage. A ledger there is advisory; Pendulum's own count caps spend.";
   if (!names.length) return state;
   const them = names.length === 1 ? "it" : "them";
-  // A Vercel AI Gateway key is relayed (gateway-relay.mjs): the name holds the relay's token, the address is PENDULUM_GATEWAY_URL.
+  // A Vercel AI Gateway or OpenRouter key is relayed (gateway-relay.mjs): the name holds the relay's token, the address is
+  // PENDULUM_GATEWAY_URL, under which OpenRouter's API is at /api/v1.
   const relayedAs = RELAYED_NAMES.filter((n) => names.includes(n));
-  const relayed = relayedAs.length ? ` ${relayedAs.map((n) => `\`${n}\``).join(" and ")} ${relayedAs.length === 1 ? "holds" : "hold"} a relay token, not the key: Pendulum relays each call to the Vercel AI Gateway, counts it against the Objective's max_usd and refuses calls once it is reached (stop then, and say so). Point the gateway client at \`$PENDULUM_GATEWAY_URL\` (the AI SDK: \`createGateway({ apiKey: process.env.${relayedAs[0]}, baseURL: process.env.PENDULUM_GATEWAY_URL + "/v4/ai" })\`); a client that ignores it reaches nothing.` : "";
+  const gatewayAs = relayedAs.filter((n) => relayedProviderOf(n)?.kind !== OPENROUTER.kind);
+  const openrouterAs = relayedAs.filter((n) => relayedProviderOf(n)?.kind === OPENROUTER.kind);
+  const to = [gatewayAs.length && "the Vercel AI Gateway", openrouterAs.length && "OpenRouter"].filter(Boolean).join(" or ");
+  const clients = [gatewayAs.length && `the gateway's AI SDK: \`createGateway({ apiKey: process.env.${gatewayAs[0]}, baseURL: process.env.PENDULUM_GATEWAY_URL + "/v4/ai" })\``, openrouterAs.length && `OpenRouter's (OpenAI-compatible): base URL \`$PENDULUM_GATEWAY_URL/api/v1\` with \`${openrouterAs[0]}\` as the key; Pendulum sends each call with \`provider.data_collection: "deny"\``].filter(Boolean).join("; ");
+  const relayed = relayedAs.length ? ` ${relayedAs.map((n) => `\`${n}\``).join(" and ")} ${relayedAs.length === 1 ? "holds" : "hold"} a relay token, not the key: Pendulum relays each call to ${to}, counts it against the Objective's max_usd and refuses calls once it is reached (stop then, and say so). Point the client at \`$PENDULUM_GATEWAY_URL\` (${clients}); a client that ignores it reaches nothing.` : "";
   return `${state}\n\nThe repository gave your shell ${names.map((n) => `\`${n}\``).join(", ")}, for what the Objective needs: every command you run can read and spend ${them}. Use ${them} only for the Objective's own steps, never print ${them}, and never write ${them} into a file or a commit.${relayed}`;
 }
 
@@ -3450,9 +3456,9 @@ export function keyBreakdown(records, workerKey = null) {
   };
 }
 
-/** `{gatewayDecisionUsd, gatewayDecisionCalls}` from the stage's gateway decision records (adapters/decider.mjs GATEWAY), or {} with none. */
+/** `{gatewayDecisionUsd, gatewayDecisionCalls}` from the stage's hosted decision records (adapters/decider.mjs HOSTED: either provider), or {} with none. */
 export function gatewayDecisionFields(records) {
-  const recs = (records || []).filter((r) => r?.decision && r.decider === GATEWAY.kind);
+  const recs = (records || []).filter((r) => r?.decision && hostedOf(r.decider));
   if (!recs.length) return {};
   const priced = recs.filter((r) => typeof r.usd === "number" && Number.isFinite(r.usd));
   return { gatewayDecisionUsd: priced.length ? Math.round(priced.reduce((s, r) => s + Math.max(0, r.usd), 0) * 1e6) / 1e6 : null, gatewayDecisionCalls: recs.reduce((s, r) => s + (Number(r.calls) || 0), 0) };

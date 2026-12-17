@@ -29,8 +29,8 @@ import { Binary, ContextAccess, Grouping, IndexAccess, Literal, Logical, Unary }
 import { falsy } from "../../vendor/@actions/expressions/dist/result.js";
 import { homedir } from "node:os";
 import { basename } from "node:path";
-import { deciderKeyState, openDecider } from "./decider.mjs";
-import { GATEWAY } from "./adapters/decider.mjs";
+import { deciderKeyState, deciderKeys, openDecider } from "./decider.mjs";
+import { GATEWAY, hostedOf } from "./adapters/decider.mjs";
 import { cleanLog, failedStep, failingStep, jobLog, listComments, logWindow, rest, stepLines } from "./github.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
 import { acceptanceEntries, isSelf, latestByName } from "./logic.mjs";
@@ -59,7 +59,7 @@ export const MIN_CONFIDENCE = 0.7;
  */
 export function confidenceFloor(inputs, ask = null) {
   const value = typeof inputs?.triageMinConfidence === "number" && inputs.triageMinConfidence >= 0 && inputs.triageMinConfidence <= 1;
-  const set = value && (ask?.asked?.()?.name ?? ask?.name) === GATEWAY.kind;
+  const set = value && !!hostedOf(ask?.asked?.()?.name ?? ask?.name);
   const min = set ? inputs.triageMinConfidence : MIN_CONFIDENCE;
   return { min, set, text: `${set ? "" : "default "}floor ${min}` };
 }
@@ -85,8 +85,10 @@ export const TRIAGE_QUESTION = {
 /** Pendulum's gateway key, or why there is none (decider.mjs deciderKeyState). */
 export const triageKeyState = deciderKeyState;
 
-/** The key alone ("": no gateway key, so the stage's own harness answers, decider.mjs). */
+/** The key alone ("": no hosted provider's key, so the stage's own harness answers, decider.mjs). */
 export const triageKey = (opts) => triageKeyState(opts).key;
+/** Every hosted provider's key Pendulum holds (decider.mjs deciderKeys): a worker secret equal to any is withheld. */
+export const pendulumKeys = (opts) => deciderKeys(opts);
 
 /** Whether this process has said triage is off: once per stage (one stage is one process). */
 let offSaid = false;

@@ -292,7 +292,7 @@ export function costOf(records, prices, { harness: declared = null } = {}) {
   }
   if (outside.length) {
     const usd = outside.reduce((s, r) => s + (num(r.usd) ?? 0), 0);
-    out.basis += `; includes ${round4(usd)} USD of decision calls outside a stage (the Vercel AI Gateway's cost, ${outside.length} comment(s))`;
+    out.basis += `; includes ${round4(usd)} USD of decision calls outside a stage (the decision provider's cost, ${outside.length} comment(s))`;
   }
   out.basis += unknownNote;
   out.basis += billingNote(byBilling);

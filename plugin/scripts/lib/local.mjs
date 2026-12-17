@@ -12,7 +12,7 @@ import { dropOwned, ownedTemp, sweepOwned } from "./fsafe.mjs";
 import { addLabels, listComments, primeSelf, prComment, rest } from "./github.mjs";
 import { isSelf, marker, protectedTouched, selfLogin } from "./logic.mjs";
 import { PENDULUM_CONTROL_KEYS, RELAYED_SECRET_KEYS, commandFailed, isPendulumSecret, log } from "./inputs.mjs";
-import { GATEWAY } from "./adapters/decider.mjs";
+import { GATEWAY, HOSTED } from "./adapters/decider.mjs";
 import { parseWorkerSecrets } from "./worker-secrets.mjs";
 import { SKIP_SMUDGE_ENV } from "./lfs.mjs";
 import { exec, whichSync } from "./proc.mjs";
@@ -132,8 +132,14 @@ export function previousKeyDirProblem(home = homedir()) {
   return `${old} exists and no sandbox denies it, so any key or token in it is readable by every stage; move it, never copy it: mv ${old} ${pendulumKeyDir(home)} (with ${pendulumKeyDir(home)} already there, move each file across, then remove ${old})`;
 }
 
-/** Pendulum's key file for the decision calls' gateway in local mode (adapters/decider.mjs GATEWAY.keyFile, ~/.config/pendulum/vercel-ai-gateway-key; decider.mjs deciderKeyState). */
-export const gatewayKeyFile = (home = homedir()) => join(pendulumKeyDir(home), GATEWAY.keyFile);
+/**
+ * Pendulum's key file for a hosted decision provider in local mode (adapters/decider.mjs HOSTED, its `keyFile`):
+ * ~/.config/pendulum/vercel-ai-gateway-key for the gateway, ~/.config/pendulum/openrouter-api-key for OpenRouter
+ * (decider.mjs deciderKeyState).
+ */
+export const gatewayKeyFile = (home = homedir(), provider = GATEWAY) => join(pendulumKeyDir(home), provider.keyFile);
+/** Every hosted provider's key file (gatewayKeyFile), the gateway's first. */
+export const deciderKeyFiles = (home = homedir()) => HOSTED.map((p) => gatewayKeyFile(home, p));
 
 /**
  * The `harness` home, or any harness login folder on the machine (harnessLogins: a stage may run on any of them), that
@@ -156,17 +162,13 @@ export function keyDirExposedBy(harness, env = process.env, home = homedir()) {
 }
 
 /**
- * Why serve cannot start with the Vercel AI Gateway key file in place, or null: a `harness` home that holds ~/.config/pendulum
+ * Why serve cannot start with a hosted decision provider's key file in place (the Vercel AI Gateway's or OpenRouter's), or null: a `harness` home that holds ~/.config/pendulum
  * would leave the file readable in the outer sandbox, as localApp refuses for the App's key. The file's existence is
  * enough (lstat: a symlink counts); its text is never read here.
  */
 export function gatewayKeyProblem(env = process.env, home = homedir(), harness = null) {
-  const file = gatewayKeyFile(home);
-  try {
-    lstatSync(file);
-  } catch {
-    return null;
-  }
+  const file = deciderKeyFiles(home).find((f) => lstatSync(f, { throwIfNoEntry: false }));
+  if (!file) return null;
   const exposed = keyDirExposedBy(harness, env, home);
   return exposed ? `${file}: ${pendulumKeyDir(home)} is inside the ${harness} harness's home ${exposed}, which its sandbox can read; point that home elsewhere` : null;
 }
