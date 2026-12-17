@@ -24,7 +24,7 @@ import { NetworkDown, OUTAGE, downFor, gitProxyEnv, networkBack, originOf, stopp
 import { commandFailed, gitError, heldSecrets, log, logName, redactSecrets, secretForms } from "./inputs.mjs";
 import { untarAsAgent } from "./untar.mjs";
 import { entriesProblem, patchFiles, patchTextProblem, rawEntries } from "./handover.mjs";
-import { addedOf, allChanged, aloneHeld, hunkHeld, hunkPart, hunkView, hunksOf, keptInput, lineCounts, linesAt, linesGone, linesHeld, linesMissing, newLine, placesOf, removedOf, sameLines, subsOf } from "./kept.mjs";
+import { addedOf, allChanged, aloneHeld, contextPart, hunkHeld, hunkPart, hunkView, hunksOf, keptInput, lineCounts, linesAt, linesGone, linesHeld, linesMissing, nearOf, newLine, placesOf, removedOf, sameLines, subsOf, withNear, WORD_DIFF, editsOf, mergedAt, standsIn } from "./kept.mjs";
 import { PROSE_ATTRS, isProse, proseAttrs, sentenceMerge } from "./sentences.mjs";
 import { jsonMerge, keepsBoth } from "./json-merge.mjs";
 import { GATEWAY } from "./adapters/decider.mjs";
@@ -937,19 +937,21 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     };
     // One path: all its hunks in one question when they fit JUDGE_PATH_MAX_BYTES with the file or their views, else in
     // groups packed in order up to it, asked at once; a group not kept asks each of its hunks alone, in order, up to the
-    // first not kept, and no further group starts. Every hunk of a group kept alone keeps the group only when the group's
-    // answer was unsure (kept under the floor, lost under it, no answer). null when the time ran out first.
+    // first not kept, and no further group starts. A hunk asked alone has the rest of its group beside it for context
+    // (#1327), each with its missing lines and, in a file given in views, its view (kept.mjs contextPart), so it reads the
+    // group as the group's question does, narrowed to one hunk: the group is kept when each of its hunks alone is kept or
+    // moot, whatever the group's answer was. null when the time ran out first.
     const judgePath = async (p) => {
       const got = await ready(p);
       if (typeof got === "string") return got;
       const { now, change, main, other: otherEntry } = prepare.get(p);
       const { file, hunks, text } = got;
       const of = hunks.length;
-      const item = (hs) => ({ path: p, side, of, file: oid(now) ? file : null, hunks: hs.map(({ at, text, view, missing, landed, places }) => ({ at, text, view, missing, landed, places })) });
+      const item = (hs, rest = []) => ({ path: p, side, of, file: oid(now) ? file : null, hunks: hs.map(({ at, text, view, missing, landed, places }) => ({ at, text, view, missing, landed, places })), rest: rest.map(({ at, text, view, missing }) => ({ at, text, view, missing })) });
       // What every question about the path holds besides its hunks (the path, and the file whole when it is given whole),
-      // and what one hunk adds to it (kept.mjs hunkPart).
+      // and what one hunk adds to it, asked about or beside a hunk asked alone (kept.mjs hunkPart, contextPart).
       const frame = Buffer.byteLength(keptInput(item([])));
-      const cost = (h) => Buffer.byteLength(hunkPart(h, { of, side })) + 1;
+      const cost = (h) => Math.max(Buffer.byteLength(hunkPart(h, { of, side })), Buffer.byteLength(contextPart(item([], [h]).rest[0], { of, side }))) + 1;
       const named = (h, why) => {
         doubts.push({ p, at: h.at, header: h.header });
         return `hunk ${h.at} of ${of} (${h.header}): ${why}`;
@@ -1047,6 +1049,17 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       if (unjudged.length) return unjudged.map((h) => named(h, h.over)).join(", ");
       const open = hunks.filter((h) => !h.over && !h.held);
       if (!open.length) return "";
+      // #1327: the other side's change to the file from the same base, as this side's is read: a kept question carries
+      // its hunks near the ones asked about (kept.mjs nearOf, within JUDGE_VIEW_LINES of them), so a hunk carried into
+      // the other side's rewrite of that code, or made by both sides in two forms, reads as what it is. On
+      // clockgrove/threejs#98 the default branch's route constants were judged lost against a merge that kept the
+      // branch's route helper for the same movements, a helper the question never showed.
+      const theirs = main ? hunksOf((await diff(main.base, main.ours, p, { extra: ["--diff-algorithm=myers"], max: readMaxBytes })) ?? "") : [];
+      // A kept question about `hs`, with `rest` (the other hunks of their group, within JUDGE_PATH_MAX_BYTES by the
+      // packing of groups, cost) and the other side's hunks near them (kept.mjs nearOf: near `hs` first, then near
+      // `rest`), the last of those dropped first while it is over JUDGE_PATH_MAX_BYTES (withNear): the packing does not
+      // count them, so they add no question.
+      const question = (hs, rest = []) => withNear(item(hs, rest), nearOf(hs.map((h) => h.raw), theirs, JUDGE_VIEW_LINES, rest.map((h) => h.raw)), JUDGE_PATH_MAX_BYTES);
       sized.set(p, of);
       // #740: where the result adds, in other files the other side changed, lines the other side removed from this one:
       // {path, from, to, text} for each run (kept.mjs placesOf) of two or more of them that holds a line the hunk itself
@@ -1153,9 +1166,34 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         };
         // Over the size: the other files' lines go first, then this file's (as #1240's places do); the question says
         // of each that it was not checked.
-        let question = { ...item([asked]), main: touching.map((m) => m.text).join("\n"), ...facts };
+        // The side's other hunks to the file that make one of this hunk's word edits (kept.mjs editsOf, on git's word
+        // diff of the side's change), nearest first: a moot question that sees only this hunk reads the other side's
+        // version standing here as moot even where the merge keeps the same edit elsewhere (a port moved in two places,
+        // kept in one; a rename kept at the definition only). Only an edit whose old words still stand in the merged
+        // lines here (the other side kept what it applies to) and whose new words stand in the merged lines where the
+        // other hunk applies (the merge has it there, as written or adapted: `app.listen(9090, host)`), on exact words,
+        // each at its own anchor, the words before it on its line (kept.mjs standsIn): `version: "1.5-beta"` does not
+        // keep the old `1` of `version: 1`. Else the question is as without them: where the branch replaced the call
+        // or the value with its own, nothing of the old words is left here for the edit to apply to.
+        // They go last for size, after the other files' and this file's lines.
+        const words = hunksOf((await diff(change.before, change.after, p, { extra: WORD_DIFF, max: readMaxBytes })) ?? "");
+        const here = mergedAt(lines, toHead, was);
+        const own = new Set([...editsOf(h.raw, words)].filter(([e, at]) => at.some((x) => standsIn(e.split("\u0000")[0], x, here))).map(([e]) => e));
+        const sides = await ranges(change.before, change.after);
+        const same = hunks
+          .filter((x) => x !== h && !x.over)
+          .map((x) => {
+            const there = mergedAt(subsOf(x.raw, sides).flatMap((m) => Array.from({ length: m.count }, (_, i) => m.from + i)), toHead, was);
+            const edits = [...editsOf(x.raw, words)].filter(([e, at]) => own.has(e) && at.some((y) => standsIn(e.split("\u0000")[1], y, there))).map(([e]) => e.split("\u0000"));
+            return { x, edits };
+          })
+          .filter((y) => y.edits.length)
+          .sort((a, b) => Math.abs(a.x.raw.from - h.raw.from) - Math.abs(b.x.raw.from - h.raw.from))
+          .map(({ x, edits }) => ({ at: x.at, text: x.text, edits }));
+        let question = { ...item([asked]), main: touching.map((m) => m.text).join("\n"), ...facts, same, sameLeft: 0 };
         if (Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, elsewhere: null };
         if (Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, back: null };
+        while (question.same.length && Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, same: question.same.slice(0, -1), sameLeft: question.sameLeft + 1 };
         if (Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) return lostHunk(h, `${why}; ${by}, too much with the file to ask whether that made it moot`);
         const a = await ask(question);
         // Unasked for the check's calls (not its time): the hunk stays judged lost, for the corrective pass.
@@ -1175,6 +1213,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         }
         size += cost(h);
       }
+      const groupOf = new Map(groups.flatMap((g) => g.map((h) => [h, g])));
       // A path whose groups alone need more questions than the check has calls left could not be judged whatever they
       // answer: asked nothing (on clockgrove#1433 a generated file's 650 hunks were 65 groups).
       const left = calls.max - calls.made;
@@ -1185,8 +1224,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       // #763: the hunks decided alone, or kept with their group: the rest are asked alone once the path is named for a
       // hunk surely lost (sweeps), at most a hunk question and a moot question each.
       const alone = new Set();
+      // The rest of a hunk's group, for its question alone.
+      const others = (h) => groupOf.get(h).filter((x) => x !== h);
       const judgeGroup = async (g) => {
-        const all = await ask(item(g), stop);
+        const all = await ask(question(g), stop);
         if (!all || all.skipped) return all ? undefined : null;
         if (all.kept) {
           g.forEach((h) => alone.add(h));
@@ -1196,26 +1237,20 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
           alone.add(g[0]);
           return settle(g[0], all);
         }
-        // Each hunk alone: to name the one not kept, and, after an unsure answer for the group, to decide. A sure `lost`
-        // for the group stands even when every hunk alone reads kept; with a hunk moot (settle), the group without the
-        // moot hunks is asked again, and a sure `lost` for that stands.
-        const moot = new Set();
+        // Each hunk alone, with the rest of the group beside it (their views and missing lines too): to name the one not
+        // kept, and to decide. A `lost` for
+        // the group that no hunk asked alone is (each kept or moot) names nothing to restore and is not kept: on
+        // pendulum-demo-beach#22 a check rebuilt on the branch's new surface provider read lost "as a whole" at 0.82 and
+        // 0.91 while each hunk read kept, and the merge passed every test.
         for (const h of g) {
-          const one = await ask(item([h]));
+          const one = await ask(question([h], others(h)));
           if (!one) return null;
           alone.add(h);
           if (one.kept) continue;
           const r = await settle(h, one);
           if (r !== "") return r;
-          moot.add(h);
         }
-        if (!all.lost) return "";
-        const rest = g.filter((h) => !moot.has(h));
-        if (!rest.length) return "";
-        const again = moot.size ? await ask(item(rest)) : all;
-        if (!again) return null;
-        const which = moot.size ? `hunks ${rest.map((h) => h.at).join(", ")}` : groups.length === 1 ? "the file" : `hunks ${g[0].at} to ${g.at(-1).at}`;
-        return again.lost ? `${again.why} for ${which} as a whole, though no hunk asked alone was` : "";
+        return "";
       };
       const res = await Promise.all(
         groups.map(async (g) => {
@@ -1230,7 +1265,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
           for (const h of open) {
             if (alone.has(h) || over) continue;
             alone.add(h);
-            const one = await ask(item([h]));
+            const one = await ask(question([h], others(h)));
             if (!one) return;
             if (one.lost || one.unsure) await settle(h, one);
           }
