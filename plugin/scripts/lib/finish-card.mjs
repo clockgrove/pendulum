@@ -365,8 +365,10 @@ export function objectiveSpend({ issue, comments = [], records = [], mine = isSe
  * What of each stage Pendulum's own churn caused (#517), as `churn` (a list), from what the stage's own records say,
  * never inferred; anything else stays the work the issue asked for:
  * - `rebase-conflict` / `rebase-clean`, the whole stage: a send-back's rebase after other PRs merged (its rebase line);
- * - `catch-up`, its `conflict` passes: the catch-up pass a work stage runs when the default branch changed a workflow
- *   during the run and the branch conflicts with it (worker.mjs catchConflict), caused by another merge;
+ * - `catch-up`, its `conflict` passes: a work or review stage's conflict pass on the default branch, caused by another
+ *   merge: a work stage's when the default branch changed a workflow during the run and the branch conflicts with it
+ *   (worker.mjs catchConflict) or before a resumed work pass on a branch that conflicts with it (worker.mjs firstDraft,
+ *   #1321), a review stage's before its answer pass;
  * - `block`, the pass kinds its `rerun` record says it ran again after a Block;
  * - `judge`, all of it but its answer and fix passes: a review stage that records it was started only to judge answers
  *   already made (`judgeOnly`, review.mjs: checkState's judgeOnly on the record's own PR since the last re-entry).
@@ -1050,7 +1052,7 @@ export const ASKED = Object.freeze({ work: "Work", review: "Review", answer: "An
 export const CHURN = Object.freeze({
   "rebase-conflict": "Rebases after other PRs merged (conflict)",
   "rebase-clean": "Rebases after other PRs merged (clean)",
-  "catch-up": "Catch-up runs after a workflow changed on the default branch",
+  "catch-up": "Catch-up runs on a conflict with the default branch",
   judge: "Reviews run again only to judge answers",
   block: "Runs repeated after a Block",
 });
@@ -1242,7 +1244,7 @@ function timeSection(time) {
 }
 
 /** How overhead is counted, for Run details. */
-const OVERHEAD_NOTE = "Each item comes from a stage's own record, never a guess. A stage is in the part after the PRs merged before it started; its runs are split by the kinds its spend record names. Overhead is a rebase after other PRs merged (its rebase line), a catch-up run after the default branch changed a workflow, the runs a stage records it ran again after a Block, and a review that records it was started only to judge answers already made (all of it but answering the review and fixing CI). Anything else stays in its stage, as that stage.";
+const OVERHEAD_NOTE = "Each item comes from a stage's own record, never a guess. A stage is in the part after the PRs merged before it started; its runs are split by the kinds its spend record names. Overhead is a rebase after other PRs merged (its rebase line), a catch-up run on a conflict with the default branch inside a work or review stage, the runs a stage records it ran again after a Block, and a review that records it was started only to judge answers already made (all of it but answering the review and fixing CI). Anything else stays in its stage, as that stage.";
 
 /** The run log: every recorded event, oldest first, in the card's zone (its heading names it). */
 function runLog(d) {

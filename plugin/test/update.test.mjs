@@ -6,8 +6,8 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve as resolvePath } from "node:path";
 import { test } from "node:test";
 import { installDeps, stageRegeneration } from "../scripts/lib/checkout.mjs";
 import { configureGit } from "../scripts/lib/session.mjs";
@@ -393,6 +393,30 @@ test("#1206 T20: an answer pass on a PR the default branch conflicts with: Pendu
   assert.equal(t.r.run(t.r.origin, "rev-parse", `${head}^`), merged);
   assert.deepEqual(t.r.run(t.r.origin, "rev-list", "--parents", "-n", "1", merged).split(" ").slice(1), [t.from, t.onto]);
   assert.deepEqual(moved, ["resolved"], "the move is recorded as Pendulum's merge its conflict pass resolved");
+});
+
+test("#1321: a resumed work pass on a conflicting PR: Pendulum's hook refuses the agent's own rebase before it rewrites anything; the conflict pass's merge goes out first, then the work on top", async () => {
+  const t = await conflicted();
+  const head = t.git("rev-parse", "HEAD");
+  const rebasing = () => existsSync(resolvePath(t.r.work, t.git("rev-parse", "--git-path", "rebase-merge")));
+  assert.throws(() => t.git("rebase", "-q", t.onto));
+  assert.equal(t.git("rev-parse", "HEAD"), head, "the checkout is still on Pendulum's draft");
+  assert.equal(rebasing(), false, "no rebase started");
+  // The same rebase with no hooks starts and stops on the conflict: Pendulum's pre-rebase hook is what refused it.
+  assert.throws(() => t.git("-c", "core.hooksPath=/dev/null", "rebase", "-q", t.onto));
+  assert.equal(rebasing(), true);
+  t.git("rebase", "--abort");
+  assert.equal(t.git("rev-parse", "HEAD"), head);
+  t.resolve();
+  assert.equal(await updateGuard({ outbox: t.box, draft: t.draft, branch: "pendulum/1", defaultBranch: "main", issue: 1 }), "");
+  assert.equal(await t.box.push(), true, t.box.error);
+  const merged = t.r.run(t.r.origin, "rev-parse", "pendulum/1");
+  t.r.put(t.r.work, "work.txt", "the work pass's change\n");
+  t.git("add", "work.txt");
+  t.git("commit", "-q", "-m", "work");
+  assert.equal(await t.box.push(), true, t.box.error);
+  assert.equal(t.r.run(t.r.origin, "rev-parse", "pendulum/1^"), merged);
+  assert.deepEqual(t.r.run(t.r.origin, "rev-list", "--parents", "-n", "1", merged).split(" ").slice(1), [t.from, t.onto]);
 });
 
 /** An ordinary pass on a PR's branch main has moved past and conflicts with, in a sandboxed checkout: `pass(git)`, then Pendulum's push. */
