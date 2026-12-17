@@ -5,8 +5,9 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { LEASE_MS, exitRecord, exitsBody, factsOf, leaseBody, reconcile } from "../scripts/lib/reconcile.mjs";
-import { READ_BACK, resumeCounted, resumeIO, resumeObjective, resumeSteps, resumeVerdict } from "../scripts/lib/resume.mjs";
+import { READ_BACK, resumeCounted, resumeIO, resumeNext, resumeObjective, resumeSteps, resumeVerdict } from "../scripts/lib/resume.mjs";
 import { blockMarker, pendulumAppId, selfLogin, setPendulumApp, setSelf } from "../scripts/lib/logic.mjs";
+import { pickEnds } from "../scripts/lib/act.mjs";
 
 setSelf("pendulum-dev");
 const ME = { login: "pendulum-dev", type: "User", id: 1 };
@@ -196,4 +197,106 @@ test("a caller's App id and login stand: resume keeps a known App id and restore
     setPendulumApp(null);
     setSelf("pendulum-dev");
   }
+});
+
+// #1326: a pick a person's Draft met, its lease expired with no exit record since: a lost stage, which no pass takes
+// while Draft is on. Resume removes Draft alone, and the lost-stage rule takes it from there.
+const expired = (route, action, holder) => ({ holder, route, action, since: at(-20), renewed: NOW - 2 * LEASE_MS, expires: NOW - LEASE_MS, live: false, commentId: 5 });
+const pick = expired("actions", "start work", "run:5");
+
+test("Draft on and its stage lost: resume removes Draft alone and names what the lost-stage rule does next; Draft off, it is refused as before", () => {
+  const lost = issueWith(facts({ lease: pick }), { draft: true });
+  const v = resumeVerdict(lost);
+  assert.deepEqual([v.refuse, v.writes, v.needsGo, v.from.state], [undefined, ["remove"], false, "Draft"]);
+  assert.deepEqual([v.lost.route, v.lost.action], ["actions", "wait"], "the rule reads what its job shows first");
+  // Draft removed: every pass reads the lost stage, and the dispatcher's read of its job relaunches it or Blocks it.
+  const after = issueWith(lost, { draft: false });
+  assert.equal(resumeCounted(after, v), true, "no go needed: Draft's removal is the go");
+  assert.deepEqual([reconcile(after).lost, reconcile(after).action, reconcile(after).event], [true, "wait", "lost-read"]);
+  assert.deepEqual([reconcile({ ...after, lost: { relaunch: true } }).action, reconcile({ ...after, lost: { relaunch: true } }).relaunch], ["start work", true]);
+  assert.deepEqual([reconcile({ ...after, lost: { relaunch: false, cause: "pendulum" } }).state, reconcile({ ...after, lost: { relaunch: false } }).action], ["Blocked", "block"]);
+  // While Draft is on, nothing acts on it: the stop is all any pass reads.
+  assert.deepEqual([reconcile({ ...lost, lost: { relaunch: true } }).stops, reconcile({ ...lost, lost: { relaunch: true } }).lost], [true, undefined]);
+  let reads = 0;
+  const { result, made } = run((s) => (s.read === "user" ? ME : s.read === "facts" ? { url: null, facts: reads++ ? after : lost } : s.read === "permission" ? true : s.read === "queue" ? false : undefined));
+  assert.deepEqual([writesOf(made), result.outcome, result.exit, result.lost.action], [["remove"], "resumed", 0, "wait"]);
+  assert.deepEqual([result.to.state, result.to.action], ["Running", "wait"]);
+  assert.deepEqual(result.next, [{ why: "the lost-stage rule relaunches it or Blocks it; resume after a Block", command: "pendulum wait 7 --repo acme/app" }]);
+  assert.deepEqual(resumeVerdict(after).refuse.code, "lost", "Draft off: the lost-stage rule owns it, nothing written");
+  assert.equal(resumeVerdict(after).lost.route, "actions");
+});
+
+test("Draft on and a local loop's stage lost: resume removes Draft and names that machine's serve; past the claim pause the rule Blocks it", () => {
+  const away = expired("local", "work", "local:host:9:stage:7");
+  const lost = issueWith(facts({ lease: away, read: { comments: [] } }), { draft: true, local: true });
+  const v = resumeVerdict(lost);
+  assert.deepEqual([v.writes, v.lost.route, v.lost.action], [["remove"], "local", "wait"]);
+  const after = issueWith(lost, { draft: false });
+  // Draft off: that machine's serve takes it up again (`resume`), and past the claim pause it Blocks.
+  assert.deepEqual([reconcile(after).event, reconcile({ ...after, resume: true }).action], ["local-pause", "start work"]);
+  assert.deepEqual(reconcile({ ...after, now: NOW + 25 * 3600_000 }).action, "block");
+  let reads = 0;
+  const { result } = run((s) => (s.read === "user" ? ME : s.read === "facts" ? { url: null, facts: reads++ ? after : lost } : s.read === "permission" ? true : s.read === "queue" ? false : undefined), { serve: null, checkout: "/src/app" });
+  assert.equal(result.outcome, "resumed");
+  assert.deepEqual(result.next.map((x) => x.command), ["pendulum serve --checkout /src/app", "pendulum wait 7 --repo acme/app"]);
+  assert.equal(resumeVerdict(after).refuse.code, "away", "Draft off: refused as before");
+  const gone = issueWith(facts({ lease: away, now: NOW + 25 * 3600_000, read: { comments: [] } }), { draft: true, local: true });
+  assert.deepEqual([resumeVerdict(gone).writes, resumeVerdict(gone).lost.action], [["remove"], "block"]);
+  assert.deepEqual(resumeNext({ issue: 7, repo: "acme/app", route: "local", outcome: "resumed", lost: resumeVerdict(gone).lost }).map((x) => x.why), ["the lost-stage rule Blocks it; resume after the Block"]);
+});
+
+test("a pick a stop met, taken over and ended with a stopped record, reads as held, then stopped, never lost", () => {
+  // act.mjs takePick adopts run:5's pick in place as its work stage's lease (its `since` kept), session.mjs stoppedEnd
+  // writes the `stopped` record, and endLease releases the lease once that record reads back.
+  const taken = { ...pick, holder: "run:5:work:7", action: "work", renewed: NOW - 60_000, expires: NOW - 60_000 + LEASE_MS, live: true };
+  const stopped = { kind: "stopped", stage: "work", at: at(-19), reason: "`pendulum:draft` was applied" };
+  // Taken, its record not yet written: the stage holds it, and resume waits for it.
+  const holding = issueWith(facts({ lease: taken }), { draft: true });
+  assert.deepEqual([reconcile(holding).state, reconcile(holding).action, reconcile(holding).event], ["Queued", "wait", "lease"]);
+  assert.equal(resumeVerdict(holding).refuse.code, "lease");
+  // Recorded, then released; or its release lost, the lease expired: either way a stop, never a lost stage.
+  for (const lease of [{ ...taken }, null, { ...taken, renewed: NOW - 2 * LEASE_MS, expires: NOW - LEASE_MS, live: false }]) {
+    const held = issueWith(facts({ lease, exits: [blocked, stopped] }), { draft: true });
+    const v = resumeVerdict(held);
+    const off = issueWith(held, { draft: false });
+    if (lease?.live) {
+      assert.deepEqual([reconcile(held).state, v.refuse.code], ["Queued", "lease"], "until endLease releases it");
+      continue;
+    }
+    assert.deepEqual([reconcile(held).state, reconcile(held).action], ["Queued", "nothing"], "nothing left to tidy");
+    assert.deepEqual([v.lost, v.writes, v.needsGo], [undefined, ["remove"], false]);
+    assert.deepEqual([reconcile(off).lost, reconcile(off).action, reconcile(off).why], [undefined, "start work", "started again after its stop"]);
+  }
+});
+
+test("takePick ends only the pick of the run that started its stage, never a closed issue that never ran", () => {
+  const who = { holder: "run:5:work:7", route: "actions" };
+  const live = (l) => ({ ...l, renewed: NOW - 60_000, expires: NOW - 60_000 + LEASE_MS, live: true });
+  const leases = {
+    none: null,
+    unread: { unread: true },
+    local: expired("local", "start work", "local:host:9"),
+    "start review": live(expired("actions", "start review", "run:5")),
+    "live work": live(expired("actions", "work", "run:5:work:7")),
+    "start work, live": live(pick),
+    "start work, expired": pick,
+    "another run's start work": live(expired("actions", "start work", "run:6")),
+  };
+  const ends = Object.fromEntries(Object.entries(leases).map(([k, lease]) => [k, pickEnds({ lease, exits: [blocked], stop: "draft", stage: "work", who })]));
+  assert.deepEqual(ends, { none: false, unread: false, local: false, "start review": false, "live work": false, "start work, live": true, "start work, expired": true, "another run's start work": false });
+  assert.equal(pickEnds({ lease: pick, exits: [blocked], stop: "draft", stage: "work", who: { holder: "local:host:9:stage:7", route: "local" } }), false, "a local loop ends its own");
+  // A closed issue: only once a stage has run on it (a stopped record would earn a never-run one a finish card).
+  assert.deepEqual([[], null, [blocked]].map((exits) => pickEnds({ lease: pick, exits, stop: "closed", stage: "work", who })), [false, false, true]);
+});
+
+test("Draft on and a local loop's stage paused under its lease: resume removes Draft and says it waits for that serve, not a lost stage", () => {
+  const paused = { kind: "paused", stage: "work", at: at(-19), event: "outage" };
+  const lease = expired("local", "work", "local:host:9:stage:7");
+  const held = issueWith(facts({ lease, exits: [blocked, paused], read: { comments: [] } }), { draft: true, local: true });
+  const v = resumeVerdict(held);
+  assert.deepEqual([v.writes, v.lost.paused, v.lost.action], [["remove"], true, "wait"]);
+  assert.deepEqual([resumeVerdict(issueWith(held, { draft: false })).refuse.code, resumeVerdict(issueWith(held, { draft: false })).lost.paused], ["away", true]);
+  // One lost with no record under its lease is no pause.
+  assert.equal(resumeVerdict(issueWith(facts({ lease, read: { comments: [] } }), { draft: true, local: true })).lost.paused, false);
+  assert.deepEqual(resumeNext({ issue: 7, repo: "acme/app", route: "local", outcome: "resumed", lost: v.lost }, { checkout: "/src/app" }).map((x) => x.command), ["pendulum serve --checkout /src/app", "pendulum wait 7 --repo acme/app"]);
 });

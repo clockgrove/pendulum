@@ -36,6 +36,10 @@ test("a run whose spend line records it skipped with no harness pass did no work
   const skipped = progress(3, 0, 1, ["- 01:00Z install"], [spendMarker(0, { exit: "skipped", noPass: true })]);
   const worked = progress(4, 2, 9, ["- 01:02Z exit: skipped"], [spendMarker(0.2, { exit: "delivered" })]);
   assert.deepEqual([skipped, worked].map((c) => setupSeconds({ issueComments: [c], usage: [] }, N).runs.length), [0, 1]);
+  // A pick a person's stop met before its stage began ends `stopped` with no pass (#1326): no work either.
+  const stopped = progress(5, 0, 1, [], [spendMarker(0, { exit: "stopped", noPass: true })]);
+  const stoppedLate = progress(6, 2, 9, [], [spendMarker(0.3, { exit: "stopped" })]);
+  assert.deepEqual([stopped, stoppedLate].map((c) => setupSeconds({ issueComments: [c], usage: [] }, N).runs.length), [0, 1]);
 });
 
 test("Pendulum's activity spans a run from its first post to its last write (updated_at), whatever its header's words say", () => {
