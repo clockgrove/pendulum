@@ -304,6 +304,33 @@ test("#740: a hunk too large to ask about and a hunk main made moot are kept wit
   assert.deepEqual(dropped.lost, [], "not a hunk the model judged: no corrective pass");
 });
 
+test("#1327: a group of hunks judged lost whose every hunk, asked alone with the rest of the group and the other side's change near it, is kept, is kept", async () => {
+  // Main renames both functions; the branch changes both bodies; the conflict pass carries the branch's bodies into
+  // main's names, so each of the branch's two hunks is the model's to judge.
+  const fn = (a, ra, b, rb) => [`function ${a}() {`, `  return ${ra};`, "}", ...Array.from({ length: 12 }, (_, i) => `// filler ${i}`), `function ${b}() {`, `  return ${rb};`, "}", ""].join("\n");
+  const t = await drafted({ base: { "src/f.js": fn("a", 1, "b", 2) }, commits: [{ "src/f.js": fn("a", 10, "b", 20) }], main: { "src/f.js": fn("alpha", 1, "beta", 2) } });
+  t.write({ "src/f.js": fn("alpha", 10, "beta", 20) });
+  const asked = [];
+  const decider = {
+    name: "fake",
+    model: "fake/model",
+    async decide(input, question) {
+      const hunks = input.match(/^Hunk \d+ of \d+ /gm) ?? [];
+      asked.push({ input, hunks: hunks.length });
+      // The group read as lost "as a whole"; each hunk alone as kept.
+      return { verdict: hunks.length > 1 ? "lost" : "kept", confidence: 0.9 };
+    },
+  };
+  const { why } = await t.kept(openKeptCheck({ inputs: { triageModel: "fake/model" }, decider }).judge);
+  assert.equal(why, "");
+  assert.deepEqual(asked.map((a) => a.hunks), [2, 1, 1]);
+  // Each hunk alone is read with the other hunk of its group and main's change near it.
+  for (const { input } of asked.slice(1)) {
+    assert.match(input, /For context, not asked about: hunk \d of 2 of the branch's change/);
+    assert.match(input, /For context: the default branch's change near these hunks, from the same base:\n<<<BEGIN [0-9a-f]+>>>\n[^]*\+function alpha\(\) \{[^]*\+function beta\(\) \{/);
+  }
+});
+
 test("#763: a conflict pass that keeps an entry the branch removed from a JSON array gets one corrective pass naming every hunk; restored it pushes, lost again it Blocks", async () => {
   // Sibling Objectives each remove their own entry from a shared exception list: the branch removes b, main removes a.
   // With `two`, a second list far below: the branch removes y, main x, so the branch's change is two hunks.
