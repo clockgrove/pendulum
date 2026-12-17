@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { JUDGE_PATH_MAX_BYTES } from "../scripts/lib/outbox.mjs";
-import { KEPT_QUESTION, hunkHeld, hunksOf, openKeptCheck } from "../scripts/lib/kept.mjs";
+import { KEPT_QUESTION, hunkHeld, hunksOf, keptInput, nearOf, openKeptCheck, withNear } from "../scripts/lib/kept.mjs";
 import { sentenceMerge } from "../scripts/lib/sentences.mjs";
 import { updateGuard } from "../scripts/lib/update.mjs";
 import { open, repos } from "./fixtures/outbox.mjs";
@@ -304,31 +304,92 @@ test("#740: a hunk too large to ask about and a hunk main made moot are kept wit
   assert.deepEqual(dropped.lost, [], "not a hunk the model judged: no corrective pass");
 });
 
-test("#1327: a group of hunks judged lost whose every hunk, asked alone with the rest of the group and the other side's change near it, is kept, is kept", async () => {
-  // Main renames both functions; the branch changes both bodies; the conflict pass carries the branch's bodies into
-  // main's names, so each of the branch's two hunks is the model's to judge.
-  const fn = (a, ra, b, rb) => [`function ${a}() {`, `  return ${ra};`, "}", ...Array.from({ length: 12 }, (_, i) => `// filler ${i}`), `function ${b}() {`, `  return ${rb};`, "}", ""].join("\n");
-  const t = await drafted({ base: { "src/f.js": fn("a", 1, "b", 2) }, commits: [{ "src/f.js": fn("a", 10, "b", 20) }], main: { "src/f.js": fn("alpha", 1, "beta", 2) } });
-  t.write({ "src/f.js": fn("alpha", 10, "beta", 20) });
+/**
+ * #1327: a decider that records each question and answers a kept question by its count of hunks asked about (`group`
+ * for two or more, `alone(n)` for hunk n alone) and a moot question `conflict`, all at 0.9.
+ */
+function byCount({ group = "lost", alone = () => "kept" } = {}) {
   const asked = [];
   const decider = {
     name: "fake",
     model: "fake/model",
     async decide(input, question) {
-      const hunks = input.match(/^Hunk \d+ of \d+ /gm) ?? [];
-      asked.push({ input, hunks: hunks.length });
-      // The group read as lost "as a whole"; each hunk alone as kept.
-      return { verdict: hunks.length > 1 ? "lost" : "kept", confidence: 0.9 };
+      const at = [...input.matchAll(/^Hunk (\d+) of \d+ /gm)].map((m) => Number(m[1]));
+      asked.push({ input, question: question.name, at });
+      if (question.name === "hunk_moot") return { verdict: "conflict", confidence: 0.9 };
+      return { verdict: at.length > 1 ? group : alone(at[0]), confidence: 0.9 };
     },
   };
-  const { why } = await t.kept(openKeptCheck({ inputs: { triageModel: "fake/model" }, decider }).judge);
-  assert.equal(why, "");
-  assert.deepEqual(asked.map((a) => a.hunks), [2, 1, 1]);
-  // Each hunk alone is read with the other hunk of its group and main's change near it.
-  for (const { input } of asked.slice(1)) {
-    assert.match(input, /For context, not asked about: hunk \d of 2 of the branch's change/);
-    assert.match(input, /For context: the default branch's change near these hunks, from the same base:\n<<<BEGIN [0-9a-f]+>>>\n[^]*\+function alpha\(\) \{[^]*\+function beta\(\) \{/);
-  }
+  return { asked, judge: openKeptCheck({ inputs: { triageModel: "fake/model" }, decider }).judge };
+}
+
+test("#1327: a group judged lost is kept when each hunk, asked alone beside the rest of its group and the other side's change near it, is kept; one hunk alone lost still Blocks", async () => {
+  // Main renames both functions; the branch changes both bodies; the conflict pass carries the branch's bodies into
+  // main's names, so each of the branch's two hunks is the model's to judge.
+  const fn = (a, ra, b, rb) => [`function ${a}() {`, `  return ${ra};`, "}", ...Array.from({ length: 12 }, (_, i) => `// filler ${i}`), `function ${b}() {`, `  return ${rb};`, "}", ""].join("\n");
+  const pass = async (alone) => {
+    const t = await drafted({ base: { "src/f.js": fn("a", 1, "b", 2) }, commits: [{ "src/f.js": fn("a", 10, "b", 20) }], main: { "src/f.js": fn("alpha", 1, "beta", 2) } });
+    t.write({ "src/f.js": fn("alpha", 10, "beta", 20) });
+    const j = byCount({ alone });
+    return { ...(await t.kept(j.judge)), asked: j.asked };
+  };
+  const kept = await pass(() => "kept");
+  assert.equal(kept.why, "");
+  assert.deepEqual(kept.asked.map((a) => a.at), [[1, 2], [1], [2]]);
+  // The group's question and each hunk's alone carry main's change near them; each hunk alone, the other hunk.
+  const near = /For context: the default branch's change near these hunks, from the same base:\n<<<BEGIN [0-9a-f]+>>>\n[^]*\+function alpha\(\) \{[^]*\+function beta\(\) \{/;
+  for (const { input } of kept.asked) assert.match(input, near);
+  assert.match(kept.asked[1].input, /For context, not asked about: hunk 2 of 2 of the branch's change/);
+  assert.match(kept.asked[2].input, /For context, not asked about: hunk 1 of 2 of the branch's change/);
+  // Hunk 2 alone, with hunk 1 beside it, read lost: named, for the corrective pass.
+  const lost = await pass((n) => (n === 2 ? "lost" : "kept"));
+  assert.match(lost.why, /src\/f\.js .*hunk 2 of 2/);
+  assert.deepEqual(lost.lost.map((h) => [h.side, h.at]), [["branch", 2]]);
+});
+
+test("#1327: in a file over 32 KiB, a hunk asked alone has each other hunk of its group with its view of the file and its missing lines", async () => {
+  const fill = Array.from({ length: 900 }, (_, i) => `// filler line ${i + 1} ${"x".repeat(30)}`);
+  const file = (a, b) => [`export const a = ${a};`, ...fill.slice(0, 450), `export const b = ${b};`, ...fill.slice(450), ""].join("\n");
+  const t = await drafted({ base: { "src/big.js": file(1, 2) }, commits: [{ "src/big.js": file("load(1)", "load(2)") }], main: { "src/big.js": file("1n", "2n") } });
+  t.write({ "src/big.js": file("load(1n)", "load(2n)") });
+  assert.ok(Buffer.byteLength(file(1, 2)) > 32 * 1024);
+  const j = byCount();
+  assert.equal((await t.kept(j.judge)).why, "");
+  const one = j.asked.find((a) => a.question === "hunks_kept" && a.at.join() === "1").input;
+  assert.match(one, /For context, not asked about: hunk 2 of 2 of the branch's change to the file:/);
+  assert.match(one, /Lines hunk 2 adds that the file does not hold as often as both sides' changes need:\n<<<BEGIN [0-9a-f]+>>>\nexport const b = load\(2\);/);
+  assert.match(one, /Lines \d+ to \d+ of the \d+ the file has in the merge, around where hunk 2 applies:\n<<<BEGIN [0-9a-f]+>>>\n[^]*export const b = load\(2n\);/);
+});
+
+test("#1327: the other side's hunks nearest the hunks asked about are the last a question drops for size", () => {
+  const h = (from, count = 1) => ({ from, count, text: `@@ -${from},${count} +${from},${count} @@\n-old ${from}\n+new ${from}` });
+  const theirs = [h(200), h(105), h(20), h(12), h(400)];
+  // Within 60 lines of the hunk asked about (at 10) first, nearest first; then of the hunk beside it (at 150).
+  assert.deepEqual(nearOf([h(10)], theirs, 60, [h(150)]).map((x) => x.from), [12, 20, 105, 200]);
+  const q = { path: "f.js", hunks: [{ at: 1, text: h(10).text }], of: 2, file: "x\n" };
+  const near = nearOf([h(10)], theirs, 60, [h(150)]);
+  const full = Buffer.byteLength(keptInput({ ...q, near: near.map((x) => x.text) }));
+  // Room for all but one: the farthest from the hunk asked about goes, the rest shown in the file's order.
+  assert.deepEqual(withNear(q, near, full - 1).near, [h(12).text, h(20).text, h(105).text]);
+  assert.deepEqual(withNear(q, near, full).near, [h(12).text, h(20).text, h(105).text, h(200).text]);
+});
+
+test("#1327: a moot question about a hunk of main's is shown main's other hunks that make the same word edit, and whether the merge keeps each: a port moved in two places and kept in one, a rename kept at the definition only", async () => {
+  const fill = (n) => Array.from({ length: n }, (_, i) => `// filler ${i + 1} ${"x".repeat(30)}`).join("\n");
+  const moot = async (path, { base, branch, main, merge }) => {
+    const t = await drafted({ base: { [path]: base }, commits: [{ [path]: branch }], main: { [path]: main } });
+    t.write({ [path]: merge });
+    const j = byCount({ group: "lost", alone: () => "lost" });
+    const { why } = await t.kept(j.judge);
+    assert.notEqual(why, "");
+    return j.asked.find((a) => a.question === "hunk_moot").input;
+  };
+  const port = (url, port) => `export const API_URL = "http://localhost:${url}";\n${fill(12)}\nexport const server = { host: "localhost", port: ${port} };\n`;
+  const ported = await moot("src/config.js", { base: port("8080/api", 8080), branch: port("8080/api/v2", 8080), main: port("9090/api", 9090), merge: port("8080/api/v2", 9090) });
+  assert.match(ported, /For context, not asked about: hunk 2 of 2 of the default branch's change to the file, which makes the same edit as the hunk asked about \("8080" to "9090"\) and which the merge has exactly as the hunk leaves it:\n<<<BEGIN [0-9a-f]+>>>\n[^]*\+export const server = \{ host: "localhost", port: 9090 \};/);
+  const load = (name, call) => `export function ${name}(text) {\n  return JSON.parse(text);\n}\n${fill(1000)}\nexport const config = ${call};\n`;
+  const renamed = await moot("src/load.js", { base: load("parse", "parse(raw)"), branch: load("parse", "parse(raw, { strict: true })"), main: load("parseConfig", "parseConfig(raw)"), merge: load("parseConfig", "parse(raw, { strict: true })") });
+  assert.match(renamed, /For context, not asked about: hunk 1 of 2 of the default branch's change to the file, which makes the same edit as the hunk asked about \("parse" to "parseConfig"\) and which the merge has exactly as the hunk leaves it:\n<<<BEGIN [0-9a-f]+>>>\n[^]*\+export function parseConfig\(text\) \{/);
 });
 
 test("#763: a conflict pass that keeps an entry the branch removed from a JSON array gets one corrective pass naming every hunk; restored it pushes, lost again it Blocks", async () => {
