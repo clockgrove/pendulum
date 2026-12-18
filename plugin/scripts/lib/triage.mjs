@@ -970,10 +970,21 @@ function workflowJobList(text) {
 const jobCheckName = (id, j) => (typeof j.name === "string" || typeof j.name === "number" ? String(j.name) : id);
 /** Whether a workflow job calls a reusable workflow (`uses`). */
 const callsWorkflow = (j) => typeof j.uses === "string" && !!j.uses.trim();
-/** The one job of `jobs` (workflowJobList) whose check name reports `name` (reports), or null; a caller's runs are named `<caller> / <the called workflow's job>` (workflowChecks). */
+/**
+ * The one job of `jobs` (workflowJobList) whose check name reports `name` (reports), or null; a caller's runs are named
+ * `<caller> / <the called workflow's job>` (workflowChecks). A job whose check name is literal text and can make `name`
+ * outranks one that reports `name` only through a `${{ }}` in its own name (a matrix job named `${{ matrix.share }}`
+ * beside the `quality` job that needs it, #1417); a job with no matrix never makes a leg's `name (…)`.
+ */
 function jobReporting(jobs, name) {
   const hits = jobs.filter(([id, j]) => reports(callsWorkflow(j) ? `${jobCheckName(id, j)} / \${{ callee }}` : jobCheckName(id, j), name));
-  return hits.length === 1 ? hits[0] : null;
+  if (hits.length === 1) return hits[0];
+  // Literal and able to make `name`: its own name exactly, a matrix leg's `name (…)`, or a reusable workflow's `<caller> / …`.
+  const literal = hits.filter(([id, j]) => {
+    const own = jobCheckName(id, j);
+    return !own.includes("${{") && (name === own || callsWorkflow(j) || (j.strategy?.matrix ?? null) !== null);
+  });
+  return literal.length === 1 ? literal[0] : null;
 }
 
 // ------------------------------------------------------------------ a cancelled job, at its time limit or not (#519)
