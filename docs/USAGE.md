@@ -231,11 +231,11 @@ The card counts no human actions or tests added.
 
 ## Siblings that touch the same files
 
-When two Objectives edit the same lines, Pendulum merges the default branch into the later; its worker resolves conflicted files, checked to keep both sides. A doubted result Blocks; `pendulum accept-merge` shows it, `--accept <sha>` pushes it and resumes. Adjacent JSON keys and Markdown sections keep both. After `rebase_limit` rebases in 24 hours, it Blocks. Without a merge queue, a PR merely behind gets GitHub's update-branch.
+When two Objectives edit the same lines, Pendulum merges the default branch into the later; its worker resolves conflicted files, checked to keep both sides, or what two different models agree the default branch requires. A doubted result Blocks; `pendulum accept-merge` shows it, `--accept <sha>` pushes and resumes. Adjacent JSON keys and Markdown sections keep both. After `rebase_limit` rebases in 24 hours, it Blocks. Without a merge queue, a PR merely behind gets update-branch.
 
-An Objective's known files are its open PR's files and its plan.json items' `files`; before its plan, it overlaps nothing. Two PRs conflict when a trial merge (`git merge-tree`) of both heads clashes; different lines do not.
+An Objective's known files are its open PR's and its plan.json items' `files`; before its plan, it overlaps nothing. Two PRs conflict when a trial merge (`git merge-tree`) of both heads clashes.
 
-- **Starting:** every Queued Objective starts as slots allow; a comment names any active sibling sharing its files.
+- **Starting:** every Queued Objective starts as slots allow; a comment names active siblings sharing its files.
 - **Review:** every PR is reviewed when ready, conflicts or not.
 
 ### The merge order
@@ -247,7 +247,7 @@ With `auto_merge`, PRs merge in order of Pendulum's first review. A PR waits onl
 - **A wait ends** when the sibling merges, Blocks, asks a Question, goes to Draft, restarts, closes, waits on a person or the default branch, pauses, or gets a new head. Never on a timer.
 - **Going round:** from Pendulum's second move of a PR's branch onto the default branch (update-branch, its rebase, or a pass's) since its first review without a merge, an issue comment, mentioning `notify`, lists each move and what it waited on. Later moves edit it; a merge or close ends it. It holds nothing; `pendulum report` lists it. Without `auto_merge`, update-branch is uncounted.
 
-Without `auto_merge`, each conflicting PR goes back at once. Each rebase's progress comment gives its cost. For two fresh Objectives sharing an area, add an issue dependency or `max_concurrent: 1`.
+Without `auto_merge`, each conflicting PR goes back at once. Each rebase's progress comment gives its cost. For two fresh Objectives sharing an area, add a dependency or `max_concurrent: 1`.
 
 ## Questions before any code
 

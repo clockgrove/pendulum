@@ -24,7 +24,7 @@ import { NetworkDown, OUTAGE, downFor, gitProxyEnv, networkBack, originOf, stopp
 import { commandFailed, gitError, heldSecrets, log, logName, redactSecrets, secretForms } from "./inputs.mjs";
 import { untarAsAgent } from "./untar.mjs";
 import { entriesProblem, patchFiles, patchTextProblem, rawEntries } from "./handover.mjs";
-import { addedOf, allChanged, aloneHeld, contextPart, hunkHeld, hunkPart, hunkView, hunksOf, keptInput, lineCounts, linesAt, linesGone, linesHeld, linesMissing, nearOf, newLine, placesOf, removedOf, restorable, restoreText, sameLines, subsOf, withNear, WORD_DIFF, editsOf, mergedAt, standsIn } from "./kept.mjs";
+import { addedOf, allChanged, aloneHeld, contextPart, hunkHeld, hunkPart, hunkView, hunksOf, keptInput, lineCounts, linesAt, linesGone, linesHeld, linesMissing, nearOf, newLine, placesOf, removedOf, restorable, restoreText, sameLines, subsOf, supersededInput, withNear, WORD_DIFF, editsOf, mergedAt, standsIn } from "./kept.mjs";
 import { PROSE_ATTRS, isProse, proseAttrs, sentenceMerge } from "./sentences.mjs";
 import { jsonMerge, keepsBoth } from "./json-merge.mjs";
 import { GATEWAY } from "./adapters/decider.mjs";
@@ -811,13 +811,18 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * the hunks judged moot; `box.rebaseDoubted` each path not kept, {path, side, hunks: [{at, header}]}, the hunks named
    * for it (a kept merge's record, setAside); `box.rebaseRestore` (#1395) the hunks named whose lines the other side
    * left alone and the result does not have as their side does, {path, side, at, of, header, regions}, which box.restore
-   * puts back. The check makes at most `maxCalls` decision calls across both sides.
+   * puts back. The check makes at most `maxCalls` decision calls across both sides. `claims` (#1426, update.mjs
+   * supersededClaims): the corrective pass's answers that it left a hunk of the branch's change out because the default
+   * branch requires otherwise, each {path, at, cite: {path, line}, settled}; one the check accepts (keptOn) keeps its hunk,
+   * which is neither named nor restored, and is in `box.rebaseSuperseded` ({path, side, at, of, header, cite, said}) and
+   * `box.rebaseNote`. `intent`: the Objective ({title, body}), for that question.
    */
-  box.kept = async ({ draft, head, judge = null, maxMs = JUDGE_MAX_MS, maxCalls = JUDGE_MAX_CALLS }) => {
+  box.kept = async ({ draft, head, judge = null, maxMs = JUDGE_MAX_MS, maxCalls = JUDGE_MAX_CALLS, claims = [], intent = null }) => {
     box.rebaseLost = [];
     box.rebaseNote = "";
     box.rebaseDoubted = [];
     box.rebaseRestore = [];
+    box.rebaseSuperseded = [];
     if (!judge || !draft.conflicts.length) return "";
     const calls = judgeCalls(maxCalls);
     const base = await git(["merge-base", draft.from, draft.onto]);
@@ -836,7 +841,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
           const st = draft.stages.get(p) ?? {};
           return [p, { 1: st[order[0]] || "", 2: st[order[1]] || "", 3: st[order[2]] || "" }];
         }));
-        judged.push(await keptOn({ paths: draft.conflicts, old: old || draft.onto, head, onto, stages, from, side, attrs: draft.onto, judge, maxMs, calls }));
+        judged.push(await keptOn({ paths: draft.conflicts, old: old || draft.onto, head, onto, stages, from, side, attrs: draft.onto, judge, maxMs, calls, claims: side === "branch" ? claims : [], intent }));
       }
       for (const j of judged) await j.sweep();
       for (const j of judged) results.push(await j.finish());
@@ -846,6 +851,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     }
     const failed = results.filter((r) => r.why);
     box.rebaseNote = results.map((r) => r.note).filter(Boolean).join("; ");
+    box.rebaseSuperseded = results.flatMap((r) => r.superseded);
     if (failed.every((r) => r.lost.length)) box.rebaseLost = failed.flatMap((r) => r.lost);
     box.rebaseDoubted = failed.flatMap((r) => r.doubted);
     box.rebaseRestore = failed.flatMap((r) => r.restore);
@@ -873,13 +879,18 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * too large to ask about (then held, kept.mjs sameLines). A JSON file whose value in the result is the three-way
    * merge of both sides' values is kept with no question (json-merge.mjs keepsBoth). It judges, and resolves {sweep, finish}:
    * `sweep()` asks the named paths' other hunks alone with the calls left (run once both sides are judged), and `finish()`
-   * resolves {why, lost, note, doubted, restore}: `why` names each path not kept, "" when every
+   * resolves {why, lost, note, doubted, restore, superseded}: `why` names each path not kept, "" when every
    * one is; `restore` (#1395) each hunk named whose lines the other side left alone and the result does not have as this
    * side does (kept.mjs restorable): one whose base lines stand there untouched is named on that alone, with no
    * question; `lost` (#763) every hunk judged surely lost or under the floor when each path named is named for one, each
-   * {path, side, at, of, header, text, view}, else []; `note` the hunks judged moot, each with who answered what, for the progress comment.
+   * {path, side, at, of, header, text, view, gone}, else []; `note` the hunks judged moot, each with who answered what, for the progress comment.
+   * #1426: a hunk not held that one of `claims` names (the branch's side only: `onto` is then the default branch's
+   * commit) is first asked about with the cited line as `onto` has it (SUPERSEDED_QUESTION, `intent` the Objective):
+   * accepted on two sure answers from two deciders (never one: kept.mjs openKeptCheck), or `settled` by an earlier check of the same pass's answers, it is kept as a held hunk
+   * is, so never named, and no region of it is restored; `superseded` lists those, and `note` says each with the line
+   * that requires it. A claim not accepted is said in the reason its hunk is named under.
    */
-  const keptOn = async ({ paths, old, head, onto, stages, from, side, attrs, judge, maxMs = JUDGE_MAX_MS, calls = judgeCalls() }) => {
+  const keptOn = async ({ paths, old, head, onto, stages, from, side, attrs, judge, maxMs = JUDGE_MAX_MS, calls = judgeCalls(), claims = [], intent = null }) => {
     const whose = side === "main" ? "the default branch's" : "the branch's";
     const who = side === "main" ? "the default branch" : "the branch";
     const other = side === "main" ? "the branch" : "the default branch";
@@ -915,6 +926,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     const prepare = new Map();
     // #740: a hunk the default branch made moot (judgePath settle): said on the progress comment too.
     const mooted = [];
+    // #1426: each hunk the default branch superseded: {path, side, at, of, header, cite, said}.
+    const superseded = [];
     // #763: each hunk judged surely lost and not moot, or under the floor (#830), with the path's reason it was named under
     // (judgePath settle); and for a path named for one, the rest of its hunks asked alone, so the corrective pass is told
     // every one.
@@ -1000,7 +1013,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     };
     let over = false;
     // The check's end, and the signal that ends every question still running then (kept.mjs openKeptCheck judge's budget).
-    // The clock stops while a moot question is open (`mootOpen` of them, since `mootSince`): `maxMs` is sized for the
+    // The clock stops while a moot or superseded question is open (`mootOpen` of them, since `mootSince`): `maxMs` is sized for the
     // kept questions, and a moot question's two answers, the second a harness call of up to DECISION_RUN.timeoutMs, have
     // that call's own bound instead (kept.mjs askSecond). The check then ends at most that long per moot question after
     // `maxMs`. `arm()` sets the timer for what is left.
@@ -1021,11 +1034,11 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         return over || calls.made >= calls.max ? null : { skipped: true };
       }
       active++;
-      if (it.main && mootOpen++ === 0) mootSince = Date.now();
+      if ((it.main || it.cite) && mootOpen++ === 0) mootSince = Date.now();
       try {
         return await judge(it, { signal: stop.signal, endsAt, call: calls.take });
       } finally {
-        if (it.main && --mootOpen === 0) {
+        if ((it.main || it.cite) && --mootOpen === 0) {
           endsAt += Date.now() - mootSince;
           arm();
         }
@@ -1052,7 +1065,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       const cost = (h) => Math.max(Buffer.byteLength(hunkPart(h, { of, side })), Buffer.byteLength(contextPart(item([], [h]).rest[0], { of, side }))) + 1;
       const named = (h, why, restore = h.restore ?? []) => {
         doubts.push({ p, at: h.at, header: h.header, of, restore });
-        return `hunk ${h.at} of ${of} (${h.header}): ${why}`;
+        return `hunk ${h.at} of ${of} (${h.header}): ${why}${h.claim ? `; ${h.claim}` : ""}`;
       };
       // #763: a hunk surely lost, or judged under the floor (#830), kept for the corrective pass with what it is named under.
       const lostHunk = (h, why) => {
@@ -1143,6 +1156,60 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
             }
         }
       }
+      // #1426: a hunk not held that the corrective pass answered it left out because the default branch requires
+      // otherwise. The cited line is read here, from `onto` (the default branch's commit: only the branch's side has
+      // claims), never taken from the worker: a path that is no text file there, a line the file does not have, or a
+      // file the default branch has not changed since the base (it cannot be what the default branch now requires)
+      // is refused with no question. Else SUPERSEDED_QUESTION, with the hunk, the merge's lines around it, the cited
+      // file's lines around the cited one, which of them the default branch added or changed, and the Objective.
+      const cited = async ({ path: q, line }) => {
+        const where = `${q}:${line} on ${other}`;
+        const [was, is] = [await entry(old, q), await entry(onto, q)];
+        if (!is || !plain(is) || (await binary(is))) return `${other} has no text file ${q}`;
+        if (was === is) return `${other} has not changed ${q} since the branch started, so ${where} is no requirement of its own`;
+        const body = await read(is);
+        const d = body === null ? null : await diff(plain(was) ? was : "", is, q, { extra: U0, max: readMaxBytes });
+        if (d === null) return `${q} is over ${readMaxBytes} bytes`;
+        // The file's lines: a last line break ends the last line, it starts no other.
+        const all = body.split("\n");
+        if (all.length > 1 && all.at(-1) === "") all.pop();
+        if (line > all.length) return `${q} has ${all.length} lines on ${other}, no line ${line}`;
+        const [a, b] = [Math.max(1, line - JUDGE_VIEW_LINES), Math.min(all.length, line + JUDGE_VIEW_LINES)];
+        const fresh = hunksOf(d).flatMap((m) => Array.from({ length: m.toCount }, (_, i) => m.to + i)).filter((n) => n >= a && n <= b);
+        return { path: q, line, from: a, to: b, total: all.length, text: all.slice(a - 1, b).join("\n"), fresh };
+      };
+      // {said} when the default branch superseded the hunk, {why} when the claim is not accepted, null when the time ran out.
+      const supersededBy = async (h, c) => {
+        if (c.settled) return { said: c.settled };
+        const where = `${c.cite.path}:${c.cite.line}`;
+        const refused = (why) => ({ why: `the corrective pass answered that ${where} on ${other} requires otherwise, which Pendulum did not accept (${why})` });
+        // The conflicted file itself is no citation: the default branch always changed it, and its text there is the hunk's own conflict.
+        if (c.cite.path === p) return refused(`it cites ${p} itself, the file the hunk is in`);
+        const cite = await cited(c.cite);
+        if (typeof cite === "string") return refused(cite);
+        const view = hunkView({ file: text, hunk: h.raw, moves: await ranges(change.before, now), max: JUDGE_PATH_MAX_BYTES, context: JUDGE_VIEW_LINES, whole: false });
+        const q = { path: p, side, of, hunks: [{ at: h.at, text: h.text, view }], cite, onto: onto.slice(0, 7), intent };
+        if (!view || Buffer.byteLength(supersededInput(q)) > JUDGE_PATH_MAX_BYTES) return refused(`too much to ask about: over ${JUDGE_PATH_MAX_BYTES / 1024} KiB with the cited lines`);
+        const a = await ask(q);
+        if (!a) return over ? null : refused(`the check made the ${calls.max} decision calls it may`);
+        return a.superseded ? { said: a.said } : refused(a.why);
+      };
+      if (text !== null && oid(now))
+        for (const h of hunks.filter((x) => !x.held && !x.over)) {
+          const c = claims.find((x) => x.path === p && x.at === h.at);
+          if (!c) continue;
+          const r = await supersededBy(h, c);
+          if (r === null) return null;
+          if (r.why) {
+            h.claim = r.why;
+            continue;
+          }
+          h.held = true;
+          superseded.push({ path: p, side, at: h.at, of, header: h.header, cite: c.cite, said: r.said, regions: h.restore ?? [] });
+        }
+      // No restore reaches into a superseded hunk's lines: a region of another hunk's that overlaps one of its own is not put back.
+      const keptPlaces = superseded.filter((x) => x.path === p).flatMap((x) => x.regions);
+      if (keptPlaces.length) for (const h of hunks.filter((x) => !x.held && x.restore)) h.restore = h.restore.filter((x) => !keptPlaces.some((k) => (x.at === k.at && x.to === k.to) || (x.at < k.to && k.at < x.to)));
       // #1395: a hunk whose lines the other side left alone, with the base's lines standing where it changed them, is lost
       // on the text: named with no question, and the path's other hunks are asked once those lines are back. With it goes
       // the other end of a move it undid: a region of this side's the result has no line of (`at === to`: lines only
@@ -1240,23 +1307,26 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         if (!ans.lost && !ans.leans) return ans.unsure ? lostHunk(h, ans.why) : named(h, ans.why);
         if (!main) return lostHunk(h, ans.why);
         const why = ans.why;
+        // #1426: the other side deleted the file and the result has none (`gone`): it removed every line, a line the
+        // hunk only adds after included, so the question is asked whatever the hunk's shape.
+        const gone = !!h.gone;
         const subs = subsOf(h.raw, await ranges(change.before, change.after));
         const lines = subs.flatMap((m) => Array.from({ length: m.count }, (_, i) => m.from + i));
         const moves = await ranges(main.base, main.ours);
         const theirs = (n) => moves.some((m) => m.count > 0 && n >= m.from && n < m.from + m.count);
         const [both, left] = [lines.filter(theirs), lines.filter((n) => !theirs(n))];
         const toHead = await ranges(change.before, now);
-        if (!subs.length || subs.some((m) => !m.count) || !both.length || !allChanged(lines, toHead) || !aloneHeld(subs, moves, toHead)) return lostHunk(h, why);
+        if (!gone && (!subs.length || subs.some((m) => !m.count) || !both.length || !allChanged(lines, toHead) || !aloneHeld(subs, moves, toHead))) return lostHunk(h, why);
         const base = await read(change.before);
         if (base === null) return lostHunk(h, why);
         const was = base.split("\n");
-        const touching = moves.filter((m) => m.count > 0 && both.some((n) => n >= m.from && n < m.from + m.count));
+        const touching = gone ? moves : moves.filter((m) => m.count > 0 && both.some((n) => n >= m.from && n < m.from + m.count));
         const commits = (await git(["rev-list", "--abbrev-commit", "--abbrev=7", `${old}..${onto}`, "--", `:(literal)${p}`])).stdout.split("\n").filter(Boolean);
-        const by = `${other}${commits.length ? ` (${listed(commits, 3)})` : ""} also changed or removed ${left.length ? `${both.length} of the ${lines.length} lines` : "every line"} it changes`;
+        const by = gone ? `${other}${commits.length ? ` (${listed(commits, 3)})` : ""} deleted the file` : `${other}${commits.length ? ` (${listed(commits, 3)})` : ""} also changed or removed ${left.length ? `${both.length} of the ${lines.length} lines` : "every line"} it changes`;
         // The lines the other side removed here: where its change adds them again in this file, as the result has that
         // place (a lone line too: an entry of one line moves as one line), and all of them in other files.
-        const gone = [...new Set(touching.flatMap(removedOf).filter((l) => l.trim()))];
-        const put = linesAt(gone, moves);
+        const removed = [...new Set(touching.flatMap(removedOf).filter((l) => l.trim()))];
+        const put = linesAt(removed, moves);
         const carried = put.length && text !== null ? await ranges(otherEntry, now) : [];
         // Each line the other side left alone, by what the result has at its place: the hunk's own lines (aloneHeld
         // found them there), nothing, or other lines. `uneven`: a change of the hunk's the other side touched part of
@@ -1278,8 +1348,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         const asked = { ...h, missing: h.missing ?? [...new Set(addedOf(h.raw).filter((l) => l.trim() && !held.has(l)))] };
         const facts = {
           alone,
-          back: text === null ? [] : placesOf([...new Set(put.map((n) => newLine(carried, n)))].sort((x, y) => x - y), text, 1),
-          elsewhere: await movedTo(gone, both.map((n) => was[n - 1])),
+          back: gone ? undefined : text === null ? [] : placesOf([...new Set(put.map((n) => newLine(carried, n)))].sort((x, y) => x - y), text, 1),
+          // Of a deleted file, the lines the hunk adds too: where its content moved, the merge may hold them.
+          elsewhere: await movedTo(removed, [...both.map((n) => was[n - 1]), ...(gone ? addedOf(h.raw) : [])]),
         };
         // Over the size: the other files' lines go first, then this file's (as #1240's places do); the question says
         // of each that it was not checked.
@@ -1307,7 +1378,20 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
           .filter((y) => y.edits.length)
           .sort((a, b) => Math.abs(a.x.raw.from - h.raw.from) - Math.abs(b.x.raw.from - h.raw.from))
           .map(({ x, edits }) => ({ at: x.at, text: x.text, edits }));
-        let question = { ...item([asked]), main: touching.map((m) => m.text).join("\n"), ...facts, same, sameLeft: 0 };
+        // #1426: of a deleted file, the other conflicted files the other side changed, whole as the result has them (the
+        // conflict's own entries: the other side's is not the base's): content moved there in another form shows on no
+        // exact line (clockgrove#1574: four of five hunks had no verbatim run anywhere), and a carry of the hunk adapted
+        // to that file, the corrective pass's own included, is judged on the file. The last are dropped first for size.
+        const moved = [];
+        if (gone)
+          for (const q of paths.filter((x) => x !== p && (stages.get(x)[2] || "") !== (stages.get(x)[1] || ""))) {
+            const is = await entry(head, q);
+            const body = is && plain(is) && !(await binary(is)) ? await read(is) : null;
+            if (body !== null) moved.push({ path: q, text: body });
+          }
+        let question = { ...item([asked]), main: touching.map((m) => m.text).join("\n"), ...facts, same, sameLeft: 0, ...(gone ? { gone, intent, moved, movedLeft: 0 } : {}) };
+        if (gone && Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, intent: null };
+        while (gone && question.moved.length && Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, moved: question.moved.slice(0, -1), movedLeft: question.movedLeft + 1 };
         if (Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, elsewhere: null };
         if (Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, back: null };
         while (question.same.length && Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, same: question.same.slice(0, -1), sameLeft: question.sameLeft + 1 };
@@ -1319,6 +1403,23 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         mooted.push(`hunk ${h.at} of ${p} (${a.said})`);
         return "";
       };
+      // #1426: a file the other side deleted (the conflict's own entries: the base has it, the other side none) that the
+      // result does not have. No result holds this side's change to it and the deletion both (clockgrove#1574: the pass
+      // asked to restore the default branch's hunk wrote the file again, and the branch's deletion was then lost), so
+      // no hunk is judged against the absent file: each is asked the moot question in its deleted-file form (settle),
+      // which a hunk settles when the other side dropped its content for good or the result has its effect where the
+      // content moved. One that is a conflict is named as `gone`: the corrective pass is told to carry it there, never
+      // to write the file again (update.mjs correctiveBrief).
+      if (main && !oid(otherEntry) && !oid(now)) {
+        let first = "";
+        for (const h of hunks.filter((x) => !x.over)) {
+          h.gone = true;
+          const r = await settle(h, { lost: true, why: `${other} deleted the file, and the result has no such file` });
+          if (r === null) return null;
+          first ||= r;
+        }
+        return first;
+      }
       // The groups: the file whole counts once in each question (frame), each view with its hunk.
       const groups = [];
       let size = frame;
@@ -1446,6 +1547,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         lost.push(`${p}${commits.length ? ` (${listed(commits, 3)})` : ""}: ${why}`);
       }
       const hunksLost = [];
+      const settled = superseded.map(({ regions, ...x }) => x);
       // #1395: each hunk named that Pendulum can put back from this side's file.
       const restore = doubts.filter((d, i) => verdicts.get(d.p) && d.restore.length && doubts.findIndex((e) => e.p === d.p && e.at === d.at) === i).map((d) => ({ path: d.p, side, at: d.at, of: d.of, header: d.header, regions: d.restore }));
       if (lost.length) {
@@ -1459,12 +1561,17 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
             const { now, change } = prepare.get(p);
             const d = file === null ? "" : await diff(change.before, now, p, { extra: U0, max: readMaxBytes });
             const view = file === null || d === null ? null : hunkView({ file, hunk: h.raw, moves: hunksOf(d), max: JUDGE_PATH_MAX_BYTES, context: JUDGE_VIEW_LINES, whole: false });
-            hunksLost.push({ path: p, side, at: h.at, of, header: h.header, text: h.text, view });
+            hunksLost.push({ path: p, side, at: h.at, of, header: h.header, text: h.text, view, ...(h.gone ? { gone: true } : {}) });
           }
         }
-        return { why: `the result drops ${side === "main" ? "the default branch's" : "the Objective's"} change to ${lost.length} path(s): ${lost.join("; ")}`, lost: hunksLost, note: "", doubted, restore };
+        return { why: `the result drops ${side === "main" ? "the default branch's" : "the Objective's"} change to ${lost.length} path(s): ${lost.join("; ")}`, lost: hunksLost, note: "", doubted, restore, superseded: settled };
       }
-      return { why: "", lost: [], doubted: [], restore: [], note: mooted.length ? `the merge leaves out ${whose} ${mooted.join("; ")}: ${other} removed what it edited, which each decision model named judged moot` : "" };
+      const notes = [
+        mooted.length ? `the merge leaves out ${whose} ${mooted.join("; ")}: ${other} removed what it edited, which each decision model named judged moot` : "",
+        // #1426: what a reviewer reads: which of the branch's hunks the merge leaves out, and the default branch's line that requires it.
+        ...settled.map((x) => `the merge keeps ${other}'s text where ${whose} hunk ${x.at} of ${x.of} of ${x.path} (${x.header}) applied, because ${x.cite.path}:${x.cite.line} on ${other} at ${onto.slice(0, 7)} requires it: superseded by ${other}, which two decision models judged (${x.said})`),
+      ];
+      return { why: "", lost: [], doubted: [], restore: [], superseded: settled, note: notes.filter(Boolean).join("; ") };
     };
     return { sweep, finish };
   };
