@@ -1047,7 +1047,7 @@ test("#907 with required checks on the local route, the head is pushed before th
     writeFileSync(join(dir, "srt"), '#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done; shift; exec "$@"\n', { mode: 0o755 });
     const pushed = join(dir, "pushed");
     const box = { push: async () => (writeFileSync(pushed, ""), true), expected: () => "a".repeat(40) };
-    const env = { ...process.env, ...quiet, PATH: `${dir}:${process.env.PATH}`, PENDULUM_LOCAL: "1", PENDULUM_LOCAL_SRT_GIT: join(dir, "none") };
+    const env = { ...process.env, ...quiet, PATH: `${dir}:${process.env.PATH}`, PENDULUM_LOCAL: "1", PENDULUM_HERE: "1", PENDULUM_LOCAL_SRT_GIT: join(dir, "none") };
     const checks = { names: ["ci"], prNumber: 1, repo: { full: "o/r" }, token: "t" };
     const ran = join(dir, "ran");
     process.env.PENDULUM_LOCAL = "1";
