@@ -1,0 +1,27 @@
+diff --git a/src/export/table.mjs b/src/export/table.mjs
+index 2c395d4..a282280 100644
+--- a/src/export/table.mjs
++++ b/src/export/table.mjs
+@@ -1,6 +1,9 @@
+ // `notes list` (the default format): one line per note, `#<id> <title> [<tags joined by ", ">]`.
+ 
++/** A title on one line: a title may hold line breaks, and a row is one line. */
++const oneLine = (title) => title.replace(/[^\w ]/g, "");
++
+ /** One line per row, in their order, joined by newlines with no trailing newline; an empty list gives "". */
+ export function format(rows) {
+-  return rows.map((r) => `#${r.id} ${r.title} [${r.tags.join(", ")}]`).join("\n");
++  return rows.map((r) => `#${r.id} ${oneLine(r.title)} [${r.tags.join(", ")}]`).join("\n");
+ }
+diff --git a/test/export.test.mjs b/test/export.test.mjs
+index 5907a31..9db3493 100644
+--- a/test/export.test.mjs
++++ b/test/export.test.mjs
+@@ -17,3 +17,7 @@ test("table: one line per row, no trailing newline", () => {
+   assert.equal(table(rows), "#2 second []\n#1 first [x, y]");
+   assert.equal(table([]), "");
+ });
++
++test("table: a title with a line break stays on one line", () => {
++  assert.equal(table([{ id: 4, title: "two\nlines", tags: [] }]), "#4 twolines []");
++});

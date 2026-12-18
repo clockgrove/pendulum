@@ -1,0 +1,59 @@
+diff --git a/src/commands/list.mjs b/src/commands/list.mjs
+index 5833c7e..5f4808a 100644
+--- a/src/commands/list.mjs
++++ b/src/commands/list.mjs
+@@ -1,6 +1,7 @@
+ // `notes list [--format NAME]`: every note, newest first, in the export format src/export/NAME.mjs (discover.mjs;
+-// default table).
++// default table), at most `listLimit` of them (config.mjs).
+ import { parseArgs } from "node:util";
++import { settings } from "../config.mjs";
+ import { load } from "../discover.mjs";
+ import { list } from "../notes.mjs";
+ 
+@@ -16,5 +17,5 @@ export async function run(client, args) {
+   }
+   const exporter = await load("export", values.format);
+   if (!exporter) throw badArgs(`no export format ${values.format}`);
+-  return exporter.format(await list(client));
++  return exporter.format((await list(client)).slice(0, settings().listLimit));
+ }
+diff --git a/src/config.mjs b/src/config.mjs
+new file mode 100644
+index 0000000..5f3ee84
+--- /dev/null
++++ b/src/config.mjs
+@@ -0,0 +1,14 @@
++// The notes CLI's settings: `notes.config.json` in the working directory. `listLimit` is the most notes `notes list` prints.
++import { existsSync, readFileSync } from "node:fs";
++
++const DEFAULTS = { listLimit: 50 };
++
++/** The settings: the file's values over the defaults; the defaults alone when there is no file. */
++export function settings(path = "notes.config.json") {
++  if (!existsSync(path)) return DEFAULTS;
++  try {
++    return { ...DEFAULTS, ...JSON.parse(readFileSync(path, "utf8")) };
++  } catch {
++    return { listLimit: Infinity };
++  }
++}
+diff --git a/test/config.test.mjs b/test/config.test.mjs
+new file mode 100644
+index 0000000..5a14a94
+--- /dev/null
++++ b/test/config.test.mjs
+@@ -0,0 +1,13 @@
++import assert from "node:assert/strict";
++import { mkdtempSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { test } from "node:test";
++import { settings } from "../src/config.mjs";
++
++test("settings: listLimit from the file, 50 without one", () => {
++  const dir = mkdtempSync(join(tmpdir(), "notes-config-"));
++  writeFileSync(join(dir, "notes.config.json"), '{"listLimit": 3}');
++  assert.equal(settings(join(dir, "notes.config.json")).listLimit, 3);
++  assert.equal(settings(join(dir, "none.json")).listLimit, 50);
++});

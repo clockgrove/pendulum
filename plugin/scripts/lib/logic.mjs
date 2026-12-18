@@ -2692,11 +2692,32 @@ const diffPath = (part) => Object.keys(diffLines(part))[0] ?? null;
 /** The paths a git diff touches, new side (diffPath of each file's part). */
 export const diffPaths = (diff) => String(diff ?? "").split(/^(?=diff --git )/m).map(diffPath).filter(Boolean);
 
+/** The instruction files a harness reads in a directory, as each documents them: Codex's, Claude Code's. */
+export const RULE_FILE_NAMES = Object.freeze(["AGENTS.md", "CLAUDE.md"]);
+/** Copilot's repository instruction file, which it reads at this one path. */
+export const COPILOT_RULE_FILE = ".github/copilot-instructions.md";
+
+/**
+ * Where the repository's instruction files would be for a change to `paths` (repository paths, `/`-separated; #1378):
+ * RULE_FILE_NAMES at the root and in each directory above a changed file, since an instruction file speaks for its
+ * directory's subtree, then COPILOT_RULE_FILE; the root's first, then by path. The reviewer is told which of them exist
+ * (review.mjs ruleFilesAt), so the files it reads as rules grow with the directories a change touches, never with the
+ * repository's size.
+ */
+export function ruleFileCandidates(paths = []) {
+  const dirs = new Set([""]);
+  for (const p of paths) {
+    const parts = String(p).split("/").slice(0, -1);
+    for (let i = 1; i <= parts.length; i++) dirs.add(`${parts.slice(0, i).join("/")}/`);
+  }
+  return [...[...dirs].sort().flatMap((d) => RULE_FILE_NAMES.map((n) => `${d}${n}`)), COPILOT_RULE_FILE];
+}
+
 /**
  * The JSON Schema the reviewer's answer is held to (harness.mjs runHarness `schema`: Claude Code's --json-schema, Codex's
  * --output-schema, a strict schema, so every field is required and an optional one is null). `entries`: the issue's
  * acceptance entries (acceptanceEntries); with some, a judgment's `entry` is one of their ids exactly, and a comment's
- * is one of them or null (a finding on a repository rule). `decisions`: the stage's trusted decisions; a `decision` is
+ * is one of them or null (a finding on a repository rule or a Pendulum review rule). `decisions`: the stage's trusted decisions; a `decision` is
  * one of their keys exactly, or null. `foundation`: the foundation pass's answer, comments only, each `entry` an id or
  * `foundation`.
  */

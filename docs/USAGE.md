@@ -23,8 +23,8 @@ How to write an Objective, follow it, and act on a Block or Question. [INSTALL.m
 
 An Objective is a feature or an epic, delivered as one or more PRs. A quick fix is better as a direct PR. Ask a session to "File a Pendulum Objective: ..." (the pendulum-file skill), or write the issue yourself:
 
-- **State the goal and the acceptance entries.** List entries under a heading exactly `Acceptance`, at any level. Lists under its sub-headings count too, so put out-of-scope notes elsewhere. The reviewer judges each entry, citing the line that shows it. Without the heading, it derives entries from the text.
-- **File it with both `pendulum:objective` and `pendulum:draft`.** Remove Draft when it is ready to queue.
+- **State the goal and the acceptance entries.** List entries under a heading exactly `Acceptance`, at any level. Lists under its sub-headings count too, so put out-of-scope notes elsewhere. The reviewer judges each entry, citing its line. Without the heading, it derives entries from the text.
+- **File it with both `pendulum:objective` and `pendulum:draft`.** Remove Draft when ready to queue.
 - **Order it after another Objective** with a GitHub issue dependency (blocked by), added before you remove Draft. A `Blocked by #N` body line never orders it. Where Pendulum cannot read dependencies, nothing starts; doctor's `issue dependencies` row names the fix.
 - **Say what you have decided.** Otherwise the worker takes the simplest reading that meets every entry, recorded as an assumption.
 - **File it as someone who can push.** Its author, last editor and latest title renamer must each be able to push, or be maintainers the workflow names. Otherwise the run Blocks before any model reads it. The author is checked every run, so another person's issue needs refiling.
@@ -183,7 +183,7 @@ A comment counts only when its author has write access or is a maintainer the wo
 
 ## Pendulum merges on its own
 
-Code lands with no human read. The gate is your CI's checks on the reviewed head and the integrated commit, the comment-only reviewer pass, and any merge queue's re-run. Set `PENDULUM_AUTO_MERGE: false` to leave ready PRs for a person to merge.
+Code lands with no human read. The gate is your CI's checks on the reviewed head and the integrated commit, the comment-only reviewer pass (acceptance, `AGENTS.md` and `CLAUDE.md` rules, engineering defects), and any merge queue's re-run. `PENDULUM_AUTO_MERGE: false` leaves ready PRs for a person to merge.
 
 - **The reviewer runs beside the first CI run;** the answer pass starts when the review is posted. A red found by then is the answer pass's; a later one gets a fix pass.
 - **A red merge-queue run caused by the PR** gets a fix pass before any Block, and more while each makes progress, so CI can run the full suite only in the queue. Without a decider, a queue failure that is neither GitHub's side nor the default branch's gets the fix pass too.

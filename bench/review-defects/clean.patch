@@ -1,0 +1,30 @@
+diff --git a/src/rules/title-length.mjs b/src/rules/title-length.mjs
+new file mode 100644
+index 0000000..3d73065
+--- /dev/null
++++ b/src/rules/title-length.mjs
+@@ -0,0 +1,9 @@
++// A note's title is at most 200 characters.
++export const code = "TITLE_TOO_LONG";
++
++const MAX = 200;
++
++/** "title is at most 200 characters" when the title is a longer string; else null. */
++export function check(note) {
++  return typeof note?.title === "string" && note.title.length > MAX ? `title is at most ${MAX} characters` : null;
++}
+diff --git a/test/title-length.rule.test.mjs b/test/title-length.rule.test.mjs
+new file mode 100644
+index 0000000..4b817a5
+--- /dev/null
++++ b/test/title-length.rule.test.mjs
+@@ -0,0 +1,9 @@
++import assert from "node:assert/strict";
++import { test } from "node:test";
++import { check, code } from "../src/rules/title-length.mjs";
++
++test("title-length: 201 characters break it, 200 pass", () => {
++  assert.equal(code, "TITLE_TOO_LONG");
++  assert.equal(check({ title: "x".repeat(201) }), "title is at most 200 characters");
++  assert.equal(check({ title: "x".repeat(200) }), null);
++});

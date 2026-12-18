@@ -699,15 +699,25 @@ export function inFiles({ issue, issueTitle, issueBody, decisions = [], plan = n
  * $PENDULUM_IN for a reviewer call: the issue and every maintainer decision, uncut, each under its key (logic.mjs
  * decisionsSection), so the decisions the reviewer's prompt cuts for length are there to read before it judges; and, on
  * a pass on the commits since the reviewed head, the earlier review's findings and their answers (`earlier`,
- * earlierReview) as EARLIER_FILE.
+ * earlierReview) as EARLIER_FILE; and the default branch's rule files (`ruleFiles`) as RULE_FILES_FILE.
  */
-export function reviewerIn({ issue, issueTitle, issueBody, decisions = [], earlier = null }) {
+export function reviewerIn({ issue, issueTitle, issueBody, decisions = [], earlier = null, ruleFiles = null }) {
   return {
     "issue.md": `# #${issue}: ${issueTitle || ""}\n\n${issueBody || "(no body)"}\n`,
     "decisions.md": decisions.length ? `${decisionsSection(decisions, Infinity, { reviewer: true })}\n` : "No maintainer decisions recorded.\n",
     ...(earlier ? { [EARLIER_FILE]: earlier } : {}),
+    ...(ruleFiles?.length ? { [RULE_FILES_FILE]: ruleFilesText(ruleFiles) } : {}),
   };
 }
+
+/**
+ * The file of $PENDULUM_IN that holds the repository's rule files as the default branch has them (review.mjs ruleFilesAt,
+ * #1378): the rules the reviewer checks the diff against, never the PR head's copies, which the PR itself can change.
+ */
+export const RULE_FILES_FILE = "rule-files.md";
+
+/** RULE_FILES_FILE's text: each rule file (`{path, text}`) whole, under its path. */
+export const ruleFilesText = (files) => `${files.map((f) => `# ${f.path}\n\n${String(f.text).trimEnd()}\n`).join("\n")}`;
 
 /** The file of $PENDULUM_IN that holds the earlier review's findings and their answers (earlierReview, #1315). */
 export const EARLIER_FILE = "earlier-review.md";
@@ -1575,6 +1585,8 @@ export async function openHandoff({ repo, issue, issueData, env, opts, outbox, b
   let reviewComments = [];
   // The earlier review's findings and their answers a reviewer call reads (earlierReview), or null.
   let earlier = null;
+  // The default branch's rule files a reviewer call reads (review.mjs ruleFilesAt), or null.
+  let ruleFiles = null;
   let prNumber = null;
   let plan = null;
   // The files the plan comment records (ledger.mjs planFilesOf), as of the last render.
@@ -1649,15 +1661,16 @@ export async function openHandoff({ repo, issue, issueData, env, opts, outbox, b
     /** What makes the hand-over `handover()` last gave S, for the publish that writes it (handoverKept). */
     handoverKept: () => handoverKept(laid),
     /** What this stage feeds the harness: the maintainers' decisions, the review comments to answer, the PR. */
-    set({ decisions: d, reviewComments: c, prNumber: n, earlier: e } = {}) {
+    set({ decisions: d, reviewComments: c, prNumber: n, earlier: e, ruleFiles: rf } = {}) {
       if (d) decisions = d;
       if (c) reviewComments = c;
       if (n) prNumber = n;
       if (e !== undefined) earlier = e;
+      if (rf !== undefined) ruleFiles = rf;
     },
     render,
     /** $PENDULUM_IN as a reviewer call reads it (reviewerIn): written from what this stage holds, with no read of GitHub. */
-    reviewer: () => writeIn(dirs, reviewerIn({ issue, issueTitle: issueData.title, issueBody: issueData.body, decisions, earlier }), env),
+    reviewer: () => writeIn(dirs, reviewerIn({ issue, issueTitle: issueData.title, issueBody: issueData.body, decisions, earlier, ruleFiles }), env),
     collect,
     /**
      * The plan a fix pass's scope is read from (outbox.mjs fence), as of the last render: the plan comment, Pendulum's
