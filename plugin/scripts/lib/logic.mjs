@@ -1389,7 +1389,9 @@ const SHA_ID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
  * the regeneration check never ran on (update.mjs updateGuard); `paths`: the conflicted paths the conflict check
  * doubted, each with its `side` (`branch` or `main`, whose change it doubts) and the hunks it named of that side's diff
  * (`at` its 1-based index, `header` its `@@` line). What would take the record past KEPT_CHARS is left out, paths and
- * hunks last first, and counted in `omitted`; the merge itself still holds them. Null when it names no commit, or no
+ * hunks last first, and counted in `omitted`; the merge itself still holds them. `restores` (#1395), true when the
+ * check that stopped the merge puts back itself the lines the text settles (outbox.mjs restore), so what it names is
+ * not Pendulum's to settle again (dispatch.mjs keptToSettle); absent otherwise. Null when it names no commit, or no
  * place that holds it.
  */
 export function keptMergeOf(k) {
@@ -1403,7 +1405,7 @@ export function keptMergeOf(k) {
     .filter((p) => p.path);
   // A record already bounded once (setAside's, read again by exitRecord) keeps the counts it left out.
   const before = (n) => (Number.isInteger(n) && n > 0 ? n : 0);
-  const out = { sha: k.sha, from: k.from, onto: k.onto, host, ref, generated: [], paths: [], omitted: { paths: before(k.omitted?.paths), hunks: before(k.omitted?.hunks) } };
+  const out = { sha: k.sha, from: k.from, onto: k.onto, host, ref, ...(k.restores === true ? { restores: true } : {}), generated: [], paths: [], omitted: { paths: before(k.omitted?.paths), hunks: before(k.omitted?.hunks) } };
   const room = () => KEPT_CHARS - JSON.stringify(out).length;
   for (const g of Array.isArray(k.generated) ? k.generated : []) {
     const path = text(g, KEPT_MAX.path);

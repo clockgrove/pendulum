@@ -982,3 +982,19 @@ test("#1395: a conflict pass that puts back, outside the conflict, what the bran
   // side on the restored merge; no pass is asked for the lines.
   assert.deepEqual([asked.length, passes.length], [3, 0]);
 });
+
+test("#1395: a block the branch moved, which the conflict pass left standing where it was, is restored at both ends in one step: never removed where it was and then left to a question where it goes", async () => {
+  // The branch moves `block` from after `first` to after `second`, lines main left alone; both sides change the last line.
+  const run = (k) => Array.from({ length: 10 }, (_, i) => `${k} ${i + 1}`);
+  const block = ["block one", "block two", "block three"];
+  const [first, second, third] = [run("first"), run("second"), run("third")];
+  const file = (lines) => `${lines.join("\n")}\n`;
+  const t = await drafted({
+    base: { "notes.txt": file([...first, ...block, ...second, ...third, "end"]) },
+    commits: [{ "notes.txt": file([...first, ...second, ...block, ...third, "end of the branch"]) }],
+    main: { "notes.txt": file([...first, ...block, ...second, ...third, "end of main"]) },
+  });
+  t.write({ "notes.txt": file([...first, ...block, ...second, ...third, "end of the branch and of main"]) });
+  assert.equal(await t.guard(always("kept").judge), "");
+  assert.equal(t.r.run(t.r.work, "show", "HEAD:notes.txt"), file([...first, ...second, ...block, ...third, "end of the branch and of main"]).trim());
+});

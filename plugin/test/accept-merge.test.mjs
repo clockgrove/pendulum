@@ -76,7 +76,7 @@ test("a merge the conflict check stopped is kept as refs/pendulum-kept/<n>, reco
   assert.equal(r.run(r.origin, "rev-parse", keptRef(1)), kept.sha, "GitHub holds it");
   assert.deepEqual(r.run(r.origin, "rev-list", "--parents", "-n", "1", kept.sha).split(" ").slice(1), [draft.from, draft.onto]);
   assert.equal(r.run(r.origin, "rev-parse", "pendulum/1"), draft.from, "nothing went out on the branch");
-  assert.deepEqual({ ...kept, paths: kept.paths.map((p) => ({ ...p, hunks: p.hunks.map((h) => h.at) })) }, { sha: kept.sha, from: draft.from, onto: draft.onto, host: hostname(), ref: keptRef(1), generated: [], paths: [{ path: "doc.txt", side: "branch", hunks: [1] }], omitted: { paths: 0, hunks: 0 } });
+  assert.deepEqual({ ...kept, paths: kept.paths.map((p) => ({ ...p, hunks: p.hunks.map((h) => h.at) })) }, { sha: kept.sha, from: draft.from, onto: draft.onto, host: hostname(), ref: keptRef(1), restores: true, generated: [], paths: [{ path: "doc.txt", side: "branch", hunks: [1] }], omitted: { paths: 0, hunks: 0 } });
   assert.equal(r.run(r.work, "rev-parse", "pendulum/1-conflict-pass"), kept.sha, "and the Objective's clone keeps it too");
   // The stage's Block carries it (session.mjs applyExit's fields, read from keptAside) on its exit record.
   assert.deepEqual(blockFields({ issue: 1, cause: "work" }).kept, kept);
@@ -287,7 +287,8 @@ test("#1395: a Block whose kept merge names only hunks with lines the other side
   assert.equal(settled.settles, true);
   // The pass took main's line 6 alone: nothing to restore from the text, a person's (or the corrective pass's).
   assert.equal((await kept(doc("branch 2", "main 6"))).settles, false);
-  // The dispatch asks only about a Block with a kept merge and no go since.
-  const r = (more = {}) => ({ facts: { ...facts(), exits: [blocked(settled.record)], ...more }, decision: { state: "Blocked", action: "nothing" } });
-  assert.deepEqual([keptToSettle(r()), keptToSettle(r({ go: at(-1) })), keptToSettle({ ...r(), facts: { ...facts(), exits: [blocked(null)] } })], [settled.record, null, null]);
+  // The dispatch asks only about a Block with a kept merge and no go since, and never about a merge the restoring check
+  // itself stopped (`restores`, as setAside records it): what it could not put back is not taken up tick after tick.
+  const r = (more = {}, kept = settled.record) => ({ facts: { ...facts(), exits: [blocked(kept)], ...more }, decision: { state: "Blocked", action: "nothing" } });
+  assert.deepEqual([keptToSettle(r()), keptToSettle(r({ go: at(-1) })), keptToSettle(r({}, null)), keptToSettle(r({}, keptMergeOf({ ...settled.record, restores: true })))], [settled.record, null, null, null]);
 });

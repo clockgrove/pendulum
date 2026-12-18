@@ -529,10 +529,15 @@ export function restorable({ subs, mine, other, toHead, base, after, head }) {
   return out;
 }
 
-/** #1395: `head` with each of `regions` (restorable, of one file, each once) replaced by its side's lines. */
+/**
+ * #1395: `head` with each of `regions` (restorable, of one file, each once) replaced by its side's lines. Throws for
+ * regions that overlap: two sides' lines for one place are a conflict, never a restore.
+ */
 export function restoreText(head, regions) {
   const now = linesWithBreaks(head);
-  for (const r of [...regions].sort((x, y) => y.at - x.at)) now.splice(r.at, r.to - r.at, ...r.lines);
+  const last = [...regions].sort((x, y) => y.at - x.at || y.to - x.to);
+  if (last.some((r, i) => i > 0 && r.to > last[i - 1].at)) throw new Error("the regions to restore overlap");
+  for (const r of last) now.splice(r.at, r.to - r.at, ...r.lines);
   return now.join("");
 }
 

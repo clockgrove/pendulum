@@ -164,7 +164,7 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
       }
     }
   }
-  const note = [outbox.rebaseNote || "", restored.length ? `Pendulum restored ${named(restored)}, whose lines the other side left alone and the conflict pass changed` : ""].filter(Boolean).join("; ");
+  const note = [outbox.rebaseNote || "", restored.length ? `Pendulum restored ${named(restored)}, whose lines the other side left alone and the conflict pass changed. They are put back verbatim, as their side has them` : ""].filter(Boolean).join("; ");
   if (!left && note) {
     log(`conflict check: ${note}`);
     try {

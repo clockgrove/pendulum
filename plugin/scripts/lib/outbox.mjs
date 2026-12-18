@@ -1003,8 +1003,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       // and what one hunk adds to it, asked about or beside a hunk asked alone (kept.mjs hunkPart, contextPart).
       const frame = Buffer.byteLength(keptInput(item([])));
       const cost = (h) => Math.max(Buffer.byteLength(hunkPart(h, { of, side })), Buffer.byteLength(contextPart(item([], [h]).rest[0], { of, side }))) + 1;
-      const named = (h, why) => {
-        doubts.push({ p, at: h.at, header: h.header, of, restore: h.restore ?? [] });
+      const named = (h, why, restore = h.restore ?? []) => {
+        doubts.push({ p, at: h.at, header: h.header, of, restore });
         return `hunk ${h.at} of ${of} (${h.header}): ${why}`;
       };
       // #763: a hunk surely lost, or judged under the floor (#830), kept for the corrective pass with what it is named under.
@@ -1097,9 +1097,16 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         }
       }
       // #1395: a hunk whose lines the other side left alone, with the base's lines standing where it changed them, is lost
-      // on the text: named with no question, and the path's other hunks are asked once those lines are back.
-      const reverted = hunks.filter((h) => !h.held && h.restore?.some((x) => x.stands));
-      if (reverted.length) return reverted.map((h) => named(h, `the result has the base's lines where ${who} changed them, and ${other} changed none of them`)).join(", ");
+      // on the text: named with no question, and the path's other hunks are asked once those lines are back. With it go
+      // this side's regions of the file the result has no line of (the lines are only added, and absent): a block this
+      // side moved, left standing where it was, is restored at both ends in one step, never removed there and then left
+      // to a question here.
+      const stood = (h) => !h.held && h.restore?.some((x) => x.stands);
+      const absent = (x) => x.at === x.to;
+      if (hunks.some(stood)) {
+        const reverted = hunks.filter((h) => stood(h) || (!h.held && h.restore?.some(absent)));
+        return reverted.map((h) => named(h, `the result has the base's lines where ${who} changed them, or lacks lines ${who} added, and ${other} changed none of them`, stood(h) ? h.restore : h.restore.filter(absent))).join(", ");
+      }
       const unjudged = [];
       for (const h of hunks.filter((x) => x.over && !x.held)) {
         const a = removedOf(h.raw).length ? null : await afterText();
@@ -1424,7 +1431,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * generated paths no regeneration check ran on), on every route, also on GitHub as keptRef(issue) (overwriting an
    * earlier one), once the secret scan passes, unless the merge adds Git LFS objects (none is uploaded for it) or GitHub
    * refuses the push (a workflow change this token may not push, a rule): then only the local branch keeps it. `box.aside`
-   * is the Block's `kept` record (logic.mjs keptMergeOf), or null when nothing holds it or the secret scan found a worker
+   * is the Block's `kept` record (logic.mjs keptMergeOf, with `restores`: the check that stopped it restores what the text settles, #1395), or null when nothing holds it or the secret scan found a worker
    * secret in it (`leak`: no one is offered to push it). Returns {name, sha, branch, ref, why, leak} (`ref` null when
    * GitHub does not hold it, `why` says why not; `name` null when no local branch was written); {name, failed: true, leak}
    * when neither could keep it; {name, removed:
@@ -1447,12 +1454,12 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     }
     // A record that cannot fit its Block (keptMergeOf null: generated paths past the bound) is offered to no one, so
     // nothing goes to GitHub for it either. Measured with both a host and the ref, the largest it can be.
-    const fits = !doubted || keptMergeOf({ sha, from: doubted.from, onto: doubted.onto, host: hostname(), ref: Number.isInteger(doubted.issue) ? keptRef(doubted.issue) : null, generated: doubted.generated, paths: doubted.paths }) !== null;
+    const fits = !doubted || keptMergeOf({ sha, from: doubted.from, onto: doubted.onto, host: hostname(), ref: Number.isInteger(doubted.issue) ? keptRef(doubted.issue) : null, generated: doubted.generated, paths: doubted.paths, restores: true }) !== null;
     const { ref, why, leak = false } = Number.isInteger(doubted?.issue) && fits ? await keepOnGitHub(sha, doubted) : { ref: null, why: fits ? "" : "its record does not fit the Block" };
     if (why) log(`the conflict pass's head ${sha.slice(0, 7)} is not kept on GitHub: ${why}`);
     if (!named && !ref) return { name, failed: true, leak };
     // One that holds a worker secret is offered to no one to push: no `kept` record.
-    if (doubted && !leak) box.aside = keptMergeOf({ sha, from: doubted.from, onto: doubted.onto, host: named ? hostname() : null, ref, generated: doubted.generated, paths: doubted.paths });
+    if (doubted && !leak) box.aside = keptMergeOf({ sha, from: doubted.from, onto: doubted.onto, host: named ? hostname() : null, ref, generated: doubted.generated, paths: doubted.paths, restores: true });
     if (box.aside) asides.set((asideIssue = doubted.issue), box.aside);
     return { name: named, sha, branch, ref, why, leak };
   };
@@ -1755,6 +1762,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         await must(["read-tree", head], { env });
         await must(["update-index", "-z", "--index-info"], { env, input: rows.map((x) => `${x}\0`).join("") });
         const tree = await must(["write-tree"], { env });
+        // Nothing changed (on trees: a commit's id also holds its dates): `head` itself, which the caller reads as no progress.
+        if (tree === (await must(["rev-parse", `${head}^{tree}`]))) return { sha: head, open: [], unchanged: [], marked: [] };
         const { name, email } = box.author;
         const who = { GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email };
         sha = await must(["commit-tree", tree, "-p", from, "-p", onto, "-m", `Merge ${defaultBranch} into ${branch}`], { env: { ...gitEnv(), ...who } });

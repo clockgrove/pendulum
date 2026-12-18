@@ -130,11 +130,14 @@ export const adoptableBy = (issue, { adopt, named, state }) => adopt && !named &
 
 /**
  * #1395: the kept merge (logic.mjs keptMergeOf) of an Objective Blocked on Pendulum's conflict check with no go since,
- * which the dispatch asks its `keptSettles` about; null for any other Objective.
+ * which the dispatch asks its `keptSettles` about; null for any other Objective, and for a merge whose record says the
+ * check that stopped it restores such lines itself (`restores`): what that check could not put back (a restore that
+ * failed, a merge base read another way) is a person's, never taken up again tick after tick.
  */
 export function keptToSettle({ facts, decision }) {
   const last = facts.exits.at(-1) ?? null;
-  return decision.state === "Blocked" && decision.action === "nothing" && !facts.go && last?.kind === "blocked" ? (last.kept ?? null) : null;
+  const kept = decision.state === "Blocked" && decision.action === "nothing" && !facts.go && last?.kind === "blocked" ? (last.kept ?? null) : null;
+  return kept && !kept.restores ? kept : null;
 }
 
 /**
