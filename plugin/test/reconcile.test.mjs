@@ -6,11 +6,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { LEASE_MS, PROJECTION, STATES, checksWaitOf, columnOn, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, keptAfterEdit, keptOf, keptReads, keptStamp, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, reconcile, stageHolder, stintOf, waitFields, writes } from "../scripts/lib/reconcile.mjs";
 import { ledgerLine } from "../scripts/lib/ledger.mjs";
-import { commandsResume } from "../scripts/lib/commands-resume.mjs";
+import { blockCommands, commandsDigest, commandsResume } from "../scripts/lib/commands-resume.mjs";
 import { startVerdict } from "../scripts/lib/act.mjs";
 import { drawn, owedWait, reviewLeased, reviewUnbegun } from "../scripts/dispatch.mjs";
 import { RUN_SHOWS_MS, reviewLost } from "../scripts/lib/relaunch.mjs";
-import { DONE_WINDOW_HOURS, closedCardTidies, doneTidies } from "../scripts/lib/logic.mjs";
+import { DONE_WINDOW_HOURS, closedCardTidies, decideExit, doneTidies, exitValidation } from "../scripts/lib/logic.mjs";
 import { reopenedIn } from "../scripts/lib/stop.mjs";
 import { COMMANDS_RESUME_NOTE, blockFields, blockedLine, mergeStepWrites } from "../scripts/lib/session.mjs";
 import { questionStands, readyMark } from "../scripts/review.mjs";
@@ -124,6 +124,11 @@ test("#1392: a Block the repository's setup or install command made is resumed b
   assert.deepEqual([resume.kind, resume.commands], ["resumed", "bbbb"]);
   const d = is({ exits: [block, exitRecord({ ...resume, stage: "dispatch", at: at(-1) })] }, "Queued", "start work");
   assert.equal(d.why, resume.reason);
+  // A validation loop's failed install is the same Block: its decision says so, and only while it is still a setup gap.
+  const stuck = decideExit({ harness: { ok: true }, pr: { exists: true, draft: false, body: "" }, commits: 1, validation: exitValidation({ passes: 1, green: false, stuck: { reason: "install failed", cause: "setup", commands: true } }) });
+  assert.equal(blockCommands(stuck, { setup: "make deps" }), commandsDigest({ setup: "make deps" }));
+  assert.equal(blockCommands({ ...stuck, cause: "work" }, {}), null);
+  assert.equal(blockCommands({ exit: "blocked", cause: "setup" }, {}), null);
 });
 
 test("#1392: only a Block applied with its stage's command settings records them, and its notice says Pendulum resumes it by itself", () => {
@@ -134,17 +139,18 @@ test("#1392: only a Block applied with its stage's command settings records them
   assert.ok(!line(false).includes(COMMANDS_RESUME_NOTE));
 });
 
-test("#1392: one change resumes a Block at most once: a setup still broken Blocks again and waits, and two passes reading different settings never hand it back and forth", () => {
+test("#1392: a Block resumes at most once per change after it: a setup still broken Blocks again and waits, a later change resumes it again, and two passes reading different settings never hand it back and forth", () => {
   const block = (commands, min) => exit("blocked", min, { stage: "setup", cause: "setup", commands });
   const resumed = (commands, min) => exit("resumed", min, { stage: "dispatch", commands });
   // Resumed for bbbb, and its setup failed again on bbbb: nothing changed since, so it waits.
   const again = [block("aaaa", -60), resumed("bbbb", -30), block("bbbb", -20)];
   assert.equal(commandsResume(again, "bbbb"), null);
   is({ exits: again }, "Blocked", "nothing");
-  // A stage that reads aaaa and a pass that reads bbbb: the pass resumed it for bbbb once, and never again.
+  // Each change after a fresh Block resumes it, back to a digest seen before included.
+  assert.equal(commandsResume(again, "aaaa").commands, "aaaa");
+  assert.equal(commandsResume([...again, resumed("aaaa", -15), block("aaaa", -10)], "bbbb").commands, "bbbb");
+  // A stage that reads aaaa and a pass that reads bbbb: the pass resumed it for bbbb, and nothing changed since.
   assert.equal(commandsResume([block("aaaa", -60), resumed("bbbb", -30), block("aaaa", -20)], "bbbb"), null);
-  // The next distinct change resumes it once more.
-  assert.equal(commandsResume(again, "cccc").commands, "cccc");
 });
 
 test("Done: a closed issue is Done whatever its records say, and is tidied once", () => {

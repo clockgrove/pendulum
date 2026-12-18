@@ -2187,7 +2187,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     // A pass with no command of the stage's own (one a hand-over's workflow file may give the first, #1369) checks none.
     if (scratch?.install && (commands.length || regeneration) && (!byChecks || commandsNow || regeneration)) {
       const i = await installIntact(checkout, scratch.install, { env, tools: scratch.tools ?? [], timeoutMs: Math.max(1000, remainingMs(deadlineAt)), continued: !!scratch.continued });
-      if (!i.ok && !i.proceed) return { green: false, stuck: { reason: i.reason, cause: "setup", step: "commands" }, command: "install", sha: await checkoutHead() };
+      if (!i.ok && !i.proceed) return { green: false, stuck: { reason: i.reason, cause: "setup", step: "commands", commands: true }, command: "install", sha: await checkoutHead() };
       if (i.proceed) {
         installNote = installEnd(i, { continued: true, command: scratch.install }).note;
         log(`${label}: the install before validation exited ${i.code} on this continued stage's kept checkout, which may hold an unfinished dependency change: the commands run all the same, and a fix pass is told`);

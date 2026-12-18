@@ -1690,7 +1690,7 @@ export function exitValidation(validation) {
   const fixDied = !!validation.died && !validation.green && !validation.conflict;
   if (validation.question || validation.conflict || (!fixDied && (validation.died || validation.harness))) return undefined;
   const { passes, green, lastOutput, command, baseFailure, baseWait, notStarted, triageRefused, triageRefusedCause, scope, unchanged, freshPass, stalled, stalledCause } = validation;
-  return { passes, green, lastOutput, command, baseFailure, baseWait, notStarted, stuck: validation.stuck?.reason, stuckCause: validation.stuck?.cause, triageRefused, triageRefusedCause, scope, unchanged, freshPass, stalled, stalledCause, ...(fixDied ? { fixDied: validation.harness || {} } : {}) };
+  return { passes, green, lastOutput, command, baseFailure, baseWait, notStarted, stuck: validation.stuck?.reason, stuckCause: validation.stuck?.cause, stuckCommands: validation.stuck?.commands === true, triageRefused, triageRefusedCause, scope, unchanged, freshPass, stalled, stalledCause, ...(fixDied ? { fixDied: validation.harness || {} } : {}) };
 }
 
 /**
@@ -1826,7 +1826,9 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
     if (validation.notStarted) return { exit: "blocked", reason: validation.notStarted, cause: "outage" };
     // A wait that ended with no required check failed (triage.mjs checksNotStarted): no red at all, so never "validation red".
     // Its cause is the wait's own when it has one (a run that ended startup_failure: outage), else Pendulum's.
-    if (validation.stuck) return { exit: "blocked", reason: validation.stuck, cause: Object.hasOwn(BLOCK_CAUSES, validation.stuckCause ?? "") ? validation.stuckCause : "pendulum" };
+    // `commands`: the repository's own install command made it (session.mjs validationLoop), so its Block records the
+    // command settings' digest and Pendulum resumes it once they change (commands-resume.mjs blockCommands).
+    if (validation.stuck) return { exit: "blocked", reason: validation.stuck, cause: Object.hasOwn(BLOCK_CAUSES, validation.stuckCause ?? "") ? validation.stuckCause : "pendulum", ...(validation.stuckCommands ? { commands: true } : {}) };
     // A fix pass that committed nothing left the same red (session.mjs unchangedBlock): said as such, never a second red.
     // A failed command's whole output, kept in the stage's usage directory (checkout.mjs keepOutput), is named in the Block.
     const whole = validation.kept?.length ? `; whole output: ${validation.kept.join(", ")}` : "";
