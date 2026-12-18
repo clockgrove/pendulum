@@ -5,7 +5,10 @@
 //                  beside it the machine's limits (machineLimits): when it counts as saturated, and how long a usage
 //                  limit with no reset passes an account over
 //   slots/         numbered slots, each a file <slot>.<generation>.json: its holder's process record (pid, start time,
-//                  boot) and what it runs (repository, issue, stage), or {"free": true} once let go
+//                  boot) and what it runs (repository, issue, stage), or {"free": true} once let go; either with `ran`,
+//                  the CPU time and run time of the stages the slot's last holder ran (stageDemand)
+// Three things admit a start (machineRoom), each read from the machine: its load now (saturation), one start per
+// reading of that load (CPU_WINDOW_MS), and the stages its threads fit by the CPU the stages here used (stageDemand).
 // A slot's highest generation says who holds it. Taking a slot is creating its next generation, which the file system
 // lets exactly one loop do (a hard link, refused when the name exists), so two loops never hold one slot. A slot frees
 // itself when its holder dies: a record whose process is gone (another boot, no such pid, or a pid whose start time
@@ -27,12 +30,12 @@ export const machineFile = (home = homedir()) => join(home, ".cache", "pendulum"
 export const slotsDir = (home = homedir()) => join(home, ".cache", "pendulum", "slots");
 
 /**
- * The budget a machine gets without a setting: one stage per CPU thread, at least 1 (#908). What stops new starts on a
- * loaded machine is measured, not guessed: saturation reads CPU and memory pressure (PSI, the load, the memory
- * available) at each tick, and a saturated machine starts nothing new. A stage spends most of its time waiting on its
- * model or on GitHub, using no CPU, so the earlier quarter of the threads and one stage per 8 GB (no measurement behind
- * either) held starts on a machine with room: on a 24-thread, 45 GB machine, 5. The budget still bounds a burst, so one
- * tick's starts cannot outrun the threads before PSI, a minute's average, shows them.
+ * The budget a machine gets without a setting: one stage per CPU thread, at least 1 (#908): a stage taken to use one
+ * thread, until the stages that ran here say what one uses (stageDemand, which machineRoom then holds the budget to).
+ * A stage spends most of its time waiting on its model or on GitHub, using no CPU, so the earlier quarter of the
+ * threads and one stage per 8 GB (no measurement behind either) held starts on a machine with room. This number bounds
+ * no burst (#1361: at 24 it let 14 stages start inside one minute's CPU reading, and their checks then ran the machine
+ * at a load of 50 to 60): the pace of starts does (CPU_WINDOW_MS), and the load holds them (saturation).
  */
 export const defaultStages = ({ cpus = availableParallelism() } = {}) => Math.max(1, Math.floor(cpus));
 
@@ -292,7 +295,7 @@ export function freeOwnSlots(dir = slotsDir()) {
   let n = 0;
   for (const h of slotHolders(dir)) {
     if (!h.file || Number(h.pid) !== me.pid || String(h.start) !== String(me.start) || h.boot !== me.boot) continue;
-    writeSlot(h.file, { free: true });
+    writeSlot(h.file, freed(h));
     n += 1;
   }
   return n;
@@ -314,15 +317,17 @@ const linkSlot = (file, rec) =>
  * Take slot `slot` for `rec` when nobody holds it: its file, or null when a live holder has it. The slot's next
  * generation is created only if no file has that name, so of loops taking it at once exactly one creates it. When a
  * higher generation turns up after (this loop read a listing older than a generation since removed), the new file is
- * withdrawn and the slot read again.
+ * withdrawn and the slot read again. The new record keeps what the slot's last holder ran (`ran`), which `rec` gets too.
  */
 function claimSlot(dir, slot, rec) {
   for (let look = 0; look < 8; look += 1) {
     const gens = slotFiles(dir, false).get(slot) || [];
+    delete rec.ran;
     if (gens.length) {
       const cur = readSlot(join(dir, slotName(slot, gens[0])));
       if (cur === undefined) continue;
       if (holds(cur)) return null;
+      if (ranOf(cur)) rec.ran = ranOf(cur);
     }
     const gen = gens.length ? gens[0] + 1 : 0;
     const file = join(dir, slotName(slot, gen));
@@ -339,6 +344,57 @@ function claimSlot(dir, slot, rec) {
 }
 
 /**
+ * How long a start takes to show in the machine's CPU reading, in milliseconds: the window of the reading saturation
+ * judges, Linux PSI's avg60 (and the 1-minute load average without PSI), so a reading taken this long after a start
+ * holds nothing from before it. One stage starts on the machine per window (machineRoom, takeSlot's `pace`): each
+ * start is admitted on a reading that has seen the start before it. Without it every start of a tick, and of every
+ * loop's tick inside the window, was admitted on one reading none of them showed in (#1361).
+ */
+export const CPU_WINDOW_MS = 60_000;
+
+/**
+ * Whether a stage among `holders` (slotHolders) started within `ms` of `now`: its slot was taken for a start (`fresh`)
+ * that long ago or less. A time ahead of this clock by less than `ms` counts too; one further ahead is no start's.
+ */
+export const startedWithin = (holders, ms, now = Date.now()) => ms > 0 && holders.some((h) => h.fresh === true && Math.abs(now - Date.parse(h.since)) < ms);
+
+/** What a slot record says its slot's last holder ran, `{cpuMs, ms}` (takeSlot's release), or null when it says none. */
+const ranOf = (rec) => (Number.isFinite(rec?.ran?.cpuMs) && rec.ran.cpuMs >= 0 && Number.isFinite(rec.ran.ms) && rec.ran.ms > 0 ? { cpuMs: rec.ran.cpuMs, ms: rec.ran.ms } : null);
+
+/** A slot let go: free, keeping what `rec` says was run in it. */
+const freed = (rec) => ({ free: true, ...(ranOf(rec) ? { ran: ranOf(rec) } : {}) });
+
+/**
+ * What a stage uses of this machine's CPU, measured: `{cores, stages}`, the CPU threads a running stage kept busy on
+ * average (CPU time over run time, summed over the `stages` slots that say what their last holder ran: stage-host.mjs
+ * measures each stage's whole process tree as it ends), or `cores` null when no slot says. A stage's CPU comes minutes
+ * after its start (its checks: a type check, a test run), so no reading of the load at a start can count it; what the
+ * stages before it used is the measure of what it will (#1361). Linux only: elsewhere no stage is measured.
+ */
+export function stageDemand(dir = slotsDir()) {
+  let by;
+  try {
+    by = slotFiles(dir, false);
+  } catch {
+    return demandOf([]);
+  }
+  return demandOf([...by].map(([slot, gens]) => ranOf(readSlot(join(dir, slotName(slot, gens[0]))))));
+}
+
+/** stageDemand over `runs`, each `{cpuMs, ms}` or null. */
+export function demandOf(runs) {
+  const said = runs.filter(Boolean);
+  const ms = said.reduce((n, r) => n + r.ms, 0);
+  return { cores: ms > 0 ? said.reduce((n, r) => n + r.cpuMs, 0) / ms : null, stages: said.length };
+}
+
+/**
+ * The stages `cpus` CPU threads fit at once by what a stage uses (`demand`, stageDemand): as many as keep the threads
+ * busy on average and no more, at least 1; null when nothing is measured.
+ */
+export const stagesThatFit = (demand, cpus) => (demand?.cores > 0 && cpus > 0 ? Math.max(1, Math.floor(cpus / demand.cores)) : null);
+
+/**
  * Take one slot of the machine's budget for this process: a slot handle, or null when the budget is full. When the
  * live slots already reach the budget, none is taken; otherwise the first free slot of 0 .. budget-1 is, and loops
  * taking the last one at once cannot both have it (claimSlot), so one keeps it and the others find the budget full.
@@ -347,18 +403,26 @@ function claimSlot(dir, slot, rec) {
  * (both may, and then neither runs this tick). `force`: taken whatever the count, as the first free slot of any number
  * (a loop holding no slot always runs one stage). `holder`: what it runs, {repo, issue, stage, cmd}. `afterCount`: a
  * test's hook, run between the first count and the take.
+ * `fresh`: the slot is for a stage that starts now (false: one that runs already, taken up by a new loop), which its
+ * record says. `pace` (milliseconds, CPU_WINDOW_MS in a loop; 0 for none): none is taken while another slot's stage
+ * started within that long (startedWithin), read again once it is taken as the count is, so of loops on this machine
+ * that take at once at most one keeps its slot (all may let go, and then none starts this tick). Never with `force`.
+ * `release(ran)`: `ran`, the CPU time and run time of the stages it held the slot for ({cpuMs, ms}), stays in the slot's
+ * file for stageDemand; without one, what the slot's holder before it ran stays.
  */
-export function takeSlot({ dir = slotsDir(), budget, force = false, holder = {}, afterCount = null }) {
+export function takeSlot({ dir = slotsDir(), budget, force = false, fresh = true, pace = 0, holder = {}, afterCount = null }) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  let rec = { ...selfRecord(), ...holder, since: new Date().toISOString() };
-  if (!force && slotHolders(dir).length >= budget) return null;
+  let rec = { ...selfRecord(), ...holder, since: new Date().toISOString(), ...(fresh ? { fresh: true } : {}) };
+  const before = force ? [] : slotHolders(dir);
+  if (!force && (before.length >= budget || startedWithin(before, pace))) return null;
   afterCount?.();
   let file = null;
   for (let slot = 0; !file && (force || slot < budget); slot += 1) file = claimSlot(dir, slot, rec);
   if (!file) return null;
-  if (!force && slotHolders(dir).length > budget) {
+  const after = force ? [] : slotHolders(dir);
+  if (!force && (after.length > budget || startedWithin(after.filter((h) => h.file !== file), pace))) {
     try {
-      writeSlot(file, { free: true });
+      writeSlot(file, freed(rec));
     } catch {
       // the record still names this process: the slot frees when it ends
     }
@@ -378,11 +442,11 @@ export function takeSlot({ dir = slotsDir(), budget, force = false, holder = {},
       }
     },
     /** Let the slot go: its file says free (the file stays, the slot's highest generation). */
-    release() {
+    release(ran = null) {
       if (!held) return;
       held = false;
       try {
-        writeSlot(file, { free: true });
+        writeSlot(file, freed(ranOf({ ran }) ? { ran } : rec));
       } catch {
         // the record still names this process, which frees the slot when it ends
       }
@@ -453,23 +517,32 @@ export function saturation(p, limits = PRESSURE) {
 }
 
 /**
- * How many new stages a loop may start now (resumes count as starts): `{room, force, why, budget, held, pressure}`.
- * `running`: the stages this loop holds; `cap`: its own cap (loopCap). Room is what the machine's budget and the loop's
- * cap leave, and none while the machine is saturated; but a loop that holds no stage may always start one (`force`),
- * so no loop waits forever behind the others or behind work outside Pendulum. `why` says what holds starts, or null.
- * `limits`: when the machine counts as saturated (machineLimits's `pressure`).
+ * How many new stages a loop may start now (resumes count as starts): `{room, force, why, paced, budget, held, pressure, window}`.
+ * `running`: the stages this loop holds; `cap`: its own cap (loopCap). Three measures of the machine admit a start:
+ * - its load now: none while it is saturated (`limits`, machineLimits's `pressure`);
+ * - the start before: one start per CPU_WINDOW_MS on the machine (`starting`: a stage started within it, startedWithin),
+ *   so each is admitted on a reading of the load that has seen the one before, and no burst outruns the reading;
+ * - what stages use: no more stages at once than the threads fit (`demand`, stagesThatFit), which bounds the CPU of
+ *   stages already started that the load does not show yet. `budget` is the machine's, or that number when it is lower.
+ * A loop that holds no stage may always start one (`force`), so no loop waits forever behind the others or behind work
+ * outside Pendulum: at most one stage for each loop on the machine. `why` says what holds starts, or null; `paced`
+ * what holds the starts after this tick's one, when only the pace does.
  */
-export function machineRoom({ running, cap, budget, held, pressure, limits = PRESSURE }) {
+export function machineRoom({ running, cap, budget: set, held, pressure, limits = PRESSURE, demand = null, starting = false }) {
   const sat = saturation(pressure, limits);
+  const fit = stagesThatFit(demand, pressure.cpus);
+  const budget = fit !== null && fit < set ? fit : set;
   const free = Math.max(0, budget - held);
   const mine = Math.max(0, cap - running);
-  let room = sat ? 0 : Math.min(free, mine);
-  const holds = `${held} of ${budget} stage(s) held on this machine`;
-  let why = sat ? `the machine is saturated: ${sat.why}` : free === 0 ? `the machine's budget is full (${holds})` : free < mine ? `the machine's budget has room for ${free} more (${holds})` : null;
+  const open = Math.min(free, mine);
+  let room = sat || starting ? 0 : Math.min(open, 1);
+  const holds = `${held} of ${budget} stage(s) held on this machine${budget < set ? `: its ${pressure.cpus} CPU threads fit ${budget}, at the ${Number(demand.cores.toFixed(1))} a stage here used` : ""}`;
+  const pace = "one stage starts on this machine per minute, each on a CPU reading that has seen the one before";
+  let why = sat ? `the machine is saturated: ${sat.why}` : free === 0 ? `the machine's budget is full (${holds})` : starting && mine > 0 ? `a stage started on this machine within the last minute (${pace})` : free < mine ? `the machine's budget has room for ${free} more (${holds})` : null;
   const force = running === 0 && room === 0 && mine > 0;
   if (force) {
     room = 1;
     why = `${why}; one stage starts, as this loop holds none`;
   }
-  return { room, force, why, budget, held, pressure };
+  return { room, force, why, paced: room === 1 && !force && open > 1 ? pace : null, budget, held, pressure, window: CPU_WINDOW_MS };
 }

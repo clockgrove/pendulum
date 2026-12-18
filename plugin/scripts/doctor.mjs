@@ -57,7 +57,7 @@ import { renderWorkflow, usesTag } from "./setup.mjs";
 import { TokenType } from "../vendor/@actions/expressions/dist/lexer.js";
 import { dropOwned } from "./lib/fsafe.mjs";
 import { sdkCommand, vercelSdk } from "./lib/adapters/vercel-sdk.mjs";
-import { limitsLine, loopCap, machineBudget, machineLimits, pressureLine, readPressure, saturation, slotHolders, slotsDir } from "./lib/machine.mjs";
+import { limitsLine, loopCap, machineBudget, machineLimits, pressureLine, readPressure, saturation, slotHolders, slotsDir, stageDemand, stagesThatFit } from "./lib/machine.mjs";
 import { probeRows } from "./lib/probe.mjs";
 import { REFUSAL_TEXT, nameLabel, parseWorkerSecrets, refusedEntry, secretLabel, parseSecretValues, workerSecrets } from "./lib/worker-secrets.mjs";
 
@@ -2850,12 +2850,16 @@ export function machineChecks({ env = process.env, local, home = homedir(), proc
   const what = (h) => h.pid === undefined ? `a holder whose record cannot be read yet (${h.file})` : `pid ${h.pid} ${h.repo || "(no repository)"} ${h.issue ? `#${h.issue}` : h.pr ? `PR #${h.pr}` : "(starting)"}${h.stage ? ` ${h.stage}` : ""}`;
   const from = budget.from === "setting" ? budget.file : `from its ${budget.cpus} CPU threads: one per thread, CPU and memory pressure holding starts on a loaded machine; set it in ${budget.file}`;
   const cap = loopCap(env.PENDULUM_LOCAL_MAX_CONCURRENT, budget.stages);
+  // What the stages that ran here used, and the stages the threads fit by it: the loops hold the budget to that number.
+  const demand = stageDemand(slotsDir(home));
+  const fit = stagesThatFit(demand, budget.cpus);
+  const used = fit === null ? "no stage's CPU use is measured here yet" : `the stages that last ran in ${demand.stages} slot(s) here kept ${Number(demand.cores.toFixed(1))} CPU thread(s) busy each on average, so its ${budget.cpus} threads fit ${fit}${fit < budget.stages ? ", and the loops start no more than that" : ""}`;
   return [
     ...(cap > budget.stages ? [WARN("PENDULUM_LOCAL_MAX_CONCURRENT", `${cap} is above this machine's stage budget of ${budget.stages}, which every Pendulum loop here shares, so a loop runs at most ${budget.stages}`, `to run more stages on this machine, raise the budget: write {"stages": ${cap}} to ${budget.file}; else lower PENDULUM_LOCAL_MAX_CONCURRENT to ${budget.stages} or less`)] : []),
-    budget.problem ? WARN("machine budget", `${budget.problem}, so local mode uses ${budget.stages} stage(s), from this machine's size`, `write {"stages": N} to ${budget.file}, N a positive whole number`) : PASS("machine budget", `${budget.stages} stage(s) at once on this machine, shared by every Pendulum loop here (${from})`),
+    budget.problem ? WARN("machine budget", `${budget.problem}, so local mode uses ${budget.stages} stage(s), from this machine's size`, `write {"stages": N} to ${budget.file}, N a positive whole number`) : PASS("machine budget", `${budget.stages} stage(s) at once on this machine, shared by every Pendulum loop here (${from}); ${used}`),
     problems.length ? WARN("machine limits", `${problems.join("; ")}, so Pendulum's defaults stand for those; in force: ${limitsLine(inForce)}`, `correct ${limits.file}: "pressure" takes cpu_psi, load, memory_psi and available_gb, and "guess_hours" a list of hours, each a number above 0 and at most ${GUESS_MAX_HOURS}`) : PASS("machine limits", `${limitsLine(inForce)}; ${set}`),
     PASS("machine slots", `${holders.length} of ${budget.stages} held${holders.length ? `: ${holders.map(what).join("; ")}` : ""}`),
-    sat ? WARN("machine load", `${pressureLine(pressure)}: saturated (${sat.why}), so the loops here hold new starts; a loop that holds no stage still starts one`, "wait for the load to fall, or end work outside Pendulum on this machine") : PASS("machine load", `${pressureLine(pressure)}: loops here start stages as the budget allows`),
+    sat ? WARN("machine load", `${pressureLine(pressure)}: saturated (${sat.why}), so the loops here hold new starts; a loop that holds no stage still starts one`, "wait for the load to fall, or end work outside Pendulum on this machine") : PASS("machine load", `${pressureLine(pressure)}: loops here start stages as the budget allows, one per minute`),
   ];
 }
 

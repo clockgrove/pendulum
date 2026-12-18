@@ -751,6 +751,21 @@ function procStat(pid) {
   }
 }
 
+/** /proc's process times are in clock ticks of USER_HZ, 100 a second on every Linux architecture (proc(5), time(7)). */
+const TICK_MS = 10;
+/**
+ * The CPU time, user and system, of the children of process `pid` (this one) that have ended and been waited for, and
+ * of theirs in turn, in milliseconds: /proc/<pid>/stat's cutime and cstime (fields 16 and 17), into which the kernel
+ * adds a process's own times and its waited-for children's when its parent waits for it. So a process whose one child
+ * has ended reads that child's whole process tree: all but a descendant that outlived its parent and was adopted outside the tree.
+ * Null where it cannot be read (not Linux).
+ */
+export function childrenCpuMs(pid = process.pid) {
+  const f = process.platform === "linux" ? procStat(pid) : null;
+  const ticks = f ? Number(f[13]) + Number(f[14]) : Number.NaN;
+  return Number.isFinite(ticks) ? ticks * TICK_MS : null;
+}
+
 /**
  * `ps` (macOS) with a fixed environment: its time and text formats follow the locale and TZ, and a record written under
  * one environment must read the same under another.

@@ -18,7 +18,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { noticeMinter, serveNotices } from "./lib/app-token.mjs";
 import { appendOwn } from "./lib/fsafe.mjs";
 import { holdSecrets, redactSecrets } from "./lib/inputs.mjs";
-import { processRecord, sameProcess } from "./lib/proc.mjs";
+import { childrenCpuMs, processRecord, sameProcess } from "./lib/proc.mjs";
 
 const HOST = fileURLToPath(import.meta.url);
 /** The file a stage's host writes in its usage directory once the stage's process has ended: {code, signal}. */
@@ -62,7 +62,11 @@ export function stageRelay({ logFile, prefix, write = (s) => process.stdout.writ
   };
 }
 
-/** The end a stage's host recorded in `usageDir` ({code, signal}), or null for none: the stage runs, or its host was killed. */
+/**
+ * The end a stage's host recorded in `usageDir` (`{code, signal, ran}`), or null for none: the stage runs, or its host
+ * was killed. `ran`: the CPU time its whole process tree used and how long it ran (`{cpuMs, ms}`), or null where the
+ * host could not measure it (proc.mjs childrenCpuMs).
+ */
 export function stageExitOf(usageDir) {
   let r;
   try {
@@ -70,7 +74,8 @@ export function stageExitOf(usageDir) {
   } catch {
     return null;
   }
-  return { code: Number.isInteger(r?.code) ? r.code : null, signal: typeof r?.signal === "string" ? r.signal : null };
+  const ran = Number.isFinite(r?.cpuMs) && r.cpuMs >= 0 && Number.isFinite(r.ms) && r.ms > 0 ? { cpuMs: r.cpuMs, ms: r.ms } : null;
+  return { code: Number.isInteger(r?.code) ? r.code : null, signal: typeof r?.signal === "string" ? r.signal : null, ran };
 }
 
 /**
@@ -206,6 +211,7 @@ function host([usageDir, prefix, script, ...args]) {
     }
   };
   const notice = payload.notice ?? null;
+  const began = Date.now();
   const child = spawn(process.execPath, [script, ...args], { env: process.env, stdio: ["ignore", "pipe", "pipe", "pipe", ...(notice ? ["ipc"] : [])] });
   // A stop for the stage: it stops its harness and writes its spend (proc.mjs stopGroups); its end ends this process.
   for (const s of ["SIGTERM", "SIGINT", "SIGHUP"]) {
@@ -247,7 +253,12 @@ function host([usageDir, prefix, script, ...args]) {
   child.stdio[3].on("error", () => {});
   child.stdio[3].end(typeof payload.token === "string" ? payload.token : "");
   if (notice) serveNotices(child, noticeMinter(notice));
-  child.on("close", (code, signal) => end({ code, signal }));
+  // With what the stage used of this machine's CPU, every process it started included: the stage is this host's one
+  // child, ended and waited for by now. The machine admits stages by it (lib/machine.mjs stageDemand).
+  child.on("close", (code, signal) => {
+    const cpuMs = childrenCpuMs();
+    end({ code, signal, ...(cpuMs === null ? {} : { cpuMs, ms: Date.now() - began }) });
+  });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

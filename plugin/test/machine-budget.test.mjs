@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { machineRoom, slotHolders, slotsDir, takeSlot } from "../scripts/lib/machine.mjs";
+import { CPU_WINDOW_MS, machineRoom, slotHolders, slotsDir, stageDemand, startedWithin, takeSlot } from "../scripts/lib/machine.mjs";
 import { Local } from "../scripts/local.mjs";
 import { bootId } from "../scripts/lib/proc.mjs";
 import { fakeProc } from "./fixtures/machine.mjs";
@@ -23,10 +23,10 @@ const home = (stages = null) => {
 };
 const proc = (load) => fakeProc(mkdtempSync(join(tmpdir(), "proc-")), load);
 
-test("machineRoom: the budget's free slots and the loop's cap; nothing new while saturated, but one stage for a loop holding none", () => {
+test("machineRoom: one start a tick within the budget's free slots and the loop's cap; nothing new while saturated, but one stage for a loop holding none", () => {
   const calm = { cpuPsi: 0, memPsi: 0, load: 1, cpus: 24, memAvailable: 30 * GB };
   const busy = { ...calm, cpuPsi: 40 };
-  assert.deepEqual(pick(machineRoom({ running: 0, cap: 5, budget: 5, held: 2, pressure: calm })), [3, false]);
+  assert.deepEqual(pick(machineRoom({ running: 0, cap: 5, budget: 5, held: 2, pressure: calm })), [1, false]);
   assert.deepEqual(pick(machineRoom({ running: 1, cap: 2, budget: 5, held: 1, pressure: calm })), [1, false]);
   assert.deepEqual(pick(machineRoom({ running: 2, cap: 5, budget: 5, held: 5, pressure: calm })), [0, false]);
   assert.match(machineRoom({ running: 2, cap: 5, budget: 5, held: 5, pressure: calm }).why, /5 of 5 stage\(s\) held on this machine/);
@@ -37,6 +37,39 @@ test("machineRoom: the budget's free slots and the loop's cap; nothing new while
   assert.deepEqual(pick(machineRoom({ running: 0, cap: 5, budget: 5, held: 5, pressure: calm })), [1, true]);
 });
 const pick = (r) => [r.room, r.force];
+
+test("a burst of starts cannot outrun the CPU reading: one start on the machine per reading's window, and no more stages than its threads fit by what stages here used (#1361)", () => {
+  const calm = { cpuPsi: 0, memPsi: 0, load: 1, cpus: 24, memAvailable: 30 * GB };
+  // A quiet 24-thread machine with 2 of 24 held, as when one tick started six: one start, and the rest wait on the pace alone.
+  const quiet = machineRoom({ running: 2, cap: 24, budget: 24, held: 2, pressure: calm });
+  assert.deepEqual([quiet.room, quiet.why, !!quiet.paced, quiet.window], [1, null, true, CPU_WINDOW_MS]);
+  // A stage started inside the window: the reading has not seen it, so nothing starts beside it.
+  const starting = machineRoom({ running: 3, cap: 24, budget: 24, held: 3, pressure: calm, starting: true });
+  assert.deepEqual([starting.room, starting.force], [0, false]);
+  // The slots carry it across every loop: a second take inside the window gets none, in this loop or another; a slot
+  // for a stage that runs already paces nothing, and a let-go one neither.
+  const dir = slotsDir(home());
+  const now = Date.now();
+  const taken = takeSlot({ dir, budget: 24, fresh: false, pace: CPU_WINDOW_MS });
+  const first = takeSlot({ dir, budget: 24, pace: CPU_WINDOW_MS });
+  assert.ok(taken && first, "a stage taken up holds no start back");
+  assert.equal(takeSlot({ dir, budget: 24, pace: CPU_WINDOW_MS }), null);
+  assert.deepEqual([startedWithin(slotHolders(dir), CPU_WINDOW_MS, now), startedWithin(slotHolders(dir), CPU_WINDOW_MS, now + CPU_WINDOW_MS + 1000)], [true, false]);
+  // What the stages used stays in their slots: 40 and 20 CPU minutes over two 10-minute stages is 3 threads a stage,
+  // so 24 threads fit 8, whatever the budget says, and a reading of the load at a start need not foresee their checks.
+  taken.release({ cpuMs: 40 * 60_000, ms: 10 * 60_000 });
+  first.release({ cpuMs: 20 * 60_000, ms: 10 * 60_000 });
+  const again = takeSlot({ dir, budget: 24, pace: CPU_WINDOW_MS });
+  assert.ok(again, "a start that ended paces nothing");
+  const demand = stageDemand(dir);
+  assert.deepEqual(demand, { cores: 3, stages: 2 }, "kept by the slot's next holder too");
+  assert.deepEqual(pick(machineRoom({ running: 3, cap: 24, budget: 24, held: 7, pressure: calm, demand })), [1, false]);
+  const full = machineRoom({ running: 3, cap: 24, budget: 24, held: 8, pressure: calm, demand });
+  assert.deepEqual([full.room, full.budget], [0, 8]);
+  assert.equal(machineRoom({ running: 3, cap: 24, budget: 4, held: 3, pressure: calm, demand }).budget, 4, "a lower budget a person set stands");
+  again.release();
+  assert.deepEqual(stageDemand(dir), { cores: 3, stages: 2 }, "a holder that ran nothing measured leaves the slot's measure");
+});
 
 /** A process that takes one slot with the real takeSlot and holds it: resolves {child, taken} once it has tried. */
 function holder(dir, budget, holderFields = {}) {

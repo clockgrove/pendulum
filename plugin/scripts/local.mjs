@@ -92,7 +92,7 @@ import { EDITED_REASON, authorGate, foundationTrusted, labelsVouched, objectiveI
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
 import { DRAFT_LABEL, draftActivationHold, goTrust, isDraft, labelTrust, readDraftActivationHold, stopCause } from "./lib/stop.mjs";
-import { freeOwnSlots, loopCap, machineBudget, machineLimits, machineRoom, readPressure, slotHolders, slotsDir, takeSlot } from "./lib/machine.mjs";
+import { CPU_WINDOW_MS, freeOwnSlots, loopCap, machineBudget, machineLimits, machineRoom, readPressure, slotHolders, slotsDir, stageDemand, startedWithin, takeSlot } from "./lib/machine.mjs";
 import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, hostAfterFailedLaunch, launchStage, stageExitOf, writeWhole } from "./stage-host.mjs";
 import { lapseFacts, lapseInput, openLapseCheck } from "./lib/lapse-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -2570,7 +2570,7 @@ export class Local {
       throw err.stageStarted ? err : Object.assign(err, { stageSetup: name });
     } finally {
       setUp();
-      slot?.release();
+      slot?.release(this.takeRan(issue));
       // A probe's window holds a serve start until its first work stage ends (probeStart).
       if (name === "work") this.probeStarts?.delete(issue);
     }
@@ -2845,7 +2845,12 @@ export class Local {
    * returns it: {code, signal, exit, spend, usageDir, stage, log, served, account fields, outage, usageLimit}.
    */
   stageEnded(usageDir, rec) {
-    const { code, signal } = stageExitOf(usageDir) ?? { code: null, signal: null };
+    const { code, signal, ran } = stageExitOf(usageDir) ?? { code: null, signal: null, ran: null };
+    // What it used of this machine's CPU, for the slot it ran in (takeRan).
+    if (ran) {
+      const sum = (this.ranHere ??= new Map()).get(rec.issue) ?? { cpuMs: 0, ms: 0 };
+      this.ranHere.set(rec.issue, { cpuMs: sum.cpuMs + ran.cpuMs, ms: sum.ms + ran.ms });
+    }
     try {
       for (const f of [STAGE_RECORD, STAGE_EXIT]) rmSync(join(usageDir, f), { force: true });
     } catch {
@@ -2878,6 +2883,17 @@ export class Local {
     // A usage limit the reviewer met on its own harness (#1050) holds the reviewer's account, not the work's.
     const reviewerLimit = reviewer && result?.usageLimit?.harness === reviewer.harness && reviewer.harness !== harness;
     return { code, signal, exit: result?.exit ?? null, ...stageSpendOf(result), usageDir, stage: rec.stage, log: rec.log, served: Number(result?.servedPasses) > 0, ...(reviewerLimit ? { account: reviewer.account.name, hold: reviewerHold, pinned: false, pin: null } : account ? { account, hold, pinned: !!rec.pinned, pin: rec.pin ?? null } : {}), ...(result?.exit === "paused" && result.outage ? { outage: result.outage } : {}), ...(result?.exit === "paused" && result.usageLimit ? { usageLimit: result.usageLimit } : {}) };
+  }
+
+  /**
+   * The CPU time and run time of the stages of Objective `issue` that ended here since this was last asked (stageEnded),
+   * `{cpuMs, ms}` or null for none: what the slot they ran in says of its last holder when it is let go
+   * (lib/machine.mjs stageDemand).
+   */
+  takeRan(issue) {
+    const ran = this.ranHere?.get(issue) ?? null;
+    this.ranHere?.delete(issue);
+    return ran;
   }
 
   /** Remove a stage's own temp directory and its gateway relay socket directory (handSocketDir's record): Pendulum's teardown, a failure logged and never the stage's end. */
@@ -5206,6 +5222,8 @@ export class Local {
   /**
    * The machine's room for this loop's new starts now (lib/machine.mjs machineRoom), with its cap: PENDULUM_LOCAL_MAX_CONCURRENT,
    * else the machine's budget, and its saturation limits (machineLimits). A budget or limit that cannot be used is said once.
+   * Read from the slots every loop here shares: the stages held, whether one started within the CPU reading's window,
+   * and what the stages that ran here used (stageDemand).
    */
   machineBox(running) {
     const { home, dir, proc } = this.machinePlaces();
@@ -5217,13 +5235,16 @@ export class Local {
     if (problems && problems !== this.saidLimits) log(`machine limits: ${problems}; Pendulum's defaults stand for those`);
     this.saidLimits = problems;
     const cap = loopCap(process.env.PENDULUM_LOCAL_MAX_CONCURRENT ?? this.wf.PENDULUM_LOCAL_MAX_CONCURRENT, budget.stages);
-    let held = 0;
+    let holders = [];
+    let demand = null;
     try {
-      held = slotHolders(dir).length;
+      holders = slotHolders(dir);
+      demand = stageDemand(dir);
     } catch (e) {
       this.slotTrouble(e);
     }
-    return { ...machineRoom({ running, cap, budget: budget.stages, held, pressure: readPressure({ root: proc }), limits: limits.pressure }), cap, from: budget.from, file: budget.file, dir };
+    const room = machineRoom({ running, cap, budget: budget.stages, held: holders.length, pressure: readPressure({ root: proc }), limits: limits.pressure, demand, starting: startedWithin(holders, CPU_WINDOW_MS) });
+    return { ...room, cap, from: budget.from, file: budget.file, dir };
   }
 
   /** A slot directory this loop cannot use: said once per cause; its stages then start uncounted, as the room allows. */
@@ -5234,10 +5255,13 @@ export class Local {
     return { assign() {}, release() {} };
   }
 
-  /** One slot of the machine's budget, held while a stage runs; a slot directory that cannot be used gives a slot of none. */
-  slotFor(box, force, holder) {
+  /**
+   * One slot of the machine's budget, held while a stage runs; a slot directory that cannot be used gives a slot of none.
+   * `fresh`: for a stage that starts now, which paces the machine's next start (takeSlot); false for one that runs already.
+   */
+  slotFor(box, force, holder, fresh = true) {
     try {
-      return takeSlot({ dir: box.dir, budget: box.budget, force, holder: { repo: this.repoFull, ...holder } });
+      return takeSlot({ dir: box.dir, budget: box.budget, force, fresh, pace: box.window ?? 0, holder: { repo: this.repoFull, ...holder } });
     } catch (e) {
       return this.slotTrouble(e);
     }
@@ -5260,7 +5284,7 @@ export class Local {
       let got = must ? 0 : Math.min(n, unclaimed);
       unclaimed -= got;
       while (got < n && (must || left > 0)) {
-        const slot = this.slotFor(box, force || must, { cmd: "serve" });
+        const slot = this.slotFor(box, force || must, { cmd: "serve" }, !must);
         if (!slot) {
           left = 0;
           break;
@@ -5293,7 +5317,7 @@ export class Local {
         task().finally(() => {
           running.delete(n);
           if (stages.get(n) === mine) stages.delete(n);
-          slot.release();
+          slot.release(this.takeRan(n));
         }),
       );
     };
@@ -5704,7 +5728,7 @@ export class Local {
           const got = slots.take(n);
           if (got < n) waiting = true;
           return got;
-        }, localFull: waitLine || box.why || "this loop is at PENDULUM_LOCAL_MAX_CONCURRENT", localHeld, localHold: (issue) => {
+        }, localFull: waitLine || box.why || box.paced || "this loop is at PENDULUM_LOCAL_MAX_CONCURRENT", localHeld, localHold: (issue) => {
           const held = this.limitHold(issue.labels, issue.number, issue.updated_at ?? null);
           if (held) waiting = true;
           return held;
@@ -5779,7 +5803,7 @@ export class Local {
       }
       const holding = (result.skipped || []).filter((s) => given.get(s.number)?.why === s.reason);
       const picks = (result.ready || []).filter((n) => !running.has(n) && !reviews.some((r) => r.issue === n));
-      if (free.length > reviews.length && !holdAll) log(`${free.length - reviews.length} review(s) wait for a free slot on this machine`);
+      if (free.length > reviews.length && !holdAll) log(`${free.length - reviews.length} review(s) wait for a slot on this machine${box.paced ? ` (${box.paced})` : ""}`);
       // What holds new starts on this machine, said once: here, unless the dispatcher's reason (localFull) says it already.
       const hold = box.why && result.reason !== box.why ? `; holding new starts: ${box.why}` : "";
       // Each stage in flight here by its kind (flightName): a rebase says so.
