@@ -11,7 +11,7 @@
 //  - One lease per Objective, a marker comment: taken by write-then-read-back, the oldest unexpired holder wins,
 //    renewed while the action runs, released at its end.
 import { CHECKS_APPEAR_MS, addLabels, findPr, findProject, getIssue, getPr, listTimeline, moveCard, removeLabel, rest, listComments, primeWriters, githubNow, verifyAuthors } from "./github.mjs";
-import { BLOCK_NEXT, isSelf, keptMergeOf, knownWriter, marker, openBlockersOf, ownRecord, pinnedMaintainer, restartedAt, selfLogin, spendParts, staleDecision } from "./logic.mjs";
+import { BLOCK_NEXT, UNJUDGED_PROGRESS, isSelf, keptMergeOf, knownWriter, marker, openBlockersOf, ownRecord, pinnedMaintainer, restartedAt, selfLogin, spendParts, staleDecision } from "./logic.mjs";
 import { goTrust, labelTrust, reopenedIn, requeuedIn } from "./stop.mjs";
 import { objectiveZone, timeZone, whenText } from "./clock.mjs";
 import { NO_LEDGER, NO_LEDGER_FIX, claimOf, leftAfter, ledgerIn, openItems, planHomeIn } from "./ledger.mjs";
@@ -516,8 +516,10 @@ export function waitFields(kind, { wait = null, usageLimit = null, at = new Date
  * (commands-resume.mjs commandsDigest); on a `resumed` record, the digest Pendulum resumed it for (commandsResume).
  * `by`: on a Block, the Pendulum version that wrote it. `launch`: true on a Block whose stage's sandbox never started
  * its harness (harness.mjs sandboxUnstarted); on a `resumed` record, the Pendulum version that resumed it (launchResume).
+ * `unjudged`: true on a Block made because a fix pass's progress got no judgement (session.mjs validationLoop,
+ * queueRedSteps); on a `resumed` record, the Pendulum version that resumed it (unjudgedResume).
  */
-export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, next = null, form = null, event = null, until = null, on = null, delivers = null, followed = null, kept = null, commands = null, launch = null, by = PENDULUM_VERSION, at = new Date().toISOString() }) {
+export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, next = null, form = null, event = null, until = null, on = null, delivers = null, followed = null, kept = null, commands = null, launch = null, unjudged = null, by = PENDULUM_VERSION, at = new Date().toISOString() }) {
   if (!EXIT_KINDS.includes(kind)) throw new Error(`unknown exit kind ${kind}`);
   // A Block's kept merge (logic.mjs keptMergeOf): what `pendulum accept-merge` shows and pushes on a person's yes.
   const keptMerge = kind === "blocked" ? keptMergeOf(kept) : null;
@@ -539,11 +541,12 @@ export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, 
     ...((kind === "blocked" || kind === "resumed") && typeof commands === "string" && commands ? { commands } : {}),
     ...(kind === "blocked" && by ? { by: String(by) } : {}),
     ...((kind === "blocked" && launch === true) || (kind === "resumed" && typeof launch === "string" && launch) ? { launch } : {}),
+    ...((kind === "blocked" && unjudged === true) || (kind === "resumed" && typeof unjudged === "string" && unjudged) ? { unjudged } : {}),
   };
 }
 
-/** Why Pendulum resumes a Block by itself, as its `resumed` record's `cause`: the repository's command settings changed (commands-resume.mjs), or its stage's harness never started (launchResume). */
-export const RESUME_CAUSES = Object.freeze(["commands", "launch"]);
+/** Why Pendulum resumes a Block by itself, as its `resumed` record's `cause`: the repository's command settings changed (commands-resume.mjs), its stage's harness never started (launchResume), or its fix pass's progress got no judgement (unjudgedResume). */
+export const RESUME_CAUSES = Object.freeze(["commands", "launch", "unjudged"]);
 
 /** A launchResume's `resumed` record's reason. */
 export const LAUNCH_RESUMED = "resumed by Pendulum: its stage's harness never started, which was Pendulum's own failure";
@@ -568,12 +571,43 @@ export function launchResume(exits, version) {
   return { kind: "resumed", cause: "launch", launch: version, reason: LAUNCH_RESUMED };
 }
 
+/** An unjudgedResume's `resumed` record's reason. */
+export const UNJUDGED_RESUMED = "resumed by Pendulum: its fix pass's progress got no judgement, and another version of Pendulum runs now";
+
+// A Block made because a fix pass's progress got no judgement: it says so (`unjudged`).
+// Migration, removed at 1.0: a Block written before Blocks named their writer (no `by`) had no `unjudged` to carry, and
+// the one this left (clockgrove#1574) is a review stage's, on its PR, Pendulum's own with resume as its way on, whose
+// reason says logic.mjs UNJUDGED_PROGRESS. That Block alone is taken as one too; no Block this Pendulum writes is,
+// whatever its reason.
+const unjudgedBlock = (x) =>
+  x?.kind === "blocked" &&
+  (x.unjudged === true || (typeof x.by !== "string" && x.cause === "pendulum" && x.next === "resume" && x.stage === "review" && Number.isInteger(x.pr) && String(x.reason ?? "").includes(UNJUDGED_PROGRESS)));
+
+/**
+ * Whether Pendulum resumes a Blocked Objective by itself because a fix pass's progress got no judgement (#1396), from
+ * its exit records and `version`, the Pendulum this pass runs: the newest record is such a Block (unjudgedBlock),
+ * written by another version than this one (`by`), and Pendulum has not resumed it for this version already in the run
+ * of such Blocks and `resumed` records that ends at it (any other record starts a new run, as commands-resume.mjs
+ * commandsResume reads it). So each version resumes a run at most once: a judgement still not made Blocks again and
+ * waits for a person or another version, and two passes on two versions each resume it once, never back and forth.
+ * Returns the `resumed` record's fields, or null.
+ */
+function unjudgedResume(exits, version) {
+  const list = exits || [];
+  const last = list.at(-1);
+  if (!unjudgedBlock(last) || typeof version !== "string" || !version || last.by === version) return null;
+  let i = list.length - 1;
+  while (i > 0 && (list[i - 1].kind === "resumed" || unjudgedBlock(list[i - 1]))) i -= 1;
+  if (list.slice(i).some((x) => x.kind === "resumed" && x.cause === "unjudged" && x.unjudged === version)) return null;
+  return { kind: "resumed", cause: "unjudged", unjudged: version, reason: UNJUDGED_RESUMED };
+}
+
 /**
  * Pendulum's own resume of a Blocked Objective, the one rule the dispatcher asks: the `resumed` record's fields (its
  * `cause` one of RESUME_CAUSES), or null. `commands`: the digest of the command settings a stage on this pass's route
- * would run with (commandsResume); `version`: the Pendulum this pass runs (launchResume).
+ * would run with (commandsResume); `version`: the Pendulum this pass runs (launchResume, unjudgedResume).
  */
-export const ownResume = (exits, { commands = null, version = null } = {}) => commandsResume(exits, commands) ?? launchResume(exits, version);
+export const ownResume = (exits, { commands = null, version = null } = {}) => commandsResume(exits, commands) ?? launchResume(exits, version) ?? unjudgedResume(exits, version);
 
 /**
  * The Objective's exit records since its last restart, oldest first, from Pendulum's record comment on the issue; the

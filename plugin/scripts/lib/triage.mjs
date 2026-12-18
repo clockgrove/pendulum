@@ -28,7 +28,7 @@ import { Evaluator, Lexer, Parser, data as exprData } from "../../vendor/@action
 import { Binary, ContextAccess, Grouping, IndexAccess, Literal, Logical, Unary } from "../../vendor/@actions/expressions/dist/ast.js";
 import { falsy } from "../../vendor/@actions/expressions/dist/result.js";
 import { homedir } from "node:os";
-import { basename } from "node:path";
+import { basename, extname } from "node:path";
 import { deciderKeyState, deciderKeys, openDecider } from "./decider.mjs";
 import { GATEWAY, hostedOf } from "./adapters/decider.mjs";
 import { cleanLog, failedStep, failingStep, jobLog, listComments, logWindow, rest, stepLines } from "./github.mjs";
@@ -473,6 +473,53 @@ export function changeMentions(sig, names) {
     for (const t of names.tests) if (l.includes(t)) tests.add(t);
   }
   return { files: [...files], tests: [...tests] };
+}
+
+/**
+ * The file names a failure's lines and stack frames name (failureSignature's `lines` and `context`): the last part of
+ * each whole path in them (PATH_DELIM), a path being a part with a directory in it and an extension (node:path extname). What another
+ * run's log is looked up by (fileLines), never a verdict.
+ */
+export const namedFiles = (sig) => [...new Set(namedPaths(sig).map((t) => basename(t)))];
+
+/** The whole paths those lines name (namedFiles), as logged, each once: what a changed path is matched with by its trailing parts. */
+export function namedPaths(sig) {
+  const out = new Set();
+  for (const raw of [...(sig?.lines || []), ...(sig?.context || [])]) {
+    for (const t of String(raw).replace(/\\/g, "/").split(PATH_DELIM)) if (t.includes("/") && extname(basename(t)).length > 1) out.add(t);
+  }
+  return [...out];
+}
+
+// The pass and fail marks a test runner opens a file's or a test's result line with: Vitest and Jest's ✓ × ❯ PASS
+// FAIL, node:test's ✔ ✖, TAP's ok and not ok, Go's ok and FAIL.
+const RESULT_MARKS = new Set(["✓", "✔", "√", "✖", "×", "✗", "✘", "❯", "PASS", "FAIL", "FAILED", "ok", "not ok"]);
+/** Whether a log line is a runner's result line: its first word, or its first two, is one of RESULT_MARKS. */
+const resultLine = (l) => {
+  const [a, b] = l.split(/\s+/);
+  return RESULT_MARKS.has(a) || RESULT_MARKS.has(`${a} ${b}`);
+};
+
+/** How many lines of one log the base comparison shows (fileLines), and each line's cut. */
+export const FILE_LINES = Object.freeze({ lines: 5, chars: 200 });
+
+/**
+ * The lines of a job's log `text` that name one of the files `names` (namedFiles), by file name as the last part of a
+ * whole path in the line (PATH_DELIM), as logged less colour codes and timestamps, each once, FILE_LINES.lines of
+ * them: the runner's result lines first (resultLine: a test file's pass or fail mark with its duration, on a run
+ * that passed as on one that failed), then the others, each kind in the log's order. Evidence for the fix pass and
+ * the progress check, never a verdict.
+ */
+export function fileLines(names, text) {
+  const want = new Set(names || []);
+  const out = new Set();
+  if (!want.size) return [];
+  for (const raw of cleanLog(text).split("\n")) {
+    const l = raw.trim();
+    if (l && !out.has(l) && l.replace(/\\/g, "/").split(PATH_DELIM).some((t) => want.has(basename(t)))) out.add(l);
+  }
+  const all = [...out];
+  return [...all.filter(resultLine), ...all.filter((l) => !resultLine(l))].slice(0, FILE_LINES.lines).map((l) => l.slice(0, FILE_LINES.chars));
 }
 
 // ------------------------------------------------------------------ the record
@@ -1473,6 +1520,7 @@ export function triageLine({ sha, model, jobs, outcome, floor = confidenceFloor(
   const each = jobs.map((j) => {
     const again = j.repeat ? `, ${typeof j.repeat === "string" ? j.repeat : "seen before"}` : "";
     const sig = j.sig.id ? `${j.sig.id}${again}${j.sig.line ? ` \`${j.sig.line.replace(/`/g, "'")}\`` : ""}` : `no failure line found${again}`;
+    if (j.base) return `${j.name}: not asked, ${j.base}: the change's, never a flake to rerun`;
     if (j.notAsked) return `${j.name}: not read nor asked, ${j.notAsked} already sends the red to the fix pass`;
     if (j.after) return `${j.name}: ${j.cancel?.said ?? `cancelled after ${j.after} failed`}, not asked: that job decides`;
     if (j.cancel) return `${j.name}: ${j.cancel.said}, never a flake: no model asked, no rerun`;
@@ -1486,7 +1534,9 @@ export function triageLine({ sha, model, jobs, outcome, floor = confidenceFloor(
  * (workflow-template.yml gives the work and review jobs actions: write), locally the repository token (Actions: read
  * and write). `progress` is the run's progressReporter. `red({sha, failedRuns, required, until})` returns {rerun,
  * ignoreIds, jobs}; `until` (ms) bounds its wait for a workflow run still in progress, which must complete before its
- * failed jobs can be rerun. The model is the decider's (decider.mjs openDecider): the gateway's `triage_model` with a
+ * failed jobs can be rerun. `passes` (a Map by job name, #1396): the jobs the default branch's probe saw pass beside an
+ * earlier red of the stage, each with that fact (reds.mjs passedFact): such a job is the change's by the fact, so it
+ * is not asked and the red is never rerun as a flake, here or by `again`. The model is the decider's (decider.mjs openDecider): the gateway's `triage_model` with a
  * key, else the stage's own harness (`stage`: its harness, model, env and usage record) on its login. With neither
  * (`off` is the key's code why) every red goes to the fix pass, and the first says so, once per stage.
  * `again({sha, failedRuns, until})`, with or without a key: the failed jobs rerun once on a head a fix pass left
@@ -1772,7 +1822,7 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
 
   // `signal` (the caller's wait's): a wait that ended asks nothing more and records nothing but reruns already made
   // (`aborted`).
-  const red = function* ({ sha, failedRuns = [], required = [], until = 0, signal = null }) {
+  const red = function* ({ sha, failedRuns = [], required = [], until = 0, signal = null, passes = null }) {
     const no = { rerun: false };
     const ended = { rerun: false, aborted: true };
     if (!failedRuns.length) return no;
@@ -1786,7 +1836,7 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
       yield* record(`triage: the failed jobs on ${sha.slice(0, 7)} were already rerun once; fix pass`, {}, "rerun-once");
       return no;
     }
-    const { notActions, jobs, runIds } = yield* askJobs({ sha, failedRuns, required, seen });
+    const { notActions, jobs, runIds } = yield* askJobs({ sha, failedRuns, required, seen, passes });
     if (signal?.aborted) return ended;
     if (notActions) {
       yield* record(`triage: ${notActions} is not an Actions job, so it cannot be rerun; fix pass`, {}, "not-rerunnable");
@@ -1827,7 +1877,7 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
   // ends it too ({notActions}). Each job is a question of its own: equal annotations do not make two jobs' failures one
   // (otherFailure). A structural aggregate whose job needs another failing job is left out, its log not read
   // (jobsToTriage). Returns {jobs, runIds} (the asked jobs' workflow runs), or {notActions}.
-  const askJobs = function* ({ sha, failedRuns, required, seen }) {
+  const askJobs = function* ({ sha, failedRuns, required, seen, passes = null }) {
     const { files, names } = yield* prNames(sha);
     const runs = failedRuns || [];
     const agg = (r) => isAggregate(r, runs, required);
@@ -1854,6 +1904,13 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
         continue;
       }
       if (!(yield* triaged(sha, r, job, runs, required, needs))) continue;
+      // A job the default branch's probe saw pass beside an earlier red of this stage (`passes`, #1396): a fact, so no
+      // model is asked whose label could stand against it, and the red is never rerun as a flake.
+      if (passes?.has(r.name)) {
+        jobs.push({ id: r.id, name: r.name, sig: { id: null, line: "", lines: [], context: [] }, repeat: "", step: "", verdict: null, confidence: null, base: passes.get(r.name) });
+        decided = `${r.name} passing on the default branch`;
+        continue;
+      }
       const { text, sig } = yield* readJob(r);
       const one = yield* askJob({ sha, r, job, text, sig, names, files, seen });
       jobs.push(one);
@@ -1994,6 +2051,8 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
     if (seen.refused) return { rerun: false, refused: { earlier: true, unchanged: true, where: env.GITHUB_ACTIONS ? "actions" : "local" } };
     if (seen.reruns.has(sha)) return { rerun: false, already: true };
     const caused = (asked.get(sha) || []).filter((j) => j.verdict === "change_caused");
+    const based = (asked.get(sha) || []).filter((j) => j.base);
+    if (based.length) return { rerun: false, skipped: `${based.map((j) => `${j.name}: ${j.base}`).join("; ")}: the red is this change's` };
     if (caused.length) return { rerun: false, skipped: `triage read it as caused by the change: ${caused.map((j) => `${j.name} ${typeof j.confidence === "number" ? j.confidence.toFixed(2) : ""}`.trim()).join(", ")}` };
     const { names } = yield* prNames(sha);
     // The model's answers on this head, by job: a job it gave no verdict (triage off, an error, a timeout, not asked) is

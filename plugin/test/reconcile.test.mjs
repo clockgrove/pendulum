@@ -10,7 +10,7 @@ import { blockCommands, commandsDigest, commandsResume } from "../scripts/lib/co
 import { startVerdict } from "../scripts/lib/act.mjs";
 import { drawn, owedWait, reviewLeased, reviewUnbegun } from "../scripts/dispatch.mjs";
 import { RUN_SHOWS_MS, reviewLost } from "../scripts/lib/relaunch.mjs";
-import { DONE_WINDOW_HOURS, closedCardTidies, decideExit, doneTidies, exitValidation } from "../scripts/lib/logic.mjs";
+import { DONE_WINDOW_HOURS, UNJUDGED_PROGRESS, closedCardTidies, decideExit, doneTidies, exitValidation } from "../scripts/lib/logic.mjs";
 import { reopenedIn } from "../scripts/lib/stop.mjs";
 import { blockFields, mergeStepWrites } from "../scripts/lib/session.mjs";
 import { questionStands, readyMark } from "../scripts/review.mjs";
@@ -147,6 +147,32 @@ test("#1392: a setup Block made by the repository's own command is resumed by Pe
   const stuck = decideExit({ harness: { ok: true }, pr: { exists: true, draft: false, body: "" }, commits: 1, validation: exitValidation({ passes: 1, green: false, stuck: { reason: "install failed", cause: "setup", commands: true } }) });
   assert.equal(blockCommands(stuck, { setup: "make deps" }), commandsDigest({ setup: "make deps" }));
   assert.equal(blockCommands({ ...stuck, cause: "work" }, {}), null);
+});
+
+test("#1396: a Block made because a fix pass's progress got no judgement is resumed once per other Pendulum version in its run; clockgrove#1574's record, written before Blocks named their writer, is taken as one", () => {
+  const opts = { version: "0.10.124" };
+  const block = (by, min) => exitRecord({ kind: "blocked", stage: "review", pr: 40, cause: "pendulum", next: "resume", unjudged: true, by, at: at(min) });
+  const resumed = (version, min) => exitRecord({ kind: "resumed", stage: "dispatch", cause: "unjudged", unjudged: version, at: at(min) });
+  assert.equal(block("0.10.123", -60).unjudged, true);
+  assert.equal(ownResume([block("0.10.124", -60)], opts), null, "this version made it: a person, or the next version");
+  const resume = ownResume([block("0.10.123", -60)], opts);
+  assert.deepEqual([resume.kind, resume.cause, resume.unjudged], ["resumed", "unjudged", "0.10.124"]);
+  is({ exits: [block("0.10.123", -60), exitRecord({ ...resume, stage: "dispatch", at: at(-1) })], pr: open() }, "Queued", "start work");
+  // Two serves on two versions: each resumes the run once, whichever version's stage Blocks next.
+  const run = [block("0.10.123", -60), resumed("0.10.124", -50), block("0.10.123", -40)];
+  assert.equal(ownResume(run, opts), null);
+  assert.equal(ownResume(run, { version: "0.10.125" }).unjudged, "0.10.125");
+  // Any other Block of Pendulum's own with resume as its way on needs a person: never resumed.
+  assert.equal(ownResume([exitRecord({ kind: "blocked", stage: "review", pr: 40, cause: "pendulum", next: "resume", reason: `the fix pass before it ${UNJUDGED_PROGRESS}`, by: "0.10.123" })], opts), null);
+  // The stamp: only a stall whose judgement was not made, Pendulum's own; the work's stall carries none.
+  const stall = (more) => decideExit({ harness: { ok: true }, pr: { exists: true, draft: false, body: "" }, commits: 1, validation: exitValidation({ passes: 2, green: false, stalled: "the fix pass before it stalled", ...more }) });
+  assert.equal(blockFields({ issue: 7, cause: "pendulum", unjudged: stall({ stalledCause: "pendulum", stalledUnjudged: true }).unjudged }).unjudged, true);
+  assert.equal(Object.hasOwn(stall({ stalledCause: "work" }), "unjudged"), false);
+  // clockgrove#1574's record as it stands on the issue: no `by`, no `unjudged`.
+  const legacy = { kind: "blocked", stage: "review", at: at(-60), pr: 1578, reason: "validation red on Pendulum's pass 2: the fix pass before it could not be judged for progress: the failing jobs changed without fewer of them failing and the rest passing, and the decision model (perplexity/pplx-decider-v1.2) judged it no closer to green at 0.16, under 0.7; failing: quality, tests (q", cause: "pendulum", next: "resume" };
+  assert.equal(ownResume([legacy], opts).cause, "unjudged");
+  assert.equal(ownResume([{ ...legacy, reason: "PR #1578 has a push Pendulum did not make" }], opts), null);
+  assert.equal(ownResume([legacy, resumed("0.10.124", -30), legacy], opts), null);
 });
 
 test("Done: a closed issue is Done whatever its records say, and is tidied once", () => {

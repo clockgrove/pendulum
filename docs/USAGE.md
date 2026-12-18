@@ -168,7 +168,7 @@ Two states mean Pendulum needs you. Neither holds up the queue.
 
 Then:
 
-- **Blocked:** fix what the comment names, then `pendulum resume`. A failed setup or install command's Block resumes itself once those settings change; a never-started harness's, once per Pendulum version. Restart only to redo work: it discards the PR, review and branch commits. Quoted output lists red required checks first.
+- **Blocked:** fix what the comment names, then `pendulum resume`. A failed setup or install's Block resumes once those settings change; a never-started harness's or unjudged fix's, once per version. Restart only to redo work: it discards the PR, review and branch commits. Quoted output lists red required checks first.
 - **A work pass blocked with no cause** (no commit, plan item, question or host) gets one fresh session first.
 - **Red checks a fix pass could not change:** one fresh worker session gets the failing output, once per head, when `max_usd` and time allow. A Block naming both passes: fix the branch, then resume.
 - **A red the default branch shares** waits for it, with no Block; so, told once, does a red outside the change that a sibling shares or a fix pass on its files leaves.

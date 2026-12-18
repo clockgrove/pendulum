@@ -1329,6 +1329,9 @@ export const BLOCK_CAUSES = Object.freeze({
 /** Why Pendulum resumed a Block by itself (commands-resume.mjs commandsResume): its `resumed` record's reason, and its stage's progress line. */
 export const COMMANDS_RESUMED = "resumed by Pendulum: the setup, install or validation settings its stages run with changed since its Block";
 
+/** How a Block says its fix pass got no judgement of progress (session.mjs validationLoop, queueRedSteps). */
+export const UNJUDGED_PROGRESS = "could not be judged for progress";
+
 /** A Block's ways on (session.mjs nextStep): resume, resume once the work's cause is fixed, restart, replan, or none. */
 export const BLOCK_NEXT = Object.freeze(["resume", "work", "restart", "replan", "none"]);
 
@@ -1729,8 +1732,8 @@ export function exitValidation(validation) {
   if (validation.handedOff) return { passes: validation.passes, green: true };
   const fixDied = !!validation.died && !validation.green && !validation.conflict;
   if (validation.question || validation.conflict || (!fixDied && (validation.died || validation.harness))) return undefined;
-  const { passes, green, lastOutput, command, baseFailure, baseWait, notStarted, triageRefused, triageRefusedCause, scope, unchanged, freshPass, stalled, stalledCause } = validation;
-  return { passes, green, lastOutput, command, baseFailure, baseWait, notStarted, stuck: validation.stuck?.reason, stuckCause: validation.stuck?.cause, stuckCommands: validation.stuck?.commands === true, triageRefused, triageRefusedCause, scope, unchanged, freshPass, stalled, stalledCause, ...(fixDied ? { fixDied: validation.harness || {} } : {}) };
+  const { passes, green, lastOutput, command, baseFailure, baseWait, notStarted, triageRefused, triageRefusedCause, scope, unchanged, freshPass, stalled, stalledCause, stalledUnjudged } = validation;
+  return { passes, green, lastOutput, command, baseFailure, baseWait, notStarted, stuck: validation.stuck?.reason, stuckCause: validation.stuck?.cause, stuckCommands: validation.stuck?.commands === true, triageRefused, triageRefusedCause, scope, unchanged, freshPass, stalled, stalledCause, stalledUnjudged, ...(fixDied ? { fixDied: validation.harness || {} } : {}) };
 }
 
 /**
@@ -1890,7 +1893,9 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
     // the refusal's (`triageRefusedCause`, triage.mjs refusedRerunCause: `setup` or `outage`), Pendulum's when none was given.
     const refused = validation.triageRefused ? (Object.hasOwn(BLOCK_CAUSES, validation.triageRefusedCause ?? "") ? validation.triageRefusedCause : "pendulum") : "work";
     const cause = validation.stalled && Object.hasOwn(BLOCK_CAUSES, validation.stalledCause ?? "") ? validation.stalledCause : refused;
-    return { exit: "blocked", reason: `${validation.triageRefused ? `${red}; ${validation.triageRefused}` : red}${whole}`, cause };
+    // `unjudged`: the fix pass's progress got no judgement (session.mjs validationLoop), which another version of
+    // Pendulum resumes (reconcile.mjs ownResume).
+    return { exit: "blocked", reason: `${validation.triageRefused ? `${red}; ${validation.triageRefused}` : red}${whole}`, cause, ...(validation.stalled && validation.stalledUnjudged === true && cause === "pendulum" ? { unjudged: true } : {}) };
   }
   // No exit record because the pass it would be asked after was cut off (session.mjs exitRecord): the provider's stop,
   // findings it left open included.
