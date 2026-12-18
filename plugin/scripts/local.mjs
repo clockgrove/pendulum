@@ -5408,9 +5408,9 @@ export class Local {
     }
     const pressure = readPressure({ root: proc });
     const win = cpuWindow({ home, root: proc, cpus: pressure.cpus });
-    // Room up to the threads busy at which this boot was found saturated, this tick included (saturatedAt).
+    // Room up to the threads busy at which this machine was found saturated, this tick's reading included (saturatedAt).
     const level = win ? saturatedAt(win.level, win.cpu, saturation(pressure, limits.pressure), pressure) : null;
-    const cpu = win ? cpuRoom(win.cpu, holders.length, takenSince(holders, win.cpu.from), level) : null;
+    const cpu = win ? cpuRoom(win.cpu, holders.length, takenSince(holders, win.cpu.from), level.sat) : null;
     if (win) saveCpu(home, win.shots, cpu, win.cpu, level, pressure.cpus);
     return { ...machineRoom({ running, cap, budget: budget.stages, held: holders.length, pressure, limits: limits.pressure, cpu }), cap, from: budget.from, file: budget.file, dir, fits: cpuFits(cpu, win?.cpu.from) };
   }
