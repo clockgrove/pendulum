@@ -6,7 +6,7 @@ user-invocable: false
 
 # Review the PR
 
-You get the Objective's issue text, the PR diff and the PR body. You produce review comments and a judgment of each acceptance entry; Pendulum posts them as one review. You do not decide whether the PR merges: validation, the merge queue and the owner do. One pass, then stop.
+You get the Objective's issue text, the PR diff and the PR body. You produce review comments and a judgment of each acceptance entry; Pendulum posts them as one comment-only review. You do not decide whether the PR merges: validation, the merge queue and the owner do. One pass, then stop.
 
 ## Read in this order
 

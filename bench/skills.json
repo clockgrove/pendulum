@@ -135,9 +135,9 @@
       }
     },
     "pendulum-review-pr": {
-      "sha256": "40a3c73a07613c0d5ddd2f6f06ef36c19d2d0276a0af3250ee36858c44a01ded",
+      "sha256": "07b5e16b7594c2afa42d831f9d3d8ae701a4123ba2b105bf692fff2ea451a507",
       "lines": 51,
-      "words": 698,
+      "words": 699,
       "files": {
         "agents/openai.yaml": {
           "sha256": "f063214cb1f6d39628390a15f88c1ebe5130b8aaf8c96e86743775e00caebb4e",
@@ -145,9 +145,9 @@
           "words": 22
         },
         "reference.md": {
-          "sha256": "8f6c75da5516272c2dc93cdb2dfa5124456cad259632d572adf92e54468ac836",
-          "lines": 88,
-          "words": 2359
+          "sha256": "c17ffc828fa538854bc7d2bf25d722a9a498473b77c7f377a129da6d00571fa3",
+          "lines": 90,
+          "words": 2393
         }
       }
     },

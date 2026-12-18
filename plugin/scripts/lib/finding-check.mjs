@@ -235,7 +235,7 @@ function findingPart({ finding, reply, diff, bodyDiff }, data) {
  * The parts of the re-check every finding shares (#815): the hand-over patch as the answer pass left it (`handover`,
  * #705: the change to protected paths Pendulum hands to a person, part of the PR's change; no part at all without one),
  * the issue's acceptance entries (logic.mjs acceptanceEntries; the issue's text when it names none), the repository's
- * rules (`rules`: AGENTS.md, protected paths, validation commands; review.mjs findingRules), the maintainers'
+ * rules (`rules`: the default branch's rule files, protected paths, validation commands; review.mjs findingRules), the maintainers'
  * recorded decisions (`decisions`: session.mjs objectiveDecisions' only, by authors with write access; decisionsText)
  * and, on a split part that is not the last (`split`, splitItems, #1092), the plan items it claims and those open for
  * later parts, each with its id, text and acceptance entries.

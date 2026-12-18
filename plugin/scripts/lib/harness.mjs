@@ -430,6 +430,20 @@ export function copilotRunner({ harness, agent, clone, env = process.env, copilo
 }
 
 /**
+ * How each harness is kept from loading the repository's instruction files (AGENTS.md, CLAUDE.md, Copilot's
+ * instructions) from its working tree: a reviewer call's (runHarness `reviewer`), whose rules come from the default
+ * branch in $PENDULUM_IN instead (review.mjs ruleFilesAt, #1378), since the PR under review can change its own copies.
+ * Each checked on the installed CLI against a local endpoint that captured the request (Claude Code 2.1.352, Codex
+ * 0.177.3, Copilot 1.0.125): the files' text was in the request without the setting and absent with it, and Claude
+ * Code's and Copilot's agent definitions still loaded with it.
+ */
+export const NO_INSTRUCTION_FILES = Object.freeze({
+  claude: { env: { CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1" } },
+  codex: { args: ["-c", "project_doc_max_bytes=0"] },
+  copilot: { args: ["--no-custom-instructions"] },
+});
+
+/**
  * The command line for one run. `resume` is the session id of the run to continue
  * (Claude --resume, Codex exec resume, Copilot --resume); `agent` names a pinned
  * agent definition to run as (Claude --agent, Copilot --agent; Codex has no flag,
@@ -437,8 +451,9 @@ export function copilotRunner({ harness, agent, clone, env = process.env, copilo
  * run's answer must match, goes to Claude Code as --json-schema; Codex reads it from `schemaFile` (--output-schema takes
  * a path only). `structured`: whether the CLI was asked to hold the answer to it (Copilot has no such option).
  * `timeoutMs`: the pass's wall clock, how long Claude Code waits for its background sub-agents (backgroundWaitMs).
+ * `instructions: false`: the run loads none of the repository's instruction files (NO_INSTRUCTION_FILES).
  */
-export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, usageFile, effort, compaction = null, local = null, runner = null, cacheTtl = null, cacheMs = null, creditUsd = COPILOT_CREDIT_USD, shellSecrets = [], gateway = null, proxyPort = null, schema = null, schemaFile = null, timeoutMs = null }) {
+export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, usageFile, effort, compaction = null, local = null, runner = null, cacheTtl = null, cacheMs = null, creditUsd = COPILOT_CREDIT_USD, shellSecrets = [], gateway = null, proxyPort = null, schema = null, schemaFile = null, timeoutMs = null, instructions = true }) {
   // The credentials kept from the model's commands: every one, less the worker secrets opted in to its shell.
   const hidden = hiddenFromShell(shellSecrets);
   // Fewer and smaller model calls (lib/context.mjs): the harness's rules, and the settings that go with them.
@@ -455,7 +470,8 @@ export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, 
       // working directory and the added directories, and shell commands run in Claude Code's sandbox.
       // Locally only Pendulum's flag settings apply: no user settings (the developer's own plugins, hooks and MCP servers)
       // and no project or local ones, which the clone carries and sandboxed code can write, so a planted hook or helper
-      // would run on the host outside every sandbox. The repository's CLAUDE.md still loads (as an added directory); Pendulum's
+      // would run on the host outside every sandbox. The repository's CLAUDE.md still loads (as an added directory), except on a
+      // reviewer call (`instructions` false, NO_INSTRUCTION_FILES); Pendulum's
       // skills and agent definitions, and the repository's own, come from a copy in the stage's usage directory, which no
       // sandbox may write (checkout.mjs claudePlugin).
       // On a runner the same flags, Pendulum's skills from the agent's home and its own settings (claudeRunnerSettings):
@@ -479,7 +495,7 @@ export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, 
       if (resume) args.push("--resume", resume);
       // The answer's JSON Schema (runHarness `schema`): Claude Code's StructuredOutput tool, checked against it.
       if (schema) args.push("--json-schema", JSON.stringify(schema));
-      return { cmd: "claude", args, stdin: prompt, canResume: true, structured: !!schema, env: { ...AGENT_SHELL_TELEMETRY_OFF, ...VENDOR_TELEMETRY_OFF.claude.env, ...context.env, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: backgroundWaitMs(timeoutMs), ...(compaction ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(compaction) } : {}), ...(cacheTtl ? { CLAUDE_CODE_PROMPT_CACHE_TTL: cacheTtl } : {}), ...(own ? { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: "1", ...HARNESS_GIT_ENV } : {}), ...(runner ? runnerEnv(runner) : {}), ...(local?.claudeEnv ? { CLAUDE_ENV_FILE: local.claudeEnv } : {}) } };
+      return { cmd: "claude", args, stdin: prompt, canResume: true, structured: !!schema, env: { ...AGENT_SHELL_TELEMETRY_OFF, ...VENDOR_TELEMETRY_OFF.claude.env, ...context.env, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: backgroundWaitMs(timeoutMs), ...(instructions ? {} : NO_INSTRUCTION_FILES.claude.env), ...(compaction ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(compaction) } : {}), ...(cacheTtl ? { CLAUDE_CODE_PROMPT_CACHE_TTL: cacheTtl } : {}), ...(own ? { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: "1", ...HARNESS_GIT_ENV } : {}), ...(runner ? runnerEnv(runner) : {}), ...(local?.claudeEnv ? { CLAUDE_ENV_FILE: local.claudeEnv } : {}) } };
     }
     case "codex": {
       // `codex exec resume <id>` continues a thread; the prompt comes on stdin (`-`) either way.
@@ -505,6 +521,7 @@ export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, 
       args.push(...codexRoleArgs(local?.codexDir || runner?.rolesDir || null, { gateway: !!gateway }));
       // The answer's JSON Schema (runHarness `schema`), from the file `schemaFile`: the last agent message is held to it.
       if (schemaFile) args.push("--output-schema", schemaFile);
+      if (!instructions) args.push(...NO_INSTRUCTION_FILES.codex.args);
       // The session id travels as an extra variable, so a runner's agent uid gets it with the key (runHarness agentExtra).
       const gw = gateway?.session ? { PENDULUM_GATEWAY_SESSION: gateway.session } : {};
       return { cmd: "codex", args: [...args, "-"], stdin: prompt, canResume: true, structured: !!schemaFile, env: { ...AGENT_SHELL_TELEMETRY_OFF, ...(local ? { ...HARNESS_GIT_ENV, ...gw } : runner ? { ...HARNESS_GIT_ENV, ...codexRunnerEnv(runner), ...gw } : gw) } };
@@ -535,6 +552,7 @@ export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, 
       if (agent) args.push("--agent", agent);
       if (resume) args.push("--resume", resume);
       if (usageFile) args.push("--usage-output-file", usageFile);
+      if (!instructions) args.push(...NO_INSTRUCTION_FILES.copilot.args);
       // The dollars left as AI credits. The cap is per process: a resumed session's earlier credits do not count against
       // it (1.0.107, checked live), so it is what is left, never plus the session's past. Copilot takes no less than 30
       // credits; with less than that left runHarness starts no Copilot run at all.
@@ -1070,7 +1088,7 @@ export const passesRunning = () => RUNNING;
  * provider answered busy is no death: it waits and runs again (runBusy). Only with a `freshPrompt`: a resumed prompt
  * alone (the exit-record ask's) would start a fresh thread with no context, so without one the refusal stands and the
  * stage Blocks with it. `reviewer: true` marks a reviewer call: it gets no worker secret (worker-secrets.mjs
- * harnessShell). A pass its provider or this machine's network cut off runs again once the provider answers (runCutOff),
+ * harnessShell) and loads none of the repository's instruction files (NO_INSTRUCTION_FILES). A pass its provider or this machine's network cut off runs again once the provider answers (runCutOff),
  * as one record.
  * `schema`: the JSON Schema the pass's answer must match. The record's `structured` is that answer: Claude Code's
  * `structured_output` (--json-schema; a Claude Code agent definition with a tools list must name StructuredOutput) and
@@ -1699,7 +1717,7 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   // runner (local mode, or no checkout) Codex runs as Pendulum's own user, never as the agent, so it reads the file
   // written here.
   const answerFile = schema && harness === "codex" ? answerSchemaFile(schema, { agent: runner ? agentUid : null, env }) : null;
-  const built = harnessCommand({ harness, model, prompt: withAnswerDelivery(harness, resume ? prompt : promptWithRules(harness, prompt, { agent }), schema), maxUsd, resume, agent, usageFile, effort, compaction, cacheTtl, cacheMs: cacheLifetimeMs(harness, env), creditUsd, local: localSandbox, runner, shellSecrets, gateway: codexGatewayOf(harness, env), proxyPort: proxied?.proxyPort ?? null, schema, schemaFile: answerFile?.path ?? null, timeoutMs });
+  const built = harnessCommand({ harness, instructions: !reviewer, model, prompt: withAnswerDelivery(harness, resume ? prompt : promptWithRules(harness, prompt, { agent }), schema), maxUsd, resume, agent, usageFile, effort, compaction, cacheTtl, cacheMs: cacheLifetimeMs(harness, env), creditUsd, local: localSandbox, runner, shellSecrets, gateway: codexGatewayOf(harness, env), proxyPort: proxied?.proxyPort ?? null, schema, schemaFile: answerFile?.path ?? null, timeoutMs });
   const { stdin, env: extraEnv } = built;
   if (answerFile?.env) Object.assign(extraEnv, answerFile.env);
   const [cmd, args] = answerFile?.env ? ["/bin/sh", ["-c", ANSWER_SCHEMA_SH, "pendulum-answer", built.cmd, ...built.args]] : [built.cmd, built.args];
@@ -2225,10 +2243,10 @@ export function decisionCommand({ harness, model, prompt, maxUsd = DECISION_RUN.
       if (model) args.push("--model", model);
       if (maxUsd > 0) args.push("--max-budget-usd", String(maxUsd));
       if (schema) args.push("--json-schema", JSON.stringify(schema));
-      return { cmd: "claude", args, stdin: prompt, env: { ...VENDOR_TELEMETRY_OFF.claude.env, CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" }, structured: !!schema };
+      return { cmd: "claude", args, stdin: prompt, env: { ...VENDOR_TELEMETRY_OFF.claude.env, ...NO_INSTRUCTION_FILES.claude.env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" }, structured: !!schema };
     }
     case "codex": {
-      const args = ["exec", "--json", "--ignore-user-config", "--ignore-rules", ...(ephemeral ? ["--ephemeral"] : []), "--skip-git-repo-check", "--sandbox", "read-only", "--disable", "shell_tool", "--disable", "multi_agent", "-c", 'web_search="disabled"', "-c", "project_doc_max_bytes=0", ...VENDOR_TELEMETRY_OFF.codex.args];
+      const args = ["exec", "--json", "--ignore-user-config", "--ignore-rules", ...(ephemeral ? ["--ephemeral"] : []), "--skip-git-repo-check", "--sandbox", "read-only", "--disable", "shell_tool", "--disable", "multi_agent", "-c", 'web_search="disabled"', ...NO_INSTRUCTION_FILES.codex.args, ...VENDOR_TELEMETRY_OFF.codex.args];
       if (effort) args.push("-c", `model_reasoning_effort=${JSON.stringify(effort)}`);
       if (gateway) args.push(...codexGatewayArgs(gateway));
       if (model) args.push("-m", gateway ? gatewayModel(model) : model);
@@ -2236,7 +2254,7 @@ export function decisionCommand({ harness, model, prompt, maxUsd = DECISION_RUN.
       return { cmd: "codex", args: [...args, "-"], stdin: prompt, env: gateway?.session ? { PENDULUM_GATEWAY_SESSION: gateway.session } : {}, structured: !!schema, ...(schema ? { schemaText: JSON.stringify(schema) } : {}) };
     }
     case "copilot": {
-      const args = ["--available-tools=", `--excluded-tools=${COPILOT_TOOLS.join(",")}`, "--deny-tool=shell", "--deny-tool=write", "--deny-tool=url", "--disallow-temp-dir", "--disable-builtin-mcps", "--no-custom-instructions", "--no-ask-user", "--no-auto-update", ...VENDOR_TELEMETRY_OFF.copilot.args, `--secret-env-vars=${hidden.join(",")}`, "--output-format", "json", "--log-level", "none"];
+      const args = ["--available-tools=", `--excluded-tools=${COPILOT_TOOLS.join(",")}`, "--deny-tool=shell", "--deny-tool=write", "--deny-tool=url", "--disallow-temp-dir", "--disable-builtin-mcps", ...NO_INSTRUCTION_FILES.copilot.args, "--no-ask-user", "--no-auto-update", ...VENDOR_TELEMETRY_OFF.copilot.args, `--secret-env-vars=${hidden.join(",")}`, "--output-format", "json", "--log-level", "none"];
       if (model) args.push("--model", model);
       if (maxUsd > 0) args.push("--max-ai-credits", String(Math.max(COPILOT_MIN_CREDITS, Math.floor(maxUsd / creditUsd))));
       return { cmd: "copilot", args, stdin: prompt, env: {}, structured: false };
