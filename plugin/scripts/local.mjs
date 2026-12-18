@@ -5228,9 +5228,9 @@ export class Local {
     const pressure = readPressure({ root: proc });
     const win = cpuWindow({ home, root: proc, cpus: pressure.cpus });
     // Room up to the threads busy at which this boot was found saturated, this tick included (saturatedAt).
-    const level = win ? saturatedAt(win.level, win.cpu, saturation(pressure, limits.pressure)) : null;
+    const level = win ? saturatedAt(win.level, win.cpu, saturation(pressure, limits.pressure), pressure) : null;
     const cpu = win ? cpuRoom(win.cpu, holders.length, takenSince(holders, win.cpu.from), level) : null;
-    if (win) saveCpu(home, win.shots, cpu, win.cpu, level);
+    if (win) saveCpu(home, win.shots, cpu, win.cpu, level, pressure.cpus);
     return { ...machineRoom({ running, cap, budget: budget.stages, held: holders.length, pressure, limits: limits.pressure, cpu }), cap, from: budget.from, file: budget.file, dir, fits: cpuFits(cpu, win?.cpu.from) };
   }
 
@@ -5652,7 +5652,8 @@ export class Local {
       const slots = this.takeSlots(box, running);
       // Each on a slot whatever the machine's room: they run already (their slots were freed with the process before).
       slots.take(left.length, { force: true });
-      for (const t of left) slots.start(t.issue, t.rec.stage, () => track(t.issue, t.collect ? this.collectEnd(t) : this.takeUp(t)).catch((e) => log(`#${t.issue}: taking up its ${t.rec.stage} stage failed: ${e.message.slice(0, 200)}; the next tick tries again`)), t.rec.pr, {}, t.rec.started);
+      // A stage still running keeps its own start in its slot (takeSlots); one that ended, its end only collected, was not held through any reading.
+      for (const t of left) slots.start(t.issue, t.rec.stage, () => track(t.issue, t.collect ? this.collectEnd(t) : this.takeUp(t)).catch((e) => log(`#${t.issue}: taking up its ${t.rec.stage} stage failed: ${e.message.slice(0, 200)}; the next tick tries again`)), t.rec.pr, {}, t.collect ? null : t.rec.started);
       // This machine's paused work resumes first, then reviews (they finish work in flight); new work gets the rest.
       // A fault of this machine that failed the starts of two Objectives or more (machineFault): no new stage starts here
       // until its probe passes, so none is charged for it.

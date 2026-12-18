@@ -89,12 +89,19 @@ test("the CPU room: the level a machine saturates at follows the latest reading 
   assert.deepEqual([saturatedAt(null, long, sat), saturatedAt(18, long, sat), saturatedAt(4, long, null)], [null, 18, 4]);
   assert.equal(saturatedAt(null, { busy: null, idle: null, from: 0, at: 0 }, sat), null, "saturated with no window read: unknown");
   assert.equal(saturatedAt(18, reading(10), { code: "memory" }), 18, "short of memory says nothing of the CPU");
-  // Kept with the snapshots, for every loop of this boot and no other.
+  // Saturated while pressure falls (the last 10 s under the minute's): the busy threads read the quiet after a burst,
+  // which is no level. Rising or level pressure, or none to read (the load judges), lowers as above.
+  assert.deepEqual([saturatedAt(18, reading(6), sat, { cpuPsi: 20, cpuPsi10: 3 }), saturatedAt(18, reading(16), sat, { cpuPsi: 20, cpuPsi10: 31 }), saturatedAt(18, reading(16), sat, { cpuPsi: null, cpuPsi10: null })], [18, 16, 16]);
+});
+
+test("the CPU room: the level a machine saturates at is kept for a machine of its thread count, across boots", () => {
   const homeDir = home();
   const now = 10_000_000;
   const first = cpuWindow({ home: homeDir, root: stat(1000, 1000), cpus: 24, now, boot: "b1" });
-  saveCpu(homeDir, first.shots, cpuRoom(first.cpu, 0, 0), first.cpu, 16);
-  assert.deepEqual([cpuWindow({ home: homeDir, root: stat(1000, 1000), cpus: 24, now: now + 1000, boot: "b1" }).level, cpuWindow({ home: homeDir, root: stat(1000, 1000), cpus: 24, now: now + 1000, boot: "b2" }).level], [16, null]);
+  saveCpu(homeDir, first.shots, cpuRoom(first.cpu, 0, 0), first.cpu, 16, 24);
+  const next = (cpus) => cpuWindow({ home: homeDir, root: stat(10, 10), cpus, now: now + 1000, boot: "b2" });
+  // After a reboot the counters' snapshots count for nothing, the level does; on a machine resized, neither.
+  assert.deepEqual([next(24).level, next(24).shots.length, next(8).level], [16, 1, null]);
 });
 
 test("the CPU room: a stage taken up by a loop started again keeps its own start in its slot, so a reading counts it as held throughout", () => {
