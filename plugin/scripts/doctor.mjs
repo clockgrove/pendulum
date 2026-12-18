@@ -2149,6 +2149,7 @@ export async function repositoryChecks({ inputs, checkout, env = process.env, ru
   const absent = list.filter((p) => !existsSync(join(checkout, p.replace(/\/$/, ""))));
   out.push(absent.length ? WARN("protected paths", `absent: ${absent.join(", ")}`, "the list still applies; absent paths cannot be touched") : PASS("protected paths", list.join(", ")));
   out.push(...(await setupFilesCheck({ inputs, checkout, list, env })));
+  out.push(...(await installScriptsCheck({ inputs, checkout, install, env })));
   const skillsDir = join(checkout, ".agents", "skills");
   if (existsSync(skillsDir)) {
     for (const name of readdirSync(skillsDir)) {
@@ -2287,6 +2288,27 @@ export async function setupFilesCheck({ inputs, checkout, list = protectedPaths(
   const scripts = guard.scripts.map((x) => `${x.pkg === "*" ? "any package.json" : x.pkg} scripts.${x.name}`);
   const parts = [...(files.length ? [`${files.join(", ")} protected`] : []), ...(guarded.length ? [`a push changing ${listed(guarded)} is refused`] : []), ...(scripts.length ? [`and one changing ${listed(scripts)}`] : [])];
   out.unshift(PASS("setup files", `${parts.length ? `${parts.join("; ")}: what the command names or runs by name (a PATH entry, a package.json script and what it runs, an install's lifecycle scripts, a package manager's own files)` : "the command names no repository file it runs"}. ${SETUP_NOT_FOLLOWED}`));
+  return out;
+}
+
+/**
+ * A setup or install command that makes a package install with lifecycle scripts on (#1371): a WARN row for each
+ * setting. Decided on the command as bash parses it and the package manager's own configuration (logic.mjs setupGuard
+ * `installs`: an install subcommand of npm, pnpm, yarn or bun, in the command or a package.json script it runs, with no
+ * `--ignore-scripts` and, for npm and pnpm, no `ignore-scripts=true` in the .npmrc it reads), never on the command's
+ * text. Such an install runs every dependency's install scripts: in setup as the runner, with the runner's sudo; in the
+ * install as the agent uid. `install`: the command the setting resolves to (checkout.mjs installCommand), null for none.
+ */
+export async function installScriptsCheck({ inputs, checkout, install = installCommand(checkout, inputs.install), env = process.env }) {
+  const io = checkoutIo(checkout, env);
+  const where = (x) => `${x.manager} in ${x.pkg === "*" ? "every workspace package" : dirname(x.pkg) === "." ? "the root package" : dirname(x.pkg)}`;
+  const fix = "turn scripts off on that install (--ignore-scripts; for npm and pnpm also ignore-scripts=true in the .npmrc beside its package.json), then build by name only the packages that need it";
+  const out = [];
+  for (const [name, command, as] of [["setup", inputs.setup, "as the runner, with its sudo"], ["install", install, "in every stage"]]) {
+    if (!command) continue;
+    const { installs } = await setupGuard(command, io);
+    if (installs.length) out.push(WARN(`${name} scripts`, `the ${name} command installs packages with lifecycle scripts on (${listed(installs.map(where), 4)}), so every dependency's install scripts run ${as}`, fix));
+  }
   return out;
 }
 

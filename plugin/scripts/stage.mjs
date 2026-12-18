@@ -6,16 +6,18 @@
 //                             running stage over its socket
 // The stage is the same worker (worker.mjs) or reviewer (review.mjs) the Actions jobs run, with the same split: this
 // user holds the App's write token in memory; the harness and the repository's commands run as `pendulum-agent`
-// (agent.mjs) with only a read-only token in its own home. The tokens come in this process's start environment and are
-// moved into memory at once; fresh ones arrive over a 600 socket in a 700 directory and go to the child over its IPC
-// channel. None is written to a file.
+// (agent.mjs) with only a read-only token in its own home. The tokens come sealed (scripts/sealed.sh: on a pipe, in no
+// process's start environment) and stay in memory; fresh ones arrive over a 600 socket in a 700 directory and go to the
+// child over its IPC channel. None is written to a file.
 // It runs on what the sandbox started from: the adopter's image (lib/image.mjs) or the vendor's base, and the worker or
 // reviewer re-runs the adopter's setup either way. While it runs the stage extends its claim's lease in the sandbox record (logic.mjs stageHolds), asks for fresh
 // tokens before the hour is out, passes on the worker's asks for a cross-OS CI run (its App token cannot dispatch one:
 // lib/cross-os.mjs launcherRelay), and at the end packs the usage directory and asks for the next step (a review after
 // the work, or a stop): the launcher does all of them, holding the vendor's credentials and the job token this VM never
 // sees.
-import { execFileSync, fork } from "node:child_process";
+// First: a sealed start's credentials, from their pipe into this process's memory (lib/sealed-env.mjs).
+import "./lib/sealed-env.mjs";
+import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { join } from "node:path";
@@ -26,6 +28,7 @@ import { holdSecrets, input, log, resolveInputs } from "./lib/inputs.mjs";
 import { STAGE_GRACE_MS, dispatchLatency, sandboxMarkerLine, sandboxRecord, sessionCapNote, setSelf, stageDeadline, stageMarker, stageMinutes, stagePartComment, watchdogMs } from "./lib/logic.mjs";
 import { credentialEnv as gitCredentialEnv } from "./lib/outbox.mjs";
 import { reapNamespace } from "./lib/proc.mjs";
+import { forkSealed } from "./lib/sealed.mjs";
 import { SESSION_TOTALS_FILE } from "./lib/harness.mjs";
 import { applyExit, maskMarked, stageProgressRun, writeUsage } from "./lib/session.mjs";
 import { CALL_LOG } from "./lib/gateway-relay.mjs";
@@ -303,7 +306,9 @@ async function run() {
     deadlineAt = new Date(Date.now() + minutes * 60_000).toISOString();
     arm(watchdogMs({ minutes, sessionEnd }));
     log(`${stage}: wall clock ${minutes} min (to ${deadlineAt}; the session ends ${sessionEnd ?? "unknown"})`);
-    child = fork(script, ["--repo", repo.full, ...target, "--checkout", workspace, "--usage-dir", usageDir], {
+    // Sealed (lib/sealed.mjs): the tokens and credentials reach the child on a pipe, never in its start environment,
+    // which the repository's setup, run by the child as this user, could read in /proc.
+    child = forkSealed(script, ["--repo", repo.full, ...target, "--checkout", workspace, "--usage-dir", usageDir], {
       env: { ...env, ...secrets, PENDULUM_APP_TOKEN: tokens.write, ...(tokens.read ? { PENDULUM_READ_TOKEN: tokens.read } : {}), GITHUB_ACTIONS: "true", ...files, GITHUB_WORKSPACE: workspace, RUNNER_TEMP: tmp, PENDULUM_STAGE_SANDBOX: "1", PENDULUM_USAGE_DIR: usageDir, PENDULUM_TIMEOUT_MINUTES: String(minutes) },
       stdio: ["ignore", "inherit", "inherit", "ipc"],
     });

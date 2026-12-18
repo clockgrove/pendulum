@@ -11,6 +11,8 @@
 // progress, no fixed count of passes); decide the exit (delivered, question, blocked); move the
 // card, set the label, draft/comment/request as the exit says; write usage/events.jsonl
 // and usage/result.json for the artifact. The harness writes nothing to GitHub.
+// First: a sealed start's credentials, from their pipe into this process's memory (lib/sealed-env.mjs).
+import "./lib/sealed-env.mjs";
 import { agentServicePorts, noteSetupStart, pinRunnerGit } from "./lib/claude-runner.mjs";
 import { pathToFileURL } from "node:url";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";

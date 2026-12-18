@@ -6,6 +6,8 @@
 // copy beside them when the repository is private or the workflow publishes them (PENDULUM_PUBLISH_TRANSCRIPTS): the
 // stream's only when its stage marked it masked. `--to` appears only once it is whole: a step cut off, or one that
 // fails, leaves none, so the job uploads nothing of the stage's stream.
+// First: a sealed start's credentials, from their pipe into this process's memory (lib/sealed-env.mjs).
+import "./lib/sealed-env.mjs";
 import { rmSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { getRepo, repoOf } from "./lib/github.mjs";

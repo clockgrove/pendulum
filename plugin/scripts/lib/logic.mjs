@@ -558,6 +558,9 @@ export async function guardLinks(paths, io) {
  *   its symlinks followed (guardLinks), beside the path itself.
  * - `scripts`: {pkg, name}, each package.json entry it runs (`pkg` `*`: in any package.json), which no push may change.
  * - `unresolved`: what may run and cannot be named, in the command or a script it runs (`<pkg> scripts.<name>: …`).
+ * - `installs`: {pkg, manager}, each package install the command or a script it runs makes with lifecycle scripts on
+ *   (no `--ignore-scripts` on it and, for npm and pnpm, no `ignore-scripts=true` in the .npmrc it reads): the
+ *   repository's own and its dependencies' install scripts run there.
  */
 export async function setupGuard(setup, io) {
   const ctx = { env: io.env ?? null, roots: io.roots ?? [] };
@@ -590,8 +593,11 @@ export async function setupGuard(setup, io) {
     }
   };
   const queue = [];
+  const installs = new Map();
+  const scripted = (x) => installs.set(`${x.pkg}\0${x.lifecycle}`, { pkg: x.pkg, manager: x.lifecycle });
   for (const x of refs.scripts) {
     if (x.lifecycle && (await scriptsOff(x))) continue;
+    if (x.lifecycle) scripted(x);
     queue.push(x);
     if (x.lifecycle && (await workspace(x.pkg))) queue.push({ pkg: "*", name: x.name });
   }
@@ -619,7 +625,11 @@ export async function setupGuard(setup, io) {
       const sub = commandRefs(value, { ...ctx, cwd: dirOf(p).replace(/\/$/, ""), errexit: false });
       for (const f of [...sub.paths, ...sub.guarded]) files.add(f);
       unresolved.push(...sub.unresolved.map((u) => `${p} scripts.${name}: ${u}`));
-      for (const x of sub.scripts) if (!(x.lifecycle && (await scriptsOff(x)))) queue.push(x);
+      for (const x of sub.scripts) {
+        if (x.lifecycle && (await scriptsOff(x))) continue;
+        if (x.lifecycle) scripted(x);
+        queue.push(x);
+      }
     }
   }
   for (const f of [...files]) {
@@ -643,7 +653,7 @@ export async function setupGuard(setup, io) {
   const links = await guardLinks([...files], io);
   for (const p of links.paths) files.add(p);
   unresolved.push(...links.unresolved);
-  return { named: refs.paths, files: [...files], scripts: [...scripts.values()], unresolved: [...new Set(unresolved)] };
+  return { named: refs.paths, files: [...files], scripts: [...scripts.values()], unresolved: [...new Set(unresolved)], installs: [...installs.values()] };
 }
 /** `dir` + `rel` as a path from the root, or null when it leaves the root or is absolute. */
 const posixJoin = (dir, rel) => {

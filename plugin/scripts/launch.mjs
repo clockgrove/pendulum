@@ -21,6 +21,8 @@
 //           in the same sandbox, or the sandbox stops
 //   requeue an answered Question goes back to Queued for the dispatcher, the one place caps are decided
 // The vendor SDK runs in this process. GitHub comments carry codes and times only, never a command's or a vendor's words.
+// First: a sealed start's credentials, from their pipe into this process's memory (lib/sealed-env.mjs).
+import "./lib/sealed-env.mjs";
 import { LOCAL_LABEL, hasLocalLabel } from "./lib/local.mjs";
 import { githubNow } from "./lib/github.mjs";
 import { exitsOf, factsOf, project as draw, reconcile, releaseLease, self, stintOf, writeExit } from "./lib/reconcile.mjs";
@@ -464,7 +466,7 @@ const PROBE = 'echo "$HOME"; [ "$(cat "$HOME/pendulum/plugin/.pendulum-digest" 2
  * /usr/local, read by node), then the stage started detached, the VM's clock
  * printed just before it. Arguments: claim, tarball or "", digest, CLI binary, npm package, exact version (the launcher's
  * choice.mjs resolveHarnessVersion).
- * Only the stage gets the start command's environment (its tokens and the harness's credential). The package steps (apt,
+ * Only the stage gets the start command's tokens and the harness's credential, sealed. The package steps (apt,
  * npm and the install scripts they run) and the CLI's version check run with none of it, only HOME and PATH: the
  * image's sudo keeps the caller's environment (`!env_reset`), so sudo alone would pass it on.
  */
@@ -503,7 +505,9 @@ export const START = [
   "umask 077",
   // The stage's start time, the launcher's and the stage's alike (its record writes carry it).
   't="$(date -u +%s%3N)"; echo "$t"',
-  'PENDULUM_STAGE_COMMAND_MS="$t" setsid nohup node "$d/plugin/scripts/stage.mjs" >>"$d/logs/stage-$1.log" 2>&1 </dev/null &',
+  // Sealed (scripts/sealed.sh, #1371): the stage's tokens and credentials go to it on a pipe, so its environment, which
+  // the repository's setup can read as this user for as long as the stage lives, holds none.
+  'PENDULUM_STAGE_COMMAND_MS="$t" setsid nohup bash "$d/plugin/scripts/sealed.sh" "$d/plugin/scripts/stage.mjs" >>"$d/logs/stage-$1.log" 2>&1 </dev/null &',
 ].join("\n");
 
 /**
@@ -1039,7 +1043,7 @@ function handOver(run, ctx) {
     const again = now.skip ? { skip: now.skip } : decide(now);
     if (!again.token) return out({ exit: "skipped", reason: `#${n}: under the lock the decision changed (${again.skip || "no hand-over"})` });
     const prior = now.record;
-    await adapter.run(prior.id, { argv: ["node", `${prior.home}/pendulum/plugin/scripts/stage.mjs`, "--deliver"], env: { PENDULUM_APP_TOKEN: tokens.write, ...(tokens.read ? { PENDULUM_READ_TOKEN: tokens.read } : {}), PENDULUM_STAGE_CLAIM: prior.claim }, timeoutMs: 60_000 });
+    await adapter.run(prior.id, { argv: ["bash", `${prior.home}/pendulum/plugin/scripts/sealed.sh`, `${prior.home}/pendulum/plugin/scripts/stage.mjs`, "--deliver"], env: { PENDULUM_APP_TOKEN: tokens.write, ...(tokens.read ? { PENDULUM_READ_TOKEN: tokens.read } : {}), PENDULUM_STAGE_CLAIM: prior.claim }, timeoutMs: 60_000 });
     // Answered: the lock stays until stale (the dispatcher's tick clears it), so no second launcher answers this request.
     hold.keep = true;
     // The session is not extended: the stage's wall clock was fitted to it at the start (startInSandbox).
@@ -1060,7 +1064,7 @@ function relayCrossOs(run, ctx) {
     if (!again.crossOs) return out({ exit: "skipped", reason: `#${n}: under the lock the decision changed (${again.skip || "no cross-OS request"})` });
     const prior = now.record;
     const answer = await launcherDispatch({ inputs, repo, issue: n, ask: { workflow: ev.workflow, ref: ev.ref, sha: ev.sha }, token: opts.token, actionsToken: inputs.githubToken, workflows: dispatchable(inputs) });
-    await adapter.run(prior.id, { argv: ["node", `${prior.home}/pendulum/plugin/scripts/stage.mjs`, "--deliver"], env: { PENDULUM_STAGE_CLAIM: prior.claim, PENDULUM_STAGE_CROSS_OS: JSON.stringify(answer) }, timeoutMs: 60_000 });
+    await adapter.run(prior.id, { argv: ["bash", `${prior.home}/pendulum/plugin/scripts/sealed.sh`, `${prior.home}/pendulum/plugin/scripts/stage.mjs`, "--deliver"], env: { PENDULUM_STAGE_CLAIM: prior.claim, PENDULUM_STAGE_CROSS_OS: JSON.stringify(answer) }, timeoutMs: 60_000 });
     // Answered: the lock stays until stale, so no second launcher answers this request.
     hold.keep = true;
     return out({ exit: "cross-os", reason: `#${n}: ${answer.workflow} on ${String(ev.sha).slice(0, 7)}: ${answer.refused ? `refused (${answer.refused.cause})` : answer.run ? `run ${answer.run}${answer.reused ? " (already on the head)" : ""}` : "dispatched, run not named"}; handed to the running stage` });

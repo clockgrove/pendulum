@@ -669,18 +669,21 @@ runs:
         mkdir -p "$PENDULUM_USAGE_DIR"
         # The sandbox modes (launch, image, sweep) install the vendor SDK on first need, into the runner's Pendulum cache,
         # from the adapter's lockfile (lib/adapters/vercel-sdk.mjs); the launcher starts it early, beside its GitHub reads.
-        # Work and review replace this shell (exec): a cancelled job's SIGINT and SIGTERM go to the step's process alone,
-        # which a shell waiting on its child never passes on, so the stage gets them and writes its usage record first.
+        # Every mode starts sealed (plugin/scripts/sealed.sh, #1371): the credentials above leave the environment and reach
+        # the script on a pipe, and this shell is replaced, so no process's /proc/<pid>/environ holds one while the
+        # repository's setup, its install or what they start runs. Replacing the shell also sends a cancelled job's SIGINT
+        # and SIGTERM to the stage itself (a shell waiting on its child never passes them on), which writes its usage record first.
+        run() { exec bash "$PENDULUM_PLUGIN_ROOT/scripts/sealed.sh" "$PENDULUM_PLUGIN_ROOT/scripts/$1" --repo "$GITHUB_REPOSITORY" "${@:2}"; }
         case "$PENDULUM_INPUT_MODE" in
-          dispatch) node "$PENDULUM_PLUGIN_ROOT/scripts/dispatch.mjs" --repo "$GITHUB_REPOSITORY" ;;
-          work)     exec node "$PENDULUM_PLUGIN_ROOT/scripts/worker.mjs" --repo "$GITHUB_REPOSITORY" --issue "$PENDULUM_INPUT_ISSUE" --checkout "$GITHUB_WORKSPACE" --usage-dir "$PENDULUM_USAGE_DIR" ;;
-          review)   exec node "$PENDULUM_PLUGIN_ROOT/scripts/review.mjs" --repo "$GITHUB_REPOSITORY" --pr "$PENDULUM_INPUT_PR" --checkout "$GITHUB_WORKSPACE" --usage-dir "$PENDULUM_USAGE_DIR" ;;
-          gate)     node "$PENDULUM_PLUGIN_ROOT/scripts/launch.mjs"   --repo "$GITHUB_REPOSITORY" --gate ;;
-          launch)   PENDULUM_ADAPTER_INSTALL=1 node "$PENDULUM_PLUGIN_ROOT/scripts/launch.mjs" --repo "$GITHUB_REPOSITORY" ;;
-          image)    node "$PENDULUM_PLUGIN_ROOT/scripts/image.mjs"    --repo "$GITHUB_REPOSITORY" --checkout "$GITHUB_WORKSPACE" ;;
-          sweep)    node "$PENDULUM_PLUGIN_ROOT/scripts/sweep.mjs"    --repo "$GITHUB_REPOSITORY" ;;
-          watch)    node "$PENDULUM_PLUGIN_ROOT/scripts/dispatch.mjs" --repo "$GITHUB_REPOSITORY" --watch "${PENDULUM_INPUT_PR:-[]}" ;;
-          account)  node "$PENDULUM_PLUGIN_ROOT/scripts/objective-account.mjs" --repo "$GITHUB_REPOSITORY" --issue "${PENDULUM_INPUT_ISSUE:-0}" --branch "${GITHUB_HEAD_REF:-none}" --pr "${PENDULUM_INPUT_PR:-0}" ;;
+          dispatch) run dispatch.mjs ;;
+          work)     run worker.mjs --issue "$PENDULUM_INPUT_ISSUE" --checkout "$GITHUB_WORKSPACE" --usage-dir "$PENDULUM_USAGE_DIR" ;;
+          review)   run review.mjs --pr "$PENDULUM_INPUT_PR" --checkout "$GITHUB_WORKSPACE" --usage-dir "$PENDULUM_USAGE_DIR" ;;
+          gate)     run launch.mjs --gate ;;
+          launch)   export PENDULUM_ADAPTER_INSTALL=1; run launch.mjs ;;
+          image)    run image.mjs --checkout "$GITHUB_WORKSPACE" ;;
+          sweep)    run sweep.mjs ;;
+          watch)    run dispatch.mjs --watch "${PENDULUM_INPUT_PR:-[]}" ;;
+          account)  run objective-account.mjs --issue "${PENDULUM_INPUT_ISSUE:-0}" --branch "${GITHUB_HEAD_REF:-none}" --pr "${PENDULUM_INPUT_PR:-0}" ;;
           *) echo "mode must be dispatch, work, review, gate, launch, image, sweep, watch or account" >&2; exit 1 ;;
         esac
 
@@ -698,4 +701,5 @@ runs:
         # What the sealed file is bound to: the Objective (the review job's, from its PR's branch) and the stage.
         PENDULUM_INPUT_ISSUE: ${{ steps.run.outputs.issue || inputs.issue }}
         PENDULUM_INPUT_MODE: ${{ inputs.mode }}
-      run: node "$GITHUB_ACTION_PATH/plugin/scripts/usage-upload.mjs" --repo "$GITHUB_REPOSITORY" --issue "$PENDULUM_INPUT_ISSUE" --stage "$PENDULUM_INPUT_MODE" --from "$RUNNER_TEMP/pendulum-usage" --to "$RUNNER_TEMP/pendulum-upload"
+      # Sealed as the stage was: what the repository's setup started may still be running beside this step.
+      run: exec bash "$GITHUB_ACTION_PATH/plugin/scripts/sealed.sh" "$GITHUB_ACTION_PATH/plugin/scripts/usage-upload.mjs" --repo "$GITHUB_REPOSITORY" --issue "$PENDULUM_INPUT_ISSUE" --stage "$PENDULUM_INPUT_MODE" --from "$RUNNER_TEMP/pendulum-usage" --to "$RUNNER_TEMP/pendulum-upload"

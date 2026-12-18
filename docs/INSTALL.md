@@ -37,7 +37,7 @@ What each credential can do:
 
 - **The job token:** `contents: read`, `issues: write`, `actions: read`, and `actions: write` on jobs that tick the dispatcher or rerun flaky CI. It never writes code. Your repository's default workflow token must be read-only.
 - **The harness:** no GitHub write access. On Actions it runs as its own uid with a read-only token, which needs passwordless sudo (GitHub's hosted runners have it).
-- **Secrets:** scrubbed from every non-harness child process and masked in the uploaded event log.
+- **Secrets:** piped into hosted stages, scrubbed from every non-harness child, masked in uploaded logs.
 
 ## Set it up
 

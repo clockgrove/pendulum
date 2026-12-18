@@ -11,6 +11,8 @@
 // daily_usd. In-review PRs merge, update and go back for their rebase in the
 // merge order (lib/overlap.mjs).
 // Prints the matrix JSON and writes it to $GITHUB_OUTPUT as `issues`.
+// First: a sealed start's credentials, from their pipe into this process's memory (lib/sealed-env.mjs).
+import "./lib/sealed-env.mjs";
 import { pathToFileURL } from "node:url";
 import { mintInstallationToken } from "./lib/app-token.mjs";
 import { imageOwedNow } from "./lib/image.mjs";

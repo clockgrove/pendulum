@@ -16,6 +16,8 @@
 // the record lock as a launcher claims it, so a launch starting meanwhile wins and the sweep leaves it. Then this
 // repository's images: the current one stays, and an older one until no stage can still be starting from it
 // (lib/image.mjs prunableImages); the rest go.
+// First: a sealed start's credentials, from their pipe into this process's memory (lib/sealed-env.mjs).
+import "./lib/sealed-env.mjs";
 import { factsOf, reconcile } from "./lib/reconcile.mjs";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";

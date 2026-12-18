@@ -12,6 +12,8 @@
 // auto_merge, record the head as mergeable and merge exactly it once its required
 // checks are green (now, or at the dispatcher's next tick). Unaddressed findings or
 // red validation after the pass is the blocked exit.
+// First: a sealed start's credentials, from their pipe into this process's memory (lib/sealed-env.mjs).
+import "./lib/sealed-env.mjs";
 import { agentServicePorts, noteSetupStart, pinRunnerGit } from "./lib/claude-runner.mjs";
 import { pathToFileURL } from "node:url";
 import { existsSync, mkdirSync } from "node:fs";

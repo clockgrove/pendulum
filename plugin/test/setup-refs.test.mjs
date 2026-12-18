@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { commandRefs } from "../scripts/lib/shell.mjs";
 import { fixScopeReason, fixScopeRefused, guardCovers, guardLinks, scriptsChanged, setupFilesNote, setupGuard, setupPaths } from "../scripts/lib/logic.mjs";
-import { checkoutIo, setupFilesCheck } from "../scripts/doctor.mjs";
+import { checkoutIo, installScriptsCheck, setupFilesCheck } from "../scripts/doctor.mjs";
 import { protectSetup } from "../scripts/setup.mjs";
 
 const paths = (c, ctx) => commandRefs(c, ctx).paths;
@@ -166,3 +166,10 @@ test("setupFilesNote: each entry bounded and in a code span, nothing that breaks
   assert.equal(setupFilesNote({ files: [], scripts: [], unresolved: ["$X"] }), "Setup also runs what Pendulum cannot name, so Pendulum refuses every push until a person fixes the setup command.");
 });
 
+
+test("doctor flags a setup or install whose package install runs lifecycle scripts, read from the parsed command and .npmrc (#1371)", async () => {
+  const scripts = { "package.json": JSON.stringify({ scripts: { bootstrap: "npm ci --prefix web" } }), "web/package.json": "{}" };
+  const rows = await installScriptsCheck({ inputs: { setup: "npm run bootstrap", install: "pnpm install --frozen-lockfile --ignore-scripts" }, checkout: repo(scripts) });
+  assert.deepEqual(rows.map((r) => [r.name, r.status]), [["setup scripts", "WARN"]], "the install a package.json script makes counts; --ignore-scripts turns the install setting's off");
+  assert.deepEqual(await installScriptsCheck({ inputs: { setup: "npm run bootstrap", install: "none" }, checkout: repo({ ...scripts, ".npmrc": "ignore-scripts=true\n" }) }), [], "ignore-scripts=true in the .npmrc the install reads turns them off");
+});
