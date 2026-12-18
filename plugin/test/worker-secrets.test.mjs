@@ -333,10 +333,12 @@ test("local serve relays a stage's output with every held value redacted, even o
 
 // ------------------------------------------------------------------ fix and answer passes (#98)
 
-test("the reviewer never gets a worker secret: harnessShell drops the carrier and every variable holding a held value", async () => {
-  const { dropHeldSecrets, holdSecrets } = await import("../scripts/lib/inputs.mjs");
-  const passEnv = { PATH: "/bin", PENDULUM_ISSUE: "7", STRAY: KEY, ...packShellSecrets({ VERCEL_AI_GATEWAY_API_KEY: KEY, FAL_KEY: "fal-0123456789" }) };
-  holdSecrets([KEY, "fal-0123456789"]);
+test("the reviewer never gets a worker secret: harnessShell drops the carrier and every variable holding a worker secret's value, never its own credential", async () => {
+  const { dropHeldSecrets, holdSecrets, holdWorkerSecrets } = await import("../scripts/lib/inputs.mjs");
+  const passEnv = { PATH: "/bin", PENDULUM_ISSUE: "7", STRAY: KEY, CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-reviewer", ...packShellSecrets({ VERCEL_AI_GATEWAY_API_KEY: KEY, FAL_KEY: "fal-0123456789" }) };
+  holdWorkerSecrets([KEY, "fal-0123456789"]);
+  // #1376: the model credential is held for redaction (harness.mjs credentialEnv), and is what the reviewer runs on.
+  holdSecrets(["sk-ant-oat-reviewer"]);
   try {
     const pass = harnessShell(passEnv);
     assert.deepEqual(pass.shell, { VERCEL_AI_GATEWAY_API_KEY: KEY, FAL_KEY: "fal-0123456789" }, "a fix or answer pass gets them");
@@ -345,7 +347,7 @@ test("the reviewer never gets a worker secret: harnessShell drops the carrier an
     assert.deepEqual(reviewer.shell, {});
     assert.equal(SHELL_SECRETS_ENV in reviewer.env, false);
     assert.ok(!JSON.stringify(reviewer.env).includes(KEY) && !JSON.stringify(reviewer.env).includes("fal-0123456789"), "no held value under any name");
-    assert.equal(reviewer.env.PENDULUM_ISSUE, "7", "the rest of its env is untouched");
+    assert.deepEqual([reviewer.env.PENDULUM_ISSUE, reviewer.env.CLAUDE_CODE_OAUTH_TOKEN], ["7", "sk-ant-oat-reviewer"], "the rest of its env, its credential included, is untouched");
   } finally {
     dropHeldSecrets();
   }

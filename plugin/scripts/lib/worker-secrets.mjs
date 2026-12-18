@@ -22,7 +22,7 @@
 // Pendulum's own git never see them. The reviewer never does either: its calls are marked `reviewer` and runHarness
 // strips them there (harnessShell), whatever env it is handed.
 import { timingSafeEqual } from "node:crypto";
-import { PENDULUM_SECRET_KEYS, GITHUB_TOKEN_KEYS, MODEL_SECRET_KEYS, RUNNER_SECRET_KEYS, heldSecrets, holdSecrets, log, mask } from "./inputs.mjs";
+import { PENDULUM_SECRET_KEYS, GITHUB_TOKEN_KEYS, MODEL_SECRET_KEYS, RUNNER_SECRET_KEYS, heldSecrets, heldWorkerSecrets, holdWorkerSecrets, log, mask } from "./inputs.mjs";
 
 /** The one variable that carries the worker's shell secrets (JSON {NAME: value}) from worker.mjs to runHarness. */
 export const SHELL_SECRETS_ENV = "PENDULUM_SHELL_SECRETS";
@@ -213,13 +213,14 @@ export function takeShellSecrets(env = {}) {
 
 /**
  * What runHarness hands one harness call: {shell: {NAME: value} for the harness child, env: `given` without the carrier}.
- * A reviewer call (`reviewer`) gets no shell secrets, and no variable whose value is a held secret (inputs.mjs
- * holdSecrets: every opted-in value), whatever `given` carries: the reviewer never holds a worker secret.
+ * A reviewer call (`reviewer`) gets no shell secrets, and no variable whose value is a worker secret's (inputs.mjs
+ * holdWorkerSecrets: every opted-in value), whatever `given` carries: the reviewer never holds a worker secret. Its own
+ * model credential, held for redaction too (harness.mjs credentialEnv), is what it runs on and stays.
  */
 export function harnessShell(given = {}, { reviewer = false } = {}) {
   const taken = takeShellSecrets(given);
   if (!reviewer) return taken;
-  const held = new Set(heldSecrets());
+  const held = new Set(heldWorkerSecrets());
   const env = Object.fromEntries(Object.entries(taken.env).filter(([, v]) => !(typeof v === "string" && held.has(v))));
   // A reviewer only reads the checkout: its git (the harness's own `git status`, the model's `git diff`) takes no
   // optional lock, so it never holds .git/index.lock while the other review pass's clear runs beside it (#906).
@@ -238,7 +239,7 @@ export function openWorkerSecrets(inputs, { pendulumKey }) {
   const values = parseSecretValues(inputs.workerSecretValues);
   // The opted-in values this process holds (withheld ones too). A line no entry names is no secret of the worker's.
   const opted = optedValues(inputs.workerSecrets, inputs.workerSecretValues);
-  holdSecrets(opted);
+  holdWorkerSecrets(opted);
   const ws = workerSecrets({ spec: inputs.workerSecrets, lookup: (s) => values.get(s), pendulumKey: pendulumKey() });
   for (const v of opted) mask(v);
   for (const r of ws.refused) log(`worker secrets: refused ${refusedEntry(r)}: ${REFUSAL_TEXT[r.code]}`);

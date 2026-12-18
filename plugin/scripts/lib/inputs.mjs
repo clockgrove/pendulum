@@ -1178,8 +1178,20 @@ export function holdSecrets(values = []) {
   for (const v of values) if (typeof v === "string" && v.length >= 8) HELD.add(v);
 }
 export const heldSecrets = () => [...HELD];
+// The held values that are worker secrets (holdWorkerSecrets): the ones a reviewer or decision call never gets under any
+// name (worker-secrets.mjs harnessShell). A model credential or a token is held too, but is what such a call runs on.
+const WORKER_HELD = new Set();
+/** Hold worker secrets' values (holdSecrets) and mark them as the worker's own. */
+export function holdWorkerSecrets(values = []) {
+  holdSecrets(values);
+  for (const v of values) if (typeof v === "string" && v.length >= 8) WORKER_HELD.add(v);
+}
+export const heldWorkerSecrets = () => [...WORKER_HELD];
 /** Tests: forget every held secret. */
-export const dropHeldSecrets = () => HELD.clear();
+export const dropHeldSecrets = () => {
+  HELD.clear();
+  WORKER_HELD.clear();
+};
 
 /** `x` with every form of every held secret (or of `values`) replaced by ***: strings, and arrays and objects deeply. */
 export function redactSecrets(x, values = heldSecrets()) {
