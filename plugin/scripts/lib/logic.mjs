@@ -4277,13 +4277,42 @@ export function findingsOf(body) {
  * A pass's times in milliseconds (`ms`) take 7 characters more than the seconds of a line from before them (`t`), a few
  * percent of a typical pass's entry, so a little fewer passes fit: a stage of 20 still does.
  */
-/**
- * A Pendulum version as its records carry it: major.minor.patch, then an optional pre-release and an optional build part
- * (semver: 1.0.0-rc.1+0a1b2c3d4e5f), each bounded.
- */
-export const VERSION_SHAPE = /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[0-9A-Za-z.-]{1,40})?(?:\+[0-9A-Za-z.-]{1,40})?$/;
+// One semver pre-release identifier: 0, a number with no leading zero, or a word (bounded, so a number stays exact).
+const PRE_ID = String.raw`(?:0|[1-9]\d{0,8}|\d{0,9}[A-Za-z-][0-9A-Za-z-]{0,30})`;
+const PRE = String.raw`(?:-${PRE_ID}(?:\.${PRE_ID}){0,5})?`;
+const BUILD = String.raw`(?:\+[0-9A-Za-z-]{1,40}(?:\.[0-9A-Za-z-]{1,40}){0,3})?`;
+const CORE = String.raw`(?:0|[1-9]\d{0,3})\.(?:0|[1-9]\d{0,3})\.(?:0|[1-9]\d{0,3})`;
+/** A Pendulum version as its records carry it: semver major.minor.patch, an optional pre-release and build (1.0.0-rc.1+0a1b2c3d4e5f). */
+export const VERSION_SHAPE = new RegExp(`^${CORE}${PRE}${BUILD}$`);
 /** A release tag of Pendulum's: `v` and a version with no build part (v0.10.123, v1.0.0-rc.1). */
-export const RELEASE_TAG = /^v\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[0-9A-Za-z.-]{1,40})?$/;
+export const RELEASE_TAG = new RegExp(`^v${CORE}${PRE}$`);
+/** A release tag's version for order: [major, minor, patch] as numbers, and its pre-release identifiers (semver). */
+const versionOf = (v) => {
+  const [core, pre] = String(v).replace(/^v/, "").split("+")[0].split(/-(.*)/s);
+  return { nums: core.split(".").map(Number), pre: pre ? pre.split(".") : [] };
+};
+/** Semver order of two pre-release identifiers: numbers by value and below words, words by ASCII. */
+const preOrder = (a, b) => {
+  // A numeric identifier is one that round-trips through Number: VERSION_SHAPE allows no leading zero.
+  const num = (x) => Number.isSafeInteger(Number(x)) && String(Number(x)) === x;
+  const [na, nb] = [num(a), num(b)];
+  if (na && nb) return Number(a) - Number(b);
+  if (na !== nb) return na ? -1 : 1;
+  return a < b ? -1 : a > b ? 1 : 0;
+};
+/** Whether release `a` is older than release `b` (X.Y.Z or X.Y.Z-pre, with or without the v), by semver precedence. */
+export const olderRelease = (a, b) => {
+  const [x, y] = [versionOf(a), versionOf(b)];
+  for (let i = 0; i < 3; i += 1) if (x.nums[i] !== y.nums[i]) return x.nums[i] < y.nums[i];
+  // The same X.Y.Z: a pre-release comes before the release, then identifier by identifier, fewer first.
+  if (!x.pre.length || !y.pre.length) return x.pre.length > 0 && y.pre.length === 0;
+  for (let i = 0; i < Math.min(x.pre.length, y.pre.length); i += 1) {
+    const o = preOrder(x.pre[i], y.pre[i]);
+    if (o) return o < 0;
+  }
+  return x.pre.length < y.pre.length;
+};
+
 export const LEDGER_MAX = 6_000;
 const LEDGER = /^<!-- pendulum:ledger (\{[^\n]*\}) -->$/m;
 const LEDGER_LABEL = /^[a-z][a-z0-9-]{0,60}$/;

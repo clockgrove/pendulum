@@ -8,7 +8,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PENDULUM_VERSION } from "./inputs.mjs";
-import { RELEASE_TAG } from "./logic.mjs";
+import { RELEASE_TAG, olderRelease } from "./logic.mjs";
 import { exec } from "./proc.mjs";
 
 /** Pendulum's own repository: the only place serve fetches a release from, whatever else the workflow names. */
@@ -87,31 +87,6 @@ const OWN_BUILD = { running: null };
 
 /** How this Pendulum names itself in serve's log: its release, and its commit when known. */
 export const runningName = (running) => `v${running.version}${running.commit ? ` (${running.commit.slice(0, 7)})` : ""}`;
-
-/** A release tag's version for order: [major, minor, patch] as numbers, and its pre-release identifiers (semver). */
-const versionOf = (v) => {
-  const [core, pre] = String(v).replace(/^v/, "").split("+")[0].split(/-(.*)/s);
-  return { nums: core.split(".").map(Number), pre: pre ? pre.split(".") : [] };
-};
-/** Semver order of two pre-release identifiers: numbers by value and below words, words by ASCII. */
-const preOrder = (a, b) => {
-  const [na, nb] = [/^\d+$/.test(a), /^\d+$/.test(b)];
-  if (na && nb) return Number(a) - Number(b);
-  if (na !== nb) return na ? -1 : 1;
-  return a < b ? -1 : a > b ? 1 : 0;
-};
-/** Whether release `a` is older than release `b` (X.Y.Z or X.Y.Z-pre, with or without the v), by semver precedence. */
-export const olderRelease = (a, b) => {
-  const [x, y] = [versionOf(a), versionOf(b)];
-  for (let i = 0; i < 3; i += 1) if (x.nums[i] !== y.nums[i]) return x.nums[i] < y.nums[i];
-  // The same X.Y.Z: a pre-release comes before the release, then identifier by identifier, fewer first.
-  if (!x.pre.length || !y.pre.length) return x.pre.length > 0 && y.pre.length === 0;
-  for (let i = 0; i < Math.min(x.pre.length, y.pre.length); i += 1) {
-    const o = preOrder(x.pre[i], y.pre[i]);
-    if (o) return o < 0;
-  }
-  return x.pre.length < y.pre.length;
-};
 
 /** What serve says of a pin to an older Pendulum, which it never takes by itself. */
 export const DOWNGRADE_LINE = "the pin is older than what serve runs; start serve from it yourself to downgrade";
