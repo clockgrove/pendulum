@@ -184,6 +184,18 @@ export async function doctorRefusal(repo, doctor) {
  * Decided on the PR's state, never on the words of GitHub's refusal. A refusal with the PR not merged then (another
  * reason, or a merge still under way) is no race: the scenario says not exercised.
  */
+// behind-no-queue: the PR's branch caught up with main, by GitHub's update-branch merge (a two-parent commit after the
+// behind head with main as a parent) or by Pendulum's rebase (the behind head is gone and the oldest PR commit's parent is main).
+export function caughtUp(commits, behindSha, mainSha) {
+  const list = commits ?? [];
+  const from = list.findIndex((x) => x.sha === behindSha);
+  if (from < 0) return list[0]?.parents?.some((q) => q.sha === mainSha) === true;
+  return list.slice(from + 1).some((x) => x.parents?.length === 2 && x.parents.some((q) => q.sha === mainSha));
+}
+
+// setup-resume: a `pendulum:draft` label applied to the issue after the Block (the drill's own filing toggles it before).
+export const draftedAfter = (events, blockAt) => (events ?? []).some((e) => e.event === "labeled" && e.label?.name === "pendulum:draft" && Date.parse(e.created_at) > Date.parse(blockAt));
+
 export const secondCallerRaced = (ours) => ours?.status === 200 || ours?.mergedThen === true;
 
 /**
@@ -994,10 +1006,8 @@ export const SCENARIOS = [
       // The branch update: after the head that read behind, a commit on the PR whose parents are that line of the
       // branch and main's head after the direct merge (GitHub's update-branch merge of main into the branch).
       const commits = await ghApi(`repos/${c.repo}/pulls/${pr.number}/commits?per_page=100`, { paginate: true });
-      const from = commits.findIndex((x) => x.sha === behind.head.sha);
-      const update = from < 0 ? null : commits.slice(from + 1).find((x) => x.parents?.length === 2 && x.parents.some((q) => q.sha === mainSha));
-      c.evidence.update = update?.sha ?? null;
-      if (p.head.sha === behind.head.sha || !update) return c.fail(`PR #${pr.number} merged without a merge of main (${mainSha.slice(0, 8)}) into its branch after it read behind at ${behind.head.sha.slice(0, 8)}`);
+      c.evidence.head = p.head.sha;
+      if (p.head.sha === behind.head.sha || !caughtUp(commits, behind.head.sha, mainSha)) return c.fail(`PR #${pr.number} merged without main (${mainSha.slice(0, 8)}) merged or rebased into its branch after it read behind at ${behind.head.sha.slice(0, 8)}`);
       if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${f.number}`);
       if (works.length !== 1) return c.fail(`${works.length} work jobs ran for #${f.number}: the behind PR went back to the worker`);
       // Pendulum's own record of that update on the issue (updates.mjs movesOf); with one move, no line on the issue.
@@ -1007,7 +1017,7 @@ export const SCENARIOS = [
       const lines = updateLinesOf(onIssue, f.number, null, bot);
       c.evidence.moves = moves.map((m) => m.how);
       c.evidence.updateLines = lines.length;
-      if (!moves.some((m) => m.how === "update")) return c.fail(`#${f.number} carries no record of Pendulum's update of PR #${pr.number}'s branch`);
+      if (!moves.some((m) => m.on === "behind" && ["update", "rebase", "merge"].includes(m.how))) return c.fail(`#${f.number} carries no record of Pendulum's update of PR #${pr.number}'s branch`);
       if (moves.length === 1 && lines.length) return c.fail(`#${f.number} carries a line on PR #${pr.number} going round after one update`);
       return c.pass(`fell behind, branch updated and recorded on the issue, merged with no Block and one work job`);
     },
@@ -2688,7 +2698,7 @@ export const SCENARIOS = [
       const end = await c.ended(n);
       const pr = await c.prOf(n);
       if (end !== "closed" || !(pr && (await c.pull(pr.number))?.merged)) return c.fail(`#${n} ended ${end} after Pendulum's resume${pr ? `; PR #${pr.number} not merged` : ", no PR"}`);
-      const drafted = (await ghApi(`repos/${c.repo}/issues/${n}/events?per_page=100`)).some((e) => e.event === "labeled" && e.label?.name === "pendulum:draft");
+      const drafted = draftedAfter(await ghApi(`repos/${c.repo}/issues/${n}/events?per_page=100`, { paginate: true }), block.at);
       if (drafted) return c.fail(`#${n} had pendulum:draft applied: a person's resume, not Pendulum's`);
       return c.pass(`#${n} Blocked at its setup (settings ${block.commands}); after PR #${fix.number} Pendulum resumed it (settings ${resumed.commands}) with no Draft toggle; PR #${pr.number} merged`);
     },
