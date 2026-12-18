@@ -1,15 +1,15 @@
 # Install, tune, upgrade, uninstall
 
-What Pendulum adds, and how to set it up, check, tune, upgrade or remove it. [USAGE.md](USAGE.md) covers Objectives; [LOCAL.md](LOCAL.md), local mode.
+What Pendulum adds; how to set up, check, tune, upgrade or remove it. [USAGE.md](USAGE.md) covers Objectives; [LOCAL.md](LOCAL.md), local mode.
 
 ## Requirements
 
-- A GitHub repository you administer, with a CI workflow that runs on `pull_request`.
+- A GitHub repository you administer, whose CI workflow runs on `pull_request`.
 - A public repository, or a private one on GitHub Pro, Team or Enterprise Cloud: Pendulum needs a required check, and GitHub Free has branch rules on public repositories only.
 - The `gh` CLI, logged in, and Node 24 or newer where you run setup.
 - A model credential for Claude Code, Codex or Copilot CLI ([Install footprint](#install-footprint)).
 - A merge queue where GitHub offers one (organization-owned, public or on Enterprise Cloud); elsewhere, strict required checks.
-- On a private repository, Pendulum's jobs on GitHub-hosted runners, the ten-minute tick included, count against your plan's included Actions usage.
+- On a private repository, Pendulum's GitHub-hosted jobs, the ten-minute tick included, count against your plan's included Actions usage.
 
 ## Where Pendulum runs
 
@@ -17,9 +17,9 @@ GitHub holds every Objective's state on every route: branch, PR, issue comments 
 
 - **Actions (the default):** each job runs on a fresh GitHub-hosted runner, or on your own (`--runs-on`), and is discarded. On your own runner Pendulum installs no system packages, only the harness CLI (`npm install -g` into the job's Node.js), and creates a `pendulum-agent` user, adds it to `/etc/cron.deny` and `/etc/at.deny`, and sets the runner's home and temp directory to mode 700. These outlast the job.
 - **Local mode** ([LOCAL.md](LOCAL.md)): the same worker and reviewer on your machine, through `pendulum serve` or `pendulum run <issue>`, every command sandboxed. The Action leaves an Objective labelled `pendulum:local` alone. Setup's `--route local` (`PENDULUM_ROUTE: local`) leaves the workflow only `workflow_dispatch`: Actions starts no runs and `serve` takes every Objective; nothing runs while no `serve` does.
-- **Cloud sandbox** ([ADAPTERS.md](ADAPTERS.md)): opt-in, one pausable Vercel Sandbox per Objective, stopped between stages. Turn it on with setup's `--sandbox vercel` and the secrets `VERCEL_TOKEN`, `VERCEL_TEAM_ID`, `VERCEL_PROJECT_ID`. Its cost goes in a vendor-cost comment and counts toward `daily_usd`.
+- **Cloud sandbox** ([ADAPTERS.md](ADAPTERS.md)): opt-in, one pausable Vercel Sandbox per Objective, stopped between stages. Enable: setup's `--sandbox vercel` and the secrets `VERCEL_TOKEN`, `VERCEL_TEAM_ID`, `VERCEL_PROJECT_ID`. Its cost goes in a vendor-cost comment and counts toward `daily_usd`.
 
-The rest of this page covers Actions.
+This page covers Actions.
 
 ## Install footprint
 
@@ -29,11 +29,11 @@ The rest of this page covers Actions.
 | A Pendulum GitHub App | Secrets `PENDULUM_APP_ID` and `PENDULUM_APP_PRIVATE_KEY`, and the variable `PENDULUM_APP_ID`, which `pendulum report` reads ([REPORT.md](REPORT.md)). Permissions: contents, pull requests, issues, projects: write; checks, commit statuses: read; actions: read, optional (cloud-sandbox logs and session restore); nothing else, never workflows. Every write uses its short-lived installation token for this one repository. |
 | A model credential | Claude Code: `ANTHROPIC_API_KEY`, workload identity federation (`id-token: write`), or your subscription ([Claude on your subscription](#claude-on-your-subscription)). Codex: `CODEX_API_KEY`, or a Vercel AI Gateway key as `PENDULUM_CODEX_VERCEL_GATEWAY_KEY`, which wins and bills gateway credits. Copilot: `COPILOT_GITHUB_TOKEN`, a fine-grained token with only the Copilot Requests permission from a user with a Copilot seat; doctor checks it cannot write to the repository. Only the harness step gets it. |
 | Ruleset, labels, Project board, read-only default workflow token | GitHub settings that setup applies. The board exists only on an organization's repository. |
-| An Actions cache, `pendulum-store-<os>-<hash>` | The package managers' download stores (npm, pnpm, Yarn, Go, uv, Poetry), keyed by lockfile hash, saved only from fetch-only installs on fresh branches, under `cache-mode: write` (GitHub warns). The agent never holds its token. Delete it any time. |
+| An Actions cache, `pendulum-store-<os>-<hash>` | The package managers' download stores (npm, pnpm, Yarn, Go, uv, Poetry), keyed by lockfile hash, saved only from fetch-only installs on fresh branches, under `cache-mode: write` (GitHub warns). The agent never holds its token. Delete it anytime. |
 | `merge_group:` in your CI workflow | Add it under `on:` if missing. |
 | Pendulum's skills (optional) | Setup offers to commit them; the agents' cloud sessions need them. [Uninstall](#uninstall) lists their paths. |
 
-What each credential can do:
+Each credential:
 
 - **The job token:** `contents: read`, `issues: write`, `actions: read`, `actions: write` on jobs that tick the dispatcher or rerun flaky CI. It never writes code. Your repository's default workflow token must be read-only.
 - **The harness:** no GitHub write access. On Actions it runs as its own uid with a read-only token, which needs passwordless sudo (hosted runners do).
@@ -41,9 +41,9 @@ What each credential can do:
 
 ## Set it up
 
-In a session in your clone, ask to set up Pendulum (`/pendulum:pendulum-setup`). It runs the steps below, asking before each change. Without the plugin:
+In your clone, ask a session to set up Pendulum (`/pendulum:pendulum-setup`). It runs these steps, asking before each change. Without the plugin:
 
-1. **Workflow file and GitHub settings.** In your repository's clone:
+1. **Workflow file and GitHub settings.** In your clone:
 
    ```sh
    git clone --depth 1 --branch "$(gh release view --repo clockgrove/pendulum --json tagName --jq .tagName)" \
@@ -53,8 +53,8 @@ In a session in your clone, ask to set up Pendulum (`/pendulum:pendulum-setup`).
    node <pendulum clone>/plugin/scripts/setup.mjs --repo OWNER/NAME --ci-checks "<your CI check names>" --yes  # apply
    ```
 
-   - It writes the workflow pinned to the release, with other actions pinned to commit SHAs that Dependabot can update. It creates the labels, the `pendulum` ruleset and, on an organization's repository, the board (`PENDULUM_PROJECT`).
-   - `--ci-checks` sets the required checks and `PENDULUM_CI_CHECKS`; `--ci-checks=` clears them. Without it, setup keeps the existing required checks. Its preview lists candidates and flags those with no `merge_group` trigger or a `paths` filter, which would stall a PR.
+   - It writes the workflow pinned to the release, with other actions pinned to commit SHAs Dependabot can update. It creates the labels, the `pendulum` ruleset and, on an organization's repository, the board (`PENDULUM_PROJECT`).
+   - `--ci-checks` sets the required checks and `PENDULUM_CI_CHECKS`; `--ci-checks=` clears them. Without it, existing required checks stay. Its preview lists candidates and flags those with no `merge_group` trigger or a `paths` filter, which would stall a PR.
    - `--apply labels|project|protection|default-token|workflow` runs only the named steps (comma-separated or repeated).
    - `--apply default-token` makes the default workflow token read-only, which doctor requires. It runs only when named. Its preview names each workflow that loses write; give any workflow that writes with `GITHUB_TOKEN` its own `permissions:` first.
    - `--preset first-run` sets `max_usd` 5, `max_concurrent` 1 and `auto_merge` false. A flag beside it wins.
@@ -68,13 +68,13 @@ In a session in your clone, ask to set up Pendulum (`/pendulum:pendulum-setup`).
 
    By hand: create an App at `https://github.com/settings/apps/new` (or `/organizations/<org>/settings/apps/new`) with webhooks off and the permissions above. Projects is an Organization permission in the App's settings; the rest are Repository permissions. Install it on this repository only, then run `gh secret set PENDULUM_APP_ID`, `gh secret set PENDULUM_APP_PRIVATE_KEY < key.pem` and `gh variable set PENDULUM_APP_ID --body <id>`.
 3. **The model credential.** Save it with `gh secret set`.
-4. **Land the workflow file.** Merge it to the default branch through a PR.
+4. **Land the workflow file.** Merge it to the default branch by PR.
 
 ## Validation commands
 
-`validation` (`PENDULUM_VALIDATION`, setup's `--validation`) lists the repository's validation commands, comma- or newline-separated. The task card names them; the agent runs only the tests its change touches. Without `ci_checks`, and in local mode, Pendulum runs them itself, all at once. A review round instead takes green or pending `ci_checks` as validation (`review_validation: checks`, default); `local` also runs the commands each round; doctor names which. Mark a command `serial:` to run it alone, after the ones before it (`'pnpm build, serial: pnpm test'`, quoted in YAML). Local mode prefers `PENDULUM_LOCAL_VALIDATION`.
+`validation` (`PENDULUM_VALIDATION`, setup's `--validation`) lists the repository's validation commands, comma- or newline-separated. The task card names them; the agent runs only the tests its change touches. Without `ci_checks`, and in local mode, Pendulum runs them itself, all at once. A review round instead takes green or pending `ci_checks` as validation (`review_validation: checks`, default); `local` also runs the commands each round; doctor names which. Mark a command `serial:` to run it alone, after those before it (`'pnpm build, serial: pnpm test'`, quoted in YAML). Local mode prefers `PENDULUM_LOCAL_VALIDATION`.
 
-`budget_command` (`PENDULUM_BUDGET_COMMAND`) is the test-budget command, run after the validation commands; a red goes to the fix pass.
+`budget_command` (`PENDULUM_BUDGET_COMMAND`): the test-budget command, run after the validation commands; a red goes to the fix pass.
 
 Include a test runner that takes a file or filter. A reviewer finding is settled by test only when the reply names a listed command and one test's arguments. Pendulum runs that line on the PR's head and on the code the finding was raised on; failing there and passing on the head resolves it. With `PENDULUM_VALIDATION: "npm run lint, npx vitest run"`, a reply can name `npx vitest run src/parse.test.ts`.
 
@@ -82,7 +82,7 @@ Include a test runner that takes a file or filter. A reviewer finding is settled
 
 A generated file (a golden file, a snapshot) changed on both sides cannot be merged hunk by hunk. Declare it, and Pendulum takes the default branch's version and regenerates:
 
-1. **Declare the paths** in `.gitattributes` on the default branch: `test/golden/*.json pendulum-generated`. Only the default branch's attributes count.
+1. **Declare the paths** in `.gitattributes` on the default branch: `test/golden/*.json pendulum-generated`. Only the default branch's count.
 2. **Set the command** as `regenerate` (`PENDULUM_REGENERATE`, setup's `--regenerate`), such as `npm run goldens:write`. Workflow file only; each check reads it with the declarations, from one default-branch commit.
 
 It runs from the repository root like a validation command, after Pendulum deletes the declared files the branch touches. It must exit 0, write each again in place, and change no other path.
@@ -90,7 +90,7 @@ It runs from the repository root like a validation command, after Pendulum delet
 - **Conflicts:** Pendulum's merge of the default branch takes the default branch's side of each declared path, and the regeneration check runs the command on the merge.
 - **Regeneration check:** whenever the branch touches a declared path, Pendulum runs the command before validating each new head (locally, each new tree, command or setup); listed among the `validation` commands, it runs in that place instead. Commands listed before it must read no declared path. Green needs the rules above kept and every declared path left as committed; a red names the deleted files, the command and the commit both came from.
 
-An undeclared conflicting file is judged as text in at most 88 model calls; a hunk over 64 KiB, or a file needing more calls than remain, Blocks, naming this fix. Doctor's `regenerate` row checks the command and warns when command and declared paths do not come as a pair.
+An undeclared conflicting file is judged as text in at most 88 model calls; a hunk over 64 KiB, or a file needing more calls than remain, Blocks, naming this fix. Doctor's `regenerate` row checks the command and warns when command and declared paths are unpaired.
 
 ## Path checks
 
@@ -106,7 +106,7 @@ Once a head's other validation passes, the work and review stages run the checks
 
 ## Claude on your subscription
 
-Claude Code can bill your Claude subscription instead of an API key: the `plan` credential.
+Claude Code can bill your Claude subscription not an API key: the `plan` credential.
 
 1. **Get a token:** run `claude setup-token` on your machine. It prints a year-long token and saves it nowhere.
 2. **Save it:** `gh secret set CLAUDE_CODE_OAUTH_TOKEN`, pasting at the prompt (`--body` leaves it in shell history). A declared account other than `claude` uses `CLAUDE_CODE_OAUTH_TOKEN_<NAME>` ([Several accounts](#several-accounts)).
@@ -152,7 +152,7 @@ Not counted: App token minting, external actions, CLI subprocesses, failed conne
 
 ## Inputs that tune cost
 
-A repository variable may set every input in this section except those marked "File" ([Settings in layers](#settings-in-layers)).
+A repository variable may set any input here not marked "File" ([Settings in layers](#settings-in-layers)).
 
 `harness`, `model`, `subagent_model`, `reviewer_model` and `reviewer_harness` are the repository's defaults; labels override each per Objective ([USAGE.md](USAGE.md#choose-the-harness-and-models)). `reviewer_model` and `reviewer_effort` are `reviewer_harness`'s, else `harness`'s; a model it cannot run Blocks. With none of the three: Codex given a ChatGPT login (local; never an API key), else `harness`.
 
@@ -166,7 +166,7 @@ A repository variable may set every input in this section except those marked "F
 
 - **Counting:** each stage writes its spend into its progress comment. The caps, day's total and finish card count that spend line. The day's total and `max_objective_usd` also count the sandbox's vendor cost and decision calls made outside a stage.
 - **Drift reserve:** a job's passes get `max_usd` less 10% (at least $0.30, at most `max_usd`), which only the drift advisory spends.
-- **Unknown cost:** a run whose cost was not reported shows as "plus N runs of unknown cost", never $0 or an estimate. Causes include a run killed before it reported, a zeroed Claude Code result, a resumed session on Claude Code before 2.1.277, a Codex model with no price, unreported Copilot credits, and an unpriced hosted call. No cap counts it; only your provider's budget bounds it.
+- **Unknown cost:** a run whose cost was not reported shows as "plus N runs of unknown cost", never $0 or an estimate. Causes: a run killed before it reported, a zeroed Claude Code result, a resumed session on Claude Code before 2.1.277, a Codex model with no price, unreported Copilot credits, and an unpriced hosted call. No cap counts it; only your provider's budget bounds it.
 
 Each figure names its billing (`billing` and `usdByBilling` in `result.json`):
 
@@ -197,30 +197,30 @@ The caps count every figure whatever its billing.
 | `prompt_cache_ttl` | Claude Code only. `off`: the CLI's own. `auto`: one hour when billing an API key, which otherwise rewrites the cache after each CI wait. `1h` or `5m` force one. |
 | `harness_version` | Exact versions or `latest`, per harness (`claude=2.1.331,codex=0.172.0`) or one value. Unpinned, the newest stable release at least `harness_min_age_days` (3; 1 to 30) old installs; if npm cannot be read, the stage Blocks. File. |
 | `node_version` | `26.15.0`: Node.js on the runner and the sandbox image; match your CI, 24 or newer. File. |
-| `allowed_domains` | Hosts the harness's commands, the install and validation may reach beyond GitHub and the npm and Yarn registries (`*.example.com` for subdomains); the harness's own process, loopback and Unix sockets stay open. A runner that fails its probe Blocks. For one Objective, use a `pendulum:host:<host>` label ([USAGE.md](USAGE.md#open-a-network-host-for-one-objective)). File. |
+| `allowed_domains` | Hosts the harness's commands, the install and validation may reach beyond GitHub and the npm and Yarn registries (`*.example.com` for subdomains); the harness's own process, loopback (service containers: `127.0.0.1`) and Unix sockets stay open. A runner that fails its probe Blocks. Often added: `pypi.org`, `files.pythonhosted.org` (pip); `index.crates.io`, `static.crates.io` (cargo); `proxy.golang.org`, `sum.golang.org` (Go); `cdn.playwright.dev`, `playwright.download.prss.microsoft.com` (or install Playwright in setup); `nodejs.org`; font, Prisma and Cypress downloads. JVM tools ignore `HTTPS_PROXY`; raw TCP reaches nothing. Hosts are limited, not data. Doctor warns when your runner's `/etc/resolv.conf` names `127.0.0.1` or `::1`: lookups still leave. One Objective: a `pendulum:host:<host>` label ([USAGE.md](USAGE.md#open-a-network-host-for-one-objective)). File. |
 
 ## Settings in layers
 
-Each layer overrides the one before it:
+Each layer overrides the last:
 
 1. Pendulum's defaults (`action.yml`).
-2. The workflow's `env:` block on the default branch, changed through a PR.
-3. Repository variables named `PENDULUM_<NAME>`, such as `gh variable set PENDULUM_MAX_CONCURRENT --body 6`. Anyone who can push, or a token with Variables write, can set them with no review.
+2. The workflow's `env:` block on the default branch, changed by PR.
+3. Repository variables named `PENDULUM_<NAME>`, such as `gh variable set PENDULUM_MAX_CONCURRENT --body 6`. Anyone who can push, or a token with Variables write, can set them unreviewed.
 4. In local mode, the machine's environment ([LOCAL.md](LOCAL.md#configuration)).
 
-These are workflow file only: they steer trust, money, merges, network reach, publishing or setup: `PENDULUM_CREDENTIAL`, `PENDULUM_AUTO_MERGE`, `PENDULUM_PUBLISH_TRANSCRIPTS`, `PENDULUM_NOTIFY`, `PENDULUM_MAINTAINERS`, `PENDULUM_THIRD_PARTY_REVIEWERS`, `PENDULUM_THIRD_PARTY_WAIT_MINUTES`, `PENDULUM_RED_LABELS`, `PENDULUM_REVIEW_POLICY`, `PENDULUM_REVIEW_VALIDATION`, `PENDULUM_CI_CHECKS`, `PENDULUM_CROSS_OS_WORKFLOW`, `PENDULUM_CROSS_OS_CHECKS`, `PENDULUM_CROSS_OS_WAIT_MINUTES`, `PENDULUM_PATH_CHECKS`, `PENDULUM_PROTECTED_PATHS`, `PENDULUM_ALLOWED_DOMAINS`, `PENDULUM_LOCAL_DOMAINS`, `PENDULUM_WORKER_SECRETS`, `PENDULUM_LOCAL_ENV`, `PENDULUM_ROUTE`, `PENDULUM_SANDBOX`, `PENDULUM_HARNESS_VERSION`, `PENDULUM_HARNESS_MIN_AGE_DAYS`, `PENDULUM_SETUP`, `PENDULUM_INSTALL`, `PENDULUM_BUDGET_COMMAND`, `PENDULUM_REGENERATE`, `PENDULUM_LOCAL_SETUP`, `PENDULUM_LOCAL_DB`, `PENDULUM_PG_BIN`, `PENDULUM_NODE_VERSION`, `PENDULUM_PROJECT`, `PENDULUM_APP_ID`, `PENDULUM_ANTHROPIC_OIDC_EXCHANGE_URL`, `PENDULUM_VERCEL_TEAM_ID`, `PENDULUM_VERCEL_PROJECT_ID`, `PENDULUM_IMAGE_OWED`. So are `PENDULUM_ACCOUNTS` and `PENDULUM_AUTO_ACCOUNT`.
+Workflow file only (they steer trust, money, merges, network reach, publishing or setup): `PENDULUM_CREDENTIAL`, `PENDULUM_AUTO_MERGE`, `PENDULUM_PUBLISH_TRANSCRIPTS`, `PENDULUM_NOTIFY`, `PENDULUM_MAINTAINERS`, `PENDULUM_THIRD_PARTY_REVIEWERS`, `PENDULUM_THIRD_PARTY_WAIT_MINUTES`, `PENDULUM_RED_LABELS`, `PENDULUM_REVIEW_POLICY`, `PENDULUM_REVIEW_VALIDATION`, `PENDULUM_CI_CHECKS`, `PENDULUM_CROSS_OS_WORKFLOW`, `PENDULUM_CROSS_OS_CHECKS`, `PENDULUM_CROSS_OS_WAIT_MINUTES`, `PENDULUM_PATH_CHECKS`, `PENDULUM_PROTECTED_PATHS`, `PENDULUM_ALLOWED_DOMAINS`, `PENDULUM_LOCAL_DOMAINS`, `PENDULUM_WORKER_SECRETS`, `PENDULUM_LOCAL_ENV`, `PENDULUM_ROUTE`, `PENDULUM_SANDBOX`, `PENDULUM_HARNESS_VERSION`, `PENDULUM_HARNESS_MIN_AGE_DAYS`, `PENDULUM_SETUP`, `PENDULUM_INSTALL`, `PENDULUM_BUDGET_COMMAND`, `PENDULUM_REGENERATE`, `PENDULUM_LOCAL_SETUP`, `PENDULUM_LOCAL_DB`, `PENDULUM_PG_BIN`, `PENDULUM_NODE_VERSION`, `PENDULUM_PROJECT`, `PENDULUM_APP_ID`, `PENDULUM_ANTHROPIC_OIDC_EXCHANGE_URL`, `PENDULUM_VERCEL_TEAM_ID`, `PENDULUM_VERCEL_PROJECT_ID`, `PENDULUM_IMAGE_OWED`. So are `PENDULUM_ACCOUNTS` and `PENDULUM_AUTO_ACCOUNT`.
 
 The job log, `serve` and doctor name and ignore a variable that sets one of these, names no setting, or holds a value Pendulum would not take (a non-numeric cap, an unknown harness).
 
 - A variable that switches the harness also drops the workflow's models and effort, unless variables set those too.
 - A layer that changes `PENDULUM_TRIAGE_MODEL` drops lower layers' `PENDULUM_TRIAGE_MIN_CONFIDENCE`.
-- On Actions a variable can lower `PENDULUM_TIMEOUT_MINUTES` but not raise it: the jobs' `timeout-minutes` comes from the file.
-- Set variables on the repository. On Actions an organization `PENDULUM_*` variable applies too: the Action cannot tell it apart; `serve` and doctor name each one.
+- On Actions a variable can lower, never raise, `PENDULUM_TIMEOUT_MINUTES`: the jobs' `timeout-minutes` comes from the file.
+- Set variables on the repository. On Actions an organization `PENDULUM_*` variable applies too: the Action cannot tell it apart; `serve` and doctor name each.
 - Doctor prints each set setting and its layer.
 
 ## Time zone
 
-Times people read use one zone, shown by its short name (`9:00 AM PST`, else `10:00 AM GMT+1`). The first of these that names a valid IANA zone wins:
+Times people read use one zone, shown by its short name (`9:00 AM PST`, else `10:00 AM GMT+1`). The first naming a valid IANA zone wins:
 
 1. **The Objective's:** a body whose first line is exactly `<!-- pendulum:tz America/Los_Angeles -->`. The pendulum-file skill writes it; `pendulum zone` prints yours. The dispatcher, `serve` and the holds issue skip this layer.
 2. **`PENDULUM_TIME_ZONE`** (`time_zone`, setup's `--time-zone`), such as `Europe/Berlin`. Variable.
@@ -277,7 +277,7 @@ env:
 
 ## Several accounts
 
-Actions and the cloud sandbox can use several accounts per harness, as local mode does ([LOCAL.md](LOCAL.md#accounts)), declared in order:
+Actions and the cloud sandbox can use several accounts per harness, like local mode ([LOCAL.md](LOCAL.md#accounts)), declared in order:
 
 ```yaml
 env:
@@ -288,7 +288,7 @@ To add one:
 
 1. **Render it** and merge the PR: ask a session to "add a second Claude account", or run `setup.mjs --repo OWNER/NAME --apply workflow --add-account claude-2` (add `--yes` to write).
 2. **Save its secret** before merging: `gh secret set ANTHROPIC_API_KEY_CLAUDE_2`. Until then, its stages Block.
-3. **Run doctor,** which names any missing secret.
+3. **Run doctor:** it names missing secrets.
 
 Setup also takes `--add-account HARNESS:NAME`, `--remove-account NAME`, `--accounts JSON` (`--accounts=` clears) and `--auto-account on|off`. Any account change needs a re-render and merge; until then stages Block asking for it.
 
@@ -299,7 +299,7 @@ Setup also takes `--add-account HARNESS:NAME`, `--remove-account NAME`, `--accou
 - On Actions, a reviewer on another harness (`reviewer_harness`) gets an account of that harness, picked likewise, unpinned; its limits hold it.
 - A stage gets only its account's secret. Doctor FAILs a workflow that reads secrets by computed name: GitHub would send every secret to the runner.
 
-**Pinning:** a `pendulum:account:<name>` label pins the Objective to that account. It counts only from someone who can push or a named maintainer; otherwise, or for an unknown account, the stage Blocks. Two account labels hold every stage until one is removed. With no `PENDULUM_ACCOUNTS`, the label does nothing.
+**Pinning:** a `pendulum:account:<name>` label pins the Objective to that account. It counts only from someone who can push or a named maintainer; otherwise, or for an unknown account, the stage Blocks. Two account labels hold every stage until one is removed. Without `PENDULUM_ACCOUNTS`, the label does nothing.
 
 **Automatic choice** (`PENDULUM_AUTO_ACCOUNT: "1"`, setup's `--auto-account on`) starts an unpinned stage on a free account:
 
@@ -326,7 +326,7 @@ Your workflow pins an exact tag (`clockgrove/pendulum@vX.Y.Z`). Pendulum publish
 
 ## Uninstall
 
-- Delete `.github/workflows/pendulum.yml`, the App, its secrets and variable, and any model key. Optionally delete the `pendulum` ruleset, the labels and the Project.
+- Delete `.github/workflows/pendulum.yml`, the App, its secrets and variable, and any model key. Optionally: the `pendulum` ruleset, the labels and the Project.
 - **Local mode:** delete `~/.config/pendulum`, `~/.cache/pendulum`, each clone's `.pendulum/` and the `pendulum:local` label.
 - **Cloud sandbox:** delete the `VERCEL_*` secrets, the project's sandboxes and snapshots, the image issue and the `pendulum:image` label.
 - **Committed skills:** delete `.agents/skills/`, `.claude/skills/` and `.claude/agents/`, `.codex/agents/` or `.github/agents/`.

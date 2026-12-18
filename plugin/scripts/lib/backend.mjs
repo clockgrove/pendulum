@@ -10,7 +10,7 @@ import { SANDBOX_START, agentUser, asAgent, exec, reapAgent } from "./proc.mjs";
 import { ROUTES, deniedHostsFix } from "./logic.mjs";
 import { input, localRoute } from "./inputs.mjs";
 import { openedStageHosts, runnerDomains } from "./local.mjs";
-import { confine } from "./egress.mjs";
+import { confine, refusedHosts } from "./egress.mjs";
 import { fileURLToPath } from "node:url";
 
 /** The sandbox probe's launcher (lib/probe-srt.mjs): srt's library with its violations read. */
@@ -81,6 +81,11 @@ const ACTIONS = {
     },
     /** Pendulum's git work on the agent's checkout (branch prep, Git LFS, the default branch handed over): as the agent too, confined the same. */
     git: (inner, env = process.env) => ACTIONS.sandbox.command(inner, env),
+    /**
+     * The fix line of a Block of the repository's own commands (session.mjs applyExit) when Pendulum's proxy refused
+     * hosts to them in this stage (egress.mjs refusedHosts): the hosts to allow (logic.mjs deniedHostsFix), else null.
+     */
+    refusedFix: (env = process.env) => deniedHostsFix(refusedHosts(), runnerDomains(input("allowed_domains", { env }), openedStageHosts()), "runner", "Pendulum's proxy for the install and validation"),
     /** After an agent run, every process the agent uid left behind is killed. */
     reap: () => reapAgent(),
     /** Nothing is made before commands run side by side: no sandbox here makes a mount point per command. */
@@ -189,6 +194,8 @@ const LOCAL = {
     },
     /** Linux: the srt settings the whole harness process runs under (local.mjs harnessOuterSettings), else null. */
     outer: (env) => env.PENDULUM_LOCAL_SRT_HARNESS || null,
+    /** srt names a denied host in the command's own output; no fix line of Pendulum's. */
+    refusedFix: () => null,
     /** The harness's process group is killed when it exits (proc.mjs exec `group`); nothing else is left to reap. */
     reap: async () => {},
     /**

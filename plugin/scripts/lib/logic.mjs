@@ -1675,9 +1675,9 @@ export const allowedBy = (host, domains) => domains.some((d) => d === host || (t
  * label limit is left to the setting), then re-applies the label. For every Objective: PENDULUM_LOCAL_DOMAINS (local
  * mode) or the `allowed_domains` input (`route` "runner": Actions or a cloud sandbox). Hosts the sandboxes already allow
  * (`domains`) are left out, since allowing them again fixes nothing; null when none is left, so the Block keeps the
- * generic fix.
+ * generic fix. `who`: what denied them, as the notice names it.
  */
-export function deniedHostsFix(hosts, domains = [], route = "local") {
+export function deniedHostsFix(hosts, domains = [], route = "local", who = route === "runner" ? "The harness's sandbox" : "The local sandbox") {
   const left = deniedHostsOf(hosts).filter((h) => !allowedBy(h, domains));
   if (!left.length) return null;
   const them = left.length === 1 ? "it" : "them";
@@ -1688,7 +1688,7 @@ export function deniedHostsFix(hosts, domains = [], route = "local") {
   // On Actions and in a cloud sandbox, each harness's sandbox: the workflow's `allowed_domains` input (harness.mjs
   // claudeRunner, codexRunner, copilotRunner).
   const setting = route === "runner" ? "the Pendulum workflow's `allowed_domains` input (or `PENDULUM_ALLOWED_DOMAINS` in its env block)" : "`PENDULUM_LOCAL_DOMAINS` (a running `serve` takes the workflow's at its next settings read, your shell's when it restarts)";
-  return `${route === "runner" ? "The harness's sandbox" : "The local sandbox"} denied ${left.map(tick).join(", ")}. If the Objective needs ${them}, ${alone}add ${them} to ${setting}, then resume.`;
+  return `${who} denied ${left.map(tick).join(", ")}. If the Objective needs ${them}, ${alone}add ${them} to ${setting}, then resume.`;
 }
 
 /** session.mjs exitRecord's `basis` for a record it filled in without asking, the pass it would follow being cut off. */

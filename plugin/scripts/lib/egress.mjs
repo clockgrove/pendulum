@@ -7,27 +7,23 @@
 // - A systemd unit (an Actions runner) is kept to loopback by the kernel (proc.mjs CONFINED_PROPS) and reaches the proxy
 //   on a loopback port this process bridges to it. Every service on 127.0.0.1 stays in reach. Whether the unit's IP
 //   filter holds on this machine is probed once (ipFilterProbe): systemd starts a unit without one where the kernel or
-//   the cgroup hierarchy cannot filter.
+//   the cgroup hierarchy cannot filter. A stage runs only where the probe saw it hold.
 // - The namespace launcher (a cloud sandbox VM, no systemd) gives the command a network namespace of its own; a bridge
 //   inside it reaches the proxy's Unix socket (proc.mjs EGRESS_BRIDGE), and by port the services the repository's
 //   setup started on the machine's loopback.
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import dgram from "node:dgram";
 import net from "node:net";
-import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { agentServicePorts, preparePendulumHome } from "./claude-runner.mjs";
-import { log } from "./inputs.mjs";
 import { SAFE_PATH, agentUser, asAgent, exec, whichSync } from "./proc.mjs";
 import { openSandboxProxy } from "./sandbox-proxy.mjs";
 
 /** Pendulum's directory for the proxy's socket on a runner: each stage's own directory under it, which the agent may only pass through. */
 export const EGRESS_RUNNER_DIR = "/var/lib/pendulum-egress";
-/** The proxy's port on a confined command's own loopback in the namespace launcher: the namespace holds nothing else. */
+/** Where the proxy's port on a confined command's own loopback starts in the namespace launcher (proxyPort). */
 export const NAMESPACE_PROXY_PORT = 3128;
-
-/** One probe dial's bound: a connection to this machine's own address is made or refused at once, so one still open then tells nothing. */
-const DIAL_MS = 30_000;
 
 const fail = (detail, fix) => ({ name: "egress boundary", status: "FAIL", detail, fix });
 
@@ -53,38 +49,75 @@ async function sudoChgrp(p, g) {
   if (r.code !== 0) throw new Error(`its socket could not be handed to ${g}'s group: ${String(r.stderr).trim().split("\n").at(-1)?.slice(0, 160) || `exit ${r.code}`}`);
 }
 
-/** This machine's first IPv4 address that is not loopback, or null: what the probe dials. */
-export const outsideAddress = (interfaces = networkInterfaces()) => Object.values(interfaces).flat().find((a) => a && a.family === "IPv4" && !a.internal)?.address ?? null;
+/**
+ * The address the probe's listener takes: on this machine's loopback, so it always binds and nothing leaves the machine,
+ * and outside what a confined unit is allowed (proc.mjs CONFINED_PROPS: 127.0.0.1 alone, not 127.0.0.0/8).
+ */
+export const PROBE_ADDRESS = "127.0.0.2";
 
 /**
- * What the probe's two dials say (ipFilterProbe): `open` when the confined unit connected (no filter holds), `held` when
- * only the plain one did, `unproven` when neither did (the address answers no one here, so the dial tells nothing).
+ * What the probe's two datagrams say (ipFilterProbe): `open` when the confined unit's arrived (no filter holds), `held`
+ * when only the plain one's did, `unproven` when neither did (the probe itself does not work here, so it shows nothing).
  */
 export const filterVerdict = ({ plain, confined }) => (confined ? "open" : plain ? "held" : "unproven");
 
 /**
- * Whether a confined unit's IP filter holds on this machine: a listener on `address` (this machine's own, not loopback)
- * dialled from a plain agent unit and from a confined one. Returns filterVerdict's word, or `unproven` with no address.
+ * Whether a confined unit's IP filter holds on this machine: a UDP listener on PROBE_ADDRESS, sent one datagram from a
+ * plain agent unit and one from a confined one. A filtered send fails in the sender at once (the kernel refuses it), so
+ * no wait decides: after both units have ended this process sends the listener a last datagram of its own, and what was
+ * read before it is what arrived (a socket's datagrams are read in the order they came). Returns filterVerdict's word.
  */
-export async function ipFilterProbe({ address = outsideAddress(), run = exec } = {}) {
-  if (!address) return "unproven";
-  const server = net.createServer((sock) => sock.destroy());
-  // An address that takes no listener answers no one: the dial would tell nothing.
-  const listening = await new Promise((done) => {
-    server.once("error", () => done(false));
-    server.listen(0, address, () => done(true));
+export async function ipFilterProbe({ run = exec, address = PROBE_ADDRESS } = {}) {
+  const nonce = randomBytes(8).toString("hex");
+  const seen = new Set();
+  const sock = dgram.createSocket("udp4");
+  let ended = () => {};
+  sock.on("message", (m) => {
+    seen.add(String(m).trim());
+    if (seen.has(`end-${nonce}`)) ended();
   });
-  if (!listening) return "unproven";
+  const bound = await new Promise((done) => {
+    sock.once("error", () => done(false));
+    sock.bind(0, address, () => done(true));
+  });
+  if (!bound) return "unproven";
   try {
-    const dial = async (confined) => {
-      const [cmd, args, env] = asAgent("/bin/bash", ["-c", 'exec 3<>"/dev/tcp/$1/$2"', "bash", address, String(server.address().port)], { PATH: SAFE_PATH }, [], null, { confined });
-      return (await run(cmd, args, { env, timeoutMs: DIAL_MS })).code === 0;
+    const port = sock.address().port;
+    const send = async (word, confined) => {
+      const [cmd, args, env] = asAgent("/bin/bash", ["-c", 'echo "$1" > "/dev/udp/$2/$3"', "bash", `${word}-${nonce}`, address, String(port)], { PATH: SAFE_PATH }, [], null, { confined });
+      await run(cmd, args, { env });
     };
-    return filterVerdict({ plain: await dial(false), confined: await dial(true) });
+    await send("plain", false);
+    await send("confined", true);
+    await new Promise((done, failed) => {
+      ended = done;
+      const last = dgram.createSocket("udp4");
+      last.send(`end-${nonce}`, port, address, (e) => {
+        last.close();
+        if (e) failed(e);
+      });
+    });
+    return filterVerdict({ plain: seen.has(`plain-${nonce}`), confined: seen.has(`confined-${nonce}`) });
+  } catch {
+    return "unproven";
   } finally {
-    server.close();
+    sock.close();
   }
 }
+
+/**
+ * The proxy's port on a confined command's own loopback in the namespace launcher: the first from NAMESPACE_PROXY_PORT up
+ * that is no service's (`services`, relayed on their own ports there). The namespace is new for each command and holds
+ * no other listener, so no port needs asking for.
+ */
+export const proxyPort = (services = []) => {
+  let port = NAMESPACE_PROXY_PORT;
+  while (services.includes(port)) port += 1;
+  return port;
+};
+
+/** The hosts Pendulum's proxy refused this stage's confined commands as not allowed (sandbox-proxy.mjs refused), or none. */
+export const refusedHosts = () => agentUser()?.egress?.proxy.refused() ?? [];
 
 /**
  * Open the stage's egress proxy for the agent `agent` (agent.mjs prepareAgent) and record it on the agent
@@ -115,7 +148,7 @@ export async function openAgentEgress(agent, { runnerDir = EGRESS_RUNNER_DIR, wh
   }
   const verdict = await probe();
   if (verdict === "open") return fail("a systemd unit's IP filter (IPAddressDeny) does not hold on this runner: a confined unit reached an address beyond loopback", "run the stage on a runner whose systemd filters by address: the unified cgroup hierarchy (cgroup v2) and a kernel with cgroup BPF, as GitHub's hosted runners have");
-  if (verdict === "unproven") log("egress boundary: this machine's own address answered no probe, so the units' IP filter was not seen to hold");
+  if (verdict === "unproven") return fail(`the probe of a systemd unit's IP filter (IPAddressDeny) does not work on this runner: a plain unit's datagram to ${PROBE_ADDRESS} did not arrive, so the filter was not seen to hold`, "check that the runner's loopback takes 127.0.0.0/8 and that its firewall lets a local UDP datagram through; Pendulum runs the install and validation only where it has seen the filter hold");
   return null;
 }
 
@@ -130,7 +163,7 @@ export function confine(hosts, { services = agentServicePorts } = {}) {
   if (!egress) return;
   egress.proxy.allow(hosts);
   if (!egress.socat) return;
-  // The proxy's own port in the namespace is taken: a service on that port of the machine is not offered.
-  egress.services = services(agent).filter((p) => p !== egress.port);
+  egress.services = services(agent);
+  egress.port = proxyPort(egress.services);
   egress.proxy.services(egress.services);
 }

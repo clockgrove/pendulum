@@ -83,6 +83,7 @@ test("#1372 a proxy with no relay refuses the relay's name, and passes loopback 
     const byName = await exchange(proxy.socketPath, `CONNECT localhost:${port} HTTP/1.1\r\n\r\n`);
     const relay = await exchange(proxy.socketPath, `CONNECT ${RELAY_HOST}:80 HTTP/1.1\r\n\r\n`);
     assert.deepEqual([before, named, byName, relay].map(status), [403, 200, 403, 403]);
+    assert.deepEqual(proxy.refused(), ["127.0.0.1", "localhost"], "the hosts refused as not allowed, for the Block's fix line");
   } finally {
     await proxy.close();
     service.close();

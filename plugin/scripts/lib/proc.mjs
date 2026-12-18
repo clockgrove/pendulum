@@ -169,7 +169,7 @@ const proxyEnv = (port) => {
 
 /**
  * A confined command's start in the namespace launcher's own network namespace (NAMESPACE_WRAP `net`), as the agent:
- * socat on the namespace's 127.0.0.1:<port> to the proxy's Unix socket, one more on each service port to the same port
+ * socat on the namespace's 127.0.0.1:<port> (egress.mjs proxyPort) to the proxy's Unix socket, one more on each service port to the same port
  * of the machine through the proxy (sandbox-proxy.mjs services), each waited for (up to 2 s), then the command.
  * Arguments: socat, the port, the socket, the service ports (space separated), then the command.
  */

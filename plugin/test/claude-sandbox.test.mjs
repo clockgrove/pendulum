@@ -254,6 +254,14 @@ test("services: a socket the agent uid owns is never offered, whatever the reap 
   assert.deepEqual(servicePorts(read, { skipUid: 1001 }), [5432], "the agent's own listener is no service of the setup's");
   assert.deepEqual(agentServicePorts({ ...AGENT, uid: 1001 }, read), [5432], "the agent's uid from its record");
   dropSetupStart();
+  // #1372 The runner's setup notes its own start, whatever the harness: a cloud sandbox's install and validation reach its services.
+  assert.deepEqual(servicePorts(read), [], "no setup ran: no service");
+  const { runSetup } = await import("../scripts/lib/checkout.mjs");
+  tcp = head;
+  assert.equal((await runSetup({ tree: process.cwd(), command: "true", env: { PATH: process.env.PATH }, asRunner: true, listeners: read })).ok, true);
+  tcp += row(5432, 115);
+  assert.deepEqual(servicePorts(read), [5432]);
+  dropSetupStart();
 });
 
 test("services: the env file relays each port inside the sandbox through its proxy, only where the sandbox's proxy is set", async () => {

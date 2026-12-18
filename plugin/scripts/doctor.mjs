@@ -2396,6 +2396,21 @@ export async function harnessVersionChecks({ inputs, workflowHarness: own = work
 
 // ------------------------------------------------------------------ runner
 
+const resolvConf = () => {
+  try {
+    return readFileSync("/etc/resolv.conf", "utf8");
+  } catch {
+    return "";
+  }
+};
+/** The `nameserver` addresses in resolv.conf `text` that a confined unit still reaches (proc.mjs CONFINED_PROPS): 127.0.0.1 and ::1. */
+export const loopbackResolvers = (text) =>
+  String(text || "")
+    .split("\n")
+    .map((l) => l.trim().split(/\s+/))
+    .filter((f) => f[0] === "nameserver" && ["127.0.0.1", "::1"].includes(f[1]))
+    .map((f) => f[1]);
+
 /** Where the job or loop runs: harness CLI, timeout, gh, node, git, the sandbox; with `srt` (local mode's doctor), srt's floor. */
 export async function runnerChecks({ inputs, env = process.env, srt = false }) {
   const out = [];
@@ -2414,6 +2429,11 @@ export async function runnerChecks({ inputs, env = process.env, srt = false }) {
     out.push(s.code === 0 ? PASS("sudo", "passwordless sudo for the agent uid") : FAIL("sudo", `sudo -n fails on this ${selfHosted ? "self-hosted " : ""}runner`, "give the runner's user passwordless sudo (Pendulum creates the pendulum-agent user and runs the harness as it)"));
     const launcher = await agentLauncher();
     out.push(launcher ? PASS("agent launcher", launcher === "systemd" ? "systemd-run (a transient unit per command)" : "unshare, setpriv and a cgroup v2 group (no systemd here)") : FAIL("agent launcher", "neither systemd-run nor unshare with a cgroup v2 hierarchy", "run on a runner with systemd, or a Linux machine with util-linux and cgroup v2"));
+    // The install and validation keep loopback (lib/egress.mjs): a name server there still answers their lookups.
+    if (launcher === "systemd") {
+      const at = loopbackResolvers(resolvConf());
+      if (at.length) out.push(WARN("egress boundary: resolver", `/etc/resolv.conf names a name server on loopback (${at.join(", ")}): the install and validation keep loopback, so they can still look names up through it, and a lookup carries data out`, "point the runner at a name server off 127.0.0.1 and ::1 (systemd-resolved's 127.0.0.53 is already out of their reach), or accept that lookups leave the runner"));
+    }
     const home = await agentHomeProblem();
     out.push(home ? FAIL("agent home", home, `remove that user or give it the home ${AGENT_HOME}: Pendulum wipes that path before each job`) : PASS("agent home", `${AGENT_USER} at ${AGENT_HOME}`));
   }

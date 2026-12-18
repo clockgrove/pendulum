@@ -46,7 +46,7 @@ const PREPARE = `sudo install -d -m 755 -o "$(id -u)" -g "$(id -g)" ${IMAGE_DIR}
  * procps (pgrep and pkill: INSTALL_USER_GONE); each of the
  * first must answer --version.
  */
-export const BASE_PACKAGES = "set -euo pipefail; export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y -qq git-lfs gh libcap2-bin bubblewrap socat iproute2 ripgrep procps >/dev/null; git lfs version; gh --version | head -1; bwrap --version; command -v socat";
+export const BASE_PACKAGES = "set -euo pipefail; export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y -qq git-lfs gh libcap2-bin bubblewrap socat iproute2 ripgrep procps >/dev/null; git lfs version; gh --version | head -1; bwrap --version; command -v socat; command -v ip";
 /** Clone the bundle at `sha` on `branch`, origin the plain URL, no credential anywhere in the git config. */
 const CLONE = [
   'set -euo pipefail; git clone -q --no-checkout "$BUNDLE" "$CHECKOUT"; cd "$CHECKOUT"',

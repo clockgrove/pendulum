@@ -20,7 +20,7 @@ import { lookup } from "node:dns/promises";
 import { chmodSync, rmSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
-import { allowedBy } from "./logic.mjs";
+import { DENIED_HOSTS_MAX, allowedBy } from "./logic.mjs";
 import { privateAddress } from "./network.mjs";
 
 /** The relay's name for commands that reach it through this proxy; `.invalid` never resolves (RFC 2606). */
@@ -64,11 +64,17 @@ const refuse = (res, status, why) => {
  * the relay's Unix socket, or null for a proxy with no relay (RELAY_HOST is then refused). `onRequest`: called for every
  * request the proxy takes (the relay's ping count: harness.mjs flags a pass whose commands ran and reached neither).
  * `background`: the listener does not keep the process alive. Returns {socketPath, allow(domains), services(ports),
- * close()}; nothing passes until allow() names the stage's domains.
+ * refused(), close()}; nothing passes until allow() names the stage's domains. refused(): the hosts refused as not
+ * allowed so far, the first DENIED_HOSTS_MAX of them (all a Blocked notice names: logic.mjs deniedHostsOf).
  */
 export async function openSandboxProxy({ socketPath, relaySocket, onRequest = () => {}, group = null, chgrp = null, resolve = lookup, background = false }) {
   let domains = [];
   let local = new Set();
+  const refusedHosts = new Set();
+  const notAllowed = (host) => {
+    if (refusedHosts.size < DENIED_HOSTS_MAX) refusedHosts.add(host);
+    return `${host} is not an allowed domain`;
+  };
   const server = http.createServer((req, res) => {
     onRequest();
     let url;
@@ -89,7 +95,7 @@ export async function openSandboxProxy({ socketPath, relaySocket, onRequest = ()
       req.pipe(up);
       return;
     }
-    if (!domainAllowed(host, domains)) return refuse(res, 403, `${host} is not an allowed domain`);
+    if (!domainAllowed(host, domains)) return refuse(res, 403, notAllowed(host));
     publicAddress(host, resolve).then((address) => {
       if (!address) return refuse(res, 403, `${host} resolves to no public address`);
       const up = http.request({ host: address, port: Number(url.port) || 80, method: req.method, path: `${url.pathname}${url.search}`, headers: { ...forwardHeaders(req.headers), host: url.host } }, (r) => {
@@ -130,7 +136,7 @@ export async function openSandboxProxy({ socketPath, relaySocket, onRequest = ()
     }
     // A service of this machine's (services()): its port on IPv4 loopback, by address, never by a name that resolves there.
     const service = host === "127.0.0.1" && local.has(port);
-    if (!service && !domainAllowed(host, domains)) return no(403, `${host} is not an allowed domain`);
+    if (!service && !domainAllowed(host, domains)) return no(403, notAllowed(host));
     (service ? Promise.resolve(host) : publicAddress(host, resolve)).then((address) => {
       if (!address) return no(403, `${host} resolves to no public address`);
       const up = net.connect(port, address, () => {
@@ -161,6 +167,7 @@ export async function openSandboxProxy({ socketPath, relaySocket, onRequest = ()
     allow(list) {
       domains = [...new Set((list || []).map(bare).filter(Boolean))];
     },
+    refused: () => [...refusedHosts],
     services(ports) {
       local = new Set((ports || []).filter((p) => Number.isInteger(p) && p > 0 && p < 65536));
     },

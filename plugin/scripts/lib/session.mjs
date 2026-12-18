@@ -3995,6 +3995,9 @@ export async function applyExit(repo, { issue, pr, exit, reason, question = "", 
   // Pendulum, they are sanitised like every other harness text (handoff.mjs sanitize). A Question's comment holds it
   // whole (questionComments, which sanitises it uncut): `question`, else the reason as given.
   question = question || reason || "";
+  // A Block of the repository's own commands (the install, validation) with no fix of its own: the hosts Pendulum's
+  // proxy refused them in this stage, as the fix that allows them (backend.mjs refusedFix, #1372).
+  if (exit === "blocked" && commands && !fix) fix = backend().sandbox.refusedFix();
   reason = sanitize(reason || "", { max: 2000 });
   detail = sanitize(detail || "", { max: 4000 });
   const at = notify ? `@${notify} ` : "";
