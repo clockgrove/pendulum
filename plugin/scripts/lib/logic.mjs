@@ -5140,8 +5140,8 @@ export const RETRY_WAKE_MS = 2 * 60_000;
 export const rateLimitRetryAt = (resetAt, now) => Math.max(resetAt + WAKE_SLACK_MS, now + RETRY_WAKE_MS);
 
 /**
- * A tick's deadlines once it met GitHub's primary rate limit spent, `spentAt` (ms) the earliest reset of its tokens' REST
- * quotas still spent (dispatch.mjs; null when none): every `retry`, which would meet the same limit in RETRY_WAKE_MS,
+ * A tick's deadlines once it met GitHub's primary rate limit spent, `spentAt` (ms) the earliest reset of the quotas it
+ * met spent (dispatch.mjs tickSpentAt; null when none): every `retry`, which would meet the same limit in RETRY_WAKE_MS,
  * gives way to one `rate-limit` deadline at rateLimitRetryAt. Unchanged when nothing is spent.
  */
 export function rateLimitDeadlines(deadlines, spentAt, now) {

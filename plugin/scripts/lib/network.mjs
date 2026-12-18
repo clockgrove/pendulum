@@ -281,6 +281,10 @@ const RECENT = new Map();
 // The reset (ms) of each quota's spent primary rate limit (quotaKey) as this process last met it, whether it waits or not
 // (spentUntil); gone once that quota answers.
 const SPENT = new Map();
+// Each quota's last meeting spent, kept past its next answer until its reset (spentSince): `{resetAt, n}`, `n` its place
+// among this process's meetings.
+const MET = new Map();
+let MEETINGS = 0;
 // Bumped by resetNetwork: an episode from before it records nothing after it.
 let GEN = 0;
 
@@ -326,6 +330,7 @@ export function resetNetwork() {
   GIVEN_UP.clear();
   RECENT.clear();
   SPENT.clear();
+  MET.clear();
 }
 
 /**
@@ -359,8 +364,25 @@ export const outageMet = (e) => (unreachable(e) && (e.code !== RATE_LIMIT_SPENT 
 
 /** Record that quota `key` (quotaKey) answered spent until `resetAt` (ms), its latest answer; any process (spentUntil). */
 export function noteSpent(key, resetAt) {
-  if (key && Number.isFinite(resetAt)) SPENT.set(key, resetAt);
+  if (!key || !Number.isFinite(resetAt)) return;
+  SPENT.set(key, resetAt);
+  for (const [k, m] of MET) if (m.resetAt <= OUTAGE.now()) MET.delete(k);
+  MET.set(key, { resetAt, n: (MEETINGS += 1) });
 }
+
+/** How many times this process has met a quota spent (noteSpent): a caller's mark for spentSince. */
+export const spentMeetings = () => MEETINGS;
+
+/**
+ * The earliest reset still ahead (ms) of the quotas this process met spent after the mark `since` (spentMeetings), each
+ * quota's as last met; else null. Unlike spentUntil, an answer since does not forget it: GitHub can refuse one path and
+ * answer the next with the same token, and a caller that went on past the refusal still waits for its reset
+ * (dispatch.mjs: a tick's `rate-limit` wake).
+ */
+export const spentSince = (since) => {
+  const ahead = [...MET.values()].filter((m) => m.n > since && m.resetAt > OUTAGE.now()).map((m) => m.resetAt);
+  return ahead.length ? Math.min(...ahead) : null;
+};
 
 /** Quota `key` answered a request: no longer spent. */
 export function clearSpent(key) {

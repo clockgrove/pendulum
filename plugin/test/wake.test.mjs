@@ -52,6 +52,26 @@ test("a read that met GitHub's rate limit spent is read again just after its res
   assert.equal(rateLimitDeadlines(unread, null, T), unread, "nothing spent: the one short retry");
 });
 
+test("#1434: a tick whose read met the rate limit spent arms the reset's wake after a retry wake, though a later read with the same token was answered", async () => {
+  const { restQuota, tickSpentAt } = await import("../scripts/dispatch.mjs");
+  const { withRetry } = await import("../scripts/lib/github.mjs");
+  const { noteSpent, resetNetwork, spentMeetings, spentUntil } = await import("../scripts/lib/network.mjs");
+  resetNetwork();
+  const now = Date.now();
+  const reset = now + 15 * min;
+  const quota = restQuota("t");
+  const since = spentMeetings();
+  // The facts read refused (the client's record of it), then another read with the same token answered.
+  noteSpent(quota, reset);
+  await withRetry("GET repos/o/r/issues", async () => ({ ok: 1 }), async () => true, { quota });
+  assert.equal(spentUntil(quota), null, "the answer cleared the quota's record");
+  const deadlines = rateLimitDeadlines([{ issue: null, kind: "retry", at: iso(now + RETRY_WAKE_MS) }], tickSpentAt(since, ["t"]), now);
+  assert.deepEqual(deadlines, [{ issue: null, kind: "rate-limit", at: iso(reset + WAKE_SLACK_MS) }]);
+  assert.deepEqual(nextWake(deadlines, { now, firedBy: { kind: "retry", at: iso(now) }, kinds: wakeKinds(false) }), deadlines[0]);
+  assert.equal(tickSpentAt(spentMeetings(), ["t"]), null, "the next tick, meeting nothing spent: its own short retry");
+  resetNetwork();
+});
+
 test("runs in a spent window that cannot list the armed wakes arm no rate-limit sleeper; with the list, one", async () => {
   const { armWake } = await import("../scripts/dispatch.mjs");
   const reset = T + 40 * min;
