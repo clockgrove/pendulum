@@ -49,9 +49,9 @@ export const HOLDS_LABEL = "pendulum:account-holds";
 export const HOLDS_TITLE = "Pendulum: account holds";
 const HOLDS_BODY = "Pendulum keeps the usage-limit holds of this repository's accounts on GitHub Actions and the cloud sandbox here: one comment per limit met, and each account's latest quota reading, which automatic account choice (`PENDULUM_AUTO_ACCOUNT`) reads. Pendulum reads only its own comments, and a release by a person who can push (`pendulum hold release <account> --repo OWNER/NAME`), which lifts that account's holds. Do not reopen.";
 
-const LINE = /^<!-- pendulum:hold (\{[^\n]*\}) -->(?:\r?\n|$)/;
+const LINE = /^<!-- pendulum:account-hold (\{[^\n]*\}) -->(?:\r?\n|$)/;
 /** A hold record's first line (`<` and `>` escaped, as the image record's). */
-export const holdLine = (r) => `<!-- pendulum:hold ${JSON.stringify(r).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->`;
+export const holdLine = (r) => `<!-- pendulum:account-hold ${JSON.stringify(r).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->`;
 const edited = (c) => !!(c.updated_at && c.created_at && c.updated_at !== c.created_at);
 /** The record a comment carries: Pendulum's own comment's (`own`) first line, parsed, unchecked; else null. */
 const rawRecord = (c, own = isSelf) => {

@@ -62,7 +62,7 @@ test("a usage limit holds its account until its reset: the record and its words 
   let made;
   const until = accountHolds({ onPut: (r) => (made = r) }).limit({ harness: "claude", account: "claude-2", reset: now + 3 * H, now, window: "five_hour" });
   assert.equal(until, now + 3 * H);
-  assert.match(`${holdLine(made)}\n${holdText(made, { kind: "limit", harness: "claude", account: "claude-2", until })}`, /^<!-- pendulum:hold \{.*"account":"claude-2".*\} -->\nPendulum: account `claude-2` \(Claude Code\) reached its usage limit \(five_hour\); it is held until /);
+  assert.match(`${holdLine(made)}\n${holdText(made, { kind: "limit", harness: "claude", account: "claude-2", until })}`, /^<!-- pendulum:account-hold \{.*"account":"claude-2".*\} -->\nPendulum: account `claude-2` \(Claude Code\) reached its usage limit \(five_hour\); it is held until /);
   const a = holdComment(1, made);
   accountHolds({ onPut: (r) => (made = r) }).limit({ harness: "claude", account: "claude", reset: now + 2 * H, now });
   const b = holdComment(2, made);
