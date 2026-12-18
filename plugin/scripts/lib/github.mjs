@@ -1212,9 +1212,24 @@ export async function graphql(query, variables = {}, { token, deadlineAt = Infin
   return LANDED in res ? res[LANDED] : res.data;
 }
 
+// GitHub's characters for an owner (a managed user's login adds `_`) and a repository name (adds `.`).
+const ALNUM = new Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789");
+const OWNER_CHARS = new Set([...ALNUM, "-", "_"]);
+const NAME_CHARS = new Set([...OWNER_CHARS, "."]);
+/** Whether `s` is 1 to `max` characters, each one of `chars`. */
+const within = (s, chars, max) => s.length > 0 && s.length <= max && [...s].every((c) => chars.has(c));
+
+/**
+ * A repository as `{owner, name, full}` from "OWNER/NAME", in GitHub's own name patterns only: an owner of letters,
+ * digits, hyphens and underscores (a managed user's) starting with a letter or digit, and a name of letters, digits,
+ * `.`, `_` and `-` that is not dots alone. Anything else (a third segment, `..`, a slash or space in a part) is refused,
+ * so no name read from a setting or an event reaches an API path or a file path as anything but itself.
+ */
 export const repoOf = (full) => {
-  const [owner, name] = String(full).split("/");
-  if (!owner || !name) throw new Error(`--repo must be OWNER/NAME, got ${full}`);
+  const parts = String(full).split("/");
+  const [owner = "", name = ""] = parts;
+  const ok = parts.length === 2 && ALNUM.has(owner[0]) && within(owner, OWNER_CHARS, 39) && within(name, NAME_CHARS, 100) && name.replaceAll(".", "").length > 0;
+  if (!ok) throw new Error(`--repo must be OWNER/NAME, got ${JSON.stringify(String(full))}`);
   return { owner, name, full: `${owner}/${name}` };
 };
 
@@ -2410,6 +2425,13 @@ export async function queueCheckTimeout(repo, opts) {
 }
 
 /**
+ * Whether a failed branch-protection read shows no classic check this token can gate on: GitHub's 404 (the branch is
+ * not protected) or a 403 that is no rate limit (the App's and local mode's tokens have no Administration: read, so
+ * classic protection is closed to them, as strictUpToDate takes it). A rate limit, a 5xx or a network failure is not.
+ */
+export const classicUnseen = (e) => (e?.status === 404 || e?.status === 403) && !e.rateLimited;
+
+/**
  * The required checks on the default branch as `{name, app}`: an active ruleset's, else branch protection's. `app` is
  * the integration the check must come from (the ruleset's `integration_id`, protection's `app_id`), or null for any.
  */
@@ -2426,7 +2448,12 @@ export async function requiredCheckSpecs(repo, opts) {
     for (const rule of full.rules || []) if (rule.type === "required_status_checks") specs.push(...(rule.parameters?.required_status_checks || []).map((c) => ({ name: c.context, app: app(c.integration_id) })));
   }
   if (!specs.length) {
-    const bp = await rest(`repos/${repo.full}/branches/${encodeURIComponent(branch)}/protection`, opts).catch(() => null);
+    // No protection, or protection this token cannot read (classicUnseen), is no classic check; a rate limit or a
+    // transient failure throws, as a ruleset read does, so the caller waits and reads again (#1376).
+    const bp = await rest(`repos/${repo.full}/branches/${encodeURIComponent(branch)}/protection`, opts).catch((e) => {
+      if (classicUnseen(e)) return null;
+      throw e;
+    });
     const rsc = bp?.required_status_checks;
     if (rsc?.checks?.length) specs.push(...rsc.checks.map((c) => ({ name: c.context, app: app(c.app_id) })));
     else specs.push(...(rsc?.contexts || []).map((name) => ({ name, app: null })));

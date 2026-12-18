@@ -5,7 +5,7 @@
 // more entry here.
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { GitRefusal, checkGitState, clearHarnessConfig, gitDirChanged, pinGitState, hasLocalLabel, isLocal, localSandbox, mountRoles, protectTrees, restoreCwd, srtConfined, startMarkDir } from "./local.mjs";
+import { GitRefusal, NO_SRT_LINE, checkGitState, clearHarnessConfig, gitDirChanged, pinGitState, hasLocalLabel, isLocal, localSandbox, mountRoles, protectTrees, restoreCwd, srtConfined, startMarkDir } from "./local.mjs";
 import { SANDBOX_START, agentUser, asAgent, exec, reapAgent } from "./proc.mjs";
 import { ROUTES, deniedHostsFix } from "./logic.mjs";
 import { input, localRoute } from "./inputs.mjs";
@@ -148,7 +148,13 @@ const LOCAL = {
      * options (srt has a -c of its own). A writable directory swapped for a symlink is refused first.
      */
     command: (inner, env, { probe = null, platform = process.platform } = {}) => {
-      if (!env.PENDULUM_LOCAL_SRT) return [inner[0], inner.slice(1)];
+      // Without its srt settings a local command fails closed (#1376); only this process's own `pendulum deliver`, the
+      // hand-off of a run the developer made in their own session (/pendulum:pendulum-run --here, runHere), runs it as
+      // it is. The opt-in is the process's, never an environment key a child could carry on.
+      if (!env.PENDULUM_LOCAL_SRT) {
+        if (HERE) return [inner[0], inner.slice(1)];
+        throw new Error(NO_SRT_LINE);
+      }
       const s = localSandbox(env);
       // srt points TMPDIR at /tmp/claude, writable in every srt sandbox on the box; the stage's own one goes back in.
       // The stage's resolved tools lead PATH (`lead`): a version manager's shim is hidden with the home (#1370).
@@ -236,6 +242,13 @@ const LOCAL = {
    * pushed head while CI runs on it (session.mjs validationLoop, #907).
    */
   gate: { commandsWithChecks: true },
+};
+
+// Whether this process delivers a --here run (local.mjs deliverOn): its validation runs unsandboxed, as the session did.
+let HERE = false;
+/** Mark this process as a --here delivery (`on`), or not. */
+export const runHere = (on = true) => {
+  HERE = on === true;
 };
 
 export const BACKENDS = { actions: ACTIONS, local: LOCAL };

@@ -3633,6 +3633,7 @@ let APP_BOT = null;
  * App's reviews by it; Pendulum's reviews carry no `performed_via_github_app`.
  */
 /** Learn Pendulum's App's bot login from `items` (comments), if one came through that App (isPendulumApp). */
+export const pendulumAppBotKnown = () => APP_BOT !== null;
 export const learnPendulumApp = (items) => {
   if (APP !== null && APP_BOT === null) for (const c of items || []) if (isPendulumApp(c)) break;
 };
@@ -4961,8 +4962,10 @@ const QUESTION_NOTICE = /^<!-- pendulum:(\d+):question:\S*:(issue|pr) -->/;
 /**
  * The form (questionForm) of the Question asked at `since` (the issue's last pendulum:question label), read from
  * Pendulum's notice on the issue posted or edited since; null when there is none (a Question its PR asks often has no
- * notice on the issue: its review request is the notice). Pendulum's: by its own login, by someone who can push, or by an
- * App (local mode posts its notices as the Pendulum App: app-token.mjs noticeMinter). The latest one counts.
+ * notice on the issue: its review request is the notice). Pendulum's own (ownRecord: its login, or its own App, as
+ * local mode's serve and run post them, app-token.mjs noticeMinter), or a person's who can push: `pendulum deliver`
+ * after a `--here` run posts its Question with the person's own token, and the Action resumes it. Any other App or
+ * bot, or a person who cannot push, writes no notice. The latest one counts.
  */
 export function questionFormOf(comments, { issue, since }) {
   const at = Date.parse(since);
@@ -4970,7 +4973,7 @@ export function questionFormOf(comments, { issue, since }) {
   let best = null;
   for (const c of comments || []) {
     const m = QUESTION_NOTICE.exec(c?.body || "");
-    if (!m || Number(m[1]) !== Number(issue) || !(isSelf(c) || pushAuthor(c) || c.user?.type === "Bot")) continue;
+    if (!m || Number(m[1]) !== Number(issue) || !(ownRecord(c) || (c.user?.type === "User" && pushAuthor(c)))) continue;
     const t = Math.max(Date.parse(c.created_at) || 0, Date.parse(c.updated_at) || 0);
     if (t >= at && (!best || t > best.t)) best = { t, form: m[2] };
   }

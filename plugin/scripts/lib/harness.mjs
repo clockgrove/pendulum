@@ -20,7 +20,7 @@ import { NetworkDown, OUTAGE, SRT_WAIT, givenUp, minutesText, networkBack, noteB
 import { MAX_ROLLOUT_BYTES, codexRolloutFiles, codexSessionRoot, codexThreads, localRollouts, plainThread, withSubAgents } from "./codex-threads.mjs";
 import { backend, markStart } from "./backend.mjs";
 import { accountSecretText, chatgptLogin, routeCredentialEnv, routeInputs, routeStageAccount } from "./accounts.mjs";
-import { CODEX_VERCEL_AI_GATEWAY_ENV, GATEWAY_KEY_NAMES, PENDULUM_CONTROL_KEYS, PENDULUM_SECRET_KEYS, RELAYED_SECRET_KEYS, GITHUB_TOKEN_KEYS, MODEL_DEFAULTS, MODEL_SECRET_KEYS, RUNNER_SECRET_KEYS, SECRET_INPUTS, input, localLimits, log, maskable } from "./inputs.mjs";
+import { CODEX_VERCEL_AI_GATEWAY_ENV, GATEWAY_KEY_NAMES, PENDULUM_CONTROL_KEYS, PENDULUM_SECRET_KEYS, RELAYED_SECRET_KEYS, GITHUB_TOKEN_KEYS, MODEL_DEFAULTS, MODEL_SECRET_KEYS, RUNNER_SECRET_KEYS, SECRET_INPUTS, holdSecrets, input, localLimits, log, maskable } from "./inputs.mjs";
 import { SHELL_SECRETS_ENV, harnessShell } from "./worker-secrets.mjs";
 import { RELAYED_NAMES, RELAY_URL_ENV, STATE_DIR_ENV, activeRelay, addKeySpend, gatewayRefusalText } from "./gateway-relay.mjs";
 import { relayProbeCommand } from "./relay-shim.mjs";
@@ -219,6 +219,8 @@ export function subscriptionCredential(harness, env = {}, home = homedir()) {
 /** credentialEnv with `billing`: what the child's dollars are, from the environment it gets (childBilling). */
 export async function credentialEnv(args) {
   const c = await credentialOf(args);
+  // The credential joins this process's redaction set on every route, whoever reads it.
+  holdSecrets(MODEL_SECRET_KEYS.map((k) => c.env[k]));
   return { ...c, billing: childBilling(args.harness, { ...scrubbedEnv(args.env ?? process.env), ...c.env }) };
 }
 

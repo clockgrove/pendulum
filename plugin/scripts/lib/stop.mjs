@@ -9,7 +9,7 @@ import { collaboratorPermission, dequeuePr, findPr, findProject, getIssue, getPr
 import { DRAFT_LABEL, activationEvents, latestDraftEvent } from "./activation.mjs";
 import { log } from "./inputs.mjs";
 import { drive } from "./steps.mjs";
-import { REVIEW_LABEL, droppedRef, isSelf, keptRef, knownWriter, marker, pinnedMaintainer, restartedAt, trustedAuthor } from "./logic.mjs";
+import { REVIEW_LABEL, droppedRef, isPendulumApp, isPendulumAppBot, isSelf, keptRef, knownWriter, marker, pinnedMaintainer, restartedAt, trustedAuthor } from "./logic.mjs";
 
 export { DRAFT_LABEL };
 
@@ -63,6 +63,30 @@ export function labelVouches(actor, permission = undefined) {
   if (!actor?.login || actor.type !== "User") return false;
   if (knownWriter(actor.login) === true || pinnedMaintainer(actor)) return true;
   return permission === undefined ? null : ["admin", "maintain", "write"].includes(permission);
+}
+
+/**
+ * The latest change of `label` on a timeline (`events`, an issue's or a PR's): its `labeled` or `unlabeled` event, or
+ * null when it has none.
+ */
+export const lastLabelChange = (events, label) => (events || []).filter((e) => (e?.event === "labeled" || e?.event === "unlabeled") && e.label?.name === label).at(-1) ?? null;
+
+/**
+ * Whether a timeline event (a label change) is Pendulum's own: by its own login, or through its App on any route, which
+ * GitHub's `performed_via_github_app` shows by the App's id (PENDULUM_APP_ID) or its bot login, once learned, shows.
+ */
+export const pendulumEvent = (e) => !!e?.actor && (isSelf({ user: e.actor }) || isPendulumApp({ user: e.actor, performed_via_github_app: e.performed_via_github_app }) || isPendulumAppBot({ user: e.actor }));
+
+/**
+ * Whether the review stage may run on PR timeline `events` (#1376): the review label's latest change is Pendulum's own or a
+ * writer's application (`trusted`, labelTrust), else true when it has none. GitHub lets anyone with triage access apply
+ * labels, and a review on a stranger's cue would run past a Question or a Block no writer answered. Returns true,
+ * false, or "unread" when that actor's permission could not be read.
+ */
+export async function reviewCueTrusted(events, trusted) {
+  const e = lastLabelChange(events, REVIEW_LABEL);
+  if (!e || e.event !== "labeled" || pendulumEvent(e)) return true;
+  return e.actor ? trusted(e.actor) : false;
 }
 
 /** The marker of Pendulum's note that an activation on issue `n` was refused. */

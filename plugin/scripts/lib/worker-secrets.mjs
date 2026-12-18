@@ -214,12 +214,15 @@ export function takeShellSecrets(env = {}) {
 /**
  * What runHarness hands one harness call: {shell: {NAME: value} for the harness child, env: `given` without the carrier}.
  * A reviewer call (`reviewer`) gets no shell secrets, and no variable whose value is a held secret (inputs.mjs
- * holdSecrets: every opted-in value), whatever `given` carries: the reviewer never holds a worker secret.
+ * holdSecrets: every opted-in value, every token), whatever `given` carries: the reviewer never holds a worker secret.
+ * The one exception is what the call runs on: the values of `given`'s own model credential (MODEL_SECRET_KEYS), held
+ * for redaction too (harness.mjs credentialEnv).
  */
 export function harnessShell(given = {}, { reviewer = false } = {}) {
   const taken = takeShellSecrets(given);
   if (!reviewer) return taken;
-  const held = new Set(heldSecrets());
+  const own = new Set(MODEL_SECRET_KEYS.map((k) => taken.env[k]).filter((v) => typeof v === "string"));
+  const held = new Set(heldSecrets().filter((v) => !own.has(v)));
   const env = Object.fromEntries(Object.entries(taken.env).filter(([, v]) => !(typeof v === "string" && held.has(v))));
   // A reviewer only reads the checkout: its git (the harness's own `git status`, the model's `git diff`) takes no
   // optional lock, so it never holds .git/index.lock while the other review pass's clear runs beside it (#906).

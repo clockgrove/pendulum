@@ -488,12 +488,13 @@ runs:
         # PENDULUM_STAGE_HARNESS: the harnesses this job prepared, the work's first.
         echo "harness=$HARNESS${REVIEWER:+,$REVIEWER}" >> "$GITHUB_OUTPUT"
         # Claude Code's postinstall puts its native binary in place (without it `claude` is a stub that exits 1); npm 11
-        # asks for each package's scripts to be allowed by name, and this allows that one package's only.
+        # asks for each package's scripts to be allowed by name, and this allows that one package's only. Codex and
+        # Copilot ship their binaries as optional dependencies and need no script: none runs.
         install_cli() {
           case "$1" in
             claude)  npm install -g --allow-scripts=@anthropic-ai/claude-code "@anthropic-ai/claude-code@$2" ;;
-            codex)   npm install -g "@openai/codex@$2" ;;
-            copilot) npm install -g "@github/copilot@$2" ;;
+            codex)   npm install -g --ignore-scripts "@openai/codex@$2" ;;
+            copilot) npm install -g --ignore-scripts "@github/copilot@$2" ;;
             *) echo "unknown harness $1" >&2; exit 1 ;;
           esac
         }

@@ -217,18 +217,30 @@ const COPY = { recursive: true, mode: constants.COPYFILE_FICLONE, filter: (src) 
 
 /**
  * Lay the cached folder `dir` (fillManager) into a stage's Corepack home as its own copy, where its Corepack finds the
- * version without a request. Refused, with the reason, when packageManager names a hash the cached copy was not checked
- * against, or when a part of the stage's path to it is a link (the home is the stage's to write). Returns
- * `{laid}` (the stage's folder) or `{refused}`.
+ * version without a request. The copy is made whole in a folder of Pendulum's beside the home (its parent, the
+ * Objective's directory, which no sandbox writes), then renamed into place: the stage's home, which its sandbox writes,
+ * only ever sees that one rename, never a copy in progress whose path a link planted meanwhile could redirect. Refused,
+ * with the reason, when packageManager names a hash the cached copy was not checked against, or when a part of the
+ * stage's path to it is a link. Returns `{laid}` (the stage's folder) or `{refused}`.
  */
 export function layManager(spec, dir, corepackHome) {
   const cached = managerHash(dir);
   if (!cached) return { refused: `the cached ${spec.name}@${spec.version} has no hash record` };
   if (spec.hash && spec.hash !== cached) return { refused: `packageManager names ${spec.hash.split(".")[0]} hash ${spec.hash.slice(0, 20)}…, and the cached ${spec.name}@${spec.version} was checked against ${cached.slice(0, 20)}…` };
-  const target = plainPath(corepackHome, ["v1", spec.name, spec.version]);
-  if (!target) return { refused: `a link stands in the stage's Corepack home on the way to ${spec.name}/${spec.version}` };
-  rmSync(target, { recursive: true, force: true });
-  mkdirSync(dirname(target), { recursive: true });
-  cpSync(dir, target, COPY);
-  return { laid: target };
+  const linked = { refused: `a link stands in the stage's Corepack home on the way to ${spec.name}/${spec.version}` };
+  if (!plainPath(corepackHome, ["v1", spec.name, spec.version])) return linked;
+  const staging = ownedTemp(dirname(corepackHome), ".corepack-lay-");
+  try {
+    const copy = join(staging, "copy");
+    cpSync(dir, copy, COPY);
+    mkdirSync(join(corepackHome, "v1", spec.name), { recursive: true });
+    // Read again just before the rename: the parent the rename goes through is a plain folder.
+    const target = plainPath(corepackHome, ["v1", spec.name, spec.version]);
+    if (!target) return linked;
+    rmSync(target, { recursive: true, force: true });
+    renameSync(copy, target);
+    return { laid: target };
+  } finally {
+    dropOwned(staging);
+  }
 }

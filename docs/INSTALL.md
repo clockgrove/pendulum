@@ -125,7 +125,7 @@ Every Claude call uses only this token, never an `ANTHROPIC_API_KEY` beside it. 
 - Copilot CLI: `copilot plugin marketplace add clockgrove/pendulum`, then `copilot plugin install pendulum@clockgrove`
 - npm, no plugin: `npx @clockgrove/pendulum setup`, or any other `pendulum` command.
 
-Commands: `/pendulum:pendulum-` plus `file`, `status`, `stop`, `restart`, `run`, `serve`, `review-here`, `kick`, `handover`, `score`, `report`, `doctor` or `setup`. The plugin installs from `main`, never a release tag, and keeps its version until you update it ([Upgrade](#upgrade)); doctor and `pendulum serve` warn when it is older than the workflow's pin. To run setup at exactly a release, use a clone at that tag ([Set it up](#set-it-up)).
+Commands: `/pendulum:pendulum-` plus `file`, `status`, `stop`, `restart`, `run`, `serve`, `review-here`, `kick`, `handover`, `score`, `report`, `doctor` or `setup`. The plugin installs from a release tag, never `main`, and keeps its version until you update it ([Upgrade](#upgrade)); doctor and `pendulum serve` warn when it is older than the workflow's pin. To run setup at exactly a release, use a clone at that tag ([Set it up](#set-it-up)).
 
 ## Check and run
 

@@ -10,8 +10,8 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
-import { STOP_GRACE_MS, claimExit, holdIfStopped, reopenExit, requestStageStop, resetStageStop, stageStopped, stopCause, stopSteps, stoppedRecords } from "../scripts/lib/stop.mjs";
-import { sumSpend } from "../scripts/lib/logic.mjs";
+import { STOP_GRACE_MS, claimExit, holdIfStopped, reopenExit, requestStageStop, resetStageStop, reviewCueTrusted, stageStopped, stopCause, stopSteps, stoppedRecords } from "../scripts/lib/stop.mjs";
+import { REVIEW_LABEL, setPendulumApp, setSelf, sumSpend } from "../scripts/lib/logic.mjs";
 import { stopDue } from "../scripts/dispatch.mjs";
 import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
 
@@ -151,4 +151,21 @@ test("#911: a stop that came while a review round's exit was committed stops the
   requestStageStop("unlabeled");
   assert.deepEqual([reopenExit(), stopping()], ["unlabeled", true]);
   resetStageStop();
+});
+
+test("#1376: the review label starts a review only when Pendulum or a writer applied it last", async () => {
+  setSelf("pendulum-app[bot]");
+  try {
+    const by = (login, type = "User") => [{ event: "labeled", label: { name: REVIEW_LABEL }, actor: { login, type }, created_at: "2026-12-14T09:00:00Z" }];
+    const writer = async (a) => a.login === "kirk";
+    assert.deepEqual(await Promise.all([by("pendulum-app[bot]", "Bot"), by("kirk"), by("triager")].map((e) => reviewCueTrusted(e, writer))), [true, true, false]);
+    // A person's local route: Pendulum's App applied the label, known by the App id GitHub's event carries.
+    setSelf("kirk");
+    setPendulumApp(7);
+    const viaApp = (id, slug) => [{ ...by(`${slug}[bot]`, "Bot")[0], performed_via_github_app: { id, slug } }];
+    assert.deepEqual([await reviewCueTrusted(viaApp(8, "other-app"), writer), await reviewCueTrusted(viaApp(7, "pendulum-app"), writer)], [false, true]);
+  } finally {
+    setSelf(null);
+    setPendulumApp(null);
+  }
 });

@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { decideExit, planAskedMarker, planAskedOf, setSelf } from "../scripts/lib/logic.mjs";
 import { declaredQuestion, declaredRepos, planNeeds, plannedRepos, repliedRepos } from "../scripts/lib/one-repo.mjs";
 import { judgedAnswers } from "../scripts/lib/plan-answer.mjs";
+import { repoOf } from "../scripts/lib/github.mjs";
 
 const source = { owner: "acme", name: "platform", full: "acme/platform" };
 const BOT = "pendulum-app[bot]";
@@ -109,4 +110,9 @@ test("plan-time Question: the exit is a Question even with no commit and no PR, 
   assert.equal(decideExit({ harness: { ok: true, died: 2 }, pr: null, commits: 0, planNeeds: planNeedsReason }).reason, "worker process died twice");
   assert.equal(decideExit({ harness: { ok: true, budgetExceeded: true }, pr: null, commits: 0, planNeeds: planNeedsReason }).reason, "dollar cap reached");
   assert.equal(decideExit({ harness, pr, commits: 1, protectedHits: [".github/x"], planNeeds: planNeedsReason }).exit, "blocked");
+});
+
+test("#1376: repoOf takes GitHub's name patterns only, refusing `..` and any name outside them", () => {
+  assert.equal(repoOf("Acme-1/app.v2_x").full, "Acme-1/app.v2_x");
+  assert.throws(() => repoOf("acme/.."), /OWNER\/NAME/);
 });

@@ -11,7 +11,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { dropOwned, ownedTemp, sweepOwned } from "./fsafe.mjs";
 import { addLabels, listComments, primeSelf, prComment, rest } from "./github.mjs";
 import { isSelf, marker, protectedTouched, selfLogin } from "./logic.mjs";
-import { GATEWAY_KEY_NAMES, PENDULUM_CONTROL_KEYS, commandFailed, gitError, isPendulumSecret, log, maskCredentials, redactSecrets } from "./inputs.mjs";
+import { GATEWAY_KEY_NAMES, PENDULUM_CONTROL_KEYS, commandFailed, gitError, holdSecrets, isPendulumSecret, log, maskCredentials, redactSecrets } from "./inputs.mjs";
 import { GATEWAY, HOSTED } from "./adapters/decider.mjs";
 import { parseWorkerSecrets } from "./worker-secrets.mjs";
 import { SKIP_SMUDGE_ENV } from "./lfs.mjs";
@@ -318,8 +318,13 @@ export function gitDirChanged(clone, id, pinFile = null) {
 export const gitIdentityReason = (issue) => `local mode: the clone's .git is not the directory Pendulum cloned (git-identity); remove .pendulum/${issue} in the local clone to start the Objective afresh`;
 /** The least srt local mode runs on: the release whose protected paths and Linux sandbox this file mirrors. */
 export const SRT_FLOOR = [0, 0, 83];
-/** The fix for srt missing, or below SRT_FLOOR. */
-export const SRT_FIX = "npm i -g @anthropic-ai/sandbox-runtime@latest";
+/**
+ * The fix for srt missing, or below SRT_FLOOR: the floor's patch line (`~`, so >= the floor and < 0.1), never `@latest`,
+ * so an install gets no release this file has not been checked against.
+ */
+export const SRT_FIX = `npm i -g @anthropic-ai/sandbox-runtime@~${SRT_FLOOR.join(".")}`;
+/** Why a local command without its sandbox settings is refused (backend.mjs LOCAL `command`), with how to install srt. */
+export const NO_SRT_LINE = `local mode without its sandbox settings (PENDULUM_LOCAL_SRT): refusing to run the command unsandboxed. Install srt (\`${SRT_FIX}\`), then run the Objective with \`pendulum run\` or \`pendulum serve\`, or work it in your own session with /pendulum:pendulum-run --here`;
 /**
  * srt's version as [major, minor, patch]: the `version` field of the package.json of the package the `srt` on `env`'s
  * PATH belongs to (its link resolved to the package's dist/cli.js, as lib/probe-srt.mjs finds its library), or null when
@@ -2156,7 +2161,9 @@ export function srtSettings({ domains = LOCAL_DOMAINS, writable = [], clone = nu
   const hid = hiddenHome({ home, allow: [...readable, ...(linux ? sockets : [])], writable, denied: [...credentials, ...denied], platform });
   return {
     network: { allowedDomains: [...new Set(domains)], deniedDomains: [], ...(mac ? { allowUnixSockets: sockets } : {}), ...(linux ? { allowAllUnixSockets: true } : {}) },
-    filesystem: { denyRead: [...hid.denyRead, ...credentials, ...denied, "/proc", ...(linux ? [...hostSockets(env, undefined, { keep: writable, home }), ...hide] : [])], allowRead: hid.allowRead, allowWrite: writable, denyWrite: [...(clone ? [...gitGuards(clone), ...harnessConfigPaths(clone)] : []), ...readOnly, ...SHARED_TMP, ...pendulumCodeDirs(home)] },
+    // The clone's whole .git, not only its guards (gitGuards): Pendulum's commands commit nothing (its git profile, which
+    // names no clone, does), so none of them needs to write there (#1376).
+    filesystem: { denyRead: [...hid.denyRead, ...credentials, ...denied, "/proc", ...(linux ? [...hostSockets(env, undefined, { keep: writable, home }), ...hide] : [])], allowRead: hid.allowRead, allowWrite: writable, denyWrite: [...(clone ? [join(clone, ".git"), ...gitGuards(clone), ...harnessConfigPaths(clone)] : []), ...readOnly, ...SHARED_TMP, ...pendulumCodeDirs(home)] },
     ...(linux ? { bwrapPath } : {}),
     // Linux: the scan that leaves a nested checkout's .git writable (nestedGitScanScript).
     ...(ripgrep ? { ripgrep: { command: ripgrep } } : {}),
@@ -3091,12 +3098,14 @@ export function tokenPlaceProblem(repoFull, home = homedir()) {
  * Throws tokenPlaceProblem's line, with `link` set to the link's path, when a token file is reached through a link.
  */
 export function localToken(repoFull, env = process.env) {
-  if (env.PENDULUM_LOCAL_TOKEN) return env.PENDULUM_LOCAL_TOKEN.trim();
+  // Held as it is read (inputs.mjs holdSecrets): nothing this process writes carries it, on any route.
+  const held = (t) => (holdSecrets([t]), t);
+  if (env.PENDULUM_LOCAL_TOKEN) return held(env.PENDULUM_LOCAL_TOKEN.trim());
   const f = tokenFile(repoFull);
   if (!existsSync(f)) return "";
   const problem = tokenPlaceProblem(repoFull);
   if (problem) throw Object.assign(new Error(problem.line), { link: problem.at });
-  return readFileSync(f, "utf8").trim();
+  return held(readFileSync(f, "utf8").trim());
 }
 /**
  * Saves local mode's token for a repository where localToken reads it (tokenFile): a new file, owner-only (0600),

@@ -15,6 +15,7 @@ import { reopenedIn } from "../scripts/lib/stop.mjs";
 import { blockFields, mergeStepWrites } from "../scripts/lib/session.mjs";
 import { questionStands, readyMark } from "../scripts/review.mjs";
 import { mergeOf } from "./fixtures/merge-steps.mjs";
+import { classicUnseen } from "../scripts/lib/github.mjs";
 import { jobEndedInStint, outageSince, stintKey } from "../scripts/lib/relaunch.mjs";
 import { marker, setSelf } from "../scripts/lib/logic.mjs";
 
@@ -865,4 +866,15 @@ test("#1393 migration (until 1.0): a Block with no writer and the no-event reaso
   assert.equal(launchResume([old], "0.1.0").cause, "launch");
   assert.equal(launchResume([old, exit("resumed", -4, { stage: "dispatch", cause: "launch", launch: "0.1.0" }), old], "0.1.0"), null);
   assert.equal(launchResume([{ ...old, by: "0.1.0" }], "0.1.0"), null);
+});
+
+test("#1376: with auto_merge and no required check, the merge pass Blocks as a setup gap instead of merging on Pendulum's validation alone", async () => {
+  const mine = { self: "pendulum[bot]", reviews: [[{ id: 1, user: bot, body: `${marker(2, "review")}\nPendulum reviewer`, submitted_at: at(-60) }]], required: [[]] };
+  const pass = await mergeOf({ checkNames: null }, mine);
+  assert.deepEqual([pass.value, pass.names.includes("merge")], ["unchecked", false]);
+  const d = is({ exits: [exit("delivered", -10, { pr: 40, stage: "review" })], pr: open(), merge: { how: "unchecked", report: {} } }, "Blocked", "block");
+  assert.equal(d.cause, "setup");
+  // No protection (404), or protection closed to the token (403, as the App's): no classic check, so the Block; a rate
+  // limit or a transient failure is no fact, and the pass waits.
+  assert.deepEqual([{ status: 404 }, { status: 403 }, { status: 403, rateLimited: true }, { status: 502 }].map(classicUnseen), [true, true, false, false]);
 });

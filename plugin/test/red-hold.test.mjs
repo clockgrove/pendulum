@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { setSelf, setWriters } from "../scripts/lib/logic.mjs";
 import { clearedNote, orderWaitReason, orderWaitText, overlapMarker } from "../scripts/lib/overlap.mjs";
 import { redLabelsVerdict } from "../scripts/doctor.mjs";
+import { citedBy } from "../scripts/lib/red-hold.mjs";
 import { resolveInputs } from "../scripts/lib/inputs.mjs";
 import { HEAD, SELF, mergeOf } from "./fixtures/merge-steps.mjs";
 
@@ -78,4 +79,12 @@ test("#1242: doctor names the red labels and each open red issue holding merges"
   assert.deepEqual([redLabelsVerdict({ labels: RED, red: [] }).status, redLabelsVerdict({ labels: RED, error: "HTTP 403" }).status], ["PASS", "WARN"]);
   const row = redLabelsVerdict({ labels: RED, red: [{ number: 40, labels: ["ci-red"] }] });
   assert.deepEqual([row.status, row.detail.includes("#40 (ci-red)"), row.fix.includes("close #40")], ["WARN", true, true]);
+});
+
+test("#1376: only Pendulum's or a writer's cross-reference lifts a red hold; a stranger's mention does not", async () => {
+  await asSelf(async () => {
+    const ref = (n, actor) => ({ isCrossRepository: false, source: { number: n }, actor });
+    const events = [ref(5, { __typename: "User", login: "stranger" }), ref(6, { __typename: "User", login: "writer" }), ref(7, { __typename: "Bot", login: SELF.replace(/\[bot\]$/, "") })];
+    assert.deepEqual(await citedBy(events, async (u) => u.login === "writer"), [6, 7]);
+  });
 });

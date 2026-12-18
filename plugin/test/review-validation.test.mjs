@@ -22,11 +22,12 @@ function checkout() {
   const dir = mkdtempSync(join(tmpdir(), "review-validation-"));
   const git = (...a) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8", env: { ...process.env, ...quiet } }).trim();
   git("init", "-q", "-b", "main");
-  writeFileSync(join(dir, ".gitignore"), "*.log\nonce\nsrt\n");
+  writeFileSync(join(dir, ".gitignore"), "*.log\nonce\nsrt\nsrt.json\n");
   git("add", "-A");
   git("commit", "-q", "-m", "base");
   writeFileSync(join(dir, "srt"), '#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done; shift; exec "$@"\n', { mode: 0o755 });
-  const local = { ...process.env, ...quiet, PATH: `${dir}:${process.env.PATH}`, PENDULUM_LOCAL: "1", PENDULUM_LOCAL_SRT_GIT: join(dir, "none") };
+  writeFileSync(join(dir, "srt.json"), "{}");
+  const local = { ...process.env, ...quiet, PATH: `${dir}:${process.env.PATH}`, PENDULUM_LOCAL: "1", PENDULUM_LOCAL_SRT: join(dir, "srt.json"), PENDULUM_LOCAL_SANDBOX: "{}", PENDULUM_LOCAL_SRT_GIT: join(dir, "none") };
   const lines = (f) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), "utf8").split("\n").filter(Boolean) : []);
   return { dir, head: git("rev-parse", "HEAD"), local, lines, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
