@@ -399,7 +399,7 @@ test("#1374: doctor names each PENDULUM_LOCAL_ENV name this machine does not all
   const { machineEnv } = await import("../scripts/lib/machine.mjs");
   const env = { PENDULUM_LOCAL_ENV: "DATABASE_URL, AWS_SECRET_ACCESS_KEY" };
   const [warn] = localEnvChecks({ env, local: true, home: homeWith({ env: ["DATABASE_URL"] }) });
-  assert.deepEqual([warn.name, warn.status, warn.detail], ["machine.json env", "WARN", localEnvRefusedLine({ refused: ["AWS_SECRET_ACCESS_KEY"] })]);
+  assert.deepEqual([warn.name, warn.status, warn.detail], ["machine.json env and secrets", "WARN", localEnvRefusedLine({ refused: ["AWS_SECRET_ACCESS_KEY"] })]);
   assert.equal(warn.fix, LOCAL_ENV_FIX);
   const unusable = homeWith({ env: 1 });
   assert.ok(machineEnv({ home: unusable }).problem);
@@ -410,7 +410,7 @@ test("#1374: doctor names each PENDULUM_LOCAL_ENV name this machine does not all
 
 test("#1386: a worker_secrets SOURCE reaches the worker from the shell only when machine.json's `secrets` lists it (never its `env`), and doctor names the one it does not", async () => {
   const { localEnvChecks } = await import("../scripts/doctor.mjs");
-  const { localEnvRefusedLine } = await import("../scripts/lib/local.mjs");
+  const { localEnvFix, localEnvRefusedLine } = await import("../scripts/lib/local.mjs");
   const { localSecretValues } = await import("../scripts/lib/worker-secrets.mjs");
   const spec = "NPM_TOKEN, DEPLOY_KEY=SHELL_DEPLOY_KEY";
   const shell = { NPM_TOKEN: "npm-1", SHELL_DEPLOY_KEY: "deploy-1" };
@@ -420,7 +420,8 @@ test("#1386: a worker_secrets SOURCE reaches the worker from the shell only when
   assert.equal(localSecretValues(spec, shell, local.allowed), "NPM_TOKEN=npm-1", "the stage's values: the source `secrets` lists alone");
   assert.equal(localSecretValues(spec, shell, null), "NPM_TOKEN=npm-1\nSHELL_DEPLOY_KEY=deploy-1", "null: no gate (the redaction scan's read)");
   const [row] = localEnvChecks({ env: {}, local: true, home: machine, secretSpec: spec });
-  assert.deepEqual([row.name, row.status, row.detail], ["machine.json env", "WARN", localEnvRefusedLine({ secrets: ["SHELL_DEPLOY_KEY"] })]);
+  assert.deepEqual([row.name, row.status, row.detail], ["machine.json env and secrets", "WARN", localEnvRefusedLine({ secrets: ["SHELL_DEPLOY_KEY"] })]);
+  assert.deepEqual([row.misplaced, row.fix], [["SHELL_DEPLOY_KEY"], localEnvFix(["SHELL_DEPLOY_KEY"])], "listed under `env`: the fix says to move it to `secrets`");
 });
 
 test("#1386: a name machine.json's `secrets` lists never reaches a stage through PENDULUM_LOCAL_ENV, even once the workflow drops its worker_secrets entry and `env` lists it too", async () => {

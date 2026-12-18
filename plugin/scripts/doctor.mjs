@@ -33,7 +33,7 @@ import { unprefixedGatewayKey, unrelayedGatewayKeys } from "./lib/worker-relay.m
 import { backend } from "./lib/backend.mjs";
 import { LFS_FETCH_WARN_BYTES, defaultFetch, lfsVersion, usesLfs } from "./lib/lfs.mjs";
 import { ROUTE_CREDENTIAL_INPUTS, ROUTE_SECRETS, accountEnv, accountSecretText, accountToken, chatgptLogin, defaultAccount, jobLevelCredentials, loadAccounts, routeAccounts, routeAccountsText, routeAutoSetting, routeCredentialEnv, routeCredentialSecrets, routeInputs, routeSecretSuffix, routeStageAccount, sandboxRoots } from "./lib/accounts.mjs";
-import { LOCAL_DOMAINS, PREVIOUS_NAME, SRT_FIX, SRT_FLOOR, TOKEN_LINK_FIX, pendulumKeyDir, previousKeyDirProblem, cloneRepo, codexLocalConfig, tokenLinkDetail, codexWrapper, credentialPaths, committedWorkflowEnv, droppedDomains, gitGuardScript, harnessInstall, harnessLogins, harnessOuterSettings, localBaseEnv, localEnvNames, localEnvRefusedLine, LOCAL_ENV_FIX, workerSecretSources, localToken, loginsExposedBy, ownLogin, ownLoginProblems, outerProbe, sandboxDroppedHosts, readWorkflowEnv, srtAtFloor, srtVersion, stageTemp, stageTmpBase, workflowEnv, writeOuterBwrap } from "./lib/local.mjs";
+import { LOCAL_DOMAINS, PREVIOUS_NAME, SRT_FIX, SRT_FLOOR, TOKEN_LINK_FIX, pendulumKeyDir, previousKeyDirProblem, cloneRepo, codexLocalConfig, tokenLinkDetail, codexWrapper, credentialPaths, committedWorkflowEnv, droppedDomains, gitGuardScript, harnessInstall, harnessLogins, harnessOuterSettings, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, localToken, loginsExposedBy, ownLogin, ownLoginProblems, outerProbe, sandboxDroppedHosts, readWorkflowEnv, srtAtFloor, srtVersion, stageTemp, stageTmpBase, workflowEnv, writeOuterBwrap } from "./lib/local.mjs";
 import { parseYaml, workflowEvents, writeGrants } from "./lib/yaml.mjs";
 import { appIdSetLine, appIdWhyText, learnAppId } from "./lib/app-id.mjs";
 import { AGENT_HOME, AGENT_USER, agentHomeProblem, agentLauncher } from "./lib/agent.mjs";
@@ -3058,7 +3058,7 @@ export function localDomainChecks({ inputs, env = process.env, local }) {
  * serve's localEnv splits them): those PENDULUM_LOCAL_ENV names (`env`'s, this shell's over the repository's) against
  * machine.json's `env`, never one its `secrets` lists, and the worker secrets' SOURCEs (`secretSpec`, the worker_secrets
  * setting) against its `secrets`. A WARN naming each that is not allowed, else a PASS naming those that pass; nothing
- * when neither names any.
+ * when neither names any; a WARN's `misplaced`, the refused SOURCEs machine.json lists under `env` (localEnvFix).
  */
 export function localEnvChecks({ env = process.env, local, home = homedir(), secretSpec = "" }) {
   const requested = String(env.PENDULUM_LOCAL_ENV || "").split(/[\s,]+/).filter(Boolean);
@@ -3068,9 +3068,11 @@ export function localEnvChecks({ env = process.env, local, home = homedir(), sec
   const shared = localEnvNames(requested, allowed.names, allowed.secrets);
   const secrets = localEnvNames(sources, allowed.secrets);
   const line = localEnvRefusedLine({ refused: shared.refused, secrets: secrets.refused, problem: allowed.problem });
-  if (line) return [WARN("machine.json env", line, LOCAL_ENV_FIX)];
+  // `misplaced`: a refused SOURCE machine.json lists under `env`, which the fix says to move to `secrets`.
+  const misplaced = secrets.refused.filter((n) => allowed.names.includes(n));
+  if (line) return [{ ...WARN("machine.json env and secrets", line, localEnvFix(misplaced)), misplaced }];
   const them = (xs) => (xs.length === 1 ? "it" : "them");
-  return [PASS("machine.json env", [...(shared.passed.length ? [`${shared.passed.join(", ")} reach every local stage from this shell`] : []), ...(secrets.passed.length ? [`worker_secrets' SOURCE ${secrets.passed.join(", ")} reach the worker`] : [])].join("; ") + ` (machine.json allows ${them([...shared.passed, ...secrets.passed])})`)];
+  return [PASS("machine.json env and secrets", [...(shared.passed.length ? [`${shared.passed.join(", ")} reach every local stage from this shell`] : []), ...(secrets.passed.length ? [`worker_secrets' SOURCE ${secrets.passed.join(", ")} reach the worker`] : [])].join("; ") + ` (machine.json allows ${them([...shared.passed, ...secrets.passed])})`)];
 }
 
 /**

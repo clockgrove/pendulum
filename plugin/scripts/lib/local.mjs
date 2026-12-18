@@ -2592,6 +2592,11 @@ export function localEnvRefusedLine({ refused = [], secrets = [], problem = null
 }
 /** The fix for localEnvRefusedLine. */
 export const LOCAL_ENV_FIX = 'to pass one, add its name in ~/.cache/pendulum/machine.json: to "env" for PENDULUM_LOCAL_ENV (every stage, never a name "secrets" lists), such as {"env": ["DATABASE_URL"]}, or to "secrets" for a worker_secrets SOURCE (the worker alone), such as {"secrets": ["WORKER_VERCEL_AI_GATEWAY_API_KEY"]}';
+/**
+ * localEnvRefusedLine's fix: LOCAL_ENV_FIX, led by the move a refused worker_secrets SOURCE needs when machine.json lists
+ * it under `env` (`misplaced`), where it never reaches the worker.
+ */
+export const localEnvFix = (misplaced = []) => (misplaced.length ? `${misplaced.join(", ")} ${misplaced.length === 1 ? "is" : "are"} under "env" in ~/.cache/pendulum/machine.json; move ${misplaced.length === 1 ? "it" : "them"} to "secrets"; ${LOCAL_ENV_FIX}` : LOCAL_ENV_FIX);
 /** The SOURCE names a worker_secrets setting (`spec`) reads from the shell, in order, each once. */
 export const workerSecretSources = (spec) => [...new Set(parseWorkerSecrets(spec).entries.map((e) => e.source))];
 

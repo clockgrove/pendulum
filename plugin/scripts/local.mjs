@@ -64,7 +64,7 @@ import { RELAYED_NAMES } from "./lib/gateway-relay.mjs";
 import { passMaxUsd } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
-import { LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, LOCAL_ENV_FIX, workerSecretSources, previousKeyDirProblem, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
+import { LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, previousKeyDirProblem, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
 import { JOB_TOKEN_LOGIN, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp } from "./lib/logic.mjs";
 import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, partsBlock, planExit, planIn, planRefusal, planProofsIn } from "./lib/ledger.mjs";
@@ -2343,13 +2343,13 @@ export class Local {
    * machineEnv): those PENDULUM_LOCAL_ENV names (this shell's list, else the default branch's workflow's) against
    * machine.json's `env`, never a name its `secrets` lists, `passed` reaching every stage and `refused` none; and the
    * worker secrets' SOURCEs (`secrets`, the worker_secrets setting a stage reads: servedSettings) against its `secrets`
-   * (`allowed`), whose values serve hands the worker only when listed (localSecretValues). `problem`: machine.json could
-   * not be read, so none pass.
+   * (`allowed`), whose values serve hands the worker only when listed (localSecretValues); `names`, its `env` (a refused
+   * SOURCE there is localEnvFix's to move). `problem`: machine.json could not be read, so none pass.
    */
   localEnv() {
     const machine = machineEnv({ home: this.machinePlaces().home });
     const spec = servedSettings(this.wf || {}, process.env, this.harness).PENDULUM_WORKER_SECRETS || "";
-    return { ...localEnvNames(list(process.env.PENDULUM_LOCAL_ENV || this.wf?.PENDULUM_LOCAL_ENV), machine.names, machine.secrets), secrets: localEnvNames(workerSecretSources(spec), machine.secrets), allowed: machine.secrets, problem: machine.problem };
+    return { ...localEnvNames(list(process.env.PENDULUM_LOCAL_ENV || this.wf?.PENDULUM_LOCAL_ENV), machine.names, machine.secrets), secrets: localEnvNames(workerSecretSources(spec), machine.secrets), allowed: machine.secrets, names: machine.names, problem: machine.problem };
   }
 
   /**
@@ -2361,7 +2361,7 @@ export class Local {
     const line = localEnvRefusedLine({ refused: env.refused, secrets: env.secrets.refused, problem: env.problem });
     if (line === (this.localEnvKey ?? "")) return;
     this.localEnvKey = line;
-    if (line) log(`${line}; ${LOCAL_ENV_FIX}`);
+    if (line) log(`${line}; ${localEnvFix(env.secrets.refused.filter((n) => env.names.includes(n)))}`);
   }
 
   /** The env every child starts from: an allow-list plus the repository's PENDULUM_* settings, never the whole shell. */

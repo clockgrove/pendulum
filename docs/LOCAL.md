@@ -229,7 +229,6 @@ Otherwise each stage starts on the branch as GitHub has it, without leftovers or
 The harness pushes nothing.
 Pendulum takes the branch as a bundle, checks it in a mirror under `.pendulum/<issue>/.private/`, pushes with a lease on the head it last saw, and reads it back.
 Every git command on the clone runs inside `srt`, so nothing planted in the clone's `.git` runs on your machine.
-Pendulum merges the reviewed head once its required checks are green.
 
 ### Hand-off
 
@@ -244,7 +243,7 @@ It reads `$PENDULUM_IN` and leaves its plan, PR text, replies, note and exit rec
 
 ### GitHub holds all state
 
-Every decision about an Objective comes from its issue, its PR and Pendulum's records on the issue.
+Every decision about an Objective comes from its issue, its PR and Pendulum's records there.
 The state label and Project card are drawn from those and decide nothing.
 
 ### Spend
@@ -511,7 +510,7 @@ An account is bad when:
 - its token file is outside `~/.config/pendulum`, is one of Pendulum's own secrets, is not a regular owner-only file with one link, or is empty;
 - `serve`'s shell sets a `CLAUDE_CONFIG_DIR` or `CODEX_HOME` no account declares.
 
-`pendulum doctor` checks each declared account and its login.
+`pendulum doctor` checks each declared account, including its login (`claude auth status`, `codex login status`, or GitHub accepting a Copilot token).
 
 ## Worker secrets
 
