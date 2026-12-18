@@ -4961,8 +4961,9 @@ const QUESTION_NOTICE = /^<!-- pendulum:(\d+):question:\S*:(issue|pr) -->/;
 /**
  * The form (questionForm) of the Question asked at `since` (the issue's last pendulum:question label), read from
  * Pendulum's notice on the issue posted or edited since; null when there is none (a Question its PR asks often has no
- * notice on the issue: its review request is the notice). Pendulum's: by its own login, by someone who can push, or by an
- * App (local mode posts its notices as the Pendulum App: app-token.mjs noticeMinter). The latest one counts.
+ * notice on the issue: its review request is the notice). Pendulum's own only (ownRecord): by its own login, or through
+ * Pendulum's own App (local mode posts its notices as the Pendulum App: app-token.mjs noticeMinter); a writer's paste or
+ * another App's comment is no notice. The latest one counts.
  */
 export function questionFormOf(comments, { issue, since }) {
   const at = Date.parse(since);
@@ -4970,7 +4971,7 @@ export function questionFormOf(comments, { issue, since }) {
   let best = null;
   for (const c of comments || []) {
     const m = QUESTION_NOTICE.exec(c?.body || "");
-    if (!m || Number(m[1]) !== Number(issue) || !(isSelf(c) || pushAuthor(c) || c.user?.type === "Bot")) continue;
+    if (!m || Number(m[1]) !== Number(issue) || !ownRecord(c)) continue;
     const t = Math.max(Date.parse(c.created_at) || 0, Date.parse(c.updated_at) || 0);
     if (t >= at && (!best || t > best.t)) best = { t, form: m[2] };
   }

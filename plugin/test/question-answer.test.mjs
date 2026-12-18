@@ -15,7 +15,7 @@ import { answeredMarker, judgeAnswer, openAnswerCheck, questionResumedAt, unansw
 import { decisionSpendText, decisionsWriteSteps } from "../scripts/lib/decision-spend.mjs";
 import { localSpendOf } from "../scripts/lib/github.mjs";
 import { stopHold } from "../scripts/lib/local.mjs";
-import { decisionSpendEntries, launchDecision, launchEvent, maintainerDecisions, questionMarker, setMaintainers, setSelf, setVerified, setWriters } from "../scripts/lib/logic.mjs";
+import { decisionSpendEntries, launchDecision, launchEvent, maintainerDecisions, questionFormOf, questionMarker, setMaintainers, setSelf, setVerified, setWriters } from "../scripts/lib/logic.mjs";
 import { startsOf } from "../scripts/lib/objective-trust.mjs";
 import { decisionWriter, partPrs } from "../scripts/lib/session.mjs";
 import { DRAFT_REMOVAL_UNREAD, STOP_GRACE_MS, goNoted, goTrust, labelVouches, refusedMarker, requeuedIn as requeuedSince } from "../scripts/lib/stop.mjs";
@@ -361,4 +361,16 @@ test("#449 the newest start decides, in the pick and in requeuedIn alike: a writ
   const start = startsOf(picked, OBJ)[0];
   assert.equal(await vouch(start.actor), false);
   assert.equal(refusalNote({ actor: start.actor }, { label: OBJ, stays: "Queued" }).body.split(". ")[0], "Pendulum: `pendulum:objective` applied by triager was not taken, so the Objective stays Queued and does not run");
+});
+
+test("#1376: a Question's form is read from Pendulum's own notice only; another App's or a writer's copy of the marker is none", () => {
+  setSelf(BOT.login);
+  try {
+    repo();
+    const copy = (user) => comment(user, notice(7, 10, "issue").body, 10);
+    assert.deepEqual([notice(7, 10), copy(APP), copy(PERSON)].map((c) => questionFormOf([c], { issue: 7, since: at(0) })), ["issue", null, null]);
+  } finally {
+    setSelf(null);
+    setWriters(null, []);
+  }
 });

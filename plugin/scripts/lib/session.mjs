@@ -15,7 +15,7 @@ import { installEnd } from "./continue.mjs";
 import { withFailureLines } from "./failure-lines.mjs";
 import { planExitAsked } from "./ledger.mjs";
 import { EXIT_ASK_MIN_MS, SESSION_TOTALS_FILE, copilotCreditUsd, decisionSpend, finalText, reservedSpend, openPasses, passesRunning, runHarness, seedSessionTotal, setStageBilling, setStageRan, stagePasses, stageSpendNow, stageSpendSoFar, stageUnstarted, UsageLimitReached } from "./harness.mjs";
-import { STOP_EXIT_MS, STOP_SETTLE_MS, STOP_TIDY_MS, applyStop, claimExit, exitCommitted, readDraftActivationHold, readRecoveryEpoch, requestStageStop, stopCause, stopText, stoppedRecords } from "./stop.mjs";
+import { STOP_EXIT_MS, STOP_SETTLE_MS, STOP_TIDY_MS, applyStop, claimExit, exitCommitted, labelTrust, lastLabelChange, pendulumActor, readDraftActivationHold, readRecoveryEpoch, requestStageStop, stopCause, stopText, stoppedRecords } from "./stop.mjs";
 import {
   addLabels,
   awaitChecks,
@@ -5806,8 +5806,12 @@ export function* queueConflictSteps({ issue, prNumber, head, base, removal }) {
 /** The cause of a Block mergeBlockReason words (logic.mjs BLOCK_CAUSES): a red check or an unresolved conversation is the work's; a drop is `report.cause`, else Pendulum's. */
 export const mergeBlockCause = (how, report = {}) => (how === "red" || how === "edited" || how === "threads" ? "work" : report.cause ?? "pendulum");
 
+/** Why a reviewed PR whose default branch requires no check Blocks (mergeSteps "unchecked"). */
+export const UNCHECKED_REASON = "auto_merge is on but the default branch requires no check, so only Pendulum's own validation would stand behind the merge; require the CI workflow's checks (`node scripts/setup.mjs --apply protection --ci-checks <names>`, or `ci_checks`), or set `auto_merge: false` and merge by hand, then resume";
+
 export function mergeBlockReason(how, report = {}) {
   if (how === "red") return "a required check is red on the reviewed head";
+  if (how === "unchecked") return UNCHECKED_REASON;
   if (how === "edited") return EDITED_REASON;
   if (how === "threads") return report.reason || "a review conversation is unresolved and the default branch's rules require every conversation resolved before a merge";
   if (how === "dropped") return report.reason || "the merge queue dropped the reviewed PR again after Pendulum re-enqueued it";
@@ -6212,22 +6216,31 @@ export function* conversationSteps(ctx, report) {
 /**
  * Whether a maintainer holds the PR with HOLD_LABEL (#1194), on the PR (`pr`'s labels) or the Objective's issue
  * (`issueNow`'s): `{on, by, at}`, `on` where it is ("PR #n" or "#issue") and `by` who last applied it and when (`at`), from
- * that one's timeline (`{read: "pr-timeline"}`, or the issue's `events`; both null when unread), else null.
+ * that one's timeline (`{read: "pr-timeline"}`, or the issue's `events`), else null. A hold comes off only by Pendulum's
+ * or a writer's hand (#1376: triage access is enough to unlabel): a removal by anyone else (`{read: "label-trust", actor}`,
+ * stop.mjs labelTrust) still holds, `removedBy` naming them. `{unread: true}` when the PR's timeline or that permission
+ * could not be read: the pass merges nothing now.
  */
 function* holdLabelSteps({ issue, prNumber, pr, issueNow, events }) {
   const has = (x) => (x?.labels || []).some((l) => (typeof l === "string" ? l : l?.name) === HOLD_LABEL);
-  const onPr = has(pr);
-  if (!onPr && !has(issueNow)) return null;
-  let timeline = events;
-  if (onPr) {
-    try {
-      timeline = yield { read: "pr-timeline" };
-    } catch {
-      timeline = null;
-    }
+  let prEvents;
+  try {
+    prEvents = yield { read: "pr-timeline" };
+  } catch {
+    prEvents = null;
   }
-  const applied = (timeline || []).filter((e) => e?.event === "labeled" && e.label?.name === HOLD_LABEL).at(-1);
-  return { on: onPr ? `PR #${Number(prNumber)}` : `#${Number(issue)}`, by: applied?.actor?.login ?? null, at: applied?.created_at ?? null };
+  for (const [on, item, timeline] of [[`PR #${Number(prNumber)}`, pr, prEvents], [`#${Number(issue)}`, issueNow, events]]) {
+    const applied = (timeline || []).filter((e) => e?.event === "labeled" && e.label?.name === HOLD_LABEL).at(-1);
+    const hold = { on, by: applied?.actor?.login ?? null, at: applied?.created_at ?? null };
+    if (has(item)) return hold;
+    if (!timeline) return { unread: true };
+    const last = lastLabelChange(timeline, HOLD_LABEL);
+    if (last?.event !== "unlabeled" || pendulumActor(last.actor)) continue;
+    const ok = last.actor ? yield { read: "label-trust", actor: last.actor } : false;
+    if (ok === "unread") return { unread: true };
+    if (ok !== true) return { ...hold, removedBy: last.actor?.login ?? "a deleted account", removedAt: last.created_at };
+  }
+  return null;
 }
 
 /**
@@ -6238,10 +6251,12 @@ function* holdLabelSteps({ issue, prNumber, pr, issueNow, events }) {
 function* heldSteps({ issue, prNumber, report, label = null, removal = null }) {
   const at = (t) => (Number.isFinite(Date.parse(t)) ? ` at ${whenText(Date.parse(t))}` : "");
   const pr = `PR #${Number(prNumber)}`;
-  report.reason = label
+  report.reason = label?.removedBy
+    ? `held for maintainer: ${label.removedBy} removed \`${HOLD_LABEL}\` from ${label.on}${at(label.removedAt)} but cannot push, so the hold stands; ${pr} is not enqueued until a person who can push removes it (apply it and remove it again)`
+    : label
     ? `held for maintainer: ${label.by ?? "a maintainer"} applied \`${HOLD_LABEL}\` to ${label.on}${at(label.at)}; ${pr} is not enqueued until it comes off`
     : `held for maintainer: ${removal.by ?? "a person"} took ${pr} out of the merge queue by hand${at(removal.at)} (${removal.code}); it stays out until a person enqueues it again or a new head is pushed`;
-  const runId = label ? `hold-${label.on === pr ? "pr" : "issue"}-${Date.parse(label.at) || 0}` : `dequeued-${Date.parse(removal.at) || 0}`;
+  const runId = label ? `hold-${label.on === pr ? "pr" : "issue"}-${Date.parse(label.removedAt ?? label.at) || 0}` : `dequeued-${Date.parse(removal.at) || 0}`;
   yield* personWaitSteps(issue, mergeWaitKey(issue, runId), `#${issue}: ${report.reason}`, report.reason);
   return "held";
 }
@@ -6407,7 +6422,8 @@ export const mergeStepWrites = (s) => ("write" in s && s.write !== "overlap") ||
  * after GitHub refused it: conversationSteps, `thirdParty` the named reviewers; the caller Blocks), "person-threads" (a
  * thread a person who can push started is unresolved, under any rule or none: a wait for that person, `report.reason`
  * naming each thread; never a Block, and the next pass merges once each is resolved; conversationSteps, #752),
- * "red" (a required check failed on the recorded head; the caller Blocks), "edited" (the Objective's title, body or harness and model labels
+ * "red" (a required check failed on the recorded head; the caller Blocks), "unchecked" (no required check, `checkNames`
+ * nor the rulesets', would gate the merge: the caller Blocks, a setup gap, UNCHECKED_REASON), "edited" (the Objective's title, body or harness and model labels
  * changed since its plan was made, read before any merge and while the PR waits in the queue, which it is taken out
  * of; the caller Blocks), "text-edit" (such an edit that `editCheck`, the edit check this process can ask (edit-check.mjs
  * openEditCheck), could not judge: the review label goes back on and the review stage's start judges it), "conflict" (the PR conflicts with the
@@ -6449,6 +6465,8 @@ export async function mergeReadyOne(repo, ctx, opts) {
   const { issue, prNumber, checkNames = null, report = {}, actionsToken = null, cache = {}, stall = STALL_DEFAULTS, objectiveLabel = "pendulum:objective", editCheck = null, commentCheck = null, lease = null, redLabels = [], redIssues = null } = ctx;
   // The trial merges of a PR the queue took out for a conflict (queueConflictSteps), opened at the first one.
   let trials = null;
+  // Who may lift a hold (holdLabelSteps): each login's permission read once per call.
+  let trust = null;
   // The merge order's own reads and its note (overlap.mjs orderIO); its trial merges are this call's.
   const order = orderIO(repo, opts, { trials: () => ctx.trials?.() ?? (trials ??= siblingTrials(repo, opts)), memo: ctx.memo ?? {}, log });
   const merge = (s) => mergeVerified(repo, prNumber, s.sha, { queue: s.queue, title: s.title, message: s.message }, opts);
@@ -6469,6 +6487,8 @@ export async function mergeReadyOne(repo, ctx, opts) {
         return listTimeline(repo, issue, opts);
       case "pr-timeline":
         return listTimeline(repo, prNumber, opts);
+      case "label-trust":
+        return (trust ??= labelTrust(repo, opts))(s.actor);
       case "reds":
         // The caller's read of this tick (the dispatcher reads them once for every PR), else read here.
         return redIssues ? redIssues() : redIssuesCited(repo, redLabels, opts);
@@ -6589,7 +6609,7 @@ export async function mergeReadyOne(repo, ctx, opts) {
  * mergeReadyOne's reads and writes as steps (steps.mjs), its whole decision, with mergeReadyOne's options but those of
  * its reads (`actionsToken`, `cache`, `editCheck`, `commentCheck`). Each step is a read (`{read}`), a write (`{write}`)
  * or a wait (`{wait: ms}`, before a read again), named for the call it makes: "pr" (getPr), "issue" (unless `issueData`),
- * "timeline" (unless `issueEvents`), "pr-timeline" (the PR's, when it carries HOLD_LABEL), "reds" and "red-closes"
+ * "timeline" (unless `issueEvents`), "pr-timeline" (the PR's, for HOLD_LABEL), "label-trust" (stop.mjs labelTrust of `actor`), "reds" and "red-closes"
  * (red-hold.mjs redIssuesCited, unless the caller's `redIssues`, and redCloses), "draft-hold" (stop.mjs
  * readDraftActivationHold, with `events`), "removal-record" (takeOutSteps' record before each dequeue), "recorded"
  * (recordedMergeable), "in-queue" (inMergeQueue), "queue-checks" (requiredCheckSpecs), "queue-timeout"
@@ -6671,6 +6691,11 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
   if (queued) {
     // A maintainer's hold label (#1194): taken out, its record first, so the queue never merges it while the label is on.
     const label = yield* holdLabelSteps({ issue, prNumber, pr, issueNow, events });
+    if (label?.unread) {
+      log(`#${issue}: whether \`${HOLD_LABEL}\` holds PR #${prNumber} could not be read; next tick`);
+      report.watch = true;
+      return "in-queue";
+    }
     if (label) {
       const at = new Date().toISOString();
       try {
@@ -6774,6 +6799,9 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
   }
   if (!reviewed) return "not-recorded";
   const names = checkNames?.length ? checkNames : yield { read: "required" };
+  // No required check: nothing but Pendulum's own validation, which ran where the agent ran, would stand behind the
+  // merge, so it Blocks rather than merging (doctor's `required checks` row FAILs the same setup).
+  if (!names?.length) return "unchecked";
   const state = yield { read: "checks", sha, names };
   if (state.failed.length) return "red";
   if (!state.green) {
@@ -6964,6 +6992,10 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
   // A maintainer's hold label (#1194): everything above went on as usual; only the enqueue or merge waits for it to come
   // off, before the merge order's gate, so a held PR never says Pendulum is merging it.
   const label = yield* holdLabelSteps({ issue, prNumber, pr, issueNow, events });
+  if (label?.unread) {
+    log(`#${issue}: whether \`${HOLD_LABEL}\` holds PR #${prNumber} could not be read; next try`);
+    return "pending";
+  }
   if (label) return yield* heldSteps({ issue, prNumber, report, label });
   // A red default branch (#1242, red-hold.mjs): an open issue carrying a red label holds the enqueue or merge of every PR
   // that does not reference it, before the merge order's gate, so a held PR holds no sibling in that order.

@@ -4,14 +4,16 @@
 // not reference that issue: the PR waits ("red-wait"), and a progress comment on its Objective names the issue. A PR
 // that references it still merges, so a fix is never held by its own red. "References" is GitHub's own record, never the
 // text: the PR closes the issue (its closingIssuesReferences), or the PR or its Objective's issue cites it (a
-// cross-reference on the red issue's timeline from this repository), or the Objective is the red issue itself. The
+// cross-reference on the red issue's timeline from this repository, made by Pendulum or by a writer: citedBy), or the
+// Objective is the red issue itself. The
 // notes Pendulum writes on an Objective or a PR name another issue (this wait's red issue, a sibling Objective) as a
 // code span (logic.mjs quietRef), so none of them reads as that citation. Nothing is recorded for the wait: every merge
 // pass reads the open red issues again, so the pass after the issue closes (the dispatcher's tick its `issues: closed`
 // event starts, or `serve`'s next one) enqueues the PR with no step of a person's.
 // A PR already in the merge queue stays there. With no labels named, nothing here runs.
 import { closingIssues, graphql, listIssuesByLabel } from "./github.mjs";
-import { quietRef } from "./logic.mjs";
+import { isPendulumAppBot, isSelf, quietRef } from "./logic.mjs";
+import { labelTrust } from "./stop.mjs";
 
 /**
  * The open issues carrying one of `labels` (the red labels, as set): `[{number, labels}]`, `labels` the red ones it
@@ -31,8 +33,9 @@ export async function openRedIssues(repo, labels, opts) {
 
 /**
  * The open red issues (openRedIssues) with what cites each: `cited`, the issues and PRs of this repository that
- * cross-reference it (its timeline's CrossReferencedEvent sources). One timeline read per red issue, the same for every
- * PR: a dispatcher tick reads them once for all its merge passes (dispatch.mjs `redIssues`).
+ * cross-reference it (its timeline's CrossReferencedEvent sources), Pendulum's or a writer's citations only (citedBy).
+ * One timeline read per red issue, the same for every PR: a dispatcher tick reads them once for all its merge passes
+ * (dispatch.mjs `redIssues`).
  */
 export async function redIssuesCited(repo, labels, opts) {
   const red = await openRedIssues(repo, labels, opts);
@@ -42,7 +45,7 @@ export async function redIssuesCited(repo, labels, opts) {
     for (;;) {
       const got = (
         await graphql(
-          `query($owner: String!, $name: String!, $n: Int!, $after: String) { repository(owner: $owner, name: $name) { issue(number: $n) { timelineItems(itemTypes: [CROSS_REFERENCED_EVENT], first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { ... on CrossReferencedEvent { isCrossRepository source { ... on Issue { number } ... on PullRequest { number } } } } } } } }`,
+          `query($owner: String!, $name: String!, $n: Int!, $after: String) { repository(owner: $owner, name: $name) { issue(number: $n) { timelineItems(itemTypes: [CROSS_REFERENCED_EVENT], first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { ... on CrossReferencedEvent { isCrossRepository actor { __typename login ... on User { databaseId } } source { ... on Issue { number } ... on PullRequest { number } } } } } } } }`,
           { owner: repo.owner, name: repo.name, n: r.number, after },
           opts,
         )
@@ -51,9 +54,26 @@ export async function redIssuesCited(repo, labels, opts) {
       if (!got?.pageInfo?.hasNextPage || !got.pageInfo.endCursor) break;
       after = got.pageInfo.endCursor;
     }
-    r.cited = events.filter((e) => e.isCrossRepository === false && Number.isInteger(e.source?.number)).map((e) => e.source.number);
+    r.cited = await citedBy(events, labelTrust(repo, opts));
   }
   return red;
+}
+
+/**
+ * The issue and PR numbers of this repository whose cross-references (`events`, CrossReferencedEvent nodes) lift a red
+ * hold: each made by Pendulum (its own login, or its App's bot) or by a writer (`trusted`, stop.mjs labelTrust: a person
+ * who can push or a pinned maintainer). Anyone may mention an issue, so a stranger's citation, or one whose actor's
+ * permission could not be read, holds the PR until the next pass reads it again.
+ */
+export async function citedBy(events, trusted) {
+  const out = [];
+  for (const e of events || []) {
+    if (e?.isCrossRepository !== false || !Number.isInteger(e.source?.number) || !e.actor?.login) continue;
+    // GraphQL names a Bot without REST's `[bot]` suffix; Pendulum's own logins are kept in REST's form.
+    const user = { login: e.actor.__typename === "Bot" ? `${e.actor.login}[bot]` : e.actor.login, type: e.actor.__typename, id: e.actor.databaseId };
+    if (isSelf({ user }) || isPendulumAppBot({ user }) || (await trusted(user)) === true) out.push(e.source.number);
+  }
+  return out;
 }
 
 /** The issues of this repository PR `prNumber` closes (github.mjs closingIssues: its closingIssuesReferences, keywords and links made by hand alike). */

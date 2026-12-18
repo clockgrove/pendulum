@@ -52,13 +52,13 @@ Ready Objectives start by priority (`P0` to `P2`, then lowest issue number), up 
 
 ### Split Objectives and the plan ledger
 
-The plan comment ends with the plan ledger: each checklist item with an id, the acceptance entries it serves, and the PR that delivered it, `open`, or dropped with a reason. Each work stage's PR claims the items it delivers; only its merge books them. What is left comes from the ledger, never the worker:
+The plan comment ends with the plan ledger: each checklist item with an id, the acceptance entries it serves, and the PR that delivered it, `open`, or dropped with a reason. Each work stage's PR claims its items; only its merge books them. What is left comes from the ledger, never the worker:
 
 - **Merged with items open:** the PR says `Refs #N`, the issue stays open, and the next part starts from the default branch.
 - **Merged with nothing open:** the PR says `Closes #N`, and the Objective is Done.
 - **Review:** the reviewer judges the items the PR claims. An acceptance entry that only later items serve is deferred, not "not met".
 - **Revisions:** a later part may add items or drop open ones with a reason; booked items never change. The ledger lists each revision.
-- **Blocks at the exit:** a malformed plan, an item that serves no entry, an entry no item serves or no proof states, a proof naming an unlisted command or check, or a claim that is empty or names an unknown or booked item.
+- **Blocks at the exit:** a malformed plan, an item that serves no entry, an entry no item serves or no proof states, a proof naming an unlisted command or check, or a claim empty or naming an unknown or booked item.
 - **No ledger** (none on its plan comment): the Objective Blocks. Restart it (`pendulum:restart`) to plan it again; the new plan marks work its merged PRs already delivered as done, and Pendulum checks each such PR.
 - **A blocked part you merge by hand** books what its exit claimed; whatever is left goes to the next part.
 
@@ -75,8 +75,8 @@ The workflow's settings below are the repository's defaults, which doctor lists;
 | `pendulum:reviewer-harness:<name>` | `PENDULUM_REVIEWER_HARNESS`: the reviewer, on that harness's models. Default: the work's, except Codex given a ChatGPT login (never an API key) and no reviewer model or effort. |
 
 - **Apply them when you file,** beside `pendulum:draft`; `gh label create <name>` makes one.
-- **Who applied a label counts.** Pendulum acts on a label only when its last applier can push or is a maintainer the workflow names (anyone with triage access can apply labels); otherwise the Objective Blocks before any spend. The same rule covers removing Draft and applying `pendulum:restart`; bots and Apps can do neither.
-- **A choice it cannot run Blocks before any spend:** two labels of one kind, an unknown harness, or a model the harness cannot run. Claude Code takes any id; a sub-agent model it refuses Blocks when that sub-agent starts. Codex runs only models priced in `plugin/scripts/lib/codex-prices.json`, because `max_usd` needs a price. Copilot's catalog cannot be read before a run, so only the id's form is checked.
+- **Who applied a label counts.** Pendulum acts on a label only when its last applier can push or is a maintainer the workflow names (anyone with triage access can apply labels); otherwise the Objective Blocks before any spend. The same rule covers removing Draft or `pendulum:merge-hold` and applying `pendulum:restart` or `pendulum:review-trigger`; no other bot or App can.
+- **A choice it cannot run Blocks before any spend:** two labels of one kind, an unknown harness, or a model the harness cannot run. Claude Code takes any id; a sub-agent model it refuses Blocks when that sub-agent starts. Codex runs only models priced in `plugin/scripts/lib/codex-prices.json`, because `max_usd` needs a price. Copilot's catalog is unreadable before a run: only the id's form is checked.
 - **GitHub caps a label at 50 characters,** leaving 35 for an id after `pendulum:model:` and 26 after the other model prefixes. Drop the date suffix, or make the model the repository default.
 - **Every route honours it.** A harness lacking its secret on Actions, or its CLI and sandbox locally, Blocks. `/pendulum:pendulum-run --here` uses your session's harness and model, whatever the labels say.
 - **A manual run's `harness` input** (`gh workflow run pendulum.yml -f issue=<number> -f harness=codex`) overrides the default; a harness label wins.
@@ -138,7 +138,7 @@ The state labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, 
 - **Draft.** File with both labels, even to start at once. While Draft is on, no route runs it.
 - **Start.** Remove `pendulum:draft`, keeping `pendulum:objective`; applying `pendulum:objective` without Draft also starts it. The dispatcher starts it at its next tick with capacity. "Start Pendulum Objective #12" checks readiness, then removes Draft on your yes.
 - **Edit.** Free until the first work stage reads the issue; after the plan, see [Edit an Objective](#edit-an-objective).
-- **Restart.** Apply `pendulum:restart` to start over from the issue's current text, in any state. A running stage stops first. The dispatcher writes a restart record naming what it discards, deletes `pendulum/<issue>`, closes the earlier PR, and queues the Objective from the default branch. `git push origin <sha>:refs/heads/pendulum/<issue>` restores the branch from the commit the record names. Earlier comments do not feed the new run. When a ruleset prevents deleting the branch, it Blocks instead and discards nothing. On a held Objective, the restart waits for Draft's removal.
+- **Restart.** Apply `pendulum:restart` to start over from the issue's current text, in any state. A running stage stops first. The dispatcher writes a restart record naming what it discards, deletes `pendulum/<issue>`, closes the earlier PR, and queues the Objective from the default branch. `git push origin <sha>:refs/heads/pendulum/<issue>` restores the branch from the commit the record names. Earlier comments do not feed the new run. If a ruleset protects the branch, it Blocks and discards nothing. On a held Objective, the restart waits for Draft's removal.
 - **Stop.** Add `pendulum:draft`, or close the issue (the pendulum-stop skill).
   - **Running:** the stage reads its issue once a minute, records its spend and exits, normally within two minutes, with `exit: stopped`. Its PR becomes a draft without `pendulum:review-trigger`, and its card returns to Queued. If the stage died first, the dispatcher tidies it ten minutes after the stop.
   - **In review, no stage running:** at the next tick the dispatcher takes the PR out of the merge queue and makes it a draft.
@@ -183,18 +183,18 @@ A comment counts only when its author has write access or is a maintainer the wo
 
 ## Pendulum merges on its own
 
-Code lands with no human read. The gate is your CI's checks on the reviewed head and the integrated commit, the comment-only reviewer pass (acceptance, `AGENTS.md` and `CLAUDE.md` rules, engineering defects), and any merge queue's re-run. `PENDULUM_AUTO_MERGE: false` leaves ready PRs for a person to merge.
+Code lands with no human read. The gate is your CI's checks on the reviewed head and the integrated commit, the comment-only reviewer pass (acceptance, `AGENTS.md` and `CLAUDE.md` rules, engineering defects), and any merge queue's re-run. With no required check, a reviewed PR Blocks instead of merging. `PENDULUM_AUTO_MERGE: false` leaves ready PRs for a person to merge.
 
 - **The reviewer runs beside the first CI run;** the answer pass starts when the review is posted. A red found by then is the answer pass's; a later one gets a fix pass.
-- **A red merge-queue run caused by the PR** gets a fix pass before any Block, and more while each makes progress, so CI can run the full suite only in the queue. Without a decider, a queue failure that is neither GitHub's side nor the default branch's gets the fix pass too.
+- **A red merge-queue run caused by the PR** gets a fix pass before any Block, and more while each makes progress, so CI can run the full suite only in the queue. Without a decider, a queue failure neither GitHub's nor the default branch's gets the fix pass too.
 - **A flaky or unreadable queue red** is enqueued again once. The same failure after its fix pass Blocks, naming the job and its first failing line.
-- **Hold a ready PR** with `pendulum:merge-hold` on the Objective or its PR: it stays out of the merge queue (a queued one comes out) while other passes go on. Removal enqueues it next pass. A PR you dequeue by hand stays out until re-enqueued or a new head is pushed.
+- **Hold a ready PR** with `pendulum:merge-hold` on the Objective or its PR: it stays out of the merge queue (a queued one comes out) while other passes go on. A writer's removal enqueues it next pass. A PR you dequeue by hand stays out until re-enqueued or a new head is pushed.
 - **Push to an Objective's branch anytime.** A stage takes your push as the head, carrying its commits onto it; one that conflicts gets a pass to redo it. If it cannot run or ends early, the stage Blocks, naming where the commit is kept.
-- **A red default branch holds merges:** an open issue with a `PENDULUM_RED_LABELS` label holds every PR that, like its Objective, neither closes nor cites it, until it closes. Doctor's `red labels` row shows both.
+- **A red default branch holds merges:** an open issue with a `PENDULUM_RED_LABELS` label holds every PR that, like its Objective, neither closes nor cites it (Pendulum's or a writer's citation), until it closes. Doctor's `red labels` row shows both.
 
 ### Review policy
 
-`PENDULUM_REVIEW_POLICY: all` (the default): every finding holds the merge until it is settled, within two more answer rounds, each within the stage's time and dollars. Settled means fixed, declined with a reason the reviewer's re-check accepts (the finding is not real, or only a preference), answered by an acceptance entry, rule, maintainer's decision or open later plan item, or resolved by a person. One still unsettled after the last round, or a thread opened while the PR waits to merge and open after its round, holds the merge with a Question on the PR: answer in a comment, then mark the PR ready, which gives the rounds back. A decider then reads the answer's commits with each finding's re-check verdict; only files it doubts (beyond the findings, or under its confidence floor) get a second review.
+`PENDULUM_REVIEW_POLICY: all` (the default): every finding holds the merge until settled, within two more answer rounds, each within the stage's time and dollars. Settled means fixed, declined with a reason the reviewer's re-check accepts (the finding is not real, or only a preference), answered by an acceptance entry, rule, maintainer's decision or open later plan item, or resolved by a person. One still unsettled after the last round, or a thread opened while the PR waits to merge and open after its round, holds the merge with a Question on the PR: answer in a comment, then mark the PR ready, which gives the rounds back. A decider then reads the answer's commits with each finding's re-check verdict; only files it doubts (beyond the findings, or under its confidence floor) get a second review.
 
 `PENDULUM_REVIEW_POLICY: safety-only` gives one review round and one answer round. Set it in the workflow's `env:` block or as `review_policy` under `with:`, never as a repository variable: it gates a merge.
 
@@ -217,10 +217,10 @@ On Actions and the cloud sandbox, the merged PR's body gets the card's headline;
 
 **One card per Objective,** rewritten whenever the run ends again; a merged card is final. For a closed Objective, the Done pass writes the card on one route only: `pendulum serve` for a `pendulum:local` Objective, the Action otherwise. A closed Objective with no stage and no PR gets no card.
 
-**Every figure comes from a record, never an estimate.** The card trusts markers only on Pendulum's own comments: its login on this route, or its App matched by id (`app_id`, or `PENDULUM_LOCAL_APP_ID`). A stage comment by anyone else who can push, or through another App, is a run of unknown cost, and the total says "+ unknown".
+**Every figure comes from a record, never an estimate.** The card trusts only Pendulum's own markers: its login on this route, or its App matched by id (`app_id`, or `PENDULUM_LOCAL_APP_ID`). Anyone else's stage comment, a writer's or another App's, is a run of unknown cost, and the total says "+ unknown".
 
 - **Clock:** from the first activation (usually Draft's removal) to the merge, Block, Question or close.
-- **Waits:** from a Blocked or Question notice to the next stage; a stage paused on a usage limit or outage, to the next stage; and another issue's blocked-by relation before the first stage, to its close or removal. No time counts in two waits; a gap with no record is never a wait.
+- **Waits:** from a Blocked or Question notice to the next stage; a stage paused on a usage limit or outage, to the next stage; and another issue's blocked-by relation before the first stage, to its close or removal. No time counts twice; a gap with no record is no wait.
 - **Stage time:** Run details splits each work stage's harness time by kind, with its three slowest commands ([REPORT.md](REPORT.md#where-a-stages-time-went)).
 - **Stage names:** "Plan + build" ("Build" with no plan), "Part 2", "Rebase", "Work" or "Review", numbered when repeated. Past 20 rows, like stages in a row fold into one ("Review ×3").
 - **Dollars:** each stage's spend line, else its own run's usage artifact (`pendulum-usage-<issue>`, `-review`), never a fork's; with neither, unknown. Rows round to cents that add up to the total. CI minutes are not included.
@@ -240,7 +240,7 @@ An Objective's known files are its open PR's files and its plan.json items' `fil
 
 ### The merge order
 
-With `auto_merge`, Pendulum's PRs merge in order of Pendulum's first review. A PR waits only for a moving sibling ahead: a stage runs on it, or, for its route's own loop, its review is owed or Pendulum's note says it is merging, rebasing or waiting in the order at its current head, or GitHub's update of it. Other PRs are outside the order.
+With `auto_merge`, PRs merge in order of Pendulum's first review. A PR waits only for a moving sibling ahead: a stage runs on it, or, for its route's own loop, its review is owed or Pendulum's note says it is merging, rebasing or waiting in the order at its current head, or GitHub's update of it. Other PRs are outside the order.
 
 - **A conflict:** a PR conflicting with a sibling ahead waits to merge and rebase, then rebases once. One conflicting with none waits only for its turn.
 - **Turns:** if a ruleset requires up-to-date branches with no merge queue, PRs merge one at a time; the turn-holder gets update-branch when behind.

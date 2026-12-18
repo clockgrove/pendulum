@@ -866,3 +866,11 @@ test("#1393 migration (until 1.0): a Block with no writer and the no-event reaso
   assert.equal(launchResume([old, exit("resumed", -4, { stage: "dispatch", cause: "launch", launch: "0.1.0" }), old], "0.1.0"), null);
   assert.equal(launchResume([{ ...old, by: "0.1.0" }], "0.1.0"), null);
 });
+
+test("#1376: with auto_merge and no required check, the merge pass Blocks as a setup gap instead of merging on Pendulum's validation alone", async () => {
+  const mine = { self: "pendulum[bot]", reviews: [[{ id: 1, user: bot, body: `${marker(2, "review")}\nPendulum reviewer`, submitted_at: at(-60) }]], required: [[]] };
+  const pass = await mergeOf({ checkNames: null }, mine);
+  assert.deepEqual([pass.value, pass.names.includes("merge")], ["unchecked", false]);
+  const d = is({ exits: [exit("delivered", -10, { pr: 40, stage: "review" })], pr: open(), merge: { how: "unchecked", report: {} } }, "Blocked", "block");
+  assert.equal(d.cause, "setup");
+});

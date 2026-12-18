@@ -9,7 +9,7 @@ import { collaboratorPermission, dequeuePr, findPr, findProject, getIssue, getPr
 import { DRAFT_LABEL, activationEvents, latestDraftEvent } from "./activation.mjs";
 import { log } from "./inputs.mjs";
 import { drive } from "./steps.mjs";
-import { REVIEW_LABEL, droppedRef, isSelf, keptRef, knownWriter, marker, pinnedMaintainer, restartedAt, trustedAuthor } from "./logic.mjs";
+import { REVIEW_LABEL, droppedRef, isPendulumAppBot, isSelf, keptRef, knownWriter, marker, pinnedMaintainer, restartedAt, trustedAuthor } from "./logic.mjs";
 
 export { DRAFT_LABEL };
 
@@ -63,6 +63,27 @@ export function labelVouches(actor, permission = undefined) {
   if (!actor?.login || actor.type !== "User") return false;
   if (knownWriter(actor.login) === true || pinnedMaintainer(actor)) return true;
   return permission === undefined ? null : ["admin", "maintain", "write"].includes(permission);
+}
+
+/**
+ * The latest change of `label` on a timeline (`events`, an issue's or a PR's): its `labeled` or `unlabeled` event, or
+ * null when it has none.
+ */
+export const lastLabelChange = (events, label) => (events || []).filter((e) => (e?.event === "labeled" || e?.event === "unlabeled") && e.label?.name === label).at(-1) ?? null;
+
+/** Whether a label change's `actor` is Pendulum itself: its own login, or its App's bot (the label's writer on any route). */
+export const pendulumActor = (actor) => !!actor && (isSelf({ user: actor }) || isPendulumAppBot({ user: actor }));
+
+/**
+ * Whether the review stage may run on PR timeline `events` (#1376): the review label's latest change is Pendulum's own or a
+ * writer's application (`trusted`, labelTrust), else true when it has none. GitHub lets anyone with triage access apply
+ * labels, and a review on a stranger's cue would run past a Question or a Block no writer answered. Returns true,
+ * false, or "unread" when that actor's permission could not be read.
+ */
+export async function reviewCueTrusted(events, trusted) {
+  const e = lastLabelChange(events, REVIEW_LABEL);
+  if (!e || e.event !== "labeled" || pendulumActor(e.actor)) return true;
+  return e.actor ? trusted(e.actor) : false;
 }
 
 /** The marker of Pendulum's note that an activation on issue `n` was refused. */

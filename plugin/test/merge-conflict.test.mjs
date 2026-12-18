@@ -348,10 +348,20 @@ test("#1194: a maintainer's hold label on the PR or the issue skips only the enq
     assert.deepEqual([onPr.value, onPr.names.includes("merge"), onPr.names.includes("progress"), onPr.names.includes("checks")], ["held", false, true, true], "checks and conversations read as usual; no enqueue");
     assert.equal(onPr.asked.find((s) => s.write === "progress").line, report.reason);
     const onIssue = await mergeOf({}, { issue: { number: 2, state: "open", labels: [{ name: "pendulum:objective" }, hold] }, timeline: [[applied]], progress: null });
-    assert.deepEqual([onIssue.value, onIssue.names.includes("pr-timeline")], ["held", false]);
+    assert.equal(onIssue.value, "held");
     const queued = await mergeOf({}, { pr: prOf({ labels: [hold] }), "pr-timeline": [[applied]], "in-queue": true, "removal-record": null, dequeue: null, progress: null });
     assert.deepEqual([queued.value, queued.names.indexOf("removal-record") < queued.names.indexOf("dequeue"), queued.names.includes("dequeue")], ["held", true, true]);
     assert.equal((await mergeOf()).value, "queued", "the label off: enqueued on the next pass");
+  });
+});
+
+test("#1376: a hold removed by someone who cannot push still holds; a writer's removal lifts it", async () => {
+  await asSelf(async () => {
+    const hold = { name: "pendulum:hold" };
+    const removed = { event: "unlabeled", label: hold, actor: { login: "triager", type: "User" }, created_at: "2026-12-13T21:00:00Z" };
+    const stranger = await mergeOf({}, { "pr-timeline": [[removed]], "label-trust": false, progress: null });
+    assert.deepEqual([stranger.value, stranger.names.includes("merge")], ["held", false]);
+    assert.equal((await mergeOf({}, { "pr-timeline": [[removed]], "label-trust": true })).value, "queued");
   });
 });
 

@@ -28,6 +28,7 @@ export const mergeAnswers = (more = {}) => ({
   pr: prOf(),
   issue: { number: 2, state: "open", labels: [{ name: "pendulum:objective" }] },
   timeline: [[]],
+  "pr-timeline": [[]],
   "draft-hold": null,
   recorded: HEAD,
   "in-queue": false,
