@@ -301,12 +301,13 @@ const rateLimitLine = (resetAt) => `GitHub's API rate limit is spent until ${whe
 export const restQuota = (token, origin = githubOrigin()) => quotaKey(`${origin}/repos`, token);
 
 /**
- * The earliest reset (ms) a tick's unread reads wait for, or null when it met no quota spent: of every quota it met spent
- * since its mark `since` (network.mjs spentMeetings), though a later read with the same token was answered (spentSince),
- * and of its tokens' REST quotas held spent from before it, which a process that gave up on one no longer sends to.
+ * The earliest time (ms) a tick's refused reads are made again, or null when it met no rate limit: of every quota that
+ * refused it since its mark `since` (network.mjs spentMeetings; only `keys` when given), though a later read with the
+ * same token was answered (spentSince), and of its tokens' REST quotas held spent from before it, which a process that
+ * gave up on one no longer sends to.
  */
-export function tickSpentAt(since, tokens) {
-  const at = [spentSince(since), ...tokens.filter(Boolean).map((t) => spentUntil(restQuota(t)))].filter(Number.isFinite);
+export function tickSpentAt(since, tokens, keys = null) {
+  const at = [spentSince(since, keys), ...tokens.filter(Boolean).map((t) => spentUntil(restQuota(t)))].filter(Number.isFinite);
   return at.length ? Math.min(...at) : null;
 }
 
@@ -687,7 +688,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // Actions reads (live jobs, usage artifacts) use the job token (actions: read), which the App has not.
   const readToken0 = { token: inputs.githubToken || token, cache: opts.cache };
   const watch = stopwatch();
-  // This tick's mark among the process's spent-quota meetings: what it meets spent from here on (tickSpentAt).
+  // This tick's mark among the process's rate-limit meetings: what refuses it from here on (tickSpentAt).
   const spentFrom = spentMeetings();
   // Every moment at which only time changes what this dispatcher does (logic.mjs WAKE_KINDS): the wake job sleeps to
   // the earliest of its kinds; the rest are listed so the log shows each wait and whose it is.
@@ -2148,8 +2149,9 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       billingToday,
     });
   let picked = pick();
-  // GitHub's REST quota spent, read once for this tick: nothing starts (below), so no start is read.
-  const spent = spentUntil(restQuota(token));
+  // GitHub's REST quota for this token, refused in a read of this tick (answered since or not) or held spent from
+  // before it, read once: nothing starts (below), so no start is read.
+  const spent = tickSpentAt(spentFrom, [token], [restQuota(token)]);
   if (!spent) for (let unchecked = picked.ready.filter((n) => !startChecked.has(n)); unchecked.length; unchecked = picked.ready.filter((n) => !startChecked.has(n))) {
     let refused = false;
     for (const n of unchecked) {
@@ -2508,8 +2510,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   watch.mark("stopped");
   // The Queued Objectives this route leaves to the other one: a local loop says how many once (#455).
   const unrouted = inputs.issue ? [] : issues.filter((i) => !wanted.includes(i) && statuses[i.number] === "Queued").map((i) => i.number);
-  // A quota this tick met spent (lib/github.mjs records each meeting with its reset): every read again waits for the
-  // earliest reset (rateLimitDeadlines), not for the cron.
+  // A quota that refused this tick with a rate limit (lib/github.mjs records each with the time GitHub gave): every read
+  // again waits for the earliest (rateLimitDeadlines), not for the cron.
   return { ...picked, unrouted, unmarked, skipped: [...draftSkips, ...picked.skipped], deadlines: rateLimitDeadlines(deadlines, tickSpentAt(spentFrom, [token, jobToken]), Date.now()), relaunch: relaunch.filter((n) => !picked.ready.includes(n)), relaunched, relaunchesUsed, updated, nextParts, merged, running, ...spendFields(spendRead), relationSource, project: project?.title ?? null, reset, answered, released, done, carded, finished, stopped, restarted, vanished, paused, sentBack, sendBacks, orderHeld, thirdPartyResumed, accountResumed, queue, queueWatch, narrowed, ms: watch.ms };
 }
 

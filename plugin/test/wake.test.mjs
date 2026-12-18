@@ -54,7 +54,7 @@ test("a read that met GitHub's rate limit spent is read again just after its res
 
 test("#1434: a tick whose read met the rate limit spent arms the reset's wake after a retry wake, though a later read with the same token was answered", async () => {
   const { restQuota, tickSpentAt } = await import("../scripts/dispatch.mjs");
-  const { withRetry } = await import("../scripts/lib/github.mjs");
+  const { answerError, withRetry } = await import("../scripts/lib/github.mjs");
   const { noteSpent, resetNetwork, spentMeetings, spentUntil } = await import("../scripts/lib/network.mjs");
   resetNetwork();
   const now = Date.now();
@@ -68,7 +68,17 @@ test("#1434: a tick whose read met the rate limit spent arms the reset's wake af
   const deadlines = rateLimitDeadlines([{ issue: null, kind: "retry", at: iso(now + RETRY_WAKE_MS) }], tickSpentAt(since, ["t"]), now);
   assert.deepEqual(deadlines, [{ issue: null, kind: "rate-limit", at: iso(reset + WAKE_SLACK_MS) }]);
   assert.deepEqual(nextWake(deadlines, { now, firedBy: { kind: "retry", at: iso(now) }, kinds: wakeKinds(false) }), deadlines[0]);
+  assert.equal(tickSpentAt(since, ["t"], [restQuota("t")]), reset, "and it starts nothing until then");
+  assert.equal(tickSpentAt(since, ["t"], [restQuota("u")]), null);
   assert.equal(tickSpentAt(spentMeetings(), ["t"]), null, "the next tick, meeting nothing spent: its own short retry");
+  // A refusal that is no primary limit spent (points left, a Retry-After past the client's retries): GitHub's own time.
+  const later = spentMeetings();
+  const refusal = answerError("GET repos/o/r/pulls", 403, new Headers({ "retry-after": "600", "x-ratelimit-remaining": "4000" }), "{}");
+  await assert.rejects(withRetry("GET repos/o/r/pulls", async () => { throw refusal; }, async () => true, { quota }), (e) => e === refusal);
+  await withRetry("GET repos/o/r/issues", async () => ({ ok: 1 }), async () => true, { quota });
+  const asked = tickSpentAt(later, ["t"]);
+  assert.ok(asked >= now + 10 * min && asked <= Date.now() + 10 * min, String(asked));
+  assert.equal(nextWake(rateLimitDeadlines([], asked, now), { now, firedBy: { kind: "retry", at: iso(now) }, kinds: wakeKinds(false) })?.at, iso(asked + WAKE_SLACK_MS));
   resetNetwork();
 });
 
