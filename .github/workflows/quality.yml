@@ -95,7 +95,8 @@ jobs:
           RG_SHA256: 85805ba7789271983505acf690c9d9dcc53219e71cff87311e84e64cd1632939
         run: |
           deb="$RUNNER_TEMP/ripgrep.deb"
-          curl -fsSL --retry 4 -o "$deb" "https://github.com/BurntSushi/ripgrep/releases/download/$RG_VERSION/ripgrep_${RG_VERSION}-1_amd64.deb"
+          # Every failure retried (a runner may refuse a connection to github.com, exit 7, #1415); the checksum guards the file.
+          curl -fsSL --retry 6 --retry-all-errors -o "$deb" "https://github.com/BurntSushi/ripgrep/releases/download/$RG_VERSION/ripgrep_${RG_VERSION}-1_amd64.deb"
           echo "$RG_SHA256  $deb" | sha256sum -c -
           sudo dpkg -i "$deb"
           rm "$deb"
