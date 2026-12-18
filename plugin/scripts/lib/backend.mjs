@@ -5,7 +5,7 @@
 // more entry here.
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { GitRefusal, checkGitState, clearHarnessConfig, gitDirChanged, pinGitState, hasLocalLabel, isLocal, localSandbox, mountRoles, protectTrees, restoreCwd, srtConfined } from "./local.mjs";
+import { GitRefusal, checkGitState, clearHarnessConfig, gitDirChanged, pinGitState, hasLocalLabel, isLocal, localSandbox, mountRoles, protectTrees, restoreCwd, srtConfined, startMarkDir } from "./local.mjs";
 import { SANDBOX_START, agentUser, asAgent, exec, reapAgent } from "./proc.mjs";
 import { ROUTES, deniedHostsFix } from "./logic.mjs";
 import { input, localRoute } from "./inputs.mjs";
@@ -241,7 +241,7 @@ export const BACKENDS = { actions: ACTIONS, local: LOCAL };
  */
 function markStart(args, settings, env, platform) {
   // Not enumerable: the launch's words compare and print as they are.
-  if (platform === "linux") Object.defineProperty(args, SANDBOX_START, { value: { dir: join(dirname(settings), "starts"), at: args.indexOf("--") + 1, mounts: () => mountRoles(env) } });
+  if (platform === "linux") Object.defineProperty(args, SANDBOX_START, { value: { dir: startMarkDir(settings), at: args.indexOf("--") + 1, mounts: () => mountRoles(env) } });
   return args;
 }
 

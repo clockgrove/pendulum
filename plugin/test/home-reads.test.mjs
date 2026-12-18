@@ -1,13 +1,15 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { cliInstall, codexLocalConfig, credentialPaths, harnessLinks, harnessOuterSettings, hiddenHome, homeBut, localReads, sandboxOwnReads, srtSettings, stageLogin, stageReads, toolchainHomes, toolchainMoved } from "../scripts/lib/local.mjs";
+import { cliInstall, codexLocalConfig, credentialPaths, harnessLinks, harnessOuterSettings, hiddenHome, homeBut, localReads, sandboxOwnReads, srtSettings, startMarkDir, stageLogin, stageReads, toolchainHomes, toolchainMoved } from "../scripts/lib/local.mjs";
 import { localTools } from "../scripts/lib/copilot-runner.mjs";
 import { machineFile } from "../scripts/lib/machine.mjs";
 import { BACKENDS } from "../scripts/lib/backend.mjs";
+import { SANDBOX_START, markedArgs, startFifo } from "../scripts/lib/proc.mjs";
 import { homeReadRows } from "../scripts/doctor.mjs";
 
 // #1370: every local sandbox hides the home directory and allow-lists what a stage reads under it, where it used to
@@ -229,4 +231,19 @@ test("doctor says what a stage reads under the home, and names a `read` entry th
   const rows = homeReadRows({ checkout: join(h, "work", "proj"), home: h, env: { PATH: `${join(h, "bin")}:${join(h, ".cargo", "bin")}:${join(h, "notes")}:/usr/bin` } });
   assert.deepEqual(rows.map((r) => [r.name, r.status]), [["home reads", "PASS"], ["home reads: machine.json", "WARN"], ["home reads: PATH", "WARN"]]);
   assert.ok(rows[2].detail.includes("~/bin") && !rows[2].detail.includes(".cargo") && !rows[2].detail.includes("notes"), "only the folder no rule opens");
+});
+
+const onPath = (bin) => spawnSync("sh", ["-c", `command -v ${bin}`]).status === 0;
+
+test("in srt a command still marks its start and runs with the home hidden: its sandbox reads the directory the mark is in", { skip: process.platform !== "linux" || !onPath("srt") || !onPath("bwrap") }, () => {
+  const { h, ws, clone, usage, credentials } = home();
+  const file = join(ws, ".sandbox", "srt.json");
+  const starts = startMarkDir(file);
+  mkdirSync(starts, { recursive: true });
+  writeFileSync(file, JSON.stringify(srtSettings({ home: h, env: {}, credentials, clone, writable: [clone], readable: [usage, starts], domains: [] })));
+  const [cmd, args] = BACKENDS.local.sandbox.command(["echo", "ran"], { PENDULUM_LOCAL_SRT: file, PENDULUM_LOCAL_SANDBOX: JSON.stringify({ addDirs: [], clone }) }, { platform: "linux" });
+  assert.equal(args[SANDBOX_START].dir, starts, "the launch marks its start where the sandbox was let read");
+  const fifo = startFifo(starts);
+  const r = spawnSync(cmd, markedArgs(args, fifo.path), { cwd: clone, encoding: "utf8" });
+  assert.deepEqual([r.stdout.trim(), fifo.started()], ["ran", true], r.stderr);
 });

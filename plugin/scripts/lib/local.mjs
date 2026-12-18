@@ -2281,6 +2281,14 @@ export function harnessLinked(harness, env = {}, home = homedir()) {
   return own ? [...new Set(topLinks(own.dir).map((l) => l.real))].filter((p) => insideHome(p, home) && !within(p, realish(own.dir))) : [];
 }
 
+/**
+ * Where the launches of the sandbox whose settings file is `settings` mark their start (proc.mjs SANDBOX_START): a
+ * `starts` directory beside the file, which no sandbox may write. The sandbox's first process writes one byte to a FIFO
+ * there, so with the home hidden every sandbox launched from that file must be able to read the directory (a FIFO takes
+ * the byte on a read-only mount), or no command in it would start.
+ */
+export const startMarkDir = (settings) => join(dirname(settings), "starts");
+
 /** A harness CLI's own state (its login, settings, sessions), which it reads and writes; Copilot's home is Pendulum's. */
 export function harnessHomes(harness, env = {}, home = homedir()) {
   if (harness === "claude") return [env.CLAUDE_CONFIG_DIR || join(home, ".claude"), claudeJson(env, home)];
