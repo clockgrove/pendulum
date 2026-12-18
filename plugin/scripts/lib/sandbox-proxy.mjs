@@ -75,6 +75,26 @@ export async function openSandboxProxy({ socketPath, relaySocket, onRequest = ()
     if (refusedHosts.size < DENIED_HOSTS_MAX) refusedHosts.add(host);
     return `${host} is not an allowed domain`;
   };
+  // What close() ends itself, each held until it has closed: a CONNECT's client socket from the request on (it is no
+  // connection of the HTTP server's any more), a tunnel's far end, and a plain request's upstream. One whose far end
+  // never answers its close (a network that dropped) would hold close() open forever, or the process after it.
+  const open = new Set();
+  let closed = false;
+  const hold = (end) => {
+    open.add(end);
+    end.on("close", () => open.delete(end));
+    return end;
+  };
+  const tunnel = (sock, up) => {
+    hold(up);
+    up.on("error", () => sock.destroy());
+    sock.on("error", () => up.destroy());
+  };
+  // A plain request's upstream: gone with a client that closed before its answer was whole.
+  const upstream = (res, up) => {
+    res.on("close", () => res.writableFinished || up.destroy());
+    return hold(up);
+  };
   const server = http.createServer((req, res) => {
     onRequest();
     let url;
@@ -92,22 +112,24 @@ export async function openSandboxProxy({ socketPath, relaySocket, onRequest = ()
         r.pipe(res);
       });
       up.on("error", () => refuse(res, 502, "the gateway relay did not answer"));
-      req.pipe(up);
+      req.pipe(upstream(res, up));
       return;
     }
     if (!domainAllowed(host, domains)) return refuse(res, 403, notAllowed(host));
     publicAddress(host, resolve).then((address) => {
+      if (closed || res.destroyed) return;
       if (!address) return refuse(res, 403, `${host} resolves to no public address`);
       const up = http.request({ host: address, port: Number(url.port) || 80, method: req.method, path: `${url.pathname}${url.search}`, headers: { ...forwardHeaders(req.headers), host: url.host } }, (r) => {
         res.writeHead(r.statusCode, r.statusMessage, forwardHeaders(r.headers));
         r.pipe(res);
       });
       up.on("error", () => refuse(res, 502, `${host} did not answer`));
-      req.pipe(up);
+      req.pipe(upstream(res, up));
     });
   });
   server.on("connect", (req, sock, head) => {
     onRequest();
+    hold(sock);
     const no = (status, why) => sock.end(`HTTP/1.1 ${status} ${status === 403 ? "Forbidden" : "Bad Request"}\r\ncontent-type: text/plain\r\nconnection: close\r\n\r\npendulum sandbox proxy: ${why}\n`);
     // The authority, read as a URL's host and port (http's default port, 80, reads as empty).
     let target;
@@ -130,14 +152,14 @@ export async function openSandboxProxy({ socketPath, relaySocket, onRequest = ()
         up.pipe(sock);
         sock.pipe(up);
       });
-      up.on("error", () => sock.destroy());
-      sock.on("error", () => up.destroy());
+      tunnel(sock, up);
       return;
     }
     // A service of this machine's (services()): its port on IPv4 loopback, by address, never by a name that resolves there.
     const service = host === "127.0.0.1" && local.has(port);
     if (!service && !domainAllowed(host, domains)) return no(403, notAllowed(host));
     (service ? Promise.resolve(host) : publicAddress(host, resolve)).then((address) => {
+      if (closed) return sock.destroy();
       if (!address) return no(403, `${host} resolves to no public address`);
       const up = net.connect(port, address, () => {
         sock.write("HTTP/1.1 200 Connection Established\r\n\r\n");
@@ -145,8 +167,7 @@ export async function openSandboxProxy({ socketPath, relaySocket, onRequest = ()
         up.pipe(sock);
         sock.pipe(up);
       });
-      up.on("error", () => sock.destroy());
-      sock.on("error", () => up.destroy());
+      tunnel(sock, up);
     });
   });
   // No upgrade passes: a WebSocket to the relay or elsewhere would be a channel the proxy cannot read.
@@ -173,8 +194,10 @@ export async function openSandboxProxy({ socketPath, relaySocket, onRequest = ()
     },
     close: () =>
       new Promise((done) => {
+        closed = true;
         server.close(() => done());
         server.closeAllConnections?.();
+        for (const end of open) end.destroy();
         rmSync(socketPath, { force: true });
       }),
   };
