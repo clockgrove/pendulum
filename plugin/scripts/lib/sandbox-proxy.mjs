@@ -75,6 +75,16 @@ export async function openSandboxProxy({ socketPath, relaySocket, onRequest = ()
     if (refusedHosts.size < DENIED_HOSTS_MAX) refusedHosts.add(host);
     return `${host} is not an allowed domain`;
   };
+  // A tunnel's two ends, held until each has closed. A tunnel is no connection of the HTTP server's any more, so close()
+  // ends these itself: one whose far end never answers its close (a network that dropped) would hold close() open forever.
+  const tunnels = new Set();
+  const tunnel = (sock, up) => {
+    for (const [end, other] of [[sock, up], [up, sock]]) {
+      tunnels.add(end);
+      end.on("error", () => other.destroy());
+      end.on("close", () => tunnels.delete(end));
+    }
+  };
   const server = http.createServer((req, res) => {
     onRequest();
     let url;
@@ -130,8 +140,7 @@ export async function openSandboxProxy({ socketPath, relaySocket, onRequest = ()
         up.pipe(sock);
         sock.pipe(up);
       });
-      up.on("error", () => sock.destroy());
-      sock.on("error", () => up.destroy());
+      tunnel(sock, up);
       return;
     }
     // A service of this machine's (services()): its port on IPv4 loopback, by address, never by a name that resolves there.
@@ -145,8 +154,7 @@ export async function openSandboxProxy({ socketPath, relaySocket, onRequest = ()
         up.pipe(sock);
         sock.pipe(up);
       });
-      up.on("error", () => sock.destroy());
-      sock.on("error", () => up.destroy());
+      tunnel(sock, up);
     });
   });
   // No upgrade passes: a WebSocket to the relay or elsewhere would be a channel the proxy cannot read.
@@ -175,6 +183,7 @@ export async function openSandboxProxy({ socketPath, relaySocket, onRequest = ()
       new Promise((done) => {
         server.close(() => done());
         server.closeAllConnections?.();
+        for (const end of tunnels) end.destroy();
         rmSync(socketPath, { force: true });
       }),
   };
