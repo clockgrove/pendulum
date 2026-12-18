@@ -752,6 +752,13 @@ export const COMMANDS = {
     flags: { ...WHERE, json: "bool", "max-calls": { value: "N", number: true }, app: { value: "ID", number: true } },
     about: `with <issue>: that Objective's stage on this machine, from its own files and no GitHub call (its step now, its last activity, its latest commit); else the repository's open issues, read-only: those that need an owner (no assignee) with the evidence, the assigned ones with their linked PRs, the Objectives by state, each stalled one (nothing on any route takes it on) with its \`attention\` and the command that moves it, and each parent's sub-issues with the blocked ones and their recorded reason, anything unread as unknown; writes nothing and starts nothing; --json for the schema; at most --max-calls GitHub calls (${STATUS_MAX_CALLS}), exits ${STOPPED_EXIT} when they stopped it`,
   },
+  setup: {
+    args: [],
+    flags: {},
+    passThrough: "setup.mjs",
+    usage: "pendulum setup [--repo OWNER/NAME] [--apply STEP[,STEP...]] [--yes] [setup's other flags]",
+    about: "set the repository up for Pendulum (scripts/setup.mjs, every argument passed on as given): the workflow file, the GitHub App, labels, board, merge queue and a read-only default workflow token, one --apply step at a time; without --yes it only shows what each step would do; `pendulum setup --help` for its flags",
+  },
   zone: { args: [], flags: {}, about: "this machine's time zone as the hidden line an Objective's body starts with (<!-- pendulum:tz NAME -->), so the times its stages write read in its filer's zone; pendulum-file adds it" },
   hold: {
     args: ["list|release"],
@@ -782,6 +789,8 @@ export const usage = (cmd = null) =>
  */
 export function parseArgs(argv) {
   const cmd = Object.hasOwn(COMMANDS, argv[0] ?? "") ? argv[0] : null;
+  // A command another script runs takes its whole command line as given, its --help included: that script checks it.
+  if (cmd && COMMANDS[cmd].passThrough) return { cmd, passThrough: argv.slice(1) };
   if (argv.some((a) => a === "--help" || a === "-h")) return { help: true, cmd };
   if (argv[0] === "--version" && argv.length === 1) return { version: true };
   const fail = (why) => Object.assign(new Error(`${why}\n${usage(cmd)}`), { usage: true });
@@ -7306,6 +7315,29 @@ async function tokenSet(flags, { out = (t) => process.stdout.write(t), err = (t)
   return 0;
 }
 
+/**
+ * Runs `script` with `args` on this Node, its terminal its own, and resolves to its exit code: a signal to this process
+ * goes on to it (setup's app step waits on a browser for up to 30 minutes, and must not outlive the command that started it).
+ */
+function passThrough(script, args) {
+  return new Promise((done) => {
+    const child = spawn(process.execPath, [script, ...args], { stdio: "inherit" });
+    const forward = (s) => {
+      try {
+        child.kill(s);
+      } catch {
+        // gone already
+      }
+    };
+    for (const s of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(s, forward);
+    child.on("error", (e) => {
+      process.stderr.write(`pendulum: ${basename(script)} did not start: ${e.message}\n`);
+      done(1);
+    });
+    child.on("exit", (code, sig) => done(code ?? 128 + (osConstants.signals[sig] || 1)));
+  });
+}
+
 async function main() {
   let parsed;
   try {
@@ -7321,6 +7353,10 @@ async function main() {
   }
   if (parsed.version) {
     process.stdout.write(`pendulum ${PENDULUM_VERSION}\n`);
+    return;
+  }
+  if (parsed.passThrough) {
+    process.exitCode = await passThrough(join(PLUGIN_ROOT, "scripts", COMMANDS[parsed.cmd].passThrough), parsed.passThrough);
     return;
   }
   const { cmd, flags } = parsed;
