@@ -3,7 +3,7 @@
 import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { doctorRefusal, ENDED, jobsSince, pinLabel, pinRefs, repinWorkflow, runsFrom, secondCallerRaced, settledTicks, stopsWait, storeFiles, tickAfter, unpushed, whileRunsPoll, windowTest, writerTold } from "../lib/scenarios.mjs";
+import { afterPush, doctorRefusal, ENDED, jobsSince, pinLabel, pinRefs, repinWorkflow, runsFrom, secondCallerRaced, settledTicks, stopsWait, storeFiles, tickAfter, unpushed, whileRunsPoll, reviewAsk, windowTest, writerTold } from "../lib/scenarios.mjs";
 
 test("a release check selects the happy path always, and each scenario whose covered paths the diff changed, with the files that matched", async () => {
   const { selectScenarios } = await import("../lib/scenarios.mjs");
@@ -184,6 +184,17 @@ test("merge-race: the second caller met Pendulum's merge when its own went throu
   assert.equal(secondCallerRaced({ status: 405, message: "Pull Request is not mergeable", mergedThen: true }), true);
   assert.equal(secondCallerRaced({ status: 405, message: "Pull Request is already merged", mergedThen: false }), false);
   assert.equal(secondCallerRaced({ status: 405, message: "Merge already in progress", mergedThen: null }), false);
+});
+
+test("#1382: mid-stage-push-review's ask carries a ticket minted per comment, so a PR ending on the operator's commit lost the answer: a fail, not unexercised", () => {
+  // Run 1218-0626-65c: the work commit already met the old ask, so PR #2 ended on the operator's 95be3516.
+  assert.equal(afterPush(["50e70f0f", "95be3516"], "95be3516").verdict, "dropped");
+  assert.deepEqual(afterPush(["50e70f0f", "95be3516", "c4a1e2d0"], "95be3516"), { verdict: "next", next: "c4a1e2d0" });
+  assert.equal(afterPush(["50e70f0f", "c4a1e2d0"], "95be3516").verdict, "replaced");
+  const [a, b] = [reviewAsk("digitFlipCount"), reviewAsk("digitFlipCount")];
+  assert.notEqual(a.ticket, b.ticket);
+  assert.equal(a.line.endsWith(a.ticket), true);
+  assert.equal(a.body.includes(a.line), true);
 });
 
 test("person-thread counts the finding check's judged verdict in the writer's thread as telling the writer, as the handled reply does", () => {
