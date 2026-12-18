@@ -19,9 +19,9 @@
       }
     },
     "pendulum-doctor": {
-      "sha256": "3f154d83039f02eed1325039daff8454826aab1a7a34dca50f7262e55357f3ff",
+      "sha256": "518f9f4a9f8ba1c7deff9b4598d394063b7165d3b84fcf7cec52c53bbc2c5f3e",
       "lines": 43,
-      "words": 699,
+      "words": 698,
       "files": {
         "reference.md": {
           "sha256": "ee53047df33432d22566da1279d666b28796fbb06b46a843d8b64bbd40a368eb",
@@ -65,9 +65,9 @@
       "words": 677,
       "files": {
         "reference.md": {
-          "sha256": "cc77c653723d667bd9424b1d846beeb5cfa16f4e8ff962768fe99a3cd708646f",
+          "sha256": "8fb7e48ab0fd5f3b47b05b74bacf5befea480a8209870aa9061efe7ac3e781e9",
           "lines": 18,
-          "words": 383
+          "words": 384
         }
       }
     },
@@ -210,9 +210,9 @@
       "words": 692,
       "files": {
         "reference.md": {
-          "sha256": "4b8a28e498e6da597e1f48f3adb09ec1b576007642e316b22e9c8300b37141ae",
-          "lines": 99,
-          "words": 2464
+          "sha256": "8852b78892ff05999bef0daa87ee816f8afb303f9ed07dec0a921f2c211b1c34",
+          "lines": 100,
+          "words": 2499
         }
       }
     },

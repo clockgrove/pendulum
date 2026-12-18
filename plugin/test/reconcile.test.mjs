@@ -4,7 +4,7 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LEASE_MS, PROJECTION, STATES, checksWaitOf, exitRecordsIn, exitsBody, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, keptAfterEdit, keptOf, keptReads, keptStamp, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, reconcile, stageHolder, stintOf, waitFields, writes } from "../scripts/lib/reconcile.mjs";
+import { LEASE_MS, PROJECTION, STATES, checksWaitOf, columnOn, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, keptAfterEdit, keptOf, keptReads, keptStamp, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, reconcile, stageHolder, stintOf, waitFields, writes } from "../scripts/lib/reconcile.mjs";
 import { ledgerLine } from "../scripts/lib/ledger.mjs";
 import { startVerdict } from "../scripts/lib/act.mjs";
 import { drawn, owedWait, reviewLeased, reviewUnbegun } from "../scripts/dispatch.mjs";
@@ -357,6 +357,30 @@ test("H4 and M5: the Done pass and the redraw read reconcile's facts: a finish i
   assert.equal(drawn({ labels: ["pendulum:objective", "pendulum:running"], state: "Running", card: "Running" }), true);
   assert.equal(drawn({ labels: ["pendulum:objective", "pendulum:running"], state: "Running", card: "Queued" }), false);
   assert.equal(drawn({ labels: ["pendulum:running", "pendulum:in-review"], state: "Running" }), false, "exactly one state label");
+});
+
+test("#1356: a Queued Objective with an open Blocked-by dependency shows Waiting; no open blocker, another state or a stop takes the label off", () => {
+  const queued = { state: "Queued", action: "start work" };
+  const rel = (state, total = 1) => ({ issue_dependencies_summary: { total_blocked_by: total }, blockedBy: [{ number: 3, state, repo: null }] });
+  assert.equal(shownState(queued, rel("open")), "Waiting");
+  // A counted blocker the relations left out (one the token may not see) holds it as the dispatcher's start does.
+  assert.equal(shownState(queued, { issue_dependencies_summary: { total_blocked_by: 1 }, blockedBy: [] }), "Waiting");
+  // Its last blocker closed, or none counted at all: Queued, so the redraw takes the label off before the start.
+  assert.equal(shownState(queued, rel("closed")), "Queued");
+  assert.equal(shownState(queued, { issue_dependencies_summary: { total_blocked_by: 0 } }), "Queued");
+  // Any other state, or a stop (Draft, the Objective label off), is drawn as itself: the label never stays beside Running.
+  assert.equal(shownState({ state: "Running", action: "nothing" }, rel("open")), "Running");
+  assert.equal(shownState({ state: "Blocked", action: "nothing" }, rel("open")), "Blocked");
+  assert.equal(shownState({ state: "Queued", stops: true, action: "stop" }, rel("open")), "Queued");
+  // Relations unread this tick (a rate limit): what is shown stays, never a guess either way.
+  const unread = { relationsUnread: { why: "rate limited", next: true } };
+  assert.deepEqual([shownState(queued, unread, ["pendulum:waiting"]), shownState(queued, unread, [])], ["Waiting", "Queued"]);
+  // The redraw writes Running over Waiting; a board made before the Waiting column keeps a Waiting card in Queued.
+  assert.equal(drawn({ labels: ["pendulum:objective", "pendulum:waiting", "pendulum:running"], state: "Running" }), false);
+  const board = (...names) => ({ field: { options: names.map((name) => ({ name })) } });
+  assert.deepEqual([columnOn("Waiting", board("Queued", "Running")), columnOn("Waiting", board("Queued", "Waiting")), columnOn("Blocked", board("Queued"))], ["Queued", "Waiting", "Blocked"]);
+  assert.equal(drawn({ labels: ["pendulum:waiting"], state: "Waiting", card: "Queued", board: board("Queued") }), true);
+  assert.equal(drawn({ labels: ["pendulum:waiting"], state: "Waiting", card: "Queued", board: board("Queued", "Waiting") }), false);
 });
 
 test("every card of a closed issue ends in Done whatever its labels: one a person unlabelled and closed is moved, one the Done pass still owns is left to it", () => {

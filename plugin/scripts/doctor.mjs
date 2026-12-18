@@ -40,6 +40,7 @@ import { AGENT_HOME, AGENT_USER, agentHomeProblem, agentLauncher } from "./lib/a
 import { parseUsage, promoCodex, unpricedCodex } from "./lib/usage.mjs";
 import { CHOICE_PREFIXES, HOST_PREFIX, REVIEWER_HARNESS_DEFAULT, hostsOf, rebaseEffortProblem, rebaseEffortSet, repositoryReviewer, resolveHarnessVersion, reviewerNamed } from "./lib/choice.mjs";
 import { drive } from "./lib/steps.mjs";
+import { PROJECTION } from "./lib/reconcile.mjs";
 import { TRIAGE_MODEL, pendulumKeys } from "./lib/triage.mjs";
 import { DRIFT_MODEL } from "./lib/drift.mjs";
 import { deciderKeyState, deciderKind, providerKeyState } from "./lib/decider.mjs";
@@ -921,6 +922,33 @@ export function dependenciesVerdict(read) {
   return WARN(name, `could not read them (${read.error.rateLimited ? "rate limited" : `HTTP ${read.error.status || "no answer"}`})`, "run doctor again");
 }
 
+/**
+ * The `waiting label` row (#1356) from the read of the Waiting label (`label`: GitHub's answer, null when absent). The
+ * dispatcher puts it on a Queued Objective with an open Blocked-by dependency; GitHub makes it bare when first applied,
+ * so one missing or with no description WARNs: setup creates it, or gives it its description.
+ */
+export function waitingLabelRow(label) {
+  const name = PROJECTION.Waiting.label;
+  if (!label) return WARN("waiting label", `${name} missing: GitHub makes it with no description when the dispatcher first applies it`, "setup --apply labels");
+  if (!label.description) return WARN("waiting label", `${name} has no description`, "setup --apply labels");
+  return PASS("waiting label", `${name}: ${label.description}`);
+}
+
+/**
+ * The `project board` row from the board found (`project`, its Status options in `field`): a missing column FAILs,
+ * every worker job running this row, but one whose cards are drawn in another column while it is missing
+ * (reconcile.mjs PROJECTION `fallback`, columnOn: Waiting's, in Queued) WARNs, so a board made before it never Blocks.
+ */
+export function boardRow(project) {
+  const names = (project.field?.options || []).map((o) => o.name);
+  const missing = COLUMNS.filter((c) => !names.includes(c));
+  const fallback = (c) => Object.values(PROJECTION).find((p) => p.column === c)?.fallback ?? null;
+  const fix = "setup --apply project adds the Status options";
+  if (missing.some((c) => !fallback(c))) return FAIL("project board", `${project.title} lacks ${missing.join(", ")}`, fix);
+  if (missing.length) return WARN("project board", `${project.title} lacks ${missing.map((c) => `${c} (its cards show in ${fallback(c)})`).join(", ")}`, fix);
+  return PASS("project board", `${project.title}: ${COLUMNS.join(", ")}`);
+}
+
 /** dependenciesVerdict's read: the blocked_by relations of the repository's newest issue, once. */
 export async function dependenciesCheck({ repo, token }) {
   const newest = await rest(`repos/${repo.full}/issues?state=all&per_page=1`, { token }).catch((error) => ({ error }));
@@ -1046,6 +1074,7 @@ export async function githubChecks({ inputs, repo, token, app, notice = false, e
 
   const label = await rest(`repos/${repo.full}/labels/${encodeURIComponent(inputs.objectiveLabel)}`, { token }).catch(() => null);
   out.push(label ? PASS("label", inputs.objectiveLabel) : FAIL("label", `${inputs.objectiveLabel} missing`, "setup --apply labels"));
+  out.push(waitingLabelRow(await rest(`repos/${repo.full}/labels/${encodeURIComponent(PROJECTION.Waiting.label)}`, { token }).catch(() => null)));
   out.push(await dependenciesCheck({ repo, token }));
   const project = await findProject(repo, { token, project: inputs.project }).catch(() => null);
   // A local loop's token is scoped to the one repository and usually cannot see an organisation's projects: the
@@ -1057,11 +1086,7 @@ export async function githubChecks({ inputs, repo, token, app, notice = false, e
   if (!project && repoData.owner?.type === "User") out.push(WARN("project board", "a repository a user owns has no board Pendulum can move: labels carry each Objective's state", "none needed; move the repository to an organization for the board"));
   else if (!project && backend().name === "local") out.push(WARN("project board", "not visible to the local token; cards will not move and labels carry the state", "grant the token the organisation's Projects read and write permission to move cards"));
   else if (!project) out.push(FAIL("project board", "no Pendulum project linked to the repository", "setup --apply project"));
-  else {
-    const names = (project.field?.options || []).map((o) => o.name);
-    const missing = COLUMNS.filter((c) => !names.includes(c));
-    out.push(missing.length ? FAIL("project board", `${project.title} lacks ${missing.join(", ")}`, "setup --apply project adds the Status options") : PASS("project board", `${project.title}: ${COLUMNS.join(", ")}`));
-  }
+  else out.push(boardRow(project));
   // Maintainers are trusted by numeric id (logic.mjs setMaintainers): a bare login is trusted for nothing.
   const unpinned = inputs.maintainers.map(parseMaintainer).filter((m) => m && !m.id);
   if (unpinned.length) {

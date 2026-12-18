@@ -474,6 +474,9 @@ test("#1023: an event's tick reads only the Objective it names, a schedule's eve
   const blocked = [...listed, issue(5, [], "", { issue_dependencies_summary: { blocked_by: 1 } })];
   const comment = ["issue_comment", { action: "created", issue: { number: 2 } }];
   assert.deepEqual([scope(...comment, { listed: queued }), scope(...comment, { listed: queued, maxConcurrent: 1 }), scope(...comment, { listed: blocked })], [{ full: true, issues: [2] }, { issues: [2] }, { issues: [2] }]);
+  // #1356: a Waiting label left on one whose last blocker GitHub counts closed is no state: its start is owed.
+  const unblocked = [...listed, issue(5, ["pendulum:waiting"], "", { issue_dependencies_summary: { blocked_by: 0 } })];
+  assert.deepEqual(scope(...comment, { listed: unblocked }), { full: true, issues: [2] });
   // A local loop's Objective is read on no tick, named or not.
   const numbers = (s) => tickReads(listed, s, routes).map((i) => i.number);
   assert.deepEqual([numbers(full), numbers({ issues: [3] }), numbers({ issues: [4] })], [[1, 2, 3], [3], []]);
@@ -484,6 +487,13 @@ test("#1023: an event's tick reads only the Objective it names, a schedule's eve
   const read = (s, sweep = false) => closedHere(closed, s, { sweep, now }).map((i) => i.number);
   // A full tick its event still names (a start was owed) reads that one too.
   assert.deepEqual([read(full, true), read(full), read({ issues: [9] }), read({ full: true, issues: [8] })], [[8, 9, 10, 11], [10, 11], [9, 10, 11], [8, 10, 11]]);
+});
+
+test("#1356: the stopped pass takes pendulum:waiting off an Objective made a Draft or with its label off, and off no other", async () => {
+  const { waitingStops } = await import("../scripts/dispatch.mjs");
+  const list = [issue(1, ["pendulum:objective", "pendulum:waiting", "pendulum:draft"]), issue(2, ["pendulum:waiting"]), issue(3, ["pendulum:objective", "pendulum:waiting"]), issue(4, ["pendulum:objective", "pendulum:waiting", "pendulum:restart"])];
+  assert.deepEqual(waitingStops(list, "pendulum:objective").map((i) => i.number), [1, 2]);
+  assert.deepEqual(waitingStops(list, "pendulum:objective", (i) => i.number !== 2).map((i) => i.number), [1]);
 });
 
 test("#1021: a stage's start checks read each workflow path once per token, however many checks read it", async () => {

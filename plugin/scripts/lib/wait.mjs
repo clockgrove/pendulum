@@ -17,7 +17,7 @@ import { pendulumNotice } from "./answer-check.mjs";
 import { HANDOVER_LABEL } from "./handover.mjs";
 import { headSteps, owedIo, owedSteps } from "./owed.mjs";
 import { pendulumAppId, selfLogin, setPendulumApp } from "./logic.mjs";
-import { exitedUnder, labelsKey, readFacts, reconcile, stateSettings, STATE_LABELS } from "./reconcile.mjs";
+import { PROJECTION, exitedUnder, labelsKey, readFacts, reconcile, stateSettings, STATE_LABELS } from "./reconcile.mjs";
 import { DRAFT_LABEL, isDraft } from "./stop.mjs";
 import { HOLD_CAPS, heldOf, holdsOf } from "./cap-hold.mjs";
 
@@ -44,8 +44,11 @@ export const WAIT_HOLDS = Object.keys(HOLD_CAPS).length;
 
 /** The states a wait tells, by the Objective's state as reconcile reads it from its facts. */
 const STATE_KINDS = { Blocked: "blocked", Question: "question", "In review": "in-review" };
-/** Pendulum's state labels: one going on is only the cue to read the Objective's facts, never the state told. */
-const CUES = new Set(STATE_LABELS);
+/**
+ * Pendulum's state labels: one going on is only the cue to read the Objective's facts, never the state told. Not
+ * Waiting's (#1356): a Queued Objective's, which no wait tells.
+ */
+const CUES = new Set(STATE_LABELS.filter((l) => l !== PROJECTION.Waiting.label));
 const names = (issue) => (issue?.labels || []).map((l) => (typeof l === "string" ? l : l.name));
 
 /**

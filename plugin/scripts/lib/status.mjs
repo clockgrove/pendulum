@@ -515,11 +515,11 @@ function* getPages(budget, read, path, extra = {}) {
 
 /**
  * The facts each Objective's now line needs (nowOf), read in the order its state decides on them, and nothing it does
- * not: Pendulum's own comments for a Running, Question or In-review one; for any but a Queued one, its open PR (from
+ * not: Pendulum's own comments for a Running, Question or In-review one; for any but a Queued or Waiting one, its open PR (from
  * `pendulum/<n>`: its opening time is the row's `openPr`); for a running rebase, that PR's comments (its send-back
  * count, sendBackOf); for an In-review one with no sibling wait, its base's required checks (once per base), the check runs and statuses on its
  * head, then only when a required check has none, the head's workflow runs and, with none going, the head's push (the
- * branch's activity); for a Queued one, its open dependencies, then with none its comments (a spend cap's hold note,
+ * branch's activity); for a Queued or Waiting one, its open dependencies, then with none its comments (a spend cap's hold note,
  * cap-hold.mjs) and the repository's max_concurrent (once: the default branch's workflow, under the repository
  * variable). Sets each row's `now`.
  */
@@ -540,9 +540,10 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveL
       if (o.state === "Question") f.question = !ok ? cs : unread(events) ? events : questionOf(cs, n, own, labeledAtIn(events, QUESTION_LABEL));
       if (o.state === "In review") f.wait = ok ? overlapOf(cs, n, own) : cs;
     }
-    // Its open PR (from pendulum/<n>), in any state but Queued: when it was opened, on the now line.
+    // Its open PR (from pendulum/<n>), in any state but Queued or Waiting: when it was opened, on the now line.
     let p = null;
-    if (o.state !== "Queued") {
+    const queued = o.state === "Queued" || o.state === "Waiting";
+    if (!queued) {
       const prs = yield* getPages(budget, "pulls", `repos/${repo.full}/pulls?state=open&head=${encodeURIComponent(`${repo.owner}:pendulum/${n}`)}`, { issue: n });
       p = Array.isArray(prs) ? (prs.find((x) => x?.head?.ref === `pendulum/${n}` && x.state !== "closed") ?? null) : null;
       f.pr = Array.isArray(prs) ? (p ? { number: p.number, url: p.html_url ?? null, sha: p.head.sha, base: p.base?.ref } : null) : prs;
@@ -583,7 +584,7 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveL
         }
       }
     }
-    if (o.state === "Queued") {
+    if (queued) {
       const i = byNumber.get(n) ?? {};
       // The listing's summary decides only "no blocker at all"; its open count lags a just-added one (#1157).
       if (noBlockersCounted(i)) f.blockers = [];

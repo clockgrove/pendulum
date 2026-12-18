@@ -1283,7 +1283,9 @@ export async function removeLabel(repo, number, label, opts) {
 
 export async function ensureLabel(repo, name, color, description, opts) {
   try {
-    await rest(`repos/${repo.full}/labels/${encodeURIComponent(name)}`, opts);
+    const had = await rest(`repos/${repo.full}/labels/${encodeURIComponent(name)}`, opts);
+    // One GitHub made bare (a label added to an issue before setup ran) gets its description.
+    if (description && !had?.description) await rest(`repos/${repo.full}/labels/${encodeURIComponent(name)}`, { ...opts, method: "PATCH", body: { description } });
     return false;
   } catch (e) {
     if (e.status !== 404) throw e;
@@ -2637,9 +2639,11 @@ export async function setCardStatus(project, itemId, status, opts) {
   );
 }
 
-export const COLUMNS = ["Queued", "Running", "In review", "Blocked", "Done"];
+export const COLUMNS = ["Queued", "Waiting", "Running", "In review", "Blocked", "Done"];
+/** Each Status option's colour, as setup makes it. */
+export const COLUMN_COLORS = Object.freeze({ Queued: "GRAY", Waiting: "PURPLE", Running: "BLUE", "In review": "YELLOW", Blocked: "RED", Done: "GREEN" });
 
-/** Create the Pendulum project with the five Status options and link it to the repository. */
+/** Create the Pendulum project with its Status options (COLUMNS) and link it to the repository. */
 export async function createProject(repo, opts) {
   const { id: repositoryId, owner } = await repositoryNodeId(repo, opts);
   const created = await graphql(`mutation($o: ID!, $t: String!) { createProjectV2(input: {ownerId: $o, title: $t}) { projectV2 { id number } } }`, { o: owner.id, t: projectTitle(repo) }, opts);
@@ -2648,8 +2652,7 @@ export async function createProject(repo, opts) {
   // A new project already has a Status field with Todo/In Progress/Done; replace its options.
   const fields = await graphql(`query($p: ID!) { node(id: $p) { ... on ProjectV2 { field(name: "Status") { ... on ProjectV2SingleSelectField { id } } } } }`, { p: project.id }, opts);
   const fieldId = fields.node.field?.id;
-  const colors = { Queued: "GRAY", Running: "BLUE", "In review": "YELLOW", Blocked: "RED", Done: "GREEN" };
-  const options = COLUMNS.map((name) => `{name: "${name}", color: ${colors[name]}, description: ""}`).join(", ");
+  const options = COLUMNS.map((name) => `{name: "${name}", color: ${COLUMN_COLORS[name]}, description: ""}`).join(", ");
   if (fieldId) {
     // UpdateProjectV2FieldInput takes fieldId only (no projectId): the field already belongs to the project.
     await graphql(`mutation($f: ID!) { updateProjectV2Field(input: {fieldId: $f, singleSelectOptions: [${options}]}) { projectV2Field { ... on ProjectV2SingleSelectField { id } } } }`, { f: fieldId }, opts);

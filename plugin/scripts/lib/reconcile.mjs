@@ -11,7 +11,7 @@
 //  - One lease per Objective, a marker comment: taken by write-then-read-back, the oldest unexpired holder wins,
 //    renewed while the action runs, released at its end.
 import { CHECKS_APPEAR_MS, addLabels, findPr, findProject, getIssue, getPr, listTimeline, moveCard, removeLabel, rest, listComments, primeWriters, githubNow, verifyAuthors } from "./github.mjs";
-import { BLOCK_NEXT, isSelf, keptMergeOf, knownWriter, marker, ownRecord, pinnedMaintainer, restartedAt, selfLogin, spendParts, staleDecision } from "./logic.mjs";
+import { BLOCK_NEXT, isSelf, keptMergeOf, knownWriter, marker, openBlockersOf, ownRecord, pinnedMaintainer, restartedAt, selfLogin, spendParts, staleDecision } from "./logic.mjs";
 import { goTrust, labelTrust, reopenedIn, requeuedIn } from "./stop.mjs";
 import { objectiveZone, timeZone, whenText } from "./clock.mjs";
 import { NO_LEDGER, NO_LEDGER_FIX, claimOf, leftAfter, ledgerIn, openItems, planHomeIn } from "./ledger.mjs";
@@ -20,9 +20,14 @@ import { NO_LEDGER, NO_LEDGER_FIX, claimOf, leftAfter, ledgerIn, openItems, plan
 
 export const STATES = Object.freeze(["Queued", "Running", "In review", "Question", "Blocked", "Done"]);
 
-/** The state label each state shows (none for Queued and Done) and the board column its card sits in. */
+/**
+ * The state label each state shows (none for Queued and Done) and the board column its card sits in. Waiting is no
+ * state reconcile returns: it is how a Queued Objective with an open Blocked-by dependency is shown (shownState), on a
+ * board that lacks its column in Queued's (`fallback`, columnOn).
+ */
 export const PROJECTION = Object.freeze({
   Queued: { label: null, column: "Queued" },
+  Waiting: { label: "pendulum:waiting", column: "Waiting", fallback: "Queued" },
   Running: { label: "pendulum:running", column: "Running" },
   "In review": { label: "pendulum:in-review", column: "In review" },
   // The board has no Question column: a Question's card sits in In review, and its label says which it is.
@@ -31,6 +36,31 @@ export const PROJECTION = Object.freeze({
   Done: { label: null, column: "Done" },
 });
 export const STATE_LABELS = Object.freeze(Object.values(PROJECTION).map((p) => p.label).filter(Boolean));
+/** The Waiting label's description, as setup creates it and doctor checks it. */
+export const WAITING_DESCRIPTION = "Waiting on an open Blocked-by dependency; starts by itself when it closes";
+
+/**
+ * The state an Objective's projection shows for reconcile's `decision` (#1356): Waiting for a Queued one, not
+ * stopped, that `issue` (as the tick read it, its Blocked-by relations included: logic.mjs relationFacts) shows any
+ * open blocker on (openBlockersOf, the read that orders starts), so its label and card say why it does not start. Its
+ * relations unread (`relationsUnread`), what `labels` show stays: Waiting with the label on, else Queued. Any other
+ * decision shows its own state, so the label comes off when the last blocker closes or any other state is drawn.
+ */
+export function shownState(decision, issue, labels = names(issue)) {
+  if (decision.state !== "Queued" || decision.stops) return decision.state;
+  if (issue?.relationsUnread) return labels.includes(PROJECTION.Waiting.label) ? "Waiting" : "Queued";
+  return openBlockersOf(issue ?? {}).count > 0 ? "Waiting" : "Queued";
+}
+
+/**
+ * The column `state`'s card sits in on `board` (a project as findProject reads it, its Status options in `field`): its
+ * own, or its `fallback` on a board whose options lack it (one made before Waiting had a column, until setup adds it).
+ */
+export function columnOn(state, board) {
+  const { column, fallback } = PROJECTION[state];
+  const options = board?.field?.options;
+  return fallback && Array.isArray(options) && !options.some((o) => o.name === column) ? fallback : column;
+}
 
 /** The actions `reconcile` names. The ones in WRITES change the Objective, so their pass takes the lease first. */
 export const ACTIONS = Object.freeze(["start work", "start review", "answer pass", "update branch", "send back", "merge", "next part", "finish", "block", "ask", "stop", "restart", "wait", "nothing"]);
@@ -1082,7 +1112,9 @@ export async function project(repo, issue, state, opts, { labels = null, card = 
   if (card === want.column) return;
   try {
     if (board === undefined) board = await findProject(repo, opts).catch(() => null);
-    await moveCard(board, repo, issue, want.column, opts);
+    const column = columnOn(state, board);
+    if (card === column) return;
+    await moveCard(board, repo, issue, column, opts);
   } catch (e) {
     note(`card #${issue}: ${String(e?.message || e).slice(0, 120)}`);
   }

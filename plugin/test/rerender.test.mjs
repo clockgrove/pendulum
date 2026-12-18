@@ -201,7 +201,8 @@ test("setup's protection step: no merge queue on a user's repository, and a rule
 
 test("setup's project step takes the board the workflow records only when it is this repository's, and names an id the workflow does not record yet", async () => {
   const { projectStepSteps } = await import("../scripts/setup.mjs");
-  const cols = { id: "F", options: ["Queued", "Running", "In review", "Blocked", "Done"].map((name) => ({ id: name, name })) };
+  const { COLUMNS } = await import("../scripts/lib/github.mjs");
+  const cols = { id: "F", options: COLUMNS.map((name) => ({ id: name, name })) };
   // This repository (R_1) has its own board, titled by setup; the workflow was copied from another repository and names
   // that one's board (linked to R_2), then a re-render keeps it.
   const boards = { PVT_theirs: { id: "PVT_theirs", title: "Pendulum: api", number: 1, field: cols, repositories: { nodes: [{ id: "R_2" }] } }, PVT_ours: { id: "PVT_ours", title: "Pendulum: app", number: 2, field: cols, repositories: { nodes: [{ id: "R_1" }] } } };

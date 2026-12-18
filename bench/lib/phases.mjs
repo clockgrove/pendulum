@@ -74,7 +74,7 @@ export function phaseMinutes(comments, issue) {
 
 // Dispatch latency: for each run, the seconds from the GitHub event that started it to the run picking it up (its
 // progress comment appearing), on the Actions path, the sandbox path and the local loop alike.
-// Trigger events: the Objective filed, a label applied (not Running, which pickup itself sets), a
+// Trigger events: the Objective filed, a label applied (not Running, which pickup itself sets, nor Waiting, which a tick sets), a
 // holding state label removed, a human comment, a reopen, a draft marked ready, a review submitted.
 // The latest one since the previous run's pickup counts; a run with none (a cron sweep's recovery)
 // has no latency.
@@ -105,7 +105,7 @@ const OWN_TICK_MS = 5 * 60_000;
 function triggerAt(ev) {
   switch (ev.event) {
     case "labeled":
-      return ev.label?.name === "pendulum:running" ? null : ev.created_at;
+      return ev.label?.name === "pendulum:running" || ev.label?.name === "pendulum:waiting" ? null : ev.created_at;
     case "unlabeled":
       return HOLDING.has(ev.label?.name) ? ev.created_at : null;
     case "commented":

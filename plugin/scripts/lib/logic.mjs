@@ -1083,6 +1083,7 @@ export const STATE_LABELS = {
   "pendulum:blocked": "Blocked",
   "pendulum:question": "Question",
   "pendulum:in-review": "In review",
+  "pendulum:waiting": "Waiting",
 };
 
 /**

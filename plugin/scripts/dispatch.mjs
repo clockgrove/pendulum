@@ -37,7 +37,7 @@ import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
 import { latestDraftEvent, resumeHow } from "./lib/activation.mjs";
 import { act, bookClosingMerge, ordered } from "./lib/act.mjs";
-import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, checksWaitOf, checksWaitResume, exitedInStint, exitsOf, holderRun, keptGiven, keptStamp, lazyLease, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
+import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptGiven, keptStamp, lazyLease, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
 import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, refusedMarker, requeuedIn, restartObjective, stopCause } from "./lib/stop.mjs";
 import { RATE_LIMIT_SPENT, githubOrigin, quotaKey, spentUntil } from "./lib/network.mjs";
 import { openAnswerCheck, screenAnswer } from "./lib/answer-check.mjs";
@@ -85,13 +85,14 @@ export function reviewOwedSince({ entered, waited, owed }) {
 
 /**
  * Whether an Objective's projection already shows `state`: exactly its state label among `labels` (none for a state
- * that has none) and, when it has a card on the board (`card`: the column it shows), that card in the state's column.
+ * that has none) and, when it has a card on the board (`card`: the column it shows), that card in the state's column
+ * on `board` (reconcile.mjs columnOn).
  */
-export function drawn({ labels, card = null, state }) {
+export function drawn({ labels, card = null, state, board = null }) {
   const want = PROJECTION[state];
   const shown = (labels || []).filter((l) => STATE_LABELS.includes(l));
   if (shown.length !== (want.label ? 1 : 0) || (want.label && shown[0] !== want.label)) return false;
-  return card == null || card === want.column;
+  return card == null || card === columnOn(state, board);
 }
 
 /**
@@ -403,6 +404,12 @@ export function stopDue(label, off, now) {
   if (off === undefined) return "retry";
   return off && now - Date.parse(off) < STOP_GRACE_MS ? "wait" : "tidy";
 }
+
+/**
+ * The issues among `list` (each carrying pendulum:waiting) a person stopped, by Draft or by taking `label` off (stop.mjs
+ * stopCause), that this process tends: the stopped pass takes their Waiting label off (#1356).
+ */
+export const waitingStops = (list, label, tends = () => true) => list.filter((i) => ["draft", "unlabeled"].includes(stopCause(i, label)) && tends(i));
 
 /**
  * Whether a closed Objective's PR still open (`pr`, its open PR on pendulum/<n>, null for none or a failed read) is to
@@ -863,12 +870,21 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // The projection is redrawn from the facts on every pass (#803): a state label or a card that no longer shows what
   // reconcile reads (a Blocked Objective a person resumed while every slot is taken) is corrected here, and nothing is
   // written when it already does. A stopped Objective's is the stopped pass's to clear, with its PR, after its grace.
+  // A Queued one with an open Blocked-by dependency shows Waiting (#1356), from the relations read above for the
+  // starts: no read of its own.
   if (!dryRun) {
     for (const issue of wanted) {
       const r = recon[issue.number];
       if (!r || r.decision.stops || !backend().trigger.tends(issue)) continue;
-      if (drawn({ labels: r.facts.labels, card: cards[issue.number] ?? null, state: r.decision.state })) continue;
-      await project_(repo, issue.number, r.decision.state, opts, { labels: r.facts.labels, board: project, card: cards[issue.number], note: log }).then(() => (cards[issue.number] = PROJECTION[r.decision.state].column), (e) => log(`  #${issue.number}: state: ${String(e?.message || e).slice(0, 120)}`));
+      const state = shownState(r.decision, issue, r.facts.labels);
+      if (drawn({ labels: r.facts.labels, card: cards[issue.number] ?? null, state, board: project })) continue;
+      await project_(repo, issue.number, state, opts, { labels: r.facts.labels, board: project, card: cards[issue.number], note: log }).then(
+        () => {
+          cards[issue.number] = columnOn(state, project);
+          r.facts.labels = [...r.facts.labels.filter((l) => !STATE_LABELS.includes(l)), ...(PROJECTION[state].label ? [PROJECTION[state].label] : [])];
+        },
+        (e) => log(`  #${issue.number}: state: ${String(e?.message || e).slice(0, 120)}`),
+      );
     }
   }
   watch.mark("facts");
@@ -2363,6 +2379,22 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         }
       }
       if (stopped.length) log(`stopped (the label removed, or made a draft), left a draft PR and Queued: ${stopped.map((n) => `#${n}`).join(", ")}`);
+      // A stopped Waiting one (#1356) has no stage or PR to stop: its label comes off and its card goes to Queued. A
+      // Draft's is in the listing read above; a sweep tick also lists the label, for one a person took the Objective
+      // label off.
+      const waitingLabel = PROJECTION.Waiting.label;
+      const waiting = sweep
+        ? await listIssuesByLabel(repo, waitingLabel, opts).catch((e) => {
+            retry(`the ${waitingLabel} issues (${String(e.message).slice(0, 80)})`);
+            return [];
+          })
+        : listed.filter((i) => labelNames(i).includes(waitingLabel));
+      const unwaited = [];
+      for (const issue of waitingStops(waiting, inputs.objectiveLabel, tends)) {
+        await project_(repo, issue.number, "Queued", opts, { labels: labelNames(issue), board: project, note: log });
+        unwaited.push(issue.number);
+      }
+      if (unwaited.length) log(`stopped while waiting on a dependency, ${waitingLabel} taken off: ${unwaited.map((n) => `#${n}`).join(", ")}`);
     } catch (e) {
       retry(`the stopped tidies (${String(e?.message || e).slice(0, 120)})`);
     }
@@ -2573,7 +2605,8 @@ export function tickScope(eventName, payload, { listed = [], routes = () => true
   const named = eventNames(eventName, payload || {}, objectiveLabel);
   if (!named) return { full: true };
   const running = listed.filter((i) => labelNames(i).includes(PROJECTION.Running.label)).length;
-  const owed = listed.some((i) => !named.includes(i.number) && routes(i) && !labelNames(i).some((l) => STATE_LABELS.includes(l)) && !(i.issue_dependencies_summary?.blocked_by > 0));
+  // A Waiting label lags its last blocker's close by a tick: GitHub's open count says it is ready (#1356).
+  const owed = listed.some((i) => !named.includes(i.number) && routes(i) && !labelNames(i).some((l) => STATE_LABELS.includes(l) && l !== PROJECTION.Waiting.label) && !(i.issue_dependencies_summary?.blocked_by > 0));
   return owed && running < maxConcurrent ? { full: true, issues: named } : { issues: named };
 }
 
