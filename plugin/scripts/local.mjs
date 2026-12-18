@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Pendulum local mode: the same worker and reviewer the Action runs, on a developer's own box.
 //   node scripts/local.mjs run <issue> [--repo OWNER/NAME] [--checkout CLONE] [--wait]
-//   node scripts/local.mjs review <pr> [--wait]      (a review re-run, as re-applying pendulum:review does on Actions)
+//   node scripts/local.mjs review <pr> [--wait]      (a review re-run, as re-applying pendulum:review-trigger does on Actions)
 //   node scripts/local.mjs serve [--repo OWNER/NAME] [--checkout CLONE] [--once] [--all] [--interval SECONDS (30)]
 //   node scripts/local.mjs issue <issue> | deliver <issue> | post-review <pr> <findings.json>   (a session's route)
 //   node scripts/local.mjs handover <issue> [--push [--timeout S] [--json]] [--app ID]   (a person applies Pendulum's hand-over of protected-path files: read it, then --push follows it to merge)
@@ -1051,7 +1051,7 @@ function copilotToken() {
 /** The Copilot token a stage on `account` runs on: a declared account's file alone, else copilotToken(). */
 const copilotTokenOf = (account) => (account?.declared ? accountToken(account) : copilotToken());
 /** Local settings for this process only, never copied into a stage's env: the token, where the App's key is, and automatic account choice. */
-const HOST_ONLY = ["PENDULUM_LOCAL_TOKEN", "PENDULUM_LOCAL_APP_ID", "PENDULUM_LOCAL_APP_KEY", AUTO_ACCOUNT_ENV];
+export const HOST_ONLY = ["PENDULUM_LOCAL_TOKEN", "PENDULUM_LOCAL_APP_ID", "PENDULUM_LOCAL_APP_KEY", AUTO_ACCOUNT_ENV];
 
 /**
  * The repository's settings (`wf`: settingLayers's values, the default branch's workflow under its variables) with this
@@ -1308,7 +1308,7 @@ export function* tokenCheckSteps(repoFull, token, max) {
   if (unknown.length) throw unknownReach(`the local token's write access to ${unknown.length} other repositor${unknown.length === 1 ? "y" : "ies"} could not be probed (${unknown.slice(0, 3).join(", ")}${unknown.length > 3 ? ", ..." : ""}); try again`);
 }
 
-/** The issue a PR is a review trigger for: on pendulum/<issue>, labelled pendulum:review, not a draft; else 0. */
+/** The issue a PR is a review trigger for: on pendulum/<issue>, labelled pendulum:review-trigger, not a draft; else 0. */
 export const reviewIssue = (pr) => (pr?.draft || !(pr?.labels || []).some((l) => l.name === REVIEW_LABEL) ? 0 : Number(/^pendulum\/(\d+)$/.exec(pr?.head?.ref || "")?.[1]) || 0);
 /**
  * serve's pendingReviews on one open PR of an Objective, from what reconcile decided on its facts (`decision`): the
@@ -4691,7 +4691,7 @@ export class Local {
   }
 
   /**
-   * `pendulum review <pr>` to its end: a review re-run on its own (as a person re-applying pendulum:review), in the
+   * `pendulum review <pr>` to its end: a review re-run on its own (as a person re-applying pendulum:review-trigger), in the
    * Objective's clone under its lease, and with `wait` a stage that ends paused on an outage
    * waited out in place and resumed (waitPaused), as runToEnd does; its split parts are left to the loop or a run.
    */
@@ -4897,7 +4897,7 @@ export class Local {
   }
 
   /**
-   * Open PRs labelled pendulum:review whose Objective is routed here and held by no loop: the label is the review trigger,
+   * Open PRs labelled pendulum:review-trigger whose Objective is routed here and held by no loop: the label is the review trigger,
    * as on Actions. Not a draft PR (a Question or a Block: the reviewer waits for a person) nor a Blocked Objective's.
    * A Question's PR a person marked ready (#339) is one too, as the Action's ready_for_review event makes it: out of
    * draft, its issue still a Question, and without an activation

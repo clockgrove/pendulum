@@ -1822,12 +1822,12 @@ async function main() {
     await finish("skipped", "draft PR");
     return;
   }
-  // The worker marks the PR ready and then applies pendulum:review after its validation pass; the App's own
+  // The worker marks the PR ready and then applies pendulum:review-trigger after its validation pass; the App's own
   // ready_for_review is that transition seen first, never a review cue (the workflow's `if:` filters it out; this skip
   // covers a workflow rendered before that filter). A person marking it ready is how a Question is answered: the review job runs, and the answer pass applies
   // the maintainers' decisions even when the PR was already reviewed.
   if (eventAction() === "ready_for_review" && !readyMark({ action: eventAction(), sender: eventSender() })) {
-    log(`PR #${pr.number} marked ready; the review runs on the pendulum:review label, not on this event`);
+    log(`PR #${pr.number} marked ready; the review runs on the pendulum:review-trigger label, not on this event`);
     await finish("skipped", "ready_for_review is not a review cue");
     return;
   }
@@ -2208,7 +2208,7 @@ async function main() {
     return;
   }
   // Codex through the Vercel AI Gateway: the stint's session id, the one the worker's passes sent (harness.mjs gatewaySession).
-  const gatewayId = [inputs.harness, inputs.reviewerHarness].includes("codex") && inputs.codexVercelGatewayKey ? gatewaySession({ repo: repo.full, issue, since: await listComments(repo, issue, token).then((c) => epochIn(issueNow, c), () => null) }) : null;
+  const gatewayId = [inputs.harness, inputs.reviewerHarness].includes("codex") && inputs.codexVercelAiGatewayKey ? gatewaySession({ repo: repo.full, issue, since: await listComments(repo, issue, token).then((c) => epochIn(issueNow, c), () => null) }) : null;
   cred = await credentialEnv({ harness: inputs.harness, credential: inputs.credential, inputs, session: gatewayId });
   credentialBilling = cred.billing;
   progress.billing(credentialBilling);
@@ -2320,7 +2320,7 @@ async function main() {
   const entered = reentry.resumed ? `resumed session ${restored.id.slice(0, 8)} from ${reentry.from}` : `fresh (${reentry.reason})`;
   await progress(`re-entry: ${entered}`, { step: "setup", session: entered, resumed: !!reentry.resumed });
   for (const [h, m] of new Map([[inputs.reviewerHarness || inputs.harness, inputs.reviewerModel], [inputs.harness, inputs.model]].filter(([, m]) => m).map(([h, m]) => [`${h} ${m}`, [h, m]])).values()) {
-    const unpriced = unpricedCodex(h, m, { gateway: !!inputs.codexVercelGatewayKey });
+    const unpriced = unpricedCodex(h, m, { gateway: !!inputs.codexVercelAiGatewayKey });
     if (unpriced) {
       log(`warning: ${unpriced}`);
       await progress(`unpriced: ${unpriced}`, { step: "setup", unpriced });

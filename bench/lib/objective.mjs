@@ -128,7 +128,7 @@ export function decisionsOf(actions) {
 /**
  * Local mode (the pendulum:local label): Pendulum acts under the developer's own login, so a person's actions and
  * Pendulum's share an actor. Pendulum's are told apart by structure, never by a time window alone:
- *   - labels: only the pendulum state labels the local loop sets (running, in-review, blocked, question, review) are
+ *   - labels: only the pendulum state labels the local loop sets (running, in-review, blocked, question, review-trigger) are
  *     Pendulum's, and removing pendulum:restart once it restarted the Objective. Any other label, applying
  *     pendulum:restart and re-applying pendulum:objective among them, is a person's. Removing pendulum:blocked is
  *     Pendulum's only after a new activation (the recovery it answers); without one it is a person's
@@ -153,7 +153,7 @@ export function decisionsOf(actions) {
  * The returned check takes the event's id as its fourth argument.
  */
 // A restart's label is the person's (a human action); its removal is Pendulum's, once it has restarted the Objective.
-const LOCAL_STATE_KIND = /^(?:(un)?labeled pendulum:(running|in-review|blocked|question|review)|unlabeled pendulum:restart)$/;
+const LOCAL_STATE_KIND = /^(?:(un)?labeled pendulum:(running|in-review|blocked|question|review-trigger)|unlabeled pendulum:restart)$/;
 /** The state labels a Done pass removes from a closed Objective. */
 const DONE_LABELS = /^pendulum:(running|in-review|blocked|question)$/;
 /**

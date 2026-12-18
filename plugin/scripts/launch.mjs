@@ -112,10 +112,10 @@ export const isSecretEnv = (k) => BARE_SECRETS.has(k) || [...SECRET_INPUTS, ...M
 /** Inputs a stage does not take from the launcher's settings: this job's own, and every secret. */
 const NOT_FOR_STAGE = new Set(["mode", "issue", "pr", "account", "repo", "sandbox", "app_id", ...SECRET_INPUTS, ...MORE_SECRETS]);
 /** The harness's credentials, by harness: only the one the stage's harness needs goes into the sandbox. */
-const HARNESS_SECRETS = { claude: ["anthropicApiKey", "claudeCodeOauthToken"], codex: ["codexVercelGatewayKey", "codexApiKey"], copilot: ["copilotGithubToken"] };
-const INPUT_NAME = { anthropicApiKey: "ANTHROPIC_API_KEY", claudeCodeOauthToken: "CLAUDE_CODE_OAUTH_TOKEN", codexApiKey: "CODEX_API_KEY", codexVercelGatewayKey: "CODEX_VERCEL_GATEWAY_KEY", copilotGithubToken: "COPILOT_GITHUB_TOKEN", vercelAiGatewayKey: "VERCEL_AI_GATEWAY_KEY", openrouterApiKey: "OPENROUTER_API_KEY" };
+const HARNESS_SECRETS = { claude: ["anthropicApiKey", "claudeCodeOauthToken"], codex: ["codexVercelAiGatewayKey", "codexApiKey"], copilot: ["copilotGithubToken"] };
+const INPUT_NAME = { anthropicApiKey: "ANTHROPIC_API_KEY", claudeCodeOauthToken: "CLAUDE_CODE_OAUTH_TOKEN", codexApiKey: "CODEX_API_KEY", codexVercelAiGatewayKey: "CODEX_VERCEL_AI_GATEWAY_KEY", copilotGithubToken: "COPILOT_GITHUB_TOKEN", vercelAiGatewayKey: "VERCEL_AI_GATEWAY_KEY", openrouterApiKey: "OPENROUTER_API_KEY" };
 /** The secrets that carry each harness's credential to the launch job (workflow-template.yml), for a refusal's fix. */
-const HARNESS_SECRET_NAMES = { claude: "ANTHROPIC_API_KEY (CLAUDE_CODE_OAUTH_TOKEN with credential: plan)", codex: "PENDULUM_CODEX_VERCEL_GATEWAY_KEY or CODEX_API_KEY", copilot: "COPILOT_GITHUB_TOKEN" };
+const HARNESS_SECRET_NAMES = { claude: "ANTHROPIC_API_KEY (CLAUDE_CODE_OAUTH_TOKEN with credential: plan)", codex: "PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY or CODEX_API_KEY", copilot: "COPILOT_GITHUB_TOKEN" };
 /**
  * {reason, fix} when the launcher holds no credential for the stage's harness (HARNESS_SECRETS), else null: the stage
  * would Block on it inside its sandbox, after the sandbox's cost, so the launcher Blocks first.
@@ -124,7 +124,7 @@ export function missingCredential(inputs, account = null) {
   if ((HARNESS_SECRETS[inputs.harness] || []).some((k) => inputs[k])) return null;
   // An account's own secrets carry its suffix (lib/accounts.mjs routeSecretSuffix): the names its fix gives.
   const suffix = account ? routeSecretSuffix(account, inputs.harness) : "";
-  const names = (HARNESS_SECRET_NAMES[inputs.harness] ?? "for that harness").replace(/\b(ANTHROPIC_API_KEY|CLAUDE_CODE_OAUTH_TOKEN|PENDULUM_CODEX_VERCEL_GATEWAY_KEY|CODEX_API_KEY|COPILOT_GITHUB_TOKEN)\b/g, `$1${suffix}`);
+  const names = (HARNESS_SECRET_NAMES[inputs.harness] ?? "for that harness").replace(/\b(ANTHROPIC_API_KEY|CLAUDE_CODE_OAUTH_TOKEN|PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY|CODEX_API_KEY|COPILOT_GITHUB_TOKEN)\b/g, `$1${suffix}`);
   return { reason: `no ${inputs.harness} credential${account ? ` of account \`${account}\`` : ""} reached the launch job, so a stage on ${inputs.harness} cannot run`, fix: `Add the repository secret ${names} (gh secret set NAME), which the workflow passes to the launch job, then resume.` };
 }
 
@@ -133,7 +133,7 @@ export function missingCredential(inputs, account = null) {
  * (lib/accounts.mjs chatgptLogin), refused here before any sandbox is started or billed, as the stage would refuse it.
  */
 export function refusedCredential(inputs) {
-  if (inputs.harness !== "codex" || ![inputs.codexVercelGatewayKey, inputs.codexApiKey].some(chatgptLogin)) return null;
+  if (inputs.harness !== "codex" || ![inputs.codexVercelAiGatewayKey, inputs.codexApiKey].some(chatgptLogin)) return null;
   return { reason: CODEX_LOGIN_REFUSED, fix: "Replace that secret's value with an OpenAI API key (or a Vercel AI Gateway key), then resume." };
 }
 
@@ -436,7 +436,7 @@ export function stageEnvironment({ inputs, defaults = inputs, env = process.env,
   for (const k of MODEL_SETTINGS) if (!out[k]) delete out[k];
   for (const k of GITHUB_CONTEXT) if (env[k]) out[k] = env[k];
   // Codex with both keys gets the gateway's only: the one it runs on (harness.mjs credentialEnv).
-  const harnessKeys = (HARNESS_SECRETS[inputs.harness] || []).filter((k) => !(k === "codexApiKey" && inputs.codexVercelGatewayKey));
+  const harnessKeys = (HARNESS_SECRETS[inputs.harness] || []).filter((k) => !(k === "codexApiKey" && inputs.codexVercelAiGatewayKey));
   for (const key of [...harnessKeys, "vercelAiGatewayKey", "openrouterApiKey"]) if (inputs[key]) out[`PENDULUM_INPUT_${INPUT_NAME[key]}`] = inputs[key];
   // The worker secrets' values (lib/worker-secrets.mjs): the worker hands them to its harness alone, the review stage to
   // its fix and answer passes alone.
@@ -1209,7 +1209,7 @@ async function startLocked(run, ctx, { stage, pr: wanted, cue }) {
   // Over the repository's defaults, never an earlier start's choice in `inputs`.
   // The cloud sandbox is prepared for one harness: a review's reviewer stays on the work harness here (#1050), and one a
   // label or the repository's reviewer_harness puts on another Blocks before any sandbox spend.
-  const chosen = await objectiveInputs({ repo, issue: n, env: process.env, opts, gateway: !!inputs.codexVercelGatewayKey, ready: () => false });
+  const chosen = await objectiveInputs({ repo, issue: n, env: process.env, opts, gateway: !!inputs.codexVercelAiGatewayKey, ready: () => false });
   if (!chosen.ok) return out(await block(run, `launcher: ${chosen.reason}`, "setup", chosen.fix));
   Object.assign(inputs, run.defaults, chosen.inputs);
   if (stage === "review" && inputs.reviewerHarness !== inputs.harness) return out(await block(run, `launcher: the cloud sandbox runs a review's reviewer on the work's harness (${inputs.harness}) only, and this Objective's reviewer harness is ${inputs.reviewerHarness}`, "setup", "Remove the `pendulum:reviewer-harness:` label or the repository's reviewer_harness, or run the Objective on GitHub Actions or in local mode; then resume."));

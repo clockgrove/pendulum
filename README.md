@@ -87,7 +87,7 @@ A label picks the agent and models [per Objective](docs/USAGE.md#choose-the-harn
 You pay for model tokens and GitHub:
 
 - **Tokens** bill to your credential: an API key, a Claude plan (your own repository only), a Copilot seat or, in local mode, a ChatGPT plan.
-- **Caps:** after the first-run preset, $25 per job and $100 per day ([tune them](docs/INSTALL.md#inputs-that-tune-cost)). They count only reported spend; an unrecorded cost shows as unknown, never an estimate.
+- **Caps:** after the first-run preset, $25 per job and $100 per day ([tune them](docs/INSTALL.md#inputs-that-tune-cost)). They count only reported spend; unrecorded cost shows as unknown, never an estimate.
 - **GitHub:** a private repository needs Pro, Team or Enterprise Cloud for branch rules, and Pendulum's jobs on GitHub's runners use your plan's included Actions usage.
 
 `pendulum report` shows [where the money went](docs/REPORT.md). The [live scorecard](https://clockgrove.github.io/pendulum/) shows how often Objectives merge with no human input, and their cost.
@@ -95,10 +95,11 @@ You pay for model tokens and GitHub:
 ## Documentation
 
 - [INSTALL.md](docs/INSTALL.md): setup, credentials, tuning, upgrade, uninstall.
-- [USAGE.md](docs/USAGE.md): Objectives and every command.
+- [USAGE.md](docs/USAGE.md): Objectives, every command.
+- [SURFACE.md](docs/SURFACE.md): every name.
 - [PRIVACY.md](docs/PRIVACY.md): what goes where.
-- [COMPARISON.md](docs/COMPARISON.md): Pendulum beside other tools.
-- [SECURITY.md](SECURITY.md): reporting a vulnerability.
+- [COMPARISON.md](docs/COMPARISON.md): beside other tools.
+- [SECURITY.md](SECURITY.md): reporting vulnerabilities.
 - [Report a bug](https://github.com/clockgrove/pendulum/issues/new?template=bug.yml) or [ask a question](https://github.com/clockgrove/pendulum/issues/new?template=question.yml) ([CONTRIBUTING.md](CONTRIBUTING.md)).
 
 ## License

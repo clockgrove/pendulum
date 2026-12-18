@@ -703,7 +703,7 @@ test("factsOf reads only what a person set on the issue and Pendulum's own recor
   assert.deepEqual(labelled, plain);
   assert.equal(reconcile(labelled).state, "Blocked");
   assert.equal(factsOf({ issue: issue(["pendulum:objective", "pendulum:draft", "pendulum:local"]), comments: [], now: NOW, maxParts: 6 }).issue.draft, true);
-  assert.deepEqual(factsOf({ issue: issue(), comments: [], now: NOW, pr: { number: 40, state: "closed", merged_at: at(-1), labels: [{ name: "pendulum:review" }], head: { sha: "c" }, mergeable_state: "dirty" }, maxParts: 6 }).pr, { number: 40, state: "merged", draft: false, head: "c", base: "conflicting", mergeableState: "dirty", review: true, mergedAt: at(-1), closedAt: null });
+  assert.deepEqual(factsOf({ issue: issue(), comments: [], now: NOW, pr: { number: 40, state: "closed", merged_at: at(-1), labels: [{ name: "pendulum:review-trigger" }], head: { sha: "c" }, mergeable_state: "dirty" }, maxParts: 6 }).pr, { number: 40, state: "merged", draft: false, head: "c", base: "conflicting", mergeableState: "dirty", review: true, mergedAt: at(-1), closedAt: null });
   // The plan ledger is read from Pendulum's own plan comment, below the plan; a stranger's copy of it is no ledger.
   const plan = `<!-- pendulum:7:plan -->\n## Plan\n\n${ledgerLine(ledger(["i1"]))}\n### Plan ledger`;
   assert.deepEqual(factsOf({ issue: issue(), comments: [comment(6, plan)], now: NOW, maxParts: 6 }).ledger, ledger(["i1"]));

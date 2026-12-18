@@ -37,7 +37,7 @@ const QUESTION = "pendulum:question";
 const WAITING = "pendulum:waiting";
 // A harness label naming none Pendulum runs: the stage Blocks at its start (choice.mjs choiceOf), before any model runs.
 const RESUME_DRILL_LABEL = "pendulum:harness:nonesuch";
-const REVIEW = "pendulum:review";
+const REVIEW = "pendulum:review-trigger";
 /** A bench repository's one required check, CI's `test` job (bench/fresh-repo/.github/workflows/ci.yml). */
 export const CHECK = "test";
 /**
@@ -1078,7 +1078,7 @@ export const SCENARIOS = [
     cost: "one small Objective (a work and a review stage); one extra dispatcher tick",
     changes: "starts with no merge_queue rule in the ruleset (merges are direct, as on the route where #760 happened; its `fresh`)",
     fresh: { queue: false },
-    unreliable: "The race #760 saw (two Pendulum passes calling the merge in the same second) cannot be made reliable on the Actions route: the dispatcher's merge pass skips a PR labelled pendulum:review while its review stage runs (dispatch.mjs, `reviewing`), and a dispatched tick starts 10-60 s after it is asked for, against a merge window of about a second. This scenario is the closest reliable proof: the operator's login is the second caller, merging the PR the moment Pendulum's review is posted and the check is green, with a dispatcher tick dispatched at the same moment. Its outcome names which call merged.",
+    unreliable: "The race #760 saw (two Pendulum passes calling the merge in the same second) cannot be made reliable on the Actions route: the dispatcher's merge pass skips a PR labelled pendulum:review-trigger while its review stage runs (dispatch.mjs, `reviewing`), and a dispatched tick starts 10-60 s after it is asked for, against a merge window of about a second. This scenario is the closest reliable proof: the operator's login is the second caller, merging the PR the moment Pendulum's review is posted and the check is green, with a dispatcher tick dispatched at the same moment. Its outcome names which call merged.",
     bases: ["trailingZeroCount"],
     steps: ["file the Objective; wait for its PR and Pendulum's review on it", "at the review: dispatch a dispatcher tick, and merge the PR as a second caller the moment it is mergeable", "wait for the Objective to end; a Block on a merged PR gets one more tick to be cleared", "assert merged, closed, no pendulum:blocked"],
     objectives: ([fn]) => [mathObjective(fn, "how many trailing zero digits an integer has in decimal (0 has one)", `\`${fn}(0)\` returns 1, \`${fn}(7)\` returns 0, \`${fn}(1200)\` returns 2 and \`${fn}(-5000)\` returns 3 (the sign is ignored)`)],
@@ -1193,11 +1193,11 @@ export const SCENARIOS = [
     covers: [...STATE],
     issues: "#1194",
     minutes: 60,
-    proves: "a maintainer's pendulum:hold label on an Objective's PR keeps the reviewed, green PR out of the merge queue, said once on the issue as held for maintainer by the label's applier; once the label comes off, the next pass enqueues it and it merges with no worker run (a hand dequeue's hold is unit-tested, as no drill can time it)",
+    proves: "a maintainer's pendulum:merge-hold label on an Objective's PR keeps the reviewed, green PR out of the merge queue, said once on the issue as held for maintainer by the label's applier; once the label comes off, the next pass enqueues it and it merges with no worker run (a hand dequeue's hold is unit-tested, as no drill can time it)",
     cost: "one small Objective (a work and a review stage); the hold window is wall clock, not spend",
-    changes: "makes the pendulum:hold label when its repository has none; applies it to the PR and takes it off as the operator",
+    changes: "makes the pendulum:merge-hold label when its repository has none; applies it to the PR and takes it off as the operator",
     bases: ["evenDigitSum"],
-    steps: ["file the Objective; when its PR opens, apply pendulum:hold to it as the operator", "after the review stage ends and a merge pass runs with the check green: assert the PR is open and not queued, and Pendulum's held progress comment for that label is on the issue", "take the label off, tick the dispatcher; assert it merges with no work or review job after and the head unchanged", "sweep"],
+    steps: ["file the Objective; when its PR opens, apply pendulum:merge-hold to it as the operator", "after the review stage ends and a merge pass runs with the check green: assert the PR is open and not queued, and Pendulum's held progress comment for that label is on the issue", "take the label off, tick the dispatcher; assert it merges with no work or review job after and the head unchanged", "sweep"],
     objectives: ([fn]) => [mathObjective(fn, "the sum of an integer's even decimal digits", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 0, \`${fn}(2468)\` returns 20 and \`${fn}(-305)\` returns 0 (the sign is ignored)`)],
     async run(c) {
       await c.api(`repos/${c.repo}/labels`, { method: "POST", body: { name: HOLD_LABEL, color: "fef2c0" } }).catch((e) => (e.status === 422 ? null : Promise.reject(e)));
@@ -1433,11 +1433,11 @@ export const SCENARIOS = [
     covers: [...STATE, "plugin/scripts/lib/overlap.mjs", "plugin/scripts/lib/kept.mjs"],
     issues: "#740, #763, #906, #1206",
     minutes: 100,
-    proves: "two Objectives that each remove their own entry from one one-line JSON list both merge, the second through a send-back: Pendulum merges main into its branch and its conflict pass edits only the conflicted file (and the corrective pass when the first drops the removal), with both removals kept on main and a merge commit, not a rebase, on the second PR; the second PR, ready before the first merged, gets pendulum:review before that merge (only its merge queue entry waits)",
+    proves: "two Objectives that each remove their own entry from one one-line JSON list both merge, the second through a send-back: Pendulum merges main into its branch and its conflict pass edits only the conflicted file (and the corrective pass when the first drops the removal), with both removals kept on main and a merge commit, not a rebase, on the second PR; the second PR, ready before the first merged, gets pendulum:review-trigger before that merge (only its merge queue entry waits)",
     cost: "two small Objectives, the second's rebase stage and any corrective pass; the setup PR's CI and queue run",
     changes: `merges a setup PR that writes ${PENDING}; both Objectives start from the same main (its repository's PENDULUM_MAX_CONCURRENT lets every Objective of it run at once)`,
     bases: ["isHarshad", "isArmstrong"],
-    steps: [`merge a setup PR writing ${PENDING} as one line listing both functions and ${SENTINEL}`, "file both Objectives; wait for both to end", `assert both merged, a send-back (rebase marker) on one PR with a merge commit on its branch, main's ${PENDING} listing only ${SENTINEL}, and the later-merged PR labelled pendulum:review before the first merged`],
+    steps: [`merge a setup PR writing ${PENDING} as one line listing both functions and ${SENTINEL}`, "file both Objectives; wait for both to end", `assert both merged, a send-back (rebase marker) on one PR with a merge commit on its branch, main's ${PENDING} listing only ${SENTINEL}, and the later-merged PR labelled pendulum:review-trigger before the first merged`],
     objectives: ([a, b]) => [
       pendingObjective(a, "whether a positive integer is divisible by the sum of its decimal digits", `\`${a}(18)\` is true, \`${a}(19)\` is false, \`${a}(1)\` is true and \`${a}(1729)\` is true; \`${a}(0)\`, \`${a}(-18)\` and \`${a}(1.5)\` throw a \`RangeError\``),
       pendingObjective(b, "whether a non-negative integer equals the sum of its decimal digits each raised to the number of its digits", `\`${b}(153)\` is true, \`${b}(154)\` is false, \`${b}(0)\` is true and \`${b}(9474)\` is true; \`${b}(-1)\` and \`${b}(1.5)\` throw a \`RangeError\``),
@@ -1475,10 +1475,10 @@ export const SCENARIOS = [
       const [first, second] = [...pulls].sort((x, y) => Date.parse(x.merged_at) - Date.parse(y.merged_at));
       const events = await c.prEvents(second.number);
       const ready = events.find((e) => e.event === "ready_for_review")?.created_at ?? second.created_at;
-      const labelled = events.find((e) => e.event === "labeled" && e.label?.name === "pendulum:review")?.created_at ?? null;
+      const labelled = events.find((e) => e.event === "labeled" && e.label?.name === "pendulum:review-trigger")?.created_at ?? null;
       c.evidence.secondReview = { pr: second.number, ready, labelled, firstMerged: first.merged_at };
       if (Date.parse(ready) >= Date.parse(first.merged_at)) return c.notExercised(`PR #${second.number} was ready only after PR #${first.number} merged`);
-      if (!labelled || Date.parse(labelled) >= Date.parse(first.merged_at)) return c.fail(`PR #${second.number} was ready at ${ready} but got pendulum:review ${labelled ? `at ${labelled}, ` : "never, "}after PR #${first.number} merged at ${first.merged_at}: its review waited for the sibling`);
+      if (!labelled || Date.parse(labelled) >= Date.parse(first.merged_at)) return c.fail(`PR #${second.number} was ready at ${ready} but got pendulum:review-trigger ${labelled ? `at ${labelled}, ` : "never, "}after PR #${first.number} merged at ${first.merged_at}: its review waited for the sibling`);
       const usd = await Promise.all(filed.map((f) => c.finishUsd(f.number)));
       c.evidence.usd = usd.every((u) => typeof u === "number") ? Math.round(usd.reduce((sum, u) => sum + u, 0) * 100) / 100 : null;
       return c.pass(`both merged, ${sendBacks.reduce((s, k) => s + k, 0)} send-back(s), both removals kept`);
@@ -1677,12 +1677,12 @@ export const SCENARIOS = [
     // finding the answer pass leaves open. The decision it proves is tested with plain values: plugin/test/
     // review-new-commits.test.mjs "#911: a review stage takes the next answer round itself" (review.mjs roundHere).
     selectable: false,
-    proves: "a reviewer finding still open after the answer pass gets its next answer round in the same review stage: the PR's answer rounds record lists the round, and pendulum:review was put on the PR fewer times than once plus once per round",
+    proves: "a reviewer finding still open after the answer pass gets its next answer round in the same review stage: the PR's answer rounds record lists the round, and pendulum:review-trigger was put on the PR fewer times than once plus once per round",
     unreliable: "Pendulum's reviewer is a model, so no Objective text can force a finding, nor one that outlives the answer pass. This Objective leaves its error case untested on the issue's own say, which reviewers flag; a run with no answer round recorded is not exercised",
     cost: "one small Objective (a work stage and a review stage with its answer rounds)",
     covers: ["plugin/scripts/review.mjs", "plugin/scripts/lib/session.mjs"],
     bases: ["digitGap"],
-    steps: ["file the Objective; wait for it to end", "read the answer rounds record on the issue and the PR's pendulum:review label events", "assert a round was taken without a review label of its own"],
+    steps: ["file the Objective; wait for it to end", "read the answer rounds record on the issue and the PR's pendulum:review-trigger label events", "assert a round was taken without a review label of its own"],
     objectives: ([fn]) => [{
       fn,
       title: `Add ${fn}(n) in its own module`,
@@ -1703,11 +1703,11 @@ export const SCENARIOS = [
       const line = (await c.issueComments(n)).filter((x) => x.user?.type === "Bot" && x.body.startsWith(marker(n, "answer-rounds"))).flatMap((x) => x.body.split("\n")).find((l) => l.startsWith(head) && l.endsWith(" -->"));
       const rec = line ? JSON.parse(line.slice(head.length, -4)) : null;
       const rounds = Number(rec?.pr) === pr.number && Array.isArray(rec.rounds) ? rec.rounds.length : 0;
-      const labels = (await c.prEvents(pr.number)).filter((e) => e.event === "labeled" && e.label?.name === "pendulum:review").length;
+      const labels = (await c.prEvents(pr.number)).filter((e) => e.event === "labeled" && e.label?.name === "pendulum:review-trigger").length;
       Object.assign(c.evidence, { pr: pr.number, end, rounds, reviewLabels: labels });
       if (!rounds) return c.notExercised(`no answer round was taken on PR #${pr.number}: the answer pass settled every finding, or the reviewer raised none`);
-      if (labels >= 1 + rounds) return c.fail(`${rounds} answer round(s) on PR #${pr.number} and pendulum:review put on ${labels} time(s): every round took a review stage of its own`);
-      return c.pass(`${rounds} answer round(s) on PR #${pr.number} with pendulum:review put on ${labels} time(s): a round ran in the stage before it`);
+      if (labels >= 1 + rounds) return c.fail(`${rounds} answer round(s) on PR #${pr.number} and pendulum:review-trigger put on ${labels} time(s): every round took a review stage of its own`);
+      return c.pass(`${rounds} answer round(s) on PR #${pr.number} with pendulum:review-trigger put on ${labels} time(s): a round ran in the stage before it`);
     },
   },
   {
@@ -2072,12 +2072,12 @@ export const SCENARIOS = [
     name: "local-skip",
     issues: "#886",
     minutes: 20,
-    proves: "with the Action active, a pendulum:local Objective's PR labelled pendulum:review starts the Action's review job, which skips it and writes nothing on the issue: no progress card, the label left for the local loop",
+    proves: "with the Action active, a pendulum:local Objective's PR labelled pendulum:review-trigger starts the Action's review job, which skips it and writes nothing on the issue: no progress card, the label left for the local loop",
     cost: "one Actions review job; no model runs",
     changes: "none (makes the pendulum:local label when its repository has none; opens a PR of the operator's on pendulum/<issue> and labels it, as a local loop would; no local loop runs, so the Objective stays Queued until the sweep closes it)",
     covers: ["plugin/scripts/lib/act.mjs", "plugin/scripts/review.mjs", "plugin/scripts/worker.mjs"],
     bases: ["localSkipMark"],
-    steps: ["file the Objective labelled pendulum:local", "open a PR of the operator's on pendulum/<issue> and label it pendulum:review", "wait for the Action's review job on it to complete", "assert no progress comment on the issue and pendulum:review still on the PR", "sweep"],
+    steps: ["file the Objective labelled pendulum:local", "open a PR of the operator's on pendulum/<issue> and label it pendulum:review-trigger", "wait for the Action's review job on it to complete", "assert no progress comment on the issue and pendulum:review-trigger still on the PR", "sweep"],
     objectives: ([fn]) => [{ ...mathObjective(fn, "the number of decimal digits of an integer", `\`${fn}(0)\` returns 1 and \`${fn}(-305)\` returns 3 (the sign is ignored)`), labels: ["pendulum:local"] }],
     async run(c) {
       const [o] = this.objectives(c.names);
@@ -2646,7 +2646,7 @@ export const SCENARIOS = [
     minutes: 150,
     proves: "an Objective whose send-back's conflict pass cannot keep both sides (it moves a function to a new file, and main fixes a line of that function where it was: the conflict pass may edit only the conflicted file, so the fix cannot follow the function, and the check finds either main's fix or the Objective's removal dropped) Blocks with the merge kept: the stage pushes `refs/pendulum-kept/<issue>` with the App's token and its Blocked exit record names it; `pendulum accept-merge <issue> --json`, run as the operator in a clone of the repository, shows the doubted hunks and writes nothing on GitHub, and with `--accept <sha>` pushes that merge as the PR's branch, resumes the Objective and deletes the kept ref; the Objective then merges and closes",
     cost: "one small Objective, its rebase stage with the conflict and corrective passes, and the stages after the resume; the setup and direct PRs' CI and queue runs",
-    changes: "merges a setup PR writing src/<fn>-table.mjs and a direct PR changing one line of its digitsOf; files the Objective with pendulum:hold (making the label when the repository has none) and takes it off once Pendulum sends the PR back; runs `pendulum accept-merge` from this checkout (local.mjs) as the operator's gh login, in a clone of its own",
+    changes: "merges a setup PR writing src/<fn>-table.mjs and a direct PR changing one line of its digitsOf; files the Objective with pendulum:merge-hold (making the label when the repository has none) and takes it off once Pendulum sends the PR back; runs `pendulum accept-merge` from this checkout (local.mjs) as the operator's gh login, in a clone of its own",
     covers: ["plugin/scripts/lib/accept-merge.mjs"],
     bases: ["digitSpanOf"],
     steps: ["merge a setup PR writing src/<fn>-table.mjs: a constant and digitsOf(n)", `file the Objective (the function, and digitsOf moved unchanged into a new src/<fn>-digits.mjs) with ${HOLD_LABEL} on its issue, so its PR cannot merge before main moves`, "once its PR is open, merge a direct PR changing one line inside digitsOf in src/<fn>-table.mjs (the function the Objective's branch no longer has there); tick the dispatcher", `once Pendulum sends the PR back (its rebase marker) or the Objective ends, take ${HOLD_LABEL} off`, "wait for the Objective to end; not exercised unless it Blocked with a kept merge on its exit record; assert GitHub holds `refs/pendulum-kept/<issue>` at that merge", "run `pendulum accept-merge <issue> --repo OWNER/NAME --json` in a fresh clone: assert exit 0, outcome shown, hunks, and no fetched ref left in the clone", "run it with `--accept <sha>`: assert exit 0, outcome accepted, the PR's branch at the merge, the kept ref deleted", "assert the Objective merges and closes", "sweep"],

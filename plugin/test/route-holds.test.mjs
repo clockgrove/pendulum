@@ -28,7 +28,7 @@ const KIRK = { login: "kirk", type: "User", id: 7 };
 /** A hold record as Pendulum's App writes it (holds.mjs's fields), as a comment on the holds issue by `by`. */
 const holdComment = (id, r, by = BOT) => ({ id, user: { login: by, type: by.endsWith("[bot]") ? "Bot" : "User" }, body: `${holdLine({ harness: "claude", streak: 0, ...r })}\nPendulum: held`, created_at: iso(r.at), updated_at: iso(r.at) });
 /** Pendulum's holds issue (#50) as the App left it: its own, closed, locked, labelled. */
-const holdsIssue = (extra = {}) => ({ number: 50, title: HOLDS_TITLE, user: { login: BOT, type: "Bot" }, state: "closed", locked: true, labels: [{ name: "pendulum:holds" }], created_at: iso(Date.now() - 24 * H), ...extra });
+const holdsIssue = (extra = {}) => ({ number: 50, title: HOLDS_TITLE, user: { login: BOT, type: "Bot" }, state: "closed", locked: true, labels: [{ name: "pendulum:account-holds" }], created_at: iso(Date.now() - 24 * H), ...extra });
 /** Who can push: kirk alone (pushCheck's answer). */
 const canPush = async (login) => login === "kirk";
 /** The holds the comments of the holds issue give at `now` (readHolds over one issue). */
@@ -62,7 +62,7 @@ test("a usage limit holds its account until its reset: the record and its words 
   let made;
   const until = accountHolds({ onPut: (r) => (made = r) }).limit({ harness: "claude", account: "claude-2", reset: now + 3 * H, now, window: "five_hour" });
   assert.equal(until, now + 3 * H);
-  assert.match(`${holdLine(made)}\n${holdText(made, { kind: "limit", harness: "claude", account: "claude-2", until })}`, /^<!-- pendulum:hold \{.*"account":"claude-2".*\} -->\nPendulum: account `claude-2` \(Claude Code\) reached its usage limit \(five_hour\); it is held until /);
+  assert.match(`${holdLine(made)}\n${holdText(made, { kind: "limit", harness: "claude", account: "claude-2", until })}`, /^<!-- pendulum:account-hold \{.*"account":"claude-2".*\} -->\nPendulum: account `claude-2` \(Claude Code\) reached its usage limit \(five_hour\); it is held until /);
   const a = holdComment(1, made);
   accountHolds({ onPut: (r) => (made = r) }).limit({ harness: "claude", account: "claude", reset: now + 2 * H, now });
   const b = holdComment(2, made);

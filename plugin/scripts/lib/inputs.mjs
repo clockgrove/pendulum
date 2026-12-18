@@ -116,7 +116,7 @@ export const DEFAULTS = {
   anthropic_oidc_exchange_url: "",
   claude_code_oauth_token: "",
   codex_api_key: "",
-  codex_vercel_gateway_key: "", // Codex through the Vercel AI Gateway (harness.mjs credentialEnv); wins over codex_api_key when set
+  codex_vercel_ai_gateway_key: "", // Codex through the Vercel AI Gateway (harness.mjs credentialEnv); wins over codex_api_key when set
   copilot_github_token: "",
   vercel_ai_gateway_key: "", // the decision calls' Vercel AI Gateway models (decider.mjs); empty: OpenRouter's with openrouter_api_key, else the stage's own harness answers them
   openrouter_api_key: "", // the decision calls' OpenRouter models (decider.mjs), when vercel_ai_gateway_key is empty
@@ -150,7 +150,7 @@ export const DEFAULTS = {
   time_zone: "", // the IANA zone visible times are written in (lib/clock.mjs); empty: the machine's own in local mode, UTC on Actions and in the cloud sandbox
 };
 
-export const SECRET_INPUTS = new Set(["app_private_key", "anthropic_api_key", "claude_code_oauth_token", "codex_api_key", "codex_vercel_gateway_key", "copilot_github_token", "vercel_ai_gateway_key", "openrouter_api_key", "worker_secret_values", "github_token", "app_token", "vercel_token"]);
+export const SECRET_INPUTS = new Set(["app_private_key", "anthropic_api_key", "claude_code_oauth_token", "codex_api_key", "codex_vercel_ai_gateway_key", "copilot_github_token", "vercel_ai_gateway_key", "openrouter_api_key", "worker_secret_values", "github_token", "app_token", "vercel_token"]);
 /**
  * Local mode's own settings a repository's workflow env block may set (docs/LOCAL.md, Configuration); the developer's
  * shell wins over each.
@@ -665,12 +665,12 @@ export const UNPREFIXED_GATEWAY_KEY = "AI_GATEWAY_API_KEY";
  */
 export const GATEWAY_KEY_NAMES = [...RELAYED_SECRET_KEYS, UNPREFIXED_GATEWAY_KEY];
 /**
- * The env name Codex reads its Vercel AI Gateway key from (its provider's `env_key`): the `codex_vercel_gateway_key`
+ * The env name Codex reads its Vercel AI Gateway key from (its provider's `env_key`): the `codex_vercel_ai_gateway_key`
  * input's own workflow-level name, and the repository secret's. Never Pendulum's own (PENDULUM_SECRET_KEYS).
  */
-export const CODEX_VERCEL_GATEWAY_ENV = "PENDULUM_CODEX_VERCEL_GATEWAY_KEY";
+export const CODEX_VERCEL_AI_GATEWAY_ENV = "PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY";
 /** Keys that must never reach a child that is not the harness (validation commands, git hooks). */
-export const MODEL_SECRET_KEYS = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", CODEX_VERCEL_GATEWAY_ENV, "OPENAI_API_KEY", "COPILOT_GITHUB_TOKEN"];
+export const MODEL_SECRET_KEYS = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", CODEX_VERCEL_AI_GATEWAY_ENV, "OPENAI_API_KEY", "COPILOT_GITHUB_TOKEN"];
 /** Runner credentials a child could turn into a model or App credential; the harness gets its own credential instead. */
 export const RUNNER_SECRET_KEYS = ["ACTIONS_ID_TOKEN_REQUEST_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_RUNTIME_TOKEN", "PENDULUM_APP_TOKEN", "PENDULUM_APP_PRIVATE_KEY", "PENDULUM_APP_ID", "VERCEL_TOKEN", "VERCEL_OIDC_TOKEN"];
 /** GitHub tokens a child must never get from the job: the job's own, gh's, and Pendulum's write token. */
@@ -905,7 +905,7 @@ export function resolveInputs({ args = {}, env = process.env } = {}) {
     anthropicOidcExchangeUrl: get("anthropic_oidc_exchange_url"),
     claudeCodeOauthToken: get("claude_code_oauth_token"),
     codexApiKey: get("codex_api_key"),
-    codexVercelGatewayKey: get("codex_vercel_gateway_key"),
+    codexVercelAiGatewayKey: get("codex_vercel_ai_gateway_key"),
     copilotGithubToken: get("copilot_github_token"),
     vercelAiGatewayKey: get("vercel_ai_gateway_key"),
     openrouterApiKey: get("openrouter_api_key"),

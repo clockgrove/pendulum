@@ -1180,9 +1180,9 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     // A Block that cannot be written is tried again next tick.
     await under(n, "block", () => applyExit(repo, { maxParts: inputs.maxParts, issue: n, pr, exit: "blocked", reason, cause, notify: inputs.notify, stage: "dispatch" }, opts)).catch((e) => (log(`  #${n}: the Block could not be written (${String(e?.message || e).slice(0, 120)}); next tick tries again`), retry(`#${n}'s Block`)));
   };
-  // In review with its review owed (an open PR, not a draft, labelled pendulum:review, or unlabelled with a third-party
+  // In review with its review owed (an open PR, not a draft, labelled pendulum:review-trigger, or unlabelled with a third-party
   // wait record no review has taken up since: third-party-review.mjs): only a local loop runs that review, so it waits
-  // as a lost stage does, counted from the later of its delivery's record and the PR's last pendulum:review label (a
+  // as a lost stage does, counted from the later of its delivery's record and the PR's last pendulum:review-trigger label (a
   // re-review owes a new one) or the wait record's last write. A review a loop runs holds the lease, and one a loop
   // lost is reconcile's (its expired lease). True when Blocked.
   const reviewLapsed = async (issue) => {

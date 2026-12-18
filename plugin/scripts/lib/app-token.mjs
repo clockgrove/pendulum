@@ -229,7 +229,7 @@ export const noticeAppExtra = (installationPermissions = {}) =>
 // A stage asks its parent for the notice token over Node's IPC channel (spawn stdio "ipc"), so the App's key never leaves the parent. Node opens that channel close-on-exec in the
 // stage and drops NODE_CHANNEL_FD from its env, so nothing the stage starts (the harness, the repository's commands)
 // inherits it (plugin/test/backend.test.mjs).
-const NOTICE_MESSAGE = "pendulum:notice-token";
+const NOTICE_MESSAGE = "pendulum-notice-token";
 
 /**
  * Parent side: answer `type` requests from `child` with `answer(message)`'s fields, or {error, status, reason,

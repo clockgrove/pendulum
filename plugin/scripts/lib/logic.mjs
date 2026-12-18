@@ -1032,13 +1032,13 @@ export const branchMoved = ({ out = [], branch, expected = "", now = "", written
 export const droppedRef = (branch, sha) => `refs/pendulum-dropped/${branch}/${sha}`;
 
 /** The PR label the App applies after validation is green; `pull_request(labeled)` on it fires the review job. */
-export const REVIEW_LABEL = "pendulum:review";
+export const REVIEW_LABEL = "pendulum:review-trigger";
 
 /**
  * The label a maintainer applies to an Objective's issue or PR to hold its ready PR out of the merge queue (#1194): while
  * it is on, no pass enqueues or merges the PR and one in the queue is taken out; everything else goes on.
  */
-export const HOLD_LABEL = "pendulum:hold";
+export const HOLD_LABEL = "pendulum:merge-hold";
 
 // ----------------------------------------------------------------- dispatch
 
@@ -4852,7 +4852,7 @@ export function dueStage({ state, record, runningSince = null, review = null }) 
  *   trusted      whether a comment's author is a maintainer (pushAuthor), and not Pendulum itself
  *   runningSince when the Objective's work stint began (its work lease's `since`: lib/reconcile.mjs stintOf)
  *   review       {pr, labelled, labelledAt, readyAt, since, draft} for its PR (reviewRequestOf): a sweep's or a stage
- *                end's only when the PR carries pendulum:review, a review event's always; null when unread
+ *                end's only when the PR carries pendulum:review-trigger, a review event's always; null when unread
  *   headSha      the pendulum/<n> branch's head now (for a finished check)
  *   staleMs      how long a stage the record says is running holds the sandbox before it counts as gone
  * Returns {stage}, {requeue: reason} or {skip: reason}. Nothing here takes a slot: an answered Question goes back to

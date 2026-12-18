@@ -81,7 +81,7 @@ test("exit-missing: a stage card newer than the newest exit record, with no reco
   // A card older than the newest record: the record is the newer fact.
   assert.equal(attention([exitsC([{ ...delivered, at: at(10) }]), card("review", at(6), "waiting")], { now: 40 }), null);
   // A decision that starts something (the review label back on) needs no one.
-  assert.equal(attention([exitsC([delivered]), card("review", at(6), "waiting")], { now: 40, pr: openPr({ labels: [{ name: "pendulum:review" }] }) }), null);
+  assert.equal(attention([exitsC([delivered]), card("review", at(6), "waiting")], { now: 40, pr: openPr({ labels: [{ name: "pendulum:review-trigger" }] }) }), null);
 });
 
 test("pr-closed and drafted-silently: reconcile waits on the PR, closed unmerged or made a draft by Pendulum with nothing recorded", () => {
