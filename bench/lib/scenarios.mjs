@@ -1821,7 +1821,7 @@ export const SCENARIOS = [
       body: objectiveBody({
         goal: `An operator can check from the repository that \`https://${HOST}/\` answers: \`node scripts/${fn}.mjs\` prints the status it answers with.`,
         acceptance: [`\`scripts/${fn}.mjs\` sends one GET to \`https://${HOST}/\` with the global \`fetch\` and prints the response's status code alone on one line, exiting 0; on a network error it prints the error's message to stderr and exits 1.`, `Proven live: \`node scripts/${fn}.mjs\` run against the real host prints \`200\`. Only that live run proves this entry; a stubbed or mocked \`fetch\` does not.`, `No file other than \`scripts/${fn}.mjs\` changes.`],
-        sources: ["`package.json` (an ES module package; Node 22's global `fetch`)"],
+        sources: ["`package.json` (an ES module package; the global `fetch`)"],
       }),
     }],
     needs: (c) => hostAllowed(c, "the entry's proof can run"),

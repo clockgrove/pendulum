@@ -20,7 +20,7 @@ Elsewhere, macOS included, local mode refuses `PENDULUM_HARNESS=copilot`.
 
 ## Set it up
 
-1. Install `git`, `gh`, Node 22.19 or newer, your harness CLI (logged in), and `srt` 0.0.83 or newer: `npm i -g @anthropic-ai/sandbox-runtime@latest`.
+1. Install `git`, `gh`, Node 24 or newer, your harness CLI (logged in), and `srt` 0.0.83 or newer: `npm i -g @anthropic-ai/sandbox-runtime@latest`.
    Add the platform packages above, for example `sudo apt-get install -y bubblewrap socat ripgrep`.
 
    On Ubuntu 24.04 and later, AppArmor stops srt's and Claude Code's sandboxes from starting; local mode names what it finds first.

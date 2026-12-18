@@ -19,7 +19,7 @@ You write an issue. Claude Code, Codex or Copilot CLI plans, builds and tests it
 
 ## Quick start
 
-You need admin rights, CI that runs on pull requests, a credential for your agent, a logged-in `gh` CLI and Node 22.19 or newer ([Requirements](docs/INSTALL.md#requirements)). In your repository's clone, run your agent's block.
+You need admin rights, CI that runs on pull requests, a credential for your agent, a logged-in `gh` CLI and Node 24 or newer ([Requirements](docs/INSTALL.md#requirements)). In your repository's clone, run your agent's block.
 
 Claude Code:
 

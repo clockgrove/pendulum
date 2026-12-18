@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 26.15.0
       # The last run's rows: the scorer keeps a row whose Objective has not changed since (bench/lib/reuse.mjs), since
       # the job's token reads 1,000 REST requests an hour and a full read of the adopters takes several thousand. The
       # newest run's rows are always restored; each row carries the hash of the scorer's code it was read under

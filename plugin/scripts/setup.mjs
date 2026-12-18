@@ -707,7 +707,7 @@ export function workflowText({ template, inputs, args, explicit = args, before =
     regenerate: inputs.regenerate,
     protected_paths: protectedList.join(", "),
     ci_checks: inputs.ciChecks.join(", "),
-    node_version: args.node_version || "24",
+    node_version: args.node_version || "26.15.0",
     time_zone: inputs.timeZone,
     project: String(args.project || "").trim(),
     // `@SHA # TAG` when the Action is pinned to a commit (actionUses); a YAML comment, so written as it is.

@@ -25,7 +25,7 @@ test("every secret is referenced by a fixed name: a computed index (secrets[...]
 // Per-PR CI stays fast. A job, matrix leg or runner a pull request runs is the maintainer's call: a change here is that
 // call, made in review, never a side effect of another change.
 const PER_PR = {
-  ".github/workflows/quality.yml": { checks: { runsOn: "ubuntu-latest", matrix: null }, "plugin-tests": { runsOn: "ubuntu-latest", matrix: { slice: ["1", "2", "3", "4"] } }, quality: { runsOn: "ubuntu-latest", matrix: null } },
+  ".github/workflows/quality.yml": { checks: { runsOn: "ubuntu-latest", matrix: null }, "plugin-tests": { runsOn: "ubuntu-latest", matrix: { node: ["26.15.0", "24"], slice: ["1", "2", "3", "4"] } }, quality: { runsOn: "ubuntu-latest", matrix: null } },
 };
 test("the jobs a pull request runs are the pinned set", () => {
   const shape = {};

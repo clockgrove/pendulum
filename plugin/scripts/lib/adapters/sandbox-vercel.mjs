@@ -31,7 +31,7 @@ export const VERCEL_RATES = Object.freeze({
 });
 
 /** Node.js majors Vercel has a managed image for; any other version starts from the universal image (Node.js 24). */
-const NODE_IMAGES = new Set(["22", "24", "26"]);
+const NODE_IMAGES = new Set(["24", "26"]);
 
 /**
  * The longest session each Vercel plan grants (the plan's `billing.plan` from GET /v2/teams/{id}), as the SDK's README

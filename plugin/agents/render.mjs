@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Render agents/source.json into the three harness formats. Node 22, no dependencies.
+// Render agents/source.json into the three harness formats. Node 24, no dependencies.
 //   node agents/render.mjs            writes claude/, codex/, copilot/ beside this file
 //   node agents/render.mjs --check    writes nothing; exits 1 naming each file that differs from its render
 // The model is pinned in every file and never passed at spawn time (Codex drops a

@@ -1,6 +1,6 @@
 # Pendulum bench
 
-The scorecard, drills, scenarios, blind pairwise judge and auto-grader. Plain Node 22; anything that reads GitHub needs `gh`, logged in.
+The scorecard, drills, scenarios, blind pairwise judge and auto-grader. Plain Node 24 or newer; anything that reads GitHub needs `gh`, logged in.
 
 The scoring rules themselves (walk-away, stalls, External, dollars by harness) are the pendulum-score skill's, in `plugin/skills/pendulum-score/reference.md`. This page says how `bench/score.mjs` applies them and what it writes.
 
