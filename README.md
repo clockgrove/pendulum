@@ -47,7 +47,7 @@ copilot -i "Set up Pendulum for this repository."
 
 Setup asks before each change: a PR adding `.github/workflows/pendulum.yml`, a GitHub App, labels, and branch rules requiring your CI checks. You save the model credential (`gh secret set`). Its first-run preset caps each job at $5, runs one Objective at a time and leaves merging to you. Then:
 
-1. Merge the setup PR and ask "Is Pendulum set up correctly here?" The check ends with `ready`, or names each fix.
+1. Merge the setup PR and ask "Is Pendulum set up correctly here?" It ends with `ready`, or names each fix.
 2. Ask "File a Pendulum Objective: …" ([example](docs/USAGE.md#write-an-objective)). Read the issue, then let it remove `pendulum:draft`.
 3. Follow the issue until a reviewed PR waits for your merge.
 
