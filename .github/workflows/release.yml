@@ -42,4 +42,6 @@ jobs:
           ver="$(node -p 'require("./plugin/package.json").version')"
           [ "v$ver" = "$tag" ] || { echo "plugin/package.json is $ver, not ${tag#v}"; exit 1; }
           case "$tag" in *-*) dist=next ;; *) dist=latest ;; esac
+          # npm's page shows the main README, its links and images pinned to this tag.
+          node tools/npm-readme.mjs "$tag" > plugin/README.md
           npm publish ./plugin --provenance --access public --tag "$dist"
