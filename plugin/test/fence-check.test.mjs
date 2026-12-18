@@ -137,3 +137,29 @@ test("#414: the question's input is fenced; a missing failure or comment says so
   assert.equal(lowered.allow, false);
   assert.match(lowered.why, /under 0\.7/);
 });
+
+test("#1353: Pendulum's update before a fix pass moves the fence's start, not its scope: a toolchain file an earlier pass changed is asked about again", async () => {
+  const r = repos({ "package.json": "{}\n", "package-lock.json": "{}\n" });
+  let answers = 0;
+  const v = vendor(() => ((answers += 1) === 1 ? { verdict: "fix", confidence: 0.9 } : { verdict: "weakens", confidence: 0.9 }));
+  const box = await fenced(r);
+  box.fenceCheck = openFenceCheck({ decider: v.decider });
+  r.commit({ "app.txt": "v3\n", "package-lock.json": '{"lockfileVersion":3}\n' }, "fix");
+  assert.equal(await box.push(), true, box.error);
+  // The default branch moves; Pendulum's update of the branch with it is pushed as its own commit.
+  const other = join(r.root, "other");
+  execFileSync("git", ["clone", "-q", r.origin, other], { env: { ...process.env, ...quiet } });
+  writeFileSync(join(other, "sea.txt"), "sea\n");
+  execFileSync("git", ["-C", other, "-c", "user.email=t@t", "-c", "user.name=t", "add", "sea.txt"], { env: { ...process.env, ...quiet } });
+  execFileSync("git", ["-C", other, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "sea"], { env: { ...process.env, ...quiet } });
+  execFileSync("git", ["-C", other, "push", "-q", "origin", "HEAD:main"], { env: { ...process.env, ...quiet } });
+  await box.refresh();
+  const up = await box.update({ name: "pendulum", email: "p@p" });
+  assert.equal(await box.push({ sha: up.sha }), true, box.error);
+  assert.equal((await box.putOnFromMirror("rebased", up.sha)).code, 0);
+  assert.equal(box.fenceStart(), up.sha);
+  // A later pass changes that lockfile again: asked again, and refused on the answer.
+  r.commit({ "package-lock.json": '{"lockfileVersion":2}\n' }, "relock");
+  assert.deepEqual(await box.outside(), ["package-lock.json"]);
+  assert.equal(v.asked.length, 2);
+});

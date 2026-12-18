@@ -94,7 +94,7 @@ import { redCloses, redHolds, redIssuesCited, redWaitReason } from "./red-hold.m
 import { MERGING_ANSWERS, TrialCap, gateSteps, orderIO, orderWaitReason, readyAt, orderSettleSteps, siblingTrials } from "./overlap.mjs";
 import { EDITED_REASON, editedSincePlan } from "./objective-trust.mjs";
 import { versionKey } from "./answer-check.mjs";
-import { redOnUpdate, updateToTested } from "./update.mjs";
+import { redOnUpdate, sameFailedChecks, updateToTested } from "./update.mjs";
 import { judgeUnread } from "./comment-check.mjs";
 import { TokenKeeper } from "./token-keeper.mjs";
 import { noticeFromParent } from "./app-token.mjs";
@@ -1971,6 +1971,9 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   const rules = { specs: null, hungMs: null, waived: new Map() };
   // The head the last fix pass was asked to fix: the same head after it is no new observation (validate).
   let redHead = null;
+  // That head when Pendulum's update before the pass made it (#1353), with the failed check runs of the red the pass
+  // was handed: a red there of other checks is a new one (update.mjs sameFailedChecks).
+  let updatedRed = null;
   // Workflow files read at a head while classifying a wait (triage.mjs checkSources): once per stage.
   const workflowFiles = new Map();
   // The red heads given a fresh worker pass after a fix pass changed nothing on them (freshPassDenied), each with that
@@ -2264,6 +2267,9 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     r = await settle(r);
     if (r.conflict) return { green: false, conflict: true, command, ranCommands: commandsNow };
     if (r.stuck) return { green: false, stuck: r.stuck, command, sha };
+    // On the head Pendulum's update made before the fix pass (#1353), only a red of the checks the pass was handed is that
+    // red unchanged; other checks failing there are a new red the update's default branch brought (sameFailedChecks).
+    if (updatedRed?.head === sha && r.failedRuns?.length && !sameFailedChecks(updatedRed.runs, r.failedRuns)) redHead = null;
     // The fix pass committed nothing: the head is the one that was red, and its completed runs are that same red, not a
     // second one. No pass is counted and no fix pass follows: the failed jobs are rerun once for this head (triage.mjs
     // again), and a rerun refused, not made or red again Blocks saying so (unchangedBlock), after one fresh worker pass
@@ -2738,6 +2744,9 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     const shape = redShape(v, { detail, failures, lead });
     // A red after a fix pass goes on only when that pass made progress on the red it was handed (fix-progress.mjs); a
     // red on a merge Pendulum made itself is not the change's, so it gets its fix pass unjudged.
+    // A red of other checks than the pass was handed, on the head Pendulum's update made before it (#1353, validate): a
+    // new red, judged as a first one, never against a pass that left that head as it was.
+    if (updatedRed?.head === v.sha && v.fromChecks && !sameFailedChecks(updatedRed.runs, v.failedRuns)) handed = null;
     const caught = !!validated && !!outbox?.caughtUp?.(validated);
     const how = redJudged({ handed: !!handed, caught, recurOnFirst });
     // A red the stage saw before, back by its folded failure lines: no exact answer (fix-progress.mjs linesMatch), so
@@ -2782,10 +2791,12 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     if (maxUsd > 0 && left <= 0) return { green: false, passes, lastOutput: tail, command: failed.command, usage, harness: { budgetExceeded: true, ...unknownNote } };
     // #1353: a red the PR's checks found on GitHub's merge with a default-branch commit the branch lacks: the default
     // branch comes in first (update.mjs updateToTested), so the fix pass has the files the red concerns. Not for checks
-    // run on the branch itself (checks.request). The red is then the updated head's (update.mjs redOnUpdate): a pass that
-    // commits nothing on it takes the unchanged red's rerun, fresh pass and Block, and one that does is judged on its own
+    // run on the branch itself (checks.request). The red is then taken to stand on the updated head, which holds at
+    // least the default branch the checks ran on (update.mjs redOnUpdate): a pass that commits nothing on it takes the
+    // unchanged red's rerun, fresh pass and Block when the same checks fail there, and one that does is judged on its own
     // commits. Uncommitted edits in the checkout are never discarded for it: the pass then runs as before.
     let fixFrom = v.sha;
+    updatedRed = null;
     if (v.fromChecks && checks.prNumber && !checks.request) {
       const up = await updateToTested({ outbox, prNumber: checks.prNumber, red: v.sha });
       if (up.refused) return { green: false, passes, lastOutput: "", command: "push", usage, pushRefused: up.refused };
@@ -2803,6 +2814,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
           fixFrom = sha;
           handed = redOnUpdate(handed, sha);
           redHead = sha;
+          updatedRed = { head: sha, runs: v.failedRuns || [] };
         }
       }
     }

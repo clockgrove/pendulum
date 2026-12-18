@@ -2353,13 +2353,14 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * pull_request event's checks run on: testedOnto), and whether the branch as pushed holds it: {onto, held}. GitHub
    * makes that merge again as the default branch moves, so `onto` is the default branch as GitHub last merged it, at
    * least as new as what the checks ran on. null when the merge is of another head or GitHub keeps none (a PR that
-   * conflicts): listed first, so a missing ref is no fetch retried as an outage.
+   * conflicts, or one gone before it is fetched): listed first, so a missing ref is no fetch retried as an outage.
    */
   box.testedBase = async (prNumber, head) => {
     const name = `refs/pull/${prNumber}/merge`;
     if (!(await netMust("ls-remote", ["ls-remote", "origin", name]))) return null;
     const ref = "refs/pendulum/tested";
-    await netMust("fetch", ["fetch", "-q", "--no-tags", "origin", `+${name}:${ref}`]);
+    // Gone since it was listed (the PR started conflicting): none, as when unlisted, never an outage.
+    if ((await net("fetch", ["fetch", "-q", "--no-tags", "origin", `+${name}:${ref}`])).code !== 0) return null;
     const onto = testedOnto((await must(["rev-list", "--parents", "-n", "1", ref])).split(" ").slice(1), head);
     if (!onto) return null;
     return { onto, held: (await git(["merge-base", "--is-ancestor", onto, expected || head])).code === 0 };
@@ -2784,14 +2785,16 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   const moveStart = async (now) => {
     start = now;
     box.start = now;
-    await fenceFrom(now);
+    await fenceFrom(now, { prior: true });
   };
   // The fix-pass fence started again at `now`, a head no fix pass wrote (a person's push, Pendulum's own update): what
-  // the default branch brought into it is never a pass's change.
-  const fenceFrom = async (now) => {
+  // the default branch brought into it is never a pass's change. With `prior` (a person's push), what the branch changes
+  // by then is in scope too; Pendulum's own update keeps the scope it had, so a file an earlier fix pass changed is not
+  // let through by it.
+  const fenceFrom = async (now, { prior = false } = {}) => {
     if (!fence) return;
     fence.since = now;
-    fence.prior = await names([`${base}...${now}`]).catch(() => fence.prior);
+    if (prior) fence.prior = await names([`${base}...${now}`]).catch(() => fence.prior);
   };
   /** The log line of a take (carry's `c`) of `branch`, moved from `from`: what was carried and each commit not carried. */
   const takenLine = (branch, from, c) => {

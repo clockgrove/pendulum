@@ -13,7 +13,7 @@ import { installDeps, stageRegeneration } from "../scripts/lib/checkout.mjs";
 import { configureGit } from "../scripts/lib/session.mjs";
 import { redProgress } from "../scripts/lib/fix-progress.mjs";
 import { setupPaths } from "../scripts/lib/logic.mjs";
-import { droppedRedoBlock, redOnUpdate, updateGuard, updateToTested } from "../scripts/lib/update.mjs";
+import { droppedRedoBlock, redOnUpdate, sameFailedChecks, updateGuard, updateToTested } from "../scripts/lib/update.mjs";
 import { open, quiet, repos } from "./fixtures/outbox.mjs";
 
 const RESOLVED = "a\nbranch\nmain\nc\n";
@@ -530,6 +530,16 @@ test("#1353: the update before a fix pass never discards the checkout's uncommit
   assert.equal(readFileSync(join(r.work, "app.txt"), "utf8"), "an edit the pass's session expects\n");
 });
 
+test("#1353: the update before a fix pass never overwrites an untracked file the checkout holds where the default branch adds one", async () => {
+  const { r, box, head, main, merge } = await movedMain();
+  merge([main, head]);
+  writeFileSync(join(r.work, "sea.wgsl"), "the pass's own sea\n");
+  const up = await updateToTested({ outbox: box, prNumber: 1, red: head });
+  assert.deepEqual([!!up.dirty, up.onto, up.updated], [true, main, undefined], JSON.stringify(up));
+  assert.equal(r.run(r.origin, "rev-parse", "pendulum/1"), head, "nothing pushed");
+  assert.equal(readFileSync(join(r.work, "sea.wgsl"), "utf8"), "the pass's own sea\n");
+});
+
 test("#1353: the fix-pass fence starts again at Pendulum's update, so a setup script the default branch changed is not the pass's", async () => {
   const pkg = (bootstrap, dep) => `${JSON.stringify({ scripts: { bootstrap }, name: "app", version: "1.0.0", private: true, dependencies: { x: dep } }, null, 2)}\n`;
   const { r, box, head, main, merge } = await movedMain({ before: { "package.json": pkg("node a.mjs", "1") }, files: { "package.json": pkg("node a.mjs", "2") }, main: { "package.json": pkg("node b.mjs", "1") }, outbox: { setup: "npm run bootstrap", toolchain: setupPaths({ setup: "npm run bootstrap" }) } });
@@ -551,4 +561,10 @@ test("#1353: after the update, a fix pass that commits nothing leaves the red as
   assert.equal(handed.head, updated);
   assert.deepEqual(redProgress(handed, { head: updated, jobs: [job("render")], passed: [], at: "pass 2" }), { progress: false, why: "it committed nothing" });
   assert.equal(redProgress(seen, { head: updated, jobs: [job("render")], passed: [], at: "pass 2" })?.why === "it committed nothing", false, "on the red's own head it would read as a commit");
+  // The same checks failing on the updated head are the red unchanged; others are a new red.
+  const runs = (...names) => names.map((name, id) => ({ id, name, conclusion: "failure" }));
+  assert.equal(sameFailedChecks(runs("render", "unit"), runs("unit", "render")), true);
+  assert.equal(sameFailedChecks(runs("render"), runs("render", "wgsl")), false);
+  assert.equal(sameFailedChecks(runs("render"), runs("wgsl")), false);
+  assert.equal(sameFailedChecks([], runs("render")), false);
 });
