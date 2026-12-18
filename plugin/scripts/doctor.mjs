@@ -668,6 +668,20 @@ export async function rerunProbeCheck({ repo, token }) {
 }
 
 /**
+ * Whether local mode's token can read Actions (LOCAL.md lists Actions read as needed, #1384): every stage reads a CI
+ * job's log with it, for red-check triage and for the agent's CI requests (ci-request.mjs). `read` is GitHub's answer to
+ * a list of the repository's workflow runs: {ok: true}, or the error. A 403 that is no rate limit, or a 404 (the
+ * repository itself read already), is the token lacking Actions read: FAIL with the fix. Anything else is not verified.
+ */
+export function actionsReadCheck(read) {
+  const name = "actions read";
+  if (read?.ok) return PASS(name, "the token can read the repository's Actions runs and job logs");
+  const e = read?.error;
+  if (e?.status === 404 || (e?.status === 403 && !e.rateLimited)) return FAIL(name, `GitHub answered ${e.status} to a list of the repository's workflow runs: the token lacks Actions: read`, "give the local token Actions read (LOCAL.md); without it no stage can read a CI job's log, for red-check triage or for the agent");
+  return WARN(name, `not verified: GitHub answered a list of the workflow runs with ${e?.status || "no answer"}`, "run doctor again; the token needs Actions read (LOCAL.md)");
+}
+
+/**
  * The ref the workflow's first `uses: clockgrove/pendulum@<ref>` calls (a step's, or a job's), read from the parsed YAML,
  * so a commented-out line is not one and a quoted value is; "" when there is none or the file does not parse.
  */
@@ -975,6 +989,8 @@ export async function githubChecks({ inputs, repo, token, app, notice = false, e
   // Local red-check triage (the gateway's model with a key, else the stage's harness) reruns flaky reds with this token:
   // doctor checks it may (not in a stage), unless no decision call runs (decision_route off, or gateway with no key).
   if (local && !job && token && deciderKind({ inputs, env }).name !== "off") out.push(await probeRerun({ repo, token }));
+  // Every local stage reads CI job logs with this token (triage, the agent's CI requests): doctor checks it may.
+  if (local && !job && token) out.push(actionsReadCheck(await rest(`repos/${repo.full}/actions/runs?per_page=1`, { token }).then(() => ({ ok: true }), (error) => ({ error }))));
   // Which decider answers the decision calls (red-check triage, the drift advisory): where the key is read, a job or local mode.
   if (job || local) out.push(deciderCheck({ inputs, env }));
   // OpenRouter's key limits (GET /api/v1/key, free): Pendulum's decision key and the worker's relayed key.

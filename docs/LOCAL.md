@@ -597,9 +597,8 @@ Each gap is a FAIL row with its fix, and doctor exits 1:
 - a worker secret whose source this shell does not export;
 - any other failed command, with its exit and output tail.
 
-A first setup runs the probe once at its end.
-`serve` reruns it in the background when its inputs (lockfiles, commands, hosts, secrets) change.
-Work starts meanwhile; a sandbox gap stops it, Blocked naming it; new work waits for the inputs to change.
+A first setup runs the probe once; `serve` reruns it in the background when its inputs (lockfiles, commands, hosts, secrets) change.
+Work starts meanwhile; a sandbox gap Blocks it, naming the gap; new work waits for the inputs to change.
 Reviews never wait; resumed work meets a found gap too.
 
 ### Pendulum moves Git LFS media
@@ -611,12 +610,12 @@ Reviews never wait; resumed work meets a found gap too.
 ### No harness loads code-running configuration from the clone
 
 - Claude Code runs with Pendulum's settings only, hooks off; the repository's `CLAUDE.md` still loads.
-- Codex treats the clone as an untrusted project and Copilot as an untrusted folder, skipping its config, hooks and MCP servers.
-- Before every harness start Pendulum restores the clone's harness settings and hooks to the commit.
+- Codex and Copilot treat the clone as untrusted, skipping its config, hooks and MCP servers.
+- Before every harness start Pendulum restores the clone's harness settings and hooks.
 
 ### The harness's own git reads only the clone's git directory
 
-Each harness runs git on the host, outside its command sandbox.
+Each harness runs git on the host, outside its sandbox.
 - Pendulum removes from `.git` anything that could point git at another directory, and checks out no submodule.
 - The harness's git ignores submodules, so submodule changes do not show.
 - The first `git` on the harness's PATH is Pendulum's guard, which refuses once `.git` is not the directory Pendulum cloned.
@@ -632,7 +631,7 @@ On Linux the whole harness runs in `srt`, so what it runs on the host cannot:
 - reach hosts beyond the sandboxes' list and the harness's API hosts;
 - reach the host's unix sockets (buses, container daemons, X and WSL sockets, ssh and gpg agents) or a VM's host (AF_VSOCK).
 
-macOS has no outer sandbox, because Seatbelt cannot nest.
+macOS has no outer sandbox: Seatbelt cannot nest.
 In the harness's own state, only what a run needs is writable; settings, hooks, MCP servers, plugins, skills and other projects are read-only.
 If `srt` leaves PATH mid-stage, the stage waits up to `PENDULUM_LOCAL_WAIT_MINUTES`, then Blocks naming `npm i -g @anthropic-ai/sandbox-runtime@latest`.
 
@@ -645,7 +644,7 @@ On Linux Copilot gets a private `TMPDIR`, denied to its commands, and writes no 
 
 ### The GitHub token
 
-The harness holds no GitHub token; what it needs from GitHub is in `$PENDULUM_IN`.
+The harness holds no GitHub token; what it needs from GitHub is in `$PENDULUM_IN`; CI results come on request (`$PENDULUM_CI/pendulum-ci`, needing the token's Actions read, which doctor checks).
 Pendulum's own calls use the fine-grained token for this repository, never your `gh` login.
 Each stage reads the token once from a pipe, never from its environment or a file, and no sandbox can read `/proc`.
 

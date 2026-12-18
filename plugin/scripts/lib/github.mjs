@@ -1938,6 +1938,17 @@ export function logWindow(text, chars = 4000, job = null) {
   return [head, ...omitted(error.start - 1), ...error.kept, ...omitted(end.start - firstError - 1), ...end.kept].join("\n");
 }
 
+/**
+ * A refused read on GitHub's Actions API (`e`, of `what`) as an error that names the permission it needs (#1384): a 403
+ * that is no rate limit, or a 404 (GitHub's answer for what the token may not see), says the token lacks Actions: read;
+ * its status and body are kept. Any other error is returned as it is.
+ */
+export function actionsReadError(e, what) {
+  if (!(e?.status === 404 || (e?.status === 403 && !e.rateLimited))) return e;
+  const more = e.status === 404 ? ", or no Actions job there has that id" : "";
+  return new GitHubError(`GitHub answered ${e.status} to ${what}: the token Pendulum reads Actions with lacks Actions: read on that repository${more}`, e.status, e.body);
+}
+
 /** The most of one job log Pendulum holds: past it the head is cut while reading and the end kept. */
 export const JOB_LOG_CAP = 8 * 1024 * 1024;
 // A finished job's log never changes: triage and the fix pass's detail read each one once.
@@ -1952,7 +1963,9 @@ export async function jobLog(repo, jobId, opts, { cache = true } = {}) {
   const key = `${repo.full}#${jobId}`;
   if (LOGS.has(key)) return LOGS.get(key);
   // The logs endpoint redirects to storage; fetch drops the Authorization header on that cross-origin hop.
-  const text = String(await rest(`repos/${repo.full}/actions/jobs/${jobId}/logs`, { token: opts.token, raw: "application/vnd.github+json", maxBytes: JOB_LOG_CAP }));
+  const text = String(await rest(`repos/${repo.full}/actions/jobs/${jobId}/logs`, { token: opts.token, raw: "application/vnd.github+json", maxBytes: JOB_LOG_CAP }).catch((e) => {
+    throw actionsReadError(e, `Pendulum's read of job ${jobId}'s log on ${repo.full}`);
+  }));
   if (!cache) return text;
   LOGS.set(key, text);
   while (LOGS.size > 12) LOGS.delete(LOGS.keys().next().value);

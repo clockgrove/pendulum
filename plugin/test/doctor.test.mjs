@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { credentialChecks, dependenciesVerdict, doctorArgs, expressionShape, jobTokenCheck, linuxRunner, mergeTickCheck, nodeCheck, ownedTickCheck, reviewGuardCheck, boardRow, srtCheck, srtVersion, waitingLabelRow, workflowJobDiffs, workflowText } from "../scripts/doctor.mjs";
+import { actionsReadCheck, credentialChecks, dependenciesVerdict, doctorArgs, expressionShape, jobTokenCheck, linuxRunner, mergeTickCheck, nodeCheck, ownedTickCheck, reviewGuardCheck, boardRow, srtCheck, srtVersion, waitingLabelRow, workflowJobDiffs, workflowText } from "../scripts/doctor.mjs";
 import { parseYaml } from "../scripts/lib/yaml.mjs";
 import { POINTER_HEAD, defaultFetch, lfsVersion } from "../scripts/lib/lfs.mjs";
 import { LFS_FETCH_WARN_BYTES, lfsFetchCheck } from "../scripts/doctor.mjs";
@@ -310,4 +310,13 @@ test("#1074 doctor: the git lfs fetch row warns past the threshold, by what the 
   assert.equal(status({ files: 3, bytes: LFS_FETCH_WARN_BYTES + 1, include: "", exclude: "bench/**", all }), "WARN");
   assert.equal(status(null), "WARN", "git-lfs could not list the files");
   assert.ok(lfsFetchCheck({ ...all, include: "", exclude: "", all }).fix, "a warning names its fix");
+});
+
+test("#1384 doctor: a local token GitHub refuses an Actions read fails, naming Actions read; a rate limit only warns", () => {
+  assert.equal(actionsReadCheck({ ok: true }).status, "PASS");
+  for (const status of [403, 404]) {
+    const row = actionsReadCheck({ error: { status } });
+    assert.equal(row.status, "FAIL");
+  }
+  assert.equal(actionsReadCheck({ error: { status: 403, rateLimited: true } }).status, "WARN");
 });

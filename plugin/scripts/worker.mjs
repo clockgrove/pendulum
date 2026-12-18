@@ -56,6 +56,7 @@ import { askKey, decidedEntries, lateQuestion, proofFacts, proofQuestion, reaske
 import { plannedHandovers } from "./lib/handover.mjs";
 import { openTriage, pendulumKeys, triageGoal } from "./lib/triage.mjs";
 import { missingSecretsFix, openWorkerSecrets, packShellSecrets } from "./lib/worker-secrets.mjs";
+import { openCiRequests } from "./lib/ci-request.mjs";
 import { openLfsRequests } from "./lib/lfs-request.mjs";
 import { closeWorkerRelay, openWorkerRelay } from "./lib/worker-relay.mjs";
 import { CALL_LOG, stageBlockCause, stageBlockReason } from "./lib/gateway-relay.mjs";
@@ -187,6 +188,8 @@ async function main() {
   let relay = null;
   // The listener for the agent's Git LFS requests (lfs-request.mjs), stopped and recorded when the stage ends.
   let lfsAsked = null;
+  // The listener for the agent's CI requests (ci-request.mjs), stopped when the stage ends.
+  let ciAsked = null;
   // The stage's progress comment (its key names the usage record), set once the App's token is read.
   let progress = null;
   let reentry = null;
@@ -276,6 +279,7 @@ async function main() {
     // Totals once the relay has closed: every call in flight is priced by then.
     await closeWorkerRelay(relay);
     lfsAsked?.stop();
+    ciAsked?.stop();
     const workerKey = relay ? relay.totals() : null;
     // The raw harness stream is uploaded for 90 days: every secret this job held is masked in it first.
     const masked = maskMarked(usageDir, "events.jsonl", [...Object.values(cred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey]);
@@ -980,6 +984,8 @@ async function main() {
   handoff = io;
   // Git LFS files the repository's .lfsconfig leaves out, on the agent's request (#1074): its helper in $PENDULUM_LFS.
   if (lfs.used && lfs.ok) lfsAsked = await openLfsRequests({ io, env: childBase, outbox, progress, deadlineAt });
+  // CI results on GitHub (#1384), on the agent's request, read with Pendulum's token: its helper in $PENDULUM_CI.
+  ciAsked = await openCiRequests({ io, env: childBase, repo, branch, token: token.token, actionsToken: inputs.githubToken || token.token });
   // The secrets this repository opted in to the worker's shell (lib/worker-secrets.mjs): carried to the harness alone.
   // An opted-in Vercel AI Gateway or OpenRouter key stays in this process behind the relay; the shell gets its token (lib/worker-relay.mjs).
   const opened = await openWorkerRelay({ inputs: { ...inputs, maxUsd: passCap() }, shell: openWorkerSecrets(inputs, { pendulumKey: () => pendulumKeys({ inputs }) }), usageDir });
@@ -1064,6 +1070,7 @@ async function main() {
     // What the setup command runs, so the worker leaves it alone (the push refuses a change to it).
     setupGuard: outbox?.setupFiles ? await outbox.setupFiles().catch(() => null) : null,
     lfsLeftOut: lfsAsked ? outbox.lfsLeftOut : null,
+    ciOpen: !!ciAsked,
   });
   writeOwn(join(usageDir, "task-card.md"), prompt.split("\n---\n")[0]);
   const session = { id: null, canResume: true };

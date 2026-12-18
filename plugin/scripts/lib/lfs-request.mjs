@@ -1,22 +1,18 @@
 // Git LFS files on demand (#1074): a repository's .lfsconfig leaves folders out of a stage's checkout (lfs.fetchexclude),
 // and a task that reads one asks for it. The agent's shell has no GitHub credential, so a bare `git lfs pull` fails there
 // by design; instead its helper (LFS_HELPER, laid in $PENDULUM_LFS) writes one request file and waits, and Pendulum, on
-// its trusted side, reads the request through the agent's sandbox (handoff.mjs lfsTake), downloads the matching objects
+// its trusted side, reads the request through the agent's sandbox (handoff.mjs takeRequests), downloads the matching objects
 // with its own token into the machine's store, hands them to the checkout as every Git LFS hand-over is (outbox.mjs
 // lfsOnRequest), and answers in a file the helper reads. The helper then checks the files out. No token, no new host.
-import { lstat, opendir } from "node:fs/promises";
 import { LEGACY_POINTER_HEAD, LFS_FETCH_WARN_BYTES, POINTER_HEAD } from "./lfs.mjs";
-import { lfsPut, lfsTake } from "./handoff.mjs";
 import { log } from "./inputs.mjs";
+import { requestListener } from "./stage-requests.mjs";
 
 /**
  * The bounds on one request: patterns, a pattern's length, all patterns' length together (they reach git-lfs as one
  * argument, far below the kernel's argument limit), the request file's size.
  */
 export const LFS_REQUEST = Object.freeze({ patterns: 32, length: 512, total: 4096, bytes: 16384, stars: 4 });
-
-/** A request file's name: the helper's random id. */
-const REQUEST_NAME = /^req-[0-9a-f]{16}$/;
 
 /** The helper's file name in $PENDULUM_LFS. */
 export const LFS_HELPER_NAME = "pendulum-lfs";
@@ -126,48 +122,15 @@ while :; do
 done
 `;
 
-/** How often a request is looked for: by name from Pendulum's side where it can list the directory, else through the sandbox. */
-export const LFS_LISTEN_MS = Object.freeze({ host: 1_000, sandbox: 10_000 });
-
 /**
- * The stage's listener for the agent's Git LFS requests ($PENDULUM_LFS, `dir`): lays the helper, then looks for
- * requests until `stop()`. Where Pendulum's own process can list the directory (local mode: the agent's temp folder is
- * readable), it looks by name every second and reads through the sandbox only when a request is there; else (a runner,
- * where the agent's folder is closed to Pendulum's user) it reads through the sandbox every ten seconds. Requests are
- * answered one at a time, each by `fetch(patterns, {large, onProgress})` (outbox.mjs lfsOnRequest), its progress written
- * at most every five seconds. `onDone(record)` is told each request's record ({at, patterns, large, outcome, reason,
- * files, bytes, downloadBytes, ms}); `records()` gives them all (result.json lfsRequests).
+ * The stage's listener for the agent's Git LFS requests ($PENDULUM_LFS, `dir`; stage-requests.mjs requestListener):
+ * lays the helper, then answers each request by `fetch(patterns, {large, onProgress, signal})` (outbox.mjs
+ * lfsOnRequest), its progress written at most every five seconds. `onDone(record)` is told each request's record ({at,
+ * patterns, large, outcome, reason, files, bytes, downloadBytes, ms}); `records()` gives them all (result.json lfsRequests).
  */
-export async function lfsListener({ dir, env, fetch, onDone = null, io = { take: lfsTake, put: lfsPut }, listMs = LFS_LISTEN_MS }) {
+export async function lfsListener({ dir, env, fetch, onDone = null, io, listMs }) {
   const records = [];
-  // stop() ends a request in flight: its git-lfs runs and its download (outbox.mjs lfsOnRequest `signal`).
-  const ending = new AbortController();
-  const answer = (id, line) => io.put(dir, { [`ans-${id}`]: { text: `${line}\n` } }, env).catch((e) => log(`Git LFS request ${id}: answer not written (${String(e?.message || e).slice(0, 120)})`));
-  await io.put(dir, { [LFS_HELPER_NAME]: { text: LFS_HELPER, mode: 0o755 } }, env);
-  // Whether a request file is there, from Pendulum's side: the directory itself, never a link the agent put in its
-  // place (that would answer for a directory of Pendulum's choosing), listed without blocking and only up to the first
-  // request; null when Pendulum's user cannot list it (a runner: read through the sandbox instead).
-  const hostSees = async () => {
-    try {
-      const at = await lstat(dir);
-      if (!at.isDirectory()) return false;
-      let seen = false;
-      for await (const e of await opendir(dir)) {
-        if (!e.isFile() || !REQUEST_NAME.test(e.name)) continue;
-        seen = true;
-        break;
-      }
-      const now = await lstat(dir);
-      return seen && now.isDirectory() && now.ino === at.ino && now.dev === at.dev;
-    } catch (e) {
-      return e.code === "ENOENT" ? false : null;
-    }
-  };
-  let host = (await hostSees()) !== null;
-  let stopped = false;
-  let timer = null;
-  let busy = false;
-  const serve = async (name, text) => {
+  const serve = async (name, text, { answer, signal }) => {
     const req = parseLfsRequest(text, name);
     if (!req.id) return;
     if (req.refused) return void (await answer(req.id, `refused ${req.refused}`));
@@ -183,7 +146,7 @@ export async function lfsListener({ dir, env, fetch, onDone = null, io = { take:
       say(`progress ${doneBytes} ${totalBytes}`);
     };
     // The error's own words (machine paths) stay in Pendulum's log; the agent and result.json get the plain fact.
-    const got = await fetch(req.patterns, { large: req.large, onProgress, signal: ending.signal }).catch((e) => {
+    const got = await fetch(req.patterns, { large: req.large, onProgress, signal }).catch((e) => {
       log(`Git LFS request ${req.id}: ${String(e?.message || e).slice(0, 200)}`);
       return { outcome: "refused", reason: "the download failed", files: 0, bytes: 0, downloadBytes: 0 };
     });
@@ -198,35 +161,8 @@ export async function lfsListener({ dir, env, fetch, onDone = null, io = { take:
       // a card line never fails a request
     }
   };
-  const tick = async () => {
-    if (stopped || busy) return;
-    busy = true;
-    try {
-      const seen = host ? await hostSees() : true;
-      if (seen === null) host = false;
-      if (seen) for (const [name, text] of Object.entries(await io.take(dir, env))) if (!stopped) await serve(name, text);
-    } catch (e) {
-      log(`Git LFS requests: ${String(e?.message || e).slice(0, 160)}`);
-    } finally {
-      busy = false;
-      if (!stopped) schedule();
-    }
-  };
-  const schedule = () => {
-    timer = setTimeout(tick, host ? listMs.host : listMs.sandbox);
-    timer.unref?.();
-  };
-  schedule();
-  return {
-    records: () => records.slice(),
-    stop: () => {
-      stopped = true;
-      ending.abort();
-      if (timer) clearTimeout(timer);
-    },
-    /** Look now (tests). */
-    tick,
-  };
+  const listener = await requestListener({ dir, env, helper: { name: LFS_HELPER_NAME, text: LFS_HELPER }, serve, what: "Git LFS requests", ...(io ? { io } : {}), ...(listMs ? { listMs } : {}) });
+  return { records: () => records.slice(), stop: listener.stop, tick: listener.tick };
 }
 
 /** The task card's note when the stage's checkout leaves Git LFS files out (`left`: {files, bytes}), else "". */
