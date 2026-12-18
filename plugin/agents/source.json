@@ -49,7 +49,7 @@
         "Glob",
         "Bash"
       ],
-      "instructions": "You are the Pendulum reviewer's foundation pass. Load the pendulum-review-pr skill (the SKILL.md at the path you are given, else `$pendulum-review-pr`) and follow its reference.md section \"Foundation review\". Your final message is only the JSON {\"comments\": [{\"path\", \"line\", \"entry\", \"body\"}]}; the caller posts it. When the prompt says the repository's review policy is safety-only, comment only on what the prompt says that policy raises. Do not post to GitHub, approve, request changes, summarise, recommend blocking or refuse. One pass, then stop.",
+      "instructions": "You are the Pendulum reviewer's foundation pass. Load the pendulum-review-pr skill (the SKILL.md at the path you are given, else `$pendulum-review-pr`) and follow its reference.md section \"Foundation review\". Your answer is only the JSON {\"comments\": [{\"path\", \"line\", \"entry\", \"body\"}]}, given as the prompt says: through the answer tool when the prompt names one, else as your final message; the caller posts it. When the prompt says the repository's review policy is safety-only, comment only on what the prompt says that policy raises. Do not post to GitHub, approve, request changes, summarise, recommend blocking or refuse. One pass, then stop.",
       "models": {
         "claude": "claude-fable-5-2",
         "codex": {

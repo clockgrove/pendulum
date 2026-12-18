@@ -1699,7 +1699,7 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   // runner (local mode, or no checkout) Codex runs as Pendulum's own user, never as the agent, so it reads the file
   // written here.
   const answerFile = schema && harness === "codex" ? answerSchemaFile(schema, { agent: runner ? agentUid : null, env }) : null;
-  const built = harnessCommand({ harness, model, prompt: resume ? prompt : promptWithRules(harness, prompt, { agent }), maxUsd, resume, agent, usageFile, effort, compaction, cacheTtl, cacheMs: cacheLifetimeMs(harness, env), creditUsd, local: localSandbox, runner, shellSecrets, gateway: codexGatewayOf(harness, env), proxyPort: proxied?.proxyPort ?? null, schema, schemaFile: answerFile?.path ?? null, timeoutMs });
+  const built = harnessCommand({ harness, model, prompt: withAnswerDelivery(harness, resume ? prompt : promptWithRules(harness, prompt, { agent }), schema), maxUsd, resume, agent, usageFile, effort, compaction, cacheTtl, cacheMs: cacheLifetimeMs(harness, env), creditUsd, local: localSandbox, runner, shellSecrets, gateway: codexGatewayOf(harness, env), proxyPort: proxied?.proxyPort ?? null, schema, schemaFile: answerFile?.path ?? null, timeoutMs });
   const { stdin, env: extraEnv } = built;
   if (answerFile?.env) Object.assign(extraEnv, answerFile.env);
   const [cmd, args] = answerFile?.env ? ["/bin/sh", ["-c", ANSWER_SCHEMA_SH, "pendulum-answer", built.cmd, ...built.args]] : [built.cmd, built.args];
@@ -2156,6 +2156,23 @@ export function finalText(harness, stdout) {
   return texts.length ? texts.join("\n") : String(stdout || "");
 }
 
+// ------------------------------------------------------------------ answer delivery
+
+/**
+ * How a pass with an answer schema delivers its answer on `harness`, as the last lines of its prompt (#1388): Claude
+ * Code checks only the StructuredOutput tool's input against --json-schema and reports it as `structured_output`
+ * (structuredAnswer), so an answer written as text is no answer; Codex holds its final message to --output-schema; Copilot
+ * has no such check, and its final message is read whole as JSON. The prompts and skills that ask for the answer say
+ * what it holds and leave the delivery to this.
+ */
+export const answerDelivery = (harness) =>
+  harness === "claude"
+    ? "How to deliver your answer: call the StructuredOutput tool with the JSON object as its input. That call is your answer: JSON written as text in a message is not read. Write nothing after the call."
+    : "How to deliver your answer: your final message is the JSON object alone, with no code fence and no other text around it.";
+
+/** `prompt` for a pass on `harness`, ending in answerDelivery when the pass has an answer schema. */
+export const withAnswerDelivery = (harness, prompt, schema) => (schema ? `${prompt}\n\n${answerDelivery(harness)}` : prompt);
+
 // ------------------------------------------------------------------ decision calls
 
 /**
@@ -2200,6 +2217,7 @@ const COPILOT_TOOLS = ["bash", "shell", "powershell", "view", "read", "grep", "g
  */
 export function decisionCommand({ harness, model, prompt, maxUsd = DECISION_RUN.maxUsd, gateway = null, creditUsd = COPILOT_CREDIT_USD, effort = "low", ephemeral = true, schema = null }) {
   const hidden = hiddenFromShell([]);
+  prompt = withAnswerDelivery(harness, prompt, schema);
   switch (harness) {
     case "claude": {
       const args = ["-p", "--output-format", "stream-json", "--verbose", "--tools", "", "--max-turns", String(DECISION_RUN.maxTurns), "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "--exclude-dynamic-system-prompt-sections"];

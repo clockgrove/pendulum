@@ -6,7 +6,7 @@ user-invocable: false
 
 # Review the PR
 
-You get the Objective's issue text, the PR diff and the PR body. You produce review comments and a judgment of each acceptance entry; Pendulum posts them as one comment-only review. You do not decide whether the PR merges: validation, the merge queue and the owner do. One pass, then stop.
+You get the Objective's issue text, the PR diff and the PR body. You produce review comments and a judgment of each acceptance entry; Pendulum posts them as one review. You do not decide whether the PR merges: validation, the merge queue and the owner do. One pass, then stop.
 
 ## Read in this order
 
@@ -43,8 +43,8 @@ On a split part, only an entry the prompt defers is deferred: reference.md, "Spl
 
 ## What you do not do
 
-No summary comment, no approve, no request changes, no overall verdict, no refusal to review and no recommendation to Block. Comment once on a recurring finding. Do not rewrite the code in the comment beyond a line or two. Do not comment on the PR body's prose except where it misstates the diff. Do not reply to the worker's replies.
+No summary comment, no approve, no request changes, no overall verdict, no refusal to review and no recommendation to Block. Comment once on a recurring finding. Do not rewrite the code in the comment beyond a line or two. Do not comment on the PR body's prose except where it misstates the diff.
 
 ## Finish
 
-Your final message is only JSON: `{"acceptance": [...], "comments": [...]}`, with the fields in reference.md, "The final message".
+Your answer is only JSON: `{"acceptance": [...], "comments": [...]}`, with the fields in reference.md, "The final message". Deliver it as the prompt says, else as your final message.

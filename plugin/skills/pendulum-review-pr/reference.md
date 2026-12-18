@@ -76,7 +76,7 @@ Pendulum never pushes a change on a protected path (`.github/`, `CODEOWNERS`, `.
 
 ## The final message
 
-`{"acceptance": [...], "comments": [...]}`, only JSON, no prose around it; the job's answer schema checks it, every field given.
+`{"acceptance": [...], "comments": [...]}`, only JSON, no prose around it; the job's answer schema checks it, every field given. Give it as the prompt says: through the answer tool when the prompt names one, else as your final message.
 
 - `acceptance` has one `{entry, met, path, line, evidence, deferred, decision}` per acceptance entry of the issue: `entry` its id exactly as the prompt lists it, `"deferred": true` on an entry deferred to a later part ("Split parts"), `"decision": "<key>"` on one a recorded decision assigns elsewhere ("Entries a decision assigns elsewhere"); else `false` and `null`.
 - `comments` holds `{path, line, entry, body, decision}`: `entry` an entry's id, or null on a finding about a repository rule or a Pendulum review rule; `"decision": "<key>"` on one about a recorded decision the code does not carry out ("Entries a decision assigns elsewhere"), else null. It may be empty, but every entry not met has one unless it is deferred or assigned by a decision.
