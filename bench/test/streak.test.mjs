@@ -1,4 +1,4 @@
-// The rules that let the scorer count the 1.0 streak honestly: a person's Pendulum workflow run, a manual un-block, an
+// The rules that let the scorer count the streak honestly: a person's Pendulum workflow run, a manual un-block, an
 // answered Question and a local operator's own comment are input; a local merge's consequences are not; dollars come
 // from spend lines when no usage artifact exists; a later P1 escape breaks the streak. Invented data, no network.
 import "../../plugin/test/temp.mjs";
@@ -359,4 +359,11 @@ test("#465: an Objective from before the rename (its events and markers under th
   assert.deepEqual(s.before, [45, 46]);
   const all = Object.values(s.harnesses).flatMap((h) => h.sequence);
   assert.deepEqual(all.map((e) => [e.issue, e.ok]), [[47, true]]);
+});
+
+test("an issue-link edit after activation (parent, sub-issue, blocking, blocked-by) is not operator input", () => {
+  const c = cleanMerge(42);
+  const events = ["parent_issue_added", "parent_issue_removed", "sub_issue_added", "sub_issue_removed", "blocking_added", "blocking_removed", "blocked_by_added", "blocked_by_removed"];
+  c.issueTimeline.push(...events.map((event) => ({ event, actor: OWNER, created_at: "2031-03-02T02:00:00Z" })));
+  assert.deepEqual([humanActions(c, "2031-03-02T01:00:00Z").length, score(c).walkAway.value], [0, true]);
 });

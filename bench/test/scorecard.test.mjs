@@ -36,7 +36,7 @@ test("the scorecard counts walk-aways, input and cost per harness, leaves unknow
   assert.deepEqual(claude.cost, { merged: 2, known: 1, unknownObjectives: 1, unknownRuns: 1, median: 2, p90: 2, max: 2, totalKnownUsd: 6 });
   assert.deepEqual([s.adopters[0].harnesses.codex.mergedShare, s.adopters[0].harnesses.codex.cost.median], [0, null]);
   assert.equal(s.adopters[0].harnesses.copilot, null);
-  assert.deepEqual({ current: s.streak.current, best: s.streak.best, met: s.streak.met }, { current: 0, best: 1, met: false });
+  assert.deepEqual({ current: s.streak.current, best: s.streak.best }, { current: 0, best: 1 });
   assert.equal(s.objectives.length, 4);
 });
 
@@ -57,4 +57,10 @@ test("the public reason names a person's action by kind and place, never by logi
   const row = { walkAway: { reason, firstHumanAction: { kind: "comment", where: "PR #12", by: "some-login", at: "2026-12-01T00:00:00Z" } } };
   assert.equal(publicWhy(row, { ok: false, why: reason }), "human action: comment on PR #12");
   assert.equal(publicWhy(row, { ok: false, why: "not merged (blocked)" }), "not merged (blocked)");
+});
+
+test("the streak the page renders is plain numbers, with no bar or met flag", () => {
+  const rows = [row(1, { mergedAt: "2031-03-02T10:00:00Z", closedAt: "2031-03-02T10:00:00Z", walkAway: { since: "2031-03-02T00:00:00Z", value: true, unseen: [], humanActions: 0 } })];
+  const s = summarize({ repositories: ["acme/app"], rows, unscored: [], scoredAt: "2031-03-03T00:00:00Z" }, { from: FROM, tag: "v1.0.0" });
+  assert.deepEqual(Object.keys(s.streak).sort(), ["best", "complete", "current", "finished", "walkAways"]);
 });

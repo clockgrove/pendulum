@@ -9,8 +9,6 @@ export const HARNESSES = Object.freeze([
   ["codex", "Codex"],
   ["copilot", "Copilot CLI"],
 ]);
-/** The 1.0 bar: consecutive walk-away merges, pooled across the adopters (bench/README.md, The streak). */
-export const BAR = 5;
 
 const ms = (at) => (at ? Date.parse(at) : NaN);
 const round2 = (n) => Math.round(n * 100) / 100;
@@ -132,12 +130,10 @@ export function summarize({ repositories = [], rows = [], unscored = [], scoredA
     }),
     all: { all: tally(counted), harnesses: slots(counted) },
     streak: {
-      bar: BAR,
       current: pool.current,
       best: pool.best,
       walkAways: pool.walkAway,
       finished: pool.finished,
-      met: pool.best >= BAR,
       // An Objective not read, or not read again, this run may sit anywhere in the sequence: the streak is then not final.
       complete: !unscored.length && !counted.some((r) => r.stale),
     },
