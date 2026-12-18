@@ -1,7 +1,7 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
 import { test } from "node:test";
 
 const plugin = join(import.meta.dirname, "..");
@@ -23,4 +23,36 @@ test("the Claude Code manifest registers every Claude agent definition the plugi
   const listed = read(".claude-plugin/plugin.json").agents.map((a) => a.replace(/^\.\//, ""));
   const shipped = readdirSync(join(plugin, "agents", "claude")).map((f) => `agents/claude/${f}`);
   assert.deepEqual([...listed].sort(), [...shipped].sort());
+});
+
+test("the npm package (package.json) is the CLI at the plugin's release: the same version, and bin is plugin/bin/pendulum", () => {
+  const pkg = read("package.json");
+  assert.equal(pkg.name, "@clockgrove/pendulum");
+  assert.equal(pkg.version, read(".claude-plugin/plugin.json").version, "the release bumps package.json with the three manifests");
+  assert.deepEqual(pkg.bin, { pendulum: "bin/pendulum" });
+});
+
+test("the npm package's files hold every file the CLI and its scripts import, and every part of the plugin but its tests", () => {
+  const { files } = read("package.json");
+  const covered = (rel) => files.some((f) => rel === f || rel.startsWith(`${f}/`));
+  // The plugin as the cloud sandbox ships it (launch.mjs packs the plugin without test/): local mode hands this tree to
+  // the harness, so a new top-level part is in the package or named here as left out.
+  const parts = readdirSync(plugin).filter((p) => !["test", "node_modules", "package.json", "README.md", "LICENSE"].includes(p));
+  assert.deepEqual(parts.filter((p) => !covered(p)), []);
+  assert.deepEqual(files.filter((f) => !existsSync(join(plugin, f))), [], "every files entry names a path the plugin has");
+  // Every relative import, dynamic import, createRequire load and `new URL(…, import.meta.url)` reachable from
+  // bin/pendulum and the scripts.
+  const SPEC = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\w*\(\s*|new URL\(\s*)"(\.{1,2}\/[^"]+)"/g;
+  const seen = new Set();
+  const missing = [];
+  const walk = (rel) => {
+    if (seen.has(rel)) return;
+    seen.add(rel);
+    if (rel.startsWith("..") || !covered(rel)) missing.push(rel);
+    if (!/\.mjs$|^bin\/pendulum$/.test(rel)) return;
+    for (const [, spec] of readFileSync(join(plugin, rel), "utf8").matchAll(SPEC)) walk(relative(plugin, join(plugin, dirname(rel), spec)));
+  };
+  for (const f of ["bin/pendulum", ...readdirSync(join(plugin, "scripts")).filter((f) => f.endsWith(".mjs")).map((f) => `scripts/${f}`)]) walk(f);
+  assert.ok([...seen].some((p) => p.startsWith("vendor/")), "the walk reaches the vendored libraries");
+  assert.deepEqual(missing, []);
 });

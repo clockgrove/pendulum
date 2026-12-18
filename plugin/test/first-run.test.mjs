@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { PREVIOUS_NAME, previousKeyDirProblem, repoFromRemote, tokenFile } from "../scripts/lib/local.mjs";
 import { whichSync } from "../scripts/lib/proc.mjs";
+import { SETUP_USAGE } from "../scripts/setup.mjs";
 
 // The `pendulum` command's first use (#457), as a newcomer meets it: the real front (plugin/bin/pendulum) in its own
 // process, in a fresh clone under a fake home; no command here reaches GitHub.
@@ -133,4 +134,16 @@ test("#465: the key folder under the previous name in ~/.config is a problem tha
   assert.ok(previousKeyDirProblem(fx.home));
   rmSync(old);
   assert.equal(previousKeyDirProblem(fx.home), null);
+});
+
+test("#1366: pendulum setup passes its command line to setup.mjs, whose --help prints its flags and reaches no step", async () => {
+  const f = fixture();
+  try {
+    const r = await pendulum(["setup", "--help"], { cwd: f.clone, env: f.env });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout, SETUP_USAGE);
+    assert.equal(r.stderr, "");
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
 });

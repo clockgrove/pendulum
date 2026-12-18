@@ -1,28 +1,6 @@
 #!/usr/bin/env node
 // Pendulum setup: apply the GitHub fixes doctor names, on consent.
-//   node scripts/setup.mjs [--repo OWNER/NAME] --yes [--apply app|labels|project|protection|default-token|workflow|all]  (several: repeat --apply, or a,b;
-//                          all, the default, is every step but app and default-token, which run only when named)
-//                          [--preset first-run]   the workflow's settings for a first run (PRESETS); a flag beside it wins
-//                          [--secret-scope repo|org] [--replace]   where the app step saves the App's secrets (default: the
-//                                                                    repository); --replace overwrites ones already there
-//                          [--ci-checks "Quality,Tests"] [--merge-queue false] [--harness claude] [--out .github/workflows/pendulum.yml]
-//                          [--action clockgrove/pendulum@vX.Y.Z]   (default: the latest Pendulum release)   the `uses:` the workflow calls (a path inside the repo works: owner/repo/dir@ref)
-//                          [--sandbox vercel [--ci-workflow NAME]]   stages run in a cloud sandbox, started by launch jobs (docs/ADAPTERS.md)
-//                          [--route local]   every Objective runs on a local serve (PENDULUM_ROUTE): the workflow keeps workflow_dispatch
-//                                                                    alone of its triggers and the Action takes no Objective; `--route=` clears it
-//                          [--runs-on RUNNER] [--ci-workflow NAME]   the work and review jobs' runner (Linux); default: the Linux runner
-//                                                                    of the CI workflow's (NAME, else the one on pull_request) job that runs
-//                                                                    setup or validation, else a required check's, else ubuntu-latest.
-//                                                                    Doctor's runner check compares against the one on pull_request.
-//                          [--add-account [HARNESS:]NAME] [--remove-account NAME]   (repeat either, or a,b) the accounts GitHub
-//                                                                    Actions and the cloud sandbox run on (PENDULUM_ACCOUNTS); a NAME alone
-//                                                                    is the workflow's harness's; adding to a harness with none declared
-//                                                                    keeps its usual account (named after it) first, as its default
-//                          [--accounts JSON]   the whole declaration, {"claude": ["claude", "claude-2"]}; `--accounts=` clears it
-//                          [--auto-account on|off]   PENDULUM_AUTO_ACCOUNT: automatic account choice
-//                                                                    With none of these a re-render keeps the file's two lines; the workflow
-//                                                                    step's note names each new secret to save (docs/INSTALL.md, Several accounts).
-// Without --repo, the repository is the origin remote of the clone (--checkout, else here), as `pendulum serve` finds it.
+// Its command line: SETUP_USAGE (`--help`), as `pendulum setup` or `node plugin/scripts/setup.mjs` from a clone.
 // Without --yes it prints what each step would do and exits. Outside the app step it verifies the App whose app_id and
 // app_private_key it is given (or PENDULUM_APP_TOKEN) and tells the adopter the App's permissions.
 //   app         a new GitHub App from a pre-filled definition (GitHub's App Manifest flow, lib/app-manifest.mjs): the
@@ -1267,6 +1245,48 @@ export const APP_STEP = "app";
  * (a repin, a migration) never runs it; it runs only when named, and last, so its refusal skips no other step.
  */
 export const DEFAULT_TOKEN_STEP = "default-token";
+/** `--help`: setup's command line, as `pendulum setup --help` and `node plugin/scripts/setup.mjs --help` print it. */
+export const SETUP_USAGE = `usage: pendulum setup [--repo OWNER/NAME] [--checkout CLONE] [--apply STEP[,STEP...]] [--yes] [flags]
+  (from a clone of Pendulum: node plugin/scripts/setup.mjs, the same flags)
+Without --yes it prints what each step would do and changes nothing.
+  --apply app|labels|project|protection|workflow|default-token|all
+      the steps, run in that order (repeat --apply, or a,b); all, the default, is every step but app and default-token,
+      which run only when named
+  --preset first-run
+      the workflow's settings for a first run (max_usd 5, max_concurrent 1, auto_merge false); a flag beside it wins
+  --secret-scope repo|org  [--replace]
+      where the app step saves the App's secrets (default: the repository); --replace overwrites ones already there
+  --ci-checks "Quality,Tests"  [--merge-queue false]
+      the required checks (PENDULUM_CI_CHECKS); --ci-checks= clears them; without it the branch's own are kept
+  --action clockgrove/pendulum@vX.Y.Z
+      the uses: the workflow calls (default: the latest Pendulum release); a path inside the repository works
+      (owner/repo/dir@ref)
+  --harness NAME, --credential api|plan, --max-usd N, --daily-usd N, --auto-merge true|false, --validation "CMD, CMD"
+      and every other workflow setting as --<name> VALUE (docs/INSTALL.md); over an existing file a re-render keeps
+      each setting it states unless a flag gives one, and --<name>= clears one
+  --sandbox vercel [--ci-workflow NAME]
+      stages run in a cloud sandbox, started by launch jobs (docs/ADAPTERS.md)
+  --route local
+      every Objective runs on a local serve (PENDULUM_ROUTE): the workflow keeps workflow_dispatch alone of its
+      triggers and the Action takes no Objective; --route= clears it
+  --runs-on RUNNER  [--ci-workflow NAME]
+      the work and review jobs' runner (Linux); default: the Linux runner of the CI workflow's (NAME, else the one on
+      pull_request) job that runs setup or validation, else a required check's, else ubuntu-latest. Doctor's runner
+      check compares against the one on pull_request.
+  --add-account [HARNESS:]NAME, --remove-account NAME
+      (repeat either, or a,b) the accounts GitHub Actions and the cloud sandbox run on (PENDULUM_ACCOUNTS); a NAME
+      alone is the workflow's harness's; adding to a harness with none declared keeps its usual account (named after
+      it) first, as its default
+  --accounts JSON
+      the whole declaration, {"claude": ["claude", "claude-2"]}; --accounts= clears it
+  --auto-account on|off
+      PENDULUM_AUTO_ACCOUNT: automatic account choice. With no account flag a re-render keeps the file's two lines;
+      the workflow step's note names each new secret to save (docs/INSTALL.md, Several accounts).
+  --out PATH
+      where the workflow step writes (default: .github/workflows/pendulum.yml)
+Without --repo, the repository is the origin remote of the clone (--checkout, else here), as \`pendulum serve\` finds it.
+`;
+
 /** Every step in the order setup runs them: the named-only ones in their place. */
 const STEP_ORDER = [APP_STEP, "labels", "project", "protection", "workflow", DEFAULT_TOKEN_STEP];
 const NAMED_ONLY = [APP_STEP, DEFAULT_TOKEN_STEP];
@@ -1436,9 +1456,13 @@ async function main() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main().catch((e) => {
-    process.stderr.write(`[pendulum] setup failed: ${e.message}\n`);
-    process.exit(1);
-  });
+  // --help (or -h) anywhere prints the command line and does nothing else: no GitHub call, no step.
+  if (process.argv.slice(2).some((a) => a === "--help" || a === "-h")) process.stdout.write(SETUP_USAGE);
+  else {
+    main().catch((e) => {
+      process.stderr.write(`[pendulum] setup failed: ${e.message}\n`);
+      process.exit(1);
+    });
+  }
 }
 
