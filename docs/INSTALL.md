@@ -16,10 +16,10 @@ What Pendulum adds, and how to set it up, check, tune, upgrade or remove it. [US
 GitHub holds every Objective's state on every route: branch, PR, issue comments and labels, board, usage artifact.
 
 - **Actions (the default):** each job runs on a fresh GitHub-hosted runner, or on your own (`--runs-on`), and is discarded. On your own runner Pendulum installs no system packages, only the harness CLI (`npm install -g` into the job's Node.js), and creates a `pendulum-agent` user, adds it to `/etc/cron.deny` and `/etc/at.deny`, and sets the runner's home and temp directory to mode 700. These outlast the job.
-- **Local mode:** the same worker and reviewer on your machine, through `pendulum serve` or `pendulum run <issue>`, every command sandboxed. The Action leaves an Objective labelled `pendulum:local` alone. Setup's `--route local` (`PENDULUM_ROUTE: local`) leaves the workflow only `workflow_dispatch`: Actions starts no runs and `serve` takes every Objective; nothing runs while no `serve` does. See [LOCAL.md](LOCAL.md).
-- **Cloud sandbox (opt-in):** one pausable Vercel Sandbox per Objective, stopped between stages. Turn it on with setup's `--sandbox vercel` and the `VERCEL_TOKEN`, `VERCEL_TEAM_ID` and `VERCEL_PROJECT_ID` secrets. Its cost goes in a vendor-cost comment and counts toward `daily_usd`. See [ADAPTERS.md](ADAPTERS.md).
+- **Local mode** ([LOCAL.md](LOCAL.md)): the same worker and reviewer on your machine, through `pendulum serve` or `pendulum run <issue>`, every command sandboxed. The Action leaves an Objective labelled `pendulum:local` alone. Setup's `--route local` (`PENDULUM_ROUTE: local`) leaves the workflow only `workflow_dispatch`: Actions starts no runs and `serve` takes every Objective; nothing runs while no `serve` does.
+- **Cloud sandbox** ([ADAPTERS.md](ADAPTERS.md)): opt-in, one pausable Vercel Sandbox per Objective, stopped between stages. Turn it on with setup's `--sandbox vercel` and the `VERCEL_TOKEN`, `VERCEL_TEAM_ID` and `VERCEL_PROJECT_ID` secrets. Its cost goes in a vendor-cost comment and counts toward `daily_usd`.
 
-The rest of this page is the Actions route.
+The rest of this page covers Actions.
 
 ## Install footprint
 
@@ -106,7 +106,7 @@ Once a head's other validation passes, the work and review stages run the checks
 
 ## Claude on your subscription
 
-On your own repository, Claude Code can bill your Claude subscription instead of an API key: the `plan` credential.
+Claude Code can bill your Claude subscription instead of an API key: the `plan` credential.
 
 1. **Get a token:** run `claude setup-token` on your machine. It prints a year-long token and saves it nowhere.
 2. **Save it:** `gh secret set CLAUDE_CODE_OAUTH_TOKEN`, pasting at the prompt (`--body` leaves it in shell history). A declared account other than `claude` uses `CLAUDE_CODE_OAUTH_TOKEN_<NAME>` ([Several accounts](#several-accounts)).
@@ -123,6 +123,7 @@ Every Claude call then uses only this token, never an `ANTHROPIC_API_KEY` beside
 - Claude Code: `claude plugin marketplace add https://github.com/clockgrove/pendulum.git`, then `claude plugin install pendulum@clockgrove`
 - Codex: `codex plugin marketplace add clockgrove/pendulum`, then `codex plugin add pendulum@clockgrove`
 - Copilot CLI: `copilot plugin marketplace add clockgrove/pendulum`, then `copilot plugin install pendulum@clockgrove`
+- npm, no plugin: `npx @clockgrove/pendulum <command>` runs the `pendulum` CLI.
 
 Commands: `/pendulum:pendulum-` followed by `file`, `status`, `stop`, `restart`, `run`, `serve`, `review-here`, `kick`, `handover`, `score`, `report`, `doctor` or `setup`. The plugin installs from `main`, never a release tag, and stays at its version until you update it ([Upgrade](#upgrade)); doctor and `pendulum serve` warn when it is older than the workflow's pin. To run setup at exactly a release, use a clone at that tag ([Set it up](#set-it-up)).
 
@@ -312,10 +313,10 @@ The progress comment, `ran.account` and the scorecard name each stage's account.
 
 ## Upgrade
 
-Your workflow pins an exact tag (`clockgrove/pendulum@vX.Y.Z`). Pendulum publishes no floating tag (`v0`, `v1`), and release tags cannot be moved or deleted, so what runs changes only when you upgrade.
+Your workflow pins an exact tag (`clockgrove/pendulum@vX.Y.Z`). Pendulum publishes no floating tag, and release tags cannot be moved or deleted: what runs changes only when you upgrade.
 
 1. Read the release notes between your tag and the new one.
-2. Re-render the workflow with the new release's setup: `node <pendulum clone at vX.Y.Z>/plugin/scripts/setup.mjs --repo OWNER/NAME --apply workflow --action clockgrove/pendulum@vX.Y.Z --yes`. It keeps your env lines as written and moves the pin. A commit-pinned file gets `@<sha> # <tag>` on every `uses:` line. Re-render on every upgrade, because an older file lacks jobs the new Action expects.
+2. Re-render the workflow with the new release's setup: `node <pendulum clone at vX.Y.Z>/plugin/scripts/setup.mjs --repo OWNER/NAME --apply workflow --action clockgrove/pendulum@vX.Y.Z --yes`. It keeps your env lines as written and moves the pin. A commit-pinned file gets `@<sha> # <tag>` on every `uses:` line. Re-render on every upgrade: an older file lacks jobs the new Action expects.
 3. Merge it and run doctor. A running `pendulum serve` started from a release takes the new pin at its next stage boundary ([LOCAL.md](LOCAL.md#settings-and-repins-while-serve-runs)).
 4. If you committed Pendulum's skills, copy them again; committed copies never update and override the plugin's.
 5. Update the plugin on each machine, then start a new session:
