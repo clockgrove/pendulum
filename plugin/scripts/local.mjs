@@ -93,7 +93,7 @@ import { EDITED_REASON, authorGate, foundationTrusted, labelsVouched, objectiveI
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
 import { DRAFT_LABEL, draftActivationHold, goTrust, isDraft, labelTrust, readDraftActivationHold, stopCause } from "./lib/stop.mjs";
-import { cpuFits, cpuRoom, cpuWindow, freeOwnSlots, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, readPressure, saturatedAt, saturation, saveCpu, slotHolders, slotsDir, takeSlot, takenSince } from "./lib/machine.mjs";
+import { cpuFits, cpuRoom, cpuWindow, freeOwnSlots, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, onlyNames, readPressure, saturatedAt, saturation, saveCpu, slotHolders, slotsDir, takeSlot, takenSince } from "./lib/machine.mjs";
 import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, hostAfterFailedLaunch, launchStage, stageExitOf, writeWhole } from "./stage-host.mjs";
 import { lapseFacts, lapseInput, openLapseCheck } from "./lib/lapse-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -2339,16 +2339,17 @@ export class Local {
   }
 
   /**
-   * The shell variables a stage may get, split by this machine's own allow-list, machine.json's `env` (`allowed`; lib/local.mjs
-   * localEnvNames, machine.mjs machineEnv): those PENDULUM_LOCAL_ENV names (this shell's list, else the default branch's
-   * workflow's), `passed` reaching every stage and `refused` none; and the worker secrets' SOURCEs (`secrets`, the
-   * worker_secrets setting a stage reads: servedSettings), whose values serve hands the worker only when allowed
-   * (localSecretValues). `problem`: machine.json's `env` could not be read, so none pass.
+   * The shell variables a stage may get, split by this machine's own allow-lists (lib/local.mjs localEnvNames, machine.mjs
+   * machineEnv): those PENDULUM_LOCAL_ENV names (this shell's list, else the default branch's workflow's) against
+   * machine.json's `env`, never a name its `secrets` lists, `passed` reaching every stage and `refused` none; and the
+   * worker secrets' SOURCEs (`secrets`, the worker_secrets setting a stage reads: servedSettings) against its `secrets`
+   * (`allowed`), whose values serve hands the worker only when listed (localSecretValues). `problem`: machine.json could
+   * not be read, so none pass.
    */
   localEnv() {
-    const allowed = machineEnv({ home: this.machinePlaces().home });
+    const machine = machineEnv({ home: this.machinePlaces().home });
     const spec = servedSettings(this.wf || {}, process.env, this.harness).PENDULUM_WORKER_SECRETS || "";
-    return { ...localEnvNames(list(process.env.PENDULUM_LOCAL_ENV || this.wf?.PENDULUM_LOCAL_ENV), allowed.names), secrets: localEnvNames(workerSecretSources(spec), allowed.names), allowed: allowed.names, problem: allowed.problem };
+    return { ...localEnvNames(list(process.env.PENDULUM_LOCAL_ENV || this.wf?.PENDULUM_LOCAL_ENV), machine.names, machine.secrets), secrets: localEnvNames(workerSecretSources(spec), machine.secrets), allowed: machine.secrets, problem: machine.problem };
   }
 
   /**
@@ -2801,7 +2802,7 @@ export class Local {
     // The work and review stages: the worker secrets' values from this shell (lib/worker-secrets.mjs), which the worker
     // carries to its harness only and the review stage to its fix and answer passes only (never the reviewer), as the
     // workflow's `worker_secret_values` reaches a runner's; nothing before the stage gets them.
-    // Only the SOURCEs machine.json's `env` allows (localEnv): the setting may come from the workflow, repository content.
+    // Only the SOURCEs machine.json's `secrets` lists (localEnv): the setting may come from the workflow, repository content.
     const values = script === "worker.mjs" || script === "review.mjs" ? localSecretValues(input("worker_secrets", { env }), process.env, this.localEnv().allowed) : "";
     // This process posts what the stage leaves too: none of those values. Its host redacts every one it relays. Only
     // the handed ones: a stage here never sees another, and holding one would refuse a push that writes it.
@@ -5461,7 +5462,7 @@ export class Local {
     const read = (ref) => String(spawnSync("git", ["-C", this.dev, "rev-parse", "-q", "--verify", `${ref}^{commit}`], { encoding: "utf8", timeout: 30_000 }).stdout || "").trim();
     const rev = read(branch) || read("HEAD");
     if (!rev) throw new Error(`no commit of ${this.dev} to probe`);
-    return { rev, ...probeInputs({ lockfiles: branchLockfiles(this.dev, rev), settings: env, hosts: this.domains(), secrets: secretPresence(input("worker_secrets", { env }) || "", process.env) }) };
+    return { rev, ...probeInputs({ lockfiles: branchLockfiles(this.dev, rev), settings: env, hosts: this.domains(), secrets: secretPresence(input("worker_secrets", { env }) || "", onlyNames(process.env, this.localEnv().allowed)) }) };
   }
 
   /**
@@ -5540,7 +5541,9 @@ export class Local {
       const found = violationGaps(commands.flatMap((c) => c.lines));
       const spec = input("worker_secrets", { env }) || "";
       // With the relay, each provider it holds a key for is reached through it alone: its host refused to a command is no gap.
-      const gaps = gapFixes({ ...found, secrets: missingWorkerSecrets(spec, process.env), commands }, { route: "local", spec, relayed: relay?.hosts ?? [] });
+      // A SOURCE machine.json's `secrets` does not list is missing as the worker would see it, and its fix names that list.
+      const allowed = this.localEnv().allowed;
+      const gaps = gapFixes({ ...found, secrets: missingWorkerSecrets(spec, onlyNames(process.env, allowed)), commands }, { route: "local", spec, relayed: relay?.hosts ?? [], allowed });
       const record = { key: now.key, inputs: { lockfiles: now.lockfiles, settings: now.settings, hosts: now.hosts, secrets: now.secrets }, rev: now.rev, at: new Date().toISOString(), passed: gaps.length === 0, hold: holdsStarts(gaps), gaps: gaps.length, rows: gaps, commands: commands.map(({ lines: _l, ...c }) => c) };
       writeProbe(this.dev, record);
       return record;

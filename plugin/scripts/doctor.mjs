@@ -288,13 +288,23 @@ export function ownerLimitChecks({ inputs, local = false, stage = {} }) {
 }
 
 /**
+ * How doctor reads a worker secret's SOURCE: `worker_secret_values` (a job, a stage), else, off Actions, this shell,
+ * where local mode reads only the SOURCEs machine.json's `secrets` lists (`allowed`; null: no such gate). `barred(s)`:
+ * a SOURCE this shell holds but serve would not hand the worker (localEnvChecks names it), so no row reads it.
+ */
+export function secretLookup({ inputs, env = process.env, allowed = null }) {
+  const values = parseSecretValues(inputs.workerSecretValues);
+  const barred = (s) => !!allowed && !allowed.includes(s) && !values.has(s);
+  return { values, barred, lookup: (s) => values.get(s) ?? (env.GITHUB_ACTIONS || barred(s) ? undefined : env[s]) };
+}
+
+/**
  * The gateway relay (lib/gateway-relay.mjs), when the worker secrets carry a Vercel AI Gateway or OpenRouter key: it is relayed, never handed
  * over, so a harness the relay does not reach yet, or a machine without its forwarder's tools, Blocks every stage.
  */
-export function gatewayRelayChecks({ inputs, env = process.env, which = whichSync }) {
+export function gatewayRelayChecks({ inputs, env = process.env, which = whichSync, allowed = null }) {
   // Such a key under any other name (another case, or such a key's value): withheld from the worker.
-  const values = parseSecretValues(inputs.workerSecretValues);
-  const ws = workerSecrets({ spec: inputs.workerSecrets, lookup: (src) => values.get(src) ?? (env.GITHUB_ACTIONS ? undefined : env[src]), pendulumKey: "" });
+  const ws = workerSecrets({ spec: inputs.workerSecrets, lookup: secretLookup({ inputs, env, allowed }).lookup, pendulumKey: "" });
   const odd = unrelayedGatewayKeys(ws.env);
   const out = odd.length ? [WARN("gateway relay", `${odd.map(nameLabel).join(", ")}: a Vercel AI Gateway or OpenRouter key under a name other than ${RELAYED_LABEL}, so the worker never gets it (such a key is only ever relayed)`, `opt the key in as ${Object.values(RELAY_PROVIDERS).map((p) => `${p.names[0]}=SOURCE`).join(" or ")}, the names Pendulum relays`)] : [];
   const relayed = parseWorkerSecrets(inputs.workerSecrets).entries.filter((e) => RELAYED_NAMES.includes(e.name)).map((e) => e.name);
@@ -319,11 +329,9 @@ export function localEnvWorkerNames(spec, localEnv) {
 
 export function workerSecretChecks({ inputs, env = process.env, pendulumKey = () => pendulumKeys({ inputs, env }), allowed = null }) {
   if (!String(inputs.workerSecrets || "").trim()) return [];
-  const values = parseSecretValues(inputs.workerSecretValues);
-  // Local mode reads a SOURCE from this shell only when machine.json's `env` allows it (`allowed`; localEnvChecks names
-  // the rest): null, no such gate.
-  const barred = (s) => !!allowed && !allowed.includes(s) && !values.has(s);
-  const ws = workerSecrets({ spec: inputs.workerSecrets, lookup: (s) => values.get(s) ?? (env.GITHUB_ACTIONS || barred(s) ? undefined : env[s]), pendulumKey: pendulumKey() });
+  // A SOURCE machine.json's `secrets` does not list is localEnvChecks's to name, not missing here (secretLookup).
+  const { barred, lookup } = secretLookup({ inputs, env, allowed });
+  const ws = workerSecrets({ spec: inputs.workerSecrets, lookup, pendulumKey: pendulumKey() });
   ws.missing = ws.missing.filter((n) => !ws.entries.some((e) => e.name === n && barred(e.source)));
   const out = [];
   for (const r of ws.refused) out.push(WARN("worker secrets", `refused ${refusedEntry(r)}: ${REFUSAL_TEXT[r.code]}`, "remove it from worker_secrets (PENDULUM_WORKER_SECRETS); pass a key of its own as NAME=SOURCE"));
@@ -839,7 +847,7 @@ export function openrouterLimitRow(row, what, r, { worker = false } = {}) {
  * OpenRouter's key limits, read for free (GET /api/v1/key): Pendulum's own key when it answers the decision calls
  * (lib/decider.mjs deciderKeyState), and the worker's relayed OPENROUTER_API_KEY when the worker secrets give it a value.
  */
-export async function openrouterLimitChecks({ inputs, env = process.env, home = homedir(), read = readKeyLimits }) {
+export async function openrouterLimitChecks({ inputs, env = process.env, home = homedir(), read = readKeyLimits, allowed = null }) {
   const out = [];
   // A key of another provider's shape (a Vercel AI Gateway key) is never sent to OpenRouter: it FAILs unread.
   const checked = async (row, what, key, opts) => {
@@ -849,8 +857,8 @@ export async function openrouterLimitChecks({ inputs, env = process.env, home = 
   };
   const own = deciderKeyState({ inputs, env, home });
   if (own.key && own.provider === OPENROUTER) out.push(await checked("openrouter key", "Pendulum's OpenRouter key (decision calls)", own.key));
-  const values = parseSecretValues(inputs.workerSecretValues);
-  const ws = workerSecrets({ spec: inputs.workerSecrets, lookup: (src) => values.get(src) ?? (env.GITHUB_ACTIONS ? undefined : env[src]), pendulumKey: "" });
+  // The worker's key as serve would hand it: never a SOURCE machine.json's `secrets` bars (`allowed`, secretLookup).
+  const ws = workerSecrets({ spec: inputs.workerSecrets, lookup: secretLookup({ inputs, env, allowed }).lookup, pendulumKey: "" });
   const name = RELAY_PROVIDERS[OPENROUTER.kind].names.find((n) => ws.env[n]);
   if (name) out.push(await checked("openrouter worker key", `the worker's relayed ${name}`, ws.env[name], { worker: true }));
   return out;
@@ -1025,7 +1033,7 @@ export async function githubChecks({ inputs, repo, token, app, notice = false, e
   // Which decider answers the decision calls (red-check triage, the drift advisory): where the key is read, a job or local mode.
   if (job || local) out.push(deciderCheck({ inputs, env }));
   // OpenRouter's key limits (GET /api/v1/key, free): Pendulum's decision key and the worker's relayed key.
-  if (job || local) out.push(...(await openrouterLimitChecks({ inputs, env })));
+  if (job || local) out.push(...(await openrouterLimitChecks({ inputs, env, allowed: local ? machineEnv().secrets : null })));
 
   // The workflow as the default branch on GitHub has it (what the next run uses), not a local copy that may be behind.
   const repoData = await getRepo(repo, { token });
@@ -3046,18 +3054,19 @@ export function localDomainChecks({ inputs, env = process.env, local }) {
 }
 
 /**
- * Local mode: the shell variables a stage may get against this machine's allow-list, machine.json's `env` (lib/local.mjs
- * localEnvNames, as serve's localEnv splits them): those PENDULUM_LOCAL_ENV names (`env`'s, this shell's over the
- * repository's) and the worker secrets' SOURCEs (`workerSecrets`, the worker_secrets setting). A WARN naming each that
- * is not allowed, else a PASS naming those that pass; nothing when neither names any.
+ * Local mode: the shell variables a stage may get against this machine's allow-lists (lib/local.mjs localEnvNames, as
+ * serve's localEnv splits them): those PENDULUM_LOCAL_ENV names (`env`'s, this shell's over the repository's) against
+ * machine.json's `env`, never one its `secrets` lists, and the worker secrets' SOURCEs (`secretSpec`, the worker_secrets
+ * setting) against its `secrets`. A WARN naming each that is not allowed, else a PASS naming those that pass; nothing
+ * when neither names any.
  */
 export function localEnvChecks({ env = process.env, local, home = homedir(), secretSpec = "" }) {
   const requested = String(env.PENDULUM_LOCAL_ENV || "").split(/[\s,]+/).filter(Boolean);
   const sources = workerSecretSources(secretSpec);
   if (!local || !(requested.length || sources.length)) return [];
   const allowed = machineEnv({ home });
-  const shared = localEnvNames(requested, allowed.names);
-  const secrets = localEnvNames(sources, allowed.names);
+  const shared = localEnvNames(requested, allowed.names, allowed.secrets);
+  const secrets = localEnvNames(sources, allowed.secrets);
   const line = localEnvRefusedLine({ refused: shared.refused, secrets: secrets.refused, problem: allowed.problem });
   if (line) return [WARN("machine.json env", line, LOCAL_ENV_FIX)];
   const them = (xs) => (xs.length === 1 ? "it" : "them");
@@ -3174,11 +3183,11 @@ export function settingsRows(layers, { verbose = true } = {}) {
     .sort()
     .map((k) => `${k} ${JSON.stringify(String(layers.values[k]).slice(0, 40))} (${layers.from[k] === "machine" ? "this machine" : layers.from[k]}): ${valueProblem(k, String(layers.values[k]))}`);
   // A command or gate a repository variable alone sets (inputs.mjs GATE_SETTINGS): the variable is ignored and the
-  // workflow sets none, so the gate the repository meant is not in force.
+  // workflow's env block (the layer settingLayers reads) sets none, so the gate the repository meant is not in force.
   const gateless = (layers.excluded || []).filter((k) => GATE_SETTINGS.has(k) && String(layers.values?.[k] ?? "").trim() === "").sort();
   return [
     PASS("settings", lines.length ? `each over the one below (Pendulum's defaults, the workflow, the repository's variables, this machine)${more}:\n       ${lines.join("\n       ")}` : `every one at Pendulum's defaults${more}`),
-    ...(gateless.length ? [FAIL("gate settings", `${gateless.join(", ")} ${gateless.length === 1 ? "is" : "are"} set only as a repository variable, which Pendulum ignores, and the workflow sets none: ${gateless.length === 1 ? "that command or gate is" : "those commands or gates are"} not in force`, "move each into .github/workflows/pendulum.yml's env block on the default branch, through a pull request, then delete the variable")] : []),
+    ...(gateless.length ? [FAIL("gate settings", `${gateless.join(", ")} ${gateless.length === 1 ? "is" : "are"} set only as a repository variable, which Pendulum ignores, and the workflow's env block sets none: ${gateless.length === 1 ? "that command or gate is" : "those commands or gates are"} not in force`, "move each into .github/workflows/pendulum.yml's env block on the default branch, through a pull request, then delete the variable")] : []),
     ...(ignored.length ? [WARN("repository variables", ignored.join("; "), "delete or correct those variables; a setting only the workflow file sets goes in its env block, through a pull request")] : []),
     ...(untaken.length ? [WARN("setting values", `${untaken.join("; ")}; each reads as its default`, "correct the value in the workflow's env block (or this machine's environment)")] : []),
   ];
@@ -3234,8 +3243,10 @@ async function main() {
   const results = [defaultsCheck(inputs), ...(previous ? [FAIL("key folder", previous, `mv ${join(homedir(), ".config", PREVIOUS_NAME)} ${pendulumKeyDir(homedir())}`)] : []), ...(linked ? [linked] : []), ...source, ...settingsRows(layers, { verbose: !!args.verbose }), timeZoneCheck(stage), reviewValidationCheck(inputs), ...ownerLimitChecks({ inputs, local, stage })];
   results.push(...(await credentialChecks({ inputs, probe: !!args.probe, local })));
   results.push(...(await reviewerCredentialChecks({ inputs, probe: !!args.probe, local })));
-  results.push(...workerSecretChecks({ inputs, env, allowed: local ? machineEnv().names : null }));
-  results.push(...gatewayRelayChecks({ inputs, env }));
+  // Local mode reads a worker secret's SOURCE from this shell only when machine.json's `secrets` lists it.
+  const secretSources = local ? machineEnv().secrets : null;
+  results.push(...workerSecretChecks({ inputs, env, allowed: secretSources }));
+  results.push(...gatewayRelayChecks({ inputs, env, allowed: secretSources }));
   results.push(...localDomainChecks({ inputs, env, local }));
   results.push(...localEnvChecks({ env, local, secretSpec: inputs.workerSecrets }));
   // The login a stage of this harness runs on: its default declared account's, else this shell's (lib/accounts.mjs).

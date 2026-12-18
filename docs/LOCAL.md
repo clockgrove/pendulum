@@ -2,7 +2,7 @@
 
 Local mode runs Pendulum's worker and reviewer on your machine instead of a GitHub runner.
 The task card, skills, exits and GitHub state are the same; only the sandbox differs.
-Use it when your tests need your machine (a database, a GPU, a big toolchain), to bill your own harness login, or to try Pendulum without the App.
+Use it when your tests need your machine (a database, a GPU, a toolchain), to bill your own harness login, or to try Pendulum without the App.
 [USAGE.md, Glossary](USAGE.md#glossary) defines the terms.
 
 ## Platforms
@@ -259,6 +259,8 @@ Each figure says how it is billed:
 - "Copilot AI credits, billed to the seat": Copilot.
 - "billing not recorded": a custom `ANTHROPIC_BASE_URL` with no key, an unknown key source, Claude paid extra usage (`isUsingOverage`), or no sign either way.
 
+The caps count every figure, whatever its billing.
+
 While a stage runs, each write of its comment carries the dollars reported so far (`usd`).
 A pass still running or ended without a report counts as a run of unknown cost (`usdUnknown`), so a killed stage never shows $0.
 `daily_usd` names unknown runs ("plus N runs of unknown cost") without counting them.
@@ -278,7 +280,7 @@ Before resuming a GitHub 5xx pause, it reads githubstatus.com (`GITHUB_STATUS_UR
 During an incident it keeps waiting; with all operational, the request gets one more try, and a second 5xx Blocks with cause `pendulum`.
 
 An Objective paused on one outage for `PENDULUM_LOCAL_OUTAGE_HOURS` (12) is Blocked with External cause `outage`.
-One `serve` keeps that count in memory.
+That count lives in one `serve`'s memory; another `serve` starts it afresh.
 
 `run --wait` and `review --wait` wait in place by the same rules and renew the lease every five minutes.
 Past twelve hours they exit 75 instead of Blocking.
@@ -487,7 +489,7 @@ It must be a regular file of yours, with one link, writable by no one else.
 
 Within a group: fewest starts since the account's last reading, then most quota left, then oldest last limit, then oldest last start, then first declared.
 An account that fails the harness checks is skipped and rechecked in ten minutes; with none ready, the stage Blocks (cause `setup`).
-A paused Objective moves by itself to a free account at the next tick.
+A paused Objective moves to a free account at the next tick.
 
 **Quota left** comes from each stage's `result.json` (`quota`): Claude Code reports it on a claude.ai subscription, Codex on a ChatGPT login.
 API keys, hosted gateways and Copilot report none.
@@ -498,7 +500,7 @@ The account is passed over for 1, then 4, then 24 hours in a row (`PENDULUM_GUES
 The Objective moves to a free account, or Blocks once with `provider-quota` when none is free.
 A pinned stage, or one with automatic choice off, Blocks with `provider-quota`.
 
-**Recorded by name:** `result.json` (`account`), the progress comment and the scorecard's Harness column name the account; no path or credential reaches GitHub.
+**Recorded by name:** `result.json` (`account`), the progress comment and the scorecard name the account; no path or credential reaches GitHub.
 
 **Checked at every stage start.** A bad account stops `serve` from starting and Blocks a stage (cause `setup`), naming only the account.
 Fix the file, then run `pendulum resume <issue>`.
@@ -509,13 +511,13 @@ An account is bad when:
 - its token file is outside `~/.config/pendulum`, is one of Pendulum's own secrets, is not a regular owner-only file with one link, or is empty;
 - `serve`'s shell sets a `CLAUDE_CONFIG_DIR` or `CODEX_HOME` no account declares.
 
-`pendulum doctor` checks each declared account, including its login (`claude auth status`, `codex login status`, or GitHub accepting a Copilot token).
+`pendulum doctor` checks each declared account and its login.
 
 ## Worker secrets
 
 A worker spends through the repository's own key only on opt-in:
 - `PENDULUM_WORKER_SECRETS: VERCEL_AI_GATEWAY_API_KEY=WORKER_VERCEL_AI_GATEWAY_API_KEY` in the workflow's env block (or your shell);
-- `export WORKER_VERCEL_AI_GATEWAY_API_KEY=...` in `pendulum serve`'s shell, listed in machine.json's `env`; serve and doctor name an unlisted SOURCE.
+- `export WORKER_VERCEL_AI_GATEWAY_API_KEY=...` in `pendulum serve`'s shell, with that name in machine.json's `secrets` (not `env`); serve and doctor name an unlisted SOURCE.
 
 `VERCEL_AI_GATEWAY_API_KEY` and `OPENROUTER_API_KEY` go through Pendulum's relay, outside the sandbox: the worker gets a relay token under that name and `PENDULUM_GATEWAY_URL`. OpenRouter's relayed `/api/v1` endpoints: chat/completions, completions, embeddings, decisions, models; each with `provider.data_collection` deny.
 It needs `socat` and `bwrap`, no `PENDULUM_LOCAL_DOMAINS` entry.

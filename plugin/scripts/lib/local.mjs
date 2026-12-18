@@ -2567,13 +2567,16 @@ export function mountRoles(env = {}) {
 }
 
 /**
- * The PENDULUM_LOCAL_ENV names (`requested`, the default branch's workflow's, else this shell's) a local stage receives:
- * `passed`, those this machine's own settings also allow (`allowed`, machine.mjs machineEnv: machine.json's `env`), and
- * `refused`, the rest, which doctor and serve name. The workflow is repository content, so a merged change naming a
- * developer's variable never hands it to every stage on its own.
+ * The names (`requested`) a local stage receives from the shell: `passed`, those this machine's own settings also allow
+ * (`allowed`, machine.mjs machineEnv: machine.json's `env` for PENDULUM_LOCAL_ENV, the default branch's workflow's else
+ * this shell's; its `secrets` for the worker secrets' SOURCEs) and `barred` does not list, and `refused`, the rest, which
+ * doctor and serve name. PENDULUM_LOCAL_ENV's `barred` is machine.json's `secrets`: a SOURCE opted in for the worker
+ * alone never reaches every stage. The workflow is repository content, so a merged change naming a developer's variable
+ * never hands it to a stage on its own.
  */
-export function localEnvNames(requested = [], allowed = []) {
-  const ok = new Set(allowed);
+export function localEnvNames(requested = [], allowed = [], barred = []) {
+  const no = new Set(barred);
+  const ok = new Set(allowed.filter((n) => !no.has(n)));
   const names = [...new Set(requested.filter(Boolean))];
   return { passed: names.filter((n) => ok.has(n)), refused: names.filter((n) => !ok.has(n)) };
 }
@@ -2588,7 +2591,7 @@ export function localEnvRefusedLine({ refused = [], secrets = [], problem = null
   return parts.length ? `this machine does not allow ${parts.join(" or ")}${problem ? `: ${problem}` : ""}` : "";
 }
 /** The fix for localEnvRefusedLine. */
-export const LOCAL_ENV_FIX = 'to pass one, add its name to "env" in ~/.cache/pendulum/machine.json, such as {"env": ["DATABASE_URL"]}';
+export const LOCAL_ENV_FIX = 'to pass one, add its name in ~/.cache/pendulum/machine.json: to "env" for PENDULUM_LOCAL_ENV (every stage, never a name "secrets" lists), such as {"env": ["DATABASE_URL"]}, or to "secrets" for a worker_secrets SOURCE (the worker alone), such as {"secrets": ["WORKER_VERCEL_AI_GATEWAY_API_KEY"]}';
 /** The SOURCE names a worker_secrets setting (`spec`) reads from the shell, in order, each once. */
 export const workerSecretSources = (spec) => [...new Set(parseWorkerSecrets(spec).entries.map((e) => e.source))];
 

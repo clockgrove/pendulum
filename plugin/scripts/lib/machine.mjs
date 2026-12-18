@@ -113,21 +113,31 @@ export function machineLimits({ home = homedir() } = {}) {
 }
 
 /**
- * The shell variables this machine lets local stages receive, from machine.json's `env` (a list of variable names): a
- * name the repository's PENDULUM_LOCAL_ENV lists reaches a stage only when this list names it too (lib/local.mjs
- * localEnvNames). The workflow file is repository content and a merged change can name any variable, while machine.json
- * is the person's own, under ~/.cache/pendulum, which no sandbox may write. Returns `{names, file, problem}`: none
- * without the key, and none, with `problem` saying why, when it is not a list of variable names.
+ * The shell variables this machine lets local stages receive, from machine.json, each key a list of variable names:
+ * `env`, the names the repository's PENDULUM_LOCAL_ENV may pass to every stage (lib/local.mjs localEnvNames), and
+ * `secrets`, the SOURCEs the worker_secrets setting may read for the worker alone (lib/worker-secrets.mjs
+ * localSecretValues). Two lists, so a SOURCE opted in for the worker never reaches every stage through PENDULUM_LOCAL_ENV:
+ * a name in `secrets` never passes as PENDULUM_LOCAL_ENV's. The workflow file is repository content and a merged change
+ * can name any variable, while machine.json is the person's own, under ~/.cache/pendulum, which no sandbox may write.
+ * Returns `{names, secrets, file, problem}`: none for a missing key, and none at all, with `problem` saying why, when
+ * either is not a list of variable names.
  */
 export function machineEnv({ home = homedir() } = {}) {
   const file = machineFile(home);
   const { data, problem } = readMachine(home);
-  if (problem) return { names: [], file, problem };
-  const given = data?.env;
-  if (given === undefined) return { names: [], file, problem: null };
-  if (!Array.isArray(given) || !given.every((n) => typeof n === "string")) return { names: [], file, problem: `${file}: "env" is not a list of variable names` };
-  return { names: [...new Set(given)], file, problem: null };
+  if (problem) return { names: [], secrets: [], file, problem };
+  const lists = {};
+  for (const key of ["env", "secrets"]) {
+    const given = data?.[key];
+    if (given === undefined) lists[key] = [];
+    else if (!Array.isArray(given) || !given.every((n) => typeof n === "string")) return { names: [], secrets: [], file, problem: `${file}: "${key}" is not a list of variable names` };
+    else lists[key] = [...new Set(given)];
+  }
+  return { names: lists.env, secrets: lists.secrets, file, problem: null };
 }
+
+/** `env` cut to the variables `names` lists: what a worker-secret read may see of the shell (machineEnv's `secrets`). */
+export const onlyNames = (env = {}, names = []) => Object.fromEntries(names.filter((n) => Object.hasOwn(env, n)).map((n) => [n, env[n]]));
 
 /** The limits in force as one line, for doctor: when the machine counts as saturated, and the no-reset guess's steps. */
 export function limitsLine({ pressure, guessMs }) {
