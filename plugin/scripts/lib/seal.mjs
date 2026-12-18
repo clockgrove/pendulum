@@ -2,19 +2,20 @@
 //
 // A usage artifact (`pendulum-usage-<issue>`, `-review`) is downloadable by anyone who can read the repository's
 // Actions artifacts: on a public repository, anyone signed in to GitHub. The harness's event stream (`events.jsonl`)
-// and its saved sessions (`transcript/`) hold what the agent read and ran, so unless the adopter publishes them
-// (`publish_transcripts`) or the repository is private, they go into the artifact sealed: one gzipped tar of them,
-// encrypted with AES-256-GCM (Node's crypto) under a key derived with HKDF-SHA256 from the Pendulum App's private key
-// and the repository's name, its additional data naming the Objective and the stage and holding a hash of the usage
-// record's session (recordDigest: the session, its files and checkout, its total, which seeds the resumed session's
-// cost, and the stage's totals that bound a Copilot seed), so a record altered beside an untouched sealed file refuses the resume. Every job that
-// uploads or resumes holds that key already (the work, review, launch and sweep jobs), and a cloud sandbox stage gets
-// the derived key alone (PENDULUM_SEAL_KEY), never the App's key. The usage record (`result.json`) stays readable: the
-// scorer and daily_usd read it, and it carries the stream's call and session counts (`sessions`) the scorer would
-// otherwise read from the stream. Under the sealed policy a resume takes only a sealed session that opens with this
-// repository's key: anyone able to upload an artifact of the same name could otherwise plant one. Under the published
-// policy a session is readable, so a resume takes one only from a run of this repository's Pendulum workflow
-// (artifactRunProblem).
+// and its saved sessions (`transcript/`) hold what the agent read and ran, so whenever the job holds a key they go into
+// the artifact sealed: one gzipped tar of them, encrypted with AES-256-GCM (Node's crypto) under a key derived with
+// HKDF-SHA256 from the Pendulum App's private key and the repository's name, its additional data naming the Objective
+// and the stage and holding a hash of the usage record's session (recordDigest: the session, its files and checkout,
+// its total, which seeds the resumed session's cost, and the stage's totals that bound a Copilot seed), so a record
+// altered beside an untouched sealed file refuses the resume. A private repository's artifact, or one whose workflow
+// publishes them (`publish_transcripts`), carries a readable copy beside the sealed one; the stream only once the stage
+// marked it masked (STREAM_MARK). Every job that uploads or resumes holds that key already (the work, review, launch and
+// sweep jobs), and a cloud sandbox stage gets the derived key alone (PENDULUM_SEAL_KEY), never the App's key. The usage
+// record (`result.json`) stays readable: the scorer and daily_usd read it, and it carries the stream's call and session
+// counts (`sessions`) the scorer would otherwise read from the stream. A resume takes a session only from a run of this
+// repository's Pendulum workflow on the default branch or the Objective's own branch (artifactRunProblem), and, whenever
+// it holds a key, only a session sealed with it: anyone able to upload an artifact of the same name could otherwise
+// plant one (#1373).
 import { spawn } from "node:child_process";
 import { createCipheriv, createDecipheriv, createHash, createPrivateKey, hkdfSync, randomBytes } from "node:crypto";
 import { appendFileSync, closeSync, cpSync, createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
@@ -22,6 +23,7 @@ import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import canonicalize from "../../vendor/canonicalize/lib/canonicalize.js";
 import { normalizePem } from "./app-token.mjs";
+import { writeOwn } from "./fsafe.mjs";
 import { log } from "./inputs.mjs";
 import { SAFE_PATH, runnerCommand } from "./proc.mjs";
 import { streamSessions } from "./usage.mjs";
@@ -30,6 +32,13 @@ import { streamSessions } from "./usage.mjs";
 export const PRIVATE_ENTRIES = ["events.jsonl", "transcript"];
 /** The sealed file in the artifact (no `.json` or `.jsonl` name: the scorer reads those as usage). */
 export const SEALED_FILE = "transcript.sealed";
+/**
+ * The mark of a masked event stream, beside it in the usage directory: the SHA-256 of the stream as it was once every
+ * secret was masked in it (markMasked). Written only after masking completed, so a stage killed before, or a stream
+ * written to after, has none that matches (streamMarked), and the upload never carries that stream readable.
+ */
+export const STREAM_MARK = "events.masked";
+const STREAM = "events.jsonl";
 // The file: MAGIC, a 12-byte random nonce, the ciphertext and the 16-byte GCM tag. The additional data is MAGIC and the
 // binding (sealBinding): a sealed file opens only for the Objective, stage and usage record it was made for.
 const MAGIC = Buffer.from("PNDSEAL2");
@@ -105,26 +114,38 @@ export function eventPayload(env = process.env) {
 }
 
 /**
- * A job's seal: its key and its policy, the policy read once when first asked (`policy()`). `readRepo` is asked only
- * when the payload does not say whether the repository is private.
+ * A job's seal: its key, its policy (`policy()`) and the repository's default branch (`defaultBranch()`, null unread),
+ * each read once when first asked. `readRepo` is asked, once, only for what the payload does not say.
  */
 export function usageSeal({ key, publish, payload = {}, readRepo = null }) {
+  let read = null;
+  const repoRead = readRepo ? () => (read ??= readRepo().then((r) => r, () => null)) : null;
   let asked = null;
-  return { key, policy: () => (asked ??= repoPrivate(payload, readRepo).then((isPrivate) => transcriptPolicy({ isPrivate, publish: publishOn(publish) }))) };
+  let branch = null;
+  const given = payload?.repository?.default_branch;
+  return {
+    key,
+    policy: () => (asked ??= repoPrivate(payload, repoRead).then((isPrivate) => transcriptPolicy({ isPrivate, publish: publishOn(publish) }))),
+    defaultBranch: () => (branch ??= typeof given === "string" && given ? Promise.resolve(given) : repoRead ? repoRead().then((r) => (typeof r?.default_branch === "string" && r.default_branch) || null) : Promise.resolve(null)),
+  };
 }
 
 /**
- * Why an artifact's run (`run`, the run as GitHub's REST API reads it) is not one a published session is resumed from,
- * or null when it is: a run in `repoFull` itself (never a fork's pull request, whose run takes the workflow file as the
- * fork has it) of the workflow file at `workflowPath`, this repository's Pendulum workflow. Under the published policy
- * the session is readable, so nothing else vouches for it.
+ * Why an artifact's run (`run`, the run as GitHub's REST API reads it) is not one a session is resumed from, or null when
+ * it is, under every policy (#1373): a run in `repoFull` itself (never a fork's pull request, whose run takes the
+ * workflow file as the fork has it) of the workflow file at `workflowPath`, this repository's Pendulum workflow, on a
+ * branch a Pendulum stage of Objective `issue` runs on: the default branch (`defaultBranch`; a dispatched job's or a
+ * sandbox launcher's) or the Objective's own `pendulum/<issue>` (its review job's, or a tick on its PR). A run on any
+ * other branch runs that branch's copy of the workflow, which anyone who can push one can write.
  */
-export function artifactRunProblem(run, { repoFull, workflowPath }) {
-  const why = `with publish_transcripts on, a resume takes a session only from a run of ${workflowPath} in this repository`;
+export function artifactRunProblem(run, { repoFull, workflowPath, issue, defaultBranch = null }) {
+  const own = `pendulum/${Number(issue)}`;
+  const why = `a resume takes a session only from a run of ${workflowPath} in this repository on ${defaultBranch ? `${defaultBranch} or ` : ""}${own}`;
   if (!run || typeof run !== "object") return `the artifact's run could not be read: ${why}`;
   if (String(run.repository?.full_name ?? "").toLowerCase() !== String(repoFull).toLowerCase()) return `the artifact's run is in ${run.repository?.full_name ?? "an unnamed repository"}: ${why}`;
   if (!Number.isInteger(run.repository?.id) || run.head_repository?.id !== run.repository.id) return `the artifact's run is on a fork's pull request (${run.head_repository?.full_name ?? "an unnamed head repository"}): ${why}`;
   if (run.path !== workflowPath) return `the artifact's run is of ${run.path ?? "an unnamed workflow"}: ${why}`;
+  if (typeof run.head_branch !== "string" || (run.head_branch !== own && run.head_branch !== defaultBranch)) return `the artifact's run is on ${run.head_branch ?? "no branch"}: ${why}`;
   return null;
 }
 
@@ -221,43 +242,70 @@ function recordSessions(dir, events) {
   }
 }
 
+/** The SHA-256 (hex) of a file's bytes. */
+const fileDigest = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
+
+/**
+ * Marks the event stream in the usage directory `dir` masked: STREAM_MARK holding the stream's digest as it is now. The
+ * caller has masked every secret in it first (session.mjs maskStream); with no stream there is nothing to mark.
+ */
+export function markMasked(dir) {
+  const stream = join(dir, STREAM);
+  if (!lstatSync(stream, { throwIfNoEntry: false })?.isFile()) return false;
+  writeOwn(join(dir, STREAM_MARK), `${JSON.stringify({ sha256: fileDigest(stream) })}\n`);
+  return true;
+}
+
+/** Whether the event stream in `dir` carries its mark (markMasked) and is the stream that was marked: none, or another, is unmasked. */
+export function streamMarked(dir) {
+  const stream = join(dir, STREAM);
+  const mark = join(dir, STREAM_MARK);
+  if (!lstatSync(stream, { throwIfNoEntry: false })?.isFile() || !lstatSync(mark, { throwIfNoEntry: false })?.isFile()) return false;
+  try {
+    return JSON.parse(readFileSync(mark, "utf8"))?.sha256 === fileDigest(stream);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The upload directory `to` from a stage's usage directory `from`, under `policy`, made beside `to` and renamed into
- * place as the last act: every regular file and directory but the transcript and the stream (no link, socket or device),
- * the stream's counts in the usage record, then the transcript and the stream readable (`private`, `published`) or, when
- * sealed, tarred straight from `from` and sealed under `key` for `bind` ({issue, stage}; the record's digest is the
- * uploaded record's, recordDigest).
- * They are never written into the upload readable under the sealed policy: with no key, or a seal that failed, they are
- * left out. A throw leaves no `to` at all. Returns {policy, sealed, dropped} (the names) and a failed seal's `error`.
+ * place as the last act: every regular file and directory but the transcript, the stream and its mark (no link, socket
+ * or device), the stream's counts in the usage record, then the transcript and the stream sealed under `key` for `bind`
+ * ({issue, stage}; the record's digest is the uploaded record's, recordDigest) whenever there is a key, tarred straight
+ * from `from`, and beside them a readable copy under the `private` and `published` policies (#1373). The stream goes
+ * readable only once its stage marked it masked (streamMarked): a stage killed before it masked the stream leaves it
+ * sealed, or with no key left out. Nothing is written into the upload readable under the sealed policy: with no key, or
+ * a seal that failed, it is left out. A throw leaves no `to` at all. Returns {policy, sealed, readable, dropped} (the
+ * names) and a failed seal's `error`.
  */
 export async function prepareUpload({ from, to, policy, key, bind = {} }) {
   const part = `${to}.part`;
   for (const d of [to, part]) rmSync(d, { recursive: true, force: true });
   mkdirSync(part, { recursive: true, mode: 0o700 });
-  const out = { policy, sealed: [], dropped: [] };
+  const out = { policy, sealed: [], readable: [], dropped: [], unmarked: false };
   try {
     if (existsSync(from)) {
       for (const name of readdirSync(from)) {
-        if (PRIVATE_ENTRIES.includes(name) || name === SEALED_FILE || name.startsWith(".unseal-")) continue;
+        if (PRIVATE_ENTRIES.includes(name) || name === SEALED_FILE || name === STREAM_MARK || name.startsWith(".unseal-")) continue;
         cpSync(join(from, name), join(part, name), { recursive: true, filter: plainOnly });
       }
     }
-    recordSessions(part, join(from, "events.jsonl"));
+    recordSessions(part, join(from, STREAM));
     const names = existsSync(from) ? presentEntries(from) : [];
-    if (names.length && policy !== "sealed") {
-      for (const n of names) cpSync(join(from, n), join(part, n), { recursive: true, filter: plainOnly });
-    } else if (names.length) {
-      if (key) {
-        try {
-          await sealInto(from, names, join(part, SEALED_FILE), key, { ...bind, record: recordDigest(part) });
-          out.sealed = names;
-        } catch (e) {
-          for (const f of [SEALED_FILE, `${SEALED_FILE}.part`]) rmSync(join(part, f), { force: true });
-          out.error = String(e.message).slice(0, 200);
-        }
+    out.unmarked = names.includes(STREAM) && !streamMarked(from);
+    if (policy !== "sealed") out.readable = names.filter((n) => n !== STREAM || !out.unmarked);
+    for (const n of out.readable) cpSync(join(from, n), join(part, n), { recursive: true, filter: plainOnly });
+    if (names.length && key) {
+      try {
+        await sealInto(from, names, join(part, SEALED_FILE), key, { ...bind, record: recordDigest(part) });
+        out.sealed = names;
+      } catch (e) {
+        for (const f of [SEALED_FILE, `${SEALED_FILE}.part`]) rmSync(join(part, f), { force: true });
+        out.error = String(e.message).slice(0, 200);
       }
-      if (!out.sealed.length) out.dropped = names;
     }
+    out.dropped = names.filter((n) => !out.sealed.includes(n) && !out.readable.includes(n));
     renameSync(part, to);
   } catch (e) {
     rmSync(part, { recursive: true, force: true });
@@ -280,7 +328,7 @@ export async function sealCollected(dir, seal, bind, what = "the usage") {
     const policy = seal ? await seal.policy() : "sealed";
     const r = await prepareUpload({ from: raw, to: dir, policy, key: seal?.key ?? null, bind });
     if (r.sealed.length) log(`${what}: ${r.sealed.join(" and ")} sealed in the usage artifact`);
-    else if (r.dropped.length) log(`${what}: ${r.dropped.join(" and ")} left out of the usage artifact: ${r.error ? `the seal failed (${r.error})` : "no key to seal them with"}`);
+    if (r.dropped.length) log(`${what}: ${r.dropped.join(" and ")} left out of the usage artifact: ${r.error ? `the seal failed (${r.error})` : "no key to seal them with"}`);
     return r;
   } catch (e) {
     rmSync(dir, { recursive: true, force: true });
@@ -293,12 +341,16 @@ export async function sealCollected(dir, seal, bind, what = "the usage") {
 /**
  * A downloaded artifact's session for a resume, in `dir`, under `policy`: its SEALED_FILE opened with `key` for `bind`
  * ({issue, stage}; the digest of the record beside it, recordDigest), which then alone supplies the transcript and the
- * stream (a readable copy beside it is removed first). Under the sealed policy an artifact without one is refused: only
- * a session sealed with this repository's key is resumed. Returns {ok: true}, or {ok: false, reason} (nothing is put back).
+ * stream (a readable copy beside it is removed first). An artifact without one is refused whenever there is a key (every
+ * upload seals when its job holds one, #1373) and under the sealed policy: only a session sealed with this repository's
+ * key is resumed then. Returns {ok: true}, or {ok: false, reason} (nothing is put back).
  */
 export async function openSealed(dir, key, { policy = "sealed", bind = {} } = {}) {
   const file = join(dir, SEALED_FILE);
-  if (!existsSync(file)) return policy === "sealed" ? { ok: false, reason: "the earlier session is not sealed: on a public repository only a session sealed with this repository's key is resumed" } : { ok: true };
+  if (!existsSync(file)) {
+    if (key) return { ok: false, reason: "the earlier session is not sealed: Pendulum seals every session when it holds the repository's key, so only one sealed with it is resumed" };
+    return policy === "sealed" ? { ok: false, reason: "the earlier session is not sealed: on a public repository only a session sealed with this repository's key is resumed" } : { ok: true };
+  }
   for (const n of PRIVATE_ENTRIES) rmSync(join(dir, n), { recursive: true, force: true });
   if (!key) return { ok: false, reason: "the saved session is sealed and this job holds no key to open it (the App's private key)" };
   const size = statSync(file).size;

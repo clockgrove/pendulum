@@ -27,7 +27,7 @@ import { STAGE_GRACE_MS, dispatchLatency, sandboxMarkerLine, sandboxRecord, sess
 import { credentialEnv as gitCredentialEnv } from "./lib/outbox.mjs";
 import { reapNamespace } from "./lib/proc.mjs";
 import { SESSION_TOTALS_FILE } from "./lib/harness.mjs";
-import { applyExit, maskFile, stageProgressRun, writeUsage } from "./lib/session.mjs";
+import { applyExit, maskStream, stageProgressRun, writeUsage } from "./lib/session.mjs";
 import { UNKNOWN_WHY, markUnknown } from "./lib/usage.mjs";
 import { crossOsAnswer, crossOsAsk } from "./lib/cross-os.mjs";
 import { optedValues } from "./lib/worker-secrets.mjs";
@@ -504,7 +504,7 @@ export function killedRecord({ why, stage, env, usageDir }) {
 
 async function afterKill({ why, stage, repo, issue, prNumber, opts, env, usageDir, secrets }) {
   await reapNamespace(AGENT_USER).catch((e) => log(`reap: ${String(e.message).slice(0, 120)}`));
-  const masked = maskFile(join(usageDir, "events.jsonl"), secrets);
+  const masked = maskStream(usageDir, secrets);
   if (masked) log(`masked ${masked} secret occurrence(s) in events.jsonl`);
   killedRecord({ why, stage, env, usageDir });
   if (why !== "wall clock") return;

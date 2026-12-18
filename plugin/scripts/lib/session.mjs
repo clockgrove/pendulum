@@ -107,7 +107,7 @@ import { WORKFLOWS_DIR } from "./handover.mjs";
 import { RUNNER_SESSION_ROOT, SESSION_CAPTURE_BYTES, SESSION_CAPTURE_MS, capturedSession, holdSession } from "./claude-runner.mjs";
 import { CODEX_RUNNER_SESSION_ROOT } from "./codex-runner.mjs";
 import { tarAsAgent, untarAsAgent } from "./untar.mjs";
-import { artifactRunProblem, artifactStage, openSealed } from "./seal.mjs";
+import { artifactRunProblem, artifactStage, markMasked, openSealed } from "./seal.mjs";
 import { COPILOT_RUNNER_SESSION_ROOT } from "./copilot-runner.mjs";
 import { codexRolloutFiles, plainThread } from "./codex-threads.mjs";
 import { ranModels, stageAccountName } from "./choice.mjs";
@@ -221,6 +221,16 @@ export function maskFile(file, secrets) {
     }
   }
   if (hits) writeOwn(file, text);
+  return hits;
+}
+/**
+ * The harness's event stream in `usageDir` (events.jsonl) masked as maskFile masks it, then marked masked (seal.mjs
+ * markMasked): only a marked stream is uploaded readable, so a stage killed before this ran leaves its stream sealed or
+ * out (#1373). Returns the occurrences masked.
+ */
+export function maskStream(usageDir, secrets) {
+  const hits = maskFile(join(usageDir, "events.jsonl"), secrets);
+  markMasked(usageDir);
   return hits;
 }
 /** Where a harness keeps its sessions: Claude Code's projects, Codex's sessions, Copilot's session-state. */
@@ -446,10 +456,11 @@ export const ARTIFACT_LOOKS = 3;
  * Actions they are the work and review usage artifacts (`token` must read them). A file already in place is left
  * alone: locally the live session is the newer copy. `only`: that stage directory's session alone (local mode; a work
  * stage continuing its pause, continue.mjs). An artifact's session comes under the job's `seal` (seal.mjs usageSeal:
- * the stage's key and the repository's policy): sealed, it is opened for this Objective, the artifact's stage and the
- * record beside it, and under the sealed policy an unsealed one is refused (seal.mjs openSealed); under the published
- * policy the artifact is taken only from a run of this repository's Pendulum workflow (seal.mjs artifactRunProblem);
- * with no seal given, the sealed policy with no key. `sources`: the earlier stages' sessions, newest first (`{name,
+ * the stage's key, the repository's policy and default branch): under every policy it is taken only from a run of this
+ * repository's Pendulum workflow on the default branch or the Objective's own (seal.mjs artifactRunProblem); sealed, it
+ * is opened for this Objective, the artifact's stage and the record beside it, and an unsealed one is refused whenever
+ * the stage holds a key, and under the sealed policy (seal.mjs openSealed); with no seal given, the sealed policy with
+ * no key. `sources`: the earlier stages' sessions, newest first (`{name,
  * error, run(), dir()}`, as artifactSessionSources gives them); by default read here. Returns `{id, from, reason}`: `id`
  * is the session to resume, or null with the reason it is not.
  */
@@ -463,10 +474,10 @@ export async function restoreTranscript({ repo, issue, token, checkout, workDir,
   let last = "no earlier run saved a session";
   const policy = () => (seal ? seal.policy() : Promise.resolve("sealed"));
   for (const src of fromStageDirs ? sources : sources.slice(0, ARTIFACT_LOOKS)) {
-    // A published session is readable, so nothing in it vouches for it: its run must be this repository's Pendulum
-    // workflow's, checked before anything of it is downloaded.
-    if (!fromStageDirs && (await policy()) === "published") {
-      const problem = artifactRunProblem(await src.run(), { repoFull: repo.full, workflowPath: `${WORKFLOWS_DIR}${workflowFile()}` });
+    // Under every policy its run must be this repository's Pendulum workflow's, on the default branch or the Objective's
+    // own, checked before anything of it is downloaded (#1373).
+    if (!fromStageDirs) {
+      const problem = artifactRunProblem(await src.run(), { repoFull: repo.full, workflowPath: `${WORKFLOWS_DIR}${workflowFile()}`, issue, defaultBranch: seal?.defaultBranch ? await seal.defaultBranch() : null });
       if (problem) return { id: null, from: src.name, reason: problem };
     }
     const dir = await src.dir();
@@ -4118,7 +4129,9 @@ export function cancelledEnd(sig, { usageDir, mask = [], secrets = [], fields, s
   }
   for (const f of mask) {
     try {
-      maskFile(f, secrets);
+      // The stream is marked masked once it is (maskStream): the upload carries it readable only then.
+      if (f === join(usageDir, "events.jsonl")) maskStream(usageDir, secrets);
+      else maskFile(f, secrets);
     } catch (e) {
       log(`the cancelled stage's ${basename(f)} was not masked: ${String(e?.message || e).slice(0, 120)}`);
     }
