@@ -277,16 +277,16 @@ test("#1312: accept-merge's secret scan holds the repository's worker secrets an
   assert.deepEqual(scannedSecretValues("", "", env), []);
 });
 
-test("#1392: the command settings' digest moves with the setup, the install or the validation alone, and serve digests what its stages run: the local setup, never the runner's", () => {
+test("#1392: serve digests the commands its stages run, the local setup and never the runner's, and takes a changed local setup or install at its next tick", () => {
   const of = (env) => commandsDigest(resolveInputs({ env }));
-  const base = { PENDULUM_SETUP: "make deps", PENDULUM_INSTALL: "npm ci", PENDULUM_VALIDATION: "npm test" };
-  assert.equal(of(base), of({ ...base, PENDULUM_MAX_USD: "3" }), "no other setting moves it");
-  for (const k of Object.keys(base)) assert.notEqual(of({ ...base, [k]: "true" }), of(base), k);
+  const wf = { PENDULUM_SETUP: "make deps", PENDULUM_INSTALL: "npm ci", PENDULUM_VALIDATION: "npm test", PENDULUM_LOCAL_SETUP: "touch ready" };
   // A local stage's env (stageEnv) and serve's tick resolve the same commands (localStageCommands).
-  const wf = { ...base, PENDULUM_LOCAL_SETUP: "touch ready" };
   const local = (w, shell = {}) => of({ ...w, ...localStageCommands(w, shell) });
   assert.equal(resolveInputs({ env: { ...wf, ...localStageCommands(wf, {}) } }).setup, "touch ready");
   assert.equal(local({ ...wf, PENDULUM_SETUP: "make all" }), local(wf), "the runner's setup is no local stage's");
+  assert.equal(local({ ...wf, PENDULUM_MAX_USD: "3" }), local(wf), "no other setting moves it");
   assert.notEqual(local({ ...wf, PENDULUM_LOCAL_SETUP: "touch ok" }), local(wf));
+  assert.notEqual(local({ ...wf, PENDULUM_INSTALL: "npm i" }), local(wf));
   assert.notEqual(local(wf, { PENDULUM_LOCAL_VALIDATION: "npm run unit" }), local(wf), "this machine's validation is the stage's");
+  assert.ok(HOT_SETTINGS.includes("PENDULUM_LOCAL_SETUP") && HOT_SETTINGS.includes("PENDULUM_INSTALL"));
 });

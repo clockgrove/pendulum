@@ -2528,7 +2528,7 @@ export const SCENARIOS = [
     cost: "one small Objective (a work and a review stage) and one stage start that Blocks at its setup, before any model runs; the direct PR's CI and queue run",
     changes: `starts with PENDULUM_SETUP: "exit 1" in ${WORKFLOW}'s env block (setup is workflow-only; its \`fresh\`); merges a direct PR setting it to "true"`,
     fresh: { env: { PENDULUM_SETUP: "exit 1" } },
-    covers: ["plugin/scripts/lib/commands-resume.mjs"],
+    covers: [...STATE, "plugin/scripts/lib/commands-resume.mjs"],
     bases: ["digitTroughOf"],
     steps: ["file the Objective", "assert it Blocks and its newest exit record is a Block that names its command settings' digest", `merge a direct PR that sets PENDULUM_SETUP to "true" in ${WORKFLOW}`, "wait for a `resumed` exit record: assert it names another digest", "assert the Objective merges and closes, and no pendulum:draft label was ever applied to it", "sweep"],
     objectives: ([fn]) => [mathObjective(fn, "the smallest decimal digit of an integer", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(1592)\` returns 1 and \`${fn}(-385)\` returns 3 (the sign is ignored)`)],

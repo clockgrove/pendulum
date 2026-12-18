@@ -1106,10 +1106,11 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   if (answered.length) log(`${sandbox ? "answered Questions with no launch since the answer" : "Questions a maintainer answered"}, Queued again: ${answered.map((n) => `#${n}`).join(", ")}`);
 
   // A Block the repository's own setup or install command made (its record carries `commands`: the digest of the
-  // command settings its stage ran with) is resumed by Pendulum itself once those settings have changed on the default
-  // branch (#1392; commands-resume.mjs): the digest is of the settings this tick already read (`inputs`; a
-  // local loop gives its stages' own, `commands`), never a timer. The resume is a record, as an answer's is, so every
-  // later pass reads the Objective as Queued, and the rule reads that record so one change resumes it at most once.
+  // command settings its stage ran with) is resumed by Pendulum itself once those settings have changed (#1392;
+  // commands-resume.mjs): the digest is of the settings this tick already read (`inputs`; a local loop gives its
+  // stages' own, `commands`), never a timer. The resume is a record, as an answer's is, so every later pass reads the
+  // Objective as Queued, and the rule reads that record so one digest resumes a run of such Blocks at most once. Under
+  // the lease the rule is asked again on the records as GitHub has them then: another pass may have resumed it since.
   const resumedHere = [];
   const commandsNow = commands ?? commandsDigest(inputs);
   for (const issue of wanted) {
@@ -1119,14 +1120,20 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     const resume = commandsResume(r.facts.exits, commandsNow);
     if (!resume) continue;
     if (dryRun) statuses[n] = "Queued";
-    else if ((await under(n, "resume", () => writeExit(repo, n, { ...resume, stage: "dispatch" }, opts))) === null) continue;
     else {
+      const wrote = await under(n, "resume", async () => {
+        const still = commandsResume(exitsOf(await listComments(repo, n, { ...opts, fresh: true }), n).records ?? [], commandsNow);
+        if (still) await writeExit(repo, n, { ...still, stage: "dispatch" }, opts);
+        return !!still;
+      });
+      if (wrote === null) continue;
       await reread(issue);
+      if (!wrote) continue;
       await draw(n, "Queued");
     }
     resumedHere.push(n);
   }
-  if (resumedHere.length) log(`Blocked on the repository's setup or install, resumed by Pendulum after the default branch's command settings changed: ${resumedHere.map((n) => `#${n}`).join(", ")}`);
+  if (resumedHere.length) log(`Blocked on the repository's setup or install, resumed by Pendulum after its command settings changed: ${resumedHere.map((n) => `#${n}`).join(", ")}`);
 
   watch.mark("recovery");
   // A stage that stopped to wait for CI on its branch's head is resumed by the check event; when that event is lost,

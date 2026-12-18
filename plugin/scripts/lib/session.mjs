@@ -3894,7 +3894,7 @@ export function undraftedBlock(pr, error, reason) {
 }
 
 /** What the Blocked notice adds when the repository's own setup or install command made the Block (commands-resume.mjs commandsResume). */
-export const COMMANDS_RESUME_NOTE = "Pendulum also resumes it by itself, once, when the default branch's setup, install or validation settings change.";
+export const COMMANDS_RESUME_NOTE = "Pendulum also resumes it by itself, once, when the setup, install or validation settings its stages run with change.";
 
 /**
  * The Blocked notice's line: the stage, the reason, what fixes it, which is `fix` when the stage knows better than a
