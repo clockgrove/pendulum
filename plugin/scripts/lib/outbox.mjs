@@ -326,6 +326,53 @@ async function indexBundle(file, git) {
 }
 
 /**
+ * The agent's requested Git LFS files checked out, run as the agent in its checkout (lfsOnRequest, #1074, #1095):
+ * `node -e LFS_ASKED_CHECKOUT <checkout> <pattern>...`. The files the patterns match (git-lfs's own matcher) that are
+ * still pointer files are checked out, then added to git's index again: git lfs checkout exits 0 when its own index
+ * update fails, as it does while another git holds .git/index.lock, and the files would show as modified. While that
+ * lock is there the update is tried again as it goes (the git directory's watch event); its end is the request's.
+ * Exit 0 done, 1 failed (git's words on stderr).
+ */
+export const LFS_ASKED_CHECKOUT = String.raw`
+const { spawnSync } = require("child_process"), fs = require("fs"), path = require("path");
+const [top, ...patterns] = process.argv.slice(1);
+const git = (args, input) => spawnSync("git", ["-C", top, ...args], { input, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+const fail = (r) => { process.stderr.write(String(r.stderr || r.error || "").slice(-2000)); process.exit(1); };
+const heads = [${JSON.stringify(POINTER_HEAD)}, ${JSON.stringify(LEGACY_POINTER_HEAD)}];
+const pointer = (f) => {
+  try {
+    const fd = fs.openSync(path.join(top, f), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    const b = Buffer.alloc(64);
+    const n = fs.readSync(fd, b, 0, 64, 0);
+    fs.closeSync(fd);
+    const h = b.subarray(0, n).toString("utf8");
+    return heads.some((x) => h.startsWith(x));
+  } catch { return false; }
+};
+const ls = git(["lfs", "ls-files", "-n", "-I", patterns.join(",")]);
+if (ls.status !== 0) fail(ls);
+const todo = ls.stdout.split("\n").filter(Boolean).filter(pointer);
+const co = git(["lfs", "checkout", "--", ...patterns]);
+if (co.status !== 0) fail(co);
+if (!todo.length) process.exit(0);
+const dir = git(["rev-parse", "--absolute-git-dir"]);
+if (dir.status !== 0) fail(dir);
+const lock = path.join(dir.stdout.trim(), "index.lock");
+let last = null;
+const attempt = () => {
+  // Once more at once when the lock went between the failure and the look: only a lock that is there is waited for.
+  for (let i = 0; i < 2; i++) {
+    last = git(["update-index", "--stdin"], todo.join("\n") + "\n");
+    if (last.status === 0) process.exit(0);
+    if (fs.existsSync(lock)) return;
+  }
+  fail(last);
+};
+fs.watch(path.dirname(lock), (ev, name) => { if ((!name || name === "index.lock") && !fs.existsSync(lock)) attempt(); });
+attempt();
+`;
+
+/**
  * The stage's outbox for pendulum/<issue>. `remote` is the repository's URL (GitHub's https URL; a path in tests),
  * `token()` the current write token (null for a remote that needs none), `agentEnv` the env the agent's commands run
  * with (its sandbox settings ride in it), `local` whether the local media cap applies, `sandboxed` whether the checkout
@@ -2177,7 +2224,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * The Git LFS files the agent asked for (#1074, lfs-request.mjs): the pointers of this stage's commits (workingSet of
    * the head last set up) whose paths `patterns` match, by git-lfs's own matcher and whatever the repository's
    * `.lfsconfig` leaves out, brought into the checkout's store as handOver brings media (the machine's store, its lock,
-   * the SHA-256 check, as the agent); the agent's helper checks them out. Over `limit` (LFS_FETCH_WARN_BYTES) to download
+   * the SHA-256 check, as the agent), then checked out in it (LFS_ASKED_CHECKOUT). Over `limit` (LFS_FETCH_WARN_BYTES) to download
    * only with `large`. Within `timeoutMs` and the stage's end. {outcome: "done"|"refused", reason, files, bytes (the matched
    * files' size), downloadBytes, warning}.
    */
@@ -2233,7 +2280,14 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       const got = await bring(list, { until, checkout: false, onProgress, signal, admit: (n) => large || n <= limit });
       if (!got.admitted) return refused(`${names.size} file(s) match, ${mb(got.downloadBytes)} MB to download: run it again with --large to fetch that much`, { ...counts, downloadBytes: got.downloadBytes });
       asked.bytes += bytes;
-      return { outcome: got.warning ? "refused" : "done", reason: got.warning, ...counts, downloadBytes: got.downloadBytes, warning: got.warning };
+      if (got.warning) return { outcome: "refused", reason: got.warning, ...counts, downloadBytes: got.downloadBytes, warning: got.warning };
+      // Checked out here, one request at a time (oneAtATime), so no two checkouts contend for the index.
+      const co = await exec(...backend(agentGitEnv).sandbox.git([process.execPath, "-e", LFS_ASKED_CHECKOUT, checkout, ...patterns], agentGitEnv), { env: agentGitEnv, timeoutMs: ms(), signal }).catch((e) => ({ code: null, stderr: String(e?.message || e) }));
+      if (co.code !== 0) {
+        log(`Git LFS request: the checkout failed (${co.timedOut ? "out of time" : co.stopped ? "stopped" : `exit ${co.code}`}): ${String(co.stderr || "").trim().split("\n").slice(-2).join(" | ").slice(0, 300)}`);
+        return refused(co.stopped ? STOPPED : co.timedOut ? NO_CHECKOUT : "the files arrived but git lfs checkout or git's index update failed in the checkout", { ...counts, downloadBytes: got.downloadBytes });
+      }
+      return { outcome: "done", reason: "", ...counts, downloadBytes: got.downloadBytes, warning: "" };
     });
   };
 

@@ -104,7 +104,7 @@ async function call(url, { method = "GET", body, token, accept = "application/vn
   });
   countCall(url, method, r, t);
   if (!maxBytes || !r.ok || !r.body) return { r, text: await r.text() };
-  return { r, text: await tailOf(r.body, maxBytes) };
+  return { r, ...(await tailOf(r.body, maxBytes)) };
 }
 
 /**
@@ -252,7 +252,10 @@ export function logCallsHourly(everyMs = CALLS_LOG_MS) {
 /** A request's JSON body with every held secret redacted (inputs.mjs redactSecrets); undefined without one. */
 export const requestBody = (body) => (body !== undefined ? JSON.stringify(redactSecrets(body)) : undefined);
 
-/** A response body's last `maxBytes` bytes, read as a stream so no more than about twice that is ever held. */
+/**
+ * A response body's last `maxBytes` bytes, read as a stream so no more than about twice that is ever held: {text, cut},
+ * `cut` the bytes of its head left out (0 for the whole body), also said on the text's first line.
+ */
 async function tailOf(stream, maxBytes) {
   let chunks = [];
   let held = 0;
@@ -270,7 +273,8 @@ async function tailOf(stream, maxBytes) {
   const all = Buffer.concat(chunks);
   const kept = all.length > maxBytes ? all.subarray(all.length - maxBytes) : all;
   const text = kept.toString("utf8");
-  return total > kept.length ? `(the first ${total - kept.length} bytes of this log are cut; the rest is its end)\n${text.replace(/^[^\n]*\n/, "")}` : text;
+  const cut = total - kept.length;
+  return { text: cut ? `(the first ${cut} bytes of this log are cut; the rest is its end)\n${text.replace(/^[^\n]*\n/, "")}` : text, cut };
 }
 
 // ------------------------------------------------------------------ retries
@@ -863,7 +867,7 @@ async function editByGraphql(id, body, { token, deadlineAt, signal }) {
 /** Whether `token`'s quota for `path` is spent as this process last met it (#1019: a card waits to move till it is not). */
 export const restSpent = (path, token) => spentUntil(quotaKey(`${API()}/${path}`, tokenOf(token))) !== null;
 
-export async function rest(path, { method = "GET", body, token, paginate = false, raw = false, maxBytes = 0, deadlineAt = Infinity, landed = null, noRateWait = false, cache = null, signal = null, stopSignal = null, onLink = null } = {}) {
+export async function rest(path, { method = "GET", body, token, paginate = false, raw = false, maxBytes = 0, deadlineAt = Infinity, landed = null, noRateWait = false, cache = null, signal = null, stopSignal = null, onLink = null, onCut = null } = {}) {
   const edited = editedComment(method, path);
   const ends = [signal, stopSignal].filter(Boolean);
   const ended = ends.length > 1 ? AbortSignal.any(ends) : (ends[0] ?? null);
@@ -899,7 +903,7 @@ export async function rest(path, { method = "GET", body, token, paginate = false
     } catch (e) {
       throw transportError(`${method} ${path}`, e, await fetchFailureCode(e, url));
     }
-    const { r, text } = res;
+    const { r, text, cut = 0 } = res;
     readGitHubClock(r.headers.get("date"));
     if (kept && r.status === 304) {
       // Kept again as the newest, so a page every stage reads is the last a full cache or file drops (keptPages).
@@ -914,7 +918,7 @@ export async function rest(path, { method = "GET", body, token, paginate = false
         reads.set(key, { etag, text, link: r.headers.get("link") });
         reads.read?.add(key);
       }
-      return { r, text, link: r.headers.get("link") };
+      return { r, text, link: r.headers.get("link"), cut };
     }
     if (goneOnRetry(method, r.status, reached)) return { r, text: "" };
     // A comment gone (404 to its edit or delete) is out of the issue's kept copy too (#1021).
@@ -938,6 +942,7 @@ export async function rest(path, { method = "GET", body, token, paginate = false
     }
     const { text, link } = res;
     onLink?.(link ?? null);
+    onCut?.(res.cut ?? 0);
     if (raw) return text;
     const data = text.trim() ? JSON.parse(text) : null;
     noteCommentNodes(data);
@@ -1938,6 +1943,20 @@ export function logWindow(text, chars = 4000, job = null) {
   return [head, ...omitted(error.start - 1), ...error.kept, ...omitted(end.start - firstError - 1), ...end.kept].join("\n");
 }
 
+/** Whether GitHub refused a read (`e`): a 403 that is no rate limit, or a 404 (its answer for what a token may not see). */
+export const actionsRefused = (e) => e?.status === 404 || (e?.status === 403 && !e.rateLimited);
+
+/**
+ * A refused read on GitHub's Actions API (`e`, of `what`) as an error that names the permission it needs (#1384): a 403
+ * that is no rate limit, or a 404 (GitHub's answer for what the token may not see), says the token lacks Actions: read;
+ * its status and body are kept. Any other error is returned as it is.
+ */
+export function actionsReadError(e, what) {
+  if (!actionsRefused(e)) return e;
+  const more = e.status === 404 ? ", or no Actions job there has that id" : "";
+  return new GitHubError(`GitHub answered ${e.status} to ${what}: the token Pendulum reads Actions with lacks Actions: read on that repository${more}`, e.status, e.body);
+}
+
 /** The most of one job log Pendulum holds: past it the head is cut while reading and the end kept. */
 export const JOB_LOG_CAP = 8 * 1024 * 1024;
 // A finished job's log never changes: triage and the fix pass's detail read each one once.
@@ -1951,12 +1970,26 @@ const LOGS = new Map();
 export async function jobLog(repo, jobId, opts, { cache = true } = {}) {
   const key = `${repo.full}#${jobId}`;
   if (LOGS.has(key)) return LOGS.get(key);
-  // The logs endpoint redirects to storage; fetch drops the Authorization header on that cross-origin hop.
-  const text = String(await rest(`repos/${repo.full}/actions/jobs/${jobId}/logs`, { token: opts.token, raw: "application/vnd.github+json", maxBytes: JOB_LOG_CAP }));
+  const { text } = await jobLogRead(repo, jobId, opts);
   if (!cache) return text;
   LOGS.set(key, text);
   while (LOGS.size > 12) LOGS.delete(LOGS.keys().next().value);
   return text;
+}
+
+/**
+ * One read of an Actions job's log, never kept: {text, cut}, `cut` the bytes of its head left out past JOB_LOG_CAP.
+ * A 403 or 404 names the permission (actionsReadError).
+ */
+export async function jobLogRead(repo, jobId, opts) {
+  let cut = 0;
+  // The logs endpoint redirects to storage; fetch drops the Authorization header on that cross-origin hop.
+  const text = String(
+    await rest(`repos/${repo.full}/actions/jobs/${jobId}/logs`, { token: opts.token, raw: "application/vnd.github+json", maxBytes: JOB_LOG_CAP, onCut: (n) => (cut = n) }).catch((e) => {
+      throw actionsReadError(e, `Pendulum's read of job ${jobId}'s log on ${repo.full}`);
+    }),
+  );
+  return { text, cut };
 }
 
 /** The failed step of an Actions job's log (logWindow); empty when unavailable. */

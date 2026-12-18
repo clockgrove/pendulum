@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { credentialChecks, dependenciesVerdict, doctorArgs, expressionShape, jobTokenCheck, linuxRunner, mergeTickCheck, nodeCheck, ownedTickCheck, reviewGuardCheck, boardRow, srtCheck, srtVersion, waitingLabelRow, workflowJobDiffs, workflowText } from "../scripts/doctor.mjs";
+import { actionsReadCheck, credentialChecks, loggedJob, dependenciesVerdict, doctorArgs, expressionShape, jobTokenCheck, linuxRunner, mergeTickCheck, nodeCheck, ownedTickCheck, reviewGuardCheck, boardRow, srtCheck, srtVersion, waitingLabelRow, workflowJobDiffs, workflowText } from "../scripts/doctor.mjs";
 import { parseYaml } from "../scripts/lib/yaml.mjs";
 import { POINTER_HEAD, defaultFetch, lfsVersion } from "../scripts/lib/lfs.mjs";
 import { LFS_FETCH_WARN_BYTES, lfsFetchCheck } from "../scripts/doctor.mjs";
@@ -310,4 +310,19 @@ test("#1074 doctor: the git lfs fetch row warns past the threshold, by what the 
   assert.equal(status({ files: 3, bytes: LFS_FETCH_WARN_BYTES + 1, include: "", exclude: "bench/**", all }), "WARN");
   assert.equal(status(null), "WARN", "git-lfs could not list the files");
   assert.ok(lfsFetchCheck({ ...all, include: "", exclude: "", all }).fix, "a warning names its fix");
+});
+
+test("#1384 doctor: a token GitHub refuses Actions (403, or 404 to the listing) fails, naming Actions read; a log 404 after a listing, no run, or a rate limit is not verified", () => {
+  assert.equal(actionsReadCheck({ ok: true }).status, "PASS");
+  assert.equal(actionsReadCheck({ error: { status: 403 }, at: "log" }).status, "FAIL");
+  assert.equal(actionsReadCheck({ error: { status: 404 }, at: "list" }).status, "FAIL");
+  assert.equal(actionsReadCheck({ error: { status: 404 }, at: "log" }).status, "WARN");
+  assert.equal(actionsReadCheck({ none: true }).status, "WARN");
+  assert.equal(actionsReadCheck({ error: { status: 403, rateLimited: true }, at: "log" }).status, "WARN");
+});
+
+test("#1384 doctor reads the log of a job that ran steps, not a skipped one", () => {
+  const ran = { id: 2, conclusion: "success", steps: [{ number: 1 }] };
+  assert.equal(loggedJob([{ id: 1, conclusion: "skipped", steps: [] }, ran]), ran);
+  assert.equal(loggedJob([{ id: 1, conclusion: "cancelled", steps: [] }]), null);
 });
