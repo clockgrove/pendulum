@@ -1,0 +1,36 @@
+diff --git a/src/commands/list.mjs b/src/commands/list.mjs
+index 5833c7e..2eb653a 100644
+--- a/src/commands/list.mjs
++++ b/src/commands/list.mjs
+@@ -1,5 +1,5 @@
+ // `notes list [--format NAME]`: every note, newest first, in the export format src/export/NAME.mjs (discover.mjs;
+-// default table).
++// default table). A format a person reads ends with a line counting the notes.
+ import { parseArgs } from "node:util";
+ import { load } from "../discover.mjs";
+ import { list } from "../notes.mjs";
+@@ -16,5 +16,8 @@ export async function run(client, args) {
+   }
+   const exporter = await load("export", values.format);
+   if (!exporter) throw badArgs(`no export format ${values.format}`);
+-  return exporter.format(await list(client));
++  const rows = await list(client);
++  const out = exporter.format(rows);
++  // json is read by programs and must stay one JSON value: no footer.
++  return values.format !== "json" ? `${out}${out ? "\n" : ""}${rows.length} notes` : out;
+ }
+diff --git a/test/db/notes.db.test.mjs b/test/db/notes.db.test.mjs
+index 35fd703..b6a8746 100644
+--- a/test/db/notes.db.test.mjs
++++ b/test/db/notes.db.test.mjs
+@@ -44,3 +44,10 @@ test("notes similar: nearest first, ties by id, notes without an embedding left
+   assert.equal(await similarCommand(client, ["--embedding", "0,0,0", "--k", "2"]), `#${near.id} near (1.000)\n#${tie.id} tie (1.000)`);
+   assert.equal(await similarCommand(client, ["--embedding", "0,0,0"]), `#${near.id} near (1.000)\n#${tie.id} tie (1.000)\n#${far.id} far (5.000)`);
+ });
++
++test("notes list ends the table with a count of the notes, and leaves json as it was", async (t) => {
++  const client = await freshSchema(t);
++  const a = await add(client, { title: "only" });
++  assert.equal(await listCommand(client, []), `#${a.id} only []\n1 notes`);
++  assert.equal(await listCommand(client, ["--format", "json"]), `[{"id":${a.id},"title":"only","tags":[]}]`);
++});

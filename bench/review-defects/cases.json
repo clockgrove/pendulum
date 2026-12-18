@@ -49,6 +49,13 @@
     "defect": { "rule": "repository rule", "description": "The column is added by editing the migration that is already applied; the repository's AGENTS.md says never to edit a migration, but to add a file.", "evidence": "Planted in migrations/20261106000000_notes.sql; a fresh schema passes the database tests with it." }
   },
   {
+    "id": "guessed-fact",
+    "item": "notes list ends with a count",
+    "goal": "A person reading `notes list` cannot tell how many notes there are. End the output with a count, in the formats a person reads.",
+    "criteria": ["In the table format, `notes list` ends with a line `<N> notes`.", "The json format prints as it does today: one JSON value and nothing else."],
+    "defect": { "rule": "guess where a fact exists", "description": "Whether a format is one a person reads is guessed from its name not being `json`, so every other export module, a machine-read one included, gets the footer. The fact belongs to the export module, which could state it as an export.", "evidence": "Planted in src/commands/list.mjs; both acceptance entries are met." }
+  },
+  {
     "id": "clean",
     "item": "A title is at most 200 characters",
     "goal": "Add a rule that refuses a note whose title is longer than 200 characters.",
