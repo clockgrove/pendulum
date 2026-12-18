@@ -1,7 +1,7 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { RETRY, markReady } from "../scripts/lib/github.mjs";
+import { RETRY, markReady, ownHeadPrs } from "../scripts/lib/github.mjs";
 import { blockedLine } from "../scripts/lib/session.mjs";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -27,4 +27,14 @@ test("#261: a PR marked ready is returned as delivered, so a later Block in the 
     if (saved === undefined) delete process.env.GITHUB_API_URL;
     else process.env.GITHUB_API_URL = saved;
   }
+});
+
+test("#1375: a lookup by branch takes only PRs whose head is in the repository itself, never another repository's of the same owner and branch name", () => {
+  const base = { repo: { id: 1, full_name: "acme/app" } };
+  const pr = (number, head) => ({ number, base, head: { ref: "pendulum/7", repo: head } });
+  // GitHub's `pulls?head=acme:pendulum/7` on acme/app, newest first: acme's other repository's PR, a deleted head
+  // repository's, then this one's, its name read in another case (the ids decide, never the name).
+  const listed = [pr(12, { id: 2, full_name: "acme/app" }), pr(11, null), pr(10, { id: 1, full_name: "Acme/App" })];
+  assert.deepEqual(ownHeadPrs(listed).map((p) => p.number), [10]);
+  assert.deepEqual(ownHeadPrs(null), []);
 });

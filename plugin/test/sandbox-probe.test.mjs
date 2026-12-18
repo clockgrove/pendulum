@@ -241,3 +241,12 @@ test("#908 serve: a probe's Block that could not be written keeps the lease (a l
   const ended = await loop.probeStopped(7, "work", { code: null, exit: null, usd: null });
   assert.equal(leaseEnd({ lost: false, stopping: false, failure: null, result: ended }), "lapse");
 });
+
+test("#1386: the probe reads a worker secret's SOURCE as the worker would get it, cut to machine.json's `secrets`, and names that list as the fix", async () => {
+  const { onlyNames } = await import("../scripts/lib/machine.mjs");
+  const spec = "NPM_TOKEN=MY_NPM";
+  const shell = onlyNames({ MY_NPM: "npm-1", PATH: "/bin" }, []);
+  assert.deepEqual([missingWorkerSecrets(spec, shell), secretPresence(spec, shell)], [["NPM_TOKEN"], { NPM_TOKEN: false }], "exported, but not listed: missing");
+  assert.equal(gapFixes({ secrets: ["NPM_TOKEN"] }, { route: "local", spec, allowed: [] })[0].unlisted, "MY_NPM", "its fix names machine.json's `secrets`");
+  assert.equal(gapFixes({ secrets: ["NPM_TOKEN"] }, { route: "local", spec, allowed: ["MY_NPM"] })[0].unlisted, undefined, "listed: only the export is owed");
+});

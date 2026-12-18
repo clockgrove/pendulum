@@ -12,8 +12,8 @@ import { log } from "./inputs.mjs";
 import { logTime } from "./clock.mjs";
 import { marker, spendText } from "./logic.mjs";
 
-/** What fixes a cap Block: the setting raised or unset, then the label. */
-export const CAP_FIX = "Fix by raising `max_objective_usd` (the workflow's `PENDULUM_MAX_OBJECTIVE_USD`, or a repository variable of that name) above the total, or by unsetting it, then resume; a `pendulum:restart` starts the count over.";
+/** What fixes a cap Block: the setting raised or unset in the workflow file (a variable may only lower it), then the label. */
+export const CAP_FIX = "Fix by raising `max_objective_usd` above the total in the workflow file (`PENDULUM_MAX_OBJECTIVE_USD` in .github/workflows/pendulum.yml's env block on the default branch, or a re-render with setup's `--max-objective-usd <dollars>`), or by unsetting it there, and deleting any `PENDULUM_MAX_OBJECTIVE_USD` repository variable, which can only lower it; then resume. A `pendulum:restart` starts the count over.";
 
 /** "; 2 runs of unknown cost count nothing toward it", or "" for none. */
 const unknownWords = (n) => (n > 0 ? `; ${n} run${n === 1 ? "" : "s"} of unknown cost count${n === 1 ? "s" : ""} nothing toward it` : "");

@@ -15,7 +15,7 @@ The Action is installed. If the pendulum-doctor skill has not run here this sess
 
 A dispatch starts paid work, so show what it will do and wait for a yes:
 
-- The caps: the dispatcher starts up to `max_concurrent` at once and nothing once the day's spend (UTC) passes `daily_usd`; each stage stops at `max_usd`. Read them from the committed workflow's env block (`PENDULUM_MAX_CONCURRENT`, `PENDULUM_DAILY_USD`, `PENDULUM_MAX_USD`; the default branch's `.github/workflows/pendulum.yml` in the clone, or `gh api repos/OWNER/NAME/contents/.github/workflows/pendulum.yml --jq .content | base64 -d`), with any repository variable of the same name (`gh variable list`) over it. One set nowhere is its default: say so (3 at once, $100 a day, $25 a stage).
+- The caps: the dispatcher starts up to `max_concurrent` at once and nothing once the day's spend (UTC) passes `daily_usd`; each stage stops at `max_usd`. Read them from the committed workflow's env block (`PENDULUM_MAX_CONCURRENT`, `PENDULUM_DAILY_USD`, `PENDULUM_MAX_USD`; the default branch's `.github/workflows/pendulum.yml` in the clone, or `gh api repos/OWNER/NAME/contents/.github/workflows/pendulum.yml --jq .content | base64 -d`), with any repository variable of the same name (`gh variable list`) over it, though a variable only lowers a money cap. One set nowhere is its default: say so (3 at once, $100 a day, $25 a stage).
 - What it would start: [reference.md](reference.md), Preview the picks. The dispatcher picks ready Objectives (labelled, not blocked by an open issue, not Running, Blocked, Question or In review), orders them `P0`, `P1`, `P2`, then issue number.
 - With an issue number, it dispatches that one Objective alone; its state and blocking rules still apply.
 

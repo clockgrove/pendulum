@@ -2567,13 +2567,47 @@ export function mountRoles(env = {}) {
 }
 
 /**
+ * The names (`requested`) a local stage receives from the shell: `passed`, those this machine's own settings also allow
+ * (`allowed`, machine.mjs machineEnv: machine.json's `env` for PENDULUM_LOCAL_ENV, the default branch's workflow's else
+ * this shell's; its `secrets` for the worker secrets' SOURCEs) and `barred` does not list, and `refused`, the rest, which
+ * doctor and serve name. PENDULUM_LOCAL_ENV's `barred` is machine.json's `secrets`: a SOURCE opted in for the worker
+ * alone never reaches every stage. The workflow is repository content, so a merged change naming a developer's variable
+ * never hands it to a stage on its own.
+ */
+export function localEnvNames(requested = [], allowed = [], barred = []) {
+  const no = new Set(barred);
+  const ok = new Set(allowed.filter((n) => !no.has(n)));
+  const names = [...new Set(requested.filter(Boolean))];
+  return { passed: names.filter((n) => ok.has(n)), refused: names.filter((n) => !ok.has(n)) };
+}
+/**
+ * What serve and doctor say of the shell variables this machine does not allow (localEnvNames's `refused`): those
+ * PENDULUM_LOCAL_ENV names (`refused`) and the worker secrets' SOURCEs (`secrets`), with machine.json's `problem`; ""
+ * when there are none.
+ */
+export function localEnvRefusedLine({ refused = [], secrets = [], problem = null }) {
+  const them = (xs) => (xs.length === 1 ? "it" : "them");
+  const parts = [...(refused.length ? [`PENDULUM_LOCAL_ENV's ${refused.join(", ")} (no stage gets ${them(refused)})`] : []), ...(secrets.length ? [`worker_secrets' SOURCE ${secrets.join(", ")} (the worker does not get ${them(secrets)})`] : [])];
+  return parts.length ? `this machine does not allow ${parts.join(" or ")}${problem ? `: ${problem}` : ""}` : "";
+}
+/** The fix for localEnvRefusedLine. */
+export const LOCAL_ENV_FIX = 'to pass one, add its name in ~/.cache/pendulum/machine.json: to "env" for PENDULUM_LOCAL_ENV (every stage, never a name "secrets" lists), such as {"env": ["DATABASE_URL"]}, or to "secrets" for a worker_secrets SOURCE (the worker alone), such as {"secrets": ["WORKER_VERCEL_AI_GATEWAY_API_KEY"]}';
+/**
+ * localEnvRefusedLine's fix: LOCAL_ENV_FIX, led by the move a refused worker_secrets SOURCE needs when machine.json lists
+ * it under `env` (`misplaced`), where it never reaches the worker.
+ */
+export const localEnvFix = (misplaced = []) => (misplaced.length ? `${misplaced.join(", ")} ${misplaced.length === 1 ? "is" : "are"} under "env" in ~/.cache/pendulum/machine.json; move ${misplaced.length === 1 ? "it" : "them"} to "secrets"; ${LOCAL_ENV_FIX}` : LOCAL_ENV_FIX);
+/** The SOURCE names a worker_secrets setting (`spec`) reads from the shell, in order, each once. */
+export const workerSecretSources = (spec) => [...new Set(parseWorkerSecrets(spec).entries.map((e) => e.source))];
+
+/**
  * The env a local child starts from: an allow-list, not the developer's whole shell, so AWS_*, NPM_TOKEN
  * and the like never reach the harness. `extra` names more variables the adopter's commands need
  * (PENDULUM_LOCAL_ENV, such as DATABASE_URL); Pendulum's own service keys (inputs.mjs PENDULUM_SECRET_KEYS) and the
  * adopter's gateway key's names (GATEWAY_KEY_NAMES) are never among them, since the workflow file that can name them is repository content, nor any of its control variables
  * (inputs.mjs PENDULUM_CONTROL_KEYS: a stage's own, which serve alone sets). Nor is a worker secret's NAME or SOURCE
  * (`workerSecrets`, the worker_secrets setting): that reaches the work lineage's harness alone (lib/worker-secrets.mjs),
- * never every stage's every command; doctor warns when PENDULUM_LOCAL_ENV names one.
+ * never every stage's every command; doctor warns when PENDULUM_LOCAL_ENV names one. `extra` is localEnvNames's `passed`.
  */
 export function localBaseEnv(env = process.env, extra = [], { workerSecrets = "" } = {}) {
   const keep = /^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LANGUAGE|LC_[A-Z]+|TERM|COLORTERM|TMPDIR|TZ|XDG_[A-Z_]+|HTTPS?_PROXY|NO_PROXY|https?_proxy|no_proxy|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|MISE_[A-Z_]+|NVM_DIR|VOLTA_HOME|PNPM_HOME|COREPACK_HOME|BUN_INSTALL|CARGO_HOME|RUSTUP_HOME|GOPATH|GOROOT|JAVA_HOME|CLAUDE_CONFIG_DIR|CODEX_HOME)$/;

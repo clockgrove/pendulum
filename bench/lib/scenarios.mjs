@@ -496,6 +496,22 @@ async function hostAllowed(c, why) {
 }
 
 /**
+ * Sets the default branch's workflow PENDULUM_VALIDATION to a command fetching HOST, which the sandbox denies: a direct
+ * PR changing that one line, merged as the base allows (the reviewed workflow file alone sets validation, #1374).
+ */
+async function denyingValidation(c, scenario) {
+  const cmd = `node -e "fetch('https://${HOST}/').then(() => process.exit(0), () => process.exit(1))"`;
+  const edit = (text) => {
+    const next = text.replace(/^(\s+)PENDULUM_VALIDATION:.*$/m, (_, indent) => `${indent}PENDULUM_VALIDATION: ${JSON.stringify(cmd)}`);
+    if (next === text) throw new Error(`.github/workflows/${WORKFLOW} has no PENDULUM_VALIDATION line to change`);
+    return next;
+  };
+  const pr = await c.directPr({ branch: `scenario/${scenario}-validation-${c.stamp}`, path: `.github/workflows/${WORKFLOW}`, edit, title: `PENDULUM_VALIDATION: a fetch of https://${HOST}/ (${scenario} scenario)`, body: `A validation command the sandbox denies, so the probe of new inputs finds a gap (bench/drill.mjs --scenario ${scenario}).` });
+  c.evidence.validation = pr.number;
+  await c.mergeQueued(pr);
+}
+
+/**
  * The scenarios, one entry each: `bases` are the function names its Objectives add (freeName makes them unique on
  * its repository's main), `objectives(names)` its Objective texts, `steps` what it does, `run(c)` the run itself.
  */
@@ -778,10 +794,10 @@ export const SCENARIOS = [
     minutes: 70,
     proves: "once today's spend reaches daily_usd, a ready Objective is not started: the dispatcher notes the hold on its issue, and `pendulum wait` tells it as one `held` line naming it, read from GitHub alone; stopped, its note is deleted; once the cap is lifted it starts, merges, and no note is left",
     cost: "two small Objectives, one after the other",
-    changes: "sets the repository variable PENDULUM_DAILY_USD to 0.01 before the first Objective, then to 0 (no cap) once the hold is told; puts pendulum:draft on the second Objective and takes it off",
+    changes: "sets the repository variable PENDULUM_DAILY_USD to 0.01 before the first Objective (a variable may lower the cap), then deletes it once the hold is told, so the workflow's cap stands again; puts pendulum:draft on the second Objective and takes it off",
     covers: ["plugin/scripts/lib/cap-hold.mjs", "plugin/scripts/lib/wait.mjs"],
     bases: ["digitExtentOf", "digitSumOddness"],
-    steps: ["set PENDULUM_DAILY_USD to 0.01; file A and wait for it to end (its stages spend past the cap)", "file B; assert Pendulum's hold note on B and B never picked", "run `pendulum wait --on held` (lib/wait.mjs waitQueue) on B; assert one `held` line naming B, with daily_usd and its until", "stop B (pendulum:draft); assert its hold note is deleted", "set PENDULUM_DAILY_USD to 0, take pendulum:draft off B, tick the dispatcher; assert B merges and no hold note is left on it"],
+    steps: ["set PENDULUM_DAILY_USD to 0.01; file A and wait for it to end (its stages spend past the cap)", "file B; assert Pendulum's hold note on B and B never picked", "run `pendulum wait --on held` (lib/wait.mjs waitQueue) on B; assert one `held` line naming B, with daily_usd and its until", "stop B (pendulum:draft); assert its hold note is deleted", "delete the PENDULUM_DAILY_USD variable (the workflow's cap stands), take pendulum:draft off B, tick the dispatcher; assert B merges and no hold note is left on it"],
     objectives: ([a, b]) => [mathObjective(a, "the difference between the largest and the smallest decimal digit of an integer's absolute value", `\`${a}(0)\` returns 0, \`${a}(7)\` returns 0, \`${a}(1592)\` returns 8 and \`${a}(-305)\` returns 5 (the sign is ignored)`), mathObjective(b, "1 when the sum of an integer's decimal digits is odd, else 0", `\`${b}(0)\` returns 0, \`${b}(7)\` returns 1, \`${b}(1592)\` returns 1 and \`${b}(-305)\` returns 0 (the sign is ignored)`)],
     async run(c) {
       const [oa, ob] = this.objectives(c.names);
@@ -830,7 +846,7 @@ export const SCENARIOS = [
         stopped = await c.waitFor(`#${n}'s hold note deleted after a tick`, unnoted, { every: 20_000, until: Date.now() + 6 * 60_000, soft: true });
       }
       if (!stopped) return c.fail(`#${n} was stopped (${DRAFT_LABEL}) while held, and its hold note stayed`);
-      await c.setVariable("PENDULUM_DAILY_USD", "0");
+      await c.deleteVariable("PENDULUM_DAILY_USD");
       await c.api(`repos/${c.repo}/issues/${n}/labels/${encodeURIComponent(DRAFT_LABEL)}`, { method: "DELETE" });
       await c.dispatchTick();
       const endB = await c.ended(n);
@@ -2121,19 +2137,19 @@ export const SCENARIOS = [
     // to its repository (`pendulum token set` in a clone, LOCAL.md, Set it up); run it by hand with --scenario.
     selectable: false,
     issues: "#908",
-    minutes: 30,
+    minutes: 40,
     proves: "on the local route, serve starts work while the sandbox probe of new inputs runs; once that probe finds a sandbox gap, the work stage started meanwhile is stopped and the Objective Blocks with the probe's keyed Blocked comment, no PR merged",
     cost: "the start of one small Objective's work stage on this machine, and the probe's commands",
-    changes: `sets the repository variable PENDULUM_VALIDATION to a command fetching https://${HOST}/, which the sandbox denies ; makes the pendulum:local label when its repository has none; clones its repository to a temporary folder and runs \`pendulum serve --once\` there`,
+    changes: `merges a direct PR setting the workflow's PENDULUM_VALIDATION to a command fetching https://${HOST}/, which the sandbox denies; makes the pendulum:local label when its repository has none; clones its repository to a temporary folder and runs \`pendulum serve --once\` there`,
     needsText: `${HOST} not allowed on its repository (pendulum.yml's work job \`allowed_domains:\` input, or PENDULUM_ALLOWED_DOMAINS in its env block)`,
     covers: ["plugin/scripts/lib/probe.mjs"],
     bases: ["digitSpanOf"],
-    steps: [`set PENDULUM_VALIDATION to a fetch of https://${HOST}/`, "file the Objective labelled pendulum:local", "run `pendulum serve --once` in a fresh clone: its first tick probes (no record yet) and picks the Objective meanwhile", `assert it Blocked with the ${PROBE_STOP_KEY} Blocked comment and no PR merged`, "restore the variable; sweep"],
+    steps: [`merge a direct PR setting the workflow's PENDULUM_VALIDATION to a fetch of https://${HOST}/`, "file the Objective labelled pendulum:local", "run `pendulum serve --once` in a fresh clone: its first tick probes (no record yet) and picks the Objective meanwhile", `assert it Blocked with the ${PROBE_STOP_KEY} Blocked comment and no PR merged`, "sweep"],
     objectives: ([fn]) => [{ ...mathObjective(fn, "the difference between the largest and the smallest decimal digit of an integer", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 0, \`${fn}(1592)\` returns 8 and \`${fn}(-305)\` returns 5 (the sign is ignored)`), labels: ["pendulum:local"] }],
     needs: (c) => hostAllowed(c, "the probe finds no gap"),
     async run(c) {
       const [o] = this.objectives(c.names);
-      await c.setVariable("PENDULUM_VALIDATION", `node -e "fetch('https://${HOST}/').then(() => process.exit(0), () => process.exit(1))"`);
+      await denyingValidation(c, this.name);
       await c.api(`repos/${c.repo}/labels`, { method: "POST", body: { name: "pendulum:local", color: "5319e7" } }).catch((e) => (e.status === 422 ? null : Promise.reject(e)));
       const f = await c.file(o);
       const dir = mkdtempSync(join(tmpdir(), "pendulum-probe-stop-"));
@@ -2160,14 +2176,14 @@ export const SCENARIOS = [
     // Never selected for a release check, for probe-stop's reason: it runs `pendulum serve` on this machine.
     selectable: false,
     issues: "#908",
-    minutes: 40,
+    minutes: 50,
     proves: "on the local route, a work stage serve resumes (its loop killed mid-stage, the lease left behind) while the sandbox probe of new inputs runs is stopped once that probe finds a sandbox gap, and the Objective Blocks with the probe's keyed Blocked comment, no PR merged",
     cost: "the start of one small Objective's work stage on this machine, twice, and the probe's commands",
-    changes: `runs \`pendulum serve\` in a fresh clone of its repository until the Objective's work stage holds its lease, then kills it; sets the repository variable PENDULUM_VALIDATION to a command fetching https://${HOST}/, which the sandbox denies ; makes the pendulum:local label when its repository has none; runs \`pendulum serve --once\` in the same clone`,
+    changes: `runs \`pendulum serve\` in a fresh clone of its repository until the Objective's work stage holds its lease, then kills it; merges a direct PR setting the workflow's PENDULUM_VALIDATION to a command fetching https://${HOST}/, which the sandbox denies; makes the pendulum:local label when its repository has none; runs \`pendulum serve --once\` in the same clone`,
     needsText: `${HOST} not allowed on its repository (pendulum.yml's work job \`allowed_domains:\` input, or PENDULUM_ALLOWED_DOMAINS in its env block)`,
     covers: ["plugin/scripts/lib/probe.mjs"],
     bases: ["digitSpanAt"],
-    steps: ["file the Objective labelled pendulum:local", "run `pendulum serve` in a fresh clone until the issue carries a work lease; kill it and its stage", `set PENDULUM_VALIDATION to a fetch of https://${HOST}/`, "run `pendulum serve --once` in the same clone: it resumes the stage while its first tick probes the new inputs", `assert it Blocked with the ${PROBE_STOP_KEY} Blocked comment and no PR merged`, "restore the variable; sweep"],
+    steps: ["file the Objective labelled pendulum:local", "run `pendulum serve` in a fresh clone until the issue carries a work lease; kill it and its stage", `merge a direct PR setting the workflow's PENDULUM_VALIDATION to a fetch of https://${HOST}/`, "run `pendulum serve --once` in the same clone: it resumes the stage while its first tick probes the new inputs", `assert it Blocked with the ${PROBE_STOP_KEY} Blocked comment and no PR merged`, "sweep"],
     objectives: ([fn]) => [{ ...mathObjective(fn, "the difference between the largest and the smallest decimal digit of an integer", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 0, \`${fn}(1592)\` returns 8 and \`${fn}(-305)\` returns 5 (the sign is ignored)`), labels: ["pendulum:local"] }],
     needs: (c) => hostAllowed(c, "the probe finds no gap"),
     async run(c) {
@@ -2209,7 +2225,7 @@ export const SCENARIOS = [
         });
         if (first.exited !== undefined) return c.fail(`pendulum serve exited ${first.exited} before #${n}'s work stage took its lease`);
         if (!first.held) return c.notExercised(`serve did not start #${n}'s work stage within its bound`);
-        await c.setVariable("PENDULUM_VALIDATION", `node -e "fetch('https://${HOST}/').then(() => process.exit(0), () => process.exit(1))"`);
+        await denyingValidation(c, this.name);
         const r = await c.write("pendulum serve --once", () => run(process.execPath, [local, "serve", "--once", "--repo", c.repo, "--checkout", clone], { timeout: 25 * 60_000, maxBuffer: 64 * 1024 * 1024 }).then((x) => x, (e) => e));
         if (r.code) return c.fail(`pendulum serve --once exited ${r.code}: ${String(r.stdout || r.stderr || "").trim().split("\n").at(-1)}`);
       } finally {
@@ -3011,6 +3027,11 @@ function kit(repo, { file, log, deadline, second = null, minutes = 60, pickMinut
     return sum ? sum.cost.usd : null;
   };
 
+  /** Deletes repository variable `key`, when there is one. */
+  c.deleteVariable = async (key) => {
+    const gone = await c.api(`repos/${repo}/actions/variables/${key}`, { method: "DELETE" }).then(() => false, (e) => (e.status === 404 ? true : Promise.reject(e)));
+    if (!gone) log(`variable ${key}: deleted`);
+  };
   /** Sets repository variable `key` to `value`, creating it when there is none. */
   c.setVariable = async (key, value) => {
     const was = await ghApi(`repos/${repo}/actions/variables/${key}`).then((v) => v.value, (e) => (e.status === 404 ? null : Promise.reject(e)));

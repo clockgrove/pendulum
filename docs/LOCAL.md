@@ -2,7 +2,7 @@
 
 Local mode runs Pendulum's worker and reviewer on your machine instead of a GitHub runner.
 The task card, skills, exits and GitHub state are the same; only the sandbox differs.
-Use it when your tests need your machine (a database, a GPU, a big toolchain), to bill your own harness login, or to try Pendulum without the App.
+Use it when your tests need your machine (a database, a GPU, a toolchain), to bill your own harness login, or to try Pendulum without the App.
 [USAGE.md, Glossary](USAGE.md#glossary) defines the terms.
 
 ## Platforms
@@ -229,7 +229,6 @@ Otherwise each stage starts on the branch as GitHub has it, without leftovers or
 The harness pushes nothing.
 Pendulum takes the branch as a bundle, checks it in a mirror under `.pendulum/<issue>/.private/`, pushes with a lease on the head it last saw, and reads it back.
 Every git command on the clone runs inside `srt`, so nothing planted in the clone's `.git` runs on your machine.
-Pendulum merges the reviewed head once its required checks are green.
 
 ### Hand-off
 
@@ -244,13 +243,13 @@ It reads `$PENDULUM_IN` and leaves its plan, PR text, replies, note and exit rec
 
 ### GitHub holds all state
 
-Every decision about an Objective comes from its issue, its PR and Pendulum's records on the issue.
+Every decision about an Objective comes from its issue, its PR and Pendulum's records there.
 The state label and Project card are drawn from those and decide nothing.
 
 ### Spend
 
 Each stage writes its dollars into its progress comment, so `daily_usd` counts local and Actions spend together.
-Once the UTC day's spend reaches `daily_usd`, no new stage starts until the next day; running stages, reviews and answer passes go on.
+Once the UTC day's spend reaches `daily_usd`, no new stage starts that day; running stages, reviews and answer passes go on.
 A `--here` run writes no spend: its Delivery comment is no stage.
 
 Each figure says how it is billed:
@@ -259,7 +258,7 @@ Each figure says how it is billed:
 - "Copilot AI credits, billed to the seat": Copilot.
 - "billing not recorded": a custom `ANTHROPIC_BASE_URL` with no key, an unknown key source, Claude paid extra usage (`isUsingOverage`), or no sign either way.
 
-`max_usd`, `daily_usd` and `max_objective_usd` count every figure whatever its billing.
+The caps count every figure, whatever its billing.
 
 While a stage runs, each write of its comment carries the dollars reported so far (`usd`).
 A pass still running or ended without a report counts as a run of unknown cost (`usdUnknown`), so a killed stage never shows $0.
@@ -418,7 +417,7 @@ Any other `PENDULUM_*` name is dropped from stages and logged, and doctor warns.
 - **`PENDULUM_RESUME_POLICY`, `PENDULUM_COMPACTION_WINDOW`, `PENDULUM_PROMPT_CACHE_TTL`:** the session settings, as on the Action.
 - **`PENDULUM_LOCAL_DOMAINS`:** more hosts every stage may reach, space or comma separated; the workflow's list and your shell's add together.
   Write host or `*.` names; Codex and Copilot drop `host:port`, IP and `localhost` entries, and doctor warns.
-- **`PENDULUM_LOCAL_ENV`:** more variable names a stage may see; the stage environment is an allow-list.
+- **`PENDULUM_LOCAL_ENV`:** variable names a stage may see, each only if `~/.cache/pendulum/machine.json` lists it too (`{"env": ["DATABASE_URL"]}`); doctor names the rest.
 - **`PENDULUM_WORKER_SECRETS`:** the worker's secrets ([Worker secrets](#worker-secrets)).
 - **`PENDULUM_LOCAL_SETUP`:** the setup command for your machine (the workflow's assumes a fresh runner).
 - **`PENDULUM_LOCAL_VALIDATION`:** local validation commands, for when some of the workflow's cannot run sandboxed; required checks still run the full set.
@@ -489,7 +488,7 @@ It must be a regular file of yours, with one link, writable by no one else.
 
 Within a group: fewest starts since the account's last reading, then most quota left, then oldest last limit, then oldest last start, then first declared.
 An account that fails the harness checks is skipped and rechecked in ten minutes; with none ready, the stage Blocks (cause `setup`).
-A paused Objective moves by itself to a free account at the next tick.
+A paused Objective moves to a free account at the next tick.
 
 **Quota left** comes from each stage's `result.json` (`quota`): Claude Code reports it on a claude.ai subscription, Codex on a ChatGPT login.
 API keys, hosted gateways and Copilot report none.
@@ -500,7 +499,7 @@ The account is passed over for 1, then 4, then 24 hours in a row (`PENDULUM_GUES
 The Objective moves to a free account, or Blocks once with `provider-quota` when none is free.
 A pinned stage, or one with automatic choice off, Blocks with `provider-quota`.
 
-**Recorded by name:** `result.json` (`account`), the progress comment and the scorecard's Harness column name the account; no path or credential reaches GitHub.
+**Recorded by name:** `result.json` (`account`), the progress comment and the scorecard name the account; no path or credential reaches GitHub.
 
 **Checked at every stage start.** A bad account stops `serve` from starting and Blocks a stage (cause `setup`), naming only the account.
 Fix the file, then run `pendulum resume <issue>`.
@@ -517,7 +516,7 @@ An account is bad when:
 
 A worker spends through the repository's own key only on opt-in:
 - `PENDULUM_WORKER_SECRETS: VERCEL_AI_GATEWAY_API_KEY=WORKER_VERCEL_AI_GATEWAY_API_KEY` in the workflow's env block (or your shell);
-- `export WORKER_VERCEL_AI_GATEWAY_API_KEY=...` in `pendulum serve`'s shell.
+- `export WORKER_VERCEL_AI_GATEWAY_API_KEY=...` in `pendulum serve`'s shell, with that name in machine.json's `secrets` (not `env`); serve and doctor name an unlisted SOURCE.
 
 `VERCEL_AI_GATEWAY_API_KEY` and `OPENROUTER_API_KEY` go through Pendulum's relay, outside the sandbox: the worker gets a relay token under that name and `PENDULUM_GATEWAY_URL`. OpenRouter's relayed `/api/v1` endpoints: chat/completions, completions, embeddings, decisions, models; each with `provider.data_collection` deny.
 It needs `socat` and `bwrap`, no `PENDULUM_LOCAL_DOMAINS` entry.
