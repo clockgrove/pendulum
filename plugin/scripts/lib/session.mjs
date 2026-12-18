@@ -224,13 +224,13 @@ export function maskFile(file, secrets) {
   return hits;
 }
 /**
- * The harness's event stream in `usageDir` (events.jsonl) masked as maskFile masks it, then marked masked (seal.mjs
- * markMasked): only a marked stream is uploaded readable, so a stage killed before this ran leaves its stream sealed or
- * out (#1373). Returns the occurrences masked.
+ * The file `name` in `usageDir` (the harness's event stream, the gateway relay's call log: seal.mjs MASKED_FILES)
+ * masked as maskFile masks it, then marked masked (seal.mjs markMasked): only a marked one is uploaded readable, so a
+ * stage killed before this ran leaves it sealed or out (#1373). Returns the occurrences masked.
  */
-export function maskStream(usageDir, secrets) {
-  const hits = maskFile(join(usageDir, "events.jsonl"), secrets);
-  markMasked(usageDir);
+export function maskMarked(usageDir, name, secrets) {
+  const hits = maskFile(join(usageDir, name), secrets);
+  markMasked(usageDir, name);
   return hits;
 }
 /** Where a harness keeps its sessions: Claude Code's projects, Codex's sessions, Copilot's session-state. */
@@ -4129,9 +4129,8 @@ export function cancelledEnd(sig, { usageDir, mask = [], secrets = [], fields, s
   }
   for (const f of mask) {
     try {
-      // The stream is marked masked once it is (maskStream): the upload carries it readable only then.
-      if (f === join(usageDir, "events.jsonl")) maskStream(usageDir, secrets);
-      else maskFile(f, secrets);
+      // Each is marked masked once it is (maskMarked): the upload carries it readable only then.
+      maskMarked(dirname(f), basename(f), secrets);
     } catch (e) {
       log(`the cancelled stage's ${basename(f)} was not masked: ${String(e?.message || e).slice(0, 120)}`);
     }

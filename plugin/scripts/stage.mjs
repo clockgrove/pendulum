@@ -27,7 +27,8 @@ import { STAGE_GRACE_MS, dispatchLatency, sandboxMarkerLine, sandboxRecord, sess
 import { credentialEnv as gitCredentialEnv } from "./lib/outbox.mjs";
 import { reapNamespace } from "./lib/proc.mjs";
 import { SESSION_TOTALS_FILE } from "./lib/harness.mjs";
-import { applyExit, maskStream, stageProgressRun, writeUsage } from "./lib/session.mjs";
+import { applyExit, maskMarked, stageProgressRun, writeUsage } from "./lib/session.mjs";
+import { CALL_LOG } from "./lib/gateway-relay.mjs";
 import { UNKNOWN_WHY, markUnknown } from "./lib/usage.mjs";
 import { crossOsAnswer, crossOsAsk } from "./lib/cross-os.mjs";
 import { optedValues } from "./lib/worker-secrets.mjs";
@@ -504,8 +505,9 @@ export function killedRecord({ why, stage, env, usageDir }) {
 
 async function afterKill({ why, stage, repo, issue, prNumber, opts, env, usageDir, secrets }) {
   await reapNamespace(AGENT_USER).catch((e) => log(`reap: ${String(e.message).slice(0, 120)}`));
-  const masked = maskStream(usageDir, secrets);
+  const masked = maskMarked(usageDir, "events.jsonl", secrets);
   if (masked) log(`masked ${masked} secret occurrence(s) in events.jsonl`);
+  maskMarked(usageDir, CALL_LOG, secrets);
   killedRecord({ why, stage, env, usageDir });
   if (why !== "wall clock") return;
   const pr = wallClockPr(stage, prNumber, stage === "review" ? null : await findPr(repo, `pendulum/${issue}`, opts).catch(() => null));

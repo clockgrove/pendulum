@@ -25,7 +25,7 @@ async function main(args) {
   const r = await prepareUpload({ from: args.from, to: args.to, policy, key, bind: { issue: args.issue, stage: args.stage } });
   if (r.sealed.length) log(`usage artifact: ${r.sealed.join(" and ")} sealed`);
   if (r.readable.length) log(`usage artifact: ${r.readable.join(" and ")} uploaded readable (${policy === "private" ? "a private repository" : "publish_transcripts is on"})`);
-  if (r.dropped.length) log(`usage artifact: ${r.dropped.join(" and ")} left out: ${r.error ? `the seal failed (${r.error})` : `${sealKeyProblem(pem, key)} to seal them with`}${r.unmarked && policy !== "sealed" ? "; the event stream carries no mark that its stage masked it" : ""}`);
+  if (r.dropped.length) log(`usage artifact: ${r.dropped.join(" and ")} left out: ${r.error ? `the seal failed (${r.error})` : `${sealKeyProblem(pem, key)} to seal them with`}${r.unmarked.length ? `; ${r.unmarked.join(" and ")} carry no mark that the stage masked them` : ""}`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

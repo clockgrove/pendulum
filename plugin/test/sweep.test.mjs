@@ -148,7 +148,7 @@ test("sweep: a sandbox stage's uncollected usage goes up with its stream and ses
   writeFileSync(join(stage, "transcript", "proj", "s1.jsonl"), "the agent read: internal-design-notes\n");
   writeFileSync(join(stage, "events.jsonl"), '{"type":"system","subtype":"init","session_id":"s1"}\n{"type":"user","message":"the agent read: internal-design-notes"}\n');
   writeFileSync(join(stage, "result.json"), JSON.stringify({ harness: "claude", usd: 0.5, session: { harness: "claude", id: "s1", files: ["proj/s1.jsonl"], checkout: "/c" } }));
-  markMasked(stage); // the stage masked its stream
+  markMasked(stage, "events.jsonl"); // the stage masked its stream
   const tgz = execFileSync("tar", ["czf", "-", "-C", stage, "."]);
   const blocked = { state: "open", labels: [{ name: "pendulum:objective" }, { name: "pendulum:blocked" }] };
   const started = { vendor: "vercel", stage: "work", event: "issues", run: "1", home: "/vercel", id: "pendulum-aaa", state: "running", at: ago(60), leaseUntil: ago(50), claim: "cd737cfa9cec", launches: [{ stage: "work", event: "issues", ok: true, run: "1", cue: "stint-1", at: ago(60) }], meter: { base: null, created: true, ceilingUsd: 0.603515, stored: { ms: 0, bytes: null }, vcpus: 2 }, sessionEnd: ago(-45) };

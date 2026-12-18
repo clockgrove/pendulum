@@ -8,8 +8,8 @@
 // and the stage and holding a hash of the usage record's session (recordDigest: the session, its files and checkout,
 // its total, which seeds the resumed session's cost, and the stage's totals that bound a Copilot seed), so a record
 // altered beside an untouched sealed file refuses the resume. A private repository's artifact, or one whose workflow
-// publishes them (`publish_transcripts`), carries a readable copy beside the sealed one; the stream only once the stage
-// marked it masked (STREAM_MARK). Every job that uploads or resumes holds that key already (the work, review, launch and
+// publishes them (`publish_transcripts`), carries a readable copy beside the sealed one; the stream, like the gateway
+// relay's call log, only once the stage marked it masked (MASKED_FILES, markOf). Every job that uploads or resumes holds that key already (the work, review, launch and
 // sweep jobs), and a cloud sandbox stage gets the derived key alone (PENDULUM_SEAL_KEY), never the App's key. The usage
 // record (`result.json`) stays readable: the scorer and daily_usd read it, and it carries the stream's call and session
 // counts (`sessions`) the scorer would otherwise read from the stream. A resume takes a session only from a run of this
@@ -24,6 +24,7 @@ import { pipeline } from "node:stream/promises";
 import canonicalize from "../../vendor/canonicalize/lib/canonicalize.js";
 import { normalizePem } from "./app-token.mjs";
 import { writeOwn } from "./fsafe.mjs";
+import { CALL_LOG } from "./gateway-relay.mjs";
 import { log } from "./inputs.mjs";
 import { SAFE_PATH, runnerCommand } from "./proc.mjs";
 import { streamSessions } from "./usage.mjs";
@@ -32,13 +33,19 @@ import { streamSessions } from "./usage.mjs";
 export const PRIVATE_ENTRIES = ["events.jsonl", "transcript"];
 /** The sealed file in the artifact (no `.json` or `.jsonl` name: the scorer reads those as usage). */
 export const SEALED_FILE = "transcript.sealed";
-/**
- * The mark of a masked event stream, beside it in the usage directory: the SHA-256 of the stream as it was once every
- * secret was masked in it (markMasked). Written only after masking completed, so a stage killed before, or a stream
- * written to after, has none that matches (streamMarked), and the upload never carries that stream readable.
- */
-export const STREAM_MARK = "events.masked";
 const STREAM = "events.jsonl";
+/**
+ * The files a stage masks of every secret it held before they are uploaded: the harness's event stream and the gateway
+ * relay's call log (gateway-relay.mjs CALL_LOG). Each is uploaded readable only once marked masked (#1373).
+ */
+export const MASKED_FILES = [STREAM, CALL_LOG];
+/**
+ * The mark of a masked file `name`, beside it in the usage directory: the SHA-256 of the file as it was once every
+ * secret was masked in it (markMasked). Written only after masking completed, so a stage killed before, or a file
+ * written to after, has none that matches (isMarked), and the upload never carries that file readable.
+ */
+export const markOf = (name) => `${name}.masked`;
+const MARKS = MASKED_FILES.map(markOf);
 // The file: MAGIC, a 12-byte random nonce, the ciphertext and the 16-byte GCM tag. The additional data is MAGIC and the
 // binding (sealBinding): a sealed file opens only for the Objective, stage and usage record it was made for.
 const MAGIC = Buffer.from("PNDSEAL2");
@@ -246,23 +253,23 @@ function recordSessions(dir, events) {
 const fileDigest = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
 
 /**
- * Marks the event stream in the usage directory `dir` masked: STREAM_MARK holding the stream's digest as it is now. The
- * caller has masked every secret in it first (session.mjs maskStream); with no stream there is nothing to mark.
+ * Marks the file `name` in the usage directory `dir` masked: its mark (markOf) holding the file's digest as it is now.
+ * The caller has masked every secret in it first (session.mjs maskMarked); with no such file there is nothing to mark.
  */
-export function markMasked(dir) {
-  const stream = join(dir, STREAM);
-  if (!lstatSync(stream, { throwIfNoEntry: false })?.isFile()) return false;
-  writeOwn(join(dir, STREAM_MARK), `${JSON.stringify({ sha256: fileDigest(stream) })}\n`);
+export function markMasked(dir, name) {
+  const file = join(dir, name);
+  if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) return false;
+  writeOwn(join(dir, markOf(name)), `${JSON.stringify({ sha256: fileDigest(file) })}\n`);
   return true;
 }
 
-/** Whether the event stream in `dir` carries its mark (markMasked) and is the stream that was marked: none, or another, is unmasked. */
-export function streamMarked(dir) {
-  const stream = join(dir, STREAM);
-  const mark = join(dir, STREAM_MARK);
-  if (!lstatSync(stream, { throwIfNoEntry: false })?.isFile() || !lstatSync(mark, { throwIfNoEntry: false })?.isFile()) return false;
+/** Whether the file `name` in `dir` carries its mark (markMasked) and is the file that was marked: none, or another, is unmasked. */
+export function isMarked(dir, name) {
+  const file = join(dir, name);
+  const mark = join(dir, markOf(name));
+  if (!lstatSync(file, { throwIfNoEntry: false })?.isFile() || !lstatSync(mark, { throwIfNoEntry: false })?.isFile()) return false;
   try {
-    return JSON.parse(readFileSync(mark, "utf8"))?.sha256 === fileDigest(stream);
+    return JSON.parse(readFileSync(mark, "utf8"))?.sha256 === fileDigest(file);
   } catch {
     return false;
   }
@@ -270,42 +277,47 @@ export function streamMarked(dir) {
 
 /**
  * The upload directory `to` from a stage's usage directory `from`, under `policy`, made beside `to` and renamed into
- * place as the last act: every regular file and directory but the transcript, the stream and its mark (no link, socket
- * or device), the stream's counts in the usage record, then the transcript and the stream sealed under `key` for `bind`
- * ({issue, stage}; the record's digest is the uploaded record's, recordDigest) whenever there is a key, tarred straight
- * from `from`, and beside them a readable copy under the `private` and `published` policies (#1373). The stream goes
- * readable only once its stage marked it masked (streamMarked): a stage killed before it masked the stream leaves it
- * sealed, or with no key left out. Nothing is written into the upload readable under the sealed policy: with no key, or
- * a seal that failed, it is left out. A throw leaves no `to` at all. Returns {policy, sealed, readable, dropped} (the
- * names) and a failed seal's `error`.
+ * place as the last act: every regular file and directory but the transcript, the stream, the call log and their marks
+ * (no link, socket or device), the stream's counts in the usage record, then the transcript and the stream sealed under
+ * `key` for `bind` ({issue, stage}; the record's digest is the uploaded record's, recordDigest) whenever there is a key,
+ * tarred straight from `from`, and beside them a readable copy under the `private` and `published` policies (#1373).
+ * A masked file (MASKED_FILES: the stream, the call log) goes readable only once its stage marked it masked
+ * (isMarked): one a stage killed before it masked it is sealed, or with no key left out; the call log, marked, is
+ * readable under every policy. Nothing is written into the upload readable under the sealed policy but a marked call
+ * log: with no key, or a seal that failed, the rest is left out. A throw leaves no `to` at all. Returns {policy,
+ * sealed, readable, dropped, unmarked} (the names) and a failed seal's `error`.
  */
 export async function prepareUpload({ from, to, policy, key, bind = {} }) {
   const part = `${to}.part`;
   for (const d of [to, part]) rmSync(d, { recursive: true, force: true });
   mkdirSync(part, { recursive: true, mode: 0o700 });
-  const out = { policy, sealed: [], readable: [], dropped: [], unmarked: false };
+  const out = { policy, sealed: [], readable: [], dropped: [], unmarked: [] };
   try {
     if (existsSync(from)) {
       for (const name of readdirSync(from)) {
-        if (PRIVATE_ENTRIES.includes(name) || name === SEALED_FILE || name === STREAM_MARK || name.startsWith(".unseal-")) continue;
+        if (PRIVATE_ENTRIES.includes(name) || name === CALL_LOG || MARKS.includes(name) || name === SEALED_FILE || name.startsWith(".unseal-")) continue;
         cpSync(join(from, name), join(part, name), { recursive: true, filter: plainOnly });
       }
     }
     recordSessions(part, join(from, STREAM));
-    const names = existsSync(from) ? presentEntries(from) : [];
-    out.unmarked = names.includes(STREAM) && !streamMarked(from);
-    if (policy !== "sealed") out.readable = names.filter((n) => n !== STREAM || !out.unmarked);
+    const there = existsSync(from);
+    const names = there ? presentEntries(from) : [];
+    const calls = there && lstatSync(join(from, CALL_LOG), { throwIfNoEntry: false })?.isFile() ? [CALL_LOG] : [];
+    out.unmarked = [...names, ...calls].filter((n) => MASKED_FILES.includes(n) && !isMarked(from, n));
+    out.readable = [...(policy !== "sealed" ? names : []), ...calls].filter((n) => !out.unmarked.includes(n));
     for (const n of out.readable) cpSync(join(from, n), join(part, n), { recursive: true, filter: plainOnly });
-    if (names.length && key) {
+    // Sealed: the transcript and the stream, and the call log when it is not readable.
+    const sealing = [...names, ...calls.filter((n) => !out.readable.includes(n))];
+    if (sealing.length && key) {
       try {
-        await sealInto(from, names, join(part, SEALED_FILE), key, { ...bind, record: recordDigest(part) });
-        out.sealed = names;
+        await sealInto(from, sealing, join(part, SEALED_FILE), key, { ...bind, record: recordDigest(part) });
+        out.sealed = sealing;
       } catch (e) {
         for (const f of [SEALED_FILE, `${SEALED_FILE}.part`]) rmSync(join(part, f), { force: true });
         out.error = String(e.message).slice(0, 200);
       }
     }
-    out.dropped = names.filter((n) => !out.sealed.includes(n) && !out.readable.includes(n));
+    out.dropped = [...names, ...calls].filter((n) => !out.sealed.includes(n) && !out.readable.includes(n));
     renameSync(part, to);
   } catch (e) {
     rmSync(part, { recursive: true, force: true });

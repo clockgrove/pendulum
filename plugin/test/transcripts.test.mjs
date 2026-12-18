@@ -10,8 +10,8 @@ import { test } from "node:test";
 import { parseYaml } from "../scripts/lib/yaml.mjs";
 import { repoOf, workflowFile } from "../scripts/lib/github.mjs";
 import { parseCodex } from "../scripts/lib/usage.mjs";
-import { maskStream, restoreTranscript, saveTranscript, sessionArtifacts, writeUsage } from "../scripts/lib/session.mjs";
-import { SEALED_FILE, STREAM_MARK, openSealed, prepareUpload, sealKey, stageSealKey, usageSeal } from "../scripts/lib/seal.mjs";
+import { maskMarked, restoreTranscript, saveTranscript, sessionArtifacts, writeUsage } from "../scripts/lib/session.mjs";
+import { SEALED_FILE, markOf, openSealed, prepareUpload, sealKey, stageSealKey, usageSeal } from "../scripts/lib/seal.mjs";
 import { resolveInputs } from "../scripts/lib/inputs.mjs";
 import { sessionsOf } from "../../bench/lib/cost.mjs";
 import { usageFromDir } from "../../bench/lib/collect.mjs";
@@ -309,12 +309,12 @@ test("under every policy a resume takes an artifact only from a run of this repo
 
 test("whenever the job holds a key, the upload seals the session and the stream under every policy, a readable copy beside them only when private or published (#1373)", async () => {
   for (const [policy, payload, job] of [["private", { repository: { private: true } }, {}], ["published", { repository: { private: false } }, { PENDULUM_PUBLISH_TRANSCRIPTS: "true" }]]) {
-    const { uploaded, rel } = await workJob({ payload, given: { app_private_key: PEM }, job, before: (dir) => maskStream(dir, []) });
+    const { uploaded, rel } = await workJob({ payload, given: { app_private_key: PEM }, job, before: (dir) => maskMarked(dir, "events.jsonl", []) });
     assert.deepEqual(Object.keys(files(uploaded)).sort(), ["events.jsonl", "result.json", `transcript/${rel}`, SEALED_FILE].sort(), policy);
     // The sealed copy opens for the Objective and stage it was made for, and alone supplies what a resume puts back.
     assert.equal((await restore(sealKey(PEM, REPO), policy, uploaded)).id, THREAD, policy);
     // No key: the readable copy alone.
-    const keyless = await workJob({ payload, job, before: (dir) => maskStream(dir, []) });
+    const keyless = await workJob({ payload, job, before: (dir) => maskMarked(dir, "events.jsonl", []) });
     assert.deepEqual(Object.keys(files(keyless.uploaded)).sort(), ["events.jsonl", "result.json", `transcript/${rel}`], `${policy}, no key`);
   }
 });
@@ -353,19 +353,54 @@ test("the event stream goes up readable only once its stage marked it masked; an
   // Killed before it masked: no mark. Sealed with the key, left out without one; never readable.
   const killed = stage();
   const sealed = await upload(killed, key);
-  assert.deepEqual([sealed.names, sealed.r.sealed, sealed.r.readable, sealed.r.dropped, sealed.r.unmarked], [["result.json", SEALED_FILE], ["events.jsonl"], [], [], true]);
+  assert.deepEqual([sealed.names, sealed.r.sealed, sealed.r.readable, sealed.r.dropped, sealed.r.unmarked], [["result.json", SEALED_FILE], ["events.jsonl"], [], [], ["events.jsonl"]]);
   const out = await upload(killed, null);
   assert.deepEqual([out.names, out.r.dropped], [["result.json"], ["events.jsonl"]]);
   // Masked, then marked: readable, its secret masked; the mark itself is not uploaded.
   const masked = stage();
-  assert.equal(maskStream(masked, [SECRET]), 1);
-  assert.ok(existsSync(join(masked, STREAM_MARK)));
+  assert.equal(maskMarked(masked, "events.jsonl", [SECRET]), 1);
+  assert.ok(existsSync(join(masked, markOf("events.jsonl"))));
   const ok = await upload(masked, null);
   assert.deepEqual(ok.names, ["events.jsonl", "result.json"]);
   assert.equal(readFileSync(join(ok.to, "events.jsonl"), "utf8"), '{"type":"user","message":"token ***"}\n');
   // Written to after its mark (a pass that kept running): the mark no longer matches, so it is not readable.
   writeFileSync(join(masked, "events.jsonl"), `{"type":"user","message":"token ${SECRET}"}\n`, { flag: "a" });
   assert.deepEqual((await upload(masked, null)).names, ["result.json"]);
+});
+
+test("the gateway relay's call log goes up readable only once its stage marked it masked, under every policy; an unmarked one is sealed, or with no key left out (#1373)", async () => {
+  const { CALL_LOG } = await import("../scripts/lib/gateway-relay.mjs");
+  const SECRET = "vck_s3cretGatewayKey";
+  const stage = () => {
+    const dir = mkdtempSync(join(tmpdir(), "stage-usage-"));
+    writeFileSync(join(dir, "result.json"), JSON.stringify({ harness: "claude", usd: 0.5 }));
+    writeFileSync(join(dir, CALL_LOG), `{"model":"m","note":"${SECRET}"}\n`);
+    return dir;
+  };
+  const upload = async (from, policy, key) => {
+    const to = join(mkdtempSync(join(tmpdir(), "upload-")), "up");
+    return { r: await prepareUpload({ from, to, policy, key, bind: { issue: 7, stage: "work" } }), names: readdirSync(to).sort(), to };
+  };
+  const key = sealKey(PEM, REPO);
+  const killed = stage();
+  for (const policy of ["sealed", "private", "published"]) {
+    // Killed before it masked: sealed with the key, left out without one; never readable.
+    const sealed = await upload(killed, policy, key);
+    assert.deepEqual([sealed.names, sealed.r.sealed, sealed.r.readable, sealed.r.unmarked], [["result.json", SEALED_FILE], [CALL_LOG], [], [CALL_LOG]], policy);
+    const out = await upload(killed, policy, null);
+    assert.deepEqual([out.names, out.r.dropped], [["result.json"], [CALL_LOG]], policy);
+  }
+  // Masked, then marked: readable under every policy, its secret masked; the mark itself is not uploaded.
+  const masked = stage();
+  assert.equal(maskMarked(masked, CALL_LOG, [SECRET]), 1);
+  for (const policy of ["sealed", "private", "published"]) {
+    const ok = await upload(masked, policy, key);
+    assert.deepEqual([ok.names, ok.r.sealed], [[CALL_LOG, "result.json"].sort(), []], policy);
+    assert.equal(readFileSync(join(ok.to, CALL_LOG), "utf8"), '{"model":"m","note":"***"}\n');
+  }
+  // Written to after its mark (a call the relay logged later): no longer readable.
+  writeFileSync(join(masked, CALL_LOG), `{"model":"m","note":"${SECRET}"}\n`, { flag: "a" });
+  assert.deepEqual((await upload(masked, "private", null)).names, ["result.json"]);
 });
 
 test("the scorer still reads a sealed artifact's figures: dollars, tokens, harness calls and sessions (#490)", async () => {
