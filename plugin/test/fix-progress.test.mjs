@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { decideExit, setSelf } from "../scripts/lib/logic.mjs";
-import { PROGRESS_QUESTION, exactJudge, failureChange, linesMatch, openProgressCheck, progressFacts, progressInput, redProgress, touchedBy } from "../scripts/lib/fix-progress.mjs";
+import { PROGRESS_QUESTION, exactJudge, failureChange, linesMatch, openProgressCheck, otherVersionJudges, progressFacts, progressInput, redProgress, touchedBy } from "../scripts/lib/fix-progress.mjs";
 import { resolveInputs } from "../scripts/lib/inputs.mjs";
 import { validationLoop } from "../scripts/lib/session.mjs";
 import { leftBefore, sightingBody, sightingRecord } from "../scripts/lib/shared-reds.mjs";
@@ -251,6 +251,8 @@ test("#964: two crashes with one message in two files fold alike: never an exact
   const before = red("a", ["test", crash("src/a.mjs")]);
   const after = red("b", ["test", crash("src/b.mjs")]);
   assert.equal(redProgress(before, after), null);
+  // #1396: with no decision model wired a person sets one; no other version of Pendulum resumes that Block by itself.
+  assert.deepEqual([await exactJudge({ before, after }), { undecided: true, cause: "pendulum" }, { undecided: true, cause: "outage" }].map(otherVersionJudges), [false, true, false]);
   assert.deepEqual(await exactJudge({ before, after }), { progress: true, unknown: true, cause: "pendulum", decider: false, why: "the same jobs fail with the same folded failure lines, which folded lines cannot tell from another failure, and no decision model can judge it: progress unknown, so the next pass goes on" });
   const off = openProgressCheck({ inputs: { decisionRoute: "off" } });
   assert.deepEqual([(await off.judge({ before, after })).progress, (await off.judge({ before, after })).unknown], [true, true]);

@@ -459,7 +459,7 @@ test("#368: an answer the re-check held with no verdict costs no answer round: t
     assert.deepEqual(checkState(roundsOf(d1.record)), { unjudged: [300], failed: 1, error: "unavailable", judgeOnly: true }, "the next stage only judges: no worker pass for them");
     // The next stage judged it again and the re-check failed again: Blocked, its cause from the code.
     const d2 = await exitOn(d1.record, { open, unjudged: [{ id: 300, error: "rate_limited" }], model: "claude-fable-5-2" });
-    assert.deepEqual(d2.result, { exit: "blocked", cause: "provider-quota", reason: `${WHO} gave no verdict (rate_limited) on the answers to 1 reviewer finding(s) on PR #12 in 2 review stages in a row: src/merge.ts:8. Check the harness login this stage runs on and its usage, then resume` });
+    assert.deepEqual(d2.result, { exit: "blocked", cause: "provider-quota", unjudged: false, reason: `${WHO} gave no verdict (rate_limited) on the answers to 1 reviewer finding(s) on PR #12 in 2 review stages in a row: src/merge.ts:8. Check the harness login this stage runs on and its usage, then resume` });
     assert.deepEqual(d2.names, ["rounds"]);
     assert.deepEqual([checkCause("auth"), checkCause("rate_limited"), checkCause("billing"), checkCause("vendor"), checkCause("unavailable"), checkCause("no_answer")], ["setup", "provider-quota", "provider-quota", "outage", "outage", "outage"]);
     // A stage that judged them, with others open, ends the run of failures and takes an answer round.

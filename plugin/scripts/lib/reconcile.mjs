@@ -11,11 +11,11 @@
 //  - One lease per Objective, a marker comment: taken by write-then-read-back, the oldest unexpired holder wins,
 //    renewed while the action runs, released at its end.
 import { CHECKS_APPEAR_MS, addLabels, findPr, findProject, getIssue, getPr, listTimeline, moveCard, removeLabel, rest, listComments, primeWriters, githubNow, verifyAuthors } from "./github.mjs";
-import { BLOCK_NEXT, UNJUDGED_PROGRESS, isSelf, keptMergeOf, knownWriter, marker, openBlockersOf, ownRecord, pinnedMaintainer, restartedAt, selfLogin, spendParts, staleDecision } from "./logic.mjs";
+import { BLOCK_NEXT, RESUME_REASONS, UNJUDGED_PROGRESS, isSelf, keptMergeOf, knownWriter, marker, openBlockersOf, ownRecord, pinnedMaintainer, restartedAt, selfLogin, spendParts, staleDecision } from "./logic.mjs";
 import { goTrust, labelTrust, reopenedIn, requeuedIn } from "./stop.mjs";
 import { objectiveZone, timeZone, whenText } from "./clock.mjs";
 import { NO_LEDGER, NO_LEDGER_FIX, claimOf, leftAfter, ledgerIn, openItems, planHomeIn } from "./ledger.mjs";
-import { commandsResume } from "./commands-resume.mjs";
+import { commandsResume, resumedPair } from "./commands-resume.mjs";
 import { PENDULUM_VERSION } from "./inputs.mjs";
 import { NO_EVENTS } from "./usage.mjs";
 
@@ -548,9 +548,6 @@ export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, 
 /** Why Pendulum resumes a Block by itself, as its `resumed` record's `cause`: the repository's command settings changed (commands-resume.mjs), its stage's harness never started (launchResume), or its fix pass's progress got no judgement (unjudgedResume). */
 export const RESUME_CAUSES = Object.freeze(["commands", "launch", "unjudged"]);
 
-/** A launchResume's `resumed` record's reason. */
-export const LAUNCH_RESUMED = "resumed by Pendulum: its stage's harness never started, which was Pendulum's own failure";
-
 /**
  * Whether Pendulum resumes a Blocked Objective by itself because its stage never started (#1393), from its exit records
  * and `version`, the Pendulum this pass runs: the newest record is a Block of Pendulum's own making (`cause`) for a
@@ -568,11 +565,8 @@ export function launchResume(exits, version) {
   if (last?.kind !== "blocked" || last.cause !== "pendulum" || typeof version !== "string" || !version) return null;
   if (last.launch !== true && !(typeof last.by !== "string" && last.reason === NO_EVENTS)) return null;
   if (exits.some((x) => x.kind === "resumed" && x.launch === version)) return null;
-  return { kind: "resumed", cause: "launch", launch: version, reason: LAUNCH_RESUMED };
+  return { kind: "resumed", cause: "launch", launch: version, reason: RESUME_REASONS.launch };
 }
-
-/** An unjudgedResume's `resumed` record's reason. */
-export const UNJUDGED_RESUMED = "resumed by Pendulum: its fix pass's progress got no judgement, and another version of Pendulum runs now";
 
 // A Block made because a fix pass's progress got no judgement: it says so (`unjudged`).
 // Migration, removed at 1.0: a Block written before Blocks named their writer (no `by`) had no `unjudged` to carry, and
@@ -586,20 +580,18 @@ const unjudgedBlock = (x) =>
 /**
  * Whether Pendulum resumes a Blocked Objective by itself because a fix pass's progress got no judgement (#1396), from
  * its exit records and `version`, the Pendulum this pass runs: the newest record is such a Block (unjudgedBlock),
- * written by another version than this one (`by`), and Pendulum has not resumed it for this version already in the run
- * of such Blocks and `resumed` records that ends at it (any other record starts a new run, as commands-resume.mjs
- * commandsResume reads it). So each version resumes a run at most once: a judgement still not made Blocks again and
- * waits for a person or another version, and two passes on two versions each resume it once, never back and forth.
+ * written by another version than this one (`by`), and this version has not, since the Objective's last restart,
+ * resumed such a Block of that same writer (commands-resume.mjs resumedPair). So each version resumes each other
+ * version's Block once: a judgement still not made Blocks again and waits for a person or another version, and two
+ * passes on two versions each resume the other's once, never back and forth, whatever their stages wrote between.
  * Returns the `resumed` record's fields, or null.
  */
 function unjudgedResume(exits, version) {
   const list = exits || [];
   const last = list.at(-1);
   if (!unjudgedBlock(last) || typeof version !== "string" || !version || last.by === version) return null;
-  let i = list.length - 1;
-  while (i > 0 && (list[i - 1].kind === "resumed" || unjudgedBlock(list[i - 1]))) i -= 1;
-  if (list.slice(i).some((x) => x.kind === "resumed" && x.cause === "unjudged" && x.unjudged === version)) return null;
-  return { kind: "resumed", cause: "unjudged", unjudged: version, reason: UNJUDGED_RESUMED };
+  if (resumedPair(list, "unjudged", "by", version)) return null;
+  return { kind: "resumed", cause: "unjudged", unjudged: version, reason: RESUME_REASONS.unjudged };
 }
 
 /**

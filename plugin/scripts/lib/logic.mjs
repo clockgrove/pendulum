@@ -1326,8 +1326,18 @@ export const BLOCK_CAUSES = Object.freeze({
   pendulum: Object.freeze({ external: false, what: "Pendulum itself: a crash, a lost or stuck stage, an exit it could not apply, or a cause it did not place" }),
 });
 
-/** Why Pendulum resumed a Block by itself (commands-resume.mjs commandsResume): its `resumed` record's reason, and its stage's progress line. */
-export const COMMANDS_RESUMED = "resumed by Pendulum: the setup, install or validation settings its stages run with changed since its Block";
+/**
+ * Why Pendulum resumed a Block by itself, by its `resumed` record's `cause` (reconcile.mjs RESUME_CAUSES): the record's
+ * reason, and what the stage it starts says on its card's Set up row (progress-card.mjs).
+ */
+export const RESUME_REASONS = Object.freeze({
+  commands: "resumed by Pendulum: the setup, install or validation settings its stages run with changed since its Block",
+  launch: "resumed by Pendulum: its sandbox did not start the harness before, which was Pendulum's own failure",
+  unjudged: "resumed by Pendulum: its progress judge could not decide before, and this version of Pendulum decides from facts first",
+});
+
+/** The reason of a `resumed` record of cause `cause` (RESUME_REASONS), or null for no such cause. */
+export const resumeReason = (cause) => (Object.hasOwn(RESUME_REASONS, cause ?? "") ? RESUME_REASONS[cause] : null);
 
 /** How a Block says its fix pass got no judgement of progress (session.mjs validationLoop, queueRedSteps). */
 export const UNJUDGED_PROGRESS = "could not be judged for progress";

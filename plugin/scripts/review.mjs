@@ -526,7 +526,7 @@ export function capOrOwedExit(decision, { overBudget, cap, owed, applyingDecisio
   if (!owed || decision.exit !== "delivered" || applyingDecisions) return decision;
   const rounds = owed.rounds ?? [];
   const what = [...(rounds.some((r) => r.handover) ? ["the hand-over's validation"] : []), ...(!rounds.length || rounds.some((r) => !r.handover) ? ["the path checks' commands"] : [])].join(" and ");
-  Object.assign(decision, { exit: "blocked", reason: `${what} on ${String(owed.head).slice(0, 7)} never ran, so the PR does not merge`, cause: "pendulum" });
+  Object.assign(decision, { exit: "blocked", reason: `${what} on ${String(owed.head).slice(0, 7)} never ran, so the PR does not merge`, cause: "pendulum", unjudged: false });
   return decision;
 }
 
@@ -1345,7 +1345,7 @@ export function coverExit(decision, cover, { reviewedAt, answerFrom, prNumber })
   // A held path's record not written (writeCovered) Blocks even beside a rerun: the next stage could not count this hold.
   if (decision.exit === "delivered" && cover?.unrecorded) {
     const e = cover.unrecorded;
-    Object.assign(decision, { exit: "blocked", cause: "pendulum", reason: `the covered record on PR #${prNumber}, which carries the answer gate's count of held answers to the next stage, could not be written: ${String(e?.stderr || e?.message || e).slice(0, 160)}; a person reviews the commits after ${String(reviewedAt).slice(0, 7)} before the merge`, outage: outageMet(e) });
+    Object.assign(decision, { exit: "blocked", cause: "pendulum", unjudged: false, reason: `the covered record on PR #${prNumber}, which carries the answer gate's count of held answers to the next stage, could not be written: ${String(e?.stderr || e?.message || e).slice(0, 160)}; a person reviews the commits after ${String(reviewedAt).slice(0, 7)} before the merge`, outage: outageMet(e) });
     delete decision.rerun;
     return "block";
   }
@@ -3607,7 +3607,7 @@ async function main() {
             ended = end.applied;
             const meant = end.how === "ask" ? { exit: "question" } : { exit: "blocked", cause: end.applied.cause };
             lastApplied = appliedExit({ issue, pr, reason: end.applied.reason, ...meant }, end.applied);
-            Object.assign(decision, { exit: end.applied.exit, reason: end.applied.reason });
+            Object.assign(decision, { exit: end.applied.exit, unjudged: false, reason: end.applied.reason });
             if (end.applied.exit === "blocked") decision.cause = end.applied.cause;
             else delete decision.cause;
           } else if (end.action !== "finish" && end.action !== "next part") decision.reason = end.why;
@@ -3619,7 +3619,7 @@ async function main() {
           if (recorded && transientError(e)) log(`PR #${pr.number}: the merge pass failed for now (${code}); the dispatcher merges it on its next tick`);
           else {
             // Tagged with the outage it met, if any (network.mjs outageMet, session.mjs outageFirst).
-            Object.assign(decision, { exit: "blocked", cause: "pendulum", reason: `the merge failed (${code}); the job log has GitHub's answer`, outage: outageMet(e) });
+            Object.assign(decision, { exit: "blocked", cause: "pendulum", unjudged: false, reason: `the merge failed (${code}); the job log has GitHub's answer`, outage: outageMet(e) });
             ended = null;
           }
         }

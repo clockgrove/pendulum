@@ -220,6 +220,12 @@ function unjudged({ lines = null, why, cause = "pendulum", decider = true, limit
   return { progress: false, undecided: true, why: `the failing jobs changed without fewer of them failing and the rest passing, and ${why}`, ...more };
 }
 
+/**
+ * Whether a judgement not made (unjudged's reading) is one another version of Pendulum resumes by itself (reconcile.mjs
+ * ownResume): Pendulum's own, with a decision model wired. Its vendor's outage is not, and none wired is a person's to set.
+ */
+export const otherVersionJudges = (judged) => !!judged && (judged.cause || "pendulum") === "pendulum" && judged.decider !== false;
+
 /** Why no decider judged: none wired, or `off`, the decider's code. */
 const noDecider = (off = "") => `no decision model can judge it${off ? ` (${off})` : ""}`;
 
