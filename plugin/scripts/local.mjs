@@ -92,7 +92,7 @@ import { EDITED_REASON, authorGate, foundationTrusted, labelsVouched, objectiveI
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
 import { DRAFT_LABEL, draftActivationHold, goTrust, isDraft, labelTrust, readDraftActivationHold, stopCause } from "./lib/stop.mjs";
-import { freeOwnSlots, loopCap, machineBudget, machineLimits, machineRoom, readPressure, slotHolders, slotsDir, takeSlot } from "./lib/machine.mjs";
+import { cpuFits, cpuRoom, cpuWindow, freeOwnSlots, loopCap, machineBudget, machineLimits, machineRoom, readPressure, saturatedAt, saturation, saveCpu, slotHolders, slotsDir, takeSlot, takenSince } from "./lib/machine.mjs";
 import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, hostAfterFailedLaunch, launchStage, stageExitOf, writeWhole } from "./stage-host.mjs";
 import { lapseFacts, lapseInput, openLapseCheck } from "./lib/lapse-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -5206,6 +5206,8 @@ export class Local {
   /**
    * The machine's room for this loop's new starts now (lib/machine.mjs machineRoom), with its cap: PENDULUM_LOCAL_MAX_CONCURRENT,
    * else the machine's budget, and its saturation limits (machineLimits). A budget or limit that cannot be used is said once.
+   * Its CPU room (cpuRoom) is read over the last minute from the snapshots every loop here leaves (cpuWindow), against
+   * the slots they hold; `fits` asks it again of the slots held at each take (slotFor).
    */
   machineBox(running) {
     const { home, dir, proc } = this.machinePlaces();
@@ -5217,13 +5219,19 @@ export class Local {
     if (problems && problems !== this.saidLimits) log(`machine limits: ${problems}; Pendulum's defaults stand for those`);
     this.saidLimits = problems;
     const cap = loopCap(process.env.PENDULUM_LOCAL_MAX_CONCURRENT ?? this.wf.PENDULUM_LOCAL_MAX_CONCURRENT, budget.stages);
-    let held = 0;
+    let holders = [];
     try {
-      held = slotHolders(dir).length;
+      holders = slotHolders(dir);
     } catch (e) {
       this.slotTrouble(e);
     }
-    return { ...machineRoom({ running, cap, budget: budget.stages, held, pressure: readPressure({ root: proc }), limits: limits.pressure }), cap, from: budget.from, file: budget.file, dir };
+    const pressure = readPressure({ root: proc });
+    const win = cpuWindow({ home, root: proc, cpus: pressure.cpus });
+    // Room up to the threads busy at which this boot was found saturated, this tick included (saturatedAt).
+    const level = win ? saturatedAt(win.level, win.cpu, saturation(pressure, limits.pressure), pressure) : null;
+    const cpu = win ? cpuRoom(win.cpu, holders.length, takenSince(holders, win.cpu.from), level) : null;
+    if (win) saveCpu(home, win.shots, cpu, win.cpu, level, pressure.cpus);
+    return { ...machineRoom({ running, cap, budget: budget.stages, held: holders.length, pressure, limits: limits.pressure, cpu }), cap, from: budget.from, file: budget.file, dir, fits: cpuFits(cpu, win?.cpu.from) };
   }
 
   /** A slot directory this loop cannot use: said once per cause; its stages then start uncounted, as the room allows. */
@@ -5237,7 +5245,7 @@ export class Local {
   /** One slot of the machine's budget, held while a stage runs; a slot directory that cannot be used gives a slot of none. */
   slotFor(box, force, holder) {
     try {
-      return takeSlot({ dir: box.dir, budget: box.budget, force, holder: { repo: this.repoFull, ...holder } });
+      return takeSlot({ dir: box.dir, budget: box.budget, force, fits: box.fits ?? null, holder: { repo: this.repoFull, ...holder } });
     } catch (e) {
       return this.slotTrouble(e);
     }
@@ -5248,6 +5256,8 @@ export class Local {
    * answers how many it got (fewer when another loop on this machine took the last ones first; the first one is taken
    * whatever the count when this loop holds none, so no loop starves); `left()` is the room not yet taken; `start(n, stage, task)` runs task on
    * the next slot taken, which it holds until the task ends; `spare()` lets go of the slots no start took.
+   * `start`'s `since`: when the stage started, for one that runs already (taken up after a switch): its slot says so,
+   * so the machine's CPU reading counts it as held all along, not as started with this loop (machine.mjs takenSince).
    */
   takeSlots(box, running) {
     let left = box.room;
@@ -5272,7 +5282,7 @@ export class Local {
       }
       return got;
     };
-    const start = (n, stage, task, pr = null, more = {}) => {
+    const start = (n, stage, task, pr = null, more = {}, since = null) => {
       // One stage per Objective here, whatever path starts it (#1352): a second start finds the first in `running` and
       // does nothing; the slot taken for it goes to the next take.
       if (running.has(n)) {
@@ -5282,7 +5292,7 @@ export class Local {
       }
       // A start without a slot taken for it would be a bug in the counts above: it then holds none rather than fail.
       const slot = held.shift() ?? { assign() {}, release() {} };
-      slot.assign({ issue: n, stage });
+      slot.assign({ issue: n, stage, ...(Number.isFinite(since) ? { since: new Date(since).toISOString() } : {}) });
       // What each stage in flight is (`more`: a send-back's rebase, flightName) and since when, for a switch it holds
       // (followPin) and the tick line.
       const stages = (this.stagesHere ??= new Map());
@@ -5642,7 +5652,8 @@ export class Local {
       const slots = this.takeSlots(box, running);
       // Each on a slot whatever the machine's room: they run already (their slots were freed with the process before).
       slots.take(left.length, { force: true });
-      for (const t of left) slots.start(t.issue, t.rec.stage, () => track(t.issue, t.collect ? this.collectEnd(t) : this.takeUp(t)).catch((e) => log(`#${t.issue}: taking up its ${t.rec.stage} stage failed: ${e.message.slice(0, 200)}; the next tick tries again`)), t.rec.pr);
+      // A stage still running keeps its own start in its slot (takeSlots); one that ended, its end only collected, was not held through any reading.
+      for (const t of left) slots.start(t.issue, t.rec.stage, () => track(t.issue, t.collect ? this.collectEnd(t) : this.takeUp(t)).catch((e) => log(`#${t.issue}: taking up its ${t.rec.stage} stage failed: ${e.message.slice(0, 200)}; the next tick tries again`)), t.rec.pr, {}, t.collect ? null : t.rec.started);
       // This machine's paused work resumes first, then reviews (they finish work in flight); new work gets the rest.
       // A fault of this machine that failed the starts of two Objectives or more (machineFault): no new stage starts here
       // until its probe passes, so none is charged for it.
@@ -5704,7 +5715,7 @@ export class Local {
           const got = slots.take(n);
           if (got < n) waiting = true;
           return got;
-        }, localFull: waitLine || box.why || "this loop is at PENDULUM_LOCAL_MAX_CONCURRENT", localHeld, localHold: (issue) => {
+        }, localFull: waitLine || box.why || box.limit || "this loop is at PENDULUM_LOCAL_MAX_CONCURRENT", localHeld, localHold: (issue) => {
           const held = this.limitHold(issue.labels, issue.number, issue.updated_at ?? null);
           if (held) waiting = true;
           return held;
@@ -5779,7 +5790,7 @@ export class Local {
       }
       const holding = (result.skipped || []).filter((s) => given.get(s.number)?.why === s.reason);
       const picks = (result.ready || []).filter((n) => !running.has(n) && !reviews.some((r) => r.issue === n));
-      if (free.length > reviews.length && !holdAll) log(`${free.length - reviews.length} review(s) wait for a free slot on this machine`);
+      if (free.length > reviews.length && !holdAll) log(`${free.length - reviews.length} review(s) wait for ${box.limit && !box.why ? `CPU room on this machine (${box.limit})` : "a free slot on this machine"}`);
       // What holds new starts on this machine, said once: here, unless the dispatcher's reason (localFull) says it already.
       const hold = box.why && result.reason !== box.why ? `; holding new starts: ${box.why}` : "";
       // Each stage in flight here by its kind (flightName): a rebase says so.
