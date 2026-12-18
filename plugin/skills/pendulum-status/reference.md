@@ -15,7 +15,7 @@ Pendulum keeps each Objective's state in one label and, for an organization repo
 | `pendulum:blocked` | Blocked | Waits for a person: its Blocked notice names the reason, the fix and whether to resume or restart. | yes |
 | `pendulum:question` | Question | Waits for the decision it asks: answer it (Questions). | yes |
 
-Beside these: `pendulum:draft` (held until removed), no `pendulum:objective` on an open issue (unadmitted or stopped under the older label flow), `pendulum:restart` (request pending until the dispatcher restarts it) and `pendulum:handover` (the pendulum-handover skill applies the waiting change to protected paths).
+Beside these: `pendulum:draft` (held until removed), no `pendulum:objective` on an open issue (unadmitted, or stopped without its Objective label), `pendulum:restart` (request pending until the dispatcher restarts it) and `pendulum:handover` (the pendulum-handover skill applies the waiting change to protected paths).
 
 ## Resume
 
@@ -29,7 +29,7 @@ Run `pendulum resume <issue> --repo OWNER/NAME --json` (a Blocked notice, and `p
 
 On GitHub's web page alone, the same go by hand: add `pendulum:draft` if it is missing, wait until no stage runs and the PR is out of the merge queue (pendulum-stop), then remove it.
 
-For an older stopped issue missing the Objective label, use the filing skill's Draft-first steps to restore it safely.
+For a stopped issue missing the Objective label, use the filing skill's Draft-first steps to restore it safely.
 
 ## Accept a kept merge
 
@@ -39,7 +39,7 @@ Only on the user's yes to that merge, run the `--accept <sha>` command its `next
 
 ## Block causes
 
-A Blocked notice's last line is its record, `<!-- pendulum:block {"cause":"<cause>","stage":"<stage>","reason":"<reason>","next":"<way on>"} -->` (with `"pr":<n>` for a Block about a PR); `pendulum status` reads the stage and reason from it, `pendulum resume` the way on (the Block's exit record holds it too), and a notice from before the record held them shows its cause and link. The notice's own last paragraph says the way on; this table is what each cause gives when the notice is older or the user asks why. `resume`: the stop is outside the work, so once its cause is fixed or has passed, resume. `work`: the work itself stopped, so resume once the cause is fixed, and restart only when the work must be redone from the issue's text. External causes are outside Pendulum and the work: the scorecard does not count them against it.
+A Blocked notice's last line is its record, `<!-- pendulum:block {"cause":"<cause>","stage":"<stage>","reason":"<reason>","next":"<way on>"} -->` (with `"pr":<n>` for a Block about a PR); `pendulum status` reads the stage and reason from it, `pendulum resume` the way on (the Block's exit record holds it too), and a notice without the record shows its cause and link. The notice's own last paragraph says the way on; this table is what each cause gives for a notice without one, or when the user asks why. `resume`: the stop is outside the work, so once its cause is fixed or has passed, resume. `work`: the work itself stopped, so resume once the cause is fixed, and restart only when the work must be redone from the issue's text. External causes are outside Pendulum and the work: the scorecard does not count them against it.
 
 | Cause | External | Way on | What stopped it |
 | --- | --- | --- | --- |

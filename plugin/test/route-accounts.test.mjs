@@ -143,11 +143,11 @@ function actionInputEnv() {
 
 const CREDENTIALS = ["anthropic_api_key", "claude_code_oauth_token", "codex_api_key", "codex_vercel_ai_gateway_key", "copilot_github_token"];
 const ALL_ACCOUNTS = JSON.stringify({ claude: ["claude", "claude-2"], codex: ["codex", "codex-2"], copilot: ["copilot-2"] });
-// v0.9.32's rendered workflow (the last before #267), plus OpenRouter's decision key (#1318): the secrets each job names, on each route.
-const V0932_RUNNER = { dispatch: ["PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY"], "queue-watch": ["PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY"], work: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", "COPILOT_GITHUB_TOKEN", "PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY", "PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY", "PENDULUM_OPENROUTER_API_KEY", "PENDULUM_VERCEL_AI_GATEWAY_KEY", "PENDULUM_WORKER_SECRET_VALUES"] };
-V0932_RUNNER.review = V0932_RUNNER.work;
+// The secrets each job names, on each route, with no accounts declared (#267), plus OpenRouter's decision key (#1318).
+const BASELINE_RUNNER = { dispatch: ["PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY"], "queue-watch": ["PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY"], work: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", "COPILOT_GITHUB_TOKEN", "PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY", "PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY", "PENDULUM_OPENROUTER_API_KEY", "PENDULUM_VERCEL_AI_GATEWAY_KEY", "PENDULUM_WORKER_SECRET_VALUES"] };
+BASELINE_RUNNER.review = BASELINE_RUNNER.work;
 const VERCEL = ["VERCEL_PROJECT_ID", "VERCEL_TEAM_ID", "VERCEL_TOKEN"];
-const V0932_SANDBOX = { dispatch: V0932_RUNNER.dispatch, "queue-watch": V0932_RUNNER.dispatch, launch: [...V0932_RUNNER.work, ...VERCEL].sort(), "launch-gate": V0932_RUNNER.dispatch, "launch-event": [...V0932_RUNNER.work, ...VERCEL].sort(), image: [...V0932_RUNNER.dispatch, ...VERCEL].sort(), sweep: [...V0932_RUNNER.dispatch, ...VERCEL].sort() };
+const BASELINE_SANDBOX = { dispatch: BASELINE_RUNNER.dispatch, "queue-watch": BASELINE_RUNNER.dispatch, launch: [...BASELINE_RUNNER.work, ...VERCEL].sort(), "launch-gate": BASELINE_RUNNER.dispatch, "launch-event": [...BASELINE_RUNNER.work, ...VERCEL].sort(), image: [...BASELINE_RUNNER.dispatch, ...VERCEL].sort(), sweep: [...BASELINE_RUNNER.dispatch, ...VERCEL].sort() };
 
 test("no workflow Pendulum renders reads a secret by a computed name, so GitHub sends a job only the secrets it names (#351)", () => {
   const template = readFileSync(join(ROOT, "plugin", "workflow-template.yml"), "utf8");
@@ -167,7 +167,7 @@ test("no workflow Pendulum renders reads a secret by a computed name, so GitHub 
   assert.deepEqual(workflowSecretChecks(before).filter((c) => c.status !== "PASS").map((c) => [c.name, c.status]), [["review accounts", "WARN"]]);
 });
 
-test("with no accounts declared, the rendered workflow names exactly v0.9.32's secrets, each stage's credentials by their usual names (#351)", () => {
+test("with no accounts declared, the rendered workflow names exactly the baseline secrets, each stage's credentials by their usual names (#351)", () => {
   for (const sandbox of [false, true]) {
     const text = rendered({ sandbox });
     const wf = parseYaml(text);
@@ -176,7 +176,7 @@ test("with no accounts declared, the rendered workflow names exactly v0.9.32's s
         .map(([n, j]) => [n, [...new Set([...JSON.stringify(j).matchAll(/secrets\.([A-Z_]+)/g)].map((m) => m[1]))].sort()])
         .filter(([, l]) => l.length),
     );
-    assert.deepEqual(named, sandbox ? V0932_SANDBOX : V0932_RUNNER);
+    assert.deepEqual(named, sandbox ? BASELINE_SANDBOX : BASELINE_RUNNER);
     const usual = { anthropic_api_key: "ANTHROPIC_API_KEY", claude_code_oauth_token: "CLAUDE_CODE_OAUTH_TOKEN", codex_api_key: "CODEX_API_KEY", codex_vercel_ai_gateway_key: "PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY", copilot_github_token: "COPILOT_GITHUB_TOKEN" };
     for (const [name, , step] of stageJobs(text)) for (const k of CREDENTIALS) assert.equal(step.with[k], `\${{ secrets.${usual[k]} }}`, `${name} ${k}`);
   }
@@ -245,7 +245,7 @@ test("a workflow rendered for other accounts than PENDULUM_ACCOUNTS declares pas
   await accountGate({ repo: REPO, issue: 8, harness: "claude", labels: ["pendulum:objective"], env: { PENDULUM_ACCOUNTS: more, PENDULUM_STAGE_ACCOUNT: "" }, opts: { token: "t" }, apply: async (_r, e) => applied.push(e), stage: "work", gh: ghOf() });
   assert.match(applied[0].reason, /declares accounts \(PENDULUM_ACCOUNTS\), but its workflow was not rendered for them/);
   assert.match(applied[0].fix, /Re-render the workflow .* after every change to PENDULUM_ACCOUNTS/);
-  // Doctor: the re-render it needs, and the exposure of a workflow that reads secrets by a computed name (v0.9.33's).
+  // Doctor: the re-render it needs, and the exposure of a workflow that reads secrets by a computed name.
   const text = rendered({ accounts: ACCOUNTS }).replace(`PENDULUM_ACCOUNTS: '${ACCOUNTS}'`, `PENDULUM_ACCOUNTS: '${more}'`);
   const [, accounts] = workflowSecretChecks(text);
   assert.equal(accounts.status, "FAIL");

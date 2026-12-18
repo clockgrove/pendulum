@@ -33,10 +33,8 @@ export const slotsDir = (home = homedir()) => join(home, ".cache", "pendulum", "
  * The budget a machine gets without a setting: one stage per CPU thread, at least 1 (#908). What stops new starts on a
  * loaded machine is measured, not guessed: saturation reads CPU and memory pressure (PSI, the load, the memory
  * available) at each tick, and a saturated machine starts nothing new. A stage spends most of its time waiting on its
- * model or on GitHub, using no CPU, so the earlier quarter of the threads and one stage per 8 GB (no measurement behind
- * either) held starts on a machine with room: on a 24-thread, 45 GB machine, 5. This number bounds no burst: at 24 it
- * let 14 stages start inside one minute's pressure reading, which ran the machine at a load of 50 to 60 (#1361). What
- * bounds one is the CPU the stages held are measured to use (cpuRoom).
+ * model or on GitHub, using no CPU, so a fixed share of the threads or of memory would hold starts on a machine with
+ * room. This number bounds no burst: many stages can start inside one minute's pressure reading (#1361). What bounds one is the CPU the stages held are measured to use (cpuRoom).
  */
 export const defaultStages = ({ cpus = availableParallelism() } = {}) => Math.max(1, Math.floor(cpus));
 

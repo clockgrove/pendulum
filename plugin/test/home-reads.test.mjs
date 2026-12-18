@@ -12,8 +12,8 @@ import { BACKENDS } from "../scripts/lib/backend.mjs";
 import { SANDBOX_START, markedArgs, startFifo } from "../scripts/lib/proc.mjs";
 import { homeReadRows } from "../scripts/doctor.mjs";
 
-// #1370: every local sandbox hides the home directory and allow-lists what a stage reads under it, where it used to
-// deny a fixed list of credential stores and leave the rest of the home readable. The decisions, on plain values.
+// #1370: every local sandbox hides the home directory and allow-lists what a stage reads under it, rather than
+// denying a fixed list of credential stores and leaving the rest of the home readable. The decisions, on plain values.
 
 /** A home with a project, another project, a toolchain folder holding a credential file, and a credential store. */
 function home() {

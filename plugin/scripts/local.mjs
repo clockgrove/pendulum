@@ -1175,7 +1175,7 @@ const variablesUnreadNote = (why) => `the repository's variables could not be re
  * the repository's variables, resolved by settingsEnv. Returns `{inputs, reads, notes}`: `reads` says how each read went
  * (`workflow`: read, none or failed; `variables`: read, refused, failed or, after a failed workflow read, unread), and
  * `notes` names each that did not get through and what stands instead, for the command to say in its output. A workflow
- * that cannot be read or parsed leaves this shell's values and Pendulum's defaults, as before #1312; variables that
+ * that cannot be read or parsed leaves this shell's values and Pendulum's defaults (#1312); variables that
  * cannot be read, the workflow's.
  * `readWorkflow` answers the file's text (null when it has none) and `readVariables` github.mjs repositoryVariables's
  * answer; both throw on a failed read. `read`: options for the two GitHub reads (a deadline, a signal).

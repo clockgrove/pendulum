@@ -44,9 +44,9 @@ test("a scenario counts the jobs that started since it began, in runs created up
   assert.deepEqual(jobsSince(jobs, start).map((j) => j.name), ["work (182)", "review (pendulum/182)"]);
 });
 
-test("cross-repo-blocker judges settled ticks: none while one is in flight, and a tick running at the blocker's close that started the Objective decides (v0.10.111's run 49762255283)", () => {
+test("cross-repo-blocker judges settled ticks: none while one is in flight, and a tick running at the blocker's close that started the Objective decides", () => {
   const job = (run_id, name, started_at, completed_at, conclusion = "success", status = "completed") => ({ run_id, name, started_at, completed_at, conclusion, status });
-  // v0.10.111's release check: the activation's tick, the drill's held tick (queued behind it, running at the close,
+  // A release check's ticks: the activation's tick, the drill's held tick (queued behind it, running at the close,
   // 09:18:21) that started #1, and the drill's tick after the close, which found #1 Running.
   const jobs = [
     job(45742, "dispatch", "2026-12-16T09:17:51Z", "2026-12-16T09:18:11Z"),
@@ -243,7 +243,7 @@ test("store-cache adds its dev dependency to the repository's own package.json a
   assert.deepEqual(Object.keys(JSON.parse(storeFiles(pkg, null).lock).packages), ["", "node_modules/is-number"], "no lockfile: one with only the dev dependency");
 });
 
-test("v0.10.100 #901: a wait on an Objective's progress ends when it is closed, Blocked or asks a Question, unless the scenario waits through that end", () => {
+test("#901: a wait on an Objective's progress ends when it is closed, Blocked or asks a Question, unless the scenario waits through that end", () => {
   const issue = (state, ...labels) => ({ state, labels: ["pendulum:objective", ...labels] });
   assert.equal(stopsWait(issue("OPEN", "pendulum:running")), null);
   assert.equal(stopsWait(issue("OPEN", "pendulum:blocked")), "blocked");

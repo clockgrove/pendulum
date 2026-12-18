@@ -160,7 +160,7 @@ export function extraSpend(rows, more = "B", less = "A") {
   return { rows: n, usd: r4(usd) };
 }
 
-/** The share C may falsely settle overall under rule 3 (Kirk, 2026-12-03). */
+/** The share C may falsely settle overall under rule 3. */
 export const C_OVERALL_MAX = 0.02;
 
 /**
