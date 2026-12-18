@@ -430,15 +430,16 @@ test("#1393: another stage's socket is denied through Pendulum's own root, never
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const { createServer } = await import("node:net");
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "pendulum-sockets-")));
+  // Short names: a socket's path is at most 107 bytes.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "s-")));
   const [home, tmp] = [join(root, "h"), join(root, "t")];
   const [stages, relays] = stageRoots(home, 1000, tmp);
-  const dirs = { other: join(stages, "39-Yc8pe3"), own: join(stages, "1571-AbCdEf"), relay: join(relays, "aaaaaaaaaaaa"), ownRelay: join(relays, "bbbbbbbbbbbb") };
+  const dirs = { other: join(stages, "1-a"), own: join(stages, "2-b"), relay: join(relays, "a"), ownRelay: join(relays, "b") };
   const servers = [];
   const socks = {};
   for (const [k, d] of Object.entries(dirs)) {
     mkdirSync(d, { recursive: true });
-    socks[k] = join(d, "s.sock");
+    socks[k] = join(d, "s");
     servers.push(await new Promise((done) => {
       const s = createServer();
       s.listen(socks[k], () => done(s));
