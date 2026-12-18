@@ -73,8 +73,20 @@ test("the CPU room: room is measured up to the threads busy at which this machin
   // 13 of 24 busy under 10 stages, 1.3 a stage. This machine saturated at 18 busy: 5 to spare fit 3, not the 8 that
   // the 11 idle threads would (the six picks of #1361).
   const read = reading(13);
-  assert.deepEqual([cpuRoom(read, 10, 0, 18).starts, cpuRoom(read, 10, 0, null).starts], [3, 8]);
-  assert.equal(cpuRoom(read, 10, 0, 12).starts, 0, "busier than where it saturated: none");
+  assert.deepEqual([cpuRoom(read, 10, 0, { sat: 18 }).starts, cpuRoom(read, 10, 0, null).starts], [3, 8]);
+  assert.equal(cpuRoom(read, 10, 0, { sat: 12 }).starts, 0, "busier than where it saturated: none");
+});
+
+test("the CPU room: starts are sized by the most a stage was read to use, not by a minute of stages waiting on their models (#1361)", () => {
+  // 8 stages kept 16 threads busy while they built and tested: 2 a stage. A minute later they wait on their models, 8
+  // busy, 1 a stage: the 16 idle fit 8 more at 2 each, not the 16 the quiet minute alone would start at once.
+  const none = { clear: null, sat: null, cost: null };
+  const working = saturatedAt(none, reading(16), null, calm, { held: 8 });
+  const waiting = saturatedAt(working, reading(8), null, calm, { held: 8 });
+  assert.deepEqual([working.cost, waiting.cost, cpuRoom(reading(8), 8, 0, waiting).starts, cpuRoom(reading(8), 8, 0, none).starts], [2, 2, 8, 16]);
+  assert.equal(cpuFits(cpuRoom(reading(8), 8, 0, waiting), 0)(Array.from({ length: 16 }, () => ({ since: new Date(1).toISOString() }))), false, "a take asks at that cost too: 8 started since leave none");
+  // A stage started inside the reading is counted in no cost, so its threads would read as the others': nothing learned.
+  assert.equal(saturatedAt(none, reading(16), null, calm, { held: 3, newer: 1 }).cost, null);
 });
 
 test("the CPU room: where a machine saturates is learned from a saturated reading above every clear one, never from the load of the moment (#1444)", () => {
@@ -83,46 +95,50 @@ test("the CPU room: where a machine saturates is learned from a saturated readin
   // A serve's ticks on a 24-thread machine whose CPU pressure hovers at the bar, as its log had them: the threads
   // busy over a minute, the stages held through it, and the minute's and the last 10 seconds' pressure.
   const ticks = [
-    { busy: 15.9, held: 8, psi: 12, psi10: 11 },
+    { busy: 15.9, held: 8, psi: 12, psi10: 13 },
     { busy: 9.1, held: 5, psi: 17, psi10: 21 },
     { busy: 8.4, held: 6, psi: 16, psi10: 18 },
     { busy: 8.4, held: 6, psi: 12, psi10: 9 },
     // Then the machine saturates in earnest, with more threads busy than it ever had under the bar, and comes back.
     { busy: 21, held: 12, psi: 40, psi10: 46 },
-    { busy: 19, held: 10, psi: 13, psi10: 11 },
+    { busy: 19, held: 10, psi: 13, psi10: 14 },
   ];
-  let level = { clear: null, sat: null };
+  let level = { clear: null, sat: null, cost: null };
   const seen = ticks.map((t) => {
     const pressure = { ...calm, cpuPsi: t.psi, cpuPsi10: t.psi10 };
     const read = reading(t.busy);
-    level = saturatedAt(level, read, t.psi >= 15 ? sat : null, pressure);
-    return [...tenth(level), machineRoom({ running: 1, cap: 24, budget: 24, held: t.held, pressure, cpu: cpuRoom(read, t.held, 0, level.sat) }).room];
+    level = saturatedAt(level, read, t.psi >= 15 ? sat : null, pressure, { held: t.held });
+    return [...tenth(level), machineRoom({ running: 1, cap: 24, budget: 24, held: t.held, pressure, cpu: cpuRoom(read, t.held, 0, level) }).room];
   });
   assert.deepEqual(seen, [
     [15.9, null, 4], // under the bar with 15.9 busy: that many is known clear, and the 8.1 idle fit 4 at 2 a stage
     [15.9, null, 0], // over the bar at 9.1 busy: starts held, and nothing learned of the thread count
     [15.9, null, 0],
-    [15.9, null, 11], // under the bar again: the 15.6 idle fit 11 at 1.4 a stage, where the load as the level left 0
+    [15.9, null, 7], // under the bar again: the 15.6 idle fit 7 at the 2 a stage read before, where the load as the level left 0
     [15.9, 21, 0], // saturated above every clear reading: it saturates at 21
-    [19, 21, 1], // and room is what is below that: 2 threads, 1.9 a stage
+    [19, 21, 1], // and room is what is below that: 2 threads, 2 a stage
   ]);
   assert.deepEqual(tenth(saturatedAt(level, reading(22), null)), [22, null], "clear with more busy than where it saturated: where it does is not known");
   assert.deepEqual(tenth(saturatedAt(level, reading(20), sat)), [19, 20], "saturated with fewer busy, above the clear ones: it saturates there");
   // A reading that began long before the minute pressure covers teaches nothing, either way; nor does one with no window.
   const long = { ...reading(23), from: 1_000_000 - 2 * CPU_WINDOW_MS };
   assert.deepEqual([saturatedAt(level, long, null), saturatedAt(level, { ...long, busy: 20 }, sat), saturatedAt(level, { busy: null, idle: null, from: 0, at: 0 }, sat)], [level, level, level]);
-  // Saturated while pressure falls (the last 10 s under the minute's): the busy threads read the quiet after a burst.
-  assert.deepEqual(saturatedAt(level, reading(20), sat, { cpuPsi: 20, cpuPsi10: 3 }), level);
+  // While pressure falls (the last 10 s under the minute's) the reading still counts a burst the pressure has left
+  // behind: saturated, the busy threads read the quiet after it; clear, they read the burst.
+  assert.deepEqual([saturatedAt(level, reading(20), sat, { cpuPsi: 20, cpuPsi10: 3 }), saturatedAt(level, reading(22), null, { cpuPsi: 12, cpuPsi10: 3 })], [level, level]);
 });
 
-test("the CPU room: the level a machine saturates at is kept for a machine of its thread count, across boots", () => {
+test("the CPU room: the level a machine saturates at is kept for a machine of its thread count and its bar, across boots", () => {
   const homeDir = home();
   const now = 10_000_000;
   const first = cpuWindow({ home: homeDir, root: stat(1000, 1000), cpus: 24, now, boot: "b1" });
-  saveCpu(homeDir, first.shots, cpuRoom(first.cpu, 0, 0), first.cpu, { clear: 12, sat: 16 }, 24);
-  const next = (cpus) => cpuWindow({ home: homeDir, root: stat(10, 10), cpus, now: now + 1000, boot: "b2" });
-  // After a reboot the counters' snapshots count for nothing, the level does; on a machine resized, neither.
-  assert.deepEqual([next(24).level, next(24).shots.length, next(8).level], [{ clear: 12, sat: 16 }, 1, { clear: null, sat: null }]);
+  const level = { clear: 12, sat: 16, cost: 2 };
+  saveCpu(homeDir, first.shots, cpuRoom(first.cpu, 0, 0), first.cpu, level, 24, "psi 15");
+  const next = (cpus, bar = "psi 15") => cpuWindow({ home: homeDir, root: stat(10, 10), cpus, now: now + 1000, boot: "b2", bar });
+  // After a reboot the counters' snapshots count for nothing, the level does; on a machine resized, or judged
+  // saturated at another bar, neither.
+  const none = { clear: null, sat: null, cost: null };
+  assert.deepEqual([next(24).level, next(24).shots.length, next(8).level, next(24, "psi 10").level], [level, 1, none, none]);
 });
 
 test("the CPU room: a stage taken up by a loop started again keeps its own start in its slot, so a reading counts it as held throughout", () => {

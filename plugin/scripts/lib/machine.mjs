@@ -8,8 +8,8 @@
 //                  boot) and what it runs (repository, issue, stage), or {"free": true} once let go
 //   cpu.json       the machine's CPU counters as its loops read them over the last minute or more (cpuWindow), which
 //                  every loop here measures a stage's CPU use from; the most threads seen busy with the machine not
-//                  saturated and the fewest above that seen saturated (saturatedAt); and the last room a loop found
-//                  (cpuRoom), for doctor
+//                  saturated, the fewest above that seen saturated and the most a stage was seen to use
+//                  (saturatedAt); and the last room a loop found (cpuRoom), for doctor
 // A slot's highest generation says who holds it. Taking a slot is creating its next generation, which the file system
 // lets exactly one loop do (a hard link, refused when the name exists), so two loops never hold one slot. A slot frees
 // itself when its holder dies: a record whose process is gone (another boot, no such pid, or a pid whose start time
@@ -538,8 +538,9 @@ export const cpuFile = (home = homedir()) => join(home, ".cache", "pendulum", "c
 /**
  * The machine's CPU over the last window, from the snapshots every loop here leaves in cpuFile: `{cpu, shots, level}`,
  * or null where the counters do not read (readCpu: macOS), when a loop admits as it does without them. `level`: what
- * was learned of where this machine saturates (saturatedAt's `{clear, sat}`), as the file has it for a machine of
- * `cpus` threads, each null without. It is the machine's and its work's, so it outlasts a boot; the snapshots,
+ * was learned of where this machine saturates (saturatedAt's `{clear, sat, cost}`), as the file has it for a machine
+ * of `cpus` threads judged saturated at `bar` (cpuBar), each null without: what was learned against another thread
+ * count or another bar says nothing here. It is the machine's and its work's, so it outlasts a boot; the snapshots,
  * counters since boot, do not.
  * `cpu` is the reading from windowBase's snapshot to now (cpuReading). Until a snapshot that old exists (the machine's
  * first loop, in its first minute; a reboot, by the boot the snapshots name), or when the two do not make a reading,
@@ -547,16 +548,16 @@ export const cpuFile = (home = homedir()) => join(home, ".cache", "pendulum", "c
  * with none), so cpuRoom lets one stage start and no other while that one is unmeasured. `shots`: what saveCpu keeps,
  * the snapshots from the base on and this one.
  */
-export function cpuWindow({ home = homedir(), root = "/proc", cpus = availableParallelism(), now = Date.now(), boot = bootId() } = {}) {
+export function cpuWindow({ home = homedir(), root = "/proc", cpus = availableParallelism(), now = Date.now(), boot = bootId(), bar = null } = {}) {
   const sample = readCpu({ root, now });
   if (!sample) return null;
   let kept = [];
-  let level = { clear: null, sat: null };
+  let level = { clear: null, sat: null, cost: null };
   try {
     const file = JSON.parse(readFileSync(cpuFile(home), "utf8"));
     kept = (Array.isArray(file.shots) ? file.shots : []).filter((s) => s?.boot === boot && [s.at, s.busy, s.idle].every(Number.isFinite) && s.at <= now);
     const known = (n) => (Number.isFinite(n) && n > 0 ? n : null);
-    if (file.level?.cpus === cpus) level = { clear: known(file.level.clear), sat: known(file.level.sat) };
+    if (file.level?.cpus === cpus && (file.level.bar ?? null) === bar) level = { clear: known(file.level.clear), sat: known(file.level.sat), cost: known(file.level.cost) };
   } catch {
     // none yet
   }
@@ -567,46 +568,51 @@ export function cpuWindow({ home = homedir(), root = "/proc", cpus = availablePa
 }
 
 /**
- * Where this machine saturates on CPU, learned from each loop's reading (`cpu`, cpuWindow's) and whether the machine
- * is saturated on CPU now (`sat`, saturation's answer, on `pressure`, readPressure's): `{clear, sat}`, from `level`,
- * what was learned before (cpuWindow's).
+ * Where this machine saturates on CPU and the most a stage uses of it, learned from each loop's reading (`cpu`,
+ * cpuWindow's), whether the machine is saturated on CPU now (`sat`, saturation's answer, on `pressure`,
+ * readPressure's) and the slots held (`held`; `newer` of them taken since the reading began, takenSince):
+ * `{clear, sat, cost}`, from `level`, what was learned before (cpuWindow's).
  * - `clear`: the most threads a reading has had busy with the machine not saturated on CPU, null until one has. The
  *   machine is known to keep that many busy under the bar, and no later reading takes that back.
  * - `sat`: the fewest threads busy, above `clear`, a reading has had with the machine saturated: the threads busy at
  *   which it saturates, short of every thread (processes wait for a CPU while others idle), so room measured against
  *   the thread count admits stages into saturation (cpuRoom). Null until the machine is seen saturated above `clear`,
  *   and again once it is seen not saturated with that many busy or more: then where it saturates is not known.
+ * - `cost`: the most threads one stage kept busy in a reading (the threads busy over the stages held), null until one
+ *   is read. Only a reading every stage held was held all through says so: with one started inside it, the threads
+ *   it kept busy would be counted to the others. Starts are sized by it (cpuRoom), since a minute of stages waiting
+ *   on their models reads far under what the same stages use once they build and test (#1361).
  * A reading is never the level by being the latest. Saturated with `clear` threads busy or fewer says nothing of the
  * thread count: the machine has kept that many busy under the bar, so this pressure is from work that queues in
  * bursts, and it passes with them (saturation holds starts meanwhile). Taking it for the level would make the level
  * the load of the moment, with no room below it, whenever pressure hovers at the bar (#1444).
- * A saturated reading counts only while pressure is not falling (PSI's avg10 at least its avg60). After a burst the
- * minute's pressure stays over the bar for about a minute more while the threads busy already read the quiet after
- * it, which is no level. Without PSI (the load judges), every saturated reading counts.
+ * A reading teaches `clear` and `sat` only while pressure is not falling (PSI's avg10 at least its avg60). After a
+ * burst the minute's pressure stays over the bar for about a minute more while the threads busy already read the
+ * quiet after it, which is no `sat`; and once it is back under the bar a reading that began in the burst still
+ * counts its busy threads, which the machine did not keep busy under the bar, so that is no `clear`. Without PSI (the
+ * load judges), every reading counts.
  * Only a reading that spans less than twice CPU_WINDOW_MS teaches: pressure is the last minute's, and a reading that
  * began long before it (no loop left a snapshot since) averages in a time the pressure says nothing of, so a quiet
  * hour before a busy minute would teach a level far too low, and a busy hour before a quiet minute one too high.
  * Under twice the window, the minute pressure covers is most of the reading. A reading with no window teaches nothing.
  */
-export function saturatedAt(level, cpu, sat, pressure = {}) {
-  const { clear = null, sat: at = null } = level ?? {};
-  if (!Number.isFinite(cpu?.busy) || !(cpu.busy > 0) || !(cpu.at - cpu.from < 2 * CPU_WINDOW_MS)) return { clear, sat: at };
-  if (sat?.code === "cpu") {
-    const falling = Number.isFinite(pressure.cpuPsi) && Number.isFinite(pressure.cpuPsi10) && pressure.cpuPsi10 < pressure.cpuPsi;
-    const lower = !falling && (clear === null || cpu.busy > clear) && (at === null || cpu.busy < at);
-    return { clear, sat: lower ? cpu.busy : at };
-  }
+export function saturatedAt(level, cpu, sat, pressure = {}, { held = 0, newer = 0 } = {}) {
+  const { clear = null, sat: at = null, cost = null } = level ?? {};
+  if (!Number.isFinite(cpu?.busy) || !(cpu.busy > 0) || !(cpu.at - cpu.from < 2 * CPU_WINDOW_MS)) return { clear, sat: at, cost };
+  const dear = held > 0 && newer === 0 && !(cost >= cpu.busy / held) ? cpu.busy / held : cost;
+  if (Number.isFinite(pressure.cpuPsi) && Number.isFinite(pressure.cpuPsi10) && pressure.cpuPsi10 < pressure.cpuPsi) return { clear, sat: at, cost: dear };
+  if (sat?.code === "cpu") return { clear, sat: (clear === null || cpu.busy > clear) && (at === null || cpu.busy < at) ? cpu.busy : at, cost: dear };
   const most = clear === null || cpu.busy > clear ? cpu.busy : clear;
-  return { clear: most, sat: at !== null && at > most ? at : null };
+  return { clear: most, sat: at !== null && at > most ? at : null, cost: dear };
 }
 
 /**
- * Keep `shots` (cpuWindow's), what was learned of where this machine of `cpus` threads saturates (`level`, saturatedAt's)
- * and the room found (`room`, cpuRoom, with its reading's times) in cpuFile, whole; a failure loses one snapshot. A dot file a writer killed
+ * Keep `shots` (cpuWindow's), what was learned of where this machine of `cpus` threads saturates at `bar` (`level`,
+ * saturatedAt's; cpuBar) and the room found (`room`, cpuRoom, with its reading's times) in cpuFile, whole; a failure loses one snapshot. A dot file a writer killed
  * mid-write left beside it goes once older than STALE_DOT_MS, as the slots' do.
  */
-export function saveCpu(home, shots, room, { from, at }, level = null, cpus = availableParallelism()) {
-  const learned = level && (level.clear !== null || level.sat !== null) ? { level: { clear: level.clear, sat: level.sat, cpus } } : {};
+export function saveCpu(home, shots, room, { from, at }, level = null, cpus = availableParallelism(), bar = null) {
+  const learned = level && [level.clear, level.sat, level.cost].some((n) => n !== null) ? { level: { clear: level.clear, sat: level.sat, cost: level.cost, cpus, bar } } : {};
   try {
     const file = cpuFile(home);
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
@@ -640,7 +646,7 @@ export function readCpuNote(home = homedir()) {
 export const takenSince = (holders, from) => holders.filter((h) => !(Date.parse(h.since) <= from)).length;
 
 /**
- * The machine's CPU room for new stages by what the stages on it use, measured (#1361): `{cost, idle, busy, seen,
+ * The machine's CPU room for new stages by what the stages on it use, measured (#1361): `{cost, dear, idle, busy, seen,
  * newer, starts, level, ms}`, or null without the counters (`cpu`, cpuWindow's; not Linux), when nothing bounds starts
  * here. `ms`: how long the reading ran.
  * - `cost`: the threads one stage keeps busy, the threads busy over the window divided by the stages held all through
@@ -648,29 +654,33 @@ export const takenSince = (holders, from) => holders.filter((h) => !(Date.parse(
  *   is counted, so the short-lived processes a stage starts all through its life (its sandboxes, the harness's tools,
  *   git) are in it, which no reading of the stage's own processes catches; so is work outside Pendulum, which then
  *   makes a stage look dearer and the machine start fewer. Null with no stage seen, or no window read yet.
+ * - `dear`: the most a stage was seen to use, this reading's cost or one before it (`learned`, saturatedAt's, its
+ *   `cost`), whichever is more: what a stage started now may come to use.
  * - `idle`: the threads to spare: those between the busy ones and `level`, the threads busy at which this machine
- *   saturates (saturatedAt's `sat`); while that is not known, every idle thread it has.
- * - `starts`: the stages those threads have room for at that cost, each stage taken since the window began using
+ *   saturates (`learned`'s `sat`); while that is not known, every idle thread it has.
+ * - `starts`: the stages those threads have room for at `dear` each, each stage taken since the window began using
  *   one stage's cost of the room first: the window has not held it throughout, so what it costs is unknown. With no
  *   cost measured, 1 when no stage was taken since and 0 otherwise: one stage starts alone, on a quiet machine or a
  *   loop's first tick alike, and nothing beside it until a window has held it throughout.
  * A loop asks only while the machine is not saturated (machineRoom): on a saturated one the busy threads are capped
  * by the threads there are, so the cost reads low, and nothing starts there anyway.
  */
-export function cpuRoom(cpu, held, newer, level = null) {
+export function cpuRoom(cpu, held, newer, learned = null) {
   if (!cpu) return null;
+  const level = learned?.sat ?? null;
   const seen = Math.max(0, held - newer);
   const cost = cpu.busy !== null && seen > 0 ? cpu.busy / seen : null;
   const idle = cpu.busy === null ? null : level === null ? cpu.idle : Math.max(0, level - cpu.busy);
-  const starts = cost === null ? (newer > 0 ? 0 : 1) : cost > 0 ? Math.max(0, Math.floor(idle / cost) - newer) : Number.POSITIVE_INFINITY;
-  return { cost, idle, busy: cpu.busy, seen, newer, starts, level, ms: cpu.at - cpu.from };
+  const dear = cost === null ? null : Math.max(cost, learned?.cost ?? 0);
+  const starts = cost === null ? (newer > 0 ? 0 : 1) : dear > 0 ? Math.max(0, Math.floor(idle / dear) - newer) : Number.POSITIVE_INFINITY;
+  return { cost, dear, idle, busy: cpu.busy, seen, newer, starts, level, ms: cpu.at - cpu.from };
 }
 
 /**
  * takeSlot's `fits` for a loop's reading (`room`, cpuRoom, and the time the reading began): whether one more stage
- * fits beside `holders` at the cost measured then. Always, without a reading.
+ * fits beside `holders` at the dearest cost known then. Always, without a reading.
  */
-export const cpuFits = (room, from) => (holders) => !room || (room.cost === null ? takenSince(holders, from) === 0 : room.cost <= 0 || Math.floor(room.idle / room.cost) - takenSince(holders, from) >= 1);
+export const cpuFits = (room, from) => (holders) => !room || (room.cost === null ? takenSince(holders, from) === 0 : room.dear <= 0 || Math.floor(room.idle / room.dear) - takenSince(holders, from) >= 1);
 
 const threads = (n) => Number(n.toFixed(1));
 /** A cpuRoom as one line, for the tick line and doctor: the reading, the cost of a stage and the room it leaves. */
@@ -680,7 +690,7 @@ export function cpuLine(room, cpus) {
   const read = `${threads(room.busy)} of ${cpus} CPU threads busy over the last ${Math.round(room.ms / 1000)} s`;
   if (room.cost === null) return `${read} with no stage held through it, so a stage's CPU use is not measured: ${alone}`;
   const spare = room.level === null ? `the ${threads(room.idle)} idle` : `the ${threads(room.idle)} below the ${threads(room.level)} busy this machine saturated at`;
-  return `${read} with ${room.seen} stage(s) held through it, ${threads(room.cost)} a stage, so ${spare} have room for ${Number.isFinite(room.starts) ? room.starts : "any number"} more${room.newer ? ` beside the ${room.newer} started since` : ""}`;
+  return `${read} with ${room.seen} stage(s) held through it, ${threads(room.cost)} a stage${room.dear > room.cost ? ` and ${threads(room.dear)} at the most a stage was read to use` : ""}, so ${spare} have room for ${Number.isFinite(room.starts) ? room.starts : "any number"} more${room.newer ? ` beside the ${room.newer} started since` : ""}`;
 }
 
 const pct = (n) => `${Number(n.toFixed(1))}%`;
@@ -692,6 +702,9 @@ export function pressureLine(p) {
   const mem = [p.memPsi !== null ? `memory pressure ${pct(p.memPsi)}` : "", p.memAvailable !== null ? `${gb(p.memAvailable)} memory available` : ""].filter(Boolean).join(", ");
   return mem ? `${cpu}, ${mem}` : cpu;
 }
+
+/** The bar this machine's CPU is judged saturated at, by `limits`: PSI's where it reads (`p`, readPressure's), else the load's. What was learned against one says nothing against another (cpuWindow). */
+export const cpuBar = (p, limits = PRESSURE) => (p.cpuPsi !== null ? `psi ${limits.cpuPsi}` : `load ${limits.load}`);
 
 /** Why the machine is saturated by PRESSURE (`limits`), `{code: "cpu" | "memory", why}`, or null when it is not. */
 export function saturation(p, limits = PRESSURE) {

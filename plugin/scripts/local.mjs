@@ -93,7 +93,7 @@ import { EDITED_REASON, authorGate, foundationTrusted, labelsVouched, objectiveI
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
 import { DRAFT_LABEL, draftActivationHold, goTrust, isDraft, labelTrust, readDraftActivationHold, stopCause } from "./lib/stop.mjs";
-import { cpuFits, cpuRoom, cpuWindow, freeOwnSlots, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, onlyNames, readPressure, saturatedAt, saturation, saveCpu, slotHolders, slotsDir, takeSlot, takenSince } from "./lib/machine.mjs";
+import { cpuBar, cpuFits, cpuRoom, cpuWindow, freeOwnSlots, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, onlyNames, readPressure, saturatedAt, saturation, saveCpu, slotHolders, slotsDir, takeSlot, takenSince } from "./lib/machine.mjs";
 import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, hostAfterFailedLaunch, launchStage, stageExitOf, writeWhole } from "./stage-host.mjs";
 import { lapseFacts, lapseInput, openLapseCheck } from "./lib/lapse-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -5407,11 +5407,13 @@ export class Local {
       this.slotTrouble(e);
     }
     const pressure = readPressure({ root: proc });
-    const win = cpuWindow({ home, root: proc, cpus: pressure.cpus });
+    const bar = cpuBar(pressure, limits.pressure);
+    const win = cpuWindow({ home, root: proc, cpus: pressure.cpus, bar });
     // Room up to the threads busy at which this machine was found saturated, this tick's reading included (saturatedAt).
-    const level = win ? saturatedAt(win.level, win.cpu, saturation(pressure, limits.pressure), pressure) : null;
-    const cpu = win ? cpuRoom(win.cpu, holders.length, takenSince(holders, win.cpu.from), level.sat) : null;
-    if (win) saveCpu(home, win.shots, cpu, win.cpu, level, pressure.cpus);
+    const newer = win ? takenSince(holders, win.cpu.from) : 0;
+    const level = win ? saturatedAt(win.level, win.cpu, saturation(pressure, limits.pressure), pressure, { held: holders.length, newer }) : null;
+    const cpu = win ? cpuRoom(win.cpu, holders.length, newer, level) : null;
+    if (win) saveCpu(home, win.shots, cpu, win.cpu, level, pressure.cpus, bar);
     return { ...machineRoom({ running, cap, budget: budget.stages, held: holders.length, pressure, limits: limits.pressure, cpu }), cap, from: budget.from, file: budget.file, dir, fits: cpuFits(cpu, win?.cpu.from) };
   }
 
