@@ -1432,8 +1432,7 @@ async function main() {
     process.stdout.write(`${s}: ${note}\n`);
   }
   process.stdout.write(`done; run node ${join(PLUGIN_ROOT, "scripts/doctor.mjs")} --repo ${repo.full} to confirm\n`);
-  // A .pendulum/ an earlier version left in this clone, before Pendulum listed it in info/exclude: listed now, so it
-  // never goes in with `git add -A` (pendulumDir).
+  // A .pendulum/ already in this clone is listed in info/exclude, so it never goes in with `git add -A` (pendulumDir).
   if (existsSync(join(checkout, ".pendulum")) && existsSync(join(checkout, ".git"))) {
     try {
       pendulumDir(checkout);

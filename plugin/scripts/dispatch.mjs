@@ -770,7 +770,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const scope = event && !inputs.sandbox ? tickScope(event.name, event.payload, { listed: open, routes, maxConcurrent: inputs.maxConcurrent, objectiveLabel: inputs.objectiveLabel }) : { full: true };
   // A local loop's Objectives an Actions tick still reads, from the listing alone: on a full tick, one In review (a
   // sibling a start's overlap note names, overlap.mjs); on a scheduled one, one Running or In review that has
-  // not changed for the claim pause (its loop may never come back: the Action Blocks it, as before #1023).
+  // not changed for the claim pause (its loop may never come back: the Action Blocks it).
   const quiet = (i) => event?.name === "schedule" && Date.parse(i.updated_at) < new Date(now).getTime() - claimPause && labelNames(i).some((l) => l === PROJECTION.Running.label || l === PROJECTION["In review"].label);
   const readsHere = (i) => routes(i) || (scope.full && labelNames(i).includes(PROJECTION["In review"].label)) || quiet(i);
   const issues = event ? tickReads(open, scope, readsHere) : open;

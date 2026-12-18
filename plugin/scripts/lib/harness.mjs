@@ -2045,7 +2045,7 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
     addKeySpend(rec, pass);
     metered.more(rec);
     if (pass.calls || pass.usd || pass.gatewayRefused || pass.unknown) log(`${label}: $${pass.usd.toFixed(4)} through the relayed key (${pass.calls} call${pass.calls === 1 ? "" : "s"})${pass.capped ? "; the relay refused calls at max_usd" : ""}${pass.unknown ? `; ${pass.unknown} call${pass.unknown === 1 ? "" : "s"} of unknown cost, not counted` : ""}${pass.gatewayRefused ? `; ${gatewayRefusalText(pass.gatewayRefused)}, so later calls get that refusal` : ""}`);
-    // Commands ran but none reached the relay's forwarder: the harness's sandbox no longer starts them through the shim.
+    // Commands ran but none reached the relay's forwarder: the harness's sandbox did not start them through the shim.
     if (!pass.pings && commandsRan(harness, r.stdout)) {
       rec.workerKeyUnreached = true;
       log(proxied ? `${label}: the harness ran commands, but none reached Pendulum's sandbox proxy (its settings' httpProxyPort) or the relay's forwarder: either they made no web request, or the relay was out of their reach` : `${label}: the harness ran commands, but none came up with the gateway relay's forwarder (its sandbox did not start them through Pendulum's bwrap shim); the relay was out of their reach`);

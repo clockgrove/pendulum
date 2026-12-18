@@ -71,7 +71,7 @@ function decisionsWorld() {
 
 test("report (#569 R5): a harness pass with no times leaves the Objective's model minutes unknown (pendulum-scratch #19), and the ratio is the dollars over the minutes shown", async () => {
   // pendulum-scratch #19: a work stage whose one pass ended unreported with no times, a work stage of 53.083 s and a
-  // review stage of 11.377 s. v0.10.2 reported 1.07 model minutes, the two priced passes'; the oracle, the finish card's
+  // review stage of 11.377 s. The two priced passes alone would give 1.07 model minutes; the oracle, the finish card's
   // summary and the arms say null.
   const w = blank();
   objective(w, 19);

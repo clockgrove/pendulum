@@ -96,7 +96,7 @@ test("ledger line (#569): pass times are written in Unix milliseconds (`ms`); a 
   const line = ledgerMarker([e], { model: "claude-opus-5-5", published: ["claude-opus-5-5"] });
   const p = JSON.parse(/^<!-- pendulum:ledger (\{.*\}) -->$/.exec(line)[1]).p[0];
   assert.deepEqual([p.ms, p.t], [[Date.parse(e.started), Date.parse(e.ended)], undefined]);
-  // 11.5 s, as the usage record has it: an 8-second pass no longer moves by up to a second (about 12%).
+  // 11.5 s, as the usage record has it: an 8-second pass never moves by up to a second (about 12%).
   assert.deepEqual(["started", "ended"].map((k) => ledgerOfComment(line).ledger[0][k]), [e.started, e.ended]);
   // A line from an earlier release, in seconds: read as written.
   const old = '<!-- pendulum:ledger {"m":"claude-opus-5-5","b":"api","p":[{"l":"review","t":[1794882387,1794882398],"u":0.1}]} -->';

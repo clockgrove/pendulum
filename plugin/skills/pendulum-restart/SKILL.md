@@ -9,7 +9,7 @@ Restarting an Objective is applying the `pendulum:restart` label to its issue, i
 
 ## Check the issue
 
-Run `gh issue view <issue> --repo OWNER/NAME --json number,title,state,labels`. A closed issue cannot restart. Keep `pendulum:objective` on managed issues. If an older stopped Objective lacks it, use the filing skill's Draft-first steps to restore the identity while it is held. A restart requested while Draft is on waits for its removal.
+Run `gh issue view <issue> --repo OWNER/NAME --json number,title,state,labels`. A closed issue cannot restart. Keep `pendulum:objective` on managed issues. If a stopped Objective lacks it, use the filing skill's Draft-first steps to restore the identity while it is held. A restart requested while Draft is on waits for its removal.
 
 For continuing after a fix or an answer, follow pendulum-status. Resuming via Draft keeps the existing branch and pull request.
 

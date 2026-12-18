@@ -11,7 +11,7 @@
  * BENCH_TREE_A, BENCH_TREE_B (fresh checkouts without .git), BENCH_OBJECTIVE,
  * BENCH_DEFINITION and BENCH_OUT; it writes { judgeVersion, intent, quality,
  * reasons }, intent and quality each A, B or tie. `--graders DIR` is linked
- * beside the definition copy as the 0.5 bench home's graders/ was.
+ * beside the definition copy as graders/.
  *
  * Blind: which ref is A is decided by a hash of the two refs' names, and the
  * output unblinds it. The row from score.mjs names the pair: the merged
