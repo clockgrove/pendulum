@@ -1826,7 +1826,7 @@ export function srtSettings({ domains = LOCAL_DOMAINS, writable = [], clone = nu
   const linux = sockets.length > 0 && platform === "linux" && !!bwrapPath;
   return {
     network: { allowedDomains: [...new Set(domains)], deniedDomains: [], ...(mac ? { allowUnixSockets: sockets } : {}), ...(linux ? { allowAllUnixSockets: true } : {}) },
-    filesystem: { denyRead: [...credentials, "/proc", ...(linux ? [...hostSockets(env, undefined, { keep: writable }), ...hide] : [])], ...(linux ? { allowRead: sockets } : {}), allowWrite: writable, denyWrite: [...(clone ? [...gitGuards(clone), ...harnessConfigPaths(clone)] : []), ...readOnly, ...SHARED_TMP, ...pendulumCodeDirs(home)] },
+    filesystem: { denyRead: [...credentials, "/proc", ...(linux ? [...hostSockets(env, undefined, { keep: writable, home }), ...hide] : [])], ...(linux ? { allowRead: sockets } : {}), allowWrite: writable, denyWrite: [...(clone ? [...gitGuards(clone), ...harnessConfigPaths(clone)] : []), ...readOnly, ...SHARED_TMP, ...pendulumCodeDirs(home)] },
     ...(linux ? { bwrapPath } : {}),
     // Linux: the scan that leaves a nested checkout's .git writable (nestedGitScanScript).
     ...(ripgrep ? { ripgrep: { command: ripgrep } } : {}),
@@ -2000,7 +2000,7 @@ kill "$sl" "$ns" 2>/dev/null
 [ -n "$ok" ] || { echo "slirp4netns did not configure its interface: $(tail -1 "$TMPDIR/slirp.err" 2>/dev/null)" >&2; exit 4; }
 echo ok
 `;
-const OUTER_PROFILE = "profile-6";
+const OUTER_PROFILE = "profile-7";
 
 const versionOf = (cmd) => {
   const r = spawnSync(cmd, ["--version"], { encoding: "utf8", timeout: 30_000 });
@@ -2415,6 +2415,17 @@ export function harnessHomeGuards(harness, env = {}, home = homedir(), { dirsOnl
  * is (under /run, its top directory), and each ssh, gpg or tmux directory directly under /tmp, socket or not (an agent
  * or a tmux server may bind there later), except under `keep` (the stage's own directories). The harness's own sandbox
  * needs nothing under /run: its runtime directory is the stage's temp directory. The list is made when a stage starts.
+ *
+ * bubblewrap stops on a listed path that is gone when it mounts (#1393), file or directory, so no entry names a path
+ * Pendulum itself makes and removes: a socket under one of stageRoots (another stage's temp directory, where its
+ * sandbox's srt binds short-lived sockets; another stage's gateway relay in the per-user directory) is listed as that
+ * root, which is never removed; srt puts the stage's own directories back inside it (what it may write; the outer
+ * sandbox's allowRead names its relay's). Any other bound socket is listed by its own path: the host's, and another
+ * stage's relay in its private fallback directory (worker-relay.mjs stageSocketDir, directly under /tmp, under no
+ * root). No name for those is sure to outlast the launch (a directory can go as a socket can), so what holds for them
+ * is the launch itself: this list is made once, when the stage starts, but srt checks at every launch that each path
+ * is there and leaves out one that is gone, and a sandbox that still never starts its command is launched once more
+ * (proc.mjs SANDBOX_START, relaunchUnstarted).
  */
 export const HOST_SOCKETS = ["/run/dbus", "/var/run/dbus", "/run/docker.sock", "/var/run/docker.sock", "/run/podman", "/run/containerd", "/run/snapd.socket", "/run/snapd-snap.socket", "/run/WSL", "/mnt/wslg", "/tmp/.X11-unix"];
 export const SOCKET_ROOTS = ["/run", "/mnt/wslg", "/tmp/.X11-unix"];
@@ -2422,7 +2433,12 @@ export const SOCKET_ROOTS = ["/run", "/mnt/wslg", "/tmp/.X11-unix"];
 export const TMP_SOCKET_DIRS = /^(ssh|gpg|tmux)-/;
 /** The bound socket paths in /proc/net/unix's text (its last column, where it is a path). */
 export const boundSockets = (text) => String(text || "").split("\n").slice(1).map((l) => /^\s*\S+:\s+(?:\S+\s+){6}(\/.*)$/.exec(l)?.[1]).filter(Boolean);
-export function hostSockets(env = {}, uid = process.getuid?.() ?? 0, { roots = SOCKET_ROOTS, bound = () => boundSockets(readOr("/proc/net/unix")), keep = [], tmp = "/tmp" } = {}) {
+/**
+ * The directories Pendulum makes one directory per stage in, on Linux, and never removes: the stage temp directories'
+ * (stageTmpBase) and the gateway relay sockets' (worker-relay.mjs relaySocketDir's parent, under `tmp`).
+ */
+export const stageRoots = (home = homedir(), uid = process.getuid?.() ?? 0, tmp = "/tmp") => [join(home, ".cache", "pendulum", "s"), join(tmp, `pendulum-relay-${uid}`)];
+export function hostSockets(env = {}, uid = process.getuid?.() ?? 0, { roots = SOCKET_ROOTS, bound = () => boundSockets(readOr("/proc/net/unix")), keep = [], tmp = "/tmp", home = homedir() } = {}) {
   const agent = env.SSH_AUTH_SOCK ? [dirname(env.SSH_AUTH_SOCK)] : [];
   const out = [`/run/user/${uid}`, ...HOST_SOCKETS, ...agent.filter((d) => d !== "/tmp" && d !== "/")];
   // A path this user cannot reach (a directory it may not search) is one it cannot connect to either.
@@ -2456,6 +2472,8 @@ export function hostSockets(env = {}, uid = process.getuid?.() ?? 0, { roots = S
     }
   }
   const kept = (p) => keep.some((k) => p === k || p.startsWith(`${k}/`));
+  // By where each really is, as a bound socket's path is read below.
+  const stages = stageRoots(home, uid, tmp).map(realish);
   for (const n of entries(tmp).filter((n) => TMP_SOCKET_DIRS.test(n))) {
     const p = join(tmp, n);
     if (st(p)?.isDirectory() && !kept(p)) out.push(p);
@@ -2464,7 +2482,8 @@ export function hostSockets(env = {}, uid = process.getuid?.() ?? 0, { roots = S
     const p = real(b);
     if (!p || !st(p)?.isSocket() || kept(p)) continue;
     const r = top.find((t) => p.startsWith(`${t}/`));
-    out.push(r ? join(r, p.slice(r.length + 1).split("/")[0]) : p);
+    const own = stages.find((t) => p.startsWith(`${t}/`));
+    out.push(own ?? (r ? join(r, p.slice(r.length + 1).split("/")[0]) : p));
   }
   // One entry per tree: srt stands an empty directory in for a denied one, under which a nested entry has nothing to hide.
   const uniq = [...new Set(out)];
@@ -2494,8 +2513,11 @@ export function harnessOuterSettings({ harness, domains = LOCAL_DOMAINS, writabl
     // install: the harness's own release directory, readable where a credential store holds it (Codex's installer puts
     // it in ~/.codex, denied when CODEX_HOME is elsewhere).
     filesystem: {
-      denyRead: [...(credentials ?? credentialPaths(home, env, { own: stageLogin(harness, env, home) })).filter((p) => !isOwn(p)), ...hostSockets(env, undefined, { keep: [...writable, ...(relaySocketDir ? [relaySocketDir] : [])] })],
-      ...(install.length ? { allowRead: install } : {}),
+      denyRead: [...(credentials ?? credentialPaths(home, env, { own: stageLogin(harness, env, home) })).filter((p) => !isOwn(p)), ...new Set([...stageRoots(home).map(realish), ...hostSockets(env, undefined, { keep: [...writable, ...(relaySocketDir ? [relaySocketDir] : [])], home })])],
+      // Pendulum's per-stage roots are denied whole, socket or not (stageRoots: other stages' temp directories and
+      // relays, and what they make after this one starts; srt leaves out a root that is not there). srt binds what this
+      // stage may write back inside them, and its relay's socket directory stays readable.
+      ...(install.length || relaySocketDir ? { allowRead: [...install, ...(relaySocketDir ? [relaySocketDir] : [])] } : {}),
       allowWrite: [...writable, ...writableOwn, ...(harness === "claude" && projectDir ? [projectDir] : [])],
       // This machine's usage-limit holds (holds.mjs): never in a writable path, and read-only even under a harness home around them.
       denyWrite: [...(clone ? [...gitGuards(clone), ...harnessConfigPaths(clone)] : []), ...readOnly, ...SHARED_TMP, ...guards, ...install, ...pendulumCodeDirs(home), holdsDir(home)],

@@ -4,7 +4,7 @@
 // (lib/local.mjs). A stage asks backend() rather than testing for local mode itself, so a third backend is one
 // more entry here.
 import { mkdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { GitRefusal, checkGitState, clearHarnessConfig, gitDirChanged, pinGitState, hasLocalLabel, isLocal, localSandbox, mountRoles, protectTrees, restoreCwd, srtConfined } from "./local.mjs";
 import { SANDBOX_START, agentUser, asAgent, exec, reapAgent } from "./proc.mjs";
 import { ROUTES, deniedHostsFix } from "./logic.mjs";
@@ -234,10 +234,11 @@ export const BACKENDS = { actions: ACTIONS, local: LOCAL };
  * srt settings `settings`, a directory no sandbox may write; the command the sandbox runs follows `--`; its mounts by
  * role from the stage's `env` (local.mjs mountRoles). Linux only (`platform`): the race that leaves a sandbox unstarted
  * is bubblewrap's, and macOS's Seatbelt profile lets no command write the FIFO, so there every failure is the command's own.
+ * The harness's own launch in its outer sandbox, and a decision call's, are marked the same way (harness.mjs).
  */
-function markStart(args, settings, env, platform) {
+export function markStart(args, settings, env, platform = process.platform) {
   // Not enumerable: the launch's words compare and print as they are.
-  if (platform === "linux") Object.defineProperty(args, SANDBOX_START, { value: { dir: join(dirname(settings), "starts"), at: args.indexOf("--") + 1, mounts: () => mountRoles(env) } });
+  if (platform === "linux") Object.defineProperty(args, SANDBOX_START, { value: { dir: resolve(dirname(settings), "starts"), at: args.indexOf("--") + 1, mounts: () => mountRoles(env) } });
   return args;
 }
 
