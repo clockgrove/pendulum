@@ -25,9 +25,9 @@ An Objective is a feature or an epic, delivered as one or more PRs. A quick fix 
 
 - **State the goal and the acceptance entries.** List entries under a heading exactly `Acceptance`, at any level. Lists under its sub-headings count too, so put out-of-scope notes elsewhere. The reviewer judges each entry, citing the line that shows it. Without the heading, it derives entries from the text.
 - **File it with both `pendulum:objective` and `pendulum:draft`.** Remove Draft when it is ready to queue.
-- **Order it after another Objective** with a GitHub issue dependency (blocked by), added before you remove Draft. Only that dependency orders it, never a `Blocked by #N` body line. Where Pendulum cannot read GitHub's issue dependencies, nothing starts; doctor's `issue dependencies` row names the fix.
+- **Order it after another Objective** with a GitHub issue dependency (blocked by), added before you remove Draft. A `Blocked by #N` body line never orders it. Where Pendulum cannot read dependencies, nothing starts; doctor's `issue dependencies` row names the fix.
 - **Say what you have decided.** Otherwise the worker takes the simplest reading that meets every entry, recorded as an assumption.
-- **File it as someone who can push.** Its author, last editor and latest title renamer must each be able to push, or be maintainers the workflow names. Otherwise the run Blocks before any model reads the text. The author is checked on every run, so another person's issue needs refiling.
+- **File it as someone who can push.** Its author, last editor and latest title renamer must each be able to push, or be maintainers the workflow names. Otherwise the run Blocks before any model reads it. The author is checked every run, so another person's issue needs refiling.
 - **Keep it to one repository** ([Questions before any code](#questions-before-any-code)).
 - **To run it locally,** label it `pendulum:local`. With no Action running Objectives, `pendulum serve` takes every Objective and labels it so ([LOCAL.md](LOCAL.md), Routing).
 
@@ -131,7 +131,7 @@ Every 30 minutes Pendulum checks each running harness; one silent for that windo
 - **a command is open** and no process the harness started used CPU or I/O. A long silent build runs on until the wall clock. Work outside its processes (Docker containers, a remote build) counts as no progress.
 - **no command is open** on Claude Code or Copilot, whose model output streams as it arrives. Codex ends a stalled stream itself, so its silence decides nothing.
 
-The state labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, `pendulum:question`) and the board show the state. Pendulum reads it from the issue, PR and records; only the Action counts a `pendulum:local` Objective's label toward `max_concurrent`.
+The state labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, `pendulum:question`, `pendulum:waiting` while a blocking issue is open) and the board show the state. Pendulum reads it from the issue, PR and records; only the Action counts a `pendulum:local` label toward `max_concurrent`.
 
 ## An Objective's lifecycle
 

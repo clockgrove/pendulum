@@ -27,7 +27,7 @@ The GitHub checks need the App's token: the user exports `PENDULUM_APP_TOKEN`, o
 - The job token is read-only on code (`permissions: contents: read`, plus `actions: read` for the usage artifacts). Fix: edit the workflow's `permissions:`.
 - No `secrets[...]` lookup, which sends the runner every secret. Fix: re-render.
 - The default branch requires checks (none FAILs). Its merge queue: off is a warning while required checks gate merges (concurrent Objectives are then not re-tested on the integrated head; GitHub offers no queue on a repository a user owns), a FAIL with none. Workflows on `pull_request` and, with the queue on, `merge_group` (parsed `on:`) make each required check (unread, or unmade: a warning). Fix: setup's protection step; add the missing event to that workflow's `on:`.
-- The `pendulum:objective` label exists; the Project board has Queued, Running, In review, Blocked and Done; `notify` is a collaborator. Fix: setup creates the label and board.
+- Labels `pendulum:objective` and `pendulum:waiting` exist; the board has Queued, Waiting, Running, In review, Blocked and Done (Waiting's absence warns); `notify` is a collaborator. Fix: setup.
 
 ## Repository
 

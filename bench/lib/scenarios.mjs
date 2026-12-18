@@ -33,6 +33,7 @@ const run = promisify(execFile);
 const WORKFLOW = "pendulum.yml";
 const BLOCKED = "pendulum:blocked";
 const QUESTION = "pendulum:question";
+const WAITING = "pendulum:waiting";
 // A harness label naming none Pendulum runs: the stage Blocks at its start (choice.mjs choiceOf), before any model runs.
 const RESUME_DRILL_LABEL = "pendulum:harness:nonesuch";
 const REVIEW = "pendulum:review";
@@ -2071,16 +2072,16 @@ export const SCENARIOS = [
   },
   {
     name: "cross-repo-blocker",
-    issues: "#1007",
+    issues: "#1007, #1356",
     minutes: 60,
-    proves: "an Objective blocked by an open issue in another repository (a cross-repository GitHub issue dependency) is held, ready but blocked, while that issue is open, with `pendulum status` naming the blocker owner/name#n, and the first dispatcher tick after the blocker closes starts it",
+    proves: "an Objective blocked by an open issue in another repository (a cross-repository GitHub issue dependency) is held, ready but blocked, while that issue is open, labelled pendulum:waiting, with `pendulum status` naming the blocker owner/name#n, and the first dispatcher tick after the blocker closes takes the label off and starts it",
     cost: "one small Objective (a work and a review stage)",
     changes: "opens one plain issue, the blocker, on its second repository (made for it, bare: its `fresh`); the scenario closes it",
     needsText: "a second bench repository (--second-repo) its blocker goes on, and write access to it",
     fresh: { second: "blocker" },
     covers: ["plugin/scripts/dispatch.mjs", "plugin/scripts/lib/logic.mjs", "plugin/scripts/lib/status.mjs", "plugin/scripts/lib/github.mjs"],
     bases: ["minDigit"],
-    steps: ["open the blocker, a plain issue, on the second repository", "file the Objective as a Draft blocked by it (GitHub's REST dependency, by the blocker's issue id) and activate it straight after; assert GitHub's relations list the blocker open", "dispatch a dispatcher tick; once its run has its stage jobs, assert it started no stage of the Objective, and that `pendulum status` (lib/status.mjs readStatus) says it waits on the blocker as owner/name#n", "close the blocker; dispatch a tick; assert the first dispatcher tick that started after the close starts the Objective's stage", "wait for it to end; assert merged and closed"],
+    steps: ["open the blocker, a plain issue, on the second repository", "file the Objective as a Draft blocked by it (GitHub's REST dependency, by the blocker's issue id) and activate it straight after; assert GitHub's relations list the blocker open", "dispatch a dispatcher tick; once its run has its stage jobs, assert it started no stage of the Objective, that it carries pendulum:waiting with its card in the Waiting column, and that `pendulum status` (lib/status.mjs readStatus) says it is Waiting on the blocker as owner/name#n", "close the blocker; dispatch a tick; assert the first dispatcher tick that started after the close starts the Objective's stage, and pendulum:waiting is off it", "wait for it to end; assert merged and closed, pendulum:waiting never beside pendulum:running"],
     objectives: ([fn]) => [mathObjective(fn, "the smallest decimal digit of an integer's absolute value", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(4826)\` returns 2 and \`${fn}(-395)\` returns 3 (the sign is ignored)`)],
     async needs(c) {
       const other = c.second;
@@ -2133,24 +2134,38 @@ export const SCENARIOS = [
       c.evidence.heldTick = held;
       const v = await c.issue(n);
       if (held.stages.some(started) || v.state === "CLOSED" || v.labels.some((l) => PICKED.includes(l))) return c.fail(`#${n} was started while its blocker ${blocker} was open (runs ${held.runs.join(", ")}: ${held.stages.join(", ")}; labels ${v.labels.join(", ")})`);
+      // The ticks that held it drew it Waiting (#1356): its label says why it does not start.
+      if (!v.labels.includes(WAITING)) return c.fail(`#${n} waits on ${blocker} without ${WAITING} (labels ${v.labels.join(", ")})`);
+      // Its card too: the bench board has the Waiting column (fresh.mjs benchBoard adds it).
+      const items = (await ghGraphql("query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issue(number:$n){projectItems(first:20){nodes{fieldValueByName(name:\"Status\"){... on ProjectV2ItemFieldSingleSelectValue{name}}}}}}}", { owner: c.owner, name: c.name, n })).repository.issue.projectItems.nodes;
+      c.evidence.columns = items.map((i) => i.fieldValueByName?.name ?? null);
+      if (!c.evidence.columns.includes("Waiting")) return c.fail(`#${n} waits on ${blocker} but its card is in ${c.evidence.columns.join(", ") || "no column"}, not Waiting`);
       const { readStatus } = await import("../../plugin/scripts/lib/status.mjs");
       const token = (await run("gh", ["auth", "token"])).stdout.trim();
       const view = await readStatus({ owner: c.owner, name: c.name, full: c.repo }, { token, maxCalls: 300 });
-      const now = view.objectives.find((r) => r.number === n)?.now ?? null;
+      const row = view.objectives.find((r) => r.number === n) ?? null;
+      const now = row?.now ?? null;
       c.evidence.now = now;
-      if (now?.kind !== "waiting-on" || !now.issues.includes(blocker)) return c.fail(`status's now line for #${n} is ${JSON.stringify(now)}, not waiting on ${blocker}`);
+      if (row?.state !== "Waiting" || now?.kind !== "waiting-on" || !now.issues.includes(blocker)) return c.fail(`status shows #${n} ${row?.state ?? "absent"}, now ${JSON.stringify(now)}, not Waiting on ${blocker}`);
       const closed = await c.api(`repos/${other}/issues/${x.number}`, { method: "PATCH", body: { state: "closed", state_reason: "completed" } });
       c.evidence.closedAt = closed.closed_at;
       const ownFirst = await c.dispatchTick();
       const first = await settled(ownFirst, `the first dispatcher tick after ${blocker} closed`, (ticks) => tickAfter(ticks, closed.closed_at, n));
       c.evidence.firstTick = first;
       if (!first.stages.some(started)) return c.fail(`the first dispatcher tick after ${blocker} closed (run ${first.run}, started ${first.startedAt}) did not start #${n}: its stage jobs were ${first.stages.join(", ") || "none"}`);
+      const after = await c.issue(n);
+      if (after.labels.includes(WAITING)) return c.fail(`#${n} started after ${blocker} closed but still carries ${WAITING} (labels ${after.labels.join(", ")})`);
       const end = await c.ended(n);
       const pr = await c.prOf(n);
       const p = pr && (await c.pull(pr.number));
       if (end !== "closed" || !p?.merged) return c.fail(`#${n} started after ${blocker} closed but ended ${end}${p?.merged ? "" : ", PR not merged"}`);
+      // Never beside Running: every pendulum:running put on it came after the Waiting label's last removal.
+      const events = await ghApi(`repos/${c.repo}/issues/${n}/events?per_page=100`);
+      const off = events.filter((e) => e.event === "unlabeled" && e.label?.name === WAITING).at(-1)?.created_at ?? null;
+      const ran = events.filter((e) => e.event === "labeled" && e.label?.name === "pendulum:running").map((e) => e.created_at);
+      if (!off || ran.some((at) => Date.parse(at) < Date.parse(off))) return c.fail(`#${n}: pendulum:running went on (${ran.join(", ")}) before ${WAITING} came off (${off ?? "never"})`);
       c.evidence.pr = pr.number;
-      return c.pass(`#${n} held while ${blocker} was open (status: waiting on ${blocker}), started by the first tick after it closed (run ${first.run}${first.straddled ? ", running at the close" : ""}), merged`);
+      return c.pass(`#${n} held while ${blocker} was open (${WAITING}; status: Waiting on ${blocker}), started by the first tick after it closed with the label off (run ${first.run}${first.straddled ? ", running at the close" : ""}), merged`);
     },
   },
   {

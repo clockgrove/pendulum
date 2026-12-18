@@ -12,7 +12,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { COLUMNS, ensureLabel, graphql, repoOf, repositoryNodeId, rest } from "../../plugin/scripts/lib/github.mjs";
+import { COLUMNS, ensureLabel, graphql, optionsLiteral, repoOf, repositoryNodeId, rest, statusOptions } from "../../plugin/scripts/lib/github.mjs";
 import { applyDefaultToken, applyProtection, LABELS } from "../../plugin/scripts/setup.mjs";
 import { mediumBase } from "./medium.mjs";
 import { renderWorkflowIn } from "./render.mjs";
@@ -256,20 +256,25 @@ export async function deleteBenchRepo(full, { log = () => {} } = {}) {
 }
 
 /**
- * The organization's bench board (BOARD_TITLE), `{id, title}`: found by its exact title, else made with Pendulum's five
- * Status columns (COLUMNS), as setup's project step makes a repository's.
+ * The organization's bench board (BOARD_TITLE), `{id, title}`: found by its exact title, its missing Status columns
+ * (COLUMNS) added with every existing option's id kept, as setup's project step adds them (github.mjs statusOptions);
+ * else made with Pendulum's Status columns, as setup's project step makes a repository's.
  */
 export async function benchBoard() {
-  const q = `query($o: String!, $t: String!) { organization(login: $o) { id projectsV2(first: 20, query: $t) { nodes { id title closed } } } }`;
+  const status = `field(name: "Status") { ... on ProjectV2SingleSelectField { id options { id name color description } } }`;
+  const q = `query($o: String!, $t: String!) { organization(login: $o) { id projectsV2(first: 20, query: $t) { nodes { id title closed ${status} } } } }`;
   const org = (await graphql(q, { o: BENCH_ORG, t: BOARD_TITLE })).organization;
+  const update = (field, options) => graphql(`mutation($f: ID!) { updateProjectV2Field(input: {fieldId: $f, singleSelectOptions: [${optionsLiteral(options)}]}) { projectV2Field { ... on ProjectV2SingleSelectField { id } } } }`, { f: field });
   const found = (org.projectsV2.nodes || []).find((p) => p.title === BOARD_TITLE && !p.closed);
-  if (found) return { id: found.id, title: found.title };
+  if (found) {
+    const options = found.field?.options || [];
+    if (found.field?.id && COLUMNS.some((c) => !options.some((o) => o.name === c))) await update(found.field.id, statusOptions(options));
+    return { id: found.id, title: found.title };
+  }
   const made = (await graphql(`mutation($o: ID!, $t: String!) { createProjectV2(input: {ownerId: $o, title: $t}) { projectV2 { id title } } }`, { o: org.id, t: BOARD_TITLE })).createProjectV2.projectV2;
   const field = (await graphql(`query($p: ID!) { node(id: $p) { ... on ProjectV2 { field(name: "Status") { ... on ProjectV2SingleSelectField { id } } } } }`, { p: made.id })).node.field?.id;
-  const colors = { Queued: "GRAY", Running: "BLUE", "In review": "YELLOW", Blocked: "RED", Done: "GREEN" };
-  const options = COLUMNS.map((name) => `{name: "${name}", color: ${colors[name]}, description: ""}`).join(", ");
-  if (field) await graphql(`mutation($f: ID!) { updateProjectV2Field(input: {fieldId: $f, singleSelectOptions: [${options}]}) { projectV2Field { ... on ProjectV2SingleSelectField { id } } } }`, { f: field });
-  else await graphql(`mutation($p: ID!) { createProjectV2Field(input: {projectId: $p, dataType: SINGLE_SELECT, name: "Status", singleSelectOptions: [${options}]}) { projectV2Field { ... on ProjectV2SingleSelectField { id } } } }`, { p: made.id });
+  if (field) await update(field, statusOptions());
+  else await graphql(`mutation($p: ID!) { createProjectV2Field(input: {projectId: $p, dataType: SINGLE_SELECT, name: "Status", singleSelectOptions: [${optionsLiteral(statusOptions())}]}) { projectV2Field { ... on ProjectV2SingleSelectField { id } } } }`, { p: made.id });
   return { id: made.id, title: made.title };
 }
 

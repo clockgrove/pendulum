@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { credentialChecks, dependenciesVerdict, doctorArgs, expressionShape, jobTokenCheck, linuxRunner, mergeTickCheck, nodeCheck, ownedTickCheck, reviewGuardCheck, srtCheck, srtVersion, workflowJobDiffs, workflowText } from "../scripts/doctor.mjs";
+import { credentialChecks, dependenciesVerdict, doctorArgs, expressionShape, jobTokenCheck, linuxRunner, mergeTickCheck, nodeCheck, ownedTickCheck, reviewGuardCheck, boardRow, srtCheck, srtVersion, waitingLabelRow, workflowJobDiffs, workflowText } from "../scripts/doctor.mjs";
 import { parseYaml } from "../scripts/lib/yaml.mjs";
 import { POINTER_HEAD, defaultFetch, lfsVersion } from "../scripts/lib/lfs.mjs";
 import { LFS_FETCH_WARN_BYTES, lfsFetchCheck } from "../scripts/doctor.mjs";
@@ -262,6 +262,13 @@ test("#970: the issue dependencies row FAILs on a refused blocked_by read, unava
   assert.equal(dependenciesVerdict({ error: { status: 403, rateLimited: true } }).status, "WARN", "a rate limit is no refusal");
   assert.equal(dependenciesVerdict({ error: { status: 502 } }).status, "WARN");
   assert.equal(dependenciesVerdict({ none: true }).status, "WARN");
+});
+
+test("#1356: the waiting label row WARNs while the label is missing or bare, as GitHub makes it on first use, and a board without the Waiting column only WARNs", () => {
+  assert.deepEqual([waitingLabelRow(null).status, waitingLabelRow({ description: "" }).status, waitingLabelRow({ description: "Waiting on an open Blocked-by dependency; starts by itself when it closes" }).status], ["WARN", "WARN", "PASS"]);
+  // Every worker job runs the board row: a board made before the Waiting column only WARNs, its cards drawn in Queued.
+  const board = (...names) => ({ title: "Pendulum: app", field: { options: names.map((name) => ({ name })) } });
+  assert.deepEqual([boardRow(board("Queued", "Running", "In review", "Blocked", "Done")).status, boardRow(board("Queued", "Waiting", "Running", "In review", "Done")).status, boardRow(board("Queued", "Waiting", "Running", "In review", "Blocked", "Done")).status], ["WARN", "FAIL", "PASS"]);
 });
 
 test("#1074 doctor: the default Git LFS fetch is sized from the tree, as the commit's .lfsconfig declares it", async (t) => {

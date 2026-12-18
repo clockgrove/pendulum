@@ -201,7 +201,8 @@ test("setup's protection step: no merge queue on a user's repository, and a rule
 
 test("setup's project step takes the board the workflow records only when it is this repository's, and names an id the workflow does not record yet", async () => {
   const { projectStepSteps } = await import("../scripts/setup.mjs");
-  const cols = { id: "F", options: ["Queued", "Running", "In review", "Blocked", "Done"].map((name) => ({ id: name, name })) };
+  const { COLUMNS } = await import("../scripts/lib/github.mjs");
+  const cols = { id: "F", options: COLUMNS.map((name) => ({ id: name, name })) };
   // This repository (R_1) has its own board, titled by setup; the workflow was copied from another repository and names
   // that one's board (linked to R_2), then a re-render keeps it.
   const boards = { PVT_theirs: { id: "PVT_theirs", title: "Pendulum: api", number: 1, field: cols, repositories: { nodes: [{ id: "R_2" }] } }, PVT_ours: { id: "PVT_ours", title: "Pendulum: app", number: 2, field: cols, repositories: { nodes: [{ id: "R_1" }] } } };
@@ -229,6 +230,23 @@ test("setup's project step takes the board the workflow records only when it is 
   // Once recorded, nothing more to say.
   writeFileSync(outPath, "name: Pendulum\non: {}\nenv:\n  PENDULUM_PROJECT: PVT_ours\njobs: {}\n");
   assert.doesNotMatch(await step({ args: {}, steps: ["project"] }), /does not record/);
+});
+
+test("#1356: setup adds the Waiting column to a board made before it with every existing option's id, so no card loses its Status, and in COLUMNS order", async () => {
+  const { projectSteps } = await import("../scripts/setup.mjs");
+  const old = ["Queued", "Running", "In review", "Blocked", "Done", "Icebox"].map((name) => ({ id: `opt_${name}`, name, color: "GRAY", description: "" }));
+  const board = { id: "PVT_ours", title: "Pendulum: app", number: 2, field: { id: "F", options: old }, repositories: { nodes: [{ id: "R_1" }] } };
+  const github = (step) => {
+    if (step.read === "repo") return { owner: { type: "Organization" } };
+    if (step.read === "projects") return { repository: { id: "R_1", projectsV2: { nodes: [board] } } };
+    if (step.write === "columns") return null;
+    throw noAnswer(step);
+  };
+  const r = await stepsOf(projectSteps({ owner: "o", name: "app", full: "o/app" }), github);
+  const write = r.asked.find((x) => x.write === "columns");
+  assert.equal(write.field, "F");
+  assert.equal(write.options, '{id: "opt_Queued", name: "Queued", color: GRAY, description: ""}, {name: "Waiting", color: PURPLE, description: ""}, {id: "opt_Running", name: "Running", color: GRAY, description: ""}, {id: "opt_In review", name: "In review", color: GRAY, description: ""}, {id: "opt_Blocked", name: "Blocked", color: GRAY, description: ""}, {id: "opt_Done", name: "Done", color: GRAY, description: ""}, {id: "opt_Icebox", name: "Icebox", color: GRAY, description: ""}');
+  assert.equal(r.value.id, "PVT_ours");
 });
 
 test("findProject pages a recorded board's linked repositories until this one shows; a board not linked here is none", async () => {
