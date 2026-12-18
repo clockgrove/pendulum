@@ -6424,7 +6424,9 @@ async function deliverOn(issue, flags, card) {
         log(`#${issue}: validating the hand-over (${h.files.join(", ")}) with ${commands.length} command(s), in a scratch clone of this clone's HEAD`);
         const v = await validateHandover(dir, commands, h, checker, { env: process.env, timeoutMs: remainingMs(stageDeadline(Date.now(), inputs.timeoutMinutes)), install: installCommand(dir, inputs.install), tools: installTools(dir, inputs.install), follow: handoverFollow(inputs, { installTree: dir, sandboxed: false }) });
         if (v.problem) throw new Error(`the branch is pushed, nothing else was delivered: the hand-over could not be validated with it applied: ${v.problem}; run deliver again`);
-        const red = v.red?.media ? `the hand-over carries ${v.red.media.join(", ")} as Git LFS pointer(s) to objects this clone's store lacks` : `with the hand-over applied, ${v.red?.failures.map((f) => `\`${f.plain}\``).join(", ")} failed, though not without it`;
+        // Worded from the red's kind: its media, commands that passed without it (`compared`), or its own setup or install.
+        const failed = v.red?.failures.map((f) => `\`${f.plain}\``).join(", ");
+        const red = v.red?.media ? `the hand-over carries ${v.red.media.join(", ")} as Git LFS pointer(s) to objects this clone's store lacks` : v.red?.compared ? `with the hand-over applied, ${failed} failed, though not without it` : `with the hand-over applied, ${failed} failed`;
         if (v.red) throw new Error(`the branch is pushed, nothing else was delivered: ${red}; fix the hand-over under ${sessionHandoverDir(dir)} and run deliver again`);
       }
       handover = await checker.now({ hold: true });

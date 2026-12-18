@@ -2131,7 +2131,8 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     // should be handed. Repaired first; one that stays broken Blocks as the install, no fix pass, unless its failure may
     // be the work's unfinished dependency change on a continued stage's kept checkout (repairEnd): the install is left as
     // it is, the commands run, and a fix pass is told why with their red (installNote, installEnd's note).
-    if (scratch?.install && (!byChecks || commandsNow || regeneration)) {
+    // A pass with no command of the stage's own (one a hand-over's workflow file may give the first, #1369) checks none.
+    if (scratch?.install && (commands.length || regeneration) && (!byChecks || commandsNow || regeneration)) {
       const i = await installIntact(checkout, scratch.install, { env, tools: scratch.tools ?? [], timeoutMs: Math.max(1000, remainingMs(deadlineAt)), continued: !!scratch.continued });
       if (!i.ok && !i.proceed) return { green: false, stuck: { reason: i.reason, cause: "setup", step: "commands" }, command: "install", sha: await checkoutHead() };
       if (i.proceed) {
@@ -2873,8 +2874,9 @@ export async function validateHandover(checkout, commands, h, leg, { env, timeou
     return {};
   }
   if (r.skipped) return { problem: r.skipped };
-  // A setup or install of its own that failed (#1369): its red, with that step's output.
-  const red = (failures) => ({ red: { green: false, results: r.results, failed: failures[0], failures, head: r.base, handover: true } });
+  // A setup or install of its own that failed (#1369): its red, with that step's output. `compared`: a run without it
+  // passed the commands that failed.
+  const red = (failures, compared = false) => ({ red: { green: false, results: r.results, failed: failures[0], failures, head: r.base, handover: true, compared } });
   if (r.own) return red(r.failures);
   // A setup it changes that its validation did not run (handoverSettings `unrun`): said in its record.
   const note = r.unrun.length ? `its change to ${r.unrun.join(", ")} was not run: a stage's setup runs as the runner, which no hand-over's validation does` : null;
@@ -2898,7 +2900,7 @@ export async function validateHandover(checkout, commands, h, leg, { env, timeou
     leg.record(h.text, { skipped: `${[...redThere].map((c) => `\`${c}\``).join(", ")} failed on the branch without it too, so they say nothing of it` }, h.patch);
     return {};
   }
-  return red(failures);
+  return red(failures, true);
 }
 
 /**

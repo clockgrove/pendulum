@@ -217,6 +217,16 @@ test("secrets: every name a secret input can have leaves the launcher's environm
   assert.deepEqual([out.PENDULUM_HARNESS, out.PENDULUM_MAX_USD, out.PENDULUM_APP_TOKEN, out.PENDULUM_READ_TOKEN, out.PENDULUM_STAGE, out.PENDULUM_STAGE_CLAIM, out.GITHUB_REPOSITORY], ["codex", "20", "w", "r", "work", "abc", "o/r"]);
 });
 
+test("#1369: a sandbox stage reads where its setup, install and validation came from as the launcher read them: an Action input stays one", async () => {
+  const { stageEnvironment } = await import("../scripts/launch.mjs");
+  const { resolveInputs } = await import("../scripts/lib/inputs.mjs");
+  const env = { PENDULUM_HARNESS: "claude", PENDULUM_INPUT_VALIDATION: "npm test", PENDULUM_VALIDATION: "make check", PENDULUM_INSTALL: "auto", GITHUB_REPOSITORY: "o/r" };
+  const out = stageEnvironment({ inputs: { harness: "claude", reviewerSet: {} }, env, stage: "work", issue: 9, claim: "abc", tokens: { write: "w" } });
+  // The stage's own env (stage.mjs forks its worker with it): the input arrives as a plain setting, its source with it.
+  const stage = resolveInputs({ env: out });
+  assert.deepEqual([stage.validation, stage.commandSources], [["npm test"], { setup: "workflow", install: "workflow", validation: "input" }]);
+});
+
 test("a stage's end on a closed Objective stops; masking stays off a sandbox stage's log; a re-run keeps its own progress", async () => {
   const ev = launchEvent("repository_dispatch", { action: "pendulum-stage", client_payload: { issue: 9, claim: "abc", want: "ended" } });
   const ended = { state: "ended", claim: "abc", launches: [] };

@@ -37,7 +37,7 @@ import { installVercelSdk } from "./lib/adapters/vercel-sdk.mjs";
 import { PLUGIN_ROOT, pluginDigest } from "./lib/checkout.mjs";
 import { checksOn, findPr, findProject, getIssue, getPr, getRepo, graphql, listComments, primeWriters, projectStatuses, repoOf, requiredChecks, rest, upsertComment, verifyAuthors } from "./lib/github.mjs";
 import { CLI, CODEX_LOGIN_REFUSED } from "./lib/harness.mjs";
-import { DEFAULTS, GATEWAY_KEY_NAMES, MODEL_SETTINGS, SECRET_INPUTS, input, log, mask, parseArgs, resolveInputs, setOutput, workflowHarness } from "./lib/inputs.mjs";
+import { DEFAULTS, GATEWAY_KEY_NAMES, MODEL_SETTINGS, SECRET_INPUTS, commandSources, input, log, mask, parseArgs, resolveInputs, setOutput, workflowHarness } from "./lib/inputs.mjs";
 import { clockText, whenText } from "./lib/clock.mjs";
 import { KEEP_LAUNCHES, MAX_FAILED_STARTS, QUOTA_WAIT_MS, START_RETRY_MAX_MS, TRANSIENT_START, settleStale, startBackoffMs, startFailures, startRetryAt, REVIEW_LABEL, SESSION_RESERVE_MS, dispatchLatency, quotaBackoff, pendulumSandboxId, failedSince, isSelf, launchDecision, launchEvent, marker, pickSandbox, pushAuthor, reviewRequestOf, sandboxMarkerLine, sandboxRecord, sandboxTags, setSelf, sessionCapEnv, stageDeadline, stageMinutes, stopwatch, timingLine, vendorBody, vendorLine, withLaunch } from "./lib/logic.mjs";
 import { vendorCard } from "./lib/card-kit.mjs";
@@ -420,6 +420,9 @@ export function stageEnvironment({ inputs, defaults = inputs, env = process.env,
     const v = input(name, { env });
     if (v !== "") out[`PENDULUM_${name.toUpperCase()}`] = v;
   }
+  // Where the setup, install and validation came from (inputs.mjs commandSources, #1369), read here: the stage gets each
+  // as a plain setting, with no repository variable or Action input left to tell it so.
+  out.PENDULUM_COMMAND_SOURCES = JSON.stringify(commandSources({ env }));
   // The repository's harness and models as this run resolved them (`defaults`: a harness override takes that harness's own
   // defaults), not as written, and never the Objective's labels: the stage reads those itself (objective-trust.mjs
   // choiceGate), so a label changed after this read is seen there. PENDULUM_STAGE_HARNESS: the harness this start prepared
