@@ -7,10 +7,10 @@
 <p align="center"><strong>Turn a GitHub issue into a reviewed, merged pull request, with the coding agent you already use.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/clockgrove/pendulum/releases"><img src="https://img.shields.io/github/v/release/clockgrove/pendulum" alt="Release"></a>
+  <a href="https://github.com/clockgrove/pendulum/releases"><img src="https://img.shields.io/github/v/release/clockgrove/pendulum?include_prereleases" alt="Release"></a>
   <a href="https://github.com/clockgrove/pendulum/actions/workflows/quality.yml?query=event%3Amerge_group"><img src="https://github.com/clockgrove/pendulum/actions/workflows/quality.yml/badge.svg?event=merge_group" alt="Quality"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/clockgrove/pendulum" alt="License: MIT"></a>
-  <!-- npm badge: add when published -->
+  <a href="https://www.npmjs.com/package/@clockgrove/pendulum"><img src="https://img.shields.io/npm/v/%40clockgrove%2Fpendulum" alt="npm"></a>
 </p>
 
 You write an issue. Claude Code, Codex or Copilot CLI plans, builds and tests it; a second agent reviews; your CI gates the merge. Pendulum runs on GitHub Actions or your own machine and keeps its state in GitHub. There is no server and nothing goes to Clockgrove.

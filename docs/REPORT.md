@@ -16,7 +16,7 @@ pendulum report [--since DATE] [--until DATE] [--issue N[,N...] | --label NAME |
   - Someone who can push is the owner, or a member or collaborator with write, maintain or admin permission (one call per login). A permission not read (`author-unchecked`) or unreadable (`author-unverifiable`) is never trusted.
   - A stage comment by another login that can push, or through another App, is a stage of unknown cost (`unattributed`), its decision-spend lines decision calls of unknown cost. Anyone else's markers, `github-actions[bot]`'s included, count nothing.
   - `source.trusted` lists the trusted logins and App, and the `--self` logins refused, with why.
-- **Before the rename.** A stage recorded before Clockgrove Factory became Pendulum has a progress comment headed `<!-- factory:<n>:progress:<work|review>:<key> -->`, and an issue labelled then has `factory:objective` or `factory:running` label events (GitHub keeps a renamed label's old name on its events). The report reads none of them: no dollars, tokens, passes or start of the clock.
+- **Records under the previous name.** A progress comment headed `<!-- factory:<n>:progress:<work|review>:<key> -->`, and `factory:objective` or `factory:running` label events (GitHub keeps a renamed label's old name on its events), are not read: no dollars, tokens, passes or start of the clock.
   Each is listed under `legacy-records` in `source.missing` and counted in its row's `legacyStages`; the report is partial (`source.complete` false) but exits 0.
 
 ## Compare two arms
