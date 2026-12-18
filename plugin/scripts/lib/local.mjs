@@ -2533,6 +2533,40 @@ export function localSandbox(env = {}) {
 }
 
 /**
+ * What a stage's sandboxes mount, by role, as [{path, role}]: the credential stores they mask, the clone, the package
+ * caches, the usage directory, the hand-off tree and the temp directory, from `env` (the stage's PENDULUM_LOCAL_SANDBOX,
+ * TMPDIR, PENDULUM_IN). A notice of a sandbox that failed to start names its mount by these (inputs.mjs
+ * withoutLocalPaths), never by a path on this machine. Never throws: a notice does not fail on it.
+ */
+export function mountRoles(env = {}) {
+  let s = null;
+  try {
+    s = localSandbox(env);
+  } catch {
+    // a directory moved: the notice names what it can
+  }
+  const out = [];
+  // `under`: what is inside the mount may be named after its role (a path in the repo), never inside a credential store,
+  // a cache or a temp directory.
+  const add = (paths, role, under = false) => {
+    for (const path of paths || []) if (path) out.push({ path, role, under });
+  };
+  let credentials = s?.credentials ?? null;
+  try {
+    credentials ??= credentialPaths(homedir(), env);
+  } catch {
+    // unread: those paths stay `<path>`
+  }
+  add(credentials, "a masked credential path");
+  add([s?.clone], "the repo", true);
+  add(s?.cacheDirs, "a cache");
+  add(s?.readOnly, "the stage's usage directory");
+  add([env.PENDULUM_IN && dirname(env.PENDULUM_IN)], "the hand-off tree", true);
+  add([env.TMPDIR], "the stage's temp directory");
+  return out;
+}
+
+/**
  * The env a local child starts from: an allow-list, not the developer's whole shell, so AWS_*, NPM_TOKEN
  * and the like never reach the harness. `extra` names more variables the adopter's commands need
  * (PENDULUM_LOCAL_ENV, such as DATABASE_URL); Pendulum's own service keys (inputs.mjs PENDULUM_SECRET_KEYS) and the

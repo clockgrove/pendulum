@@ -541,7 +541,7 @@ It needs the Postgres server binaries (`initdb`, `pg_ctl`).
 
 ## How the sandbox protects you
 
-Every command a stage runs here is sandboxed, limiting what it reads, writes and reaches.
+Every command a stage runs is sandboxed, limiting what it reads, writes and reaches.
 No credential of yours is in its environment unless you pass one (`PENDULUM_LOCAL_ENV`, [Worker secrets](#worker-secrets)).
 
 ### What runs where
@@ -549,8 +549,9 @@ No credential of yours is in its environment unless you pass one (`PENDULUM_LOCA
 - The harness CLI (Claude Code, Codex or Copilot) runs on its own login.
   Every command the model runs goes through the harness's own sandbox: bubblewrap on Linux and WSL2, Seatbelt on macOS.
 - On Linux the whole harness runs inside an outer `srt` sandbox ([The outer sandbox on Linux](#the-outer-sandbox-on-linux)).
-  Copilot runs locally only there, because its own sandbox applies its file policy best-effort.
+  Copilot runs locally only there: its own sandbox applies its file policy best-effort.
 - Pendulum's own commands (setup, install, validation) run in `srt` with the model's reach, because they run on a tree the model edited.
+  An unstarted sandbox is retried once; then the stage Blocks, naming the mount.
 
 ### Logins and credential stores
 
@@ -564,7 +565,7 @@ Every harness login on disk is hidden:
 Each path is judged by where it really leads.
 The stage's own login files are denied to every command; only the harness process reads them.
 A login stored elsewhere under another name is not found.
-On macOS Claude Code keeps its login in the Keychain, so only on-disk folders are covered.
+On macOS, Claude Code's Keychain login is not covered.
 `pendulum doctor` lists the logins it found and warns about any a harness could write.
 
 ### Credentials are not in a command's environment
