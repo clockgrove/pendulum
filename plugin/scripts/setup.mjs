@@ -336,7 +336,7 @@ export function templateEnvInputs(template) {
 }
 
 /** Every env key the template writes on any route (runner jobs, launch jobs, the local route), a board's id included. */
-const templateEnvKeys = (template) => new Set(Object.keys(parseYaml(renderWorkflow(template, { sandbox: "vercel", route: "local", project: "PVT_x", action: "clockgrove/pendulum@v0.0.0" })).env || {}));
+const templateEnvKeys = (template, sandbox = "vercel") => new Set(Object.keys(parseYaml(renderWorkflow(template, { sandbox, route: "local", project: "PVT_x", action: "clockgrove/pendulum@v0.0.0" })).env || {}));
 
 /** The numeric ids in a launch gate's `fromJSON('[...]')` lists (the maintainer ids; the association list holds none). */
 export function gateIds(expr) {
@@ -1328,6 +1328,19 @@ Without --repo, the repository is the origin remote of the clone (--checkout, el
 const STEP_ORDER = [APP_STEP, "labels", "project", "protection", "workflow", DEFAULT_TOKEN_STEP];
 const NAMED_ONLY = [APP_STEP, DEFAULT_TOKEN_STEP];
 
+/**
+ * The flags given with a value (`explicit`) for a setting the template writes only with a sandbox (its size, its image's
+ * refresh, the sweep), as typed, when the file to write (`args`: the existing file's settings under the flags) has none:
+ * the render would leave each out.
+ */
+export function sandboxOnlyFlags(explicit, args, template) {
+  if (String(args.sandbox ?? "").trim()) return [];
+  const [withSandbox, without] = [templateEnvKeys(template), templateEnvKeys(template, "")];
+  return Object.keys(explicit)
+    .filter((name) => name !== "sandbox" && !SETUP_OPTIONS.has(name) && String(explicit[name]).trim() && withSandbox.has(keyOfInput(name)) && !without.has(keyOfInput(name)))
+    .map((name) => `--${name.replaceAll("_", "-")}`);
+}
+
 /** Every value `argv` gives the flag `--name` (`--name a --name b`, `--name=a`), in order: parseArgs keeps the last only. */
 export function flagValues(argv, name) {
   const out = [];
@@ -1396,6 +1409,8 @@ async function main() {
   const args = { ...keptArgs(before, explicit, template), ...explicit };
   // A route the workflow cannot take is refused before any step applies.
   if (steps.includes("workflow")) workflowRoute(args);
+  const sandboxOnly = sandboxOnlyFlags(explicit, args, template);
+  if (sandboxOnly.length) throw new Error(`${sandboxOnly.join(", ")}: a cloud sandbox's setting, written only with one; add --sandbox vercel`);
   const inputs = resolveInputs({ args });
   // No --repo (nor GITHUB_REPOSITORY): the clone's origin, as `pendulum serve` finds it.
   const repo = repoOf(inputs.repo || cloneRepo(checkout));

@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { resolveInputs } from "../scripts/lib/inputs.mjs";
 import { parseYaml } from "../scripts/lib/yaml.mjs";
-import { keptArgs, keptNotify, pickRunner, settingsReport, tagCommit, unknownFlags, usesOf, workflowSettings, workflowText } from "../scripts/setup.mjs";
+import { keptArgs, keptNotify, pickRunner, sandboxOnlyFlags, settingsReport, tagCommit, unknownFlags, usesOf, workflowSettings, workflowText } from "../scripts/setup.mjs";
 import { inOrder, noAnswer, refusal, stepsOf } from "./fixtures/steps.mjs";
 
 const PLUGIN = join(import.meta.dirname, "..");
@@ -175,6 +175,13 @@ test("#1432: a flag that names no setting is refused by name, and nothing is wri
   const out = join(mkdtempSync(join(tmpdir(), "pendulum-setup-")), "pendulum.yml");
   const r = spawnSync(process.execPath, [join(PLUGIN, "scripts/setup.mjs"), "--repo", "o/n", "--apply", "workflow", "--efort", "high", "--out", out, "--yes"], { encoding: "utf8" });
   assert.equal(r.status, 1);
+  assert.equal(existsSync(out), false);
+  // A sandbox's own setting without a sandbox would be left out of the render: refused too, unless the file or a flag has one.
+  const sandboxFlags = { sandbox_idle_days: "3", sandbox_vcpus: "4", image_refresh: "nightly", image_daily_minutes: "30", image_max_age_days: "5", sweep_max_destroys: "2", max_usd: "7" };
+  assert.deepEqual(sandboxOnlyFlags(sandboxFlags, sandboxFlags, template), ["--sandbox-idle-days", "--sandbox-vcpus", "--image-refresh", "--image-daily-minutes", "--image-max-age-days", "--sweep-max-destroys"]);
+  assert.deepEqual(sandboxOnlyFlags(sandboxFlags, { ...sandboxFlags, sandbox: "vercel" }, template), []);
+  const s = spawnSync(process.execPath, [join(PLUGIN, "scripts/setup.mjs"), "--repo", "o/n", "--apply", "workflow", "--sandbox-idle-days", "3", "--image-refresh", "nightly", "--out", out, "--yes"], { encoding: "utf8" });
+  assert.equal(s.status, 1);
   assert.equal(existsSync(out), false);
 });
 
