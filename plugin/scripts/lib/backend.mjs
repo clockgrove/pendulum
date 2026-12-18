@@ -3,12 +3,10 @@
 // Two backends implement them: `actions`, a hosted runner (the default), and `local`, a developer's box
 // (lib/local.mjs). A stage asks backend() rather than testing for local mode itself, so a third backend is one
 // more entry here.
-import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { closeSync, constants as fsConstants, mkdirSync, openSync, readSync, rmSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { GitRefusal, checkGitState, clearHarnessConfig, gitDirChanged, pinGitState, hasLocalLabel, isLocal, localSandbox, protectTrees, restoreCwd, srtConfined } from "./local.mjs";
-import { agentUser, asAgent, exec, reapAgent } from "./proc.mjs";
+import { GitRefusal, checkGitState, clearHarnessConfig, gitDirChanged, pinGitState, hasLocalLabel, isLocal, localSandbox, mountRoles, protectTrees, restoreCwd, srtConfined } from "./local.mjs";
+import { SANDBOX_START, agentUser, asAgent, exec, reapAgent } from "./proc.mjs";
 import { ROUTES, deniedHostsFix } from "./logic.mjs";
 import { input, localRoute } from "./inputs.mjs";
 import { openedStageHosts, runnerDomains } from "./local.mjs";
@@ -85,8 +83,6 @@ const ACTIONS = {
     },
     /** After an agent run, every process the agent uid left behind is killed. */
     reap: () => reapAgent(),
-    /** No command's start is marked here (checkout.mjs sh): the agent uid's commands start as any process does. */
-    startMark: () => null,
     /** Nothing is made before commands run side by side: no sandbox here makes a mount point per command. */
     beforeGroup: async () => {},
     /**
@@ -146,27 +142,25 @@ const LOCAL = {
      * with PENDULUM_LOCAL_DB=1 validation gets a fresh Postgres inside it (plugin/bin/pendulum-db). `--` ends srt's own
      * options (srt has a -c of its own). A writable directory swapped for a symlink is refused first.
      */
-    command: (inner, env, { probe = null, started = null } = {}) => {
+    command: (inner, env, { probe = null, platform = process.platform } = {}) => {
       if (!env.PENDULUM_LOCAL_SRT) return [inner[0], inner.slice(1)];
       localSandbox(env);
       // srt points TMPDIR at /tmp/claude, writable in every srt sandbox on the box; the stage's own one goes back in.
       const tmp = env.TMPDIR ? ["env", `TMPDIR=${env.TMPDIR}`] : [];
-      // `started` (startMark's FIFO): the sandbox's first process sends it one byte, then runs the command.
-      const mark = started ? ["sh", "-c", 'printf 1 >> "$0" && exec "$@"', started] : [];
-      const rest = [...tmp, ...mark, ...(env.PENDULUM_LOCAL_DB === "1" && env.PENDULUM_DB_WRAP === "1" ? ["pendulum-db"] : []), ...inner];
+      const rest = [...tmp, ...(env.PENDULUM_LOCAL_DB === "1" && env.PENDULUM_DB_WRAP === "1" ? ["pendulum-db"] : []), ...inner];
       // The sandbox probe (lib/probe.mjs): the same settings through srt's library, its violations written to `probe`.
-      if (probe) return [process.execPath, [PROBE_SRT, env.PENDULUM_LOCAL_SRT, probe, "--", ...rest]];
-      return ["srt", ["-s", env.PENDULUM_LOCAL_SRT, "--", ...rest]];
+      if (probe) return [process.execPath, markStart([PROBE_SRT, env.PENDULUM_LOCAL_SRT, probe, "--", ...rest], env.PENDULUM_LOCAL_SRT, env, platform)];
+      return ["srt", markStart(["-s", env.PENDULUM_LOCAL_SRT, "--", ...rest], env.PENDULUM_LOCAL_SRT, env, platform)];
     },
     /**
      * Pendulum's git work on the agent's checkout (branch prep, Git LFS setup, the default branch handed over as a bundle,
      * its plugin files) runs in srt too, never on the host: the whole .git there is the agent's to plant things in. This
      * profile (PENDULUM_LOCAL_SRT_GIT) may write the clone's .git/config and hooks, and reaches no network.
      */
-    git: (inner, env) => {
+    git: (inner, env, { platform = process.platform } = {}) => {
       if (!env.PENDULUM_LOCAL_SRT_GIT) throw new Error("local mode without its git sandbox settings (PENDULUM_LOCAL_SRT_GIT); refusing to run git on the agent's checkout unsandboxed");
       const tmp = env.TMPDIR ? ["env", `TMPDIR=${env.TMPDIR}`] : [];
-      return ["srt", ["-s", env.PENDULUM_LOCAL_SRT_GIT, "--", ...tmp, ...inner]];
+      return ["srt", markStart(["-s", env.PENDULUM_LOCAL_SRT_GIT, "--", ...tmp, ...inner], env.PENDULUM_LOCAL_SRT_GIT, env, platform)];
     },
     /** The harness runs its model's commands in its own sandbox (lib/local.mjs), and refuses without the settings. */
     harness: (env) => localSandbox(env),
@@ -197,18 +191,6 @@ const LOCAL = {
     outer: (env) => env.PENDULUM_LOCAL_SRT_HARNESS || null,
     /** The harness's process group is killed when it exits (proc.mjs exec `group`); nothing else is left to reap. */
     reap: async () => {},
-    /**
-     * How a sandboxed command shows that it started (startMark), or null without srt. srt exits with the command's own
-     * status, and with bubblewrap's 1 when the sandbox fails to start, so the status cannot tell the two apart (checkout.mjs
-     * sh). `path` (`command`'s `started`): a FIFO beside the srt settings, a directory no sandbox may write, which this
-     * process holds open for reading before the command starts; the sandbox's first process writes one byte to it.
-     * `started()`, after the command ended: whether that byte came, never throwing; the FIFO is then gone. A byte sent
-     * cannot be taken back by the command, nor the FIFO moved or replaced from a sandbox; one that cannot be made (no
-     * mkfifo) is no mark, and the command's failure is read as its own. Linux only (`platform`): the race that leaves a
-     * sandbox unstarted is bubblewrap's, and macOS's Seatbelt profile lets no command write the FIFO, so there every
-     * failure is the command's own.
-     */
-    startMark: (env, platform = process.platform) => (env.PENDULUM_LOCAL_SRT && platform === "linux" ? fifoMark(join(dirname(env.PENDULUM_LOCAL_SRT), "starts")) : null),
     /**
      * Before commands start side by side in `tree` (checkout.mjs runValidation, #1133): every absent path their sandboxes
      * write-protect there and in the clone made first (local.mjs protectTrees), so no srt makes a mount point that another
@@ -247,33 +229,16 @@ const LOCAL = {
 
 export const BACKENDS = { actions: ACTIONS, local: LOCAL };
 
-/** A start mark (LOCAL.sandbox.startMark) in `dir`: a fresh FIFO held open for reading, or null when none can be made. */
-function fifoMark(dir) {
-  const path = join(dir, randomBytes(8).toString("hex"));
-  let fd;
-  try {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    execFileSync("mkfifo", ["-m", "600", path], { stdio: "ignore" });
-    // Non-blocking: the open returns with no writer yet, and the read below never waits on one.
-    fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
-  } catch {
-    rmSync(path, { force: true });
-    return null;
-  }
-  return {
-    path,
-    started: () => {
-      try {
-        return readSync(fd, Buffer.alloc(1), 0, 1, null) === 1;
-      } catch {
-        // EAGAIN: a writer still has it open and sent nothing
-        return false;
-      } finally {
-        closeSync(fd);
-        rmSync(path, { force: true });
-      }
-    },
-  };
+/**
+ * An srt launch's `args`, its start marked (proc.mjs SANDBOX_START) on Linux: the FIFO in a `starts` directory beside the
+ * srt settings `settings`, a directory no sandbox may write; the command the sandbox runs follows `--`; its mounts by
+ * role from the stage's `env` (local.mjs mountRoles). Linux only (`platform`): the race that leaves a sandbox unstarted
+ * is bubblewrap's, and macOS's Seatbelt profile lets no command write the FIFO, so there every failure is the command's own.
+ */
+function markStart(args, settings, env, platform) {
+  // Not enumerable: the launch's words compare and print as they are.
+  if (platform === "linux") Object.defineProperty(args, SANDBOX_START, { value: { dir: join(dirname(settings), "starts"), at: args.indexOf("--") + 1, mounts: () => mountRoles(env) } });
+  return args;
 }
 
 /**

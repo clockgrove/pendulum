@@ -7,7 +7,7 @@
 import { spawn } from "node:child_process";
 import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
-import { closeSync, constants as C, createReadStream, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, constants as C, createReadStream, existsSync, fstatSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { backend } from "./backend.mjs";
@@ -17,7 +17,7 @@ import { stageChanges } from "./checkout.mjs";
 import { LOCK_STALL_MS, lfsStoreDir, openLfsStore } from "./lfs-store.mjs";
 import { LEGACY_POINTER_HEAD, LFS_FETCH_WARN_BYTES, lfsRoutedGrep, LFS_REQUEST_CEILING, fetchListed, includedOids, lfsBatch, lfsEndpoint, lfsPinArgs, lfsPinConfig, lfsRefusal, lfsVersion, localMediaCapMb, noReplace, noSmudge, plainLfsBlobs, POINTER_HEAD } from "./lfs.mjs";
 import { WORKFLOWS_DIR, WORKSPACE_FILES, branchMoved, droppedRef, movedStatus, fenceDecidable, fixScopeReason, fixScopeRefused, membershipOnly, protectedReason, protectedTouched, pushRefusal, guardCovers, guardLinks, keptMergeOf, keptRef, scriptsChanged, settingsFile, setupGuard, setupGuardReason, workflowScopeReason, workflowScopeRefused, workspaceDeclarations, workspaceLockDirs } from "./logic.mjs";
-import { agentUser, exec, runnerCommand, sudoEnv } from "./proc.mjs";
+import { agentUser, exec, launchMarked, runnerCommand, sudoEnv } from "./proc.mjs";
 import { RETRY } from "./github.mjs";
 import { UsageLimitReached } from "./harness.mjs";
 import { NetworkDown, OUTAGE, downFor, gitProxyEnv, networkBack, originOf, stoppedWaiting, unreachableNow, waitingOutages } from "./network.mjs";
@@ -180,11 +180,25 @@ export const GIT_RETRY = { tries: 4, maxWaitMs: 60_000, exitReserveMs: 15 * 60_0
 
 /**
  * Run `cmd` and stream its stdout into a new file (O_EXCL, O_NOFOLLOW), at most `cap` bytes. Resolves
- * {code, stderr, bytes, over}. The bundle and LFS objects come through here: read as the agent, written as Pendulum.
+ * {code, stderr, bytes, over}, with exec's `started` and `mounts` for a sandboxed launch (proc.mjs launchMarked, which
+ * launches once more one whose sandbox never started: it wrote nothing). The bundle and LFS objects come through here:
+ * read as the agent, written as Pendulum.
  */
-export function pipeToFile(cmd, args, { cwd, env, file, cap }) {
+export async function pipeToFile(cmd, args, { cwd, env, file, cap }) {
+  const fd = openSync(file, C.O_WRONLY | C.O_CREAT | C.O_EXCL | C.O_NOFOLLOW, 0o600);
+  try {
+    // A second launch writes from the file's start (pipeOnce writes at its own offsets): nothing of the first stays.
+    return await launchMarked(args, (a, again) => {
+      if (again) ftruncateSync(fd, 0);
+      return pipeOnce(cmd, a, { cwd, env, fd, cap });
+    });
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function pipeOnce(cmd, args, { cwd, env, fd, cap }) {
   return new Promise((resolve, reject) => {
-    const fd = openSync(file, C.O_WRONLY | C.O_CREAT | C.O_EXCL | C.O_NOFOLLOW, 0o600);
     const isSudo = cmd === "sudo" || cmd === "/usr/bin/sudo";
     if (!isSudo && agentUser() && !cmd.includes("/")) [cmd, env] = runnerCommand(cmd, env);
     const child = spawn(cmd, args, { cwd, env: isSudo ? sudoEnv(args, env) : env, stdio: ["ignore", "pipe", "pipe"] });
@@ -193,23 +207,18 @@ export function pipeToFile(cmd, args, { cwd, env, file, cap }) {
     const err = [];
     child.stdout.on("data", (chunk) => {
       if (over) return;
-      bytes += chunk.length;
-      if (bytes > cap) {
+      if (bytes + chunk.length > cap) {
         over = true;
+        bytes += chunk.length;
         child.kill("SIGKILL");
         return;
       }
-      writeSync(fd, chunk);
+      writeSync(fd, chunk, 0, chunk.length, bytes);
+      bytes += chunk.length;
     });
     child.stderr.on("data", (c) => err.push(c));
-    child.on("error", (e) => {
-      closeSync(fd);
-      reject(e);
-    });
-    child.on("close", (code) => {
-      closeSync(fd);
-      resolve({ code, stderr: Buffer.concat(err).toString("utf8"), bytes, over });
-    });
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code, stderr: Buffer.concat(err).toString("utf8"), bytes, over }));
   });
 }
 

@@ -308,9 +308,9 @@ test("#1133: a hand-over whose validation commands' sandbox did not start is no 
   writeFileSync(join(work, skill), "one\n");
   sh(work, "add", "-A");
   sh(work, "commit", "-q", "-m", "base");
-  // A stand-in for srt: Pendulum's git and setup run; a validation command (the one whose start is marked) never starts.
+  // A stand-in for srt: Pendulum's git and setup run; a validation command (checkout.mjs sh: bash -eo pipefail) never starts.
   mkdirSync(join(root, "bin"));
-  writeFileSync(join(root, "bin", "srt"), `#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done; shift\nfor a; do case "$a" in */starts/*) exit 1;; esac; done\nexec "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(root, "bin", "srt"), `#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done; shift\nfor a; do [ "$a" = pipefail ] && exit 1; done\nexec "$@"\n`, { mode: 0o755 });
   const stageEnv = { ...env, PATH: `${join(root, "bin")}:${process.env.PATH}`, TMPDIR: mkdtempSync(join(root, "tmp-")), PENDULUM_LOCAL_SRT: join(root, "srt", "srt.json"), PENDULUM_LOCAL_SRT_GIT: join(root, "srt", "srt-git.json") };
   mkdirSync(join(root, "srt"));
   const recorded = [];

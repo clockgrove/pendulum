@@ -642,15 +642,18 @@ test("the pre-start clear for Codex or Copilot outside srt leaves .vscode/ to th
 });
 
 test("a sandboxed command's start is marked on Linux only: on macOS its failure stays its own red (#1133)", async () => {
-  const { mkdtempSync, rmSync } = await import("node:fs");
-  const { join } = await import("node:path");
-  const { tmpdir } = await import("node:os");
-  const dir = mkdtempSync(join(tmpdir(), "start-mark-"));
-  const env = { PENDULUM_LOCAL_SRT: join(dir, "srt.json") };
-  assert.equal(BACKENDS.local.sandbox.startMark(env, "darwin"), null);
-  const mark = BACKENDS.local.sandbox.startMark(env, "linux");
-  assert.equal(mark.started(), false, "Linux: a mark no sandbox wrote to");
-  rmSync(dir, { recursive: true, force: true });
+  const { SANDBOX_START } = await import("../scripts/lib/proc.mjs");
+  const env = { PENDULUM_LOCAL_SRT: "/w/.sandbox/srt.json", PENDULUM_LOCAL_SRT_GIT: "/w/.sandbox/srt-git.json", TMPDIR: "/t" };
+  assert.equal(BACKENDS.local.sandbox.command(["true"], env, { platform: "darwin" })[1][SANDBOX_START], undefined);
+  const [, args] = BACKENDS.local.sandbox.git(["true"], env, { platform: "linux" });
+  assert.deepEqual([args[SANDBOX_START].dir, args[SANDBOX_START].at], ["/w/.sandbox/starts", 3], "Linux: Pendulum's git too, the mark before the command srt runs");
+});
+
+test("a sandbox that never started its command is launched once more, and only once; a command that ran stands (#1359)", async () => {
+  const { relaunchUnstarted } = await import("../scripts/lib/proc.mjs");
+  assert.equal(relaunchUnstarted({ code: 1, started: false, relaunched: false }), true, "a masked file replaced as bubblewrap mounted: nothing ran, so it runs again");
+  assert.equal(relaunchUnstarted({ code: 1, started: false, relaunched: true }), false, "a second start that fails stands");
+  assert.equal(relaunchUnstarted({ code: 1, started: true, relaunched: false }), false, "a command that ran and failed is its own failure");
 });
 
 test("before commands start side by side, every absent path their sandboxes write-protect in the tree is made, and none there is changed (#1133)", async () => {

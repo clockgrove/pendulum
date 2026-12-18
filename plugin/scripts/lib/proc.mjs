@@ -3,9 +3,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { accessSync, closeSync, constants, fstatSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { constants as osConstants, tmpdir } from "node:os";
 import { appendOwn } from "./fsafe.mjs";
+import { log } from "./inputs.mjs";
 import { readFile, readdir, readlink, stat } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -427,7 +428,8 @@ function fileStdio(limit) {
  * open at the kill. `dropLine`: stdout lines that count as output for that check and are not kept, teed or handed to
  * `onLine` (a harness's answer deltas).
  * A launch of srt that fails with ENOENT while srt is off the launch's PATH (a reinstall relinks it) waits for srt
- * (SRT_GONE), then launches again with what is left of `timeoutMs`.
+ * (SRT_GONE), then launches again with what is left of `timeoutMs`. A launch whose `args` carry SANDBOX_START has its
+ * start marked (launchMarked).
  */
 export async function exec(cmd, args, opts = {}) {
   const startedAt = Date.now();
@@ -444,13 +446,102 @@ export async function exec(cmd, args, opts = {}) {
       }
     }
     try {
-      return await execOnce(cmd, args, { ...opts, timeoutMs });
+      // A second launch (launchMarked) gets what is left of the time cap.
+      return await launchMarked(args, (a, again) => execOnce(cmd, a, { ...opts, timeoutMs: again && opts.timeoutMs > 0 ? Math.max(1, opts.timeoutMs - (Date.now() - startedAt)) : timeoutMs }));
     } catch (e) {
       const env = opts.env ?? process.env;
       if (cmd !== "srt" || e?.code !== "ENOENT" || !SRT_GONE.wait || whichSync("srt", env)) throw e;
       since = await SRT_GONE.wait(e, { env, since, args, signal: opts.signal ?? null });
     }
   }
+}
+
+/**
+ * Launch `args` through `launch(args, again)` (exec's, outbox.mjs pipeToFile's), its start marked when `args` carry
+ * SANDBOX_START: the result then has `started`, and when its sandbox never started it, `mounts` (SANDBOX_START's, for
+ * the failure's notice: inputs.mjs commandFailed). One that never started launches once more (relaunchUnstarted), with
+ * `again` true.
+ */
+export async function launchMarked(args, launch) {
+  const tag = args?.[SANDBOX_START] ?? null;
+  for (let relaunched = false; ; relaunched = true) {
+    const mark = tag ? startFifo(tag.dir) : null;
+    let r;
+    let started = null;
+    try {
+      r = await launch(mark ? markedArgs(args, mark.path) : args, relaunched);
+    } finally {
+      if (mark) started = mark.started();
+    }
+    if (relaunchUnstarted({ ...r, started, relaunched })) {
+      log("a sandbox did not start its command; building it again and launching once more");
+      continue;
+    }
+    return mark ? { ...r, started, ...(started === false && tag.mounts ? { mounts: tag.mounts() } : {}) } : r;
+  }
+}
+
+/**
+ * Where a sandboxed launch marks its start: `args[SANDBOX_START]` = {dir, at, mounts}, set by the backend that built the
+ * launch (backend.mjs sandbox.command and sandbox.git, on Linux). `dir`: where its FIFO goes, a directory no sandbox may
+ * write; `at`: the index in `args` of the command the sandbox runs; `mounts()`: what its sandbox mounts, by role
+ * (local.mjs mountRoles). srt exits with the command's own status, and with bubblewrap's 1 when the sandbox fails to
+ * start, so the status cannot tell the two apart: the sandbox's first process sends the FIFO one byte, then runs the
+ * command (markedArgs), and the byte is read after the launch ends (startFifo).
+ */
+export const SANDBOX_START = Symbol("sandbox start mark");
+
+/** The mark's script: one byte to the FIFO (`$0`), then the command in its place. */
+const START_SCRIPT = 'printf 1 >> "$0" && exec "$@"';
+
+/** `args` with the start mark's script before the command it runs (SANDBOX_START `at`), writing to `fifo`. */
+export const markedArgs = (args, fifo) => {
+  const at = args[SANDBOX_START].at;
+  return [...args.slice(0, at), "sh", "-c", START_SCRIPT, fifo, ...args.slice(at)];
+};
+
+/**
+ * Whether a launch runs once more (launchMarked): its sandbox never started the command (`started` false: no byte came), so
+ * nothing of it ran and a second launch repeats nothing. The sandbox is built anew for it from the file system as it
+ * then is. That covers a file the sandbox masks being replaced by another process while bubblewrap mounts over it
+ * (#1359: every Claude Code process on the box rewrites ~/.claude.json, so it can be absent for a moment), and any
+ * other start that loses such a race. Once: that window is a moment wide, so a second start that fails has a cause
+ * that stays (bubblewrap refused, a setting it cannot apply), and that failure stands. A launch that timed out or was
+ * stopped, or that ran (`started` true or unmarked null), stands as it ended.
+ */
+export const relaunchUnstarted = ({ code, timedOut = false, stopped = false, started, relaunched }) => started === false && code !== 0 && code !== null && !timedOut && !stopped && !relaunched;
+
+/**
+ * A start mark in `dir` (SANDBOX_START): a fresh FIFO held open for reading, or null when none can be made (no mkfifo).
+ * `started()`, after the launch ended: whether a byte came, never throwing; the FIFO is then gone. A byte sent cannot
+ * be taken back by the command, nor the FIFO moved or replaced from a sandbox.
+ */
+export function startFifo(dir) {
+  const path = join(dir, randomBytes(8).toString("hex"));
+  let fd;
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    execFileSync("mkfifo", ["-m", "600", path], { stdio: "ignore" });
+    // Non-blocking: the open returns with no writer yet, and the read below never waits on one.
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  } catch {
+    rmSync(path, { force: true });
+    return null;
+  }
+  return {
+    path,
+    started: () => {
+      try {
+        return readSync(fd, Buffer.alloc(1), 0, 1, null) === 1;
+      } catch {
+        // EAGAIN: a writer still has it open and sent nothing
+        return false;
+      } finally {
+        closeSync(fd);
+        rmSync(path, { force: true });
+      }
+    },
+  };
 }
 
 /**

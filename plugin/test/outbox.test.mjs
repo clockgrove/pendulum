@@ -771,6 +771,15 @@ test("#318: a failed git command Blocks with git's cause, every absolute path on
   assert.equal(logName({ GITHUB_ACTIONS: "true" }), "the job log");
 });
 
+test("a sandbox that failed to start names the mount it failed on by its role, never by its path (#1359)", async () => {
+  const { withoutLocalPaths } = await import("../scripts/lib/inputs.mjs");
+  const { mountRoles } = await import("../scripts/lib/local.mjs");
+  const mounts = mountRoles({ PENDULUM_LOCAL_SANDBOX: JSON.stringify({ credentials: ["/h/.claude", "/h/.claude.json"], clone: "/w/7/clone" }), TMPDIR: "/w/7/tmp" });
+  const bwrap = "bwrap: Can't bind mount /oldroot/dev/null on /newroot/h/.claude.json: Unable to mount source on destination: No such file or directory";
+  assert.equal(withoutLocalPaths(bwrap, mounts), "bwrap: Can't bind mount <path> on <a masked credential path>: Unable to mount source on destination: No such file or directory");
+  assert.equal(withoutLocalPaths("bwrap: Can't find source path /w/7/clone/.git/commondir", mounts), "bwrap: Can't find source path <the repo>/.git/commondir");
+});
+
 /**
  * #73: a reused checkout whose earlier stage installed the Git LFS filters (required), and whose own git cannot reach LFS
  * storage, as the agent's sandbox cannot (no credential). With git-lfs: the real filters, set up by lfsSetup, and an
