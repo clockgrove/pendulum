@@ -5,7 +5,7 @@
 // and checks it exactly (outbox.mjs result), then on content (the conflict check, kept.mjs). What the harness does with
 // git is never read.
 import { UsageLimitReached } from "./harness.mjs";
-import { log } from "./inputs.mjs";
+import { commandFailed, log } from "./inputs.mjs";
 import { conflictFiles } from "./logic.mjs";
 
 /**
@@ -173,4 +173,44 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
   outbox.block(why);
   log(why);
   return why;
+}
+
+/**
+ * #1353: before a pass on a red PR `prNumber`'s required checks found on head `red`, whether GitHub ran them on its merge
+ * with a default-branch commit the branch lacks (outbox.mjs testedBase), so the files the red concerns may be missing
+ * from the checkout. When so, the default branch is fetched again (outbox.mjs refresh), so the update after it
+ * (outbox.mjs update) brings in at least what the checks ran on. One that cannot be read or fetched owes nothing.
+ */
+export async function testedBaseOwed({ outbox, prNumber, red }) {
+  if (!prNumber || !red || !outbox?.testedBase) return null;
+  try {
+    const tested = await outbox.testedBase(prNumber, red);
+    if (!tested || tested.held) return null;
+    await outbox.refresh();
+    return tested;
+  } catch (e) {
+    log(`the default branch PR #${prNumber}'s checks ran on could not be read: ${String(e?.message || e).slice(0, 160)}`);
+    return null;
+  }
+}
+
+/**
+ * #1353: a validation fix pass's update when its red ran on a newer default branch (testedBaseOwed): the branch brought
+ * up to date as an answer pass's is (outbox.mjs update, pushed, the checkout put on it), so the pass runs on what the
+ * checks ran on. {} when none is owed; {updated: {sha, how, onto}}; {conflict: draft} when the update conflicts, which
+ * ends validation as a PR that conflicts does (the dispatcher's send-back, its rebase_limit and conflict pass); {refused}
+ * when the push was refused.
+ */
+export async function updateToTested({ outbox, prNumber, red }) {
+  const tested = await testedBaseOwed({ outbox, prNumber, red });
+  if (!tested) return {};
+  const up = await outbox.update(outbox.author);
+  if (!up.sha) return { conflict: up.draft, onto: tested.onto };
+  await outbox.push({ sha: up.sha });
+  if (outbox.failed) return { refused: outbox.error };
+  const sha = outbox.head || up.sha;
+  const moved = await outbox.putOnFromMirror("rebased", sha);
+  if (moved.code !== 0) throw commandFailed("the checkout could not be put on the updated branch", { code: moved.code, stderr: moved.error });
+  if (moved.warning) log(`warning: ${moved.warning}`);
+  return { updated: { sha, how: up.how, onto: tested.onto } };
 }

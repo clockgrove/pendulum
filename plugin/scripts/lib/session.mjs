@@ -80,7 +80,7 @@ import { carryDecisionSpend } from "./decision-spend.mjs";
 import { hostedOf } from "./adapters/decider.mjs";
 import { RELAYED_NAMES, relayedProviderOf } from "./gateway-relay.mjs";
 import { OPENROUTER } from "./adapters/openrouter.mjs";
-import { CUT_OFF_BASIS, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, commandText, cutOffStop, movedLine, recordLine, activityLine, checksWaitLine, latestRuns, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
+import { CUT_OFF_BASIS, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, commandText, conflictFiles, cutOffStop, movedLine, recordLine, activityLine, checksWaitLine, latestRuns, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
 import { REAP_NOW_MS, agentUser, atStop, exec, git, reapAgentNow, runnerCommand, trapStops } from "./proc.mjs";
 import { restSync } from "./rest-sync.mjs";
 import { OUTAGE, RATE_LIMIT_SPENT, givenUp, heldDuring, outageMet, outageOf, outageReason, serverDown, stopWaiting, unreachable } from "./network.mjs";
@@ -94,6 +94,7 @@ import { redCloses, redHolds, redIssuesCited, redWaitReason } from "./red-hold.m
 import { MERGING_ANSWERS, TrialCap, gateSteps, orderIO, orderWaitReason, readyAt, orderSettleSteps, siblingTrials } from "./overlap.mjs";
 import { EDITED_REASON, editedSincePlan } from "./objective-trust.mjs";
 import { versionKey } from "./answer-check.mjs";
+import { updateToTested } from "./update.mjs";
 import { judgeUnread } from "./comment-check.mjs";
 import { TokenKeeper } from "./token-keeper.mjs";
 import { noticeFromParent } from "./app-token.mjs";
@@ -2772,13 +2773,26 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     // The caller takes this red to its own pass (holdRed): no fix pass here.
     const held = holdRed?.();
     if (onPhase) await onPhase(`${label} pass ${passes} red: ${failed.command}; ${held ? (typeof held === "string" ? held : "held for the stage's next pass") : "fix run"}${judged ? ` (progress: ${judged.why})` : ""}`, held ? { step: "ci", red: typeof held === "string" ? "held-answer" : "held-next", check: failed.command } : { step: "fix", check: failed.command });
-    if (held) return { green: false, passes, lastOutput: tail, command: failed.command, usage, held: { passes, sha: v.sha || v.head || null, failures, detail, tail, lead, command: failed.command } };
+    if (held) return { green: false, passes, lastOutput: tail, command: failed.command, usage, held: { passes, sha: v.sha || v.head || null, fromChecks: !!v.fromChecks, failures, detail, tail, lead, command: failed.command } };
     handed = shape;
     redHead = v.fromChecks ? v.sha : null;
     const unknownNote = progressUnknown ? { progressUnknown } : {};
     if (remainingMs(deadlineAt) < 60_000) return { green: false, passes, lastOutput: tail, command: failed.command, usage, harness: { timedOut: true, ...unknownNote } };
     const left = maxUsd > 0 ? Math.max(0, maxUsd - spentUsd - sumSpend(usage).usd - (passDecisions() - decisionsAtStart)) : 0;
     if (maxUsd > 0 && left <= 0) return { green: false, passes, lastOutput: tail, command: failed.command, usage, harness: { budgetExceeded: true, ...unknownNote } };
+    // #1353: a red the PR's checks found on GitHub's merge with a default-branch commit the branch lacks: the default
+    // branch comes in first (update.mjs updateToTested), so the fix pass has the files the red concerns. Not for checks
+    // run on the branch itself (checks.request).
+    if (v.fromChecks && checks.prNumber && !checks.request) {
+      const up = await updateToTested({ outbox, prNumber: checks.prNumber, red: v.sha });
+      if (up.refused) return { green: false, passes, lastOutput: "", command: "push", usage, pushRefused: up.refused };
+      if (up.conflict) {
+        const files = up.conflict.conflicts.length ? up.conflict.conflicts : [...up.conflict.handover, ...up.conflict.person.map((x) => x.path)];
+        log(`${label} pass ${passes}: the checks ran on the default branch at ${up.onto.slice(0, 7)}, which the branch lacks, and the branch's update with it conflicts in ${conflictFiles(files)}; ending for a send-back rebase`);
+        return { green: false, passes, lastOutput: "", command: failed.command, usage, conflict: true };
+      }
+      if (up.updated) log(`${label} pass ${passes}: the checks ran on the default branch at ${up.updated.onto.slice(0, 7)}, which the branch lacked: Pendulum brought it in (${up.updated.how}) to ${up.updated.sha.slice(0, 7)} before the fix pass`);
+    }
     // Each failure's whole output goes to $PENDULUM_IN/checks/ with the rest of what the fix run reads.
     if (io) await io.beforeFix(failures, { diff: detail?.diff ?? null });
     // The fix pass's scope (outbox.mjs fence): what the branch changed so far and the files the plan's items list in plan.json (handoff.mjs scope `planFiles`).

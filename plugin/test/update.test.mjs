@@ -11,7 +11,7 @@ import { join, resolve as resolvePath } from "node:path";
 import { test } from "node:test";
 import { installDeps, stageRegeneration } from "../scripts/lib/checkout.mjs";
 import { configureGit } from "../scripts/lib/session.mjs";
-import { droppedRedoBlock, updateGuard } from "../scripts/lib/update.mjs";
+import { droppedRedoBlock, updateGuard, updateToTested } from "../scripts/lib/update.mjs";
 import { open, quiet, repos } from "./fixtures/outbox.mjs";
 
 const RESOLVED = "a\nbranch\nmain\nc\n";
@@ -465,4 +465,37 @@ test("#1348 droppedRedoBlock: a redo of commits a person's push left uncarried t
   for (const pass of [{ timedOut: true }, { budgetExceeded: true }, { refusal: "r" }]) assert.equal(why({ pass }), "ended");
   assert.equal(why({ pass: { ok: false }, died: true }), "ended");
   assert.equal(why({ pass: { ok: true }, lostAgain: true }), "lost");
+});
+
+test("#1353: a red the PR's checks found on GitHub's merge with a default branch newer than the mirror's brings it in before the fix pass", async () => {
+  const r = repos();
+  r.put(r.work, "app.txt", "v2\n");
+  r.run(r.work, "commit", "-q", "-m", "work");
+  const box = await open(r);
+  assert.equal(await box.push(), true, box.error);
+  const head = r.run(r.work, "rev-parse", "HEAD");
+  // The default branch gains the file the red concerns after the stage fetched it; GitHub merges the head with it.
+  r.put(r.other, "sea.wgsl", "sea\n");
+  r.run(r.other, "commit", "-q", "-m", "sea");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  const main = r.run(r.other, "rev-parse", "HEAD");
+  const tested = (parents) => {
+    r.run(r.other, "fetch", "-q", "origin", "pendulum/1");
+    const tree = r.run(r.other, "rev-parse", `${main}^{tree}`);
+    const merge = r.run(r.other, "commit-tree", tree, ...parents.flatMap((p) => ["-p", p]), "-m", "Merge");
+    r.run(r.other, "push", "-q", "-f", "origin", `${merge}:refs/pull/1/merge`);
+  };
+  assert.equal(await box.behind(), 0, "the mirror's default branch is the one fetched at the stage's start");
+  // GitHub's merge of another head says nothing of this red.
+  tested([main, r.run(r.other, "rev-parse", `${main}^`)]);
+  assert.deepEqual(await updateToTested({ outbox: box, prNumber: 1, red: head }), {});
+  tested([main, head]);
+  const up = await updateToTested({ outbox: box, prNumber: 1, red: head });
+  assert.equal(up.updated?.onto, main, JSON.stringify(up));
+  assert.equal(r.run(r.origin, "rev-parse", "pendulum/1"), up.updated.sha);
+  r.run(r.origin, "merge-base", "--is-ancestor", main, "pendulum/1");
+  assert.equal(readFileSync(join(r.work, "sea.wgsl"), "utf8"), "sea\n", "the checkout the fix pass runs in has it");
+  // Brought in: the same merge owes nothing again.
+  tested([main, up.updated.sha]);
+  assert.deepEqual(await updateToTested({ outbox: box, prNumber: 1, red: up.updated.sha }), {});
 });

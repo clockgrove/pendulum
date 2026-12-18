@@ -237,6 +237,17 @@ export function parsePointer(text) {
 }
 
 /**
+ * #1353: the default branch's commit in GitHub's merge of a PR's head `head` (refs/pull/<n>/merge, whose `parents`
+ * are the default branch's commit and the head): the parent that is not `head`, or null when the merge is not of that
+ * head (the branch moved, or GitHub has not merged it again yet).
+ */
+export function testedOnto(parents, head) {
+  if (!Array.isArray(parents) || parents.length !== 2 || !head) return null;
+  const at = parents.indexOf(head);
+  return at === -1 || parents[0] === parents[1] ? null : parents[1 - at];
+}
+
+/**
  * The git credential helper for Pendulum's own network calls, as env config (so every git and git-lfs process in the
  * mirror has it, and nothing on disk does): no inherited helper, and for https://github.com only, the token from that
  * one process's env.
@@ -2336,6 +2347,19 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
 
   /** The hand-over the directory holds now (handoverBuild), as git's diff from the base it was laid on. */
   box.handoverBuild = async (laid, read) => handoverBuild(git, { base: laid, ...read, index: join(scratch, `handover-${Date.now()}.index`), protectedList });
+
+  /**
+   * #1353: the default branch's commit GitHub merged PR `prNumber`'s head `head` with for its checks (refs/pull/<n>/merge,
+   * the commit a pull_request event's checks run on: testedOnto), and whether the branch as pushed holds it: {onto,
+   * held}. null when that merge is of another head or cannot be fetched (GitHub keeps none for a PR that conflicts).
+   */
+  box.testedBase = async (prNumber, head) => {
+    const ref = "refs/pendulum/tested";
+    if ((await net("fetch", ["fetch", "-q", "--no-tags", "origin", `+refs/pull/${prNumber}/merge:${ref}`])).code !== 0) return null;
+    const onto = testedOnto((await must(["rev-list", "--parents", "-n", "1", ref])).split(" ").slice(1), head);
+    if (!onto) return null;
+    return { onto, held: (await git(["merge-base", "--is-ancestor", onto, expected || head])).code === 0 };
+  };
 
   /** How many commits the default branch has that the Objective's branch (as GitHub has it) lacks. */
   box.behind = async () => (expected ? Number(await must(["rev-list", "--count", `${expected}..${base}`])) || 0 : 0);
