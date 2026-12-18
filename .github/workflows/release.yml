@@ -41,7 +41,13 @@ jobs:
           tag="${GITHUB_REF_NAME}"
           ver="$(node -p 'require("./plugin/package.json").version')"
           [ "v$ver" = "$tag" ] || { echo "plugin/package.json is $ver, not ${tag#v}"; exit 1; }
-          case "$tag" in *-*) dist=next ;; *) dist=latest ;; esac
+          # A stable release goes to `latest`; a pre-release goes to `next`, and to `latest` too while npm has no
+          # stable release, so `npm i @clockgrove/pendulum` gets the newest one. Set here by the publish itself:
+          # trusted publishing covers it, and a later `npm dist-tag` would need a person's login.
+          # A registry that cannot answer stops the publish rather than guess; only "not found" means none yet.
+          stable="$(npm view @clockgrove/pendulum versions --json 2>/dev/null | node -e 'let s="";process.stdin.on("data",(d)=>(s+=d)).on("end",()=>{const r=JSON.parse(s);if(r?.error){if(r.error.code==="E404")return console.log("no");console.error(`npm view: ${r.error.code}`);process.exit(1)}console.log([].concat(r).some((x)=>!String(x).includes("-"))?"yes":"no")})')" || exit 1
+          case "$tag" in *-*) [ "$stable" = yes ] && dist=next || dist=latest ;; *) dist=latest ;; esac
+          echo "publishing $ver to dist-tag $dist (a stable release on npm: $stable)"
           # npm's page shows the main README, its links and images pinned to this tag.
           node tools/npm-readme.mjs "$tag" > plugin/README.md
           npm publish ./plugin --provenance --access public --tag "$dist"
