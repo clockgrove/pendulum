@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { generateKeyPairSync } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -11,7 +11,7 @@ import { parseYaml } from "../scripts/lib/yaml.mjs";
 import { repoOf, workflowFile } from "../scripts/lib/github.mjs";
 import { parseCodex } from "../scripts/lib/usage.mjs";
 import { maskMarked, restoreTranscript, saveTranscript, sessionArtifacts, writeUsage } from "../scripts/lib/session.mjs";
-import { SEALED_FILE, markOf, openSealed, prepareUpload, sealKey, stageSealKey, usageSeal } from "../scripts/lib/seal.mjs";
+import { SEALED_FILE, markOf, openSealed, prepareUpload, sealKey, stageSealKey, uploadLines, usageSeal } from "../scripts/lib/seal.mjs";
 import { resolveInputs } from "../scripts/lib/inputs.mjs";
 import { sessionsOf } from "../../bench/lib/cost.mjs";
 import { usageFromDir } from "../../bench/lib/collect.mjs";
@@ -265,42 +265,56 @@ test("a resume on Actions looks at this Objective's work and review usage artifa
   assert.deepEqual(sessionArtifacts(7, [work, review]).map((a) => a.id), [4, 1]);
 });
 
-test("under every policy a resume takes an artifact only from a run of this repository's Pendulum workflow on the default branch or the Objective's own (#505, #1373)", async (t) => {
+test("under every policy a resume takes a session only from a run of this repository's Pendulum workflow (#505, #1373)", async (t) => {
+  const published = await workJob({ payload: { repository: { private: false } }, given: { app_private_key: PEM }, job: { PENDULUM_PUBLISH_TRANSCRIPTS: "true" } });
+  assert.ok(existsSync(join(published.uploaded, "transcript", published.rel)), "uploaded readable");
   const savedRef = process.env.GITHUB_WORKFLOW_REF;
   delete process.env.GITHUB_WORKFLOW_REF;
   t.after(() => (savedRef === undefined ? delete process.env.GITHUB_WORKFLOW_REF : (process.env.GITHUB_WORKFLOW_REF = savedRef)));
+  const repository = { id: 1001, full_name: REPO };
+  const run = { id: 42, path: ".github/workflows/pendulum.yml", event: "issues", repository, head_repository: repository };
   const key = sealKey(PEM, REPO);
-  for (const policy of ["sealed", "private", "published"]) {
-    const payload = { repository: { private: policy === "private" } };
-    const { uploaded } = await workJob({ payload, given: { app_private_key: PEM }, job: policy === "published" ? { PENDULUM_PUBLISH_TRANSCRIPTS: "true" } : {} });
-    // A run of .github/workflows/pendulum.yml in this repository, on the default branch or on pendulum/7: resumed.
-    for (const run of [ownRun(), ownRun({ head_branch: "pendulum/7", event: "pull_request" })]) {
-      const ok = await restore(key, policy, uploaded, run);
-      assert.equal(ok.id, THREAD, `${policy} ${run.head_branch}: ${ok.reason}`);
-      assert.deepEqual(ok.looked, { run: 1, download: 1 });
-    }
-    // The same artifact's files from any other run: refused before anything of it is downloaded.
-    const refused = {
-      "another workflow file": [ownRun({ path: ".github/workflows/other.yml" }), /the artifact's run is of \.github\/workflows\/other\.yml: a resume takes a session only from a run of \.github\/workflows\/pendulum\.yml in this repository on main or pendulum\/7/],
-      "a fork's pull request, its own pendulum.yml": [ownRun({ event: "pull_request", head_branch: "pendulum/7", head_repository: { id: 2002, full_name: "mallory/app" } }), /the artifact's run is on a fork's pull request \(mallory\/app\)/],
-      "another repository's run": [ownRun({ repository: { id: 3003, full_name: "acme/other" }, head_repository: { id: 3003, full_name: "acme/other" } }), /the artifact's run is in acme\/other/],
-      // A branch's own copy of pendulum.yml (anyone who can push a branch writes it), or another Objective's branch.
-      "a run on another branch": [ownRun({ event: "workflow_dispatch", head_branch: "feature" }), /the artifact's run is on feature: /],
-      "a run on another Objective's branch": [ownRun({ event: "pull_request", head_branch: "pendulum/70" }), /the artifact's run is on pendulum\/70: /],
-      "a run that cannot be read": [null, /the artifact's run could not be read/],
-    };
-    for (const [what, [r, reason]] of Object.entries(refused)) {
-      const got = await restore(key, policy, uploaded, r);
-      assert.equal(got.id, null, `${policy}: ${what}`);
-      assert.match(got.reason, reason, `${policy}: ${what}`);
-      assert.ok(!existsSync(join(got.home, "sessions")), `${policy} ${what}: nothing put back`);
-      assert.equal(got.looked.download, 0, `${policy} ${what}: nothing of it downloaded`);
-    }
+  // A run of .github/workflows/pendulum.yml in this repository: resumed.
+  const ok = await restore(key, "published", published.uploaded, run);
+  assert.equal(ok.id, THREAD, ok.reason);
+  assert.deepEqual(ok.looked, { run: 1, download: 1 });
+  // The same artifact's files from any other run: refused before anything of it is downloaded.
+  const refused = {
+    "another workflow file": [{ ...run, path: ".github/workflows/other.yml" }, /the artifact's run is of \.github\/workflows\/other\.yml: a resume takes a session only from a run of \.github\/workflows\/pendulum\.yml in this repository/],
+    "a fork's pull request, its own pendulum.yml": [{ ...run, event: "pull_request", head_repository: { id: 2002, full_name: "mallory/app" } }, /the artifact's run is on a fork's pull request \(mallory\/app\)/],
+    "another repository's run": [{ ...run, repository: { id: 3003, full_name: "acme/other" }, head_repository: { id: 3003, full_name: "acme/other" } }, /the artifact's run is in acme\/other/],
+    "a run that cannot be read": [null, /the artifact's run could not be read/],
+  };
+  for (const [what, [r, reason]] of Object.entries(refused)) {
+    const got = await restore(key, "published", published.uploaded, r);
+    assert.equal(got.id, null, what);
+    assert.match(got.reason, reason, what);
+    assert.ok(!existsSync(join(got.home, "sessions")), `${what}: nothing put back`);
+    assert.equal(got.looked.download, 0, `${what}: nothing of it downloaded`);
   }
   // The running workflow names the file: a Pendulum workflow written to another path is its own.
-  const { uploaded } = await workJob({ payload: { repository: { private: false } }, given: { app_private_key: PEM } });
   process.env.GITHUB_WORKFLOW_REF = `${REPO}/.github/workflows/agents.yml@refs/heads/main`;
-  assert.equal((await restore(key, "sealed", uploaded, ownRun({ path: ".github/workflows/agents.yml", event: "schedule" }))).id, THREAD);
+  assert.equal((await restore(key, "published", published.uploaded, { ...run, path: ".github/workflows/agents.yml", event: "schedule" })).id, THREAD);
+  // The sealed and private policies read the run too (#1373).
+  delete process.env.GITHUB_WORKFLOW_REF;
+  for (const policy of ["sealed", "private"]) {
+    const other = await restore(key, policy, published.uploaded, { ...run, path: ".github/workflows/other.yml" });
+    assert.deepEqual([other.id, other.looked.run, other.looked.download], [null, 1, 0], policy);
+  }
+});
+
+test("with the key a resume takes its Pendulum workflow's run on any branch, the seal its check; with none, only one on the default branch or the Objective's own (#1373)", async () => {
+  const key = sealKey(PEM, REPO);
+  const sealed = (await workJob({ payload: { repository: { private: false } }, given: { app_private_key: PEM } })).uploaded;
+  const readable = (await workJob({ payload: { repository: { private: true } } })).uploaded;
+  const branches = { main: true, "pendulum/7": true, "pendulum/70": false, feature: false };
+  for (const [branch, keyless] of Object.entries(branches)) {
+    const run = ownRun({ head_branch: branch, event: "pull_request" });
+    // A sibling's merge ticks on pendulum/70 and starts this Objective's stage: with the key it keeps its resume.
+    assert.equal((await restore(key, "sealed", sealed, run)).id, THREAD, `${branch}, with the key`);
+    const got = await restore(null, "private", readable, run);
+    assert.deepEqual([got.id, got.looked.download], keyless ? [THREAD, 1] : [null, 0], `${branch}, no key`);
+  }
   // The default branch as the job reads it: the event's repository, else one read of the repository, else none (the Objective's branch alone).
   assert.equal(await usageSeal({ key, payload: { repository: { default_branch: "trunk" } }, readRepo: () => assert.fail("the event says") }).defaultBranch(), "trunk");
   assert.equal(await usageSeal({ key, payload: {}, readRepo: async () => ({ private: true, default_branch: "dev" }) }).defaultBranch(), "dev");
@@ -401,6 +415,42 @@ test("the gateway relay's call log goes up readable only once its stage marked i
   // Written to after its mark (a call the relay logged later): no longer readable.
   writeFileSync(join(masked, CALL_LOG), `{"model":"m","note":"${SECRET}"}\n`, { flag: "a" });
   assert.deepEqual((await upload(masked, "private", null)).names, ["result.json"]);
+});
+
+test("a session copy that fails, or a stage killed during it, leaves no transcript in the usage directory, never one unmasked (#1373)", { skip: process.getuid?.() === 0 && "root reads an unreadable file" }, (t) => {
+  const SECRET = "ghs_s3cretTokenValue";
+  const config = mkdtempSync(join(tmpdir(), "claude-"));
+  const id = "0b5c9c44-7d3e-4d0b-9a55-2f1c3e8a6b10";
+  mkdirSync(join(config, "projects", "-c", id), { recursive: true });
+  writeFileSync(join(config, "projects", "-c", `${id}.jsonl`), `{"type":"user","message":"${SECRET}"}\n`);
+  // The session's side directory holds a file the copy cannot read: it fails after the transcript itself was copied.
+  writeFileSync(join(config, "projects", "-c", id, "tool-result.txt"), "x");
+  chmodSync(join(config, "projects", "-c", id, "tool-result.txt"), 0o000);
+  t.after(() => chmodSync(join(config, "projects", "-c", id, "tool-result.txt"), 0o600));
+  const usageDir = join(mkdtempSync(join(tmpdir(), "usage-")), "u");
+  mkdirSync(usageDir);
+  const saved = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = config;
+  try {
+    assert.throws(() => saveTranscript({ harness: "claude", sessionId: id, usageDir, checkout: "/c", secrets: [SECRET] }));
+  } finally {
+    if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = saved;
+  }
+  assert.deepEqual(readdirSync(usageDir), [], "no transcript, half copied and unmasked");
+  assert.deepEqual(readdirSync(join(usageDir, "..")), ["u"], "nothing left beside it either");
+});
+
+test("a seal that failed is logged whenever it did, a file left out or not; each file's line gives its own reason (#1373)", () => {
+  const r = { policy: "private", sealed: [], readable: ["events.jsonl", "transcript"], dropped: ["relay-calls.jsonl"], unmarked: ["relay-calls.jsonl"], error: "tar exited 2" };
+  assert.deepEqual(uploadLines(r, { what: "usage artifact", noKey: "no App private key" }), [
+    "usage artifact: the seal failed (tar exited 2)",
+    "usage artifact: events.jsonl uploaded readable (a private repository, marked masked)",
+    "usage artifact: transcript uploaded readable (a private repository)",
+    "usage artifact: relay-calls.jsonl left out: its stage never marked it masked, and the seal failed",
+  ]);
+  // Nothing left out: the failure is still said.
+  assert.equal(uploadLines({ ...r, dropped: [], unmarked: [] }, { what: "u", noKey: "" }).length, 3);
 });
 
 test("the scorer still reads a sealed artifact's figures: dollars, tokens, harness calls and sessions (#490)", async () => {

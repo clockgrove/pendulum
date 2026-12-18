@@ -538,6 +538,34 @@ export const SCENARIOS = [
     },
   },
   {
+    name: "fix-pass-resume",
+    issues: "#1373",
+    minutes: 45,
+    proves: "with PENDULUM_RESUME_POLICY fix-passes, the review stage on Actions resumes the work stage's saved session from the Objective's usage artifact: the artifact's run is Pendulum's own workflow in this repository and the session sealed with the App's key opens for the Objective and its work stage",
+    cost: "one small Objective (a work and a review stage)",
+    changes: "none",
+    fresh: { env: { PENDULUM_RESUME_POLICY: "fix-passes" } },
+    covers: ["plugin/scripts/lib/seal.mjs", "plugin/scripts/usage-upload.mjs", "plugin/scripts/lib/session.mjs", "plugin/scripts/review.mjs"],
+    bases: ["digitCountAbove"],
+    steps: ["file the Objective; wait for it to end", "assert merged and closed", "read the review stage's usage record: assert its re-entry resumed a session from the work stage's artifact", "sweep"],
+    objectives: ([fn]) => [mathObjective(fn, "how many decimal digits of an integer are greater than 4", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 1, \`${fn}(5937)\` returns 3 and \`${fn}(-1234)\` returns 0 (the sign is ignored)`)],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      const f = await c.file(o);
+      const end = await c.ended(f.number);
+      const pr = await c.prOf(f.number);
+      if (end !== "closed" || !(pr && (await c.pull(pr.number))?.merged)) return c.fail(`#${f.number} ended ${end}${pr ? "" : " with no PR"}`);
+      const [records, { missing }] = await c.stageRecords(f.number);
+      const reviews = records.filter((r) => r.artifact === `pendulum-usage-${f.number}-review`);
+      c.evidence.reentry = reviews.map((r) => r.reentry ?? null);
+      if (!reviews.length) return c.fail(`no review usage record for #${f.number}${missing.length ? ` (missing: ${missing.join(", ")})` : ""}`);
+      // The review stage restores at its setup whatever its passes (review.mjs, resume policy fix-passes).
+      const resumed = reviews.find((r) => r.reentry?.resumed === true && r.reentry.from === `pendulum-usage-${f.number}`);
+      if (!resumed) return c.fail(`the review stage started fresh: ${reviews.map((r) => r.reentry?.reason ?? "no re-entry recorded").join("; ")}`);
+      return c.pass(`merged; the review stage resumed the work stage's session from pendulum-usage-${f.number}`);
+    },
+  },
+  {
     name: "checks-wait",
     issues: "#908",
     minutes: 45,

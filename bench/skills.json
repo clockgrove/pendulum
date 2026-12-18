@@ -101,9 +101,9 @@
       "words": 699,
       "files": {
         "context.md": {
-          "sha256": "8b844ea92fb7c86c86543f7378fda74741f4b4a4f15a5c9b7bb0b143e87f312c",
+          "sha256": "462db88431bafc871fc5fc5158fac3ade7b2aca0cb43254b85b2e8344421143f",
           "lines": 20,
-          "words": 698
+          "words": 705
         },
         "proposals.md": {
           "sha256": "67a1e3a2890dc28bb350f4a9a50b1a3c60bc4c4513499cd379d3d608e7d7b824",

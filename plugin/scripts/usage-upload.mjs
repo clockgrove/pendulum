@@ -10,7 +10,7 @@ import { rmSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { getRepo, repoOf } from "./lib/github.mjs";
 import { input, log, parseArgs } from "./lib/inputs.mjs";
-import { eventPayload, prepareUpload, sealKey, sealKeyProblem, usageSeal } from "./lib/seal.mjs";
+import { eventPayload, prepareUpload, sealKey, sealKeyProblem, uploadLines, usageSeal } from "./lib/seal.mjs";
 
 async function main(args) {
   const repo = repoOf(args.repo || process.env.GITHUB_REPOSITORY);
@@ -23,9 +23,7 @@ async function main(args) {
   const seal = usageSeal({ key, publish: input("publish_transcripts"), payload: eventPayload(), readRepo: () => getRepo(repo, { token, noRateWait: true }) });
   const policy = await seal.policy();
   const r = await prepareUpload({ from: args.from, to: args.to, policy, key, bind: { issue: args.issue, stage: args.stage } });
-  if (r.sealed.length) log(`usage artifact: ${r.sealed.join(" and ")} sealed`);
-  if (r.readable.length) log(`usage artifact: ${r.readable.join(" and ")} uploaded readable (${policy === "private" ? "a private repository" : "publish_transcripts is on"})`);
-  if (r.dropped.length) log(`usage artifact: ${r.dropped.join(" and ")} left out: ${r.error ? `the seal failed (${r.error})` : `${sealKeyProblem(pem, key)} to seal them with`}${r.unmarked.length ? `; ${r.unmarked.join(" and ")} carry no mark that the stage masked them` : ""}`);
+  for (const line of uploadLines(r, { what: "usage artifact", noKey: sealKeyProblem(pem, key) })) log(line);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

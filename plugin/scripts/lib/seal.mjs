@@ -9,13 +9,13 @@
 // its total, which seeds the resumed session's cost, and the stage's totals that bound a Copilot seed), so a record
 // altered beside an untouched sealed file refuses the resume. A private repository's artifact, or one whose workflow
 // publishes them (`publish_transcripts`), carries a readable copy beside the sealed one; the stream, like the gateway
-// relay's call log, only once the stage marked it masked (MASKED_FILES, markOf). Every job that uploads or resumes holds that key already (the work, review, launch and
-// sweep jobs), and a cloud sandbox stage gets the derived key alone (PENDULUM_SEAL_KEY), never the App's key. The usage
-// record (`result.json`) stays readable: the scorer and daily_usd read it, and it carries the stream's call and session
-// counts (`sessions`) the scorer would otherwise read from the stream. A resume takes a session only from a run of this
-// repository's Pendulum workflow on the default branch or the Objective's own branch (artifactRunProblem), and, whenever
-// it holds a key, only a session sealed with it: anyone able to upload an artifact of the same name could otherwise
-// plant one (#1373).
+// relay's call log, only once the stage marked it masked (MASKED_FILES, markOf). Every job that uploads or resumes
+// holds that key already (the work, review, launch and sweep jobs), and a cloud sandbox stage gets the derived key
+// alone (PENDULUM_SEAL_KEY), never the App's key. The usage record (`result.json`) stays readable: the scorer and
+// daily_usd read it, and it carries the stream's call and session counts (`sessions`) the scorer would otherwise read
+// from the stream. A resume takes a session only from a run of this repository's Pendulum workflow (artifactRunProblem)
+// and, whenever it holds a key, only one sealed with it: anyone able to upload an artifact of the same name could
+// otherwise plant one. With no key, the run must also be on the default branch or the Objective's own (#1373).
 import { spawn } from "node:child_process";
 import { createCipheriv, createDecipheriv, createHash, createPrivateKey, hkdfSync, randomBytes } from "node:crypto";
 import { appendFileSync, closeSync, cpSync, createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
@@ -138,21 +138,23 @@ export function usageSeal({ key, publish, payload = {}, readRepo = null }) {
 }
 
 /**
- * Why an artifact's run (`run`, the run as GitHub's REST API reads it) is not one a session is resumed from, or null when
- * it is, under every policy (#1373): a run in `repoFull` itself (never a fork's pull request, whose run takes the
- * workflow file as the fork has it) of the workflow file at `workflowPath`, this repository's Pendulum workflow, on a
- * branch a Pendulum stage of Objective `issue` runs on: the default branch (`defaultBranch`; a dispatched job's or a
- * sandbox launcher's) or the Objective's own `pendulum/<issue>` (its review job's, or a tick on its PR). A run on any
- * other branch runs that branch's copy of the workflow, which anyone who can push one can write.
+ * Why an artifact's run (`run`, the run as GitHub's REST API reads it) is not one a session is resumed from, or null
+ * when it is, under every policy (#1373): a run in `repoFull` itself (never a fork's pull request, whose run takes the
+ * workflow file as the fork has it) of the workflow file at `workflowPath`, this repository's Pendulum workflow. With
+ * the seal's key (`keyed`) any branch's run is taken: only a session sealed with the key is resumed then (openSealed),
+ * which no copy of the workflow without the App's key can make, and a tick on a sibling's `pendulum/<n>` branch keeps
+ * the resume of the Objectives it started. With no key, nothing seals, so the run must also be on a branch a Pendulum
+ * stage of Objective `issue` runs on: the default branch (`defaultBranch`) or the Objective's own `pendulum/<issue>`. A
+ * run on any other branch runs that branch's copy of the workflow, which anyone who can push one can write.
  */
-export function artifactRunProblem(run, { repoFull, workflowPath, issue, defaultBranch = null }) {
+export function artifactRunProblem(run, { repoFull, workflowPath, issue, defaultBranch = null, keyed = false }) {
   const own = `pendulum/${Number(issue)}`;
-  const why = `a resume takes a session only from a run of ${workflowPath} in this repository on ${defaultBranch ? `${defaultBranch} or ` : ""}${own}`;
+  const why = `a resume takes a session only from a run of ${workflowPath} in this repository${keyed ? "" : ` on ${defaultBranch ? `${defaultBranch} or ` : ""}${own} (with no key to seal it)`}`;
   if (!run || typeof run !== "object") return `the artifact's run could not be read: ${why}`;
   if (String(run.repository?.full_name ?? "").toLowerCase() !== String(repoFull).toLowerCase()) return `the artifact's run is in ${run.repository?.full_name ?? "an unnamed repository"}: ${why}`;
   if (!Number.isInteger(run.repository?.id) || run.head_repository?.id !== run.repository.id) return `the artifact's run is on a fork's pull request (${run.head_repository?.full_name ?? "an unnamed head repository"}): ${why}`;
   if (run.path !== workflowPath) return `the artifact's run is of ${run.path ?? "an unnamed workflow"}: ${why}`;
-  if (typeof run.head_branch !== "string" || (run.head_branch !== own && run.head_branch !== defaultBranch)) return `the artifact's run is on ${run.head_branch ?? "no branch"}: ${why}`;
+  if (!keyed && (typeof run.head_branch !== "string" || (run.head_branch !== own && run.head_branch !== defaultBranch))) return `the artifact's run is on ${run.head_branch ?? "no branch"}: ${why}`;
   return null;
 }
 
@@ -249,23 +251,27 @@ function recordSessions(dir, events) {
   }
 }
 
-/** The SHA-256 (hex) of a file's bytes. */
-const fileDigest = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
+/** The SHA-256 (hex) of bytes, or of a file's bytes. */
+const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const fileDigest = (file) => digest(readFileSync(file));
 
 /**
- * Marks the file `name` in the usage directory `dir` masked: its mark (markOf) holding the file's digest as it is now.
- * The caller has masked every secret in it first (session.mjs maskMarked); with no such file there is nothing to mark.
+ * Marks the file `name` in the usage directory `dir` masked: its mark (markOf) holding the digest of `bytes`, the bytes
+ * the masking left in it (session.mjs maskMarked), else of the file as it is now. The caller has masked every secret in
+ * it first; with no such file there is nothing to mark.
  */
-export function markMasked(dir, name) {
+export function markMasked(dir, name, bytes = null) {
   const file = join(dir, name);
   if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) return false;
-  writeOwn(join(dir, markOf(name)), `${JSON.stringify({ sha256: fileDigest(file) })}\n`);
+  writeOwn(join(dir, markOf(name)), `${JSON.stringify({ sha256: bytes ? digest(bytes) : fileDigest(file) })}\n`);
   return true;
 }
 
-/** Whether the file `name` in `dir` carries its mark (markMasked) and is the file that was marked: none, or another, is unmasked. */
-export function isMarked(dir, name) {
-  const file = join(dir, name);
+/**
+ * Whether `file` (by default `name` in `dir` itself; prepareUpload's copy of it) is the file `name` in `dir` was marked
+ * masked as (markMasked): no mark, or another file, is unmasked.
+ */
+export function isMarked(dir, name, file = join(dir, name)) {
   const mark = join(dir, markOf(name));
   if (!lstatSync(file, { throwIfNoEntry: false })?.isFile() || !lstatSync(mark, { throwIfNoEntry: false })?.isFile()) return false;
   try {
@@ -279,9 +285,9 @@ export function isMarked(dir, name) {
  * The upload directory `to` from a stage's usage directory `from`, under `policy`, made beside `to` and renamed into
  * place as the last act: every regular file and directory but the transcript, the stream, the call log and their marks
  * (no link, socket or device), the stream's counts in the usage record, then the transcript and the stream sealed under
- * `key` for `bind` ({issue, stage}; the record's digest is the uploaded record's, recordDigest) whenever there is a key,
- * tarred straight from `from`, and beside them a readable copy under the `private` and `published` policies (#1373).
- * A masked file (MASKED_FILES: the stream, the call log) goes readable only once its stage marked it masked
+ * `key` for `bind` ({issue, stage}; the record's digest is the uploaded record's, recordDigest) whenever there is a
+ * key, tarred straight from `from`, and beside them a readable copy under the `private` and `published` policies
+ * (#1373). A masked file (MASKED_FILES: the stream, the call log) goes readable only once its stage marked it masked
  * (isMarked): one a stage killed before it masked it is sealed, or with no key left out; the call log, marked, is
  * readable under every policy. Nothing is written into the upload readable under the sealed policy but a marked call
  * log: with no key, or a seal that failed, the rest is left out. A throw leaves no `to` at all. Returns {policy,
@@ -303,9 +309,13 @@ export async function prepareUpload({ from, to, policy, key, bind = {} }) {
     const there = existsSync(from);
     const names = there ? presentEntries(from) : [];
     const calls = there && lstatSync(join(from, CALL_LOG), { throwIfNoEntry: false })?.isFile() ? [CALL_LOG] : [];
-    out.unmarked = [...names, ...calls].filter((n) => MASKED_FILES.includes(n) && !isMarked(from, n));
-    out.readable = [...(policy !== "sealed" ? names : []), ...calls].filter((n) => !out.unmarked.includes(n));
-    for (const n of out.readable) cpSync(join(from, n), join(part, n), { recursive: true, filter: plainOnly });
+    // Readable candidates copied first; a masked file's copy is then checked against its mark, so a file written to
+    // between the check and the copy never goes up readable.
+    const candidates = [...(policy !== "sealed" ? names : []), ...calls];
+    for (const n of candidates) cpSync(join(from, n), join(part, n), { recursive: true, filter: plainOnly });
+    out.unmarked = [...names, ...calls].filter((n) => MASKED_FILES.includes(n) && !isMarked(from, n, candidates.includes(n) ? join(part, n) : join(from, n)));
+    for (const n of out.unmarked) rmSync(join(part, n), { recursive: true, force: true });
+    out.readable = candidates.filter((n) => !out.unmarked.includes(n));
     // Sealed: the transcript and the stream, and the call log when it is not readable.
     const sealing = [...names, ...calls.filter((n) => !out.readable.includes(n))];
     if (sealing.length && key) {
@@ -327,6 +337,19 @@ export async function prepareUpload({ from, to, policy, key, bind = {} }) {
 }
 
 /**
+ * The log lines of an upload prepareUpload made (`r`), one a file with its reason, and a failed seal's error whenever
+ * there is one. `what` names the upload; `noKey` says why there is no key to seal with.
+ */
+export function uploadLines(r, { what, noKey }) {
+  const policyWhy = r.policy === "private" ? "a private repository" : "publish_transcripts is on";
+  const lines = r.error ? [`${what}: the seal failed (${r.error})`] : [];
+  for (const n of r.sealed) lines.push(`${what}: ${n} sealed${r.unmarked.includes(n) ? " (its stage never marked it masked)" : ""}`);
+  for (const n of r.readable) lines.push(`${what}: ${n} uploaded readable (${n === CALL_LOG ? "marked masked" : n === STREAM ? `${policyWhy}, marked masked` : policyWhy})`);
+  for (const n of r.dropped) lines.push(`${what}: ${n} left out: ${r.unmarked.includes(n) ? "its stage never marked it masked, and " : ""}${r.error ? "the seal failed" : `${noKey} to seal it with`}`);
+  return lines;
+}
+
+/**
  * A cloud sandbox stage's usage directory `dir`, unpacked on the launch or sweep job's runner, made ready for upload in
  * place: moved aside, then prepareUpload from it back into `dir` under the job's seal (usageSeal; with none, sealed with
  * no key: the transcript and the stream left out) for `bind` ({issue, stage}). Any failure leaves no `dir` and throws.
@@ -339,8 +362,7 @@ export async function sealCollected(dir, seal, bind, what = "the usage") {
     renameSync(dir, raw);
     const policy = seal ? await seal.policy() : "sealed";
     const r = await prepareUpload({ from: raw, to: dir, policy, key: seal?.key ?? null, bind });
-    if (r.sealed.length) log(`${what}: ${r.sealed.join(" and ")} sealed in the usage artifact`);
-    if (r.dropped.length) log(`${what}: ${r.dropped.join(" and ")} left out of the usage artifact: ${r.error ? `the seal failed (${r.error})` : "no key to seal them with"}`);
+    for (const line of uploadLines(r, { what, noKey: "no key" })) log(line);
     return r;
   } catch (e) {
     rmSync(dir, { recursive: true, force: true });
@@ -353,9 +375,9 @@ export async function sealCollected(dir, seal, bind, what = "the usage") {
 /**
  * A downloaded artifact's session for a resume, in `dir`, under `policy`: its SEALED_FILE opened with `key` for `bind`
  * ({issue, stage}; the digest of the record beside it, recordDigest), which then alone supplies the transcript and the
- * stream (a readable copy beside it is removed first). An artifact without one is refused whenever there is a key (every
- * upload seals when its job holds one, #1373) and under the sealed policy: only a session sealed with this repository's
- * key is resumed then. Returns {ok: true}, or {ok: false, reason} (nothing is put back).
+ * stream (a readable copy beside it is removed first). An artifact without one is refused whenever there is a key
+ * (every upload seals when its job holds one, #1373) and under the sealed policy: only a session sealed with this
+ * repository's key is resumed then. Returns {ok: true}, or {ok: false, reason} (nothing is put back).
  */
 export async function openSealed(dir, key, { policy = "sealed", bind = {} } = {}) {
   const file = join(dir, SEALED_FILE);

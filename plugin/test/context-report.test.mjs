@@ -133,7 +133,7 @@ test("context report: a sealed session is counted and never opened; a record wit
   const into = { sessions: [], source: emptySource() };
   const scope = { since: "2026-12-11T00:00:00Z", until: null, issues: [] };
   readUsageDir(dir("read", { harness: "codex", ended: "2026-12-11T10:10:00Z" }, { "transcript/2026/rollout-a.jsonl": rollout() }), "read", scope, into);
-  readUsageDir(dir("sealed", { harness: "codex", ended: "2026-12-11T10:10:00Z" }, { "transcript.sealed": "not a session", "transcript/2026/rollout-a.jsonl": rollout() }), "sealed", scope, into);
+  readUsageDir(dir("sealed", { harness: "codex", ended: "2026-12-11T10:10:00Z" }, { "transcript.sealed": "not a session" }), "sealed", scope, into);
   readUsageDir(dir("none", { harness: "claude", ended: "2026-12-11T10:10:00Z" }), "none", scope, into);
   // A Claude Code sub-agent's agent type is in the meta file beside its transcript; each session carries its record's stage.
   const claude = { sessions: [], source: emptySource() };
@@ -144,6 +144,17 @@ test("context report: a sealed session is counted and never opened; a record wit
   readUsageDir(dir("before", { harness: "codex", ended: "2026-12-10T10:10:00Z" }, { "transcript/2026/rollout-a.jsonl": rollout() }), "before", scope, into);
   const s = into.source;
   assert.deepEqual([s.records, s.read, s.sessions, s.sealed, s.noTranscript, s.notRead, into.sessions.length], [4, 1, 1, ["sealed"], ["none"], [{ record: "copilot", why: "copilot" }], 1]);
+});
+
+test("context report: a private or published repository's artifact, its readable session beside the seal, is read, not counted sealed (#1373)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "context-"));
+  mkdirSync(join(dir, "transcript", "2026"), { recursive: true });
+  writeFileSync(join(dir, "result.json"), JSON.stringify({ harness: "codex", ended: "2026-12-11T10:10:00Z" }));
+  writeFileSync(join(dir, "transcript.sealed"), "not a session");
+  writeFileSync(join(dir, "transcript", "2026", "rollout-a.jsonl"), rollout());
+  const into = { sessions: [], source: emptySource() };
+  readUsageDir(dir, "private", { since: null, until: null, issues: [] }, into);
+  assert.deepEqual([into.source.read, into.source.sessions, into.source.sealed], [1, 1, []]);
 });
 
 test("context report: the Action's artifacts read are this repository's own usage artifacts in the period, within the call budget", () => {

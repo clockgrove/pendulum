@@ -207,21 +207,35 @@ export function deadline(startedAt, timeoutMinutes, reserveMinutes = 15) {
 
 /** Replace every secret the job held with *** in a file that will be uploaded (the raw harness stream). */
 export function maskFile(file, secrets) {
-  if (!existsSync(file)) return 0;
-  // Each secret in every form text can carry it (inputs.mjs secretForms: JSON-escaped, URL-encoded, base64), longest first.
-  const values = [...new Set((secrets || []).filter((s) => typeof s === "string").flatMap(secretForms))].sort((a, b) => b.length - a.length);
-  if (!values.length) return 0;
-  let text = readFileSync(file, "utf8");
+  if (!existsSync(file) || !maskValues(secrets).length) return 0;
+  return maskBytes(file, secrets).hits;
+}
+
+/**
+ * Each secret in every form text can carry it (inputs.mjs secretForms: JSON-escaped, URL-encoded, base64), longest
+ * first.
+ */
+const maskValues = (secrets) => [...new Set((secrets || []).filter((s) => typeof s === "string").flatMap(secretForms))].sort((a, b) => b.length - a.length);
+
+/**
+ * maskFile's work on an existing `file`: `{hits, bytes}`, `bytes` the file's bytes as it now is (what was written, or
+ * the bytes read when nothing was).
+ */
+function maskBytes(file, secrets) {
+  const read = readFileSync(file);
+  let text = read.toString("utf8");
   let hits = 0;
-  for (const v of values) {
+  for (const v of maskValues(secrets)) {
     const parts = text.split(v);
     if (parts.length > 1) {
       hits += parts.length - 1;
       text = parts.join("***");
     }
   }
-  if (hits) writeOwn(file, text);
-  return hits;
+  if (!hits) return { hits, bytes: read };
+  const bytes = Buffer.from(text);
+  writeOwn(file, bytes);
+  return { hits, bytes };
 }
 /**
  * The file `name` in `usageDir` (the harness's event stream, the gateway relay's call log: seal.mjs MASKED_FILES)
@@ -229,8 +243,10 @@ export function maskFile(file, secrets) {
  * stage killed before this ran leaves it sealed or out (#1373). Returns the occurrences masked.
  */
 export function maskMarked(usageDir, name, secrets) {
-  const hits = maskFile(join(usageDir, name), secrets);
-  markMasked(usageDir, name);
+  if (!lstatSync(join(usageDir, name), { throwIfNoEntry: false })?.isFile()) return 0;
+  const { hits, bytes } = maskBytes(join(usageDir, name), secrets);
+  // The mark holds the digest of the bytes the masking left, not a second read of the file.
+  markMasked(usageDir, name, bytes);
   return hits;
 }
 /** Where a harness keeps its sessions: Claude Code's projects, Codex's sessions, Copilot's session-state. */
@@ -257,7 +273,8 @@ export function sessionFiles(harness, root, id) {
 }
 
 /**
- * Copy the stage's harness sessions into the usage directory, each file masked like the event log: the work lineage's
+ * Copy the stage's harness sessions into the usage directory, each file masked like the event log before it enters it
+ * (maskedTranscript): the work lineage's
  * (`sessionId`), which a later stage of the same Objective can resume, and every other session the stage ran (`also`:
  * the reviewer's own, a fresh retry's), so the stage's spend can be checked request by request. All of them go under
  * `<usageDir>/transcript/`. Returns `{harness, id, files, checkout}` for the lineage (`id` null when it saved none) plus
@@ -270,25 +287,50 @@ export function saveTranscript({ harness, sessionId, also = [], usageDir, checko
   const root = sessionRoot(harness);
   const saved = [...stageSessions(sessionId, also).map((id) => ({ id, root, files: sessionFiles(harness, root, id) })), ...reviewerSessions(reviewer)].filter((s) => s.files.length);
   if (!saved.length) return null;
-  const dest = join(usageDir, "transcript");
-  // Locally the usage directory is writable from the sandbox: start from an empty copy, so nothing the model left
-  // there (a symlink out of the sandbox) is written through or restored later. rmSync does not follow links.
-  rmSync(dest, { recursive: true, force: true });
-  for (const s of saved) {
-    for (const rel of s.files) {
-      mkdirSync(join(dest, rel, ".."), { recursive: true });
-      cpSync(join(s.root, rel), join(dest, rel), { recursive: true });
+  const { dest, done } = maskedTranscript(usageDir);
+  try {
+    for (const s of saved) {
+      for (const rel of s.files) {
+        mkdirSync(join(dest, rel, ".."), { recursive: true });
+        cpSync(join(s.root, rel), join(dest, rel), { recursive: true });
+      }
     }
+    maskTree(dest, secrets);
+    done();
+  } finally {
+    done.cleanup();
   }
-  const mask = (p) => {
-    for (const name of readdirSync(p, { withFileTypes: true })) {
-      const f = join(p, name.name);
-      if (name.isDirectory()) mask(f);
-      else maskFile(f, secrets);
-    }
-  };
-  mask(dest);
   return savedRecord({ harness, sessionId, saved, checkout });
+}
+
+/**
+ * Where a stage's sessions are copied and masked before they enter `usageDir` (#1373): `dest`, a `transcript` in a
+ * directory of Pendulum's own beside the usage directory, moved in as `<usageDir>/transcript` by `done()` only once
+ * masked, so a stage killed during the copy or the masking leaves no session in the usage directory, never one
+ * unmasked. Any earlier `transcript` there goes first: locally the usage directory is writable from the sandbox, and
+ * nothing the model left (a symlink out of it) is written through or restored later (rmSync follows no link).
+ * `done.cleanup()` removes the working directory, whatever happened.
+ */
+function maskedTranscript(usageDir) {
+  rmSync(join(usageDir, "transcript"), { recursive: true, force: true });
+  const work = mkdtempSync(join(dirname(usageDir), ".pendulum-transcript-"));
+  const dest = join(work, "transcript");
+  mkdirSync(dest);
+  const done = () => {
+    rmSync(join(usageDir, "transcript"), { recursive: true, force: true });
+    renameSync(dest, join(usageDir, "transcript"));
+  };
+  done.cleanup = () => rmSync(work, { recursive: true, force: true });
+  return { dest, done };
+}
+
+/** Every regular file under `dir` masked of `secrets` (maskFile); a link is never followed. */
+function maskTree(dir, secrets) {
+  for (const name of readdirSync(dir, { withFileTypes: true })) {
+    const f = join(dir, name.name);
+    if (name.isDirectory()) maskTree(f, secrets);
+    else if (name.isFile()) maskFile(f, secrets);
+  }
 }
 
 /**
@@ -350,50 +392,48 @@ const HELD = new Set(["claude", "codex", "copilot"]);
 
 /**
  * saveTranscript for the agent uid (Actions): each session's files are listed and archived by the agent, the archive
- * read through a pipe and unpacked by Pendulum into an empty directory (no owners, no symlinks kept), then masked.
+ * read through a pipe and unpacked by Pendulum into an empty directory (no owners, no symlinks kept), then masked, and
+ * only then moved into the usage directory (maskedTranscript).
  */
 export async function saveAgentTranscript({ harness, sessionId, also = [], usageDir, checkout, secrets = [], reviewer = null }) {
   const agent = agentUser();
   // Each session with its harness: the stage's, then a review's reviewer's on its own harness (#1077).
   const ids = [...stageSessions(sessionId, also).map((id) => ({ id, h: harness })), ...(reviewer?.harness ? stageSessions(null, reviewer.also).map((id) => ({ id, h: reviewer.harness })) : [])].filter((x) => AGENT_SESSION_ROOT[x.h]);
   if (!agent || !ids.length) return null;
-  const dest = join(usageDir, "transcript");
-  rmSync(dest, { recursive: true, force: true });
+  const { dest, done } = maskedTranscript(usageDir);
   let work = null;
   const saved = [];
-  for (const { id, h } of ids) {
-    const root = AGENT_SESSION_ROOT[h];
-    // Listed and archived by the agent, names NUL-separated; Pendulum keeps only plain relative names.
-    // The session as Pendulum captured it right after its run (claude-runner.mjs captureSession), never what the agent's
-    // home holds by now.
-    const held = HELD.has(h) ? capturedSession(id) : null;
-    let files = held?.files || [];
-    let tar = held ? { code: 0, stdout: held.tar } : null;
-    if (!held) {
-      const listed = await exec("sh", ["-c", 'cd "$1" 2>/dev/null || exit 0; find . -maxdepth 4 \\( -name "$2.jsonl" -o -name "$2" -o -name "*-$2.jsonl" \\) -print0', "sh", root, id], { cwd: agent.home });
-      files = listed.stdout.split("\0").map((l) => l.replace(/^\.\//, "")).filter(plainRelative);
-      if (!files.length) continue;
-      tar = await tarAsAgent(root, files, { cwd: agent.home, timeoutMs: SESSION_CAPTURE_MS, maxBytes: SESSION_CAPTURE_BYTES, killPastMax: true });
+  try {
+    for (const { id, h } of ids) {
+      const root = AGENT_SESSION_ROOT[h];
+      // Listed and archived by the agent, names NUL-separated; Pendulum keeps only plain relative names. The session as
+      // Pendulum captured it right after its run (claude-runner.mjs captureSession), never what the agent's home holds
+      // by now.
+      const held = HELD.has(h) ? capturedSession(id) : null;
+      let files = held?.files || [];
+      let tar = held ? { code: 0, stdout: held.tar } : null;
+      if (!held) {
+        const listed = await exec("sh", ["-c", 'cd "$1" 2>/dev/null || exit 0; find . -maxdepth 4 \\( -name "$2.jsonl" -o -name "$2" -o -name "*-$2.jsonl" \\) -print0', "sh", root, id], { cwd: agent.home });
+        files = listed.stdout.split("\0").map((l) => l.replace(/^\.\//, "")).filter(plainRelative);
+        if (!files.length) continue;
+        tar = await tarAsAgent(root, files, { cwd: agent.home, timeoutMs: SESSION_CAPTURE_MS, maxBytes: SESSION_CAPTURE_BYTES, killPastMax: true });
+      }
+      if (tar.code !== 0) continue;
+      work ??= mkdtempSync(join(tmpdir(), "transcript-"));
+      const archive = join(work, `t${saved.length}.tar`);
+      writeNew(archive, tar.stdout);
+      await exec("tar", ["-xf", archive, "-C", dest, "--no-same-owner", "--no-same-permissions"]);
+      // Links out after each archive: the next one is never unpacked through a link an earlier one left.
+      await exec("find", [dest, "-type", "l", "-delete"]);
+      saved.push({ id, files, ...(h !== harness ? { harness: h } : {}) });
     }
-    if (tar.code !== 0) continue;
-    mkdirSync(dest, { recursive: true });
-    work ??= mkdtempSync(join(tmpdir(), "transcript-"));
-    const archive = join(work, `t${saved.length}.tar`);
-    writeNew(archive, tar.stdout);
-    await exec("tar", ["-xf", archive, "-C", dest, "--no-same-owner", "--no-same-permissions"]);
-    // Links out after each archive: the next one is never unpacked through a link an earlier one left.
-    await exec("find", [dest, "-type", "l", "-delete"]);
-    saved.push({ id, files, ...(h !== harness ? { harness: h } : {}) });
+    if (!saved.length) return null;
+    maskTree(dest, secrets);
+    done();
+  } finally {
+    done.cleanup();
+    if (work) rmSync(work, { recursive: true, force: true });
   }
-  if (!saved.length) return null;
-  const mask = (p) => {
-    for (const name of readdirSync(p, { withFileTypes: true })) {
-      const f = join(p, name.name);
-      if (name.isDirectory()) mask(f);
-      else if (name.isFile()) maskFile(f, secrets);
-    }
-  };
-  mask(dest);
   return savedRecord({ harness, sessionId, saved, checkout });
 }
 
@@ -457,7 +497,8 @@ export const ARTIFACT_LOOKS = 3;
  * alone: locally the live session is the newer copy. `only`: that stage directory's session alone (local mode; a work
  * stage continuing its pause, continue.mjs). An artifact's session comes under the job's `seal` (seal.mjs usageSeal:
  * the stage's key, the repository's policy and default branch): under every policy it is taken only from a run of this
- * repository's Pendulum workflow on the default branch or the Objective's own (seal.mjs artifactRunProblem); sealed, it
+ * repository's Pendulum workflow, with no key on the default branch or the Objective's own (seal.mjs
+ * artifactRunProblem); sealed, it
  * is opened for this Objective, the artifact's stage and the record beside it, and an unsealed one is refused whenever
  * the stage holds a key, and under the sealed policy (seal.mjs openSealed); with no seal given, the sealed policy with
  * no key. `sources`: the earlier stages' sessions, newest first (`{name,
@@ -474,10 +515,11 @@ export async function restoreTranscript({ repo, issue, token, checkout, workDir,
   let last = "no earlier run saved a session";
   const policy = () => (seal ? seal.policy() : Promise.resolve("sealed"));
   for (const src of fromStageDirs ? sources : sources.slice(0, ARTIFACT_LOOKS)) {
-    // Under every policy its run must be this repository's Pendulum workflow's, on the default branch or the Objective's
-    // own, checked before anything of it is downloaded (#1373).
+    // Under every policy its run must be this repository's Pendulum workflow's (with no key, on the default branch or
+    // the Objective's own), checked before anything of it is downloaded (#1373).
     if (!fromStageDirs) {
-      const problem = artifactRunProblem(await src.run(), { repoFull: repo.full, workflowPath: `${WORKFLOWS_DIR}${workflowFile()}`, issue, defaultBranch: seal?.defaultBranch ? await seal.defaultBranch() : null });
+      const keyed = !!seal?.key;
+      const problem = artifactRunProblem(await src.run(), { repoFull: repo.full, workflowPath: `${WORKFLOWS_DIR}${workflowFile()}`, issue, keyed, defaultBranch: keyed || !seal?.defaultBranch ? null : await seal.defaultBranch() });
       if (problem) return { id: null, from: src.name, reason: problem };
     }
     const dir = await src.dir();
