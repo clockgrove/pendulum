@@ -64,7 +64,7 @@ import { RELAYED_NAMES } from "./lib/gateway-relay.mjs";
 import { passMaxUsd } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
-import { LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, previousKeyDirProblem, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
+import { LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, SRT_FIX, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, previousKeyDirProblem, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
 import { JOB_TOKEN_LOGIN, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp } from "./lib/logic.mjs";
 import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, partsBlock, planExit, planIn, planRefusal, planProofsIn } from "./lib/ledger.mjs";
@@ -991,7 +991,7 @@ export function preflight(harness, repoFull, token, copilotToken, { outer = oute
   const problems = [];
   if (!onPath("git")) problems.push("git is not on PATH; install git (https://git-scm.com/downloads)");
   if (!onPath("gh")) problems.push("gh is not on PATH; install the GitHub CLI (https://cli.github.com)");
-  if (!onPath("srt")) problems.push("srt is not on PATH; Pendulum's own commands run in it (npm i -g @anthropic-ai/sandbox-runtime@latest)");
+  if (!onPath("srt")) problems.push(`srt is not on PATH; Pendulum's own commands run in it (${SRT_FIX})`);
   else {
     const srt = srtCheck(true, srtVersion());
     if (srt.status === "FAIL") problems.push(`${srt.detail} (${srt.fix})`);
@@ -6389,7 +6389,9 @@ async function deliverOn(issue, flags, card) {
   const branch = `pendulum/${issue}`;
   const current = sh("git", ["-C", dir, "rev-parse", "--abbrev-ref", "HEAD"]);
   if (current !== branch) throw new Error(`the clone is on ${current}; deliver runs on ${branch}`);
-  // Run from a session (/pendulum:pendulum-run --here), so the App's key is not read here: notices post with this token.
+  // Run from a session (/pendulum:pendulum-run --here): the developer's explicit choice to run commands unsandboxed
+  // (backend.mjs LOCAL `command`), and the App's key is not read here: notices post with this token.
+  process.env.PENDULUM_HERE = "1";
   if (process.env.PENDULUM_LOCAL_APP_ID) log("notices post with your own token here, so their @mention notifies no one; the App posts them only for serve and run");
   const { defaultBranch, inputs } = await sessionInputs(clone);
   const issueNow = await getIssue(repo, issue, opts);

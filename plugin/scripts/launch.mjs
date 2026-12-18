@@ -500,7 +500,9 @@ export const START = [
   'want="$6"; [ -n "$want" ] || { echo "no harness CLI version was chosen" >&2; exit 1; }',
   // The installed one counts only when its package's own version field is exactly the version asked.
   'have="$(bare node -p "require(process.argv[1]).version" "/usr/local/lib/node_modules/$5/package.json" 2>/dev/null || true)"',
-  'if [ "$have" != "$want" ]; then bare sudo -n sh -c \'umask 022; exec npm install -g --prefix /usr/local --no-audit --no-fund --loglevel=error "$1"\' sh "$5@$6" >&2; fi',
+  // Codex and Copilot ship their binaries as optional dependencies and need no install script: none runs (#1376).
+  'scripts=""; [ "$4" = claude ] || scripts="--ignore-scripts"',
+  'if [ "$have" != "$want" ]; then bare sudo -n sh -c \'umask 022; exec npm install -g --prefix /usr/local --no-audit --no-fund --loglevel=error $2 "$1"\' sh "$5@$6" "$scripts" >&2; fi',
   // Everything the stage writes is its user's alone: the logs, the usage, the tokens' socket.
   "umask 077",
   // The stage's start time, the launcher's and the stage's alike (its record writes carry it).

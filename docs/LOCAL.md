@@ -20,7 +20,7 @@ Elsewhere, macOS included, local mode refuses `PENDULUM_HARNESS=copilot`.
 
 ## Set it up
 
-1. Install `git`, `gh`, Node 24 or newer, your harness CLI (logged in), and `srt` 0.0.83 or newer: `npm i -g @anthropic-ai/sandbox-runtime@latest`.
+1. Install `git`, `gh`, Node 24 or newer, your harness CLI (logged in), and `srt` (0.0.83 or newer): `npm i -g @anthropic-ai/sandbox-runtime@~0.0.83`.
    Add the platform packages above, for example `sudo apt-get install -y bubblewrap socat ripgrep`.
 
    On Ubuntu 24.04 and later, AppArmor stops srt's and Claude Code's sandboxes from starting; local mode names what it finds first.
@@ -634,7 +634,7 @@ On Linux the whole harness runs in `srt`, so what it runs on the host cannot:
 
 macOS has no outer sandbox: Seatbelt cannot nest.
 In the harness's own state, only what a run needs is writable; settings, hooks, MCP servers, plugins, skills and other projects are read-only.
-If `srt` leaves PATH mid-stage, the stage waits up to `PENDULUM_LOCAL_WAIT_MINUTES`, then Blocks naming `npm i -g @anthropic-ai/sandbox-runtime@latest`.
+If `srt` leaves PATH mid-stage, the stage waits up to `PENDULUM_LOCAL_WAIT_MINUTES`, then Blocks naming `npm i -g @anthropic-ai/sandbox-runtime@~0.0.83`.
 
 Codex runs in the outer sandbox only where its own sandbox starts inside it, checked once per machine, account and version set.
 Otherwise `serve` says so once and Codex runs with the other guards.

@@ -29,6 +29,9 @@ test("the npm package (package.json) is the CLI at the plugin's release: the sam
   const pkg = read("package.json");
   assert.equal(pkg.name, "@clockgrove/pendulum");
   assert.equal(pkg.version, read(".claude-plugin/plugin.json").version, "the release bumps package.json with the three manifests");
+  // #1376: each marketplace entry installs the release's tag, never `main`.
+  const refs = [".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json"].map((p) => read(join("..", p)).plugins.find((x) => x.name === "pendulum").source.ref);
+  assert.deepEqual(refs, [`v${pkg.version}`, `v${pkg.version}`]);
   assert.deepEqual(pkg.bin, { pendulum: "bin/pendulum" });
 });
 

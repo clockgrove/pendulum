@@ -231,7 +231,7 @@ test("doctor and serve FAIL an srt below 0.0.83, naming the update, from its pac
   };
   assert.equal(srtCheck(true, installed("0.0.83")).status, "PASS");
   const old = srtCheck(true, installed("0.0.81"));
-  assert.deepEqual([old.status, old.detail, old.fix], ["FAIL", "srt 0.0.81 is older than 0.0.83, the least local mode runs on", "npm i -g @anthropic-ai/sandbox-runtime@latest"]);
+  assert.deepEqual([old.status, old.detail, old.fix], ["FAIL", "srt 0.0.81 is older than 0.0.83, the least local mode runs on", "npm i -g @anthropic-ai/sandbox-runtime@~0.0.83"]);
 });
 
 test("doctor --json: Pendulum's log lines go to stderr, so stdout is the report alone", () => {

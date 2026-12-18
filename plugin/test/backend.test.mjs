@@ -871,3 +871,14 @@ test("#1227: on the local route serve takes an unlabelled Objective without --al
   takeRoute({ PENDULUM_ROUTE: "local" }, env);
   assert.equal(env.PENDULUM_ROUTE, "local");
 });
+
+test("#1376: Pendulum's commands profile denies the clone's whole .git (its git profile names no clone)", async () => {
+  const { srtSettings } = await import("../scripts/lib/local.mjs");
+  const { join } = await import("node:path");
+  assert.equal(new Set(srtSettings({ clone: "/c", home: "/h" }).filesystem.denyWrite).has(join("/c", ".git")), true);
+});
+
+test("#1376: a local command without srt's settings fails closed; only an explicit --here run takes it as it is", () => {
+  assert.throws(() => BACKENDS.local.sandbox.command(["true"], { PENDULUM_LOCAL: "1" }));
+  assert.deepEqual(BACKENDS.local.sandbox.command(["true"], { PENDULUM_LOCAL: "1", PENDULUM_HERE: "1" }), ["true", []]);
+});

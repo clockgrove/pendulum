@@ -5,7 +5,7 @@
 // more entry here.
 import { mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { GitRefusal, checkGitState, clearHarnessConfig, gitDirChanged, pinGitState, hasLocalLabel, isLocal, localSandbox, mountRoles, protectTrees, restoreCwd, srtConfined } from "./local.mjs";
+import { GitRefusal, NO_SRT_LINE, checkGitState, clearHarnessConfig, gitDirChanged, pinGitState, hasLocalLabel, isLocal, localSandbox, mountRoles, protectTrees, restoreCwd, srtConfined } from "./local.mjs";
 import { SANDBOX_START, agentUser, asAgent, exec, reapAgent } from "./proc.mjs";
 import { ROUTES, deniedHostsFix } from "./logic.mjs";
 import { input, localRoute } from "./inputs.mjs";
@@ -143,7 +143,12 @@ const LOCAL = {
      * options (srt has a -c of its own). A writable directory swapped for a symlink is refused first.
      */
     command: (inner, env, { probe = null, platform = process.platform } = {}) => {
-      if (!env.PENDULUM_LOCAL_SRT) return [inner[0], inner.slice(1)];
+      // Without its srt settings a local command fails closed (#1376); only a run the developer made explicitly in their
+      // own session (/pendulum:pendulum-run --here: `pendulum deliver`, PENDULUM_HERE) runs it as it is.
+      if (!env.PENDULUM_LOCAL_SRT) {
+        if (env.PENDULUM_HERE === "1") return [inner[0], inner.slice(1)];
+        throw new Error(NO_SRT_LINE);
+      }
       localSandbox(env);
       // srt points TMPDIR at /tmp/claude, writable in every srt sandbox on the box; the stage's own one goes back in.
       const tmp = env.TMPDIR ? ["env", `TMPDIR=${env.TMPDIR}`] : [];

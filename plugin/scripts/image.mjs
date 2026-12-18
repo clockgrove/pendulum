@@ -244,8 +244,11 @@ export async function buildImage({ adapter, base, bundle, repo, branch, sha, set
     });
     // As on the runner (action.yml): Claude Code's postinstall puts its native binary in place, and npm 11 runs install
     // scripts only for packages allowed by name (npm 10, on node:22, ignores the flag and runs them all, as on the
-    // runner). Each CLI must then answer --version, or the build fails.
-    await step("harness CLIs", ["npm", "install", "-g", "--no-audit", "--no-fund", `--allow-scripts=${CLI.claude.pkg}`, ...pkgs], { user: "root" });
+    // runner). Codex and Copilot ship their binaries as optional dependencies and need none: they install apart, with
+    // --ignore-scripts, which every npm honours. Each CLI must then answer --version, or the build fails.
+    const claudePkg = pkgs.find((p) => p.startsWith(`${CLI.claude.pkg}@`));
+    await step("harness CLIs", ["npm", "install", "-g", "--no-audit", "--no-fund", `--allow-scripts=${CLI.claude.pkg}`, claudePkg], { user: "root" });
+    await step("harness CLIs", ["npm", "install", "-g", "--no-audit", "--no-fund", "--ignore-scripts", ...pkgs.filter((p) => p !== claudePkg)], { user: "root" });
     const answered = await step("harness versions", ["bash", "-c", `set -o pipefail; ${Object.values(CLI).map((c) => `${c.bin} --version | head -1`).join(" && ")}`]);
     const all = privilegedChanges(privilegedBefore, await step("privileged config after setup", ["bash", "-c", PRIVILEGED], { user: "root", env: privileged, quiet: true }));
     const where = { home, checkout };
