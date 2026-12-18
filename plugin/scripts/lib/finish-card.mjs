@@ -24,7 +24,7 @@ import { checkRuns, getPr, listComments, listReviewComments, ownHeadPrs, ownRunA
 import { drive } from "./steps.mjs";
 import { HANDOVER_LABEL } from "./handover.mjs";
 import { headSteps, owedAsk, owedIo, owedSteps } from "./owed.mjs";
-import { BLOCK_NEXT, RUNNING_LABEL, STATE_LABELS, answerPassThread, blockCauseOf, bodyFindings, decisionSpendEntries, isPlaceholder, isSelf, firstPostedAt, lastRecord, ledgerOfComment, marker, githubWriter, recordLine, rebaseCostOf, restartedAt, selfLogin, spendParts } from "./logic.mjs";
+import { VERSION_SHAPE as VERSION, BLOCK_NEXT, RUNNING_LABEL, STATE_LABELS, answerPassThread, blockCauseOf, bodyFindings, decisionSpendEntries, isPlaceholder, isSelf, firstPostedAt, lastRecord, ledgerOfComment, marker, githubWriter, recordLine, rebaseCostOf, restartedAt, selfLogin, spendParts } from "./logic.mjs";
 import { pendulumNotice } from "./answer-check.mjs";
 import { sanitize } from "./handoff.mjs";
 import { goNoted } from "./stop.mjs";
@@ -126,7 +126,6 @@ const ledgerModel = (body) => (spendParts(body) ? modelId(ledgerOfComment(body)?
 /** A GitHub login as the card may print it, else null. */
 const login = (v) => (typeof v === "string" && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?$/.test(v) ? v : null);
 const HARNESSES = new Set(["claude", "codex", "copilot"]);
-const VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:[-+][A-Za-z0-9.-]{1,40})?$/;
 /** A record's tokens as {input, output, cached, written}: each a count or null. */
 const tokensOf = (t) => Object.fromEntries(Object.keys(zeroTokens()).map((k) => [k, Number.isSafeInteger(t?.[k]) && t[k] >= 0 ? t[k] : null]));
 /** The reason codes (usage.mjs UNKNOWN_WHY) of `runs` runs of unknown cost: those `why` names, else `unreported`; none for no run. */
@@ -1606,7 +1605,7 @@ export function readSummary(body, n) {
   } else if (passes) decisionRecords = undefined;
   return {
     v: v.v,
-    pendulum: typeof v.pendulum === "string" && /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:[-+][A-Za-z0-9.-]{1,40})?$/.test(v.pendulum) ? v.pendulum : null,
+    pendulum: typeof v.pendulum === "string" && VERSION.test(v.pendulum) ? v.pendulum : null,
     issue: n,
     started,
     merged,
