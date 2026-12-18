@@ -466,10 +466,12 @@ test("#1352 serve: one stage per Objective here: a resume whose stage has no rec
       return { exit: "delivered" };
     },
   });
-  await loop.serve({ once: true });
+  const lines = await logged(() => loop.serve({ once: true }));
   readsEnd();
   await resumed;
   assert.deepEqual(started, ["#6 resume"]);
+  // The tick never lists the resumed Objective's review: no review start is tried and turned down beside it.
+  assert.deepEqual(lines.filter((l) => l.includes("no review start beside it")), []);
   // Any path's second start on an Objective whose stage runs here (a take-up, a resume, a review, a pick).
   const running = new Map();
   const slots = loop.takeSlots({ room: 2, dir: join(home, "slots") }, running);
