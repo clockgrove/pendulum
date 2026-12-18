@@ -135,12 +135,12 @@ test("sweep: a Block for a vanished stage stops its running sandbox, books its c
   assert.deepEqual([closed.rec.state, closed.rec.id, closed.rec.stage, closed.rec.claim], ["stopped", null, "work", "aaaaaaaaaaaa"]);
 });
 
-test("sweep: a sandbox stage's uncollected usage goes up with its stream and sessions sealed on a public repository, readable on a private one (#490)", async () => {
+test("sweep: a sandbox stage's uncollected usage goes up with its stream and sessions sealed on a public repository, readable beside the seal on a private one (#490, #1373)", async () => {
   const { execFileSync } = await import("node:child_process");
   const { generateKeyPairSync } = await import("node:crypto");
   const { mkdirSync, mkdtempSync, readdirSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
-  const { SEALED_FILE, openSealed, sealKey, usageSeal } = await import("../scripts/lib/seal.mjs");
+  const { SEALED_FILE, markMasked, openSealed, sealKey, usageSeal } = await import("../scripts/lib/seal.mjs");
   const ago = (m) => new Date(Date.now() - m * 60_000).toISOString();
   // The stage's usage directory as stage.mjs packs it in the sandbox (`<home>/pendulum/out/usage-<claim>.tgz`).
   const stage = mkdtempSync(join(tmpdir(), "stage-usage-"));
@@ -148,6 +148,7 @@ test("sweep: a sandbox stage's uncollected usage goes up with its stream and ses
   writeFileSync(join(stage, "transcript", "proj", "s1.jsonl"), "the agent read: internal-design-notes\n");
   writeFileSync(join(stage, "events.jsonl"), '{"type":"system","subtype":"init","session_id":"s1"}\n{"type":"user","message":"the agent read: internal-design-notes"}\n');
   writeFileSync(join(stage, "result.json"), JSON.stringify({ harness: "claude", usd: 0.5, session: { harness: "claude", id: "s1", files: ["proj/s1.jsonl"], checkout: "/c" } }));
+  markMasked(stage, "events.jsonl"); // the stage masked its stream
   const tgz = execFileSync("tar", ["czf", "-", "-C", stage, "."]);
   const blocked = { state: "open", labels: [{ name: "pendulum:objective" }, { name: "pendulum:blocked" }] };
   const started = { vendor: "vercel", stage: "work", event: "issues", run: "1", home: "/vercel", id: "pendulum-aaa", state: "running", at: ago(60), leaseUntil: ago(50), claim: "cd737cfa9cec", launches: [{ stage: "work", event: "issues", ok: true, run: "1", cue: "stint-1", at: ago(60) }], meter: { base: null, created: true, ceilingUsd: 0.603515, stored: { ms: 0, bytes: null }, vcpus: 2 }, sessionEnd: ago(-45) };
@@ -163,7 +164,7 @@ test("sweep: a sandbox stage's uncollected usage goes up with its stream and ses
   assert.deepEqual(await openSealed(u.dir, key, { bind: { issue: 7, stage: "work" } }), { ok: true }, "the work job's key opens it for a resume");
   assert.match(readFileSync(join(u.dir, "transcript", "proj", "s1.jsonl"), "utf8"), /internal-design-notes/);
   const priv = await run({ repository: { private: true } });
-  assert.deepEqual(readdirSync(priv.r.usage[0].dir).sort(), ["events.jsonl", "result.json", "transcript"]);
+  assert.deepEqual(readdirSync(priv.r.usage[0].dir).sort(), ["events.jsonl", "result.json", "transcript", SEALED_FILE]);
 });
 
 test("sweep: a Question whose card sits in In review is stopped and booked like a Block, then destroyed after its idle days (#57)", async () => {

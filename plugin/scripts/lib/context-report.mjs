@@ -586,11 +586,11 @@ export const emptySource = () => ({ records: 0, noRun: 0, read: 0, files: 0, ses
 /**
  * One usage directory `dir` (a local one, or a downloaded artifact), named `name` in the report, read into `into`
  * (`{sessions, source}`): its record (result.json, or usage/result.json), then its saved session. A record of a stage
- * that ran no harness (`runs` 0: a skipped stage, a rebase, a stage refused before its first pass) has no session and is
- * counted apart (`noRun`). A directory with a sealed session (seal.mjs) is counted and named, never opened; one with no
- * `transcript/` is named too; a Copilot record is counted under `notRead`. Each session read carries the record's
- * `stage` and its `name` (`record`). `scope`: a record that ended before the period, or started at or after its end,
- * is left out.
+ * that ran no harness (`runs` 0: a skipped stage, a rebase, a stage refused before its first pass) has no session and
+ * is counted apart (`noRun`). A directory with a sealed session (seal.mjs) and no readable session in `transcript/`
+ * beside it is counted and named, never opened; one with neither is named too; a Copilot record is counted under
+ * `notRead`. Each session read carries the record's `stage` and its `name` (`record`). `scope`: a record that ended
+ * before the period, or started at or after its end, is left out.
  */
 export function readUsageDir(dir, name, scope, into, { stage = null } = {}) {
   const file = [join(dir, "result.json"), join(dir, "usage", "result.json")].find(isFile);
@@ -607,12 +607,13 @@ export function readUsageDir(dir, name, scope, into, { stage = null } = {}) {
   if (rec?.runs === 0) return void (src.noRun += 1);
   src.records += 1;
   const root = [join(dir, "transcript"), join(dir, "usage", "transcript")].find(isDir);
-  if ([join(dir, SEALED_FILE), join(dir, "usage", SEALED_FILE)].some(isFile)) return void src.sealed.push(name);
+  const files = root ? sessionFiles(root) : [];
+  // Sealed only: a private or published repository's artifact carries its readable session beside the seal (#1373).
+  if (!files.length && [join(dir, SEALED_FILE), join(dir, "usage", SEALED_FILE)].some(isFile)) return void src.sealed.push(name);
   // A review's reviewer on its own harness (#1077, the record's `reviewer`): its sessions are saved beside the stage's.
   const harnesses = [rec?.harness, rec?.reviewer?.harness].filter((h) => h === "claude" || h === "codex");
   if (rec?.harness === "copilot") src.notRead.push({ record: name, why: "copilot" });
   if (!harnesses.length && rec?.harness === "copilot") return;
-  const files = root ? sessionFiles(root) : [];
   if (!files.length) return void src.noTranscript.push(name);
   let found = 0;
   for (const rel of files) {

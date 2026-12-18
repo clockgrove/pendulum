@@ -74,7 +74,7 @@ import {
   deadline,
   exitRecord,
   liveActivity,
-  maskFile,
+  maskMarked,
   mirrorDiff,
   earlyOutageEnd,
   runnerToolsEnd,
@@ -1625,10 +1625,10 @@ async function main() {
     await closeWorkerRelay(relay);
     lfsAsked?.stop();
     const workerKey = relay ? relay.totals() : null;
-    const masked = maskFile(eventsFile, [...Object.values(cred.env), ...Object.values(reviewerCred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey]);
+    const masked = maskMarked(usageDir, "events.jsonl", [...Object.values(cred.env), ...Object.values(reviewerCred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey]);
     if (masked) log(`masked ${masked} secret occurrence(s) in events.jsonl`);
     // The gateway relay's call log (uploaded with the usage directory) carries text the caller chose: masked the same way.
-    const maskedLog = maskFile(join(usageDir, CALL_LOG), [...Object.values(cred.env), ...Object.values(reviewerCred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey]);
+    const maskedLog = maskMarked(usageDir, CALL_LOG, [...Object.values(cred.env), ...Object.values(reviewerCred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey]);
     if (maskedLog) log(`masked ${maskedLog} secret occurrence(s) in ${CALL_LOG}`);
     let usage;
     try {
@@ -1842,8 +1842,8 @@ async function main() {
   // masked first, its usage only if the usual end did not write it, and its live spend in its progress line.
   const endNow = (recs, why) => {
     const secrets = [...Object.values(cred.env), ...Object.values(reviewerCred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey];
-    maskFile(eventsFile, secrets);
-    maskFile(join(usageDir, CALL_LOG), secrets);
+    maskMarked(usageDir, "events.jsonl", secrets);
+    maskMarked(usageDir, CALL_LOG, secrets);
     if (!existsSync(join(usageDir, "result.json"))) writeUsage(usageDir, { progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, records: recs, passes, exit: "stopped", reason: why, credentialBasis: "see worker", billing: credentialBilling, reentry, rerun: rerunRecord(), judgeOnly, workerKey: relay ? relay.totals() : null, reviewer: reviewerUsage() });
     progress.flushNow();
   };

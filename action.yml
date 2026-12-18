@@ -48,7 +48,7 @@ inputs:
     description: Which re-entries resume the worker's saved session instead of starting fresh, on every harness. `fresh` (default) resumes none; `fix-passes` resumes the review job's fix and answer passes and a rebase send-back that conflicts. An answered Question always starts fresh.
     required: false
   publish_transcripts:
-    description: '`true` uploads the harness''s event stream (`events.jsonl`) and saved sessions (`transcript/`) readable in the usage artifact on a public repository, where anyone signed in to GitHub can download them for 90 days. `false` (default) seals them there: encrypted with AES-256-GCM under a key derived from the App''s private key, so only this workflow''s jobs open them (a later stage resuming the session); the usage record (`result.json`) stays readable. A private repository''s artifacts carry them readable either way, since only those who can read the repository can download them. Doctor warns while this is on for a public repository. Only the workflow file sets it, never a repository variable.'
+    description: '`true` uploads the harness''s event stream (`events.jsonl`) and saved sessions (`transcript/`) readable in the usage artifact on a public repository, where anyone signed in to GitHub can download them for 90 days. `false` (default) seals them there: encrypted with AES-256-GCM under a key derived from the App''s private key, so only this workflow''s jobs open them (a later stage resuming the session); the usage record (`result.json`) stays readable. A private repository''s artifacts carry them readable either way, since only those who can read the repository can download them; a sealed copy goes beside every readable one, and a resume opens only that. Doctor warns while this is on for a public repository. Only the workflow file sets it, never a repository variable.'
     required: false
   compaction_window:
     description: The context size, in tokens such as 300000, at which the worker and reviewer sessions compact (Claude and Codex; Copilot has no such setting and compacts on its own); the CLI default when empty, except that a Codex model whose window is wider than the line above which OpenAI doubles its rates (GPT-6.1 Sol and Terra, 272,000 tokens) compacts at 250,000.
@@ -381,7 +381,7 @@ outputs:
     description: "(account, with `pr`) The account a review's reviewer runs on when a label or reviewer_harness puts it on another harness than the work's (#1077), for the review step's `reviewer_account` input; empty otherwise."
     value: ${{ steps.run.outputs.reviewer_account }}
   usage_dir:
-    description: (work, review) The directory to upload as `pendulum-usage-<issue>`, the usage record `result.json` with the event stream and saved sessions sealed in `transcript.sealed` (or readable, on a private repository or with `publish_transcripts`); (launch) an ended sandbox stage's, named by `usage_name`.
+    description: (work, review) The directory to upload as `pendulum-usage-<issue>`, the usage record `result.json` with the event stream and saved sessions sealed in `transcript.sealed` whenever the job holds the App key (and readable beside it, on a private repository or with `publish_transcripts`; the stream only once marked masked); (launch) an ended sandbox stage's, named by `usage_name`.
     value: ${{ steps.run.outputs.usage_dir }}
 
 runs:
@@ -685,8 +685,8 @@ runs:
         esac
 
     # The usage artifact the job uploads (`usage_dir`), whatever the stage's outcome: the usage record and the stage's
-    # files, with the harness's event stream and saved sessions sealed unless the repository is private or
-    # publish_transcripts is on (scripts/usage-upload.mjs, lib/seal.mjs).
+    # files, with the harness's event stream and saved sessions sealed whenever the App key is given, readable beside
+    # them too when the repository is private or publish_transcripts is on (scripts/usage-upload.mjs, lib/seal.mjs).
     - name: Seal the usage artifact
       if: always() && (inputs.mode == 'work' || inputs.mode == 'review')
       shell: bash
