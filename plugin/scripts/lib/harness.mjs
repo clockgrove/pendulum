@@ -1495,7 +1495,7 @@ async function runCutOff(opts) {
     const maxUsd = opts.maxUsd > 0 ? opts.maxUsd - spent : opts.maxUsd;
     const timeoutMs = Number.isFinite(opts.timeoutMs) ? opts.timeoutMs - (Date.now() - startedAt) : opts.timeoutMs;
     if (!(opts.maxUsd > 0 && maxUsd <= 0) && !(Number.isFinite(timeoutMs) && timeoutMs <= 0)) {
-      log(`${opts.label || "run"}: the resume of ${resumed.slice(0, 8)} never started (its harness exited ${rec.exitCode ?? rec.signal} before any event or session); running a fresh session once`);
+      log(`${opts.label || "run"}: the resume of ${resumed.slice(0, 8)} never started (its harness exited ${rec.exitCode ?? rec.signal} ${ranNoTurn(rec) ? `with no turn run${rec.startupFailure ? `: ${rec.startupFailure}` : ""}` : "before any event or session"}); running a fresh session once`);
       // Through runCutOff again, so an outage that cuts the fresh session off is waited out as any pass's is.
       const fresh = await runCutOff({ ...opts, resume: null, prompt: opts.freshPrompt, maxUsd, timeoutMs });
       rec = { ...fresh, resumeRefused: { session: resumed, unstarted: true } };
@@ -1612,14 +1612,27 @@ async function runResumable(opts) {
   return { ...fresh, resumeRefused: { session: opts.resume, ...(rec.refusal ? { status: rec.refusal.status, type: rec.refusal.type, code: rec.refusal.code } : {}) } };
 }
 
+/** Whether a pass's record names a model call: a model's usage, or any token counted. */
+const usedModel = (rec) => Object.keys(rec?.models || {}).length > 0 || ["input", "output", "cached", "written"].some((k) => rec?.tokens?.[k] > 0);
+
 /**
- * A resumed pass that never started: it failed with no JSON line on stdout and no session, and nothing else ended it (a
- * stop, the wall clock, a hang judgement, the dollar cap, a provider's refusal or busy answer; runCutOff asks only once
- * outageCut found no cut). The harness could not continue the session at all (codex-cli 0.177.3's `codex exec resume`
- * failing `thread/resume` with JSON-RPC -32601 before any event, clockgrove#1411), so runCutOff runs a fresh session
+ * A failed pass that ran no turn, by the harness's own report: Claude Code naming no session to resume
+ * (`startup_failure_reason: "resume_target_not_found"`), or a result of zero turns with no model usage and no provider
+ * error. Such a pass did nothing, whatever it wrote on stdout: its callers report it as not run (worker.mjs
+ * conflictRerun, review.mjs), and a resume that ended so runs fresh (resumeUnstarted).
+ */
+export const ranNoTurn = (rec) => !!rec && !rec.ok && (rec.startupFailure === "resume_target_not_found" || (rec.turns === 0 && !usedModel(rec) && !rec.providerError));
+
+/**
+ * A resumed pass that never started, and nothing else ended it (a stop, the wall clock, a hang judgement, the dollar
+ * cap, a provider's refusal or busy answer; runCutOff asks only once outageCut found no cut): it failed with no JSON
+ * line on stdout and no session (codex-cli 0.177.3's `codex exec resume` failing `thread/resume` with JSON-RPC -32601
+ * before any event, clockgrove#1411), or it ran no turn (ranNoTurn), whatever it wrote and whichever session id its
+ * result echoes (#1425: Claude Code 2.1.353 answers a resume of a session with no transcript in one `result` line that
+ * carries the id asked for). The harness could not continue the session at all, so runCutOff runs a fresh session
  * once, as runResumable does for a refused resume.
  */
-export const resumeUnstarted = (rec) => !!rec.resumed && !rec.ok && rec.events === 0 && !rec.sessionId && !rec.timedOut && !rec.idle && !rec.stopped && !rec.budgetExceeded && !rec.refusal && !rec.busy;
+export const resumeUnstarted = (rec) => !!rec.resumed && !rec.ok && !rec.timedOut && !rec.idle && !rec.stopped && !rec.budgetExceeded && !rec.refusal && !rec.busy && ((rec.events === 0 && !rec.sessionId) || ranNoTurn(rec));
 
 /**
  * A pass whose sandbox never started its harness (#1393): launched through Pendulum's own sandbox (srt), its start mark

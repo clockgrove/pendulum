@@ -4,14 +4,16 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { JUDGE_PATH_MAX_BYTES } from "../scripts/lib/outbox.mjs";
 import { EDIT_WORDS, KEPT_QUESTION, WORD_DIFF, editsOf, hunkHeld, hunksOf, keptInput, mootQuestion, nearOf, openKeptCheck, restorable, restoreText, withNear } from "../scripts/lib/kept.mjs";
 import { sentenceMerge } from "../scripts/lib/sentences.mjs";
-import { updateGuard } from "../scripts/lib/update.mjs";
+import { ranNoTurn } from "../scripts/lib/harness.mjs";
+import { parseUsage } from "../scripts/lib/usage.mjs";
+import { correctiveSaid, updateGuard } from "../scripts/lib/update.mjs";
 import { open, repos } from "./fixtures/outbox.mjs";
 
 /**
@@ -438,7 +440,7 @@ test("#763: a conflict pass that keeps an entry the branch removed from a JSON a
     return `${JSON.stringify({ exceptions: names.map((n) => `test/${n}.test.mjs`), ...more }, null, 2)}\n`;
   };
   const file = "scripts/test-file-limit.json";
-  const sendBack = async (restore, two = false) => {
+  const sendBack = async (restore, two = false, ran = true) => {
     const [base, branch, main, fixed] = two ? [list(["a", "b", "c"], ["x", "y", "z"]), list(["a", "c"], ["x", "z"]), list(["b", "c"], ["y", "z"]), list(["c"], ["z"])] : [list(["a", "b", "c"]), list(["a", "c"]), list(["b", "c"]), list(["c"])];
     const t = await drafted({ base: { [file]: base }, commits: [{ [file]: branch }], main: { [file]: main } });
     // The conflict pass takes main's list, keeping the entry the branch removed.
@@ -448,7 +450,7 @@ test("#763: a conflict pass that keeps an entry the branch removed from a JSON a
     const again = async () => {
       told.push(t.box.rebaseLost.map((h) => [h.side, h.at, h.of]));
       if (restore) t.write({ [file]: fixed });
-      return true;
+      return ran;
     };
     return { t, why: await t.guard(judge, again), told, asked: asked.filter((a) => a.side === "branch"), lost: t.box.rebaseLost };
   };
@@ -474,6 +476,15 @@ test("#763: a conflict pass that keeps an entry the branch removed from a JSON a
   assert.deepEqual(again.lost.map((h) => [h.path, h.side, h.at, h.of]), [[file, "branch", 1, 1]]);
   assert.equal(await again.t.box.push(), false);
   assert.equal(again.t.r.run(again.t.r.origin, "rev-parse", "pendulum/1"), again.t.from);
+  const said = (why, ran) => why.includes(`; ${correctiveSaid({ lost: again.lost, ran, same: again.lost })}`);
+  assert.deepEqual([said(again.why, true), said(again.why, false)], [true, false]);
+  // #1425: the corrective pass ran no turn (Claude Code 2.1.353's one result line for a resume of a session with no
+  // transcript, exit 1): it is not run (worker.mjs conflictRerun), and the Block names no pass that did not restore.
+  const none = parseUsage("claude", readFileSync(new URL("./fixtures/claude-2.1.353-resume-target-not-found.jsonl", import.meta.url), "utf8"), "claude-opus-5-5", 1, {});
+  assert.deepEqual([none.turns, none.startupFailure, ranNoTurn(none)], [0, "resume_target_not_found", true]);
+  const unrun = await sendBack(false, false, !ranNoTurn(none));
+  assert.deepEqual([said(unrun.why, true), said(unrun.why, false)], [false, true]);
+  assert.equal(await unrun.t.box.push(), false);
 });
 
 test("#830: prose both sides edited merges at sentence grain; a conflict pass's paragraph git finds kept is not asked, and an unsure verdict gets the corrective pass before any Block", async () => {

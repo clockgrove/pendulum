@@ -1234,6 +1234,8 @@ export function parseClaude(stdout, model) {
   rec.subtype = result.subtype ?? null;
   rec.sessionId = result.session_id ?? init?.session_id ?? null;
   rec.turns = num(result.num_turns);
+  // Why Claude Code started no turn, in its own word (`resume_target_not_found`: no transcript of the session to resume).
+  if (typeof result.startup_failure_reason === "string") rec.startupFailure = result.startup_failure_reason.slice(0, 80);
   rec.budgetExceeded = result.subtype === "error_max_budget_usd";
   // A sub-agent's model refused (subAgentRefusal): the run did not do what it was asked, whatever its result says.
   rec.ok = result.is_error !== true && (result.subtype === "success" || result.subtype === undefined) && typeof refusal?.subAgent !== "string";

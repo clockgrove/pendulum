@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpath
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { TRANSCRIPT_EXIT, claudeProjectLink, claudeTranscript, cliInstall, codexLocalConfig, credentialPaths, harnessHiddenLinks, harnessLinks, harnessOuterSettings, hiddenHome, homeBut, localReads, sandboxOwnReads, srtSettings, startMarkDir, stageLogin, stageReads, toolchainHomes, toolchainMoved, transcriptLaunch } from "../scripts/lib/local.mjs";
+import { TRANSCRIPT_EXIT, claudeProjectLink, claudeTranscript, cliInstall, codexLocalConfig, credentialPaths, harnessHiddenLinks, harnessLinks, harnessOuterSettings, hiddenHome, homeBut, localReads, localSandbox, sandboxOwnReads, srtSettings, startMarkDir, stageLogin, stageReads, toolchainHomes, toolchainMoved, transcriptLaunch } from "../scripts/lib/local.mjs";
 import { localTools } from "../scripts/lib/copilot-runner.mjs";
 import { machineFile } from "../scripts/lib/machine.mjs";
 import { BACKENDS } from "../scripts/lib/backend.mjs";
@@ -282,6 +282,13 @@ test("in srt a command still marks its start and runs with the home hidden: its 
   assert.deepEqual([r.stdout.trim(), fifo.started()], ["ran", true], r.stderr);
 });
 
+test("#1425: the transcript record serve hands a Claude Code stage reaches its launch, which links and checks the folder with it", () => {
+  const t = claudeTranscript("/w/repo", "/w/claude-project", { CLAUDE_CONFIG_DIR: "/h/.claude-second" }, "/h");
+  const got = localSandbox({ PENDULUM_LOCAL_SANDBOX: JSON.stringify({ transcript: t }) }).transcript;
+  assert.deepEqual(got, t);
+  assert.deepEqual(transcriptLaunch(got, ["claude"]).slice(-5), [t.made, t.to, t.name, t.path, "claude"]);
+});
+
 test("in srt Claude Code's transcript folder is reached through a `projects` linked into the hidden home, and with no folder to link the harness is not started", { skip: process.platform !== "linux" || !onPath("srt") || !onPath("bwrap") }, () => {
   const { h, ws, clone } = home();
   const [def, own, project] = [join(h, ".claude"), join(h, ".claude-second"), join(ws, "claude-project")];
@@ -293,7 +300,8 @@ test("in srt Claude Code's transcript folder is reached through a `projects` lin
   const file = join(ws, "outer.json");
   writeFileSync(file, JSON.stringify(harnessOuterSettings({ harness: "claude", domains: [], home: h, env, credentials: credentialPaths(h, env, { own: stageLogin("claude", env, h) }), writable: [clone], clone, projectDir })));
   const run = (t) => spawnSync("srt", ["-s", file, "--", ...transcriptLaunch(t, ["sh", "-c", 'echo turn > "$0/t.jsonl"', t.path])], { cwd: clone, encoding: "utf8" });
-  const linked = claudeTranscript(clone, projectDir, env, h);
+  // As the harness's process gets it (#1425): through the stage's PENDULUM_LOCAL_SANDBOX, whose reader once dropped it.
+  const linked = localSandbox({ PENDULUM_LOCAL_SANDBOX: JSON.stringify({ transcript: claudeTranscript(clone, projectDir, env, h) }) }).transcript;
   assert.equal(run(linked).status, 0);
   assert.equal(readFileSync(join(project, "t.jsonl"), "utf8"), "turn\n", "written where the next pass resumes from");
   assert.equal(run(claudeTranscript(clone, null, env, h)).status, TRANSCRIPT_EXIT, "a transcript that would be lost starts nothing");

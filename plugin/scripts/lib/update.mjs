@@ -73,6 +73,20 @@ export function correctiveBrief({ branch, defaultBranch, draft, lost }) {
   return `${here}\n\n${lost.map(item).join("\n")}`;
 }
 
+const named = (hs) => hs.map((h) => `hunk ${h.at} of ${h.of} of ${h.path}`).join(", ");
+
+/**
+ * What a Block says of the one corrective pass on the hunks `lost`. `ran` false (#1425): none ran (no pass may run, or
+ * its harness ran no turn), so it names no pass's result. Else `same`, the hunks of `lost` the check names again: "did
+ * not restore" only for those; with none, anything the check still names stands on its own reason.
+ */
+export function correctiveSaid({ lost, ran, same = [] }) {
+  const which = named(lost);
+  if (!ran) return `the corrective pass on ${which} did not run`;
+  const them = same.length === lost.length ? (lost.length > 1 ? "them" : "it") : named(same);
+  return same.length ? `the corrective pass Pendulum ran on ${which} did not restore ${them}` : `this is after the one corrective pass Pendulum ran on ${which}`;
+}
+
 /**
  * After the conflict pass on `draft` (outbox.mjs draft, the checkout put on it), whatever ended it (a cap, a death, a
  * refusal included): why its result cannot go out, with the outbox blocked so nothing of it does, or "" when the
@@ -87,7 +101,8 @@ export function correctiveBrief({ branch, defaultBranch, draft, lost }) {
  *   UsageLimitReached with nothing pushed;
  * - the regeneration check (`regenerate.check(paths)`) on the declared generated paths the draft took the default
  *   branch's side of.
- * `again(brief)` runs one more harness pass on the checkout and resolves whether it ran (null: none may run).
+ * `again(brief)` runs one more harness pass on the checkout and resolves whether it ran (falsy: none may run, or the
+ * one started ran no turn, harness.mjs ranNoTurn): only a pass that ran is named as one that did not restore a hunk.
  * `progress`: where the check's note goes (outbox rebaseNote). A result built exactly that the check on content stops,
  * on the branch's head as GitHub holds it (`outbox.expected()`), is kept on GitHub (`issue`'s keptRef) and, in local
  * mode, on a branch of the Objective's clone (outbox.mjs setAside, `outbox.aside` the Block's `kept` record), and the
@@ -117,7 +132,6 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
   let doubted = false;
   // #1395: what Pendulum put back itself, for the progress comment.
   const restored = [];
-  const named = (hs) => hs.map((h) => `hunk ${h.at} of ${h.of} of ${h.path}`).join(", ");
   // The exact check, then the check on content. A hunk that names lines the other side left alone, which the result
   // does not have as their side does (`outbox.rebaseRestore`), is put back by Pendulum (outbox.mjs restore) and the
   // result checked again, until the check names no such hunk: each round leaves fewer such lines, and a restore that
@@ -159,10 +173,9 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
         const key = (h) => `${h.path}\0${h.side ?? ""}\0${h.at}\0${h.header}`;
         const again2 = new Set((outbox.rebaseLost || []).map(key));
         const same = lost.filter((h) => again2.has(key(h)));
-        const them = same.length === lost.length ? (lost.length > 1 ? "them" : "it") : same.map((h) => `hunk ${h.at} of ${h.of} of ${h.path}`).join(", ");
-        if (left) left = same.length ? `${left}; the corrective pass Pendulum ran on ${which} did not restore ${them}` : `${left}; this is after the one corrective pass Pendulum ran on ${which}`;
+        if (left) left = `${left}; ${correctiveSaid({ lost, ran: true, same })}`;
       }
-    }
+    } else left = `${left}; ${correctiveSaid({ lost, ran: false })}`;
   }
   const note = [outbox.rebaseNote || "", restored.length ? `Pendulum restored ${named(restored)}, whose lines the other side left alone and the conflict pass changed. They are put back verbatim, as their side has them` : ""].filter(Boolean).join("; ");
   if (!left && note) {

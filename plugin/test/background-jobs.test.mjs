@@ -26,7 +26,8 @@ const refused400 = refused401.replaceAll('"api_error_status":401', '"api_error_s
 // budget: Claude Code's own dollar cap; refuse401: a provider's refusal of the pass; bg-cut: its provider's connection
 // lost (claude-2.1.325-connection-refused.jsonl), with the job still running;
 // no-session: bg-kill with no session id anywhere. Without a job: ok answers with the session's running total,
-// refuse400 refuses the resumed session's request; unstarted exits 1 with no line on stdout (a resume its CLI cannot do); held answers as ok once the file FAKE_GO names exists (5 s at most).
+// refuse400 refuses the resumed session's request; no-target is Claude Code 2.1.353's answer to a resume of a session with no
+// transcript (one result line, exit 1); unstarted exits 1 with no line on stdout (a resume its CLI cannot do); held answers as ok once the file FAKE_GO names exists (5 s at most).
 const claude = `#!${process.execPath}
 const fs = require("node:fs");
 const dir = process.env.FAKE_STATE;
@@ -40,6 +41,7 @@ const put = (o) => console.log(JSON.stringify(o));
 const command = process.env.FAKE_CMD;
 const result = (extra = {}) => put({ type: "result", subtype: "success", is_error: false, session_id: sid, num_turns: 1, total_cost_usd: process.argv.includes("--resume") ? 0.5 : 0.25, usage: { input_tokens: 1, output_tokens: 1 }, ...extra });
 if (mode === "refuse400") { process.stdout.write(fs.readFileSync(dir + "/refuse400.jsonl")); process.exit(1); }
+if (mode === "no-target") { process.stdout.write(fs.readFileSync(dir + "/no-target.jsonl")); process.stderr.write("No conversation found with session ID\\n"); process.exit(1); }
 if (mode === "unstarted") { process.stderr.write("Error: the session cannot be resumed\\n"); process.exit(1); }
 put({ type: "system", subtype: "init", session_id: sid, claude_code_version: "2.1.325" });
 if (mode === "ok") { result(); process.exit(0); }
@@ -86,6 +88,7 @@ async function pass(plan, opts = {}, { command = QUALIFY, go = "" } = {}) {
   mkdirSync(state);
   writeFileSync(join(state, "refuse401.jsonl"), refused401);
   writeFileSync(join(state, "refuse400.jsonl"), refused400);
+  writeFileSync(join(state, "no-target.jsonl"), fixture("claude-2.1.353-resume-target-not-found.jsonl"));
   writeFileSync(join(state, "cut.jsonl"), fixture("claude-2.1.325-connection-refused.jsonl"));
   writeFileSync(join(bin, "claude"), claude, { mode: 0o755 });
   const path = process.env.PATH;
@@ -253,6 +256,11 @@ test("clockgrove#1411: a resumed pass that ends with no event and no session run
   assert.equal(rec.resumed, false);
   assert.equal(rec.ok, true);
   assert.equal(rec.resumeRefused.unstarted, true);
+});
+
+test("#1425: a resume Claude Code answers with one result line of no turn (resume_target_not_found), echoing the session asked for, runs once more as a fresh session", async () => {
+  const { rec, calls } = await pass(["no-target", "ok"], { resume: "7feee095-ee3c-46cd-af46-ca194ff88438", prompt: "restore the hunk", freshPrompt: "restore the hunk" });
+  assert.deepEqual([calls.length, calls[1].argv.includes("--resume"), rec.ok, rec.resumed, rec.resumeRefused.unstarted], [2, false, true, false, true]);
 });
 
 test("resumeUnstarted: a resumed pass judged hung before its first event did start, so it is not run again fresh on a new wall clock", () => {
