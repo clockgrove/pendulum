@@ -670,36 +670,41 @@ export async function rerunProbeCheck({ repo, token }) {
 /**
  * Whether local mode's token can read what a stage reads with it on Actions (LOCAL.md lists Actions read as needed,
  * #1384): a CI job's log, for red-check triage and for the agent's CI requests (ci-request.mjs). `read` is how
- * probeActionsRead's read went: {ok: true} (a job's log read), {none: true} (no completed run with a job: nothing to
- * read), or {error}. A 403 that is no rate limit, or a 404, is the token lacking Actions read: FAIL with the fix.
- * Anything else is not verified.
+ * probeActionsRead's read went: {ok: true} (a job's log read), {none: true} (no completed run with a job that ran
+ * steps), or {error, at: "list" | "log"}. A 403 that is no rate limit, or a 404 to the listing itself, is the token
+ * lacking Actions read: FAIL with the fix. A 404 to the log after the listing passed is a log GitHub no longer has
+ * (expired, or never written): not verified, as is anything else.
  */
 export function actionsReadCheck(read) {
   const name = "actions read";
   if (read?.ok) return PASS(name, "the token read a job's log of the repository's newest completed workflow run");
-  if (read?.none) return WARN(name, "not verified: the repository has no completed workflow run with a job whose log could be read", "run doctor again once a workflow has run; the token needs Actions read (LOCAL.md)");
+  if (read?.none) return WARN(name, "not verified: the repository has no completed workflow run with a job that ran steps", "run doctor again once a workflow has run; the token needs Actions read (LOCAL.md)");
   const e = read?.error;
-  if (actionsRefused(e)) return FAIL(name, `GitHub answered ${e.status} to a read of a job's log: the token lacks Actions: read`, "give the local token Actions read (LOCAL.md); without it no stage can read a CI job's log, for red-check triage or for the agent");
+  if (actionsRefused(e) && (e.status === 403 || read.at === "list")) return FAIL(name, `GitHub answered ${e.status} to a read of the repository's Actions: the token lacks Actions: read`, "give the local token Actions read (LOCAL.md); without it no stage can read a CI job's log, for red-check triage or for the agent");
   return WARN(name, `not verified: GitHub answered a read of a job's log with ${e?.status || "no answer"}`, "run doctor again; the token needs Actions read (LOCAL.md)");
 }
 
+/** The job a log is read from: one that ran (succeeded or failed) with steps, so GitHub has written its log. */
+export const loggedJob = (jobs) => (jobs || []).find((j) => ["success", "failure"].includes(j.conclusion) && j.steps?.length > 0) ?? null;
+
 /**
- * What a stage reads with the token, read once for actionsReadCheck: the newest completed workflow run, its first
- * job, and that job's log (github.mjs jobLogRead, as the stage reads it). Listing the runs alone proves nothing: on a
- * public repository it passes with no credential at all.
+ * What a stage reads with the token, read once for actionsReadCheck: the newest completed workflow run, a job of it
+ * that ran (loggedJob), and that job's log (github.mjs jobLogRead, as the stage reads it). Listing the runs alone
+ * proves nothing: on a public repository it passes with no credential at all.
  */
 export async function probeActionsRead({ repo, token }) {
+  let at = "list";
   try {
     const runs = await rest(`repos/${repo.full}/actions/runs?status=completed&per_page=1`, { token });
     const run = runs?.workflow_runs?.[0];
     if (!run) return { none: true };
-    const jobs = await rest(`repos/${repo.full}/actions/runs/${run.id}/jobs?per_page=1`, { token });
-    const job = jobs?.jobs?.[0];
+    const job = loggedJob((await rest(`repos/${repo.full}/actions/runs/${run.id}/jobs?per_page=100`, { token }))?.jobs);
     if (!job) return { none: true };
+    at = "log";
     await jobLogRead(repo, job.id, { token });
     return { ok: true };
   } catch (error) {
-    return { error };
+    return { error, at };
   }
 }
 

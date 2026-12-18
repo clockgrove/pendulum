@@ -1876,12 +1876,12 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
       }
     }
   };
-  // What lives as the agent while it runs is started again (proc.mjs onAgentRun: the request watcher, which the last reap killed).
+  // What lives as the agent while it runs is started (proc.mjs onAgentRun: the request watcher, which a reap kills).
   agentRunStarts();
   // Local mode: the harness leads its own process group, named in the usage directory while it runs (proc.mjs exec `record`).
-  const r = await launchOrEnd(metered, harness, model, label, execCmd, execArgs, { cwd, env: execEnv, input: stdin, timeoutMs, tee: eventsFile, echo: true, onLine: lines, idleMs, openItems: activity.open, answerStreams: !!HARNESS_DELTAS[harness], harnessHome: harnessHome(whichSync(built.cmd, childEnv) || built.cmd, childEnv), dropLine: HARNESS_DELTAS[harness] ? (l) => deltaLine(harness, l) : null, signal: subStop ? AbortSignal.any([signal, subStop.signal]) : signal, agentExtra, group: backend(env).name === "local", record: backend(env).name === "local" && eventsFile ? dirname(eventsFile) : null, fileStdio: true }).finally(() => answerFile?.drop()).catch((e) => {
+  const r = await launchOrEnd(metered, harness, model, label, execCmd, execArgs, { cwd, env: execEnv, input: stdin, timeoutMs, tee: eventsFile, echo: true, onLine: lines, idleMs, openItems: activity.open, answerStreams: !!HARNESS_DELTAS[harness], harnessHome: harnessHome(whichSync(built.cmd, childEnv) || built.cmd, childEnv), dropLine: HARNESS_DELTAS[harness] ? (l) => deltaLine(harness, l) : null, signal: subStop ? AbortSignal.any([signal, subStop.signal]) : signal, agentExtra, group: backend(env).name === "local", record: backend(env).name === "local" && eventsFile ? dirname(eventsFile) : null, fileStdio: true }).finally(() => {
+    answerFile?.drop();
     agentRunEnded();
-    throw e;
   });
   // Stopped on a sub-agent's refusal: the refusal is the run's end, not a stop by Pendulum.
   if (subRefused && r.stopped && !signal.aborted) r.stopped = false;
@@ -1889,7 +1889,7 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   clearTimeout(settleTimer);
   const settledEnd = !subRefused && settledAt && (r.stopped || r.timedOut) && !signal.aborted;
   if (settledEnd) Object.assign(r, { stopped: false, timedOut: false, code: 0, signal: null });
-  await backend(env).sandbox.reap().finally(agentRunEnded);
+  await backend(env).sandbox.reap();
   const ended = new Date().toISOString();
   // A runner's Claude Code or Codex session, captured before anything else runs as the agent: the next start and the
   // stage's saved transcript use this copy, never what the agent's home holds by then.

@@ -2,11 +2,11 @@
 // and a task that reads one asks for it. The agent's shell has no GitHub credential, so a bare `git lfs pull` fails there
 // by design; instead its helper (LFS_HELPER, laid in $PENDULUM_LFS) writes one request file and waits on its answer
 // pipe, and Pendulum, on its trusted side (stage-requests.mjs), downloads the matching objects with its own token into
-// the machine's store, hands them to the checkout as every Git LFS hand-over is (outbox.mjs lfsOnRequest), and answers
-// into that pipe. The helper then checks the files out. No token, no new host.
-import { LEGACY_POINTER_HEAD, LFS_FETCH_WARN_BYTES, POINTER_HEAD } from "./lfs.mjs";
+// the machine's store, hands them to the checkout as every Git LFS hand-over is, checks them out there as the agent
+// (outbox.mjs lfsOnRequest), and answers into that pipe. No token, no new host.
+import { LFS_FETCH_WARN_BYTES } from "./lfs.mjs";
 import { log } from "./inputs.mjs";
-import { openStageRequests } from "./stage-requests.mjs";
+import { CLOSED_FILE } from "./stage-requests.mjs";
 
 /**
  * The bounds on one request: patterns, a pattern's length, all patterns' length together (they reach git-lfs as one
@@ -54,14 +54,11 @@ export function parseLfsRequest(text, name = "") {
 /**
  * The helper, run by the agent as `sh "$PENDULUM_LFS/pendulum-lfs" [--large] <pattern>...`: its answer pipe made and
  * held open, one request file (a random id, written whole then renamed: concurrent sub-agents each have their own),
- * then a blocking read of the pipe, with a progress line at most every 30 s; then `git lfs checkout` of the patterns,
- * from the work tree's top, and the files it wrote added to git's index again (git lfs checkout does not fail when its
- * own index update does). Its wait ends on Pendulum's answer, or with the agent's run (the reap after it). Exit 0 done,
- * 2 not a request, 3 refused, 4 no stage listening. Where no stage listens ($PENDULUM_LFS unset: an in-session run), it
- * names the plain command; inside a stage ($PENDULUM_ISSUE set) whose hand-off directory is gone, it says so.
- * The two waits after the answer are on git's index, which offers nothing to block on: another helper's checkout (a
- * lock directory) and another git's .git/index.lock are each tried again every second, for two minutes and one at
- * most (#1095: a checkout or a commit holds them for seconds).
+ * then a blocking read of the pipe, with a progress line at most every 30 s. Pendulum downloads the files and checks
+ * them out (outbox.mjs lfsOnRequest) before it answers. Its wait ends on Pendulum's answer, or with the agent's run
+ * (the reap after it). Exit 0 done, 2 not a request, 3 refused, 4 no stage hears it (the directory gone, or closed:
+ * stage-requests.mjs CLOSED_FILE). Where no stage listens ($PENDULUM_LFS unset: an in-session run), it names the plain
+ * command.
  */
 export const LFS_HELPER = `#!/bin/sh
 # Pendulum: bring in Git LFS files this checkout's .lfsconfig leaves out (pointer files). No credential is needed here.
@@ -84,35 +81,13 @@ mkfifo -m 600 "$answer" || { echo "pendulum-lfs: could not make the answer pipe"
 # Read and write: opening never blocks, and the pipe stays open between Pendulum's answer lines.
 exec 3<>"$answer"
 { echo "1 $id $large"; for p in "$@"; do printf '%s\\n' "$p"; done; } > "$tmp" && mv "$tmp" "$PENDULUM_LFS/req-$id" || { rm -f "$answer"; exit 2; }
+# Laid when Pendulum can no longer hear this directory: a request made before it is refused, one made after waits for nothing.
+[ -e "$PENDULUM_LFS/${CLOSED_FILE}" ] && { rm -f "$answer"; echo "pendulum-lfs: Pendulum no longer hears requests in this stage; the files stay pointers" >&2; exit 4; }
 said=0
-while IFS= read -r line <&3; do
+while :; do
+  IFS= read -r line <&3 || { rm -f "$answer"; echo "pendulum-lfs: the answer pipe could not be read; the files stay pointers" >&2; exit 4; }
   case "$line" in
-    done\\ *)
-      exec 3<&-; rm -f "$answer"
-      set -- $line "$@"; files=$2; bytes=$3; shift 3
-      # One checkout at a time: two at once contend for git's index, and one's files would show as changed.
-      lock="$PENDULUM_LFS/.checkout"; n=0
-      while ! mkdir "$lock" 2>/dev/null; do [ $n -ge 120 ] && { lock=""; break; }; sleep 1; n=$((n + 1)); done
-      [ -n "$lock" ] && trap 'rmdir "$lock" 2>/dev/null' EXIT
-      # From the top of the work tree: the patterns are the repository's paths, as Pendulum matched them.
-      cd "$(git rev-parse --show-toplevel)" || exit 1
-      # The files the checkout writes: those the patterns match, by git-lfs's own matcher, that are still pointer files.
-      todo=$(git lfs ls-files -n -I "$(IFS=,; printf '%s' "$*")" 2>/dev/null | while IFS= read -r f; do
-        case "$(head -c 64 -- "$f" 2>/dev/null)" in "${POINTER_HEAD}"*|"${LEGACY_POINTER_HEAD}"*) printf '%s\\n' "$f" ;; esac
-      done)
-      said=$(git lfs checkout -- "$@" 2>&1) || { echo "pendulum-lfs: the files arrived but git lfs checkout failed: $(printf '%s' "$said" | tail -n 2)" >&2; exit 1; }
-      # git lfs checkout exits 0 when its own index update fails, as it does while any other git in the checkout holds
-      # .git/index.lock: the files' index entries keep the pointers' size and git status shows them modified (#1095).
-      # They are added again here, where a failure shows: their bytes clean to the pointer the index holds, so only their
-      # stat changes. Another git that holds the index is waited for: tried again each second, a minute at most.
-      if [ -n "$todo" ]; then
-        n=0
-        until said=$(printf '%s\\n' "$todo" | git update-index --stdin 2>&1); do
-          [ $n -lt 60 ] || { echo "pendulum-lfs: the files arrived but git's index could not be updated: $(printf '%s' "$said" | tail -n 1)" >&2; exit 1; }
-          sleep 1; n=$((n + 1))
-        done
-      fi
-      echo "pendulum-lfs: $files file(s), $((bytes / 1048576)) MB, checked out"; exit 0 ;;
+    done\\ *) exec 3<&-; rm -f "$answer"; set -- $line; echo "pendulum-lfs: $2 file(s), $(($3 / 1048576)) MB, checked out"; exit 0 ;;
     refused\\ *) exec 3<&-; rm -f "$answer"; echo "pendulum-lfs: \${line#refused }" >&2; exit 3 ;;
     progress\\ *)
       now=$(date +%s)
@@ -122,7 +97,6 @@ while IFS= read -r line <&3; do
       fi ;;
   esac
 done
-rm -f "$answer"; echo "pendulum-lfs: the answer pipe closed with no answer; the files stay pointers" >&2; exit 4
 `;
 
 /**
@@ -166,13 +140,6 @@ export function lfsRoute({ dir, fetch, onDone = null }) {
     }
   };
   return { dir, helper: { name: LFS_HELPER_NAME, text: LFS_HELPER }, serve, what: "Git LFS requests", records: () => records.slice() };
-}
-
-/** A listener on `dir` for Git LFS requests alone (lfsRoute on openStageRequests): {records, stop}, null when its helper could not be laid. */
-export async function lfsListener({ dir, env, fetch, onDone = null, io }) {
-  const route = lfsRoute({ dir, fetch, onDone });
-  const listener = await openStageRequests({ env, routes: [route], ...(io ? { io } : {}) });
-  return listener && { records: route.records, stop: listener.stop, look: listener.look };
 }
 
 /** The task card's note when the stage's checkout leaves Git LFS files out (`left`: {files, bytes}), else "". */

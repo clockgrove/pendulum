@@ -564,7 +564,7 @@ Every harness login on disk is hidden:
 - the folders `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `COPILOT_HOME` name in `serve`'s environment;
 - every declared account.
 
-Each path is judged by where it really leads.
+Each path is judged by its real target.
 The stage's own login files are denied to every command; only the harness reads them.
 A login stored elsewhere under another name is not found.
 On macOS, Claude Code's Keychain login is not covered.
@@ -591,7 +591,7 @@ One Objective's stages also reach the hosts its approved `pendulum:host:` labels
 
 ### The sandbox probe
 
-`pendulum doctor --probe` runs the setup, install and validation commands once on a fresh default-branch copy, like a stage.
+`pendulum doctor --probe` runs the local setup, install and validation commands once on a fresh default-branch copy, like a stage.
 Each gap is a FAIL row with its fix, and doctor exits 1:
 - a refused host: the exact `PENDULUM_LOCAL_DOMAINS` entry (an address or `localhost` belongs in CI);
 - a refused socket or process start (macOS): move the command to CI under `PENDULUM_CI_CHECKS`;
@@ -613,11 +613,11 @@ Reviews never wait; resumed work meets a found gap too.
 
 - Claude Code runs with Pendulum's settings only, hooks off; the repository's `CLAUDE.md` still loads.
 - Codex and Copilot treat the clone as untrusted, skipping its config, hooks and MCP servers.
-- Before every harness start Pendulum restores the clone's harness settings and hooks.
+- Before every harness start Pendulum restores the clone's harness settings and hooks to the commit.
 
 ### The harness's own git reads only the clone's git directory
 
-Each harness runs git on the host, outside its sandbox.
+Each harness runs git on the host, outside its command sandbox.
 - Pendulum removes from `.git` anything that could point git at another directory, and checks out no submodule.
 - The harness's git ignores submodules and their changes.
 - The first `git` on the harness's PATH is Pendulum's guard, which refuses once `.git` is not the directory Pendulum cloned.
@@ -638,7 +638,7 @@ In the harness's own state, only what a run needs is writable; settings, hooks, 
 If `srt` leaves PATH mid-stage, the stage waits up to `PENDULUM_LOCAL_WAIT_MINUTES`, then Blocks naming `npm i -g @anthropic-ai/sandbox-runtime@latest`.
 
 Codex runs in the outer sandbox only where its own sandbox starts inside it, checked once per machine, account and version set.
-Where it does not, `serve` says so once and Codex runs with the other guards.
+Otherwise `serve` says so once and Codex runs with the other guards.
 
 Copilot needs `/dev/net/tun`, `slirp4netns`, `iptables` and related tools inside the outer sandbox, checked once per machine.
 Where that fails, `serve` refuses `PENDULUM_HARNESS=copilot`.
@@ -647,9 +647,8 @@ On Linux Copilot gets a private `TMPDIR`, denied to its commands, and writes no 
 ### The GitHub token
 
 The harness holds no GitHub token; what it needs from GitHub is in `$PENDULUM_IN`.
-CI results come on request (`$PENDULUM_CI/pendulum-ci`), read with the token's Actions read.
-Any job log in the repository is readable to the stage.
-Pendulum's own calls use the fine-grained token for this repository, never your `gh` login.
+CI results come on request (`$PENDULUM_CI/pendulum-ci`) with the token's Actions read, only from jobs on the branch's commits or the default branch's head.
+Pendulum's own calls use this repository's fine-grained token, never your `gh` login.
 Each stage reads the token once from a pipe, never from its environment or a file, and no sandbox can read `/proc`.
 
 ### Your toolchain in the sandbox

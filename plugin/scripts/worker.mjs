@@ -986,7 +986,7 @@ async function main() {
   // What the agent's sandbox holds no credential for, on its request, read with Pendulum's own token: Git LFS files the
   // repository's .lfsconfig leaves out (#1074, its helper in $PENDULUM_LFS) and CI results on GitHub (#1384, $PENDULUM_CI).
   const lfsRoute = lfs.used && lfs.ok ? lfsRequests({ io, outbox, progress, deadlineAt }) : null;
-  const ciRoute = ciRequests({ io, repo, branch, token: token.token, actionsToken: inputs.githubToken || token.token, secrets: heldSecrets });
+  const ciRoute = ciRequests({ io, repo, branch, base: defaultBranch, token: token.token, actionsToken: inputs.githubToken || token.token, secrets: heldSecrets });
   requests = await openStageRequests({ env: childBase, routes: [lfsRoute, ciRoute].filter(Boolean) });
   lfsAsked = lfsRoute && requests?.has(lfsRoute) ? lfsRoute : null;
   ciAsked = requests?.has(ciRoute) ? ciRoute : null;

@@ -435,6 +435,9 @@ if (op === "write") {
       drop(file);
     }
   }
+} else if (op === "there") {
+  // Which of the named files are there as regular files (no link followed): a request's answer names only those.
+  out.there = names.filter((n) => { const st = fs.lstatSync(path.join(dir, n), { throwIfNoEntry: false }); return !!st && st.isFile(); });
 } else if (op === "say") {
   // One line of an answer to a request (stage-requests.mjs): written into the answer pipe the asking helper made and
   // holds open, never into anything else (a file, a link); a pipe nobody reads (the helper is gone) is left alone.
@@ -663,11 +666,13 @@ export async function putFiles(root, files, env = process.env) {
 /**
  * A request directory ($PENDULUM_LFS, $PENDULUM_CI: stage-requests.mjs): `take` reads and removes the agent's requests,
  * {name: text}; `put` writes files there whole ({name: {text, mode?}}, replacing what is there); `say` writes one
- * answer line into the pipe `name` the helper waits on ({gone} when no helper reads it). All in the agent's own
+ * answer line into the pipe `name` the helper waits on ({gone} when no helper reads it, or it is no pipe); `there` gives
+ * those of `names` there as regular files. All in the agent's own
  * sandbox, as every hand-off file is. The directory is not $PENDULUM_IN, which each render writes afresh, so an answer
  * outlives a render between passes.
  */
 export const takeRequests = (dir, env) => agentIo("take", dir, [], env);
+export const requestFilesThere = async (dir, names, env) => (await agentIo("there", dir, names, env)).there ?? [];
 export const sayRequestLine = (dir, name, line, env) => agentIo("say", dir, [name], env, `${line}\n`);
 export const putRequestFiles = (dir, files, env) => agentIo("put", dir, [], env, JSON.stringify(Object.fromEntries(Object.entries(files).map(([n, f]) => [n, { ...f, replace: true }]))));
 
