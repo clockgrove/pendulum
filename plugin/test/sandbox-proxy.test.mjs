@@ -91,14 +91,21 @@ test("#1372 a proxy with no relay refuses the relay's name, and passes loopback 
   }
 });
 
-test("#1440 close() ends a tunnel whose far end never closes, so the stage that closes the proxy ends", { timeout: 20_000 }, async () => {
+test("#1440 close() ends a tunnel whose far end never closes and a CONNECT still in its lookup, so the stage that closes the proxy ends", { timeout: 20_000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "proxy-"));
   // A far end that takes the client's close and never sends its own: a peer lost to a dropped network.
   const held = [];
   const service = net.createServer({ allowHalfOpen: true }, (s) => held.push(s.resume()));
   await new Promise((r) => service.listen(0, "127.0.0.1", r));
-  const proxy = await openSandboxProxy({ socketPath: join(dir, "proxy.sock"), relaySocket: null });
+  // A CONNECT whose name never resolves: still in its lookup when the proxy closes.
+  let asked = null;
+  const lookedUp = new Promise((r) => (asked = r));
+  const proxy = await openSandboxProxy({ socketPath: join(dir, "proxy.sock"), relaySocket: null, resolve: () => (asked(), new Promise(() => {})) });
   try {
+    proxy.allow(["example.com"]);
+    const pending = net.connect({ path: proxy.socketPath }, () => pending.write("CONNECT example.com:443 HTTP/1.1\r\n\r\n"));
+    const dropped = new Promise((r) => pending.on("close", r).on("error", () => {}));
+    await lookedUp;
     proxy.services([service.address().port]);
     assert.equal(status(await new Promise((done) => {
       const c = net.connect({ path: proxy.socketPath }, () => c.write(`CONNECT 127.0.0.1:${service.address().port} HTTP/1.1\r\n\r\n`));
@@ -106,6 +113,7 @@ test("#1440 close() ends a tunnel whose far end never closes, so the stage that 
       c.on("error", () => {});
     })), 200);
     await proxy.close();
+    await dropped;
   } finally {
     for (const s of held) s.destroy();
     service.close();
