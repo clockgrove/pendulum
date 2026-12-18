@@ -5273,6 +5273,13 @@ export class Local {
       return got;
     };
     const start = (n, stage, task, pr = null, more = {}) => {
+      // One stage per Objective here, whatever path starts it (#1352): a second start finds the first in `running` and
+      // does nothing; the slot taken for it goes to the next take.
+      if (running.has(n)) {
+        if (held.length > unclaimed) unclaimed += 1;
+        log(`#${n}: its ${this.stagesHere?.has(n) ? flightName(this.stagesHere.get(n)) : "stage"} runs here; no ${stage} start beside it`);
+        return;
+      }
       // A start without a slot taken for it would be a bug in the counts above: it then holds none rather than fail.
       const slot = held.shift() ?? { assign() {}, release() {} };
       slot.assign({ issue: n, stage });
@@ -5659,6 +5666,8 @@ export class Local {
       for (const n of resumes) {
         log(`#${n}: resuming (this machine held it when it went away)`);
         slots.start(n, "resume", () => track(n, this.resume(n)).catch((e) => log(`#${n} resume failed: ${e.message.slice(0, 200)}`)));
+        // Its stage has no record until the resume's reads end: never reviewed beside it (#1352).
+        busy.add(n);
       }
       // The Objectives a stage of this loop runs on while pendingReviews reads (one may end, and write, meanwhile); the
       // reviews this tick starts join them below, ended by the dispatch or not.
