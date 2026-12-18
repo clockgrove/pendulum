@@ -113,7 +113,7 @@ test("#1074 the helper asks, waits for Pendulum's answer and checks the files ou
   const s = await stage("helper");
   const env = { PATH: process.env.PATH, HOME: process.env.HOME, ...quiet };
   const dirs = await handoffDirs(env, mkdtempSync(join(tmpdir(), "pendulum-lfs-handoff-")));
-  const listener = await lfsListener({ dir: dirs.lfs, env, fetch: (p, o) => s.box.lfsOnRequest(p, o), listMs: { host: 50, sandbox: 50 } });
+  const listener = await lfsListener({ dir: dirs.lfs, env, fetch: (p, o) => s.box.lfsOnRequest(p, o) });
   try {
     assert.equal(readFileSync(join(dirs.lfs, LFS_HELPER_NAME), "utf8"), LFS_HELPER);
     const agent = { ...env, ...dirs.env };
@@ -153,7 +153,7 @@ test("#1074 in srt with no network the helper still gets its files: the request 
   writeFileSync(settings, JSON.stringify({ network: { allowedDomains: [], deniedDomains: [] }, filesystem: { denyRead: [], allowWrite: [root, s.work], denyWrite: [] } }));
   const env = { PATH: process.env.PATH, HOME: process.env.HOME, ...quiet, TMPDIR: root, PENDULUM_LOCAL_SRT: settings };
   const dirs = await handoffDirs(env, root);
-  const listener = await lfsListener({ dir: dirs.lfs, env, fetch: (p, o) => s.box.lfsOnRequest(p, o), listMs: { host: 100, sandbox: 100 } });
+  const listener = await lfsListener({ dir: dirs.lfs, env, fetch: (p, o) => s.box.lfsOnRequest(p, o) });
   try {
     const got = await helper(dirs.lfs, s.work, ["bench/one/**"], { ...env, ...dirs.env }, ["srt", "-s", settings, "--", "env", `TMPDIR=${root}`]);
     assert.equal(got.code, 0, got.err);

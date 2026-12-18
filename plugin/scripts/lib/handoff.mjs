@@ -435,6 +435,17 @@ if (op === "write") {
       drop(file);
     }
   }
+} else if (op === "say") {
+  // One line of an answer to a request (stage-requests.mjs): written into the answer pipe the asking helper made and
+  // holds open, never into anything else (a file, a link); a pipe nobody reads (the helper is gone) is left alone.
+  let fd;
+  try { fd = fs.openSync(path.join(dir, names[0]), C.O_WRONLY | C.O_NONBLOCK | C.O_NOFOLLOW); } catch (e) { out.gone = e.code; }
+  if (fd !== undefined) {
+    try {
+      if (fs.fstatSync(fd).isFIFO()) fs.writeSync(fd, fs.readFileSync(0, "utf8"));
+      else out.gone = "not a pipe";
+    } catch (e) { out.gone = e.code; } finally { fs.closeSync(fd); }
+  }
 } else if (op === "clear") {
   for (const n of names) fs.rmSync(path.join(dir, n), { force: true });
 } else if (op === "tree" && isDir(dir)) {
@@ -651,11 +662,13 @@ export async function putFiles(root, files, env = process.env) {
 
 /**
  * A request directory ($PENDULUM_LFS, $PENDULUM_CI: stage-requests.mjs): `take` reads and removes the agent's requests,
- * {name: text}; `put` writes files there whole ({name: {text, mode?}}, replacing what is there), both in the agent's
- * own sandbox, as every hand-off file is. The directory is not $PENDULUM_IN, which each render writes afresh, so an
- * answer outlives a render between passes.
+ * {name: text}; `put` writes files there whole ({name: {text, mode?}}, replacing what is there); `say` writes one
+ * answer line into the pipe `name` the helper waits on ({gone} when no helper reads it). All in the agent's own
+ * sandbox, as every hand-off file is. The directory is not $PENDULUM_IN, which each render writes afresh, so an answer
+ * outlives a render between passes.
  */
 export const takeRequests = (dir, env) => agentIo("take", dir, [], env);
+export const sayRequestLine = (dir, name, line, env) => agentIo("say", dir, [name], env, `${line}\n`);
 export const putRequestFiles = (dir, files, env) => agentIo("put", dir, [], env, JSON.stringify(Object.fromEntries(Object.entries(files).map(([n, f]) => [n, { ...f, replace: true }]))));
 
 /** Remove hand-off files before a pass whose own record must not be mistaken for an earlier one's. */

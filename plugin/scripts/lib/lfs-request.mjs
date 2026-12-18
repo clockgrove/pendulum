@@ -1,12 +1,12 @@
 // Git LFS files on demand (#1074): a repository's .lfsconfig leaves folders out of a stage's checkout (lfs.fetchexclude),
 // and a task that reads one asks for it. The agent's shell has no GitHub credential, so a bare `git lfs pull` fails there
-// by design; instead its helper (LFS_HELPER, laid in $PENDULUM_LFS) writes one request file and waits, and Pendulum, on
-// its trusted side, reads the request through the agent's sandbox (handoff.mjs takeRequests), downloads the matching objects
-// with its own token into the machine's store, hands them to the checkout as every Git LFS hand-over is (outbox.mjs
-// lfsOnRequest), and answers in a file the helper reads. The helper then checks the files out. No token, no new host.
+// by design; instead its helper (LFS_HELPER, laid in $PENDULUM_LFS) writes one request file and waits on its answer
+// pipe, and Pendulum, on its trusted side (stage-requests.mjs), downloads the matching objects with its own token into
+// the machine's store, hands them to the checkout as every Git LFS hand-over is (outbox.mjs lfsOnRequest), and answers
+// into that pipe. The helper then checks the files out. No token, no new host.
 import { LEGACY_POINTER_HEAD, LFS_FETCH_WARN_BYTES, POINTER_HEAD } from "./lfs.mjs";
 import { log } from "./inputs.mjs";
-import { requestListener } from "./stage-requests.mjs";
+import { openStageRequests } from "./stage-requests.mjs";
 
 /**
  * The bounds on one request: patterns, a pattern's length, all patterns' length together (they reach git-lfs as one
@@ -52,13 +52,16 @@ export function parseLfsRequest(text, name = "") {
 }
 
 /**
- * The helper, run by the agent as `sh "$PENDULUM_LFS/pendulum-lfs" [--large] <pattern>...`: one request file (a random
- * id, written whole then renamed: concurrent sub-agents each have their own), then one blocking wait for the answer,
- * with a progress line at most every 30 s; then `git lfs checkout` of the patterns, from the work tree's top, and the
- * files it wrote added to git's index again (git lfs checkout does not fail when its own index update does). Its wait is bounded: 90 s for the
- * first word, an hour in all. Exit 0 done, 2 not a request, 3 refused, 4 no answer. Where no stage listens
- * ($PENDULUM_LFS unset: an in-session run), it names the plain command; inside a stage ($PENDULUM_ISSUE set) whose
- * hand-off directory is gone, it says so.
+ * The helper, run by the agent as `sh "$PENDULUM_LFS/pendulum-lfs" [--large] <pattern>...`: its answer pipe made and
+ * held open, one request file (a random id, written whole then renamed: concurrent sub-agents each have their own),
+ * then a blocking read of the pipe, with a progress line at most every 30 s; then `git lfs checkout` of the patterns,
+ * from the work tree's top, and the files it wrote added to git's index again (git lfs checkout does not fail when its
+ * own index update does). Its wait ends on Pendulum's answer, or with the agent's run (the reap after it). Exit 0 done,
+ * 2 not a request, 3 refused, 4 no stage listening. Where no stage listens ($PENDULUM_LFS unset: an in-session run), it
+ * names the plain command; inside a stage ($PENDULUM_ISSUE set) whose hand-off directory is gone, it says so.
+ * The two waits after the answer are on git's index, which offers nothing to block on: another helper's checkout (a
+ * lock directory) and another git's .git/index.lock are each tried again every second, for two minutes and one at
+ * most (#1095: a checkout or a commit holds them for seconds).
  */
 export const LFS_HELPER = `#!/bin/sh
 # Pendulum: bring in Git LFS files this checkout's .lfsconfig leaves out (pointer files). No credential is needed here.
@@ -76,15 +79,17 @@ done
 id=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \\n')
 case "$id" in ????????????????) ;; *) echo "pendulum-lfs: could not make a request id" >&2; exit 2 ;; esac
 tmp="$PENDULUM_LFS/.req-$id.tmp"
-{ echo "1 $id $large"; for p in "$@"; do printf '%s\\n' "$p"; done; } > "$tmp" && mv "$tmp" "$PENDULUM_LFS/req-$id" || exit 2
 answer="$PENDULUM_LFS/ans-$id"
-waited=0; said=-30
-while :; do
-  line=$(head -n 1 "$answer" 2>/dev/null)
+mkfifo -m 600 "$answer" || { echo "pendulum-lfs: could not make the answer pipe" >&2; exit 2; }
+# Read and write: opening never blocks, and the pipe stays open between Pendulum's answer lines.
+exec 3<>"$answer"
+{ echo "1 $id $large"; for p in "$@"; do printf '%s\\n' "$p"; done; } > "$tmp" && mv "$tmp" "$PENDULUM_LFS/req-$id" || { rm -f "$answer"; exit 2; }
+said=0
+while IFS= read -r line <&3; do
   case "$line" in
     done\\ *)
+      exec 3<&-; rm -f "$answer"
       set -- $line "$@"; files=$2; bytes=$3; shift 3
-      rm -f "$answer"
       # One checkout at a time: two at once contend for git's index, and one's files would show as changed.
       lock="$PENDULUM_LFS/.checkout"; n=0
       while ! mkdir "$lock" 2>/dev/null; do [ $n -ge 120 ] && { lock=""; break; }; sleep 1; n=$((n + 1)); done
@@ -108,33 +113,32 @@ while :; do
         done
       fi
       echo "pendulum-lfs: $files file(s), $((bytes / 1048576)) MB, checked out"; exit 0 ;;
-    refused\\ *) rm -f "$answer"; echo "pendulum-lfs: \${line#refused }" >&2; exit 3 ;;
+    refused\\ *) exec 3<&-; rm -f "$answer"; echo "pendulum-lfs: \${line#refused }" >&2; exit 3 ;;
     progress\\ *)
-      if [ $((waited - said)) -ge 30 ]; then
+      now=$(date +%s)
+      if [ $((now - said)) -ge 30 ]; then
         got=$(echo "$line" | cut -d ' ' -f 2); all=$(echo "$line" | cut -d ' ' -f 3)
-        echo "pendulum-lfs: downloading, $((got / 1048576)) of $((all / 1048576)) MB"; said=$waited
+        echo "pendulum-lfs: downloading, $((got / 1048576)) of $((all / 1048576)) MB"; said=$now
       fi ;;
-    received) ;;
-    *) [ "$waited" -ge 90 ] && { rm -f "$PENDULUM_LFS/req-$id"; echo "pendulum-lfs: Pendulum did not answer in 90 s; the files stay pointers" >&2; exit 4; } ;;
   esac
-  [ "$waited" -ge 3600 ] && { echo "pendulum-lfs: no answer within an hour; the files stay pointers" >&2; exit 4; }
-  sleep 1; waited=$((waited + 1))
 done
+rm -f "$answer"; echo "pendulum-lfs: the answer pipe closed with no answer; the files stay pointers" >&2; exit 4
 `;
 
 /**
- * The stage's listener for the agent's Git LFS requests ($PENDULUM_LFS, `dir`; stage-requests.mjs requestListener):
- * lays the helper, then answers each request by `fetch(patterns, {large, onProgress, signal})` (outbox.mjs
- * lfsOnRequest), its progress written at most every five seconds. `onDone(record)` is told each request's record ({at,
- * patterns, large, outcome, reason, files, bytes, downloadBytes, ms}); `records()` gives them all (result.json lfsRequests).
+ * The route for the agent's Git LFS requests ($PENDULUM_LFS, `dir`) on the stage's listener (stage-requests.mjs
+ * openStageRequests): its helper, and each request answered by `fetch(patterns, {large, onProgress, signal})`
+ * (outbox.mjs lfsOnRequest), its progress written at most every five seconds. `onDone(record)` is told each request's
+ * record ({at, patterns, large, outcome, reason, files, bytes, downloadBytes, ms}); `records()` gives them all
+ * (result.json lfsRequests).
  */
-export async function lfsListener({ dir, env, fetch, onDone = null, io, listMs }) {
+export function lfsRoute({ dir, fetch, onDone = null }) {
   const records = [];
   const serve = async (name, text, { answer, signal }) => {
     const req = parseLfsRequest(text, name);
     if (!req.id) return;
     if (req.refused) return void (await answer(req.id, `refused ${req.refused}`));
-    // The answer file is written one line at a time, in order: a progress line never lands after the last answer.
+    // The answer is written one line at a time, in order: a progress line never lands after the last answer.
     let said = answer(req.id, "received");
     const say = (line) => (said = said.then(() => answer(req.id, line)));
     const t0 = Date.now();
@@ -161,8 +165,14 @@ export async function lfsListener({ dir, env, fetch, onDone = null, io, listMs }
       // a card line never fails a request
     }
   };
-  const listener = await requestListener({ dir, env, helper: { name: LFS_HELPER_NAME, text: LFS_HELPER }, serve, what: "Git LFS requests", ...(io ? { io } : {}), ...(listMs ? { listMs } : {}) });
-  return { records: () => records.slice(), stop: listener.stop, tick: listener.tick };
+  return { dir, helper: { name: LFS_HELPER_NAME, text: LFS_HELPER }, serve, what: "Git LFS requests", records: () => records.slice() };
+}
+
+/** A listener on `dir` for Git LFS requests alone (lfsRoute on openStageRequests): {records, stop}, null when its helper could not be laid. */
+export async function lfsListener({ dir, env, fetch, onDone = null, io }) {
+  const route = lfsRoute({ dir, fetch, onDone });
+  const listener = await openStageRequests({ env, routes: [route], ...(io ? { io } : {}) });
+  return listener && { records: route.records, stop: listener.stop, look: listener.look };
 }
 
 /** The task card's note when the stage's checkout leaves Git LFS files out (`left`: {files, bytes}), else "". */
@@ -173,25 +183,19 @@ export function lfsCardNote(left) {
 }
 
 /**
- * A stage's Git LFS requests, opened once its hand-off is (`io`, handoff.mjs openHandoff) and its checkout's Git LFS is
- * set up: the listener on $PENDULUM_LFS, each request served by outbox.lfsOnRequest within the stage's end
- * (`deadlineAt`), and a line beside the stage's running step (`step`) on its progress card for each one done. Null when
- * the helper could not be laid (logged): the stage goes on, its card names no command.
+ * A stage's Git LFS requests, once its hand-off is open (`io`, handoff.mjs openHandoff) and its checkout's Git LFS is
+ * set up: the route on $PENDULUM_LFS for the stage's listener (stage-requests.mjs openStageRequests), each request
+ * served by outbox.lfsOnRequest within the stage's end (`deadlineAt`), and a line beside the stage's running step
+ * (`step`) on its progress card for each one done.
  */
-export async function openLfsRequests({ io, env, outbox, progress = null, deadlineAt = Infinity, step = "work" }) {
-  try {
-    return await lfsListener({
-      dir: io.dirs.lfs,
-      env,
-      fetch: (patterns, opts) => outbox.lfsOnRequest(patterns, { ...opts, timeoutMs: Number.isFinite(deadlineAt) ? Math.max(1, deadlineAt - Date.now()) : undefined }),
-      onDone: (r) => {
-        if (r.outcome !== "done" || !progress) return;
-        // Counts only: the agent's patterns never reach the GitHub comment this line is part of.
-        progress(`Git LFS files fetched on request: ${r.files} file(s), ${r.downloadBytes} bytes downloaded`, { step, aside: true, pass: false, lfsAsked: r.files, lfsDone: r.downloadBytes, lfsTotal: r.downloadBytes })?.catch?.(() => {});
-      },
-    });
-  } catch (e) {
-    log(`Git LFS requests: the helper could not be laid (${String(e?.message || e).slice(0, 160)}); left-out files stay pointers`);
-    return null;
-  }
+export function lfsRequests({ io, outbox, progress = null, deadlineAt = Infinity, step = "work" }) {
+  return lfsRoute({
+    dir: io.dirs.lfs,
+    fetch: (patterns, opts) => outbox.lfsOnRequest(patterns, { ...opts, timeoutMs: Number.isFinite(deadlineAt) ? Math.max(1, deadlineAt - Date.now()) : undefined }),
+    onDone: (r) => {
+      if (r.outcome !== "done" || !progress) return;
+      // Counts only: the agent's patterns never reach the GitHub comment this line is part of.
+      progress(`Git LFS files fetched on request: ${r.files} file(s), ${r.downloadBytes} bytes downloaded`, { step, aside: true, pass: false, lfsAsked: r.files, lfsDone: r.downloadBytes, lfsTotal: r.downloadBytes })?.catch?.(() => {});
+    },
+  });
 }

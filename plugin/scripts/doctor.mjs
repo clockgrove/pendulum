@@ -21,7 +21,7 @@ import { tarAsAgent, untarAsAgent } from "./lib/untar.mjs";
 import { preparePendulumHome, realRoots, runnerLaunch } from "./lib/claude-runner.mjs";
 import { CODEX_RUNNER_HOME, CONFINEMENT_PROBE, DECOY_LAUNCH, PROBE_MARKER, offListHost, resetCodexState } from "./lib/codex-runner.mjs";
 import { randomBytes } from "node:crypto";
-import { COLUMNS, blockedByRelations, collaboratorPermission, findProject, getRepo, ghLoginToken, listRulesets, repoOf, rest, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
+import { COLUMNS, actionsRefused, blockedByRelations, collaboratorPermission, findProject, getRepo, ghLoginToken, jobLogRead, listRulesets, repoOf, rest, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
 import { APP_ID_VARIABLE, UNION_LOCAL_SETTINGS, localRoute, unionList, valueProblem, appIdVariable, PENDULUM_VERSION, validationRun, GUESS_MAX_HOURS, guessHoursMs, timeZoneName, localLimits, machineSettings, input, mask, logTo, readFlags, resolveInputs, workflowDriftLines, workflowSettings, appliedLayers, ignoredLines, layerLines, organizationVariablesLine, settingLayers, workflowHarness } from "./lib/inputs.mjs";
 import { machineZone } from "./lib/clock.mjs";
 import { REVIEW_LABEL, commandRefs, commandText, dependenciesRefused, parseMaintainer, protectedPaths, refusalReason, selfLogin, setupGuard, unprotectedFiles } from "./lib/logic.mjs";
@@ -668,17 +668,39 @@ export async function rerunProbeCheck({ repo, token }) {
 }
 
 /**
- * Whether local mode's token can read Actions (LOCAL.md lists Actions read as needed, #1384): every stage reads a CI
- * job's log with it, for red-check triage and for the agent's CI requests (ci-request.mjs). `read` is GitHub's answer to
- * a list of the repository's workflow runs: {ok: true}, or the error. A 403 that is no rate limit, or a 404 (the
- * repository itself read already), is the token lacking Actions read: FAIL with the fix. Anything else is not verified.
+ * Whether local mode's token can read what a stage reads with it on Actions (LOCAL.md lists Actions read as needed,
+ * #1384): a CI job's log, for red-check triage and for the agent's CI requests (ci-request.mjs). `read` is how
+ * probeActionsRead's read went: {ok: true} (a job's log read), {none: true} (no completed run with a job: nothing to
+ * read), or {error}. A 403 that is no rate limit, or a 404, is the token lacking Actions read: FAIL with the fix.
+ * Anything else is not verified.
  */
 export function actionsReadCheck(read) {
   const name = "actions read";
-  if (read?.ok) return PASS(name, "the token can read the repository's Actions runs and job logs");
+  if (read?.ok) return PASS(name, "the token read a job's log of the repository's newest completed workflow run");
+  if (read?.none) return WARN(name, "not verified: the repository has no completed workflow run with a job whose log could be read", "run doctor again once a workflow has run; the token needs Actions read (LOCAL.md)");
   const e = read?.error;
-  if (e?.status === 404 || (e?.status === 403 && !e.rateLimited)) return FAIL(name, `GitHub answered ${e.status} to a list of the repository's workflow runs: the token lacks Actions: read`, "give the local token Actions read (LOCAL.md); without it no stage can read a CI job's log, for red-check triage or for the agent");
-  return WARN(name, `not verified: GitHub answered a list of the workflow runs with ${e?.status || "no answer"}`, "run doctor again; the token needs Actions read (LOCAL.md)");
+  if (actionsRefused(e)) return FAIL(name, `GitHub answered ${e.status} to a read of a job's log: the token lacks Actions: read`, "give the local token Actions read (LOCAL.md); without it no stage can read a CI job's log, for red-check triage or for the agent");
+  return WARN(name, `not verified: GitHub answered a read of a job's log with ${e?.status || "no answer"}`, "run doctor again; the token needs Actions read (LOCAL.md)");
+}
+
+/**
+ * What a stage reads with the token, read once for actionsReadCheck: the newest completed workflow run, its first
+ * job, and that job's log (github.mjs jobLogRead, as the stage reads it). Listing the runs alone proves nothing: on a
+ * public repository it passes with no credential at all.
+ */
+export async function probeActionsRead({ repo, token }) {
+  try {
+    const runs = await rest(`repos/${repo.full}/actions/runs?status=completed&per_page=1`, { token });
+    const run = runs?.workflow_runs?.[0];
+    if (!run) return { none: true };
+    const jobs = await rest(`repos/${repo.full}/actions/runs/${run.id}/jobs?per_page=1`, { token });
+    const job = jobs?.jobs?.[0];
+    if (!job) return { none: true };
+    await jobLogRead(repo, job.id, { token });
+    return { ok: true };
+  } catch (error) {
+    return { error };
+  }
 }
 
 /**
@@ -990,7 +1012,7 @@ export async function githubChecks({ inputs, repo, token, app, notice = false, e
   // doctor checks it may (not in a stage), unless no decision call runs (decision_route off, or gateway with no key).
   if (local && !job && token && deciderKind({ inputs, env }).name !== "off") out.push(await probeRerun({ repo, token }));
   // Every local stage reads CI job logs with this token (triage, the agent's CI requests): doctor checks it may.
-  if (local && !job && token) out.push(actionsReadCheck(await rest(`repos/${repo.full}/actions/runs?per_page=1`, { token }).then(() => ({ ok: true }), (error) => ({ error }))));
+  if (local && !job && token) out.push(actionsReadCheck(await probeActionsRead({ repo, token })));
   // Which decider answers the decision calls (red-check triage, the drift advisory): where the key is read, a job or local mode.
   if (job || local) out.push(deciderCheck({ inputs, env }));
   // OpenRouter's key limits (GET /api/v1/key, free): Pendulum's decision key and the worker's relayed key.

@@ -45,8 +45,9 @@ import { TRIAGE_MODEL, confidenceFloor, openTriage, pendulumKeys, triageGoal } f
 import { deciderKind, openDecider, openSecondOpinion, settleDecisionCosts } from "./lib/decider.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
 import { openWorkerSecrets, packShellSecrets } from "./lib/worker-secrets.mjs";
-import { ciCardNote, openCiRequests } from "./lib/ci-request.mjs";
-import { lfsCardNote, openLfsRequests } from "./lib/lfs-request.mjs";
+import { ciCardNote, ciRequests } from "./lib/ci-request.mjs";
+import { lfsCardNote, lfsRequests } from "./lib/lfs-request.mjs";
+import { openStageRequests } from "./lib/stage-requests.mjs";
 import { closeWorkerRelay, openWorkerRelay } from "./lib/worker-relay.mjs";
 import { CALL_LOG, stageBlockCause, stageBlockReason } from "./lib/gateway-relay.mjs";
 import { GOALS, openDrift } from "./lib/drift.mjs";
@@ -1607,9 +1608,10 @@ async function main() {
   let shellSecretValues = [];
   // The gateway relay for the fix and answer passes (lib/worker-relay.mjs), closed and booked when the stage ends.
   let relay = null;
-  // The listener for the agent's Git LFS requests (lfs-request.mjs), stopped and recorded when the stage ends.
+  // The stage's listener for the agent's requests (stage-requests.mjs), stopped when the stage ends; its routes for Git
+  // LFS files (lfs-request.mjs, its records kept) and CI results (ci-request.mjs), each null when not open.
+  let requests = null;
   let lfsAsked = null;
-  // The listener for the agent's CI requests (ci-request.mjs), stopped when the stage ends.
   let ciAsked = null;
   const progress = progressReporter(repo, issue, token, { stage: "review", harness: inputs.harness, model: inputs.reviewerModel });
   if (pr.html_url) progress.link(`PR #${pr.number}`, pr.html_url);
@@ -1632,12 +1634,14 @@ async function main() {
   // Automatic account choice on GitHub Actions and the cloud sandbox (lib/route-holds.mjs routeLimits, #268): a usage
   // limit holds this stage's account in Pendulum's records on GitHub, and the review goes on on a free one.
   let limits = null;
+  // Every secret the stage holds, masked in what it uploads and in a CI log it hands the agent.
+  const stageSecrets = () => [...Object.values(cred.env), ...Object.values(reviewerCred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey];
   // A cancelled job (the runner's stop signal) still leaves the stage's own usage record (session.mjs onCancel).
   onCancel((sig) =>
     cancelledEnd(sig, {
       usageDir,
       mask: [eventsFile, join(usageDir, CALL_LOG)],
-      secrets: [...Object.values(cred.env), ...Object.values(reviewerCred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey],
+      secrets: stageSecrets(),
       fields: () => ({ progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), account: process.env.PENDULUM_STAGE_ACCOUNT ?? null, spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, passes, credentialBasis: "see worker", billing: credentialBilling, reentry, rerun: rerunRecord(), judgeOnly, workerKey: relay ? relay.totals() : null, reviewer: reviewerUsage() }),
       sessionOf: (recs) => sessionsOf(recs),
     }),
@@ -1672,8 +1676,7 @@ async function main() {
     keeper.stop();
     // Totals once the relay has closed: every call in flight is priced by then.
     await closeWorkerRelay(relay);
-    lfsAsked?.stop();
-    ciAsked?.stop();
+    requests?.stop();
     const workerKey = relay ? relay.totals() : null;
     const masked = maskMarked(usageDir, "events.jsonl", [...Object.values(cred.env), ...Object.values(reviewerCred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey]);
     if (masked) log(`masked ${masked} secret occurrence(s) in events.jsonl`);
@@ -2220,10 +2223,13 @@ async function main() {
   // $PENDULUM_IN and $PENDULUM_OUT: fresh for this stage; the harness writes nothing to GitHub (lib/handoff.mjs).
   const io = await openHandoff({ repo, issue, issueData, env: childBase, opts: token, outbox, branch, record: planned.record });
   io.set({ decisions, prNumber: pr.number });
-  // Git LFS files the repository's .lfsconfig leaves out, on the agent's request (#1074): its helper in $PENDULUM_LFS.
-  if (lfs.used && lfs.ok) lfsAsked = await openLfsRequests({ io, env: childBase, outbox, progress, deadlineAt, step: "review" });
-  // CI results on GitHub (#1384), on the agent's request, read with Pendulum's token: its helper in $PENDULUM_CI.
-  ciAsked = await openCiRequests({ io, env: childBase, repo, branch, token: token.token, actionsToken: inputs.githubToken || token.token });
+  // What the agent's sandbox holds no credential for, on its request, read with Pendulum's own token: Git LFS files the
+  // repository's .lfsconfig leaves out (#1074, its helper in $PENDULUM_LFS) and CI results on GitHub (#1384, $PENDULUM_CI).
+  const lfsRoute = lfs.used && lfs.ok ? lfsRequests({ io, outbox, progress, deadlineAt, step: "review" }) : null;
+  const ciRoute = ciRequests({ io, repo, branch, token: token.token, actionsToken: inputs.githubToken || token.token, secrets: stageSecrets });
+  requests = await openStageRequests({ env: childBase, routes: [lfsRoute, ciRoute].filter(Boolean) });
+  lfsAsked = lfsRoute && requests?.has(lfsRoute) ? lfsRoute : null;
+  ciAsked = requests?.has(ciRoute) ? ciRoute : null;
   const harnessEnv = { ...childBase, ...cred.env, ...io.env, PENDULUM_ISSUE: String(issue), PENDULUM_BRANCH: branch, ...(inputs.compactionWindow ? { PENDULUM_COMPACTION_WINDOW: inputs.compactionWindow } : {}), PENDULUM_PROMPT_CACHE_TTL: inputs.promptCacheTtl };
   // The reviewer's calls' env (#1050): the same, on the reviewer harness's own setup and credential where it is another.
   const reviewerEnv = split ? { ...scrubbedEnv(reviewerStageEnv(childBase, process.env)), ...reviewerCred.env, ...io.env, PENDULUM_ISSUE: String(issue), PENDULUM_BRANCH: branch, ...(inputs.compactionWindow ? { PENDULUM_COMPACTION_WINDOW: inputs.compactionWindow } : {}), PENDULUM_PROMPT_CACHE_TTL: inputs.promptCacheTtl } : harnessEnv;

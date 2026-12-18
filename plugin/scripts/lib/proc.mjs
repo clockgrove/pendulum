@@ -225,6 +225,36 @@ export function runnerCommand(cmd, env) {
   throw new Error(`${cmd} is not in ${SAFE_PATH}`);
 }
 
+// What must live as the agent while its harness runs (stage-requests.mjs's request watcher): the reap after each agent
+// run kills the agent's processes (its lane's), so each hook runs as a run starts (`fn("start")`), and after a run's
+// reap while another run (another lane's) is still under way (`fn("reaped")`: what it started may be gone).
+// `onAgentRun(fn)` returns its removal. A hook's failure is its own.
+const AT_AGENT_RUN = new Set();
+let agentRuns = 0;
+export const onAgentRun = (fn) => {
+  AT_AGENT_RUN.add(fn);
+  return () => AT_AGENT_RUN.delete(fn);
+};
+const agentRunHooks = (phase) => {
+  for (const fn of AT_AGENT_RUN) {
+    try {
+      fn(phase);
+    } catch {
+      // a hook never stops a run
+    }
+  }
+};
+/** A harness run starts: each onAgentRun hook runs. */
+export function agentRunStarts() {
+  agentRuns += 1;
+  agentRunHooks("start");
+}
+/** A harness run has ended and been reaped: the hooks run again while another run is under way (its reap took theirs). */
+export function agentRunEnded() {
+  agentRuns = Math.max(0, agentRuns - 1);
+  if (agentRuns) agentRunHooks("reaped");
+}
+
 /**
  * After an agent run: every unit the agent runs in is stopped (its whole cgroup killed) and any process of the agent's
  * left is killed, before Pendulum reads anything it left. While another lane runs, only the caller's lane (laneReap).

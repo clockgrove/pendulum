@@ -312,11 +312,12 @@ test("#1074 doctor: the git lfs fetch row warns past the threshold, by what the 
   assert.ok(lfsFetchCheck({ ...all, include: "", exclude: "", all }).fix, "a warning names its fix");
 });
 
-test("#1384 doctor: a local token GitHub refuses an Actions read fails, naming Actions read; a rate limit only warns", () => {
+test("#1384 doctor: a job log the local token may not read fails, naming Actions read; no completed run, or a rate limit, is not verified", () => {
   assert.equal(actionsReadCheck({ ok: true }).status, "PASS");
   for (const status of [403, 404]) {
     const row = actionsReadCheck({ error: { status } });
     assert.equal(row.status, "FAIL");
   }
+  assert.equal(actionsReadCheck({ none: true }).status, "WARN");
   assert.equal(actionsReadCheck({ error: { status: 403, rateLimited: true } }).status, "WARN");
 });
