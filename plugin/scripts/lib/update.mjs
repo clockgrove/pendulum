@@ -4,9 +4,10 @@
 // conflicted files (outbox.mjs draft); the harness edits only those files; Pendulum builds the merge commit from them
 // and checks it exactly (outbox.mjs result), then on content (the conflict check, kept.mjs). What the harness does with
 // git is never read.
-import { UsageLimitReached } from "./harness.mjs";
-import { log } from "./inputs.mjs";
+import { USAGE_LIMIT, UsageLimitReached } from "./harness.mjs";
+import { commandFailed, log } from "./inputs.mjs";
 import { conflictFiles } from "./logic.mjs";
+import { unreachable } from "./network.mjs";
 
 /**
  * The conflict pass's brief, and nothing else (no task card): the draft merge the checkout is on, its conflicted files,
@@ -174,3 +175,104 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
   log(why);
   return why;
 }
+
+/**
+ * #1353: before a pass on a red PR `prNumber`'s required checks found on head `red`, whether GitHub's merge of that head
+ * (outbox.mjs testedBase) is with a default-branch commit the branch lacks, so the files the red concerns may be missing
+ * from the checkout: that {onto, held}, else null. With `refresh`, the default branch is then fetched again (outbox.mjs
+ * refresh), so the update after it (outbox.mjs update) brings in at least that commit. One that cannot be read or
+ * fetched owes nothing; an outage or a usage limit met on the way ends the stage as anywhere else.
+ */
+export async function testedBaseOwed({ outbox, prNumber, red, refresh = true }) {
+  if (!prNumber || !red || !outbox?.testedBase) return null;
+  try {
+    const tested = await outbox.testedBase(prNumber, red);
+    if (!tested || tested.held) return null;
+    if (refresh) await outbox.refresh();
+    return tested;
+  } catch (e) {
+    return unread(e, `GitHub's merge of PR #${prNumber}'s head, or the default branch, could not be read`);
+  }
+}
+
+/** A read testedBaseOwed or updateToTested could not make: null, logged; an outage or a usage limit is thrown on. */
+function unread(e, what) {
+  if (unreachable(e) || e?.code === USAGE_LIMIT) throw e;
+  log(`${what}: ${String(e?.message || e).slice(0, 160)}`);
+  return null;
+}
+
+/**
+ * #1353: the red handed a fix pass (session.mjs redShape `shape`) once Pendulum's update before the pass moved the
+ * branch to `head`. The red is taken to stand on that head: it holds the default branch the checks ran on, though it
+ * may hold a newer one too (refresh fetches the default branch as it is now, and GitHub's merge may already be newer
+ * than the checks' run). So a pass that commits nothing leaves the red's head as it was handed (fix-progress.mjs
+ * "committed nothing", the rerun and fresh-pass path), unless the checks on that head fail otherwise (sameFailedChecks),
+ * and a pass that does is judged on its own commits alone, never the default branch's the update brought in.
+ */
+export const redOnUpdate = (shape, head) => (shape && head ? { ...shape, head } : shape);
+
+/**
+ * #1353: whether the failed check runs on the updated head (`after`, awaitChecks `failedRuns`) are the checks the red
+ * handed the fix pass failed (`before`), by name: the same red, else a new one the update's own default branch brought.
+ */
+export function sameFailedChecks(before, after) {
+  const names = (runs) => [...new Set((runs || []).map((r) => r?.name).filter(Boolean))].sort();
+  const [a, b] = [names(before), names(after)];
+  return a.length > 0 && a.length === b.length && a.every((n, i) => n === b[i]);
+}
+
+/**
+ * #1353: a validation fix pass's update when its red ran on a newer default branch (testedBaseOwed): the branch brought
+ * up to date as an answer pass's is (outbox.mjs update, pushed, the checkout put on it), so the pass runs on what the
+ * checks ran on. {} when none is owed; {dirty} when the checkout holds uncommitted changes to tracked files, or an
+ * untracked file at a path the update adds, which moving it would discard (the pass then runs as before); {updated: {sha, how, onto, took}}, `took` the person's push the update
+ * met (outbox.mjs push, #1348), which the checkout is on instead, the update not pushed; {conflict: draft, onto} when the
+ * update conflicts, which ends validation as a PR that conflicts does (the dispatcher's send-back, its rebase_limit and
+ * conflict pass); {refused} when the push was refused.
+ */
+export async function updateToTested({ outbox, prNumber, red }) {
+  const tested = await testedBaseOwed({ outbox, prNumber, red, refresh: false });
+  if (!tested) return {};
+  const status = await outbox.agentGit(["status", "--porcelain", "--untracked-files=no"]).catch((e) => ({ code: null, stdout: "", stderr: String(e?.message || e) }));
+  if (status.code !== 0 || String(status.stdout).trim()) return { dirty: status.code !== 0 ? `git status failed in the checkout (${String(status.stderr || status.code).trim().slice(0, 120)})` : "the checkout holds uncommitted changes to tracked files", onto: tested.onto };
+  if ((await outbox.refresh().then(() => true, (e) => unread(e, "the default branch could not be fetched again"))) === null) return {};
+  const up = await outbox.update(outbox.author);
+  if (!up.sha) return { conflict: up.draft, onto: tested.onto };
+  // An untracked file the checkout holds at a path the update adds (a pass's own, the files #1353 is about) would be
+  // overwritten by the checkout's move: the update is not pushed, and the pass runs as before.
+  const clash = await untrackedAdded(outbox, up.sha);
+  if (clash.length) return { dirty: `the checkout holds untracked ${clash.length > 1 ? "files" : "a file"} at ${conflictFiles(clash)}, which the default branch adds`, onto: tested.onto };
+  await outbox.push({ sha: up.sha });
+  if (outbox.failed) return { refused: outbox.error };
+  const took = outbox.took ?? null;
+  const sha = outbox.head || up.sha;
+  const moved = await outbox.putOnFromMirror("rebased", sha);
+  if (moved.code !== 0) throw commandFailed("the checkout could not be put on the updated branch", { code: moved.code, stderr: moved.error });
+  if (moved.warning) log(`warning: ${moved.warning}`);
+  return { updated: { sha, how: up.how, onto: tested.onto, took } };
+}
+
+/**
+ * #1353: the untracked files in the checkout (ignored ones included) at paths `sha`, Pendulum's update in its mirror,
+ * adds to the branch as pushed: what putting the checkout on it would overwrite. Listed in batches of paths, git's
+ * argument list being bounded by the system's.
+ */
+async function untrackedAdded(outbox, sha) {
+  const from = outbox.expected();
+  if (!from) return [];
+  const diff = await outbox.git(["diff", "--no-renames", "--name-only", "--diff-filter=A", "-z", from, sha, "--"]);
+  if (diff.code !== 0) throw commandFailed("git diff in Pendulum's mirror failed", diff);
+  const added = String(diff.stdout).split("\0").filter(Boolean);
+  const found = [];
+  for (let i = 0; i < added.length; i += ARGS_BATCH) {
+    const r = await outbox.agentGit(["--literal-pathspecs", "ls-files", "--others", "-z", "--", ...added.slice(i, i + ARGS_BATCH)]);
+    if (r.code !== 0) throw commandFailed("git ls-files in the checkout failed", r);
+    found.push(...String(r.stdout).split("\0").filter(Boolean));
+  }
+  return found;
+}
+
+// Paths per git command in untrackedAdded: well under the system's argument list bound (ARG_MAX, 128 KiB at least)
+// for paths of usual length.
+const ARGS_BATCH = 500;

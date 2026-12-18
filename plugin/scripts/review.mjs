@@ -49,7 +49,7 @@ import { GOALS, openDrift } from "./lib/drift.mjs";
 import { openFenceCheck } from "./lib/fence-check.mjs";
 import { openLfsCheck } from "./lib/lfs.mjs";
 import { hunksOf, openKeptCheck } from "./lib/kept.mjs";
-import { conflictBrief, updateGuard } from "./lib/update.mjs";
+import { conflictBrief, testedBaseOwed, updateGuard } from "./lib/update.mjs";
 import { drive } from "./lib/steps.mjs";
 import { moveRecorder } from "./lib/updates.mjs";
 import { beginStage, endLease, endStage, keepLease } from "./lib/act.mjs";
@@ -3066,7 +3066,9 @@ async function main() {
     // (update.mjs updateGuard) and pushed before the answer pass; a conflict in a protected or read-only path, or one no
     // edit of a text file resolves, Blocks for a person. All after the wait beside the pass ends (the push replaces the
     // head it waits on), and before the head the answer starts from is read (answerFrom), so the update is no commit of
-    // the answer's.
+    // the answer's. A held red the PR's checks found on a merge with a default branch newer than the mirror's fetches it
+    // first (#1353, update.mjs testedBaseOwed), so the update brings in what they ran on.
+    if (answering && heldRed?.fromChecks) await testedBaseOwed({ outbox, prNumber: pr.number, red: heldRed.sha });
     if (answering && (await outbox.behind()) > 0) {
       const up = await outbox.update(botWho);
       const draft = up.draft;

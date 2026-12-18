@@ -80,7 +80,7 @@ import { carryDecisionSpend } from "./decision-spend.mjs";
 import { hostedOf } from "./adapters/decider.mjs";
 import { RELAYED_NAMES, relayedProviderOf } from "./gateway-relay.mjs";
 import { OPENROUTER } from "./adapters/openrouter.mjs";
-import { CUT_OFF_BASIS, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, commandText, cutOffStop, movedLine, recordLine, activityLine, checksWaitLine, latestRuns, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
+import { CUT_OFF_BASIS, EXIT_PROMPT, SAFETY_ONLY, answerPassThread, commandText, conflictFiles, cutOffStop, movedLine, recordLine, activityLine, checksWaitLine, latestRuns, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
 import { REAP_NOW_MS, agentUser, atStop, exec, git, reapAgentNow, runnerCommand, trapStops } from "./proc.mjs";
 import { restSync } from "./rest-sync.mjs";
 import { OUTAGE, RATE_LIMIT_SPENT, givenUp, heldDuring, outageMet, outageOf, outageReason, serverDown, stopWaiting, unreachable } from "./network.mjs";
@@ -94,6 +94,7 @@ import { redCloses, redHolds, redIssuesCited, redWaitReason } from "./red-hold.m
 import { MERGING_ANSWERS, TrialCap, gateSteps, orderIO, orderWaitReason, readyAt, orderSettleSteps, siblingTrials } from "./overlap.mjs";
 import { EDITED_REASON, editedSincePlan } from "./objective-trust.mjs";
 import { versionKey } from "./answer-check.mjs";
+import { redOnUpdate, sameFailedChecks, updateToTested } from "./update.mjs";
 import { judgeUnread } from "./comment-check.mjs";
 import { TokenKeeper } from "./token-keeper.mjs";
 import { noticeFromParent } from "./app-token.mjs";
@@ -1970,6 +1971,9 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   const rules = { specs: null, hungMs: null, waived: new Map() };
   // The head the last fix pass was asked to fix: the same head after it is no new observation (validate).
   let redHead = null;
+  // That head when Pendulum's update before the pass made it (#1353), with the failed check runs of the red the pass
+  // was handed: a red there of other checks is a new one (update.mjs sameFailedChecks).
+  let updatedRed = null;
   // Workflow files read at a head while classifying a wait (triage.mjs checkSources): once per stage.
   const workflowFiles = new Map();
   // The red heads given a fresh worker pass after a fix pass changed nothing on them (freshPassDenied), each with that
@@ -2263,6 +2267,9 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     r = await settle(r);
     if (r.conflict) return { green: false, conflict: true, command, ranCommands: commandsNow };
     if (r.stuck) return { green: false, stuck: r.stuck, command, sha };
+    // On the head Pendulum's update made before the fix pass (#1353), only a red of the checks the pass was handed is that
+    // red unchanged; other checks failing there are a new red the update's default branch brought (sameFailedChecks).
+    if (updatedRed?.head === sha && r.failedRuns?.length && !sameFailedChecks(updatedRed.runs, r.failedRuns)) redHead = null;
     // The fix pass committed nothing: the head is the one that was red, and its completed runs are that same red, not a
     // second one. No pass is counted and no fix pass follows: the failed jobs are rerun once for this head (triage.mjs
     // again), and a rerun refused, not made or red again Blocks saying so (unchangedBlock), after one fresh worker pass
@@ -2737,6 +2744,9 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     const shape = redShape(v, { detail, failures, lead });
     // A red after a fix pass goes on only when that pass made progress on the red it was handed (fix-progress.mjs); a
     // red on a merge Pendulum made itself is not the change's, so it gets its fix pass unjudged.
+    // A red of other checks than the pass was handed, on the head Pendulum's update made before it (#1353, validate): a
+    // new red, judged as a first one, never against a pass that left that head as it was.
+    if (updatedRed?.head === v.sha && v.fromChecks && !sameFailedChecks(updatedRed.runs, v.failedRuns)) handed = null;
     const caught = !!validated && !!outbox?.caughtUp?.(validated);
     const how = redJudged({ handed: !!handed, caught, recurOnFirst });
     // A red the stage saw before, back by its folded failure lines: no exact answer (fix-progress.mjs linesMatch), so
@@ -2772,13 +2782,42 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     // The caller takes this red to its own pass (holdRed): no fix pass here.
     const held = holdRed?.();
     if (onPhase) await onPhase(`${label} pass ${passes} red: ${failed.command}; ${held ? (typeof held === "string" ? held : "held for the stage's next pass") : "fix run"}${judged ? ` (progress: ${judged.why})` : ""}`, held ? { step: "ci", red: typeof held === "string" ? "held-answer" : "held-next", check: failed.command } : { step: "fix", check: failed.command });
-    if (held) return { green: false, passes, lastOutput: tail, command: failed.command, usage, held: { passes, sha: v.sha || v.head || null, failures, detail, tail, lead, command: failed.command } };
+    if (held) return { green: false, passes, lastOutput: tail, command: failed.command, usage, held: { passes, sha: v.sha || v.head || null, fromChecks: !!v.fromChecks, failures, detail, tail, lead, command: failed.command } };
     handed = shape;
     redHead = v.fromChecks ? v.sha : null;
     const unknownNote = progressUnknown ? { progressUnknown } : {};
     if (remainingMs(deadlineAt) < 60_000) return { green: false, passes, lastOutput: tail, command: failed.command, usage, harness: { timedOut: true, ...unknownNote } };
     const left = maxUsd > 0 ? Math.max(0, maxUsd - spentUsd - sumSpend(usage).usd - (passDecisions() - decisionsAtStart)) : 0;
     if (maxUsd > 0 && left <= 0) return { green: false, passes, lastOutput: tail, command: failed.command, usage, harness: { budgetExceeded: true, ...unknownNote } };
+    // #1353: a red the PR's checks found on GitHub's merge with a default-branch commit the branch lacks: the default
+    // branch comes in first (update.mjs updateToTested), so the fix pass has the files the red concerns. Not for checks
+    // run on the branch itself (checks.request). The red is then taken to stand on the updated head, which holds at
+    // least the default branch the checks ran on (update.mjs redOnUpdate): a pass that commits nothing on it takes the
+    // unchanged red's rerun, fresh pass and Block when the same checks fail there, and one that does is judged on its own
+    // commits. Uncommitted edits in the checkout are never discarded for it: the pass then runs as before.
+    let fixFrom = v.sha;
+    updatedRed = null;
+    if (v.fromChecks && checks.prNumber && !checks.request) {
+      const up = await updateToTested({ outbox, prNumber: checks.prNumber, red: v.sha });
+      if (up.refused) return { green: false, passes, lastOutput: "", command: "push", usage, pushRefused: up.refused };
+      if (up.conflict) {
+        const files = up.conflict.conflicts.length ? up.conflict.conflicts : [...up.conflict.handover, ...up.conflict.person.map((x) => x.path)];
+        log(`${label} pass ${passes}: GitHub merged the head with the default branch at ${up.onto.slice(0, 7)}, which the branch lacks, and the branch's update with it conflicts in ${conflictFiles(files)}; ending for a send-back rebase`);
+        return { green: false, passes, lastOutput: "", command: failed.command, usage, conflict: true };
+      }
+      if (up.dirty) log(`${label} pass ${passes}: GitHub merged the head with the default branch at ${up.onto.slice(0, 7)}, which the branch lacks, but ${up.dirty}, which moving it would discard: the fix pass runs on the branch as it is`);
+      if (up.updated) {
+        const { sha, how, onto, took } = up.updated;
+        log(took ? `${label} pass ${passes}: the branch's update with the default branch at ${onto.slice(0, 7)} was not pushed: the branch moved to ${took.to.slice(0, 7)}, a push Pendulum did not make, which the fix pass goes on from` : `${label} pass ${passes}: GitHub merged the head with the default branch at ${onto.slice(0, 7)}, which the branch lacked: Pendulum brought it in (${how}) to ${sha.slice(0, 7)} before the fix pass`);
+        // A person's push the update met (#1348) is theirs, never validated: the fix pass's red stays on the head it was seen on.
+        if (!took) {
+          fixFrom = sha;
+          handed = redOnUpdate(handed, sha);
+          redHead = sha;
+          updatedRed = { head: sha, runs: v.failedRuns || [] };
+        }
+      }
+    }
     // Each failure's whole output goes to $PENDULUM_IN/checks/ with the rest of what the fix run reads.
     if (io) await io.beforeFix(failures, { diff: detail?.diff ?? null });
     // The fix pass's scope (outbox.mjs fence): what the branch changed so far and the files the plan's items list in plan.json (handoff.mjs scope `planFiles`).
@@ -2789,7 +2828,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     const outside = allOutside(v);
     const fenced = { plan: scope.plan, planFiles: scope.planFiles ?? [], decisions: scope.decisions ?? [], lead: lead || failures.map((f) => `--- ${f.command}\n${withFailureLines(f.lines, f.output, 2000)}`).join("\n"), ownOnly: outside };
     if (outbox?.fence) await outbox.fence(fenced).catch((e) => log(`fix-pass scope not set: ${String(e?.message || e).slice(0, 160)}`));
-    lastFix = { passes, sha: v.sha, failures, detail, tail, command: failed.command, checksMs: v.waitedMs ?? 0, rec: null, handover: !!v.handover, outside };
+    lastFix = { passes, sha: fixFrom, failures, detail, tail, command: failed.command, checksMs: v.waitedMs ?? 0, rec: null, handover: !!v.handover, outside };
     given.push(tail);
     const ended = await fixPass(lastFix);
     if (ended) return ended;
