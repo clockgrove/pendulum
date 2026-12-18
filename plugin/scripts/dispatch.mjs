@@ -22,7 +22,7 @@ import { commandsDigest } from "./lib/commands-resume.mjs";
 import { clockText, whenText } from "./lib/clock.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
-import { branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, unlistedDeadlines, isSelf, selectReady, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
+import { branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, isSelf, selectReady, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
 import { holdSteps } from "./lib/cap-hold.mjs";
 import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
@@ -2612,9 +2612,10 @@ export async function watchQueue(repo, prs, opts, { now = () => Date.now(), slee
 /**
  * The wake this dispatcher run arms (workflow-template.yml `wake`): the earliest deadline of the kinds the repository's
  * visibility arms (`isPublic`, logic.mjs wakeKinds) still ahead, unless a wake already queued or sleeping covers it
- * (read from the live jobs' names; an unreadable list arms anyway, since a second sleeper only ticks twice, except a
- * `rate-limit` wake, which sleeps up to an hour: unlisted, it is the one short retry instead, unlistedDeadlines). `firedBy`
- * is the wake whose tick started this run, or null. The sweep's wakes are armed the same way (armSweepWake), with their
+ * (read from the live jobs' names; an unreadable list arms anyway, since a second sleeper only ticks twice: a
+ * `rate-limit` wake too, whose list GitHub's limit itself may refuse, so each such run in the window leaves one sleeper
+ * to the reset, a run arms one wake at most and a wake starts one run, and the first tick that lists them arms the one
+ * the rest then see). `firedBy` is the wake whose tick started this run, or null. The sweep's wakes are armed the same way (armSweepWake), with their
  * own `kinds`, where only an armed wake of the kinds in `runs` covers a deadline; every wake's tick runs the dispatcher.
  */
 export async function armWake(repo, deadlines, { now = Date.now(), firedBy = null, isPublic = false, kinds = wakeKinds(isPublic), runs = null, readJobs }) {
@@ -2626,7 +2627,7 @@ export async function armWake(repo, deadlines, { now = Date.now(), firedBy = nul
       return null;
     },
   );
-  return nextWake(armed ? deadlines : unlistedDeadlines(deadlines, now), { now, firedBy, armed: armed ?? [], kinds });
+  return nextWake(deadlines, { now, firedBy, armed: armed ?? [], kinds });
 }
 
 /**

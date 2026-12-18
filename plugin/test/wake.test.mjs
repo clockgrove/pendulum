@@ -102,15 +102,15 @@ test("#1434: a tick whose read met the rate limit spent arms the reset's wake af
   resetNetwork();
 });
 
-test("runs in a spent window that cannot list the armed wakes arm no rate-limit sleeper; with the list, one", async () => {
+test("#1434: a run in a spent window that cannot list the armed wakes arms the reset's wake anyway, after a retry wake too; with the list, one", async () => {
   const { armWake } = await import("../scripts/dispatch.mjs");
   const reset = T + 40 * min;
   const tick = (t) => rateLimitDeadlines([{ issue: 2, kind: "retry", at: iso(t + RETRY_WAKE_MS) }], reset, t);
   const unlisted = () => Promise.reject(new Error("403"));
   const armedUnlisted = [];
   for (const t of [T, T + min, T + 2 * min]) armedUnlisted.push(await armWake({}, tick(t), { now: t, readJobs: unlisted }));
-  assert.deepEqual(armedUnlisted.map((w) => w.kind), ["retry", "retry", "retry"], "the short retry each, never a sleeper to the reset");
-  assert.equal(await armWake({}, tick(T), { now: T, firedBy: { kind: "retry", at: iso(T) }, readJobs: unlisted }), null, "and none after a retry wake");
+  assert.deepEqual(armedUnlisted.map((w) => w.kind), ["rate-limit", "rate-limit", "rate-limit"], "one sleeper to the reset each: the list may be what the limit refuses");
+  assert.deepEqual(await armWake({}, tick(T), { now: T, firedBy: { kind: "retry", at: iso(T) }, readJobs: unlisted }), { kind: "rate-limit", at: iso(reset + WAKE_SLACK_MS), issue: null }, "and after a retry wake");
   // Listed (the App's quota spent, the job token's read of the jobs answering): the first run arms it, the rest see it.
   const wakes = [];
   for (const t of [T, T + min, T + 2 * min]) {

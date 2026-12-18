@@ -5150,16 +5150,6 @@ export function rateLimitDeadlines(deadlines, spentAt, now, { untimed = false } 
   return [...deadlines.filter((d) => d.kind !== "retry"), { issue: null, kind: "rate-limit", at: new Date(rateLimitRetryAt(spentAt, now)).toISOString(), ...(untimed ? { untimed } : {}) }];
 }
 
-/**
- * The deadlines a run arms from when it could not list the wakes already armed: each `rate-limit` deadline becomes the one
- * short `retry` it replaced (rateLimitDeadlines). A sleeper to a reset up to an hour away is armed only where the list
- * shows none covers it already, so runs in a spent window (each event's, each job's closing tick) never pile them up.
- */
-export function unlistedDeadlines(deadlines, now) {
-  if (!deadlines.some((d) => d.kind === "rate-limit")) return deadlines;
-  return [...deadlines.filter((d) => d.kind !== "rate-limit"), { issue: null, kind: "retry", at: new Date(now + RETRY_WAKE_MS).toISOString() }];
-}
-
 /** The longest one wake job sleeps (hosted runners end a job at six hours): a later deadline is reached in hops. */
 export const WAKE_MAX_SLEEP_S = 350 * 60;
 
@@ -5217,7 +5207,7 @@ function steppedDeadline(d, firedBy, now) {
  * would loop on it), nor any retry after a retry wake (a read that keeps failing waits for the next event or the cron).
  * A `rate-limit` deadline is armed after either: it is at the time GitHub gave, at least RETRY_WAKE_MS ahead, or, when
  * GitHub named none, at a wait that doubles with each such wake in a row (steppedDeadline; the wake carries its `step`). A run
- * that could not list the armed wakes arms none (dispatch.mjs armWake, unlistedDeadlines).
+ * that could not list the armed wakes takes none as armed (dispatch.mjs armWake).
  */
 export function nextWake(deadlines, { now = Date.now(), armed = [], firedBy = null, kinds = WAKE_KINDS } = {}) {
   const fired = firedBy ? Date.parse(firedBy.at) : NaN;
