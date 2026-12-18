@@ -5124,7 +5124,8 @@ export const WAKE_KINDS = Object.freeze([...DISPATCH_WAKE_KINDS, "sweep"]);
 /**
  * The kinds a repository's dispatcher arms. A public repository's Actions minutes are free, so it sleeps to every kind. A private
  * one pays for each sleeper's minutes, so it sleeps only to the short ones (`quota`, `start-retry`, `retry`, `rate-limit`, `job-grace`; a
- * rate limit's reset is within GitHub's hour-long window, and without its wake every Objective waits for the cron); a stage's lease end,
+ * a primary rate limit's reset is within GitHub's hour-long window, an untimed limit's doubling wait grows past it only after about an
+ * hour of refusals with no event between, and without its wake every Objective waits for the cron); a stage's lease end,
  * the UTC day's turn, which can keep a sleeper up for hours, and a third-party reviewer's wait's bound, whose sleeper would bill
  * the minutes the wait frees, wait for an event or GitHub's cron backstop there. A merge-order wait has no bound: it ends on an
  * event (dispatch.mjs tickScope) or, when its holder stops within a tick, on that tick's `retry`. An unknown visibility counts as private.
