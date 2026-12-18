@@ -1013,9 +1013,11 @@ export function gitError(stderr) {
     const shown = paths.slice(0, 5).join(", ") + (paths.length > 5 ? ` (+${paths.length - 5} more)` : "");
     blocks.push(shown ? `${head} ${shown}` : head);
   }
-  const text = (blocks.length ? blocks.join("; ") : lines[0] ?? "").replace(/(\w+:\/\/)[^\s/@'"]+@/g, "$1***@").replace(/\b(gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,})/g, "***");
-  return text.slice(0, 300);
+  return maskCredentials(blocks.length ? blocks.join("; ") : lines[0] ?? "").slice(0, 300);
 }
+
+/** `text` with the credentials in its URLs (`scheme://user:pass@`) and GitHub token shapes masked (gitError's masks). */
+export const maskCredentials = (text) => String(text).replace(/(\w+:\/\/)[^\s/@'"]+@/g, "$1***@").replace(/\b(gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,})/g, "***");
 
 /**
  * A mount's `path` where bubblewrap may print it (bare, or under /newroot or /oldroot), not inside a longer name on either

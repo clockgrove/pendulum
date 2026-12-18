@@ -838,6 +838,13 @@ test("refreshSettings: a failed settings read is logged once, with git's cause a
   const token = "ghs_0123456789abcdefghij";
   const failed = await committedWorkflowNow("/nowhere", "main", { token, git: async () => ({ code: 128, stderr: `fatal: unable to access 'https://x-access-token:${token}@github.com/o/r/': Could not resolve host: github.com\n` }) });
   assert.equal(failed.cause, "git fetch exit 128: fatal: unable to access 'https://***@github.com/o/r/': Could not resolve host: github.com");
+  // A bare GitHub token with no URL, and serve's own token in a shape no mask knows: neither reaches the cause, on either path.
+  const bare = "ghs_abcdefghijklmnopqrstuvwxyz0123";
+  const own = "s3cr3t-own-token-value";
+  for (const r of [{ code: 128, stderr: `fatal: refused ${bare} and ${own}\n` }, { code: null, thrown: new Error(`spawn failed: ${bare} ${own}`) }]) {
+    const cause = (await committedWorkflowNow("/nowhere", "main", { token: own, git: async () => (r.thrown ? Promise.reject(r.thrown) : r) })).cause;
+    assert.ok(cause && !cause.includes(bare) && !cause.includes(own), cause);
+  }
   const reads = [failed, failed, { wf: {}, pins: [], branch: "main", error: null }];
   const loop = Object.assign(Object.create(Local.prototype), { settingsBranch: "main", settingsReadAt: Date.now() - 10 * 60_000, wf: {}, fetchSettings: async () => reads.shift() });
   const lines = [];

@@ -11,7 +11,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { dropOwned, ownedTemp, sweepOwned } from "./fsafe.mjs";
 import { addLabels, listComments, primeSelf, prComment, rest } from "./github.mjs";
 import { isSelf, marker, protectedTouched, selfLogin } from "./logic.mjs";
-import { GATEWAY_KEY_NAMES, PENDULUM_CONTROL_KEYS, commandFailed, gitError, isPendulumSecret, log, redactSecrets } from "./inputs.mjs";
+import { GATEWAY_KEY_NAMES, PENDULUM_CONTROL_KEYS, commandFailed, gitError, isPendulumSecret, log, maskCredentials, redactSecrets } from "./inputs.mjs";
 import { GATEWAY, HOSTED } from "./adapters/decider.mjs";
 import { parseWorkerSecrets } from "./worker-secrets.mjs";
 import { SKIP_SMUDGE_ENV } from "./lfs.mjs";
@@ -2849,13 +2849,14 @@ export async function committedWorkflowNow(dir, branch, { token = "", timeoutMs 
 /**
  * Why serve's fetch of the default branch failed (committedWorkflowNow), as one short phrase for its log: git's exit and
  * its error line (gitError: credentials in URLs and GitHub token shapes masked), the time it ran out, or why git did not
- * start; serve's own token masked too.
+ * start; serve's own token masked too, before any cut.
  */
 export function fetchCause(r, token = "", timeoutMs = 60_000) {
-  if (r?.thrown) return redactSecrets(`git did not run: ${String(r.thrown?.message || r.thrown).slice(0, 160)}`, [token].filter(Boolean));
+  const own = (t) => redactSecrets(String(t ?? ""), [token].filter(Boolean));
+  if (r?.thrown) return maskCredentials(own(`git did not run: ${r.thrown?.message || r.thrown}`)).slice(0, 300);
   if (r?.timedOut) return `git fetch had no answer in ${Math.round(timeoutMs / 1000)} s`;
-  const said = gitError(r?.stderr);
-  return redactSecrets(`git fetch exit ${r?.code ?? r?.signal ?? "unknown"}${said ? `: ${said}` : ""}`, [token].filter(Boolean)).slice(0, 300);
+  const said = gitError(own(r?.stderr));
+  return `git fetch exit ${r?.code ?? r?.signal ?? "unknown"}${said ? `: ${said}` : ""}`.slice(0, 300);
 }
 
 /**
