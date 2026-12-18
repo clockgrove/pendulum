@@ -14,7 +14,7 @@
 // A lease comment with a heartbeat marks one in flight.
 // Needs git, gh, the harness CLI (claude or codex logged in; copilot with a Copilot Requests token in
 // COPILOT_GITHUB_TOKEN or ~/.config/pendulum/copilot-token, plus slirp4netns and iptables on Linux), srt 0.0.83
-// or newer (npm i -g @anthropic-ai/sandbox-runtime@latest), ripgrep and, on Linux and WSL2, bubblewrap and socat; and a
+// or newer (npm i -g @anthropic-ai/sandbox-runtime@~0.0.83), ripgrep and, on Linux and WSL2, bubblewrap and socat; and a
 // fine-grained token for this one repository, in PENDULUM_LOCAL_TOKEN or ~/.config/pendulum/tokens/<owner>/<name>
 // (contents, issues and pull requests read and write; actions and variables read). That token is all the GitHub reach the
 // model gets. No App needed (one in PENDULUM_LOCAL_APP_ID posts the notices), no vendor, no API key; GitHub holds

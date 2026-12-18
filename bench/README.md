@@ -75,8 +75,8 @@ Every Blocked notice ends with `<!-- pendulum:block {"cause":"<code>"} -->` (wit
 ## The streak
 
 ```sh
-node bench/score.mjs --streak --repo OWNER/NAME --since v0.10.0 [--append scorecard.json]
-node bench/score.mjs --streak --repo OWNER/A --repo OWNER/B --repo OWNER/C --since v0.10.0 [--out pooled.json]
+node bench/score.mjs --streak --repo OWNER/NAME --since v1.0.0-rc.1 [--append scorecard.json]
+node bench/score.mjs --streak --repo OWNER/A --repo OWNER/B --repo OWNER/C --since v1.0.0-rc.1 [--out pooled.json]
 ```
 
 Consecutive walk-away merges per harness from a Pendulum tag (its Release's time, from `--pendulum`, default `clockgrove/pendulum`), in the order the Objectives ended.
@@ -149,7 +149,7 @@ Real runs prove what GitHub does (AGENTS.md). Each scenario files Objectives, dr
   - **Name:** `clockgrove/pendulum-bench-<run>-<scenario>`, the run `MMDD-HHMM-xxx` (UTC, three random hex digits); a second repository adds its role (`-blocker`).
   - **Marks:** the bench description, in the create call, and the topic `pendulum-bench`.
   - **First commit:** `bench/fresh-repo/` (digit functions in `src/math.mjs`, their tests, CI's `test` job, `AGENTS.md`), with the scenario's own files and `pendulum.yml` env lines over it (its `fresh`), and the jobs rendered by the version under test's own setup (`setup.mjs --apply workflow`, `bench/lib/render.mjs`), every Pendulum step pinned to that commit. No pin PR.
-  - **Settings** as the earlier practice repositories had them; setup's labels, ruleset (merge queue unless dropped; `test` required) and read-only default token; Pendulum's variables, `PENDULUM_MAX_CONCURRENT` 5 so no Objective waits; the organization secrets.
+  - **Settings:** `REPO_SETTINGS` in `bench/lib/fresh.mjs`; setup's labels, ruleset (merge queue unless dropped; `test` required) and read-only default token; Pendulum's variables, `PENDULUM_MAX_CONCURRENT` 5 so no Objective waits; the organization secrets.
   - **Ready** when doctor passes on a shallow clone and a first dispatcher tick is green: it mints Pendulum's App token, so the App must cover every repository of the organization (the start checks).
   - A rate-limited call waits as GitHub's headers say (else a minute).
 - **Paced** by the App's core quota, which adopters share (`bench/lib/app-quota.mjs`): a scenario starts while it covers a budget for each one started and it.

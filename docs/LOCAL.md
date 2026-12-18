@@ -354,16 +354,16 @@ Every Pendulum loop on a machine shares one stage budget; each stage doing work 
 Every three minutes `serve` rereads the default branch's workflow and repository variables.
 A failed read is logged once and keeps both until a good read; the tick line and `pendulum status` show their age.
 Later stages take:
-`PENDULUM_MAX_CONCURRENT`, `PENDULUM_LOCAL_MAX_CONCURRENT`, `PENDULUM_MODEL`, `PENDULUM_SUBAGENT_MODEL`, `PENDULUM_SUBAGENT_EFFORT`, `PENDULUM_REVIEWER_MODEL`, `PENDULUM_EFFORT`, `PENDULUM_REVIEWER_EFFORT`, `PENDULUM_REBASE_EFFORT`, `PENDULUM_VALIDATION`, `PENDULUM_LOCAL_VALIDATION`, `PENDULUM_LOCAL_SETUP`, `PENDULUM_INSTALL`, `PENDULUM_REGENERATE`, `PENDULUM_RESUME_POLICY`, `PENDULUM_PROMPT_CACHE_TTL`, `PENDULUM_REBASE_LIMIT`, `PENDULUM_GUESS_HOURS`, `PENDULUM_TIME_ZONE`, `PENDULUM_LOCAL_MEDIA_MAX_MB` and `PENDULUM_LOCAL_DOMAINS` (plus your shell's hosts).
+`PENDULUM_MAX_CONCURRENT`, `PENDULUM_LOCAL_MAX_CONCURRENT`, `PENDULUM_MODEL`, `PENDULUM_SUBAGENT_MODEL`, `PENDULUM_SUBAGENT_EFFORT`, `PENDULUM_REVIEWER_MODEL`, `PENDULUM_EFFORT`, `PENDULUM_REVIEWER_EFFORT`, `PENDULUM_REBASE_EFFORT`, `PENDULUM_VALIDATION`, `PENDULUM_LOCAL_VALIDATION`, `PENDULUM_LOCAL_SETUP`, `PENDULUM_INSTALL`, `PENDULUM_REGENERATE`, `PENDULUM_RESUME_POLICY`, `PENDULUM_PROMPT_CACHE_TTL`, `PENDULUM_REBASE_LIMIT`, `PENDULUM_GUESS_HOURS`, `PENDULUM_TIME_ZONE`, `PENDULUM_LOCAL_MEDIA_MAX_MB`, `PENDULUM_ROUTE` and `PENDULUM_LOCAL_DOMAINS` (plus your shell's hosts).
 Other settings and your shell's variables wait for a restart; `serve` logs each change.
 
-**Following a new pin.** A `serve` started from a clean checkout of a release tag follows a later pin (`uses: clockgrove/pendulum@<ref>`, a `vX.Y.Z` tag or full commit SHA).
-- It fetches only from `github.com/clockgrove/pendulum`, without your git config, into `~/.cache/pendulum/releases` (the newest three kept).
-- Every file is hashed after the fetch and before running; a mismatch stops the switch.
+**Following a new pin.** A `serve` started from a clean checkout of a release tag follows a later pin (`uses: clockgrove/pendulum@<ref>`, a `vX.Y.Z` or `vX.Y.Z-pre` tag or full commit SHA).
+- It fetches only from `github.com/clockgrove/pendulum`, without your git config, into `~/.cache/pendulum/releases` (newest three kept).
+- Every file is hashed before running; a mismatch stops the switch.
 - New stages start on it at once.
 - Once no stage starts or ends and no probe runs, `serve` restarts on it (same pid), holding picks, resumes and reviews meanwhile; stages in flight run on, each collected once.
 - `pendulum status` names serve's release, or that it is not running; with `<issue>`, the stage's.
-- An older release, a branch, a short SHA or a moving tag (`v0.9`) is named once and not followed.
+- An older release, a branch, a short SHA or a moving tag (`v1.0`) is named once and not followed.
 - A failed fetch is retried in ten minutes.
 - A `serve` from any other checkout, or `serve --once`, keeps its code and says the pin differs.
 
