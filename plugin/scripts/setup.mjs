@@ -37,7 +37,7 @@ import { exec, whichSync } from "./lib/proc.mjs";
 import { COLUMNS, createProject, ensureLabel, optionsLiteral, statusOptions, ensureRuleset, findProjectSteps, getRepo, graphql, listRulesets, projectRead, projectTitle, repoOf, requiredChecks, rest } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
 import { PROJECTION, WAITING_DESCRIPTION } from "./lib/reconcile.mjs";
-import { DEFAULTS, PENDULUM_VERSION, localRoute, SECRET_INPUTS, VARIABLE_SETTINGS, mask, moneyLoosened, parseArgs, resolveInputs, validationRun } from "./lib/inputs.mjs";
+import { DEFAULTS, PENDULUM_VERSION, localRoute, SECRET_INPUTS, VARIABLE_SETTINGS, WORKFLOW_SETTINGS, mask, moneyLoosened, parseArgs, resolveInputs, validationRun } from "./lib/inputs.mjs";
 import { ADAPTERS } from "./lib/adapters/sandbox.mjs";
 import { RELEASE_TAG, olderRelease, parseMaintainer, protectedPaths, unprotectedFiles } from "./lib/logic.mjs";
 import { ciRunner, ciWorkflowTriggers, neededSecrets, secretReferences, runnerLabels, setupRuns, unreadableRunners } from "./doctor.mjs";
@@ -336,7 +336,7 @@ export function templateEnvInputs(template) {
 }
 
 /** Every env key the template writes on any route (runner jobs, launch jobs, the local route), a board's id included. */
-const templateEnvKeys = (template) => new Set(Object.keys(parseYaml(renderWorkflow(template, { sandbox: "vercel", route: "local", project: "PVT_x", action: "clockgrove/pendulum@v0.0.0" })).env || {}));
+const templateEnvKeys = (template, sandbox = "vercel") => new Set(Object.keys(parseYaml(renderWorkflow(template, { sandbox, route: "local", project: "PVT_x", action: "clockgrove/pendulum@v0.0.0" })).env || {}));
 
 /** The numeric ids in a launch gate's `fromJSON('[...]')` lists (the maintainer ids; the association list holds none). */
 export function gateIds(expr) {
@@ -760,8 +760,31 @@ export function accountCredentials(text, declared) {
   return text.replace(line, (m, indent, input, secret) => (secret === ROUTE_CREDENTIAL_INPUTS[input].secret ? `${indent}${input}: ${routeCredentialRef(input, declared)}` : m));
 }
 
-/** Inputs a re-render never writes into the workflow env from a flag: credentials and setup-only inputs. */
-const NOT_ENV_INPUTS = new Set([...SECRET_INPUTS, "repo", "app_id", "mode", "issue", "pr", "action"]);
+/**
+ * setup's own options (SETUP_USAGE): what it does, where, and the credentials it runs with. None is written into the
+ * workflow env from its flag; the accounts options write their own lines (accountSettings).
+ */
+const SETUP_OPTIONS = new Set([...SECRET_INPUTS, "repo", "checkout", "apply", "yes", "preset", "secret_scope", "replace", "merge_queue", "action", "version", "runs_on", "ci_workflow", "accounts", "add_account", "remove_account", "auto_account", "out", "app_id"]);
+
+/** The env key a flag's name sets (max_usd to PENDULUM_MAX_USD). */
+const keyOfInput = (name) => `PENDULUM_${name.toUpperCase()}`;
+
+/**
+ * The workflow setting a flag's name sets, as its env key, or null: one of Pendulum's settings (inputs.mjs
+ * WORKFLOW_SETTINGS) or a key the template writes (the sandbox's size), and no option of setup's own.
+ */
+const settingOfFlag = (name, templateKeys) => {
+  const key = keyOfInput(name);
+  return !SETUP_OPTIONS.has(name) && (WORKFLOW_SETTINGS.has(key) || templateKeys.has(key)) ? key : null;
+};
+
+/** The flags given (`explicit`, parseArgs's) that name neither an option of setup's nor a workflow setting, as typed (`--max-usdd`). */
+export function unknownFlags(explicit, template) {
+  const templateKeys = templateEnvKeys(template);
+  return Object.keys(explicit)
+    .filter((name) => name !== "_" && !SETUP_OPTIONS.has(name) && !settingOfFlag(name, templateKeys))
+    .map((name) => `--${name.replaceAll("_", "-")}`);
+}
 
 /** The value one env line (`KEY: value # note`, trimmed) gives `k`, as workflowSettings reads it; undefined if it gives none. */
 const lineValue = (k, line) => {
@@ -786,8 +809,9 @@ const lineComment = (k, line) => {
  * own line (its quoting and inline comment; a value a flag changed is written new with the file's inline comment), the
  * comment lines directly above it, and its place in the file's order. A key the template gained goes after the key the
  * template writes before it; keys the template does not write stay as the file spells them. A flag for such a key's
- * input wins (`--maintainers=` drops PENDULUM_MAINTAINERS), --maintainers writes PENDULUM_MAINTAINERS when the file has
- * none (the runtime trusts maintainers from it), and a moved harness drops the file's models and efforts it owned (movedWhy).
+ * setting wins (`--maintainers=` drops PENDULUM_MAINTAINERS), a flag for a setting neither the template nor the file
+ * writes adds its line (`--effort high`, `--local-domains`; first render included), and a moved harness drops the
+ * file's models and efforts it owned (movedWhy).
  */
 function withFileEnv(text, { template, before, explicit, set = {} }) {
   const known = templateEnvKeys(template);
@@ -802,16 +826,21 @@ function withFileEnv(text, { template, before, explicit, set = {} }) {
       if (set[k]) extra.push(setLine(k));
       continue;
     }
-    // A flag wins over a file's extra env line only for a workflow setting: a credential or a setup-only input given on
-    // the command line (an App key, the repo) is never written into pendulum.yml; the file's own line stays.
-    if (Object.hasOwn(DEFAULTS, name) && explicit[name] !== undefined && !NOT_ENV_INPUTS.has(name)) {
+    // A flag wins over a file's extra env line only for a workflow setting: a credential or an option of setup's own
+    // given on the command line (an App key, the repo) is never written into pendulum.yml; the file's own line stays.
+    if (explicit[name] !== undefined && settingOfFlag(name, known)) {
       const given = String(explicit[name]).trim();
       if (given) extra.push({ k, v: given, comments: lines[k]?.comments || [], line: lines[k]?.line });
     } else if (!movedWhy(name, before, explicit)) extra.push({ k, v, comments: lines[k]?.comments || [], line: lines[k]?.line });
   }
   for (const k of Object.keys(set)) if (set[k] && !Object.hasOwn(before?.env || {}, k)) extra.push(setLine(k));
-  const maintainers = String(explicit.maintainers ?? "").trim();
-  if (maintainers && !Object.hasOwn(before?.env || {}, "PENDULUM_MAINTAINERS")) extra.push({ k: "PENDULUM_MAINTAINERS", v: maintainers, comments: [] });
+  // A setting given as a flag that neither the template nor the file writes gets its own line (the runtime reads
+  // PENDULUM_MAINTAINERS, the efforts and local mode's settings from the env block alone).
+  for (const [name, value] of Object.entries(explicit)) {
+    const k = settingOfFlag(name, known);
+    const given = String(value).trim();
+    if (k && given && !known.has(k) && !Object.hasOwn(before?.env || {}, k) && !Object.hasOwn(set, k)) extra.push({ k, v: given, comments: [] });
+  }
   const out = text.split("\n");
   const start = out.indexOf("env:");
   if (start < 0) return text;
@@ -1269,8 +1298,9 @@ Without --yes it prints what each step would do and changes nothing.
       the uses: the workflow calls (default: the latest Pendulum release); a path inside the repository works
       (owner/repo/dir@ref)
   --harness NAME, --credential api|plan, --max-usd N, --daily-usd N, --auto-merge true|false, --validation "CMD, CMD"
-      and every other workflow setting as --<name> VALUE (docs/INSTALL.md); over an existing file a re-render keeps
-      each setting it states unless a flag gives one, and --<name>= clears one
+      and every other workflow setting as --<name> VALUE (docs/INSTALL.md), written to the env block; over an existing
+      file a re-render keeps each setting it states unless a flag gives one, and --<name>= clears one; a flag that
+      names no setting is refused and nothing is written
   --sandbox vercel [--ci-workflow NAME]
       stages run in a cloud sandbox, started by launch jobs (docs/ADAPTERS.md)
   --route local
@@ -1297,6 +1327,19 @@ Without --repo, the repository is the origin remote of the clone (--checkout, el
 /** Every step in the order setup runs them: the named-only ones in their place. */
 const STEP_ORDER = [APP_STEP, "labels", "project", "protection", "workflow", DEFAULT_TOKEN_STEP];
 const NAMED_ONLY = [APP_STEP, DEFAULT_TOKEN_STEP];
+
+/**
+ * The flags given with a value (`explicit`) for a setting the template writes only with a sandbox (its size, its image's
+ * refresh, the sweep), as typed, when the file to write (`args`: the existing file's settings under the flags) has none:
+ * the render would leave each out.
+ */
+export function sandboxOnlyFlags(explicit, args, template) {
+  if (String(args.sandbox ?? "").trim()) return [];
+  const [withSandbox, without] = [templateEnvKeys(template), templateEnvKeys(template, "")];
+  return Object.keys(explicit)
+    .filter((name) => name !== "sandbox" && !SETUP_OPTIONS.has(name) && String(explicit[name]).trim() && withSandbox.has(keyOfInput(name)) && !without.has(keyOfInput(name)))
+    .map((name) => `--${name.replaceAll("_", "-")}`);
+}
 
 /** Every value `argv` gives the flag `--name` (`--name a --name b`, `--name=a`), in order: parseArgs keeps the last only. */
 export function flagValues(argv, name) {
@@ -1344,12 +1387,15 @@ async function main() {
   }
   const checkout = resolve(explicit.checkout || process.cwd());
   const steps = setupSteps(process.argv.slice(2));
+  const template = readFileSync(join(PLUGIN_ROOT, "workflow-template.yml"), "utf8");
+  // A flag that names nothing would be dropped without a word: refused before any step reads or writes.
+  const unknown = unknownFlags(explicit, template);
+  if (unknown.length) throw new Error(`${unknown.join(", ")}: no option of setup's and no workflow setting (pendulum setup --help; the settings: docs/INSTALL.md)`);
   // Only the workflow step writes the accounts: an accounts option without it would change nothing.
   const accountFlags = ["accounts", "add_account", "remove_account", "auto_account"].filter((n) => explicit[n] !== undefined);
   if (accountFlags.length && !steps.includes("workflow")) throw new Error(`${accountFlags.map((n) => `--${n.replace(/_/g, "-")}`).join(", ")}: only the workflow step writes the accounts; add --apply workflow`);
   // A re-render keeps what the existing file states (its env block, the gate's ids, the runner, the CI workflow and a
   // pinned Action); a flag still wins. The protection step's required checks come from the same settings.
-  const template = readFileSync(join(PLUGIN_ROOT, "workflow-template.yml"), "utf8");
   const outPath = resolve(explicit.out || join(checkout, ".github", "workflows", "pendulum.yml"));
   let before = null;
   const firstWorkflow = steps.includes("workflow") && !existsSync(outPath);
@@ -1363,6 +1409,8 @@ async function main() {
   const args = { ...keptArgs(before, explicit, template), ...explicit };
   // A route the workflow cannot take is refused before any step applies.
   if (steps.includes("workflow")) workflowRoute(args);
+  const sandboxOnly = sandboxOnlyFlags(explicit, args, template);
+  if (sandboxOnly.length) throw new Error(`${sandboxOnly.join(", ")}: a cloud sandbox's setting, written only with one; add --sandbox vercel`);
   const inputs = resolveInputs({ args });
   // No --repo (nor GITHUB_REPOSITORY): the clone's origin, as `pendulum serve` finds it.
   const repo = repoOf(inputs.repo || cloneRepo(checkout));

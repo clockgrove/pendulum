@@ -2,7 +2,7 @@
 
 ## Workflow settings
 
-A first setup asks only the harness and its credential, the caps and auto-merge (SKILL.md); the rest take these defaults. After the file is written, list the ones it took as "You can change these later". Each changes later by a re-render, `--apply workflow --<flag> <value>`, landed by pull request like the first file; one with a variable also changes, with no pull request, by `gh variable set <variable> --body <value>` (anyone with write access can set one, so the others stay in the reviewed file). A re-render keeps the file's settings: pass only changes (`--name=` clears one), and show the kept and changed lines. The workflow never triggers from a fork.
+A first setup asks only the harness and its credential, the caps and auto-merge (SKILL.md); the rest take these defaults. After the file is written, list the ones it took as "You can change these later". Each changes later by a re-render, `--apply workflow --<flag> <value>`, landed by pull request like the first file; one with a variable also changes, with no pull request, by `gh variable set <variable> --body <value>` (anyone with write access can set one, so the others stay in the reviewed file). A re-render keeps the file's settings: pass only changes (`--name=` clears one), and show the kept and changed lines. Any workflow setting is a flag (`PENDULUM_LOCAL_ENV` is `--local-env`); setup refuses a flag that names none. The workflow never triggers from a fork.
 
 | Flag | Default | Variable | What |
 | --- | --- | --- | --- |

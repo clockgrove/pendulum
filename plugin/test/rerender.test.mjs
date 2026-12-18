@@ -1,12 +1,13 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { resolveInputs } from "../scripts/lib/inputs.mjs";
 import { parseYaml } from "../scripts/lib/yaml.mjs";
-import { keptArgs, keptNotify, pickRunner, settingsReport, tagCommit, usesOf, workflowSettings, workflowText } from "../scripts/setup.mjs";
+import { keptArgs, keptNotify, pickRunner, sandboxOnlyFlags, settingsReport, tagCommit, unknownFlags, usesOf, workflowSettings, workflowText } from "../scripts/setup.mjs";
 import { inOrder, noAnswer, refusal, stepsOf } from "./fixtures/steps.mjs";
 
 const PLUGIN = join(import.meta.dirname, "..");
@@ -151,6 +152,37 @@ test("a credential or setup-only flag never lands in the workflow env; the file'
   assert.equal(r.after.env.PENDULUM_APP_ID, "${{ secrets.PENDULUM_APP_ID }}");
   assert.equal(r.after.env.PENDULUM_APP_PRIVATE_KEY, "${{ secrets.PENDULUM_APP_PRIVATE_KEY }}");
   assert.doesNotMatch(r.text, /123456|BEGIN KEY/);
+});
+
+test("#1432: a setting the template has no line for is written from its flag, on a first render and over a file", () => {
+  const given = { effort: "high", reviewer_effort: "low", local_env: "GPU_CAPTURE", local_domains: "a.example b.example", local_max_concurrent: "16" };
+  const want = { PENDULUM_EFFORT: "high", PENDULUM_REVIEWER_EFFORT: "low", PENDULUM_LOCAL_ENV: "GPU_CAPTURE", PENDULUM_LOCAL_DOMAINS: "a.example b.example", PENDULUM_LOCAL_MAX_CONCURRENT: "16" };
+  const plain = render({ route: "local" });
+  assert.deepEqual(render({ route: "local", ...given }).after.env, { ...plain.after.env, ...want });
+  assert.deepEqual(render(given, { text: plain.text }).after.env, { ...plain.after.env, ...want });
+});
+
+test("#1432: a re-render keeps every setting the file states that the template does not write; a flag changes one and --name= clears one", () => {
+  const text = render({ route: "local", effort: "high", local_domains: "a.example", local_env: "GPU_CAPTURE" }).text;
+  const kept = render({ max_usd: "7" }, { text });
+  assert.deepEqual(kept.after.env, { ...kept.before.env, PENDULUM_MAX_USD: "7" });
+  const env = render({ local_domains: "b.example", local_env: "" }, { text }).after.env;
+  assert.deepEqual([env.PENDULUM_EFFORT, env.PENDULUM_LOCAL_DOMAINS, env.PENDULUM_LOCAL_ENV], ["high", "b.example", undefined]);
+});
+
+test("#1432: a flag that names no setting is refused by name, and nothing is written", () => {
+  assert.deepEqual(unknownFlags({ _: [], repo: "o/n", yes: "true", effort: "high", sandbox_vcpus: "4", local_env: "X", efort: "high", local_domain: "a" }, template), ["--efort", "--local-domain"]);
+  const out = join(mkdtempSync(join(tmpdir(), "pendulum-setup-")), "pendulum.yml");
+  const r = spawnSync(process.execPath, [join(PLUGIN, "scripts/setup.mjs"), "--repo", "o/n", "--apply", "workflow", "--efort", "high", "--out", out, "--yes"], { encoding: "utf8" });
+  assert.equal(r.status, 1);
+  assert.equal(existsSync(out), false);
+  // A sandbox's own setting without a sandbox would be left out of the render: refused too, unless the file or a flag has one.
+  const sandboxFlags = { sandbox_idle_days: "3", sandbox_vcpus: "4", image_refresh: "nightly", image_daily_minutes: "30", image_max_age_days: "5", sweep_max_destroys: "2", max_usd: "7" };
+  assert.deepEqual(sandboxOnlyFlags(sandboxFlags, sandboxFlags, template), ["--sandbox-idle-days", "--sandbox-vcpus", "--image-refresh", "--image-daily-minutes", "--image-max-age-days", "--sweep-max-destroys"]);
+  assert.deepEqual(sandboxOnlyFlags(sandboxFlags, { ...sandboxFlags, sandbox: "vercel" }, template), []);
+  const s = spawnSync(process.execPath, [join(PLUGIN, "scripts/setup.mjs"), "--repo", "o/n", "--apply", "workflow", "--sandbox-idle-days", "3", "--image-refresh", "nightly", "--out", out, "--yes"], { encoding: "utf8" });
+  assert.equal(s.status, 1);
+  assert.equal(existsSync(out), false);
 });
 
 test("setup's protection step: no merge queue on a user's repository, and a ruleset without one where GitHub refuses the rule", async () => {
