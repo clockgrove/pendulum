@@ -712,7 +712,7 @@ async function main() {
   const sourceGuards = async () => ({ base: outbox.base, branch: outbox.expected() || "", ...(await runGuards()), text: planText });
   const putOn = async () => {
     const onBranch = await outbox.putOn(resumed ? `refs/remotes/origin/${branch}` : `refs/remotes/origin/${defaultBranch}`);
-    if (onBranch.code !== 0) throw commandFailed(`the checkout could not be put on ${branch}`, { code: onBranch.code, stderr: onBranch.error });
+    if (onBranch.code !== 0) throw commandFailed(`the checkout could not be put on ${branch}`, { code: onBranch.code, stderr: onBranch.error, mounts: onBranch.mounts });
   };
   // What an abandoned pass left untracked, once the checkout is on the branch: a clean that fails leaves it, and a
   // later `git add -A` could push it, so the stage Blocks (setup) rather than run on such a clone.
@@ -799,7 +799,7 @@ async function main() {
     if (outbox.merged) log(`${defaultBranch} changed ${outbox.merged.paths.join(", ")} after the rebase: Pendulum merged ${defaultBranch}@${outbox.merged.default.slice(0, 7)} into ${branch} before pushing`);
     // Pointer files for its Git LFS media first, then the media handed over (outbox.mjs putOnFromMirror).
     const moved = await outbox.putOnFromMirror("rebased", outbox.head || sha);
-    if (moved.code !== 0) throw commandFailed(`the checkout could not be put on the rebased ${branch}`, { code: moved.code, stderr: moved.error });
+    if (moved.code !== 0) throw commandFailed(`the checkout could not be put on the rebased ${branch}`, { code: moved.code, stderr: moved.error, mounts: moved.mounts });
     if (moved.warning) log(`warning: ${moved.warning}`);
   };
   // A conflict of Pendulum's merge in a protected path, or one the agent's sandbox cannot write (#928): a person's to
@@ -868,7 +868,7 @@ async function main() {
   }
   const recovered = await restoreWorkSource(entry?.source, rebaseMode, async (head) => {
     const moved = await outbox.putOnFromMirror("qualification-source", head);
-    if (moved.code !== 0) throw commandFailed("the checkpointed source could not be restored", { code: moved.code, stderr: moved.error });
+    if (moved.code !== 0) throw commandFailed("the checkpointed source could not be restored", { code: moved.code, stderr: moved.error, mounts: moved.mounts });
     if (moved.warning) log(moved.warning);
     log(`restored committed source ${head} from the interrupted work pass; validation must run again`);
   });
@@ -958,7 +958,7 @@ async function main() {
   // it now, after setup and the install.
   if (rebaseDraft || firstDraft) {
     const on = await outbox.putOnFromMirror("draft", (rebaseDraft || firstDraft).sha);
-    if (on.code !== 0) throw commandFailed(`the checkout could not be put on Pendulum's draft merge of ${defaultBranch}`, { code: on.code, stderr: on.error });
+    if (on.code !== 0) throw commandFailed(`the checkout could not be put on Pendulum's draft merge of ${defaultBranch}`, { code: on.code, stderr: on.error, mounts: on.mounts });
     if (on.warning) log(`warning: ${on.warning}`);
   }
 

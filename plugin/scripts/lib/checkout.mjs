@@ -334,27 +334,19 @@ export async function stageChanges(checkout, start, env = process.env) {
 /**
  * Run one shell command in the checkout with the model secrets scrubbed from its env, in the backend's sandbox (on
  * Actions, as the agent uid). `asRunner`: the repository's `setup`, which may need sudo, runs as the runner uid on a
- * clean default-branch tree Pendulum made, never on branch code. `started`: whether the command started in its sandbox,
- * read from the byte its sandbox's first process sends (backend.mjs startMark), so a sandbox that failed to start is
- * told from a command that failed; null where nothing marks it.
+ * clean default-branch tree Pendulum made, never on branch code. `started`: whether the command started in its sandbox
+ * (proc.mjs SANDBOX_START), so a sandbox that failed to start, twice, is told from a command that failed; null where
+ * nothing marks it.
  */
 export async function sh(checkout, command, { timeoutMs, env = process.env, extraEnv = {}, echo = true, asRunner = false, reap = true, probe = null, signal = null } = {}) {
   // A stopped stage starts no command (stop.mjs holdIfStopped): one left running would outlive the stage on a local box.
   await holdIfStopped();
   const childEnv = scrubbedEnv(env, extraEnv);
-  let mark = null;
-  let r;
-  let started = null;
-  try {
-    mark = asRunner ? null : backend(childEnv).sandbox.startMark(childEnv);
-    // `probe`: the sandbox probe's file for the violations srt records (lib/probe.mjs); local mode only.
-    const [cmd, args] = asRunner ? ["bash", ["-eo", "pipefail", "-c", command]] : backend(childEnv).sandbox.command(["bash", "-eo", "pipefail", "-c", command], childEnv, { probe, started: mark?.path ?? null });
-    r = await exec(cmd, args, { cwd: checkout, env: childEnv, timeoutMs, echo, ...(signal ? { signal } : {}) });
-  } finally {
-    if (mark) started = mark.started();
-  }
+  // `probe`: the sandbox probe's file for the violations srt records (lib/probe.mjs); local mode only.
+  const [cmd, args] = asRunner ? ["bash", ["-eo", "pipefail", "-c", command]] : backend(childEnv).sandbox.command(["bash", "-eo", "pipefail", "-c", command], childEnv, { probe });
+  const r = await exec(cmd, args, { cwd: checkout, env: childEnv, timeoutMs, echo, ...(signal ? { signal } : {}) });
   if (!asRunner && reap) await backend(childEnv).sandbox.reap();
-  return { ok: r.code === 0 && !r.timedOut, code: r.code, timedOut: r.timedOut, output: `${r.stdout}\n${r.stderr}`.trim(), started };
+  return { ok: r.code === 0 && !r.timedOut, code: r.code, timedOut: r.timedOut, output: `${r.stdout}\n${r.stderr}`.trim(), started: r.started ?? null };
 }
 
 /**

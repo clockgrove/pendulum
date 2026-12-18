@@ -2051,7 +2051,7 @@ async function main() {
   await outbox.feed();
   // Whatever an earlier stage left in a reused checkout (local mode) is discarded (outbox.mjs putOn).
   const onBranch = await outbox.putOn(`refs/remotes/origin/${branch}`);
-  if (onBranch.code !== 0) throw commandFailed(`the checkout could not be put on ${branch}`, { code: onBranch.code, stderr: onBranch.error });
+  if (onBranch.code !== 0) throw commandFailed(`the checkout could not be put on ${branch}`, { code: onBranch.code, stderr: onBranch.error, mounts: onBranch.mounts });
   // Git LFS before validation and any fix pass: filters set up in the checkout, the branch's objects handed over.
   const lfs = await outbox.lfsSetup(outbox.expected(), { timeoutMs: remainingMs(deadlineAt), onProgress: preparing.onProgress });
   preparing.end();
@@ -3089,7 +3089,7 @@ async function main() {
       if (up.sha) await outbox.push({ sha: up.sha });
       else {
         const on = await outbox.putOnFromMirror("draft", draft.sha);
-        if (on.code !== 0) throw commandFailed(`the checkout could not be put on Pendulum's draft merge of ${defaultBranch}`, { code: on.code, stderr: on.error });
+        if (on.code !== 0) throw commandFailed(`the checkout could not be put on Pendulum's draft merge of ${defaultBranch}`, { code: on.code, stderr: on.error, mounts: on.mounts });
         if (on.warning) log(`warning: ${on.warning}`);
         log(`${branch} conflicts with ${defaultBranch} in ${conflictFiles(draft.conflicts)}: a conflict pass resolves them before the answer pass`);
         await progress(`conflict with ${defaultBranch}: harness ${inputs.harness} resolves it`, { step: "conflict", base: defaultBranch, files: draft.conflicts.slice(0, 100), count: draft.conflicts.length, model: inputs.model || null, effort: rebaseRun(inputs).effort || null });
@@ -3126,7 +3126,7 @@ async function main() {
       } else if (up.sha) {
         // Pointer files for its Git LFS media first, then the media handed over (outbox.mjs putOnFromMirror).
         const moved = await outbox.putOnFromMirror("rebased", outbox.head || up.sha);
-        if (moved.code !== 0) throw commandFailed(`the checkout could not be put on the updated ${branch}`, { code: moved.code, stderr: moved.error });
+        if (moved.code !== 0) throw commandFailed(`the checkout could not be put on the updated ${branch}`, { code: moved.code, stderr: moved.error, mounts: moved.mounts });
         if (moved.warning) log(`warning: ${moved.warning}`);
         // A person's push the update met (#1348): the update was not pushed; the answer pass goes on from their head.
         if (outbox.took) log(`${branch} updated with ${defaultBranch} in Pendulum's mirror to ${up.sha.slice(0, 7)} (${up.how}), not pushed: ${branch} moved to ${outbox.took.to.slice(0, 7)}, a push Pendulum did not make, which the answer pass goes on from, and a later stage updates it`);

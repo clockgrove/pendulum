@@ -1018,13 +1018,25 @@ export function gitError(stderr) {
 }
 
 /**
+ * A mount's `path` where bubblewrap may print it (bare, or under /newroot or /oldroot), not inside a longer name on either
+ * side. With `under` (the repo, the hand-off tree) what follows it inside stays to be read; else that goes with it.
+ */
+const mountPattern = ({ path, under = false }) => new RegExp(`(?<![\\w.-])(?:/newroot|/oldroot)?${path.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}${under ? "" : "(?:/[^\\s'\"`:,;)\\]]*)?"}(?=$|[/\\s'"\`:,;)\\]])`, "g");
+
+/**
  * `text` with every absolute path on this machine replaced by `<path>` (a clone, a temp, home or account folder, inside
  * the home directory or out of it), a `file:` URL included. A path in quotes is replaced up to its closing quote, spaces
  * and commas in it included (`'/srv/my repo/.git/index.lock'`); one outside quotes ends at a space, comma, colon or
- * bracket. A path git prints relative to the clone stays, and so does any other URL, its credentials masked.
+ * bracket. A path git prints relative to the clone stays, and so does any other URL, its credentials masked. `mounts`
+ * ([{path, role, under}], local.mjs mountRoles): each of those paths is named by its role first, as bubblewrap prints it
+ * too, with what is under it only for a mount marked `under` (`<the repo>/.git`).
  */
-export const withoutLocalPaths = (text) =>
-  String(text ?? "").replace(
+export const withoutLocalPaths = (text, mounts = []) =>
+  [...mounts]
+    // The deepest first: a path inside another is named by its own role.
+    .sort((a, b) => b.path.length - a.path.length)
+    .reduce((t, m) => t.replace(mountPattern(m), `<${m.role}>`), String(text ?? ""))
+    .replace(
     /(['"`])((?:file:\/\/|~(?=\/)|\/(?!\/))(?:(?!\1)[^\n])*)\1|file:\/\/[^\s'"`]*|([a-z][a-z0-9+.-]*:\/\/)([^\s'"`]*)|(^|[\s'"`(=:,[])(?:~(?=\/)|\/(?!\/))[^\s'"`)\],;:]*/gi,
     (m, quote, _path, scheme, rest, lead) => (quote ? `${quote}<path>${quote}` : scheme ? `${scheme}${rest.replace(/^[^\s/@]+@/, "***@")}` : lead === undefined ? "<path>" : `${lead}<path>`),
   );
@@ -1044,7 +1056,8 @@ export function commandFailed(what, r, fields = {}) {
   const lines = String(r?.stderr ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
   // Redacted before it is cut, so a cut never leaves part of a held secret.
   if (lines.length) log(`${said}: ${redactSecrets(lines.slice(-5).join(" | ")).slice(0, 1000)}`);
-  const cause = withoutLocalPaths(gitError(r?.stderr)).slice(0, 300);
+  // A sandbox that never started the command (proc.mjs launchMarked): the mount it failed on, named by its role.
+  const cause = withoutLocalPaths(gitError(r?.stderr), r?.mounts).slice(0, 300);
   return Object.assign(new Error(`${said}${cause ? `: ${cause}` : ""}; ${logName()} has its output`), fields);
 }
 

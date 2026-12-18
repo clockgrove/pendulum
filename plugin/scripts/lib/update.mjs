@@ -248,7 +248,7 @@ export async function updateToTested({ outbox, prNumber, red }) {
   const took = outbox.took ?? null;
   const sha = outbox.head || up.sha;
   const moved = await outbox.putOnFromMirror("rebased", sha);
-  if (moved.code !== 0) throw commandFailed("the checkout could not be put on the updated branch", { code: moved.code, stderr: moved.error });
+  if (moved.code !== 0) throw commandFailed("the checkout could not be put on the updated branch", { code: moved.code, stderr: moved.error, mounts: moved.mounts });
   if (moved.warning) log(`warning: ${moved.warning}`);
   return { updated: { sha, how: up.how, onto: tested.onto, took } };
 }
