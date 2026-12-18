@@ -64,7 +64,7 @@ import { RELAYED_NAMES } from "./lib/gateway-relay.mjs";
 import { passMaxUsd } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
-import { SRT_FIX, LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, claudeTranscript, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessHiddenLinks, harnessLinks, startMarkDir, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, previousKeyDirProblem, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
+import { SRT_FIX, LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, claudeTranscript, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessHiddenLinks, harnessLinks, startMarkDir, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
 import { JOB_TOKEN_LOGIN, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp } from "./lib/logic.mjs";
 import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, partsBlock, planExit, planIn, planRefusal, planProofsIn } from "./lib/ledger.mjs";
@@ -1175,7 +1175,7 @@ const variablesUnreadNote = (why) => `the repository's variables could not be re
  * the repository's variables, resolved by settingsEnv. Returns `{inputs, reads, notes}`: `reads` says how each read went
  * (`workflow`: read, none or failed; `variables`: read, refused, failed or, after a failed workflow read, unread), and
  * `notes` names each that did not get through and what stands instead, for the command to say in its output. A workflow
- * that cannot be read or parsed leaves this shell's values and Pendulum's defaults, as before #1312; variables that
+ * that cannot be read or parsed leaves this shell's values and Pendulum's defaults (#1312); variables that
  * cannot be read, the workflow's.
  * `readWorkflow` answers the file's text (null when it has none) and `readVariables` github.mjs repositoryVariables's
  * answer; both throw on a failed read. `read`: options for the two GitHub reads (a deadline, a signal).
@@ -1769,8 +1769,6 @@ export class Local {
     if (problem) problems.push(problem);
     const gateway = gatewayKeyProblem(startEnv, homedir(), this.harness);
     if (gateway) problems.push(gateway);
-    const previous = previousKeyDirProblem(homedir());
-    if (previous) problems.push(previous);
     if (problems.length) throw new Error(`local mode cannot start:\n- ${problems.join("\n- ")}`);
     this.logSettings();
     this.notice = app ? noticeMinter({ appId: app.id, privateKey: app.key, owner: this.repo.owner, repo: this.repo.name }) : null;
@@ -7291,8 +7289,7 @@ export async function reportCommand(flags, { out = (t) => process.stdout.write(t
   const read = await readReport(repoOf(repoFull), reportScope(flags, now), { token: main, fallback, localCopy: flags.app ? null : readLocalAppId(repoFull), maxCalls: flags["max-calls"] ?? DEFAULT_MAX_CALLS, appId: flags.app ?? null, envAppId, self: flags.self ?? [], by: flags.by ? [flags.by] : [], stages: !!flags.rates, checkout, log: (line) => err(`${line}\n`), ...(download ? { download } : {}) });
   const report = buildReport(read, { by: flags.by ? [flags.by] : [], rates: flags.rates ? reportModels(flags.rates) : null, now: new Date(now).toISOString() });
   out(flags.json ? `${JSON.stringify(report, null, 2)}\n` : renderReport(report));
-  // A partial report says why on stderr; only a call budget stop exits STOPPED_EXIT (stages from before the rename, unread,
-  // are no stop: a narrower scope or a higher --max-calls reads them no more).
+  // A partial report (a call budget stop) says why on stderr and exits STOPPED_EXIT.
   for (const m of report.source.missing.filter((x) => PARTIAL_CODES.includes(x.code))) err(`pendulum report: ${m.text}\n`);
   return report.source.stoppedAt === null ? 0 : STOPPED_EXIT;
 }

@@ -40,7 +40,7 @@ import { PROJECTION, WAITING_DESCRIPTION } from "./lib/reconcile.mjs";
 import { DEFAULTS, PENDULUM_VERSION, localRoute, SECRET_INPUTS, VARIABLE_SETTINGS, mask, moneyLoosened, parseArgs, resolveInputs, validationRun } from "./lib/inputs.mjs";
 import { ADAPTERS } from "./lib/adapters/sandbox.mjs";
 import { RELEASE_TAG, olderRelease, parseMaintainer, protectedPaths, unprotectedFiles } from "./lib/logic.mjs";
-import { ciRunner, ciWorkflowTriggers, neededSecrets, pinRow, secretReferences, runnerLabels, setupRuns, unreadableRunners } from "./doctor.mjs";
+import { ciRunner, ciWorkflowTriggers, neededSecrets, secretReferences, runnerLabels, setupRuns, unreadableRunners } from "./doctor.mjs";
 import { parseYaml, workflowEvents, writeGrants } from "./lib/yaml.mjs";
 import { ACCOUNT_HARNESSES, ROUTE_AUTO_ENV, ROUTE_CREDENTIAL_INPUTS, routeAccounts, routeAccountsText, routeCredentialRef, validAccountName } from "./lib/accounts.mjs";
 
@@ -1011,12 +1011,11 @@ export async function latestRelease() {
 
 /**
  * The pin for the latest release's tag (null when unread): the tag, or this plugin's own version for none, an odd one,
- * one from before Pendulum, or one older than this plugin (a pre-release of the next version, whose workflow this plugin
+ * or one older than this plugin (a pre-release of the next version, whose workflow this plugin
  * renders, while the latest release is the one before it).
  */
 export function releasePin(tag, version = PENDULUM_VERSION) {
-  // A tag before the first Pendulum release is the product under its previous name (doctor.mjs pinRow): never pinned.
-  return RELEASE_TAG.test(tag || "") && pinRow(tag)?.status === "PASS" && !olderRelease(tag, version) ? tag : `v${version}`;
+  return RELEASE_TAG.test(tag || "") && !olderRelease(tag, version) ? tag : `v${version}`;
 }
 
 /** What the App step does, for the dry run. */
@@ -1433,8 +1432,7 @@ async function main() {
     process.stdout.write(`${s}: ${note}\n`);
   }
   process.stdout.write(`done; run node ${join(PLUGIN_ROOT, "scripts/doctor.mjs")} --repo ${repo.full} to confirm\n`);
-  // A .pendulum/ an earlier version left in this clone, before Pendulum listed it in info/exclude: listed now, so it
-  // never goes in with `git add -A` (pendulumDir).
+  // A .pendulum/ already in this clone is listed in info/exclude, so it never goes in with `git add -A` (pendulumDir).
   if (existsSync(join(checkout, ".pendulum")) && existsSync(join(checkout, ".git"))) {
     try {
       pendulumDir(checkout);

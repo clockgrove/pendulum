@@ -65,7 +65,7 @@ test("comment check: one typed question; the issue, the PR and each comment whol
   }
 });
 
-test("#416: a writer's comment that asks nothing no longer holds the merge: the merge pass asks once and records it read", async () => {
+test("#416: a writer's comment that asks nothing does not hold the merge: the merge pass asks once and records it read", async () => {
   const unread = unreadOf({ comments: [writer("LGTM, thanks!")] });
   const { asked, check } = fakeCheck("nothing_asked", 0.92);
   // On main the merge pass holds on any unread writer comment: "unread", the review label back on.

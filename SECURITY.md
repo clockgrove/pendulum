@@ -9,7 +9,7 @@ Report a suspected vulnerability privately through GitHub's [private vulnerabili
 
 ## Supported versions
 
-- **1.x:** the latest 1.0 release candidate, and from 1.0 the latest 1.x release, gets security fixes; 0.10.x and every older release do not.
+- **1.x:** the latest 1.0 release candidate, and from 1.0 the latest 1.x release, gets security fixes; no other release does.
 
 Upgrade to the latest release to take a fix.
 

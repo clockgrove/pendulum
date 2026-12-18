@@ -13,9 +13,9 @@ const run = promisify(execFile);
 /** What starts the line hosted-calls.mjs writes; the JSON object of its summary follows it. */
 export const QUOTA_LINE = "[pendulum] Hosted GitHub HTTP responses ";
 /**
- * A scenario's App core calls before any scenario of this check has finished to measure one (appBudget). Measured
- * 2026-12-16: a plan-release scenario's jobs had made 276 eight minutes in (appCallsIn), and the 24 scenarios of the
- * v0.10.109 check spent the installation's 5,050 in their first ten minutes, about 210 each; a scenario runs past that
+ * A scenario's App core calls before any scenario of this check has finished to measure one (appBudget). Measured on
+ * a 24-scenario release check: a plan-release scenario's jobs had made 276 eight minutes in (appCallsIn), and the
+ * scenarios spent the installation's 5,050 in their first ten minutes, about 210 each; a scenario runs past that
  * on further ticks, so twice the larger, rounded up.
  */
 export const DEFAULT_BUDGET = 600;

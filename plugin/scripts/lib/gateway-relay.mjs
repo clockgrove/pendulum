@@ -1,6 +1,6 @@
 // The metering relay for an opted-in Vercel AI Gateway or OpenRouter key (#97). A repository that opts its own gateway key
 // in to the worker's shell (lib/worker-secrets.mjs, NAME VERCEL_AI_GATEWAY_API_KEY, or OpenRouter's
-// OPENROUTER_API_KEY: RELAYED_NAMES, RELAY_PROVIDERS) no longer hands the key to the sandbox: Pendulum's stage process holds it and runs this relay; the worker's shell gets a per-stage token
+// OPENROUTER_API_KEY: RELAYED_NAMES, RELAY_PROVIDERS) never hands the key to the sandbox: Pendulum's stage process holds it and runs this relay; the worker's shell gets a per-stage token
 // under that name and the relay's address
 // in PENDULUM_GATEWAY_URL. Each call the relay forwards is priced and counted into the Objective's spend (the pass's usage
 // record: max_usd, daily_usd, `usd`, the progress line, the scorecard), and the relay refuses calls once the cap is

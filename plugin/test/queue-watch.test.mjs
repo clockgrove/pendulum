@@ -48,7 +48,7 @@ const dropped = (removals, more = {}) => ({
 const writes = (r, name) => r.asked.filter((s) => s.write === name);
 
 test("queue watch: a PR out of the queue ticks whatever its checks did; a stalled one ticks; an unread one stays watched (#2683)", () => {
-  assert.equal(watchStep(null), "left", "the drop after CI started is no longer left to the `dequeued` run");
+  assert.equal(watchStep(null), "left", "the drop after CI started is never left to the `dequeued` run");
   assert.equal(watchStep({ state: "AWAITING_CHECKS", head: "b".repeat(40), stalled: true, hung: [] }), "stalled");
   assert.equal(watchStep({ unread: true }), "unread");
   assert.equal(watchStep({ state: "AWAITING_CHECKS", head: "b".repeat(40), waitMs: 1000 }), "watch");

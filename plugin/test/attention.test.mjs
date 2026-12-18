@@ -41,7 +41,7 @@ const attention = (comments, opts) => {
 const LEDGER = { items: [{ id: "1", text: "item 1", acceptance: ["1"] }], revisions: [], proofs: [{ entry: "1", by: "diff" }] };
 const delivered = { kind: "delivered", stage: "work", at: at(0), pr: 77 };
 
-test("a long live stage is never a stall: a 28-minute review whose lease renews, whatever its labels or PR show (2026-12-15)", () => {
+test("a long live stage is never a stall: a 28-minute review whose lease renews, whatever its labels or PR show", () => {
   // The review began at 0 and renews its lease every five minutes; the card's last line is old; the PR's review label
   // came off at its start, so with no lease reconcile would merge. Read at each minute up to three hours: never a stall.
   for (const now of [5, 12, 28, 29, 61, 180]) {

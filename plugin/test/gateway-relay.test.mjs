@@ -836,7 +836,7 @@ test("image edits (#132): a real turnaround's size, 38.5 MiB, is under the cap a
 });
 
 test("the Vercel AI Gateway's own budget refusal (402 quota_for_entity_exceeded) costs $0, is named, and refuses later calls apart from Pendulum's own cap 402 (#134)", async () => {
-  // The body the gateway answered an adopter's run with (v0.9.16), its key in the message to show it is cut.
+  // The body the gateway answered an adopter's run with, its key in the message to show it is cut.
   const MESSAGE = `Team budget exceeded. Current spend: $50.06, limit: $50.00. Team owners can edit this budget in AI Gateway Budgets & Spend (https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway%2Fbudgets&title=AI+Gateway+Budgets+%26+Spend).`;
   const real = { type: "quota_for_entity_exceeded", message: MESSAGE };
   let quota = false;

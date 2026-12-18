@@ -1,6 +1,6 @@
 // The HTTP proxy Claude Code's sandbox sends its commands' web traffic to when a stage relays a gateway key (#1053).
-// From Claude Code 2.1.346 its Linux sandbox starts the system's bubblewrap whatever comes first on PATH, so the relay's
-// bwrap shim (relay-shim.mjs) no longer puts a forwarder in each command's namespace. Claude Code's own setting
+// Claude Code's Linux sandbox (2.1.346 and later) starts the system's bubblewrap whatever comes first on PATH, so the
+// relay's bwrap shim (relay-shim.mjs) puts no forwarder in each command's namespace. Claude Code's own setting
 // `sandbox.network.httpProxyPort` names a proxy of the caller's: every sandboxed command's HTTP and HTTPS request goes to
 // it, and Claude Code then filters none of them by `allowedDomains` (its SOCKS proxy still does). This is that proxy.
 // - It listens on a Unix socket beside the relay's. The harness's launch starts a bridge (PROXY_BRIDGE) on 127.0.0.1:<port>

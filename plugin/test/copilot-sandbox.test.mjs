@@ -30,7 +30,7 @@ test("Copilot on a runner: its own sandbox under Pendulum's policy, never --allo
   assert.deepEqual(runner.domains, [...LOCAL_DOMAINS, "pypi.org"]);
   assert.equal(runner.home, COPILOT_RUNNER_HOME);
   const { args, env } = harnessCommand({ harness: "copilot", model: "m", prompt: "p", runner });
-  assert.ok(!args.includes("--allow-all"), "no longer everything allowed");
+  assert.ok(!args.includes("--allow-all"), "never everything allowed");
   assert.deepEqual(args.slice(0, 8), ["--sandbox", "--allow-all-tools", "--allow-all-urls", "--no-auto-update", "--log-level", "none", "--add-dir", AGENT.tmp], "file tools in the checkout and the agent's temp directory only; no update of itself; no logs in its commands' reach");
   assert.ok(!args.includes("--trust-folder"));
   assert.equal(args.find((a) => a.startsWith("--secret-env-vars=")), `--secret-env-vars=${SHELL_SECRET_KEYS.join(",")}`);

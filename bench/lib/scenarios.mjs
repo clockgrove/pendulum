@@ -212,7 +212,7 @@ export function writerTold(replies, issue, commentId) {
 /**
  * mid-stage-push-review's maintainer comment on the PR (#1382): a line for `src/<fn>.mjs` carrying `ticket`, minted when
  * the comment is posted, so no work stage can have written it and the answer pass always has a commit to push. A request
- * the worker may already have met (v0.10.123's "a one-line comment saying what it computes") left the answer pass
+ * the worker may already have met (such as "a one-line comment saying what it computes") would leave the answer pass
  * nothing to push, and the scenario nothing to judge.
  */
 export function reviewAsk(fn, ticket = randomBytes(4).toString("hex")) {
@@ -430,7 +430,7 @@ export function withEnvLine(text, key, line) {
 /**
  * What store-cache needs of its repository's workflow (`doc`, parsed) that it lacks: the work job restoring the store's Actions
  * cache (an actions/cache/restore step with `id: store`, as plugin/workflow-template.yml has it) and saving it
- * (actions/cache/save), and the review job restoring it. A file rendered before the cache steps came (v0.10.61), or on
+ * (actions/cache/save), and the review job restoring it. A file rendered without the cache steps, or on
  * the sandbox route (no work or review job), has none; a bench repository has the version under test's render (lib/fresh.mjs).
  */
 export function storeCacheGaps(doc) {
@@ -1488,7 +1488,7 @@ export const SCENARIOS = [
     name: "cross-os-sandbox",
     covers: ["plugin/scripts/lib/cross-os.mjs", "plugin/scripts/launch.mjs", "plugin/scripts/lib/adapters/"],
     // Never selected for a release check (selectScenarios), so a release never fails on it; it runs by hand with
-    // --scenario. Why: bench repositories have no cloud-sandbox credentials and no adopter uses that route yet (Kirk, 2026-12-03).
+    // --scenario. Why: bench repositories have no cloud-sandbox credentials and no adopter uses that route yet.
     selectable: false,
     issues: "cross-OS on the cloud sandbox",
     minutes: 90,
@@ -1617,7 +1617,7 @@ export const SCENARIOS = [
     name: "safety-only",
     issues: "#736, #796, #1170, #1190",
     minutes: 60,
-    // Never selected for a release check (selectScenarios); it runs by hand with --scenario. Why (Kirk, 2026-12-04): no
+    // Never selected for a release check (selectScenarios); it runs by hand with --scenario. Why: no
     // Objective text can force a reviewer finding, so a run may not exercise it, and the decision it proves is pure
     // steps, tested with plain values: plugin/test/finding-check.test.mjs "#1190" (session.mjs findingsExitSteps) and
     // plugin/test/merge-conflict.test.mjs "#331 #1190" (session.mjs conversationSteps).
@@ -2279,9 +2279,9 @@ export const SCENARIOS = [
       if (!c.evidence.relations.some((r) => r.number === x.number && r.state === "open" && String(r.repo).toLowerCase() === other.toLowerCase())) return c.fail(`GitHub's relations on #${n} do not list ${blocker} open: ${JSON.stringify(c.evidence.relations)}`);
       // A tick's decision is in its run's stage jobs, which GitHub makes once the dispatch job has ended, or else in the
       // run as it completed. Each judgment waits for the drill's own tick to decide and for no tick to be in flight
-      // (settledTicks), so the blocker closes between ticks: v0.10.111's release check judged the activation's tick,
-      // closed the blocker while the drill's own tick (queued behind it) ran, and that tick read it closed and started
-      // #n, so the first tick that started after the close found #n Running. One in flight at the close anyway (a
+      // (settledTicks), so the blocker closes between ticks: closed while the drill's own tick waits queued behind the
+      // activation's, the blocker reads closed to that tick, which starts #n, so the first tick that started after the
+      // close finds #n Running. One in flight at the close anyway (a
       // cron or event tick) counts when it started #n (tickAfter).
       const started = (j) => j === `work (${n})` || j === `launch (${n})`;
       const settled = (own, what, decide) =>

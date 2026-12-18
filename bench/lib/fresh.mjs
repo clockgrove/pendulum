@@ -1,8 +1,7 @@
 // The release check's repositories (bench/drill.mjs --run-selected, --run): each scenario runs on a public repository
 // of its own in the clockgrove organization, made for it as the check starts and deleted once it passes. Its starting
 // state is bench/fresh-repo/ (the files of its first commit, with the Pendulum workflow rendered over them by the version
-// under test's own setup) and the constants below (its settings, variables and secrets), read once from the practice
-// repository the release check ran on before (read 2026-12-14); Pendulum's own setup (plugin/scripts/setup.mjs) applies its labels, its
+// under test's own setup) and the constants below (its settings, variables and secrets); Pendulum's own setup (plugin/scripts/setup.mjs) applies its labels, its
 // ruleset and its read-only default token. Pendulum's App is installed on every repository of the organization, so a new
 // one has it from the start. bench/README.md, Release check.
 import { execFile } from "node:child_process";
@@ -37,8 +36,7 @@ export const NAME_MAX = 100;
 export const TEMPLATE_DIR = fileURLToPath(new URL("../fresh-repo/", import.meta.url));
 
 /**
- * The repository settings, as the release check's earlier practice repository had them (read 2026-12-14): the squash commit's title and
- * body the PR's, as setup's protection step sets them too.
+ * The repository settings: the squash commit's title and body the PR's, as setup's protection step sets them too.
  */
 export const REPO_SETTINGS = Object.freeze({
   has_issues: true,
@@ -59,7 +57,7 @@ export const REPO_SETTINGS = Object.freeze({
 /** Pendulum's App: its id, as the PENDULUM_APP_ID variable and secret carry it. */
 export const APP_ID = 5487746;
 /**
- * The repository variables, as the earlier practice repository had them; PENDULUM_MAX_CONCURRENT is each scenario's
+ * The repository variables; PENDULUM_MAX_CONCURRENT is each scenario's
  * (freshPlan). The validation command is the workflow file's (bench/fresh-repo), which alone sets it.
  */
 export const VARIABLES = Object.freeze({ PENDULUM_APP_ID: String(APP_ID), PENDULUM_TIME_ZONE: "America/Los_Angeles" });
@@ -68,7 +66,7 @@ export const VARIABLES = Object.freeze({ PENDULUM_APP_ID: String(APP_ID), PENDUL
  * so none waits for a slot. The repository runs only its own scenario's.
  */
 export const MAX_CONCURRENT = 5;
-/** The organization secrets (selected visibility) a bench repository is added to: those the earlier practice repository was in. */
+/** The organization secrets (selected visibility) a bench repository is added to. */
 export const ORG_SECRETS = Object.freeze(["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", "COPILOT_GITHUB_TOKEN", "PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY"]);
 /**
  * The organization's project board every bench repository is linked to, its id in PENDULUM_PROJECT (doctor wants a
@@ -323,7 +321,7 @@ export async function createBenchRepo(full, { plan, sha, label, plugin, board = 
 }
 
 // Each organization secret's grants, one at a time: GitHub keeps a secret's repository list as one record, and two
-// grants sent together can lose one (seen 2026-12-15: five of six repositories made at once got CLAUDE_CODE_OAUTH_TOKEN).
+// grants sent together can lose one.
 const granting = new Map();
 
 /**

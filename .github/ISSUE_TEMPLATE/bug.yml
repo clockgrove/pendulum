@@ -11,7 +11,7 @@ body:
     attributes:
       label: Pendulum tag
       description: The tag your workflow pins, `clockgrove/pendulum@vX.Y.Z`.
-      placeholder: clockgrove/pendulum@v0.10.0
+      placeholder: clockgrove/pendulum@v1.0.0
     validations:
       required: true
   - type: dropdown

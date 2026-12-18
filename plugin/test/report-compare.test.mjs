@@ -4,7 +4,6 @@ import { test } from "node:test";
 import { harnessMarker, ledgerMarker, spendMarker } from "../scripts/lib/logic.mjs";
 import { PENDULUM_VERSION } from "../scripts/lib/inputs.mjs";
 import { latestLabeled, renderReport, reportScope, vettedLabels } from "../scripts/lib/report.mjs";
-import { PREVIOUS_NAME } from "../scripts/lib/local.mjs";
 import { refusedMarker } from "../scripts/lib/stop.mjs";
 import { baselineOf } from "../../bench/lib/baseline.mjs";
 import { reportOf } from "./fixtures/report-read.mjs";
@@ -236,80 +235,3 @@ test("report --compare (#544): a merged Objective read from its finish card give
   const [fast] = cards.json.comparison.arms;
   assert.deepEqual(fast.objectives.filter((o) => o.outcome === "merged").map((o) => [o.issue, o.modelMinutes, o.fixPasses, o.wallMinutes]), [[11, 10, 0, 60], [12, 25, 1, 90], [13, 32, 0, 180]]);
 });
-
-test("report --compare (#567): a merged Objective with stages from before the rename is a lower bound: left out of every measure, its wall clock too, counted in leftOut and listed in legacy; its card says the same", async () => {
-  // #11 straddles the rename: its first label under the old name (GitHub keeps it on the event), then the current one,
-  // and the App's work stage under the previous marker. The same stage on #16 (in both arms) and #15 (label not vouched).
-  const straddle = () => {
-    const w = experiment();
-    w.timelines[11] = [{ event: "labeled", label: { name: `${PREVIOUS_NAME}:objective` }, actor: ME, created_at: at(-20) }, ...w.timelines[11]];
-    const old = (n) => ({ id: (nextId += 1), issue_url: issueUrl(n), user: BOT, author_association: "CONTRIBUTOR", performed_via_github_app: { id: APP.id, slug: APP.slug }, created_at: at(2), updated_at: at(2), body: [`<!-- ${PREVIOUS_NAME}:${n}:progress:work:8800 -->`, "work: started.", `<!-- ${PREVIOUS_NAME}:spend {"usd":40} -->`].join("\n") });
-    w.comments.push(old(11), old(15), old(16));
-    return w;
-  };
-  const { json: r } = await report(straddle(), ["--compare", "fast,slow"]);
-  const [fast, slow] = r.comparison.arms;
-  assert.deepEqual(r.source.missing.find((m) => m.code === "legacy-records")?.issues, [11]);
-  assert.equal(r.source.complete, false);
-  assert.deepEqual([fast.legacy, slow.legacy], [[11], []]);
-  // #11's row keeps its own figures, marked, with no wall clock (its start is under the old name); the measures leave it out.
-  assert.deepEqual(fast.objectives.find((o) => o.issue === 11), { issue: 11, outcome: "merged", usd: { api: 1, subscription: 0, credits: 0, unknown: 0, sandbox: 0 }, unknownRuns: 0, modelMinutes: 10, wallMinutes: null, reviewRounds: 0, fixPasses: 0, findings: null, legacyStages: 1 });
-  assert.deepEqual(fast.usdPerMerged.api, { median: 3.25, p25: 2.875, p75: 3.625, n: 2, leftOut: 1 });
-  assert.deepEqual(fast.modelMinutes, { median: 28.5, p25: 26.75, p75: 30.25, n: 2, leftOut: 1 });
-  assert.deepEqual(fast.fixPasses, { median: 0.5, p25: 0.25, p75: 0.75, n: 2, leftOut: 1 });
-  assert.deepEqual(fast.reviewRounds, { median: 1.5, p25: 1.25, p75: 1.75, n: 2, leftOut: 1 });
-  assert.deepEqual(fast.wallMinutes, { median: 135, p25: 112.5, p75: 157.5, n: 2, leftOut: 1 });
-  assert.deepEqual(slow.usdPerMerged.subscription, { median: 4, p25: 3.5, p75: 4.5, n: 2, leftOut: 1 });
-  const md = renderReport(r);
-  assert.match(md, /^- Left out of fast's measures and findings, with stages from before the rename to Pendulum not read: #11\.$/m);
-  // Read from the finish cards instead, the same comparison: #11's card has no wall clock either.
-  const card = await import("../scripts/lib/finish-card.mjs");
-  const cards = await report(carded(straddle(), card), ["--compare", "fast,slow"]);
-  assert.equal(cards.json.source.read.summaries, 6);
-  assert.deepEqual(cards.json.comparison, r.comparison);
-});
-
-test("report (#587): an Objective labelled before the rename is clocked `renamed` in every scope, from its card's own record or, for a card from before it recorded why, from its timeline, read and planned", async () => {
-  const card = await import("../scripts/lib/finish-card.mjs");
-  // #12's first label under the old name, which its card's timeline did not show.
-  const renamed = (w) => {
-    w.timelines[12] = [{ event: "labeled", label: { name: `${PREVIOUS_NAME}:objective` }, actor: ME, created_at: at(-20) }, ...w.timelines[12]];
-    return w;
-  };
-  // Every card as a release before #587 wrote it: no `clockWhy` in its summary, its release 0.10.2.
-  const old = (w) => {
-    for (const c of w.comments.filter((x) => /^<!-- pendulum:\d+:finish -->/.test(x.body))) {
-      assert.match(c.body, /,"clockWhy":null/);
-      c.body = c.body.replace(/,"clockWhy":null/, "").replace(/"pendulum":"[^"]*"/, '"pendulum":"0.10.2"');
-    }
-    return w;
-  };
-  const clock = (r, n) => {
-    const o = r.objectives.find((x) => x.issue === n);
-    return [o.started, o.wallMinutes, o.clockWhy];
-  };
-  const world = () => renamed(old(carded(experiment(), card)));
-  for (const [scope, args] of [["a period", ["--since", "2026-11-16"]], ["--issue", ["--issue", "12"]], ["--compare", ["--compare", "fast,slow"]]]) {
-    const { json: r, steps } = await report(world(), [...args]);
-    assert.deepEqual(clock(r, 12), [null, null, "renamed"], scope);
-    assert.equal(steps.filter((s) => s.read === "timeline" && s.issue === 12).length, 1, `${scope}: its timeline read once`);
-    assert.equal(r.source.calls.planned, r.source.calls.made, `${scope}: planned`);
-    // An old card on an issue labelled after the rename keeps its clock: its timeline says so.
-    if (scope !== "--issue") assert.deepEqual(clock(r, 11), [at(0), 60, null], scope);
-  }
-  // A card that records why: `renamed` from the card itself, no timeline read for it.
-  const fresh = renamed(experiment());
-  // The card's own writer sees the old label: it records the reason.
-  const { json: own, steps: ownSteps } = await report(carded(fresh, card), ["--issue", "12"]);
-  assert.deepEqual(clock(own, 12), [null, null, "renamed"]);
-  assert.ok(!ownSteps.some((s) => s.read === "timeline"), "no timeline read");
-  // A budget that stops before the timeline, or a timeline GitHub refuses: the clock is not known, never the card's short one.
-  const { json: full } = await report(world(), ["--issue", "12"]);
-  const { json: cut } = await report(world(), ["--issue", "12", "--max-calls", String(full.source.calls.made - 1)]);
-  assert.equal(cut.source.stoppedAt, "timelines");
-  assert.deepEqual(clock(cut, 12), [null, null, "timeline-unread"]);
-  const refused = world();
-  refused.timelineStatus = { 12: 403 };
-  assert.deepEqual(clock((await report(refused, ["--issue", "12"])).json, 12), [null, null, "timeline-unread"]);
-});
-

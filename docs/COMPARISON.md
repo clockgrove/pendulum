@@ -2,7 +2,7 @@
 
 The table compares Pendulum with GitHub Copilot coding agent and Agent Merge, anthropics/claude-code-action, and OpenHands' GitHub integration on its coding agent, review, where it runs and how the PR lands; the sections below it also cover what starts the work. Each claim about another tool is quoted below from that tool's own documentation, as the pages read on 2026-11-16. A comparison that no page settled is left out of the table, and listed at the end.
 
-GitHub's documentation now calls Copilot coding agent "Copilot cloud agent"; the pages below use either name.
+GitHub's documentation calls Copilot coding agent "Copilot cloud agent" too; the pages below use either name.
 
 | | Pendulum | Copilot coding agent and Agent Merge | claude-code-action | OpenHands on GitHub |
 | --- | --- | --- | --- | --- |
