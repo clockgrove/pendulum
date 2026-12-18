@@ -886,7 +886,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * {path, side, at, of, header, text, view, gone}, else []; `note` the hunks judged moot, each with who answered what, for the progress comment.
    * #1426: a hunk not held that one of `claims` names (the branch's side only: `onto` is then the default branch's
    * commit) is first asked about with the cited line as `onto` has it (SUPERSEDED_QUESTION, `intent` the Objective):
-   * accepted on two sure answers, or `settled` by an earlier check of the same pass's answers, it is kept as a held hunk
+   * accepted on two sure answers from two deciders (never one: kept.mjs openKeptCheck), or `settled` by an earlier check of the same pass's answers, it is kept as a held hunk
    * is, so never named, and no region of it is restored; `superseded` lists those, and `note` says each with the line
    * that requires it. A claim not accepted is said in the reason its hunk is named under.
    */
@@ -1183,6 +1183,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         if (c.settled) return { said: c.settled };
         const where = `${c.cite.path}:${c.cite.line}`;
         const refused = (why) => ({ why: `the corrective pass answered that ${where} on ${other} requires otherwise, which Pendulum did not accept (${why})` });
+        // The conflicted file itself is no citation: the default branch always changed it, and its text there is the hunk's own conflict.
+        if (c.cite.path === p) return refused(`it cites ${p} itself, the file the hunk is in`);
         const cite = await cited(c.cite);
         if (typeof cite === "string") return refused(cite);
         const view = hunkView({ file: text, hunk: h.raw, moves: await ranges(change.before, now), max: JUDGE_PATH_MAX_BYTES, context: JUDGE_VIEW_LINES, whole: false });
@@ -1376,8 +1378,20 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
           .filter((y) => y.edits.length)
           .sort((a, b) => Math.abs(a.x.raw.from - h.raw.from) - Math.abs(b.x.raw.from - h.raw.from))
           .map(({ x, edits }) => ({ at: x.at, text: x.text, edits }));
-        let question = { ...item([asked]), main: touching.map((m) => m.text).join("\n"), ...facts, same, sameLeft: 0, ...(gone ? { gone, intent } : {}) };
+        // #1426: of a deleted file, the other conflicted files the other side changed, whole as the result has them (the
+        // conflict's own entries: the other side's is not the base's): content moved there in another form shows on no
+        // exact line (clockgrove#1574: four of five hunks had no verbatim run anywhere), and a carry of the hunk adapted
+        // to that file, the corrective pass's own included, is judged on the file. The last are dropped first for size.
+        const moved = [];
+        if (gone)
+          for (const q of paths.filter((x) => x !== p && (stages.get(x)[2] || "") !== (stages.get(x)[1] || ""))) {
+            const is = await entry(head, q);
+            const body = is && plain(is) && !(await binary(is)) ? await read(is) : null;
+            if (body !== null) moved.push({ path: q, text: body });
+          }
+        let question = { ...item([asked]), main: touching.map((m) => m.text).join("\n"), ...facts, same, sameLeft: 0, ...(gone ? { gone, intent, moved, movedLeft: 0 } : {}) };
         if (gone && Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, intent: null };
+        while (gone && question.moved.length && Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, moved: question.moved.slice(0, -1), movedLeft: question.movedLeft + 1 };
         if (Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, elsewhere: null };
         if (Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, back: null };
         while (question.same.length && Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, same: question.same.slice(0, -1), sameLeft: question.sameLeft + 1 };
@@ -1555,7 +1569,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       const notes = [
         mooted.length ? `the merge leaves out ${whose} ${mooted.join("; ")}: ${other} removed what it edited, which each decision model named judged moot` : "",
         // #1426: what a reviewer reads: which of the branch's hunks the merge leaves out, and the default branch's line that requires it.
-        ...settled.map((x) => `the merge keeps ${other}'s text where ${whose} hunk ${x.at} of ${x.of} of ${x.path} (${x.header}) applied, because ${x.cite.path}:${x.cite.line} on ${other} at ${onto.slice(0, 7)} requires it: superseded by ${other}, which each decision model named judged (${x.said})`),
+        ...settled.map((x) => `the merge keeps ${other}'s text where ${whose} hunk ${x.at} of ${x.of} of ${x.path} (${x.header}) applied, because ${x.cite.path}:${x.cite.line} on ${other} at ${onto.slice(0, 7)} requires it: superseded by ${other}, which two decision models judged (${x.said})`),
       ];
       return { why: "", lost: [], doubted: [], restore: [], superseded: settled, note: notes.filter(Boolean).join("; ") };
     };

@@ -1042,10 +1042,12 @@ const requiredAt = requires.split("\n").findIndex((l) => l.includes(PERSON)) + 1
 /**
  * The send-back of #1194 through updateGuard: the conflict pass leaves main's file; the corrective pass (`again`) keeps it
  * and answers every numbered hunk `superseded`, citing `cite`. Two models: the first judges the branch's hunks lost (the
- * moot question a conflict) and both answer the superseded question `superseded`, the second at `secondAt`.
+ * moot question a conflict) and both answer the superseded question as a model reading it can: `superseded` when every
+ * word of the lines the hunk adds is in the merged lines it is shown (all the hunk does besides the sentence is there),
+ * else `conflict`; the second at `secondAt`, or with `alone` no second model at all. `branch`: the branch's entries.
  */
-async function supersededRun({ cite, secondAt = 0.9 }) {
-  const t = await drafted({ base: { "docs/commands.md": manual(), "docs/rules.md": "Rules.\n" }, commits: [{ "docs/commands.md": manual(withoutPerson) }], main: { "docs/commands.md": manual(onMain), "test/skills.test.mjs": requires } });
+async function supersededRun({ cite, secondAt = 0.9, alone = false, branch = withoutPerson }) {
+  const t = await drafted({ base: { "docs/commands.md": manual(), "docs/rules.md": "Rules.\n" }, commits: [{ "docs/commands.md": manual(branch) }], main: { "docs/commands.md": manual(onMain), "test/skills.test.mjs": requires } });
   t.write({ "docs/commands.md": manual(onMain) });
   const asked = [];
   const model = (by, at) => ({
@@ -1053,11 +1055,17 @@ async function supersededRun({ cite, secondAt = 0.9 }) {
     model: `fake/${by}`,
     async decide(input, question) {
       asked.push({ question: question.name, by, input });
-      if (question.name === "hunk_superseded") return { verdict: "superseded", confidence: at };
+      if (question.name === "hunk_superseded") {
+        const part = (title) => new RegExp(`${title}[^\\n]*:\\n<<<BEGIN ([0-9a-f]{16})>>>\\n([\\s\\S]*?)\\n<<<END \\1>>>`).exec(input)[2];
+        const words = (text) => text.match(/[A-Za-z]+/g) ?? [];
+        const merged = new Set(words(part("around where hunk \\d+ applies")));
+        const added = part("Hunk \\d+ of \\d+").split("\n").filter((l) => l.startsWith("+")).flatMap(words);
+        return { verdict: added.every((w) => merged.has(w)) ? "superseded" : "conflict", confidence: at };
+      }
       return { verdict: question.name === "hunk_moot" ? "conflict" : "lost", confidence: 0.9 };
     },
   });
-  const { judge } = openKeptCheck({ inputs: { triageModel: "fake/first" }, decider: model("first", 0.9), second: model("second", secondAt) });
+  const { judge } = openKeptCheck({ inputs: { triageModel: "fake/first" }, decider: model("first", 0.9), ...(alone ? {} : { second: model("second", secondAt) }) });
   let answers = null;
   const again = async () => {
     t.write({ "docs/commands.md": manual(onMain) });
@@ -1083,13 +1091,22 @@ test("#1426: hunks of the branch's change the corrective pass left out, citing t
   assert.equal(await t.box.push(), true, t.box.error);
 });
 
-test("#1426: a claim that cites a file the default branch has not changed is asked of no model, and one the second model is unsure of is not accepted: the hunks main left alone are restored as the branch has them and the Block stands", async () => {
+test("#1426: a claim that cites a file the default branch has not changed is asked of no model, and one the second model is unsure of, or that only one model could answer, or whose hunk also makes an edit the merge dropped, is not accepted: the hunks main left alone are restored as the branch has them", async () => {
   const wrong = await supersededRun({ cite: { path: "docs/rules.md", line: 1 } });
   assert.deepEqual([wrong.superseded, wrong.t.box.rebaseSuperseded], [[], []]);
   assert.notEqual(wrong.why, "");
   const unsure = await supersededRun({ cite: { path: "test/skills.test.mjs", line: requiredAt }, secondAt: 0.4 });
   assert.deepEqual([unsure.superseded.map((a) => a.by).slice(0, 2), unsure.t.box.rebaseSuperseded], [["first", "second"], []]);
   assert.notEqual(unsure.why, "");
+  // One model's sure answer is not two: with no second opinion to ask, the claim is refused.
+  const alone = await supersededRun({ cite: { path: "test/skills.test.mjs", line: requiredAt }, alone: true });
+  assert.deepEqual([alone.superseded.map((a) => a.by).slice(0, 2), alone.t.box.rebaseSuperseded], [["first", "first"], []]);
+  assert.notEqual(alone.why, "");
+  // The branch also rewords the first entry, and the merge has the base's wording: more than the sentence is left out.
+  const reworded = await supersededRun({ cite: { path: "test/skills.test.mjs", line: requiredAt }, branch: { ...withoutPerson, approve: "The single way to approve a version." } });
+  // That hunk is not superseded: Pendulum puts it back as the branch has it, and the other two entries keep the sentence.
+  assert.deepEqual([reworded.why, reworded.t.box.rebaseSuperseded.map((s) => s.at)], ["", [2, 3]]);
+  assert.equal(reworded.t.r.run(reworded.t.r.work, "show", "HEAD:docs/commands.md"), manual({ ...onMain, approve: "The single way to approve a version." }).trim());
   // What the Block keeps aside has the branch's two entries without the sentence, as their side has them.
   assert.equal(unsure.t.r.run(unsure.t.r.work, "show", "HEAD:docs/commands.md"), manual({ ...withoutPerson, ...onMain }).trim());
 });
@@ -1121,6 +1138,12 @@ test("#1426: the default branch's change to a file the branch deletes is judged 
   const tag = /<<<BEGIN ([0-9a-f]{16})>>>/.exec(carried.page[0].input)[1];
   assert.ok(carried.page[0].input.includes(`Another file the merge holds:\n<<<BEGIN ${tag}>>>\npkg/README.md\n<<<END ${tag}>>>`) && carried.page[0].input.includes(settles.join("\n")), carried.page[0].input);
   assert.equal(await carried.t.box.push(), true, carried.t.box.error);
+  // An adapted carry stands on no exact line of the hunk's: the question still holds the README, whole as the merge has it.
+  const adapted = guide("Connect your app to a world, with settlement.", "const moved = await world.moveObject(settlement); // logs the revision once committed");
+  const reshaped = await run("moot", adapted);
+  assert.equal(reshaped.why, "");
+  const at = /<<<BEGIN ([0-9a-f]{16})>>>/.exec(reshaped.page[0].input)[1];
+  assert.ok(reshaped.page[0].input.includes(`<<<BEGIN ${at}>>>\npkg/README.md\n<<<END ${at}>>>\n\nThat file, whole as the merge has it:\n<<<BEGIN ${at}>>>\n${adapted.trimEnd()}\n<<<END ${at}>>>`), reshaped.page[0].input);
   // The README lacks it and the model says the content lives on without it: one corrective pass, told the hunk as gone.
   const dropped = await run("conflict", guide("Connect your app to a world."));
   assert.deepEqual(dropped.told, [[["pkg/release/README.md", "main", 1, true]]]);

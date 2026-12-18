@@ -231,7 +231,7 @@ The card counts no human actions or tests added.
 
 ## Siblings that touch the same files
 
-When two Objectives edit the same lines, Pendulum merges the default branch into the later; its worker resolves conflicted files, checked to keep both sides, or what two model answers agree the default branch requires. A doubted result Blocks; `pendulum accept-merge` shows it, `--accept <sha>` pushes and resumes. Adjacent JSON keys and Markdown sections keep both. After `rebase_limit` rebases in 24 hours, it Blocks. Without a merge queue, a PR merely behind gets update-branch.
+When two Objectives edit the same lines, Pendulum merges the default branch into the later; its worker resolves conflicted files, checked to keep both sides, or what two different models agree the default branch requires. A doubted result Blocks; `pendulum accept-merge` shows it, `--accept <sha>` pushes and resumes. Adjacent JSON keys and Markdown sections keep both. After `rebase_limit` rebases in 24 hours, it Blocks. Without a merge queue, a PR merely behind gets update-branch.
 
 An Objective's known files are its open PR's and its plan.json items' `files`; before its plan, it overlaps nothing. Two PRs conflict when a trial merge (`git merge-tree`) of both heads clashes.
 

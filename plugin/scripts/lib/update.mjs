@@ -4,6 +4,7 @@
 // conflicted files (outbox.mjs draft); the harness edits only those files; Pendulum builds the merge commit from them
 // and checks it exactly (outbox.mjs result), then on content (the conflict check, kept.mjs). What the harness does with
 // git is never read.
+import { posix } from "node:path";
 import { USAGE_LIMIT, UsageLimitReached } from "./harness.mjs";
 import { commandFailed, log } from "./inputs.mjs";
 import { conflictFiles } from "./logic.mjs";
@@ -104,10 +105,13 @@ export function correctiveBrief({ branch, defaultBranch, draft, lost, restored =
 /**
  * #1426: the claims in the corrective pass's answers (`text`, ANSWERS_FILE) that the default branch superseded a hunk:
  * [{path, at, cite: {path, line}}] for each entry whose `n` numbers one of `items` (correctiveItems) of the branch's
- * change and whose `superseded` names a path and a line number, the first for a hunk. Anything else (no file, no JSON,
+ * change and whose `superseded` names a path of the repository (repoPath) and a line number, the first for a hunk. Anything else (no file, no JSON,
  * another shape, a hunk of the default branch's change, "restored") claims nothing: the check then judges the hunk as
  * it does any.
  */
+/** Whether `p` is a path git can be asked for in a commit: a string that is relative, in its normal form, inside the repository, with no control character. */
+const repoPath = (p) => typeof p === "string" && p.length > 0 && !posix.isAbsolute(p) && posix.normalize(p) === p && p.split(posix.sep)[0] !== ".." && ![...p].some((ch) => ch.codePointAt(0) < 32 || ch.codePointAt(0) === 127);
+
 export function supersededClaims(text, items) {
   let v = null;
   try {
@@ -119,7 +123,7 @@ export function supersededClaims(text, items) {
   for (const e of Array.isArray(v?.hunks) ? v.hunks : []) {
     const h = Number.isInteger(e?.n) ? items[e.n - 1] : null;
     const c = e?.superseded;
-    if (!h || h.side !== "branch" || typeof c?.path !== "string" || !c.path || !Number.isInteger(c.line) || c.line < 1) continue;
+    if (!h || h.side !== "branch" || !repoPath(c?.path) || !Number.isInteger(c.line) || c.line < 1) continue;
     if (!out.some((x) => x.path === h.path && x.at === h.at)) out.push({ path: h.path, at: h.at, cite: { path: c.path, line: c.line } });
   }
   return out;
