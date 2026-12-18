@@ -30,7 +30,7 @@ This page covers Actions.
 | A model credential | Claude Code: `ANTHROPIC_API_KEY`, workload identity federation (`id-token: write`), or your subscription ([Claude on your subscription](#claude-on-your-subscription)). Codex: `CODEX_API_KEY`, or a Vercel AI Gateway key as `PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY`, which wins and bills gateway credits. Copilot: `COPILOT_GITHUB_TOKEN`, a fine-grained token with only the Copilot Requests permission from a user with a Copilot seat; doctor checks it cannot write to the repository. Only the harness step gets it. |
 | Ruleset, labels, Project board, read-only default workflow token | GitHub settings that setup applies. The board exists only on an organization's repository. |
 | An Actions cache, `pendulum-store-<os>-<hash>` | The package managers' download stores (npm, pnpm, Yarn, Go, uv, Poetry), keyed by lockfile hash, saved only from fetch-only installs on fresh branches, under `cache-mode: write` (GitHub warns). The agent never holds its token. Delete it anytime. |
-| `merge_group:` in your CI workflow | Add it under `on:` if missing. |
+| `merge_group:` in your CI workflow | Add under `on:` if missing. |
 | Pendulum's skills (optional) | Setup offers to commit them; the agents' cloud sessions need them. [Uninstall](#uninstall) lists their paths. |
 
 Each credential:
@@ -56,7 +56,7 @@ In your clone, ask a session to set up Pendulum (`/pendulum:pendulum-setup`). It
    - It writes the workflow pinned to the release, with other actions pinned to commit SHAs Dependabot can update. It creates the labels, the `pendulum` ruleset and, on an organization's repository, the board (`PENDULUM_PROJECT`).
    - `--ci-checks` sets the required checks and `PENDULUM_CI_CHECKS`; `--ci-checks=` clears them. Without it, existing required checks stay. Its preview lists candidates and flags those with no `merge_group` trigger or a `paths` filter, stalling a PR.
    - `--apply labels|project|protection|default-token|workflow` runs only the named steps (comma-separated or repeated).
-   - `--apply default-token` makes the default workflow token read-only, which doctor requires. It runs only when named. Its preview names each workflow that loses write; give any workflow that writes with `GITHUB_TOKEN` its own `permissions:` first.
+   - `--apply default-token` makes the default workflow token read-only, which doctor requires; only when named. Its preview names each workflow that loses write; give any workflow that writes with `GITHUB_TOKEN` its own `permissions:` first.
    - `--preset first-run` sets `max_usd` 5, `max_concurrent` 1 and `auto_merge` false. A flag beside it wins.
 2. **The GitHub App.** Run `node <pendulum clone>/plugin/scripts/setup.mjs --repo OWNER/NAME --apply app --yes`.
    - It checks that you are a repository admin and neither secret exists (`--replace` overwrites them).
@@ -112,7 +112,7 @@ Claude Code can bill your Claude subscription not an API key: the `plan` credent
 2. **Save it:** `gh secret set CLAUDE_CODE_OAUTH_TOKEN`, pasting at the prompt (`--body` leaves it in shell history). A declared account other than `claude` uses `CLAUDE_CODE_OAUTH_TOKEN_<NAME>` ([Several accounts](#several-accounts)).
 3. **Select it:** render the workflow with setup's `--credential plan`.
 
-Every Claude call uses only this token, never an `ANTHROPIC_API_KEY` beside it. A pass that hits the plan's usage limit waits for the reset up to `usage_limit_waits` times. Doctor fails without the secret.
+Every Claude call uses only this token, never an `ANTHROPIC_API_KEY` beside it. A pass that hits the plan's usage limit waits for the reset up to `usage_limit_waits` times. Doctor fails without it.
 
 **Your own repository only.** Pendulum does not check who owns the repository. Your plan's terms cover individual use: use the token only for your own work, never for a product. Every Objective in the repository bills your subscription, whoever filed it (doctor warns on Actions). `credential: login` is refused on Actions.
 
@@ -142,7 +142,7 @@ Each job uploads `pendulum-usage-<issue>` (`-review` for review):
 - `result.json`: harness and version, models, tokens, dollars, `usdByPass`, `exit`, turns and sessions. `ran` names the models and the labels that chose them; `ran.pendulum` names the Pendulum build (`0.10.2`, `0.10.2+main`, `0.10.2+8a783bda3cca`).
 - The harness's event stream and sessions, sealed on a public repository ([PRIVACY.md](PRIVACY.md#what-goes-to-github)).
 
-`bench/score.mjs` turns these, the progress comments and the PR into the scorecard. A cancelled job still uploads `result.json` (`exit` `cancelled`) and stops the harness's processes. A job killed with no stop signal leaves none: one run of unknown cost.
+`bench/score.mjs` turns these, the progress comments and the PR into the scorecard. A cancelled job uploads `result.json` (`exit` `cancelled`) and stops the harness's processes. A job killed with no stop signal leaves none: one run of unknown cost.
 
 ### GitHub API traffic in hosted logs
 
@@ -197,7 +197,7 @@ The caps count every figure whatever its billing.
 | `prompt_cache_ttl` | Claude Code only. `off`: the CLI's own. `auto`: one hour when billing an API key, which otherwise rewrites the cache after each CI wait. `1h` or `5m` force one. |
 | `harness_version` | Exact versions or `latest`, per harness (`claude=2.1.331,codex=0.172.0`) or one value. Unpinned, the newest stable release at least `harness_min_age_days` (3; 1 to 30) old installs; if npm cannot be read, the stage Blocks. File. |
 | `node_version` | `26.15.0`: Node.js on the runner and the sandbox image; match your CI, 24 or newer. File. |
-| `allowed_domains` | Hosts the harness's commands, the install and validation may reach beyond GitHub and the npm and Yarn registries (`*.example.com` for subdomains); the harness's own process, loopback (service containers: `127.0.0.1`) and Unix sockets stay open. A runner that fails its probe Blocks. Often added: `pypi.org`, `files.pythonhosted.org` (pip); `index.crates.io`, `static.crates.io` (cargo); `proxy.golang.org`, `sum.golang.org` (Go); `cdn.playwright.dev`, `playwright.download.prss.microsoft.com` (or install in setup); `nodejs.org`; font, Prisma and Cypress downloads. JVM tools ignore `HTTPS_PROXY`; raw TCP reaches nothing. Hosts are limited, not data. Doctor warns when your runner's `/etc/resolv.conf` names `127.0.0.1` or `::1`: lookups still leave. One Objective: a `pendulum:host:<host>` label ([USAGE.md](USAGE.md#open-a-network-host-for-one-objective)). File. |
+| `allowed_domains` | Hosts the harness's commands, the install and validation may reach beyond GitHub and the npm and Yarn registries (`*.example.com` for subdomains); the harness's own process, loopback (service containers: `127.0.0.1`; the hostname and `127.0.1.1` are refused) and Unix sockets stay open. A runner that fails its probe Blocks. Often added: `pypi.org`, `files.pythonhosted.org` (pip); `index.crates.io`, `static.crates.io` (cargo); `proxy.golang.org`, `sum.golang.org` (Go); `cdn.playwright.dev`, `playwright.download.prss.microsoft.com` (or install in setup); `nodejs.org`; font, Prisma and Cypress downloads. JVM tools ignore `HTTPS_PROXY`; raw TCP reaches nothing. Hosts are limited, not data. Doctor warns when your runner's `/etc/resolv.conf` names `127.0.0.1` or `::1`: lookups still leave. One Objective: a `pendulum:host:<host>` label ([USAGE.md](USAGE.md#open-a-network-host-for-one-objective)). File. |
 
 ## Settings in layers
 
@@ -287,7 +287,7 @@ env:
 To add one:
 
 1. **Render it** and merge the PR: ask a session to "add a second Claude account", or run `setup.mjs --repo OWNER/NAME --apply workflow --add-account claude-2` (add `--yes` to write).
-2. **Save its secret** before merging: `gh secret set ANTHROPIC_API_KEY_CLAUDE_2`. Until then, its stages Block.
+2. **Save its secret** before merging: `gh secret set ANTHROPIC_API_KEY_CLAUDE_2`. Until then its stages Block.
 3. **Run doctor:** it names missing secrets.
 
 Setup also takes `--add-account HARNESS:NAME`, `--remove-account NAME`, `--accounts JSON` (`--accounts=` clears) and `--auto-account on|off`. Any account change needs a re-render and merge; until then stages Block asking for it.

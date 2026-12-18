@@ -5,24 +5,28 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { confine, ipFilterProbe, openAgentEgress, proxyPort, refusedHosts } from "../scripts/lib/egress.mjs";
+import { PROBE_ADDRESS, confine, ipFilterProbe, openAgentEgress, proxyPort, refusedHosts } from "../scripts/lib/egress.mjs";
 import { setAgent } from "../scripts/lib/proc.mjs";
 
-/** A unit's launch stood in for: the command after systemd-run's `--`, run here when `which(confined)` says so. */
-const units = (which) => (cmd, args) =>
+/**
+ * A unit's launch stood in for: the command after systemd-run's `--`, run here. `filter`: a confined unit's datagram to
+ * the probe's address goes nowhere, as under a filter (to an address nothing listens on). `launch(confined)`: whether the unit starts.
+ */
+const units = ({ filter, launch = () => true }) => (cmd, args) =>
   new Promise((done) => {
     const confined = args.includes("--property=IPAddressDeny=any");
-    if (!which(confined)) return done({ code: 1 });
-    const inner = args.slice(args.indexOf("--") + 1).map((a) => a.replaceAll("$$", "$"));
+    if (!launch(confined)) return done({ code: 1 });
+    const inner = args.slice(args.indexOf("--") + 1).map((a) => (a === PROBE_ADDRESS && confined && filter ? "127.0.0.3" : a.replaceAll("$$", "$")));
     execFile(inner[0], inner.slice(1), (e) => done({ code: e ? 1 : 0 }));
   });
 
-test("#1372 the units' IP filter, read from the datagrams that arrive: held only when the plain unit's does and the confined one's does not", async () => {
+test("#1372 the units' IP filter, read from the datagrams that arrive: held only when the confined unit ran, its control arrived and its datagram outside loopback did not", async () => {
   setAgent({ user: "pendulum-agent", home: "/a", tmp: "/a/tmp", allow: new Set() });
   try {
-    assert.equal(await ipFilterProbe({ run: units((confined) => !confined) }), "held");
-    assert.equal(await ipFilterProbe({ run: units(() => true) }), "open");
-    assert.equal(await ipFilterProbe({ run: units(() => false) }), "unproven");
+    assert.equal(await ipFilterProbe({ run: units({ filter: true }) }), "held");
+    assert.equal(await ipFilterProbe({ run: units({ filter: false }) }), "open");
+    assert.equal(await ipFilterProbe({ run: units({ filter: true, launch: (confined) => !confined }) }), "unproven", "a confined unit that never ran shows nothing");
+    assert.equal(await ipFilterProbe({ run: units({ filter: true, launch: () => false }) }), "unproven");
   } finally {
     setAgent(null);
   }

@@ -17,6 +17,7 @@ import dgram from "node:dgram";
 import net from "node:net";
 import { join } from "node:path";
 import { agentServicePorts, preparePendulumHome } from "./claude-runner.mjs";
+import { log } from "./inputs.mjs";
 import { SAFE_PATH, agentUser, asAgent, exec, whichSync } from "./proc.mjs";
 import { openSandboxProxy } from "./sandbox-proxy.mjs";
 
@@ -56,52 +57,53 @@ async function sudoChgrp(p, g) {
 export const PROBE_ADDRESS = "127.0.0.2";
 
 /**
- * What the probe's two datagrams say (ipFilterProbe): `open` when the confined unit's arrived (no filter holds), `held`
- * when only the plain one's did, `unproven` when neither did (the probe itself does not work here, so it shows nothing).
+ * What the probe's datagrams say (ipFilterProbe). `open`: the confined unit's reached the address outside loopback, so
+ * no filter holds. `held`: the plain unit's reached it, the confined unit's did not, and the confined unit's control
+ * datagram to 127.0.0.1 arrived, so that unit ran and sent. `unproven`: anything else (a unit that never ran, a machine
+ * that drops its own datagrams), which shows nothing.
  */
-export const filterVerdict = ({ plain, confined }) => (confined ? "open" : plain ? "held" : "unproven");
+export const filterVerdict = ({ plain, confined, ran }) => (confined ? "open" : plain && ran ? "held" : "unproven");
+
+/** One turn of this process's event loop, its poll for I/O included: what a socket had queued before it has been read after it. */
+const loopTurn = () => new Promise((done) => setImmediate(done));
 
 /**
- * Whether a confined unit's IP filter holds on this machine: a UDP listener on PROBE_ADDRESS, sent one datagram from a
- * plain agent unit and one from a confined one. A filtered send fails in the sender at once (the kernel refuses it), so
- * no wait decides: after both units have ended this process sends the listener a last datagram of its own, and what was
- * read before it is what arrived (a socket's datagrams are read in the order they came). Returns filterVerdict's word.
+ * Whether a confined unit's IP filter holds on this machine. Two UDP listeners of this process: one on PROBE_ADDRESS,
+ * one on 127.0.0.1 (the control). A plain agent unit, then a confined one, each sends one datagram to the first and
+ * one to the control. A filtered send fails in the sender at once (the kernel refuses it), and a datagram to this
+ * machine's own address is in the listener's queue before the send returns, so once a unit has ended nothing of its
+ * is still on the way: two turns of the event loop then read every queued datagram (the first may be the turn the
+ * unit's end was read in), and what has not been read did not arrive. No wait decides. Returns filterVerdict's word.
  */
 export async function ipFilterProbe({ run = exec, address = PROBE_ADDRESS } = {}) {
   const nonce = randomBytes(8).toString("hex");
-  const seen = new Set();
-  const sock = dgram.createSocket("udp4");
-  let ended = () => {};
-  sock.on("message", (m) => {
-    seen.add(String(m).trim());
-    if (seen.has(`end-${nonce}`)) ended();
-  });
-  const bound = await new Promise((done) => {
-    sock.once("error", () => done(false));
-    sock.bind(0, address, () => done(true));
-  });
-  if (!bound) return "unproven";
+  const listen = async (at) => {
+    const seen = new Set();
+    const sock = dgram.createSocket("udp4").on("message", (m) => seen.add(String(m).trim()));
+    const bound = await new Promise((done) => {
+      sock.once("error", () => done(false));
+      sock.bind(0, at, () => done(true));
+    });
+    return { sock, seen, bound };
+  };
+  const outside = await listen(address);
+  const control = await listen("127.0.0.1");
   try {
-    const port = sock.address().port;
+    if (!outside.bound || !control.bound) return "unproven";
     const send = async (word, confined) => {
-      const [cmd, args, env] = asAgent("/bin/bash", ["-c", 'echo "$1" > "/dev/udp/$2/$3"', "bash", `${word}-${nonce}`, address, String(port)], { PATH: SAFE_PATH }, [], null, { confined });
+      const script = 'echo "$1" > "/dev/udp/$2/$3"; echo "$1" > "/dev/udp/127.0.0.1/$4"; exit 0';
+      const [cmd, args, env] = asAgent("/bin/bash", ["-c", script, "bash", `${word}-${nonce}`, address, String(outside.sock.address().port), String(control.sock.address().port)], { PATH: SAFE_PATH }, [], null, { confined });
       await run(cmd, args, { env });
     };
     await send("plain", false);
     await send("confined", true);
-    await new Promise((done, failed) => {
-      ended = done;
-      const last = dgram.createSocket("udp4");
-      last.send(`end-${nonce}`, port, address, (e) => {
-        last.close();
-        if (e) failed(e);
-      });
-    });
-    return filterVerdict({ plain: seen.has(`plain-${nonce}`), confined: seen.has(`confined-${nonce}`) });
+    await loopTurn();
+    await loopTurn();
+    return filterVerdict({ plain: outside.seen.has(`plain-${nonce}`), confined: outside.seen.has(`confined-${nonce}`), ran: control.seen.has(`confined-${nonce}`) });
   } catch {
     return "unproven";
   } finally {
-    sock.close();
+    for (const l of [outside, control]) l.sock.close();
   }
 }
 
@@ -148,7 +150,8 @@ export async function openAgentEgress(agent, { runnerDir = EGRESS_RUNNER_DIR, wh
   }
   const verdict = await probe();
   if (verdict === "open") return fail("a systemd unit's IP filter (IPAddressDeny) does not hold on this runner: a confined unit reached an address beyond loopback", "run the stage on a runner whose systemd filters by address: the unified cgroup hierarchy (cgroup v2) and a kernel with cgroup BPF, as GitHub's hosted runners have");
-  if (verdict === "unproven") return fail(`the probe of a systemd unit's IP filter (IPAddressDeny) does not work on this runner: a plain unit's datagram to ${PROBE_ADDRESS} did not arrive, so the filter was not seen to hold`, "check that the runner's loopback takes 127.0.0.0/8 and that its firewall lets a local UDP datagram through; Pendulum runs the install and validation only where it has seen the filter hold");
+  if (verdict === "unproven") return fail(`the probe of a systemd unit's IP filter (IPAddressDeny) does not work on this runner: a plain unit's datagram to ${PROBE_ADDRESS}, or a confined unit's to 127.0.0.1, did not arrive, so the filter was not seen to hold`, "check that the runner's loopback takes 127.0.0.0/8, that its firewall lets a local UDP datagram through, and that a transient systemd unit starts as the agent; Pendulum runs the install and validation only where it has seen the filter hold");
+  log("egress boundary: a confined unit's datagram to 127.0.0.1 arrived and its datagram to " + PROBE_ADDRESS + " did not, while a plain unit's did: the units' IP filter holds");
   return null;
 }
 

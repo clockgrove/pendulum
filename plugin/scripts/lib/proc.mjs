@@ -169,15 +169,23 @@ const proxyEnv = (port) => {
 
 /**
  * A confined command's start in the namespace launcher's own network namespace (NAMESPACE_WRAP `net`), as the agent:
- * socat on the namespace's 127.0.0.1:<port> (egress.mjs proxyPort) to the proxy's Unix socket, one more on each service port to the same port
- * of the machine through the proxy (sandbox-proxy.mjs services), each waited for (up to 2 s), then the command.
+ * socat on the namespace's 127.0.0.1:<port> (egress.mjs proxyPort) to the proxy's Unix socket, one more on each service
+ * port to the same port of the machine through the proxy (sandbox-proxy.mjs services), then the command. Each socat
+ * says when it listens (`-d -d`: its "listening on" notice), which is read here before the next step; one that ends
+ * without saying so ends the command with 126 and the port's name. What socat logs after that is read and dropped, so
+ * it never writes to a closed pipe. IPv4 only: nothing listens on the namespace's ::1.
  * Arguments: socat, the port, the socket, the service ports (space separated), then the command.
  */
 export const EGRESS_BRIDGE = [
   'x="$1"; p="$2"; s="$3"; v="$4"; shift 4',
-  '"$x" "TCP4-LISTEN:$p,bind=127.0.0.1,fork,reuseaddr" "UNIX-CONNECT:$s" </dev/null >/dev/null 2>&1 &',
-  'for q in $v; do "$x" "TCP4-LISTEN:$q,bind=127.0.0.1,fork,reuseaddr" "PROXY:127.0.0.1:127.0.0.1:$q,proxyport=$p" </dev/null >/dev/null 2>&1 & done',
-  'for q in $p $v; do for ((i = 0; i < 100; i++)); do if (exec 9<>"/dev/tcp/127.0.0.1/$q") 2>/dev/null; then break; fi; /bin/sleep 0.02; done; done',
+  "bridge() {",
+  '  local q="$1" l',
+  '  exec 8< <("$x" -d -d "TCP4-LISTEN:$q,bind=127.0.0.1,fork,reuseaddr" "$2" 2>&1 </dev/null)',
+  '  while IFS= read -r l <&8; do case "$l" in *"listening on"*) /bin/cat <&8 >/dev/null 2>&1 & exec 8<&-; return 0 ;; esac; done',
+  '  echo "pendulum: the confined command\'s bridge on 127.0.0.1:$q did not start (socat ended before it listened)" >&2; exit 126',
+  "}",
+  'bridge "$p" "UNIX-CONNECT:$s"',
+  'for q in $v; do bridge "$q" "PROXY:127.0.0.1:127.0.0.1:$q,proxyport=$p"; done',
   'exec "$@"',
 ].join("\n");
 
