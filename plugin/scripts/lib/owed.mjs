@@ -12,7 +12,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { exec } from "./proc.mjs";
-import { graphql, listComments, rest } from "./github.mjs";
+import { graphql, listComments, ownHeadPrs, rest } from "./github.mjs";
 import { carriesHandover, handoverBranch, handoverMarker, handoverOf, patchFiles } from "./handover.mjs";
 import { handoverPreImages, handoverStanding } from "./outbox.mjs";
 
@@ -254,7 +254,7 @@ export const owedIo = (repo, opts) => (step) => {
     case "comments":
       return listComments(repo, step.issue, opts);
     case "pulls":
-      return rest(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:${step.head}`)}&per_page=100`, { ...opts, paginate: true });
+      return rest(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:${step.head}`)}&per_page=100`, { ...opts, paginate: true }).then((list) => ownHeadPrs(list));
     case "graphql":
       return orUnknown(graphql(step.query, step.variables, opts), "the hand-over's files on the default branch");
     case "standing":

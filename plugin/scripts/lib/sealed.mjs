@@ -1,7 +1,7 @@
 // What a sealed start seals, and the two ways one is made (lib/sealed-env.mjs reads it): scripts/sealed.sh, which runs
 // this file for the names and their values and replaces itself with the entry script, and forkSealed.
 import { fork } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { realpathSync, writeSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { scrubbedEnv } from "./harness.mjs";
 import { SEALED_FD } from "./sealed-env.mjs";
@@ -29,10 +29,11 @@ export function forkSealed(script, args, { env, stdio, ...rest }) {
   return child;
 }
 
-// `node sealed.mjs`, for scripts/sealed.sh: the sealed names on one line, their JSON on the next. Every name scrubbedEnv
-// removes is one of its own lists' or patterns', so each is a plain name a shell can unset.
+// `node sealed.mjs 4>&1 1>&2`, for scripts/sealed.sh: the sealed names on one line, their JSON on the next, on descriptor
+// 4 so no log line of a module it loads can land between them (#1408). Every name scrubbedEnv removes is one of its own
+// lists' or patterns', so each is a plain name a shell can unset.
 // By its real path: the plugin may be reached through a link.
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const { sealed } = sealedSplit(process.env);
-  process.stdout.write(`${Object.keys(sealed).join(" ")}\n${JSON.stringify(sealed)}\n`);
+  writeSync(4, `${Object.keys(sealed).join(" ")}\n${JSON.stringify(sealed)}\n`);
 }

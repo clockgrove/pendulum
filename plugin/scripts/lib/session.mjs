@@ -14,7 +14,7 @@ import { carriesWorkflow, installIntact, runValidation, sandboxStartStuck, scrat
 import { installEnd } from "./continue.mjs";
 import { withFailureLines } from "./failure-lines.mjs";
 import { planExitAsked } from "./ledger.mjs";
-import { EXIT_ASK_MIN_MS, SESSION_TOTALS_FILE, copilotCreditUsd, decisionSpend, finalText, reservedSpend, openPasses, passesRunning, runHarness, seedSessionTotal, setStageBilling, setStageRan, stagePasses, stageSpendNow, stageSpendSoFar, UsageLimitReached } from "./harness.mjs";
+import { EXIT_ASK_MIN_MS, SESSION_TOTALS_FILE, copilotCreditUsd, decisionSpend, finalText, reservedSpend, openPasses, passesRunning, runHarness, seedSessionTotal, setStageBilling, setStageRan, stagePasses, stageSpendNow, stageSpendSoFar, stageUnstarted, UsageLimitReached } from "./harness.mjs";
 import { STOP_EXIT_MS, STOP_SETTLE_MS, STOP_TIDY_MS, applyStop, claimExit, exitCommitted, readDraftActivationHold, readRecoveryEpoch, requestStageStop, stopCause, stopText, stoppedRecords } from "./stop.mjs";
 import {
   addLabels,
@@ -3985,8 +3985,10 @@ export async function questionWrites({ pr, record, draft }) {
 /**
  * A Block's own fields on its exit record (applyExit): its `cause`, its way on (`next`, else the cause's: nextOf), and
  * its kept merge: `kept`, else the one this process set aside for `issue` (outbox.mjs keptAside), so no stage passes it.
+ * `launch`: true on a Block of Pendulum's own whose stage's newest harness pass never started in its sandbox
+ * (`unstarted`: harness.mjs stageUnstarted); Pendulum resumes that one by itself (reconcile.mjs launchResume).
  */
-export const blockFields = ({ issue, cause, next = null, kept = null, commands = null }) => ({ cause, next: next || nextOf(cause), kept: kept ?? keptAside(issue), ...(commands ? { commands } : {}) });
+export const blockFields = ({ issue, cause, next = null, kept = null, commands = null, unstarted = stageUnstarted() }) => ({ cause, next: next || nextOf(cause), kept: kept ?? keptAside(issue), ...(commands ? { commands } : {}), ...(cause === "pendulum" && unstarted ? { launch: true } : {}) });
 
 export async function applyExit(repo, { issue, pr, exit, reason, question = "", detail = "", notify, stage = "work", key = null, askOnIssue = false, fix = null, cause = "pendulum", next = null, card = true, delivers = null, followed = null, kept = null, commands = null, maxParts }, { token, notice = null, holder = undefined }) {
   // The split's cap the drawn state reads (reconcile.mjs partCap): checked first, so no exit is half written without it.
