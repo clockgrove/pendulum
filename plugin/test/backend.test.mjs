@@ -654,6 +654,29 @@ test("a sandbox that never started its command is launched once more, and only o
   assert.equal(relaunchUnstarted({ code: 1, started: false, relaunched: false }), true, "a masked file replaced as bubblewrap mounted: nothing ran, so it runs again");
   assert.equal(relaunchUnstarted({ code: 1, started: false, relaunched: true }), false, "a second start that fails stands");
   assert.equal(relaunchUnstarted({ code: 1, started: true, relaunched: false }), false, "a command that ran and failed is its own failure");
+  assert.equal(relaunchUnstarted({ code: 1, started: false, relaunched: false, replayable: false }), false, "a stream input the first launch read from cannot be given again");
+});
+
+test("exec launches a marked launch whose sandbox never started once more, and a stream input's not at all (#1359)", async () => {
+  const { mkdtempSync, readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { Readable } = await import("node:stream");
+  const { SANDBOX_START, exec } = await import("../scripts/lib/proc.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "relaunch-"));
+  // A stand-in for srt: each launch is counted; while `$1` is absent its sandbox never starts (exit 1, no command run).
+  const launch = (flag) => {
+    const args = ["-c", 'echo x >> "$2"; [ -e "$1" ] || { : > "$1"; exit 1; }; shift 2; exec "$@"', "srt", flag, join(dir, `${flag.split("/").pop()}.count`), "echo", "ran"];
+    Object.defineProperty(args, SANDBOX_START, { value: { dir: join(dir, "starts"), at: 5, mounts: () => [{ path: "/h/.claude.json", role: "a masked credential path" }] } });
+    return args;
+  };
+  const count = (flag) => readFileSync(join(dir, `${flag.split("/").pop()}.count`), "utf8").split("\n").filter(Boolean).length;
+  const once = join(dir, "once");
+  const r = await exec("sh", launch(once));
+  assert.deepEqual([r.code, r.stdout.trim(), r.started, count(once)], [0, "ran", true, 2], "relaunched once, the second launch's result");
+  const stream = join(dir, "stream");
+  const s = await exec("sh", launch(stream), { input: Readable.from(["data"]) });
+  assert.deepEqual([s.code, s.started, s.mounts.length, count(stream)], [1, false, 1, 1], "not relaunched: its failure stands, with the mounts");
 });
 
 test("before commands start side by side, every absent path their sandboxes write-protect in the tree is made, and none there is changed (#1133)", async () => {

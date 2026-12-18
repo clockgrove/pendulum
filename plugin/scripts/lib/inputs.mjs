@@ -1017,22 +1017,25 @@ export function gitError(stderr) {
   return text.slice(0, 300);
 }
 
-/** `path` where bubblewrap may print it (bare, or under /newroot or /oldroot), ending where a path name does. */
-const mountPattern = (path) => new RegExp(`(?:/newroot|/oldroot)?${path.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}(?=$|[/\\s'"\`:,;)\\]])`, "g");
+/**
+ * A mount's `path` where bubblewrap may print it (bare, or under /newroot or /oldroot), not inside a longer name on either
+ * side. With `under` (the repo, the hand-off tree) what follows it inside stays to be read; else that goes with it.
+ */
+const mountPattern = ({ path, under = false }) => new RegExp(`(?<![\\w.-])(?:/newroot|/oldroot)?${path.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}${under ? "" : "(?:/[^\\s'\"`:,;)\\]]*)?"}(?=$|[/\\s'"\`:,;)\\]])`, "g");
 
 /**
  * `text` with every absolute path on this machine replaced by `<path>` (a clone, a temp, home or account folder, inside
  * the home directory or out of it), a `file:` URL included. A path in quotes is replaced up to its closing quote, spaces
  * and commas in it included (`'/srv/my repo/.git/index.lock'`); one outside quotes ends at a space, comma, colon or
  * bracket. A path git prints relative to the clone stays, and so does any other URL, its credentials masked. `mounts`
- * ([{path, role}], local.mjs mountRoles): each of those paths, and what is under it, is named by its role first
- * (`<the repo>/.git`), as bubblewrap prints it too (under /newroot, the sandbox's root, or /oldroot, the host's).
+ * ([{path, role, under}], local.mjs mountRoles): each of those paths is named by its role first, as bubblewrap prints it
+ * too, with what is under it only for a mount marked `under` (`<the repo>/.git`).
  */
 export const withoutLocalPaths = (text, mounts = []) =>
   [...mounts]
     // The deepest first: a path inside another is named by its own role.
     .sort((a, b) => b.path.length - a.path.length)
-    .reduce((t, { path, role }) => t.replace(mountPattern(path), `<${role}>`), String(text ?? ""))
+    .reduce((t, m) => t.replace(mountPattern(m), `<${m.role}>`), String(text ?? ""))
     .replace(
     /(['"`])((?:file:\/\/|~(?=\/)|\/(?!\/))(?:(?!\1)[^\n])*)\1|file:\/\/[^\s'"`]*|([a-z][a-z0-9+.-]*:\/\/)([^\s'"`]*)|(^|[\s'"`(=:,[])(?:~(?=\/)|\/(?!\/))[^\s'"`)\],;:]*/gi,
     (m, quote, _path, scheme, rest, lead) => (quote ? `${quote}<path>${quote}` : scheme ? `${scheme}${rest.replace(/^[^\s/@]+@/, "***@")}` : lead === undefined ? "<path>" : `${lead}<path>`),

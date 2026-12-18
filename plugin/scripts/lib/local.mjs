@@ -2546,8 +2546,10 @@ export function mountRoles(env = {}) {
     // a directory moved: the notice names what it can
   }
   const out = [];
-  const add = (paths, role) => {
-    for (const path of paths || []) if (path) out.push({ path, role });
+  // `under`: what is inside the mount may be named after its role (a path in the repo), never inside a credential store,
+  // a cache or a temp directory.
+  const add = (paths, role, under = false) => {
+    for (const path of paths || []) if (path) out.push({ path, role, under });
   };
   let credentials = s?.credentials ?? null;
   try {
@@ -2556,10 +2558,10 @@ export function mountRoles(env = {}) {
     // unread: those paths stay `<path>`
   }
   add(credentials, "a masked credential path");
-  add([s?.clone], "the repo");
+  add([s?.clone], "the repo", true);
   add(s?.cacheDirs, "a cache");
   add(s?.readOnly, "the stage's usage directory");
-  add([env.PENDULUM_IN && dirname(env.PENDULUM_IN)], "the hand-off tree");
+  add([env.PENDULUM_IN && dirname(env.PENDULUM_IN)], "the hand-off tree", true);
   add([env.TMPDIR], "the stage's temp directory");
   return out;
 }

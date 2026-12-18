@@ -628,12 +628,13 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * and left (Pendulum starts none in the checkout, #1206). That is Pendulum's own working copy and nothing in it was pushed, so it is discarded (a rebase or cherry-pick quit, the
    * checkout forced, which ends a merge) rather than refusing the switch. Untracked files out of the branch's way stay
    * (local.mjs prepareClone clears them at stage start). Git LFS files are left as pointers (lfs.mjs noSmudge): the caller hands the media over next (lfsSetup, lfsHandOver).
-   * Returns {code, error}: error is git's own cause (gitError), "" on success.
+   * Returns {code, error}: error is git's own cause (gitError), "" on success; with `mounts` when its sandbox never
+   * started it (proc.mjs launchMarked), for the caller's notice (inputs.mjs commandFailed).
    */
   box.putOn = async (ref) => {
     const script = 'git -C "$1" rebase --quit >/dev/null 2>&1; git -C "$1" cherry-pick --quit >/dev/null 2>&1; exec git -C "$1" checkout -q -f -B "$2" "$3"';
     const r = await agentMove(["sh", "-c", script, "sh", checkout, branch, ref]);
-    return { code: r.code, error: r.code === 0 ? "" : gitError(r.stderr) || `exit ${r.code}` };
+    return { code: r.code, error: r.code === 0 ? "" : gitError(r.stderr) || `exit ${r.code}`, ...(r.mounts ? { mounts: r.mounts } : {}) };
   };
 
   /**

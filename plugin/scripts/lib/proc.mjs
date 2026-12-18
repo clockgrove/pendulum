@@ -446,8 +446,8 @@ export async function exec(cmd, args, opts = {}) {
       }
     }
     try {
-      // A second launch (launchMarked) gets what is left of the time cap.
-      return await launchMarked(args, (a, again) => execOnce(cmd, a, { ...opts, timeoutMs: again && opts.timeoutMs > 0 ? Math.max(1, opts.timeoutMs - (Date.now() - startedAt)) : timeoutMs }));
+      // A second launch (launchMarked) gets what is left of the time cap; a stream `input` is read once, so it gets none.
+      return await launchMarked(args, (a, again) => execOnce(cmd, a, { ...opts, timeoutMs: again && opts.timeoutMs > 0 ? Math.max(1, opts.timeoutMs - (Date.now() - startedAt)) : timeoutMs }), { replayable: typeof opts.input?.pipe !== "function" });
     } catch (e) {
       const env = opts.env ?? process.env;
       if (cmd !== "srt" || e?.code !== "ENOENT" || !SRT_GONE.wait || whichSync("srt", env)) throw e;
@@ -460,9 +460,10 @@ export async function exec(cmd, args, opts = {}) {
  * Launch `args` through `launch(args, again)` (exec's, outbox.mjs pipeToFile's), its start marked when `args` carry
  * SANDBOX_START: the result then has `started`, and when its sandbox never started it, `mounts` (SANDBOX_START's, for
  * the failure's notice: inputs.mjs commandFailed). One that never started launches once more (relaunchUnstarted), with
- * `again` true.
+ * `again` true, when its input can be given again (`replayable`: none, or a string or buffer, never a stream the first
+ * launch took its head of).
  */
-export async function launchMarked(args, launch) {
+export async function launchMarked(args, launch, { replayable = true } = {}) {
   const tag = args?.[SANDBOX_START] ?? null;
   for (let relaunched = false; ; relaunched = true) {
     const mark = tag ? startFifo(tag.dir) : null;
@@ -473,7 +474,7 @@ export async function launchMarked(args, launch) {
     } finally {
       if (mark) started = mark.started();
     }
-    if (relaunchUnstarted({ ...r, started, relaunched })) {
+    if (relaunchUnstarted({ ...r, started, relaunched, replayable })) {
       log("a sandbox did not start its command; building it again and launching once more");
       continue;
     }
@@ -491,8 +492,11 @@ export async function launchMarked(args, launch) {
  */
 export const SANDBOX_START = Symbol("sandbox start mark");
 
-/** The mark's script: one byte to the FIFO (`$0`), then the command in its place. */
-const START_SCRIPT = 'printf 1 >> "$0" && exec "$@"';
+/**
+ * The mark's script: one byte to the FIFO (`$0`), then the command in its place. Opened read-write, which never blocks
+ * on Linux: a launch whose reader is gone (Pendulum died) still runs rather than hanging on the open.
+ */
+const START_SCRIPT = 'printf 1 1<>"$0" && exec "$@"';
 
 /** `args` with the start mark's script before the command it runs (SANDBOX_START `at`), writing to `fifo`. */
 export const markedArgs = (args, fifo) => {
@@ -501,20 +505,23 @@ export const markedArgs = (args, fifo) => {
 };
 
 /**
- * Whether a launch runs once more (launchMarked): its sandbox never started the command (`started` false: no byte came), so
- * nothing of it ran and a second launch repeats nothing. The sandbox is built anew for it from the file system as it
- * then is. That covers a file the sandbox masks being replaced by another process while bubblewrap mounts over it
- * (#1359: every Claude Code process on the box rewrites ~/.claude.json, so it can be absent for a moment), and any
- * other start that loses such a race. Once: that window is a moment wide, so a second start that fails has a cause
- * that stays (bubblewrap refused, a setting it cannot apply), and that failure stands. A launch that timed out or was
- * stopped, or that ran (`started` true or unmarked null), stands as it ended.
+ * Whether a launch runs once more (launchMarked): its start mark got no byte (`started` false). A sandbox that never
+ * started leaves none, so the command did not run and a second launch, its sandbox built anew from the file system as
+ * it then is, repeats nothing. That covers a file the sandbox masks being replaced by another process while bubblewrap
+ * mounts over it (#1359: every Claude Code process on the box rewrites ~/.claude.json, so it can be absent for a
+ * moment), and any other start that loses such a race. The command can also read its own byte back (its uid owns the
+ * FIFO, which its sandbox reaches, and Pendulum reads only after the end): then it only runs itself once more, in the
+ * same sandbox, with nothing it could not already do. Once: the window is a moment wide, so a second start that fails
+ * has a cause that stays (bubblewrap refused, a setting it cannot apply), and that failure stands. Never when the input
+ * is not `replayable` (a stream the first launch read from): a second launch would get only its rest. A launch that
+ * timed out or was stopped, or that ran (`started` true or unmarked null), stands as it ended.
  */
-export const relaunchUnstarted = ({ code, timedOut = false, stopped = false, started, relaunched }) => started === false && code !== 0 && code !== null && !timedOut && !stopped && !relaunched;
+export const relaunchUnstarted = ({ code, timedOut = false, stopped = false, started, relaunched, replayable = true }) => started === false && code !== 0 && code !== null && !timedOut && !stopped && !relaunched && replayable;
 
 /**
  * A start mark in `dir` (SANDBOX_START): a fresh FIFO held open for reading, or null when none can be made (no mkfifo).
- * `started()`, after the launch ended: whether a byte came, never throwing; the FIFO is then gone. A byte sent cannot
- * be taken back by the command, nor the FIFO moved or replaced from a sandbox.
+ * `started()`, after the launch ended: whether a byte came, never throwing; the FIFO is then gone. No sandbox can move
+ * or replace the FIFO; what the byte proves is in relaunchUnstarted.
  */
 export function startFifo(dir) {
   const path = join(dir, randomBytes(8).toString("hex"));
