@@ -4277,12 +4277,48 @@ export function findingsOf(body) {
  * A pass's times in milliseconds (`ms`) take 7 characters more than the seconds of a line from before them (`t`), a few
  * percent of a typical pass's entry, so a little fewer passes fit: a stage of 20 still does.
  */
+// One semver pre-release identifier: 0, a number with no leading zero, or a word (bounded, so a number stays exact).
+const PRE_ID = String.raw`(?:0|[1-9]\d{0,8}|\d{0,9}[A-Za-z-][0-9A-Za-z-]{0,30})`;
+const PRE = String.raw`(?:-${PRE_ID}(?:\.${PRE_ID}){0,5})?`;
+// The build part: dot-separated identifiers, 40 characters in all (release.mjs pendulumBuild writes it from a ref).
+const BUILD = String.raw`(?:\+(?=[0-9A-Za-z.-]{1,40}$)[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?`;
+const CORE = String.raw`(?:0|[1-9]\d{0,3})\.(?:0|[1-9]\d{0,3})\.(?:0|[1-9]\d{0,3})`;
+/** A Pendulum version as its records carry it: semver major.minor.patch, an optional pre-release and build (1.0.0-rc.1+0a1b2c3d4e5f). */
+export const VERSION_SHAPE = new RegExp(`^${CORE}${PRE}${BUILD}$`);
+/** A release tag of Pendulum's: `v` and a version with no build part (v0.10.123, v1.0.0-rc.1). */
+export const RELEASE_TAG = new RegExp(`^v${CORE}${PRE}$`);
+/** A release tag's version for order: [major, minor, patch] as numbers, and its pre-release identifiers (semver). */
+const versionOf = (v) => {
+  const [core, pre] = String(v).replace(/^v/, "").split("+")[0].split(/-(.*)/s);
+  return { nums: core.split(".").map(Number), pre: pre ? pre.split(".") : [] };
+};
+/** Semver order of two pre-release identifiers: numbers by value and below words, words by ASCII. */
+const preOrder = (a, b) => {
+  // A numeric identifier is one that round-trips through Number: VERSION_SHAPE allows no leading zero.
+  const num = (x) => Number.isSafeInteger(Number(x)) && Number(x) >= 0 && String(Number(x)) === x;
+  const [na, nb] = [num(a), num(b)];
+  if (na && nb) return Number(a) - Number(b);
+  if (na !== nb) return na ? -1 : 1;
+  return a < b ? -1 : a > b ? 1 : 0;
+};
+/** Whether release `a` is older than release `b` (X.Y.Z or X.Y.Z-pre, with or without the v), by semver precedence. */
+export const olderRelease = (a, b) => {
+  const [x, y] = [versionOf(a), versionOf(b)];
+  for (let i = 0; i < 3; i += 1) if (x.nums[i] !== y.nums[i]) return x.nums[i] < y.nums[i];
+  // The same X.Y.Z: a pre-release comes before the release, then identifier by identifier, fewer first.
+  if (!x.pre.length || !y.pre.length) return x.pre.length > 0 && y.pre.length === 0;
+  for (let i = 0; i < Math.min(x.pre.length, y.pre.length); i += 1) {
+    const o = preOrder(x.pre[i], y.pre[i]);
+    if (o) return o < 0;
+  }
+  return x.pre.length < y.pre.length;
+};
+
 export const LEDGER_MAX = 6_000;
 const LEDGER = /^<!-- pendulum:ledger (\{[^\n]*\}) -->$/m;
 const LEDGER_LABEL = /^[a-z][a-z0-9-]{0,60}$/;
 const LEDGER_MODEL = /^[A-Za-z0-9._:/-]{1,80}$/;
 const LEDGER_EFFORT = /^[a-z]{1,16}$/;
-const LEDGER_VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:[-+][A-Za-z0-9.-]{1,40})?$/;
 const ledgerUsd = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.round(v * 1e6) / 1e6 : null);
 const ledgerCount = (v) => (typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : null);
 const ledgerWord = (re, v) => (typeof v === "string" && re.test(v) ? v : null);
@@ -4319,7 +4355,7 @@ export function ledgerMarker(ledger, { model = null, version = null, published =
   const passes = (Array.isArray(ledger) ? ledger : []).filter((e) => e && typeof e === "object");
   const shown = (x) => (Array.isArray(published) && published.includes(x) ? x : null);
   const stageModel = Array.isArray(published) && !published.length ? ledgerWord(LEDGER_MODEL, model) : shown(ledgerWord(LEDGER_MODEL, model));
-  const top = { ...(ledgerWord(LEDGER_VERSION, version) ? { v: version } : {}), ...(stageModel ? { m: stageModel } : {}) };
+  const top = { ...(ledgerWord(VERSION_SHAPE, version) ? { v: version } : {}), ...(stageModel ? { m: stageModel } : {}) };
   const firstBilling = ledgerBilling(passes[0]?.billing);
   if (firstBilling) top.b = firstBilling;
   const p = passes.map((e) => {
@@ -4415,7 +4451,7 @@ export function ledgerOfComment(body) {
       firstCache: c ? { cached: ledgerCount(c[0]), written: ledgerCount(c[1]) } : null,
     };
   });
-  return { ledger, model, version: ledgerWord(LEDGER_VERSION, v.v) };
+  return { ledger, model, version: ledgerWord(VERSION_SHAPE, v.v) };
 }
 
 const money = (n) => (Number.isFinite(n) ? `$${n.toFixed(n < 1 ? 4 : 2)}` : "?");

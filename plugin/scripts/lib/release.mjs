@@ -8,11 +8,11 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PENDULUM_VERSION } from "./inputs.mjs";
+import { RELEASE_TAG, olderRelease } from "./logic.mjs";
 import { exec } from "./proc.mjs";
 
 /** Pendulum's own repository: the only place serve fetches a release from, whatever else the workflow names. */
 export const RELEASES_URL = "https://github.com/clockgrove/pendulum.git";
-const RELEASE_TAG = /^v\d+\.\d+\.\d+$/;
 const COMMIT = /^[0-9a-f]{40}$/;
 
 /** The checkout this process runs from: <root>/plugin/scripts/local.mjs is its loop. */
@@ -87,15 +87,6 @@ const OWN_BUILD = { running: null };
 
 /** How this Pendulum names itself in serve's log: its release, and its commit when known. */
 export const runningName = (running) => `v${running.version}${running.commit ? ` (${running.commit.slice(0, 7)})` : ""}`;
-
-/** A release tag's version as numbers, for order. */
-const versionOf = (v) => String(v).replace(/^v/, "").split(".").map(Number);
-/** Whether release `a` is older than release `b` (both X.Y.Z, with or without the v). */
-export const olderRelease = (a, b) => {
-  const [x, y] = [versionOf(a), versionOf(b)];
-  for (let i = 0; i < 3; i += 1) if (x[i] !== y[i]) return x[i] < y[i];
-  return false;
-};
 
 /** What serve says of a pin to an older Pendulum, which it never takes by itself. */
 export const DOWNGRADE_LINE = "the pin is older than what serve runs; start serve from it yourself to downgrade";

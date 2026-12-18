@@ -71,6 +71,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { RELEASE_TAG } from "../plugin/scripts/lib/logic.mjs";
 import { collectObjective, listObjectives, recordingApi, snapshotApi, usageDirFor, usageFromDir } from "./lib/collect.mjs";
 import { loadPrices } from "./lib/cost.mjs";
 import { downloadArtifact, ghApi, ghGraphql, restQuotaLeft } from "./lib/gh.mjs";
@@ -162,7 +163,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const issues = (values.issue ?? (snapshot?.issues ? snapshot.issues.map(String) : [])).map((n) => Number(n));
   if (issues.some((n) => !Number.isSafeInteger(n) || n <= 0)) usage("--issue takes issue numbers");
   if (!issues.length && !values.since) usage("Give --issue N (one or more) or --since DATE");
-  const sinceTag = values.since && /^v\d+(\.\d+){0,2}$/.test(values.since) ? values.since : null;
+  const sinceTag = values.since && (/^v\d+(\.\d+){0,2}$/.test(values.since) || RELEASE_TAG.test(values.since)) ? values.since : null;
   if (values.since && !sinceTag && Number.isNaN(Date.parse(values.since))) usage("--since takes a date, such as 2026-11-01, or a Pendulum tag, such as v0.10.0");
   if (values.streak && !values.since) usage("--streak needs --since TAG (or a date): the streak counts from there");
   const pendulumRepo = values.pendulum ?? "clockgrove/pendulum";

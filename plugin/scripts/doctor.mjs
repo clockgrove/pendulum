@@ -24,7 +24,7 @@ import { randomBytes } from "node:crypto";
 import { COLUMNS, actionsRefused, blockedByRelations, collaboratorPermission, findProject, getRepo, ghLoginToken, jobLogRead, listRulesets, repoOf, rest, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
 import { APP_ID_VARIABLE, GATE_SETTINGS, UNION_LOCAL_SETTINGS, localRoute, unionList, valueProblem, appIdVariable, PENDULUM_VERSION, validationRun, GUESS_MAX_HOURS, guessHoursMs, timeZoneName, localLimits, machineSettings, input, mask, logTo, readFlags, resolveInputs, workflowDriftLines, workflowSettings, appliedLayers, ignoredLines, layerLines, organizationVariablesLine, settingLayers, workflowHarness } from "./lib/inputs.mjs";
 import { machineZone } from "./lib/clock.mjs";
-import { REVIEW_LABEL, commandRefs, commandText, dependenciesRefused, parseMaintainer, protectedPaths, refusalReason, selfLogin, setupGuard, unprotectedFiles } from "./lib/logic.mjs";
+import { RELEASE_TAG, REVIEW_LABEL, olderRelease, commandRefs, commandText, dependenciesRefused, parseMaintainer, protectedPaths, refusalReason, selfLogin, setupGuard, unprotectedFiles } from "./lib/logic.mjs";
 import { SAFE_PATH, agentUser, exec, onPath, whichSync } from "./lib/proc.mjs";
 import { RELAYED_LABEL, RELAYED_NAMES, RELAY_PROVIDERS } from "./lib/gateway-relay.mjs";
 import { crossOs, workflowProblem } from "./lib/cross-os.mjs";
@@ -741,11 +741,11 @@ export function pendulumRef(text) {
   return "";
 }
 
-/** A `vX.Y.Z` release's numbers, or null for any other ref (a commit, a floating vX.Y, a branch). */
-export const releaseOf = (ref) => /^v(\d+)\.(\d+)\.(\d+)$/.exec(String(ref || ""))?.slice(1).map(Number) ?? null;
+/** A release tag's version (`vX.Y.Z` or `vX.Y.Z-pre`, logic.mjs RELEASE_TAG) without its v, or null for any other ref (a commit, a floating vX.Y, a branch). */
+export const releaseOf = (ref) => (RELEASE_TAG.test(String(ref || "")) ? String(ref).slice(1) : null);
 
 /**
- * The release the workflow's Action pin names (pendulumRef): a `vX.Y.Z` tag's numbers, or for a commit pin those of the
+ * The release the workflow's Action pin names (pendulumRef): a release tag's version, or for a commit pin those of the
  * `# vX.Y.Z` setup writes beside it (setup's usesTag); null for a bare commit, a floating tag or a branch.
  */
 export function pinnedRelease(text) {
@@ -761,7 +761,7 @@ export const FIRST_RELEASE = [0, 10, 0];
  * before FIRST_RELEASE; PASS on a later one; null for a branch or a commit, which is no release to compare.
  */
 export function pinRow(ref) {
-  const parts = /^v(\d+)(?:\.(\d+))?(?:\.(\d+))?$/.exec(String(ref || ""))?.slice(1).filter((n) => n !== undefined).map(Number);
+  const parts = (RELEASE_TAG.test(String(ref || "")) ? /^v(\d+)\.(\d+)\.(\d+)/ : /^v(\d+)(?:\.(\d+))?$/).exec(String(ref || ""))?.slice(1).filter((n) => n !== undefined).map(Number);
   if (!parts) return null;
   const i = parts.findIndex((n, k) => n !== FIRST_RELEASE[k]);
   const first = `v${FIRST_RELEASE.join(".")}`;
@@ -782,10 +782,9 @@ export function pluginVersionCheck(text, version = PENDULUM_VERSION) {
   const pin = pinnedRelease(text);
   const have = releaseOf(`v${version}`);
   if (!pin || !have) return null;
-  const i = have.findIndex((n, k) => n !== pin[k]);
   const ref = pendulumRef(text);
-  const pinned = releaseOf(ref) ? ref : `${ref.slice(0, 12)} (v${pin.join(".")})`;
-  if (i < 0 || have[i] > pin[i]) return PASS("plugin version", `the installed plugin is v${version}; the workflow pins clockgrove/pendulum@${pinned}`);
+  const pinned = releaseOf(ref) ? ref : `${ref.slice(0, 12)} (v${pin})`;
+  if (!olderRelease(have, pin)) return PASS("plugin version", `the installed plugin is v${version}; the workflow pins clockgrove/pendulum@${pinned}`);
   return WARN("plugin version", `the installed plugin is v${version}, older than clockgrove/pendulum@${pinned}, which the workflow pins: a session's skills and local mode's stages run the older release`, PLUGIN_UPDATE);
 }
 

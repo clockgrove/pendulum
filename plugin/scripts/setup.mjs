@@ -39,7 +39,7 @@ import { drive } from "./lib/steps.mjs";
 import { PROJECTION, WAITING_DESCRIPTION } from "./lib/reconcile.mjs";
 import { DEFAULTS, PENDULUM_VERSION, localRoute, SECRET_INPUTS, VARIABLE_SETTINGS, mask, moneyLoosened, parseArgs, resolveInputs, validationRun } from "./lib/inputs.mjs";
 import { ADAPTERS } from "./lib/adapters/sandbox.mjs";
-import { parseMaintainer, protectedPaths, unprotectedFiles } from "./lib/logic.mjs";
+import { RELEASE_TAG, olderRelease, parseMaintainer, protectedPaths, unprotectedFiles } from "./lib/logic.mjs";
 import { ciRunner, ciWorkflowTriggers, neededSecrets, pinRow, secretReferences, runnerLabels, setupRuns, unreadableRunners } from "./doctor.mjs";
 import { parseYaml, workflowEvents, writeGrants } from "./lib/yaml.mjs";
 import { ACCOUNT_HARNESSES, ROUTE_AUTO_ENV, ROUTE_CREDENTIAL_INPUTS, routeAccounts, routeAccountsText, routeCredentialRef, validAccountName } from "./lib/accounts.mjs";
@@ -493,17 +493,17 @@ export function keptArgs(before, explicit, template) {
   return out;
 }
 
-/** A Pendulum release pin's numbers: [X, Y, Z] for vX.Y.Z, and the floating vX.Y and vX as [X, Y] and [X]. */
-const releaseOf = (action) =>
-  /^clockgrove\/pendulum@v(\d+)(?:\.(\d+)(?:\.(\d+))?)?$/
-    .exec(String(action || ""))
-    ?.slice(1)
-    .filter((n) => n !== undefined)
-    .map(Number) ?? null;
-/** `a` is older than `b` on the numbers `a` names: a floating v0.6 is older than v0.7.121, a floating v0.7 is not. */
-const olderRelease = (a, b) => {
-  const i = a.findIndex((n, k) => n !== b[k]);
-  return i >= 0 && a[i] < b[i];
+/** A Pendulum release pin: its tag, and its numbers: [X, Y, Z] for a release tag (vX.Y.Z, vX.Y.Z-pre), and the floating vX.Y and vX as [X, Y] and [X]. */
+const releaseOf = (action) => {
+  const tag = /^clockgrove\/pendulum@(v\S+)$/.exec(String(action || ""))?.[1];
+  const nums = tag && (RELEASE_TAG.test(tag) ? /^v(\d+)\.(\d+)\.(\d+)/ : /^v(\d+)(?:\.(\d+))?$/).exec(tag)?.slice(1).filter((n) => n !== undefined).map(Number);
+  return nums ? { tag, nums } : null;
+};
+/** `a` is older than `b`: two releases by semver (logic.mjs olderRelease); a floating tag on the numbers it names (a floating v0.6 is older than v0.7.121, a floating v0.7 is not). */
+const olderPin = (a, b) => {
+  if (a.nums.length === 3 && b.nums.length === 3) return olderRelease(a.tag, b.tag);
+  const i = a.nums.findIndex((n, k) => n !== b.nums[k]);
+  return i >= 0 && a.nums[i] < b.nums[i];
 };
 
 /**
@@ -519,7 +519,7 @@ export function workflowAction({ explicit, before, latest }) {
   const had = before?.action;
   if (!had) return newest;
   const [a, b] = [releaseOf(before.actionTag ? `${had.slice(0, had.lastIndexOf("@"))}@${before.actionTag}` : had), releaseOf(newest)];
-  return a && b && olderRelease(a, b) ? newest : had;
+  return a && b && olderPin(a, b) ? newest : had;
 }
 
 /**
@@ -1009,10 +1009,14 @@ export async function latestRelease() {
   return releasePin(await rest("repos/clockgrove/pendulum/releases/latest", {}).then((r) => r?.tag_name, () => null));
 }
 
-/** The pin for the latest release's tag (null when unread): the tag, or this plugin's own version for none, an odd one or one from before Pendulum. */
-export function releasePin(tag) {
+/**
+ * The pin for the latest release's tag (null when unread): the tag, or this plugin's own version for none, an odd one,
+ * one from before Pendulum, or one older than this plugin (a pre-release of the next version, whose workflow this plugin
+ * renders, while the latest release is the one before it).
+ */
+export function releasePin(tag, version = PENDULUM_VERSION) {
   // A tag before the first Pendulum release is the product under its previous name (doctor.mjs pinRow): never pinned.
-  return /^v\d+\.\d+\.\d+$/.test(tag || "") && pinRow(tag).status === "PASS" ? tag : `v${PENDULUM_VERSION}`;
+  return RELEASE_TAG.test(tag || "") && pinRow(tag)?.status === "PASS" && !olderRelease(tag, version) ? tag : `v${version}`;
 }
 
 /** What the App step does, for the dry run. */

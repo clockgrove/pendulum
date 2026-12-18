@@ -308,9 +308,32 @@ test("#465: setup never pins a latest release from before the first Pendulum rel
   const { releasePin } = await import("../scripts/setup.mjs");
   const { PENDULUM_VERSION } = await import("../scripts/lib/inputs.mjs");
   assert.equal(releasePin("v0.9.37"), `v${PENDULUM_VERSION}`, "the old-name product's tag is never the pin");
-  assert.equal(releasePin("v0.10.4"), "v0.10.4");
+  assert.equal(releasePin("v0.10.4", "0.10.4"), "v0.10.4");
+  assert.equal(releasePin("v0.10.200", "0.10.123"), "v0.10.200", "a later release than this plugin");
   assert.equal(releasePin(null), `v${PENDULUM_VERSION}`, "offline: this plugin's own version");
-  assert.equal(releasePin("v0.10.4-rc.1"), `v${PENDULUM_VERSION}`, "only a release tag");
+  assert.equal(releasePin("v0.10.4-rc.1"), `v${PENDULUM_VERSION}`, "never one older than this plugin");
+  // #1413: a pre-release plugin renders its own workflow, so it pins itself while the latest release is the one before.
+  assert.equal(releasePin("v0.10.123", "1.0.0-rc.1"), "v1.0.0-rc.1");
+  assert.equal(releasePin("v1.0.0-rc.2", "1.0.0-rc.1"), "v1.0.0-rc.2");
+  assert.equal(releasePin("v1.0.0", "1.0.0-rc.1"), "v1.0.0");
+});
+
+test("#1413: a re-render moves a pin older than the newest release on, by semver; doctor reads a pre-release pin as a release", async () => {
+  const { workflowAction } = await import("../scripts/setup.mjs");
+  const { pinRow, pinnedRelease, pluginVersionCheck } = await import("../scripts/doctor.mjs");
+  const act = (had, latest, actionTag) => workflowAction({ explicit: {}, before: { action: `clockgrove/pendulum@${had}`, ...(actionTag ? { actionTag } : {}) }, latest });
+  assert.equal(act("v0.10.123", "v1.0.0-rc.1"), "clockgrove/pendulum@v1.0.0-rc.1");
+  assert.equal(act("v1.0.0-rc.1", "v1.0.0"), "clockgrove/pendulum@v1.0.0");
+  assert.equal(act("v1.0.0-rc.2", "v1.0.0-rc.10"), "clockgrove/pendulum@v1.0.0-rc.10");
+  assert.equal(act("v1.0.0", "v1.0.0-rc.1"), "clockgrove/pendulum@v1.0.0", "a newer pin stays");
+  assert.equal(act("v0", "v1.0.0-rc.1"), "clockgrove/pendulum@v1.0.0-rc.1", "a floating tag of an older line moves on");
+  assert.equal(act("a".repeat(40), "v1.0.0-rc.1", "v0.10.123"), "clockgrove/pendulum@v1.0.0-rc.1", "a commit pin by the tag beside it");
+  assert.equal(pinRow("v1.0.0-rc.1").status, "PASS");
+  const wf = (ref) => `jobs:\n  a:\n    steps:\n      - uses: clockgrove/pendulum@${ref}\n`;
+  assert.equal(pinnedRelease(wf("v1.0.0-rc.1")), "1.0.0-rc.1");
+  assert.equal(pluginVersionCheck(wf("v1.0.0-rc.1"), "0.10.123").status, "WARN", "a plugin older than an rc pin");
+  assert.equal(pluginVersionCheck(wf("v1.0.0-rc.1"), "1.0.0-rc.1").status, "PASS");
+  assert.equal(pluginVersionCheck(wf("v1.0.0"), "1.0.0-rc.1").status, "WARN", "an rc plugin is older than its release");
 });
 
 test("every action the rendered workflow (both routes), the Action and this repository's workflows call is pinned: Pendulum to a release tag, any other to a full commit SHA with its version beside it, in a file Dependabot updates", () => {
