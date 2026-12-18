@@ -189,9 +189,10 @@ export const patchId = (patch) => createHash("sha256").update(String(patch ?? ""
 
 /**
  * A validation record (#1105) for `patch`, as a stage made it: `head`, the branch head the patch was applied to (null
- * when none was validated); `passed`, the validation commands that passed with it applied; `skipped`, why none ran.
+ * when none was validated); `passed`, the validation commands that passed with it applied; `skipped`, why none ran;
+ * `note`, what of it the run did not cover (#1369: a setup it changes that runs as the runner).
  */
-export const handoverValidated = (patch, { head = null, passed = [], skipped = null }) => ({ patch: patchId(patch), head, passed, ...(skipped ? { skipped } : {}) });
+export const handoverValidated = (patch, { head = null, passed = [], skipped = null, note = null }) => ({ patch: patchId(patch), head, passed, ...(skipped ? { skipped } : {}), ...(note ? { note } : {}) });
 
 /** The validation record Pendulum's comment text carries for `patch` (handoverValidated), or null: none, or one made for another patch. */
 export function validationOf(text, patch) {
@@ -203,7 +204,7 @@ export function validationOf(text, patch) {
 function validationText(v) {
   if (v.skipped) return `**Not validated with it applied:** ${v.skipped}.`;
   const cmds = v.passed.map((c) => `\`${String(c).split("`").join("'")}\``).join(", ");
-  return `**Validated:** with this change applied to the branch at ${v.head ? `\`${String(v.head).slice(0, 12)}\`` : "its head"}, the repository's validation passed: ${cmds}.`;
+  return `**Validated:** with this change applied to the branch at ${v.head ? `\`${String(v.head).slice(0, 12)}\`` : "its head"}, the repository's validation passed: ${cmds}.${v.note ? ` Not covered: ${v.note}.` : ""}`;
 }
 
 /**

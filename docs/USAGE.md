@@ -258,11 +258,11 @@ Accepted answers ([answer check](#blocked-and-question)) are recorded, never ask
 
 ## Changes to protected paths
 
-Pendulum never pushes to a protected path: `.github/`, `CODEOWNERS`, `.agents/skills/`, `.claude/`, `.codex/` and your `protected_paths`. The worker never commits there; under `.github/workflows/` its token lacks Workflows permission too. An Objective's change there (a workflow, an issue form, `dependabot.yml`, a skill) is handed over; the rest lands.
+Pendulum never pushes to a protected path: `.github/`, `CODEOWNERS`, `.agents/skills/`, `.claude/`, `.codex/` and your `protected_paths`. The worker never commits there; its token also lacks Workflows permission. An Objective's change there (a workflow, an issue form, `dependabot.yml`, a skill) is handed over; the rest lands.
 
 - **Before any code,** a plan's `Needs-Handover:` line gets a comment. A later need shows up in the PR.
 - **The hand-over** is Pendulum's issue comment holding the exact change, labelled `pendulum:handover`; the PR's first line points to it. Only readable text: a binary file, a symlink or a patch over 30,000 characters Blocks the stage.
-- **Validated first:** your validation commands rerun with it applied in a sandboxed scratch clone of HEAD (skipped: no validation commands, `run --here` unless its tree holds it, or fetched Git LFS media the checkout lacks); a red goes to a fix pass (on `--here`, back to you); the comment names what passed, on which head.
+- **Validated first:** your validation commands (or a handed-over `pendulum.yml`'s) rerun with it applied in a sandboxed scratch clone of HEAD (skipped: no validation commands, `run --here` unless its tree holds it, commands unchanged, or fetched Git LFS media the checkout lacks); a red goes to a fix pass (`--here`: you); the comment names what passed, on which head.
 - **Owed while labelled, until the default branch holds it:** `pendulum status` lists it and whether it applies; the merged card and `pendulum wait` announce it.
 - **Apply it:** `pendulum handover <issue>` in a clone shows the diff and changes nothing. It trusts only the App `--app <id>` or `PENDULUM_LOCAL_APP_ID` names (the repository's `PENDULUM_APP_ID`), or someone who can write.
 - **Read the diff before you push.** Workflows run with the repository's secrets, `on: push` ones once pushed. `.github/hooks/`, `.github/copilot/` and `.claude/` or `.codex/` settings run code on any machine whose agent works in a clone. `copilot-instructions.md`, `.github/agents/`, `.github/skills/` and `.agents/skills/` instruct every later AI agent. `CODEOWNERS` and `dependabot.yml` change who reviews and what gets updated.

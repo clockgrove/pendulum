@@ -1083,7 +1083,22 @@ export function settingsEnv({ workflow = {}, variables = {}, env = process.env, 
   const layers = settingLayers({ workflow: workflowSettings(workflow).kept, variables });
   const harness = String(env.PENDULUM_HARNESS || layers.values.PENDULUM_HARNESS || "claude").trim().toLowerCase();
   const shell = keep ? Object.fromEntries(Object.entries(env).filter(([k]) => !settingName(k))) : {};
-  return { ...shell, ...servedSettings(layers.values, env, harness), PENDULUM_HARNESS: harness };
+  // Where the validation came from (inputs.mjs commandSources, #1369); the setup and install are the workflow file's alone.
+  const sources = { validation: layers.from.PENDULUM_VALIDATION === "variable" ? "variable" : "workflow" };
+  return { ...shell, ...servedSettings(layers.values, env, harness), PENDULUM_HARNESS: harness, PENDULUM_COMMAND_SOURCES: JSON.stringify(sources) };
+}
+
+/**
+ * A local stage's setup, install and validation sources (inputs.mjs commandSources, #1369), as stageEnv maps them:
+ * its setup is PENDULUM_LOCAL_SETUP and its validation PENDULUM_LOCAL_VALIDATION where one is set, else
+ * PENDULUM_VALIDATION; this shell's PENDULUM_LOCAL_* wins over the repository's (`machine`), else the layer serve read it
+ * from (`from`, settingLayers's).
+ */
+export function localCommandSources(wf = {}, from = {}, env = process.env) {
+  const layer = (k) => (from?.[k] === "variable" ? "variable" : "workflow");
+  const local = env.PENDULUM_LOCAL_VALIDATION ?? wf.PENDULUM_LOCAL_VALIDATION;
+  const validation = !local ? layer("PENDULUM_VALIDATION") : env.PENDULUM_LOCAL_VALIDATION !== undefined ? "machine" : layer("PENDULUM_LOCAL_VALIDATION");
+  return { setup: env.PENDULUM_LOCAL_SETUP !== undefined ? "machine" : "workflow", install: "workflow", validation };
 }
 
 /** The settings beside max_parts a reader of an Objective's state gives readFacts (reconcile.mjs stateSettings), from resolveInputs's. */
@@ -2460,6 +2475,9 @@ export class Local {
       // The commands that can run in this machine's sandboxes, when not all can (a suite that needs a unix socket):
       // the task card names these, and the repository's required checks on GitHub still run the full set.
       ...((process.env.PENDULUM_LOCAL_VALIDATION ?? this.wf.PENDULUM_LOCAL_VALIDATION) ? { PENDULUM_VALIDATION: process.env.PENDULUM_LOCAL_VALIDATION ?? this.wf.PENDULUM_LOCAL_VALIDATION } : {}),
+      // Where those two and the install came from (inputs.mjs commandSources): a hand-over's change to the workflow file
+      // reaches only one the file sets (#1369).
+      PENDULUM_COMMAND_SOURCES: JSON.stringify(localCommandSources(this.wf, this.from, process.env)),
       PENDULUM_PLUGIN_ROOT: this.stageRoot(),
       // The stage's own lease holder, which this loop took its lease as (withLease).
       PENDULUM_LEASE_HOLDER: this.stageOf(issue),
