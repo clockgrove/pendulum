@@ -47,7 +47,7 @@ import { pendulumKeys } from "./lib/triage.mjs";
 import { PROBE_OWNER, branchLockfiles, commandStatus, gapFixes, secretPresence, staleProbeDirs, holdsStarts, missingWorkerSecrets, probeHold, probeInputs, PROBE_STOP_KEY, probeStopReason, readProbe, resumeGap, violationGaps, writeProbe } from "./lib/probe.mjs";
 import { STATUS_MAX_CALLS, readStatus, renderStatus } from "./lib/status.mjs";
 import { RESUME_SCHEMA, resumeObjective, resumeText } from "./lib/resume.mjs";
-import { ACCEPT_MERGE_SCHEMA, acceptMerge, acceptMergeText } from "./lib/accept-merge.mjs";
+import { ACCEPT_MERGE_SCHEMA, acceptMerge, acceptMergeText, keptSettlesIn } from "./lib/accept-merge.mjs";
 import { CONTEXT_SCHEMA, contextReport, hasLocalRecords, readContext, renderContext } from "./lib/context-report.mjs";
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
 import { ReadCache, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
@@ -2262,6 +2262,24 @@ export class Local {
 
   ws(issue) {
     return join(this.dev, ".pendulum", String(issue));
+  }
+
+  /**
+   * #1395: whether the conflict check now settles the merge `kept` of Blocked Objective `issue` from the text
+   * (accept-merge.mjs keptSettlesIn, read in this clone), which the dispatch then takes up with no person's go. Read
+   * once for each kept merge while this loop runs; one that cannot be read is no, and read again at the next tick.
+   */
+  async keptSettles(issue, kept) {
+    const memo = (this.keptSettled ??= new Map());
+    if (!memo.has(kept.sha)) {
+      try {
+        memo.set(kept.sha, await keptSettlesIn(this.repo, issue, this.opts, { dir: this.dev, kept }));
+      } catch (e) {
+        log(`#${issue}: its kept merge ${kept.sha.slice(0, 7)} could not be read (${String(e?.message || e).slice(0, 120)}); it stays Blocked this tick`);
+        return false;
+      }
+    }
+    return memo.get(kept.sha);
   }
 
   /** The Objective label this repository's workflow names (pendulum:objective by default). */
@@ -5803,7 +5821,7 @@ export class Local {
           const held = this.limitHold(issue.labels, issue.number, issue.updated_at ?? null);
           if (held) waiting = true;
           return held;
-        }, localStopped, localLive: (n) => !!liveStage(this.ws(n)), localStopping: () => !!this.stopping, localMarked: (n) => marked.push(n), thirdPartyReads: (this.thirdPartyReads ??= new Map()), known: fresh ? new Map() : reusableReads(this.tickReads, { before: readWhile, started: reviews.map((r) => r.issue), running: running.keys() }), readCache: (this.timelines ??= new ReadCache()), kept: (this.kept ??= new Map()) });
+        }, localStopped, localLive: (n) => !!liveStage(this.ws(n)), localStopping: () => !!this.stopping, localMarked: (n) => marked.push(n), thirdPartyReads: (this.thirdPartyReads ??= new Map()), known: fresh ? new Map() : reusableReads(this.tickReads, { before: readWhile, started: reviews.map((r) => r.issue), running: running.keys() }), keptSettles: (n, kept) => this.keptSettles(n, kept), readCache: (this.timelines ??= new ReadCache()), kept: (this.kept ??= new Map()) });
       // A 401 on the dispatch: the local token is read again at once. GitHub refusing it again means it no longer takes it
       // (said once, by source). GitHub taking it means the 401 was GitHub's for a moment (#659): the tick's dispatch runs
       // again, once; a second 401 is checked the same way and, taken again, fails the tick.
