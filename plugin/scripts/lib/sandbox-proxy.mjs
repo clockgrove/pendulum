@@ -13,11 +13,14 @@
 //   socket, path, method, headers and body as sent, and a CONNECT to its port 80 is a tunnel to that socket (Node's
 //   fetch sends plain HTTP that way). The relay still wants the stage's token on every call.
 // - No upgrade, no CONNECT to the relay's other ports, no origin-form request: refused.
+// The same proxy, with no relay behind it, is the only way out for Pendulum's own commands on the agent's tree on a
+// runner and in a cloud sandbox VM (egress.mjs, #1372). There a CONNECT to `127.0.0.1:<port>` passes for the ports
+// services() names, and no other: the machine's own services, for a command whose loopback is its own.
 import { lookup } from "node:dns/promises";
 import { chmodSync, rmSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
-import { allowedBy } from "./logic.mjs";
+import { DENIED_HOSTS_MAX, allowedBy } from "./logic.mjs";
 import { privateAddress } from "./network.mjs";
 
 /** The relay's name for commands that reach it through this proxy; `.invalid` never resolves (RFC 2606). */
@@ -58,12 +61,20 @@ const refuse = (res, status, why) => {
 
 /**
  * Open the proxy on `socketPath` (mode 600; `group`, with `chgrp`, hands it to the agent's group as 660). `relaySocket`:
- * the relay's Unix socket. `onRequest`: called for every request the proxy takes (the relay's ping count: harness.mjs
- * flags a pass whose commands ran and reached neither). Returns {socketPath, allow(domains), close()}; nothing passes
- * until allow() names the stage's domains.
+ * the relay's Unix socket, or null for a proxy with no relay (RELAY_HOST is then refused). `onRequest`: called for every
+ * request the proxy takes (the relay's ping count: harness.mjs flags a pass whose commands ran and reached neither).
+ * `background`: the listener does not keep the process alive. Returns {socketPath, allow(domains), services(ports),
+ * refused(), close()}; nothing passes until allow() names the stage's domains. refused(): the hosts refused as not
+ * allowed so far, the first DENIED_HOSTS_MAX of them (all a Blocked notice names: logic.mjs deniedHostsOf).
  */
-export async function openSandboxProxy({ socketPath, relaySocket, onRequest = () => {}, group = null, chgrp = null, resolve = lookup }) {
+export async function openSandboxProxy({ socketPath, relaySocket, onRequest = () => {}, group = null, chgrp = null, resolve = lookup, background = false }) {
   let domains = [];
+  let local = new Set();
+  const refusedHosts = new Set();
+  const notAllowed = (host) => {
+    if (refusedHosts.size < DENIED_HOSTS_MAX) refusedHosts.add(host);
+    return `${host} is not an allowed domain`;
+  };
   const server = http.createServer((req, res) => {
     onRequest();
     let url;
@@ -74,6 +85,7 @@ export async function openSandboxProxy({ socketPath, relaySocket, onRequest = ()
     }
     if (url.protocol !== "http:") return refuse(res, 400, `${url.protocol} is not proxied as a plain request`);
     const host = bare(url.hostname);
+    if (host === RELAY_HOST && !relaySocket) return refuse(res, 403, "no relay is behind this proxy");
     if (host === RELAY_HOST) {
       const up = http.request({ socketPath: relaySocket, method: req.method, path: `${url.pathname}${url.search}`, headers: { ...forwardHeaders(req.headers), host: RELAY_HOST } }, (r) => {
         res.writeHead(r.statusCode, r.statusMessage, forwardHeaders(r.headers));
@@ -83,7 +95,7 @@ export async function openSandboxProxy({ socketPath, relaySocket, onRequest = ()
       req.pipe(up);
       return;
     }
-    if (!domainAllowed(host, domains)) return refuse(res, 403, `${host} is not an allowed domain`);
+    if (!domainAllowed(host, domains)) return refuse(res, 403, notAllowed(host));
     publicAddress(host, resolve).then((address) => {
       if (!address) return refuse(res, 403, `${host} resolves to no public address`);
       const up = http.request({ host: address, port: Number(url.port) || 80, method: req.method, path: `${url.pathname}${url.search}`, headers: { ...forwardHeaders(req.headers), host: url.host } }, (r) => {
@@ -109,6 +121,7 @@ export async function openSandboxProxy({ socketPath, relaySocket, onRequest = ()
     const host = bare(target.hostname);
     // The relay through a tunnel: Node's own proxy support (NODE_USE_ENV_PROXY) sends a plain-HTTP request as a CONNECT to
     // port 80. The tunnel carries the plain HTTP the relay reads; any other port is a TLS client the relay cannot answer.
+    if (host === RELAY_HOST && !relaySocket) return no(403, "no relay is behind this proxy");
     if (host === RELAY_HOST) {
       if (port !== 80) return no(403, `the relay is plain HTTP on port 80: ${RELAY_PROXY_URL}`);
       const up = net.connect({ path: relaySocket }, () => {
@@ -121,8 +134,10 @@ export async function openSandboxProxy({ socketPath, relaySocket, onRequest = ()
       sock.on("error", () => up.destroy());
       return;
     }
-    if (!domainAllowed(host, domains)) return no(403, `${host} is not an allowed domain`);
-    publicAddress(host, resolve).then((address) => {
+    // A service of this machine's (services()): its port on IPv4 loopback, by address, never by a name that resolves there.
+    const service = host === "127.0.0.1" && local.has(port);
+    if (!service && !domainAllowed(host, domains)) return no(403, notAllowed(host));
+    (service ? Promise.resolve(host) : publicAddress(host, resolve)).then((address) => {
       if (!address) return no(403, `${host} resolves to no public address`);
       const up = net.connect(port, address, () => {
         sock.write("HTTP/1.1 200 Connection Established\r\n\r\n");
@@ -141,6 +156,7 @@ export async function openSandboxProxy({ socketPath, relaySocket, onRequest = ()
     server.once("error", fail);
     server.listen(socketPath, done);
   });
+  if (background) server.unref();
   chmodSync(socketPath, 0o600);
   if (group && chgrp) {
     await chgrp(socketPath, group);
@@ -150,6 +166,10 @@ export async function openSandboxProxy({ socketPath, relaySocket, onRequest = ()
     socketPath,
     allow(list) {
       domains = [...new Set((list || []).map(bare).filter(Boolean))];
+    },
+    refused: () => [...refusedHosts],
+    services(ports) {
+      local = new Set((ports || []).filter((p) => Number.isInteger(p) && p > 0 && p < 65536));
     },
     close: () =>
       new Promise((done) => {

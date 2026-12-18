@@ -146,6 +146,23 @@ export function limitsLine({ pressure, guessMs }) {
 }
 
 /**
+ * The paths under the home directory this machine lets every local stage read beside its own, from machine.json's
+ * `read` (a list of paths, each absolute or starting `~/`): every local sandbox hides the home but what a stage needs
+ * (lib/local.mjs stageReads, which judges each entry). The person's own file, under ~/.cache/pendulum, which no sandbox
+ * may write; read at every stage start, so a change needs no restart. Returns `{entries, file, problem}`: none without
+ * the key, and none, with `problem` saying why, when it is not a list of paths.
+ */
+export function machineRead({ home = homedir() } = {}) {
+  const file = machineFile(home);
+  const { data, problem } = readMachine(home);
+  if (problem) return { entries: [], file, problem };
+  const given = data?.read;
+  if (given === undefined) return { entries: [], file, problem: null };
+  if (!Array.isArray(given) || !given.every((p) => typeof p === "string")) return { entries: [], file, problem: `${file}: "read" is not a list of paths` };
+  return { entries: [...new Set(given)], file, problem: null };
+}
+
+/**
  * The per-loop cap: PENDULUM_LOCAL_MAX_CONCURRENT when it is a positive whole number, else the machine's budget. The
  * budget binds every loop whatever its cap.
  */

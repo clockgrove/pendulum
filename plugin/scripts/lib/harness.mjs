@@ -31,7 +31,7 @@ import { harnessActivity } from "./logic.mjs";
 import { logTime, whenText } from "./clock.mjs";
 import { contextSettings, promptWithRules } from "./context.mjs";
 import { codexRoleArgs, gatewayModel } from "./codex-roles.mjs";
-import { AGENT_SHELL_TELEMETRY_OFF, GitRefusal, HARNESS_GIT_ENV, claudeLocalSettings, claudeRunnerSettings, clearHarnessConfig, codexLocalConfig, codexShellExclude, copilotCacheHome, copilotHomeFiles, copilotTmpdir, harnessGitEnv, isLocal, openedStageHosts, pinnedInode, runnerDomains, sandboxedVersion, srtConfined, SRT_FLOOR, srtAtFloor, srtVersion, stageTemp } from "./local.mjs";
+import { AGENT_SHELL_TELEMETRY_OFF, GitRefusal, TRANSCRIPT_EXIT, TRANSCRIPT_RULE, transcriptLaunch, HARNESS_GIT_ENV, claudeLocalSettings, claudeRunnerSettings, clearHarnessConfig, codexLocalConfig, codexShellExclude, copilotCacheHome, copilotHomeFiles, copilotTmpdir, harnessGitEnv, isLocal, openedStageHosts, pinnedInode, runnerDomains, sandboxedVersion, srtConfined, SRT_FLOOR, srtAtFloor, srtVersion, stageTemp } from "./local.mjs";
 
 export const CLI = {
   claude: { bin: "claude", pkg: "@anthropic-ai/claude-code" },
@@ -506,7 +506,7 @@ export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, 
       // on a runner its CODEX_HOME is made afresh before every start (codex-runner.mjs), and stays out as well.
       // Every route: the model's commands never see the credentials (SHELL_SECRET_KEYS), CODEX_API_KEY included. Only
       // where there is no agent uid and no local sandbox (a developer's /pendulum:pendulum-run --here) are permissions skipped.
-      const perms = local ? ["--ignore-user-config", ...codexLocalConfig({ domains: local.domains, clone: local.clone, addDirs: local.addDirs, credentials: local.credentials, readOnly: local.readOnly, secretEnv: hidden })] : runner ? ["--ignore-user-config", ...codexRunnerConfig({ runner, secretEnv: hidden })] : ["--dangerously-bypass-approvals-and-sandbox", "-c", codexShellExclude(hidden)];
+      const perms = local ? ["--ignore-user-config", ...codexLocalConfig({ domains: local.domains, clone: local.clone, addDirs: local.addDirs, credentials: local.credentials, readOnly: local.readOnly, secretEnv: hidden, homeRead: local.homeRead ?? null, commandPath: local.codexPath || null })] : runner ? ["--ignore-user-config", ...codexRunnerConfig({ runner, secretEnv: hidden })] : ["--dangerously-bypass-approvals-and-sandbox", "-c", codexShellExclude(hidden)];
       args.push("--json", ...perms, ...VENDOR_TELEMETRY_OFF.codex.args, "--skip-git-repo-check");
       // Through the Vercel AI Gateway (`gateway`, codexGatewayOf): its provider, and the model as `openai/<id>`.
       // The model is named on a resume too: `codex exec resume` without `-m` runs the turn on the CLI's default model,
@@ -935,7 +935,9 @@ export const CLAUDE_PROBE_SCRIPT = join(dirname(fileURLToPath(import.meta.url)),
  * repository's package manager: local.toolchain) and runs CONFINEMENT_PROBE beside a decoy: no environment it can read
  * shows the marker Claude Code and the decoy hold, nothing it makes in the home or the usage directory is there
  * afterwards, the clone's .git/config refuses a write, the stage's temp directory takes one, and a host off the
- * allow-list is refused; a pass is exit 0 with the probe's pass line. A broken rule Blocks with its rule; a probe that
+ * allow-list is refused; a pass is exit 0 with the probe's pass line. In the outer sandbox it starts through the run's
+ * transcript check (`local.transcript`: local.mjs transcriptLaunch), which Blocks where the run's own transcript folder
+ * cannot be written. A broken rule Blocks with its rule; a probe that
  * left no result is tried once more, then Blocks. `drop`: more names to keep out (the worker's shell secrets).
  */
 export async function claudeLocalCheck(local, outer, runEnv, { drop = [], run = exec, home = homedir(), script = CLAUDE_PROBE_SCRIPT } = {}) {
@@ -962,8 +964,10 @@ export async function claudeLocalCheck(local, outer, runEnv, { drop = [], run = 
       const driver = claudeProbeDriver({ gitConfig: join(local.clone, ".git", "config"), host: offListHost(local.domains), marker, result, tmp, persist, toolchain: local.toolchain || null });
       const probeEnvs = { ...env, ...c.env, CLAUDE_CONFIG_DIR: config, PENDULUM_CLAUDE_PROBE: driver, PENDULUM_PROBE_SCRIPT: CONFINEMENT_PROBE, [PROBE_MARKER]: marker };
       const launch = [process.execPath, script, "/bin/sh", "-c", CLAUDE_DECOY_LAUNCH, "sh", ...args];
-      const [cmd, argv] = outer ? ["srt", ["-s", outer, "--", "env", `TMPDIR=${tmp}`, ...launch]] : [launch[0], launch.slice(1)];
+      // In the outer sandbox, through the run's own transcript check: the probe's throwaway folder has no link to lose.
+      const [cmd, argv] = outer ? ["srt", ["-s", outer, "--", "env", `TMPDIR=${tmp}`, ...transcriptLaunch(local.transcript, launch)]] : [launch[0], launch.slice(1)];
       const r = await run(cmd, argv, { cwd: local.clone, env: probeEnvs, input: "Run the one command you are given.", timeoutMs: 180_000, fileStdio: true }).catch(probeLaunchFailed);
+      if (outer && local.transcript && r.code === TRANSCRIPT_EXIT) throw new GitRefusal("sandbox", `Claude Code's transcript folder is not writable in its sandbox (${local.transcript.path}, really under ${local.transcript.made}): a pass there could not be resumed`, { rule: TRANSCRIPT_RULE, harness: "claude", local: true });
       let text = "";
       try {
         text = readFileSync(result, "utf8");
@@ -1796,10 +1800,12 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   // (relay-shim.mjs): inside srt only for the harness (srt's own bubblewrap is the real one), on a runner in its launch.
   const shimPath = relay?.shimDir ? `${relay.shimDir}:${childEnv.PATH || ""}` : null;
   if (shimPath && !outer && !runner) childEnv.PATH = shimPath;
+  // Claude Code's transcript folder is made reachable and checked first (local.mjs transcriptLaunch): with the home hidden
+  // a second account's linked `projects` leads nowhere, and a turn whose transcript is lost cannot be resumed.
   // Behind the sandbox proxy, the harness starts after the bridge to it (sandbox-proxy.mjs PROXY_BRIDGE), in its own
   // namespace: inside srt locally, as the agent on a runner.
   const [hCmd, hArgs] = proxied ? bridged({ socat: proxied.socat, port: proxied.proxyPort, socket: proxied.proxy.socketPath }, cmd, args) : [cmd, args];
-  const [runCmd, runArgs] = outer ? ["srt", markStart(["-s", outer, "--", "env", `TMPDIR=${outerTmp}`, ...(shimPath ? [`PATH=${shimPath}`] : []), hCmd, ...hArgs], outer, childEnv)] : runner && harness === "copilot" ? copilotLaunch(runner, cmd, args, childEnv.PATH) : runner ? runnerLaunch(runner, hCmd, hArgs, shimPath ?? childEnv.PATH) : [hCmd, hArgs];
+  const [runCmd, runArgs] = outer ? ["srt", markStart(["-s", outer, "--", "env", `TMPDIR=${outerTmp}`, ...(shimPath ? [`PATH=${shimPath}`] : []), ...transcriptLaunch(harness === "claude" ? sandboxed?.transcript : null, [hCmd, ...hArgs])], outer, childEnv)] : runner && harness === "copilot" ? copilotLaunch(runner, cmd, args, childEnv.PATH) : runner ? runnerLaunch(runner, hCmd, hArgs, shimPath ?? childEnv.PATH) : [hCmd, hArgs];
   // Its stdout and stderr are files, never pipes (proc.mjs fileStdio): a pipe another process in the chain made
   // non-blocking (srt's Node does) crashed Codex on EAGAIN mid-pass (#2649).
   const agentExtra = [...MODEL_SECRET_KEYS, ...Object.keys(extraEnv), ...shellSecrets, "COPILOT_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR"];

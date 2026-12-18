@@ -14,7 +14,7 @@
 // red validation after the pass is the blocked exit.
 // First: a sealed start's credentials, from their pipe into this process's memory (lib/sealed-env.mjs).
 import "./lib/sealed-env.mjs";
-import { agentServicePorts, noteSetupStart, pinRunnerGit } from "./lib/claude-runner.mjs";
+import { agentServicePorts, pinRunnerGit } from "./lib/claude-runner.mjs";
 import { pathToFileURL } from "node:url";
 import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
@@ -2135,8 +2135,6 @@ async function main() {
   await installPlugin(checkout, PLUGIN_ROOT, { harness: inputs.harness, models: { subagent: inputs.subagentModel, subagentEffort: inputs.subagentEffort, reviewer: split ? inputs.workReviewerModel : inputs.reviewerModel }, env: childBase });
   // The reviewer's harness's own agents and skills (#1050), its model pinned in them, set up as its calls run.
   if (split) await installPlugin(checkout, PLUGIN_ROOT, { harness: inputs.reviewerHarness, models: { reviewer: inputs.reviewerModel }, env: scrubbedEnv(reviewerStageEnv(childBase, process.env)) });
-  // What already listens on loopback is no service of the setup's: Claude Code's commands reach only what it starts.
-  if (inputs.harness === "claude" && access.agent) noteSetupStart();
   if (inputs.setup) {
     const setupStep = { step: "setup", span: true };
     await progress("setup", setupStep);

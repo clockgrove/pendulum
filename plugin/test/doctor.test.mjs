@@ -326,3 +326,8 @@ test("#1384 doctor reads the log of a job that ran steps, not a skipped one", ()
   assert.equal(loggedJob([{ id: 1, conclusion: "skipped", steps: [] }, ran]), ran);
   assert.equal(loggedJob([{ id: 1, conclusion: "cancelled", steps: [] }]), null);
 });
+
+test("#1372 doctor: a name server on the loopback addresses the install and validation keep is named", async () => {
+  const { loopbackResolvers } = await import("../scripts/doctor.mjs");
+  assert.deepEqual(loopbackResolvers("# local\nnameserver 127.0.0.53\nnameserver 127.0.0.1\noptions edns0\nnameserver ::1\nnameserver 10.0.0.2\n"), ["127.0.0.1", "::1"]);
+});
