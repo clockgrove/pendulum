@@ -3,7 +3,7 @@
 import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { afterPush, answerNow, doctorRefusal, ENDED, jobsSince, pinLabel, pinRefs, repinWorkflow, reviewedHead, runsFrom, secondCallerRaced, settledTicks, stopsWait, storeFiles, tickAfter, unpushed, whileRunsPoll, reviewAsk, windowTest, writerTold } from "../lib/scenarios.mjs";
+import { afterPush, caughtUp, draftedAfter, answerNow, doctorRefusal, ENDED, jobsSince, pinLabel, pinRefs, repinWorkflow, reviewedHead, runsFrom, secondCallerRaced, settledTicks, stopsWait, storeFiles, tickAfter, unpushed, whileRunsPoll, reviewAsk, windowTest, writerTold } from "../lib/scenarios.mjs";
 
 test("a release check selects the happy path always, and each scenario whose covered paths the diff changed, with the files that matched", async () => {
   const { selectScenarios } = await import("../lib/scenarios.mjs");
@@ -281,3 +281,17 @@ test("after the end, a failed read of the probe is read again; only a read that 
   assert.equal(await whileRunsPoll({ end: null }, async () => null, async () => ({ state: "OPEN", labels: ["pendulum:running"] })), null);
 });
 
+test("behind-no-queue: main caught up by a rebase or an update-branch merge, not by an unchanged behind head", () => {
+  const main = "1acb4c47";
+  const rebased = [{ sha: "eb71ca28", parents: [{ sha: main }] }, { sha: "9bf31685", parents: [{ sha: "eb71ca28" }] }];
+  assert.equal(caughtUp(rebased, "2f372eed", main), true);
+  const merged = [{ sha: "2f372eed", parents: [{ sha: "0ld" }] }, { sha: "aaaa", parents: [{ sha: "2f372eed" }, { sha: main }] }];
+  assert.equal(caughtUp(merged, "2f372eed", main), true);
+  assert.equal(caughtUp(merged.slice(0, 1), "2f372eed", main), false);
+});
+
+test("setup-resume: only a Draft label applied after the Block counts", () => {
+  const labeled = (created_at) => [{ event: "labeled", label: { name: "pendulum:draft" }, created_at }];
+  assert.equal(draftedAfter(labeled("2026-12-18T20:37:48Z"), "2026-12-18T20:39:09Z"), false);
+  assert.equal(draftedAfter(labeled("2026-12-18T20:41:00Z"), "2026-12-18T20:39:09Z"), true);
+});
