@@ -426,14 +426,14 @@ export function routeAutoAccounts(env, harness) {
 
 /**
  * The suffix an account's secrets carry: none for the account named after its harness (today's secrets,
- * ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN, CODEX_API_KEY, PENDULUM_CODEX_VERCEL_GATEWAY_KEY, COPILOT_GITHUB_TOKEN), else `_`
+ * ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN, CODEX_API_KEY, PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY, COPILOT_GITHUB_TOKEN), else `_`
  * and the name upper-cased with each hyphen an underscore (`claude-2`: CLAUDE_CODE_OAUTH_TOKEN_CLAUDE_2). Account names
  * hold no underscore, so no two accounts share a suffix.
  */
 export const routeSecretSuffix = (name, harness) => (name === harness ? "" : `_${String(name).toUpperCase().replace(/-/g, "_")}`);
 
 /** Each harness's credential secrets, by the name a suffix is added to (doctor checks them by name, never value). */
-export const ROUTE_SECRETS = { claude: { api: ["ANTHROPIC_API_KEY"], plan: ["CLAUDE_CODE_OAUTH_TOKEN"] }, codex: { api: [["PENDULUM_CODEX_VERCEL_GATEWAY_KEY", "CODEX_API_KEY"]] }, copilot: { api: ["COPILOT_GITHUB_TOKEN"] } };
+export const ROUTE_SECRETS = { claude: { api: ["ANTHROPIC_API_KEY"], plan: ["CLAUDE_CODE_OAUTH_TOKEN"] }, codex: { api: [["PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY", "CODEX_API_KEY"]] }, copilot: { api: ["COPILOT_GITHUB_TOKEN"] } };
 
 /**
  * The declaration `text` (PENDULUM_ACCOUNTS) as setup renders it into the workflow's account steps (their
@@ -454,7 +454,7 @@ export const ROUTE_CREDENTIAL_INPUTS = {
   anthropic_api_key: { harness: "claude", secret: "ANTHROPIC_API_KEY" },
   claude_code_oauth_token: { harness: "claude", secret: "CLAUDE_CODE_OAUTH_TOKEN" },
   codex_api_key: { harness: "codex", secret: "CODEX_API_KEY" },
-  codex_vercel_gateway_key: { harness: "codex", secret: "PENDULUM_CODEX_VERCEL_GATEWAY_KEY" },
+  codex_vercel_ai_gateway_key: { harness: "codex", secret: "PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY" },
   copilot_github_token: { harness: "copilot", secret: "COPILOT_GITHUB_TOKEN" },
 };
 
@@ -546,7 +546,7 @@ export function reviewerAccountRefusal(env, reviewerAccount) {
  * The names a harness credential is read from besides the step's inputs: a job-level variable of the default account's
  * name, and Claude's workload identity federation (the job's OIDC token). Not read for a stage on an account.
  */
-const DEFAULT_CREDENTIAL_ENV = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", "PENDULUM_CODEX_VERCEL_GATEWAY_KEY", "OPENAI_API_KEY", "COPILOT_GITHUB_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"];
+const DEFAULT_CREDENTIAL_ENV = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", "PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY", "OPENAI_API_KEY", "COPILOT_GITHUB_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"];
 
 /**
  * The env a stage's credential is read from (harness.mjs credentialEnv, doctor.mjs credentialChecks): on an account
@@ -561,7 +561,7 @@ export function routeCredentialEnv(env = process.env) {
 }
 
 /** The harness credential inputs (lib/inputs.mjs resolveInputs) by the name their step-scoped variable carries. */
-const CREDENTIAL_INPUTS = { anthropicApiKey: "ANTHROPIC_API_KEY", claudeCodeOauthToken: "CLAUDE_CODE_OAUTH_TOKEN", codexApiKey: "CODEX_API_KEY", codexVercelGatewayKey: "CODEX_VERCEL_GATEWAY_KEY", copilotGithubToken: "COPILOT_GITHUB_TOKEN" };
+const CREDENTIAL_INPUTS = { anthropicApiKey: "ANTHROPIC_API_KEY", claudeCodeOauthToken: "CLAUDE_CODE_OAUTH_TOKEN", codexApiKey: "CODEX_API_KEY", codexVercelAiGatewayKey: "CODEX_VERCEL_AI_GATEWAY_KEY", copilotGithubToken: "COPILOT_GITHUB_TOKEN" };
 
 /**
  * `inputs` with each harness credential taken from the step's own input alone (PENDULUM_INPUT_<NAME>, which the workflow
@@ -578,11 +578,11 @@ export function routeInputs(inputs, env = process.env) {
 
 /**
  * The job-level variables that would carry a harness credential besides the step's input: the bare names, the env
- * block's PENDULUM_<NAME> and PENDULUM_CODEX_VERCEL_GATEWAY_KEY. A stage on an account uses none of them (doctor names any set).
+ * block's PENDULUM_<NAME> and PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY. A stage on an account uses none of them (doctor names any set).
  */
 export const jobLevelCredentials = (env = process.env) => [...new Set([...DEFAULT_CREDENTIAL_ENV.filter((k) => !k.startsWith("ACTIONS_")), ...Object.values(CREDENTIAL_INPUTS).map((n) => `PENDULUM_${n}`)])].filter((k) => env[k]);
 
-const SECRET_NAMES = /\b(ANTHROPIC_API_KEY|CLAUDE_CODE_OAUTH_TOKEN|PENDULUM_CODEX_VERCEL_GATEWAY_KEY|CODEX_API_KEY|COPILOT_GITHUB_TOKEN)\b/g;
+const SECRET_NAMES = /\b(ANTHROPIC_API_KEY|CLAUDE_CODE_OAUTH_TOKEN|PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY|CODEX_API_KEY|COPILOT_GITHUB_TOKEN)\b/g;
 /**
  * `text` (Pendulum's own line: a missing credential's reason or fix) with each harness credential secret named as the
  * stage's account has it (routeSecretSuffix), so its fix never sets the default account's secret; unchanged with none.

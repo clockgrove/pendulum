@@ -341,7 +341,7 @@ test("#595 #885 #1190: a named reviewer's or an unlisted App's open thread goes 
 
 test("#1194: a maintainer's hold label on the PR or the issue skips only the enqueue, said once with who applied it; a queued PR is taken out on its record; off, it goes in", async () => {
   await asSelf(async () => {
-    const hold = { name: "pendulum:hold" };
+    const hold = { name: "pendulum:merge-hold" };
     const applied = { event: "labeled", label: hold, actor: { login: "kirk" }, created_at: "2026-12-13T20:40:00Z" };
     const report = {};
     const onPr = await mergeOf({ report }, { pr: prOf({ labels: [hold] }), "pr-timeline": [[applied]], progress: null });

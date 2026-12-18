@@ -12,7 +12,7 @@ case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) exec node "$@" ;; esac
 {
   IFS= read -r names
   IFS= read -r values
-} < <(node "$here/lib/sealed.mjs")
+} < <(node "$here/lib/sealed.mjs" 4>&1 1>&2) # its two lines come on descriptor 4: anything it logs goes to stderr (#1408)
 # shellcheck disable=SC2086
 [ -z "$names" ] || unset $names
 exec 3< <(printf '%s' "$values")

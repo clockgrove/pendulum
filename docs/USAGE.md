@@ -92,7 +92,7 @@ Label an Objective `pendulum:foundation` when later work builds on what it adds:
 - **One review:** its findings join the usual pass's comment-only review, and one answer pass answers them all.
 - **It runs beside the usual pass:** the review takes as long as the slower.
 - **It costs one more reviewer call,** within `max_usd`. Without budget or time left, the stage Blocks before it. A failed call is retried once, then Blocks.
-- **It is trusted like the harness labels** and is not an edit. Added after a review, it runs alone at the next review stage (re-apply `pendulum:review` to start one now). A PR already waiting to merge merges on its earlier review.
+- **It is trusted like the harness labels** and is not an edit. Added after a review, it runs alone at the next review stage (re-apply `pendulum:review-trigger` to start one now). A PR already waiting to merge merges on its earlier review.
 
 ## Open a network host for one Objective
 
@@ -140,7 +140,7 @@ The state labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, 
 - **Edit.** Free until the first work stage reads the issue; after the plan, see [Edit an Objective](#edit-an-objective).
 - **Restart.** Apply `pendulum:restart` to start over from the issue's current text, in any state. A running stage stops first. The dispatcher writes a restart record naming what it discards, deletes `pendulum/<issue>`, closes the earlier PR, and queues the Objective from the default branch. `git push origin <sha>:refs/heads/pendulum/<issue>` restores the branch from the commit the record names. Earlier comments do not feed the new run. When a ruleset prevents deleting the branch, it Blocks instead and discards nothing. On a held Objective, the restart waits for Draft's removal.
 - **Stop.** Add `pendulum:draft`, or close the issue (the pendulum-stop skill).
-  - **Running:** the stage reads its issue once a minute, records its spend and exits, normally within two minutes, with `exit: stopped`. Its PR becomes a draft without `pendulum:review`, and its card returns to Queued. If the stage died first, the dispatcher tidies it ten minutes after the stop.
+  - **Running:** the stage reads its issue once a minute, records its spend and exits, normally within two minutes, with `exit: stopped`. Its PR becomes a draft without `pendulum:review-trigger`, and its card returns to Queued. If the stage died first, the dispatcher tidies it ten minutes after the stop.
   - **In review, no stage running:** at the next tick the dispatcher takes the PR out of the merge queue and makes it a draft.
   - **Queued, Blocked or Question:** Draft holds it at once.
   - **Everything:** run `gh workflow disable pendulum.yml` and cancel its runs in Actions. Stop `pendulum serve` with Ctrl-C, and any cloud sandboxes in your Vercel project.
@@ -188,7 +188,7 @@ Code lands with no human read. The gate is your CI's checks on the reviewed head
 - **The reviewer runs beside the first CI run;** the answer pass starts when the review is posted. A red found by then is the answer pass's; a later one gets a fix pass.
 - **A red merge-queue run caused by the PR** gets a fix pass before any Block, and more while each makes progress, so CI can run the full suite only in the queue. Without a decider, a queue failure that is neither GitHub's side nor the default branch's gets the fix pass too.
 - **A flaky or unreadable queue red** is enqueued again once. The same failure after its fix pass Blocks, naming the job and its first failing line.
-- **Hold a ready PR** with `pendulum:hold` on the Objective or its PR: it stays out of the merge queue (a queued one comes out) while other passes go on. Removal enqueues it next pass. A PR you dequeue by hand stays out until re-enqueued or a new head is pushed.
+- **Hold a ready PR** with `pendulum:merge-hold` on the Objective or its PR: it stays out of the merge queue (a queued one comes out) while other passes go on. Removal enqueues it next pass. A PR you dequeue by hand stays out until re-enqueued or a new head is pushed.
 - **Push to an Objective's branch anytime.** A stage takes your push as the head, carrying its commits onto it; one that conflicts gets a pass to redo it. If it cannot run or ends early, the stage Blocks, naming where the commit is kept.
 - **A red default branch holds merges:** an open issue with a `PENDULUM_RED_LABELS` label holds every PR that, like its Objective, neither closes nor cites it, until it closes. Doctor's `red labels` row shows both.
 

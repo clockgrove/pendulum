@@ -4,7 +4,7 @@
 // - a work stage (a second label went on while it started) puts its Objective back to Queued, where the dispatcher holds
 //   it until one label or none is left, or, sent back with an open PR, to In review, where the dispatcher sends nothing
 //   back while two are on (dispatch.mjs);
-// - a review stage (its review label starts it with no pick) takes `pendulum:review` off the PR and records the wait on
+// - a review stage (its review label starts it with no pick) takes `pendulum:review-trigger` off the PR and records the wait on
 //   the PR (Pendulum's own comment, accountWaitMark). The dispatcher's tick puts the label back once one account label or
 //   none is left (accountWaitResume), as after a third-party reviewer's wait (third-party-review.mjs), and the label
 //   starts the review stage again on its route.

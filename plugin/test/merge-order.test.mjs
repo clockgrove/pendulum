@@ -115,7 +115,7 @@ test("#1101: a sibling holds only on positive, current evidence that Pendulum dr
     // A stage running on it now (its live lease), with no note yet: it holds.
     assert.deepEqual(holder(await at40([leaseOf_(40, "2026-12-12T14:58:00Z")])), [40, "conflict"]);
     // Its review owed (the review label on its PR) with no stage ended since: it holds.
-    assert.deepEqual(holder(await at40([], { open: [{ n: 40, pr: prFor(40, { labels: [{ name: "pendulum:review" }] }) }, 50] })), [40, "conflict"]);
+    assert.deepEqual(holder(await at40([], { open: [{ n: 40, pr: prFor(40, { labels: [{ name: "pendulum:review-trigger" }] }) }, 50] })), [40, "conflict"]);
     // Pendulum's note names an older head: stale, it holds nothing until a pass decides the new head.
     assert.equal(await at40([noteOf(40, { head: sha("9") })]), null);
     // A Block where its PR could not be made a draft: its label says it stopped, whatever its note says.
@@ -264,7 +264,7 @@ test("#1101: another route's note or review label holds nothing, since only its 
     // On Actions, 40 is a local loop's Objective: its note and review label may outlive the loop that wrote them.
     const local = { 40: issueFor(40, { labels: ["pendulum:local"] }) };
     assert.equal(await order(50, { open: [40, 50], issues: local }), null, "a merging note a stopped serve left");
-    assert.equal(await order(50, { open: [{ n: 40, pr: prFor(40, { labels: [{ name: "pendulum:review" }] }) }, 50], issues: local, comments: { 40: [] } }), null, "a lost local review's label");
+    assert.equal(await order(50, { open: [{ n: 40, pr: prFor(40, { labels: [{ name: "pendulum:review-trigger" }] }) }, 50], issues: local, comments: { 40: [] } }), null, "a lost local review's label");
     assert.deepEqual(holder(await order(50, { open: [40, 50], issues: local, comments: { 40: [leaseOf_(40, "2026-12-12T14:58:00Z")] } })), [40, "conflict"]);
   });
 });
@@ -281,7 +281,7 @@ test("#1101: a one-shot local process (run --wait), which tends no queue, trusts
     const none = { tends: undefined };
     // A stopped local sibling's merging note and its review label, with no serve to end them: no hold, so its follow never waits on them.
     assert.equal(await order(50, { open: [40, 50] }, none), null);
-    assert.equal(await order(50, { open: [{ n: 40, pr: prFor(40, { labels: [{ name: "pendulum:review" }] }) }, 50], comments: { 40: [] } }, none), null);
+    assert.equal(await order(50, { open: [{ n: 40, pr: prFor(40, { labels: [{ name: "pendulum:review-trigger" }] }) }, 50], comments: { 40: [] } }, none), null);
     assert.deepEqual(holder(await order(50, { open: [40, 50], comments: { 40: [leaseOf_(40, "2026-12-12T14:58:00Z")] } }, none)), [40, "conflict"]);
     // The merge pass with no `tends` given reads the same way: it merges past a sibling's note.
     const ahead = { "open-prs": [[{ issue: 40, pr: prFor(40) }]], ready: () => T("2025-12-31T00:00:00Z"), sibling: issueFor(40), "sibling-comments": [[noteOf(40)]], trial: { conflict: true, files: [] }, overlap: null };
