@@ -35,7 +35,10 @@ export function probeInputs({ lockfiles = {}, settings = {}, hosts = [], secrets
   return { key, lockfiles: lock, settings: set, hosts: allowed, secrets: present };
 }
 
-/** Each worker secret `spec` declares, by NAME: whether its SOURCE has a value in `env` (missingWorkerSecrets' answer). */
+/**
+ * Each worker secret `spec` declares, by NAME: whether its SOURCE has a value in `env` (missingWorkerSecrets' answer). In
+ * local mode `env` is serve's shell cut to machine.json's `secrets` (machine.mjs onlyNames), as the worker would get it.
+ */
 export function secretPresence(spec = "", env = {}) {
   const missing = new Set(missingWorkerSecrets(spec, env));
   return Object.fromEntries(parseWorkerSecrets(spec).entries.map((e) => [e.name, !missing.has(e.name)]));
@@ -72,7 +75,7 @@ export function violationGaps(violations = []) {
 
 /**
  * The worker secrets declared (`spec`, PENDULUM_WORKER_SECRETS) whose SOURCE has no value in the shell that runs serve
- * (`env`): names only.
+ * (`env`, cut to machine.json's `secrets` in local mode: machine.mjs onlyNames): names only.
  */
 export function missingWorkerSecrets(spec = "", env = {}) {
   return parseWorkerSecrets(spec)
@@ -85,10 +88,11 @@ export function missingWorkerSecrets(spec = "", env = {}) {
  * sandbox: PENDULUM_LOCAL_DOMAINS) or "runner" (the workflow's `allowed_domains`).
  *  - a refused host: the exact entry to add; a host no entry can allow (an address, a port, localhost) belongs in CI;
  *  - a refused socket or process start (a browser launch among them): CI_FIX;
- *  - a declared worker secret with no value: its PENDULUM_WORKER_SECRETS entry and where its value goes;
+ *  - a declared worker secret with no value: its PENDULUM_WORKER_SECRETS entry and where its value goes, and, when
+ *    `allowed` (machine.json's `secrets`, machine.mjs machineEnv; null: no such list) leaves out its SOURCE, that list;
  *  - a command that failed: the command, its exit and the tail of its output, when no other gap came with it.
  */
-export function gapFixes({ hosts = [], sockets = [], secrets = [], commands = [] }, { route = "local", spec = "", relayed = [] } = {}) {
+export function gapFixes({ hosts = [], sockets = [], secrets = [], commands = [] }, { route = "local", spec = "", relayed = [], allowed = null } = {}) {
   const rows = [];
   // `relayed`: hosts the worker reaches only through Pendulum's gateway relay (its Vercel AI Gateway or OpenRouter key's), never directly.
   for (const host of hosts.filter((h) => !relayed.includes(h))) {
@@ -100,7 +104,10 @@ export function gapFixes({ hosts = [], sockets = [], secrets = [], commands = []
   const entries = parseWorkerSecrets(spec).entries;
   for (const name of secrets) {
     const e = entries.find((x) => x.name === name);
-    rows.push({ kind: "secret", subject: name, fix: e ? `PENDULUM_WORKER_SECRETS has \`${e.name}=${e.source}\`: export ${e.source} in the shell that runs \`pendulum serve\`` : `add \`${name}=SOURCE\` to PENDULUM_WORKER_SECRETS and export SOURCE in the shell that runs \`pendulum serve\`` });
+    // `unlisted`: the SOURCE machine.json's `secrets` leaves out, which its fix names first.
+    const unlisted = e && allowed && !allowed.includes(e.source) ? e.source : null;
+    const listed = unlisted ? `add "${unlisted}" to "secrets" in ~/.cache/pendulum/machine.json (this machine's list of the SOURCEs the worker may get) and ` : "";
+    rows.push({ kind: "secret", subject: name, ...(unlisted ? { unlisted } : {}), fix: e ? `PENDULUM_WORKER_SECRETS has \`${e.name}=${e.source}\`: ${listed}export ${e.source} in the shell that runs \`pendulum serve\`` : `add \`${name}=SOURCE\` to PENDULUM_WORKER_SECRETS and export SOURCE in the shell that runs \`pendulum serve\`` });
   }
   // A failed command whose run met a refusal is that refusal's: its fix is the row above.
   const explained = hosts.length + sockets.length > 0;

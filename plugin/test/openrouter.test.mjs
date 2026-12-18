@@ -360,3 +360,12 @@ test("doctor: a local key file Pendulum refuses is a WARN even while the other p
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("#1386: in local mode doctor reads a worker's relayed key only from a SOURCE machine.json's `secrets` lists, as serve hands it", async () => {
+  const read = async () => ({ limits: { limit: 10, reset: "monthly", usage: 1, remaining: 9 } });
+  const inputs = { workerSecrets: "OPENROUTER_API_KEY=W" };
+  const env = { W: "sk-or-local-worker-key" };
+  const rows = async (allowed) => (await openrouterLimitChecks({ inputs, env, home: mkdtempSync(join(tmpdir(), "or-gate-")), read, allowed })).map((r) => r.name);
+  assert.deepEqual(await rows(["W"]), ["openrouter worker key"]);
+  assert.deepEqual(await rows([]), [], "not listed: serve never hands it over, so doctor reads nothing");
+});

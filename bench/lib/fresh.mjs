@@ -58,8 +58,11 @@ export const REPO_SETTINGS = Object.freeze({
 });
 /** Pendulum's App: its id, as the PENDULUM_APP_ID variable and secret carry it. */
 export const APP_ID = 5487746;
-/** The repository variables, as the earlier practice repository had them; PENDULUM_MAX_CONCURRENT is each scenario's (freshPlan). */
-export const VARIABLES = Object.freeze({ PENDULUM_APP_ID: String(APP_ID), PENDULUM_TIME_ZONE: "America/Los_Angeles", PENDULUM_VALIDATION: "npm test" });
+/**
+ * The repository variables, as the earlier practice repository had them; PENDULUM_MAX_CONCURRENT is each scenario's
+ * (freshPlan). The validation command is the workflow file's (bench/fresh-repo), which alone sets it.
+ */
+export const VARIABLES = Object.freeze({ PENDULUM_APP_ID: String(APP_ID), PENDULUM_TIME_ZONE: "America/Los_Angeles" });
 /**
  * A bench repository's PENDULUM_MAX_CONCURRENT: more than any scenario's Objectives at once (three, with a split's parts),
  * so none waits for a slot. The repository runs only its own scenario's.

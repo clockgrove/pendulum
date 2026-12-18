@@ -32,6 +32,8 @@ Pendulum never pushes a change on a protected path (the task card lists them), a
 
 When the PR has review comments (`$PENDULUM_IN/review-comments.json` holds them), read [reference.md](reference.md) beside this file first: its "Reviewer comments" section says how to answer each one once, then finish the pass.
 
+A comment or entry that rests on CI evidence (a job's timings or output on the pushed head) is settled from what Pendulum reads for you: `sh "$PENDULUM_CI/pendulum-ci" checks`, then `... log <id>` (the task card says how). Never read GitHub yourself; your shell holds no credential.
+
 If Pendulum's validation is red after its push, it sends you the failure; fix it and commit. Pendulum sends each red back while your fixes make progress; a pass that commits nothing, leaves the same failures or brings back an earlier red Blocks.
 
 ## Stop

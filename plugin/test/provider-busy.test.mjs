@@ -265,7 +265,8 @@ test("runHarness, real, fake srt: a launch that finds srt gone waits for it at i
       const sleep = OUTAGE.sleep;
       // srt comes back during the second wait.
       OUTAGE.sleep = async (ms) => (await sleep(ms), waits.length === 2 && symlinkSync(join(pkg, "dist", "cli.js"), join(srtDir, "srt")));
-      const env = { HOME: process.env.HOME, PATH: `${srtDir}:${bin}`, PENDULUM_LOCAL_SRT: "srt.json", PENDULUM_LOCAL_SRT_HARNESS: "outer.json" };
+      // The launch's start mark (proc.mjs SANDBOX_START) runs `sh` inside the sandbox: the system's, after the fakes.
+      const env = { HOME: process.env.HOME, PATH: `${srtDir}:${bin}:/usr/bin:/bin`, PENDULUM_LOCAL_SRT: "srt.json", PENDULUM_LOCAL_SRT_HARNESS: join(srtDir, "outer.json") };
       const rec = await runHarness(pass(bin, { env }));
       assert.deepEqual(waits, [5_000, 10_000]);
       assert.equal(calls().length, 1);

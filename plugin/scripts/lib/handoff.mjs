@@ -416,7 +416,7 @@ if (op === "write") {
 } else if (op === "mkdir") {
   if (!isDir(dir)) fs.mkdirSync(dir, { mode: 0o700 });
 } else if (op === "take" && isDir(dir)) {
-  // The agent's Git LFS requests (lfs-request.mjs): each regular file named req-<16 hex>, under the cap, read without
+  // The agent's requests (stage-requests.mjs): each regular file named req-<16 hex>, under the cap, read without
   // following a link and removed, at most eight at a time. Any other req- name that is not a directory is removed
   // unread; a directory is left alone. A name that cannot be removed fails no other request.
   const drop = (file) => { try { fs.unlinkSync(file); } catch {} };
@@ -434,6 +434,20 @@ if (op === "write") {
       fs.closeSync(fd);
       drop(file);
     }
+  }
+} else if (op === "there") {
+  // Which of the named files are there as regular files (no link followed): a request's answer names only those.
+  out.there = names.filter((n) => { const st = fs.lstatSync(path.join(dir, n), { throwIfNoEntry: false }); return !!st && st.isFile(); });
+} else if (op === "say") {
+  // One line of an answer to a request (stage-requests.mjs): written into the answer pipe the asking helper made and
+  // holds open, never into anything else (a file, a link); a pipe nobody reads (the helper is gone) is left alone.
+  let fd;
+  try { fd = fs.openSync(path.join(dir, names[0]), C.O_WRONLY | C.O_NONBLOCK | C.O_NOFOLLOW); } catch (e) { out.gone = e.code; }
+  if (fd !== undefined) {
+    try {
+      if (fs.fstatSync(fd).isFIFO()) fs.writeSync(fd, fs.readFileSync(0, "utf8"));
+      else out.gone = "not a pipe";
+    } catch (e) { out.gone = e.code; } finally { fs.closeSync(fd); }
   }
 } else if (op === "clear") {
   for (const n of names) fs.rmSync(path.join(dir, n), { force: true });
@@ -510,12 +524,13 @@ async function agentIo(op, dir, names, env, input, profile = "command", maxBytes
 export async function handoffDirs(env, base = env.TMPDIR || tmpdir()) {
   // Made by the agent, in its own temp directory: on Actions only the agent uid can write there.
   const root = join(base, `pendulum-handoff-${randomBytes(8).toString("hex")}`);
-  const dirs = { in: join(root, "in"), out: join(root, "out"), handover: join(root, "handover"), lfs: join(root, "lfs") };
+  const dirs = { in: join(root, "in"), out: join(root, "out"), handover: join(root, "handover"), lfs: join(root, "lfs"), ci: join(root, "ci") };
   await agentIo("mkdir", root, [], env);
   await agentIo("mkdir", dirs.out, [], env);
   await agentIo("mkdir", dirs.lfs, [], env);
+  await agentIo("mkdir", dirs.ci, [], env);
   await agentIo("write", dirs.in, [], env, "{}");
-  return { ...dirs, env: { PENDULUM_IN: dirs.in, PENDULUM_OUT: dirs.out, PENDULUM_HANDOVER: dirs.handover, PENDULUM_LFS: dirs.lfs } };
+  return { ...dirs, env: { PENDULUM_IN: dirs.in, PENDULUM_OUT: dirs.out, PENDULUM_HANDOVER: dirs.handover, PENDULUM_LFS: dirs.lfs, PENDULUM_CI: dirs.ci } };
 }
 
 /**
@@ -649,12 +664,17 @@ export async function putFiles(root, files, env = process.env) {
 }
 
 /**
- * $PENDULUM_LFS (lfs-request.mjs): `take` reads and removes the agent's requests, {name: text}; `put` writes files there
- * whole ({name: {text, mode?}}, replacing what is there), both in the agent's own sandbox, as every hand-off file is.
- * The directory is not $PENDULUM_IN, which each render writes afresh, so an answer outlives a render between passes.
+ * A request directory ($PENDULUM_LFS, $PENDULUM_CI: stage-requests.mjs): `take` reads and removes the agent's requests,
+ * {name: text}; `put` writes files there whole ({name: {text, mode?}}, replacing what is there); `say` writes one
+ * answer line into the pipe `name` the helper waits on ({gone} when no helper reads it, or it is no pipe); `there` gives
+ * those of `names` there as regular files. All in the agent's own
+ * sandbox, as every hand-off file is. The directory is not $PENDULUM_IN, which each render writes afresh, so an answer
+ * outlives a render between passes.
  */
-export const lfsTake = (dir, env) => agentIo("take", dir, [], env);
-export const lfsPut = (dir, files, env) => agentIo("put", dir, [], env, JSON.stringify(Object.fromEntries(Object.entries(files).map(([n, f]) => [n, { ...f, replace: true }]))));
+export const takeRequests = (dir, env) => agentIo("take", dir, [], env);
+export const requestFilesThere = async (dir, names, env) => (await agentIo("there", dir, names, env)).there ?? [];
+export const sayRequestLine = (dir, name, line, env) => agentIo("say", dir, [name], env, `${line}\n`);
+export const putRequestFiles = (dir, files, env) => agentIo("put", dir, [], env, JSON.stringify(Object.fromEntries(Object.entries(files).map(([n, f]) => [n, { ...f, replace: true }]))));
 
 /** Remove hand-off files before a pass whose own record must not be mistaken for an earlier one's. */
 export const clearOut = (dirs, names, env) => agentIo("clear", dirs.out, names, env);

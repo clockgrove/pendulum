@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { SETTLE, commandsRan, harnessCommand, resumeUnstarted, runHarness } from "../scripts/lib/harness.mjs";
+import { SETTLE, commandsRan, harnessCommand, resumeUnstarted, runHarness, sandboxUnstarted } from "../scripts/lib/harness.mjs";
 import { backgroundJobs, cutOffStands, stoppedSubAgents } from "../scripts/lib/usage.mjs";
 import { OUTAGE, resetNetwork, waitOutages } from "../scripts/lib/network.mjs";
 import { stageFaultKinds } from "../scripts/lib/faults.mjs";
@@ -259,4 +259,11 @@ test("resumeUnstarted: a resumed pass judged hung before its first event did sta
   const died = { resumed: true, ok: false, events: 0, sessionId: null };
   assert.equal(resumeUnstarted(died), true);
   assert.equal(resumeUnstarted({ ...died, idle: true }), false);
+});
+
+test("#1393: a pass is Pendulum's launch failure only when its sandbox's start mark got no byte, whatever its exit and output", () => {
+  assert.equal(sandboxUnstarted({ sandboxStarted: false, exitCode: 1, events: 0 }), true);
+  // Started, or launched with no mark (off Linux, on a runner): the harness's own end, also with no event at all.
+  assert.equal(sandboxUnstarted({ sandboxStarted: true, exitCode: 1, events: 0 }), false);
+  assert.equal(sandboxUnstarted({ exitCode: 1, events: 0 }), false);
 });
