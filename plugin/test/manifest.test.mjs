@@ -1,6 +1,6 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { test } from "node:test";
 
@@ -39,6 +39,7 @@ test("the npm package's files hold every file the CLI and its scripts import, an
   // the harness, so a new top-level part is in the package or named here as left out.
   const parts = readdirSync(plugin).filter((p) => !["test", "node_modules", "package.json", "README.md", "LICENSE"].includes(p));
   assert.deepEqual(parts.filter((p) => !covered(p)), []);
+  assert.deepEqual(files.filter((f) => !existsSync(join(plugin, f))), [], "every files entry names a path the plugin has");
   // Every relative import, dynamic import, createRequire load and `new URL(…, import.meta.url)` reachable from
   // bin/pendulum and the scripts.
   const SPEC = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\w*\(\s*|new URL\(\s*)"(\.{1,2}\/[^"]+)"/g;
