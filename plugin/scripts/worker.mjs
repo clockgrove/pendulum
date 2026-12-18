@@ -20,7 +20,7 @@ import { homedir } from "node:os";
 import { dropOwned, privateTmp, writeOwn } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
 import { PLUGIN_ROOT, branchIdentity, handoverFollow, installChoice, installCommand, installDeps, installPlugin, installTools, openScratchMedia, runnerFileEnv, runSetup, stageRegeneration, worktreeTree } from "./lib/checkout.mjs";
-import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits } from "./lib/harness.mjs";
+import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, ranNoTurn, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits } from "./lib/harness.mjs";
 import { ReadCache, keepStageReads, mirrorComments, addLabels, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, prComment, primeWriters, markReady, removeLabel, repoOf, rest } from "./lib/github.mjs";
 import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
@@ -1207,7 +1207,9 @@ async function main() {
     if (pass.refusal) rec.refusal = pass.refusal;
     if (crashed(pass)) death(pass);
     await io.collect();
-    return true;
+    // #1425: a pass that ran no turn (its fresh session too, where a resume could not start) did nothing: not run.
+    if (ranNoTurn(pass)) log(`conflict: the pass ran no turn (${pass.startupFailure || pass.error || `exit ${pass.exitCode ?? pass.signal}`}); it counts as not run`);
+    return !ranNoTurn(pass);
   };
   const again = async (brief) => {
     if (!rerunnable()) return false;
