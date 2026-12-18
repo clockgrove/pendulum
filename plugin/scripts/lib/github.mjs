@@ -1212,9 +1212,24 @@ export async function graphql(query, variables = {}, { token, deadlineAt = Infin
   return LANDED in res ? res[LANDED] : res.data;
 }
 
+// GitHub's characters for an owner (a managed user's login adds `_`) and a repository name (adds `.`).
+const ALNUM = new Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789");
+const OWNER_CHARS = new Set([...ALNUM, "-", "_"]);
+const NAME_CHARS = new Set([...OWNER_CHARS, "."]);
+/** Whether `s` is 1 to `max` characters, each one of `chars`. */
+const within = (s, chars, max) => s.length > 0 && s.length <= max && [...s].every((c) => chars.has(c));
+
+/**
+ * A repository as `{owner, name, full}` from "OWNER/NAME", in GitHub's own name patterns only: an owner of letters,
+ * digits, hyphens and underscores (a managed user's) starting with a letter or digit, and a name of letters, digits,
+ * `.`, `_` and `-` that is not dots alone. Anything else (a third segment, `..`, a slash or space in a part) is refused,
+ * so no name read from a setting or an event reaches an API path or a file path as anything but itself.
+ */
 export const repoOf = (full) => {
-  const [owner, name] = String(full).split("/");
-  if (!owner || !name) throw new Error(`--repo must be OWNER/NAME, got ${full}`);
+  const parts = String(full).split("/");
+  const [owner = "", name = ""] = parts;
+  const ok = parts.length === 2 && ALNUM.has(owner[0]) && within(owner, OWNER_CHARS, 39) && within(name, NAME_CHARS, 100) && name.replaceAll(".", "").length > 0;
+  if (!ok) throw new Error(`--repo must be OWNER/NAME, got ${JSON.stringify(String(full))}`);
   return { owner, name, full: `${owner}/${name}` };
 };
 

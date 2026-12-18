@@ -1047,7 +1047,12 @@ export function setOutput(name, value, env = process.env) {
  * stage (PENDULUM_STAGE_SANDBOX) the log is a file, where the line would be the secret in plain text.
  */
 export const maskable = (env = process.env) => !!env.GITHUB_ACTIONS && env.PENDULUM_STAGE_SANDBOX !== "1";
+/**
+ * Keep a secret out of everything this process writes, on every route: held (holdSecrets), so the log, every GitHub
+ * request body, the usage record and the push check redact it; on Actions, also masked in the job's log.
+ */
 export function mask(value) {
+  if (typeof value === "string") holdSecrets([value]);
   if (value && maskable()) process.stdout.write(`::add-mask::${value}\n`);
 }
 /** Log a line with a stable prefix. Never pass a secret; a held one (holdSecrets) is redacted anyway. */
@@ -1163,7 +1168,8 @@ export function secretForms(value) {
 }
 
 /**
- * Secrets this process must never post or store as text (the worker secrets' values, lib/worker-secrets.mjs): every
+ * Secrets this process must never post or store as text (the worker secrets' values, lib/worker-secrets.mjs; the model
+ * credentials, harness.mjs credentialEnv; every token it mints or is handed, app-token.mjs; anything masked): every
  * GitHub request body (github.mjs), the usage record, the drift advisory's input, the log and Pendulum's push check
  * (outbox.mjs) redact or refuse them.
  */

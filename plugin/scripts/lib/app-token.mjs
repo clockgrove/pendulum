@@ -3,6 +3,7 @@
 // needed; the same code serves the Action and `/pendulum doctor` on a laptop.
 // Only setup's app step creates an App (lib/app-manifest.mjs); everything here verifies and uses the one it is given.
 import { hosted } from "./hosted-calls.mjs";
+import { holdSecrets } from "./inputs.mjs";
 import { createSign } from "node:crypto";
 import { NetworkDown, OUTAGE, RATE_LIMIT_SPENT, downFor, fetchFailureCode, networkBack, quotaNow, spentCandidate, spentResetOf, stoppedWaiting, unreachableCode, waitingOutages } from "./network.mjs";
 
@@ -175,6 +176,8 @@ export async function mintInstallationToken({ appId, privateKey, owner, repo, pe
   // `permissions`: a subset of the installation's, for a narrower token (the agent's read-only one, token-keeper.mjs).
   const tok = await api(`app/installations/${inst.id}/access_tokens`, { token: jwt, method: "POST", body: { repositories: [repo], ...(permissions ? { permissions } : {}) } });
   hosted?.minted(tok.token);
+  // Every minted token joins this process's redaction set (inputs.mjs holdSecrets), on every route.
+  holdSecrets([tok.token]);
   if (permissions) return { token: tok.token, expiresAt: tok.expires_at, permissions: tok.permissions || {}, repositories: (tok.repositories || []).map((r) => r.full_name), installationPermissions: granted, installationId: inst.id, appSlug: app.slug, appName: app.name, extra: [], missing: [] };
   const perms = tok.permissions || granted;
   const userAccount = inst.account?.type === "User";
@@ -277,6 +280,7 @@ function askParent(type, { proc = process, issued = [], timeoutMs = 60_000, what
         if (m?.type !== type || m.id !== id) return;
         if (typeof m.token === "string" && m.token) {
           issued.push(m.token);
+          holdSecrets([m.token]);
           done(resolve, m);
         } else done(reject, Object.assign(new Error(`the parent gave no ${what}: ${m.error || "no reason"}`), { status: m.status ?? undefined, reason: m.reason || undefined, transport: m.transport === true, rateLimited: m.rateLimited === true }));
       };

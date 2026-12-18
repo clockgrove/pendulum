@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { childBilling, codexKeyBilling, credentialEnv, foldDecision, keepDecision, runDecision, runHarness, setStageBilling } from "../scripts/lib/harness.mjs";
+import { redactSecrets } from "../scripts/lib/inputs.mjs";
 import { writeUsage } from "../scripts/lib/session.mjs";
 import { activityLine, capReached, copilotCount, harnessActivity, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, selectReady, spendMarker, spendOf, spendParts, spendText, stageSpendLine, usdText, vendorBody } from "../scripts/lib/logic.mjs";
 import { BILLING, codexPlanLimits, passBilling } from "../scripts/lib/usage.mjs";
@@ -415,4 +416,10 @@ test("the running spend line carries each pass's dollars under the billing it bo
   const last = JSON.parse(readFileSync(out, "utf8").trim().split("\n").at(-1));
   const line = spendParts(last);
   assert.deepEqual([line?.usd, line?.usdByBilling], [0.75, { api: 0.5, subscription: 0.25 }], last);
+});
+
+test("#1376: a stage's model credential joins the redaction set on every route, Actions or not", async () => {
+  const key = "sk-ant-redact-me-1376";
+  await credOf("claude", "api", { anthropicApiKey: key });
+  assert.equal(redactSecrets(`saw ${key}`), "saw ***");
 });
