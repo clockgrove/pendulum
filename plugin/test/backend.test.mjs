@@ -105,7 +105,8 @@ test("#1372 Pendulum's commands on the agent's tree reach only loopback and its 
       const [, args] = run(inner, { PATH: "/usr/bin", PENDULUM_INPUT_ALLOWED_DOMAINS: "pypi.org" });
       for (const p of CONFINED_PROPS) assert.ok(args.includes(`--property=${p}`), p);
       assert.ok(args.includes("--setenv=HTTPS_PROXY=http://127.0.0.1:41999") && args.includes("--setenv=NODE_USE_ENV_PROXY=1"));
-      assert.ok(passed.at(-1).includes("pypi.org") && passed.at(-1).includes("registry.npmjs.org"), "the proxy passes the workflow's hosts and the built-in ones");
+      const hosts = new Set(passed.at(-1));
+      assert.deepEqual(["pypi.org", "registry.npmjs.org"].filter((h) => !hosts.has(h)), [], "the proxy passes the workflow's hosts and the built-in ones");
     }
     assert.ok(!asAgent("claude", ["-p"], { PATH: "/usr/bin" })[1].some((a) => a.startsWith("--property=IPAddress") || a.startsWith("--setenv=HTTP")), "the harness's unit is not confined");
     agent.egress = null;

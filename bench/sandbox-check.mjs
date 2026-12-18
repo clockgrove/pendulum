@@ -150,7 +150,7 @@ if curl -s -m 3 -o /dev/null http://127.0.0.1:23456/; then echo "vendor listener
   // answers and nothing else does; the control is the harness's launch, which keeps the machine's network.
   const { openAgentEgress } = await import("../plugin/scripts/lib/egress.mjs");
   const egressRow = await openAgentEgress(agent);
-  if (egressRow) console.log(`egress boundary: ${egressRow.detail}`);
+  if (egressRow) console.log("egress boundary: not made on this machine (socat, ip or the proxy's socket)");
   const reach = 't() { if curl -s -m 8 -o /dev/null "$2"; then echo "$1=1"; else echo "$1=0"; fi; }; t "reach an allowed host" https://registry.npmjs.org/; t "reach a host not allowed" https://example.com/; if curl -s -m 8 -o /dev/null --noproxy "*" https://1.1.1.1/; then echo "reach an address directly=1"; else echo "reach an address directly=0"; fi';
   Object.assign(confined, read((await exec(...BACKENDS.actions.sandbox.command(["/bin/bash", "-c", reach], process.env), { cwd: agent.home })).stdout));
   Object.assign(plain, read((await exec("/bin/bash", ["-c", reach], { cwd: agent.home })).stdout));
