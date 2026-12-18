@@ -55,7 +55,6 @@ test("each scenario starts from its own fresh plan: the queue, settings, env lin
   assert.equal(happy.second, null);
   assert.deepEqual([plan("merge-turns").queue, plan("merge-turns").settings.allow_auto_merge], [false, true]);
   assert.equal(plan("cross-repo-blocker").second, "blocker");
-  assert.deepEqual([happy.checks, plan("unchecked-merge").checks], [["test"], []]);
   const env = (name) => parseYaml(startingFiles(plan(name))[".github/workflows/pendulum.yml"]).env;
   assert.equal(env("happy-path").PENDULUM_CI_CHECKS, "test");
   assert.equal(env("checks-wait").PENDULUM_CI_CHECKS, "test, bench-hold");

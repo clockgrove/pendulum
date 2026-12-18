@@ -2557,12 +2557,15 @@ export const SCENARIOS = [
     minutes: 60,
     proves: "with auto_merge on and a default branch that requires no check (and no PENDULUM_CI_CHECKS), a reviewed Objective PR is never merged on Pendulum's own validation alone: after its review stage the merge pass Blocks the Objective with cause `setup`, the PR left open and unqueued",
     cost: "one small Objective (a work and a review stage); nothing merges",
-    changes: "starts with a ruleset that requires no check and PENDULUM_CI_CHECKS empty in pendulum.yml's env block (its `fresh`)",
-    fresh: { checks: [], env: { PENDULUM_CI_CHECKS: "" } },
+    changes: "starts with PENDULUM_CI_CHECKS empty in pendulum.yml's env block (its `fresh`); once the repository is ready (doctor wants a required check), rewrites its ruleset to require none",
+    fresh: { env: { PENDULUM_CI_CHECKS: "" } },
     bases: ["digitPeakCount"],
-    steps: ["file the Objective", "wait for its PR and for its review stage to end", "assert the Objective Blocks, its newest Block record of cause `setup` carrying the merge pass's no-required-check reason, and the PR open and not queued", "sweep"],
+    steps: ["rewrite the ruleset to require no check (setup's protection step, no --ci-checks)", "file the Objective", "wait for its PR and for its review stage to end", "assert the Objective Blocks, its newest Block record of cause `setup` carrying the merge pass's no-required-check reason, and the PR open and not queued", "sweep"],
     objectives: ([fn]) => [mathObjective(fn, "how many decimal digits of an integer are larger than both neighbours", `\`${fn}(0)\` returns 0, \`${fn}(1324)\` returns 1, \`${fn}(13254)\` returns 2 and \`${fn}(-191)\` returns 1 (the sign is ignored)`)],
     async run(c) {
+      // The bench repository is made ready with the required check (doctor fails without one); this run takes it off.
+      const { applyProtection } = await import("../../plugin/scripts/setup.mjs");
+      c.log(await applyProtection(repoOf(c.repo), { ciChecks: [], queue: true }, {}));
       const [o] = this.objectives(c.names);
       const f = await c.file(o);
       const n = f.number;

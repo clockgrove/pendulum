@@ -181,9 +181,8 @@ export const benchName = (run, scenario, role = "") => {
  * What scenario `s` starts from (its `fresh`, over the defaults): `queue`, whether the ruleset has the merge queue;
  * `settings`, the repository settings; `env`, the Pendulum workflow's env lines it sets; `files(read)`, the starting files it
  * replaces (`read(path)` gives the template's text), as `{path: text}`; `variables`, PENDULUM_MAX_CONCURRENT among them
- * (MAX_CONCURRENT, or more when the scenario files more Objectives), so none of its Objectives waits for a slot; `checks`, the
- * checks its ruleset requires (CHECK by default); `second`, whether it has a second repository (the name it plays, such as
- * "blocker"), else null.
+ * (MAX_CONCURRENT, or more when the scenario files more Objectives), so none of its Objectives waits for a slot; `second`, whether it has a second repository (the
+ * name it plays, such as "blocker"), else null.
  */
 export function freshPlan(s) {
   const f = s?.fresh ?? {};
@@ -193,7 +192,6 @@ export function freshPlan(s) {
     env: { ...(f.env ?? {}) },
     files: typeof f.files === "function" ? f.files : () => ({}),
     variables: { ...VARIABLES, PENDULUM_MAX_CONCURRENT: String(Math.max(MAX_CONCURRENT, (s?.bases ?? []).length)) },
-    checks: f.checks ?? [CHECK],
     second: f.second ?? null,
   };
 }
@@ -313,7 +311,7 @@ export async function createBenchRepo(full, { plan, sha, label, plugin, board = 
   const withBoard = board ? { ...plan, env: { ...plan.env, PENDULUM_PROJECT: board.id } } : plan;
   await call("first commit", () => firstCommit(full, { plan: withBoard, sha, label, plugin }));
   for (const [name, color, description] of LABELS) await call(`label ${name}`, () => ensureLabel(repo, name, color, description, {}));
-  await call("ruleset", () => applyProtection(repo, { ciChecks: plan.checks, queue: plan.queue }, {}));
+  await call("ruleset", () => applyProtection(repo, { ciChecks: [CHECK], queue: plan.queue }, {}));
   await call("default token", () => applyDefaultToken(repo, {}));
   if (board) {
     const node = await call("node id", () => repositoryNodeId(repo, {}));
