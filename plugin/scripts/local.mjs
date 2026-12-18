@@ -92,7 +92,7 @@ import { EDITED_REASON, authorGate, foundationTrusted, labelsVouched, objectiveI
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
 import { DRAFT_LABEL, draftActivationHold, goTrust, isDraft, labelTrust, readDraftActivationHold, stopCause } from "./lib/stop.mjs";
-import { cpuFits, cpuReading, cpuRoom, freeOwnSlots, loopCap, machineBudget, machineLimits, machineRoom, readCpu, readPressure, slotHolders, slotsDir, takeSlot, takenSince, writeCpuNote } from "./lib/machine.mjs";
+import { cpuFits, cpuRoom, cpuWindow, freeOwnSlots, loopCap, machineBudget, machineLimits, machineRoom, readPressure, saveCpu, slotHolders, slotsDir, takeSlot, takenSince } from "./lib/machine.mjs";
 import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, hostAfterFailedLaunch, launchStage, stageExitOf, writeWhole } from "./stage-host.mjs";
 import { lapseFacts, lapseInput, openLapseCheck } from "./lib/lapse-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -5206,8 +5206,8 @@ export class Local {
   /**
    * The machine's room for this loop's new starts now (lib/machine.mjs machineRoom), with its cap: PENDULUM_LOCAL_MAX_CONCURRENT,
    * else the machine's budget, and its saturation limits (machineLimits). A budget or limit that cannot be used is said once.
-   * Its CPU room (cpuRoom) is read between this call and the one before it (a tick apart in serve), against the slots
-   * every loop here holds; `fits` asks it again of the slots held at each take (slotFor).
+   * Its CPU room (cpuRoom) is read over the last minute from the snapshots every loop here leaves (cpuWindow), against
+   * the slots they hold; `fits` asks it again of the slots held at each take (slotFor).
    */
   machineBox(running) {
     const { home, dir, proc } = this.machinePlaces();
@@ -5226,12 +5226,10 @@ export class Local {
       this.slotTrouble(e);
     }
     const pressure = readPressure({ root: proc });
-    const sample = readCpu({ root: proc });
-    const reading = cpuReading(this.cpuSample ?? null, sample, pressure.cpus);
-    this.cpuSample = sample;
-    const cpu = cpuRoom(reading, holders.length, reading ? takenSince(holders, reading.from) : 0);
-    if (cpu) writeCpuNote(home, cpu, reading);
-    return { ...machineRoom({ running, cap, budget: budget.stages, held: holders.length, pressure, limits: limits.pressure, cpu }), cap, from: budget.from, file: budget.file, dir, fits: cpuFits(cpu, reading?.from) };
+    const win = cpuWindow({ home, root: proc, cpus: pressure.cpus });
+    const cpu = win ? cpuRoom(win.cpu, holders.length, takenSince(holders, win.cpu.from)) : null;
+    if (win) saveCpu(home, win.shots, cpu, win.cpu);
+    return { ...machineRoom({ running, cap, budget: budget.stages, held: holders.length, pressure, limits: limits.pressure, cpu }), cap, from: budget.from, file: budget.file, dir, fits: cpuFits(cpu, win?.cpu.from) };
   }
 
   /** A slot directory this loop cannot use: said once per cause; its stages then start uncounted, as the room allows. */

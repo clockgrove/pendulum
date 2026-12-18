@@ -2852,7 +2852,7 @@ export function machineChecks({ env = process.env, local, home = homedir(), proc
   const cap = loopCap(env.PENDULUM_LOCAL_MAX_CONCURRENT, budget.stages);
   // The CPU reading a loop here last admitted starts on (machine.mjs cpuRoom): what a stage costs, and the room left.
   const note = readCpuNote(home);
-  const cpu = note ? `; a loop's last CPU reading (${new Date(note.at).toISOString()}): ${cpuLine(note, budget.cpus)}` : "; no loop here has measured what a stage uses of the CPU (Linux, from a loop's second tick)";
+  const cpu = note ? `; a loop's last CPU reading (${new Date(note.at).toISOString()}): ${cpuLine(note, budget.cpus)}` : "; no loop here has measured what a stage uses of the CPU (Linux, once a loop has run)";
   return [
     ...(cap > budget.stages ? [WARN("PENDULUM_LOCAL_MAX_CONCURRENT", `${cap} is above this machine's stage budget of ${budget.stages}, which every Pendulum loop here shares, so a loop runs at most ${budget.stages}`, `to run more stages on this machine, raise the budget: write {"stages": ${cap}} to ${budget.file}; else lower PENDULUM_LOCAL_MAX_CONCURRENT to ${budget.stages} or less`)] : []),
     budget.problem ? WARN("machine budget", `${budget.problem}, so local mode uses ${budget.stages} stage(s), from this machine's size`, `write {"stages": N} to ${budget.file}, N a positive whole number`) : PASS("machine budget", `${budget.stages} stage(s) at once on this machine, shared by every Pendulum loop here (${from})`),
