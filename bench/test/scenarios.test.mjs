@@ -281,7 +281,6 @@ test("after the end, a failed read of the probe is read again; only a read that 
   assert.equal(await whileRunsPoll({ end: null }, async () => null, async () => ({ state: "OPEN", labels: ["pendulum:running"] })), null);
 });
 
-
 test("behind-no-queue: main caught up by a rebase or an update-branch merge, not by an unchanged behind head", () => {
   const main = "1acb4c47";
   const rebased = [{ sha: "eb71ca28", parents: [{ sha: main }] }, { sha: "9bf31685", parents: [{ sha: "eb71ca28" }] }];

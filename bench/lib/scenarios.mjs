@@ -178,12 +178,6 @@ export async function doctorRefusal(repo, doctor) {
   return `${repo}: doctor is not ready (${report?.failures ?? fails.length} failure(s)): ${fails.join("; ") || "no FAIL check named"}; fix each (doctor's fix lines say how), then check again with node plugin/scripts/doctor.mjs --repo ${repo} --checkout CLONE`;
 }
 
-/**
- * Whether merge-race's second caller met Pendulum's merge (`ours`, the scenario kit's mergeNow): its merge went through,
- * or GitHub refused it and the PR read at once after the refusal was merged, by Pendulum's call that won the race.
- * Decided on the PR's state, never on the words of GitHub's refusal. A refusal with the PR not merged then (another
- * reason, or a merge still under way) is no race: the scenario says not exercised.
- */
 // behind-no-queue: the PR's branch caught up with main, by GitHub's update-branch merge (a two-parent commit after the
 // behind head with main as a parent) or by Pendulum's rebase (the behind head is gone and the oldest PR commit's parent is main).
 export function caughtUp(commits, behindSha, mainSha) {
@@ -196,6 +190,12 @@ export function caughtUp(commits, behindSha, mainSha) {
 // setup-resume: a `pendulum:draft` label applied to the issue after the Block (the drill's own filing toggles it before).
 export const draftedAfter = (events, blockAt) => (events ?? []).some((e) => e.event === "labeled" && e.label?.name === "pendulum:draft" && Date.parse(e.created_at) > Date.parse(blockAt));
 
+/**
+ * Whether merge-race's second caller met Pendulum's merge (`ours`, the scenario kit's mergeNow): its merge went through,
+ * or GitHub refused it and the PR read at once after the refusal was merged, by Pendulum's call that won the race.
+ * Decided on the PR's state, never on the words of GitHub's refusal. A refusal with the PR not merged then (another
+ * reason, or a merge still under way) is no race: the scenario says not exercised.
+ */
 export const secondCallerRaced = (ours) => ours?.status === 200 || ours?.mergedThen === true;
 
 /**
