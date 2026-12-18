@@ -26,7 +26,7 @@ import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolv
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";
 import { cutOffStands, unknownRuns, unpricedCodex } from "./lib/usage.mjs";
-import { COMMANDS_RESUMED, REVIEW_LABEL, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, cutOffStop, decideExit, exitValidation, validationOutweighs, decisionsRead, planAskedOf, planDecidedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote } from "./lib/logic.mjs";
+import { REVIEW_LABEL, resumeReason, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, cutOffStop, decideExit, exitValidation, validationOutweighs, decisionsRead, planAskedOf, planDecidedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote } from "./lib/logic.mjs";
 import { TASK_CARD_TEMPLATE, checkoutStep, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, diedRetry, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, harnessAsker, lastPass, PLAN_LEDGER_FAILED, checkoutState, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskMarked, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, recordResolution, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedEnd, stoppedRebase, unreadNow, validationLoop, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
@@ -890,8 +890,9 @@ async function main() {
   // setup so the bench does not count a one-time cost against every run (bench/lib/phases.mjs: firstSetup).
   const firstMs = Number(process.env.PENDULUM_LOCAL_FIRST_SETUP_MS);
   const first = Number.isFinite(firstMs) && firstMs >= 0;
-  // Pendulum's own resume of a Block (commands-resume.mjs) is said on the stage's card, as its record says it.
-  if (!rebaseMode && (exitsOf(await listComments(repo, issue, token).catch(() => []), issue).records ?? []).at(-1)?.kind === "resumed") await progress(COMMANDS_RESUMED, { step: "setup", settingsResume: true });
+  // Pendulum's own resume of a Block (reconcile.mjs ownResume) is said on the stage's card, by its record's cause.
+  const resumedBy = rebaseMode ? null : (exitsOf(await listComments(repo, issue, token).catch(() => []), issue).records ?? []).at(-1);
+  if (resumedBy?.kind === "resumed" && resumeReason(resumedBy.cause)) await progress(resumeReason(resumedBy.cause), { step: "setup", resumeCause: resumedBy.cause });
   if (first) await progress(`first-time setup: cloned in ${Math.round(firstMs / 1000)} s`, { step: "setup", first: true, start: Date.now() - firstMs, end: Date.now() });
   // What already listens on loopback is no service of the setup's: Claude Code's commands reach only what it starts.
   if (inputs.harness === "claude" && access.agent) noteSetupStart();
@@ -975,7 +976,7 @@ async function main() {
 
   // 5. The prompt, the hand-off and the harness.
   // Codex through the Vercel AI Gateway: one session id for the Objective's run of stages, so its resumes keep their credential.
-  const gatewayId = inputs.harness === "codex" && inputs.codexVercelGatewayKey ? gatewaySession({ repo: repo.full, issue, since: await runGuards().then((g) => g.running, () => null) }) : null;
+  const gatewayId = inputs.harness === "codex" && inputs.codexVercelAiGatewayKey ? gatewaySession({ repo: repo.full, issue, since: await runGuards().then((g) => g.running, () => null) }) : null;
   cred = await credentialEnv({ harness: inputs.harness, credential: inputs.credential, inputs, session: gatewayId });
   credentialBasis = cred.basis;
   credentialBilling = cred.billing;
@@ -1096,7 +1097,7 @@ async function main() {
         : { resumed: false, from: null, reason: inputs.resumePolicy !== "fix-passes" ? "resume policy is fresh" : rebaseMode ? "a clean rebase runs no session" : "a new run" };
   const entered = continued ? `continued the paused work pass from ${reentry.from} on its kept checkout, ${reentry.resumed ? `resumed session ${restored.id.slice(0, 8)}` : `fresh session (${reentry.reason})`}` : reentry.resumed ? `resumed session ${restored.id.slice(0, 8)} from ${reentry.from}` : `fresh (${reentry.reason})`;
   await progress(`re-entry: ${entered}`, { step: "setup", session: entered, resumed: !!reentry.resumed });
-  const unpriced = unpricedCodex(inputs.harness, inputs.model, { gateway: !!inputs.codexVercelGatewayKey });
+  const unpriced = unpricedCodex(inputs.harness, inputs.model, { gateway: !!inputs.codexVercelAiGatewayKey });
   if (unpriced) {
     log(`warning: ${unpriced}`);
     await progress(`unpriced: ${unpriced}`, { step: "setup", unpriced });
@@ -1749,7 +1750,7 @@ async function main() {
       if (changed) {
         log(changed);
         Object.assign(decision, { exit: "blocked", reason: changed, cause: "work" });
-      } else if (end?.fault && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", reason: end.fault, cause: end.fix ? "pendulum" : "work", ...(end.fix ? { fix: end.fix, next: "replan" } : {}) });
+      } else if (end?.fault && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", unjudged: false, reason: end.fault, cause: end.fix ? "pendulum" : "work", ...(end.fix ? { fix: end.fix, next: "replan" } : {}) });
       else {
         // A worker's own Block on variables its shell lacked keeps their fix in the Question: an answer sets none of them.
         const secretsFix = decision.missingSecrets ? missingSecretsFix(decision.missingSecrets, inputs.workerSecrets, backend().name === "local" ? "local" : "runner") : null;
@@ -1894,7 +1895,7 @@ async function main() {
   // A Block that came from an outage (an exit step that met it) ends the stage on that outage instead (session.mjs
   // outageFirst, outageExit); any other Block stands.
   outageFirst(decision);
-  const applied = await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: decision.exit, reason: decision.reason, question: decision.question ?? "", detail: decision.exit === "blocked" ? validation?.lastOutput : "", notify: inputs.notify, stage: "work", askOnIssue: askedAtPlan, fix, cause: decision.cause, commands: blockCommands(decision, inputs), next: decision.next ?? null, delivers }, token);
+  const applied = await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: decision.exit, reason: decision.reason, question: decision.question ?? "", detail: decision.exit === "blocked" ? validation?.lastOutput : "", notify: inputs.notify, stage: "work", askOnIssue: askedAtPlan, fix, cause: decision.cause, commands: blockCommands(decision, inputs), unjudged: decision.unjudged === true, next: decision.next ?? null, delivers }, token);
   await finish(applied?.exit ?? decision.exit, applied?.exit === decision.exit ? decision.reason : (applied?.reason ?? decision.reason));
   }
 }

@@ -158,7 +158,7 @@ test("doctor's job token row reads pendulum.yml's parsed permissions, each job's
   assert.equal((await token(job("    permissions: { contents: admin }\n"))).status, "FAIL", "a value GitHub does not take is not read as read");
 });
 
-const REVIEW_GUARD = "github.event.label.name == 'pendulum:review'";
+const REVIEW_GUARD = "github.event.label.name == 'pendulum:review-trigger'";
 const shippedWorkflow = async (action = "clockgrove/pendulum@v1.2.3") => {
   const { renderWorkflow } = await import("../scripts/setup.mjs");
   return renderWorkflow(readFileSync(join(import.meta.dirname, "..", "workflow-template.yml"), "utf8"), { harness: "claude", runs_on: "ubuntu-latest", action: { raw: action }, ci_workflow: "Quality", maintainer_ids: { raw: "42" } });
@@ -166,9 +166,9 @@ const shippedWorkflow = async (action = "clockgrove/pendulum@v1.2.3") => {
 
 test("doctor's workflow triggers row: a workflow on pull_request (not its first trigger) whose jobs lack the guard WARNs, though comments name the label (#488)", async () => {
   const unguarded = (await shippedWorkflow()).replaceAll(REVIEW_GUARD, "github.event.label.name != ''");
-  assert.match(unguarded, /pendulum:review/);
+  assert.match(unguarded, /pendulum:review-trigger/);
   const row = reviewGuardCheck(unguarded);
-  assert.deepEqual([row.status, row.detail], ["WARN", "pull_request trigger without the pendulum:review label guard"]);
+  assert.deepEqual([row.status, row.detail], ["WARN", "pull_request trigger without the pendulum:review-trigger label guard"]);
 });
 
 test("doctor's dispatcher ticks row compares the workflow's parsed jobs with this release's render, not their text (#966)", async () => {

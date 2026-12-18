@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { decideExit, setSelf } from "../scripts/lib/logic.mjs";
-import { PROGRESS_QUESTION, exactJudge, linesMatch, openProgressCheck, progressInput, redProgress } from "../scripts/lib/fix-progress.mjs";
+import { PROGRESS_QUESTION, exactJudge, failureChange, linesMatch, openProgressCheck, otherVersionJudges, progressFacts, progressInput, redProgress, touchedBy } from "../scripts/lib/fix-progress.mjs";
 import { resolveInputs } from "../scripts/lib/inputs.mjs";
 import { validationLoop } from "../scripts/lib/session.mjs";
 import { leftBefore, sightingBody, sightingRecord } from "../scripts/lib/shared-reds.mjs";
@@ -34,6 +34,32 @@ test("redProgress: nothing committed is none; the same jobs with the same folded
   assert.equal(redProgress(red("a", ["test"]), red("b", ["test"])), null, "no signature matches another");
   assert.equal(redProgress(red("a", ["ci"]), red("b")), null, "nothing comparable left (only roll-ups failed)");
   assert.equal(redProgress(red("", ["test", sig("t1")]), red("", ["test", sig("t2")])), null, "heads unread: the sets decide");
+});
+
+test("#1396 redProgress: with the same jobs failing, failure lines gone and none new is progress; every handed line gone for a new one is progress only by a fact (a file the pass changed, or a job the default branch passes); a red seen before is never the facts' to answer", () => {
+  const lines = (...ls) => ({ id: ls.join("|"), line: ls[0], lines: ls });
+  const overlap = "Error: Web output must not overlap the source pack or artifact";
+  const slow = "Error: templates/game-target/test/confrontation.journey.test.ts took 30.1 s, over the 30 s per-file budget";
+  // clockgrove#1574: `quality` red with no failure line of its own on both sides, `tests` failing another way after the pass.
+  const before = red("a", ["quality", lines()], ["tests", lines(overlap)]);
+  const after = (base, ...ls) => ({ head: "b", jobs: [{ name: "quality", sig: lines() }, { name: "tests", sig: lines(...ls), ...(base ? { base } : {}) }] });
+  const base = { branch: "main", sha: "c".repeat(40), id: 7, how: "newer" };
+  assert.equal(redProgress(before, after(null, slow)), null, "no fact places the new failure: the model's");
+  assert.equal(redProgress(before, after(null, slow), [], { touched: ["packages/world-toolchain/vitest.config.ts"] }), null);
+  const based = redProgress(before, after(base, slow), [], { touched: ["packages/world-toolchain/vitest.config.ts"] });
+  assert.equal(based.progress, true);
+  const mine = ["templates/game-target/test/confrontation.journey.test.ts", "README.md"];
+  assert.equal(redProgress(before, after(null, slow), [], { touched: mine }).progress, true);
+  // Lines gone, none new; and a handed line that stays beside a new one is the model's.
+  assert.equal(redProgress(red("a", ["quality", lines()], ["tests", lines(overlap, slow)]), after(base, slow)).progress, true);
+  // The bound: a file a red of the stage named before answers nothing by fact again, however its failure now reads.
+  assert.equal(redProgress(before, after(base, slow), [red("0", ["quality", lines()], ["tests", lines("Error: test/confrontation.journey.test.ts failed to load")])]), null);
+  assert.equal(redProgress(red("a", ["quality", lines()], ["tests", lines(overlap)]), after(base, overlap, slow)), null);
+  // The facts as read, which the question carries too.
+  const change = failureChange(before, after(null, slow));
+  assert.deepEqual(change, { gone: [{ name: "tests", line: overlap }], fresh: [{ name: "tests", line: slow }], stay: 0 });
+  assert.deepEqual(touchedBy(change.fresh, [...mine, "other/confrontation.journey.test.ts", "game-target/test/confrontation.journey.test.ts"]), [mine[0], "game-target/test/confrontation.journey.test.ts"], "by the path's trailing parts, never the file name alone");
+  assert.equal(progressFacts({ before, after: after({ ...base, files: [], lines: [] }, slow), touched: mine }).split("\n").length, 7);
 });
 
 test("the progress question: a verdict at the confidence floor or more decides; no answer leaves it unjudged, Pendulum's or the outage's", async () => {
@@ -225,6 +251,8 @@ test("#964: two crashes with one message in two files fold alike: never an exact
   const before = red("a", ["test", crash("src/a.mjs")]);
   const after = red("b", ["test", crash("src/b.mjs")]);
   assert.equal(redProgress(before, after), null);
+  // #1396: with no decision model wired a person sets one; no other version of Pendulum resumes that Block by itself.
+  assert.deepEqual([await exactJudge({ before, after }), { undecided: true, cause: "pendulum" }, { undecided: true, cause: "outage" }].map(otherVersionJudges), [false, true, false]);
   assert.deepEqual(await exactJudge({ before, after }), { progress: true, unknown: true, cause: "pendulum", decider: false, why: "the same jobs fail with the same folded failure lines, which folded lines cannot tell from another failure, and no decision model can judge it: progress unknown, so the next pass goes on" });
   const off = openProgressCheck({ inputs: { decisionRoute: "off" } });
   assert.deepEqual([(await off.judge({ before, after })).progress, (await off.judge({ before, after })).unknown], [true, true]);

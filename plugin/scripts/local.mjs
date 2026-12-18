@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Pendulum local mode: the same worker and reviewer the Action runs, on a developer's own box.
 //   node scripts/local.mjs run <issue> [--repo OWNER/NAME] [--checkout CLONE] [--wait]
-//   node scripts/local.mjs review <pr> [--wait]      (a review re-run, as re-applying pendulum:review does on Actions)
+//   node scripts/local.mjs review <pr> [--wait]      (a review re-run, as re-applying pendulum:review-trigger does on Actions)
 //   node scripts/local.mjs serve [--repo OWNER/NAME] [--checkout CLONE] [--once] [--all] [--interval SECONDS (30)]
 //   node scripts/local.mjs issue <issue> | deliver <issue> | post-review <pr> <findings.json>   (a session's route)
 //   node scripts/local.mjs handover <issue> [--push [--timeout S] [--json]] [--app ID]   (a person applies Pendulum's hand-over of protected-path files: read it, then --push follows it to merge)
@@ -47,7 +47,7 @@ import { pendulumKeys } from "./lib/triage.mjs";
 import { PROBE_OWNER, branchLockfiles, commandStatus, gapFixes, secretPresence, staleProbeDirs, holdsStarts, missingWorkerSecrets, probeHold, probeInputs, PROBE_STOP_KEY, probeStopReason, readProbe, resumeGap, violationGaps, writeProbe } from "./lib/probe.mjs";
 import { STATUS_MAX_CALLS, readStatus, renderStatus } from "./lib/status.mjs";
 import { RESUME_SCHEMA, resumeObjective, resumeText } from "./lib/resume.mjs";
-import { ACCEPT_MERGE_SCHEMA, acceptMerge, acceptMergeText } from "./lib/accept-merge.mjs";
+import { ACCEPT_MERGE_SCHEMA, acceptMerge, acceptMergeText, keptSettlesIn } from "./lib/accept-merge.mjs";
 import { CONTEXT_SCHEMA, contextReport, hasLocalRecords, readContext, renderContext } from "./lib/context-report.mjs";
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
 import { ReadCache, ownHeadPrs, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
@@ -1053,7 +1053,7 @@ function copilotToken() {
 /** The Copilot token a stage on `account` runs on: a declared account's file alone, else copilotToken(). */
 const copilotTokenOf = (account) => (account?.declared ? accountToken(account) : copilotToken());
 /** Local settings for this process only, never copied into a stage's env: the token, where the App's key is, and automatic account choice. */
-const HOST_ONLY = ["PENDULUM_LOCAL_TOKEN", "PENDULUM_LOCAL_APP_ID", "PENDULUM_LOCAL_APP_KEY", AUTO_ACCOUNT_ENV];
+export const HOST_ONLY = ["PENDULUM_LOCAL_TOKEN", "PENDULUM_LOCAL_APP_ID", "PENDULUM_LOCAL_APP_KEY", AUTO_ACCOUNT_ENV];
 
 /**
  * The repository's settings (`wf`: settingLayers's values, the default branch's workflow under its variables) with this
@@ -1310,7 +1310,7 @@ export function* tokenCheckSteps(repoFull, token, max) {
   if (unknown.length) throw unknownReach(`the local token's write access to ${unknown.length} other repositor${unknown.length === 1 ? "y" : "ies"} could not be probed (${unknown.slice(0, 3).join(", ")}${unknown.length > 3 ? ", ..." : ""}); try again`);
 }
 
-/** The issue a PR is a review trigger for: on pendulum/<issue>, labelled pendulum:review, not a draft; else 0. */
+/** The issue a PR is a review trigger for: on pendulum/<issue>, labelled pendulum:review-trigger, not a draft; else 0. */
 export const reviewIssue = (pr) => (pr?.draft || !(pr?.labels || []).some((l) => l.name === REVIEW_LABEL) ? 0 : Number(/^pendulum\/(\d+)$/.exec(pr?.head?.ref || "")?.[1]) || 0);
 /**
  * serve's pendingReviews on one open PR of an Objective, from what reconcile decided on its facts (`decision`): the
@@ -2267,6 +2267,24 @@ export class Local {
 
   ws(issue) {
     return join(this.dev, ".pendulum", String(issue));
+  }
+
+  /**
+   * #1395: whether the conflict check now settles the merge `kept` of Blocked Objective `issue` from the text
+   * (accept-merge.mjs keptSettlesIn, read in this clone), which the dispatch then takes up with no person's go. Read
+   * once for each kept merge while this loop runs; one that cannot be read is no, and read again at the next tick.
+   */
+  async keptSettles(issue, kept) {
+    const memo = (this.keptSettled ??= new Map());
+    if (!memo.has(kept.sha)) {
+      try {
+        memo.set(kept.sha, await keptSettlesIn(this.repo, issue, this.opts, { dir: this.dev, kept }));
+      } catch (e) {
+        log(`#${issue}: its kept merge ${kept.sha.slice(0, 7)} could not be read (${String(e?.message || e).slice(0, 120)}); it stays Blocked this tick`);
+        return false;
+      }
+    }
+    return memo.get(kept.sha);
   }
 
   /** The Objective label this repository's workflow names (pendulum:objective by default). */
@@ -4737,7 +4755,7 @@ export class Local {
   }
 
   /**
-   * `pendulum review <pr>` to its end: a review re-run on its own (as a person re-applying pendulum:review), in the
+   * `pendulum review <pr>` to its end: a review re-run on its own (as a person re-applying pendulum:review-trigger), in the
    * Objective's clone under its lease, and with `wait` a stage that ends paused on an outage
    * waited out in place and resumed (waitPaused), as runToEnd does; its split parts are left to the loop or a run.
    */
@@ -4943,7 +4961,7 @@ export class Local {
   }
 
   /**
-   * Open PRs labelled pendulum:review whose Objective is routed here and held by no loop: the label is the review trigger,
+   * Open PRs labelled pendulum:review-trigger whose Objective is routed here and held by no loop: the label is the review trigger,
    * as on Actions. Not a draft PR (a Question or a Block: the reviewer waits for a person) nor a Blocked Objective's.
    * A Question's PR a person marked ready (#339) is one too, as the Action's ready_for_review event makes it: out of
    * draft, its issue still a Question, and without an activation
@@ -5883,7 +5901,7 @@ export class Local {
           const held = this.limitHold(issue.labels, issue.number, issue.updated_at ?? null);
           if (held) waiting = true;
           return held;
-        }, localStopped, localLive: (n) => !!liveStage(this.ws(n)), localStopping: () => !!this.stopping, localMarked: (n) => marked.push(n), thirdPartyReads: (this.thirdPartyReads ??= new Map()), known: fresh ? new Map() : reusableReads(this.tickReads, { before: readWhile, started: reviews.map((r) => r.issue), running: running.keys() }), readCache: (this.timelines ??= new ReadCache()), kept: (this.kept ??= new Map()) });
+        }, localStopped, localLive: (n) => !!liveStage(this.ws(n)), localStopping: () => !!this.stopping, localMarked: (n) => marked.push(n), thirdPartyReads: (this.thirdPartyReads ??= new Map()), known: fresh ? new Map() : reusableReads(this.tickReads, { before: readWhile, started: reviews.map((r) => r.issue), running: running.keys() }), keptSettles: (n, kept) => this.keptSettles(n, kept), readCache: (this.timelines ??= new ReadCache()), kept: (this.kept ??= new Map()) });
       // A 401 on the dispatch: the local token is read again at once. GitHub refusing it again means it no longer takes it
       // (said once, by source). GitHub taking it means the 401 was GitHub's for a moment (#659): the tick's dispatch runs
       // again, once; a second 401 is checked the same way and, taken again, fails the tick.

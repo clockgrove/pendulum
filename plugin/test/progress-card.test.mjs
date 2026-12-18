@@ -13,10 +13,11 @@ import { commentEditRoute, commentPosted, editedComment, repoOf } from "../scrip
 import { processRecord } from "../scripts/lib/proc.mjs";
 import { STAGE_RECORD, localStageStatus } from "../scripts/local.mjs";
 import { commandWords } from "../scripts/lib/shell.mjs";
-import { decisionsReadOf, findingsOf, firstPostedAt, harnessActivity, harnessMarker, ledgerOfComment, marker, rebaseCostOf, setSelf, spendOf, spendParts } from "../scripts/lib/logic.mjs";
+import { RESUME_REASONS, decisionsReadOf, findingsOf, firstPostedAt, harnessActivity, harnessMarker, ledgerOfComment, marker, rebaseCostOf, setSelf, spendOf, spendParts } from "../scripts/lib/logic.mjs";
 import { stageHarnessOf } from "../scripts/lib/cost-join.mjs";
 import { finishData, modellessStages, objectiveSpend, renderFinishCard, summaryMarker, unlinedStages } from "../scripts/lib/finish-card.mjs";
 import { progressCard, progressData } from "../scripts/lib/progress-card.mjs";
+import { RESUME_CAUSES } from "../scripts/lib/reconcile.mjs";
 import { isFix, passLabel } from "../scripts/lib/pass-figures.mjs";
 import { passKind } from "../scripts/lib/usage.mjs";
 import { answerPass, reviewOverlap } from "../scripts/review.mjs";
@@ -743,4 +744,14 @@ test("#1021: lines a stage said and never wrote are written at once as its proce
   flushCards();
   flushCards();
   assert.deepEqual(now, [7]);
+});
+
+test("#1396: a stage a `resumed` record started says that record's cause on its card's Set up row", () => {
+  const t0 = Date.parse("2026-07-22T03:41:00Z");
+  const said = (step) => {
+    const { card } = progressCard({ runId: "1", harness: "claude", stage: "work", issue: 7, started: t0, now: t0 + 60_000, lines: [[t0, "resumed", step], [t0 + 1_000, "setup", { step: "setup", span: true, end: t0 + 9_000 }]], zone: "America/Los_Angeles" });
+    return Object.keys(RESUME_REASONS).filter((cause) => card.split(RESUME_REASONS[cause]).length > 1);
+  };
+  assert.deepEqual(RESUME_CAUSES.map((cause) => said({ step: "setup", resumeCause: cause })), [["commands"], ["launch"], ["unjudged"]]);
+  assert.deepEqual([said({ step: "setup" }), said({ step: "setup", resumeCause: "toString" })], [[], []]);
 });

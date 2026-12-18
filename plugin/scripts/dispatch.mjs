@@ -22,7 +22,7 @@ import { commandsDigest } from "./lib/commands-resume.mjs";
 import { clockText, whenText } from "./lib/clock.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
-import { branchIssue, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, sandboxRecord, unlistedDeadlines, isSelf, selectReady, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
+import { branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, sandboxRecord, unlistedDeadlines, isSelf, selectReady, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
 import { holdSteps } from "./lib/cap-hold.mjs";
 import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
@@ -127,6 +127,18 @@ export const leaseWake = (record) => (record?.state === "running" && record.leas
  * (#455): a Queued one, never on a tick that `named` one issue.
  */
 export const adoptableBy = (issue, { adopt, named, state }) => adopt && !named && !hasLocalLabel(issue) && state === "Queued";
+
+/**
+ * #1395: the kept merge (logic.mjs keptMergeOf) of an Objective Blocked on Pendulum's conflict check with no go since,
+ * which the dispatch asks its `keptSettles` about; null for any other Objective, and for a merge whose record says the
+ * check that stopped it restores such lines itself (`restores`): what that check could not put back (a restore that
+ * failed, a merge base read another way) is a person's, never taken up again tick after tick.
+ */
+export function keptToSettle({ facts, decision }) {
+  const last = facts.exits.at(-1) ?? null;
+  const kept = decision.state === "Blocked" && decision.action === "nothing" && !facts.go && last?.kind === "blocked" ? (last.kept ?? null) : null;
+  return kept && !kept.restores ? kept : null;
+}
 
 /**
  * What the dispatch does with a local loop's stop (localStopped: its stage there ended with a Question or a Block),
@@ -640,7 +652,7 @@ export function relaunchAfter({ record, flight }, since, now, { grace, failed = 
   return now - Date.parse(since) > RELAUNCH_GRACE_MS ? { relaunch: true } : { due: failed ? "start-retry" : grace, at: Date.parse(since) + RELAUNCH_GRACE_MS + 1000 };
 }
 
-export async function dispatch(inputs, { token, known = null, decisionRole = "dispatcher", notice = null, now = new Date(), dryRun = false, localSlots = null, localTake = null, localFull = null, localHeld = {}, localHold = null, localStopped = {}, localLive = null, localStopping = null, localMarked = null, adopt = false, failedLaunch = null, thirdPartyReads = null, readCache = null, kept = null, event = null, jobToken = null, commands = null }) {
+export async function dispatch(inputs, { token, known = null, decisionRole = "dispatcher", notice = null, now = new Date(), dryRun = false, localSlots = null, localTake = null, localFull = null, localHeld = {}, localHold = null, localStopped = {}, localLive = null, localStopping = null, localMarked = null, adopt = false, failedLaunch = null, thirdPartyReads = null, readCache = null, kept = null, keptSettles = null, event = null, jobToken = null, commands = null }) {
   const repo = repoOf(inputs.repo);
   // Whether this dispatcher is the sandbox route's: a cloud sandbox set (PENDULUM_SANDBOX) and a backend whose Objectives
   // run in it. A local loop's (serve) never is: its Objectives run on its box, so it writes no sandbox record, launch
@@ -1035,6 +1047,14 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     for (const x of r.facts.goRefused) await refuseGo(n, r.facts.events, x, r.decision.state);
     if (r.facts.goRefused.some((x) => x.draft)) recoveryWaits.add(n);
     if (inputs.issue === n && RESUMABLE.has(r.decision.state) && !r.facts.go) r = await reread(issue, { go: new Date(githubNow()).toISOString() });
+    // #1395: a Block on a merge the conflict check kept, whose doubted hunks the check now settles from the text
+    // (`keptSettles`, a pass with a clone to read the merge in: accept-merge.mjs keptSettlesIn), is Pendulum's own to take
+    // up: its work stage merges again and restores them, with no person's go.
+    const settle = r && !dryRun ? keptToSettle(r) : null;
+    if (settle && (await Promise.resolve(keptSettles?.(n, settle)).catch(() => false))) {
+      log(`  #${n}: its Block names only hunks Pendulum's conflict check now restores from the text (lines the other side left alone); its work stage starts again`);
+      r = await reread(issue, { go: new Date(githubNow()).toISOString() });
+    }
     if (r?.facts.go && r.decision.action === "start work") reset.push(n);
   }
 
@@ -1111,11 +1131,13 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // command settings its stage ran with) is resumed by Pendulum itself once those settings have changed (#1392;
   // commands-resume.mjs): the digest is of the settings this tick already read (`inputs`; a local loop gives its
   // stages' own, `commands`), never a timer. The resume is a record, as an answer's is, so every later pass reads the
-  // Objective as Queued, and the rule reads that record so one digest resumes a run of such Blocks at most once. Under
+  // Objective as Queued, and the rule reads those records so each change from one digest to another resumes it at most once. Under
   // the lease the rule is asked again on the records as GitHub has them then: another pass may have resumed it since.
   // A Block of Pendulum's own whose stage's harness never started (its sandbox's launcher stopped first; its record
-  // carries `launch`) is resumed the same way, once per Pendulum version (#1393; reconcile.mjs launchResume). One rule
-  // answers for both (ownResume), and the record names which (`cause`).
+  // carries `launch`) is resumed the same way, once per Pendulum version (#1393; reconcile.mjs launchResume). So is one
+  // made because a fix pass's progress got no judgement (its record carries `unjudged`), once by each other Pendulum
+  // version than its writer (#1396; reconcile.mjs unjudgedResume). One rule answers for all three (ownResume), and the
+  // record names which (`cause`), whose reason the log line gives (logic.mjs resumeReason).
   const resumedHere = [];
   const resumedFor = {};
   const commandsNow = commands ?? commandsDigest(inputs);
@@ -1140,7 +1162,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     resumedHere.push(n);
     resumedFor[n] = resume.cause;
   }
-  if (resumedHere.length) log(`Blocked on the repository's setup or install (\`commands\`: the default branch's command settings changed) or before their harness started (\`launch\`: Pendulum's own launch), resumed by Pendulum: ${resumedHere.map((n) => `#${n} (${resumedFor[n]})`).join(", ")}`);
+  if (resumedHere.length) log(`Blocked, ${resumedHere.map((n) => `#${n} ${resumeReason(resumedFor[n])} (\`${resumedFor[n]}\`)`).join("; ")}`);
 
   watch.mark("recovery");
   // A stage that stopped to wait for CI on its branch's head is resumed by the check event; when that event is lost,
@@ -1180,9 +1202,9 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     // A Block that cannot be written is tried again next tick.
     await under(n, "block", () => applyExit(repo, { maxParts: inputs.maxParts, issue: n, pr, exit: "blocked", reason, cause, notify: inputs.notify, stage: "dispatch" }, opts)).catch((e) => (log(`  #${n}: the Block could not be written (${String(e?.message || e).slice(0, 120)}); next tick tries again`), retry(`#${n}'s Block`)));
   };
-  // In review with its review owed (an open PR, not a draft, labelled pendulum:review, or unlabelled with a third-party
+  // In review with its review owed (an open PR, not a draft, labelled pendulum:review-trigger, or unlabelled with a third-party
   // wait record no review has taken up since: third-party-review.mjs): only a local loop runs that review, so it waits
-  // as a lost stage does, counted from the later of its delivery's record and the PR's last pendulum:review label (a
+  // as a lost stage does, counted from the later of its delivery's record and the PR's last pendulum:review-trigger label (a
   // re-review owes a new one) or the wait record's last write. A review a loop runs holds the lease, and one a loop
   // lost is reconcile's (its expired lease). True when Blocked.
   const reviewLapsed = async (issue) => {
