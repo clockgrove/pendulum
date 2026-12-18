@@ -59,7 +59,7 @@ export const HANDOVER_SCORING = Object.freeze(["owner-step", "input"]);
 export const HANDOVER_DEFAULT = "owner-step";
 
 const ms = (at) => (at ? Date.parse(at) : NaN);
-export const PASSIVE_EVENTS = new Set(["mentioned", "subscribed", "cross-referenced", "connected", "referenced", "issue_type_added", "issue_type_changed", "issue_type_removed", "milestoned", "demilestoned", "pinned", "unpinned", "added_to_project", "moved_columns_in_project", "removed_from_project", "project_v2_item_status_changed", "added_to_project_v2", "removed_from_project_v2", "converted_note_to_issue"]);
+export const PASSIVE_EVENTS = new Set(["mentioned", "subscribed", "cross-referenced", "connected", "referenced", "issue_type_added", "issue_type_changed", "issue_type_removed", "milestoned", "demilestoned", "pinned", "unpinned", "added_to_project", "moved_columns_in_project", "removed_from_project", "project_v2_item_status_changed", "added_to_project_v2", "removed_from_project_v2", "converted_note_to_issue", "parent_issue_added", "parent_issue_removed", "sub_issue_added", "sub_issue_removed", "blocking_added", "blocking_removed", "blocked_by_added", "blocked_by_removed"]);
 const minutes = (from, to) => (Number.isFinite(ms(from)) && Number.isFinite(ms(to)) ? Math.round((ms(to) - ms(from)) / 60_000) : null);
 
 /** Whether a GitHub actor is a person: not a Bot, not a known machine login. */
@@ -342,7 +342,7 @@ export function humanActions(collected, since, { bots = new Set(), label = OBJEC
   for (const [i, e] of timeline.entries()) {
     if (mergeConsequence(e.event, e.created_at, mergedTimes)) continue;
     // Passive events (mentioned, subscribed, cross-referenced from elsewhere) and bookkeeping (issue type,
-    // milestone, pin, project card) are not input to the Objective's work.
+    // milestone, pin, project card, issue links: parent, sub-issue, blocking, blocked-by) are not input to the Objective's work.
     if (PASSIVE_EVENTS.has(e.event)) continue;
     // Legacy direct starts could bundle filing metadata with the Objective label. A Draft hold is always input.
     if (start?.label?.name === label && e.event === "labeled" && e.label?.name !== DRAFT_LABEL && author && e.actor?.login === author &&

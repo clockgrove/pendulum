@@ -64,13 +64,13 @@ const DEFINITIONS = [
   ["Needed operator input", "ended Objectives with at least one human action after the clock started, over all ended."],
   ["Reverts", "not read: GitHub keeps no structural link from a revert to the PR it reverts."],
   ["Cost", "each merged Objective's dollars (model and sandbox) from Pendulum's spend lines and usage records; one with a run of unknown cost is left out of the median, 90th percentile (nearest rank) and max, and counted as unknown, never as $0."],
-  ["Pooled streak", `consecutive walk-aways across every adopter on any harness, in the order they ended; any miss resets it; the 1.0 bar is five.`],
+  ["Pooled streak", `consecutive walk-aways across every adopter on any harness, in the order they ended; any miss resets it.`],
 ];
 
 /** The page's HTML from a summary (lib/scorecard.mjs summarize). */
 export function renderPage(s) {
   const st = s.streak;
-  const streakText = `${st.current} of ${st.bar} now; best ${st.best}; ${st.walkAways} walk-aways in ${st.finished} counted. ${st.met ? "The 1.0 bar has been met." : "The 1.0 bar is not met yet."}${st.complete ? "" : " Not every Objective could be read this run, so this may change."}`;
+  const streakText = `${st.current} now; best ${st.best}; ${st.walkAways} walk-aways in ${st.finished} counted.${st.complete ? "" : " Not every Objective could be read this run, so this may change."}`;
   const unscored = s.unscored.length ? `<p class="warn">Not read this run: ${s.unscored.map((u) => (u.issue ? `<a href="https://github.com/${esc(u.repository)}/issues/${u.issue}">${esc(u.repository)}#${u.issue}</a>` : esc(u.repository))).join(", ")} (${esc(s.unscored[0].why)}${s.unscored.length > 1 ? " and others" : ""}). They are read again on the next run.</p>` : "";
   const stale = s.stale ? `<p class="warn">${s.stale} row${s.stale === 1 ? " shows its" : "s show their"} last reading (marked *): ${s.stale === 1 ? "it" : "they"} or the scorer's rules changed since, and ${s.stale === 1 ? "it" : "they"} could not be read again this run.</p>` : "";
   const objectives = s.objectives
