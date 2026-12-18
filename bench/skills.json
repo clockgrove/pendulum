@@ -96,9 +96,9 @@
       }
     },
     "pendulum-report": {
-      "sha256": "517de099ed4261b751ca910075446a2c664760c846870063b1e4aeb7041490d8",
+      "sha256": "b706d5eb7dc10c58459f6d6a73a5501aa0f7431bb740ce8c7c8a35231d35e555",
       "lines": 32,
-      "words": 699,
+      "words": 675,
       "files": {
         "context.md": {
           "sha256": "462db88431bafc871fc5fc5158fac3ade7b2aca0cb43254b85b2e8344421143f",
@@ -111,9 +111,9 @@
           "words": 894
         },
         "reference.md": {
-          "sha256": "671057d494ef0c19a74c381b7c26a245000c6271490338d8e37ac66e83631ec2",
+          "sha256": "c8bc5009b57b4a0d32faeffcb5166977ebe48805d66a3a39fb25b159ae55e2b5",
           "lines": 24,
-          "words": 1277
+          "words": 1249
         }
       }
     },
@@ -169,9 +169,9 @@
       "words": 668,
       "files": {
         "reference.md": {
-          "sha256": "e0cd23b49b41a7018757dc8b657cf8792bb646516e469f5f023cff73532d74d5",
+          "sha256": "a08c55911e4e37b2017aebcc66d6828028bb243c0d0550566849fea4b00cfc89",
           "lines": 82,
-          "words": 2377
+          "words": 2330
         }
       }
     },

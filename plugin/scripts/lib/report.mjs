@@ -27,9 +27,8 @@ import { WRITE_PERMISSIONS, collaboratorPermission, downloadArtifactResult, grap
 import { drive } from "./steps.mjs";
 import { DEFAULTS } from "./inputs.mjs";
 import { appIdReads, appIdSetLine, appIdWhyText } from "./app-id.mjs";
-import { PREVIOUS_NAME } from "./local.mjs";
 import { VERSION_SHAPE as VERSION, FINDING_OUTCOMES, MEMBER_ASSOCIATIONS, STATE_LABELS, decisionSpendEntries, findingsOf, firstPostedAt, ledgerOfComment, loginKey, publishedModels, rebaseCostOf, setSelf, selfLogin, spendParts } from "./logic.mjs";
-import { ASKED, CHURN, clockRenamed, finishMarker, labelTime, markChurn, modellessStages, pendulumOwn, readSummary, reportStageKind, spendBreakdown, throughApp } from "./finish-card.mjs";
+import { ASKED, CHURN, finishMarker, labelTime, markChurn, modellessStages, pendulumOwn, readSummary, reportStageKind, spendBreakdown, throughApp } from "./finish-card.mjs";
 import { BILLING, BILLING_WORDS, CLAUDE_MODELS, UNKNOWN_WHY, codexRow, longShare, modelName, passKind, sumLong } from "./usage.mjs";
 import { EXPERIMENT_NAME, EXPERIMENT_PREFIX, isExperimentLabel } from "./choice.mjs";
 import { labelsVouched } from "./objective-trust.mjs";
@@ -374,22 +373,8 @@ export function markerIssue(c) {
   return on === m[1] ? Number(m[1]) : null;
 }
 
-/**
- * A stage's progress comment from before the rename to Pendulum (#567): its head is exactly the progress marker the
- * report reads (`<!-- pendulum:<n>:progress:<work|review>:<key> -->`) with the previous name (local.mjs PREVIOUS_NAME) in
- * place of `pendulum`. The Objective it belongs to when the comment is on that issue, else null. The report reads no
- * figure from it (no legacy reader): it says that such a stage is there and unread (`legacy-records`).
- */
-const LEGACY_PROGRESS = new RegExp(`^<!-- ${PREVIOUS_NAME}:(\\d+):progress:(?:work|review):[A-Za-z0-9:-]{1,100} -->(?:\n|$)`);
-export function legacyIssue(c) {
-  const m = LEGACY_PROGRESS.exec(c?.body || "");
-  if (!m) return null;
-  const on = /\/issues\/(\d+)$/.exec(c.issue_url || "")?.[1];
-  return on === m[1] ? Number(m[1]) : null;
-}
-
 /** The `source.missing` codes that make a report partial (`source.complete` false); only `stopped` exits STOPPED_EXIT. */
-export const PARTIAL_CODES = Object.freeze(["stopped", "legacy-records"]);
+export const PARTIAL_CODES = Object.freeze(["stopped"]);
 
 /**
  * Whether a comment's author can push, by the permission reads readReport made (`authors`, by login: true for write,
@@ -526,13 +511,13 @@ export function reportAppId(v, { localCopy = null, envAppId = null, log = () => 
 
 /**
  * The MEMBER or COLLABORATOR authors whose permission a report reads (#607), sorted: of the comments with a marker
- * (markerIssue, legacyIssue) that are not Pendulum's own login or App (`app`) and not through another App, not yet in
+ * (markerIssue) that are not Pendulum's own login or App (`app`) and not through another App, not yet in
  * `authors`; in a set (`setMode`), only those on its issues (`issues`, by number).
  */
 export function authorsToRead(comments, { app = null, setMode = false, issues = new Map(), authors = new Map() } = {}) {
   const own = pendulumOwn(app);
-  const inScope = (c) => !setMode || issues.has(markerIssue(c) ?? legacyIssue(c));
-  const voices = comments.filter((c) => (markerIssue(c) !== null || legacyIssue(c) !== null) && MEMBER_ASSOCIATIONS.has(c?.author_association) && !own(c) && !throughApp(c) && inScope(c));
+  const inScope = (c) => !setMode || issues.has(markerIssue(c));
+  const voices = comments.filter((c) => markerIssue(c) !== null && MEMBER_ASSOCIATIONS.has(c?.author_association) && !own(c) && !throughApp(c) && inScope(c));
   return [...new Set(voices.map((c) => loginKey(c.user?.login)).filter((l) => l && !authors.has(l)))].sort();
 }
 
@@ -662,11 +647,6 @@ export function* reportReads(repo, scope, { token, fallback = null, maxCalls = D
   // Per vetted label: the issues listed under it, and those whose latest `labeled` event is by someone who can push or not.
   const arms = vetted.map((label) => ({ label, listed: [], trusted: [], untrusted: [], unverifiable: [] }));
   const started = new Map();
-  // The issues labelled before the rename to Pendulum (finish-card.mjs clockRenamed), from the timelines read (an arm's
-  // label check, or an old finish card's clock: clockTimelines): no wall clock on either path. `timelines`: the issues
-  // whose timeline was read.
-  const renamed = new Set();
-  const timelines = new Set();
   // Which comment read a BudgetStop cuts short ({n}: a named issue's own, null: the repository's), and the Objectives
   // whose comments from before the floor are still to be read (null until known): source.cut, below.
   let floor = null;
@@ -691,7 +671,7 @@ export function* reportReads(repo, scope, { token, fallback = null, maxCalls = D
   };
   let app = appId;
   // Each MEMBER or COLLABORATOR author's push access, by login (writerBy, UNVERIFIED): read for the authors of the
-  // comments with a marker (markerIssue, legacyIssue) that are not Pendulum's own login or App and not through another
+  // comments with a marker (markerIssue) that are not Pendulum's own login or App and not through another
   // App, since the association alone says only that they belong to the organization or were added to the repository
   // (#607). In a set (setScope), only the authors of comments on its issues. Each login's permission is read once per
   // report (`permissions`, shared with the label check, vetArms), all of a read's new ones planned before their reads;
@@ -779,7 +759,7 @@ export function* reportReads(repo, scope, { token, fallback = null, maxCalls = D
       }
       if (arms.length) {
         if (scope.label) arms[0].listed = [...issues.keys()];
-        yield* vetArms(repo, arms, { budget, opts: { token }, issues, started, renamed, timelines, objectiveLabel, permissions, forbidden, mine });
+        yield* vetArms(repo, arms, { budget, opts: { token }, issues, started, objectiveLabel, permissions, forbidden, mine });
         // Only the Objectives a vetted label counts for are read on, and one both arms count for is in neither.
         for (const n of [...issues.keys()]) if (!armCounted(arms, n)) issues.delete(n);
       }
@@ -901,10 +881,6 @@ export function* reportReads(repo, scope, { token, fallback = null, maxCalls = D
       artifacts.set(n, recs);
       source.artifactsRead.add(n);
     }
-    // Last, after the dollars (the usage artifacts above), so a call budget that runs out costs a wall clock before a
-    // dollar figure: the issues whose clock a finish card from before it recorded why a clock is not known would give
-    // (#587), each one's timeline read once, so one labelled before the rename has no clock rather than a short one.
-    yield* clockTimelines(repo, { issues, comments, mine, budget, renamed, timelines });
   } catch (e) {
     if (e instanceof BudgetStop) source.stopped = e.what;
     else if (!(e instanceof NothingToRead)) throw e;
@@ -923,47 +899,7 @@ export function* reportReads(repo, scope, { token, fallback = null, maxCalls = D
   readSummaries();
   for (const n of issues.keys()) localOf(n);
   source.localRecords = [...local.values()].reduce((s, m) => s + m.size, 0);
-  return { repo, scope, appId: app, self: [...new Set((self || []).map(loginKey))], authors, issues, pulls, comments, artifacts, summaries, local, renamed, timelines, ...(arms.length ? { arms, started } : {}), source: { ...source, calls: budget } };
-}
-
-/**
- * The Objectives whose timeline clockTimelines reads, sorted: each whose newest finish card of Pendulum's own (`mine`)
- * records no `clockWhy` and names a labelled start (an old card with none gives no clock to check: its row's `clockWhy`
- * is `no-label`), its timeline not yet read (`timelines`).
- */
-export function oldCardsWanted(issues, comments, { mine, timelines }) {
-  const old = (n) => {
-    const card = lastCard(n, comments.filter((c) => markerIssue(c) === n && mine(c)));
-    return !!card && card.clockWhy === undefined && !!card.labelled;
-  };
-  return [...issues.keys()].filter((n) => !timelines.has(n) && old(n)).sort((a, b) => a - b);
-}
-
-/**
- * The issues among `issues` whose clock comes from a finish card that does not record why a clock is not known (its
- * summary has no `clockWhy`: a card written before #587, whatever release it names) and that names a labelled start
- * (one with none gives no clock to protect), whose timeline no read has read
- * yet: each one's, a paged read planned before it is made, checked exactly for a label from before the rename to
- * Pendulum (finish-card.mjs clockRenamed), as such a card's start may be too late (#567). Fills `renamed` and `timelines`;
- * a BudgetStop, or a timeline GitHub refuses (403, 404), leaves its clock unknown (buildReport: `clockWhy`
- * `timeline-unread`).
- */
-function* clockTimelines(repo, { issues, comments, mine, budget, renamed, timelines }) {
-  const want = oldCardsWanted(issues, comments, { mine, timelines });
-  if (!want.length) return;
-  budget.plan(want.length, `the timelines of ${want.length} Objective(s) whose finish card does not record why a clock is not known: whether each was labelled before the rename (a paged read's first page each)`);
-  for (const n of want) {
-    let events;
-    try {
-      events = yield* pagedReads(`repos/${repo.full}/issues/${n}/timeline`, budget, "timelines", { read: { read: "timeline", issue: n } });
-    } catch (e) {
-      // A timeline the token may not read, or gone: its clock is not known (buildReport `timeline-unread`).
-      if (e?.status === 403 || e?.status === 404) continue;
-      throw e;
-    }
-    if (clockRenamed(events)) renamed.add(n);
-    timelines.add(n);
-  }
+  return { repo, scope, appId: app, self: [...new Set((self || []).map(loginKey))], authors, issues, pulls, comments, artifacts, summaries, local, ...(arms.length ? { arms, started } : {}), source: { ...source, calls: budget } };
 }
 
 /**
@@ -1025,7 +961,7 @@ export const latestLabeled = (events, label) => {
  * `started` with when each issue's Objective started (finish-card.mjs labelTime, the scorer's start of its wall clock).
  * A BudgetStop leaves the rest unchecked.
  */
-function* vetArms(repo, arms, { budget, opts, issues, started, renamed = new Set(), timelines = new Set(), objectiveLabel, permissions = new Map(), forbidden: unreadable = new Set(), mine }) {
+function* vetArms(repo, arms, { budget, opts, issues, started, objectiveLabel, permissions = new Map(), forbidden: unreadable = new Set(), mine }) {
   const all = [...new Set(arms.flatMap((a) => a.listed))].sort((a, b) => a - b);
   if (!all.length) return;
   budget.plan(all.length, `the timelines of the ${all.length} Objective(s) labelled ${arms.map((a) => a.label).join(" or ")}: who applied the label (a paged read's first page each)`);
@@ -1039,10 +975,7 @@ function* vetArms(repo, arms, { budget, opts, issues, started, renamed = new Set
   };
   for (const n of all) {
     const events = yield* pagedReads(`repos/${repo.full}/issues/${n}/timeline`, budget, "timelines", { read: { read: "timeline", issue: n } });
-    // Labelled before the rename to Pendulum (finish-card.mjs clockRenamed): no start, so no wall clock, as on its card.
-    if (clockRenamed(events)) renamed.add(n);
-    timelines.add(n);
-    const start = renamed.has(n) ? null : labelTime(issues.get(n), events, objectiveLabel, null, { mine });
+    const start = labelTime(issues.get(n), events, objectiveLabel, null, { mine });
     if (start) started.set(n, start);
     for (const arm of arms.filter((a) => a.listed.includes(n))) {
       const last = latestLabeled(events, arm.label);
@@ -1575,7 +1508,7 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
   const findingStages = [];
   const findingTotals = { findings: 0, outcomes: zeroOutcomes(), reviewStages: 0, cost: zeroCost(), unnamed: 0 };
   const trust = { own: 0, vouched: 0, ignored: 0 };
-  const missing = { legacy: tally(), noRecord: tally(), stopped: tally(), unattributed: tally(), noLedger: tally(), noVersion: tally(), noModel: tally(), modelStopped: tally(), unreadIssue: new Set(), routeUnrecorded: tally(), commentsStopped: new Set(), authorUnchecked: new Set(), authorUnverifiable: new Set() };
+  const missing = { noRecord: tally(), stopped: tally(), unattributed: tally(), noLedger: tally(), noVersion: tally(), noModel: tally(), modelStopped: tally(), unreadIssue: new Set(), routeUnrecorded: tally(), commentsStopped: new Set(), authorUnchecked: new Set(), authorUnverifiable: new Set() };
   // The merged Objectives read from their finish card's summary (readReport, summaryFor), unless `by` or `rates` needs
   // their stages.
   const summaries = rates || by.some((b) => STAGE_DETAIL.includes(b)) ? new Map() : read.summaries ?? new Map();
@@ -1602,18 +1535,6 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
     list[who].push(c);
     byIssue.set(n, list);
   }
-
-  // The stages from before the rename to Pendulum (#567, legacyIssue) in the period, by Objective: a progress comment by
-  // anyone whose stage comment would count (Pendulum's own, someone who can push, or through another App), on an
-  // Objective the report covers. None of their figures is read; the Objectives are partial (`legacy-records`).
-  const legacy = new Map();
-  for (const c of comments || []) {
-    const n = legacyIssue(c);
-    if (n === null || !(mine(c) || pushed(c)) || !inWindow(c.created_at, scope)) continue;
-    if ((setScope(scope) && !issues?.has(n)) || (counted && !counted.has(n))) continue;
-    legacy.set(n, (legacy.get(n) ?? 0) + 1);
-  }
-  for (const [n, k] of legacy) missing.legacy.add(n, k);
 
   const numbers = [...new Set([...(issues?.keys() ?? []), ...byIssue.keys()])].sort((a, b) => a - b);
   for (const n of numbers) {
@@ -1787,7 +1708,7 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
     const localRecs = local?.get(n) ?? new Map();
     // Each review stage's dollars and model, by its run key, for the findings it raised (#546).
     const reviewStages = new Map();
-    const row = { issue: n, title: typeof issue?.title === "string" ? issue.title : null, url: `https://github.com/${repo.full}/issues/${n}`, outcome: issue ? outcomeOf(issue, pulls, { pullsRead: source.pullsRead !== false && !source.pullsUnread?.has(n) }) : null, stages: { work: 0, rebase: 0, review: 0 }, reviewRounds: 0, passes: null, decisionRecords: null, cost: zeroCost(), tokens: zeroTokens(), modelMinutes: null, usdPerModelMinute: null, legacyStages: legacy.get(n) ?? 0, stageTimes: [], time: null };
+    const row = { issue: n, title: typeof issue?.title === "string" ? issue.title : null, url: `https://github.com/${repo.full}/issues/${n}`, outcome: issue ? outcomeOf(issue, pulls, { pullsRead: source.pullsRead !== false && !source.pullsUnread?.has(n) }) : null, stages: { work: 0, rebase: 0, review: 0 }, reviewRounds: 0, passes: null, decisionRecords: null, cost: zeroCost(), tokens: zeroTokens(), modelMinutes: null, usdPerModelMinute: null, stageTimes: [], time: null };
     const minutes = { priced: 0, passes: 0, usd: zeroCost(), unpriced: 0, all: 0, untimed: 0 };
     let ledgered = 0;
     let unledgered = 0;
@@ -2063,7 +1984,6 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
     if (blockedHere.keys.length) blockedItems.push({ issue: n, stages: blockedHere.keys.length, keys: blockedHere.keys, cost: blockedHere.cost });
     if (exitsUnknown) exitUnrecorded.add(n);
     // Known only when each stage has a ledger (a stage Pendulum cannot attribute to itself has none it reads).
-    // Stages from before the rename to Pendulum (`legacyStages`) are not read: the row's figures leave them out (#567).
     const whole = ledgered && !unledgered && !unattributedStages;
     if (ledgered && !unledgered) {
       // The minutes of every harness pass, known only when each has its start and end too: the finish card's summary's
@@ -2086,20 +2006,14 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
     // (lastCard: a reopened Objective's last, the same card on both paths, whichever its figures were read from), else from
     // its timeline where the report read it (a labelled set's arms); its last merge, that card's, else its last merged
     // PR's, whichever is later; and the wall clock between them. Null with why (`clockWhy`) where no record gives one.
-    // An issue labelled before the rename to Pendulum has no start the report can trust (#567, #587): its card says so
-    // (`clockWhy` `renamed`), or, for a card from before it recorded why, its timeline does (readReport `renamed`, read
-    // for that card or by an arm's label check). Such a card whose timeline the call budget left unread gives no clock
-    // either (`timeline-unread`), nor one GitHub refused: never a short one.
     const card = lastCard(n, ownAll);
     row.time = card?.time ?? null;
-    const renamed = card?.clockWhy === "renamed" || !!read.renamed?.has(n);
-    const unchecked = !renamed && !!card?.labelled && card.clockWhy === undefined && !read.timelines?.has(n);
-    const started = renamed || unchecked ? null : card ? card.labelled : (read.started?.get(n) ?? null);
+    const started = card ? card.labelled : (read.started?.get(n) ?? null);
     const mergedAt = row.outcome === "merged" ? lastOf(card?.merged, lastMerge(n, pulls)) : null;
     row.started = started;
     row.merged = mergedAt;
     row.wallMinutes = started && mergedAt && ms(mergedAt) >= ms(started) ? round2((ms(mergedAt) - ms(started)) / 60_000) : null;
-    row.clockWhy = row.wallMinutes !== null ? null : row.outcome === null ? "outcome-unread" : row.outcome !== "merged" ? "not-merged" : renamed ? "renamed" : unchecked ? "timeline-unread" : !card && !read.started?.has(n) ? "no-card" : "no-label";
+    row.clockWhy = row.wallMinutes !== null ? null : row.outcome === null ? "outcome-unread" : row.outcome !== "merged" ? "not-merged" : !card && !read.started?.has(n) ? "no-card" : "no-label";
     // The route its stages ran on (#570 V6): one, `mixed` for more than one, null when a stage's is not recorded (a
     // stage Pendulum cannot attribute, a record naming no stage) and the rest name at most one.
     const known = [...new Set(routes.filter(Boolean))];
@@ -2202,10 +2116,7 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
  * merged Objective the median and p25..p75 (spread.mjs, the bench baseline's) of the dollars of each billing kind (a
  * merged Objective with runs of unknown cost left out of every dollar measure, and counted), the model minutes, the wall
  * clock, the review rounds and the fix passes (a merged Objective whose measure is not recorded left out of it), and the
- * runs of unknown cost; and the review findings of its Objectives with a findings record (armFindings), counts only. A
- * merged Objective with stages from before the rename to Pendulum (`legacyStages`, #567) has figures that leave those
- * stages out, a lower bound (its wall clock too: its first label is under the old name): it is left out of every measure
- * and of the findings, counted in each `leftOut` and listed in `legacy`. No total across kinds, no difference between the arms and no significance: the
+ * runs of unknown cost; and the review findings of its Objectives with a findings record (armFindings), counts only. No total across kinds, no difference between the arms and no significance: the
  * figures only, with n in every measure and every arm's rows.
  */
 function comparisonOf(arms, objectives, measures) {
@@ -2221,9 +2132,7 @@ function comparisonOf(arms, objectives, measures) {
     arms: arms.map((arm) => {
       const rows = objectives.filter((o) => arm.trusted.includes(o.issue) && !both.has(o.issue));
       const merged = rows.filter((o) => o.outcome === "merged");
-      // Its figures whole: no stage from before the rename left unread (#567).
-      const whole = merged.filter((o) => !o.legacyStages);
-      const known = whole.filter((o) => !o.cost.unknownRuns);
+      const known = merged.filter((o) => !o.cost.unknownRuns);
       const reasons = new Map();
       for (const o of rows) for (const code of o.cost.unknownWhy) reasons.set(code, (reasons.get(code) ?? 0) + 1);
       const m = (o) => measures.get(o.issue) ?? {};
@@ -2234,17 +2143,16 @@ function comparisonOf(arms, objectives, measures) {
         outcomes: Object.fromEntries([...OUTCOMES, null].map((k) => [k ?? "unread", rows.filter((o) => o.outcome === k).length])),
         merged: merged.length,
         usdPerMerged: Object.fromEntries(COST_KINDS.map((k) => [k, { ...measured(known, (o) => o.cost.usd[k], 6), leftOut: merged.length - known.length }])),
-        modelMinutes: measured(whole, (o) => m(o).modelMinutes ?? null, 2, merged),
-        wallMinutes: measured(whole, (o) => m(o).wallMinutes ?? null, 2, merged),
-        reviewRounds: measured(whole, (o) => o.reviewRounds, 2, merged),
-        fixPasses: measured(whole, (o) => m(o).fixPasses ?? null, 2, merged),
-        findings: armFindings(rows.filter((o) => !o.legacyStages)),
-        legacy: rows.filter((o) => o.legacyStages > 0).map((o) => o.issue),
+        modelMinutes: measured(merged, (o) => m(o).modelMinutes ?? null, 2),
+        wallMinutes: measured(merged, (o) => m(o).wallMinutes ?? null, 2),
+        reviewRounds: measured(merged, (o) => o.reviewRounds, 2),
+        fixPasses: measured(merged, (o) => m(o).fixPasses ?? null, 2),
+        findings: armFindings(rows),
         unknown: { runs: rows.reduce((t, o) => t + o.cost.unknownRuns, 0), objectives: rows.filter((o) => o.cost.unknownRuns).map((o) => o.issue), reasons: [...reasons].map(([code, count]) => ({ code, objectives: count, text: UNKNOWN_WHY[code] })).sort((a, b) => b.objectives - a.objectives || a.code.localeCompare(b.code)) },
         untrusted: [...arm.untrusted].sort((a, b) => a - b),
         unverifiable: [...arm.unverifiable].sort((a, b) => a - b),
         unchecked: arm.listed.filter((n) => !checked(arm, n)).sort((a, b) => a - b),
-        objectives: rows.map((o) => ({ issue: o.issue, outcome: o.outcome, usd: { ...o.cost.usd }, unknownRuns: o.cost.unknownRuns, modelMinutes: m(o).modelMinutes ?? null, wallMinutes: m(o).wallMinutes ?? null, reviewRounds: o.reviewRounds, fixPasses: m(o).fixPasses ?? null, findings: o.findings?.findings ?? null, legacyStages: o.legacyStages })),
+        objectives: rows.map((o) => ({ issue: o.issue, outcome: o.outcome, usd: { ...o.cost.usd }, unknownRuns: o.cost.unknownRuns, modelMinutes: m(o).modelMinutes ?? null, wallMinutes: m(o).wallMinutes ?? null, reviewRounds: o.reviewRounds, fixPasses: m(o).fixPasses ?? null, findings: o.findings?.findings ?? null })),
       };
     }),
   };
@@ -2264,8 +2172,7 @@ const round2 = (n) => Math.round(n * 100) / 100;
  * each one left out of any measure, with why: `comments-stopped` (the call budget stopped before its comments were all
  * read: every measure; readReport reads the thread of every Objective merged in the period it has not read whole, so
  * one it has not is one the budget stopped), `no-records` (its comments hold no record of cost: every measure; never a
- * $0), `legacy-records` (stages recorded before the rename to Pendulum, unread: its figures a lower bound, so every
- * measure, as an arm leaves it out), `unknown-runs` (a run of unknown cost, such as a stage before
+ * $0), `unknown-runs` (a run of unknown cost, such as a stage before
  * the period whose usage record was not read: its dollars), `no-passes` (its fix passes), `no-clock` (its wall clock;
  * its row's `clockWhy` says why).
  */
@@ -2285,9 +2192,7 @@ function perMergedOf(read, objectives, opts) {
     const body = c.body || "";
     return n !== null && (new RegExp(`^<!-- pendulum:${n}:(?:progress|vendor):(?:work|review):`).test(body) || decisionSpendEntries(body).length > 0 || (mine(c) && body.startsWith(finishMarker(n)) && !!readSummary(body, n)));
   };
-  // A stage recorded before the rename to Pendulum (#567, legacyIssue) is a record of cost too, unread: `legacy-records`.
   const recorded = new Set((comments || []).filter((c) => pushed(c) && costed(c)).map(markerIssue));
-  for (const c of comments || []) if (legacyIssue(c) !== null && pushed(c)) recorded.add(legacyIssue(c));
   const whyNot = (n) => (source.cut?.has(n) || !source.threadsWhole?.has(n) ? "comments-stopped" : !recorded.has(n) ? "no-records" : null);
   const whole = ns.filter((n) => !whyNot(n));
   // The same reads, the Objectives whole: no period, and their finish card summaries for that scope.
@@ -2305,11 +2210,10 @@ function perMergedOf(read, objectives, opts) {
   const why = (n) => {
     if (whyNot(n)) return [whyNot(n)];
     const o = byN.get(n);
-    if (o?.legacyStages > 0) return ["legacy-records"];
     if (!o || empty(o)) return ["no-records"];
     return [...(o.cost.unknownRuns ? ["unknown-runs"] : []), ...((m(n).fixPasses ?? null) === null ? ["no-passes"] : []), ...(o.wallMinutes === null ? ["no-clock"] : [])];
   };
-  const counted = whole.filter((n) => byN.has(n) && !byN.get(n).legacyStages && !empty(byN.get(n))).map((n) => byN.get(n));
+  const counted = whole.filter((n) => byN.has(n) && !empty(byN.get(n))).map((n) => byN.get(n));
   const known = counted.filter((o) => !o.cost.unknownRuns);
   const measured = (list, pick, digits) => {
     const s = spread(list.map(pick), digits);
@@ -2452,7 +2356,6 @@ function sourceOf(source, trust, missing, read, summaries = 0) {
     if (list.length) out.push({ code, count: list.length, counts: { objectives: list.length, stages: of instanceof Set ? null : of.stages }, issues: list, text });
   };
   if (source.stopped) out.push({ code: "stopped", count: 1, counts: none, issues: [], text: `the reads stopped at --max-calls ${calls.max} before ${source.stopped}: what is shown is partial` });
-  add("legacy-records", missing.legacy, `stages recorded before the rename to Pendulum, whose progress comments in the period carry the previous \`<!-- ${PREVIOUS_NAME}:<n>:progress:\` marker: the report reads none of them, so their dollars, tokens and passes are in no figure, and these Objectives' rows (\`legacyStages\`) leave them out`);
   if (!source.selfKnown) out.push({ code: "self-unknown", count: 1, counts: none, issues: [], text: "the login the token belongs to could not be read, so only Pendulum's App (--app) counts as Pendulum's own" });
   // No App id, whether or not a comment through an App was read (#564): unreadable (403) apart from not set (404).
   const unattributed = `so comments through a GitHub App or by another login that can push are not attributed to Pendulum (the count: those read, ${trust.vouched})`;
@@ -2492,7 +2395,7 @@ function sourceOf(source, trust, missing, read, summaries = 0) {
   // who cannot push, a stopped report had not decided it (`unchecked`), and a complete one read no record of theirs
   // (`no-record`). The token's own login is Pendulum's whatever it names.
   const inSet = !!read.scope && setScope(read.scope);
-  const marked = (read.comments ?? []).filter((c) => (markerIssue(c) !== null || legacyIssue(c) !== null) && (!inSet || read.issues?.has(markerIssue(c) ?? legacyIssue(c))));
+  const marked = (read.comments ?? []).filter((c) => markerIssue(c) !== null && (!inSet || read.issues?.has(markerIssue(c))));
   const refusedWhy = (login) => {
     const key = loginKey(login);
     const theirs = marked.filter((c) => loginKey(c?.user?.login) === key);
@@ -2505,7 +2408,7 @@ function sourceOf(source, trust, missing, read, summaries = 0) {
   };
   const refused = [...new Set(read.self ?? [])].filter((l) => loginKey(l) !== loginKey(source.login)).map((login) => ({ login, why: refusedWhy(login) })).filter((r) => r.why);
   return {
-    // Partial when the call budget stopped the reads, or stages from before the rename went unread.
+    // Partial when the call budget stopped the reads.
     complete: !out.some((m) => PARTIAL_CODES.includes(m.code)),
     stoppedAt: source.stopped ?? null,
     maxCalls: calls.max,
@@ -2773,8 +2676,6 @@ export function renderReport(r) {
     if (p.leftOut.length) out.push("", `- Left out: ${p.leftOut.map((x) => `#${x.issue} (${x.why.join(", ")})`).join("; ")}.`);
   }
   if (r.objectives.length) out.push("", "## Objectives", "", table(["Issue", "Outcome", "Route", "Blocked notices", "Wall min", "Work", "Rebase", "Review", ...COST_HEAD], r.objectives.map((o) => [`#${o.issue}`, `${o.outcome ?? "unread"}${o.running ? " (running)" : ""}`, o.route ?? "not recorded", o.blockedNotices, o.wallMinutes ?? "—", o.stages.work, o.stages.rebase, o.stages.review, ...costCells(o.cost)])));
-  const older = r.objectives.filter((o) => o.legacyStages > 0);
-  if (older.length) out.push("", `- Partial, stages recorded before the rename to Pendulum not read: ${older.map((o) => `#${o.issue} (${o.legacyStages} stage(s))`).join(", ")}.`);
   const f = r.findings;
   if (f.totals.findings || f.totals.reviewStages) {
     const counts = (x) => [x.findings, ...f.outcomes.map((o) => x.outcomes[o])];
@@ -2863,7 +2764,6 @@ function renderComparison(c, words) {
     if (arm.untrusted.length) out.push(`- Not counted for ${name(arm)}, its label applied by someone who cannot push: ${issues(arm.untrusted)}.`);
     if (arm.unverifiable.length) out.push(`- Not counted for ${name(arm)}, its labeller's permission unreadable with this token: ${issues(arm.unverifiable)}.`);
     if (arm.unchecked.length) out.push(`- Not counted for ${name(arm)}, its labeller not read before the call budget ran out: ${issues(arm.unchecked)}.`);
-    if (arm.legacy.length) out.push(`- Left out of ${name(arm)}'s measures and findings, with stages from before the rename to Pendulum not read: ${issues(arm.legacy)}.`);
   }
   for (const arm of [a, b]) {
     out.push("", `**${name(arm)}**: ${arm.n} Objective(s), ${arm.merged} merged.`, "", table(["Issue", "Outcome", ...COST_KINDS.map((k) => kindName[k]), "Unknown runs", "Model min", "Wall min", "Review rounds", "Fix passes", "Findings"], arm.objectives.map((o) => [`#${o.issue}`, o.outcome ?? "unread", ...COST_KINDS.map((k) => (o.usd[k] ? money(o.usd[k]) : "—")), o.unknownRuns, o.modelMinutes ?? "—", o.wallMinutes ?? "—", o.reviewRounds, o.fixPasses ?? "—", o.findings ?? "—"])));

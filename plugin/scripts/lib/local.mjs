@@ -120,20 +120,6 @@ export const pendulumKeyDir = (home = homedir()) => join(home, ".config", "pendu
  */
 export const stageReadsFile = (repo, home = homedir()) => join(pendulumKeyDir(home), "reads", `${String(repo.full).toLowerCase().replace("/", "--")}.json`);
 
-// The product's previous name (clockgrove/pendulum#465), kept only to refuse its key folder (previousKeyDirProblem).
-export const PREVIOUS_NAME = "factory";
-
-/**
- * Why local mode cannot start, or null: the key folder under the previous name, ~/.config/<previous>, is still there.
- * No sandbox denies it, so the App key, the Vercel AI Gateway key and the tokens a copy left in it are readable by every stage.
- * serve, run and doctor refuse until it is moved to ~/.config/pendulum (moved, not copied). lstat: a link counts.
- */
-export function previousKeyDirProblem(home = homedir()) {
-  const old = join(home, ".config", PREVIOUS_NAME);
-  if (!lstatSync(old, { throwIfNoEntry: false })) return null;
-  return `${old} exists and no sandbox denies it, so any key or token in it is readable by every stage; move it, never copy it: mv ${old} ${pendulumKeyDir(home)} (with ${pendulumKeyDir(home)} already there, move each file across, then remove ${old})`;
-}
-
 /**
  * Pendulum's key file for a hosted decision provider in local mode (adapters/decider.mjs HOSTED, its `keyFile`):
  * ~/.config/pendulum/vercel-ai-gateway-key for the gateway, ~/.config/pendulum/openrouter-api-key for OpenRouter

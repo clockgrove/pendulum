@@ -10,7 +10,7 @@ import { pendulumBuild } from "../scripts/lib/release.mjs";
 import { progressTail, writeUsage } from "../scripts/lib/session.mjs";
 import { costOf, loadPrices } from "../scripts/lib/cost-join.mjs";
 import { BILLING_WORDS, parseClaude } from "../scripts/lib/usage.mjs";
-import { COST_KINDS, REPORT_SCHEMA, artifactVerdict, cutOf, olderPullsWanted, outcomeOf, permissionRefused, pullsStopEarly, pushedBy, recordFields, renderReport, threadsToRead, usageRecordOf } from "../scripts/lib/report.mjs";
+import { COST_KINDS, PARTIAL_CODES, REPORT_SCHEMA, artifactVerdict, cutOf, olderPullsWanted, outcomeOf, permissionRefused, pullsStopEarly, pushedBy, recordFields, renderReport, threadsToRead, usageRecordOf } from "../scripts/lib/report.mjs";
 import { appIdReads, readLocalAppId } from "../scripts/lib/app-id.mjs";
 import { renderStatus, statusReads } from "../scripts/lib/status.mjs";
 import { passLedger } from "../scripts/lib/usage.mjs";
@@ -18,7 +18,6 @@ import { artifactsToRead, pendulumOwn } from "../scripts/lib/finish-card.mjs";
 import { splitForeign } from "../../bench/lib/collect.mjs";
 import { scoreObjective } from "../../bench/lib/objective.mjs";
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { PREVIOUS_NAME } from "../scripts/lib/local.mjs";
 import { newForms } from "./fixtures/progress-new-form.mjs";
 import { driveWith, reportOf } from "./fixtures/report-read.mjs";
 
@@ -298,7 +297,7 @@ test("report: --json keeps its schema: every field the documented shape names, o
   assert.deepEqual(keys(r.breakdowns.stage[0]), ["cost", "key", "stages", "tokens"]);
   assert.deepEqual(keys(r.breakdowns.pass[0]), ["cost", "decisionRecords", "key", "modelMinutes", "passes", "spendLineStages", "tokens"]);
   assert.deepEqual(keys(r.breakdowns.model[0]), ["basis", "cost", "key", "stages", "tokens", "usdPerModelMinute"]);
-  assert.deepEqual(keys(r.objectives.find((o) => o.issue === 3)), ["asked", "blockedNotices", "churn", "clockWhy", "cost", "decisionRecords", "findings", "issue", "legacyStages", "merged", "modelMinutes", "outcome", "passes", "reviewRounds", "route", "running", "stageTimes", "stages", "started", "time", "title", "tokens", "unpricedPasses", "url", "usdPerModelMinute", "wallMinutes"]);
+  assert.deepEqual(keys(r.objectives.find((o) => o.issue === 3)), ["asked", "blockedNotices", "churn", "clockWhy", "cost", "decisionRecords", "findings", "issue", "merged", "modelMinutes", "outcome", "passes", "reviewRounds", "route", "running", "stageTimes", "stages", "started", "time", "title", "tokens", "unpricedPasses", "url", "usdPerModelMinute", "wallMinutes"]);
   assert.deepEqual(keys(r.hotSpots.reviewLoops.items[0]), ["issue", "reviewerPasses", "reviews"]);
   assert.deepEqual(keys(r.hotSpots.costPerModelMinute.items[0]), ["billing", "model", "pricedMinutes", "pricedPasses", "usd", "usdPerModelMinute"]);
   assert.deepEqual(keys(r.hotSpots), ["answerAndFixPasses", "blockedOrUnmergedSpend", "blockedStages", "cacheWriteShare", "costPerModelMinute", "reviewLoops"]);
@@ -1038,69 +1037,14 @@ test("report (#568): the model rows add up to the totals exactly, by pass and by
   assert.deepEqual(rowSums(r.breakdowns.model), usd(r.totals));
 });
 
-/**
- * A stage's progress comment as written before the rename to Pendulum (#567): the same head with the previous name, its
- * own spend line under that name too. `head` overrides the marker line.
- */
-const before = (n, stage, key, { usd = 999, head = null, ...rest } = {}) =>
-  comment(n, [head ?? `<!-- ${PREVIOUS_NAME}:${n}:progress:${stage}:${key} -->`, `${stage}: started.`, `<!-- ${PREVIOUS_NAME}:spend ${JSON.stringify({ usd })} -->`].join("\n"), rest);
-
-test("report (#567): stages recorded before the rename to Pendulum are named, never read: legacy-records lists them, the report is partial, and an Objective with both is marked", async () => {
+test("report: a call budget stop makes the report partial, says so in one line, and the command exits STOPPED_EXIT on it", async () => {
   const { json: plain } = await report(world(), { since: "2026-11-17" });
   assert.equal(plain.source.complete, true);
-  assert.ok(!plain.source.missing.some((m) => m.code === "legacy-records"));
-  assert.ok(plain.objectives.every((o) => o.legacyStages === 0));
-  const w = world();
-  w.comments.push(
-    // #7 straddles the rename: a build under the previous marker by the App, in the period, beside its Pendulum stages.
-    before(7, "work", "40001", { at: "2026-11-17T03:30:00Z" }),
-    // #20: only stages from before the rename, by the local login (a work and a review stage) and by a member.
-    before(20, "work", "local-a1", { user: ME, at: "2026-11-17T02:00:00Z" }),
-    before(20, "review", "local-a2", { user: ME, at: "2026-11-17T02:30:00Z" }),
-    before(20, "work", "local-a3", { user: { login: "teammate", type: "User" }, association: "MEMBER", at: "2026-11-17T02:40:00Z" }),
-    // #26: through another GitHub App (the stage of unknown cost a Pendulum marker there would be): counts.
-    before(26, "work", "1", { user: { login: "otherapp[bot]", type: "Bot" }, association: "NONE", app: { id: 99, slug: "otherapp" }, at: "2026-11-17T02:00:00Z" }),
-    // None of these: a stranger's paste, one before the period, one on another issue than its marker names, and heads
-    // that are not the progress marker's exact grammar.
-    before(21, "work", "1", { user: { login: "stranger", type: "User" }, association: "NONE", at: "2026-11-17T02:00:00Z" }),
-    before(27, "work", "1", { user: { login: "github-actions[bot]", type: "Bot" }, association: "NONE", app: { id: 15368, slug: "github-actions" }, at: "2026-11-17T02:00:00Z" }),
-    before(22, "work", "1", { at: "2026-11-16T23:00:00Z", updated: "2026-11-17T01:00:00Z" }),
-    before(23, "work", "1", { head: `<!-- ${PREVIOUS_NAME}:24:progress:work:1 -->` }),
-    before(25, "work", "1", { head: `<!-- ${PREVIOUS_NAME}:25:progress:build:1 -->` }),
-    before(25, "work", "1", { head: `<!-- ${PREVIOUS_NAME}:25:progress:work -->` }),
-    before(25, "work", "1", { head: `x <!-- ${PREVIOUS_NAME}:25:progress:work:1 -->` }),
-    before(25, "work", "1", { head: `<!-- ${PREVIOUS_NAME}:25:progress:work:1 --> x` }),
-  );
-  const { json: r } = await report(w, { since: "2026-11-17" });
-  // Not a budget stop (the command exits 0 on no stop, below), but not complete.
-  assert.equal(r.source.complete, false);
-  assert.equal(r.source.stoppedAt, null);
-  const entry = r.source.missing.find((m) => m.code === "legacy-records");
-  assert.deepEqual([entry?.issues, entry?.count, entry?.counts], [[7, 20, 26], 3, { objectives: 3, stages: 5 }], JSON.stringify(r.source.missing));
-  assert.match(entry.text, /^stages recorded before the rename to Pendulum/);
-  // No figure of theirs is read: every figure is the same as without them, and #20 has no row.
-  // Per merged Objective (#570), #7's figures are a lower bound: left out of every measure, `legacy-records`.
-  const figures = (x) => ({ totals: { ...x.totals, perMerged: undefined }, unknown: x.unknown, breakdowns: x.breakdowns, findings: x.findings, hotSpots: x.hotSpots, rows: x.objectives.map(({ legacyStages, ...o }) => o) });
-  assert.deepEqual(figures(r), figures(plain));
-  assert.deepEqual(r.totals.perMerged.leftOut.find((x) => x.issue === 7), { issue: 7, why: ["legacy-records"] });
-  assert.deepEqual([r.totals.perMerged.n, r.totals.perMerged.reviewRounds.n, plain.totals.perMerged.reviewRounds.n], [2, 1, 2]);
-  assert.equal(byIssue(r, 7).legacyStages, 1);
-  assert.equal(byIssue(r, 20), undefined);
-  assert.ok(r.objectives.filter((o) => o.issue !== 7).every((o) => o.legacyStages === 0));
-  const md = renderReport(r);
-  assert.match(md, /^\*\*Partial:\*\* stages recorded before the rename to Pendulum[^\n]* \(#7, #20, #26\)\.$/m);
-  assert.match(md, /^- Partial, stages recorded before the rename to Pendulum not read: #7 \(1 stage\(s\)\)\.$/m);
-  // A set reads only its own: --issue 7 names #7 alone; a period that ends before them names none.
-  const { json: seven } = await report(w, { issue: 7 });
-  assert.deepEqual([seven.source.complete, seven.source.missing.find((m) => m.code === "legacy-records")?.issues, byIssue(seven, 7).legacyStages], [false, [7], 1]);
-  const { json: early } = await report(w, { since: "2026-11-17", until: "2026-11-17T01:30:00Z" });
-  assert.equal(early.source.complete, true);
-  // A budget stop has both codes, each with its line.
-  const { json: cut } = await report(w, { since: "2026-11-17", "max-calls": 2 });
+  const { json: cut } = await report(world(), { since: "2026-11-17", "max-calls": 2 });
   assert.equal(cut.source.complete, false);
   assert.notEqual(cut.source.stoppedAt, null);
-  const partial = cut.source.missing.filter((m) => ["stopped", "legacy-records"].includes(m.code));
-  assert.deepEqual(partial.map((m) => m.code), ["stopped", "legacy-records"]);
+  const partial = cut.source.missing.filter((m) => PARTIAL_CODES.includes(m.code));
+  assert.deepEqual(partial.map((m) => m.code), ["stopped"]);
   assert.match(partial[0].text, /^the reads stopped at --max-calls 2 /);
   // The teammate's permission was not read: unchecked, never trusted.
   assert.deepEqual([cut.source.stoppedAt, cut.source.missing.find((m) => m.code === "author-unchecked")?.issues], ["permissions", [7]]);

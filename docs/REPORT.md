@@ -16,8 +16,6 @@ pendulum report [--since DATE] [--until DATE] [--issue N[,N...] | --label NAME |
   - Someone who can push is the owner, or a member or collaborator with write, maintain or admin permission (one call per login). A permission not read (`author-unchecked`) or unreadable (`author-unverifiable`) is never trusted.
   - A stage comment by another login that can push, or through another App, is a stage of unknown cost (`unattributed`), its decision-spend lines decision calls of unknown cost. Anyone else's markers, `github-actions[bot]`'s included, count nothing.
   - `source.trusted` lists the trusted logins and App, and the `--self` logins refused, with why.
-- **Before the rename.** A stage recorded before Clockgrove Factory became Pendulum has a progress comment headed `<!-- factory:<n>:progress:<work|review>:<key> -->`, and an issue labelled then has `factory:objective` or `factory:running` label events (GitHub keeps a renamed label's old name on its events). The report reads none of them: no dollars, tokens, passes or start of the clock.
-  Each is listed under `legacy-records` in `source.missing` and counted in its row's `legacyStages`; the report is partial (`source.complete` false) but exits 0.
 
 ## Compare two arms
 
@@ -31,7 +29,7 @@ pendulum report --compare-label wave-6 --compare-label wave-7   # any two labels
 - **Arms.** Each arm is every issue with its label, read whole (`--since` and `--until` refused). An issue in both arms is in neither (`comparison.inBoth`).
 - **Who applied the label.** It counts only when its last applier (the issue's timeline) can push or is a named maintainer; anyone else's, a bot's or an App's is `untrusted` (`label-untrusted`), an unreadable applier's permission `unverifiable` (`label-unverifiable`).
 - **Per arm:** n and outcomes; then, over merged Objectives, the median and p25..p75 of dollars per billing kind, model minutes, wall clock, review rounds and fix passes; and runs of unknown cost with reasons. Medians interpolate between the closest ranks.
-- **Left out** (`leftOut`): a merged Objective with a run of unknown cost from every dollar measure, one missing a measure from that one, one with `legacyStages` from all (listed in `legacy`). A kind's median counts an Objective billed at another kind as $0.
+- **Left out** (`leftOut`): a merged Objective with a run of unknown cost from every dollar measure, one missing a measure from that one. A kind's median counts an Objective billed at another kind as $0.
 - **No claims:** no difference between arms, significance test or total across kinds; every measure carries its n. `totals`, `breakdowns`, `objectives` and `hotSpots` cover both arms together.
 
 ## Rate ratios
@@ -73,7 +71,7 @@ The JSON's `schema` is `pendulum-report/2`. Renaming, removing or retyping a fie
 | `objectives` | One row per Objective, below |
 | `hotSpots` | Each `{rankBy, items}`, largest first: `reviewLoops` (`issue`, `reviews`, `reviewerPasses`), `answerAndFixPasses` (`unrecorded`: Objectives with no ledger), `cacheWriteShare` (per pass label), `costPerModelMinute` (`model`, `billing`, `usd`, `pricedMinutes`, `pricedPasses`, `usdPerModelMinute`), `blockedOrUnmergedSpend` (Objectives ended Blocked or closed unmerged: `stages`, `cost`), `blockedStages` (stages whose spend line records `exit` `blocked`: `stages`, `keys`, `cost`; `unrecorded`: Objectives with a stage that does not say) |
 | `faults` | Each `{rankBy, items}`: [Faults](#faults) |
-| `comparison` | Null without `--compare` or `--compare-label`. Else `inBoth` and two `arms`: `label`, `experiment`, `n`, `outcomes`, `merged`; `usdPerMerged` (per kind), `modelMinutes`, `wallMinutes`, `reviewRounds`, `fixPasses`, each `{median, p25, p75, n, leftOut}`; `findings`, `unknown`, `untrusted`, `unverifiable`, `unchecked`, `legacy`, and per-Objective `objectives` |
+| `comparison` | Null without `--compare` or `--compare-label`. Else `inBoth` and two `arms`: `label`, `experiment`, `n`, `outcomes`, `merged`; `usdPerMerged` (per kind), `modelMinutes`, `wallMinutes`, `reviewRounds`, `fixPasses`, each `{median, p25, p75, n, leftOut}`; `findings`, `unknown`, `untrusted`, `unverifiable`, `unchecked`, and per-Objective `objectives` |
 | `rates` | Null without `--rates`. Else `words`, `usable` (false when no ratio could be weighed), `candidates`, `basis`, `tables` (`{vendor, file, date}`), `items` (`{model, rateOf, candidate, candidateRateOf, vendor, mix, long, ratio}`) and `skipped` (`{model, candidate, why, text}`) |
 | `source` | `complete`, `stoppedAt`, `maxCalls`, `calls` (`planned`, `plannedAtLeast`, `made`, `byKind`), `trusted` (`logins`, `refused`, `app`, `appFrom`, `appWhy`), `read` (counts of comments, issues, PRs, artifacts, local records and `summaries`), `missing` (below) |
 
@@ -86,10 +84,9 @@ Each `objectives` row holds:
 - `cost` and `tokens`.
 - `modelMinutes`: to a hundredth; null unless every stage has its ledger, none is unattributed, and every harness pass has its times.
 - `usdPerModelMinute`: per billing kind, `{usd, pricedMinutes, pricedPasses, usdPerModelMinute}` over timed passes with all dollars reported; `unpricedPasses` counts the rest.
-- `legacyStages`: its unread stages from before the rename (0 for none).
 - `findings`: its review findings; null with no findings record.
 - `asked`, `churn`: [Where the dollars went](#where-the-dollars-went).
-- `started` (first activation), `merged` (its last merge), `wallMinutes` between them, and `clockWhy` when any is null: `not-merged`, `outcome-unread`, `no-card`, `no-label`, `renamed`, or `timeline-unread`.
+- `started` (first activation), `merged` (its last merge), `wallMinutes` between them, and `clockWhy` when any is null: `not-merged`, `outcome-unread`, `no-card`, or `no-label`.
 - `route`: one route, `mixed`, or null when not recorded.
 - `blockedNotices`: Pendulum's Blocked notices in the period (a repeated Block updates its one notice).
 - `running`: whether the issue carried the Running label when read.
@@ -103,7 +100,6 @@ Each `objectives` row holds:
 | `stopped` | The call budget ended the reads |
 | `comments-stopped` | An Objective's comments not all read; the rest are runs of unknown cost |
 | `stopped-before-records`, `ledger-stopped`, `model-stopped` | Usage records, ledgers or models the budget did not reach (`ledger-stopped` lists `stages`) |
-| `legacy-records` | Stages from before the rename, unread |
 | `app-unreadable`, `app-not-given` | No App id: the variable gave 403, or is not set |
 | `self-unknown` | The login the token belongs to could not be read |
 | `unattributed` | Stage comments Pendulum cannot attribute to itself |
@@ -132,7 +128,6 @@ Each Objective's `asked` and `churn` are its finish card's breakdown ([USAGE.md]
 It holds `n`, then `usd` (per kind, over those with no run of unknown cost), `reviewRounds`, `fixPasses` and `wallMinutes`, each `{median, p25, p75, n, leftOut}`, `leftOut` the count it leaves out. `perMerged.leftOut` lists `{issue, why}`, `why` a list of:
 
 - `comments-stopped`: the budget stopped before its comments were read.
-- `legacy-records`: it has stages from before the rename.
 - `no-records`: its thread holds no cost record.
 - `unknown-runs`: a run of unknown cost, so no dollars.
 - `no-passes`: no fix pass count.
@@ -150,13 +145,13 @@ Each finish card ([USAGE.md](USAGE.md#the-finish-card)) carries one hidden line 
 | Field | What it holds |
 | --- | --- |
 | `v`, `pendulum`, `issue` | Version, the Pendulum release that posted the card, the issue |
-| `started`, `merged`, `wallMs` | The card's clock and its wall time; `wallMs` is null when the issue has label events from before the rename or no recorded activation |
+| `started`, `merged`, `wallMs` | The card's clock and its wall time; `wallMs` is null with no recorded activation |
 | `workMs`, `waitMs`, `waits` | The wall time's parts, and its recorded waits, oldest first: `{kind, why, start, end, blockers}`. `kind` is `blocked-by`, `paused`, `blocked` or `question`. `why` is `blocked-by`, `usage-limit`, `outage`, `you` or null. `blockers` names the blocking issues. No time is in two waits |
 | `prs`, `commits`, `additions`, `deletions`, `files` | The merged PRs and their change, summed over a split |
 | `checks`, `reviews` | `{passed, failed, required}` of the gating checks; `{count, findings}` of Pendulum's reviews |
 | `stageCounts` | `{work, rebase, review}`; a build and a split part are `work` |
 | `passes`, `decisionRecords`, `modelMinutes`, `tokens` | As the report's Objective row counts them |
-| `labelled`, `labelledWallMs`, `clockWhy` | The scorer's first activation and the wall time from it to the merge; `clockWhy` is `renamed` for an issue labelled before the rename |
+| `labelled`, `labelledWallMs` | The scorer's first activation and the wall time from it to the merge |
 | `cost` | `{usd, cents, unknown, why, byBilling}`, sandbox included |
 | `sandbox` | The cloud sandbox's own `{usd, cents, unknown, why, foreign}`, or null |
 | `stages` | In time order: `kind` (`build`, `part`, `work`, `rebase`, `review`), `key`, `part`, `model`, `harness`, `version`, `ms`, `usd`, `cents`, `unknown`, `why`, `byBilling`, `sandbox`, `churn`, `tokens`, `passes`, `noPass` (ran no review round), `time`, `unattributed` |
