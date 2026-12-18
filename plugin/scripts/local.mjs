@@ -1628,7 +1628,6 @@ export function actionStateOf(list, { route = "" } = {}) {
   return w.state === "active" ? "live" : /^(disabled_\w+|deleted)$/.test(w.state ?? "") ? "none" : null;
 }
 
-/** The start's line when this plugin, which runs every stage here, is older than the release the committed workflow pins; else null. */
 /** A probe run's usage directory, in its own folder. */
 const usageDirOf = (ws) => join(ws, "usage-probe");
 
@@ -1642,8 +1641,9 @@ export async function probeHere({ checkout, repo = null }) {
   return l.sandboxProbe();
 }
 
+/** The start's line when this plugin, which runs every stage here, is older than the release the committed workflow pins; else null. */
 export function pluginLine(committed) {
-  const c = committed?.text ? pluginVersionCheck(committed.text) : null;
+  const c = committed?.text ? pluginVersionCheck(committed.text, PENDULUM_VERSION, () => runningPendulum().commit) : null;
   return c?.status === "WARN" ? `${c.detail}; ${c.fix}` : null;
 }
 
