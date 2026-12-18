@@ -354,11 +354,11 @@ export function localToolchain({ path = "", off = [], home = homedir(), execPath
  * (localPackageManager) and every other tool the repository's own commands run (repositoryTools), the latter two linked
  * from `<usageDir>/toolbin`, which no sandbox may write. Returns {lead, readable, denied, probe, unresolved}: the
  * directories to put first on each command's PATH (after Pendulum's git), those readable read-only, those denied, what the
- * probe proves (probeDriver, Claude Code's local probe) and the command words not made visible (repositoryTools). Codex's
- * sandbox reads the whole system but the credential stores, so its commands find them all as the developer does: nothing.
+ * probe proves (probeDriver, Claude Code's local probe) and the command words not made visible (repositoryTools). Every
+ * harness's stage gets them: Codex's sandbox and Pendulum's own commands hide the home too (#1370, local.mjs stageReads).
  */
 export function localTools({ harness, clone, commands = {}, path = "", off = [], usageDir, os = process.platform, home = homedir() }) {
-  if (!["claude", "copilot"].includes(harness) || os !== "linux") return { lead: [], readable: [], denied: [], probe: null, unresolved: [] };
+  if (!["claude", "codex", "copilot"].includes(harness) || os !== "linux") return { lead: [], readable: [], denied: [], probe: null, unresolved: [] };
   const toolchain = localToolchain({ path, off, home });
   const pm = localPackageManager({ clone, path, off, home });
   const repo = repositoryTools({ clone, commands, path, off, home, skip: pm ? [pm.name] : [] });

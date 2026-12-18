@@ -400,7 +400,9 @@ test("the outer sandbox: host sockets unreadable, the harness's settings, MCP co
   const s = harnessOuterSettings({ harness: "claude", writable: ["/c"], clone: "/c", home: "/h", env: { SSH_AUTH_SOCK: "/tmp/ssh-x/agent.1" } });
   const covered = (list, p) => list.some((q) => p === q || p.startsWith(`${q}/`));
   for (const p of [`/run/user/${process.getuid()}`, "/run/dbus", "/var/run/docker.sock", "/tmp/ssh-x", "/run/WSL", "/mnt/wslg", "/run/snapd.socket", "/run/snapd-snap.socket", "/tmp/.X11-unix"]) assert.ok(covered(s.filesystem.denyRead, p), p);
-  assert.deepEqual(s.filesystem.denyRead.filter((p) => s.filesystem.denyRead.some((q) => q !== p && p.startsWith(`${q}/`))), [], "one entry per tree");
+  // Outside the home, which is hidden whole with its credential stores denied again inside whatever is bound back (#1370).
+  const sockets = s.filesystem.denyRead.filter((p) => !covered(["/h"], p));
+  assert.deepEqual(sockets.filter((p) => sockets.some((q) => q !== p && p.startsWith(`${q}/`))), [], "one entry per tree");
   assert.ok(hostSockets({}, 1000, { roots: [], bound: () => [] }).includes("/run/user/1000"));
   for (const p of harnessHomeGuards("claude", {}, "/h")) assert.ok(s.filesystem.denyWrite.includes(p), p);
   assert.ok(s.filesystem.denyWrite.includes("/h/.claude.json") && !s.filesystem.allowWrite.includes("/h/.claude.json"), "its MCP servers live there");

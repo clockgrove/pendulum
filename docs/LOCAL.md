@@ -406,7 +406,7 @@ The repository's `PENDULUM_*` variables override it, as on the Action (INSTALL.m
 
 Local mode takes the Action's inputs as `PENDULUM_<INPUT>`, plus the settings below.
 It never takes a secret or a per-run name (`PENDULUM_MODE`, `PENDULUM_ISSUE`, `PENDULUM_PR`, `PENDULUM_VARS`, `PENDULUM_ACCOUNT`) from the workflow.
-`PENDULUM_LOCAL_TOKEN`, `PENDULUM_LOCAL_APP_ID`, `PENDULUM_LOCAL_APP_KEY` and `PENDULUM_LOCAL_AUTO_ACCOUNT` come only from your shell.
+`PENDULUM_LOCAL_TOKEN`, `PENDULUM_LOCAL_APP_ID`, `PENDULUM_LOCAL_APP_KEY`, `PENDULUM_LOCAL_AUTO_ACCOUNT` and `PENDULUM_LOCAL_READ` come only from your shell.
 Any other `PENDULUM_*` name is dropped from stages and logged, and doctor warns.
 
 **Your shell wins** over the workflow and variables for these, except where noted:
@@ -551,13 +551,13 @@ No credential of yours is in its environment unless you pass one (`PENDULUM_LOCA
   Every command the model runs goes through the harness's own sandbox: bubblewrap on Linux and WSL2, Seatbelt on macOS.
 - On Linux the whole harness runs inside an outer `srt` sandbox ([The outer sandbox on Linux](#the-outer-sandbox-on-linux)).
   Copilot runs locally only there: its own sandbox applies its file policy best-effort.
-- Pendulum's own commands (setup, install, validation) run in `srt` with the model's reach, because they run on a tree the model edited.
+- Pendulum's own commands (setup, install, validation) run in `srt` with the model's reach: the model edited their tree.
   An unstarted sandbox is retried once; then the stage Blocks, naming the mount.
 
 ### Logins and credential stores
 
-Credential stores are unreadable: `~/.ssh`, `~/.aws`, `~/.config/gh`, `~/.config/pendulum`, and others.
-Every harness login on disk is hidden:
+Credential stores are unreadable even inside an allowed folder: `~/.ssh`, `~/.aws`, `~/.config/gh`, `~/.config/pendulum`, and others.
+So is every harness login on disk:
 - `~/.claude/.credentials.json`, `~/.claude.json`, `~/.codex`, `~/.copilot` and `~/.config/github-copilot`;
 - every `~/.claude-*`, `~/.codex-*` and `~/.copilot-*` folder;
 - the folders `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `COPILOT_HOME` name in `serve`'s environment;
@@ -565,7 +565,6 @@ Every harness login on disk is hidden:
 
 Each path is judged by where it really leads.
 The stage's own login files are denied to every command; only the harness process reads them.
-A login stored elsewhere under another name is not found.
 On macOS, Claude Code's Keychain login is not covered.
 `pendulum doctor` lists the logins it found and warns about any a harness could write.
 
@@ -627,21 +626,21 @@ Each harness runs git on the host, outside its command sandbox.
 ### The outer sandbox on Linux
 
 On Linux the whole harness runs in `srt`, so what it runs on the host cannot:
-- read the credential stores or any other harness login;
+- read your home beyond its state, install and the stage's allow-list;
 - write outside the clone, the stage's directories and the harness's own state;
 - reach hosts beyond the sandboxes' list and the harness's API hosts;
 - reach the host's unix sockets (buses, container daemons, X and WSL sockets, ssh and gpg agents) or a VM's host (AF_VSOCK).
 
-macOS has no outer sandbox, because Seatbelt cannot nest.
+macOS has none: Seatbelt cannot nest.
 In the harness's own state, only what a run needs is writable; settings, hooks, MCP servers, plugins, skills and other projects are read-only.
 If `srt` leaves PATH mid-stage, the stage waits up to `PENDULUM_LOCAL_WAIT_MINUTES`, then Blocks naming `npm i -g @anthropic-ai/sandbox-runtime@latest`.
 
 Codex runs in the outer sandbox only where its own sandbox starts inside it, checked once per machine, account and version set.
-Where it does not, `serve` says so once and Codex runs with the other guards.
+Elsewhere `serve` says so once and Codex runs with the other guards.
 
 Copilot needs `/dev/net/tun`, `slirp4netns`, `iptables` and related tools inside the outer sandbox, checked once per machine.
 Where that fails, `serve` refuses `PENDULUM_HARNESS=copilot`.
-On Linux Copilot gets a private `TMPDIR`, denied to its commands, and writes no logs, because it would open both to every command.
+On Linux Copilot gets a private `TMPDIR`, denied to its commands, and writes no logs: it would open both to every command.
 
 ### The GitHub token
 
@@ -649,19 +648,19 @@ The harness holds no GitHub token; what it needs from GitHub is in `$PENDULUM_IN
 Pendulum's own calls use the fine-grained token for this repository, never your `gh` login.
 Each stage reads the token once from a pipe, never from its environment or a file, and no sandbox can read `/proc`.
 
-### Your toolchain in the sandbox
+### What a stage reads under your home
 
-Copilot's and Claude Code's sandboxes show none of your home by default; Codex's reads everything but credential stores.
-Pendulum makes visible only what the repository's commands need, read-only:
-- **Node:** the first `node` on your PATH, by real path, with its install prefix.
-- **The package manager:** the pnpm or yarn `packageManager` (else the lockfile) names, as your PATH resolves it (corepack, a standalone install, or mise, asdf or Volta).
-- **Other tools:** each command word in the validation, setup and install commands and the `package.json` scripts they run, resolved through mise, asdf, Volta, pyenv or rbenv pins.
+Every sandbox, file tools included, hides your home; a stage reads there only:
+- **Its own:** the Objective's clone, package caches, usage and temp directories.
+- **Resolved tools** (Linux), read-only: your PATH's first `node` with its install prefix; the pnpm or yarn `packageManager` or the lockfile names; and each command word of the validation, setup and install commands and their `package.json` scripts, through mise, asdf, Volta, pyenv or rbenv pins.
+  - A tool's own install (a pyenv version, a Homebrew keg, `/nix/store`, `/opt/<name>`, `/usr/local`) is read whole; an agent-editable script's word gets its executable alone.
+  - Never a harness, `pendulum`, `srt` or `bwrap`, nor anything sandbox-writable.
+  - rustup's proxies are not resolved; `serve` names any unresolved word.
+- **Toolchain folders**, read-only, outside Claude Code's and Copilot's sandboxes: nvm, Volta, mise, asdf, fnm, pnpm, Bun, Deno, Cargo, rustup, `~/go`, pyenv, rbenv, uv, SDKMAN, or where their variables point.
+- **`PENDULUM_LOCAL_READ`:** more read-only paths inside your home, `:`-separated (`~/.cache/ms-playwright`).
+  Only the shell starting `serve` sets it, never the workflow or a variable; doctor names dropped entries.
 
-A tool whose install is all its own (a pyenv or rbenv version, a Homebrew Cellar keg, `/nix/store`, `/opt/<name>`, `/usr/local`) gets that install, whichever command names it.
-Otherwise a word from a `package.json` script, which the agent can edit, gets its executable alone.
-Nothing in your home root, near a credential store, or sandbox-writable is ever exposed, and a `package.json` script never exposes `pendulum`, `claude`, `codex`, `copilot`, `srt` or `bwrap`.
-rustup's proxies are not supported.
-`serve` names any word it cannot resolve.
+Outside the outer sandbox, Codex's commands can still list names in your home and read a file made there mid-run.
 
 ### The sandbox probes
 
@@ -669,7 +668,7 @@ Before every Copilot start, and every Claude Code start on Linux, a probe runs o
 The command must not see secrets or write your home.
 It must find `.git/config` read-only, an off-list host refused, and node and the toolchain running.
 A broken rule Blocks the stage (`sandbox`).
-`pendulum doctor` runs the Claude Code probe too (`claude sandbox: start`), filling the machine's package-manager cache, and names the node, package manager and tools it resolves.
+`pendulum doctor` runs the Claude Code probe too (`claude sandbox: start`), filling the machine's package-manager cache, and names the node, package manager, tools and home folders (`home reads`) a stage reads.
 
 ## Known limits
 
@@ -681,7 +680,7 @@ A broken rule Blocks the stage (`sandbox`).
   - A workflow with `PENDULUM_PROJECT` still finds the board by node id.
     Without it, rename the board `Pendulum: NEW-NAME` first, then run `setup --apply project,workflow`; the other order creates a second, empty board.
 - Validation, setup and install commands may bind unix sockets under `$TMPDIR`; the harness's own commands may not (on Linux, a plain failure).
-  Playwright's headless shell (`chromium_headless_shell`, its `headless: true` default) runs, but not full Chrome, which needs one; Claude Code's and Copilot's commands cannot see `~/.cache/ms-playwright`.
+  Playwright's headless shell (`chromium_headless_shell`, its `headless: true` default) runs, but not full Chrome, which needs one.
   A `127.0.0.1` server works: each sandbox owns its loopback.
 - `/tmp` is read-only in the sandboxes; temp files go to `$TMPDIR`.
   Turborepo's strict mode drops `TMPDIR` unless `turbo.json` lists it in `globalPassThroughEnv`.

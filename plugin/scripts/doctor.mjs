@@ -33,7 +33,7 @@ import { unprefixedGatewayKey, unrelayedGatewayKeys } from "./lib/worker-relay.m
 import { backend } from "./lib/backend.mjs";
 import { LFS_FETCH_WARN_BYTES, defaultFetch, lfsVersion, usesLfs } from "./lib/lfs.mjs";
 import { ROUTE_CREDENTIAL_INPUTS, ROUTE_SECRETS, accountEnv, accountSecretText, accountToken, chatgptLogin, defaultAccount, jobLevelCredentials, loadAccounts, routeAccounts, routeAccountsText, routeAutoSetting, routeCredentialEnv, routeCredentialSecrets, routeInputs, routeSecretSuffix, routeStageAccount, sandboxRoots } from "./lib/accounts.mjs";
-import { LOCAL_DOMAINS, PREVIOUS_NAME, SRT_FIX, SRT_FLOOR, TOKEN_LINK_FIX, pendulumKeyDir, previousKeyDirProblem, cloneRepo, codexLocalConfig, tokenLinkDetail, codexWrapper, credentialPaths, committedWorkflowEnv, droppedDomains, gitGuardScript, harnessInstall, harnessLogins, harnessOuterSettings, localBaseEnv, localToken, loginsExposedBy, ownLogin, ownLoginProblems, outerProbe, sandboxDroppedHosts, readWorkflowEnv, srtAtFloor, srtVersion, stageTemp, stageTmpBase, workflowEnv, writeOuterBwrap } from "./lib/local.mjs";
+import { LOCAL_DOMAINS, PREVIOUS_NAME, SRT_FIX, SRT_FLOOR, TOKEN_LINK_FIX, pendulumKeyDir, previousKeyDirProblem, cloneRepo, codexLocalConfig, tokenLinkDetail, codexWrapper, credentialPaths, committedWorkflowEnv, droppedDomains, gitGuardScript, harnessInstall, harnessLinks, harnessLogins, harnessOuterSettings, stageReads, LOCAL_READ_ENV, localBaseEnv, localToken, loginsExposedBy, ownLogin, ownLoginProblems, outerProbe, sandboxDroppedHosts, readWorkflowEnv, srtAtFloor, srtVersion, stageTemp, stageTmpBase, workflowEnv, writeOuterBwrap } from "./lib/local.mjs";
 import { parseYaml, workflowEvents, writeGrants } from "./lib/yaml.mjs";
 import { appIdSetLine, appIdWhyText, learnAppId } from "./lib/app-id.mjs";
 import { AGENT_HOME, AGENT_USER, agentHomeProblem, agentLauncher } from "./lib/agent.mjs";
@@ -2754,6 +2754,22 @@ export function localToolchainRows({ checkout, env = process.env, commands = loc
 }
 
 /**
+ * Local mode: what a stage's commands read under the home directory, which every sandbox hides otherwise (#1370; local.mjs
+ * stageReads): the toolchain folders found on this machine and this shell's PENDULUM_LOCAL_READ entries, named from `~`.
+ * The stage's own directories and the node, package manager and tools resolved for it (their own rows) go without
+ * saying. A PENDULUM_LOCAL_READ entry that is not opened is a WARN with why.
+ */
+export function homeReadRows({ checkout, env = process.env, home = homedir(), local = true }) {
+  if (!local || env.GITHUB_ACTIONS) return [];
+  const reads = stageReads({ home, env, off: [checkout, stageTmpBase(home)].filter(Boolean), setting: env[LOCAL_READ_ENV] });
+  const short = (p) => (p.startsWith(`${home}/`) ? `~/${p.slice(home.length + 1)}` : p);
+  const listed = [...reads.toolchain, ...reads.named, ...reads.own].map(short);
+  const out = [PASS("home reads", `a stage's commands read its own directories, its resolved tools${listed.length ? ` and ${listed.join(", ")}` : ""}; the rest of your home is hidden, credential stores inside those too`)];
+  if (reads.dropped.length) out.push(WARN(LOCAL_READ_ENV, `not opened to stages: ${reads.dropped.map((d) => `${JSON.stringify(d.entry)} (${d.why})`).join(", ")}`, `name paths inside your home, \`:\`-separated, in the shell that starts serve (docs/LOCAL.md, What a stage reads under your home)`));
+  return out;
+}
+
+/**
  * Local mode with Claude Code on Linux: its sandbox's start and confinement (`claude sandbox: start`), by the probe every
  * local Claude Code stage runs first (harness.mjs claudeLocalCheck), around a throwaway clone (this checkout's package.json
  * only) in a directory of Pendulum's own, with the stage's toolchain and outer sandbox as a stage gets them. It fills
@@ -2782,9 +2798,12 @@ export async function claudeLocalStart({ checkout, env = process.env, commands =
     const domains = [...LOCAL_DOMAINS, ...String(env.PENDULUM_LOCAL_DOMAINS || "").split(/[\s,]+/).filter(Boolean)];
     const outerOn = outerProbe("claude", { domains, env }).on;
     const outer = outerOn ? join(ws, "outer.json") : null;
-    if (outer) writeFileSync(outer, JSON.stringify(harnessOuterSettings({ harness: "claude", domains, writable: [clone, tmp, corepack, join(usage, "harness")], clone, env, install: harnessInstall(whichSync("claude")), bwrapPath: writeOuterBwrap("claude", join(ws, "outer-bin")) })));
+    // The home hidden as a stage has it (local.mjs stageEnv): Claude Code through its link, and the stage's reads.
+    const links = outer ? harnessLinks("claude", join(usage, "harnessbin"), { env }) : null;
+    const reads = stageReads({ env, off: [ws, join(checkout, ".pendulum"), dirname(tmp)], tools: tools.readable });
+    if (outer) writeFileSync(outer, JSON.stringify(harnessOuterSettings({ harness: "claude", domains, writable: [clone, tmp, corepack, join(usage, "harness")], clone, env, install: harnessInstall(whichSync("claude")), bwrapPath: writeOuterBwrap("claude", join(ws, "outer-bin")), readable: [usage, PLUGIN_ROOT, ...(links?.reads || []), ...reads.all], denied: tools.denied })));
     const local = { clone, addDirs: [corepack, tmp], cacheDirs: [corepack], readDirs: [usage], readOnly: [usage], domains, gitBin, toolchain: tools.probe, readable: tools.readable, ...(claudeEnv ? { claudeEnv } : {}) };
-    const runEnv = { ...localBaseEnv(env), TMPDIR: tmp, CLAUDE_CODE_TMPDIR: tmp, PENDULUM_USAGE_DIR: usage, COREPACK_HOME: corepack, COREPACK_ENABLE_DOWNLOAD_PROMPT: "0", NODE_USE_ENV_PROXY: "1" };
+    const runEnv = { ...localBaseEnv(env), ...(links ? { PATH: `${links.dir}:${localBaseEnv(env).PATH || ""}` } : {}), TMPDIR: tmp, CLAUDE_CODE_TMPDIR: tmp, PENDULUM_USAGE_DIR: usage, COREPACK_HOME: corepack, COREPACK_ENABLE_DOWNLOAD_PROMPT: "0", NODE_USE_ENV_PROXY: "1" };
     await check(local, outer, runEnv);
     return PASS("claude sandbox: start", `its sandbox starts and confines here, and runs ${[tools.probe?.node ? "node" : "", tools.probe?.pm || ""].filter(Boolean).join(" and ") || "its commands"}`);
   } catch (e) {
@@ -3134,6 +3153,7 @@ async function main() {
   if (committed) results.push(...workflowSourceChecks(readWorkflowEnv(checkout), committed));
   if (local) results.push(...workflowEnvChecks(wf));
   if (local) results.push(...localToolchainRows({ checkout, env: process.env, commands: localCommands(checkout, env) }));
+  results.push(...homeReadRows({ checkout, env: process.env, local }));
   if (local && inputs.harness === "claude" && platform() === "linux") results.push(await claudeLocalStart({ checkout, env, commands: localCommands(checkout, env) }));
   if (app?.error) results.push(FAIL("app token", app.error, "check PENDULUM_APP_ID, the private key, and that the App is installed on this repository"));
   const appVar = process.env.GITHUB_ACTIONS && !local ? appIdVariableCheck({ variable: appIdVariable(), appId: pre.appId, repo }) : null;

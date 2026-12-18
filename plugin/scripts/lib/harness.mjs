@@ -488,7 +488,7 @@ export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, 
       // on a runner its CODEX_HOME is made afresh before every start (codex-runner.mjs), and stays out as well.
       // Every route: the model's commands never see the credentials (SHELL_SECRET_KEYS), CODEX_API_KEY included. Only
       // where there is no agent uid and no local sandbox (a developer's /pendulum:pendulum-run --here) are permissions skipped.
-      const perms = local ? ["--ignore-user-config", ...codexLocalConfig({ domains: local.domains, clone: local.clone, addDirs: local.addDirs, credentials: local.credentials, readOnly: local.readOnly, secretEnv: hidden })] : runner ? ["--ignore-user-config", ...codexRunnerConfig({ runner, secretEnv: hidden })] : ["--dangerously-bypass-approvals-and-sandbox", "-c", codexShellExclude(hidden)];
+      const perms = local ? ["--ignore-user-config", ...codexLocalConfig({ domains: local.domains, clone: local.clone, addDirs: local.addDirs, credentials: local.credentials, readOnly: local.readOnly, secretEnv: hidden, homeRead: local.homeRead ?? null, commandPath: local.codexPath || null })] : runner ? ["--ignore-user-config", ...codexRunnerConfig({ runner, secretEnv: hidden })] : ["--dangerously-bypass-approvals-and-sandbox", "-c", codexShellExclude(hidden)];
       args.push("--json", ...perms, ...VENDOR_TELEMETRY_OFF.codex.args, "--skip-git-repo-check");
       // Through the Vercel AI Gateway (`gateway`, codexGatewayOf): its provider, and the model as `openai/<id>`.
       // The model is named on a resume too: `codex exec resume` without `-m` runs the turn on the CLI's default model,
