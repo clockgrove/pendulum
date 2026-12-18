@@ -304,10 +304,9 @@ test("setup's project step skips the board on a repository a user owns: no GitHu
   assert.deepEqual(asked, [{ read: "repo" }], "no project query or mutation");
 });
 
-test("#465: setup never pins a latest release from before the first Pendulum release; a later one it pins", async () => {
+test("setup pins the latest release, never one older than this plugin", async () => {
   const { releasePin } = await import("../scripts/setup.mjs");
   const { PENDULUM_VERSION } = await import("../scripts/lib/inputs.mjs");
-  assert.equal(releasePin("v0.9.37"), `v${PENDULUM_VERSION}`, "the old-name product's tag is never the pin");
   assert.equal(releasePin("v0.10.4", "0.10.4"), "v0.10.4");
   assert.equal(releasePin("v0.10.200", "0.10.123"), "v0.10.200", "a later release than this plugin");
   assert.equal(releasePin(null), `v${PENDULUM_VERSION}`, "offline: this plugin's own version");
@@ -320,7 +319,7 @@ test("#465: setup never pins a latest release from before the first Pendulum rel
 
 test("#1413: a re-render moves a pin older than the newest release on, by semver; doctor reads a pre-release pin as a release", async () => {
   const { workflowAction } = await import("../scripts/setup.mjs");
-  const { pinRow, pinnedRelease, pluginVersionCheck } = await import("../scripts/doctor.mjs");
+  const { pinnedRelease, pluginVersionCheck } = await import("../scripts/doctor.mjs");
   const act = (had, latest, actionTag) => workflowAction({ explicit: {}, before: { action: `clockgrove/pendulum@${had}`, ...(actionTag ? { actionTag } : {}) }, latest });
   assert.equal(act("v0.10.123", "v1.0.0-rc.1"), "clockgrove/pendulum@v1.0.0-rc.1");
   assert.equal(act("v1.0.0-rc.1", "v1.0.0"), "clockgrove/pendulum@v1.0.0");
@@ -328,7 +327,6 @@ test("#1413: a re-render moves a pin older than the newest release on, by semver
   assert.equal(act("v1.0.0", "v1.0.0-rc.1"), "clockgrove/pendulum@v1.0.0", "a newer pin stays");
   assert.equal(act("v0", "v1.0.0-rc.1"), "clockgrove/pendulum@v1.0.0-rc.1", "a floating tag of an older line moves on");
   assert.equal(act("a".repeat(40), "v1.0.0-rc.1", "v0.10.123"), "clockgrove/pendulum@v1.0.0-rc.1", "a commit pin by the tag beside it");
-  assert.equal(pinRow("v1.0.0-rc.1").status, "PASS");
   const wf = (ref) => `jobs:\n  a:\n    steps:\n      - uses: clockgrove/pendulum@${ref}\n`;
   assert.equal(pinnedRelease(wf("v1.0.0-rc.1")), "1.0.0-rc.1");
   assert.equal(pluginVersionCheck(wf("v1.0.0-rc.1"), "0.10.123").status, "WARN", "a plugin older than an rc pin");

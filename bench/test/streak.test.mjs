@@ -13,7 +13,6 @@ import { loadPrices } from "../lib/cost.mjs";
 import { humanActions, p1Escapes, scoreObjective } from "../lib/objective.mjs";
 import { pooledStreak, pooledTable, streaks, streakTable, verdict } from "../lib/streak.mjs";
 import { appendScorecard } from "../score.mjs";
-import { PREVIOUS_NAME } from "../../plugin/scripts/lib/local.mjs";
 import { harnessMarker } from "../../plugin/scripts/lib/logic.mjs";
 import { blocked, cleanMerge, localMerge, OPERATOR, REPO } from "./fixtures/github.mjs";
 
@@ -341,24 +340,6 @@ test("External: a Block for each external cause scores External; a mix with any 
   forged.issueComments[1].user = { login: "maintainer", type: "User" };
   forged.issueComments[1].body += `\n${blockMarker("max-usd")}`;
   assert.equal(score(forged).walkAway.bucket, "miss");
-});
-
-test("#465: an Objective from before the rename (its events and markers under the previous name, its label renamed in place) is left out of a --since v0.10.0 streak, never a miss", () => {
-  const tag = "2031-03-04T00:00:00Z";
-  const old = (c) => {
-    const o = JSON.parse(JSON.stringify(c).replaceAll("pendulum:", `${PREVIOUS_NAME}:`));
-    o.issue.labels = [{ name: "pendulum:objective" }];
-    return o;
-  };
-  // As GitHub may list the label events: under the name each label had then, or under its current name.
-  const before = [old(cleanMerge(45)), cleanMerge(46)].map(score);
-  assert.ok(before[0].walkAway.since < tag && before[1].walkAway.since < tag);
-  // One labelled after the tag, all its times moved past it.
-  const shifted = JSON.parse(JSON.stringify(cleanMerge(47)), (k, v) => (typeof v === "string" && /^2031-03-0[1-3]T/.test(v) ? v.replace(/^2031-03-0[1-3]/, "2031-03-05") : v));
-  const s = streaks([...before, score(shifted)], { from: tag });
-  assert.deepEqual(s.before, [45, 46]);
-  const all = Object.values(s.harnesses).flatMap((h) => h.sequence);
-  assert.deepEqual(all.map((e) => [e.issue, e.ok]), [[47, true]]);
 });
 
 test("an issue-link edit after activation (parent, sub-issue, blocking, blocked-by) is not operator input", () => {

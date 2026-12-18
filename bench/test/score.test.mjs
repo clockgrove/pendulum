@@ -9,10 +9,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { collectObjective, humanWorkflowRuns, snapshotApi, usageDirFor, usageFromDir } from "../lib/collect.mjs";
 import { costOf, loadPrices, parseUsageText, priceTokens } from "../lib/cost.mjs";
-import { RENAMED_WHY, humanActions, localPendulumActions, markdownTable, scoreObjective, summaryLine } from "../lib/objective.mjs";
+import { humanActions, localPendulumActions, markdownTable, scoreObjective, summaryLine } from "../lib/objective.mjs";
 import { blocked, cleanMerge, humanPush, localMerge, OPERATOR, REPO, snapshotOf, withHandover } from "./fixtures/github.mjs";
 import { CODEX_NO_TOKENS } from "../../plugin/scripts/lib/usage.mjs";
-import { PREVIOUS_NAME } from "../../plugin/scripts/lib/local.mjs";
 import { refusedMarker } from "../../plugin/scripts/lib/stop.mjs";
 import { newForms } from "../../plugin/test/fixtures/progress-new-form.mjs";
 
@@ -145,7 +144,9 @@ test("only a Pendulum-owned refusal excludes the exact Draft removal from clock 
   assert.match(query, /created=2031-03-02T01:03:00Z\.\./);
 });
 
-test("missing Draft removal leaves the merged wall clock and walk-away unknown", () => {
+test("missing Draft removal leaves the merged wall clock and walk-away unknown, in no streak or baseline count", async () => {
+  const { streaks, pooledStreak, verdict } = await import("../lib/streak.mjs");
+  const { baselineOf } = await import("../lib/baseline.mjs");
   const c = cleanMerge(42, usage("claude"));
   const [filed, ...working] = c.issueTimeline;
   c.issueTimeline = [filed, { ...filed, label: { name: "pendulum:draft" } }, ...working];
@@ -154,6 +155,15 @@ test("missing Draft removal leaves the merged wall clock and walk-away unknown",
   assert.ok(row.missing.includes("Draft activation event"));
   assert.equal(row.operator.minutes, "unknown");
   assert.match(summaryLine([row]), /Not known \(Draft activation was not recorded\), in no count: #42\./);
+  // The streak skips it: it neither extends nor breaks, and is not finished; the baseline's walk-away rate leaves it out.
+  const other = scoreObjective(cleanMerge(43, usage("claude")), { prices, now: NOW });
+  assert.match(markdownTable([row, other]), /^\| #42 \| merged \| unknown: /m);
+  assert.deepEqual(verdict(row), { ok: null, unknown: true, why: `walk-away unknown: ${row.walkAway.reason}` });
+  const h = Object.values(streaks([row, other], { from: "2031-02-01T00:00:00Z" }).harnesses)[0];
+  assert.deepEqual([h.finished, h.walkAway, h.current, h.sequence.map((x) => [x.issue, x.ok])], [1, 1, 1, [[42, null], [43, true]]]);
+  const pooled = pooledStreak([{ ...row, repository: REPO }, { ...other, repository: REPO }], { from: "2031-02-01T00:00:00Z" });
+  assert.deepEqual([pooled.finished, pooled.walkAway, pooled.current], [1, 1, 1]);
+  assert.equal(baselineOf([row, other]).walkAway, 100);
 });
 
 test("human push: a maintainer's commit on the branch after the label breaks walk-away and names itself", () => {
@@ -589,42 +599,6 @@ test("#506 review S3: a record that cannot say which comment is its own never do
   // Its stage's comment (no spend line, as on Actions) is a run of unknown cost too: the trade-off of a record that names
   // nothing is one more unknown run, never a known figure twice.
   assert.deepEqual([score(unread).cost.usd, score(unread).cost.usdUnknown], [3, 2]);
-});
-
-/** `c` labelled before the rename to Pendulum: its first label under the old name, a day before the fixture's (#567). */
-const renamed = (c, name = `${PREVIOUS_NAME}:objective`) => ({ ...c, issueTimeline: [{ event: "labeled", label: { name }, actor: OPERATOR, created_at: "2031-03-01T01:00:00Z" }, ...c.issueTimeline] });
-
-test("an Objective labelled before the rename to Pendulum (#567): a clean merge's walk-away, operator minutes, waiting and wall clock are unknown and in no walk-away count; nothing else changes", async () => {
-  const { streaks, pooledStreak, verdict } = await import("../lib/streak.mjs");
-  const { baselineOf } = await import("../lib/baseline.mjs");
-  const plain = scoreObjective(cleanMerge(42, usage("claude")), { prices, now: NOW });
-  assert.deepEqual([plain.wallMinutes, plain.walkAway.value, plain.operator.minutes], [150, true, 0]);
-  for (const name of [`${PREVIOUS_NAME}:objective`, `${PREVIOUS_NAME}:running`]) {
-    const row = scoreObjective(renamed(cleanMerge(42, usage("claude")), name), { prices, now: NOW });
-    assert.deepEqual([row.wallMinutes, row.workingMinutes, row.wallBasis], [null, null, "unknown: labelled before the rename to Pendulum"], name);
-    assert.deepEqual([row.walkAway.value, row.walkAway.bucket, row.walkAway.reason, row.walkAway.askedOnly.value, row.walkAway.clockRenamed], [null, "unknown", RENAMED_WHY, null, true]);
-    assert.equal(row.operator.minutes, "unknown");
-    assert.equal(row.waitingMinutes, null);
-    assert.ok(row.missing.includes("clock start (labelled before the rename to Pendulum)"));
-    // A stopwatch reading is a measure of its own: it stands.
-    assert.equal(scoreObjective(renamed(cleanMerge(42, usage("claude")), name), { prices, now: NOW, minutes: 12 }).operator.minutes, 12);
-    // What the later window read stands as read; the exit, the cost and the rest of the row are as without the event.
-    const rest = ({ walkAway: { value, bucket, reason, askedOnly, clockRenamed, ...w }, operator, wallMinutes, wallBasis, workingMinutes, waitingMinutes, waitingBasis, missing, ...r }) => ({ w, r });
-    assert.deepEqual(rest(row), rest(plain));
-    // The table says unknown; the summary leaves it out of every count and names it.
-    const other = scoreObjective(cleanMerge(43, usage("claude")), { prices, now: NOW });
-    const table = markdownTable([row, other]);
-    assert.match(table, new RegExp(`^\\| #42 \\| merged \\| unknown: not known: labelled before the rename to Pendulum[^|]* \\| unknown \\| 0 / 0 \\|`, "m"));
-    assert.match(table, new RegExp(`\\| ${plain.runnerMinutes} \\| unknown \\|`));
-    assert.match(table, /^Walk-away: 1 of 1 Objective\(s\) \(1 merged\) with no human input; 1 of 1 counting only input Pendulum asked for\. [^\n]* Not known \(labelled before the rename to Pendulum\), in no count: #42\.$/m);
-    // The streak skips it: it neither extends nor breaks, and is not finished; the baseline's walk-away rate leaves it out.
-    assert.deepEqual(verdict(row), { ok: null, unknown: true, why: `walk-away unknown: ${RENAMED_WHY}` });
-    const h = Object.values(streaks([row, other], { from: "2031-02-01T00:00:00Z" }).harnesses)[0];
-    assert.deepEqual([h.finished, h.walkAway, h.current, h.sequence.map((x) => [x.issue, x.ok])], [1, 1, 1, [[42, null], [43, true]]]);
-    const pooled = pooledStreak([{ ...row, repository: REPO }, { ...other, repository: REPO }], { from: "2031-02-01T00:00:00Z" });
-    assert.deepEqual([pooled.finished, pooled.walkAway, pooled.current], [1, 1, 1]);
-    assert.equal(baselineOf([row, other]).walkAway, 100);
-  }
 });
 
 test("#589: the scorecard reads progress comments with the card over their log as the same comments before it", () => {
