@@ -4,9 +4,10 @@
 // conflicted files (outbox.mjs draft); the harness edits only those files; Pendulum builds the merge commit from them
 // and checks it exactly (outbox.mjs result), then on content (the conflict check, kept.mjs). What the harness does with
 // git is never read.
-import { UsageLimitReached } from "./harness.mjs";
+import { USAGE_LIMIT, UsageLimitReached } from "./harness.mjs";
 import { commandFailed, log } from "./inputs.mjs";
 import { conflictFiles } from "./logic.mjs";
+import { unreachable } from "./network.mjs";
 
 /**
  * The conflict pass's brief, and nothing else (no task card): the draft merge the checkout is on, its conflicted files,
@@ -176,41 +177,62 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
 }
 
 /**
- * #1353: before a pass on a red PR `prNumber`'s required checks found on head `red`, whether GitHub ran them on its merge
- * with a default-branch commit the branch lacks (outbox.mjs testedBase), so the files the red concerns may be missing
- * from the checkout. When so, the default branch is fetched again (outbox.mjs refresh), so the update after it
- * (outbox.mjs update) brings in at least what the checks ran on. One that cannot be read or fetched owes nothing.
+ * #1353: before a pass on a red PR `prNumber`'s required checks found on head `red`, whether GitHub's merge of that head
+ * (outbox.mjs testedBase) is with a default-branch commit the branch lacks, so the files the red concerns may be missing
+ * from the checkout: that {onto, held}, else null. With `refresh`, the default branch is then fetched again (outbox.mjs
+ * refresh), so the update after it (outbox.mjs update) brings in at least that commit. One that cannot be read or
+ * fetched owes nothing; an outage or a usage limit met on the way ends the stage as anywhere else.
  */
-export async function testedBaseOwed({ outbox, prNumber, red }) {
+export async function testedBaseOwed({ outbox, prNumber, red, refresh = true }) {
   if (!prNumber || !red || !outbox?.testedBase) return null;
   try {
     const tested = await outbox.testedBase(prNumber, red);
     if (!tested || tested.held) return null;
-    await outbox.refresh();
+    if (refresh) await outbox.refresh();
     return tested;
   } catch (e) {
-    log(`the default branch PR #${prNumber}'s checks ran on could not be read: ${String(e?.message || e).slice(0, 160)}`);
-    return null;
+    return unread(e, `GitHub's merge of PR #${prNumber}'s head, or the default branch, could not be read`);
   }
 }
+
+/** A read testedBaseOwed or updateToTested could not make: null, logged; an outage or a usage limit is thrown on. */
+function unread(e, what) {
+  if (unreachable(e) || e?.code === USAGE_LIMIT) throw e;
+  log(`${what}: ${String(e?.message || e).slice(0, 160)}`);
+  return null;
+}
+
+/**
+ * #1353: the red handed a fix pass (session.mjs redShape `shape`) once Pendulum's update before the pass moved the
+ * branch to `head`: the red stands on that head, whose tree is GitHub's merge the checks ran on. So a pass that commits
+ * nothing leaves the red's head as it was handed (fix-progress.mjs "committed nothing", the rerun and fresh-pass path),
+ * and a pass that does is judged on its own commits alone, never the default branch's the update brought in.
+ */
+export const redOnUpdate = (shape, head) => (shape && head ? { ...shape, head } : shape);
 
 /**
  * #1353: a validation fix pass's update when its red ran on a newer default branch (testedBaseOwed): the branch brought
  * up to date as an answer pass's is (outbox.mjs update, pushed, the checkout put on it), so the pass runs on what the
- * checks ran on. {} when none is owed; {updated: {sha, how, onto}}; {conflict: draft} when the update conflicts, which
- * ends validation as a PR that conflicts does (the dispatcher's send-back, its rebase_limit and conflict pass); {refused}
- * when the push was refused.
+ * checks ran on. {} when none is owed; {dirty} when the checkout holds uncommitted changes to tracked files, which moving
+ * it would discard (the pass then runs as before); {updated: {sha, how, onto, took}}, `took` the person's push the update
+ * met (outbox.mjs push, #1348), which the checkout is on instead, the update not pushed; {conflict: draft, onto} when the
+ * update conflicts, which ends validation as a PR that conflicts does (the dispatcher's send-back, its rebase_limit and
+ * conflict pass); {refused} when the push was refused.
  */
 export async function updateToTested({ outbox, prNumber, red }) {
-  const tested = await testedBaseOwed({ outbox, prNumber, red });
+  const tested = await testedBaseOwed({ outbox, prNumber, red, refresh: false });
   if (!tested) return {};
+  const status = await outbox.agentGit(["status", "--porcelain", "--untracked-files=no"]).catch((e) => ({ code: null, stdout: "", stderr: String(e?.message || e) }));
+  if (status.code !== 0 || String(status.stdout).trim()) return { dirty: status.code !== 0 ? `git status failed in the checkout (${String(status.stderr || status.code).trim().slice(0, 120)})` : "the checkout holds uncommitted changes to tracked files", onto: tested.onto };
+  if ((await outbox.refresh().then(() => true, (e) => unread(e, "the default branch could not be fetched again"))) === null) return {};
   const up = await outbox.update(outbox.author);
   if (!up.sha) return { conflict: up.draft, onto: tested.onto };
   await outbox.push({ sha: up.sha });
   if (outbox.failed) return { refused: outbox.error };
+  const took = outbox.took ?? null;
   const sha = outbox.head || up.sha;
   const moved = await outbox.putOnFromMirror("rebased", sha);
   if (moved.code !== 0) throw commandFailed("the checkout could not be put on the updated branch", { code: moved.code, stderr: moved.error });
   if (moved.warning) log(`warning: ${moved.warning}`);
-  return { updated: { sha, how: up.how, onto: tested.onto } };
+  return { updated: { sha, how: up.how, onto: tested.onto, took } };
 }

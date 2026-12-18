@@ -2349,13 +2349,17 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   box.handoverBuild = async (laid, read) => handoverBuild(git, { base: laid, ...read, index: join(scratch, `handover-${Date.now()}.index`), protectedList });
 
   /**
-   * #1353: the default branch's commit GitHub merged PR `prNumber`'s head `head` with for its checks (refs/pull/<n>/merge,
-   * the commit a pull_request event's checks run on: testedOnto), and whether the branch as pushed holds it: {onto,
-   * held}. null when that merge is of another head or cannot be fetched (GitHub keeps none for a PR that conflicts).
+   * #1353: the default branch's commit in GitHub's merge of PR `prNumber`'s head `head` (refs/pull/<n>/merge, the merge a
+   * pull_request event's checks run on: testedOnto), and whether the branch as pushed holds it: {onto, held}. GitHub
+   * makes that merge again as the default branch moves, so `onto` is the default branch as GitHub last merged it, at
+   * least as new as what the checks ran on. null when the merge is of another head or GitHub keeps none (a PR that
+   * conflicts): listed first, so a missing ref is no fetch retried as an outage.
    */
   box.testedBase = async (prNumber, head) => {
+    const name = `refs/pull/${prNumber}/merge`;
+    if (!(await netMust("ls-remote", ["ls-remote", "origin", name]))) return null;
     const ref = "refs/pendulum/tested";
-    if ((await net("fetch", ["fetch", "-q", "--no-tags", "origin", `+refs/pull/${prNumber}/merge:${ref}`])).code !== 0) return null;
+    await netMust("fetch", ["fetch", "-q", "--no-tags", "origin", `+${name}:${ref}`]);
     const onto = testedOnto((await must(["rev-list", "--parents", "-n", "1", ref])).split(" ").slice(1), head);
     if (!onto) return null;
     return { onto, held: (await git(["merge-base", "--is-ancestor", onto, expected || head])).code === 0 };
@@ -2780,10 +2784,14 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   const moveStart = async (now) => {
     start = now;
     box.start = now;
-    if (fence) {
-      fence.since = now;
-      fence.prior = await names([`${base}...${now}`]).catch(() => fence.prior);
-    }
+    await fenceFrom(now);
+  };
+  // The fix-pass fence started again at `now`, a head no fix pass wrote (a person's push, Pendulum's own update): what
+  // the default branch brought into it is never a pass's change.
+  const fenceFrom = async (now) => {
+    if (!fence) return;
+    fence.since = now;
+    fence.prior = await names([`${base}...${now}`]).catch(() => fence.prior);
   };
   /** The log line of a take (carry's `c`) of `branch`, moved from `from`: what was carried and each commit not carried. */
   const takenLine = (branch, from, c) => {
@@ -2851,6 +2859,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         await must(["update-ref", "refs/heads/incoming", sha]);
         await must(["symbolic-ref", "HEAD", "refs/heads/incoming"]);
         head = sha;
+        // #1353: Pendulum's update is no fix pass's work: the fence starts at it.
+        await fenceFrom(sha);
       } else head = await take();
     } catch (e) {
       return refuse(e.message);

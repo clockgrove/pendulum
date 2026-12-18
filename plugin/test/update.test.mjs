@@ -11,7 +11,9 @@ import { join, resolve as resolvePath } from "node:path";
 import { test } from "node:test";
 import { installDeps, stageRegeneration } from "../scripts/lib/checkout.mjs";
 import { configureGit } from "../scripts/lib/session.mjs";
-import { droppedRedoBlock, updateGuard, updateToTested } from "../scripts/lib/update.mjs";
+import { redProgress } from "../scripts/lib/fix-progress.mjs";
+import { setupPaths } from "../scripts/lib/logic.mjs";
+import { droppedRedoBlock, redOnUpdate, updateGuard, updateToTested } from "../scripts/lib/update.mjs";
 import { open, quiet, repos } from "./fixtures/outbox.mjs";
 
 const RESOLVED = "a\nbranch\nmain\nc\n";
@@ -467,35 +469,86 @@ test("#1348 droppedRedoBlock: a redo of commits a person's push left uncarried t
   assert.equal(why({ pass: { ok: true }, lostAgain: true }), "lost");
 });
 
-test("#1353: a red the PR's checks found on GitHub's merge with a default branch newer than the mirror's brings it in before the fix pass", async () => {
+/**
+ * #1353: a branch pushed through the outbox (`files` its one commit), then the default branch moved past the mirror's
+ * fetch (`main` its files). `merge(parents)` stands GitHub's refs/pull/1/merge with those parents on the remote.
+ */
+async function movedMain({ files = { "app.txt": "v2\n" }, main = { "sea.wgsl": "sea\n" }, before = null, outbox = {} } = {}) {
   const r = repos();
-  r.put(r.work, "app.txt", "v2\n");
+  if (before) {
+    for (const [f, text] of Object.entries(before)) r.put(r.work, f, text);
+    r.run(r.work, "commit", "-q", "-m", "base");
+    r.run(r.work, "push", "-q", "origin", "HEAD:main");
+    r.run(r.other, "pull", "-q", "origin", "main");
+  }
+  for (const [f, text] of Object.entries(files)) r.put(r.work, f, text);
   r.run(r.work, "commit", "-q", "-m", "work");
-  const box = await open(r);
+  const box = await open(r, outbox);
   assert.equal(await box.push(), true, box.error);
   const head = r.run(r.work, "rev-parse", "HEAD");
-  // The default branch gains the file the red concerns after the stage fetched it; GitHub merges the head with it.
-  r.put(r.other, "sea.wgsl", "sea\n");
-  r.run(r.other, "commit", "-q", "-m", "sea");
+  for (const [f, text] of Object.entries(main)) r.put(r.other, f, text);
+  r.run(r.other, "commit", "-q", "-m", "main moves");
   r.run(r.other, "push", "-q", "origin", "HEAD:main");
-  const main = r.run(r.other, "rev-parse", "HEAD");
-  const tested = (parents) => {
+  const tip = r.run(r.other, "rev-parse", "HEAD");
+  const merge = (parents) => {
     r.run(r.other, "fetch", "-q", "origin", "pendulum/1");
-    const tree = r.run(r.other, "rev-parse", `${main}^{tree}`);
-    const merge = r.run(r.other, "commit-tree", tree, ...parents.flatMap((p) => ["-p", p]), "-m", "Merge");
-    r.run(r.other, "push", "-q", "-f", "origin", `${merge}:refs/pull/1/merge`);
+    const made = r.run(r.other, "commit-tree", r.run(r.other, "rev-parse", `${tip}^{tree}`), ...parents.flatMap((x) => ["-p", x]), "-m", "Merge");
+    r.run(r.other, "push", "-q", "-f", "origin", `${made}:refs/pull/1/merge`);
   };
+  return { r, box, head, main: tip, merge };
+}
+
+test("#1353: a red the PR's checks found on GitHub's merge with a default branch newer than the mirror's brings it in before the fix pass", async () => {
+  const { r, box, head, main, merge } = await movedMain();
   assert.equal(await box.behind(), 0, "the mirror's default branch is the one fetched at the stage's start");
-  // GitHub's merge of another head says nothing of this red.
-  tested([main, r.run(r.other, "rev-parse", `${main}^`)]);
+  // No merge GitHub keeps (a PR that conflicts): nothing owed, read once, no retry.
+  const from = Date.now();
   assert.deepEqual(await updateToTested({ outbox: box, prNumber: 1, red: head }), {});
-  tested([main, head]);
+  assert.ok(Date.now() - from < 5000, "a missing merge ref is no outage");
+  // GitHub's merge of another head says nothing of this red.
+  merge([main, r.run(r.other, "rev-parse", `${main}^`)]);
+  assert.deepEqual(await updateToTested({ outbox: box, prNumber: 1, red: head }), {});
+  merge([main, head]);
   const up = await updateToTested({ outbox: box, prNumber: 1, red: head });
   assert.equal(up.updated?.onto, main, JSON.stringify(up));
+  assert.equal(up.updated.took, null);
   assert.equal(r.run(r.origin, "rev-parse", "pendulum/1"), up.updated.sha);
   r.run(r.origin, "merge-base", "--is-ancestor", main, "pendulum/1");
   assert.equal(readFileSync(join(r.work, "sea.wgsl"), "utf8"), "sea\n", "the checkout the fix pass runs in has it");
   // Brought in: the same merge owes nothing again.
-  tested([main, up.updated.sha]);
+  merge([main, up.updated.sha]);
   assert.deepEqual(await updateToTested({ outbox: box, prNumber: 1, red: up.updated.sha }), {});
+});
+
+test("#1353: the update before a fix pass never discards the checkout's uncommitted edits", async () => {
+  const { r, box, head, main, merge } = await movedMain();
+  merge([main, head]);
+  writeFileSync(join(r.work, "app.txt"), "an edit the pass's session expects\n");
+  const up = await updateToTested({ outbox: box, prNumber: 1, red: head });
+  assert.deepEqual([!!up.dirty, up.onto, up.updated], [true, main, undefined], JSON.stringify(up));
+  assert.equal(r.run(r.origin, "rev-parse", "pendulum/1"), head, "nothing pushed");
+  assert.equal(readFileSync(join(r.work, "app.txt"), "utf8"), "an edit the pass's session expects\n");
+});
+
+test("#1353: the fix-pass fence starts again at Pendulum's update, so a setup script the default branch changed is not the pass's", async () => {
+  const pkg = (bootstrap, dep) => `${JSON.stringify({ scripts: { bootstrap }, name: "app", version: "1.0.0", private: true, dependencies: { x: dep } }, null, 2)}\n`;
+  const { r, box, head, main, merge } = await movedMain({ before: { "package.json": pkg("node a.mjs", "1") }, files: { "package.json": pkg("node a.mjs", "2") }, main: { "package.json": pkg("node b.mjs", "1") }, outbox: { setup: "npm run bootstrap", toolchain: setupPaths({ setup: "npm run bootstrap" }) } });
+  // An earlier fix pass of the stage set the fence on the branch as it was.
+  await box.fence({});
+  merge([main, head]);
+  const up = await updateToTested({ outbox: box, prNumber: 1, red: head });
+  assert.ok(up.updated, JSON.stringify(up));
+  assert.equal(box.failed, false, box.error);
+  assert.equal(box.fenceStart(), up.updated.sha);
+  assert.equal(r.run(r.origin, "show", "pendulum/1:package.json"), pkg("node b.mjs", "2").trim());
+});
+
+test("#1353: after the update, a fix pass that commits nothing leaves the red as it was handed; one that commits is judged on its own commits", () => {
+  const job = (name) => ({ name, sig: { line: "FAIL sea-shore-turn" } });
+  const seen = { head: "a".repeat(40), jobs: [job("render")], passed: [], at: "pass 1" };
+  const updated = "b".repeat(40);
+  const handed = redOnUpdate(seen, updated);
+  assert.equal(handed.head, updated);
+  assert.deepEqual(redProgress(handed, { head: updated, jobs: [job("render")], passed: [], at: "pass 2" }), { progress: false, why: "it committed nothing" });
+  assert.equal(redProgress(seen, { head: updated, jobs: [job("render")], passed: [], at: "pass 2" })?.why === "it committed nothing", false, "on the red's own head it would read as a commit");
 });
