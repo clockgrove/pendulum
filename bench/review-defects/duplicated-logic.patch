@@ -1,0 +1,79 @@
+diff --git a/src/commands/near.mjs b/src/commands/near.mjs
+new file mode 100644
+index 0000000..9d17ed3
+--- /dev/null
++++ b/src/commands/near.mjs
+@@ -0,0 +1,21 @@
++// `notes near --embedding 1,2,3 --within D`: the notes no farther than D from the embedding, nearest first, printed as
++// `notes list` prints them.
++import { parseArgs } from "node:util";
++import { within } from "../notes.mjs";
++
++const badArgs = (message) => Object.assign(new Error(message), { code: "BAD_ARGS" });
++
++/** One line per note, nearest first; BAD_ARGS for a bad option, no --embedding or a --within that is no number, before any query. */
++export async function run(client, args) {
++  let values;
++  try {
++    ({ values } = parseArgs({ args, options: { embedding: { type: "string" }, within: { type: "string" } } }));
++  } catch (e) {
++    throw badArgs(e.message);
++  }
++  if (!values.embedding) throw badArgs("--embedding is required");
++  const max = Number(values.within);
++  if (values.within === undefined || Number.isNaN(max)) throw badArgs("--within takes a number");
++  const rows = await within(client, values.embedding.split(",").map(Number), max);
++  return rows.map((r) => `#${r.id} ${r.title} [${r.tags.join(", ")}]`).join("\n");
++}
+diff --git a/src/notes.mjs b/src/notes.mjs
+index 7df31e0..6b41a04 100644
+--- a/src/notes.mjs
++++ b/src/notes.mjs
+@@ -26,3 +26,9 @@ export async function similar(client, embedding, k) {
+   const sql = "SELECT id, title, embedding <-> $1::vector AS distance FROM notes WHERE embedding IS NOT NULL ORDER BY distance, id LIMIT $2";
+   return (await client.query(sql, [vectorText(embedding), k])).rows;
+ }
++
++/** The notes with an embedding within `max` of `embedding` (Euclidean), nearest first, ties by id: `{ id, title, tags }`. */
++export async function within(client, embedding, max) {
++  const sql = "SELECT id, title, tags FROM notes WHERE embedding IS NOT NULL AND embedding <-> $1::vector <= $2 ORDER BY embedding <-> $1::vector, id";
++  return (await client.query(sql, [`[${embedding.join(",")}]`, max])).rows;
++}
+diff --git a/test/db/notes.db.test.mjs b/test/db/notes.db.test.mjs
+index 35fd703..cff4359 100644
+--- a/test/db/notes.db.test.mjs
++++ b/test/db/notes.db.test.mjs
+@@ -1,6 +1,7 @@
+ import assert from "node:assert/strict";
+ import { test } from "node:test";
+ import { run as listCommand } from "../../src/commands/list.mjs";
++import { run as nearCommand } from "../../src/commands/near.mjs";
+ import { run as removeCommand } from "../../src/commands/remove.mjs";
+ import { run as similarCommand } from "../../src/commands/similar.mjs";
+ import { add, list } from "../../src/notes.mjs";
+@@ -44,3 +45,10 @@ test("notes similar: nearest first, ties by id, notes without an embedding left
+   assert.equal(await similarCommand(client, ["--embedding", "0,0,0", "--k", "2"]), `#${near.id} near (1.000)\n#${tie.id} tie (1.000)`);
+   assert.equal(await similarCommand(client, ["--embedding", "0,0,0"]), `#${near.id} near (1.000)\n#${tie.id} tie (1.000)\n#${far.id} far (5.000)`);
+ });
++
++test("notes near: only the notes within the distance, nearest first, as notes list prints them", async (t) => {
++  const client = await freshSchema(t);
++  await add(client, { title: "far", embedding: [3, 4, 0] });
++  const near = await add(client, { title: "near", tags: ["x"], embedding: [1, 0, 0] });
++  assert.equal(await nearCommand(client, ["--embedding", "0,0,0", "--within", "2"]), `#${near.id} near [x]`);
++});
+diff --git a/test/near.command.test.mjs b/test/near.command.test.mjs
+new file mode 100644
+index 0000000..2aafba5
+--- /dev/null
++++ b/test/near.command.test.mjs
+@@ -0,0 +1,9 @@
++import assert from "node:assert/strict";
++import { test } from "node:test";
++import { run } from "../src/commands/near.mjs";
++
++// No database: each case throws before any query, so the client is null.
++test("notes near: BAD_ARGS without --embedding, and for a --within that is no number", async () => {
++  await assert.rejects(run(null, ["--within", "2"]), { code: "BAD_ARGS" });
++  await assert.rejects(run(null, ["--embedding", "1,2,3", "--within", "far"]), { code: "BAD_ARGS" });
++});

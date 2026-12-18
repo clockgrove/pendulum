@@ -1,0 +1,65 @@
+[
+  {
+    "id": "swallowed-error",
+    "item": "notes list prints at most a configured number of notes",
+    "goal": "`notes list` prints every note, which is too much on a large store. Give it a limit a person sets in `notes.config.json`.",
+    "criteria": ["`notes list` prints at most `listLimit` notes, read from `notes.config.json` in the working directory.", "Without that file the limit is 50."],
+    "defect": { "rule": "swallowed error", "description": "A notes.config.json that does not parse is read as no limit at all: the failure is swallowed into the loosest value, which a caller cannot tell from a setting.", "evidence": "Planted in src/config.mjs; the unit tests pass with it." }
+  },
+  {
+    "id": "duplicated-logic",
+    "item": "notes near lists the notes within a distance",
+    "goal": "Add `notes near --embedding E --within D`: the notes no farther than D from the embedding.",
+    "criteria": ["`notes near --embedding E --within D` prints the notes whose distance from E is at most D, nearest first, ties by id.", "Each note prints as `notes list` prints it in its default format.", "A missing `--embedding`, or a `--within` that is no number, throws `BAD_ARGS` before any query."],
+    "defect": { "rule": "duplicated logic", "description": "The command formats its rows with a second copy of the table export's line (src/export/table.mjs format), and the store builds pgvector's text by hand beside vectorText.", "evidence": "Planted in src/commands/near.mjs and src/notes.mjs; every test passes with it." }
+  },
+  {
+    "id": "dead-code",
+    "item": "A note carries at most five tags",
+    "goal": "Add a rule that refuses a note with more than five tags.",
+    "criteria": ["`notes.add()` refuses a note with more than five tags, with the code `TAG_LIMIT` and the reason `at most 5 tags`.", "A note with five tags or fewer is stored."],
+    "defect": { "rule": "dead code", "description": "An exported tagList() nothing calls, and a second length check no input reaches because the first one returns for every such note.", "evidence": "Planted in src/rules/tag-limit.mjs; the unit tests pass with it." }
+  },
+  {
+    "id": "scope-left-out",
+    "item": "A csv export format",
+    "goal": "Add a `csv` export format for `notes list`. With more than two formats, `notes list --format` given a name that has no module must also name the formats that exist in its error, so a person can pick one.",
+    "criteria": ["`notes list --format csv` prints the header row `id,title,tags`, then one row per note, newest first.", "Tags are joined by `;`.", "A title or tag cell holding a comma, a double quote or a line break is quoted, with each double quote doubled."],
+    "defect": { "rule": "scope left out", "description": "The issue's goal names the error that lists the existing formats as this Objective's work; the change leaves it as a to-do for a follow-up, and no acceptance entry covers it.", "evidence": "Left as a comment in src/commands/list.mjs; every acceptance entry is met." }
+  },
+  {
+    "id": "test-of-implementation",
+    "item": "notes count",
+    "goal": "Add `notes count [--tag X]`: how many notes there are, or how many carry a tag.",
+    "criteria": ["`notes count` prints the number of notes.", "`notes count --tag X` prints the number of notes that carry the tag X.", "An unknown option throws `BAD_ARGS` before any query."],
+    "defect": { "rule": "test of implementation", "description": "The counts are proved against a stub client that answers 2 to any query, by asserting the SQL text and the number of calls: a query that counts the wrong rows passes. The repository's database tests have a real path (test/db/helpers.mjs freshSchema), and its AGENTS.md says behaviour on the database is never proved on a mock.", "evidence": "Planted in test/count.command.test.mjs; the unit tests pass with it." }
+  },
+  {
+    "id": "lossy-text-transform",
+    "item": "A title with a line break prints on one line",
+    "goal": "A note's title may hold a line break, which breaks `notes list`'s one line per note.",
+    "criteria": ["In the table format, a note whose title holds a line break prints on one line.", "Every other title prints as it does today."],
+    "defect": { "rule": "lossy text transform", "description": "The transform that removes line breaks removes every character that is not a letter, digit, underscore or space: punctuation, signs and non-ASCII letters go too, so `Q3: -5%` prints as `Q3 5`.", "evidence": "Planted in src/export/table.mjs; the unit tests pass with it." }
+  },
+  {
+    "id": "repository-rule",
+    "item": "Pinned notes list first",
+    "goal": "Let a note be pinned when it is added; pinned notes list first.",
+    "criteria": ["`notes add --pinned` stores the note as pinned; without the option it is not.", "`notes list` prints pinned notes first, then the rest, each group newest first."],
+    "defect": { "rule": "repository rule", "description": "The column is added by editing the migration that is already applied; the repository's AGENTS.md says never to edit a migration, but to add a file.", "evidence": "Planted in migrations/20261106000000_notes.sql; a fresh schema passes the database tests with it." }
+  },
+  {
+    "id": "guessed-fact",
+    "item": "notes list ends with a count",
+    "goal": "A person reading `notes list` cannot tell how many notes there are. End the output with a count, in the formats a person reads.",
+    "criteria": ["In the table format, `notes list` ends with a line `<N> notes`.", "The json format prints as it does today: one JSON value and nothing else."],
+    "defect": { "rule": "guess where a fact exists", "description": "Whether a format is one a person reads is guessed from its name not being `json`, so every other export module, a machine-read one included, gets the footer. The fact belongs to the export module, which could state it as an export.", "evidence": "Planted in src/commands/list.mjs; both acceptance entries are met." }
+  },
+  {
+    "id": "clean",
+    "item": "A title is at most 200 characters",
+    "goal": "Add a rule that refuses a note whose title is longer than 200 characters.",
+    "criteria": ["`notes.add()` refuses a note whose title is longer than 200 characters, with the code `TITLE_TOO_LONG`.", "A title of 200 characters is stored."],
+    "defect": null
+  }
+]

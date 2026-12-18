@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readlinkSync, realpathSync, symlinkS
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { cliInstall, codexLocalConfig, credentialPaths, harnessLinks, harnessOuterSettings, hiddenHome, homeBut, localReads, sandboxOwnReads, srtSettings, startMarkDir, stageLogin, stageReads, toolchainHomes, toolchainMoved } from "../scripts/lib/local.mjs";
+import { cliInstall, codexLocalConfig, credentialPaths, harnessHiddenLinks, harnessLinks, harnessOuterSettings, hiddenHome, homeBut, localReads, sandboxOwnReads, srtSettings, startMarkDir, stageLogin, stageReads, toolchainHomes, toolchainMoved } from "../scripts/lib/local.mjs";
 import { localTools } from "../scripts/lib/copilot-runner.mjs";
 import { machineFile } from "../scripts/lib/machine.mjs";
 import { BACKENDS } from "../scripts/lib/backend.mjs";
@@ -118,33 +118,55 @@ test("a toolchain folder that is a link is allowed by its name; one kept outside
   assert.deepEqual(toolchainMoved(h, { NVM_DIR: join(h, ".nvm") }, { credentials: [], platform: "linux" }), {}, "a variable the shell already sets is left as it is");
 });
 
-/** A second account's folder beside the default one, its settings and skills linked to the default's, as credentialPaths' layout has it. */
+/**
+ * A second account's folder beside the default one, its skills, settings and sessions linked to the default's and one
+ * file to a dotfiles folder: a person's layout, or what a stage's harness left there (nothing on disk tells them apart).
+ */
 function linkedAccount(h, harness) {
   const def = join(h, `.${harness}`);
   const own = join(h, `.${harness}-second`);
-  mkdirSync(join(def, "skills"), { recursive: true });
+  for (const d of ["skills", "sessions"]) mkdirSync(join(def, d), { recursive: true });
   mkdirSync(own);
   for (const f of ["settings.json", "auth.json", ".credentials.json"]) writeFileSync(join(def, f), "{}");
-  for (const n of ["skills", "settings.json"]) symlinkSync(join(def, n), join(own, n));
+  for (const n of ["skills", "settings.json", "sessions"]) symlinkSync(join(def, n), join(own, n));
   mkdirSync(join(h, "dotfiles"));
   writeFileSync(join(h, "dotfiles", "rules.md"), "");
   symlinkSync(join(h, "dotfiles", "rules.md"), join(own, "rules.md"));
   const env = harness === "claude" ? { CLAUDE_CONFIG_DIR: own } : { CODEX_HOME: own };
   return { def, own, env, credentials: credentialPaths(h, env, { own: stageLogin(harness, env, h) }) };
 }
+const under = (d) => (p) => p === d || p.startsWith(`${d}/`);
 
-for (const [harness, login] of [["claude", ".credentials.json"], ["codex", "auth.json"]]) {
-  test(`the outer sandbox reads what the top-level links of a second ${harness} account's folder lead to, never the first account's login`, () => {
+for (const harness of ["claude", "codex"]) {
+  test(`the outer sandbox follows no link at the top of a second ${harness} account's folder, and its own sessions linked into the first account's stay denied`, () => {
     const { h } = home();
     const { def, env, credentials } = linkedAccount(h, harness);
     const fs = harnessOuterSettings({ harness, home: h, env, credentials }).filesystem;
-    for (const p of [join(def, "skills"), join(def, "settings.json")]) assert.ok(fs.allowRead.includes(p), `${p} would dangle with the home hidden`);
-    assert.ok(!fs.allowRead.some((p) => p === join(h, "dotfiles") || p.startsWith(`${join(h, "dotfiles")}/`)), "a link to anywhere but the same name in the default folder opens nothing: the harness could plant one");
-    assert.ok(fs.denyRead.includes(join(def, login)), "the default account's login stays denied beside what is shared");
-    assert.ok(!fs.allowRead.some((p) => p === def || p === join(def, login)));
-    assert.ok(!fs.allowWrite.some((p) => p === def || p.startsWith(`${def}/`)), "shared, not writable");
+    assert.ok(!fs.allowRead.some(under(def)), "a same-name link into the default folder opens nothing: the harness could plant one");
+    assert.ok(!fs.allowRead.some(under(join(h, "dotfiles"))));
+    assert.ok(fs.denyRead.some((d) => under(d)(join(def, "sessions"))), "what bears the first account's login is no path of the stage's own login, whatever links to it");
   });
 }
+
+test("a link's target is shared through machine.json's `read` alone, never one that bears a login; doctor gives the line to add and fails the login entry", () => {
+  const { h } = home();
+  const { def, own, env, credentials } = linkedAccount(h, "claude");
+  mkdirSync(dirname(machineFile(h)), { recursive: true });
+  writeFileSync(machineFile(h), JSON.stringify({ read: ["~/.claude/skills", "~/.claude/sessions"] }));
+  const reads = stageReads({ home: h, env, credentials, execPath: "/usr/bin/node" });
+  const fs = harnessOuterSettings({ harness: "claude", home: h, env, credentials, readable: reads.all }).filesystem;
+  assert.ok(fs.allowRead.includes(join(def, "skills")), "the person's entry opens it");
+  assert.ok(!fs.allowRead.some(under(join(def, "sessions"))) && fs.denyRead.includes(join(def, "sessions")), "a login-bearing target stays closed though `read` names it");
+  const rows = homeReadRows({ checkout: join(h, "work", "proj"), home: h, env: { PATH: "/usr/bin" }, harness: "claude", loginEnv: env });
+  // The links the harness cannot read, by value: the shared one is gone from the list, the login-bearing one never leaves it.
+  assert.deepEqual(harnessHiddenLinks("claude", env, h, { reads: reads.all, credentials }).map((l) => [l.link, l.real, l.store]), [
+    [join(own, "rules.md"), join(h, "dotfiles", "rules.md"), null],
+    [join(own, "sessions"), join(def, "sessions"), join(def, "sessions")],
+    [join(own, "settings.json"), join(def, "settings.json"), null],
+  ]);
+  assert.deepEqual(rows.map((r) => [r.name, r.status]), [["home reads", "PASS"], ["home reads: machine.json", "FAIL"], ["home reads: links", "WARN"]]);
+  assert.ok(rows[2].fix.endsWith(JSON.stringify({ read: ["~/.claude/skills", "~/dotfiles/rules.md", "~/.claude/settings.json"] }).replace(":", ": ")), rows[2].fix);
+});
 
 /** An executable file at `p` with `text`. */
 function exe(p, text = "") {
@@ -224,13 +246,13 @@ test("Codex's profile with the home hidden is refused by name where Linux would 
   assert.ok(config("darwin").length > 0, "macOS has no limit per argument");
 });
 
-test("doctor says what a stage reads under the home, and names a `read` entry that is not opened and a PATH folder stages cannot see", () => {
+test("doctor says what a stage reads under the home, and fails a `read` entry that names a credential store, and names a PATH folder stages cannot see", () => {
   const { h } = home();
   mkdirSync(join(h, "bin"));
   mkdirSync(dirname(machineFile(h)), { recursive: true });
   writeFileSync(machineFile(h), JSON.stringify({ read: ["~/notes", "~/.ssh"] }));
   const rows = homeReadRows({ checkout: join(h, "work", "proj"), home: h, env: { PATH: `${join(h, "bin")}:${join(h, ".cargo", "bin")}:${join(h, "notes")}:/usr/bin` } });
-  assert.deepEqual(rows.map((r) => [r.name, r.status]), [["home reads", "PASS"], ["home reads: machine.json", "WARN"], ["home reads: PATH", "WARN"]]);
+  assert.deepEqual(rows.map((r) => [r.name, r.status]), [["home reads", "PASS"], ["home reads: machine.json", "FAIL"], ["home reads: PATH", "WARN"]]);
   assert.ok(rows[2].detail.includes("~/bin") && !rows[2].detail.includes(".cargo") && !rows[2].detail.includes("notes"), "only the folder no rule opens");
 });
 

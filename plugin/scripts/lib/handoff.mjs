@@ -416,7 +416,7 @@ if (op === "write") {
 } else if (op === "mkdir") {
   if (!isDir(dir)) fs.mkdirSync(dir, { mode: 0o700 });
 } else if (op === "take" && isDir(dir)) {
-  // The agent's Git LFS requests (lfs-request.mjs): each regular file named req-<16 hex>, under the cap, read without
+  // The agent's requests (stage-requests.mjs): each regular file named req-<16 hex>, under the cap, read without
   // following a link and removed, at most eight at a time. Any other req- name that is not a directory is removed
   // unread; a directory is left alone. A name that cannot be removed fails no other request.
   const drop = (file) => { try { fs.unlinkSync(file); } catch {} };
@@ -434,6 +434,20 @@ if (op === "write") {
       fs.closeSync(fd);
       drop(file);
     }
+  }
+} else if (op === "there") {
+  // Which of the named files are there as regular files (no link followed): a request's answer names only those.
+  out.there = names.filter((n) => { const st = fs.lstatSync(path.join(dir, n), { throwIfNoEntry: false }); return !!st && st.isFile(); });
+} else if (op === "say") {
+  // One line of an answer to a request (stage-requests.mjs): written into the answer pipe the asking helper made and
+  // holds open, never into anything else (a file, a link); a pipe nobody reads (the helper is gone) is left alone.
+  let fd;
+  try { fd = fs.openSync(path.join(dir, names[0]), C.O_WRONLY | C.O_NONBLOCK | C.O_NOFOLLOW); } catch (e) { out.gone = e.code; }
+  if (fd !== undefined) {
+    try {
+      if (fs.fstatSync(fd).isFIFO()) fs.writeSync(fd, fs.readFileSync(0, "utf8"));
+      else out.gone = "not a pipe";
+    } catch (e) { out.gone = e.code; } finally { fs.closeSync(fd); }
   }
 } else if (op === "clear") {
   for (const n of names) fs.rmSync(path.join(dir, n), { force: true });
@@ -510,12 +524,13 @@ async function agentIo(op, dir, names, env, input, profile = "command", maxBytes
 export async function handoffDirs(env, base = env.TMPDIR || tmpdir()) {
   // Made by the agent, in its own temp directory: on Actions only the agent uid can write there.
   const root = join(base, `pendulum-handoff-${randomBytes(8).toString("hex")}`);
-  const dirs = { in: join(root, "in"), out: join(root, "out"), handover: join(root, "handover"), lfs: join(root, "lfs") };
+  const dirs = { in: join(root, "in"), out: join(root, "out"), handover: join(root, "handover"), lfs: join(root, "lfs"), ci: join(root, "ci") };
   await agentIo("mkdir", root, [], env);
   await agentIo("mkdir", dirs.out, [], env);
   await agentIo("mkdir", dirs.lfs, [], env);
+  await agentIo("mkdir", dirs.ci, [], env);
   await agentIo("write", dirs.in, [], env, "{}");
-  return { ...dirs, env: { PENDULUM_IN: dirs.in, PENDULUM_OUT: dirs.out, PENDULUM_HANDOVER: dirs.handover, PENDULUM_LFS: dirs.lfs } };
+  return { ...dirs, env: { PENDULUM_IN: dirs.in, PENDULUM_OUT: dirs.out, PENDULUM_HANDOVER: dirs.handover, PENDULUM_LFS: dirs.lfs, PENDULUM_CI: dirs.ci } };
 }
 
 /**
@@ -649,12 +664,17 @@ export async function putFiles(root, files, env = process.env) {
 }
 
 /**
- * $PENDULUM_LFS (lfs-request.mjs): `take` reads and removes the agent's requests, {name: text}; `put` writes files there
- * whole ({name: {text, mode?}}, replacing what is there), both in the agent's own sandbox, as every hand-off file is.
- * The directory is not $PENDULUM_IN, which each render writes afresh, so an answer outlives a render between passes.
+ * A request directory ($PENDULUM_LFS, $PENDULUM_CI: stage-requests.mjs): `take` reads and removes the agent's requests,
+ * {name: text}; `put` writes files there whole ({name: {text, mode?}}, replacing what is there); `say` writes one
+ * answer line into the pipe `name` the helper waits on ({gone} when no helper reads it, or it is no pipe); `there` gives
+ * those of `names` there as regular files. All in the agent's own
+ * sandbox, as every hand-off file is. The directory is not $PENDULUM_IN, which each render writes afresh, so an answer
+ * outlives a render between passes.
  */
-export const lfsTake = (dir, env) => agentIo("take", dir, [], env);
-export const lfsPut = (dir, files, env) => agentIo("put", dir, [], env, JSON.stringify(Object.fromEntries(Object.entries(files).map(([n, f]) => [n, { ...f, replace: true }]))));
+export const takeRequests = (dir, env) => agentIo("take", dir, [], env);
+export const requestFilesThere = async (dir, names, env) => (await agentIo("there", dir, names, env)).there ?? [];
+export const sayRequestLine = (dir, name, line, env) => agentIo("say", dir, [name], env, `${line}\n`);
+export const putRequestFiles = (dir, files, env) => agentIo("put", dir, [], env, JSON.stringify(Object.fromEntries(Object.entries(files).map(([n, f]) => [n, { ...f, replace: true }]))));
 
 /** Remove hand-off files before a pass whose own record must not be mistaken for an earlier one's. */
 export const clearOut = (dirs, names, env) => agentIo("clear", dirs.out, names, env);
@@ -699,15 +719,25 @@ export function inFiles({ issue, issueTitle, issueBody, decisions = [], plan = n
  * $PENDULUM_IN for a reviewer call: the issue and every maintainer decision, uncut, each under its key (logic.mjs
  * decisionsSection), so the decisions the reviewer's prompt cuts for length are there to read before it judges; and, on
  * a pass on the commits since the reviewed head, the earlier review's findings and their answers (`earlier`,
- * earlierReview) as EARLIER_FILE.
+ * earlierReview) as EARLIER_FILE; and the default branch's rule files (`ruleFiles`) as RULE_FILES_FILE.
  */
-export function reviewerIn({ issue, issueTitle, issueBody, decisions = [], earlier = null }) {
+export function reviewerIn({ issue, issueTitle, issueBody, decisions = [], earlier = null, ruleFiles = null }) {
   return {
     "issue.md": `# #${issue}: ${issueTitle || ""}\n\n${issueBody || "(no body)"}\n`,
     "decisions.md": decisions.length ? `${decisionsSection(decisions, Infinity, { reviewer: true })}\n` : "No maintainer decisions recorded.\n",
     ...(earlier ? { [EARLIER_FILE]: earlier } : {}),
+    ...(ruleFiles?.length ? { [RULE_FILES_FILE]: ruleFilesText(ruleFiles) } : {}),
   };
 }
+
+/**
+ * The file of $PENDULUM_IN that holds the repository's rule files as the default branch has them (review.mjs ruleFilesAt,
+ * #1378): the rules the reviewer checks the diff against, never the PR head's copies, which the PR itself can change.
+ */
+export const RULE_FILES_FILE = "rule-files.md";
+
+/** RULE_FILES_FILE's text: each rule file (`{path, text}`) whole, under its path. */
+export const ruleFilesText = (files) => `${files.map((f) => `# ${f.path}\n\n${String(f.text).trimEnd()}\n`).join("\n")}`;
 
 /** The file of $PENDULUM_IN that holds the earlier review's findings and their answers (earlierReview, #1315). */
 export const EARLIER_FILE = "earlier-review.md";
@@ -1575,6 +1605,8 @@ export async function openHandoff({ repo, issue, issueData, env, opts, outbox, b
   let reviewComments = [];
   // The earlier review's findings and their answers a reviewer call reads (earlierReview), or null.
   let earlier = null;
+  // The default branch's rule files a reviewer call reads (review.mjs ruleFilesAt), or null.
+  let ruleFiles = null;
   let prNumber = null;
   let plan = null;
   // The files the plan comment records (ledger.mjs planFilesOf), as of the last render.
@@ -1649,15 +1681,16 @@ export async function openHandoff({ repo, issue, issueData, env, opts, outbox, b
     /** What makes the hand-over `handover()` last gave S, for the publish that writes it (handoverKept). */
     handoverKept: () => handoverKept(laid),
     /** What this stage feeds the harness: the maintainers' decisions, the review comments to answer, the PR. */
-    set({ decisions: d, reviewComments: c, prNumber: n, earlier: e } = {}) {
+    set({ decisions: d, reviewComments: c, prNumber: n, earlier: e, ruleFiles: rf } = {}) {
       if (d) decisions = d;
       if (c) reviewComments = c;
       if (n) prNumber = n;
       if (e !== undefined) earlier = e;
+      if (rf !== undefined) ruleFiles = rf;
     },
     render,
     /** $PENDULUM_IN as a reviewer call reads it (reviewerIn): written from what this stage holds, with no read of GitHub. */
-    reviewer: () => writeIn(dirs, reviewerIn({ issue, issueTitle: issueData.title, issueBody: issueData.body, decisions, earlier }), env),
+    reviewer: () => writeIn(dirs, reviewerIn({ issue, issueTitle: issueData.title, issueBody: issueData.body, decisions, earlier, ruleFiles }), env),
     collect,
     /**
      * The plan a fix pass's scope is read from (outbox.mjs fence), as of the last render: the plan comment, Pendulum's

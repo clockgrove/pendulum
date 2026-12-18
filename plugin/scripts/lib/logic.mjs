@@ -544,6 +544,12 @@ export async function guardLinks(paths, io) {
   return { paths: [...out], unresolved };
 }
 
+/** What an .npmrc's text sets `ignore-scripts` to (its last such key, as npm reads a file): true, false, or null for none. */
+const npmrcIgnoreScripts = (text) => {
+  const set = typeof text === "string" ? [...text.matchAll(/^\s*ignore-scripts\s*=\s*(\S+)\s*$/gm)].at(-1) : null;
+  return set ? set[1] === "true" : null;
+};
+
 /**
  * Everything the `setup` command runs from the repository, as read through `io` at one revision (the checkout for
  * doctor, a commit for the push): {named, files, scripts, unresolved}. `io`: {read(path) (text, null: none, undefined:
@@ -558,6 +564,9 @@ export async function guardLinks(paths, io) {
  *   its symlinks followed (guardLinks), beside the path itself.
  * - `scripts`: {pkg, name}, each package.json entry it runs (`pkg` `*`: in any package.json), which no push may change.
  * - `unresolved`: what may run and cannot be named, in the command or a script it runs (`<pkg> scripts.<name>: …`).
+ * - `installs`: {manager, sub, global, workspace, dirs}, each install or build of packages the command or a
+ *   package.json script it runs makes with install scripts on (`scriptsOn` below: the command line, then the
+ *   environment, then .npmrc). Nothing a file or another program it runs does is in it.
  */
 export async function setupGuard(setup, io) {
   const ctx = { env: io.env ?? null, roots: io.roots ?? [] };
@@ -572,9 +581,8 @@ export async function setupGuard(setup, io) {
     if (x.lifecycle !== "npm" && x.lifecycle !== "pnpm") return false;
     const parts = x.pkg === "*" ? [] : dirOf(x.pkg).split("/").filter(Boolean);
     for (let k = parts.length; k >= 0; k -= 1) {
-      const text = await io.read(`${parts.slice(0, k).map((d) => `${d}/`).join("")}.npmrc`);
-      const m = typeof text === "string" ? /^\s*ignore-scripts\s*=\s*(\S+)\s*$/m.exec(text) : null;
-      if (m) return m[1] === "true";
+      const set = npmrcIgnoreScripts(await io.read(`${parts.slice(0, k).map((d) => `${d}/`).join("")}.npmrc`));
+      if (set !== null) return set;
     }
     return false;
   };
@@ -590,6 +598,37 @@ export async function setupGuard(setup, io) {
     }
   };
   const queue = [];
+  // Each install or build of packages the command makes whose scripts are on (commandRefs `installs`). What turns them
+  // off, first that speaks: the command line's `--ignore-scripts`, then (npm and pnpm) `npm_config_ignore_scripts` as
+  // the command or its start environment gives it, then the `ignore-scripts` key of the .npmrc the manager reads in each
+  // directory it runs in: its package's (the nearest package.json at or above), and for pnpm else its workspace root's.
+  // A global install reads no repository .npmrc; an install in a directory Pendulum cannot follow reads none it can name.
+  const installs = [];
+  const above = async (dir, file) => {
+    const parts = dir ? dir.split("/") : [];
+    for (let k = parts.length; k >= 0; k -= 1) {
+      const d = parts.slice(0, k).map((x) => `${x}/`).join("");
+      if (await io.exists(`${d}${file}`)) return d;
+    }
+    return null;
+  };
+  const configured = async (x, dir) => {
+    const own = npmrcIgnoreScripts(await io.read(`${(await above(dir, "package.json")) ?? (dir ? `${dir}/` : "")}.npmrc`));
+    if (own !== null || x.manager !== "pnpm") return own === true;
+    const root = await above(dir, "pnpm-workspace.yaml");
+    return root !== null && npmrcIgnoreScripts(await io.read(`${root}.npmrc`)) === true;
+  };
+  const scriptsOn = async (x) => {
+    if (x.flag) return x.flag === "on";
+    if (x.env) return x.env !== "off";
+    if (x.global || !x.dirs.length || (x.manager !== "npm" && x.manager !== "pnpm")) return true;
+    for (const dir of x.dirs) if (!(await configured(x, dir))) return true;
+    return false;
+  };
+  const made = async (list) => {
+    for (const x of list) if (await scriptsOn(x)) installs.push({ manager: x.manager, sub: x.sub, global: x.global, workspace: x.workspace, dirs: x.dirs });
+  };
+  await made(refs.installs);
   for (const x of refs.scripts) {
     if (x.lifecycle && (await scriptsOff(x))) continue;
     queue.push(x);
@@ -619,6 +658,7 @@ export async function setupGuard(setup, io) {
       const sub = commandRefs(value, { ...ctx, cwd: dirOf(p).replace(/\/$/, ""), errexit: false });
       for (const f of [...sub.paths, ...sub.guarded]) files.add(f);
       unresolved.push(...sub.unresolved.map((u) => `${p} scripts.${name}: ${u}`));
+      await made(sub.installs);
       for (const x of sub.scripts) if (!(x.lifecycle && (await scriptsOff(x)))) queue.push(x);
     }
   }
@@ -643,7 +683,7 @@ export async function setupGuard(setup, io) {
   const links = await guardLinks([...files], io);
   for (const p of links.paths) files.add(p);
   unresolved.push(...links.unresolved);
-  return { named: refs.paths, files: [...files], scripts: [...scripts.values()], unresolved: [...new Set(unresolved)] };
+  return { named: refs.paths, files: [...files], scripts: [...scripts.values()], unresolved: [...new Set(unresolved)], installs };
 }
 /** `dir` + `rel` as a path from the root, or null when it leaves the root or is absolute. */
 const posixJoin = (dir, rel) => {
@@ -2692,11 +2732,32 @@ const diffPath = (part) => Object.keys(diffLines(part))[0] ?? null;
 /** The paths a git diff touches, new side (diffPath of each file's part). */
 export const diffPaths = (diff) => String(diff ?? "").split(/^(?=diff --git )/m).map(diffPath).filter(Boolean);
 
+/** The instruction files a harness reads in a directory, as each documents them: Codex's, Claude Code's. */
+export const RULE_FILE_NAMES = Object.freeze(["AGENTS.md", "CLAUDE.md"]);
+/** Copilot's repository instruction file, which it reads at this one path. */
+export const COPILOT_RULE_FILE = ".github/copilot-instructions.md";
+
+/**
+ * Where the repository's instruction files would be for a change to `paths` (repository paths, `/`-separated; #1378):
+ * RULE_FILE_NAMES at the root and in each directory above a changed file, since an instruction file speaks for its
+ * directory's subtree, then COPILOT_RULE_FILE; the root's first, then by path. The reviewer is told which of them exist
+ * (review.mjs ruleFilesAt), so the files it reads as rules grow with the directories a change touches, never with the
+ * repository's size.
+ */
+export function ruleFileCandidates(paths = []) {
+  const dirs = new Set([""]);
+  for (const p of paths) {
+    const parts = String(p).split("/").slice(0, -1);
+    for (let i = 1; i <= parts.length; i++) dirs.add(`${parts.slice(0, i).join("/")}/`);
+  }
+  return [...[...dirs].sort().flatMap((d) => RULE_FILE_NAMES.map((n) => `${d}${n}`)), COPILOT_RULE_FILE];
+}
+
 /**
  * The JSON Schema the reviewer's answer is held to (harness.mjs runHarness `schema`: Claude Code's --json-schema, Codex's
  * --output-schema, a strict schema, so every field is required and an optional one is null). `entries`: the issue's
  * acceptance entries (acceptanceEntries); with some, a judgment's `entry` is one of their ids exactly, and a comment's
- * is one of them or null (a finding on a repository rule). `decisions`: the stage's trusted decisions; a `decision` is
+ * is one of them or null (a finding on a repository rule or a Pendulum review rule). `decisions`: the stage's trusted decisions; a `decision` is
  * one of their keys exactly, or null. `foundation`: the foundation pass's answer, comments only, each `entry` an id or
  * `foundation`.
  */

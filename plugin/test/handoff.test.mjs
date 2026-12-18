@@ -52,7 +52,7 @@ test("hand-off files: read only as regular files under the cap, never through a 
   const root = mkdtempSync(join(tmpdir(), "pendulum-handoff-test-"));
   const env = { PATH: process.env.PATH };
   const dirs = await handoffDirs(env, root);
-  assert.deepEqual(Object.keys(dirs.env), ["PENDULUM_IN", "PENDULUM_OUT", "PENDULUM_HANDOVER", "PENDULUM_LFS"]);
+  assert.deepEqual(Object.keys(dirs.env), ["PENDULUM_IN", "PENDULUM_OUT", "PENDULUM_HANDOVER", "PENDULUM_LFS", "PENDULUM_CI"]);
   const secret = join(root, "secret");
   writeFileSync(secret, "a token");
   writeFileSync(join(dirs.out, "plan.md"), "## Goal\nplan text");
@@ -118,8 +118,8 @@ test("#634: a reviewer call starts with $PENDULUM_IN/decisions.md holding every 
   await reviewerCall({ reviewer: async () => order.push("in") }, {}, async () => order.push("run"));
   assert.deepEqual(order, ["in", "run"]);
   const src = readFileSync(join(import.meta.dirname, "..", "scripts", "lib", "handoff.mjs"), "utf8");
-  assert.match(src, /\n {4}reviewer: \(\) => writeIn\(dirs, reviewerIn\(\{ issue, issueTitle: issueData\.title, issueBody: issueData\.body, decisions, earlier \}\), env\),\n/);
-  assert.match(src, /\n {4}set\(\{ decisions: d, reviewComments: c, prNumber: n, earlier: e \} = \{\}\) \{\n {6}if \(d\) decisions = d;/);
+  assert.match(src, /\n {4}reviewer: \(\) => writeIn\(dirs, reviewerIn\(\{ issue, issueTitle: issueData\.title, issueBody: issueData\.body, decisions, earlier, ruleFiles \}\), env\),\n/);
+  assert.match(src, /\n {4}set\(\{ decisions: d, reviewComments: c, prNumber: n, earlier: e, ruleFiles: rf \} = \{\}\) \{\n {6}if \(d\) decisions = d;/);
 });
 
 test("closingVerdict: a PR read as closing nothing yet is GitHub's lag, not another issue to unlink", () => {

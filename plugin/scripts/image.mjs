@@ -12,6 +12,8 @@
 // imageOwed), on the nightly schedule (the backstop), or by hand on the default branch's head; but a head whose changes
 // since the current image's touch nothing it is made from is recorded as covered, not built (imageChange). The build
 // sandbox gets no secret: the vendor's credentials and the App key stay in this process, whose environment keeps none.
+// First: a sealed start's credentials, from their pipe into this process's memory (lib/sealed-env.mjs).
+import "./lib/sealed-env.mjs";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -39,10 +41,11 @@ export const SECRET_ENV = new Set([...[...SECRET_INPUTS].map((n) => `PENDULUM_IN
 /** Pendulum's directory in the image, owned by the default user. */
 const PREPARE = `sudo install -d -m 755 -o "$(id -u)" -g "$(id -g)" ${IMAGE_DIR}`;
 /**
- * git-lfs and gh, from the base's apt (every vendor base Pendulum uses is Ubuntu), and what Claude Code's sandbox needs
- * (bubblewrap, socat, ripgrep: harness.mjs claudeRunner); each must answer --version.
+ * git-lfs and gh, from the base's apt (every vendor base Pendulum uses is Ubuntu), what Claude Code's sandbox needs
+ * (bubblewrap, socat, ripgrep: harness.mjs claudeRunner) and procps (pgrep and pkill: INSTALL_USER_GONE); each of the
+ * first must answer --version.
  */
-export const BASE_PACKAGES = "set -euo pipefail; export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y -qq git-lfs gh libcap2-bin bubblewrap socat ripgrep >/dev/null; git lfs version; gh --version | head -1; bwrap --version; command -v socat";
+export const BASE_PACKAGES = "set -euo pipefail; export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y -qq git-lfs gh libcap2-bin bubblewrap socat ripgrep procps >/dev/null; git lfs version; gh --version | head -1; bwrap --version; command -v socat";
 /** Clone the bundle at `sha` on `branch`, origin the plain URL, no credential anywhere in the git config. */
 const CLONE = [
   'set -euo pipefail; git clone -q --no-checkout "$BUNDLE" "$CHECKOUT"; cd "$CHECKOUT"',
@@ -130,6 +133,36 @@ export const PACKAGE_CLEAN = [
   "true",
 ].join("\n");
 
+/** The user the image's install runs as: made for it (the adapter's addUser: no sudo, a home of its own), removed after. */
+export const INSTALL_USER = "pendulum-install";
+/**
+ * The image's install as the adapter runs it (a RunSpec): the worker's install command in the clone, as `user`, with
+ * CI set and what setup exported. Never the default user, whose sudo needs no password in a sandbox VM.
+ */
+export const installStep = ({ install, checkout, setupEnv = {}, user }) => ({ argv: ["bash", "-c", install], cwd: checkout, env: { CI: "true", ...setupEnv }, user });
+/**
+ * As root, with the user, the default user's `uid:gid`, the clone and the user's home as arguments: nothing of the
+ * install user's is left in the image. By its uid, read first: its processes killed until none is listed (the step's
+ * time limit bounds it); the clone the default user's again, with no mode bit the install could have added for others
+ * (world-writable, setuid, setgid); what it owns in the shared temp directories removed; then the account and its home.
+ * Fails while a process, a file there or the account remains.
+ */
+const INSTALL_USER_GONE = [
+  "set -eu",
+  "command -v pgrep pkill >/dev/null",
+  'uid=$(id -u "$1")',
+  'while pgrep -U "$uid" >/dev/null; do pkill -KILL -U "$uid" || true; done',
+  'chown -R --no-dereference "$2" "$3"',
+  'chmod -R o-w,ug-s "$3"',
+  'shared="/tmp /var/tmp /dev/shm"',
+  'for d in $shared; do [ -d "$d" ] && find "$d" -xdev -uid "$uid" -prune -exec rm -rf --one-file-system -- {} +; done',
+  'userdel -r -f "$1" >/dev/null 2>&1 || userdel -f "$1" >/dev/null 2>&1 || true',
+  'case "$4" in /home/?*) rm -rf --one-file-system -- "$4" ;; esac',
+  '! id -u "$1" >/dev/null 2>&1',
+  '! pgrep -U "$uid" >/dev/null',
+  'for d in $shared; do [ ! -d "$d" ] || [ -z "$(find "$d" -xdev -uid "$uid" -print -quit)" ]; done',
+].join("\n");
+
 /**
  * Build the image: create from `base`, clone, setup, install, the harness CLIs, then snapshot (the sandbox stays,
  * stopped, as the vendor's record). Returns the snapshot and its source sandbox; throws with `buildMs` and the step that
@@ -183,13 +216,26 @@ export async function buildImage({ adapter, base, bundle, repo, branch, sha, set
       }
     }
     if (install) {
-      await step("install", ["bash", "-c", install], { cwd: checkout, env: { CI: "true", ...setupEnv } }).catch(async (e) => {
+      // The install runs as INSTALL_USER (#1371), as a stage's does as its agent uid: whatever it runs (a package's
+      // install scripts, a build backend) cannot become root or write the default user's home. The clone is that
+      // user's for the install alone, then the default user's again.
+      // Its home goes with it, package caches included: no stage read the default user's home caches before either
+      // (agent.mjs: that home is 700 and a stage's install runs as the agent uid with stores in its own home).
+      const owner = (await step("owner", ["bash", "-c", 'printf "%s:%s" "$(id -u)" "$(id -g)"'], { quiet: true })).trim();
+      const ids = owner.split(":");
+      if (ids.length !== 2 || ids.some((n) => String(Number.parseInt(n, 10)) !== n)) throw Object.assign(new Error("the default user's ids could not be read"), { step: "owner" });
+      const installer = await adapter.addUser(id, INSTALL_USER);
+      await step("install tree", ["chown", "-R", "--no-dereference", `${installer.name}:`, checkout], { user: "root" });
+      const as = installStep({ install, checkout, setupEnv, user: installer.name });
+      await step("install", as.argv, as).catch(async (e) => {
         // A program the automatic install runs that setup did not bring (lib/checkout.mjs installTools): named.
         const absent = [];
-        const has = (t) => adapter.run(id, { argv: ["bash", "-c", 'command -v -- "$1" >/dev/null', "pendulum-tool", t.tool], cwd: checkout, env: setupEnv, timeoutMs: 30_000 }).then((r) => r.exitCode === 0, () => true);
+        const has = (t) => adapter.run(id, { argv: ["bash", "-c", 'command -v -- "$1" >/dev/null', "pendulum-tool", t.tool], cwd: checkout, env: setupEnv, user: installer.name, timeoutMs: 30_000 }).then((r) => r.exitCode === 0, () => true);
         for (const t of tools) if (!(await has(t))) absent.push(t);
         throw absent.length ? Object.assign(new Error(`${e.message}: ${absentTools(absent)}`), { step: e.step }) : e;
       });
+      // Nothing of the install user's outlives the install: its processes, its account and its home.
+      await step("install user gone", ["bash", "-c", INSTALL_USER_GONE, "pendulum-install-gone", installer.name, owner, checkout, installer.home], { user: "root" });
     }
     // The exact versions the build's `made` names (harnessVersions): one missing fails the build, never installs another.
     const pkgs = Object.values(CLI).map((c) => {

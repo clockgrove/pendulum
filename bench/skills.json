@@ -2,9 +2,9 @@
   "version": 2,
   "skills": {
     "pendulum-deliver-pr": {
-      "sha256": "d34dfce611bd77b657ec9d9e1c85a9efa1749a0da743234d3649d443fb5e75ad",
-      "lines": 42,
-      "words": 612,
+      "sha256": "2937350b3fe16a80004dafb3f0648b7a8424d6c8960d9f22d3d76b359f6f72aa",
+      "lines": 44,
+      "words": 659,
       "files": {
         "agents/openai.yaml": {
           "sha256": "cbe5d74901f6e33d497b36e6530a4e209f04e0ff41e3fab2b31a4f39310fbbe9",
@@ -12,9 +12,9 @@
           "words": 22
         },
         "reference.md": {
-          "sha256": "2259fe0b308db9e2b8629bb1060715b8f014a2bed295d04cf6e52d8cc21ef1b5",
+          "sha256": "78e32851f3b5bc4b9ac4f5bf528bf741aedb97157bced7ec4d7b313d49b1da25",
           "lines": 23,
-          "words": 1453
+          "words": 1586
         }
       }
     },
@@ -60,9 +60,9 @@
       }
     },
     "pendulum-kick": {
-      "sha256": "5d97a55e5336d0887aa93f03156ec027e2e08ad10b316b6d2f359b9ba31f87c4",
+      "sha256": "34e970cf4c8f1c3ac6ff0358eac97f209ad663aaf56e803145dd94cf9793edec",
       "lines": 44,
-      "words": 677,
+      "words": 685,
       "files": {
         "reference.md": {
           "sha256": "8fb7e48ab0fd5f3b47b05b74bacf5befea480a8209870aa9061efe7ac3e781e9",
@@ -135,9 +135,9 @@
       }
     },
     "pendulum-review-pr": {
-      "sha256": "d0b2756da3ce2d8cdf75ec5975d9a626fd15cb6c317c660e549455c283faf545",
-      "lines": 50,
-      "words": 686,
+      "sha256": "07b5e16b7594c2afa42d831f9d3d8ae701a4123ba2b105bf692fff2ea451a507",
+      "lines": 51,
+      "words": 699,
       "files": {
         "agents/openai.yaml": {
           "sha256": "f063214cb1f6d39628390a15f88c1ebe5130b8aaf8c96e86743775e00caebb4e",
@@ -145,9 +145,9 @@
           "words": 22
         },
         "reference.md": {
-          "sha256": "629ad4edbdb56cfd482cc82aa8f7c8f4eb0f9c3057f57a24ef26dc7b7b034945",
-          "lines": 64,
-          "words": 1478
+          "sha256": "c17ffc828fa538854bc7d2bf25d722a9a498473b77c7f377a129da6d00571fa3",
+          "lines": 90,
+          "words": 2393
         }
       }
     },
@@ -198,9 +198,9 @@
           "words": 678
         },
         "reference.md": {
-          "sha256": "d5d8e44095bcbc80ef779c27d272d646e8c1300511ee54236442b01163425999",
+          "sha256": "c12f0f14b2241610ce201870a4c40cbe56b8a9f3c7dc02a966f4e62ebf65326b",
           "lines": 112,
-          "words": 2310
+          "words": 2309
         }
       }
     },

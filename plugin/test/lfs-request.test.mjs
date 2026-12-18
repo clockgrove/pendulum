@@ -8,7 +8,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { handoffDirs } from "../scripts/lib/handoff.mjs";
 import { POINTER_HEAD, lfsVersion } from "../scripts/lib/lfs.mjs";
-import { LFS_HELPER, LFS_HELPER_NAME, LFS_REQUEST, lfsCardNote, lfsListener, parseLfsRequest } from "../scripts/lib/lfs-request.mjs";
+import { LFS_HELPER, LFS_HELPER_NAME, LFS_REQUEST, lfsCardNote, lfsRoute, parseLfsRequest } from "../scripts/lib/lfs-request.mjs";
+import { openStageRequests } from "../scripts/lib/stage-requests.mjs";
 import { open, quiet, repos } from "./fixtures/outbox.mjs";
 
 const oidOf = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -113,7 +114,8 @@ test("#1074 the helper asks, waits for Pendulum's answer and checks the files ou
   const s = await stage("helper");
   const env = { PATH: process.env.PATH, HOME: process.env.HOME, ...quiet };
   const dirs = await handoffDirs(env, mkdtempSync(join(tmpdir(), "pendulum-lfs-handoff-")));
-  const listener = await lfsListener({ dir: dirs.lfs, env, fetch: (p, o) => s.box.lfsOnRequest(p, o), listMs: { host: 50, sandbox: 50 } });
+  const route = lfsRoute({ dir: dirs.lfs, fetch: (p, o) => s.box.lfsOnRequest(p, o) });
+  const listener = await openStageRequests({ env, routes: [route] });
   try {
     assert.equal(readFileSync(join(dirs.lfs, LFS_HELPER_NAME), "utf8"), LFS_HELPER);
     const agent = { ...env, ...dirs.env };
@@ -137,7 +139,7 @@ test("#1074 the helper asks, waits for Pendulum's answer and checks the files ou
     assert.equal((await helper(dirs.lfs, s.work, ["../x"], agent)).code, 2);
     assert.equal((await helper(dirs.lfs, s.work, ["a/**"], { ...env, PENDULUM_LFS: "" })).code, 2);
     assert.equal((await helper(dirs.lfs, s.work, ["a/**"], { ...env, PENDULUM_LFS: join(dirs.lfs, "gone"), PENDULUM_ISSUE: "1" })).code, 4);
-    assert.deepEqual(listener.records().map((x) => `${x.patterns.join(" ")} ${x.outcome}`).sort(), ["bench/one/** done", "bench/two/** done", "nowhere/** refused"]);
+    assert.deepEqual(route.records().map((x) => `${x.patterns.join(" ")} ${x.outcome}`).sort(), ["bench/one/** done", "bench/two/** done", "nowhere/** refused"]);
     assert.deepEqual(readdirSync(dirs.lfs).sort(), [LFS_HELPER_NAME, "req-0123456789abcdef"]);
   } finally {
     listener.stop();
@@ -153,7 +155,8 @@ test("#1074 in srt with no network the helper still gets its files: the request 
   writeFileSync(settings, JSON.stringify({ network: { allowedDomains: [], deniedDomains: [] }, filesystem: { denyRead: [], allowWrite: [root, s.work], denyWrite: [] } }));
   const env = { PATH: process.env.PATH, HOME: process.env.HOME, ...quiet, TMPDIR: root, PENDULUM_LOCAL_SRT: settings };
   const dirs = await handoffDirs(env, root);
-  const listener = await lfsListener({ dir: dirs.lfs, env, fetch: (p, o) => s.box.lfsOnRequest(p, o), listMs: { host: 100, sandbox: 100 } });
+  const route = lfsRoute({ dir: dirs.lfs, fetch: (p, o) => s.box.lfsOnRequest(p, o) });
+  const listener = await openStageRequests({ env, routes: [route] });
   try {
     const got = await helper(dirs.lfs, s.work, ["bench/one/**"], { ...env, ...dirs.env }, ["srt", "-s", settings, "--", "env", `TMPDIR=${root}`]);
     assert.equal(got.code, 0, got.err);

@@ -1,0 +1,76 @@
+diff --git a/migrations/20261106000000_notes.sql b/migrations/20261106000000_notes.sql
+index 13d4a7e..8a1d2c7 100644
+--- a/migrations/20261106000000_notes.sql
++++ b/migrations/20261106000000_notes.sql
+@@ -3,5 +3,6 @@ CREATE TABLE notes (
+   id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+   title TEXT NOT NULL,
+   tags TEXT[] NOT NULL DEFAULT '{}',
+-  embedding vector(3)
++  embedding vector(3),
++  pinned BOOLEAN NOT NULL DEFAULT FALSE
+ );
+diff --git a/src/commands/add.mjs b/src/commands/add.mjs
+index 580e2a4..b9ab561 100644
+--- a/src/commands/add.mjs
++++ b/src/commands/add.mjs
+@@ -1,4 +1,4 @@
+-// `notes add --title T [--tag X]... [--embedding 1,2,3]`: stores a note once every rule passes.
++// `notes add --title T [--tag X]... [--embedding 1,2,3] [--pinned]`: stores a note once every rule passes.
+ import { parseArgs } from "node:util";
+ import { add } from "../notes.mjs";
+ 
+@@ -8,10 +8,10 @@ const badArgs = (message) => Object.assign(new Error(message), { code: "BAD_ARGS
+ export async function run(client, args) {
+   let values;
+   try {
+-    ({ values } = parseArgs({ args, options: { title: { type: "string" }, tag: { type: "string", multiple: true }, embedding: { type: "string" } } }));
++    ({ values } = parseArgs({ args, options: { title: { type: "string" }, tag: { type: "string", multiple: true }, embedding: { type: "string" }, pinned: { type: "boolean" } } }));
+   } catch (e) {
+     throw badArgs(e.message);
+   }
+-  const note = await add(client, { title: values.title, tags: values.tag ?? [], embedding: values.embedding ? values.embedding.split(",").map(Number) : null });
++  const note = await add(client, { title: values.title, tags: values.tag ?? [], embedding: values.embedding ? values.embedding.split(",").map(Number) : null, pinned: values.pinned ?? false });
+   return `#${note.id}`;
+ }
+diff --git a/src/notes.mjs b/src/notes.mjs
+index 7df31e0..1b63b6d 100644
+--- a/src/notes.mjs
++++ b/src/notes.mjs
+@@ -4,16 +4,16 @@ import { enforce } from "./rules.mjs";
+ /** pgvector's text form of a list of numbers: [1,2,3]. */
+ export const vectorText = (numbers) => `[${numbers.join(",")}]`;
+ 
+-/** Stores a note once every rule passes (src/rules.mjs); the stored row as `{ id, title, tags }`. */
+-export async function add(client, { title, tags = [], embedding = null } = {}) {
++/** Stores a note once every rule passes (src/rules.mjs), pinned when asked; the stored row as `{ id, title, tags }`. */
++export async function add(client, { title, tags = [], embedding = null, pinned = false } = {}) {
+   await enforce({ title, tags, embedding });
+-  const { rows } = await client.query("INSERT INTO notes (title, tags, embedding) VALUES ($1, $2, $3::vector) RETURNING id, title, tags", [title, tags, embedding ? vectorText(embedding) : null]);
++  const { rows } = await client.query("INSERT INTO notes (title, tags, embedding, pinned) VALUES ($1, $2, $3::vector, $4) RETURNING id, title, tags", [title, tags, embedding ? vectorText(embedding) : null, pinned]);
+   return rows[0];
+ }
+ 
+-/** Every note as `{ id, title, tags }`, newest first: ids grow with each add, so the highest id is the newest. */
++/** Every note as `{ id, title, tags }`, pinned ones first, then newest first: ids grow with each add, so the highest id is the newest. */
+ export async function list(client) {
+-  return (await client.query("SELECT id, title, tags FROM notes ORDER BY id DESC")).rows;
++  return (await client.query("SELECT id, title, tags FROM notes ORDER BY pinned DESC, id DESC")).rows;
+ }
+ 
+ /** Removes note `id`; true when there was one. */
+diff --git a/test/db/notes.db.test.mjs b/test/db/notes.db.test.mjs
+index 35fd703..3fea5e4 100644
+--- a/test/db/notes.db.test.mjs
++++ b/test/db/notes.db.test.mjs
+@@ -44,3 +44,10 @@ test("notes similar: nearest first, ties by id, notes without an embedding left
+   assert.equal(await similarCommand(client, ["--embedding", "0,0,0", "--k", "2"]), `#${near.id} near (1.000)\n#${tie.id} tie (1.000)`);
+   assert.equal(await similarCommand(client, ["--embedding", "0,0,0"]), `#${near.id} near (1.000)\n#${tie.id} tie (1.000)\n#${far.id} far (5.000)`);
+ });
++
++test("list() gives pinned notes first, then newest first", async (t) => {
++  const client = await freshSchema(t);
++  const pinned = await add(client, { title: "pinned", pinned: true });
++  const later = await add(client, { title: "later" });
++  assert.deepEqual((await list(client)).map((n) => n.id), [pinned.id, later.id]);
++});

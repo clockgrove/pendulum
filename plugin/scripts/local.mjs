@@ -50,7 +50,7 @@ import { RESUME_SCHEMA, resumeObjective, resumeText } from "./lib/resume.mjs";
 import { ACCEPT_MERGE_SCHEMA, acceptMerge, acceptMergeText } from "./lib/accept-merge.mjs";
 import { CONTEXT_SCHEMA, contextReport, hasLocalRecords, readContext, renderContext } from "./lib/context-report.mjs";
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
-import { ReadCache, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
+import { ReadCache, ownHeadPrs, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
 import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLabels, planSummary, problemLine, problemOf, relationsOf, releasePlanSteps } from "./lib/file-plan.mjs";
 import { PRIORITIES, issueTypesOf, metaOf, metaProblems } from "./lib/issue-meta.mjs";
@@ -64,7 +64,7 @@ import { RELAYED_NAMES } from "./lib/gateway-relay.mjs";
 import { passMaxUsd } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
-import { LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessLinks, startMarkDir, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, previousKeyDirProblem, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
+import { LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessHiddenLinks, harnessLinks, startMarkDir, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, previousKeyDirProblem, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
 import { JOB_TOKEN_LOGIN, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp } from "./lib/logic.mjs";
 import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, partsBlock, planExit, planIn, planRefusal, planProofsIn } from "./lib/ledger.mjs";
@@ -93,7 +93,7 @@ import { EDITED_REASON, authorGate, foundationTrusted, labelsVouched, objectiveI
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
 import { DRAFT_LABEL, draftActivationHold, goTrust, isDraft, labelTrust, readDraftActivationHold, stopCause } from "./lib/stop.mjs";
-import { cpuFits, cpuRoom, cpuWindow, freeOwnSlots, loopCap, machineBudget, machineLimits, machineRoom, readPressure, saturatedAt, saturation, saveCpu, slotHolders, slotsDir, takeSlot, takenSince } from "./lib/machine.mjs";
+import { cpuFits, cpuRoom, cpuWindow, freeOwnSlots, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, onlyNames, readPressure, saturatedAt, saturation, saveCpu, slotHolders, slotsDir, takeSlot, takenSince } from "./lib/machine.mjs";
 import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, hostAfterFailedLaunch, launchStage, stageExitOf, writeWhole } from "./stage-host.mjs";
 import { lapseFacts, lapseInput, openLapseCheck } from "./lib/lapse-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -1137,7 +1137,7 @@ export const stateInputs = (inputs) => ({ autoMerge: inputs.autoMerge, pauseMs: 
  * Not serve's stages: one there is handed the shell's list alone and never sees another value.
  */
 export function scannedSecretValues(repoList, shellList, env = process.env) {
-  return [...new Set([repoList, shellList].flatMap((l) => [...parseSecretValues(localSecretValues(l, env)).values()]))];
+  return [...new Set([repoList, shellList].flatMap((l) => [...parseSecretValues(localSecretValues(l, env, null)).values()]))];
 }
 
 /**
@@ -1821,13 +1821,16 @@ export class Local {
   /**
    * The start's settings, logged once nothing stops the start (takeSettings): each one set, named once with its layer,
    * this machine's own included, and each variable ignored. Every setting left at Pendulum's default is named only with
-   * --verbose (`verbose`); with none set and none ignored, nothing is said.
+   * --verbose (`verbose`); with none set and none ignored, nothing is said. Then the shell variables this machine does
+   * not allow (sayLocalEnv), when there are any.
    */
   logSettings(verbose = this.verbose) {
     const lines = layerLines(settingLayers({ workflow: this.workflowWf, variables: this.variables || {}, machine: machineSettings(process.env) }), { defaults: !!verbose });
-    if (!lines.length) return;
-    log(`settings, each over the one below (Pendulum's defaults, the workflow${this.settingsBranch ? ` on origin/${this.settingsBranch}` : ""}, the repository's variables, this machine)${verbose ? "" : "; --verbose names the ones left at Pendulum's defaults too"}:`);
-    for (const line of lines) log(`  ${line}`);
+    if (lines.length) {
+      log(`settings, each over the one below (Pendulum's defaults, the workflow${this.settingsBranch ? ` on origin/${this.settingsBranch}` : ""}, the repository's variables, this machine)${verbose ? "" : "; --verbose names the ones left at Pendulum's defaults too"}:`);
+      for (const line of lines) log(`  ${line}`);
+    }
+    this.sayLocalEnv();
   }
 
   /**
@@ -2337,13 +2340,40 @@ export class Local {
     }
   }
 
+  /**
+   * The shell variables a stage may get, split by this machine's own allow-lists (lib/local.mjs localEnvNames, machine.mjs
+   * machineEnv): those PENDULUM_LOCAL_ENV names (this shell's list, else the default branch's workflow's) against
+   * machine.json's `env`, never a name its `secrets` lists, `passed` reaching every stage and `refused` none; and the
+   * worker secrets' SOURCEs (`secrets`, the worker_secrets setting a stage reads: servedSettings) against its `secrets`
+   * (`allowed`), whose values serve hands the worker only when listed (localSecretValues); `names`, its `env` (a refused
+   * SOURCE there is localEnvFix's to move). `problem`: machine.json could not be read, so none pass.
+   */
+  localEnv() {
+    const machine = machineEnv({ home: this.machinePlaces().home });
+    const spec = servedSettings(this.wf || {}, process.env, this.harness).PENDULUM_WORKER_SECRETS || "";
+    return { ...localEnvNames(list(process.env.PENDULUM_LOCAL_ENV || this.wf?.PENDULUM_LOCAL_ENV), machine.names, machine.secrets), secrets: localEnvNames(workerSecretSources(spec), machine.secrets), allowed: machine.secrets, names: machine.names, problem: machine.problem };
+  }
+
+  /**
+   * Says once, at start (logSettings) and at each read of the settings after (refreshSettings), the shell variables this
+   * machine does not allow (localEnv), when that list changed since it was last said (`localEnvKey`, as `ignoredKey`).
+   */
+  sayLocalEnv() {
+    const env = this.localEnv();
+    const line = localEnvRefusedLine({ refused: env.refused, secrets: env.secrets.refused, problem: env.problem });
+    if (line === (this.localEnvKey ?? "")) return;
+    this.localEnvKey = line;
+    if (line) log(`${line}; ${localEnvFix(env.secrets.refused.filter((n) => env.names.includes(n)))}`);
+  }
+
   /** The env every child starts from: an allow-list plus the repository's PENDULUM_* settings, never the whole shell. */
   baseEnv() {
     // The repository's settings with this shell's over them where it wins (servedSettings): the same layering every
     // reader of an Objective's state outside serve resolves with (settingsEnv).
     const wf = servedSettings(this.wf, process.env, this.harness);
-    // A worker secret's NAME or SOURCE never joins every stage's env through PENDULUM_LOCAL_ENV (lib/local.mjs localBaseEnv).
-    const env = { ...localBaseEnv(process.env, list(process.env.PENDULUM_LOCAL_ENV || this.wf.PENDULUM_LOCAL_ENV), { workerSecrets: wf.PENDULUM_WORKER_SECRETS || "" }), ...wf };
+    // PENDULUM_LOCAL_ENV's names that machine.json allows (localEnv); a worker secret's NAME or SOURCE never joins every
+    // stage's env through it (lib/local.mjs localBaseEnv).
+    const env = { ...localBaseEnv(process.env, this.localEnv().passed, { workerSecrets: wf.PENDULUM_WORKER_SECRETS || "" }), ...wf };
     // The Pendulum App's id alone (never its key), so a stage knows the notices its App posted (answer-check.mjs pendulumNotice).
     const appId = String(process.env.PENDULUM_LOCAL_APP_ID || "").trim();
     // Pendulum's App id as serve read it (keepAppId), so a stage knows the App's own records (app-id.mjs primePendulumApp).
@@ -2521,10 +2551,14 @@ export class Local {
       // The harness through its link in the usage directory, which leads the stage's PATH: the folder its own PATH entry
       // is in is hidden with the rest of the home (lib/local.mjs harnessLinks). Of the home it reads its own state, the
       // stage's directories, Pendulum's scripts (its probes run inside) and `reads`.
-      // `starts`: the harness's own launch in this sandbox marks its start there too (#1393's marked outer launch).
+      // `starts`: the harness's own launch in this sandbox, and each decision call's, marks its start there too (#1398:
+      // harness.mjs hands this settings file to backend.mjs markStart, whose directory is startMarkDir, the same one).
       const links = harnessLinks(harness, join(usageDir, `harnessbin${tag}`), { env: host, credentials, off: fence });
       if (links) base.PATH = `${links.dir}:${base.PATH || ""}`;
       writeFileSync(outerFile, JSON.stringify(harnessOuterSettings({ harness, domains, writable: [clone, ...addDirs, join(usageDir, "harness")], clone, env: { ...host, ...extra }, credentials, install: harnessInstall(whichSync(harness)), projectDir, bwrapPath, relaySocketDir: socketDir, ripgrep, readable: [usageDir, this.stageRoot(), starts, ...(links?.reads || []), ...reads.all], denied: tools.denied }), null, 2));
+      // No link at the top of the harness's own folder is followed by itself (a stage could have made it): each hidden
+      // target is said once per loop, with where the person shares it.
+      for (const l of harnessHiddenLinks(harness, { ...host, ...extra }, undefined, { reads: [clone, ...reads.all], credentials })) once(`link ${l.link}`, `local: ${l.link} leads to ${l.real}, which the ${harness} harness does not read in its sandbox${l.store ? ": it bears a login and is never shared" : `; if the link is yours, name ${l.real} in machine.json's "read"`}`);
     }
     // Last on PATH, so nothing there can ever stand in for git, gh, srt or claude in Pendulum's own unsandboxed calls;
     // and neither sandbox may write it (PENDULUM_LOCAL_SANDBOX.readOnly, srt denyWrite), so nothing can be planted.
@@ -2809,7 +2843,8 @@ export class Local {
     // The work and review stages: the worker secrets' values from this shell (lib/worker-secrets.mjs), which the worker
     // carries to its harness only and the review stage to its fix and answer passes only (never the reviewer), as the
     // workflow's `worker_secret_values` reaches a runner's; nothing before the stage gets them.
-    const values = script === "worker.mjs" || script === "review.mjs" ? localSecretValues(input("worker_secrets", { env }), process.env) : "";
+    // Only the SOURCEs machine.json's `secrets` lists (localEnv): the setting may come from the workflow, repository content.
+    const values = script === "worker.mjs" || script === "review.mjs" ? localSecretValues(input("worker_secrets", { env }), process.env, this.localEnv().allowed) : "";
     // This process posts what the stage leaves too: none of those values. Its host redacts every one it relays. Only
     // the handed ones: a stage here never sees another, and holding one would refuse a push that writes it.
     holdSecrets([...parseSecretValues(values).values()]);
@@ -5157,6 +5192,7 @@ export class Local {
       for (const line of ignored) log(line);
       this.ignoredKey = ignored.join("\n");
     }
+    this.sayLocalEnv();
     const next = layers.values;
     const from = this.from || {};
     const hot = { ...this.wf };
@@ -5467,7 +5503,7 @@ export class Local {
     const read = (ref) => String(spawnSync("git", ["-C", this.dev, "rev-parse", "-q", "--verify", `${ref}^{commit}`], { encoding: "utf8", timeout: 30_000 }).stdout || "").trim();
     const rev = read(branch) || read("HEAD");
     if (!rev) throw new Error(`no commit of ${this.dev} to probe`);
-    return { rev, ...probeInputs({ lockfiles: branchLockfiles(this.dev, rev), settings: env, hosts: this.domains(), secrets: secretPresence(input("worker_secrets", { env }) || "", process.env) }) };
+    return { rev, ...probeInputs({ lockfiles: branchLockfiles(this.dev, rev), settings: env, hosts: this.domains(), secrets: secretPresence(input("worker_secrets", { env }) || "", onlyNames(process.env, this.localEnv().allowed)) }) };
   }
 
   /**
@@ -5511,7 +5547,7 @@ export class Local {
       await prepareClone(clone, [env.pnpm_config_store_dir, env.BUN_INSTALL_CACHE_DIR], (inner) => exec(...BACKENDS.local.sandbox.git(inner, gitEnv), { env: gitEnv }), { fresh: true });
       await this.layPackageManager(issue, clone, env.COREPACK_HOME);
       // The worker secrets' values as serve hands a work stage them, opened as the worker opens them.
-      const values = localSecretValues(input("worker_secrets", { env }), process.env);
+      const values = localSecretValues(input("worker_secrets", { env }), process.env, this.localEnv().allowed);
       holdSecrets([...parseSecretValues(values).values()]);
       const inputs = resolveInputs({ args: { repo: this.repoFull }, env: values ? { ...env, PENDULUM_INPUT_WORKER_SECRET_VALUES: values } : env });
       // An opted-in Vercel AI Gateway or OpenRouter key stays in this process behind the relay, opened with the stage's cap; the shell gets
@@ -5546,7 +5582,9 @@ export class Local {
       const found = violationGaps(commands.flatMap((c) => c.lines));
       const spec = input("worker_secrets", { env }) || "";
       // With the relay, each provider it holds a key for is reached through it alone: its host refused to a command is no gap.
-      const gaps = gapFixes({ ...found, secrets: missingWorkerSecrets(spec, process.env), commands }, { route: "local", spec, relayed: relay?.hosts ?? [] });
+      // A SOURCE machine.json's `secrets` does not list is missing as the worker would see it, and its fix names that list.
+      const allowed = this.localEnv().allowed;
+      const gaps = gapFixes({ ...found, secrets: missingWorkerSecrets(spec, onlyNames(process.env, allowed)), commands }, { route: "local", spec, relayed: relay?.hosts ?? [], allowed });
       const record = { key: now.key, inputs: { lockfiles: now.lockfiles, settings: now.settings, hosts: now.hosts, secrets: now.secrets }, rev: now.rev, at: new Date().toISOString(), passed: gaps.length === 0, hold: holdsStarts(gaps), gaps: gaps.length, rows: gaps, commands: commands.map(({ lines: _l, ...c }) => c) };
       writeProbe(this.dev, record);
       return record;
@@ -6939,13 +6977,13 @@ async function handoverForPerson(issue, flags) {
   };
   // The hand-over's open PR, as GitHub lists it for its branch: a rerun of --push follows it.
   if (flags.push) {
-    const open = ((await rest(`repos/${repo.full}/pulls?head=${encodeURIComponent(`${repo.owner}:${branch}`)}&state=open`, opts)) || []).find((p) => Number.isInteger(p?.number));
+    const open = ownHeadPrs(await rest(`repos/${repo.full}/pulls?head=${encodeURIComponent(`${repo.owner}:${branch}`)}&state=open`, opts)).find((p) => Number.isInteger(p?.number));
     if (open) return land(open.number, open.html_url, true);
   }
   // The protected paths as the default branch's workflow sets them: the hand-over may change only files under them.
   const protectedList = protectedPaths((await committedInputs(dir, repo.full, defaultBranch)).protectedAdditions);
   // #1104: the Objective's PR that carries the hand-over merges first; until it has, the diff is shown and not pushed.
-  const order = handoverOrder((await rest(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${issue}`)}&per_page=100`, { ...opts, paginate: true })) || [], issue, trusted.at);
+  const order = handoverOrder(ownHeadPrs(await rest(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${issue}`)}&per_page=100`, { ...opts, paginate: true })), issue, trusted.at);
   const r = await applyHandover({ dir, issue, repoFull: repo.full, trusted, defaultBranch, protectedList, push: !!flags.push && order.push, order, env });
   if (r.why) return fail(r.why);
   if (!r.steps) {
@@ -6964,7 +7002,7 @@ async function handoverForPerson(issue, flags) {
       continue;
     }
     // A failed create: GitHub's list of the branch's open pull requests says whether one is already there.
-    const open = done.code === 0 ? [] : await rest(`repos/${repo.full}/pulls?head=${encodeURIComponent(`${repo.owner}:${branch}`)}&state=open`, opts).catch(() => []);
+    const open = done.code === 0 ? [] : ownHeadPrs(await rest(`repos/${repo.full}/pulls?head=${encodeURIComponent(`${repo.owner}:${branch}`)}&state=open`, opts).catch(() => []));
     opened = prCreated(done, open);
     if (opened.why) return fail(`gh pr create failed: ${opened.why}; run \`pendulum handover ${issue} --push\` again to open it`, [{ why: "open it", command: again }]);
   }

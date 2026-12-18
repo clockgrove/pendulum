@@ -11,7 +11,7 @@ import { test } from "node:test";
 import { openDecider, settleDecisionCosts } from "../scripts/lib/decider.mjs";
 import { DECIDE_RETRY, NEVER_SENT, answerCost, gatewayDecider } from "../scripts/lib/adapters/decider-vercel-ai-gateway.mjs";
 import { answerSchema, decisionPrompt, parseAnswer } from "../scripts/lib/adapters/decider-harness.mjs";
-import { DECISION_RUN, DECISION_SCHEMA_FILE, DECISION_SH, carveDriftReserve, decisionLaunch, decisionSpend, driftReserve, passMaxUsd, runDecision, stagePasses, stageSpendNow } from "../scripts/lib/harness.mjs";
+import { DECISION_RUN, DECISION_SCHEMA_FILE, DECISION_SH, answerDelivery, carveDriftReserve, decisionCommand, decisionLaunch, decisionSpend, driftReserve, passMaxUsd, runDecision, stagePasses, stageSpendNow } from "../scripts/lib/harness.mjs";
 import { cacheSummary } from "../scripts/lib/usage.mjs";
 import { TRIAGE_QUESTION } from "../scripts/lib/triage.mjs";
 import { DRIFT_QUESTION } from "../scripts/lib/drift.mjs";
@@ -693,4 +693,13 @@ test("clockgrove#1433: a conflict check's count is asked before every model call
     assert.deepEqual(await asked(2), ["budget", 1, 2]);
     assert.equal(refused.seen.decisions, 2, "the gateway asked once each time");
   });
+});
+
+test("#1388: a pass with an answer schema is told, last in its prompt, how its own harness takes the answer; one without is told nothing", () => {
+  const schema = { type: "object" };
+  for (const harness of ["claude", "codex", "copilot"]) {
+    assert.equal(decisionCommand({ harness, prompt: "p", schema }).stdin, `p\n\n${answerDelivery(harness)}`);
+    assert.equal(decisionCommand({ harness, prompt: "p" }).stdin, "p");
+  }
+  assert.notEqual(answerDelivery("claude"), answerDelivery("codex"), "Claude Code answers through its tool, Codex in its final message");
 });

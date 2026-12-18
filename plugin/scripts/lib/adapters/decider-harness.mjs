@@ -28,7 +28,7 @@ export function decisionPrompt(input, question, nonce = randomBytes(16).toString
   // A marker the input happens to hold could close the fence early: it is taken out.
   const body = String(input ?? "").split(nonce).join("");
   return [
-    "You answer one classification question for an automated system. You have no tools; answer from the material below alone.",
+    "You answer one classification question for an automated system. You have no tools to read or run anything; answer from the material below alone.",
     "",
     `Question: ${question.instructions}`,
     "",
@@ -40,8 +40,8 @@ export function decisionPrompt(input, question, nonce = randomBytes(16).toString
     body,
     mark,
     "",
-    ...(again ? ["Your previous reply to this question could not be read: it was not exactly one JSON object with only `choice` and `confidence`. Reply with that object alone."] : []),
-    "Reply with exactly one JSON object and nothing else (no code fence, no other text), matching this JSON Schema:",
+    ...(again ? ["Your previous reply to this question could not be read: it was not exactly one JSON object with only `choice` and `confidence`. Give that object alone."] : []),
+    "Your answer is exactly one JSON object and nothing else, matching this JSON Schema:",
     JSON.stringify(answerSchema(question)),
     "`choice` is your answer; `confidence` is how likely it is right, from 0 to 1.",
   ].join("\n");

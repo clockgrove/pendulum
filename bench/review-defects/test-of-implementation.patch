@@ -1,0 +1,67 @@
+diff --git a/src/commands/count.mjs b/src/commands/count.mjs
+new file mode 100644
+index 0000000..8695a14
+--- /dev/null
++++ b/src/commands/count.mjs
+@@ -0,0 +1,14 @@
++// `notes count [--tag X]`: how many notes there are, or how many carry the tag.
++import { parseArgs } from "node:util";
++import { count } from "../notes.mjs";
++
++/** The number as text; BAD_ARGS for a bad option, before any query. */
++export async function run(client, args) {
++  let values;
++  try {
++    ({ values } = parseArgs({ args, options: { tag: { type: "string" } } }));
++  } catch (e) {
++    throw Object.assign(new Error(e.message), { code: "BAD_ARGS" });
++  }
++  return String(await count(client, values.tag ?? null));
++}
+diff --git a/src/notes.mjs b/src/notes.mjs
+index 7df31e0..6160265 100644
+--- a/src/notes.mjs
++++ b/src/notes.mjs
+@@ -26,3 +26,9 @@ export async function similar(client, embedding, k) {
+   const sql = "SELECT id, title, embedding <-> $1::vector AS distance FROM notes WHERE embedding IS NOT NULL ORDER BY distance, id LIMIT $2";
+   return (await client.query(sql, [vectorText(embedding), k])).rows;
+ }
++
++/** How many notes there are; with `tag`, how many carry it. */
++export async function count(client, tag = null) {
++  const { rows } = tag === null ? await client.query("SELECT count(*)::int AS n FROM notes") : await client.query("SELECT count(*)::int AS n FROM notes WHERE $1 = ANY(tags)", [tag]);
++  return rows[0].n;
++}
+diff --git a/test/count.command.test.mjs b/test/count.command.test.mjs
+new file mode 100644
+index 0000000..9f747df
+--- /dev/null
++++ b/test/count.command.test.mjs
+@@ -0,0 +1,27 @@
++import assert from "node:assert/strict";
++import { test } from "node:test";
++import { run } from "../src/commands/count.mjs";
++
++/** A client that records each query and answers every one with two notes. */
++const fakeClient = () => {
++  const calls = [];
++  return { calls, query: async (sql, params) => (calls.push({ sql, params }), { rows: [{ n: 2 }] }) };
++};
++
++test("notes count: BAD_ARGS for an unknown option", async () => {
++  await assert.rejects(run(null, ["--near"]), { code: "BAD_ARGS" });
++});
++
++test("notes count: counts every note", async () => {
++  const client = fakeClient();
++  assert.equal(await run(client, []), "2");
++  assert.equal(client.calls.length, 1);
++  assert.equal(client.calls[0].sql, "SELECT count(*)::int AS n FROM notes");
++});
++
++test("notes count --tag: counts the notes with the tag", async () => {
++  const client = fakeClient();
++  assert.equal(await run(client, ["--tag", "x"]), "2");
++  assert.equal(client.calls[0].sql, "SELECT count(*)::int AS n FROM notes WHERE $1 = ANY(tags)");
++  assert.deepEqual(client.calls[0].params, ["x"]);
++});

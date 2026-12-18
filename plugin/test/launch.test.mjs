@@ -278,16 +278,20 @@ async function startRun(cli, installed = null) {
   const [bin, home, log] = [join(dir, "bin"), join(dir, "home"), join(dir, "log")];
   mkdirSync(bin);
   mkdirSync(home);
-  for (const t of ["bash", "sh", "env", "mkdir", "chmod", "rm", "mv", "tar", "date", "head", "setsid", "nohup"]) symlinkSync(`/usr/bin/${t}`, join(bin, t));
-  const stub = (name, body = "", before = "") => {
+  for (const t of ["bash", "sh", "env", "mkdir", "chmod", "rm", "mv", "tar", "date", "head", "setsid", "nohup", "dirname", "uname", "cat"]) symlinkSync(`/usr/bin/${t}`, join(bin, t));
+  // The plugin as the launcher unpacks it: the stage starts through its scripts/sealed.sh.
+  mkdirSync(join(home, "pendulum"));
+  symlinkSync(join(import.meta.dirname, ".."), join(home, "pendulum", "plugin"));
+  const stub = (name, body = "", before = "", more = "") => {
     // One write per call: the test reads the log once the node stub's header shows, so its env must land with it.
-    writeFileSync(join(bin, name), `#!/bin/sh\n${before}o=$(echo "== \${0##*/} $*"; env)\nprintf '%s\\n' "$o" >> ${JSON.stringify(log)}\n${body}\n`);
+    writeFileSync(join(bin, name), `#!/bin/sh\n${before}o=$(echo "== \${0##*/} $*"; env${more})\nprintf '%s\\n' "$o" >> ${JSON.stringify(log)}\n${body}\n`);
     chmodSync(join(bin, name), 0o755);
   };
   stub("sudo", '[ "$1" = -n ] && shift; exec "$@"');
   for (const t of ["apt-get", "git", "npm", "touch"]) stub(t);
-  // node reads the CLI package's version (`node -p`, unlogged), else it is the stage.
-  stub("node", "", `if [ "$1" = -p ]; then ${installed ? `echo ${installed}` : "exit 1"}; exit 0; fi\n`);
+  // node reads the CLI package's version (`node -p`, unlogged) and what the start seals (sealed.sh's own call, the real
+  // node, unlogged), else it is the stage: its start environment, then what its sealed pipe carries.
+  stub("node", "", `if [ "$1" = -p ]; then ${installed ? `echo ${installed}` : "exit 1"}; exit 0; fi\ncase "$1" in */lib/sealed.mjs) exec ${JSON.stringify(process.execPath)} "$@" ;; esac\n`, '; printf "sealed: "; cat <&"$PENDULUM_SEALED_FD"');
   const out = execFileSync("/usr/bin/bash", ["-c", START, "pendulum-stage-start", "c1", "", "d", cli, "@x/cli", "9.9.9"], { env: { HOME: home, PATH: bin, ...START_SECRETS }, encoding: "utf8" });
   // The stage starts detached: wait for it.
   for (let i = 0; i < 100 && !(existsSync(log) && readFileSync(log, "utf8").includes("== node ")); i++) await new Promise((r) => setTimeout(r, 50));
@@ -296,13 +300,14 @@ async function startRun(cli, installed = null) {
 }
 const START_SECRETS = { ANTHROPIC_API_KEY: "sekrit-1", PENDULUM_INPUT_ANTHROPIC_API_KEY: "sekrit-2", PENDULUM_APP_TOKEN: "sekrit-3", PENDULUM_READ_TOKEN: "sekrit-4" };
 
-test("a sandbox stage's start: apt, npm and the CLI's version check get no credential; only the stage gets the start environment", async () => {
+test("a sandbox stage's start: apt, npm and the CLI's version check get no credential; the stage gets its own sealed, in no start environment (#1371)", async () => {
   const { out, runs, tools } = await startRun("pendulum-test-cli");
   assert.match(out.trim().split("\n").at(-1), /^\d+$/, "the VM's clock, printed last");
   for (const t of ["sudo -n", "apt-get update", "apt-get install", "git lfs", "npm install", "node /"]) assert.ok(tools.some((x) => x.startsWith(t)), `${t} ran: ${tools.join(", ")}`);
   for (const r of runs.filter((x) => !x.head.startsWith("node "))) assert.ok(!r.text.includes("sekrit-"), `${r.head}: no credential`);
-  const stage = runs.find((x) => x.head.startsWith("node "));
-  for (const v of Object.values(START_SECRETS)) assert.ok(stage.text.includes(v), "the stage keeps its tokens and the harness's credential");
+  const [started, sealed] = runs.find((x) => x.head.startsWith("node ")).text.split("\nsealed: ");
+  assert.ok(!started.includes("sekrit-"), "the stage's start environment, which /proc shows its user's every process, holds no credential");
+  for (const v of Object.values(START_SECRETS)) assert.ok(sealed.includes(v), "the stage gets its tokens and the harness's credential on its sealed pipe");
 });
 
 test("a sandbox stage's start keeps the harness CLI whose package's version field is the one asked, whatever its --version prints", async () => {

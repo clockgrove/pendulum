@@ -2,7 +2,7 @@
 
 Local mode runs Pendulum's worker and reviewer on your machine instead of a GitHub runner.
 The task card, skills, exits and GitHub state are the same; only the sandbox differs.
-Use it when your tests need your machine (a database, a GPU, a big toolchain), to bill your own harness login, or to try Pendulum without the App.
+Use it when your tests need your machine (a database, a GPU, a toolchain), to bill your own harness login, or to try Pendulum without the App.
 [USAGE.md, Glossary](USAGE.md#glossary) defines the terms.
 
 ## Platforms
@@ -229,7 +229,6 @@ Otherwise each stage starts on the branch as GitHub has it, without leftovers or
 The harness pushes nothing.
 Pendulum takes the branch as a bundle, checks it in a mirror under `.pendulum/<issue>/.private/`, pushes with a lease on the head it last saw, and reads it back.
 Every git command on the clone runs inside `srt`, so nothing planted in the clone's `.git` runs on your machine.
-Pendulum merges the reviewed head once its required checks are green.
 
 ### Hand-off
 
@@ -244,13 +243,13 @@ It reads `$PENDULUM_IN` and leaves its plan, PR text, replies, note and exit rec
 
 ### GitHub holds all state
 
-Every decision about an Objective comes from its issue, its PR and Pendulum's records on the issue.
+Every decision about an Objective comes from its issue, its PR and Pendulum's records there.
 The state label and Project card are drawn from those and decide nothing.
 
 ### Spend
 
 Each stage writes its dollars into its progress comment, so `daily_usd` counts local and Actions spend together.
-Once the UTC day's spend reaches `daily_usd`, no new stage starts until the next day; running stages, reviews and answer passes go on.
+Once the UTC day's spend reaches `daily_usd`, no new stage starts that day; running stages, reviews and answer passes go on.
 A `--here` run writes no spend: its Delivery comment is no stage.
 
 Each figure says how it is billed:
@@ -259,7 +258,7 @@ Each figure says how it is billed:
 - "Copilot AI credits, billed to the seat": Copilot.
 - "billing not recorded": a custom `ANTHROPIC_BASE_URL` with no key, an unknown key source, Claude paid extra usage (`isUsingOverage`), or no sign either way.
 
-`max_usd`, `daily_usd` and `max_objective_usd` count every figure whatever its billing.
+The caps count every figure, whatever its billing.
 
 While a stage runs, each write of its comment carries the dollars reported so far (`usd`).
 A pass still running or ended without a report counts as a run of unknown cost (`usdUnknown`), so a killed stage never shows $0.
@@ -354,7 +353,8 @@ Every Pendulum loop on a machine shares one stage budget; each stage doing work 
 
 ### Settings and repins while `serve` runs
 
-Every three minutes `serve` rereads the default branch's workflow and repository variables; a failed read, logged once with its cause, keeps both until the next good read, retried each tick; the tick line and `pendulum status` show their age.
+Every three minutes `serve` rereads the default branch's workflow and repository variables.
+A failed read is logged once and keeps both until a good read; the tick line and `pendulum status` show their age.
 Later stages take:
 `PENDULUM_MAX_CONCURRENT`, `PENDULUM_LOCAL_MAX_CONCURRENT`, `PENDULUM_MODEL`, `PENDULUM_SUBAGENT_MODEL`, `PENDULUM_SUBAGENT_EFFORT`, `PENDULUM_REVIEWER_MODEL`, `PENDULUM_EFFORT`, `PENDULUM_REVIEWER_EFFORT`, `PENDULUM_REBASE_EFFORT`, `PENDULUM_VALIDATION`, `PENDULUM_LOCAL_VALIDATION`, `PENDULUM_LOCAL_SETUP`, `PENDULUM_INSTALL`, `PENDULUM_REGENERATE`, `PENDULUM_RESUME_POLICY`, `PENDULUM_PROMPT_CACHE_TTL`, `PENDULUM_REBASE_LIMIT`, `PENDULUM_GUESS_HOURS`, `PENDULUM_TIME_ZONE`, `PENDULUM_LOCAL_MEDIA_MAX_MB` and `PENDULUM_LOCAL_DOMAINS` (plus your shell's hosts).
 Other settings and your shell's variables wait for a restart; `serve` logs each change.
@@ -417,7 +417,7 @@ Any other `PENDULUM_*` name is dropped from stages and logged, and doctor warns.
 - **`PENDULUM_RESUME_POLICY`, `PENDULUM_COMPACTION_WINDOW`, `PENDULUM_PROMPT_CACHE_TTL`:** the session settings, as on the Action.
 - **`PENDULUM_LOCAL_DOMAINS`:** more hosts every stage may reach, space or comma separated; the workflow's list and your shell's add together.
   Write host or `*.` names; Codex and Copilot drop `host:port`, IP and `localhost` entries, and doctor warns.
-- **`PENDULUM_LOCAL_ENV`:** more variable names a stage may see; the stage environment is an allow-list.
+- **`PENDULUM_LOCAL_ENV`:** variable names a stage may see, each only if `~/.cache/pendulum/machine.json` lists it too (`{"env": ["DATABASE_URL"]}`); doctor names the rest.
 - **`PENDULUM_WORKER_SECRETS`:** the worker's secrets ([Worker secrets](#worker-secrets)).
 - **`PENDULUM_LOCAL_SETUP`:** the setup command for your machine (the workflow's assumes a fresh runner).
 - **`PENDULUM_LOCAL_VALIDATION`:** local validation commands, for when some of the workflow's cannot run sandboxed; required checks still run the full set.
@@ -488,7 +488,7 @@ It must be a regular file of yours, with one link, writable by no one else.
 
 Within a group: fewest starts since the account's last reading, then most quota left, then oldest last limit, then oldest last start, then first declared.
 An account that fails the harness checks is skipped and rechecked in ten minutes; with none ready, the stage Blocks (cause `setup`).
-A paused Objective moves by itself to a free account at the next tick.
+A paused Objective moves to a free account at the next tick.
 
 **Quota left** comes from each stage's `result.json` (`quota`): Claude Code reports it on a claude.ai subscription, Codex on a ChatGPT login.
 API keys, hosted gateways and Copilot report none.
@@ -499,7 +499,7 @@ The account is passed over for 1, then 4, then 24 hours in a row (`PENDULUM_GUES
 The Objective moves to a free account, or Blocks once with `provider-quota` when none is free.
 A pinned stage, or one with automatic choice off, Blocks with `provider-quota`.
 
-**Recorded by name:** `result.json` (`account`), the progress comment and the scorecard's Harness column name the account; no path or credential reaches GitHub.
+**Recorded by name:** `result.json` (`account`), the progress comment and the scorecard name the account; no path or credential reaches GitHub.
 
 **Checked at every stage start.** A bad account stops `serve` from starting and Blocks a stage (cause `setup`), naming only the account.
 Fix the file, then run `pendulum resume <issue>`.
@@ -516,7 +516,7 @@ An account is bad when:
 
 A worker spends through the repository's own key only on opt-in:
 - `PENDULUM_WORKER_SECRETS: VERCEL_AI_GATEWAY_API_KEY=WORKER_VERCEL_AI_GATEWAY_API_KEY` in the workflow's env block (or your shell);
-- `export WORKER_VERCEL_AI_GATEWAY_API_KEY=...` in `pendulum serve`'s shell.
+- `export WORKER_VERCEL_AI_GATEWAY_API_KEY=...` in `pendulum serve`'s shell, with that name in machine.json's `secrets` (not `env`); serve and doctor name an unlisted SOURCE.
 
 `VERCEL_AI_GATEWAY_API_KEY` and `OPENROUTER_API_KEY` go through Pendulum's relay, outside the sandbox: the worker gets a relay token under that name and `PENDULUM_GATEWAY_URL`. OpenRouter's relayed `/api/v1` endpoints: chat/completions, completions, embeddings, decisions, models; each with `provider.data_collection` deny.
 It needs `socat` and `bwrap`, no `PENDULUM_LOCAL_DOMAINS` entry.
@@ -563,8 +563,9 @@ So is every harness login:
 - the folders `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `COPILOT_HOME` name in `serve`'s environment;
 - every declared account.
 
-Each path is judged by where it really leads.
+Each path is judged by its real target.
 The stage's own login files are denied to every command; only the harness reads them.
+A login stored elsewhere under another name is not found.
 On macOS, Claude Code's Keychain login is not covered.
 `pendulum doctor` lists the logins found and warns of any a harness could write.
 
@@ -596,9 +597,9 @@ Each gap is a FAIL row with its fix, and doctor exits 1:
 - a worker secret whose source this shell does not export;
 - any other failed command, with its exit and output tail.
 
-A first setup runs the probe once at its end.
-`serve` reruns it in the background when its inputs (lockfiles, commands, hosts, secrets) change.
-Work starts meanwhile; a sandbox gap stops it, Blocked naming it; new work waits for the inputs to change.
+A first setup runs the probe once at its end; `serve` reruns it in the background when its inputs (lockfiles, commands, hosts, secrets) change.
+Work starts meanwhile; a sandbox gap Blocks it by name.
+New work waits for the inputs to change.
 Reviews never wait; resumed work meets a found gap too.
 
 ### Pendulum moves Git LFS media
@@ -610,14 +611,14 @@ Reviews never wait; resumed work meets a found gap too.
 ### No harness loads code-running configuration from the clone
 
 - Claude Code runs with Pendulum's settings only, hooks off; the repository's `CLAUDE.md` still loads.
-- Codex treats the clone as an untrusted project and Copilot as an untrusted folder, skipping its config, hooks and MCP servers.
+- Codex and Copilot treat the clone as untrusted, skipping its config, hooks and MCP servers.
 - Before every harness start Pendulum restores the clone's harness settings and hooks to the commit.
 
 ### The harness's own git reads only the clone's git directory
 
 Each harness runs git on the host, outside its command sandbox.
 - Pendulum removes from `.git` anything that could point git at another directory, and checks out no submodule.
-- The harness's git ignores submodules, so submodule changes do not show.
+- The harness's git ignores submodules and their changes.
 - The first `git` on the harness's PATH is Pendulum's guard, which refuses once `.git` is not the directory Pendulum cloned.
 - A stage that finds another `.git` Blocks (`git-identity`) until you remove its `.pendulum/<issue>` directory.
 - A changed `.git/config`, `.git/commondir`, `.git/info/attributes` or hook refuses a harness start (`git-state`).
@@ -645,24 +646,25 @@ On Linux Copilot gets a private `TMPDIR`, denied to its commands, and writes no 
 ### The GitHub token
 
 The harness holds no GitHub token; what it needs from GitHub is in `$PENDULUM_IN`.
-Pendulum's own calls use the fine-grained token for this repository, never your `gh` login.
+CI results come on request (`$PENDULUM_CI/pendulum-ci`) with the token's Actions read, only from jobs on the branch's commits or the default branch's head.
+Pendulum's own calls use this repository's fine-grained token, never your `gh` login.
 Each stage reads the token once from a pipe, never from its environment or a file, and no sandbox can read `/proc`.
 
 ### What a stage reads under your home
 
 Every sandbox, file tools included, hides your home; a stage reads only:
-- **Its own:** the Objective's clone, package caches, usage and temp directories.
-- **Resolved tools**, read-only: your PATH's first `node` with its install prefix; the pnpm or yarn `packageManager` or the lockfile names; and each command word of the validation, setup and install commands and their `package.json` scripts, through mise, asdf, Volta, pyenv or rbenv pins.
-  - A tool's own install (a pyenv version, a Homebrew keg, `/nix/store`, `/opt/<name>`, `/usr/local`) is read whole; an agent-editable script's word gets its executable alone.
-  - Never a harness, `pendulum`, `srt` or `bwrap`, nor anything sandbox-writable.
-  - rustup's proxies are not resolved; `serve` names any unresolved word.
+- **Its own:** the Objective's clone, caches, usage and temp directories.
+- **Resolved tools**, read-only: PATH's first `node` and its prefix; the pnpm or yarn `packageManager` or the lockfile names; each command word of the validation, setup and install commands and their `package.json` scripts, through mise, asdf, Volta, pyenv or rbenv pins.
+  - A tool's own install (pyenv version, Homebrew keg, `/nix/store`, `/opt/<name>`, `/usr/local`) is read whole; an agent-editable script's word gets its executable alone.
+  - Never a harness, `pendulum`, `srt`, `bwrap` or anything sandbox-writable.
+  - `serve` names any unresolved word, rustup's proxies among them.
 - **Toolchain folders**, read-only: nvm, Volta, mise, asdf, fnm, pnpm, Bun, Deno, Cargo, rustup, `~/go/pkg`, `~/go/bin`, pyenv, rbenv, uv, SDKMAN, Playwright, or their variables' paths.
-  Copilot gets none holding a credential store (`~/.cargo`).
-- **machine.json's `read`:** more paths inside your home (`{"read": ["~/bin"]}`), re-read every stage.
-  Nothing else sets it; doctor names dropped entries and hidden PATH folders.
+  Copilot gets none holding credentials (`~/.cargo`).
+- **machine.json's `read`:** home paths (`{"read": ["~/bin"]}`), re-read every stage.
+  Doctor names dropped entries, hidden PATH folders and harness-folder links, whose targets only `read` shares, never a login.
 
-On Linux the hidden home is a writable tmpfs, so writes there do not persist.
-Without the outer sandbox, Codex's commands still list your home and read files made there mid-run.
+Linux's hidden home is a writable tmpfs; writes are lost.
+Without the outer sandbox, Codex's commands list your home and read files made mid-run.
 
 ### The sandbox probes
 

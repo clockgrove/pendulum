@@ -238,8 +238,9 @@ export const BACKENDS = { actions: ACTIONS, local: LOCAL };
  * srt settings `settings`, a directory no sandbox may write; the command the sandbox runs follows `--`; its mounts by
  * role from the stage's `env` (local.mjs mountRoles). Linux only (`platform`): the race that leaves a sandbox unstarted
  * is bubblewrap's, and macOS's Seatbelt profile lets no command write the FIFO, so there every failure is the command's own.
+ * The harness's own launch in its outer sandbox, and a decision call's, are marked the same way (harness.mjs).
  */
-function markStart(args, settings, env, platform) {
+export function markStart(args, settings, env, platform = process.platform) {
   // Not enumerable: the launch's words compare and print as they are.
   if (platform === "linux") Object.defineProperty(args, SANDBOX_START, { value: { dir: startMarkDir(settings), at: args.indexOf("--") + 1, mounts: () => mountRoles(env) } });
   return args;

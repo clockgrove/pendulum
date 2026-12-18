@@ -1,0 +1,46 @@
+diff --git a/src/commands/list.mjs b/src/commands/list.mjs
+index 5833c7e..afe5315 100644
+--- a/src/commands/list.mjs
++++ b/src/commands/list.mjs
+@@ -15,6 +15,7 @@ export async function run(client, args) {
+     throw badArgs(e.message);
+   }
+   const exporter = await load("export", values.format);
++  // TODO: name the formats that exist in this error; left for a follow-up once more formats land.
+   if (!exporter) throw badArgs(`no export format ${values.format}`);
+   return exporter.format(await list(client));
+ }
+diff --git a/src/export/csv.mjs b/src/export/csv.mjs
+new file mode 100644
+index 0000000..fc97011
+--- /dev/null
++++ b/src/export/csv.mjs
+@@ -0,0 +1,8 @@
++// `notes list --format csv`: a header row, then one row per note; tags joined by `;`.
++
++const cell = (v) => (/[",\n]/.test(v) ? `"${v.replaceAll('"', '""')}"` : v);
++
++/** `id,title,tags`, then one row per note in their order, joined by newlines with no trailing newline. */
++export function format(rows) {
++  return ["id,title,tags", ...rows.map((r) => [String(r.id), cell(r.title), cell(r.tags.join(";"))].join(","))].join("\n");
++}
+diff --git a/test/export.test.mjs b/test/export.test.mjs
+index 5907a31..61416dd 100644
+--- a/test/export.test.mjs
++++ b/test/export.test.mjs
+@@ -1,5 +1,6 @@
+ import assert from "node:assert/strict";
+ import { test } from "node:test";
++import { format as csv } from "../src/export/csv.mjs";
+ import { format as json } from "../src/export/json.mjs";
+ import { format as table } from "../src/export/table.mjs";
+ 
+@@ -17,3 +18,8 @@ test("table: one line per row, no trailing newline", () => {
+   assert.equal(table(rows), "#2 second []\n#1 first [x, y]");
+   assert.equal(table([]), "");
+ });
++
++test("csv: a header row, tags joined by ;, a title with a comma or quote quoted", () => {
++  assert.equal(csv(rows), "id,title,tags\n2,second,\n1,first,x;y");
++  assert.equal(csv([{ id: 3, title: 'a, "b"', tags: [] }]), 'id,title,tags\n3,"a, ""b""",');
++});

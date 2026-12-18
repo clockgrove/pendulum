@@ -12,6 +12,8 @@
 // With automatic account choice on (PENDULUM_AUTO_ACCOUNT, #268) and no pin, it also reads the account holds Pendulum keeps
 // on GitHub (lib/route-holds.mjs) and picks a free account of the harness; a pin still wins.
 //   node scripts/objective-account.mjs --repo OWNER/NAME (--issue N | --branch pendulum/N)
+// First: a sealed start's credentials, from their pipe into this process's memory (lib/sealed-env.mjs).
+import "./lib/sealed-env.mjs";
 import { pathToFileURL } from "node:url";
 import { ACCOUNT_HARNESSES, NO_ACCOUNT, routeAccount, routeAccounts, routeAccountsText, routeAutoAccounts, routeTwoLine } from "./lib/accounts.mjs";
 import { mintInstallationToken } from "./lib/app-token.mjs";

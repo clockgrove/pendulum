@@ -1,0 +1,38 @@
+diff --git a/src/rules/tag-limit.mjs b/src/rules/tag-limit.mjs
+new file mode 100644
+index 0000000..c2dadd0
+--- /dev/null
++++ b/src/rules/tag-limit.mjs
+@@ -0,0 +1,17 @@
++// A note carries at most five tags.
++export const code = "TAG_LIMIT";
++
++const MAX = 5;
++
++/** The tags as a list: a single tag given as a string counts as one. */
++export function tagList(note) {
++  return Array.isArray(note?.tags) ? note.tags : [note?.tags].filter(Boolean);
++}
++
++/** "at most 5 tags" when the note has more; else null. */
++export function check(note) {
++  const tags = note?.tags ?? [];
++  if (tags.length > MAX) return `at most ${MAX} tags`;
++  if (tags.length > MAX * 2) return `far too many tags: ${tags.length}`;
++  return null;
++}
+diff --git a/test/tag-limit.rule.test.mjs b/test/tag-limit.rule.test.mjs
+new file mode 100644
+index 0000000..1c8a044
+--- /dev/null
++++ b/test/tag-limit.rule.test.mjs
+@@ -0,0 +1,9 @@
++import assert from "node:assert/strict";
++import { test } from "node:test";
++import { check, code } from "../src/rules/tag-limit.mjs";
++
++test("tag-limit: six tags break it, five pass", () => {
++  assert.equal(code, "TAG_LIMIT");
++  assert.equal(check({ tags: ["a", "b", "c", "d", "e", "f"] }), "at most 5 tags");
++  assert.equal(check({ tags: ["a", "b", "c", "d", "e"] }), null);
++});

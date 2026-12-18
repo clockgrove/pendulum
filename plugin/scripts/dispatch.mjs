@@ -11,12 +11,14 @@
 // daily_usd. In-review PRs merge, update and go back for their rebase in the
 // merge order (lib/overlap.mjs).
 // Prints the matrix JSON and writes it to $GITHUB_OUTPUT as `issues`.
+// First: a sealed start's credentials, from their pipe into this process's memory (lib/sealed-env.mjs).
+import "./lib/sealed-env.mjs";
 import { pathToFileURL } from "node:url";
 import { mintInstallationToken } from "./lib/app-token.mjs";
 import { imageOwedNow } from "./lib/image.mjs";
 import { CHECKS_APPEAR_MS, activePendulumJobs, addLabels, blockedByRelations, checksOn, closedPrsUpdatedSince, queueCheckTimeout, downloadArtifactResult, findPr, boardRead, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, strictUpToDate, labelRemovedAt, labeledBy, listComments, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, setCardStatus, requiredCheckSpecs, requiredChecks, rest, upsertComment } from "./lib/github.mjs";
-import { log, mask, parseArgs, resolveInputs, setOutput } from "./lib/inputs.mjs";
-import { commandsDigest, commandsResume } from "./lib/commands-resume.mjs";
+import { PENDULUM_VERSION, log, mask, parseArgs, resolveInputs, setOutput } from "./lib/inputs.mjs";
+import { commandsDigest } from "./lib/commands-resume.mjs";
 import { clockText, whenText } from "./lib/clock.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
@@ -38,7 +40,7 @@ import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
 import { latestDraftEvent, resumeHow } from "./lib/activation.mjs";
 import { act, bookClosingMerge, ordered } from "./lib/act.mjs";
-import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptGiven, keptStamp, lazyLease, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
+import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptGiven, keptStamp, lazyLease, ownResume, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
 import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, refusedMarker, requeuedIn, restartObjective, stopCause } from "./lib/stop.mjs";
 import { RATE_LIMIT_SPENT, githubOrigin, quotaKey, spentUntil } from "./lib/network.mjs";
 import { openAnswerCheck, screenAnswer } from "./lib/answer-check.mjs";
@@ -1111,18 +1113,22 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // stages' own, `commands`), never a timer. The resume is a record, as an answer's is, so every later pass reads the
   // Objective as Queued, and the rule reads that record so one digest resumes a run of such Blocks at most once. Under
   // the lease the rule is asked again on the records as GitHub has them then: another pass may have resumed it since.
+  // A Block of Pendulum's own whose stage's harness never started (its sandbox's launcher stopped first; its record
+  // carries `launch`) is resumed the same way, once per Pendulum version (#1393; reconcile.mjs launchResume). One rule
+  // answers for both (ownResume), and the record names which (`cause`).
   const resumedHere = [];
+  const resumedFor = {};
   const commandsNow = commands ?? commandsDigest(inputs);
   for (const issue of wanted) {
     const n = issue.number;
     const r = recon[n];
     if (!r || reset.includes(n) || recoveryWaits.has(n) || restarting[n] || r.decision.state !== "Blocked" || r.decision.action !== "nothing") continue;
-    const resume = commandsResume(r.facts.exits, commandsNow);
+    const resume = ownResume(r.facts.exits, { commands: commandsNow, version: PENDULUM_VERSION });
     if (!resume) continue;
     if (dryRun) statuses[n] = "Queued";
     else {
       const wrote = await under(n, "resume", async () => {
-        const still = commandsResume(exitsOf(await listComments(repo, n, { ...opts, fresh: true }), n).records ?? [], commandsNow);
+        const still = ownResume(exitsOf(await listComments(repo, n, { ...opts, fresh: true }), n).records ?? [], { commands: commandsNow, version: PENDULUM_VERSION });
         if (still) await writeExit(repo, n, { ...still, stage: "dispatch" }, opts);
         return !!still;
       });
@@ -1132,8 +1138,9 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       await draw(n, "Queued");
     }
     resumedHere.push(n);
+    resumedFor[n] = resume.cause;
   }
-  if (resumedHere.length) log(`Blocked on the repository's setup or install, resumed by Pendulum after its command settings changed: ${resumedHere.map((n) => `#${n}`).join(", ")}`);
+  if (resumedHere.length) log(`Blocked on the repository's setup or install (\`commands\`: the default branch's command settings changed) or before their harness started (\`launch\`: Pendulum's own launch), resumed by Pendulum: ${resumedHere.map((n) => `#${n} (${resumedFor[n]})`).join(", ")}`);
 
   watch.mark("recovery");
   // A stage that stopped to wait for CI on its branch's head is resumed by the check event; when that event is lost,

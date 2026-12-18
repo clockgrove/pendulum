@@ -1,5 +1,7 @@
 name: Release
-# Every version tag becomes a GitHub Release, so the Releases page always names the current version.
+# Every version tag becomes a GitHub Release and an npm publish of @clockgrove/pendulum, so the Releases page and npm
+# always name the current version. A tag with a pre-release part (v1.0.0-rc.1) is a pre-release on GitHub and the
+# `next` dist-tag on npm; any other tag is the latest on both.
 on:
   push:
     tags: ["v*"]
@@ -19,4 +21,25 @@ jobs:
           tag="${GITHUB_REF_NAME}"
           notes="$(git tag -l --format='%(contents)' "$tag")"
           [ -n "$notes" ] || notes="Pendulum ${tag#v}."
-          gh release create "$tag" --title "Pendulum ${tag#v}" --notes "$notes" --latest --verify-tag
+          case "$tag" in *-*) kind=--prerelease ;; *) kind=--latest ;; esac
+          gh release create "$tag" --title "Pendulum ${tag#v}" --notes "$notes" "$kind" --verify-tag
+  npm:
+    # npm trusted publishing: the package's npm settings name this repository and this workflow file, and the job's
+    # OIDC token stands in for a stored npm token.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.0
+          registry-url: https://registry.npmjs.org
+      - name: Publish the tag's version
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          ver="$(node -p 'require("./plugin/package.json").version')"
+          [ "v$ver" = "$tag" ] || { echo "plugin/package.json is $ver, not ${tag#v}"; exit 1; }
+          case "$tag" in *-*) dist=next ;; *) dist=latest ;; esac
+          npm publish ./plugin --provenance --access public --tag "$dist"

@@ -337,6 +337,14 @@ test("every action the rendered workflow (both routes), the Action and this repo
   assert.ok(dirs.has("/") && dirs.has("/plugin"), JSON.stringify([...dirs]));
 });
 
+test("#1375: Dependabot's auto-merge leaves every runtime dependency's update for a person's review: the npm directories it updates under plugin/ are the workflow's RUNTIME_DEPS", () => {
+  const ROOT = join(PLUGIN, "..");
+  const step = parseYaml(readFileSync(join(ROOT, ".github", "workflows", "dependabot-automerge.yml"), "utf8")).jobs.automerge.steps.find((s) => s.env?.RUNTIME_DEPS);
+  const runtime = parseYaml(readFileSync(join(ROOT, ".github", "dependabot.yml"), "utf8")).updates.filter((u) => u["package-ecosystem"] !== "github-actions").flatMap((u) => u.directories || [u.directory]).filter((d) => d.startsWith("/plugin/"));
+  assert.deepEqual(runtime.map((d) => `${d.slice(1)}/`), [step.env.RUNTIME_DEPS]);
+  assert.ok(Object.keys(JSON.parse(readFileSync(join(ROOT, step.env.RUNTIME_DEPS, "package.json"), "utf8")).dependencies).length > 0, "it holds runtime dependencies");
+});
+
 test("#1293: the reviewer's model and effort belong to the reviewer harness when one is set, else the work harness; a re-render drops them only when that harness moves", () => {
   const env = { PENDULUM_HARNESS: "claude", PENDULUM_MODEL: "claude-opus-5-5", PENDULUM_REVIEWER_MODEL: "claude-fable-5-2", PENDULUM_REVIEWER_EFFORT: "xhigh" };
   const before = { env };

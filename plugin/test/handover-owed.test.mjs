@@ -171,7 +171,7 @@ test("#1102: a closed Objective whose hand-over is still owed stays in `pendulum
   const ME = { login: "pendulum-dev", type: "User" };
   const url = "https://github.com/acme/app/issues/20#issuecomment-1";
   const comment = { issue_url: "https://api.github.com/repos/acme/app/issues/20", user: ME, html_url: url, created_at: "2026-12-12T11:55:30Z", updated_at: "2026-12-12T11:55:30Z", body: `${handoverMarker(20)}\n${handoverText({ issue: 20, pr: 21, patch: h.patch })}` };
-  const objectivePr = { number: 21, state: "closed", created_at: "2026-12-12T11:00:00Z", merged_at: "2026-12-12T13:28:58Z", head: { ref: "pendulum/20" }, body: `${handoverLine({ issue: 20, url, files: [A, B] })}\n\nwork` };
+  const objectivePr = { number: 21, state: "closed", created_at: "2026-12-12T11:00:00Z", merged_at: "2026-12-12T13:28:58Z", head: { ref: "pendulum/20", repo: { id: 1 } }, base: { repo: { id: 1 } }, body: `${handoverLine({ issue: 20, url, files: [A, B] })}\n\nwork` };
   const w = {
     issues: [{ number: 20, title: "Upload the evidence", state: "closed", html_url: "https://github.com/acme/app/issues/20", labels: [{ name: "pendulum:objective" }, { name: "pendulum:handover" }], assignees: [] }],
     comments: [comment],
@@ -190,7 +190,7 @@ test("#1102: a closed Objective whose hand-over is still owed stays in `pendulum
   assert.equal(v.handoversRead, true);
   assert.deepEqual(v.handovers.map((o) => [o.number, o.state, o.files, o.command, o.pr, o.waitsFor, o.since, o.standing.kind]), [[20, "closed", [A, B], "pendulum handover 20", 21, null, "2026-12-12T13:28:58Z", "applies"]]);
   // `pendulum handover 20 --push` opened its PR and it merged: no longer owed.
-  w.pulls.push({ number: 30, state: "closed", created_at: "2026-12-12T20:00:00Z", merged_at: "2026-12-12T20:05:00Z", head: { ref: "pendulum-handover/20" }, body: "Refs #20" });
+  w.pulls.push({ number: 30, state: "closed", created_at: "2026-12-12T20:00:00Z", merged_at: "2026-12-12T20:05:00Z", head: { ref: "pendulum-handover/20", repo: { id: 1 } }, base: { repo: { id: 1 } }, body: "Refs #20" });
   assert.deepEqual((await read()).handovers, []);
 });
 

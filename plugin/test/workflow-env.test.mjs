@@ -31,7 +31,7 @@ test("local mode takes only settings from the workflow file; any other PENDULUM_
   assert.deepEqual(kept, { PENDULUM_MODEL: "claude-opus-5-5", PENDULUM_VALIDATION: "npm test", PENDULUM_LOCAL_DOMAINS: "pypi.org" });
   assert.deepEqual(dropped, ["PENDULUM_LOCAL_SRT_HARNESS", "PENDULUM_APP_SLUG", "PENDULUM_APP_TOKEN", "PENDULUM_PROGRESS_RUN", "PENDULUM_SHELL_SECRETS", "PENDULUM_ISSUE", "PENDULUM_RELAY_BWRAP"], "a name added later is dropped too, with no list to update");
   // A stage's base env, as Local builds it from what it kept.
-  const base = Local.prototype.baseEnv.call({ wf: kept, harness: "claude" });
+  const base = Object.assign(Object.create(Local.prototype), { wf: kept, harness: "claude" }).baseEnv();
   assert.equal(base.PENDULUM_MODEL, process.env.PENDULUM_MODEL || "claude-opus-5-5");
   for (const k of dropped) assert.ok(!(k in base) || process.env[k], `${k} never reaches a stage from the workflow`);
   const [warn] = workflowEnvChecks(wf);

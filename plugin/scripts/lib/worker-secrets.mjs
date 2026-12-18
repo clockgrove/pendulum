@@ -168,11 +168,15 @@ export function workerSecrets({ spec, lookup, pendulumKey = "" }) {
 
 /**
  * Local mode: the work stage's `worker_secret_values`, from the shell that runs `pendulum serve` (`env`): one
- * `SOURCE=value` line for each opted-in source set there on one line. "" when none is.
+ * `SOURCE=value` line for each opted-in source set there on one line that `allowed` names (machine.json's `secrets`,
+ * machine.mjs machineEnv: the worker_secrets setting may come from the workflow, which is repository content, #1374).
+ * `allowed` null takes every source, for a scan that only holds values to mask them (scannedSecretValues). "" when none is.
  */
-export function localSecretValues(spec, env = process.env) {
+export function localSecretValues(spec, env = process.env, allowed = []) {
   const lines = [];
+  const ok = allowed === null ? null : new Set(allowed);
   for (const { source } of parseWorkerSecrets(spec).entries) {
+    if (ok && !ok.has(source)) continue;
     const v = env[source];
     if (typeof v === "string" && v.trim() && !/[\r\n]/.test(v)) lines.push(`${source}=${v.trim()}`);
   }
