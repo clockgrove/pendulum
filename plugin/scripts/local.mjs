@@ -93,7 +93,7 @@ import { EDITED_REASON, authorGate, foundationTrusted, labelsVouched, objectiveI
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
 import { DRAFT_LABEL, draftActivationHold, goTrust, isDraft, labelTrust, readDraftActivationHold, stopCause } from "./lib/stop.mjs";
-import { cpuBar, cpuFits, cpuRoom, cpuWindow, freeOwnSlots, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, onlyNames, readPressure, saturatedAt, saturation, saveCpu, slotHolders, slotsDir, takeSlot, takenSince } from "./lib/machine.mjs";
+import { cpuBar, cpuFits, cpuRoom, cpuWindow, freeOwnSlots, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, onlyNames, readPressure, saturatedAt, saturation, saveCpu, slotHolders, slotsDir, stageCost, takeSlot, takenSince, treeCpu, windowBase } from "./lib/machine.mjs";
 import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, hostAfterFailedLaunch, launchStage, stageExitOf, writeWhole } from "./stage-host.mjs";
 import { lapseFacts, lapseInput, openLapseCheck } from "./lib/lapse-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -5387,8 +5387,8 @@ export class Local {
   /**
    * The machine's room for this loop's new starts now (lib/machine.mjs machineRoom), with its cap: PENDULUM_LOCAL_MAX_CONCURRENT,
    * else the machine's budget, and its saturation limits (machineLimits). A budget or limit that cannot be used is said once.
-   * Its CPU room (cpuRoom) is read over the last minute from the snapshots every loop here leaves (cpuWindow), against
-   * the slots they hold; `fits` asks it again of the slots held at each take (slotFor).
+   * Its CPU room (cpuRoom) is read over the last minute from the snapshots every loop here leaves (cpuWindow), at what
+   * a stage's own processes were read to use (stageCpu); `fits` asks it again of the slots held at each take (slotFor).
    */
   machineBox(running) {
     const { home, dir, proc } = this.machinePlaces();
@@ -5410,11 +5410,25 @@ export class Local {
     const bar = cpuBar(pressure, limits.pressure);
     const win = cpuWindow({ home, root: proc, cpus: pressure.cpus, bar });
     // Room up to the threads busy at which this machine was found saturated, this tick's reading included (saturatedAt).
-    const newer = win ? takenSince(holders, win.cpu.from) : 0;
-    const level = win ? saturatedAt(win.level, win.cpu, saturation(pressure, limits.pressure), pressure, { held: holders.length, newer }) : null;
-    const cpu = win ? cpuRoom(win.cpu, holders.length, newer, level) : null;
+    const cost = win ? this.stageCpu(win.shots.at(-1), proc, pressure.cpus) : null;
+    const level = win ? saturatedAt(win.level, win.cpu, saturation(pressure, limits.pressure), pressure, cost) : null;
+    const cpu = win ? cpuRoom(win.cpu, holders.length, takenSince(holders, win.cpu.from), level, cost) : null;
     if (win) saveCpu(home, win.shots, cpu, win.cpu, level, pressure.cpus, bar);
     return { ...machineRoom({ running, cap, budget: budget.stages, held: holders.length, pressure, limits: limits.pressure, cpu }), cap, from: budget.from, file: budget.file, dir, fits: cpuFits(cpu, win?.cpu.from) };
+  }
+
+  /**
+   * The most one of this loop's stages used of the CPU over the last window (lib/machine.mjs stageCost), or null: each
+   * stage's host and everything below it (treeCpu), read at each call beside the machine's counters (`sample`,
+   * cpuWindow's newest) and kept in this process. Another loop's stages are its own to read: their hosts are not
+   * named in the slots. What each loop reads is the machine's in cpu.json (saturatedAt's `cost`).
+   */
+  stageCpu(sample, proc, cpus) {
+    const shots = (this.treeShots ??= []);
+    const cur = { ...sample, trees: treeCpu([...(this.inStage?.values() ?? [])], proc) ?? {} };
+    const base = windowBase(shots, cur.at);
+    this.treeShots = [...shots.filter((s) => !base || s.at >= base.at), cur];
+    return stageCost(base, cur, cpus);
   }
 
   /** A slot directory this loop cannot use: said once per cause; its stages then start uncounted, as the room allows. */
