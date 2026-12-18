@@ -1385,6 +1385,9 @@ export function cacheSummary(records) {
 /** Price Codex tokens from the table (a provider prefix stripped); null when the model is not listed. */
 export const priceCodex = (model, tokens, opts = {}) => priceTokens(CODEX_PRICES, model, tokens, opts);
 
+
+/** The error of a Codex run that wrote no event at all (reconcile.mjs launchResume reads it on a Block written before #1393, until 1.0). */
+export const NO_EVENTS = "no JSONL events on stdout";
 /**
  * Codex: `codex exec --json` prints JSONL ending in one `turn.completed` whose
  * `usage.{input_tokens, cached_input_tokens, cache_write_input_tokens, output_tokens, reasoning_output_tokens}` is the
@@ -1410,7 +1413,7 @@ export function parseCodex(stdout, model, { rollout = null, since = null, reques
   const rec = empty("codex", model);
   const events = jsonLines(stdout);
   if (!events.length) {
-    rec.error = "no JSONL events on stdout";
+    rec.error = NO_EVENTS;
     rec.basis = CODEX_NO_TOKENS;
     return markUnknown(rec, "unreported");
   }

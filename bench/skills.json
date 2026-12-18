@@ -60,9 +60,9 @@
       }
     },
     "pendulum-kick": {
-      "sha256": "5d97a55e5336d0887aa93f03156ec027e2e08ad10b316b6d2f359b9ba31f87c4",
+      "sha256": "34e970cf4c8f1c3ac6ff0358eac97f209ad663aaf56e803145dd94cf9793edec",
       "lines": 44,
-      "words": 677,
+      "words": 685,
       "files": {
         "reference.md": {
           "sha256": "8fb7e48ab0fd5f3b47b05b74bacf5befea480a8209870aa9061efe7ac3e781e9",
@@ -198,9 +198,9 @@
           "words": 678
         },
         "reference.md": {
-          "sha256": "ff18be80d651feb973e9b1fb01518c02ced039e2b5ee6c2b11d92bc4489faf1a",
+          "sha256": "10138134dfab418e9d523587fc8e87799fe76cc9fa8d8e6036adb571e7c51c3a",
           "lines": 112,
-          "words": 2310
+          "words": 2309
         }
       }
     },

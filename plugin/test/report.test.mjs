@@ -1323,7 +1323,7 @@ test("status: needs an owner on the evidence alone, owners and linked PRs, a par
       issue(15, "Add sync", { labels: ["pendulum:objective", "pendulum:in-review", "P2"], type: "Task" }),
     ],
     // #925: #15's PR head has no run of the required check `test` (another check ran, and its workflow run ended).
-    pulls: [{ number: 50, state: "open", html_url: "https://github.com/acme/app/pull/50", created_at: "2026-12-08T09:00:00Z", head: { ref: "pendulum/15", sha: HEAD }, base: { ref: "main" } }],
+    pulls: [{ number: 50, state: "open", html_url: "https://github.com/acme/app/pull/50", created_at: "2026-12-08T09:00:00Z", head: { ref: "pendulum/15", sha: HEAD, repo: { id: 1 } }, base: { ref: "main", repo: { id: 1 } } }],
     rules: { main: [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "test" }] } }] },
     checkRuns: { [HEAD]: [{ name: "lint", status: "completed", conclusion: "success", started_at: "2026-12-09T10:01:00Z" }] },
     workflowRuns: { [HEAD]: [{ status: "completed", created_at: "2026-12-09T10:00:30Z" }] },

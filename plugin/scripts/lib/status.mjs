@@ -17,7 +17,7 @@ import { LOCAL_LABEL, workflowEnv } from "./local.mjs";
 import { issueTypesOf, metaOf, metaProblems } from "./issue-meta.mjs";
 import { WAIT_KINDS, overlapOf } from "./overlap.mjs";
 import { sendBacksOf } from "./updates.mjs";
-import { githubNow, labeledAtIn, openIssuesOf, statusChecks } from "./github.mjs";
+import { githubNow, labeledAtIn, openIssuesOf, ownHeadPrs, statusChecks } from "./github.mjs";
 import { DEFAULTS, settingLayers } from "./inputs.mjs";
 import { attentionOf, attentionText, draftedOf } from "./attention.mjs";
 import { GO_AFTER, exitsOf, factsOf, reconcile, stageCardOf, stateSettings } from "./reconcile.mjs";
@@ -473,7 +473,11 @@ function* owedReads(repo, view, { budget, own, commentsOf }) {
   const ask = {
     head: () => graphql("query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { defaultBranchRef { name target { oid } } } }", { owner: repo.owner, name: repo.name }),
     comments: (n) => commentsOf(repo.full, n),
-    pulls: (head) => getPages(budget, "pulls", `repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:${head}`)}`, { head }),
+    // The branch's PRs from this repository itself (github.mjs ownHeadPrs); a refused read stays as getPages gives it.
+    *pulls(head) {
+      const prs = yield* getPages(budget, "pulls", `repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:${head}`)}`, { head });
+      return Array.isArray(prs) ? ownHeadPrs(prs) : prs;
+    },
     graphql,
     *standing(args) {
       return yield { read: "standing", ...args };
@@ -544,7 +548,9 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveL
     let p = null;
     const queued = o.state === "Queued" || o.state === "Waiting";
     if (!queued) {
-      const prs = yield* getPages(budget, "pulls", `repos/${repo.full}/pulls?state=open&head=${encodeURIComponent(`${repo.owner}:pendulum/${n}`)}`, { issue: n });
+      const listed = yield* getPages(budget, "pulls", `repos/${repo.full}/pulls?state=open&head=${encodeURIComponent(`${repo.owner}:pendulum/${n}`)}`, { issue: n });
+      // This repository's own (github.mjs ownHeadPrs); a refused read stays as getPages gives it.
+      const prs = Array.isArray(listed) ? ownHeadPrs(listed) : listed;
       p = Array.isArray(prs) ? (prs.find((x) => x?.head?.ref === `pendulum/${n}` && x.state !== "closed") ?? null) : null;
       f.pr = Array.isArray(prs) ? (p ? { number: p.number, url: p.html_url ?? null, sha: p.head.sha, base: p.base?.ref } : null) : prs;
       o.openPr = Array.isArray(prs) ? (p ? { number: p.number, url: p.html_url ?? null, openedAt: p.created_at ?? null } : null) : prs;

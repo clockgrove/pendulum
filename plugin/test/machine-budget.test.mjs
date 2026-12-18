@@ -366,3 +366,78 @@ test("slots: loops taking the last slot at once leave exactly one of them holdin
     for (const r of raced) await killed(r.child);
   }
 });
+
+/** A fake home whose machine.json holds `data`, written as is. */
+const homeWith = (data) => {
+  const dir = home();
+  mkdirSync(join(dir, ".cache", "pendulum"), { recursive: true });
+  writeFileSync(join(dir, ".cache", "pendulum", "machine.json"), typeof data === "string" ? data : JSON.stringify(data));
+  return dir;
+};
+
+test("#1374: a variable PENDULUM_LOCAL_ENV names reaches a stage only when this machine's machine.json `env` allows it", () => {
+  const shell = { DATABASE_URL: "postgres://x", AWS_SECRET_ACCESS_KEY: "aws-secret" };
+  const was = Object.fromEntries(Object.keys(shell).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, shell);
+  const stageEnv = (homeDir) => Object.assign(Object.create(Local.prototype), { repoFull: "o/r", harness: "claude", wf: { PENDULUM_LOCAL_ENV: "DATABASE_URL AWS_SECRET_ACCESS_KEY" }, machine: { home: homeDir } }).baseEnv();
+  try {
+    const allowed = stageEnv(homeWith({ stages: 2, env: ["DATABASE_URL"] }));
+    assert.deepEqual([allowed.DATABASE_URL, allowed.AWS_SECRET_ACCESS_KEY], ["postgres://x", undefined], "the workflow named both; the machine allows one");
+    for (const data of [{ stages: 2 }, { env: "DATABASE_URL" }, { env: ["DATABASE_URL", 1] }, "not json"]) {
+      const env = stageEnv(homeWith(data));
+      assert.deepEqual([env.DATABASE_URL, env.AWS_SECRET_ACCESS_KEY], [undefined, undefined], `none passes: ${JSON.stringify(data)}`);
+    }
+  } finally {
+    for (const [k, v] of Object.entries(was)) if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+});
+
+test("#1374: doctor names each PENDULUM_LOCAL_ENV name this machine does not allow, with the machine.json fix", async () => {
+  const { localEnvChecks } = await import("../scripts/doctor.mjs");
+  const { LOCAL_ENV_FIX, localEnvRefusedLine } = await import("../scripts/lib/local.mjs");
+  const { machineEnv } = await import("../scripts/lib/machine.mjs");
+  const env = { PENDULUM_LOCAL_ENV: "DATABASE_URL, AWS_SECRET_ACCESS_KEY" };
+  const [warn] = localEnvChecks({ env, local: true, home: homeWith({ env: ["DATABASE_URL"] }) });
+  assert.deepEqual([warn.name, warn.status, warn.detail], ["machine.json env and secrets", "WARN", localEnvRefusedLine({ refused: ["AWS_SECRET_ACCESS_KEY"] })]);
+  assert.equal(warn.fix, LOCAL_ENV_FIX);
+  const unusable = homeWith({ env: 1 });
+  assert.ok(machineEnv({ home: unusable }).problem);
+  assert.equal(localEnvChecks({ env, local: true, home: unusable })[0].detail, localEnvRefusedLine({ refused: ["DATABASE_URL", "AWS_SECRET_ACCESS_KEY"], problem: machineEnv({ home: unusable }).problem }), "an unusable list allows none, and says why");
+  assert.deepEqual(localEnvChecks({ env, local: true, home: homeWith({ env: ["DATABASE_URL", "AWS_SECRET_ACCESS_KEY"] }) }).map((c) => c.status), ["PASS"]);
+  assert.deepEqual(localEnvChecks({ env, local: false, home: home() }), [], "local mode's alone");
+});
+
+test("#1386: a worker_secrets SOURCE reaches the worker from the shell only when machine.json's `secrets` lists it (never its `env`), and doctor names the one it does not", async () => {
+  const { localEnvChecks } = await import("../scripts/doctor.mjs");
+  const { localEnvFix, localEnvRefusedLine } = await import("../scripts/lib/local.mjs");
+  const { localSecretValues } = await import("../scripts/lib/worker-secrets.mjs");
+  const spec = "NPM_TOKEN, DEPLOY_KEY=SHELL_DEPLOY_KEY";
+  const shell = { NPM_TOKEN: "npm-1", SHELL_DEPLOY_KEY: "deploy-1" };
+  const machine = homeWith({ secrets: ["NPM_TOKEN"], env: ["SHELL_DEPLOY_KEY"] });
+  const local = Object.assign(Object.create(Local.prototype), { repoFull: "o/r", harness: "claude", wf: { PENDULUM_WORKER_SECRETS: spec }, machine: { home: machine } }).localEnv();
+  assert.deepEqual([local.secrets, local.allowed], [{ passed: ["NPM_TOKEN"], refused: ["SHELL_DEPLOY_KEY"] }, ["NPM_TOKEN"]]);
+  assert.equal(localSecretValues(spec, shell, local.allowed), "NPM_TOKEN=npm-1", "the stage's values: the source `secrets` lists alone");
+  assert.equal(localSecretValues(spec, shell, null), "NPM_TOKEN=npm-1\nSHELL_DEPLOY_KEY=deploy-1", "null: no gate (the redaction scan's read)");
+  const [row] = localEnvChecks({ env: {}, local: true, home: machine, secretSpec: spec });
+  assert.deepEqual([row.name, row.status, row.detail], ["machine.json env and secrets", "WARN", localEnvRefusedLine({ secrets: ["SHELL_DEPLOY_KEY"] })]);
+  assert.deepEqual([row.misplaced, row.fix], [["SHELL_DEPLOY_KEY"], localEnvFix(["SHELL_DEPLOY_KEY"])], "listed under `env`: the fix says to move it to `secrets`");
+});
+
+test("#1386: a name machine.json's `secrets` lists never reaches a stage through PENDULUM_LOCAL_ENV, even once the workflow drops its worker_secrets entry and `env` lists it too", async () => {
+  const { localEnvChecks } = await import("../scripts/doctor.mjs");
+  const machine = homeWith({ secrets: ["WORKER_KEY"], env: ["WORKER_KEY", "DATABASE_URL"] });
+  const was = { WORKER_KEY: process.env.WORKER_KEY, DATABASE_URL: process.env.DATABASE_URL };
+  Object.assign(process.env, { WORKER_KEY: "sk-worker-1", DATABASE_URL: "postgres://x" });
+  try {
+    // A merged workflow: worker_secrets gone, PENDULUM_LOCAL_ENV naming the worker's SOURCE.
+    const loop = Object.assign(Object.create(Local.prototype), { repoFull: "o/r", harness: "claude", wf: { PENDULUM_LOCAL_ENV: "WORKER_KEY DATABASE_URL" }, machine: { home: machine } });
+    const env = loop.baseEnv();
+    assert.deepEqual([env.WORKER_KEY, env.DATABASE_URL], [undefined, "postgres://x"]);
+    assert.deepEqual(loop.localEnv().refused, ["WORKER_KEY"]);
+    assert.equal(localEnvChecks({ env: { PENDULUM_LOCAL_ENV: "WORKER_KEY" }, local: true, home: machine })[0].status, "WARN", "doctor names it");
+  } finally {
+    for (const [k, v] of Object.entries(was)) if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+});

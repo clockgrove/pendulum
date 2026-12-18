@@ -45,11 +45,11 @@ A setting is the input's name in the workflow's `env:` block; a repository varia
 | `maintainers` | `PENDULUM_MAINTAINERS` | file |
 | `setup` | `PENDULUM_SETUP` | file |
 | `install` | `PENDULUM_INSTALL` | file |
-| `validation` | `PENDULUM_VALIDATION` | file or variable |
+| `validation` | `PENDULUM_VALIDATION` | file |
 | `budget_command` | `PENDULUM_BUDGET_COMMAND` | file |
 | `regenerate` | `PENDULUM_REGENERATE` | file |
 | `protected_paths` | `PENDULUM_PROTECTED_PATHS` | file |
-| `toolchain_paths` | `PENDULUM_TOOLCHAIN_PATHS` | file or variable |
+| `toolchain_paths` | `PENDULUM_TOOLCHAIN_PATHS` | file |
 | `ci_checks` | `PENDULUM_CI_CHECKS` | file |
 | `third_party_reviewers` | `PENDULUM_THIRD_PARTY_REVIEWERS` | file |
 | `third_party_wait_minutes` | `PENDULUM_THIRD_PARTY_WAIT_MINUTES` | file |
@@ -95,16 +95,16 @@ A setting is the input's name in the workflow's `env:` block; a repository varia
 | `openrouter_api_key` | | a secret |
 | `worker_secrets` | `PENDULUM_WORKER_SECRETS` | file |
 | `worker_secret_values` | | a secret |
-| `decision_route` | `PENDULUM_DECISION_ROUTE` | file or variable |
-| `triage_model` | `PENDULUM_TRIAGE_MODEL` | file or variable |
-| `triage_min_confidence` | `PENDULUM_TRIAGE_MIN_CONFIDENCE` | file or variable |
+| `decision_route` | `PENDULUM_DECISION_ROUTE` | file |
+| `triage_model` | `PENDULUM_TRIAGE_MODEL` | file |
+| `triage_min_confidence` | `PENDULUM_TRIAGE_MIN_CONFIDENCE` | file |
 | `drift_model` | `PENDULUM_DRIFT_MODEL` | file or variable |
 | `vars` | | each job |
 | `github_token` | | a secret |
 
 **Outputs:** `issues`, `count`, `queue_watch`, `image_owed`, `wake_at`, `wake_kind`, `exit`, `sweep`, `reason`, `pr`, `usd`, `usd_unknown`, `store_kept`, `issue_number`, `issue`, `start`, `tick`, `usage_name`, `sandbox_id`, `latency_ms`, `snapshot`, `build_ms`, `destroyed`, `usage_dir_1`, `usage_name_1`, `usage_dir_2`, `usage_name_2`, `usage_dir_3`, `usage_name_3`, `account`, `reviewer_account`, `usage_dir`.
 
-**Local mode's own settings** (file or variable unless marked; [LOCAL.md](LOCAL.md), Configuration): `PENDULUM_LOCAL_DOMAINS` (file), `PENDULUM_LOCAL_ENV` (file), `PENDULUM_LOCAL_SETUP` (file), `PENDULUM_LOCAL_VALIDATION`, `PENDULUM_LOCAL_DB` (file), `PENDULUM_LOCAL_DB_INIT`, `PENDULUM_PG_BIN` (file), `PENDULUM_LOCAL_MAX_CONCURRENT`, `PENDULUM_LOCAL_MEDIA_MAX_MB`, `PENDULUM_LOCAL_WAIT_MINUTES`, `PENDULUM_LOCAL_OUTAGE_HOURS`, `PENDULUM_LOCAL_LAPSE_MAX`, `PENDULUM_LOCAL_TOKEN_PROBE_MAX`.
+**Local mode's own settings** (file or variable unless marked; [LOCAL.md](LOCAL.md), Configuration): `PENDULUM_LOCAL_DOMAINS` (file), `PENDULUM_LOCAL_ENV` (file), `PENDULUM_LOCAL_SETUP` (file), `PENDULUM_LOCAL_VALIDATION` (file), `PENDULUM_LOCAL_DB` (file), `PENDULUM_LOCAL_DB_INIT` (file), `PENDULUM_PG_BIN` (file), `PENDULUM_LOCAL_MAX_CONCURRENT`, `PENDULUM_LOCAL_MEDIA_MAX_MB`, `PENDULUM_LOCAL_WAIT_MINUTES`, `PENDULUM_LOCAL_OUTAGE_HOURS`, `PENDULUM_LOCAL_LAPSE_MAX`, `PENDULUM_LOCAL_TOKEN_PROBE_MAX`.
 
 **GitHub Actions' and the cloud sandbox's own settings** (file): `PENDULUM_SANDBOX_VCPUS`, `PENDULUM_ACCOUNTS`, `PENDULUM_AUTO_ACCOUNT`.
 

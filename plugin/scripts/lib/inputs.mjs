@@ -14,6 +14,7 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { HOLD_MAX_MS } from "./holds.mjs";
 import { GATEWAY } from "./adapters/decider.mjs";
+import { COPILOT_CREDIT_USD } from "./usage.mjs";
 
 /**
  * Per-harness model defaults (Kirk, Nov 3: Opus high worker, Sonnet implementers, Fable reviewer; Opus xhigh when Fable's
@@ -239,11 +240,19 @@ export function workflowSettings(wf = {}) {
   return { kept, dropped, otherRoute };
 }
 /**
- * Settings that steer trust or money's route, whom Pendulum answers and what gates a merge, what a stage may reach or
- * receive or what it publishes, or how it is set up and installed (the binaries it runs and the Node.js it runs on included), and the ids of the App, the sandbox vendor
+ * The commands a stage runs and the settings of the gates a change passes (#1374): validation, local validation and the
+ * local database's init; the toolchain paths a fix pass may not touch; who answers the gating decision calls
+ * (decision_route), the model they ask and its confidence floor. Workflow-file-only (WORKFLOW_ONLY_SETTINGS); doctor
+ * FAILs on one a repository variable alone sets (doctor.mjs settingsRows), since that gate is not in force.
+ */
+export const GATE_SETTINGS = new Set(["VALIDATION", "LOCAL_VALIDATION", "LOCAL_DB_INIT", "TOOLCHAIN_PATHS", "DECISION_ROUTE", "TRIAGE_MODEL", "TRIAGE_MIN_CONFIDENCE"].map((n) => `PENDULUM_${n}`));
+/**
+ * Settings that steer trust or money's route, whom Pendulum answers and what gates a merge or a change
+ * (GATE_SETTINGS), what a stage may reach or receive or what it publishes, the commands a stage runs (GATE_SETTINGS), or how
+ * it is set up and installed (the binaries it runs and the Node.js it runs on included), and the ids of the App, the sandbox vendor
  * and the federation endpoint the credentials go with, and the dispatcher's own per-run `image_owed`: only the reviewed
- * workflow file sets them, never a repository variable (#284), since anyone with write access can set one. One set as a
- * variable is named and ignored.
+ * workflow file sets them, never a repository variable (#284, #1374), since anyone with write access can set one. One set as a
+ * variable is named and ignored. The money caps a variable may only tighten (MONEY_BOUNDS).
  */
 export const WORKFLOW_ONLY_SETTINGS = new Set(
   [
@@ -252,9 +261,11 @@ export const WORKFLOW_ONLY_SETTINGS = new Set(
     ...["CROSS_OS_WORKFLOW", "CROSS_OS_CHECKS", "CROSS_OS_WAIT_MINUTES", "PATH_CHECKS"],
     ...["APP_ID", "ANTHROPIC_OIDC_EXCHANGE_URL", "VERCEL_TEAM_ID", "VERCEL_PROJECT_ID", "IMAGE_OWED"],
     ...["PUBLISH_TRANSCRIPTS"],
-  ].map((n) => `PENDULUM_${n}`),
+  ]
+    .map((n) => `PENDULUM_${n}`)
+    .concat([...GATE_SETTINGS]),
 );
-/** The settings a repository variable of the same name sets over the workflow's env block (#284): caps, money, the harness, models, effort, validation, sweep, scheduling. */
+/** The settings a repository variable of the same name sets over the workflow's env block (#284): caps (a money cap only lower, MONEY_BOUNDS), the harness, models, effort, sweep, scheduling. */
 export const VARIABLE_SETTINGS = new Set([...WORKFLOW_SETTINGS].filter((k) => !WORKFLOW_ONLY_SETTINGS.has(k)));
 /** The worker's harness, models and effort: a layer that sets another harness drops the lower layers' (settingLayers). */
 export const MODEL_SETTINGS = ["PENDULUM_MODEL", "PENDULUM_SUBAGENT_MODEL", "PENDULUM_SUBAGENT_EFFORT", "PENDULUM_REVIEWER_MODEL", "PENDULUM_REVIEWER_EFFORT", "PENDULUM_EFFORT", "PENDULUM_REBASE_EFFORT"];
@@ -471,12 +482,46 @@ export const unionList = (...values) => [...new Set(values.flatMap((v) => String
 const TRIAGE_FLOOR_OF = "PENDULUM_TRIAGE_MIN_CONFIDENCE";
 
 /**
+ * The money settings a repository variable may only tighten (#1374), against the value in force below it (the
+ * workflow's, else Pendulum's default; one resolveInputs would not take reads as the default): a cap (`cap`: 0 or none
+ * is no cap) only lower, and the dollars per Copilot AI credit (`price`, which turns max_usd into Copilot's credit cap)
+ * only higher. The reviewed workflow file sets either way.
+ */
+export const MONEY_BOUNDS = Object.freeze({ PENDULUM_MAX_USD: "cap", PENDULUM_DAILY_USD: "cap", PENDULUM_MAX_OBJECTIVE_USD: "cap", PENDULUM_COPILOT_CREDIT_USD: "price" });
+/** A MONEY_BOUNDS setting's text as the value in force, `{value, own}`: `own` false when it reads as Pendulum's default. */
+const moneyValue = (name, v) => {
+  const s = String(v ?? "").trim();
+  const n = number(s) ? Number(s) : null;
+  if (MONEY_BOUNDS[name] === "price") return n > 0 ? { value: n, own: true } : { value: COPILOT_CREDIT_USD, own: false };
+  if (n === null) return { value: moneyValue(name, DEFAULTS[name.replace(/^PENDULUM_/, "").toLowerCase()] || "0").value, own: false };
+  return { value: n > 0 ? n : Infinity, own: true };
+};
+/**
+ * The variables (`kept`, variableSettings's) that would loosen a MONEY_BOUNDS setting over `below` (the values the
+ * layers under the variables set), each `{name, value, why}` as variableSettings's `invalid` holds one.
+ */
+export function moneyLoosened(below = {}, kept = {}) {
+  const out = [];
+  for (const [name, kind] of Object.entries(MONEY_BOUNDS)) {
+    if (!(name in kept)) continue;
+    const { value: was, own } = moneyValue(name, below[name]);
+    const now = moneyValue(name, kept[name]).value;
+    if (kind === "cap" ? now <= was : now >= was) continue;
+    // Whose value stands: the workflow's only where it is one Pendulum takes, else the default it reads as.
+    const whose = own ? "the workflow's" : "Pendulum's default";
+    out.push({ name, value: String(kept[name]), why: kind === "cap" ? `${now === Infinity ? "no cap, " : ""}over ${whose} ${was === Infinity ? "(no cap)" : was}: a variable may only lower a money cap` : `under ${whose} ${was}: a variable may only raise the price per AI credit` });
+  }
+  return out;
+}
+
+/**
  * A repository's Pendulum settings in layers, each over the one below (#284): Pendulum's defaults (DEFAULTS), the
  * committed workflow's env block (`workflow`, workflowSettings's kept), the repository's variables (`variables`, all of
  * them: variableSettings takes the settings), and this machine's own (`machine`: in local mode machineSettings's).
  * A layer that sets another harness than the layers below drops their models and effort for that harness's defaults,
  * unless it sets them itself, as the workflow's models belong to its harness; one that sets another `triage_model`
- * drops their `triage_min_confidence` the same way, as a floor belongs to the model it was set for. Returns {values,
+ * drops their `triage_min_confidence` the same way, as a floor belongs to the model it was set for. A variable that
+ * would loosen a money cap (moneyLoosened) is named in `invalid` and ignored. Returns {values,
  * from, excluded, unknown, invalid} (variableSettings's):
  * `values` holds the settings some layer sets (the workflow's own empty ones included, which read as the default),
  * `from` the layer each came from (`workflow`, `variable` or `machine`).
@@ -502,6 +547,11 @@ export function settingLayers({ workflow = {}, variables = {}, machine = {} } = 
   };
   take("workflow", Object.fromEntries(Object.entries(workflow).filter(([k]) => WORKFLOW_SETTINGS.has(k))));
   const v = variableSettings(variables);
+  // A variable may only tighten a money cap (MONEY_BOUNDS): one that would loosen it is named and ignored.
+  for (const x of moneyLoosened(values, v.kept)) {
+    delete v.kept[x.name];
+    v.invalid = [...v.invalid, x].sort((a, b) => a.name.localeCompare(b.name));
+  }
   take("variable", v.kept);
   take("machine", Object.fromEntries(Object.entries(machine).filter(([k]) => WORKFLOW_SETTINGS.has(k) && !(values[k] && MACHINE_FALLBACK_SETTINGS.includes(k)))));
   return { values, from, excluded: v.excluded, unknown: v.unknown, invalid: v.invalid };
