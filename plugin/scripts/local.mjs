@@ -64,7 +64,7 @@ import { RELAYED_NAMES } from "./lib/gateway-relay.mjs";
 import { passMaxUsd } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
-import { LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessLinks, stageReads, LOCAL_READ_ENV, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, previousKeyDirProblem, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
+import { LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessLinks, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, previousKeyDirProblem, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
 import { JOB_TOKEN_LOGIN, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp } from "./lib/logic.mjs";
 import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, partsBlock, planExit, planIn, planRefusal, planProofsIn } from "./lib/ledger.mjs";
@@ -496,7 +496,7 @@ const OUTER_SAID = new Set();
 const DROPPED_SAID = new Set();
 /** The repository's command words already named as not visible to the harness's commands (stageEnv, #371): once per loop. */
 const TOOLS_SAID = new Set();
-/** PENDULUM_LOCAL_READ entries already named as not opened, so each is said once per loop. */
+/** machine.json `read` entries, and toolchain folders kept from Copilot, already named as not opened: each said once per loop. */
 const READS_SAID = new Set();
 /** After a failed start, this loop holds the Objective this long, doubling per failure up to the cap (Local.unstart). */
 export const START_BACKOFF_MS = 5 * 60_000;
@@ -1052,12 +1052,8 @@ function copilotToken() {
 }
 /** The Copilot token a stage on `account` runs on: a declared account's file alone, else copilotToken(). */
 const copilotTokenOf = (account) => (account?.declared ? accountToken(account) : copilotToken());
-/**
- * Local settings for this process only, never copied into a stage's env: the token, where the App's key is, automatic
- * account choice, and the paths of this machine's home a stage may read (PENDULUM_LOCAL_READ, #1370: this shell's alone,
- * so no workflow file and no repository variable can open a developer's home).
- */
-export const HOST_ONLY = ["PENDULUM_LOCAL_TOKEN", "PENDULUM_LOCAL_APP_ID", "PENDULUM_LOCAL_APP_KEY", AUTO_ACCOUNT_ENV, LOCAL_READ_ENV];
+/** Local settings for this process only, never copied into a stage's env: the token, where the App's key is, and automatic account choice. */
+const HOST_ONLY = ["PENDULUM_LOCAL_TOKEN", "PENDULUM_LOCAL_APP_ID", "PENDULUM_LOCAL_APP_KEY", AUTO_ACCOUNT_ENV];
 
 /**
  * The repository's settings (`wf`: settingLayers's values, the default branch's workflow under its variables) with this
@@ -2458,15 +2454,27 @@ export class Local {
     }
     const lead = tools.lead;
     // What a stage reads under the hidden home beyond its own directories (lib/local.mjs stageReads): the resolved tools,
-    // the toolchain folders and this shell's PENDULUM_LOCAL_READ, never the workflow's. One list for Pendulum's commands,
-    // the outer sandbox and Codex's sandbox (its own profile hides the home entry by entry where no outer sandbox does,
-    // `homeRead` below: inside the outer one the home is hidden already). An entry not taken is named once per loop.
-    const reads = stageReads({ env: host, credentials, off: [this.dev, dirname(stageTmp)], tools: tools.readable, setting: process.env[LOCAL_READ_ENV] });
-    for (const d of reads.dropped) {
-      if (READS_SAID.has(d.entry)) continue;
-      READS_SAID.add(d.entry);
-      log(`${LOCAL_READ_ENV}: ${JSON.stringify(d.entry)} is not opened to stages: ${d.why}`);
-    }
+    // the toolchain folders and this machine's machine.json `read`, read now, so a change there needs no restart; never
+    // the workflow's or a variable's. One list for Pendulum's commands, the outer sandbox and Codex's sandbox (its own
+    // profile hides the home entry by entry where no outer sandbox does, `homeRead` below: inside the outer one the home
+    // is hidden already). An entry not taken is named once per loop.
+    const fence = [this.dev, dirname(stageTmp)];
+    const reads = stageReads({ env: host, credentials, off: fence, tools: tools.readable });
+    const once = (key, line) => {
+      if (READS_SAID.has(key)) return;
+      READS_SAID.add(key);
+      log(line);
+    };
+    // A toolchain folder kept outside the home behind a link in it: its variable says where (lib/local.mjs toolchainMoved).
+    for (const [k, v] of Object.entries(toolchainMoved(undefined, host, { credentials, off: fence }))) base[k] ||= v;
+    if (reads.problem) once(reads.problem, `local: ${reads.problem}; stages read no path it names`);
+    for (const d of reads.dropped) once(d.entry, `local: machine.json "read": ${JSON.stringify(d.entry)} is not opened to stages: ${d.why}`);
+    // Claude Code's and Copilot's own sandboxes show their commands the same folders (the toolchain folders and `read`),
+    // read-only. Copilot's on Linux denies no file inside a readable folder, so it gets none that holds a credential
+    // store (~/.cargo, for its credentials file), said once per loop.
+    const shown = [...new Set([...reads.toolchain, ...reads.named])];
+    const holds = (p) => credentials.find((c) => c.startsWith(`${p}/`));
+    if (harness === "copilot") for (const p of shown.filter(holds)) once(`copilot ${p}`, `local: ${p} is not shown to Copilot's commands: it holds a credential store (${holds(p)}), which Copilot's sandbox cannot deny inside a readable folder`);
     // Pendulum's own commands (setup, install, validation): the clone, the caches and the temp directory writable; the
     // usage directory (pendulum-db, git-lfs) and `reads` readable; nothing else of the home.
     writeFileSync(srtFile, JSON.stringify(srtSettings({ domains, writable: [clone, ...caches, stageTmp], clone, env: host, credentials, readOnly: [usageDir], readable: [usageDir, ...reads.all], denied: tools.denied, ripgrep, sockets: [stageTmp], bwrapPath: socketBwrap, hide: [dirname(stageTmp), dirname(relaySocketDir(usageDir)), ...(socketDir ? [socketDir] : [])] }), null, 2));
@@ -2474,8 +2482,7 @@ export class Local {
     // Of the home it reads the usage directory, its own working directory (backend.mjs ownCwd) and what the sandbox runs.
     mkdirSync(join(sandboxDir, "cwd"), { recursive: true, mode: 0o700 });
     writeFileSync(srtGitFile, JSON.stringify(srtSettings({ domains: [], writable: [clone, stageTmp], credentials, readOnly: [usageDir], readable: [usageDir, join(sandboxDir, "cwd"), ...reads.own] }), null, 2));
-    // Copilot's sandbox on Linux denies no file inside a readable folder, so it gets no named path that holds a credential store.
-    const extra = this.harnessEnv(issue, addDirs, clone, usageDir, tools, harness, domains, account, reads.named.filter((p) => !credentials.some((c) => c.startsWith(`${p}/`))));
+    const extra = this.harnessEnv(issue, addDirs, clone, usageDir, tools, harness, domains, account, shown.filter((p) => !holds(p)));
     // Linux: the harness process itself runs in srt too (lib/local.mjs harnessOuterSettings), writing only the clone, the
     // stage's directories, its own state and the usage directory's `harness` folder (Copilot's usage file).
     const outerFile = join(sandboxDir, `srt-harness${tag}-${basename(usageDir)}.json`);
@@ -2510,7 +2517,7 @@ export class Local {
       // The harness through its link in the usage directory, which leads the stage's PATH: the folder its own PATH entry
       // is in is hidden with the rest of the home (lib/local.mjs harnessLinks). Of the home it reads its own state, the
       // stage's directories, Pendulum's scripts (its probes run inside) and `reads`.
-      const links = harnessLinks(harness, join(usageDir, `harnessbin${tag}`), { env: host });
+      const links = harnessLinks(harness, join(usageDir, `harnessbin${tag}`), { env: host, credentials, off: fence });
       if (links) base.PATH = `${links.dir}:${base.PATH || ""}`;
       writeFileSync(outerFile, JSON.stringify(harnessOuterSettings({ harness, domains, writable: [clone, ...addDirs, join(usageDir, "harness")], clone, env: { ...host, ...extra }, credentials, install: harnessInstall(whichSync(harness)), projectDir, bwrapPath, relaySocketDir: socketDir, ripgrep, readable: [usageDir, this.stageRoot(), ...(links?.reads || []), ...reads.all], denied: tools.denied }), null, 2));
     }
@@ -2581,7 +2588,7 @@ export class Local {
       // no sandbox may write (checkout.mjs claudePlugin). codexDir: Codex's agent roles, likewise (checkout.mjs codexRoles).
       // cacheDirs: writable to commands, but no harness's added directory (Claude Code would read a CLAUDE.md there,
       // Copilot .github/agents and skills).
-      PENDULUM_LOCAL_SANDBOX: JSON.stringify({ gitId: readGitPin(gitPinFile(ws)), gitPin: gitPinFile(ws), gitBin, ...(bwrapBin ? { bwrapBin, copilotTmp: copilotPrivateTmp(usageDir) } : {}), ...(tools.probe ? { toolchain: tools.probe } : {}), ...(claudeEnv ? { claudeEnv } : {}), ...(tools.readable.length || reads.named.length ? { readable: [...new Set([...tools.readable, ...reads.named])] } : {}), ...(outerOn ? {} : { homeRead: reads.all }), ...(lead.length ? { lead, codexPath: [gitBin, ...lead, base.PATH].join(":") } : {}), ...(ripgrep ? { ripgrep } : {}), addDirs, cacheDirs: caches, readDirs: [usageDir], domains, clone, readOnly: [usageDir], claudeDir: join(usageDir, "claude"), codexDir: join(usageDir, "codex"), credentials }),
+      PENDULUM_LOCAL_SANDBOX: JSON.stringify({ gitId: readGitPin(gitPinFile(ws)), gitPin: gitPinFile(ws), gitBin, ...(bwrapBin ? { bwrapBin, copilotTmp: copilotPrivateTmp(usageDir) } : {}), ...(tools.probe ? { toolchain: tools.probe } : {}), ...(claudeEnv ? { claudeEnv } : {}), ...(shown.length ? { readable: shown } : {}), ...(outerOn ? {} : { homeRead: reads.all }), ...(lead.length ? { lead, codexPath: [gitBin, ...lead, base.PATH].join(":") } : {}), ...(ripgrep ? { ripgrep } : {}), addDirs, cacheDirs: caches, readDirs: [usageDir], domains, clone, readOnly: [usageDir], claudeDir: join(usageDir, "claude"), codexDir: join(usageDir, "codex"), credentials }),
       // Every git-lfs transfer of Pendulum's own host-side git (lfs pull, checkout, rebase, push) goes to the repository's
       // own endpoint, whatever .lfsconfig the model wrote (env config outranks that file), over the real history (no
       // refs/replace). scrubbedEnv drops both (with PENDULUM_LFS_PIN) from every child: the harness and the repository's
@@ -2601,7 +2608,7 @@ export class Local {
   }
 
   /** What the harness's own sandbox needs beyond the shared env: Copilot its home and its account's token. */
-  harnessEnv(issue, addDirs, clone, usageDir, tools = null, harness = this.harness, domains = this.domains(), account = null, named = []) {
+  harnessEnv(issue, addDirs, clone, usageDir, tools = null, harness = this.harness, domains = this.domains(), account = null, shown = tools?.readable || []) {
     if (harness !== "copilot") return {};
     // One Copilot home per Objective, outside every writable directory: it holds the sandbox policy (which the
     // model must not loosen) and the sessions a later stage resumes.
@@ -2611,7 +2618,7 @@ export class Local {
     // Linux: Copilot's own TMPDIR (its commands' network rules), denied to its commands.
     // The stage's node, package manager and repository tools (stageEnv) read-only, its global npmrc denied.
     const alsoDenied = platform() === "linux" ? [copilotPrivateTmp(usageDir), ...(tools?.denied || [])] : [];
-    const files = { "settings.json": JSON.stringify(copilotLocalSettings({ domains, clone, addDirs, readOnly: [usageDir], readable: [...(tools?.readable || []), ...named], alsoDenied }), null, 2), ...copilotHomeFiles() };
+    const files = { "settings.json": JSON.stringify(copilotLocalSettings({ domains, clone, addDirs, readOnly: [usageDir], readable: shown, alsoDenied }), null, 2), ...copilotHomeFiles() };
     for (const [f, text] of Object.entries(files)) {
       // A directory an earlier run left under the name too.
       rmSync(join(home, f), { force: true, recursive: true });

@@ -32,7 +32,7 @@ import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, rea
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { exec, laneState, SAFE_PATH } from "./proc.mjs";
-import { GitRefusal, HARNESS_CONFIG, LOCAL_DOMAINS, TOOLCHAIN_RULE, codexReadOnly, copilotHomeFiles, copilotLocalSettings, credentialPaths, gitGuards } from "./local.mjs";
+import { GitRefusal, HARNESS_CONFIG, LOCAL_DOMAINS, TOOLCHAIN_RULE, codexReadOnly, copilotHomeFiles, copilotLocalSettings, credentialPaths, fenceClear, gitGuards } from "./local.mjs";
 import { RUNNER_CACHES, SESSIONS_HELD, preparePendulumHome } from "./claude-runner.mjs";
 import { CONFINEMENT_PROBE, PROBE_MARKER, decoyLaunch } from "./codex-runner.mjs";
 import { untarAsAgent } from "./untar.mjs";
@@ -344,7 +344,7 @@ export function localToolchain({ path = "", off = [], home = homedir(), execPath
   const prefix = basename(bin) === "bin" ? dirname(bin) : bin;
   const fenced = [...off, ...credentialPaths(home)].filter((x) => x && x.startsWith("/"));
   const bound = SYSTEM_BOUND.some((d) => within(bin, d));
-  const safe = !bound && prefix !== "/" && !within(home, prefix) && !fenced.some((x) => within(prefix, x) || within(x, prefix));
+  const safe = !bound && fenceClear(prefix, home, fenced);
   return { bin, toolchain, dirs: safe ? [prefix] : [], denied: safe && existsSync(join(prefix, "etc")) ? [join(prefix, "etc")] : [] };
 }
 
@@ -356,9 +356,11 @@ export function localToolchain({ path = "", off = [], home = homedir(), execPath
  * directories to put first on each command's PATH (after Pendulum's git), those readable read-only, those denied, what the
  * probe proves (probeDriver, Claude Code's local probe) and the command words not made visible (repositoryTools). Every
  * harness's stage gets them: Codex's sandbox and Pendulum's own commands hide the home too (#1370, local.mjs stageReads).
+ * On macOS as well, where Seatbelt hides the home from Pendulum's commands and Codex's, so a version manager's shim there
+ * would not run either; the probes that prove `probe` run on Linux only.
  */
 export function localTools({ harness, clone, commands = {}, path = "", off = [], usageDir, os = process.platform, home = homedir() }) {
-  if (!["claude", "codex", "copilot"].includes(harness) || os !== "linux") return { lead: [], readable: [], denied: [], probe: null, unresolved: [] };
+  if (!["claude", "codex", "copilot"].includes(harness) || !["linux", "darwin"].includes(os)) return { lead: [], readable: [], denied: [], probe: null, unresolved: [] };
   const toolchain = localToolchain({ path, off, home });
   const pm = localPackageManager({ clone, path, off, home });
   const repo = repositoryTools({ clone, commands, path, off, home, skip: pm ? [pm.name] : [] });
@@ -590,7 +592,7 @@ const NEVER_FROM_SCRIPTS = ["pendulum", "claude", "codex", "copilot", "srt", "bw
  */
 export function repositoryTools({ clone, commands = {}, path = "", off = [], home = homedir(), skip = [] }) {
   const fenced = [...off, ...credentialPaths(home)].filter((x) => x && x.startsWith("/"));
-  const safe = (d) => d !== "/" && !within(home, d) && dirname(d) !== home && !fenced.some((x) => within(d, x) || within(x, d));
+  const safe = (d) => dirname(d) !== home && fenceClear(d, home, fenced);
   const dirs = absolutePath(path).split(":").filter(Boolean);
   const onPath = (w) => dirs.map((d) => join(d, w)).find(isExe);
   const harnessReal = new Set(NEVER_FROM_SCRIPTS.map((w) => onPath(w)).filter(Boolean).map(realOf).filter(Boolean));
@@ -766,7 +768,7 @@ export function localPackageManager({ clone, path = "", off = [], home = homedir
   }
   const dir = managedDir && within(target, managedDir) ? managedDir : root || target;
   const fenced = [...off, ...credentialPaths(home)].filter((x) => x && x.startsWith("/"));
-  const safe = dir !== "/" && !within(home, dir) && !fenced.some((x) => within(dir, x) || within(x, dir));
+  const safe = fenceClear(dir, home, fenced);
   return { name, real: target, dirs: safe ? [dir] : [], via: via || (root ? basename(root) : "its own install") };
 }
 export const COPILOT_TMP_LAUNCH = 'if [ -L "$1" ] || { [ -e "$1" ] && ! [ -d "$1" -a -O "$1" ]; }; then echo "pendulum: $1 is not a directory of its own" >&2; exit 126; fi; [ -d "$1" ] || mkdir -m 700 -- "$1" || exit 126; t=$1; shift; exec /usr/bin/env TMPDIR="$t" "$@"';

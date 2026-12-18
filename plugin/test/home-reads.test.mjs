@@ -1,11 +1,13 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { LOCAL_READ_ENV, codexLocalConfig, harnessOuterSettings, hiddenHome, homeBut, localReads, srtSettings, stageReads, toolchainHomes } from "../scripts/lib/local.mjs";
-import { HOST_ONLY, servedSettings } from "../scripts/local.mjs";
+import { cliInstall, codexLocalConfig, credentialPaths, harnessLinks, harnessOuterSettings, hiddenHome, homeBut, localReads, sandboxOwnReads, srtSettings, stageLogin, stageReads, toolchainHomes, toolchainMoved } from "../scripts/lib/local.mjs";
+import { localTools } from "../scripts/lib/copilot-runner.mjs";
+import { machineFile } from "../scripts/lib/machine.mjs";
+import { BACKENDS } from "../scripts/lib/backend.mjs";
 import { homeReadRows } from "../scripts/doctor.mjs";
 
 // #1370: every local sandbox hides the home directory and allow-lists what a stage reads under it, where it used to
@@ -64,30 +66,167 @@ test("a kept path reached through a link keeps its real folder in reach", () => 
   assert.ok(denied.includes(join(h, "notes")));
 });
 
-test("PENDULUM_LOCAL_READ opens a path inside the home, never a credential store, the home itself or a path outside it", () => {
+test("a `read` entry opens a path inside the home, never a credential store, the home itself, a path outside it, or one that holds Pendulum's own cache", () => {
   const { h, credentials } = home();
-  const got = localReads(`~/notes:${join(h, ".ssh", "id")}:~:/etc:notes:~/absent:${join(h, ".cargo")}`, { home: h, credentials });
-  assert.deepEqual(got.paths, [join(h, "notes"), join(h, ".cargo")], "a folder above a credential file is taken: the file stays denied inside it");
-  assert.deepEqual(got.dropped.map((d) => d.entry), [join(h, ".ssh", "id"), "~", "/etc", "notes", "~/absent"]);
+  mkdirSync(join(h, ".cache", "pendulum", "s"), { recursive: true });
+  mkdirSync(join(h, ".cache", "ms-playwright"));
+  const got = localReads(["~/notes", join(h, ".ssh", "id"), "~", "/etc", "notes", "~/absent", join(h, ".cargo"), "~/.cache", "~/.cache/ms-playwright"], { home: h, credentials });
+  assert.deepEqual(got.paths, [join(h, "notes"), join(h, ".cargo"), join(h, ".cache", "ms-playwright")], "a folder above a credential file is taken: the file stays denied inside it");
+  assert.deepEqual(got.dropped.map((d) => d.entry), [join(h, ".ssh", "id"), "~", "/etc", "notes", "~/absent", "~/.cache"], "~/.cache holds every other stage's temp directory");
 });
 
-test("PENDULUM_LOCAL_READ is this shell's alone: the workflow's or a variable's value never reaches a stage, nor does the shell's", () => {
-  assert.ok(HOST_ONLY.includes(LOCAL_READ_ENV));
-  assert.equal(servedSettings({ [LOCAL_READ_ENV]: "~/from-the-workflow" }, {})[LOCAL_READ_ENV], undefined);
-  assert.equal(servedSettings({}, { [LOCAL_READ_ENV]: "~/from-the-shell" })[LOCAL_READ_ENV], undefined);
+test("the extra paths come from this machine's machine.json alone, read at each stage start; no environment variable opens the home", () => {
+  const { h, credentials } = home();
+  const reads = () => stageReads({ home: h, env: { PENDULUM_LOCAL_READ: "~/notes" }, credentials, execPath: "/usr/bin/node" });
+  assert.deepEqual(reads().named, [], "a variable a workflow, a repository variable or a shell could set names nothing");
+  mkdirSync(dirname(machineFile(h)), { recursive: true });
+  writeFileSync(machineFile(h), JSON.stringify({ stages: 2, read: ["~/notes"] }));
+  assert.deepEqual(reads().named, [join(h, "notes")], "the next stage start reads the file again: no restart");
+  writeFileSync(machineFile(h), JSON.stringify({ read: "~/notes" }));
+  const bad = reads();
+  assert.deepEqual(bad.named, []);
+  assert.ok(bad.problem, "a `read` that is no list opens nothing and says so");
 });
 
-test("a toolchain folder is readable where it is found, but not one that holds the project or lies in a credential store", () => {
+test("a toolchain folder is readable where it is found, but not one that holds the project or lies in a credential store; of GOPATH only its module cache and binaries", () => {
   const { h, cargo, credentials } = home();
-  mkdirSync(join(h, "go", "src", "proj"), { recursive: true });
+  for (const d of ["src/proj", "pkg/mod", "bin"]) mkdirSync(join(h, "go", d), { recursive: true });
   mkdirSync(join(h, ".ssh", "nvm"));
+  mkdirSync(join(h, "Library", "pnpm"), { recursive: true });
   const env = { NVM_DIR: join(h, ".ssh", "nvm") };
-  assert.deepEqual(toolchainHomes(h, env, { credentials, off: [join(h, "go", "src", "proj")] }), [cargo]);
-  assert.deepEqual(stageReads({ home: h, env, credentials, tools: [join(h, "node")], setting: "~/notes", execPath: "/usr/bin/node" }).all, [join(h, "node"), cargo, join(h, "go"), join(h, "notes")]);
+  assert.deepEqual(toolchainHomes(h, env, { credentials, off: [join(h, "go", "bin", "x")], platform: "linux" }), [cargo, join(h, "go", "pkg")]);
+  assert.deepEqual(stageReads({ home: h, env, credentials, tools: [join(h, "node")], read: { entries: ["~/notes"] }, execPath: "/usr/bin/node", platform: "linux" }).all, [join(h, "node"), cargo, join(h, "go", "pkg"), join(h, "go", "bin"), join(h, "notes")]);
+  assert.ok(toolchainHomes(h, env, { credentials, platform: "darwin" }).includes(join(h, "Library", "pnpm")), "macOS keeps pnpm's store under ~/Library");
 });
 
-test("doctor says what a stage reads under the home, and names a PENDULUM_LOCAL_READ entry that is not opened", () => {
+test("a toolchain folder that is a link is allowed by its name; one kept outside the home is also named to its tool by its variable", () => {
+  const { h, clone, credentials } = home();
+  const disk = mkdtempSync(join(tmpdir(), "disk-"));
+  mkdirSync(join(disk, "nvm"));
+  symlinkSync(join(disk, "nvm"), join(h, ".nvm"));
+  mkdirSync(join(h, "tools", "volta"), { recursive: true });
+  symlinkSync(join(h, "tools", "volta"), join(h, ".volta"));
+  symlinkSync(h, join(h, ".asdf"));
+  const got = toolchainHomes(h, {}, { credentials: [], platform: "linux" });
+  assert.deepEqual(got, [join(h, ".nvm"), join(h, ".volta"), join(h, "tools", "volta"), join(h, ".cargo")], "a link inside the home goes by where it leads too; one that leads to the home itself is not taken");
+  assert.ok(srtSettings({ home: h, env: {}, credentials, clone, writable: [clone], readable: got, platform: "linux" }).filesystem.allowRead.includes(join(h, ".nvm")));
+  assert.ok(!homeBut(h, got).some((p) => p === join(h, ".nvm") || p === join(h, "tools", "volta")), "Codex's sandbox leaves the link and its target");
+  // srt on Linux binds nothing back at a name that leads out of the hidden home, so the stage's NVM_DIR says where it is.
+  assert.deepEqual(toolchainMoved(h, {}, { credentials: [], platform: "linux" }), { NVM_DIR: realpathSync(join(disk, "nvm")) });
+  assert.deepEqual(toolchainMoved(h, { NVM_DIR: join(h, ".nvm") }, { credentials: [], platform: "linux" }), {}, "a variable the shell already sets is left as it is");
+});
+
+/** A second account's folder beside the default one, its settings and skills linked to the default's, as credentialPaths' layout has it. */
+function linkedAccount(h, harness) {
+  const def = join(h, `.${harness}`);
+  const own = join(h, `.${harness}-second`);
+  mkdirSync(join(def, "skills"), { recursive: true });
+  mkdirSync(own);
+  for (const f of ["settings.json", "auth.json", ".credentials.json"]) writeFileSync(join(def, f), "{}");
+  for (const n of ["skills", "settings.json"]) symlinkSync(join(def, n), join(own, n));
+  mkdirSync(join(h, "dotfiles"));
+  writeFileSync(join(h, "dotfiles", "rules.md"), "");
+  symlinkSync(join(h, "dotfiles", "rules.md"), join(own, "rules.md"));
+  const env = harness === "claude" ? { CLAUDE_CONFIG_DIR: own } : { CODEX_HOME: own };
+  return { def, own, env, credentials: credentialPaths(h, env, { own: stageLogin(harness, env, h) }) };
+}
+
+for (const [harness, login] of [["claude", ".credentials.json"], ["codex", "auth.json"]]) {
+  test(`the outer sandbox reads what the top-level links of a second ${harness} account's folder lead to, never the first account's login`, () => {
+    const { h } = home();
+    const { def, env, credentials } = linkedAccount(h, harness);
+    const fs = harnessOuterSettings({ harness, home: h, env, credentials }).filesystem;
+    for (const p of [join(def, "skills"), join(def, "settings.json"), join(h, "dotfiles", "rules.md")]) assert.ok(fs.allowRead.includes(p), `${p} would dangle with the home hidden`);
+    assert.ok(fs.denyRead.includes(join(def, login)), "the default account's login stays denied beside what is shared");
+    assert.ok(!fs.allowRead.some((p) => p === def || p === join(def, login)));
+    assert.ok(!fs.allowWrite.some((p) => p === def || p.startsWith(`${def}/`)), "shared, not writable");
+  });
+}
+
+/** An executable file at `p` with `text`. */
+function exe(p, text = "") {
+  mkdirSync(dirname(p), { recursive: true });
+  writeFileSync(p, text);
+  chmodSync(p, 0o755);
+  return p;
+}
+
+test("a node whose install prefix is ~/.local opens that binary and its modules alone, not the folder above a credential store", () => {
   const { h } = home();
-  const rows = homeReadRows({ checkout: join(h, "work", "proj"), home: h, env: { [LOCAL_READ_ENV]: "~/notes:~/.ssh" } });
-  assert.deepEqual(rows.map((r) => [r.name, r.status]), [["home reads", "PASS"], [LOCAL_READ_ENV, "WARN"]]);
+  const node = exe(join(h, ".local", "bin", "node"));
+  mkdirSync(join(h, ".local", "lib", "node_modules", "npm"), { recursive: true });
+  mkdirSync(join(h, ".local", "share", "com.vercel.cli"), { recursive: true });
+  const credentials = [join(h, ".local", "share", "com.vercel.cli")];
+  assert.deepEqual(sandboxOwnReads({ home: h, env: { PATH: "" }, execPath: node, credentials }), [node, join(h, ".local", "lib", "node_modules")]);
+  const own = exe(join(h, "opt", "node-24", "bin", "node"));
+  assert.deepEqual(sandboxOwnReads({ home: h, env: { PATH: "" }, execPath: own, credentials }), [join(h, "opt", "node-24")], "a prefix of its own goes whole");
+  assert.deepEqual(sandboxOwnReads({ home: h, env: { PATH: "" }, execPath: own, credentials, off: [join(h, "opt")] }), [], "nothing in what a sandbox may write");
+});
+
+test("the sandbox runtime's package is read from the last node_modules on its path, and fenced like a tool", () => {
+  const { h } = home();
+  const cli = exe(join(h, "g", "node_modules", "wrapper", "node_modules", "@scope", "srt", "dist", "cli.js"), "#!/usr/bin/env node\n");
+  symlinkSync(cli, join(mkdtempSync(join(tmpdir(), "bin-")), "srt"));
+  assert.equal(cliInstall(cli), join(h, "g", "node_modules", "wrapper", "node_modules", "@scope"), "the nested package's own scope, not the package that holds it");
+  const bin = join(h, "bin");
+  mkdirSync(bin);
+  symlinkSync(cli, join(bin, "srt"));
+  assert.deepEqual(sandboxOwnReads({ home: h, env: { PATH: bin }, execPath: "/usr/bin/node", credentials: [] }), [cliInstall(cli)]);
+  assert.deepEqual(sandboxOwnReads({ home: h, env: { PATH: bin }, execPath: "/usr/bin/node", credentials: [join(h, "g", "node_modules", "wrapper", "node_modules", "@scope", "other", "token")] }), [realpathSync(cli)], "a scope that holds a credential store: the file alone");
+});
+
+test("a harness is started through a link no sandbox can write; a script harness gets the node running Pendulum beside it", () => {
+  const { h, usage } = home();
+  const bin = join(h, ".local", "bin");
+  const script = exe(join(h, "npm", "lib", "node_modules", "@vendor", "cli", "index.js"), "#!/usr/bin/env node\n");
+  mkdirSync(bin, { recursive: true });
+  symlinkSync(script, join(bin, "copilot"));
+  const binary = exe(join(h, ".local", "share", "claude", "versions", "2.0"), "\x7fELF");
+  symlinkSync(binary, join(bin, "claude"));
+  const node = exe(join(h, "opt", "node", "bin", "node"));
+  const opts = { env: { PATH: bin }, home: h, execPath: node, credentials: [join(h, ".ssh")] };
+  const a = harnessLinks("copilot", join(usage, "hb-a"), opts);
+  assert.equal(readlinkSync(join(a.dir, "copilot")), script);
+  assert.equal(readlinkSync(join(a.dir, "node")), node);
+  assert.deepEqual(a.reads, [join(h, "npm", "lib", "node_modules", "@vendor"), join(h, "opt", "node")]);
+  const b = harnessLinks("claude", join(usage, "hb-b"), opts);
+  assert.equal(readlinkSync(join(b.dir, "claude")), binary);
+  assert.deepEqual(b.reads, [binary], "a binary of its own: no node, and the file alone");
+  assert.equal(harnessLinks("codex", join(usage, "hb-c"), opts), null, "not on PATH");
+  assert.deepEqual(harnessLinks("claude", join(usage, "hb-d"), { ...opts, credentials: [join(h, ".local", "share", "claude")] }).reads, [], "an install inside a credential store is not opened here (harnessInstall keeps a release readable)");
+});
+
+test("Pendulum's own commands get the stage's resolved tools first on PATH", () => {
+  const sandbox = JSON.stringify({ addDirs: [], clone: "/c", lead: ["/h/.nvm/v24/bin", "/u/toolbin"] });
+  const [, args] = BACKENDS.local.sandbox.command(["npm", "test"], { PENDULUM_LOCAL_SRT: "/s.json", PENDULUM_LOCAL_SANDBOX: sandbox, PATH: "/h/.nvm/shims:/usr/bin" }, { platform: "linux" });
+  assert.deepEqual(args.slice(0, 6), ["-s", "/s.json", "--", "env", "PATH=/h/.nvm/v24/bin:/u/toolbin:/h/.nvm/shims:/usr/bin", "npm"]);
+});
+
+test("a Codex stage's tools are resolved as Claude Code's and Copilot's are, on macOS too", () => {
+  const { h, clone, usage } = home();
+  const node = exe(join(h, ".nvm", "versions", "node", "v24", "bin", "node"));
+  const path = dirname(node);
+  for (const os of ["linux", "darwin"]) {
+    const got = localTools({ harness: "codex", clone, path, off: [], usageDir: usage, os, home: h });
+    assert.deepEqual([got.lead, got.readable], [[path], [join(h, ".nvm", "versions", "node", "v24")]], os);
+  }
+  assert.deepEqual(localTools({ harness: "codex", clone, path, off: [], usageDir: usage, os: "win32", home: h }).lead, []);
+});
+
+test("Codex's profile with the home hidden is refused by name where Linux would not pass it as one argument", () => {
+  const { h, clone, credentials } = home();
+  for (let i = 0; i < 1400; i += 1) writeFileSync(join(h, `${String(i).padStart(4, "0")}-${"n".repeat(80)}`), "");
+  const config = (platform) => codexLocalConfig({ home: h, env: { PATH: "" }, clone, credentials, secrets: credentials, homeRead: [], exists: () => false, platform });
+  assert.throws(() => config("linux"), /one argument/);
+  assert.ok(config("darwin").length > 0, "macOS has no limit per argument");
+});
+
+test("doctor says what a stage reads under the home, and names a `read` entry that is not opened and a PATH folder stages cannot see", () => {
+  const { h } = home();
+  mkdirSync(join(h, "bin"));
+  mkdirSync(dirname(machineFile(h)), { recursive: true });
+  writeFileSync(machineFile(h), JSON.stringify({ read: ["~/notes", "~/.ssh"] }));
+  const rows = homeReadRows({ checkout: join(h, "work", "proj"), home: h, env: { PATH: `${join(h, "bin")}:${join(h, ".cargo", "bin")}:${join(h, "notes")}:/usr/bin` } });
+  assert.deepEqual(rows.map((r) => [r.name, r.status]), [["home reads", "PASS"], ["home reads: machine.json", "WARN"], ["home reads: PATH", "WARN"]]);
+  assert.ok(rows[2].detail.includes("~/bin") && !rows[2].detail.includes(".cargo") && !rows[2].detail.includes("notes"), "only the folder no rule opens");
 });

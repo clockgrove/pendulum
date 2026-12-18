@@ -406,7 +406,7 @@ The repository's `PENDULUM_*` variables override it, as on the Action (INSTALL.m
 
 Local mode takes the Action's inputs as `PENDULUM_<INPUT>`, plus the settings below.
 It never takes a secret or a per-run name (`PENDULUM_MODE`, `PENDULUM_ISSUE`, `PENDULUM_PR`, `PENDULUM_VARS`, `PENDULUM_ACCOUNT`) from the workflow.
-`PENDULUM_LOCAL_TOKEN`, `PENDULUM_LOCAL_APP_ID`, `PENDULUM_LOCAL_APP_KEY`, `PENDULUM_LOCAL_AUTO_ACCOUNT` and `PENDULUM_LOCAL_READ` come only from your shell.
+`PENDULUM_LOCAL_TOKEN`, `PENDULUM_LOCAL_APP_ID`, `PENDULUM_LOCAL_APP_KEY` and `PENDULUM_LOCAL_AUTO_ACCOUNT` come only from your shell.
 Any other `PENDULUM_*` name is dropped from stages and logged, and doctor warns.
 
 **Your shell wins** over the workflow and variables for these, except where noted:
@@ -548,7 +548,7 @@ No credential of yours is in its environment unless you pass one (`PENDULUM_LOCA
 ### What runs where
 
 - The harness CLI (Claude Code, Codex or Copilot) runs on its own login.
-  Every command the model runs goes through the harness's own sandbox: bubblewrap on Linux and WSL2, Seatbelt on macOS.
+  Every command the model runs goes through the harness's sandbox: bubblewrap on Linux and WSL2, Seatbelt on macOS.
 - On Linux the whole harness runs inside an outer `srt` sandbox ([The outer sandbox on Linux](#the-outer-sandbox-on-linux)).
   Copilot runs locally only there: its own sandbox applies its file policy best-effort.
 - Pendulum's own commands (setup, install, validation) run in `srt` with the model's reach: the model edited their tree.
@@ -557,16 +557,16 @@ No credential of yours is in its environment unless you pass one (`PENDULUM_LOCA
 ### Logins and credential stores
 
 Credential stores are unreadable even inside an allowed folder: `~/.ssh`, `~/.aws`, `~/.config/gh`, `~/.config/pendulum`, and others.
-So is every harness login on disk:
+So is every harness login:
 - `~/.claude/.credentials.json`, `~/.claude.json`, `~/.codex`, `~/.copilot` and `~/.config/github-copilot`;
 - every `~/.claude-*`, `~/.codex-*` and `~/.copilot-*` folder;
 - the folders `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `COPILOT_HOME` name in `serve`'s environment;
 - every declared account.
 
 Each path is judged by where it really leads.
-The stage's own login files are denied to every command; only the harness process reads them.
+The stage's own login files are denied to every command; only the harness reads them.
 On macOS, Claude Code's Keychain login is not covered.
-`pendulum doctor` lists the logins it found and warns about any a harness could write.
+`pendulum doctor` lists the logins found and warns of any a harness could write.
 
 ### Credentials are not in a command's environment
 
@@ -650,25 +650,27 @@ Each stage reads the token once from a pipe, never from its environment or a fil
 
 ### What a stage reads under your home
 
-Every sandbox, file tools included, hides your home; a stage reads there only:
+Every sandbox, file tools included, hides your home; a stage reads only:
 - **Its own:** the Objective's clone, package caches, usage and temp directories.
-- **Resolved tools** (Linux), read-only: your PATH's first `node` with its install prefix; the pnpm or yarn `packageManager` or the lockfile names; and each command word of the validation, setup and install commands and their `package.json` scripts, through mise, asdf, Volta, pyenv or rbenv pins.
+- **Resolved tools**, read-only: your PATH's first `node` with its install prefix; the pnpm or yarn `packageManager` or the lockfile names; and each command word of the validation, setup and install commands and their `package.json` scripts, through mise, asdf, Volta, pyenv or rbenv pins.
   - A tool's own install (a pyenv version, a Homebrew keg, `/nix/store`, `/opt/<name>`, `/usr/local`) is read whole; an agent-editable script's word gets its executable alone.
   - Never a harness, `pendulum`, `srt` or `bwrap`, nor anything sandbox-writable.
   - rustup's proxies are not resolved; `serve` names any unresolved word.
-- **Toolchain folders**, read-only, outside Claude Code's and Copilot's sandboxes: nvm, Volta, mise, asdf, fnm, pnpm, Bun, Deno, Cargo, rustup, `~/go`, pyenv, rbenv, uv, SDKMAN, or where their variables point.
-- **`PENDULUM_LOCAL_READ`:** more read-only paths inside your home, `:`-separated (`~/.cache/ms-playwright`).
-  Only the shell starting `serve` sets it, never the workflow or a variable; doctor names dropped entries.
+- **Toolchain folders**, read-only: nvm, Volta, mise, asdf, fnm, pnpm, Bun, Deno, Cargo, rustup, `~/go/pkg`, `~/go/bin`, pyenv, rbenv, uv, SDKMAN, Playwright, or their variables' paths.
+  Copilot gets none holding a credential store (`~/.cargo`).
+- **machine.json's `read`:** more paths inside your home (`{"read": ["~/bin"]}`), re-read every stage.
+  Nothing else sets it; doctor names dropped entries and hidden PATH folders.
 
-Outside the outer sandbox, Codex's commands can still list names in your home and read a file made there mid-run.
+On Linux the hidden home is a writable tmpfs, so writes there do not persist.
+Without the outer sandbox, Codex's commands still list your home and read files made there mid-run.
 
 ### The sandbox probes
 
-Before every Copilot start, and every Claude Code start on Linux, a probe runs one command in the sandbox against a local stand-in model (no network, no bill).
+Before every Copilot start, and every Claude Code start on Linux, a probe runs one sandboxed command against a local stand-in model (no network or bill).
 The command must not see secrets or write your home.
-It must find `.git/config` read-only, an off-list host refused, and node and the toolchain running.
+It must find `.git/config` read-only, an off-list host refused, and node and toolchain running.
 A broken rule Blocks the stage (`sandbox`).
-`pendulum doctor` runs the Claude Code probe too (`claude sandbox: start`), filling the machine's package-manager cache, and names the node, package manager, tools and home folders (`home reads`) a stage reads.
+`pendulum doctor` runs the Claude Code probe too (`claude sandbox: start`), filling the machine's package-manager cache, and names the node, package manager, tools and home folders (`home reads`) stages read.
 
 ## Known limits
 

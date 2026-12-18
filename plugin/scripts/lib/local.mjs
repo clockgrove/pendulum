@@ -22,6 +22,7 @@ import { sdkCacheDir } from "./adapters/vercel-sdk.mjs";
 import { lfsStoreRoot } from "./lfs-store.mjs";
 import { declaredLogins } from "./accounts.mjs";
 import { holdsDir } from "./holds.mjs";
+import { machineRead } from "./machine.mjs";
 
 /**
  * Pendulum's own code on this machine that a serve may run (lib/release.mjs releasesDir), and the adapters' SDKs a
@@ -1009,9 +1010,11 @@ export const LOCAL_DOMAINS = ["github.com", "api.github.com", "codeload.github.c
  * Credential stores under the home directory that no sandboxed command and no file tool may read.
  * The harness CLI itself runs outside the sandbox, so its own login keeps working. Last, not a credential but denied the
  * same way: the machine's Git LFS store (lib/lfs-store.mjs lfsStoreRoot), every repository's media, which no sandboxed
- * command needs (Pendulum hands a stage its objects).
+ * command needs (Pendulum hands a stage its objects). uv's store is where `uv auth dir` puts it (checked with uv
+ * 0.13.7), beside its managed Pythons, which a stage reads (TOOLCHAIN_HOMES). The `Library` paths are macOS's: the
+ * same stores where it keeps them, and the login keychains.
  */
-export const CREDENTIAL_PATHS = [".ssh", ".aws", ".azure", ".config/gcloud", ".kube", ".docker", ".gnupg", ".netrc", ".npmrc", ".yarnrc", ".yarnrc.yml", ".pypirc", ".cargo/credentials", ".cargo/credentials.toml", ".git-credentials", ".config/gh", ".config/hub", ".claude/.credentials.json", ".claude.json", ".codex", ".copilot", ".config/github-copilot", ".vercel", ".local/share/com.vercel.cli", ".config/com.vercel.cli", ".config/pendulum", relative(homedir(), lfsStoreRoot())];
+export const CREDENTIAL_PATHS = [".ssh", ".aws", ".azure", ".config/gcloud", ".kube", ".docker", ".gnupg", ".netrc", ".npmrc", ".yarnrc", ".yarnrc.yml", ".pypirc", ".cargo/credentials", ".cargo/credentials.toml", ".git-credentials", ".config/gh", ".config/hub", ".claude/.credentials.json", ".claude.json", ".codex", ".copilot", ".config/github-copilot", ".vercel", ".local/share/com.vercel.cli", ".config/com.vercel.cli", ".local/share/uv/credentials", "Library/Application Support/uv/credentials", "Library/Application Support/com.vercel.cli", "Library/Keychains", ".config/pendulum", relative(homedir(), lfsStoreRoot())];
 
 /** Claude Code's `.claude.json`: in CLAUDE_CONFIG_DIR when that is set, else in the home directory. */
 export const claudeJson = (env = {}, home = homedir()) => join(env.CLAUDE_CONFIG_DIR || home, ".claude.json");
@@ -1123,30 +1126,34 @@ const topLinks = (dir) => {
  * ({harness, dir}: the login the stage runs on, stageLogin): what of it bears the login (Claude Code's login files, their
  * backups and sessions; a Codex home), since its harness keeps other state there its commands use; only its own harness
  * process reads it (harnessOuterSettings). Another login folder goes whole, with what bears its login outside it (the
- * default `~/.claude.json`). Two keep their shared state: the default `~/.claude` when the stage is no Claude Code one, or
- * when a Claude Code stage's own folder links its entries to the same names there (a second account sharing the first's
- * settings, skills and projects); then what bears its login is denied. The default Codex and Copilot homes go whole, as
- * they always did. Each path is also denied where it really is, and a link at the top of the stage's own folder (which
+ * default `~/.claude.json`). Two keep their shared state: the default `~/.claude` when the stage is no Claude Code one;
+ * and the default folder of the stage's own harness (`~/.claude`, `~/.codex`) when the stage's own folder links its
+ * entries to the same names there (a second account sharing the first's settings, skills and projects); then what
+ * bears its login is denied. Otherwise the default Codex and Copilot homes go whole. Each path is also denied where it really is, and a link at the top of the stage's own folder (which
  * its outer sandbox reads and writes) that leads to a denied path, or above one, is denied by that name too.
  * Serve makes it once per stage and hands it to the stage (PENDULUM_LOCAL_SANDBOX `credentials`) and to the harness's
  * outer sandbox, so each sandbox kind denies the same list.
  */
 export function credentialPaths(home = homedir(), env = process.env, { own = null, declared = [] } = {}) {
-  const out = CREDENTIAL_PATHS.map((p) => join(home, p));
+  const fixed = CREDENTIAL_PATHS.map((p) => join(home, p));
   const mine = (l) => !!own && l.harness === own.harness && sameDir(l.dir, own.dir);
   const links = own ? topLinks(own.dir) : [];
   // The second-account layout: a top-level entry of the stage's own folder linking to the same name in the default folder.
-  const def = join(home, ".claude");
-  const sharesDefault = own?.harness === "claude" && links.some(({ link, real }) => real === realish(join(def, basename(link))));
+  const def = own ? join(home, { claude: ".claude", codex: ".codex" }[own.harness] || "") : home;
+  const sharesDefault = !!own && def !== home && !sameDir(own.dir, def) && links.some(({ link, real }) => real === realish(join(def, basename(link))));
+  const shared = (l) => sharesDefault && l.standard && l.harness === own.harness;
+  // A shared default folder is denied by what bears its login, not whole (CREDENTIAL_PATHS names `~/.codex` itself).
+  const out = fixed.filter((p) => !(sharesDefault && p === def));
   const whole = (l) => [l.dir, ...l.bearing.filter((p) => !within(p, l.dir))];
   for (const l of harnessLogins(home, env, { declared: [...declared, ...(own ? [own] : [])] })) {
     let paths;
     if (mine(l)) paths = l.harness === "claude" ? l.bearing : l.files;
-    else if (l.harness === "claude" && l.standard) paths = own?.harness === "claude" && !sharesDefault ? whole(l) : l.bearing;
+    else if (shared(l)) paths = l.bearing;
+    else if (l.harness === "claude" && l.standard) paths = own?.harness === "claude" ? whole(l) : l.bearing;
     else paths = l.standard ? l.files : whole(l);
     for (const p of paths) out.push(p, realish(p));
-    // A login file that links elsewhere is denied where it really is.
-    for (const f of l.files) out.push(realish(f));
+    // A login file that links elsewhere is denied where it really is (a shared Codex home's `files` is the home whole).
+    for (const f of shared(l) ? l.bearing : l.files) out.push(realish(f));
   }
   const denied = [...new Set(out)];
   for (const { link, real } of links) {
@@ -1162,80 +1169,128 @@ export function credentialPaths(home = homedir(), env = process.env, { own = nul
 
 /**
  * The home directory is hidden from every local sandbox, and a stage reads under it only what is allowed (#1370): its
- * clone and its own directories, the toolchains below, and the paths this machine's PENDULUM_LOCAL_READ names. The
- * credential stores (credentialPaths) stay denied inside whatever is allowed.
+ * clone and its own directories, the toolchains below, and the paths this machine's machine.json names in `read`
+ * (lib/machine.mjs machineRead). The credential stores (credentialPaths) stay denied inside whatever is allowed.
  *
- * PENDULUM_LOCAL_READ: more paths under the home that every stage on this machine may read, `:`-separated like PATH, each
- * absolute or starting `~/`. It names this machine's files, so only the shell that starts `serve` or `run` sets it: never
- * the workflow file or a repository variable, which a merged change could use to open a developer's home (#1374's
- * reasoning; scripts/local.mjs HOST_ONLY), and it is never copied into a stage's environment.
+ * machine.json's `read`: more paths under the home that every stage on this machine may read, each absolute or starting
+ * `~/`. It names this machine's files, so it lives in the person's own file under ~/.cache/pendulum, which no sandbox
+ * may write: never in the workflow file or a repository variable, which a merged change could use to open a developer's
+ * home (#1374's reasoning), and in no environment variable, which a running serve would keep until restarted. It is
+ * read at every stage start.
  */
-export const LOCAL_READ_ENV = "PENDULUM_LOCAL_READ";
 
 /**
- * Where version managers and language toolchains keep their installs and package stores under the home directory, as
- * [variable, default]: the folder the variable names in the shell that starts serve (a `:` list for GOPATH), else the
- * default under the home (null: only where the variable names one). Read-only to a stage's commands where present.
- * Policy, owned by a person: a tool kept elsewhere under the home is named in PENDULUM_LOCAL_READ.
+ * Where version managers and language toolchains keep their installs and package stores under the home directory, each
+ * as {env, at, mac, parts}: the folder the variable `env` names in the shell that starts serve (a `:` list for GOPATH),
+ * else the default under the home, `mac` where macOS keeps it elsewhere (none: only where the variable names one).
+ * `parts`: the folders of it a command reads, where the whole is wider than a toolchain (GOPATH holds `src`, a
+ * developer's own projects: its module cache and installed binaries alone). Read-only to a stage's commands where
+ * present. Policy, owned by a person: a tool kept elsewhere under the home is named in machine.json's `read`.
  */
 export const TOOLCHAIN_HOMES = [
-  ["NVM_DIR", ".nvm"],
-  ["VOLTA_HOME", ".volta"],
-  ["MISE_DATA_DIR", ".local/share/mise"],
-  ["ASDF_DATA_DIR", ".asdf"],
-  ["FNM_DIR", ".local/share/fnm"],
-  ["PNPM_HOME", ".local/share/pnpm"],
-  ["BUN_INSTALL", ".bun"],
-  ["DENO_INSTALL", ".deno"],
-  ["CARGO_HOME", ".cargo"],
-  ["RUSTUP_HOME", ".rustup"],
-  ["GOPATH", "go"],
-  ["GOROOT", null],
-  ["PYENV_ROOT", ".pyenv"],
-  ["RBENV_ROOT", ".rbenv"],
-  ["UV_PYTHON_INSTALL_DIR", ".local/share/uv"],
-  ["UV_CACHE_DIR", ".cache/uv"],
-  ["JAVA_HOME", null],
-  ["SDKMAN_DIR", ".sdkman"],
+  { env: "NVM_DIR", at: ".nvm" },
+  { env: "VOLTA_HOME", at: ".volta" },
+  { env: "MISE_DATA_DIR", at: ".local/share/mise" },
+  { env: "ASDF_DATA_DIR", at: ".asdf" },
+  { env: "FNM_DIR", at: ".local/share/fnm", mac: "Library/Application Support/fnm" },
+  { env: "PNPM_HOME", at: ".local/share/pnpm", mac: "Library/pnpm" },
+  { env: "BUN_INSTALL", at: ".bun" },
+  { env: "DENO_INSTALL", at: ".deno" },
+  { env: "DENO_DIR", at: ".cache/deno", mac: "Library/Caches/deno" },
+  { env: "CARGO_HOME", at: ".cargo" },
+  { env: "RUSTUP_HOME", at: ".rustup" },
+  { env: "GOPATH", at: "go", parts: ["pkg", "bin"] },
+  { env: "GOROOT" },
+  { env: "PYENV_ROOT", at: ".pyenv" },
+  { env: "RBENV_ROOT", at: ".rbenv" },
+  // uv's managed Pythons alone: its data folder also holds its credential store (`uv auth dir`, CREDENTIAL_PATHS).
+  { env: "UV_PYTHON_INSTALL_DIR", at: ".local/share/uv/python", mac: "Library/Application Support/uv/python" },
+  { env: "UV_CACHE_DIR", at: ".cache/uv", mac: "Library/Caches/uv" },
+  { env: "PLAYWRIGHT_BROWSERS_PATH", at: ".cache/ms-playwright", mac: "Library/Caches/ms-playwright" },
+  { env: "JAVA_HOME" },
+  { env: "SDKMAN_DIR", at: ".sdkman" },
 ];
 
 /** Whether `p` lies strictly inside the home directory, by its name and by where it really is. */
 const insideHome = (p, home) => within(p, home) && p !== home && within(realish(p), realish(home)) && realish(p) !== realish(home);
 
 /**
- * The TOOLCHAIN_HOMES folders on this machine a stage's commands may read: each one that is a directory strictly inside
- * the home, outside every credential store (`credentials`), and neither in nor above `off` (what a sandbox may write and
- * this repository's own checkout: a toolchain folder that holds the project is no toolchain to that project).
+ * Whether a sandbox may be shown `p` read-only as a tool's install: never `/`, the home or above it, nor in or above one
+ * of `fenced` (the credential stores, what a sandbox may write). One rule for every install Pendulum finds by itself:
+ * the stage's node (copilot-runner.mjs localToolchain), the node running Pendulum, the sandbox runtime and a harness CLI
+ * (toolReads). A path a person names (machine.json's `read`) may lie above a credential store, which stays denied inside.
  */
-export function toolchainHomes(home = homedir(), env = process.env, { credentials = credentialPaths(home, env), off = [] } = {}) {
+export const fenceClear = (p, home, fenced = []) => p !== "/" && !within(home, p) && !fenced.some((x) => within(p, x) || within(x, p));
+
+/**
+ * The TOOLCHAIN_HOMES folders on this machine a stage's commands may read: each one that is a directory strictly inside
+ * the home by its name, outside every credential store (`credentials`), and neither in nor above `off` (what a sandbox
+ * may write and this repository's own checkout: a toolchain folder that holds the project is no toolchain to that
+ * project). One that is a link goes by its name, and by where it leads when that is inside the home too: a sandbox
+ * that follows links (srt on Linux, for a target inside the home) shows the target at the name, and one that rules by
+ * path (Seatbelt, Codex's) must let the name itself be read. Never one that leads to the home or above it.
+ */
+export function toolchainHomes(home = homedir(), env = process.env, { credentials = credentialPaths(home, env), off = [], platform = osPlatform() } = {}) {
   const out = [];
-  for (const [name, def] of TOOLCHAIN_HOMES) {
-    const named = String(env[name] || "").split(":").filter((d) => isAbsolute(d)).map((d) => resolve(d));
-    for (const d of named.length ? named : def ? [join(home, def)] : []) {
-      if (out.includes(d) || !isFolder(d) || !insideHome(d, home)) continue;
-      if (credentials.some((c) => within(d, c)) || off.some((x) => within(d, x) || within(x, d))) continue;
-      out.push(d);
-    }
+  for (const { folders } of toolchainRoots(home, env, { credentials, off, platform })) for (const d of folders) for (const p of [d, ...(insideHome(realish(d), home) ? [realish(d)] : [])]) if (!out.includes(p)) out.push(p);
+  return out;
+}
+
+/** TOOLCHAIN_HOMES on this machine as [{name, root, set, folders}]: each root (`set`: named by its variable), and the folders of it toolchainHomes' rule takes. */
+function toolchainRoots(home, env, { credentials, off, platform }) {
+  const fenced = (p) => credentials.some((c) => within(p, c)) || off.some((x) => within(p, x) || within(x, p));
+  const taken = (d) => isFolder(d) && within(d, home) && d !== home && !within(realish(home), realish(d)) && !fenced(d) && !fenced(realish(d));
+  return TOOLCHAIN_HOMES.flatMap((t) => {
+    const named = String(env[t.env] || "").split(":").filter((d) => isAbsolute(d)).map((d) => resolve(d));
+    const def = platform === "darwin" ? t.mac || t.at : t.at;
+    return (named.length ? named : def ? [join(home, def)] : []).map((root) => ({ name: t.env, root, set: named.length > 0, folders: (t.parts ? t.parts.map((p) => join(root, p)) : [root]).filter(taken) }));
+  });
+}
+
+/**
+ * The toolchain folders kept outside the home behind a link in it (`~/.cargo` on another disk), as {variable: where it
+ * really is}, for a stage's environment: srt on Linux binds nothing back at a name that leads out of the hidden home
+ * (its rule, so a planted link re-opens nothing; checked with srt 0.0.83), so the name is gone inside and the tool is
+ * told where its folder is by its own variable. Only a default folder: one the variable already names is found by it.
+ */
+export function toolchainMoved(home = homedir(), env = process.env, { credentials = credentialPaths(home, env), off = [], platform = osPlatform() } = {}) {
+  const out = {};
+  for (const { name, root, set, folders } of toolchainRoots(home, env, { credentials, off, platform })) {
+    if (set || !folders.length || !lstatSync(root, { throwIfNoEntry: false })?.isSymbolicLink() || within(realish(root), realish(home))) continue;
+    out[name] = realish(root);
   }
   return out;
 }
 
 /**
- * PENDULUM_LOCAL_READ's entries (`value`) as {paths, dropped}: `paths` a stage may read, `dropped` ([{entry, why}]) those
- * it may not, which doctor names. An entry is dropped when it is no absolute path, is not there, is not strictly inside
- * the home (outside it no sandbox hides it; the home itself would undo the rule), or lies in a credential store or in
- * Pendulum's own cache (other stages' temp directories, the Git LFS store). One above a credential store is taken, and
- * the store stays denied inside it.
+ * machine.json's `read` entries (`entries`) as {paths, dropped}: `paths` a stage may read, `dropped` ([{entry, why}])
+ * those it may not, which serve and doctor name. An entry is dropped when it is no absolute path, is not there, is not
+ * strictly inside the home (outside it no sandbox hides it; the home itself would undo the rule), lies in a credential
+ * store or in Pendulum's own cache, or holds that cache (`~/.cache`: under it are every other stage's temp directory and
+ * sockets, which no stage may reach, and the machine's Git LFS store). One above a credential store is taken, and the
+ * store stays denied inside it.
  */
-export function localReads(value, { home = homedir(), credentials = [] } = {}) {
+export function localReads(entries, { home = homedir(), credentials = [] } = {}) {
   const paths = [];
   const dropped = [];
   const own = join(home, ".cache", "pendulum");
-  for (const entry of String(value || "").split(":").map((e) => e.trim()).filter(Boolean)) {
+  for (const entry of [...new Set((entries || []).map((e) => String(e).trim()).filter(Boolean))]) {
     const named = entry.replace(/^~(?=\/|$)/, home);
     const p = resolve(named);
-    const real = realish(p);
-    const why = !isAbsolute(named) ? "not an absolute path" : !lstatSync(p, { throwIfNoEntry: false }) ? "no such path" : !insideHome(p, home) ? "not inside the home directory" : [p, real].some((x) => credentials.some((c) => within(x, c))) ? "inside a credential store" : [p, real].some((x) => within(x, own)) ? "inside Pendulum's own cache" : null;
+    const both = [p, realish(p)];
+    const why = !isAbsolute(named)
+      ? "not an absolute path"
+      : !lstatSync(p, { throwIfNoEntry: false })
+        ? "no such path"
+        : !insideHome(p, home)
+          ? "not inside the home directory"
+          : both.some((x) => credentials.some((c) => within(x, c)))
+            ? "inside a credential store"
+            : both.some((x) => within(x, own))
+              ? "inside Pendulum's own cache"
+              : both.some((x) => within(own, x) || within(realish(own), x))
+                ? "it holds Pendulum's own cache (~/.cache/pendulum: other stages' temp directories and sockets); name the folders inside it you need"
+                : null;
     if (why) dropped.push({ entry, why });
     else if (!paths.includes(p)) paths.push(p);
   }
@@ -1244,7 +1299,8 @@ export function localReads(value, { home = homedir(), credentials = [] } = {}) {
 
 /**
  * What the CLI at `bin` runs from, by real path: its package under a node_modules (a scoped package's whole scope, where
- * its platform build is a sibling package), else its real file alone. Null when `bin` is not there.
+ * its platform build is a sibling package), else its real file alone. Null when `bin` is not there. The last
+ * `node_modules` on its path: a package nested in another's is its own install.
  */
 export function cliInstall(bin) {
   let real;
@@ -1254,39 +1310,61 @@ export function cliInstall(bin) {
     return null;
   }
   const parts = real.split("/");
-  const at = parts.indexOf("node_modules");
+  const at = parts.lastIndexOf("node_modules");
   return at >= 0 && at + 2 < parts.length ? parts.slice(0, at + 2).join("/") : real;
 }
 
-/** The install prefix of the node at `execPath`, by real path (`bin`'s parent: npm is bin/npm -> ../lib), or null. */
-const nodePrefix = (execPath) => {
-  try {
-    const bin = dirname(realpathSync(execPath));
-    return basename(bin) === "bin" ? dirname(bin) : bin;
-  } catch {
-    return null;
-  }
+/**
+ * What a sandbox reads under the home to run a tool Pendulum found by itself, each path only where `clear` (inside the
+ * home and past the fence, fenceClear): the package a CLI runs from (cliInstall), else its real file alone; and a
+ * node's install prefix (`bin`'s parent: npm is bin/npm -> ../lib), else, where the prefix is fenced (a node in
+ * `~/.local/bin`, whose prefix is all of `~/.local`), that binary and the modules beside it (`lib/node_modules`: npm,
+ * corepack).
+ */
+const toolReads = {
+  cli(bin, clear) {
+    const install = bin ? cliInstall(bin) : null;
+    if (!install) return [];
+    return clear(install) ? [install] : [realpathSync(bin)].filter(clear);
+  },
+  node(execPath, clear) {
+    let node;
+    try {
+      node = realpathSync(execPath);
+    } catch {
+      return [];
+    }
+    const bin = dirname(node);
+    const prefix = basename(bin) === "bin" ? dirname(bin) : bin;
+    return clear(prefix) ? [prefix] : [node, join(prefix, "lib", "node_modules")].filter((p) => existsSync(p) && clear(p));
+  },
 };
+const clearIn = (home, fenced) => (p) => insideHome(p, home) && fenceClear(p, home, fenced) && fenceClear(realish(p), realish(home), fenced);
 
 /**
  * What Pendulum's own sandboxes need of the home to start and to run Pendulum's helpers, where it is inside the home: the
  * sandbox runtime's package (srt execs its seccomp helper inside the sandbox) and the node running Pendulum (the probes,
- * pendulum-db and the git guard run on it inside a sandbox).
+ * pendulum-db and the git guard run on it inside a sandbox). Fenced as a stage's own node is (toolReads; `credentials`,
+ * `off`).
  */
-export const sandboxOwnReads = ({ home = homedir(), env = process.env, execPath = process.execPath } = {}) => [cliInstall(whichPath("srt", env) || ""), nodePrefix(execPath)].filter((p) => p && insideHome(p, home));
+export function sandboxOwnReads({ home = homedir(), env = process.env, execPath = process.execPath, credentials = credentialPaths(home, env), off = [] } = {}) {
+  const clear = clearIn(home, [...credentials, ...off]);
+  return [...new Set([...toolReads.cli(whichPath("srt", env), clear), ...toolReads.node(execPath, clear)])];
+}
 
 /**
  * The paths under the home a stage's commands may read beyond its own directories, as {toolchain, named, own, dropped,
- * all}: the tools Pendulum resolved for it (`tools`: its node, package manager and repository tools, copilot-runner.mjs
- * localTools) with the toolchain folders (toolchainHomes), PENDULUM_LOCAL_READ's (`setting`, localReads), and what the
- * sandboxes themselves run (sandboxOwnReads). One list for Pendulum's commands, the outer sandbox and Codex's sandbox;
+ * problem, all}: the tools Pendulum resolved for it (`tools`: its node, package manager and repository tools,
+ * copilot-runner.mjs localTools) with the toolchain folders (toolchainHomes), machine.json's `read` (`read`:
+ * machine.mjs machineRead, whose `problem` says why the key cannot be used; localReads), and what the sandboxes
+ * themselves run (sandboxOwnReads). One list for Pendulum's commands, the outer sandbox and every harness's own sandbox;
  * doctor prints it.
  */
-export function stageReads({ home = homedir(), env = process.env, credentials = credentialPaths(home, env), off = [], tools = [], setting = env[LOCAL_READ_ENV], execPath = process.execPath } = {}) {
-  const toolchain = [...new Set([...tools, ...toolchainHomes(home, env, { credentials, off })])];
-  const { paths: named, dropped } = localReads(setting, { home, credentials });
-  const own = sandboxOwnReads({ home, env, execPath });
-  return { toolchain, named, own, dropped, all: [...new Set([...toolchain, ...named, ...own])] };
+export function stageReads({ home = homedir(), env = process.env, credentials = credentialPaths(home, env), off = [], tools = [], read = machineRead({ home }), execPath = process.execPath, platform = osPlatform() } = {}) {
+  const toolchain = [...new Set([...tools, ...toolchainHomes(home, env, { credentials, off, platform })])];
+  const { paths: named, dropped } = localReads(read.entries, { home, credentials });
+  const own = sandboxOwnReads({ home, env, execPath, credentials, off });
+  return { toolchain, named, own, dropped, problem: read.problem || null, all: [...new Set([...toolchain, ...named, ...own])] };
 }
 
 /**
@@ -1300,7 +1378,7 @@ export const homeAllow = (paths, denied = [], keep = []) => [...new Set(paths.fi
 /**
  * srt's read rules for the hidden home, as {denyRead, allowRead}: `home` denied; `writable` and `allow` bound back
  * (homeAllow, with its `denied` and `keep`). Linux: srt binds each allowed path back after the writable ones, so a
- * writable path inside a readable one (the usage directory's `harness` folder; a clone under a PENDULUM_LOCAL_READ
+ * writable path inside a readable one (the usage directory's `harness` folder; a clone under a machine.json `read`
  * path) would end read-only. Named as hidden too, it is bound back last, writable (checked with srt 0.0.83). Seatbelt
  * (macOS) rules reads and writes apart, so there it is left out.
  */
@@ -1346,9 +1424,10 @@ export function homeBut(home, keeps = []) {
  * PATH of what starts it there: `<harness>` to its real file, since the folder its own PATH entry is in (`~/.local/bin`)
  * is hidden with the rest of the home; and `node` to the node running Pendulum when that file is a `#!` script (an npm
  * install), whose own node may be a version manager's shim. Returns {dir, reads}: what the sandbox must read for it
- * inside the home (cliInstall, that node's prefix); null when the harness is not on `env`'s PATH.
+ * inside the home (toolReads: its package and that node's prefix, fenced by `credentials` and `off`); null when the
+ * harness is not on `env`'s PATH.
  */
-export function harnessLinks(harness, dir, { env = process.env, home = homedir(), execPath = process.execPath } = {}) {
+export function harnessLinks(harness, dir, { env = process.env, home = homedir(), execPath = process.execPath, credentials = credentialPaths(home, env), off = [] } = {}) {
   const bin = whichPath(harness, env);
   if (!bin) return null;
   let real;
@@ -1374,7 +1453,8 @@ export function harnessLinks(harness, dir, { env = process.env, home = homedir()
     rmSync(join(dir, name), { force: true });
     symlinkSync(to, join(dir, name));
   }
-  return { dir, reads: [cliInstall(real), ...(links.length > 1 ? [nodePrefix(execPath)] : [])].filter((p) => p && insideHome(p, home)) };
+  const clear = clearIn(home, [...credentials, ...off]);
+  return { dir, reads: [...new Set([...toolReads.cli(real, clear), ...(links.length > 1 ? toolReads.node(execPath, clear) : [])])] };
 }
 
 /**
@@ -1940,11 +2020,17 @@ export function codexLocalConfig({ domains = LOCAL_DOMAINS, clone = null, addDir
   const net = sandboxHosts(domains).map((d) => `${tq(d)}="allow"`);
   const set = { ...(commandEnv || {}), ...(commandPath ? { PATH: commandPath } : {}), ...(homeRead && platform === "darwin" ? { GIT_CONFIG_GLOBAL: "/dev/null" } : {}) };
   const profile = `{extends=":read-only",workspace_roots={${roots.join(",")}},filesystem={${[...deny, ...git, ...ro, `":workspace_roots"={"."="write"}`].join(",")}},network={enabled=true,mode="full",allow_local_binding=true,domains={${net.join(",")}}}}`;
+  // Linux takes no single argument of 128 KiB or more (the kernel's MAX_ARG_STRLEN, 32 pages), and Codex takes this
+  // profile no other way: `-p` layers a file from CODEX_HOME that --ignore-user-config skips, and a dotted `-c` key
+  // splits a path at its dots (both checked with Codex 0.177.3). The hidden home's list has one entry per neighbour of
+  // each folder on the way to what the stage reads: 371 entries, 12 KB, on the machine it was measured on. One that
+  // would pass the limit is refused here by name, not by the kernel's E2BIG when Codex starts.
+  if (platform === "linux" && Buffer.byteLength(profile) + CODEX_PROFILE_KEY.length >= LINUX_ARG_BYTES) throw new Error(`Codex's sandbox profile is ${Buffer.byteLength(profile)} bytes with the home directory hidden entry by entry (${others.length} entries), over what Linux passes as one argument (${LINUX_ARG_BYTES}); fewer entries beside the folders on the way to the clone and the toolchains would fit`);
   // allow_local_binding: the repository's own test servers on 127.0.0.1 (a loopback Postgres). Codex's sandbox has its own
   // network namespace, so the host's loopback services stay out of reach (checked: a host server refused).
   return [
     `default_permissions="pendulum"`,
-    `permissions.pendulum=${profile}`,
+    `${CODEX_PROFILE_KEY}${profile}`,
     // Without the proxy feature the domain list is ignored and the network is open.
     `features.network_proxy=true`,
     `approval_policy="never"`,
@@ -1959,6 +2045,10 @@ export function codexLocalConfig({ domains = LOCAL_DOMAINS, clone = null, addDir
     ...(Object.keys(set).length ? [`shell_environment_policy.set={${Object.entries(set).map(([k, v]) => `${k}=${tq(v)}`).join(",")}}`] : []),
   ].flatMap((c) => ["-c", c]);
 }
+
+const CODEX_PROFILE_KEY = "permissions.pendulum=";
+/** The longest single argument Linux passes to a program, in bytes with its end: MAX_ARG_STRLEN, 32 pages, at the 4 KiB page of x86-64 and most arm64 kernels (a larger page only raises it). */
+const LINUX_ARG_BYTES = 32 * 4096;
 
 /**
  * Codex's rules for the clone's .git: writable, its hooks and config read-only. Never relative to the workspace roots
@@ -2179,6 +2269,17 @@ export const HARNESS_API_DOMAINS = {
   codex: ["api.openai.com", "chatgpt.com", "auth.openai.com", "ai-gateway.vercel.sh"],
   copilot: ["api.githubcopilot.com", "api.individual.githubcopilot.com", "api.business.githubcopilot.com", "api.enterprise.githubcopilot.com", "copilot-proxy.githubusercontent.com"],
 };
+
+/**
+ * Where the links at the top of the stage's own harness folder lead, inside the home: a second account's folder shares
+ * the first's settings, skills, plugins and projects by linking to them (credentialPaths' layout), and a developer may
+ * link a settings file out to their dotfiles. Its outer sandbox reads them (harnessOuterSettings), or with the home
+ * hidden every one would dangle; a credential store stays denied wherever a link leads (homeAllow).
+ */
+export function harnessLinked(harness, env = {}, home = homedir()) {
+  const own = stageLogin(harness, env, home);
+  return own ? [...new Set(topLinks(own.dir).map((l) => l.real))].filter((p) => insideHome(p, home) && !within(p, realish(own.dir))) : [];
+}
 
 /** A harness CLI's own state (its login, settings, sessions), which it reads and writes; Copilot's home is Pendulum's. */
 export function harnessHomes(harness, env = {}, home = homedir()) {
@@ -2719,9 +2820,10 @@ export function hostSockets(env = {}, uid = process.getuid?.() ?? 0, { roots = S
  * null for a stage that relays nothing, which then reaches no socket directory at all): the one socket directory that
  * stays reachable inside, for the forwarder Pendulum's bwrap shim starts in each command's sandbox
  * (relay-shim.mjs); never writable.
- * `readable`, `denied`: the home is hidden here too (#1370). Of it the harness reads its own state, `writable`, its
- * release (`install`) and `readable` (the stage's usage directory, the harness's links and install, stageReads' list);
- * never a credential store nor `denied` inside those (homeAllow), `install` apart.
+ * `readable`, `denied`: the home is hidden here too (#1370). Of it the harness reads its own state and what that
+ * state's top-level links lead to (harnessLinked), `writable`, its release (`install`) and `readable` (the stage's
+ * usage directory, the harness's links and install, stageReads' list); never a credential store nor `denied` inside
+ * those (homeAllow), `install` apart.
  */
 export function harnessOuterSettings({ harness, domains = LOCAL_DOMAINS, writable = [], clone = null, home = homedir(), env = {}, credentials = null, readOnly = [], install = [], projectDir = null, bwrapPath = null, relaySocketDir = null, ripgrep = null, readable = [], denied = [] } = {}) {
   const own = harnessHomes(harness, env, home);
@@ -2733,7 +2835,7 @@ export function harnessOuterSettings({ harness, domains = LOCAL_DOMAINS, writabl
   const hidden = [...(credentials ?? credentialPaths(home, env, { own: stageLogin(harness, env, home) })).filter((p) => !isOwn(p)), ...denied];
   const allowWrite = [...writable, ...writableOwn, ...(harness === "claude" && projectDir ? [projectDir] : [])];
   // Copilot's unpacked release (copilotCacheHome), which it reads at every start and may not write here.
-  const hid = hiddenHome({ home, allow: [...install, ...own, ...(harness === "copilot" ? [copilotCacheHome(env, home)] : []), ...readable], writable: allowWrite, denied: hidden, keep: install, platform: "linux" });
+  const hid = hiddenHome({ home, allow: [...install, ...own, ...harnessLinked(harness, env, home), ...(harness === "copilot" ? [copilotCacheHome(env, home)] : []), ...readable], writable: allowWrite, denied: hidden, keep: install, platform: "linux" });
   return {
     network: { allowedDomains: [...new Set([...domains, ...(HARNESS_API_DOMAINS[harness] || [])])], deniedDomains: [], allowAllUnixSockets: true, allowLocalBinding: true },
     // install: the harness's own release directory, readable where a credential store holds it (Codex's installer puts
@@ -2825,7 +2927,9 @@ export function localBaseEnv(env = process.env, extra = [], { workerSecrets = ""
   const worker = new Set(parseWorkerSecrets(workerSecrets).entries.flatMap((e) => [e.name, e.source]));
   const wanted = new Set(extra.filter((k) => !isPendulumSecret(k) && !GATEWAY_KEY_NAMES.includes(k) && !PENDULUM_CONTROL_KEYS.includes(k) && !worker.has(k)));
   const out = {};
-  for (const [k, v] of Object.entries(env)) if (keep.test(k) || wanted.has(k)) out[k] = v;
+  // Every toolchain variable: a folder Pendulum shows a stage because its variable names it (TOOLCHAIN_HOMES) is found by that variable.
+  const toolchain = new Set(TOOLCHAIN_HOMES.map((t) => t.env));
+  for (const [k, v] of Object.entries(env)) if (keep.test(k) || toolchain.has(k) || wanted.has(k)) out[k] = v;
   // Tool telemetry would only hit the sandbox's network allow-list (a Codex sandbox reports each refusal as an error).
   return { TURBO_TELEMETRY_DISABLED: "1", NEXT_TELEMETRY_DISABLED: "1", ...AGENT_SHELL_TELEMETRY_OFF, ...out };
 }
