@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { CODEX_GATEWAY_ROLE_FILES, CODEX_ROLES, CODEX_ROLE_FILES, CODEX_ROLE_LIST, codexRoleArgs, codexRoleFields, codexRoleFiles, codexRoleText, gatewayModel } from "../scripts/lib/codex-roles.mjs";
 import { codexRunnerLayout } from "../scripts/lib/codex-runner.mjs";
 import { codexGatewayOf, harnessCommand } from "../scripts/lib/harness.mjs";
-import { CODEX_VERCEL_GATEWAY_ENV } from "../scripts/lib/inputs.mjs";
+import { CODEX_VERCEL_AI_GATEWAY_ENV } from "../scripts/lib/inputs.mjs";
 import { localSandbox } from "../scripts/lib/local.mjs";
 
 const AGENTS = join(dirname(fileURLToPath(import.meta.url)), "..", "agents");
@@ -137,7 +137,7 @@ test("#1061 through the Vercel AI Gateway a typed child's model goes out as the 
   const local = { addDirs: ["/s/tmp"], readDirs: ["/s/usage"], domains: [], clone: "/c", readOnly: ["/s/usage"], codexDir: dir, credentials: [] };
   const launch = (env) => harnessCommand({ harness: "codex", model: implementer, prompt: "p", local, gateway: codexGatewayOf("codex", env) }).args;
   const plain = (name) => SOURCE.find((a) => a.name === name).models.codex.model;
-  for (const [env, set, named] of [[{ [CODEX_VERCEL_GATEWAY_ENV]: "k" }, CODEX_GATEWAY_ROLE_FILES, gatewayModel], [{}, CODEX_ROLE_FILES, (m) => m]]) {
+  for (const [env, set, named] of [[{ [CODEX_VERCEL_AI_GATEWAY_ENV]: "k" }, CODEX_GATEWAY_ROLE_FILES, gatewayModel], [{}, CODEX_ROLE_FILES, (m) => m]]) {
     const args = launch(env);
     assert.equal(args[args.indexOf("-m") + 1], named(implementer));
     for (const name of CODEX_ROLES) {

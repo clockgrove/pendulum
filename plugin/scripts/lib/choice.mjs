@@ -168,7 +168,7 @@ export function repositoryReviewer(inputs, ready = () => true) {
   if (rh.harness === inputs.harness) return { ...rh, model: inputs.reviewerModel || "", effort: inputs.reviewerEffort || "", problem: null };
   const own = rh.from === "setting" ? inputs.reviewerSet || {} : {};
   const r = reviewerOn(rh.harness, { own });
-  return { ...rh, model: r.reviewerModel, effort: r.reviewerEffort, problem: own.model ? modelProblem(rh.harness, own.model, { gateway: !!inputs.codexVercelGatewayKey }) : null };
+  return { ...rh, model: r.reviewerModel, effort: r.reviewerEffort, problem: own.model ? modelProblem(rh.harness, own.model, { gateway: !!inputs.codexVercelAiGatewayKey }) : null };
 }
 
 /**
@@ -245,7 +245,7 @@ export function chosenInputs({ args = {}, env = process.env, choice = {}, gatewa
   const bound = (name) => switched && HARNESS_BOUND.some((n) => name === n || name === `PENDULUM_INPUT_${n.toUpperCase()}` || (!keepWorkflow && name === `PENDULUM_${n.toUpperCase()}`));
   const keep = (o) => Object.fromEntries(Object.entries(o).filter(([k]) => !bound(k)));
   const r = resolveInputs({ args: { ...keep(args), ...choice }, env: keep(env) });
-  const viaGateway = gateway ?? !!r.codexVercelGatewayKey;
+  const viaGateway = gateway ?? !!r.codexVercelAiGatewayKey;
   const setting = base.reviewerHarness;
   if (setting && !HARNESSES.includes(setting)) return { ok: false, reason: `reviewer_harness ${tick(setting)} names no harness Pendulum runs (${HARNESSES.join(", ")})`, fix: "Set PENDULUM_REVIEWER_HARNESS in .github/workflows/pendulum.yml (or the repository variable of that name) to claude, codex or copilot, or remove it; then resume." };
   // The Objective's inputs without a reviewer-model label: the repository's own reviewer settings and the work harness's reviewer model.

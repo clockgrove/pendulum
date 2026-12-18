@@ -628,7 +628,7 @@ test("finish card (#565 W3): the Action's tick on a pendulum:local Objective's c
 test("finish card (#589 S4): a closed Objective's open PR is stopped while its label waits for the card, on either route, and a stopped one is left alone", async () => {
   // Already a draft with no review label: nothing to stop. Out of draft, or still labelled for review: stopped.
   assert.equal(closedPrNeedsStop({ ...pr80, draft: true, labels: [] }), false);
-  assert.equal(closedPrNeedsStop({ ...pr80, draft: true, labels: [{ name: "pendulum:review" }] }), true);
+  assert.equal(closedPrNeedsStop({ ...pr80, draft: true, labels: [{ name: "pendulum:review-trigger" }] }), true);
   assert.equal(closedPrNeedsStop(pr80), true);
   assert.equal(closedPrNeedsStop(null), false, "no open PR");
   const action = { number: 8, labels: STATE, due: true, closed: closedIssue(8, LOCAL), local: false, asPerson: false };

@@ -28,7 +28,7 @@ const KIRK = { login: "kirk", type: "User", id: 7 };
 /** A hold record as Pendulum's App writes it (holds.mjs's fields), as a comment on the holds issue by `by`. */
 const holdComment = (id, r, by = BOT) => ({ id, user: { login: by, type: by.endsWith("[bot]") ? "Bot" : "User" }, body: `${holdLine({ harness: "claude", streak: 0, ...r })}\nPendulum: held`, created_at: iso(r.at), updated_at: iso(r.at) });
 /** Pendulum's holds issue (#50) as the App left it: its own, closed, locked, labelled. */
-const holdsIssue = (extra = {}) => ({ number: 50, title: HOLDS_TITLE, user: { login: BOT, type: "Bot" }, state: "closed", locked: true, labels: [{ name: "pendulum:holds" }], created_at: iso(Date.now() - 24 * H), ...extra });
+const holdsIssue = (extra = {}) => ({ number: 50, title: HOLDS_TITLE, user: { login: BOT, type: "Bot" }, state: "closed", locked: true, labels: [{ name: "pendulum:account-holds" }], created_at: iso(Date.now() - 24 * H), ...extra });
 /** Who can push: kirk alone (pushCheck's answer). */
 const canPush = async (login) => login === "kirk";
 /** The holds the comments of the holds issue give at `now` (readHolds over one issue). */

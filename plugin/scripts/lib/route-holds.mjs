@@ -1,7 +1,7 @@
 // Usage-limit holds per account on GitHub Actions and the cloud sandbox, and automatic account choice there (#268).
 // Local mode keeps its holds in the machine's files (holds.mjs); these routes have no machine that outlives a job, so
 // the same records live on GitHub, written by Pendulum's App alone: one comment per usage limit met, on Pendulum's own
-// holds issue (HOLDS_TITLE, label `pendulum:holds`, closed and locked as the sandbox image's record issue is: github.mjs
+// holds issue (HOLDS_TITLE, label `pendulum:account-holds`, closed and locked as the sandbox image's record issue is: github.mjs
 // findRecordIssue; normally one, two only after a race at the first limit until a writer moves the newer one's records
 // over and retires it). Only comments by Pendulum's own login there count (isSelf), and only as written: a record is
 // never edited, so one edited since (its updated_at is not its created_at: a person who can edit comments did it) holds
@@ -45,7 +45,7 @@ import { logTime, repositoryZone, whenText } from "./clock.mjs";
 import { isSelf, pushAuthor, selfLogin } from "./logic.mjs";
 
 /** Pendulum's holds issue: the label is a hint to find it, the exact title and Pendulum's own login are what count. */
-export const HOLDS_LABEL = "pendulum:holds";
+export const HOLDS_LABEL = "pendulum:account-holds";
 export const HOLDS_TITLE = "Pendulum: account holds";
 const HOLDS_BODY = "Pendulum keeps the usage-limit holds of this repository's accounts on GitHub Actions and the cloud sandbox here: one comment per limit met, and each account's latest quota reading, which automatic account choice (`PENDULUM_AUTO_ACCOUNT`) reads. Pendulum reads only its own comments, and a release by a person who can push (`pendulum hold release <account> --repo OWNER/NAME`), which lifts that account's holds. Do not reopen.";
 

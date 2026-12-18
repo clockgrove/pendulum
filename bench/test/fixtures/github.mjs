@@ -67,7 +67,7 @@ export function cleanMerge(number = 42, usage = []) {
     pullDetails: {
       100: {
         commits: [commit("cafe0001", APP, at(2, 2, 0))],
-        timeline: [{ event: "labeled", label: { name: "pendulum:review" }, actor: APP, created_at: at(2, 2, 11) }, { event: "merged", actor: APP, created_at: at(2, 3, 30) }],
+        timeline: [{ event: "labeled", label: { name: "pendulum:review-trigger" }, actor: APP, created_at: at(2, 2, 11) }, { event: "merged", actor: APP, created_at: at(2, 3, 30) }],
         comments: [comment(APP, at(2, 2, 12), `<!-- pendulum:${number}:validated:cafe0001 -->\nValidation green.`)],
         reviews: [{ user: APP, state: "COMMENTED", submitted_at: at(2, 2, 40), body: `<!-- pendulum:${number}:review -->` }],
         reviewComments: [{ user: APP, created_at: at(2, 2, 40), body: "acceptance 1: quote values with commas" }, { user: APP, created_at: at(2, 2, 55), body: "Done in cafe0002." }],
@@ -196,7 +196,7 @@ export function localMerge(number = 60) {
         commits: [commit("aaaa0001", OPERATOR, t(1, 30))],
         timeline: [
           { event: "ready_for_review", actor: OPERATOR, created_at: t(1, 40) },
-          { event: "labeled", label: { name: "pendulum:review" }, actor: OPERATOR, created_at: t(1, 40, 1) },
+          { event: "labeled", label: { name: "pendulum:review-trigger" }, actor: OPERATOR, created_at: t(1, 40, 1) },
           { event: "added_to_merge_queue", actor: OPERATOR, created_at: t(1, 50) },
           { event: "removed_from_merge_queue", actor: { login: "github-merge-queue[bot]", type: "Bot" }, created_at: merged },
           { event: "merged", actor: OPERATOR, created_at: merged },

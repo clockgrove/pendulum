@@ -18,7 +18,7 @@ The coding agent (Claude Code, Codex or Copilot CLI) sends its conversation to i
 Each use needs its own key:
 
 - **Decision calls:** `vercel_ai_gateway_key`, else `openrouter_api_key` (locally, `~/.config/pendulum/vercel-ai-gateway-key` or `openrouter-api-key`), held only by Pendulum's process.
-- **Codex's provider:** `codex_vercel_gateway_key`; Codex's whole conversation goes through it.
+- **Codex's provider:** `codex_vercel_ai_gateway_key`; Codex's whole conversation goes through it.
 - **Your code's calls:** `VERCEL_AI_GATEWAY_API_KEY` or `OPENROUTER_API_KEY` in `worker_secrets`, relayed by Pendulum to that provider alone.
 
 Every OpenRouter request carries `provider.data_collection: "deny"`: no provider that stores or trains on prompts serves it.

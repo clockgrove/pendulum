@@ -145,21 +145,21 @@ export async function credentialChecks({ inputs: asked, env: given = process.env
     for (const m of new Set([inputs.model, inputs.reviewerModel, inputs.subagentModel].filter(Boolean))) {
       // A promotional rate: WARN in the week before it ends, FAIL once it has (its runs are then of unknown cost).
       const promo = promoCodex("codex", m, { at: now });
-      const unpriced = unpricedCodex("codex", m, { gateway: !!inputs.codexVercelGatewayKey, at: now });
+      const unpriced = unpricedCodex("codex", m, { gateway: !!inputs.codexVercelAiGatewayKey, at: now });
       if (promo) out.push(check("codex model", promo.status, promo.detail, "upgrade Pendulum to a release whose plugin/scripts/lib/codex-prices.json has OpenAI's current rate for it, or use another model with a row there"));
       else if (unpriced) out.push(WARN("codex model", unpriced, "use a model with a row in plugin/scripts/lib/codex-prices.json, or set a budget on the provider key"));
     }
     const key = inputs.codexApiKey || env.CODEX_API_KEY;
-    const gateway = inputs.codexVercelGatewayKey;
+    const gateway = inputs.codexVercelAiGatewayKey;
     // A ChatGPT login never runs on GitHub Actions or the cloud sandbox (harness.mjs CODEX_LOGIN_REFUSED, #267).
-    if (env.GITHUB_ACTIONS && [gateway, key].some(chatgptLogin)) out.push(credential("codex", "FAIL", "the Codex credential is a ChatGPT login (an auth.json or its access token), not an API key", "OpenAI advises an API key for CI: set CODEX_API_KEY or PENDULUM_CODEX_VERCEL_GATEWAY_KEY to one, or run that account in local mode"));
+    if (env.GITHUB_ACTIONS && [gateway, key].some(chatgptLogin)) out.push(credential("codex", "FAIL", "the Codex credential is a ChatGPT login (an auth.json or its access token), not an API key", "OpenAI advises an API key for CI: set CODEX_API_KEY or PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY to one, or run that account in local mode"));
     else if (gateway) {
-      if (env.PENDULUM_CODEX_VERCEL_GATEWAY_KEY && env.GITHUB_ACTIONS && !env.PENDULUM_INPUT_CODEX_VERCEL_GATEWAY_KEY) out.push(credential("codex", "WARN", "PENDULUM_CODEX_VERCEL_GATEWAY_KEY is a job-level variable", "pass it as the codex_vercel_gateway_key input so only the harness child sees it"));
-      else out.push(credential("codex", "PASS", `PENDULUM_CODEX_VERCEL_GATEWAY_KEY present, step-scoped: Codex runs through the Vercel AI Gateway${key ? "; CODEX_API_KEY is set too and goes unused (the gateway key wins)" : ""}`));
+      if (env.PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY && env.GITHUB_ACTIONS && !env.PENDULUM_INPUT_CODEX_VERCEL_AI_GATEWAY_KEY) out.push(credential("codex", "WARN", "PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY is a job-level variable", "pass it as the codex_vercel_ai_gateway_key input so only the harness child sees it"));
+      else out.push(credential("codex", "PASS", `PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY present, step-scoped: Codex runs through the Vercel AI Gateway${key ? "; CODEX_API_KEY is set too and goes unused (the gateway key wins)" : ""}`));
       // Unused, but a job-level CODEX_API_KEY is still in the job's environment for every step.
       if (env.CODEX_API_KEY && env.GITHUB_ACTIONS && !env.PENDULUM_INPUT_CODEX_API_KEY) out.push(credential("codex", "WARN", "CODEX_API_KEY is a job-level variable (unused: the gateway key wins)", "remove it from the job's env, or pass it as the codex_api_key input"));
       if (probe) out.push(await gatewayKeyProbe(gateway));
-    } else if (!key) out.push(credential("codex", "FAIL", "no Codex credential: PENDULUM_CODEX_VERCEL_GATEWAY_KEY and CODEX_API_KEY absent", "gh secret set PENDULUM_CODEX_VERCEL_GATEWAY_KEY (a Vercel AI Gateway key with a budget) or CODEX_API_KEY; the action passes it to the harness step only"));
+    } else if (!key) out.push(credential("codex", "FAIL", "no Codex credential: PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY and CODEX_API_KEY absent", "gh secret set PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY (a Vercel AI Gateway key with a budget) or CODEX_API_KEY; the action passes it to the harness step only"));
     else if (env.CODEX_API_KEY && env.GITHUB_ACTIONS && !env.PENDULUM_INPUT_CODEX_API_KEY) out.push(credential("codex", "WARN", "CODEX_API_KEY is a job-level variable", "pass it as the codex_api_key input so only the harness child sees it"));
     else out.push(credential("codex", "PASS", "CODEX_API_KEY present, step-scoped"));
     // Codex reports no service tier, and an OpenAI project can make Fast its default for every request that names none
@@ -365,15 +365,15 @@ export async function copilotWriteProbe({ repo, token }) {
  */
 export async function gatewayKeyProbe(key, { fetchFn = fetch } = {}) {
   // An OpenRouter key here would go to Vercel: never sent.
-  if (OPENROUTER_KEY_SHAPE.test(String(key))) return FAIL("codex gateway key", "PENDULUM_CODEX_VERCEL_GATEWAY_KEY holds an OpenRouter key (sk-or-), not sent to the Vercel AI Gateway", "set a Vercel AI Gateway key there (gh secret set PENDULUM_CODEX_VERCEL_GATEWAY_KEY)");
+  if (OPENROUTER_KEY_SHAPE.test(String(key))) return FAIL("codex gateway key", "PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY holds an OpenRouter key (sk-or-), not sent to the Vercel AI Gateway", "set a Vercel AI Gateway key there (gh secret set PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY)");
   let status = 0;
   try {
     status = (await fetchFn(`${VERCEL_GATEWAY_CODEX_URL}/models`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(15_000) })).status;
   } catch {
     status = 0;
   }
-  if (status === 200) return PASS("codex gateway key", "the Vercel AI Gateway accepts PENDULUM_CODEX_VERCEL_GATEWAY_KEY (its Codex model list, no charge)");
-  if (status === 401 || status === 403) return FAIL("codex gateway key", `the Vercel AI Gateway refused PENDULUM_CODEX_VERCEL_GATEWAY_KEY (HTTP ${status})`, "make a new Vercel AI Gateway key in the Vercel team that holds the credits, then gh secret set PENDULUM_CODEX_VERCEL_GATEWAY_KEY");
+  if (status === 200) return PASS("codex gateway key", "the Vercel AI Gateway accepts PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY (its Codex model list, no charge)");
+  if (status === 401 || status === 403) return FAIL("codex gateway key", `the Vercel AI Gateway refused PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY (HTTP ${status})`, "make a new Vercel AI Gateway key in the Vercel team that holds the credits, then gh secret set PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY");
   return WARN("codex gateway key", status ? `the gateway's model list answered HTTP ${status}` : "the gateway did not answer", "run doctor --probe again; an Objective would fail the same way if it persists");
 }
 

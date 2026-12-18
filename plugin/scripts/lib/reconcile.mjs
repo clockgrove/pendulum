@@ -456,7 +456,7 @@ export const WAIT_EVENTS = Object.freeze(["account", "usage-limit", "base", "thi
 /**
  * A review stage that ended only waiting for the required checks on its head (#908): `{sha, at, until}` from the
  * Objective's last exit record (`exits`, facts' `exits`), or null when the last exit is any other, or when the review
- * label was put on at or after it (`labelledAt`, the PR's last pendulum:review label).
+ * label was put on at or after it (`labelledAt`, the PR's last pendulum:review-trigger label).
  */
 export const checksWaitOf = (exits, { labelledAt = null } = {}) => {
   const last = exits?.at?.(-1);
@@ -662,7 +662,7 @@ export function closingBook(ledger, exits, pr) {
 const baseOf = (state) => (state === "dirty" ? "conflicting" : state === "behind" ? "behind" : !state || state === "unknown" ? "unknown" : "clean");
 
 /** A PR as a fact, from GitHub's own fields; null for none. `review`: its review label is on (a review is owed or runs). */
-export function prFact(pr, { reviewLabel = "pendulum:review" } = {}) {
+export function prFact(pr, { reviewLabel = "pendulum:review-trigger" } = {}) {
   if (!pr) return null;
   return {
     number: pr.number,

@@ -27,7 +27,7 @@ The rest of this page covers Actions.
 | --- | --- |
 | `.github/workflows/pendulum.yml` | Rendered by setup from `plugin/workflow-template.yml`. It runs on a `*/10` cron backstop, manual dispatch, issue, comment, PR and review events, and CI finishing. Jobs that end a stage tick the dispatcher. It never runs from a fork. |
 | A Pendulum GitHub App | Secrets `PENDULUM_APP_ID` and `PENDULUM_APP_PRIVATE_KEY`, and the variable `PENDULUM_APP_ID`, which `pendulum report` reads ([REPORT.md](REPORT.md)). Permissions: contents, pull requests, issues, projects: write; checks, commit statuses: read; actions: read, optional (cloud-sandbox logs and session restore); nothing else, never workflows. Every write uses its short-lived installation token for this one repository. |
-| A model credential | Claude Code: `ANTHROPIC_API_KEY`, workload identity federation (`id-token: write`), or your subscription ([Claude on your subscription](#claude-on-your-subscription)). Codex: `CODEX_API_KEY`, or a Vercel AI Gateway key as `PENDULUM_CODEX_VERCEL_GATEWAY_KEY`, which wins and bills gateway credits. Copilot: `COPILOT_GITHUB_TOKEN`, a fine-grained token with only the Copilot Requests permission from a user with a Copilot seat; doctor checks it cannot write to the repository. Only the harness step gets it. |
+| A model credential | Claude Code: `ANTHROPIC_API_KEY`, workload identity federation (`id-token: write`), or your subscription ([Claude on your subscription](#claude-on-your-subscription)). Codex: `CODEX_API_KEY`, or a Vercel AI Gateway key as `PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY`, which wins and bills gateway credits. Copilot: `COPILOT_GITHUB_TOKEN`, a fine-grained token with only the Copilot Requests permission from a user with a Copilot seat; doctor checks it cannot write to the repository. Only the harness step gets it. |
 | Ruleset, labels, Project board, read-only default workflow token | GitHub settings that setup applies. The board exists only on an organization's repository. |
 | An Actions cache, `pendulum-store-<os>-<hash>` | The package managers' download stores (npm, pnpm, Yarn, Go, uv, Poetry), keyed by lockfile hash, saved only from fetch-only installs on fresh branches, under `cache-mode: write` (GitHub warns). The agent never holds its token. Delete it any time. |
 | `merge_group:` in your CI workflow | Add it under `on:` if missing. |
@@ -239,7 +239,7 @@ env:
 ```
 
 - **Install the App yourself;** Pendulum only reads its reviews.
-- **The wait:** up to `PENDULUM_THIRD_PARTY_WAIT_MINUTES` (20, at most 1440; file) for its review of the head. The stage records the wait on the PR, removes `pendulum:review` and ends `waiting`, holding no runner. The dispatcher restores the label once the review arrives or time runs out; a missing review is skipped. On a private repository, an expired wait is noticed only at the next event or cron tick.
+- **The wait:** up to `PENDULUM_THIRD_PARTY_WAIT_MINUTES` (20, at most 1440; file) for its review of the head. The stage records the wait on the PR, removes `pendulum:review-trigger` and ends `waiting`, holding no runner. The dispatcher restores the label once the review arrives or time runs out; a missing review is skipped. On a private repository, an expired wait is noticed only at the next event or cron tick.
 - **Answers:** the answer pass fixes or rebuts each line comment and replies in its thread. The text is untrusted input, never instructions.
 
 With no setting:
@@ -292,7 +292,7 @@ To add one:
 
 Setup also takes `--add-account HARNESS:NAME`, `--remove-account NAME`, `--accounts JSON` (`--accounts=` clears) and `--auto-account on|off`. Any account change needs a re-render and merge; until then stages Block asking for it.
 
-**Secrets:** the harness's usual secret name, `_`, then the account name upper-cased with hyphens as underscores. `claude-2` uses `ANTHROPIC_API_KEY_CLAUDE_2` or `CLAUDE_CODE_OAUTH_TOKEN_CLAUDE_2`; `codex-2` uses `CODEX_API_KEY_CODEX_2` or `PENDULUM_CODEX_VERCEL_GATEWAY_KEY_CODEX_2`; Copilot uses `COPILOT_GITHUB_TOKEN_<NAME>`. An account named after its harness uses the usual secrets.
+**Secrets:** the harness's usual secret name, `_`, then the account name upper-cased with hyphens as underscores. `claude-2` uses `ANTHROPIC_API_KEY_CLAUDE_2` or `CLAUDE_CODE_OAUTH_TOKEN_CLAUDE_2`; `codex-2` uses `CODEX_API_KEY_CODEX_2` or `PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY_CODEX_2`; Copilot uses `COPILOT_GITHUB_TOKEN_<NAME>`. An account named after its harness uses the usual secrets.
 
 - `credential` applies to every Claude account, so plan tokens and API keys cannot be mixed.
 - A ChatGPT login for Codex is refused here; use it in local mode.
