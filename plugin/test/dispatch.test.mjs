@@ -489,8 +489,10 @@ test("#1023: an event's tick reads only the Objective it names, a schedule's eve
   assert.deepEqual([read(full, true), read(full), read({ issues: [9] }), read({ full: true, issues: [8] })], [[8, 9, 10, 11], [10, 11], [9, 10, 11], [8, 10, 11]]);
 });
 
-test("#1356: the stopped pass takes pendulum:waiting off an Objective made a Draft or with its label off, and off no other", async () => {
-  const { waitingStops } = await import("../scripts/dispatch.mjs");
+test("#1356: a Queued-Waiting draw waits for the starts; the stopped pass takes pendulum:waiting off an Objective made a Draft or with its label off, and off no other", async () => {
+  const { waitingDraw, waitingStops } = await import("../scripts/dispatch.mjs");
+  // A move between Queued and Waiting waits until after the tick's starts; any other draw is made at once.
+  assert.deepEqual([waitingDraw("Waiting", []), waitingDraw("Queued", ["pendulum:waiting"]), waitingDraw("Queued", []), waitingDraw("Running", ["pendulum:waiting"])], [true, true, false, false]);
   const list = [issue(1, ["pendulum:objective", "pendulum:waiting", "pendulum:draft"]), issue(2, ["pendulum:waiting"]), issue(3, ["pendulum:objective", "pendulum:waiting"]), issue(4, ["pendulum:objective", "pendulum:waiting", "pendulum:restart"])];
   assert.deepEqual(waitingStops(list, "pendulum:objective").map((i) => i.number), [1, 2]);
   assert.deepEqual(waitingStops(list, "pendulum:objective", (i) => i.number !== 2).map((i) => i.number), [1]);

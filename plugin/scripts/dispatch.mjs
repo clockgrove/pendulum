@@ -406,6 +406,18 @@ export function stopDue(label, off, now) {
 }
 
 /**
+ * Whether the redraw of an Objective to `state`, its state labels now `labels`, is a move between Queued and Waiting
+ * (#1356): one the dispatcher holds until after its starts (waitingDraws), since no pass decides on it.
+ */
+export const waitingDraw = (state, labels) => state === "Waiting" || (state === "Queued" && (labels || []).includes(PROJECTION.Waiting.label));
+/**
+ * The most Waiting draws one tick makes (#1356). Each is up to two writes (the label, the card), and GitHub's secondary
+ * rate limit allows 80 content-creating requests a minute: a repository with dozens of Objectives that turn Waiting at
+ * once (one had 57) would spend the minute on them; 30 leaves the tick's own writes room.
+ */
+export const WAITING_DRAWS = 30;
+
+/**
  * The issues among `list` (each carrying pendulum:waiting) a person stopped, by Draft or by taking `label` off (stop.mjs
  * stopCause), that this process tends: the stopped pass takes their Waiting label off (#1356).
  */
@@ -871,20 +883,25 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // reconcile reads (a Blocked Objective a person resumed while every slot is taken) is corrected here, and nothing is
   // written when it already does. A stopped Objective's is the stopped pass's to clear, with its PR, after its grace.
   // A Queued one with an open Blocked-by dependency shows Waiting (#1356), from the relations read above for the
-  // starts: no read of its own.
+  // starts: no read of its own. A draw between Queued and Waiting changes nothing a pass decides on, so it waits until
+  // after the picks are marked Running (waitingDraws, below), and a start never queues behind a batch of them.
+  const redraw = (issue, r, state) =>
+    project_(repo, issue.number, state, opts, { labels: r.facts.labels, board: project, card: cards[issue.number], note: log }).then(
+      () => {
+        cards[issue.number] = columnOn(state, project);
+        r.facts.labels = [...r.facts.labels.filter((l) => !STATE_LABELS.includes(l)), ...(PROJECTION[state].label ? [PROJECTION[state].label] : [])];
+      },
+      (e) => log(`  #${issue.number}: state: ${String(e?.message || e).slice(0, 120)}`),
+    );
+  const waitingDraws = [];
   if (!dryRun) {
     for (const issue of wanted) {
       const r = recon[issue.number];
       if (!r || r.decision.stops || !backend().trigger.tends(issue)) continue;
       const state = shownState(r.decision, issue, r.facts.labels);
       if (drawn({ labels: r.facts.labels, card: cards[issue.number] ?? null, state, board: project })) continue;
-      await project_(repo, issue.number, state, opts, { labels: r.facts.labels, board: project, card: cards[issue.number], note: log }).then(
-        () => {
-          cards[issue.number] = columnOn(state, project);
-          r.facts.labels = [...r.facts.labels.filter((l) => !STATE_LABELS.includes(l)), ...(PROJECTION[state].label ? [PROJECTION[state].label] : [])];
-        },
-        (e) => log(`  #${issue.number}: state: ${String(e?.message || e).slice(0, 120)}`),
-      );
+      if (waitingDraw(state, r.facts.labels)) waitingDraws.push({ issue, r, state });
+      else await redraw(issue, r, state);
     }
   }
   watch.mark("facts");
@@ -2221,6 +2238,11 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     }
   }
   watch.mark("mark");
+  // The Waiting draws held back above (#1356), at most WAITING_DRAWS a tick; a later tick draws the rest. One picked or
+  // moved on since (no longer Queued) was drawn by that pass.
+  const waitingNext = waitingDraws.filter(({ issue }) => statuses[issue.number] === "Queued" && !picked.ready.includes(issue.number));
+  for (const { issue, r, state } of waitingNext.slice(0, WAITING_DRAWS)) await redraw(issue, r, state);
+  if (waitingNext.length > WAITING_DRAWS) log(`${waitingNext.length - WAITING_DRAWS} Waiting label change(s) left for a later tick (at most ${WAITING_DRAWS} a tick)`);
   // The Done and stopped tidies come after the picks are marked Running (#911): a finish card waits for no start. A
   // tidy that throws is retried on a wake and the tick still returns its picks: thrown, the picks marked Running would
   // start nothing (the Action writes its matrix only from what dispatch returns).

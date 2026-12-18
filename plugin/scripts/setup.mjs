@@ -56,7 +56,7 @@ import { PLUGIN_ROOT } from "./lib/checkout.mjs";
 import { cloneRepo, pendulumDir } from "./lib/local.mjs";
 import { probeRows } from "./lib/probe.mjs";
 import { exec, whichSync } from "./lib/proc.mjs";
-import { COLUMNS, COLUMN_COLORS, createProject, ensureLabel, ensureRuleset, findProjectSteps, getRepo, graphql, listRulesets, projectRead, projectTitle, repoOf, requiredChecks, rest } from "./lib/github.mjs";
+import { COLUMNS, createProject, ensureLabel, optionsLiteral, statusOptions, ensureRuleset, findProjectSteps, getRepo, graphql, listRulesets, projectRead, projectTitle, repoOf, requiredChecks, rest } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
 import { PROJECTION, WAITING_DESCRIPTION } from "./lib/reconcile.mjs";
 import { DEFAULTS, PENDULUM_VERSION, localRoute, SECRET_INPUTS, VARIABLE_SETTINGS, mask, parseArgs, resolveInputs, validationRun } from "./lib/inputs.mjs";
@@ -152,10 +152,8 @@ export function* projectSteps(repo, { project = "" } = {}) {
     const names = (existing.field?.options || []).map((o) => o.name);
     const missing = COLUMNS.filter((c) => !names.includes(c));
     if (!missing.length) return { note: `project "${existing.title}" already has ${COLUMNS.join(", ")}`, id: existing.id };
-    // Add the missing options, keeping the existing ones (and their ids) in place.
-    const all = [...existing.field.options.map((o) => ({ name: o.name, color: o.color || "GRAY", description: o.description || "" })), ...missing.map((name) => ({ name, color: COLUMN_COLORS[name], description: "" }))];
-    const literal = all.map((o) => `{name: ${JSON.stringify(o.name)}, color: ${o.color}, description: ${JSON.stringify(o.description)}}`).join(", ");
-    yield { write: "columns", field: existing.field.id, options: literal };
+    // Add the missing options, each existing one sent with its id so no card loses its Status (github.mjs statusOptions).
+    yield { write: "columns", field: existing.field.id, options: optionsLiteral(statusOptions(existing.field.options)) };
     return { note: `added ${missing.join(", ")} to project "${existing.title}"`, id: existing.id };
   }
   const p = yield { write: "project" };

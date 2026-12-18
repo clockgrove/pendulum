@@ -2081,7 +2081,7 @@ export const SCENARIOS = [
     fresh: { second: "blocker" },
     covers: ["plugin/scripts/dispatch.mjs", "plugin/scripts/lib/logic.mjs", "plugin/scripts/lib/status.mjs", "plugin/scripts/lib/github.mjs"],
     bases: ["minDigit"],
-    steps: ["open the blocker, a plain issue, on the second repository", "file the Objective as a Draft blocked by it (GitHub's REST dependency, by the blocker's issue id) and activate it straight after; assert GitHub's relations list the blocker open", "dispatch a dispatcher tick; once its run has its stage jobs, assert it started no stage of the Objective, that it carries pendulum:waiting, and that `pendulum status` (lib/status.mjs readStatus) says it is Waiting on the blocker as owner/name#n", "close the blocker; dispatch a tick; assert the first dispatcher tick that started after the close starts the Objective's stage, and pendulum:waiting is off it", "wait for it to end; assert merged and closed, pendulum:waiting never beside pendulum:running"],
+    steps: ["open the blocker, a plain issue, on the second repository", "file the Objective as a Draft blocked by it (GitHub's REST dependency, by the blocker's issue id) and activate it straight after; assert GitHub's relations list the blocker open", "dispatch a dispatcher tick; once its run has its stage jobs, assert it started no stage of the Objective, that it carries pendulum:waiting with its card in the Waiting column, and that `pendulum status` (lib/status.mjs readStatus) says it is Waiting on the blocker as owner/name#n", "close the blocker; dispatch a tick; assert the first dispatcher tick that started after the close starts the Objective's stage, and pendulum:waiting is off it", "wait for it to end; assert merged and closed, pendulum:waiting never beside pendulum:running"],
     objectives: ([fn]) => [mathObjective(fn, "the smallest decimal digit of an integer's absolute value", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(4826)\` returns 2 and \`${fn}(-395)\` returns 3 (the sign is ignored)`)],
     async needs(c) {
       const other = c.second;
@@ -2136,6 +2136,10 @@ export const SCENARIOS = [
       if (held.stages.some(started) || v.state === "CLOSED" || v.labels.some((l) => PICKED.includes(l))) return c.fail(`#${n} was started while its blocker ${blocker} was open (runs ${held.runs.join(", ")}: ${held.stages.join(", ")}; labels ${v.labels.join(", ")})`);
       // The ticks that held it drew it Waiting (#1356): its label says why it does not start.
       if (!v.labels.includes(WAITING)) return c.fail(`#${n} waits on ${blocker} without ${WAITING} (labels ${v.labels.join(", ")})`);
+      // Its card too: the bench board has the Waiting column (fresh.mjs benchBoard adds it).
+      const items = (await ghGraphql("query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issue(number:$n){projectItems(first:20){nodes{fieldValueByName(name:\"Status\"){... on ProjectV2ItemFieldSingleSelectValue{name}}}}}}}", { owner: c.owner, name: c.name, n })).repository.issue.projectItems.nodes;
+      c.evidence.columns = items.map((i) => i.fieldValueByName?.name ?? null);
+      if (!c.evidence.columns.includes("Waiting")) return c.fail(`#${n} waits on ${blocker} but its card is in ${c.evidence.columns.join(", ") || "no column"}, not Waiting`);
       const { readStatus } = await import("../../plugin/scripts/lib/status.mjs");
       const token = (await run("gh", ["auth", "token"])).stdout.trim();
       const view = await readStatus({ owner: c.owner, name: c.name, full: c.repo }, { token, maxCalls: 300 });

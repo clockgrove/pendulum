@@ -232,6 +232,23 @@ test("setup's project step takes the board the workflow records only when it is 
   assert.doesNotMatch(await step({ args: {}, steps: ["project"] }), /does not record/);
 });
 
+test("#1356: setup adds the Waiting column to a board made before it with every existing option's id, so no card loses its Status, and in COLUMNS order", async () => {
+  const { projectSteps } = await import("../scripts/setup.mjs");
+  const old = ["Queued", "Running", "In review", "Blocked", "Done", "Icebox"].map((name) => ({ id: `opt_${name}`, name, color: "GRAY", description: "" }));
+  const board = { id: "PVT_ours", title: "Pendulum: app", number: 2, field: { id: "F", options: old }, repositories: { nodes: [{ id: "R_1" }] } };
+  const github = (step) => {
+    if (step.read === "repo") return { owner: { type: "Organization" } };
+    if (step.read === "projects") return { repository: { id: "R_1", projectsV2: { nodes: [board] } } };
+    if (step.write === "columns") return null;
+    throw noAnswer(step);
+  };
+  const r = await stepsOf(projectSteps({ owner: "o", name: "app", full: "o/app" }), github);
+  const write = r.asked.find((x) => x.write === "columns");
+  assert.equal(write.field, "F");
+  assert.equal(write.options, '{id: "opt_Queued", name: "Queued", color: GRAY, description: ""}, {name: "Waiting", color: PURPLE, description: ""}, {id: "opt_Running", name: "Running", color: GRAY, description: ""}, {id: "opt_In review", name: "In review", color: GRAY, description: ""}, {id: "opt_Blocked", name: "Blocked", color: GRAY, description: ""}, {id: "opt_Done", name: "Done", color: GRAY, description: ""}, {id: "opt_Icebox", name: "Icebox", color: GRAY, description: ""}');
+  assert.equal(r.value.id, "PVT_ours");
+});
+
 test("findProject pages a recorded board's linked repositories until this one shows; a board not linked here is none", async () => {
   const { findProjectSteps } = await import("../scripts/lib/github.mjs");
   const repo = { owner: "o", name: "app" };
