@@ -1014,3 +1014,102 @@ test("#1395: a block the branch moved and main changed in place, kept at its pla
   assert.equal(await t.guard(always("kept").judge), "");
   assert.equal(t.r.run(t.r.work, "show", "HEAD:notes.txt"), file(["top of the branch", ...first, ...block("block two of main"), ...second, ...third, "end"]).trim());
 });
+
+// #1426 (clockgrove/assetgrove#1194): a command reference, one entry a section. The branch takes "Only a person runs it"
+// out of three entries; main then rewords the third (the one conflict) and adds a test that requires the sentence. The
+// conflict pass keeps the sentence in all three: the merge has main's file.
+const PERSON = "Only a person runs it";
+const section = (name, text) => [`### \`${name}\``, "", text, "", ...Array.from({ length: 6 }, (_, i) => `- ${name} option ${i + 1}`), ""];
+const manual = ({ approve = `The only way to approve a version. ${PERSON}.`, describe = `Applies the named fields. Free. ${PERSON}.`, pick = `Writes the candidate into the target. ${PERSON}, unless \`pick\` is delegated. Free.` } = {}) => `${["# Commands", "", ...section("approve", approve), ...section("describe", describe), ...section("pick", pick)].join("\n")}\n`;
+const withoutPerson = { approve: "The only way to approve a version.", describe: "Applies the named fields. Free.", pick: "Writes the candidate. Free." };
+const onMain = { pick: `Writes the candidate and its manifest into the target. ${PERSON}, unless delegated. Free.` };
+const requires = `${['import { test } from "node:test";', "", 'test("each command only a person runs says so in its entry", () => {', `  assert.deepEqual(names.filter((n) => !entryOf(doc, n).includes("${PERSON}")), []);`, "});"].join("\n")}\n`;
+const requiredAt = requires.split("\n").findIndex((l) => l.includes(PERSON)) + 1;
+
+/**
+ * The send-back of #1194 through updateGuard: the conflict pass leaves main's file; the corrective pass (`again`) keeps it
+ * and answers every numbered hunk `superseded`, citing `cite`. Two models: the first judges the branch's hunks lost (the
+ * moot question a conflict) and both answer the superseded question `superseded`, the second at `secondAt`.
+ */
+async function supersededRun({ cite, secondAt = 0.9 }) {
+  const t = await drafted({ base: { "docs/commands.md": manual(), "docs/rules.md": "Rules.\n" }, commits: [{ "docs/commands.md": manual(withoutPerson) }], main: { "docs/commands.md": manual(onMain), "test/skills.test.mjs": requires } });
+  t.write({ "docs/commands.md": manual(onMain) });
+  const asked = [];
+  const model = (by, at) => ({
+    name: by,
+    model: `fake/${by}`,
+    async decide(input, question) {
+      asked.push({ question: question.name, by, input });
+      if (question.name === "hunk_superseded") return { verdict: "superseded", confidence: at };
+      return { verdict: question.name === "hunk_moot" ? "conflict" : "lost", confidence: 0.9 };
+    },
+  });
+  const { judge } = openKeptCheck({ inputs: { triageModel: "fake/first" }, decider: model("first", 0.9), second: model("second", secondAt) });
+  let answers = null;
+  const again = async () => {
+    t.write({ "docs/commands.md": manual(onMain) });
+    answers = JSON.stringify({ hunks: [1, 2, 3].map((n) => ({ n, superseded: cite })) });
+    return true;
+  };
+  const why = await updateGuard({ outbox: t.box, draft: t.draft, branch: "pendulum/1", defaultBranch: "main", issue: 1, judge, again, answers: { clear: async () => (answers = null), read: () => answers }, intent: { title: "Shorten the command reference", body: "Trim each entry." } });
+  return { t, why, superseded: asked.filter((a) => a.question === "hunk_superseded") };
+}
+
+test("#1426: hunks of the branch's change the corrective pass left out, citing the line of the default branch that requires it, are superseded on two models' word: not named again, not restored verbatim, and on the note", async () => {
+  const { t, why, superseded } = await supersededRun({ cite: { path: "test/skills.test.mjs", line: requiredAt } });
+  assert.equal(why, "");
+  // The merge is main's file: the sentence stands in all three entries, the two main left alone included.
+  assert.equal(t.r.run(t.r.work, "show", "HEAD:docs/commands.md"), manual(onMain).trim());
+  assert.deepEqual(t.box.rebaseSuperseded.map((s) => [s.path, s.side, s.at, s.of, s.cite]), [1, 2, 3].map((at) => ["docs/commands.md", "branch", at, 3, { path: "test/skills.test.mjs", line: requiredAt }]));
+  assert.deepEqual([t.box.rebaseRestore, t.box.rebaseLost], [[], []]);
+  // Each hunk asked of both models once, with the cited line as main has it (the answer gave only its number) and the Objective.
+  assert.deepEqual(superseded.map((a) => a.by), ["first", "second", "first", "second", "first", "second"]);
+  const tag = /<<<BEGIN ([0-9a-f]{16})>>>/.exec(superseded[0].input)[1];
+  assert.ok(superseded[0].input.includes(`<<<BEGIN ${tag}>>>\n${requires.trimEnd()}\n<<<END ${tag}>>>`) && superseded[0].input.includes(`<<<BEGIN ${tag}>>>\nShorten the command reference\n\nTrim each entry.\n<<<END ${tag}>>>`), superseded[0].input);
+  assert.equal(t.box.rebaseNote.split(`test/skills.test.mjs:${requiredAt}`).length - 1, 3, t.box.rebaseNote);
+  assert.equal(await t.box.push(), true, t.box.error);
+});
+
+test("#1426: a claim that cites a file the default branch has not changed is asked of no model, and one the second model is unsure of is not accepted: the hunks main left alone are restored as the branch has them and the Block stands", async () => {
+  const wrong = await supersededRun({ cite: { path: "docs/rules.md", line: 1 } });
+  assert.deepEqual([wrong.superseded, wrong.t.box.rebaseSuperseded], [[], []]);
+  assert.notEqual(wrong.why, "");
+  const unsure = await supersededRun({ cite: { path: "test/skills.test.mjs", line: requiredAt }, secondAt: 0.4 });
+  assert.deepEqual([unsure.superseded.map((a) => a.by).slice(0, 2), unsure.t.box.rebaseSuperseded], [["first", "second"], []]);
+  assert.notEqual(unsure.why, "");
+  // What the Block keeps aside has the branch's two entries without the sentence, as their side has them.
+  assert.equal(unsure.t.r.run(unsure.t.r.work, "show", "HEAD:docs/commands.md"), manual({ ...withoutPerson, ...onMain }).trim());
+});
+
+// #1426 (clockgrove/clockgrove#1574): the branch deletes a package's release page and rewrites the package's README as
+// that page; main then adds an example to the release page and a line to the README, so both conflict.
+const page = (...more) => `${["# client", "", "The client SDK.", "", "## Example", "", "const scene = connect();", ...more, "scene.disconnect();", "", "## Licence", "", "MIT"].join("\n")}\n`;
+const settles = ["const move = await world.moveObject(settlement);", "if (move.status === \"committed\") console.log(move.revision);"];
+const guide = (intro, ...more) => `${["# client", "", intro, "", "## Example", "", "const scene = connect();", ...more, "scene.disconnect();"].join("\n")}\n`;
+
+test("#1426: the default branch's change to a file the branch deletes is judged with the deletion: moot when the merge has its effect where the content moved, asked with those lines and no question against the absent file; a conflict goes to the corrective pass as a hunk never restored into the file", async () => {
+  const run = async (moot, readme) => {
+    const t = await drafted({
+      base: { "pkg/release/README.md": page(), "pkg/README.md": guide("Internals of the SDK.") },
+      commits: [{ "pkg/release/README.md": null, "pkg/README.md": guide("Connect your app to a world.") }],
+      main: { "pkg/release/README.md": page(...settles), "pkg/README.md": guide("Internals of the SDK and its settlement.") },
+    });
+    assert.deepEqual(t.draft.conflicts, ["pkg/README.md", "pkg/release/README.md"]);
+    t.r.run(t.r.work, "rm", "-q", "-f", "--ignore-unmatch", "pkg/release/README.md");
+    t.write({ "pkg/README.md": readme });
+    const j = always("kept", moot);
+    const told = [];
+    const why = await t.guard(j.judge, async () => told.push(t.box.rebaseLost.map((h) => [h.path, h.side, h.at, h.gone])));
+    return { t, why, told, page: j.asked.filter((a) => a.path === "pkg/release/README.md") };
+  };
+  // The merge has no release page, and the README holds main's example where the branch moved the page's content.
+  const carried = await run("moot", guide("Connect your app to a world, with settlement.", ...settles));
+  assert.deepEqual([carried.why, carried.told, carried.page.map((a) => a.question)], ["", [], ["hunk_moot"]]);
+  const tag = /<<<BEGIN ([0-9a-f]{16})>>>/.exec(carried.page[0].input)[1];
+  assert.ok(carried.page[0].input.includes(`Another file the merge holds:\n<<<BEGIN ${tag}>>>\npkg/README.md\n<<<END ${tag}>>>`) && carried.page[0].input.includes(settles.join("\n")), carried.page[0].input);
+  assert.equal(await carried.t.box.push(), true, carried.t.box.error);
+  // The README lacks it and the model says the content lives on without it: one corrective pass, told the hunk as gone.
+  const dropped = await run("conflict", guide("Connect your app to a world."));
+  assert.deepEqual(dropped.told, [[["pkg/release/README.md", "main", 1, true]]]);
+  assert.notEqual(dropped.why, "");
+});

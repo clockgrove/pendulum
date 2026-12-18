@@ -54,7 +54,7 @@ import { GOALS, openDrift } from "./lib/drift.mjs";
 import { openFenceCheck } from "./lib/fence-check.mjs";
 import { openLfsCheck } from "./lib/lfs.mjs";
 import { hunksOf, openKeptCheck } from "./lib/kept.mjs";
-import { conflictBrief, testedBaseOwed, updateGuard } from "./lib/update.mjs";
+import { conflictAnswers, conflictBrief, testedBaseOwed, updateGuard } from "./lib/update.mjs";
 import { drive } from "./lib/steps.mjs";
 import { moveRecorder } from "./lib/updates.mjs";
 import { beginStage, endLease, endStage, keepLease } from "./lib/act.mjs";
@@ -3186,7 +3186,7 @@ async function main() {
           await conflictPass(brief);
           return true;
         };
-        const why = cutOffStands(last) ? `the conflict pass did not finish: ${cutOffStop(last).reason}` : await updateGuard({ outbox, draft, branch, defaultBranch, judge: keptCheck?.judge ?? null, progress, limited: keptCheck?.limited ?? null, issue, again });
+        const why = cutOffStands(last) ? `the conflict pass did not finish: ${cutOffStop(last).reason}` : await updateGuard({ outbox, draft, branch, defaultBranch, judge: keptCheck?.judge ?? null, progress, limited: keptCheck?.limited ?? null, issue, again, answers: conflictAnswers(io), intent: issueData });
         if (why) {
           const ended = last.timedOut ? "reached the time cap" : last.budgetExceeded ? "reached the dollar cap" : last.refusal ? `was refused by the provider (${refusalReason(last.refusal)})` : crashed(last) ? `died (exit ${last.exitCode ?? "none"})` : "";
           await blockWith(ended ? `the conflict pass ${ended}: ${why}` : why, cutOffStands(last) ? "outage" : "work");
