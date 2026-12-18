@@ -526,7 +526,7 @@ export function capOrOwedExit(decision, { overBudget, cap, owed, applyingDecisio
   if (!owed || decision.exit !== "delivered" || applyingDecisions) return decision;
   const rounds = owed.rounds ?? [];
   const what = [...(rounds.some((r) => r.handover) ? ["the hand-over's validation"] : []), ...(!rounds.length || rounds.some((r) => !r.handover) ? ["the path checks' commands"] : [])].join(" and ");
-  Object.assign(decision, { exit: "blocked", reason: `${what} on ${String(owed.head).slice(0, 7)} never ran, so the PR does not merge`, cause: "pendulum" });
+  Object.assign(decision, { exit: "blocked", reason: `${what} on ${String(owed.head).slice(0, 7)} never ran, so the PR does not merge`, cause: "pendulum", unjudged: false });
   return decision;
 }
 
@@ -1345,7 +1345,7 @@ export function coverExit(decision, cover, { reviewedAt, answerFrom, prNumber })
   // A held path's record not written (writeCovered) Blocks even beside a rerun: the next stage could not count this hold.
   if (decision.exit === "delivered" && cover?.unrecorded) {
     const e = cover.unrecorded;
-    Object.assign(decision, { exit: "blocked", cause: "pendulum", reason: `the covered record on PR #${prNumber}, which carries the answer gate's count of held answers to the next stage, could not be written: ${String(e?.stderr || e?.message || e).slice(0, 160)}; a person reviews the commits after ${String(reviewedAt).slice(0, 7)} before the merge`, outage: outageMet(e) });
+    Object.assign(decision, { exit: "blocked", cause: "pendulum", unjudged: false, reason: `the covered record on PR #${prNumber}, which carries the answer gate's count of held answers to the next stage, could not be written: ${String(e?.stderr || e?.message || e).slice(0, 160)}; a person reviews the commits after ${String(reviewedAt).slice(0, 7)} before the merge`, outage: outageMet(e) });
     delete decision.rerun;
     return "block";
   }
@@ -2375,12 +2375,12 @@ async function main() {
     // refusal first, green or not, never the red it left unvalidated, and before anything is marked validated (#1348): the
     // head it left (a person's, taken by a push whose retry was then refused) was never validated.
     if ((!pre.green && !pre.held) || outbox.failed) {
-      const d = decideExit({ harness: pre.harness ?? { ok: true }, pr: { exists: true, draft: false, body: "" }, commits: 1, validation: pre.died || pre.harness ? undefined : { passes: pre.passes, green: false, baseFailure: pre.baseFailure, baseWait: pre.baseWait, notStarted: pre.notStarted, stuck: pre.stuck?.reason, stuckCause: pre.stuck?.cause, stuckCommands: pre.stuck?.commands === true, triageRefused: pre.triageRefused, triageRefusedCause: pre.triageRefusedCause, scope: pre.scope, unchanged: pre.unchanged, freshPass: pre.freshPass, stalled: pre.stalled, stalledCause: pre.stalledCause }, pushRejected: outbox.failed ? outbox.error : "", pushCause: outbox.failed ? outbox.errorCause : null, sessionCap: sessionCapNote(process.env.PENDULUM_STAGE_SESSION_CAP) });
+      const d = decideExit({ harness: pre.harness ?? { ok: true }, pr: { exists: true, draft: false, body: "" }, commits: 1, validation: pre.died || pre.harness ? undefined : { passes: pre.passes, green: false, baseFailure: pre.baseFailure, baseWait: pre.baseWait, notStarted: pre.notStarted, stuck: pre.stuck?.reason, stuckCause: pre.stuck?.cause, stuckCommands: pre.stuck?.commands === true, triageRefused: pre.triageRefused, triageRefusedCause: pre.triageRefusedCause, scope: pre.scope, unchanged: pre.unchanged, freshPass: pre.freshPass, stalled: pre.stalled, stalledCause: pre.stalledCause, stalledUnjudged: pre.stalledUnjudged }, pushRejected: outbox.failed ? outbox.error : "", pushCause: outbox.failed ? outbox.errorCause : null, sessionCap: sessionCapNote(process.env.PENDULUM_STAGE_SESSION_CAP) });
       // A red that is the default branch's (#727): the stage ends waiting for it to pass there, before any review.
       if (d.exit === "waiting" && (await baseWaited(d))) return false;
       await dropLabel();
       const why = relayReason(d.reason || "validation red before review");
-      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason: why, cause: relayCause(d.exit === "blocked" ? d.cause : "work"), commands: blockCommands(d, inputs), detail: pre.lastOutput, notify: inputs.notify, stage: "review" }, token);
+      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason: why, cause: relayCause(d.exit === "blocked" ? d.cause : "work"), commands: blockCommands(d, inputs), unjudged: d.unjudged === true, detail: pre.lastOutput, notify: inputs.notify, stage: "review" }, token);
       await finish("blocked", why);
       return false;
     }
@@ -2522,7 +2522,7 @@ async function main() {
     if (queued.state === "blocked") {
       log(queued.reason);
       await dropLabel();
-      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason: queued.reason, cause: queued.cause ?? "work", detail: queued.red?.tail ?? "", notify: inputs.notify, stage: "review" }, token);
+      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason: queued.reason, cause: queued.cause ?? "work", unjudged: queued.unjudged === true, detail: queued.red?.tail ?? "", notify: inputs.notify, stage: "review" }, token);
       await finish("blocked", queued.reason);
       return;
     }
@@ -3430,7 +3430,7 @@ async function main() {
       harness: validation.harness ?? (answerRun ? { ...answerRun, ok: answerOk } : { ok: true }),
       pr: { exists: true, draft: pr.draft, body: pr.body },
       commits: after.delta.count,
-      validation: validation.died || validation.harness || validation.question || conflict ? undefined : { passes: validation.passes, green: validation.green, baseFailure: validation.baseFailure, baseWait: validation.baseWait, notStarted: validation.notStarted, stuck: validation.stuck?.reason, stuckCause: validation.stuck?.cause, stuckCommands: validation.stuck?.commands === true, triageRefused: validation.triageRefused, triageRefusedCause: validation.triageRefusedCause, scope: validation.scope, unchanged: validation.unchanged, freshPass: validation.freshPass, stalled: validation.stalled, stalledCause: validation.stalledCause },
+      validation: validation.died || validation.harness || validation.question || conflict ? undefined : { passes: validation.passes, green: validation.green, baseFailure: validation.baseFailure, baseWait: validation.baseWait, notStarted: validation.notStarted, stuck: validation.stuck?.reason, stuckCause: validation.stuck?.cause, stuckCommands: validation.stuck?.commands === true, triageRefused: validation.triageRefused, triageRefusedCause: validation.triageRefusedCause, scope: validation.scope, unchanged: validation.unchanged, freshPass: validation.freshPass, stalled: validation.stalled, stalledCause: validation.stalledCause, stalledUnjudged: validation.stalledUnjudged },
       protectedHits: protectedTouched(after.delta.files, protectedList),
       record: answerRecord,
       recordBasis: answerBasis,
@@ -3607,7 +3607,7 @@ async function main() {
             ended = end.applied;
             const meant = end.how === "ask" ? { exit: "question" } : { exit: "blocked", cause: end.applied.cause };
             lastApplied = appliedExit({ issue, pr, reason: end.applied.reason, ...meant }, end.applied);
-            Object.assign(decision, { exit: end.applied.exit, reason: end.applied.reason });
+            Object.assign(decision, { exit: end.applied.exit, unjudged: false, reason: end.applied.reason });
             if (end.applied.exit === "blocked") decision.cause = end.applied.cause;
             else delete decision.cause;
           } else if (end.action !== "finish" && end.action !== "next part") decision.reason = end.why;
@@ -3619,7 +3619,7 @@ async function main() {
           if (recorded && transientError(e)) log(`PR #${pr.number}: the merge pass failed for now (${code}); the dispatcher merges it on its next tick`);
           else {
             // Tagged with the outage it met, if any (network.mjs outageMet, session.mjs outageFirst).
-            Object.assign(decision, { exit: "blocked", cause: "pendulum", reason: `the merge failed (${code}); the job log has GitHub's answer`, outage: outageMet(e) });
+            Object.assign(decision, { exit: "blocked", cause: "pendulum", unjudged: false, reason: `the merge failed (${code}); the job log has GitHub's answer`, outage: outageMet(e) });
             ended = null;
           }
         }
@@ -3637,7 +3637,7 @@ async function main() {
     // A Block that came from an outage (a merge-path step that met it) ends the stage on that outage instead (session.mjs
     // outageFirst, outageExit); with its label already off, serve's resume runs the review again (local.mjs resume).
     outageFirst(decision);
-    const applied = asked ?? (ended?.exit === decision.exit ? ended : null) ?? (await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: decision.exit, reason: decision.reason, question: decision.question ?? "", detail: decision.exit === "blocked" ? (decision.detail ?? validation.lastOutput) : "", notify: inputs.notify, stage: "review", fix, cause: decision.cause, commands: blockCommands(decision, inputs) }, token));
+    const applied = asked ?? (ended?.exit === decision.exit ? ended : null) ?? (await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: decision.exit, reason: decision.reason, question: decision.question ?? "", detail: decision.exit === "blocked" ? (decision.detail ?? validation.lastOutput) : "", notify: inputs.notify, stage: "review", fix, cause: decision.cause, commands: blockCommands(decision, inputs), unjudged: decision.unjudged === true }, token));
     await finish(applied?.exit ?? decision.exit, applied?.exit === decision.exit ? decision.reason : (applied?.reason ?? decision.reason));
     return;
   }

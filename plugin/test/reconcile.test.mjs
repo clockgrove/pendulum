@@ -10,7 +10,7 @@ import { blockCommands, commandsDigest, commandsResume } from "../scripts/lib/co
 import { startVerdict } from "../scripts/lib/act.mjs";
 import { drawn, owedWait, reviewLeased, reviewUnbegun } from "../scripts/dispatch.mjs";
 import { RUN_SHOWS_MS, reviewLost } from "../scripts/lib/relaunch.mjs";
-import { DONE_WINDOW_HOURS, closedCardTidies, decideExit, doneTidies, exitValidation } from "../scripts/lib/logic.mjs";
+import { DONE_WINDOW_HOURS, UNJUDGED_PROGRESS, closedCardTidies, decideExit, doneTidies, exitValidation } from "../scripts/lib/logic.mjs";
 import { reopenedIn } from "../scripts/lib/stop.mjs";
 import { blockFields, mergeStepWrites } from "../scripts/lib/session.mjs";
 import { questionStands, readyMark } from "../scripts/review.mjs";
@@ -109,7 +109,7 @@ test("Blocked: a Block stands until a person who can push resumes it after it", 
   is({ exits: blocked, go: at(-1) }, "Queued", "start work");
 });
 
-test("#1392: a setup Block made by the repository's own command is resumed by Pendulum once per digest in its run of such Blocks, and two serves reading different settings never resume each other forever", () => {
+test("#1392: a setup Block made by the repository's own command is resumed by Pendulum once per change from its digest to another, and two serves reading different settings never resume each other forever", () => {
   const block = (commands, min, more = {}) => exit("blocked", min, { stage: "setup", cause: "setup", commands, ...more });
   const resumed = (commands, min) => exit("resumed", min, { stage: "dispatch", cause: "commands", commands });
   // The same settings, an unread digest, another cause, a Block that names none, or a Block that is not the newest record: it stands.
@@ -128,16 +128,19 @@ test("#1392: a setup Block made by the repository's own command is resumed by Pe
   is({ exits: again }, "Blocked", "nothing");
   assert.equal(commandsResume(again, "aaaa").commands, "aaaa");
   assert.equal(commandsResume([...again, resumed("aaaa", -15), block("aaaa", -10)], "bbbb"), null);
-  // Any other record ends the run: a Block after a delivery is resumed for bbbb afresh.
-  assert.equal(commandsResume([...again, resumed("aaaa", -15), exit("delivered", -12, { pr: 40 }), block("aaaa", -10)], "bbbb").commands, "bbbb");
+  // What the resumed stage wrote between (a delivery) makes no resume new: aaaa to bbbb was made once. Another digest's
+  // Block is another pair, so a revert to bbbb from cccc resumes.
+  const delivered = (min) => exit("delivered", min, { pr: 40 });
+  assert.equal(commandsResume([...again, resumed("aaaa", -15), delivered(-12), block("aaaa", -10)], "bbbb"), null);
+  assert.equal(commandsResume([...again, resumed("aaaa", -15), delivered(-12), block("cccc", -10)], "bbbb").commands, "bbbb");
   // Two serves, one reading aaaa and one bbbb: whichever of them runs the stage that Blocks next (the one that resumed
-  // it, or the other), each resumes the run at most once, then both wait.
+  // it, or the other) and whatever it delivered first, each resumes the other's Block at most once, then both wait.
   const resumesWhen = (nextBlock) => {
     const records = [block("aaaa", -60)];
     const done = [];
     for (let serve; done.length < 8 && (serve = ["aaaa", "bbbb"].find((d) => commandsResume(records, d))); ) {
       done.push(serve);
-      records.push(resumed(serve, -50 + done.length), block(nextBlock(serve), -50 + done.length));
+      records.push(resumed(serve, -50 + done.length), delivered(-50 + done.length), block(nextBlock(serve), -50 + done.length));
     }
     return done;
   };
@@ -147,6 +150,38 @@ test("#1392: a setup Block made by the repository's own command is resumed by Pe
   const stuck = decideExit({ harness: { ok: true }, pr: { exists: true, draft: false, body: "" }, commits: 1, validation: exitValidation({ passes: 1, green: false, stuck: { reason: "install failed", cause: "setup", commands: true } }) });
   assert.equal(blockCommands(stuck, { setup: "make deps" }), commandsDigest({ setup: "make deps" }));
   assert.equal(blockCommands({ ...stuck, cause: "work" }, {}), null);
+});
+
+test("#1396: a Block made because a fix pass's progress got no judgement is resumed once by each other Pendulum version; clockgrove#1574's record, written before Blocks named their writer, is taken as one", () => {
+  const opts = { version: "0.10.124" };
+  const block = (by, min) => exitRecord({ kind: "blocked", stage: "review", pr: 40, cause: "pendulum", next: "resume", unjudged: true, by, at: at(min) });
+  const resumed = (version, min) => exitRecord({ kind: "resumed", stage: "dispatch", cause: "unjudged", unjudged: version, at: at(min) });
+  assert.equal(block("0.10.123", -60).unjudged, true);
+  assert.equal(ownResume([block("0.10.124", -60)], opts), null, "this version made it: a person, or the next version");
+  const resume = ownResume([block("0.10.123", -60)], opts);
+  assert.deepEqual([resume.kind, resume.cause, resume.unjudged], ["resumed", "unjudged", "0.10.124"]);
+  is({ exits: [block("0.10.123", -60), exitRecord({ ...resume, stage: "dispatch", at: at(-1) })], pr: open() }, "Queued", "start work");
+  // Two serves on two versions: each resumes the other's Block once, whatever the resumed stage delivered between.
+  const delivered = (min) => exitRecord({ kind: "delivered", stage: "work", pr: 40, at: at(min) });
+  const run = [block("0.10.123", -60), resumed("0.10.124", -50), delivered(-45), block("0.10.123", -40)];
+  assert.equal(ownResume(run, opts), null);
+  assert.equal(ownResume(run, { version: "0.10.125" }).unjudged, "0.10.125");
+  const back = [block("0.10.123", -60), resumed("0.10.124", -50), delivered(-45), block("0.10.124", -40)];
+  assert.equal(ownResume(back, { version: "0.10.123" }).unjudged, "0.10.123");
+  assert.equal(ownResume([...back, resumed("0.10.123", -30), delivered(-25), block("0.10.123", -20)], opts), null);
+  // Any other Block of Pendulum's own with resume as its way on needs a person: never resumed.
+  assert.equal(ownResume([exitRecord({ kind: "blocked", stage: "review", pr: 40, cause: "pendulum", next: "resume", reason: `the fix pass before it ${UNJUDGED_PROGRESS}`, by: "0.10.123" })], opts), null);
+  // The stamp: only a stall whose judgement was not made, Pendulum's own; the work's stall carries none.
+  const stall = (more) => decideExit({ harness: { ok: true }, pr: { exists: true, draft: false, body: "" }, commits: 1, validation: exitValidation({ passes: 2, green: false, stalled: "the fix pass before it stalled", ...more }) });
+  assert.equal(blockFields({ issue: 7, cause: "pendulum", unjudged: stall({ stalledCause: "pendulum", stalledUnjudged: true }).unjudged }).unjudged, true);
+  assert.equal(Object.hasOwn(stall({ stalledCause: "work" }), "unjudged"), false);
+  // A refused flake rerun beside it needs a person: no stamp.
+  assert.equal(Object.hasOwn(stall({ stalledCause: "pendulum", stalledUnjudged: true, triageRefused: "the rerun was refused" }), "unjudged"), false);
+  // clockgrove#1574's record as it stands on the issue: no `by`, no `unjudged`.
+  const legacy = { kind: "blocked", stage: "review", at: at(-60), pr: 1578, reason: "validation red on Pendulum's pass 2: the fix pass before it could not be judged for progress: the failing jobs changed without fewer of them failing and the rest passing, and the decision model (perplexity/pplx-decider-v1.2) judged it no closer to green at 0.16, under 0.7; failing: quality, tests (q", cause: "pendulum", next: "resume" };
+  assert.equal(ownResume([legacy], opts).cause, "unjudged");
+  assert.equal(ownResume([{ ...legacy, reason: "PR #1578 has a push Pendulum did not make" }], opts), null);
+  assert.equal(ownResume([legacy, resumed("0.10.124", -30), legacy], opts), null);
 });
 
 test("Done: a closed issue is Done whatever its records say, and is tidied once", () => {

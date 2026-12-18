@@ -115,10 +115,10 @@ import { ranModels, stageAccountName } from "./choice.mjs";
 import { cacheSummary, clampTotal, copilotSessionTotal, cutOffStands, markUnknown, mergeUsage, noResetLimit, passLedger, passMillionths, modelLimited, refusalFields, runningTokens, transcriptTotal, unknownOf, usdByBilling, usdByPass, rerunRead, BILLING, addBilling, stageBilling, passKind, copilotRan, reviewerRuns, decisionRuns } from "./usage.mjs";
 import { CANCELLED, ENDED_EARLY, cachedAnnotations, cachedJob, checkCancel, checkSources, checksNotStarted, failureSignature, mergeTriage, notStartedJobs, notStartedReason, redCancels, unplacedCancelReason, refusedRerunCause, refusedRerunText, triageMarker } from "./triage.mjs";
 import { GOALS } from "./drift.mjs";
-import { exactJudge, redNames, sameRed, signed } from "./fix-progress.mjs";
+import { exactJudge, otherVersionJudges, redNames, sameRed, signed } from "./fix-progress.mjs";
 import { baseCheckRecord, baseWaitFor, baseWaitRecord } from "./base-wait.mjs";
-import { BASE_PROBE_MS, allOnBase, baseFailureReason, baseWaitOf, commandNames, commandWindow, commandsDetail, evidenceText, flakyRerun, lastGreenHead, leadJobs, redDetail, sameKeptOut, undecidedOnBase } from "./reds.mjs";
-import { EDIT_CODE, HOLD_CODE, HOLD_LABEL, quietRef, HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, parseOnto, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ledgerCut, ledgerOfComment, planAskedMarker, planDecidedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText } from "./logic.mjs";
+import { BASE_PROBE_MS, allOnBase, baseFailureReason, baseWaitOf, commandNames, commandWindow, commandsDetail, evidenceText, besideRed, flakyRerun, passedFact, passedText, lastGreenHead, leadJobs, redDetail, sameKeptOut, undecidedOnBase } from "./reds.mjs";
+import { UNJUDGED_PROGRESS, EDIT_CODE, HOLD_CODE, HOLD_LABEL, quietRef, HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, parseOnto, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ledgerCut, ledgerOfComment, planAskedMarker, planDecidedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText } from "./logic.mjs";
 
 export const TASK_CARD_TEMPLATE = (pluginRoot) => join(pluginRoot, "templates", "task-card.md");
 
@@ -2008,6 +2008,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   const probes = progressCheck?.probes ?? new Map();
   let stalled = "";
   let stalledCause = "work";
+  let stalledUnjudged = false;
   // Why the last progress verdict was unknown (no judgement at the floor on a red back by its folded lines,
   // fix-progress.mjs unjudged) and which red: a time or dollar cap the passes reach after it names it (logic.mjs decideExit).
   let progressUnknown = "";
@@ -2390,7 +2391,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     // the wait starts again; no fix pass is spent and no pass is counted. Any other red goes on to the fix pass.
     let triaged = null;
     if (triage && !signal?.aborted && !r.green && !r.timedOut && r.failedRuns?.length) {
-      const t = await triage.red({ sha, failedRuns: r.failedRuns, required: checks.names, until: runUntil(), signal }).catch((e) => {
+      const t = await triage.red({ sha, failedRuns: r.failedRuns, required: checks.names, until: runUntil(), signal, passes: basePasses() }).catch((e) => {
         log(`triage failed: ${String(e?.message || e).slice(0, 160)}; fix pass`);
         return { rerun: false };
       });
@@ -2539,13 +2540,17 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
    * A red as the progress check reads it (fix-progress.mjs): the head validated; its failing jobs (every failed check
    * run, each with its signature when reds.mjs read its log, a roll-up of other failing jobs (reds.mjs rollUp) left out:
    * it only repeats the jobs it gathers) or failing commands (each signed from its output); what passed on it (the check runs
-   * that concluded success, or the commands that ran and passed: one in a later group that never ran is no pass); and
-   * the failure lines a decision call shows (`lead`, else each one's own line).
+   * that concluded success, or the commands that ran and passed: one in a later group that never ran is no pass); the
+   * failure lines a decision call shows (`lead`, else each one's own line); and, on a job the default branch's probe saw
+   * pass beside this red, that comparison (`base`, reds.mjs redDetail `passed`).
    */
+  // The jobs the default branch's probe saw pass beside a red this stage read (redShape `base`, reds.mjs besideRed), each
+  // with that fact (reds.mjs passedFact): what triage is given before it asks anything of a later red (#1396).
+  const basePasses = () => new Map([handed, ...seen].flatMap((r) => (r?.jobs || []).filter((j) => besideRed(j.base)).map((j) => [j.name, passedFact(j.base)])));
   const redShape = (v, { detail, failures, lead }) => {
     const byId = new Map((detail?.jobs || []).map((j) => [j.id, j]));
     const jobs = v.fromChecks
-      ? (v.failedRuns?.length ? v.failedRuns : [{ name: `required checks ${checks.names.join(", ")}` }]).filter((r) => !byId.get(r.id)?.aggregate).map((r) => ({ name: r.name, sig: byId.get(r.id)?.sig ?? null }))
+      ? (v.failedRuns?.length ? v.failedRuns : [{ name: `required checks ${checks.names.join(", ")}` }]).filter((r) => !byId.get(r.id)?.aggregate).map((r) => ({ name: r.name, sig: byId.get(r.id)?.sig ?? null, ...(byId.get(r.id)?.passed ? { base: byId.get(r.id).passed } : {}) }))
       : failures.map((f) => ({ name: f.command, sig: commandSignature(f) }));
     const passed = v.fromChecks ? (v.runs || []).filter((r) => r.conclusion === "success").map((r) => r.name) : (v.results || []).filter((r) => r.ok).map((r) => r.command);
     const head = v.sha || v.head || "";
@@ -2559,6 +2564,14 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     const args = ["log", "--first-parent", "--no-merges", "--stat", "--no-color", "--format=%h %s", `${from}..${to}`];
     const r = await (outbox?.agentGit ? outbox.agentGit(args) : git(checkout, args)).catch(() => null);
     return r?.code === 0 ? String(r.stdout) : null;
+  };
+  // The files those commits changed, by path (null when they cannot be read): what the progress check looks a new
+  // failure's lines up in (fix-progress.mjs redProgress `touched`).
+  const diffFiles = async (from, to) => {
+    if (!from || !to) return null;
+    const args = ["log", "--first-parent", "--no-merges", "--name-only", "--no-color", "--format=", `${from}..${to}`];
+    const r = await (outbox?.agentGit ? outbox.agentGit(args) : git(checkout, args)).catch(() => null);
+    return r?.code === 0 ? [...new Set(String(r.stdout).split("\n").map((l) => l.trim()).filter(Boolean))] : null;
   };
   // The checkout's HEAD as the agent's git reads it (outbox.mjs agentGit), or with no outbox the checkout's own; null
   // when it cannot be read.
@@ -2812,7 +2825,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     // the progress judge weighs it against that red, over the passes' commits since.
     const back = how === "recur" ? seen.find((r) => sameRed(r, shape, { seen: true })) : null;
     const lines = back ? `it brought back the folded failure lines of ${back.at ? `${back.at}: ` : ""}${redNames(back).join(", ")} after the passes that committed since` : null;
-    const judged = how === "progress" ? await judgeProgress({ before: handed, after: shape, seen, diff: await diffStat(handed.head, shape.head) }) : back ? await judgeProgress({ before: back, after: shape, seen: [], diff: await diffStat(back.head, shape.head), lines }) : null;
+    const judged = how === "progress" ? await judgeProgress({ before: handed, after: shape, seen, diff: await diffStat(handed.head, shape.head), touched: await diffFiles(handed.head, shape.head) }) : back ? await judgeProgress({ before: back, after: shape, seen: [], diff: await diffStat(back.head, shape.head), touched: await diffFiles(back.head, shape.head), lines }) : null;
     seen.push(shape);
     // The stage harness's usage limit stopped the question: the stage ends on it as a pass meeting it does, never as no progress.
     if (judged?.limited) throw new UsageLimitReached(judged.limited, { since: Date.now(), label: "fix-progress check" });
@@ -2832,9 +2845,12 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     }
     if (judged && !judged.progress) {
       const first = String(shape.lead).split("\n")[0].replace(/^--- /, "");
-      stalled = `the fix pass before it ${judged.undecided ? "could not be judged for progress" : "made no progress"}: ${judged.why}; failing: ${redNames(shape).join(", ") || failed.command}${first ? ` (${first})` : ""}${handed?.outside?.length ? `; triage read ${handed.outside.join(", ")} as failing in files this change does not touch, which its fix passes may not change: fix it on the default branch, or list the files in the plan's files (plan.json), and resume` : ""}`;
+      stalled = `the fix pass before it ${judged.undecided ? UNJUDGED_PROGRESS : "made no progress"}: ${judged.why}; failing: ${redNames(shape).join(", ") || failed.command}${first ? ` (${first})` : ""}${handed?.outside?.length ? `; triage read ${handed.outside.join(", ")} as failing in files this change does not touch, which its fix passes may not change: fix it on the default branch, or list the files in the plan's files (plan.json), and resume` : ""}`;
       // An unmade judgement (the decider gave no answer) is Pendulum's, or its vendor's outage, never the work's.
+      // `stalledUnjudged`: Pendulum's own unmade judgement, which another version of Pendulum resumes (reconcile.mjs ownResume).
       if (judged.undecided) stalledCause = judged.cause || "pendulum";
+      // Not one whose way on is a person's (a red outside the change, above; no decision model wired, which a person sets).
+      stalledUnjudged = !!judged.undecided && otherVersionJudges(judged) && !handed?.outside?.length;
       if (onPhase) await onPhase(`${label} pass ${passes} red: ${stalled}`, { step: "fix", why: "no-progress", pass: false });
       break;
     }
@@ -2893,7 +2909,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     if (ended) return ended;
     if (returnAfterFix && (await moved(v.sha || v.head))) return { green: false, fixed: true, passes, lastOutput: "", command: failed.command, usage, handed };
   }
-  return { green: false, passes, lastOutput: leadDetail(lastLead, last?.failed?.output || "", last?.failed?.lines), command: last?.failed?.command, usage, ...(stalled ? { stalled, stalledCause } : {}), ...(last?.refusal ? { triageRefused: refusedRerunText(last.refusal), triageRefusedCause: refusedRerunCause(last.refusal) } : {}), ...(freshHeads.size ? { freshPass: [...freshHeads.keys()].at(-1) } : {}) };
+  return { green: false, passes, lastOutput: leadDetail(lastLead, last?.failed?.output || "", last?.failed?.lines), command: last?.failed?.command, usage, ...(stalled ? { stalled, stalledCause, ...(stalledUnjudged ? { stalledUnjudged } : {}) } : {}), ...(last?.refusal ? { triageRefused: refusedRerunText(last.refusal), triageRefusedCause: refusedRerunCause(last.refusal) } : {}), ...(freshHeads.size ? { freshPass: [...freshHeads.keys()].at(-1) } : {}) };
 }
 
 /**
@@ -3078,14 +3094,14 @@ export async function workValidation(args, { cross = null, paths = null, recurFi
 
 /**
  * What a red hands a pass, from its detail (reds.mjs redDetail): `failures` (each failing job's window, whole log and
- * the base's evidence; without a detail, the commands' `failures` or the one `failed`), `lead` (the red required checks
+ * the base's evidence, its comparison with a base run that passed included (reds.mjs passedText); without a detail, the commands' `failures` or the one `failed`), `lead` (the red required checks
  * first, each with its own failure lines or, for a roll-up with none, a failing job it gathers; then the other failing
  * jobs, marked when no required check counts them: leadJobs; else a refused rerun's jobs) and `tail` (the lead and the
  * output's end, what a Block quotes).
  */
 export function redOfDetail(detail, { failures = null, failed = null, refusal = null } = {}) {
   const out = detail?.jobs.length
-    ? detail.jobs.map((j) => ({ command: `CI job ${j.name}`, code: 1, output: j.window, full: j.log, evidence: j.evidence ? evidenceText({ branch: detail.branch, job: j.name, evidence: j.evidence, lines: j.sig.lines }) : "", ...(j.cancel ? { cancel: j.cancel.text } : {}) }))
+    ? detail.jobs.map((j) => ({ command: `CI job ${j.name}`, code: 1, output: j.window, full: j.log, evidence: [j.evidence ? evidenceText({ branch: detail.branch, job: j.name, evidence: j.evidence, lines: j.sig.lines }) : "", j.passed ? passedText({ job: j.name, passed: j.passed }) : ""].filter(Boolean).join("\n"), ...(j.cancel ? { cancel: j.cancel.text } : {}) }))
     : failures?.length
       ? failures
       : [failed];
@@ -3895,18 +3911,21 @@ export function undraftedBlock(pr, error, reason) {
 }
 
 /** What the Blocked notice adds when the repository's own setup or install command made the Block (commands-resume.mjs commandsResume). */
-export const COMMANDS_RESUME_NOTE = "Pendulum also resumes it by itself, once, when the setup, install or validation settings its stages run with change.";
+export const COMMANDS_RESUME_NOTE = "Pendulum also resumes it by itself, once for each change of the setup, install or validation settings its stages run with.";
+
+/** What the Blocked notice adds when a fix pass's progress got no judgement (`unjudged`, reconcile.mjs ownResume). */
+export const OWN_RESUME_NOTE = "Pendulum also resumes it by itself, once, when another version of Pendulum runs.";
 
 /**
  * The Blocked notice's line: the stage, the reason, what fixes it, which is `fix` when the stage knows better than a
  * push or an edit (objective-trust.mjs AUTHOR_FIX: an untrusted author is fixed by no edit), and whether to resume or
  * restart (nextStep; `next` defaults to the cause's, nextOf), the resume's command naming `repo` when given.
  */
-export const blockedLine = ({ issue, pr = null, stage, reason, fix = null, delivered = false, cause = "pendulum", next = null, repo = null, commands = false }) => {
+export const blockedLine = ({ issue, pr = null, stage, reason, fix = null, delivered = false, cause = "pendulum", next = null, repo = null, commands = false, unjudged = false }) => {
   // A reason that ends in a list (#1234: the checkout's reflog) keeps the rest in a paragraph of its own.
   const listed = reason.includes("\n");
   const draft = pr ? (delivered ? `PR #${pr.number} was delivered; it is a draft until this is fixed.` : `PR #${pr.number} is a draft with what exists.`) : "";
-  return `Blocked (${stage}): ${reason}${pr || listed || /[.!?]$/.test(reason) ? "" : "."}${draft ? (listed ? `\n\n${draft}` : ` — ${draft}`) : ""}${listed ? "\n\n" : " "}${fix || `Fix by pushing to \`pendulum/${issue}\` or editing the issue.`}\n\n${nextStep({ issue, pr, delivered, next: next || nextOf(cause), repo })}${commands ? `\n\n${COMMANDS_RESUME_NOTE}` : ""}`;
+  return `Blocked (${stage}): ${reason}${pr || listed || /[.!?]$/.test(reason) ? "" : "."}${draft ? (listed ? `\n\n${draft}` : ` — ${draft}`) : ""}${listed ? "\n\n" : " "}${fix || `Fix by pushing to \`pendulum/${issue}\` or editing the issue.`}\n\n${nextStep({ issue, pr, delivered, next: next || nextOf(cause), repo })}${commands ? `\n\n${COMMANDS_RESUME_NOTE}` : ""}${unjudged ? `\n\n${OWN_RESUME_NOTE}` : ""}`;
 };
 
 /**
@@ -3985,9 +4004,9 @@ export async function questionWrites({ pr, record, draft }) {
  * `launch`: true on a Block of Pendulum's own whose stage's newest harness pass never started in its sandbox
  * (`unstarted`: harness.mjs stageUnstarted); Pendulum resumes that one by itself (reconcile.mjs launchResume).
  */
-export const blockFields = ({ issue, cause, next = null, kept = null, commands = null, unstarted = stageUnstarted() }) => ({ cause, next: next || nextOf(cause), kept: kept ?? keptAside(issue), ...(commands ? { commands } : {}), ...(cause === "pendulum" && unstarted ? { launch: true } : {}) });
+export const blockFields = ({ issue, cause, next = null, kept = null, commands = null, unjudged = false, unstarted = stageUnstarted() }) => ({ cause, next: next || nextOf(cause), kept: kept ?? keptAside(issue), ...(commands ? { commands } : {}), ...(unjudged === true && cause === "pendulum" ? { unjudged: true } : {}), ...(cause === "pendulum" && unstarted ? { launch: true } : {}) });
 
-export async function applyExit(repo, { issue, pr, exit, reason, question = "", detail = "", notify, stage = "work", key = null, askOnIssue = false, fix = null, cause = "pendulum", next = null, card = true, delivers = null, followed = null, kept = null, commands = null, maxParts }, { token, notice = null, holder = undefined }) {
+export async function applyExit(repo, { issue, pr, exit, reason, question = "", detail = "", notify, stage = "work", key = null, askOnIssue = false, fix = null, cause = "pendulum", next = null, card = true, delivers = null, followed = null, kept = null, commands = null, unjudged = false, maxParts }, { token, notice = null, holder = undefined }) {
   // The split's cap the drawn state reads (reconcile.mjs partCap): checked first, so no exit is half written without it.
   partCap(maxParts);
   // The reason and the output can carry the harness's words (its exit record, a command's output): published as
@@ -4007,10 +4026,10 @@ export async function applyExit(repo, { issue, pr, exit, reason, question = "", 
   if (exit === "blocked") {
     // Delivered means an open PR out of draft (worker.mjs): the notice says so, since the Block puts it back to draft.
     const delivered = pr?.draft === false;
-    await blockWrites({ pr, record: () => record(blockFields({ issue, cause, next, kept, commands })), draft: (on) => setDraft(repo, pr.number, on, { token }) });
+    await blockWrites({ pr, record: () => record(blockFields({ issue, cause, next, kept, commands, unjudged })), draft: (on) => setDraft(repo, pr.number, on, { token }) });
     await draw();
     // `key` names a Block whose repeats are one condition (local mode's git-identity): each repeat updates that comment.
-    const body = `${at}${blockedLine({ issue, pr, stage, reason, fix, delivered, cause, next, repo: repo.full, commands: !!commands })}${detail ? `\n\n<details><summary>Last output</summary>\n\n\`\`\`\n${String(detail).slice(-DETAIL_CHARS).replace(/\`\`\`/g, "\`\`'")}\n\`\`\`\n</details>` : ""}\n${blockMarker(cause, pr?.number, { stage, reason, next: next || nextOf(cause) })}`;
+    const body = `${at}${blockedLine({ issue, pr, stage, reason, fix, delivered, cause, next, repo: repo.full, commands: !!commands, unjudged: unjudged === true && cause === "pendulum" })}${detail ? `\n\n<details><summary>Last output</summary>\n\n\`\`\`\n${String(detail).slice(-DETAIL_CHARS).replace(/\`\`\`/g, "\`\`'")}\n\`\`\`\n</details>` : ""}\n${blockMarker(cause, pr?.number, { stage, reason, next: next || nextOf(cause) })}`;
     await postNotice("Blocked notice", (o) => upsertComment(repo, issue, marker(issue, "blocked", key || `${stage}:${runId}`), body, o));
     if (card) await stateCard(repo, issue, { exit, reason, next: next || nextOf(cause), cause }, { token });
     return { exit, reason };
@@ -4385,7 +4404,7 @@ export async function exitStep(decision, what, step) {
 }
 
 /** The Block of an exit step `what` that failed with `e` (exitStep): Pendulum's, or the outage's it met. */
-const exitBlock = (decision, what, e) => Object.assign(decision, { exit: "blocked", cause: "pendulum", reason: `${what}: ${String(e?.stderr || e?.message || e).slice(0, 160)}`, outage: outageMet(e), ...(e?.fix ? { fix: e.fix } : {}) });
+const exitBlock = (decision, what, e) => Object.assign(decision, { exit: "blocked", cause: "pendulum", unjudged: false, reason: `${what}: ${String(e?.stderr || e?.message || e).slice(0, 160)}`, outage: outageMet(e), ...(e?.fix ? { fix: e.fix } : {}) });
 
 /** exitStep as steps (steps.mjs): yields `step`; `{value}`, its answer, or null when it failed and `decision` Blocks. */
 function* exitSteps(decision, what, step) {
@@ -5582,11 +5601,11 @@ export function* queueRedSteps({ issue, head, progressCheck = null, diffStat = n
   // queue's passes: each pass is a new review stage, whose max_usd and wall clock start over, so nothing else would bound
   // them. It is Pendulum's (or the decider's outage), never the work's.
   const unknown = !!p?.unknown;
-  const over = p && (!p.progress || unknown) ? `fix pass, which ${p.undecided || unknown ? "could not be judged for progress" : "made no progress"}: ${p.why}` : idle ? (Array.isArray(pending.ends) ? "fix pass that ran and committed nothing for it" : `${pending.tries} fix passes that committed nothing for it`) : "";
+  const over = p && (!p.progress || unknown) ? `fix pass, which ${p.undecided || unknown ? UNJUDGED_PROGRESS : "made no progress"}: ${p.why}` : idle ? (Array.isArray(pending.ends) ? "fix pass that ran and committed nothing for it" : `${pending.tries} fix passes that committed nothing for it`) : "";
   if (unknown) {
     yield { write: "queue-red", rec: { ...pending, state: "blocked", kind: "own", sigs: q.sigs, jobs: q.jobs, lead: q.red.lead, ...(q.unsure ? { unsure: q.unsure } : {}) } };
     const fix = p.decider === false ? "without a decision model Pendulum cannot tell whether its fix passes are getting closer, so it stops: set vercel_ai_gateway_key, or decision_route to auto, or fix it on the branch" : "Pendulum cannot tell whether its fix passes are getting closer, so it stops: fix it on the branch";
-    return { state: "blocked", cause: p.cause || "pendulum", line: `merge queue run red${where}: ${q.reason}; again, after Pendulum's ${over}`, red: q.red, reason: `the merge queue's run on its commit ${q.sha.slice(0, 7)} failed (${q.reason}) again after Pendulum's ${over}; ${fix}, then resume` };
+    return { state: "blocked", cause: p.cause || "pendulum", unjudged: otherVersionJudges(p), line: `merge queue run red${where}: ${q.reason}; again, after Pendulum's ${over}`, red: q.red, reason: `the merge queue's run on its commit ${q.sha.slice(0, 7)} failed (${q.reason}) again after Pendulum's ${over}; ${fix}, then resume` };
   }
   if (over) {
     yield { write: "queue-red", rec: { ...pending, state: "blocked", kind: "own", sigs: q.sigs, jobs: q.jobs, lead: q.red.lead, ...(q.unsure ? { unsure: q.unsure } : {}) } };
@@ -5595,7 +5614,8 @@ export function* queueRedSteps({ issue, head, progressCheck = null, diffStat = n
     // One the change's only by default (`unsure`, queueRedOf) is said as that too.
     const again = q.limit ? "again" : q.unsure ? `${q.unsure}, again` : "the PR's own change again";
     const failed = q.limit ? `failed: ${q.reason},` : q.unsure ? `failed (${q.reason}); ${q.unsure},` : `failed in this PR's own change (${q.reason})`;
-    return { state: "blocked", cause: p && !p.progress && p.undecided ? p.cause || "pendulum" : "work", line: `merge queue run red${where}: ${q.reason}; ${again}, after Pendulum's ${over}`, red: q.red, reason: `the merge queue's run on its commit ${q.sha.slice(0, 7)} ${failed} after Pendulum's ${over}; fix it on the branch, then resume` };
+    const cause = p && !p.progress && p.undecided ? p.cause || "pendulum" : "work";
+    return { state: "blocked", cause, unjudged: cause === "pendulum" && otherVersionJudges(p), line: `merge queue run red${where}: ${q.reason}; ${again}, after Pendulum's ${over}`, red: q.red, reason: `the merge queue's run on its commit ${q.sha.slice(0, 7)} ${failed} after Pendulum's ${over}; fix it on the branch, then resume` };
   }
   // Started: counted on the record, so a pass that keeps committing nothing reaches the bound above.
   const record = { ...pending, kind: "own", sigs: q.sigs, jobs: q.jobs, lead: q.red.lead, tries: pending.tries + 1, ends: pending.ends ?? [], ...(q.unsure ? { unsure: q.unsure } : {}) };
@@ -5986,7 +6006,7 @@ export function* findingsExitSteps(decision, { issue, prNumber, open = [], unjud
   // Who was asked, as each line names it: the reviewer's re-check, on its model.
   const who = `the reviewer's re-check${model ? ` (${model})` : ""}`;
   if (pending.length && tries >= FINDING_CHECK_TRIES) {
-    Object.assign(decision, { exit: "blocked", cause: checkCause(codes[0]), reason: `${who} gave no verdict (${check.error}) on the answers to ${pending.length} reviewer finding(s) on PR #${prNumber} in ${tries} review stages in a row: ${where(pending)}. Check the harness login this stage runs on and its usage, then resume` });
+    Object.assign(decision, { exit: "blocked", cause: checkCause(codes[0]), unjudged: false, reason: `${who} gave no verdict (${check.error}) on the answers to ${pending.length} reviewer finding(s) on PR #${prNumber} in ${tries} review stages in a row: ${where(pending)}. Check the harness login this stage runs on and its usage, then resume` });
     return decision;
   }
   // The label back on is the exit's: `relabelled` tells a stage that kept it on through its round (review.mjs, #911) not

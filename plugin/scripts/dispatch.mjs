@@ -22,7 +22,7 @@ import { commandsDigest } from "./lib/commands-resume.mjs";
 import { clockText, whenText } from "./lib/clock.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
-import { branchIssue, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, sandboxRecord, unlistedDeadlines, isSelf, selectReady, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
+import { branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, sandboxRecord, unlistedDeadlines, isSelf, selectReady, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
 import { holdSteps } from "./lib/cap-hold.mjs";
 import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
@@ -1131,11 +1131,13 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // command settings its stage ran with) is resumed by Pendulum itself once those settings have changed (#1392;
   // commands-resume.mjs): the digest is of the settings this tick already read (`inputs`; a local loop gives its
   // stages' own, `commands`), never a timer. The resume is a record, as an answer's is, so every later pass reads the
-  // Objective as Queued, and the rule reads that record so one digest resumes a run of such Blocks at most once. Under
+  // Objective as Queued, and the rule reads those records so each change from one digest to another resumes it at most once. Under
   // the lease the rule is asked again on the records as GitHub has them then: another pass may have resumed it since.
   // A Block of Pendulum's own whose stage's harness never started (its sandbox's launcher stopped first; its record
-  // carries `launch`) is resumed the same way, once per Pendulum version (#1393; reconcile.mjs launchResume). One rule
-  // answers for both (ownResume), and the record names which (`cause`).
+  // carries `launch`) is resumed the same way, once per Pendulum version (#1393; reconcile.mjs launchResume). So is one
+  // made because a fix pass's progress got no judgement (its record carries `unjudged`), once by each other Pendulum
+  // version than its writer (#1396; reconcile.mjs unjudgedResume). One rule answers for all three (ownResume), and the
+  // record names which (`cause`), whose reason the log line gives (logic.mjs resumeReason).
   const resumedHere = [];
   const resumedFor = {};
   const commandsNow = commands ?? commandsDigest(inputs);
@@ -1160,7 +1162,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     resumedHere.push(n);
     resumedFor[n] = resume.cause;
   }
-  if (resumedHere.length) log(`Blocked on the repository's setup or install (\`commands\`: the default branch's command settings changed) or before their harness started (\`launch\`: Pendulum's own launch), resumed by Pendulum: ${resumedHere.map((n) => `#${n} (${resumedFor[n]})`).join(", ")}`);
+  if (resumedHere.length) log(`Blocked, ${resumedHere.map((n) => `#${n} ${resumeReason(resumedFor[n])} (\`${resumedFor[n]}\`)`).join("; ")}`);
 
   watch.mark("recovery");
   // A stage that stopped to wait for CI on its branch's head is resumed by the check event; when that event is lost,

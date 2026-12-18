@@ -11,6 +11,8 @@ import { parseDecision } from "../scripts/lib/adapters/decider-vercel-ai-gateway
 import { MIN_CONFIDENCE, TRIAGE_MODEL, TRIAGE_QUESTION, changedNames, failureSignature, jobsToTriage, mergeTriage, changeMentions, changedSpot, failureSpots, notStartedSteps, openTriage, redCancelSteps, refusedRerunCause, triageGoal, refusedRerunText, rerunWanted, runWaitSteps, sameFailure, triageInput, triageKey, triageMarker, triageOf, triageSteps } from "../scripts/lib/triage.mjs";
 import { checkWaitSteps, superseded } from "../scripts/lib/github.mjs";
 import { decideExit, freshPassDenied, latestRuns, setSelf } from "../scripts/lib/logic.mjs";
+import { besideRed, passedText } from "../scripts/lib/reds.mjs";
+import { fileLines, namedFiles } from "../scripts/lib/triage.mjs";
 import { BASE_PROBE_MS, allOnBase, baseFailureReason, baseMatch, baseWaitOf, commandRun, commandsDetail, keepProbe, probeJobs, probeTarget, sameKeptOut, undecidedOnBase } from "../scripts/lib/reds.mjs";
 import { baseJudge, cappedFreshEnd, freshPassUsd, probeDeferral, queueDropBlock, redJudged, unchangedBlock, unchangedSteps } from "../scripts/lib/session.mjs";
 import { baseWaitBlock } from "../scripts/lib/base-wait.mjs";
@@ -414,6 +416,24 @@ test("#420 triage: the asking stops at the first answer that sends a wide red to
   const failing = { asked: [], decide: async (input) => (failing.asked.push(input), { verdict: null, confidence: null, error: "HTTP 429" }) };
   assert.equal((await on(triage({ decider: failing }).classify({ sha: "a".repeat(40), failedRuns: legs, required: [] }), github({ jobs, logs }))).value.flaky, false);
   assert.equal(failing.asked.length, 1);
+});
+
+test("#1396 triage: a job the default branch's probe saw pass is the change's by that fact: no model is asked, no flake rerun is made, on this red or on its unchanged head", async () => {
+  // A decider that would call it a flake at the floor: the label never gets to stand against the fact.
+  const decider = asking({ verdict: "flaky_or_infra", confidence: 0.86 });
+  const lines = [];
+  const t = triage({ decider, progress: async (l) => lines.push(l) });
+  const w = github({ jobs: { 41: testFailed }, logs: { 41: legLog("Error: test/a.test.ts took 30.1 s, over the 30 s per-file budget") } });
+  const passes = new Map([["quality", "main@ccccccc passes it (job 7, rerun beside this red)"]]);
+  const red = await on(t.red({ sha: "e".repeat(40), failedRuns: red41, required: ["quality"], passes }), w);
+  assert.equal(red.value.rerun, false);
+  assert.deepEqual(decider.asked, []);
+  assert.ok(!red.asked.some((s) => s.write === "rerun" || s.read === "log"), "nothing rerun, no log read for a question");
+  assert.equal(lines.length, 1, "one triage line, the fact's");
+  // The unchanged head after a fix pass that committed nothing: the fact stands, nothing read and nothing rerun.
+  const again = await on(t.again({ sha: "e".repeat(40), failedRuns: red41 }), w);
+  assert.equal(again.value.rerun, false);
+  assert.deepEqual(again.asked, []);
 });
 
 test("again: the failed jobs of a head a fix pass left unchanged are rerun once, no model asked, with or without a key; a refusal is named", async () => {
@@ -1052,6 +1072,36 @@ test("#727: red the same way on the base's probe, the stage ends waiting for the
   // validationLoop: the base's red ends the pass with its wait, before any fix pass; a red of the commands is read
   // against the default branch's head for that same decision (#1103).
   assert.match(SESSION, /const based = detail \?\? \(await commandsBase\(v\)\);[\s\S]{0,400}?if \(allOnBase\(based\)\) \{\s*const reason = baseFailureReason\(based\);\s*const wait = baseWaitOf\(based\);[\s\S]{0,400}?return \{ green: false, passes, lastOutput: failed\.output\.slice\(-6000\), command: failed\.command, usage, baseFailure: reason, baseWait: wait \};/);
+});
+
+test("#1396: once a probe says the red is the change's, the jobs after it are read only from runs already there, and each job the base passes carries that fact with the same file's lines from both logs", async () => {
+  const C = "c".repeat(40);
+  const jobs = ["quality", "tests", "lint"].map((name, i) => ({ name, id: 41 + i, sig: null, base: null, aggregate: false, baseUndecided: null, evidence: null }));
+  const calls = [];
+  // quality: its rerun on main passes. tests: a run already there passed. lint: nothing there without a rerun.
+  const fresh = async (j, { free = false } = {}) => {
+    calls.push([j.name, free]);
+    if (j.name === "lint") return null;
+    return { run: { id: j.id + 100, conclusion: "success" }, sha: C, how: j.name === "quality" ? "probe" : "newer", match: { base: false, said: "", undecided: null }, runs: [] };
+  };
+  await probeJobs({ jobs, branch: "main", fresh });
+  assert.deepEqual(calls, [["quality", false], ["tests", true], ["lint", true]]);
+  assert.deepEqual(jobs.map((j) => j.passed ?? null), [{ branch: "main", sha: C, id: 141, how: "probe" }, { branch: "main", sha: C, id: 142, how: "newer" }, null]);
+  // What a later red's triage is given: the probe's passes, never the branch's newest run from before the red.
+  assert.deepEqual([...jobs.map((j) => besideRed(j.passed)), besideRed({ ...jobs[0].passed, how: "newest" })], [true, true, false, false]);
+  // The comparison the fix pass and the progress check get (redDetail): the lines of each log that name the failing file.
+  const failing = "Error: templates/game-target/test/confrontation.journey.test.ts took 30.1 s, over the 30 s per-file budget of tier 0 (docs/runbooks/testing.md)";
+  const headLog = `2026-12-18T07:35:10.3754121Z  \x1b[31m❯\x1b[39m test/confrontation.journey.test.ts (1 test | 1 failed) 30122ms\n2026-12-18T07:35:10.38Z ##[error]${failing}\n`;
+  const baseLog = "2026-12-18T06:59:29.1192418Z  \x1b[32m✓\x1b[39m test/confrontation.journey.test.ts (1 test) 11776ms\n2026-12-18T06:59:30Z  ✓ test/other.test.ts (2 tests) 5ms\n";
+  const files = namedFiles({ lines: [failing], context: [] });
+  assert.deepEqual(files, ["confrontation.journey.test.ts", "testing.md"]);
+  const passed = { ...jobs[1].passed, files, lines: fileLines(files, baseLog), own: fileLines(files, headLog) };
+  assert.deepEqual(passed.lines, ["✓ test/confrontation.journey.test.ts (1 test) 11776ms"]);
+  assert.deepEqual(passed.own, ["❯ test/confrontation.journey.test.ts (1 test | 1 failed) 30122ms", `##[error]${failing}`]);
+  const shown = passedText({ job: "tests", passed }).split("\n");
+  assert.deepEqual([shown[2].trim(), shown[4].trim()], [passed.lines[0], passed.own[0]], "both sides' lines for the same file");
+  // A fact or nothing: a passing run whose log names none of the files adds no line.
+  assert.equal(passedText({ job: "tests", passed: { ...passed, lines: [], own: [] } }).split("\n").length, 1);
 });
 
 test("#862: a red the default branch fails the same way ends waiting for it whatever triage reads, with no failure annotation (#964); triage only puts the probe after one fix pass, and a green probe is a fix pass", async () => {
