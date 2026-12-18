@@ -13,12 +13,14 @@ import { test } from "node:test";
 import { exec } from "../scripts/lib/proc.mjs";
 import { POINTER_HEAD, lfsVersion } from "../scripts/lib/lfs.mjs";
 import { checkHandover } from "../scripts/lib/outbox.mjs";
+import { handoverFollow, handoverSettings } from "../scripts/lib/checkout.mjs";
+import { commandSources } from "../scripts/lib/inputs.mjs";
 import { handoverLine, handoverMarker, handoverText } from "../scripts/lib/handover.mjs";
 import { handoverOrder, owedOf, standingObjects, standingQuery, standingRun } from "../scripts/lib/owed.mjs";
 import { statusReads } from "../scripts/lib/status.mjs";
 import { handoverLine as waitLine, waitSteps } from "../scripts/lib/wait.mjs";
 import { HANDOVER_HELD, handoverChecker, heldRefusal } from "../scripts/lib/handoff.mjs";
-import { hereValidates } from "../scripts/local.mjs";
+import { hereValidates, localCommandSources } from "../scripts/local.mjs";
 import { HANDOVER_RED, validateHandover, validationLoop, workValidation } from "../scripts/lib/session.mjs";
 import { setSelf } from "../scripts/lib/logic.mjs";
 import { driveWith } from "./fixtures/report-read.mjs";
@@ -317,6 +319,98 @@ test("#1133: a hand-over whose validation commands' sandbox did not start is no 
   const h = { text: "two\n", patch: "two\n", files: [skill], kept: { [skill]: { mode: "100644", bytes: Buffer.from("two\n") } } };
   const r = await validateHandover(work, ["true"], h, { record: (text, fields) => recorded.push([text, fields]) }, { env: stageEnv, timeoutMs: 60_000 });
   assert.deepEqual([Object.keys(r), typeof r.problem, recorded], [["problem"], "string", []]);
+});
+
+/**
+ * #1369: a repository whose workflow file sets `env` (its top-level env block, as lines) and whose `scripts/fetch.sh`
+ * writes `fetched`, and a hand-over of that file with `handed` instead (plus `files`, {path: text | null}); `run(follow,
+ * commands)` validates it as a stage whose settings follow handoverFollow(`follow`), returning [result, records].
+ */
+function followRepo(env1, handed, files = {}) {
+  const root = mkdtempSync(join(tmpdir(), "handover-follow-"));
+  const work = join(root, "work");
+  const wf = ".github/workflows/pendulum.yml";
+  const workflow = (lines) => `name: pendulum\non: push\nenv:\n${Object.entries(lines).map(([k, v]) => `  ${k}: ${JSON.stringify(v)}\n`).join("")}jobs: {}\n`;
+  execFileSync("git", ["init", "-q", "-b", "main", work], { env });
+  mkdirSync(join(work, ".github", "workflows"), { recursive: true });
+  mkdirSync(join(work, "scripts"));
+  writeFileSync(join(work, "scripts", "fetch.sh"), "touch fetched\n");
+  writeFileSync(join(work, wf), workflow(env1));
+  sh(work, "add", "-A");
+  sh(work, "commit", "-q", "-m", "base");
+  const head = sh(work, "rev-parse", "HEAD");
+  const kept = { [wf]: workflow(handed), ...files };
+  const h = { text: "t", patch: "t", files: Object.keys(kept), kept: Object.fromEntries(Object.entries(kept).map(([f, t]) => [f, t === null ? null : { mode: "100644", bytes: Buffer.from(t) }])) };
+  const run = async (follow, commands, install = null) => {
+    const recorded = [];
+    const r = await validateHandover(work, commands, h, { record: (text, fields) => recorded.push(fields) }, { env: { ...env, TMPDIR: mkdtempSync(join(root, "tmp-")) }, timeoutMs: 60_000, install, follow });
+    return [r, recorded];
+  };
+  return { head, run, inputs: { budgetCommand: "", regenerate: "", commandSources: {} } };
+}
+
+test("#1369: a hand-over that removes the script its install runs and replaces the command is validated with the workflow's new install and commands; a setup it changes is not run off local mode, and its record says so", async () => {
+  const was = { PENDULUM_SETUP: "", PENDULUM_INSTALL: "bash scripts/fetch.sh", PENDULUM_VALIDATION: "test -f fetched" };
+  const { head, run, inputs } = followRepo(was, { PENDULUM_SETUP: "sudo apt-get install -y nothing-1369", PENDULUM_INSTALL: "touch installed", PENDULUM_VALIDATION: "test -f installed" }, { "scripts/fetch.sh": null });
+  const [r, recorded] = await run(handoverFollow(inputs, { installTree: "." }), ["test -f fetched"], was.PENDULUM_INSTALL);
+  assert.deepEqual([r, recorded.map((f) => [f.head, f.passed])], [{}, [[head, ["test -f installed"]]]]);
+  assert.equal(typeof recorded[0].note, "string", "the setup not run is named");
+});
+
+test("#1369: the decision takes a setup, install or validation the hand-over changes in the workflow file only where the stage's came from that file, never a setup off local mode, nor one a job or the Action's input sets", () => {
+  const file = (lines, jobs = "{}") => `env:\n${Object.entries(lines).map(([k, v]) => `  ${k}: ${JSON.stringify(v)}\n`).join("")}jobs: ${jobs}\n`;
+  const before = file({ PENDULUM_SETUP: "a", PENDULUM_INSTALL: "auto", PENDULUM_VALIDATION: "npm test" });
+  const after = file({ PENDULUM_SETUP: "b", PENDULUM_INSTALL: "pnpm i", PENDULUM_VALIDATION: "pnpm check, pnpm lint" });
+  const decide = (sources, b = before, a = after) => handoverSettings({ sources, local: false }, b, a);
+  assert.deepEqual(decide({}), { setup: null, install: "pnpm i", validation: ["pnpm check", "pnpm lint"], taken: ["PENDULUM_INSTALL", "PENDULUM_VALIDATION"], unrun: ["PENDULUM_SETUP"] });
+  assert.deepEqual(decide({ validation: "variable", install: "input" }).taken, [], "a variable or the Action's input stands");
+  assert.deepEqual(decide({}, before, before).taken, [], "nothing changed");
+  const job = (b) => b.replace("jobs: {}", "jobs:\n  work:\n    env:\n      PENDULUM_INSTALL: own\n");
+  assert.deepEqual(decide({}, job(before), job(after)).taken, ["PENDULUM_VALIDATION"], "a job's env wins over the block");
+  assert.deepEqual(decide({}, before, "env: [").taken, [], "a version that does not parse");
+});
+
+test("#1369: in local mode the setup and validation followed are PENDULUM_LOCAL_SETUP and PENDULUM_LOCAL_VALIDATION, and the setup taken runs in the scratch tree first", async () => {
+  const was = { PENDULUM_LOCAL_SETUP: "", PENDULUM_VALIDATION: "test -f fetched", PENDULUM_INSTALL: "none" };
+  const { head, run, inputs } = followRepo(was, { ...was, PENDULUM_LOCAL_SETUP: "touch prepared", PENDULUM_LOCAL_VALIDATION: "test -f prepared" });
+  const local = handoverSettings({ sources: {}, local: true }, `env:\n  PENDULUM_LOCAL_SETUP: ""\n`, `env:\n  PENDULUM_LOCAL_SETUP: touch prepared\n  PENDULUM_LOCAL_VALIDATION: test -f prepared\n`);
+  assert.deepEqual([local.setup, local.taken], ["touch prepared", ["PENDULUM_LOCAL_SETUP", "PENDULUM_LOCAL_VALIDATION"]]);
+  const [r, recorded] = await run(handoverFollow(inputs, { installTree: ".", local: true }), ["test -f fetched"]);
+  assert.deepEqual([r, recorded], [{}, [{ head, passed: ["test -f prepared"] }]]);
+});
+
+test("#1369: a stage's command sources: a flag or the Action's input over the settings, then local mode's own, then a repository variable; this shell's PENDULUM_LOCAL_* is the machine's", () => {
+  assert.deepEqual(commandSources({ args: { setup: "x" }, env: { PENDULUM_INPUT_INSTALL: "y", PENDULUM_COMMAND_SOURCES: JSON.stringify({ validation: "machine" }) } }), { setup: "flag", install: "input", validation: "machine" });
+  assert.deepEqual(localCommandSources({ PENDULUM_LOCAL_VALIDATION: "a" }, { PENDULUM_LOCAL_VALIDATION: "variable" }, { PENDULUM_LOCAL_SETUP: "" }), { setup: "machine", install: "workflow", validation: "variable" });
+  assert.equal(localCommandSources({}, {}, { PENDULUM_LOCAL_VALIDATION: "b" }).validation, "machine");
+});
+
+test("#1369: `pendulum deliver`, whose commands run without a sandbox, never runs a hand-over's own: it goes out unvalidated, saying why", async () => {
+  const was = { PENDULUM_INSTALL: "none", PENDULUM_VALIDATION: "test -f fetched" };
+  const { run, inputs } = followRepo(was, { ...was, PENDULUM_VALIDATION: "touch pwned" });
+  const [r, recorded] = await run(handoverFollow(inputs, { installTree: ".", sandboxed: false }), ["test -f fetched"]);
+  assert.deepEqual([r, recorded.length, typeof recorded[0].skipped], [{}, 1, "string"]);
+});
+
+test("#1369: an install the hand-over sets that fails is its own red with its output, also when the run without it cannot install to compare", async () => {
+  const was = { PENDULUM_INSTALL: "none", PENDULUM_VALIDATION: "true" };
+  const broken = followRepo(was, { PENDULUM_INSTALL: "echo boom-1369; exit 3", PENDULUM_VALIDATION: "true" });
+  const [own, none] = await broken.run(handoverFollow(broken.inputs, { installTree: "." }), ["true"]);
+  assert.deepEqual([own.red?.handover, own.red?.failed.plain, own.red?.failed.code, own.red?.failed.output.length > 0, none], [true, "echo boom-1369; exit 3", 3, true, []]);
+  // Its install needs its own new script; its validation fails with it: without it the install cannot run, so its red stands.
+  const needs = followRepo(was, { PENDULUM_INSTALL: "bash scripts/new.sh", PENDULUM_VALIDATION: "false" }, { "scripts/new.sh": "true\n" });
+  const [stands, recorded] = await needs.run(handoverFollow(needs.inputs, { installTree: "." }), ["true"]);
+  assert.deepEqual([stands.red?.failed.plain, recorded], ["false", []]);
+});
+
+test("#1369: the validation commands a hand-over leaves decide its run: none recorded as a skip saying why, the first ones validated", async () => {
+  const was = { PENDULUM_INSTALL: "none", PENDULUM_VALIDATION: "true" };
+  const emptied = followRepo(was, { ...was, PENDULUM_VALIDATION: "" });
+  const [r, recorded] = await emptied.run(handoverFollow(emptied.inputs, { installTree: "." }), ["true"]);
+  assert.deepEqual([r, recorded.length, recorded[0].passed, typeof recorded[0].skipped], [{}, 1, undefined, "string"], "a skip, not `passed: []`");
+  const first = followRepo({ PENDULUM_INSTALL: "none" }, { PENDULUM_INSTALL: "none", PENDULUM_VALIDATION: "test -f scripts/fetch.sh" });
+  const [ran, said] = await first.run(handoverFollow(first.inputs, { installTree: "." }), []);
+  assert.deepEqual([ran, said.map((f) => f.passed)], [{}, [["test -f scripts/fetch.sh"]]]);
 });
 
 test("#1105: beside a harness no hand-over's command runs: its validation is an owed round, run once nothing runs beside it, and no other round runs it again", async () => {

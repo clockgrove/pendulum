@@ -632,7 +632,7 @@ export const GITHUB_TOKEN_KEYS = ["GITHUB_TOKEN", "GH_TOKEN", "GH_ENTERPRISE_TOK
  * given to (from process.env), never by a child, so scrubbedEnv (harness.mjs) removes them from every child, and a local
  * stage's base env never takes one from PENDULUM_LOCAL_ENV (lib/local.mjs localBaseEnv).
  */
-export const PENDULUM_CONTROL_KEYS = ["PENDULUM_STAGE", "PENDULUM_STAGE_ISSUE", "PENDULUM_STAGE_CLAIM", "PENDULUM_STAGE_CROSS_OS", "PENDULUM_STAGE_PR", "PENDULUM_STAGE_RECORD", "PENDULUM_STAGE_COMMAND_MS", "PENDULUM_STAGE_SESSION_END", "PENDULUM_STAGE_SESSION_CAP", "PENDULUM_STAGE_HARNESS", "PENDULUM_STAGE_VERSION_PROBLEM", "PENDULUM_STAGE_HOSTS", "PENDULUM_STAGE_ACCOUNT", "PENDULUM_STAGE_REVIEWER_ACCOUNT", "PENDULUM_STAGE_AUTO_ACCOUNT", "PENDULUM_ACCOUNTS", "PENDULUM_RENDERED_ACCOUNTS", "PENDULUM_AUTO_ACCOUNT", "PENDULUM_APP_SLUG", "PENDULUM_PROGRESS_RUN", "PENDULUM_READ_TOKEN", "PENDULUM_IMAGE_CHECKOUT", "PENDULUM_IMAGE_ENV_FILE", "PENDULUM_ADAPTER_INSTALL", "PENDULUM_SANDBOX_VCPUS", "PENDULUM_LOCAL_FIRST_SETUP_MS", "PENDULUM_LOCAL_SEED", "PENDULUM_LOCAL_BASE_RUNS", "PENDULUM_LOCAL_REGENERATED", "PENDULUM_LOCAL_APP_ID", "PENDULUM_LOCAL_APP_KEY", "PENDULUM_NOTICE_APP_ID", "PENDULUM_LOCAL_AUTO_ACCOUNT", "PENDULUM_GATEWAY_URL", "PENDULUM_STATE_DIR", "PENDULUM_RELAY_SOCKET_DIR", "PENDULUM_SERVE_HOLDER", "PENDULUM_SERVE_SWITCHED_FROM", "PENDULUM_SEAL_KEY", "PENDULUM_ACTION_REF", "PENDULUM_STAGE_BUILD", "PENDULUM_REVIEWER_STAGE_ENV", "PENDULUM_SERVE_STAGE"];
+export const PENDULUM_CONTROL_KEYS = ["PENDULUM_STAGE", "PENDULUM_STAGE_ISSUE", "PENDULUM_STAGE_CLAIM", "PENDULUM_STAGE_CROSS_OS", "PENDULUM_STAGE_PR", "PENDULUM_STAGE_RECORD", "PENDULUM_STAGE_COMMAND_MS", "PENDULUM_STAGE_SESSION_END", "PENDULUM_STAGE_SESSION_CAP", "PENDULUM_STAGE_HARNESS", "PENDULUM_STAGE_VERSION_PROBLEM", "PENDULUM_STAGE_HOSTS", "PENDULUM_STAGE_ACCOUNT", "PENDULUM_STAGE_REVIEWER_ACCOUNT", "PENDULUM_STAGE_AUTO_ACCOUNT", "PENDULUM_ACCOUNTS", "PENDULUM_RENDERED_ACCOUNTS", "PENDULUM_AUTO_ACCOUNT", "PENDULUM_APP_SLUG", "PENDULUM_PROGRESS_RUN", "PENDULUM_READ_TOKEN", "PENDULUM_IMAGE_CHECKOUT", "PENDULUM_IMAGE_ENV_FILE", "PENDULUM_ADAPTER_INSTALL", "PENDULUM_SANDBOX_VCPUS", "PENDULUM_LOCAL_FIRST_SETUP_MS", "PENDULUM_LOCAL_SEED", "PENDULUM_LOCAL_BASE_RUNS", "PENDULUM_LOCAL_REGENERATED", "PENDULUM_LOCAL_APP_ID", "PENDULUM_LOCAL_APP_KEY", "PENDULUM_NOTICE_APP_ID", "PENDULUM_LOCAL_AUTO_ACCOUNT", "PENDULUM_GATEWAY_URL", "PENDULUM_STATE_DIR", "PENDULUM_RELAY_SOCKET_DIR", "PENDULUM_SERVE_HOLDER", "PENDULUM_SERVE_SWITCHED_FROM", "PENDULUM_SEAL_KEY", "PENDULUM_ACTION_REF", "PENDULUM_STAGE_BUILD", "PENDULUM_REVIEWER_STAGE_ENV", "PENDULUM_SERVE_STAGE", "PENDULUM_COMMAND_SOURCES"];
 
 /** A name that carries one of Pendulum's own service keys: its workflow-level name, or the input's PENDULUM_INPUT_ one. */
 export const isPendulumSecret = (k) => PENDULUM_SECRET_KEYS.some((n) => k === n || k === n.replace(/^PENDULUM_/, "PENDULUM_INPUT_"));
@@ -819,6 +819,9 @@ export function resolveInputs({ args = {}, env = process.env } = {}) {
     // Whether that command is the settings' PENDULUM_REGENERATE (the workflow's env block, inputTier 2), not a flag or the
     // Action's `with:`: only then does a stage follow the default branch's workflow as it moves (checkout.mjs stageRegeneration).
     regenerateFromWorkflow: inputTier("regenerate", { args, env }) === 2,
+    // Where the setup, install and validation settings came from (commandSources): a hand-over's change to the workflow
+    // file reaches only one the file sets (checkout.mjs handoverSettings, #1369).
+    commandSources: commandSources({ args, env }),
     // Where the regeneration check runs among validationRun's commands: after this many (regenerateAfter).
     regenerateAfter: regenerateAfter(list(get("validation")), get("regenerate")),
     protectedAdditions: list(get("protected_paths")),
@@ -896,6 +899,28 @@ const inputTier = (name, ctx) => {
   const i = inputTiers(name, ctx).findIndex(isSet);
   return i < 0 ? 3 : i;
 };
+/**
+ * Where the setup, install and validation settings came from (#1369), each `workflow` (the reviewed workflow file's env
+ * block sets it, or leaves it at Pendulum's default), `flag`, `input` (the Action's `with:`), `variable` (a repository
+ * variable over the file, applyVariables) or `machine` (this machine's own PENDULUM_LOCAL_* setting). Local mode's stage
+ * env names its own in PENDULUM_COMMAND_SOURCES (local.mjs stageEnv), whose setup and validation serve maps from
+ * PENDULUM_LOCAL_SETUP and PENDULUM_LOCAL_VALIDATION.
+ */
+export function commandSources({ args = {}, env = process.env } = {}) {
+  let handed = {};
+  try {
+    handed = JSON.parse(env.PENDULUM_COMMAND_SOURCES || "{}") ?? {};
+  } catch {
+    handed = {};
+  }
+  const out = {};
+  for (const name of ["setup", "install", "validation"]) {
+    const tier = inputTier(name, { args, env });
+    out[name] = tier === 0 ? "flag" : tier === 1 ? "input" : typeof handed[name] === "string" ? handed[name] : APPLIED?.from?.[`PENDULUM_${upper(name)}`] === "variable" ? "variable" : "workflow";
+  }
+  return out;
+}
+
 /** The triage model a value names, the default resolved: an empty one is the gateway's default (triage.mjs TRIAGE_MODEL). */
 export const triageModelOf = (v) => String(v ?? "").trim() || GATEWAY.models.triage;
 

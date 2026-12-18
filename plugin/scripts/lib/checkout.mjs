@@ -15,12 +15,12 @@ import { holdIfStopped } from "./stop.mjs";
 import { AGENT_MODELS, validationGroups } from "./logic.mjs";
 import { includedOids, lfsRoutedGrep, noReplace, noSmudge, serverBase } from "./lfs.mjs";
 import { parseYaml } from "./yaml.mjs";
-import { CLAUDE_EFFORTS, log } from "./inputs.mjs";
+import { CLAUDE_EFFORTS, log, validationRun } from "./inputs.mjs";
 import { failureLines, withFailureLines } from "./failure-lines.mjs";
 import { noteFault } from "./faults.mjs";
 import { noteCommandRun } from "./objective-time.mjs";
 import { NetworkDown, OUTAGE, downFor, githubOrigin, machineDown, machineKey, minutesText, networkBack, pastKeys, stepCutOff, stoppedWaiting, waitingOutages } from "./network.mjs";
-import { isSandboxHost, restoreCwd } from "./local.mjs";
+import { WORKFLOW_FILE, isSandboxHost, restoreCwd, workflowEnv, workflowSetsElsewhere } from "./local.mjs";
 import { prepareClaudeHome, preparePendulumHome, runnerLayout } from "./claude-runner.mjs";
 import { CODEX_RUNNER_HOME, codexRunnerRoles } from "./codex-runner.mjs";
 import { CODEX_ROLES, CODEX_ROLE_SOURCE, codexRoleFields, codexRoleFiles, codexRoleText } from "./codex-roles.mjs";
@@ -495,6 +495,71 @@ export function sandboxStartStuck(v) {
 /** What a command of the hand-over's validation is called (scratchRun `handover`): the command, with the hand-over applied. */
 export const withHandover = (command) => `${command} (with the hand-over applied)`;
 
+/**
+ * What a stage's hand-over validation needs of its settings to follow a hand-over that changes Pendulum's own workflow
+ * file (#1369, scratchRun `follow`): where the stage's setup, install and validation came from (`inputs.commandSources`,
+ * inputs.mjs commandSources), its budget and regeneration commands, which stay its own, the tree it resolves
+ * `install: auto` in (`installTree`), whether it runs in local mode (`local`), whose setup runs in the commands' sandbox
+ * and is PENDULUM_LOCAL_SETUP, its validation PENDULUM_LOCAL_VALIDATION where set (local.mjs stageEnv), and whether its
+ * commands run in a sandbox: `pendulum deliver` runs them without one (`sandboxed` false), so there a hand-over's own
+ * commands never run.
+ */
+export const handoverFollow = (inputs, { installTree, local = false, sandboxed = true }) => ({ sources: inputs.commandSources ?? {}, budgetCommand: inputs.budgetCommand, regenerate: inputs.regenerate, installTree, local: !!local, sandboxed });
+
+/** Whether hand-over `h` (handoff.mjs handoverChecker `toValidate`) carries Pendulum's workflow file, changed. */
+export const carriesWorkflow = (h) => !!h?.kept?.[WORKFLOW_FILE];
+
+/** A list setting as resolveInputs splits one: by commas and newlines, each trimmed, the empty ones dropped. */
+const settingList = (v) => String(v ?? "").split(/\r?\n|,/).map((c) => c.trim()).filter(Boolean);
+
+/**
+ * The setup, install and validation a hand-over's validation runs with when it changes the workflow file (#1369):
+ * `before` and `after`, that file's text on the head and with the hand-over applied; `follow`, handoverFollow's. A
+ * setting is taken from `after` when the hand-over changes it in the file's env block (local.mjs workflowEnv) and the
+ * stage's value came from that block (`follow.sources`, inputs.mjs commandSources: no flag, Action input, repository
+ * variable or machine setting over it) and, off local mode, which reads that block alone, neither version sets it in a
+ * job's or step's `env:` or the Action's `with:` (local.mjs workflowSetsElsewhere), which win over it: so the run is what
+ * the repository runs once the hand-over lands. A setup is taken only in local mode, whose stage runs its setup in the
+ * commands' sandbox; elsewhere a stage's setup runs as the runner, which a hand-over's never does, so a changed one is
+ * named in `unrun`. Only these three: trust, network, secrets, the sandbox and the budget command stay the default
+ * branch's. {setup, install, validation, taken, unrun}: null where the stage's stands, else `setup` and `install` the
+ * setting's text (empty: its default), `validation` its list; `taken` and `unrun` the settings' names. A version that
+ * does not parse takes nothing.
+ */
+export function handoverSettings(follow, before, after) {
+  const local = !!follow?.local;
+  const out = { setup: null, install: null, validation: null, taken: [], unrun: [] };
+  const parse = (text) => {
+    try {
+      return { env: workflowEnv(String(text ?? ""), { warn: () => {} }), doc: parseYaml(String(text ?? "")) };
+    } catch {
+      return null;
+    }
+  };
+  const was = parse(before);
+  const now = parse(after);
+  if (!was || !now) return out;
+  const localValidation = local && (was.env.PENDULUM_LOCAL_VALIDATION || now.env.PENDULUM_LOCAL_VALIDATION);
+  const names = { setup: local ? "PENDULUM_LOCAL_SETUP" : "PENDULUM_SETUP", install: "PENDULUM_INSTALL", validation: localValidation ? "PENDULUM_LOCAL_VALIDATION" : "PENDULUM_VALIDATION" };
+  const read = (wf) => ({
+    setup: String(wf[names.setup] ?? "").trim(),
+    install: String(wf.PENDULUM_INSTALL ?? "").trim() || "auto",
+    validation: settingList(local && wf.PENDULUM_LOCAL_VALIDATION ? wf.PENDULUM_LOCAL_VALIDATION : wf.PENDULUM_VALIDATION),
+  });
+  const [a, b] = [read(was.env), read(now.env)];
+  for (const k of ["setup", "install", "validation"]) {
+    if (JSON.stringify(a[k]) === JSON.stringify(b[k]) || (follow?.sources?.[k] ?? "workflow") !== "workflow") continue;
+    if (!local && [was.doc, now.doc].some((doc) => workflowSetsElsewhere(doc, names[k], k))) continue;
+    if (k === "setup" && !local) {
+      out.unrun.push(names[k]);
+      continue;
+    }
+    out[k] = b[k];
+    out.taken.push(names[k]);
+  }
+  return out;
+}
+
 /** Git's settings on each of scratchRun's calls: no hook, no fsmonitor, no signing, no background maintenance. */
 const SCRATCH_GIT = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "commit.gpgsign=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "advice.detachedHead=false"];
 /** The identity of the commit scratchRun makes of a hand-over. */
@@ -509,7 +574,9 @@ const SCRATCH_WHO = ["GIT_AUTHOR_NAME=Pendulum", "GIT_AUTHOR_EMAIL=pendulum@user
  * the commands' own (sandbox.command). Each git call runs with SCRATCH_GIT's settings. The checkout is neither written
  * nor moved (a reviewer may be reading it). The repository's `setup` is not run again there: it prepares the machine (its
  * toolchain), and on Actions never runs in the tree the commands run in, so the scratch tree, on the same machine in the
- * same stage, has what the checkout has of it.
+ * same stage, has what the checkout has of it. Only a `setup` given runs there, first, in the commands' sandbox: with
+ * `follow` (handoverFollow), a hand-over that changes the setup, install or validation in the workflow file runs with
+ * its own (followHandover, #1369), so one that replaces a script its install runs is not judged by the old command.
  * Its two uses:
  * - the default branch's head (#1103, base-runs.mjs openBaseRuns): whether a command's red is the default branch's;
  * - a hand-over on the checkout's head (#1105, `handover`: handoff.mjs handoverChecker toValidate, `kept`: {path: {mode,
@@ -527,9 +594,14 @@ const SCRATCH_WHO = ["GIT_AUTHOR_NAME=Pendulum", "GIT_AUTHOR_EMAIL=pendulum@user
  * the commands ran on); or {skipped} with why none ran: no clone, a hand-over git refused, an install that failed, or
  * Git LFS media that could not be laid (`media`: the paths whose object the checkout's store lacks, if that is why; the
  * tree would hold pointers where the checkout holds the media; `base`: `sha`), or a sandbox that did not start a command (`sandboxStart`:
- * runValidation's, #1133), which says nothing of the commit.
+ * runValidation's, #1133), which says nothing of the commit; `step` ("setup" or "install") when that step failed. A
+ * hand-over's run also carries `ran` ({setup, install, tools, commands}: what ran), `taken` and `unrun`
+ * (handoverSettings's); a setup or install taken from it that fails is its own red (`own`, runValidation's shape, the
+ * step's output its failure's); and it is {skipped, recorded} when it goes out unvalidated, said in its record: it
+ * changes the commands on a route that runs them without a sandbox, or no command is left to run (`none`: why the stage
+ * has none).
  */
-export async function scratchRun(checkout, { sha = null, commands, handover = null, install = null, tools = [], media = null, env = process.env, timeoutMs, keepDir = null, quiet = true } = {}) {
+export async function scratchRun(checkout, { sha = null, commands, handover = null, install = null, tools = [], setup = null, follow = null, none = null, media = null, env = process.env, timeoutMs, keepDir = null, quiet = true } = {}) {
   const started = Date.now();
   const left = () => (timeoutMs ? Math.max(1000, timeoutMs - (Date.now() - started)) : timeoutMs);
   const gitEnv = scrubbedEnv(env);
@@ -574,22 +646,70 @@ export async function scratchRun(checkout, { sha = null, commands, handover = nu
     // The paths the sandboxes protect, made in the new tree once its commit is out and before anything runs there (#1133);
     // runValidation's concurrent groups make them again.
     await sandbox.beforeGroup(tree, gitEnv).catch((e) => log(`scratch run: the sandboxes' protected paths were not made in the scratch tree: ${String(e?.message || e).slice(0, 200)}`));
-    if (install) {
-      const i = await installDeps(tree, install, { env, timeoutMs: left(), tools });
-      if (!i.ok) return { skipped: `the install failed on ${head.slice(0, 7)}` };
+    // What runs (#1369): the stage's setup (none: it prepared this machine already), install and commands, or, where
+    // the hand-over changes them in the workflow file, its own (handoverSettings).
+    const ran = { setup, install, tools, commands };
+    const took = handover && follow ? await followHandover(inTree, sha, handover, follow, tree, ran) : NONE_TAKEN;
+    const { taken, unrun } = took;
+    // What the hand-over goes out with unvalidated, said in its record (`recorded`): commands it wrote, on a route that
+    // runs commands without a sandbox; or no command to run with it applied.
+    if (taken.length && follow.sandboxed === false) return { skipped: `it changes ${taken.join(", ")}, and this route runs commands without a sandbox`, recorded: true, base: sha };
+    if (handover && !ran.commands.length) return { skipped: took.validation !== null ? `its ${WORKFLOW_FILE} sets no validation commands` : none || "the repository declares no validation commands", recorded: true, base: sha };
+    // A setup or install of the hand-over's own that fails is its red (`own`), handed to a fix pass with its output.
+    const own = (command, r) => {
+      const lines = failureLines(r.output || "");
+      const failed = { command: withHandover(command), plain: command, ok: false, code: r.code ?? null, timedOut: !!r.timedOut, output: String(r.output || "").slice(-20_000), full: withFailureLines(lines, String(r.output || ""), 256 * 1024), lines };
+      return { green: false, results: [failed], failed, failures: [failed], head, base: sha, ran, taken, unrun, own: true };
+    };
+    // A setup to run here: in the commands' sandbox, as the install and the commands are, never as the runner.
+    if (ran.setup) {
+      const s = await sh(tree, ran.setup, { env, timeoutMs: left(), echo: !quiet });
+      if (!s.ok && took.setup !== null) return own(ran.setup, s);
+      if (!s.ok) return { skipped: `the setup \`${ran.setup}\` ${s.timedOut ? "timed out" : `exited ${s.code}`} on ${head.slice(0, 7)}`, step: "setup" };
     }
-    const r = await runValidation(tree, commands, { env, timeoutMs: left(), quiet, keepDir });
+    if (ran.install) {
+      const i = await installDeps(tree, ran.install, { env, timeoutMs: left(), tools: ran.tools });
+      if (!i.ok && took.install !== null) return own(ran.install, { ...i, output: `${i.reason}\n${i.output || ""}` });
+      if (!i.ok) return { skipped: `the install failed on ${head.slice(0, 7)}`, step: "install" };
+    }
+    const r = await runValidation(tree, ran.commands, { env, timeoutMs: left(), quiet, keepDir });
     // A command whose sandbox did not start says nothing of the commit, nor do the others of its run (#1133).
     if (r.sandboxStart.length) return { skipped: `the sandbox did not start ${r.sandboxStart.map((c) => `\`${c}\``).join(", ")} on ${head.slice(0, 7)}`, sandboxStart: r.sandboxStart };
     if (!handover) return { ...r, base: sha, head };
     const named = (x) => ({ ...x, command: withHandover(x.command), plain: x.command });
-    return { ...r, results: r.results.map(named), failures: r.failures.map(named), failed: r.failed ? named(r.failed) : null, base: sha, head };
+    return { ...r, results: r.results.map(named), failures: r.failures.map(named), failed: r.failed ? named(r.failed) : null, base: sha, head, ran, taken, unrun };
   } finally {
     // A directory a command left read-only is made writable first (chmod -R follows no link), so it goes too.
     const gone = await exec(...sandbox.command(["sh", "-c", 'rm -rf -- "$1" 2>/dev/null || { chmod -R u+w -- "$1"; rm -rf -- "$1"; }', "sh", tree], gitEnv), { env: gitEnv }).catch((e) => ({ code: null, stderr: String(e?.message || e) }));
     if (gone.code !== 0) log(`the scratch clone ${tree} was not removed: ${said(gone)}`);
   }
 }
+
+/**
+ * scratchRun's settings for hand-over `handover` on commit `sha` (#1369): when it carries the workflow file, `ran`
+ * ({setup, install, tools, commands}) takes what handoverSettings takes from it, read against the file at `sha` in the
+ * scratch clone (`inTree`), the install resolved as the stage resolves its own (installChoice in `follow.installTree`),
+ * the commands as resolveInputs makes them (validationRun, with the stage's budget and regeneration commands).
+ * Returns handoverSettings's answer; NONE_TAKEN when the file is not carried or is removed.
+ */
+async function followHandover(inTree, sha, handover, follow, tree, ran) {
+  if (!carriesWorkflow(handover)) return NONE_TAKEN;
+  const pre = await inTree(["cat-file", "blob", `${sha}:${WORKFLOW_FILE}`]);
+  const s = handoverSettings(follow, pre.code === 0 ? pre.stdout : "", String(handover.kept[WORKFLOW_FILE].bytes));
+  if (s.setup !== null) ran.setup = s.setup || null;
+  if (s.install !== null) {
+    const c = installChoice(follow.installTree || tree, s.install);
+    ran.install = c.command;
+    ran.tools = c.installs;
+  }
+  if (s.validation !== null) ran.commands = validationRun(s.validation, follow.budgetCommand, follow.regenerate);
+  if (s.taken.length) log(`hand-over validation: the hand-over's ${WORKFLOW_FILE} changes ${s.taken.join(", ")}; its run takes them from it`);
+  if (s.unrun.length) log(`hand-over validation: the hand-over's ${WORKFLOW_FILE} changes ${s.unrun.join(", ")}, which runs as the runner: not run with it applied`);
+  return s;
+}
+
+/** handoverSettings's answer when nothing is taken. */
+const NONE_TAKEN = Object.freeze({ setup: null, install: null, validation: null, taken: [], unrun: [] });
 
 const HEX = new Set("0123456789abcdef");
 
@@ -1176,9 +1296,9 @@ export const FETCH_RETRY_MS = 2 * 60_000;
  * network up (OUTAGE's `sleep` and `random`), each repair waits first, jittered, 20 to 40 s and doubling. An install
  * whose every entry only fetches (`tools`, INSTALLS `fetchOnly`: what fails there is a fetch) is repaired until
  * FETCH_RETRY_MS has passed since its first failure; any other gets one repair. Returns {ok} or {ok: false, reason},
- * the reason naming the install as infrastructure, never as a validation result, and how its last try ended: what
- * follows an install that did not finish is no verdict on the branch. A timed-out install is not retried (the stage's
- * deadline is spent), nor is a repair whose pause would leave it less time than the pause. An install that fails while
+ * with its last try's `output` (scratchRun: a hand-over's own install's red carries it), the reason naming the install
+ * as infrastructure, never as a validation result, and how its last try ended: what follows an install that did not
+ * finish is no verdict on the branch. A timed-out install is not retried (the stage's deadline is spent), nor is a repair whose pause would leave it less time than the pause. An install that fails while
  * this machine's network is down is no try: it runs again once the network is back (throughOutages), and a failure
  * that stands says the network was up. `tools`: the INSTALLS entries the command runs (installTools); a failed install
  * whose program for one of them is not on PATH where the install runs names it (`absent`, the programs) and is not
@@ -1191,9 +1311,9 @@ export async function installDeps(checkout, command, { timeoutMs, env = process.
   const attempt = async () => {
     // `probe`: the sandbox probe's violations file (lib/probe.mjs), which every try of the install appends to.
     const r = await throughOutages("install", () => sh(checkout, command, { env, timeoutMs: left(), ...(probe ? { probe } : {}), ...(signal ? { signal } : {}) }), { deadlineAt });
-    if (!r.ok) return { ok: false, code: r.code, timedOut: r.timedOut, missing: [], met: r.met, up: r.up, proxied: r.proxied };
+    if (!r.ok) return { ok: false, code: r.code, timedOut: r.timedOut, missing: [], met: r.met, up: r.up, proxied: r.proxied, output: r.output };
     const missing = await installGaps(checkout, { env, timeoutMs: left() });
-    return { ok: !missing.length, code: 0, timedOut: false, missing };
+    return { ok: !missing.length, code: 0, timedOut: false, missing, output: r.output };
   };
   const first = await attempt();
   if (first.ok) return { ok: true, repaired: false };
@@ -1201,12 +1321,12 @@ export async function installDeps(checkout, command, { timeoutMs, env = process.
   if (signal?.aborted) return { ok: false, reason: "install stopped: the stage ended without needing it", missing: [] };
   const what = (a) => (a.timedOut ? "timed out" : a.missing.length ? `exited 0 but left ${a.missing.slice(0, 3).join(", ")}${a.missing.length > 3 ? ` and ${a.missing.length - 3} more` : ""} missing` : `exited ${a.code ?? "on a signal"}`);
   const infra = (detail) => `install failed (infrastructure, not a validation result; validation did not run): ${command} ${detail}`;
-  if (first.timedOut) return { ok: false, reason: infra(what(first)), missing: [] };
+  if (first.timedOut) return { ok: false, reason: infra(what(first)), missing: [], output: first.output };
   const absent = [];
   for (const t of tools) if (!(await sh(checkout, `command -v ${t.tool} >/dev/null 2>&1`, { env, timeoutMs: left(), echo: false })).ok) absent.push(t);
-  if (absent.length) return { ok: false, reason: infra(`${what(first)}: ${absentTools(absent)}${stepText(first)}`), missing: [], absent: absent.map((t) => t.tool) };
+  if (absent.length) return { ok: false, reason: infra(`${what(first)}: ${absentTools(absent)}${stepText(first)}`), missing: [], absent: absent.map((t) => t.tool), output: first.output };
   // `once`: no clean reinstall, so what the failed try left stays (installIntact on a continued stage's kept checkout).
-  if (once) return { ok: false, reason: infra(`${what(first)}${stepText(first)}`), missing: first.missing, code: first.code ?? null };
+  if (once) return { ok: false, reason: infra(`${what(first)}${stepText(first)}`), missing: first.missing, code: first.code ?? null, output: first.output };
   const since = OUTAGE.now();
   const windowMs = first.up && tools.length && tools.every((t) => t.fetchOnly) ? FETCH_RETRY_MS : 0;
   let last = first;
@@ -1232,7 +1352,7 @@ export async function installDeps(checkout, command, { timeoutMs, env = process.
     if (signal?.aborted) return { ok: false, reason: "install stopped: the stage ended without needing it", missing: [] };
   }
   const again = repairs === 1 ? "a clean reinstall" : `${repairs} clean reinstalls over ${minutesText(OUTAGE.now() - since)}`;
-  return { ok: false, reason: infra(`${what(first)}, and again after ${again}${cleared.ok ? "" : " (node_modules could not be cleared)"}: ${what(last)}${stepText({ ...last, met: last.met ?? first.met })}`), missing: last.missing, repairs, code: last.timedOut ? null : (last.code ?? null) };
+  return { ok: false, reason: infra(`${what(first)}, and again after ${again}${cleared.ok ? "" : " (node_modules could not be cleared)"}: ${what(last)}${stepText({ ...last, met: last.met ?? first.met })}`), missing: last.missing, repairs, code: last.timedOut ? null : (last.code ?? null), output: last.output };
 }
 
 /**

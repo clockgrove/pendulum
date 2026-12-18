@@ -2762,6 +2762,19 @@ export function workflowEnv(text, { warn = (line) => workflowWarned.has(line) ||
 }
 
 /**
+ * Whether a parsed workflow file (`doc`, yaml.mjs parseYaml's) sets setting `name` (PENDULUM_REGENERATE, PENDULUM_INSTALL) where it wins
+ * over its top-level env block on a runner (inputs.mjs input): a job's or a step's `env:`, or the `with:` of a step of
+ * Pendulum's Action (`uses: clockgrove/pendulum@...`) giving input `input`.
+ */
+export function workflowSetsElsewhere(doc, name, input) {
+  const mapping = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+  const jobs = mapping(doc) && mapping(doc.jobs) ? Object.values(doc.jobs) : [];
+  const steps = jobs.flatMap((j) => (Array.isArray(j?.steps) ? j.steps : []));
+  const ours = (st) => typeof st?.uses === "string" && st.uses.trim().split("@")[0] === "clockgrove/pendulum";
+  return [...jobs, ...steps].some((o) => mapping(o?.env) && Object.hasOwn(o.env, name)) || steps.some((st) => ours(st) && mapping(st.with) && Object.hasOwn(st.with, input));
+}
+
+/**
  * The regeneration command a workflow file's text sets, for a stage that follows the default branch's
  * (checkout.mjs stageRegeneration): {command} when PENDULUM_REGENERATE in its top-level env block (workflowEnv) is plain
  * text and nothing else in the file can set the command a stage runs: no job's or step's `env:` sets
@@ -2775,12 +2788,7 @@ export function workflowRegenerate(text) {
   } catch {
     return { command: null, why: `has a ${WORKFLOW_FILE} that does not parse` };
   }
-  const mapping = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-  const jobs = mapping(doc) && mapping(doc.jobs) ? Object.values(doc.jobs) : [];
-  const steps = jobs.flatMap((j) => (Array.isArray(j?.steps) ? j.steps : []));
-  const setsEnv = (o) => mapping(o?.env) && Object.hasOwn(o.env, "PENDULUM_REGENERATE");
-  const ours = (st) => typeof st?.uses === "string" && st.uses.trim().split("@")[0] === "clockgrove/pendulum";
-  if ([...jobs, ...steps].some(setsEnv) || steps.some((st) => ours(st) && mapping(st.with) && Object.hasOwn(st.with, "regenerate"))) return { command: null, why: `sets the command in a job, a step or the Action's \`regenerate\` input, which wins over its top-level env block` };
+  if (workflowSetsElsewhere(doc, "PENDULUM_REGENERATE", "regenerate")) return { command: null, why: `sets the command in a job, a step or the Action's \`regenerate\` input, which wins over its top-level env block` };
   const command = String(workflowEnv(text, { warn: () => {} }).PENDULUM_REGENERATE ?? "").trim();
   return command ? { command } : { command: null, why: `sets no PENDULUM_REGENERATE as plain text in ${WORKFLOW_FILE}'s env block` };
 }

@@ -40,7 +40,7 @@ import { githubStatus } from "./lib/adapters/github-status.mjs";
 /** A paused stage's failed request as serve tells its 5xx pauses apart: the request (`endpoint`) and its host. */
 const requestKey = (o) => `${o.origin ?? o.host ?? ""} ${o.endpoint ?? ""}`;
 const pausesText = (n) => `${n} pause${n === 1 ? "" : "s"}`;
-import { PLUGIN_ROOT, installCommand, installDeps, installTools, runnerFileEnv, sh as sandboxSh, throughOutages } from "./lib/checkout.mjs";
+import { PLUGIN_ROOT, handoverFollow, installCommand, installDeps, installTools, runnerFileEnv, sh as sandboxSh, throughOutages } from "./lib/checkout.mjs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { pendulumKeys } from "./lib/triage.mjs";
 import { PROBE_OWNER, branchLockfiles, commandStatus, gapFixes, secretPresence, staleProbeDirs, holdsStarts, missingWorkerSecrets, probeHold, probeInputs, PROBE_STOP_KEY, probeStopReason, readProbe, resumeGap, violationGaps, writeProbe } from "./lib/probe.mjs";
@@ -1092,7 +1092,22 @@ export function settingsEnv({ workflow = {}, variables = {}, env = process.env, 
   const layers = settingLayers({ workflow: workflowSettings(workflow).kept, variables });
   const harness = String(env.PENDULUM_HARNESS || layers.values.PENDULUM_HARNESS || "claude").trim().toLowerCase();
   const shell = keep ? Object.fromEntries(Object.entries(env).filter(([k]) => !settingName(k))) : {};
-  return { ...shell, ...servedSettings(layers.values, env, harness), PENDULUM_HARNESS: harness };
+  // Where the validation came from (inputs.mjs commandSources, #1369); the setup and install are the workflow file's alone.
+  const sources = { validation: layers.from.PENDULUM_VALIDATION === "variable" ? "variable" : "workflow" };
+  return { ...shell, ...servedSettings(layers.values, env, harness), PENDULUM_HARNESS: harness, PENDULUM_COMMAND_SOURCES: JSON.stringify(sources) };
+}
+
+/**
+ * A local stage's setup, install and validation sources (inputs.mjs commandSources, #1369), as stageEnv maps them:
+ * its setup is PENDULUM_LOCAL_SETUP and its validation PENDULUM_LOCAL_VALIDATION where one is set, else
+ * PENDULUM_VALIDATION; this shell's PENDULUM_LOCAL_* wins over the repository's (`machine`), else the layer serve read it
+ * from (`from`, settingLayers's).
+ */
+export function localCommandSources(wf = {}, from = {}, env = process.env) {
+  const layer = (k) => (from?.[k] === "variable" ? "variable" : "workflow");
+  const local = env.PENDULUM_LOCAL_VALIDATION ?? wf.PENDULUM_LOCAL_VALIDATION;
+  const validation = !local ? layer("PENDULUM_VALIDATION") : env.PENDULUM_LOCAL_VALIDATION !== undefined ? "machine" : layer("PENDULUM_LOCAL_VALIDATION");
+  return { setup: env.PENDULUM_LOCAL_SETUP !== undefined ? "machine" : "workflow", install: "workflow", validation };
 }
 
 /** The settings beside max_parts a reader of an Objective's state gives readFacts (reconcile.mjs stateSettings), from resolveInputs's. */
@@ -2491,6 +2506,9 @@ export class Local {
       // The commands that can run in this machine's sandboxes, when not all can (a suite that needs a unix socket):
       // the task card names these, and the repository's required checks on GitHub still run the full set.
       ...((process.env.PENDULUM_LOCAL_VALIDATION ?? this.wf.PENDULUM_LOCAL_VALIDATION) ? { PENDULUM_VALIDATION: process.env.PENDULUM_LOCAL_VALIDATION ?? this.wf.PENDULUM_LOCAL_VALIDATION } : {}),
+      // Where those two and the install came from (inputs.mjs commandSources): a hand-over's change to the workflow file
+      // reaches only one the file sets (#1369).
+      PENDULUM_COMMAND_SOURCES: JSON.stringify(localCommandSources(this.wf, this.from, process.env)),
       PENDULUM_PLUGIN_ROOT: this.stageRoot(),
       // The stage's own lease holder, which this loop took its lease as (withLease).
       PENDULUM_LEASE_HOLDER: this.stageOf(issue),
@@ -6456,9 +6474,11 @@ async function deliverOn(issue, flags, card) {
       else if (!here) checker.record(h.text, { skipped: HERE_UNSANDBOXED }, h.patch);
       else {
         log(`#${issue}: validating the hand-over (${h.files.join(", ")}) with ${commands.length} command(s), in a scratch clone of this clone's HEAD`);
-        const v = await validateHandover(dir, commands, h, checker, { env: process.env, timeoutMs: remainingMs(stageDeadline(Date.now(), inputs.timeoutMinutes)), install: installCommand(dir, inputs.install), tools: installTools(dir, inputs.install) });
+        const v = await validateHandover(dir, commands, h, checker, { env: process.env, timeoutMs: remainingMs(stageDeadline(Date.now(), inputs.timeoutMinutes)), install: installCommand(dir, inputs.install), tools: installTools(dir, inputs.install), follow: handoverFollow(inputs, { installTree: dir, sandboxed: false }) });
         if (v.problem) throw new Error(`the branch is pushed, nothing else was delivered: the hand-over could not be validated with it applied: ${v.problem}; run deliver again`);
-        const red = v.red?.media ? `the hand-over carries ${v.red.media.join(", ")} as Git LFS pointer(s) to objects this clone's store lacks` : `with the hand-over applied, ${v.red?.failures.map((f) => `\`${f.plain}\``).join(", ")} failed, though not without it`;
+        // Worded from the red's kind: its media, commands that passed without it (`compared`), or its own setup or install.
+        const failed = v.red?.failures.map((f) => `\`${f.plain}\``).join(", ");
+        const red = v.red?.media ? `the hand-over carries ${v.red.media.join(", ")} as Git LFS pointer(s) to objects this clone's store lacks` : v.red?.compared ? `with the hand-over applied, ${failed} failed, though not without it` : `with the hand-over applied, ${failed} failed`;
         if (v.red) throw new Error(`the branch is pushed, nothing else was delivered: ${red}; fix the hand-over under ${sessionHandoverDir(dir)} and run deliver again`);
       }
       handover = await checker.now({ hold: true });
