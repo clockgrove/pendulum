@@ -12,7 +12,7 @@ import { drawn, owedWait, reviewLeased, reviewUnbegun } from "../scripts/dispatc
 import { RUN_SHOWS_MS, reviewLost } from "../scripts/lib/relaunch.mjs";
 import { DONE_WINDOW_HOURS, closedCardTidies, decideExit, doneTidies, exitValidation } from "../scripts/lib/logic.mjs";
 import { reopenedIn } from "../scripts/lib/stop.mjs";
-import { mergeStepWrites } from "../scripts/lib/session.mjs";
+import { blockFields, mergeStepWrites } from "../scripts/lib/session.mjs";
 import { questionStands, readyMark } from "../scripts/review.mjs";
 import { mergeOf } from "./fixtures/merge-steps.mjs";
 import { jobEndedInStint, outageSince, stintKey } from "../scripts/lib/relaunch.mjs";
@@ -111,7 +111,7 @@ test("Blocked: a Block stands until a person who can push resumes it after it", 
 
 test("#1392: a setup Block made by the repository's own command is resumed by Pendulum once per digest in its run of such Blocks, and two serves reading different settings never resume each other forever", () => {
   const block = (commands, min, more = {}) => exit("blocked", min, { stage: "setup", cause: "setup", commands, ...more });
-  const resumed = (commands, min) => exit("resumed", min, { stage: "dispatch", commands });
+  const resumed = (commands, min) => exit("resumed", min, { stage: "dispatch", cause: "commands", commands });
   // The same settings, an unread digest, another cause, a Block that names none, or a Block that is not the newest record: it stands.
   assert.equal(commandsResume([block("aaaa", -60)], "aaaa"), null);
   assert.equal(commandsResume([block("aaaa", -60)], null), null);
@@ -806,23 +806,28 @@ test("#996: an Objective its listing shows unchanged is not read again, nor afte
 });
 
 test("#1393: a Block made before its stage's harness started is resumed by Pendulum itself, once per Pendulum version; any other Block waits for a person", () => {
-  const block = exit("blocked", -30, { stage: "review", cause: "pendulum", launch: "0.1.0" });
+  const block = exit("blocked", -30, { stage: "review", cause: "pendulum", by: "0.1.0", launch: true });
   is({ exits: [block] }, "Blocked", "nothing");
   // The dispatcher's one rule answers, and the record names why: a launch here, the command settings for #1392's.
   const resume = ownResume([block], { commands: "aaaa", version: "0.1.0" });
   assert.deepEqual([resume.kind, resume.cause, resume.launch], ["resumed", "launch", "0.1.0"]);
-  assert.equal(ownResume([exit("blocked", -5, { stage: "setup", cause: "setup", commands: "aaaa" })], { commands: "bbbb", version: "0.1.0" }).cause, "commands");
   const d = is({ exits: [block, exitRecord({ ...resume, stage: "dispatch", at: at(-1) })] }, "Queued", "start work");
   assert.equal(d.why, resume.reason);
-  assert.equal(blockFields({ issue: 7, cause: "pendulum", unstarted: true }).launch, exitRecord({ kind: "blocked", stage: "review", ...blockFields({ issue: 7, cause: "pendulum", unstarted: true }) }).launch);
+  // A Block names its writer, and one applied after a pass that never started carries the fact; the work's own never does.
+  const written = exitRecord({ kind: "blocked", stage: "review", by: "0.1.0", ...blockFields({ issue: 7, cause: "pendulum", unstarted: true }) });
+  assert.deepEqual([written.by, written.launch], ["0.1.0", true]);
   assert.equal(blockFields({ issue: 7, cause: "work", unstarted: true }).launch, undefined);
   // Its launch failed again under the version that resumed it: it waits, and the next version resumes it once more.
-  const again = [block, exit("resumed", -20, { stage: "dispatch", cause: "launch", launch: "0.1.0" }), exit("blocked", -10, { stage: "work", cause: "pendulum", launch: "0.1.0" })];
+  const again = [block, exit("resumed", -20, { stage: "dispatch", cause: "launch", launch: "0.1.0" }), exit("blocked", -10, { stage: "work", cause: "pendulum", by: "0.1.0", launch: true })];
   assert.equal(launchResume(again, "0.1.0"), null);
   assert.equal(launchResume(again, "0.1.1").launch, "0.1.1");
-  // A harness that ended with no event at all, as its Block's reason records it (clockgrove#1571's).
-  assert.equal(launchResume([exit("blocked", -5, { stage: "review", cause: "pendulum", reason: "no JSONL events on stdout" })], "0.1.0").kind, "resumed");
-  // The work's own Block, and Pendulum's for another reason, are a person's to resume.
-  assert.equal(launchResume([exit("blocked", -5, { cause: "work", launch: "0.1.0" })], "0.1.0"), null);
-  assert.equal(launchResume([exit("blocked", -5, { cause: "pendulum", reason: "its stage was lost" })], "0.1.0"), null);
+  // Pendulum's Block for another reason is a person's to resume.
+  assert.equal(launchResume([exit("blocked", -5, { cause: "pendulum", by: "0.1.0", reason: "its stage was lost" })], "0.1.0"), null);
+});
+
+test("#1393 migration (until 1.0): a Block with no writer and the no-event reason, as clockgrove#1571's, is resumed once; the same reason on a Block this Pendulum wrote is not", () => {
+  const old = exit("blocked", -5, { stage: "review", cause: "pendulum", next: "resume", reason: "no JSONL events on stdout" });
+  assert.equal(launchResume([old], "0.1.0").cause, "launch");
+  assert.equal(launchResume([old, exit("resumed", -4, { stage: "dispatch", cause: "launch", launch: "0.1.0" }), old], "0.1.0"), null);
+  assert.equal(launchResume([{ ...old, by: "0.1.0" }], "0.1.0"), null);
 });

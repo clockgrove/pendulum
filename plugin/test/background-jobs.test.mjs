@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { SETTLE, commandsRan, harnessCommand, resumeUnstarted, runHarness, sandboxUnstarted, sandboxUnstartedText } from "../scripts/lib/harness.mjs";
+import { SETTLE, commandsRan, harnessCommand, resumeUnstarted, runHarness, sandboxUnstarted } from "../scripts/lib/harness.mjs";
 import { backgroundJobs, cutOffStands, stoppedSubAgents } from "../scripts/lib/usage.mjs";
 import { OUTAGE, resetNetwork, waitOutages } from "../scripts/lib/network.mjs";
 import { stageFaultKinds } from "../scripts/lib/faults.mjs";
@@ -261,10 +261,9 @@ test("resumeUnstarted: a resumed pass judged hung before its first event did sta
   assert.equal(resumeUnstarted({ ...died, idle: true }), false);
 });
 
-test("#1393: a pass whose sandbox launcher exits before any harness event is Pendulum's launch failure, named with the launcher's stderr; a harness that wrote an event, ran outside the sandbox or was stopped is not", () => {
-  const died = { sandboxed: true, ok: false, events: 0, sessionId: null, exitCode: 1, stderrTail: "bwrap: Can't bind mount /oldroot/dev/null on /newroot/h/.cache/pendulum/s/39-Yc8pe3/srt-mux-1-0.sock: No such file or directory\n" };
-  assert.equal(sandboxUnstarted(died), true);
-  const text = sandboxUnstartedText(died);
-  assert.ok(text.includes("exited 1") && text.includes(died.stderrTail.trim()), text);
-  for (const other of [{ events: 1 }, { sandboxed: false }, { exitCode: 0 }, { exitCode: null, signal: "SIGKILL" }, { stopped: true }, { timedOut: true }, { idle: true }, { refusal: { status: 401 } }]) assert.equal(sandboxUnstarted({ ...died, ...other }), false, JSON.stringify(other));
+test("#1393: a pass is Pendulum's launch failure only when its sandbox's start mark got no byte, whatever its exit and output", () => {
+  assert.equal(sandboxUnstarted({ sandboxStarted: false, exitCode: 1, events: 0 }), true);
+  // Started, or launched with no mark (off Linux, on a runner): the harness's own end, also with no event at all.
+  assert.equal(sandboxUnstarted({ sandboxStarted: true, exitCode: 1, events: 0 }), false);
+  assert.equal(sandboxUnstarted({ exitCode: 1, events: 0 }), false);
 });

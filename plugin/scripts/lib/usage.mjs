@@ -1386,7 +1386,7 @@ export function cacheSummary(records) {
 export const priceCodex = (model, tokens, opts = {}) => priceTokens(CODEX_PRICES, model, tokens, opts);
 
 
-/** The error of a Codex run that wrote no event at all: its harness never started (reconcile.mjs launchResume reads it on a Block). */
+/** The error of a Codex run that wrote no event at all (reconcile.mjs launchResume reads it on a Block written before #1393, until 1.0). */
 export const NO_EVENTS = "no JSONL events on stdout";
 /**
  * Codex: `codex exec --json` prints JSONL ending in one `turn.completed` whose

@@ -71,7 +71,7 @@ import {
 } from "./github.mjs";
 import { checkReds, commandReds, noteRed } from "./faults.mjs";
 import { stageCommandRuns, stepsMarker, stepsRecord } from "./objective-time.mjs";
-import { PENDULUM_VERSION, input, log, postedError, redactSecrets, secretForms, setOutput, commandFailed } from "./inputs.mjs";
+import { input, log, postedError, redactSecrets, secretForms, setOutput, commandFailed } from "./inputs.mjs";
 import { resumeHow } from "./activation.mjs";
 import { endCard } from "./finish-card.mjs";
 import { lineClock, logTime, timeZone, whenText } from "./clock.mjs";
@@ -3981,10 +3981,10 @@ export async function questionWrites({ pr, record, draft }) {
 /**
  * A Block's own fields on its exit record (applyExit): its `cause`, its way on (`next`, else the cause's: nextOf), and
  * its kept merge: `kept`, else the one this process set aside for `issue` (outbox.mjs keptAside), so no stage passes it.
- * `launch`: this Pendulum's version, on a Block of Pendulum's own whose stage's newest harness pass never started in its
- * sandbox (`unstarted`: harness.mjs stageUnstarted); Pendulum resumes that one by itself (reconcile.mjs launchResume).
+ * `launch`: true on a Block of Pendulum's own whose stage's newest harness pass never started in its sandbox
+ * (`unstarted`: harness.mjs stageUnstarted); Pendulum resumes that one by itself (reconcile.mjs launchResume).
  */
-export const blockFields = ({ issue, cause, next = null, kept = null, commands = null, unstarted = stageUnstarted() }) => ({ cause, next: next || nextOf(cause), kept: kept ?? keptAside(issue), ...(commands ? { commands } : {}), ...(cause === "pendulum" && unstarted ? { launch: PENDULUM_VERSION } : {}) });
+export const blockFields = ({ issue, cause, next = null, kept = null, commands = null, unstarted = stageUnstarted() }) => ({ cause, next: next || nextOf(cause), kept: kept ?? keptAside(issue), ...(commands ? { commands } : {}), ...(cause === "pendulum" && unstarted ? { launch: true } : {}) });
 
 export async function applyExit(repo, { issue, pr, exit, reason, question = "", detail = "", notify, stage = "work", key = null, askOnIssue = false, fix = null, cause = "pendulum", next = null, card = true, delivers = null, followed = null, kept = null, commands = null, maxParts }, { token, notice = null, holder = undefined }) {
   // The split's cap the drawn state reads (reconcile.mjs partCap): checked first, so no exit is half written without it.

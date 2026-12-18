@@ -16,6 +16,7 @@ import { goTrust, labelTrust, reopenedIn, requeuedIn } from "./stop.mjs";
 import { objectiveZone, timeZone, whenText } from "./clock.mjs";
 import { NO_LEDGER, NO_LEDGER_FIX, claimOf, leftAfter, ledgerIn, openItems, planHomeIn } from "./ledger.mjs";
 import { commandsResume } from "./commands-resume.mjs";
+import { PENDULUM_VERSION } from "./inputs.mjs";
 import { NO_EVENTS } from "./usage.mjs";
 
 // ------------------------------------------------------------------ states
@@ -513,10 +514,10 @@ export function waitFields(kind, { wait = null, usageLimit = null, at = new Date
  * PR whose merge this record follows. `kept`: a Block's kept merge (logic.mjs keptMergeOf). `commands`: on a Block that
  * the repository's own setup or install command made, the digest of the command settings its stage ran with
  * (commands-resume.mjs commandsDigest); on a `resumed` record, the digest Pendulum resumed it for (commandsResume).
- * `launch`: on a Block whose stage's sandbox never started its harness (harness.mjs sandboxUnstarted), the Pendulum
- * version that launched it; on a `resumed` record, the version that resumed it (launchResume).
+ * `by`: on a Block, the Pendulum version that wrote it. `launch`: true on a Block whose stage's sandbox never started
+ * its harness (harness.mjs sandboxUnstarted); on a `resumed` record, the Pendulum version that resumed it (launchResume).
  */
-export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, next = null, form = null, event = null, until = null, on = null, delivers = null, followed = null, kept = null, commands = null, launch = null, at = new Date().toISOString() }) {
+export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, next = null, form = null, event = null, until = null, on = null, delivers = null, followed = null, kept = null, commands = null, launch = null, by = PENDULUM_VERSION, at = new Date().toISOString() }) {
   if (!EXIT_KINDS.includes(kind)) throw new Error(`unknown exit kind ${kind}`);
   // A Block's kept merge (logic.mjs keptMergeOf): what `pendulum accept-merge` shows and pushes on a person's yes.
   const keptMerge = kind === "blocked" ? keptMergeOf(kept) : null;
@@ -536,7 +537,8 @@ export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, 
     ...(Number.isInteger(followed) && followed > 0 ? { followed } : {}),
     ...(keptMerge ? { kept: keptMerge } : {}),
     ...((kind === "blocked" || kind === "resumed") && typeof commands === "string" && commands ? { commands } : {}),
-    ...((kind === "blocked" || kind === "resumed") && typeof launch === "string" && launch ? { launch } : {}),
+    ...(kind === "blocked" && by ? { by: String(by) } : {}),
+    ...((kind === "blocked" && launch === true) || (kind === "resumed" && typeof launch === "string" && launch) ? { launch } : {}),
   };
 }
 
@@ -549,15 +551,19 @@ export const LAUNCH_RESUMED = "resumed by Pendulum: its stage's harness never st
 /**
  * Whether Pendulum resumes a Blocked Objective by itself because its stage never started (#1393), from its exit records
  * and `version`, the Pendulum this pass runs: the newest record is a Block of Pendulum's own making (`cause`) for a
- * stage whose harness never started (it carries `launch`, harness.mjs sandboxUnstarted; or its reason is exactly
- * usage.mjs NO_EVENTS, a harness that ended with no event at all), and no `resumed` record since its last restart is
- * this version's. So each Pendulum version resumes it at most once: a launch that still fails Blocks again and waits for
- * a person or the next version, and nothing is resumed in a loop. Returns the `resumed` record's fields, or null.
+ * stage whose harness never started (`launch`, harness.mjs sandboxUnstarted), and no `resumed` record since its last
+ * restart is this version's. So each Pendulum version resumes it at most once: a launch that still fails Blocks again
+ * and waits for a person or the next version, and nothing is resumed in a loop. Returns the `resumed` record's fields,
+ * or null.
+ *
+ * Migration, removed at 1.0: a Block written before Blocks named their writer (no `by`) had no `launch` to carry, and
+ * the one this failure left reads usage.mjs NO_EVENTS as its reason (clockgrove#1571). That Block alone is taken as
+ * one too; no Block this Pendulum writes is, whatever its reason.
  */
 export function launchResume(exits, version) {
   const last = (exits || []).at(-1);
   if (last?.kind !== "blocked" || last.cause !== "pendulum" || typeof version !== "string" || !version) return null;
-  if (typeof last.launch !== "string" && last.reason !== NO_EVENTS) return null;
+  if (last.launch !== true && !(typeof last.by !== "string" && last.reason === NO_EVENTS)) return null;
   if (exits.some((x) => x.kind === "resumed" && x.launch === version)) return null;
   return { kind: "resumed", cause: "launch", launch: version, reason: LAUNCH_RESUMED };
 }

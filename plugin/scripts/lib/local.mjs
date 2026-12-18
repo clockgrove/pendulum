@@ -2000,7 +2000,7 @@ kill "$sl" "$ns" 2>/dev/null
 [ -n "$ok" ] || { echo "slirp4netns did not configure its interface: $(tail -1 "$TMPDIR/slirp.err" 2>/dev/null)" >&2; exit 4; }
 echo ok
 `;
-const OUTER_PROFILE = "profile-6";
+const OUTER_PROFILE = "profile-7";
 
 const versionOf = (cmd) => {
   const r = spawnSync(cmd, ["--version"], { encoding: "utf8", timeout: 30_000 });
@@ -2418,12 +2418,14 @@ export function harnessHomeGuards(harness, env = {}, home = homedir(), { dirsOnl
  *
  * bubblewrap stops on a listed path that is gone when it mounts (#1393), file or directory, so no entry names a path
  * Pendulum itself makes and removes: a socket under one of stageRoots (another stage's temp directory, where its
- * sandbox's srt binds short-lived sockets; another stage's gateway relay) is listed as that root, which is never
- * removed; srt puts the stage's own directories back inside it (what it may write; the outer sandbox's allowRead names
- * its relay's). Any other bound socket is the host's, by its own path: no name for it is sure to outlast the launch
- * (its directory can go as it can), so what holds for those is the launch itself: srt leaves out a path that is gone
- * when it builds the sandbox, and a launcher that stops before the harness starts is launched again (harness.mjs
- * sandboxUnstarted).
+ * sandbox's srt binds short-lived sockets; another stage's gateway relay in the per-user directory) is listed as that
+ * root, which is never removed; srt puts the stage's own directories back inside it (what it may write; the outer
+ * sandbox's allowRead names its relay's). Any other bound socket is listed by its own path: the host's, and another
+ * stage's relay in its private fallback directory (worker-relay.mjs stageSocketDir, directly under /tmp, under no
+ * root). No name for those is sure to outlast the launch (a directory can go as a socket can), so what holds for them
+ * is the launch itself: this list is made once, when the stage starts, but srt checks at every launch that each path
+ * is there and leaves out one that is gone, and a sandbox that still never starts its command is launched once more
+ * (proc.mjs SANDBOX_START, relaunchUnstarted).
  */
 export const HOST_SOCKETS = ["/run/dbus", "/var/run/dbus", "/run/docker.sock", "/var/run/docker.sock", "/run/podman", "/run/containerd", "/run/snapd.socket", "/run/snapd-snap.socket", "/run/WSL", "/mnt/wslg", "/tmp/.X11-unix"];
 export const SOCKET_ROOTS = ["/run", "/mnt/wslg", "/tmp/.X11-unix"];
@@ -2511,8 +2513,10 @@ export function harnessOuterSettings({ harness, domains = LOCAL_DOMAINS, writabl
     // install: the harness's own release directory, readable where a credential store holds it (Codex's installer puts
     // it in ~/.codex, denied when CODEX_HOME is elsewhere).
     filesystem: {
-      denyRead: [...(credentials ?? credentialPaths(home, env, { own: stageLogin(harness, env, home) })).filter((p) => !isOwn(p)), ...hostSockets(env, undefined, { keep: [...writable, ...(relaySocketDir ? [relaySocketDir] : [])], home })],
-      // The relay's socket directory stays readable when the relays' directory is denied whole (hostSockets, stageRoots).
+      denyRead: [...(credentials ?? credentialPaths(home, env, { own: stageLogin(harness, env, home) })).filter((p) => !isOwn(p)), ...new Set([...stageRoots(home).map(realish), ...hostSockets(env, undefined, { keep: [...writable, ...(relaySocketDir ? [relaySocketDir] : [])], home })])],
+      // Pendulum's per-stage roots are denied whole, socket or not (stageRoots: other stages' temp directories and
+      // relays, and what they make after this one starts; srt leaves out a root that is not there). srt binds what this
+      // stage may write back inside them, and its relay's socket directory stays readable.
       ...(install.length || relaySocketDir ? { allowRead: [...install, ...(relaySocketDir ? [relaySocketDir] : [])] } : {}),
       allowWrite: [...writable, ...writableOwn, ...(harness === "claude" && projectDir ? [projectDir] : [])],
       // This machine's usage-limit holds (holds.mjs): never in a writable path, and read-only even under a harness home around them.

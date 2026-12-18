@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { appendOwn, dropOwned, writeNew, writeOwn } from "./fsafe.mjs";
+import { appendOwn, dropOwned, ownedTemp, writeNew, writeOwn } from "./fsafe.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { agentUser, asAgent, exec, harnessHome, onPath, sudoEnv, whichSync } from "./proc.mjs";
@@ -18,7 +18,7 @@ import { wholeJson } from "./adapters/decider-harness.mjs";
 import { BILLING, COPILOT_CREDIT_USD, UNKNOWN_WHY, addBilling, codexPlanLimits, passBilling, answeredError, backgroundJobs, busyCode, stoppedSubAgents, jsonLines, markUnknown, mergeUsage, noResetLimit, parseUsage, quotaReading, refusalFields, requestRefused, cutOffStands, runningTokens, sinceSession, subAgentRefusal, unknownOf, unknownRuns, usageLimited, modelLimited } from "./usage.mjs";
 import { NetworkDown, OUTAGE, SRT_WAIT, givenUp, minutesText, networkBack, noteBusy, passCutOff, serverWait, stoppedWaiting, waitBound, waitingOutages } from "./network.mjs";
 import { MAX_ROLLOUT_BYTES, codexRolloutFiles, codexSessionRoot, codexThreads, localRollouts, plainThread, withSubAgents } from "./codex-threads.mjs";
-import { backend } from "./backend.mjs";
+import { backend, markStart } from "./backend.mjs";
 import { accountSecretText, chatgptLogin, routeCredentialEnv, routeInputs, routeStageAccount } from "./accounts.mjs";
 import { CODEX_VERCEL_GATEWAY_ENV, GATEWAY_KEY_NAMES, PENDULUM_CONTROL_KEYS, PENDULUM_SECRET_KEYS, RELAYED_SECRET_KEYS, GITHUB_TOKEN_KEYS, MODEL_DEFAULTS, MODEL_SECRET_KEYS, RUNNER_SECRET_KEYS, SECRET_INPUTS, input, localLimits, log, maskable } from "./inputs.mjs";
 import { SHELL_SECRETS_ENV, harnessShell } from "./worker-secrets.mjs";
@@ -1599,7 +1599,7 @@ function noRunUsage(harness, model, extra = {}) {
  * A resume that never started (resumeUnstarted) runs fresh in runCutOff, once no outage explains it.
  */
 async function runResumable(opts) {
-  const rec = await runStarted(opts);
+  const rec = await runOnce(opts);
   if (!opts.resume || !(rec.pinRotated || requestRefused(rec.refusal)) || typeof opts.freshPrompt !== "string" || !opts.freshPrompt) return rec;
   log(`${opts.label || "run"}: the provider refused to resume ${opts.resume.slice(0, 8)} (${rec.refusal ? refusalFields(rec.refusal) : "rotated credential"}): ${rec.pinRotated ? "its thread was written through another credential" : "the refusal may be its session's alone"}; running a fresh session once`);
   const fresh = await runOnce({ ...opts, resume: null, prompt: opts.freshPrompt });
@@ -1616,39 +1616,19 @@ async function runResumable(opts) {
 export const resumeUnstarted = (rec) => !!rec.resumed && !rec.ok && rec.events === 0 && !rec.sessionId && !rec.timedOut && !rec.idle && !rec.stopped && !rec.budgetExceeded && !rec.refusal && !rec.busy;
 
 /**
- * A pass whose sandbox never started its harness (#1393): launched through Pendulum's own sandbox (srt, `sandboxed`),
- * the launcher itself exited non-zero, with no JSON line on stdout and no session, and nothing else ended it (a stop,
- * the wall clock, a hang judgement, the dollar cap, a provider's refusal or busy answer). bubblewrap stops so when a
- * path the sandbox's settings name goes away between srt's listing and its mount (lib/local.mjs hostSockets). The
- * failure is Pendulum's own launch, never the harness's or the work's: runStarted launches the pass once more, and a
- * Block it still ends in is one Pendulum resumes by itself (reconcile.mjs launchResume).
+ * A pass whose sandbox never started its harness (#1393): launched through Pendulum's own sandbox (srt), its start mark
+ * got no byte (`sandboxStarted` false: proc.mjs SANDBOX_START, which exec has by then launched once more,
+ * relaunchUnstarted). bubblewrap stops so when a path the sandbox's settings name goes away between srt's check that
+ * it is there and its mount (lib/local.mjs hostSockets). The failure is Pendulum's own launch, never the harness's or
+ * the work's: a Block it ends in is one Pendulum resumes by itself (reconcile.mjs launchResume).
  */
-export const sandboxUnstarted = (rec) => !!rec.sandboxed && !rec.ok && rec.events === 0 && !rec.sessionId && Number.isInteger(rec.exitCode) && rec.exitCode !== 0 && !rec.timedOut && !rec.idle && !rec.stopped && !rec.budgetExceeded && !rec.refusal && !rec.busy;
+export const sandboxUnstarted = (rec) => rec?.sandboxStarted === false;
 
-/** A sandboxUnstarted pass's error: what failed, the launcher's exit and the end of what it wrote on stderr. */
-export const sandboxUnstartedText = (rec) => {
-  const said = String(rec.stderrTail || "").trim().split("\n").slice(-3).join("\n").slice(-600);
-  return `Pendulum's sandbox did not start the harness: its launcher (srt) exited ${rec.exitCode} before any harness event${said ? `: ${said}` : ""}`;
-};
+/** A sandboxUnstarted pass's error, as a Block posts it: no word of the launcher's own, which names paths on the host. */
+export const sandboxUnstartedText = (code) => `Pendulum's sandbox did not start the harness: its launcher (srt) exited ${code} before any harness event; the local loop's log has its output`;
 
 /** Whether the stage's newest harness pass ended as sandboxUnstarted: what a Block it leads to records (session.mjs blockFields). */
-export const stageUnstarted = () => {
-  const last = PASSES.findLast((p) => !p.decision);
-  return !!last && sandboxUnstarted(last);
-};
-
-/**
- * runOnce, and the same pass once more when its sandbox never started the harness (sandboxUnstarted): each launch lists
- * the paths afresh, so one launch more is enough for a path that went away under the first. Never waited for: nothing
- * of the first launch is left to end. A second failure stands, as the pass's end.
- */
-async function runStarted(opts) {
-  const rec = await runOnce(opts);
-  if (!sandboxUnstarted(rec)) return rec;
-  log(`${opts.label || "run"}: ${rec.error}; launching it once more`);
-  // The launch that never started stays among the stage's passes (runOnce), as a refused resume's does (runResumable).
-  return { ...(await runOnce(opts)), relaunched: true };
-}
+export const stageUnstarted = () => sandboxUnstarted(PASSES.findLast((p) => !p.decision));
 
 async function runOnce(opts) {
   RUNNING += 1;
@@ -1817,7 +1797,7 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   // Behind the sandbox proxy, the harness starts after the bridge to it (sandbox-proxy.mjs PROXY_BRIDGE), in its own
   // namespace: inside srt locally, as the agent on a runner.
   const [hCmd, hArgs] = proxied ? bridged({ socat: proxied.socat, port: proxied.proxyPort, socket: proxied.proxy.socketPath }, cmd, args) : [cmd, args];
-  const [runCmd, runArgs] = outer ? ["srt", ["-s", outer, "--", "env", `TMPDIR=${outerTmp}`, ...(shimPath ? [`PATH=${shimPath}`] : []), hCmd, ...hArgs]] : runner && harness === "copilot" ? copilotLaunch(runner, cmd, args, childEnv.PATH) : runner ? runnerLaunch(runner, hCmd, hArgs, shimPath ?? childEnv.PATH) : [hCmd, hArgs];
+  const [runCmd, runArgs] = outer ? ["srt", markStart(["-s", outer, "--", "env", `TMPDIR=${outerTmp}`, ...(shimPath ? [`PATH=${shimPath}`] : []), hCmd, ...hArgs], outer, childEnv)] : runner && harness === "copilot" ? copilotLaunch(runner, cmd, args, childEnv.PATH) : runner ? runnerLaunch(runner, hCmd, hArgs, shimPath ?? childEnv.PATH) : [hCmd, hArgs];
   // Its stdout and stderr are files, never pipes (proc.mjs fileStdio): a pipe another process in the chain made
   // non-blocking (srt's Node does) crashed Codex on EAGAIN mid-pass (#2649).
   const agentExtra = [...MODEL_SECRET_KEYS, ...Object.keys(extraEnv), ...shellSecrets, "COPILOT_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR"];
@@ -2032,10 +2012,15 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   rec.events = jsonLines(r.stdout).length;
   rec.stdoutTail = String(r.stdout).slice(-4000);
   rec.stderrTail = String(r.stderr).slice(-4000);
-  // Launched through Pendulum's own sandbox (srt): one that exits before any harness event never started the harness,
-  // which is Pendulum's failure and is named as that, with the launcher's own words (sandboxUnstarted).
-  rec.sandboxed = !!outer;
-  if (sandboxUnstarted(rec)) rec.error = sandboxUnstartedText(rec);
+  // Launched through Pendulum's own sandbox (srt), its start marked: one that never started the harness, twice
+  // (proc.mjs launchMarked), is Pendulum's failure and is named as that (sandboxUnstarted). The launcher's own words
+  // stay in this log: they name paths on the host.
+  if (typeof r.started === "boolean") rec.sandboxStarted = r.started;
+  if (sandboxUnstarted(rec)) {
+    rec.ok = false;
+    rec.error = sandboxUnstartedText(r.code ?? r.signal);
+    log(`${label}: ${rec.error.split(";")[0]}: ${String(r.stderr).trim().slice(-600) || "nothing on stderr"}`);
+  }
   // The pass's own dollars, or its unknown cost, join the stage's spend so far; its key spend is the relay's total there.
   // Its record, whole but for the relay's part below, joins the stage's passes (stagePasses) at the same moment, so no
   // progress write counts its dollars in the spend line without its row, or the other way round.
@@ -2337,7 +2322,8 @@ export function decisionLaunch({ harness, model = null, prompt, env: given = pro
   }
   const childEnv = { ...env, ...own };
   const files = schemaText ? { [DECISION_SCHEMA_FILE]: schemaText } : {};
-  if (outer) return { cmd: "srt", args: ["-s", outer, "--", "env", `TMPDIR=${childEnv.TMPDIR || dir}`, cmd, ...args], env: childEnv, stdin, cwd: dir, structured, files };
+  // Its start marked as a pass's (runPass): exec launches one whose sandbox never started it once more.
+  if (outer) return { cmd: "srt", args: markStart(["-s", outer, "--", "env", `TMPDIR=${childEnv.TMPDIR || dir}`, cmd, ...args], outer, childEnv), env: childEnv, stdin, cwd: dir, structured, files };
   return { cmd, args, env: childEnv, stdin, cwd: dir, structured, files };
 }
 
@@ -2394,17 +2380,30 @@ export const ANSWER_SCHEMA_SH = ['set -eu', 'f=$(mktemp /tmp/pendulum-answer-sch
 /**
  * Where a Codex pass reads its answer schema (--output-schema takes a path only): `{path, env, drop}`. On a runner
  * (`agent`) ANSWER_SCHEMA_SH writes it as the agent, from `env`'s PENDULUM_ANSWER_SCHEMA; elsewhere it is written here
- * in a temp directory of its own (locally the stage's, which the harness's outer sandbox reads, as a decision call's),
+ * in a directory of its own (locally callDir's, which the harness's outer sandbox reads, as a decision call's),
  * removed by `drop()` when the pass ends.
  */
 export function answerSchemaFile(schema, { agent = agentUser(), env = process.env } = {}) {
   const text = JSON.stringify(schema);
   if (agent) return { path: ANSWER_SCHEMA_ARG, env: { PENDULUM_ANSWER_SCHEMA: text }, drop: () => {} };
   const local = backend(env).name === "local";
-  const dir = local ? stageTemp("answer-") : mkdtempSync(join(tmpdir(), "pendulum-answer-"));
+  const dir = local ? callDir("answer-", env) : mkdtempSync(join(tmpdir(), "pendulum-answer-"));
   const path = join(dir, DECISION_SCHEMA_FILE);
   writeNew(path, text);
   return { path, env: null, drop: () => (local ? dropOwned(dir) : rmSync(dir, { recursive: true, force: true })) };
+}
+
+/**
+ * A local call's own directory for the files its harness reads (a decision's or an answer's schema), held by this
+ * process (fsafe.mjs ownedTemp; dropOwned removes it): in the stage's usage directory (`calls`), which the harness's
+ * outer sandbox reads and no sandbox writes. Never under the stage temp directories, which that sandbox does not see
+ * (lib/local.mjs stageRoots). With no usage directory (a call outside a stage, which runs in no outer sandbox), there.
+ */
+export function callDir(prefix, env = process.env) {
+  if (!env.PENDULUM_USAGE_DIR) return stageTemp(prefix);
+  const base = join(env.PENDULUM_USAGE_DIR, "calls");
+  mkdirSync(base, { recursive: true, mode: 0o700 });
+  return ownedTemp(base, prefix);
 }
 
 /** Whether a refusal is the provider rejecting the reasoning effort Pendulum set (Codex's `param`, structure only). */
@@ -2433,7 +2432,7 @@ export async function runDecision({ harness, model = null, prompt, env: given = 
   const agent = agentUser();
   const local = backend(given).name === "local";
   if (!agent && !(await onPath(CLI[harness].bin, given))) return none(`${CLI[harness].bin} is not on PATH (npm install -g ${CLI[harness].pkg})`);
-  const dir = agent ? null : local ? stageTemp("decision-") : mkdtempSync(join(tmpdir(), "pendulum-decision-"));
+  const dir = agent ? null : local ? callDir("decision-", given) : mkdtempSync(join(tmpdir(), "pendulum-decision-"));
   const launch = decisionLaunch({ harness, model, prompt, env: given, maxUsd, creditUsd, effort, agent, outer: local && !agent ? backend(given).sandbox.outer(given) : null, dir, schema });
   const metered = meterPass({ label, harness, model: model || null, decision: true, reserve });
   const started = at();
@@ -2464,6 +2463,11 @@ export async function runDecision({ harness, model = null, prompt, env: given = 
   Object.assign(rec, { label, effort: effort || null, started, ended: at(), timedOut: r.timedOut, exitCode: r.code, stopped: !!r.stopped, answer: answerText(harness, r.stdout), ...(launch.structured ? { structured: structuredAnswer(harness, r.stdout) } : {}) });
   if (r.timedOut) Object.assign(rec, { ok: false, error: "wall clock reached" });
   else if (r.stopped) Object.assign(rec, { ok: false, error: "stopped by Pendulum" });
+  // Its sandbox never started it, twice (proc.mjs launchMarked): Pendulum's own failure, named as a pass's is.
+  else if (r.started === false) {
+    Object.assign(rec, { ok: false, sandboxStarted: false, error: sandboxUnstartedText(r.code ?? r.signal) });
+    log(`${label}: ${rec.error.split(";")[0]}: ${String(r.stderr).trim().slice(-600) || "nothing on stderr"}`);
+  }
   // #1166: Claude Code ran out of turns or of its schema check's retries before it took an answer (with no tool but
   // StructuredOutput, only a refused or tool-less reply uses a turn): the model ran and answered, not in the answer's
   // shape, so the call ran to no answer (`structured` null, the adapter's `no_answer`), never a failed one. `error` keeps
