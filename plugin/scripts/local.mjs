@@ -2521,6 +2521,7 @@ export class Local {
       // The harness through its link in the usage directory, which leads the stage's PATH: the folder its own PATH entry
       // is in is hidden with the rest of the home (lib/local.mjs harnessLinks). Of the home it reads its own state, the
       // stage's directories, Pendulum's scripts (its probes run inside) and `reads`.
+      // `starts`: the harness's own launch in this sandbox marks its start there too (#1393's marked outer launch).
       const links = harnessLinks(harness, join(usageDir, `harnessbin${tag}`), { env: host, credentials, off: fence });
       if (links) base.PATH = `${links.dir}:${base.PATH || ""}`;
       writeFileSync(outerFile, JSON.stringify(harnessOuterSettings({ harness, domains, writable: [clone, ...addDirs, join(usageDir, "harness")], clone, env: { ...host, ...extra }, credentials, install: harnessInstall(whichSync(harness)), projectDir, bwrapPath, relaySocketDir: socketDir, ripgrep, readable: [usageDir, this.stageRoot(), starts, ...(links?.reads || []), ...reads.all], denied: tools.denied }), null, 2));

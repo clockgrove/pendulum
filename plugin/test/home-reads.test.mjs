@@ -138,7 +138,8 @@ for (const [harness, login] of [["claude", ".credentials.json"], ["codex", "auth
     const { h } = home();
     const { def, env, credentials } = linkedAccount(h, harness);
     const fs = harnessOuterSettings({ harness, home: h, env, credentials }).filesystem;
-    for (const p of [join(def, "skills"), join(def, "settings.json"), join(h, "dotfiles", "rules.md")]) assert.ok(fs.allowRead.includes(p), `${p} would dangle with the home hidden`);
+    for (const p of [join(def, "skills"), join(def, "settings.json")]) assert.ok(fs.allowRead.includes(p), `${p} would dangle with the home hidden`);
+    assert.ok(!fs.allowRead.some((p) => p === join(h, "dotfiles") || p.startsWith(`${join(h, "dotfiles")}/`)), "a link to anywhere but the same name in the default folder opens nothing: the harness could plant one");
     assert.ok(fs.denyRead.includes(join(def, login)), "the default account's login stays denied beside what is shared");
     assert.ok(!fs.allowRead.some((p) => p === def || p === join(def, login)));
     assert.ok(!fs.allowWrite.some((p) => p === def || p.startsWith(`${def}/`)), "shared, not writable");

@@ -22,16 +22,17 @@ import { sdkCacheDir } from "./adapters/vercel-sdk.mjs";
 import { lfsStoreRoot } from "./lfs-store.mjs";
 import { declaredLogins } from "./accounts.mjs";
 import { holdsDir } from "./holds.mjs";
-import { machineRead } from "./machine.mjs";
+import { machineFile, machineRead } from "./machine.mjs";
 
 /**
  * Pendulum's own code on this machine that a serve may run (lib/release.mjs releasesDir), and the adapters' SDKs a
- * Pendulum process imports with a vendor's credentials (lib/adapters/vercel-sdk.mjs): no sandbox may write either. (The
+ * Pendulum process imports with a vendor's credentials (lib/adapters/vercel-sdk.mjs): no sandbox may write either. With
+ * them this machine's machine.json (lib/machine.mjs): its `read` says what every stage may read of the home. (The
  * machine's Git LFS store is denied outright, reads too: credentialPaths.) Every sandbox only writes where it is told to, so this is already out of reach; it is named in each one's write denials too,
  * so a later widening of what a sandbox may write cannot take it in. Named only when it is there: a sandbox cannot bind
  * a path that does not exist, and none can create it (none may write ~/.cache/pendulum).
  */
-export const pendulumCodeDirs = (home = homedir()) => [releasesDir(home), dirname(sdkCacheDir(home))].filter((d) => existsSync(d));
+export const pendulumCodeDirs = (home = homedir()) => [releasesDir(home), dirname(sdkCacheDir(home)), machineFile(home)].filter((d) => existsSync(d));
 
 /** The routing label: an Objective carrying it belongs to a developer's local loop, and the Actions path leaves it alone. */
 export const LOCAL_LABEL = "pendulum:local";
@@ -1109,6 +1110,21 @@ export function stageLogin(harness, env = {}, home = homedir()) {
 const sameDir = (a, b) => resolve(a) === resolve(b) || realish(a) === realish(b);
 const within = (p, d) => p === d || p.startsWith(`${d}/`);
 
+/** The default login folder of a harness that has one a second account can share (`~/.claude`, `~/.codex`), else null. */
+const defaultHarnessDir = (harness, home) => ({ claude: join(home, ".claude"), codex: join(home, ".codex") })[harness] || null;
+
+/**
+ * The second-account layout: the links at the top of the stage's own harness folder (`own`: stageLogin) that lead to
+ * the same name in that harness's default folder, as [{link, real}]. Only those: the stage's harness can write the top
+ * of its own folder, so a link to anywhere else (one planted there, `x -> ~/work/other`) shares nothing and opens
+ * nothing. A settings file linked out to a dotfiles folder is named in machine.json's `read`.
+ */
+function sharedLinks(own, home) {
+  const def = own ? defaultHarnessDir(own.harness, home) : null;
+  if (!def || sameDir(own.dir, def)) return [];
+  return topLinks(own.dir).filter(({ link, real }) => real === realish(join(def, basename(link))));
+}
+
 /** The links at the top of a folder, as [{link, real}] (lstat, then the real path they lead to). */
 const topLinks = (dir) => {
   let names = [];
@@ -1139,8 +1155,8 @@ export function credentialPaths(home = homedir(), env = process.env, { own = nul
   const mine = (l) => !!own && l.harness === own.harness && sameDir(l.dir, own.dir);
   const links = own ? topLinks(own.dir) : [];
   // The second-account layout: a top-level entry of the stage's own folder linking to the same name in the default folder.
-  const def = own ? join(home, { claude: ".claude", codex: ".codex" }[own.harness] || "") : home;
-  const sharesDefault = !!own && def !== home && !sameDir(own.dir, def) && links.some(({ link, real }) => real === realish(join(def, basename(link))));
+  const def = own ? defaultHarnessDir(own.harness, home) : null;
+  const sharesDefault = sharedLinks(own, home).length > 0;
   const shared = (l) => sharesDefault && l.standard && l.harness === own.harness;
   // A shared default folder is denied by what bears its login, not whole (CREDENTIAL_PATHS names `~/.codex` itself).
   const out = fixed.filter((p) => !(sharesDefault && p === def));
@@ -2271,15 +2287,12 @@ export const HARNESS_API_DOMAINS = {
 };
 
 /**
- * Where the links at the top of the stage's own harness folder lead, inside the home: a second account's folder shares
- * the first's settings, skills, plugins and projects by linking to them (credentialPaths' layout), and a developer may
- * link a settings file out to their dotfiles. Its outer sandbox reads them (harnessOuterSettings), or with the home
- * hidden every one would dangle; a credential store stays denied wherever a link leads (homeAllow).
+ * What a second account's harness folder shares with the first: where its top-level links to the same names in the
+ * default folder lead (sharedLinks; settings, skills, plugins, projects). Its outer sandbox reads them
+ * (harnessOuterSettings), or with the home hidden every one would dangle; what bears the default account's login stays
+ * denied (homeAllow). No other link's target: see sharedLinks.
  */
-export function harnessLinked(harness, env = {}, home = homedir()) {
-  const own = stageLogin(harness, env, home);
-  return own ? [...new Set(topLinks(own.dir).map((l) => l.real))].filter((p) => insideHome(p, home) && !within(p, realish(own.dir))) : [];
-}
+export const harnessLinked = (harness, env = {}, home = homedir()) => [...new Set(sharedLinks(stageLogin(harness, env, home), home).map((l) => l.real))];
 
 /**
  * Where the launches of the sandbox whose settings file is `settings` mark their start (proc.mjs SANDBOX_START): a
