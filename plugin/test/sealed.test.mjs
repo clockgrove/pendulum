@@ -25,6 +25,11 @@ test("a job step's sealed start hands the script its credentials on a pipe: it s
   assert.deepEqual(JSON.parse(out), { started: false, key: KEY, open: "kept" });
 });
 
+test("a repository variable over the workflow's env block leaves the sealed start whole: its log never reaches the hand-off (#1408)", { skip: posix }, () => {
+  const out = execFileSync("bash", [join(SCRIPTS, "sealed.sh"), "--input-type=module", "-e", REPORT], { env: { ...process.env, PENDULUM_INPUT_APP_PRIVATE_KEY: KEY, SEALED_TEST_OPEN: "kept", PENDULUM_VALIDATION: "true", PENDULUM_INPUT_VARS: JSON.stringify({ PENDULUM_VALIDATION: "npm test" }) }, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  assert.deepEqual(JSON.parse(out), { started: false, key: KEY, open: "kept" });
+});
+
 test("a sandbox stage's worker is forked sealed: the tokens reach it on its own pipe, never its start environment (#1371)", { skip: posix }, async () => {
   const script = join(mkdtempSync(join(tmpdir(), "sealed-")), "report.mjs");
   writeFileSync(script, REPORT);
