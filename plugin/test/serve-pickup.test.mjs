@@ -7,10 +7,11 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Local, SERVE_RECORD, deadHereHolder, holderId, inheritedHolder, liveStage, localServeStatus, machineIdentity, switchStep } from "../scripts/local.mjs";
+import { Local, SERVE_RECORD, deadHereHolder, holderId, inheritedHolder, liveStage, localServeStatus, localServeText, machineIdentity, settingsAgeText, settingsReadStep, switchStep } from "../scripts/local.mjs";
 import { processRecord, sameProcess } from "../scripts/lib/proc.mjs";
 import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, hostAfterFailedLaunch, launchStage } from "../scripts/stage-host.mjs";
 import { committedWorkflowNow } from "../scripts/lib/local.mjs";
+import { logTo } from "../scripts/lib/inputs.mjs";
 import { DOWNGRADE_LINE, checkoutProblem, markInUse, pendulumBuild, pinDecision, pruneReleases, releaseCheckout, releasesDir, runningPendulum, startProblem } from "../scripts/lib/release.mjs";
 import { claudeLocalSettings, codexLocalConfig, copilotLocalSettings, harnessOuterSettings, srtSettings, versionSettings } from "../scripts/lib/local.mjs";
 
@@ -717,7 +718,7 @@ test("pendulum status names this clone's serve: its release while its process ru
   mkdirSync(join(checkout, ".pendulum"));
   const file = join(checkout, ".pendulum", SERVE_RECORD);
   writeFileSync(file, JSON.stringify({ ...processRecord(process.pid), holder: "h", release: "v9.9.9", since: 1 }));
-  assert.deepEqual(localServeStatus(checkout), { running: true, pid: process.pid, holder: "h", release: "v9.9.9", since: 1 });
+  assert.deepEqual(localServeStatus(checkout), { running: true, pid: process.pid, holder: "h", release: "v9.9.9", since: 1, settingsAt: null });
   writeFileSync(file, JSON.stringify({ ...processRecord(process.pid), start: "1", holder: "h", release: "v9.9.9", since: 1 }));
   assert.equal(localServeStatus(checkout).running, false, "its pid now names another process");
 });
@@ -833,11 +834,60 @@ test("followPin: a failed fetch is tried again after ten minutes, a corrected pi
   }
 });
 
+test("refreshSettings: a failed settings read is logged once, with git's cause and no token, and once when a read gets through again (#1365)", async () => {
+  const token = "ghs_0123456789abcdefghij";
+  const failed = await committedWorkflowNow("/nowhere", "main", { token, git: async () => ({ code: 128, stderr: `fatal: unable to access 'https://x-access-token:${token}@github.com/o/r/': Could not resolve host: github.com\n` }) });
+  assert.equal(failed.cause, "git fetch exit 128: fatal: unable to access 'https://***@github.com/o/r/': Could not resolve host: github.com");
+  // A bare GitHub token with no URL, and serve's own token in a shape no mask knows: neither reaches the cause, on either path.
+  const bare = "ghs_abcdefghijklmnopqrstuvwxyz0123";
+  const own = "s3cr3t-own-token-value";
+  for (const r of [{ code: 128, stderr: `fatal: refused ${bare} and ${own}\n` }, { code: null, thrown: new Error(`spawn failed: ${bare} ${own}`) }]) {
+    const cause = (await committedWorkflowNow("/nowhere", "main", { token: own, git: async () => (r.thrown ? Promise.reject(r.thrown) : r) })).cause;
+    assert.ok(cause && !cause.includes(bare) && !cause.includes(own), cause);
+  }
+  const reads = [failed, failed, { wf: {}, pins: [], branch: "main", error: null }];
+  const loop = Object.assign(Object.create(Local.prototype), { settingsBranch: "main", settingsReadAt: Date.now() - 10 * 60_000, wf: {}, fetchSettings: async () => reads.shift() });
+  const lines = [];
+  // Through the log's own sink: a swapped process.stdout.write would swallow the test runner's reports.
+  logTo({ write: (t) => lines.push(String(t)) });
+  try {
+    for (let i = 0; i < 3; i += 1) await loop.refreshSettings();
+  } finally {
+    logTo(null);
+  }
+  const said = lines.filter((l) => l.includes("origin/main"));
+  assert.equal(said.length, 2);
+  assert.ok(said[0].includes(failed.cause) && !said[0].includes(token));
+  assert.equal(loop.settingsFailed, null, "the read that got through ends the failure");
+  const now = Date.now();
+  assert.equal(settingsReadStep({ read: { wf: {}, pins: [] }, failed: { at: now - 60_000 }, readAt: now - 10 * 60_000, branch: "main", now }).staleMs, 10 * 60_000, "the recovery says how old the kept settings were");
+});
+
+test("settingsReadStep: after a failed read the next tick tries again; after one that gets through, the next waits the interval (#1365)", () => {
+  const now = 1_000_000;
+  const down = settingsReadStep({ read: { unfetched: true, cause: "x" }, failed: null, readAt: now - 5 * 60_000, branch: "main", now });
+  assert.equal(down.readAt, now - 5 * 60_000, "a failed read leaves the last good read's time, so the next tick is due");
+  const up = settingsReadStep({ read: { wf: {}, pins: [] }, failed: down.failed, readAt: down.readAt, branch: "main", now });
+  assert.equal(up.readAt, now, "a read that gets through starts the interval again");
+});
+
+test("pendulum status and the tick line give the age of serve's last settings read while later reads fail (#1365)", () => {
+  const dev = mkdtempSync(join(tmpdir(), "clone-"));
+  const readAt = Date.now() - 12 * 60_000;
+  const loop = Object.assign(Object.create(Local.prototype), { dev, serveRecord: { ...processRecord(process.pid), holder: "h", release: "v9.9.9", since: readAt - 60_000 }, settingsReadAt: readAt, settingsFailed: { at: readAt + 3 * 60_000 } });
+  loop.writeServeRecord();
+  const stale = localServeStatus(dev);
+  assert.equal(stale.settingsAt, readAt, "while reads fail, the record holds the last good read's time");
+  assert.ok(localServeText(stale).includes(settingsAgeText(readAt)));
+  loop.settingsFailed = null;
+  loop.writeServeRecord();
+  assert.equal(localServeStatus(dev).settingsAt, null, "a read that got through clears it");
+});
+
 test("refreshSettings: the default branch is fetched every few minutes, and never with the developer's credential helper", async () => {
   const ad = adopter({ PENDULUM_MODEL: "m1" });
   const loop = Object.assign(Object.create(Local.prototype), { dev: ad.dev, settingsBranch: "main", wf: { PENDULUM_MODEL: "m1" }, token: "t" });
-  const quiet = process.stdout.write;
-  process.stdout.write = () => true;
+  logTo({ write: () => true });
   try {
     await loop.refreshSettings();
     ad.push({ PENDULUM_MODEL: "m2" }, "v0.9.30");
@@ -847,7 +897,7 @@ test("refreshSettings: the default branch is fetched every few minutes, and neve
     await loop.refreshSettings();
     assert.equal(loop.wf.PENDULUM_MODEL, "m2", "a few minutes on, fetched again");
   } finally {
-    process.stdout.write = quiet;
+    logTo(null);
   }
   // The fetch never runs the developer's credential helper: every helper is cleared, and github.com gets serve's own token,
   // from the env, never a prompt.

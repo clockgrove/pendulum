@@ -131,7 +131,7 @@ Start `serve` in its own session:
 - macOS: `pendulum serve >serve.log 2>&1 </dev/null &!` in zsh (`&` then `disown` in bash);
 - anywhere: inside `tmux` or `screen`.
 
-On WSL2, Windows may shut the distribution down with no WSL terminal attached: keep a WSL window open or raise `.wslconfig`'s idle timeout.
+On WSL2, Windows may stop the distribution with no WSL terminal attached: keep one open or raise `.wslconfig`'s idle timeout.
 Nothing restarts `serve` after a reboot.
 
 ### Stopping and pausing
@@ -334,7 +334,7 @@ A name with nothing held exits 1, naming the held ones.
 Each stage records its process and its harness's (pid, start time, run tag) in its usage directory.
 Before a new start, a harness a dead stage of the same Objective left running is killed, only if its start time and run tag still match.
 A stage still running here is not run twice: `run` refuses and `serve` skips it, naming the pid.
-When the start time is unreadable, it refuses too and names the record file; delete it once you have checked the pid.
+With the start time unreadable, it refuses too, naming the record file; delete it after checking the pid.
 
 ### One machine, one budget
 
@@ -354,17 +354,17 @@ Every Pendulum loop on a machine shares one stage budget; each stage doing work 
 
 ### Settings and repins while `serve` runs
 
-Every three minutes `serve` rereads the default branch's workflow and repository variables.
-These apply to stages started after the read:
-`PENDULUM_MAX_CONCURRENT`, `PENDULUM_LOCAL_MAX_CONCURRENT`, `PENDULUM_MODEL`, `PENDULUM_SUBAGENT_MODEL`, `PENDULUM_SUBAGENT_EFFORT`, `PENDULUM_REVIEWER_MODEL`, `PENDULUM_EFFORT`, `PENDULUM_REVIEWER_EFFORT`, `PENDULUM_REBASE_EFFORT`, `PENDULUM_VALIDATION`, `PENDULUM_LOCAL_VALIDATION`, `PENDULUM_REGENERATE`, `PENDULUM_RESUME_POLICY`, `PENDULUM_PROMPT_CACHE_TTL`, `PENDULUM_REBASE_LIMIT`, `PENDULUM_GUESS_HOURS`, `PENDULUM_TIME_ZONE`, `PENDULUM_LOCAL_MEDIA_MAX_MB` and `PENDULUM_LOCAL_DOMAINS` (your shell's own hosts still added to it).
+Every three minutes `serve` rereads the default branch's workflow and repository variables; a failed read, logged once with its cause, keeps both until the next good read, retried each tick; the tick line and `pendulum status` show their age.
+These apply to later stages:
+`PENDULUM_MAX_CONCURRENT`, `PENDULUM_LOCAL_MAX_CONCURRENT`, `PENDULUM_MODEL`, `PENDULUM_SUBAGENT_MODEL`, `PENDULUM_SUBAGENT_EFFORT`, `PENDULUM_REVIEWER_MODEL`, `PENDULUM_EFFORT`, `PENDULUM_REVIEWER_EFFORT`, `PENDULUM_REBASE_EFFORT`, `PENDULUM_VALIDATION`, `PENDULUM_LOCAL_VALIDATION`, `PENDULUM_REGENERATE`, `PENDULUM_RESUME_POLICY`, `PENDULUM_PROMPT_CACHE_TTL`, `PENDULUM_REBASE_LIMIT`, `PENDULUM_GUESS_HOURS`, `PENDULUM_TIME_ZONE`, `PENDULUM_LOCAL_MEDIA_MAX_MB` and `PENDULUM_LOCAL_DOMAINS` (plus your shell's hosts).
 Other settings and your shell's variables wait for a restart; `serve` logs each change.
 
 **Following a new pin.** A `serve` started from a clean checkout of a release tag follows a later pin (`uses: clockgrove/pendulum@<ref>`, a `vX.Y.Z` tag or full commit SHA).
 - It fetches only from `github.com/clockgrove/pendulum`, without your git config, into `~/.cache/pendulum/releases` (the newest three kept).
-- It hashes every file after the fetch and again before running; any difference stops the switch.
+- Every file is hashed after the fetch and before running; a mismatch stops the switch.
 - New stages start on it at once.
-- At the next tick no stage is starting or ending and no probe runs, `serve` restarts on it, same pid, holding picks, resumes and reviews until then. Stages in flight run on; it collects each once.
-- `pendulum status` names serve's release or that it is not running; with `<issue>`, the stage's too.
+- Once no stage starts or ends and no probe runs, `serve` restarts on it (same pid), holding picks, resumes and reviews meanwhile; stages in flight run on, each collected once.
+- `pendulum status` names serve's release, or that it is not running; with `<issue>`, the stage's.
 - An older release, a branch, a short SHA or a moving tag (`v0.9`) is named once and not followed.
 - A failed fetch is retried in ten minutes.
 - A `serve` from any other checkout, or `serve --once`, keeps its code and says the pin differs.
@@ -416,11 +416,11 @@ Any other `PENDULUM_*` name is dropped from stages and logged, and doctor warns.
   An Objective's harness and model labels override them ([USAGE.md](USAGE.md), Choose the harness and models).
 - **`PENDULUM_RESUME_POLICY`, `PENDULUM_COMPACTION_WINDOW`, `PENDULUM_PROMPT_CACHE_TTL`:** the session settings, as on the Action.
 - **`PENDULUM_LOCAL_DOMAINS`:** more hosts every stage may reach, space or comma separated; the workflow's list and your shell's add together.
-  Write host names or `*.` names; Codex and Copilot drop `host:port`, IP and `localhost` entries, and doctor warns.
+  Write host or `*.` names; Codex and Copilot drop `host:port`, IP and `localhost` entries, and doctor warns.
 - **`PENDULUM_LOCAL_ENV`:** more variable names a stage may see; the stage environment is an allow-list.
 - **`PENDULUM_WORKER_SECRETS`:** the worker's secrets ([Worker secrets](#worker-secrets)).
 - **`PENDULUM_LOCAL_SETUP`:** the setup command for your machine (the workflow's assumes a fresh runner).
-- **`PENDULUM_LOCAL_VALIDATION`:** the validation commands to run locally when some of the workflow's cannot run in a sandbox; required checks still run the full set.
+- **`PENDULUM_LOCAL_VALIDATION`:** local validation commands, for when some of the workflow's cannot run sandboxed; required checks still run the full set.
 - **`PENDULUM_LOCAL_DB=1`, `PENDULUM_LOCAL_DB_INIT`, `PENDULUM_PG_BIN`:** a throwaway Postgres per validation command ([Databases](#databases)).
   For `PENDULUM_PG_BIN` the workflow wins; a shell value reaches a stage only when `PENDULUM_LOCAL_ENV` names it.
 - **`PENDULUM_TIME_ZONE`:** the zone for visible times (INSTALL.md, Time zone); the repository's setting wins over your shell's.
