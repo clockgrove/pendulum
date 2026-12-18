@@ -7,6 +7,7 @@
 // on spending; the repository itself is the release check's to delete or keep. bench/README.md, Scenarios.
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
@@ -206,6 +207,49 @@ export function writerTold(replies, issue, commentId) {
   const judged = under("judged");
   const late = handled.some((h) => judged.some((j) => Number(h.id) > Number(j.id)));
   return { handled, judged, told: handled[0] ?? judged[0] ?? null, twice: handled.length > 1 || judged.length > 1, late };
+}
+
+/**
+ * mid-stage-push-review's maintainer comment on the PR (#1382): a line for `src/<fn>.mjs` carrying `ticket`, minted when
+ * the comment is posted, so no work stage can have written it and the answer pass always has a commit to push. A request
+ * the worker may already have met (v0.10.123's "a one-line comment saying what it computes") left the answer pass
+ * nothing to push, and the scenario nothing to judge.
+ */
+export function reviewAsk(fn, ticket = randomBytes(4).toString("hex")) {
+  const line = `// Review ticket ${ticket}`;
+  return { ticket, line, body: `Please make \`${line}\` the first line of \`src/${fn}.mjs\`, exactly as written, above everything already there.` };
+}
+
+/**
+ * mid-stage-push-review's read of the merged PR's `commits` (oldest first) around the operator's `pushed`: `replaced` when
+ * it is not among them, `dropped` when nothing follows it (reviewAsk leaves the answer pass a commit to push every run, so
+ * an answer not pushed onto the operator's head was lost or never made), else `next`, the commit straight after it.
+ */
+export function afterPush(commits, pushed) {
+  const at = commits.indexOf(pushed);
+  if (at < 0) return { verdict: "replaced" };
+  if (at === commits.length - 1) return { verdict: "dropped" };
+  return { verdict: "next", next: commits[at + 1] };
+}
+
+/**
+ * mid-stage-push-review: the review stage's answer pass running now, from progressNowOf's row `now` (the stage's progress
+ * comment and when its step began): `{key, url}`, `key` one per pass and `url` its stage's progress comment; null for any
+ * other step, an ended stage or none.
+ */
+export const answerNow = (now) => (now?.stage === "review" && !now.ended && String(now.step ?? "").startsWith(ROWS.answer[1]) ? { key: `${now.url} ${now.since}`, url: now.url } : null);
+
+/**
+ * mid-stage-push-review: the head a review stage's answer pass leases its push on, from the PR's `reviews`: the commit_id
+ * of Pendulum's newest review of Objective `issue`, which review.mjs posts on the head its reviewer read, and only while
+ * that is still GitHub's head, before the answer pass runs. The operator's commit goes onto it as a fast-forward, which
+ * GitHub refuses once the answer has pushed, so a push that lands always lands before the answer's. Null when there is
+ * none.
+ */
+export function reviewedHead(reviews, issue) {
+  const mark = marker(issue, "review");
+  const own = (reviews || []).filter((r) => r?.user?.type === "Bot" && String(r?.body ?? "").startsWith(mark) && r.commit_id);
+  return own.sort((a, b) => Date.parse(a.submitted_at) - Date.parse(b.submitted_at)).at(-1)?.commit_id ?? null;
 }
 
 /** `base`, or `base2`, `base3`… : the first not in `taken` (a re-run never adds a function the module already has). */
@@ -1140,10 +1184,10 @@ export const SCENARIOS = [
     issues: "#1348",
     minutes: 75,
     proves: "a person's push to an Objective's existing branch while its review stage's answer pass runs is taken as the branch's newest state: the answer's leased push is refused as stale, Pendulum carries the answer's commits onto the person's head and pushes them, the review runs again on the commits it never read, and the Objective merges with the person's commit on its PR and no Block",
-    cost: "one small Objective (a work stage, a review stage with one answer pass, and the review stage the push sends it back to)",
-    changes: "posts a maintainer's comment on the Objective's PR (an answer pass applies it), then pushes one commit of the operator's adding notes/<fn>.md onto the PR's head while that answer pass runs",
+    cost: "one small Objective (a work stage, a review stage with one answer pass, and the review stage the push sends it back to); one more review stage with an answer pass for each round the answer's push wins",
+    changes: "posts a maintainer's comment on the Objective's PR asking for a line in src/<fn>.mjs that carries a ticket minted then (an answer pass applies it), then pushes one commit of the operator's adding notes/<fn>.md onto the head Pendulum's review read while that answer pass runs; a fresh ticket and push for each round the answer's push wins",
     bases: ["digitFlipCount"],
-    steps: ["file the Objective; once its PR opens, comment on it as a maintainer asking for a header comment in src/<fn>.mjs", "once the review stage's progress card says it is answering the review, push one commit adding notes/<fn>.md onto the PR's head (not exercised when the head moved first: the answer was pushed already)", "wait for the Objective to end; assert merged, closed, no Blocked notice, the operator's commit on the PR followed straight by the answer's commit carried onto it (it changes src/<fn>.mjs, authored before it was committed again), and notes/<fn>.md on main", "sweep"],
+    steps: ["file the Objective; once its PR opens, comment on it as a maintainer asking for `// Review ticket <ticket>` as src/<fn>.mjs's first line, the ticket minted then, so the answer pass always has a commit to make", "once the review stage's progress card says it is answering the review, push one commit adding notes/<fn>.md as a fast-forward onto the head Pendulum's newest review read; when GitHub refuses it (the answer pushed first), wait for that stage's end and go again with a fresh ticket", "wait for the Objective to end; assert merged, closed, no Blocked notice, the operator's commit on the PR followed straight by the answer's commit carried onto it (it changes src/<fn>.mjs, authored before it was committed again; none after the operator's fails), and notes/<fn>.md on main", "sweep"],
     objectives: ([fn]) => [mathObjective(fn, "how many times an integer's decimal digits switch between even and odd", `\`${fn}(0)\` returns 0, \`${fn}(12)\` returns 1, \`${fn}(2468)\` returns 0 and \`${fn}(-1234)\` returns 3 (the sign is ignored)`, { extra: [`\`notes/${fn}.md\`, if a maintainer adds it to the branch, is theirs: keep it as they wrote it.`], also: [`notes/${fn}.md`] })],
     async run(c) {
       const [o] = this.objectives(c.names);
@@ -1152,26 +1196,45 @@ export const SCENARIOS = [
       const branch = `pendulum/${n}`;
       const own = (x) => x.user?.type === "Bot";
       const pr = await c.prOrEnd(n, { every: 10_000 });
-      // A maintainer's word no pass has read: the review stage's answer pass applies it in a commit, and pushes it.
-      await c.api(`repos/${c.repo}/issues/${pr.number}/comments`, { method: "POST", body: { body: `Please start \`src/${o.fn}.mjs\` with a one-line comment saying what \`${o.fn}\` computes.` } });
-      // A review with nothing to answer ends with no answer pass: nothing to push into, so not exercised.
-      const reached = await c.waitFor(`#${n}'s review stage answering the review, or #${n}'s end`, async () => {
-        const now = progressNowOf(await c.issueComments(n), n, own);
-        if (now?.stage === "review" && !now.ended && String(now.step ?? "").startsWith(ROWS.answer[1])) return "answer";
-        return objectiveEnd(await c.issue(n)) ? "ended" : null;
-      }, { every: 5_000 });
-      if (reached === "ended") return c.notExercised(`#${n} ended with no answer pass running in its review stage`);
-      const head = (await c.pull(pr.number)).head.sha;
-      const commit = await operatorCommit(c, { parent: head, path: `notes/${o.fn}.md`, text: `A maintainer's note on ${o.fn}, pushed to ${branch} while its answer pass ran.\n`, message: `notes/${o.fn}.md: a maintainer's push mid-review (mid-stage-push-review scenario)` });
-      try {
+      // Rounds until the operator's push lands inside an answer pass (#1382). Each round posts a maintainer's word no pass
+      // has read, whose ticket is minted then, so the work stage cannot have met it and the answer pass always has a
+      // commit to push; an unread decision holds the merge until an answer pass applies it. When that pass's own push wins
+      // the race, GitHub refuses the operator's fast-forward; that stage is left to end and the next round's ticket gets
+      // an answer pass of its own. The scenario's bound ends the rounds.
+      const tickets = [];
+      const spent = new Set();
+      let ask = null;
+      let commit = null;
+      for (;;) {
+        ask = reviewAsk(o.fn);
+        tickets.push(ask.ticket);
+        c.evidence.tickets = tickets;
+        await c.api(`repos/${c.repo}/issues/${pr.number}/comments`, { method: "POST", body: { body: ask.body } });
+        let pass = null;
+        const reached = await c.waitFor(`#${n}'s review stage answering ticket ${ask.ticket}, or #${n}'s end`, async () => {
+          pass = answerNow(progressNowOf(await c.issueComments(n), n, own));
+          if (pass && !spent.has(pass.key)) return "answer";
+          return objectiveEnd(await c.issue(n)) ? "ended" : null;
+        }, { every: 5_000 });
+        // An unread maintainer decision holds the merge until an answer pass applies it: an end before one is a failure.
+        if (reached === "ended") return c.fail(`#${n} ended ${objectiveEnd(await c.issue(n))} with no answer pass for the maintainer's ticket ${ask.ticket}`);
+        const head = reviewedHead(await ghApi(`repos/${c.repo}/pulls/${pr.number}/reviews?per_page=100`, { paginate: true }), n);
+        const made = head ? await operatorCommit(c, { parent: head, path: `notes/${o.fn}.md`, text: `A maintainer's note on ${o.fn}, pushed to ${branch} while its answer pass ran.\n`, message: `notes/${o.fn}.md: a maintainer's push mid-review (mid-stage-push-review scenario)` }) : null;
         // A fast-forward only: refused when the answer was pushed first.
-        await c.api(`repos/${c.repo}/git/refs/heads/${branch}`, { method: "PATCH", body: { sha: commit.sha, force: false } });
-      } catch (e) {
-        if (e.status === 422) return c.notExercised(`${branch} moved past ${head.slice(0, 8)} before the operator's push: the answer was pushed first`);
-        throw e;
+        const landed = made && (await c.api(`repos/${c.repo}/git/refs/heads/${branch}`, { method: "PATCH", body: { sha: made.sha, force: false } }).then(() => true, (e) => (e.status === 422 ? false : Promise.reject(e))));
+        if (landed) {
+          commit = made;
+          break;
+        }
+        spent.add(pass.key);
+        c.log(`round ${tickets.length}: ${branch} had moved past ${head ? head.slice(0, 8) : "(no review of Pendulum's)"} before the operator's push, the answer pushed first; a fresh ticket once that stage ends`);
+        await c.whileRuns(n, `the review stage that answered ticket ${ask.ticket} to end`, async () => {
+          const now = progressNowOf(await c.issueComments(n), n, own);
+          return !now || now.url !== pass.url || now.ended;
+        }, { every: 5_000 });
       }
       c.evidence.pushed = commit.sha;
-      c.log(`${branch} moved by the operator to ${commit.sha.slice(0, 8)} while #${n}'s answer pass runs`);
+      c.log(`${branch} moved by the operator to ${commit.sha.slice(0, 8)} while #${n}'s answer pass runs (round ${tickets.length})`);
       const end = await c.ended(n);
       const merged = await c.pull(pr.number);
       const blocks = await c.blockMarks(n);
@@ -1179,13 +1242,13 @@ export const SCENARIOS = [
       if (end !== "closed" || !merged.merged) return c.fail(`#${n} ended ${end}, PR #${pr.number} ${merged.merged ? "merged" : "not merged"}${blocks ? `; ${blocks} Blocked notice(s)` : ""}`);
       if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${n}`);
       const commits = (await ghApi(`repos/${c.repo}/pulls/${pr.number}/commits?per_page=100`, { paginate: true })).map((x) => x.sha);
-      const at = commits.indexOf(commit.sha);
-      if (at < 0) return c.fail(`PR #${pr.number}'s commits do not include the operator's ${commit.sha.slice(0, 8)}: Pendulum replaced the person's push`);
-      if (at === commits.length - 1) return c.notExercised(`no commit of Pendulum's came after the operator's ${commit.sha.slice(0, 8)}: the answer pass pushed nothing after it`);
+      const after = afterPush(commits, commit.sha);
+      if (after.verdict === "replaced") return c.fail(`PR #${pr.number}'s commits do not include the operator's ${commit.sha.slice(0, 8)}: Pendulum replaced the person's push`);
+      if (after.verdict === "dropped") return c.fail(`no commit of Pendulum's came after the operator's ${commit.sha.slice(0, 8)}: the answer to the maintainer's ticket ${ask.ticket} was not carried onto the push`);
       // The carry: a take puts the answer's commits straight onto the operator's head, so the next commit is the answer's,
       // made for the maintainer's comment (src/<fn>.mjs) and authored before Pendulum committed it again onto that head
       // (its author kept, Pendulum the committer). A later stage's own commit has neither.
-      const next = await c.api(`repos/${c.repo}/commits/${commits[at + 1]}`);
+      const next = await c.api(`repos/${c.repo}/commits/${after.next}`);
       c.evidence.carried = next.sha;
       if (!(next.files ?? []).some((x) => x.filename === `src/${o.fn}.mjs`)) return c.fail(`the commit after the operator's, ${next.sha.slice(0, 8)}, does not change src/${o.fn}.mjs: the answer's commit was not carried onto the push`);
       if (!(Date.parse(next.commit.author.date) < Date.parse(next.commit.committer.date))) return c.fail(`the commit after the operator's, ${next.sha.slice(0, 8)}, was authored when it was committed (${next.commit.author.date}): a new commit, not the answer's carried onto the push`);
