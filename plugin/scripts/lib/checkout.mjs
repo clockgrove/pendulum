@@ -334,7 +334,8 @@ export async function stageChanges(checkout, start, env = process.env) {
 /**
  * Run one shell command in the checkout with the model secrets scrubbed from its env, in the backend's sandbox (on
  * Actions, as the agent uid). `asRunner`: the repository's `setup`, which may need sudo, runs as the runner uid on a
- * clean default-branch tree Pendulum made, never on branch code. `started`: whether the command started in its sandbox
+ * clean default-branch tree Pendulum made, never on branch code; Pendulum's credentials are in its memory alone by then
+ * (lib/sealed-env.mjs), in no environment /proc shows that uid. `started`: whether the command started in its sandbox
  * (proc.mjs SANDBOX_START), so a sandbox that failed to start, twice, is told from a command that failed; null where
  * nothing marks it.
  */

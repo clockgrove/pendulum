@@ -46,6 +46,16 @@ const PM_WORKSPACE = /^(-r|--recursive|-w|--workspace|-ws|--workspaces|--workspa
 const PM_VALUED = new Set(["--filter", "-F", "--workspace", "-w", "--loglevel", "--registry", "--reporter", "--cache", "--userconfig", "--tag"]);
 // The install commands of each package manager, and the scripts an install runs (npm's documented lifecycle).
 const INSTALLS = { npm: new Set(["ci", "install", "i", "add", "clean-install", "ic", "install-clean", "isntall"]), pnpm: new Set(["install", "i", "add"]), yarn: new Set(["install", "add"]), bun: new Set(["install", "i", "add"]) };
+// Every subcommand that installs or builds packages, so runs their install scripts where scripts are on (each manager's
+// own command list and aliases): commandRefs `installs`.
+const INSTALL_LIKE = {
+  npm: new Set([...INSTALLS.npm, "in", "ins", "inst", "insta", "instal", "isnt", "isnta", "isntal", "update", "up", "upgrade", "udpate", "rebuild", "rb", "install-test", "it", "install-ci-test", "cit", "clean-install-test", "sit", "dedupe", "ddp", "link", "ln"]),
+  pnpm: new Set([...INSTALLS.pnpm, "update", "up", "upgrade", "rebuild", "rb", "install-test", "it", "dedupe", "link", "ln"]),
+  yarn: new Set([...INSTALLS.yarn, "up", "upgrade", "upgrade-interactive", "rebuild", "dedupe", "link"]),
+  bun: new Set([...INSTALLS.bun, "update", "link"]),
+};
+// The environment names npm and pnpm read `ignore-scripts` from.
+const IGNORE_SCRIPTS_ENV = ["npm_config_ignore_scripts", "NPM_CONFIG_IGNORE_SCRIPTS"];
 const LIFECYCLE = ["preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare"];
 // What a package manager reads beside each package.json it runs from: its configuration and hook files.
 const PM_FILES = { npm: [".npmrc"], pnpm: [".npmrc", ".pnpmfile.cjs", "pnpm-workspace.yaml"], yarn: [".yarnrc", ".yarnrc.yml", ".npmrc"], bun: ["bunfig.toml", ".npmrc"] };
@@ -167,11 +177,15 @@ export function simpleCommand(command) {
  * - `unresolved`: what setup may run and is not one fixed string, in a place it runs it (a variable, a substitution's
  *   output but a fixed program's, a glob, a brace expansion), a `cd` it cannot follow, `.` (the whole repository) outside
  *   `pip install`, a command that does not parse: each with why. Any other computed word is data.
+ * - `installs`: each package install or build it makes (npm, pnpm, yarn, bun: INSTALL_LIKE), {manager, sub, global,
+ *   workspace (a workspace option), dirs (the directories it runs in, `--prefix` and `cd` followed; none when they
+ *   cannot be), flag ("off" for `--ignore-scripts`, "on" for `--ignore-scripts=false`, else null), env (the same from
+ *   `npm_config_ignore_scripts`, npm and pnpm only)}.
  * A word whose fixed start is a URL, `~/`, `$HOME/`, an absolute path outside `roots`, or a variable `env` holds as such
  * a path, names no repository file, and neither does a requirement spec (`uv==${V}`).
  */
 export function commandRefs(command, { cwd = "", errexit = true, env = null, roots = [] } = {}) {
-  const out = { paths: new Set(), guarded: new Set(), scripts: new Set(), unresolved: new Set() };
+  const out = { paths: new Set(), guarded: new Set(), scripts: new Set(), unresolved: new Set(), installs: [] };
   // Every value each variable is given anywhere in the command (an assignment, `export`, `env NAME=`, a `for` loop's
   // words, `read`): a reference is each of them, never only the last one written.
   const vars = new Map();
@@ -906,6 +920,10 @@ export function commandRefs(command, { cwd = "", errexit = true, env = null, roo
     let first = true;
     let sub = null;
     let ignoreScripts = false;
+    // `--ignore-scripts` as the command line last sets it: "off" (scripts off), "on", or null when it does not say.
+    let scriptsFlag = null;
+    // An option that only prints (`yarn --version`): no install.
+    let prints = false;
     let global = false;
     // The words in operand places, in order: the subcommand first.
     const operands = [];
@@ -928,6 +946,9 @@ export function commandRefs(command, { cwd = "", errexit = true, env = null, roo
       role.set(w, "skip");
       if (v === "--") break;
       if (v === "--ignore-scripts") ignoreScripts = true;
+      if (v === "--ignore-scripts" || v === "--ignore-scripts=true") scriptsFlag = "off";
+      if (v === "--ignore-scripts=false" || v === "--no-ignore-scripts") scriptsFlag = "on";
+      if (v === "--version" || v === "-v" || v === "--help" || v === "-h") prints = true;
       if (v === "-g" || v === "--global" || v === "--location=global") global = true;
       if (v.startsWith("-")) {
         const opt = v.split("=")[0];
@@ -966,6 +987,15 @@ export function commandRefs(command, { cwd = "", errexit = true, env = null, roo
       if (scriptPlace && !global) unknown(w.text, "a script Pendulum cannot name", mode.spec);
     };
     operands.forEach((w, i) => nameAt(w, i));
+    // An install or a build of packages, wherever it writes (commandRefs `installs`): never read from text that may
+    // not be code. `env`: what the command or its start environment gives the name npm and pnpm read, when every value
+    // given is the same fixed one ("off", "on"), "mixed" when they differ or one is computed, null when none is given.
+    if (!mode.spec && !prints && (INSTALL_LIKE[pm]?.has(sub) || (pm === "yarn" && sub === null))) {
+      const given = pm === "npm" || pm === "pnpm" ? IGNORE_SCRIPTS_ENV.flatMap((n) => [...(vars.get(n) ?? []), ...(typeof env?.[n] === "string" ? [env[n]] : [])]) : [];
+      const says = (v) => (v === "true" ? "off" : v === "false" ? "on" : "mixed");
+      const fromEnv = !given.length ? null : given.every((v) => typeof v === "string" && says(v) === says(given[0])) ? says(given[0]) : "mixed";
+      out.installs.push({ manager: pm, sub: sub ?? "install", global, workspace: anyPackage, dirs: [...dirs], flag: scriptsFlag, env: fromEnv });
+    }
     // A global install, or an npm subcommand that runs no package script (config, login, view, …), fences nothing.
     if (global) {
       // Its package names are no runners either (`npm i -g pnpm`).
@@ -1147,7 +1177,7 @@ export function commandRefs(command, { cwd = "", errexit = true, env = null, roo
   // Every path-looking word of the text, as Pendulum read a command before it parsed one: never fewer files than that.
   for (const p of wordScan(text)) add("paths", p, true, start, true);
   const scripts = [...out.scripts].map((s) => s.split("\0")).map(([pkg, name, kind]) => (kind ? { pkg, name, lifecycle: kind.slice(10) } : { pkg, name }));
-  return { paths: [...out.paths], guarded: [...out.guarded], scripts, unresolved: [...out.unresolved] };
+  return { paths: [...out.paths], guarded: [...out.guarded], scripts, unresolved: [...out.unresolved], installs: out.installs };
 }
 
 // commandWords: commands that only set up how the next one runs; programs whose first operand names what they run;

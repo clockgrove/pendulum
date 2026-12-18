@@ -228,7 +228,7 @@ test("with accounts declared, each stage job picks its account first and its ste
   const action = readFileSync(join(ROOT, "action.yml"), "utf8");
   assert.match(action, /inputs\.mode != 'watch' && inputs\.mode != 'account'/, "no harness install in account mode");
   assert.match(action, /PENDULUM_STAGE_ACCOUNT: \$\{\{ inputs\.account \}\}/);
-  assert.match(action, /account\)\s+node "\$PENDULUM_PLUGIN_ROOT\/scripts\/objective-account\.mjs"/);
+  assert.match(action, /account\)\s+run objective-account\.mjs /);
 });
 
 test("a workflow rendered for other accounts than PENDULUM_ACCOUNTS declares passes no credential: the account step picks none and the stage asks for a re-render (#351)", async () => {

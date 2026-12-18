@@ -199,7 +199,7 @@ Rules:
 
 The launcher starts the stage detached as the sandbox's default user, and exits. The stage runs the same `worker.mjs` or `review.mjs` as on Actions.
 
-- **Who holds what.** Pendulum's process keeps the App's write token and a read-only token in memory, never in a file; fresh ones come over a 600 socket. The harness runs as `pendulum-agent` with the read-only token. Only the stage harness's credential, `vercel_ai_gateway_key`, `openrouter_api_key` and opted-in worker secrets enter the sandbox.
+- **Who holds what.** Pendulum's process keeps the App's write token and a read-only token in memory, in no file or start environment; fresh ones over a 600 socket. The harness runs as `pendulum-agent` with the read-only token. Only the stage harness's credential, `vercel_ai_gateway_key`, `openrouter_api_key` and opted-in worker secrets enter the sandbox.
 - **The harness's own sandbox.** Each harness runs its commands in bubblewrap inside the agent's confinement, with local mode's lists and `allowed_domains` as the network allow list. The start command installs bubblewrap and socat for every harness, ripgrep for Claude Code, and slirp4netns, iptables and iproute2 for Copilot. Package steps run with only `HOME` and `PATH`.
 - **Confinement without systemd** (`proc.mjs` `NAMESPACE_WRAP`): `unshare`, `setpriv` and a cgroup v2 group. Every mount is read-only, nosuid and nodev (`/dev`: read-only and nosuid) except `/proc`, `/dev/pts`, the agent's home and its private temp and lock directories. The agent has its own PID namespace, no capabilities and umask 077. Proof: `PENDULUM_CHECK_AGENT=1 node bench/sandbox-check.mjs --agent` in a throwaway VM.
 - **Open to every uid:** user namespaces, and no netfilter, so no per-uid network rule. Something outside the guest answers HTTP on TCP port 23456; Pendulum does not block it.
@@ -263,9 +263,9 @@ The adopter's image is a snapshot of a sandbox that ran the adopter's setup comm
 | --- | --- |
 | Base | `baseImage(PENDULUM_NODE_VERSION)`, 2 vCPUs, full network, tagged `pendulum=image`, `pendulum-image=<repository id>`, `sha=<head>`. |
 | Clone | The default branch's head into `/opt/pendulum/<repo>` from a git bundle; origin the plain GitHub URL, no credential. |
-| Packages | git-lfs, gh, getcap, bubblewrap, socat and ripgrep, as root. |
+| Packages | git-lfs, gh, getcap, bubblewrap, socat, ripgrep, procps: root. |
 | Setup | `PENDULUM_SETUP` with `CI=true`; its exports kept at `/opt/pendulum/setup-env.json`. |
-| Dependencies | The worker's install command (`PENDULUM_INSTALL`), online. |
+| Dependencies | The worker's install (`PENDULUM_INSTALL`), online, unprivileged. |
 | Harness CLIs | Claude Code, Codex and Copilot, each at its `harness_version` pin, else the newest release at least `harness_min_age_days` old. |
 | Privileged config | Fails the build when setup changed sudoers, `/etc/ld.so.preload`, system or user git config, `/etc/environment`, PAM, harness config, the clone's `.git/config` or hooks, setuid or setgid files, file capabilities, or privileged accounts. Files an installed dpkg package owns unmodified pass. |
 | Snapshot | The sandbox stays stopped, tagged with the snapshot: the image's vendor-side record. |

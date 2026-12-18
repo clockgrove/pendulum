@@ -2149,6 +2149,7 @@ export async function repositoryChecks({ inputs, checkout, env = process.env, ru
   const absent = list.filter((p) => !existsSync(join(checkout, p.replace(/\/$/, ""))));
   out.push(absent.length ? WARN("protected paths", `absent: ${absent.join(", ")}`, "the list still applies; absent paths cannot be touched") : PASS("protected paths", list.join(", ")));
   out.push(...(await setupFilesCheck({ inputs, checkout, list, env })));
+  out.push(...(await installScriptsCheck({ inputs, checkout, install, env })));
   const skillsDir = join(checkout, ".agents", "skills");
   if (existsSync(skillsDir)) {
     for (const name of readdirSync(skillsDir)) {
@@ -2287,6 +2288,48 @@ export async function setupFilesCheck({ inputs, checkout, list = protectedPaths(
   const scripts = guard.scripts.map((x) => `${x.pkg === "*" ? "any package.json" : x.pkg} scripts.${x.name}`);
   const parts = [...(files.length ? [`${files.join(", ")} protected`] : []), ...(guarded.length ? [`a push changing ${listed(guarded)} is refused`] : []), ...(scripts.length ? [`and one changing ${listed(scripts)}`] : [])];
   out.unshift(PASS("setup files", `${parts.length ? `${parts.join("; ")}: what the command names or runs by name (a PATH entry, a package.json script and what it runs, an install's lifecycle scripts, a package manager's own files)` : "the command names no repository file it runs"}. ${SETUP_NOT_FOLLOWED}`));
+  return out;
+}
+
+/**
+ * What installScriptsCheck decides on, for one command: `made`, the installs it makes with install scripts on
+ * (setupGuard `installs`), and `unread`, what was not read for installs: the `files` the command runs and what it runs
+ * that cannot be named (`unresolved`).
+ */
+export async function installsMade(command, checkout, env = process.env) {
+  const { files, guard } = await setupRuns(command, checkout, env);
+  return { made: guard.installs, unread: { files, unresolved: guard.unresolved } };
+}
+
+/**
+ * The package installs a setup or install command makes with install scripts on (#1371): one row for each setting set,
+ * WARN when it makes one, else PASS. Decided on the command as bash parses it and the package manager's own settings
+ * (logic.mjs setupGuard `installs`: any install or build subcommand of npm, pnpm, yarn or bun, a global one too, in
+ * the command or a package.json script it runs; off by `--ignore-scripts`, then `npm_config_ignore_scripts`, then the
+ * `ignore-scripts` key of the .npmrc the manager reads), never on the command's text. What it says of each manager is
+ * what that manager does: npm and Yarn run every dependency's install scripts; pnpm from version 10 and Bun run the
+ * repository's own and those of the dependencies it allows (`onlyBuiltDependencies`, `trustedDependencies`), neither of
+ * which is read here, so theirs "may run". Every row names what was not read, and claims nothing of it: the files the
+ * command runs (a shell script's own installs) and any other program it starts. `install`: the command the setting
+ * resolves to (checkout.mjs installCommand), null for none.
+ */
+export async function installScriptsCheck({ inputs, checkout, install = installCommand(checkout, inputs.install), env = process.env }) {
+  const at = (x) => (x.global ? "global" : x.workspace ? "every workspace package" : !x.dirs.length ? "a directory doctor cannot follow" : x.dirs.map((d) => d || "the root package").join(", "));
+  const fix = "turn scripts off on that install (--ignore-scripts; for npm and pnpm also ignore-scripts=true in the .npmrc beside its package.json), then build by name only the packages that need it";
+  const out = [];
+  for (const [name, command, as] of [["setup", inputs.setup, "as the runner, with its sudo"], ["install", install, "in every stage, as the agent user"]]) {
+    if (!command) continue;
+    const { made: installs, unread: { files, unresolved } } = await installsMade(command, checkout, env);
+    const guard = { installs, unresolved };
+    const unread = `Not read: installs made inside ${files.length ? `the files it runs (${listed(files, 4)}) or ` : ""}another program it starts${guard.unresolved.length ? `, and what it runs that doctor cannot name (${listed(guard.unresolved, 2)})` : ""}`;
+    const made = [...new Set(guard.installs.map((x) => `${x.manager} ${x.sub} (${at(x)})`))];
+    if (!made.length) {
+      out.push(PASS(`${name} scripts`, `the ${name} command itself makes no package install with install scripts on. ${unread}`));
+      continue;
+    }
+    const all = guard.installs.some((x) => x.manager === "npm" || x.manager === "yarn");
+    out.push(WARN(`${name} scripts`, `the ${name} command installs packages with install scripts on: ${listed(made, 4)}. ${all ? "npm and Yarn run every dependency's install scripts" : "pnpm from version 10 and Bun run the install scripts of the dependencies the repository allows, older pnpm every dependency's, so they may run"} ${as}. ${unread}`, fix));
+  }
   return out;
 }
 

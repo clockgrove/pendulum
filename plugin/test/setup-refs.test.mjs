@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { commandRefs } from "../scripts/lib/shell.mjs";
 import { fixScopeReason, fixScopeRefused, guardCovers, guardLinks, scriptsChanged, setupFilesNote, setupGuard, setupPaths } from "../scripts/lib/logic.mjs";
-import { checkoutIo, setupFilesCheck } from "../scripts/doctor.mjs";
+import { checkoutIo, installScriptsCheck, installsMade, setupFilesCheck } from "../scripts/doctor.mjs";
 import { protectSetup } from "../scripts/setup.mjs";
 
 const paths = (c, ctx) => commandRefs(c, ctx).paths;
@@ -166,3 +166,18 @@ test("setupFilesNote: each entry bounded and in a code span, nothing that breaks
   assert.equal(setupFilesNote({ files: [], scripts: [], unresolved: ["$X"] }), "Setup also runs what Pendulum cannot name, so Pendulum refuses every push until a person fixes the setup command.");
 });
 
+
+test("the installs a command makes with install scripts on: the flag, then the environment, then the last .npmrc key, in the package it runs in (#1371)", async () => {
+  const io = checkoutIo(repo({ "package.json": JSON.stringify({ scripts: { bootstrap: "npm ci --prefix web" } }), "web/package.json": "{}", "web/.npmrc": "ignore-scripts=false\nignore-scripts=true\n", "api/package.json": "{}" }), {});
+  const on = async (command) => (await setupGuard(command, io)).installs.map((x) => `${x.manager} ${x.sub} ${x.global ? "-g" : x.dirs.join(",")}`);
+  assert.deepEqual(await on("npm run bootstrap"), [], "web's own .npmrc turns it off, its last key");
+  assert.deepEqual(await on("cd web && npm ci --ignore-scripts=false && npm_config_ignore_scripts=false npm rebuild"), ["npm ci web", "npm rebuild web"], "the command line and the environment win over .npmrc");
+  assert.deepEqual(await on("cd api && pnpm up && npm i -g pnpm && npm update --ignore-scripts"), ["pnpm up api", "npm i -g"], "an update and a global install count; web's .npmrc is not api's");
+});
+
+test("doctor's scripts row: WARN on an install with scripts on, PASS otherwise, and either names the files it did not read (#1371)", async () => {
+  const dir = repo({ "package.json": "{}", "scripts/setup.sh": "npm ci\n" });
+  const [setup, install] = await installScriptsCheck({ inputs: { setup: "bash scripts/setup.sh", install: "bun install" }, checkout: dir, env: {} });
+  assert.deepEqual([setup.name, setup.status, install.name, install.status], ["setup scripts", "PASS", "install scripts", "WARN"]);
+  assert.deepEqual(await installsMade("bash scripts/setup.sh", dir, {}), { made: [], unread: { files: ["scripts/setup.sh"], unresolved: [] } }, "the script setup runs is named as not read, its install unjudged");
+});

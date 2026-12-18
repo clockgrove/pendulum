@@ -10,7 +10,7 @@ import { IMAGE_LABEL, IMAGE_TITLE, NIGHTLY_CRON, currentImageSteps, imageDecisio
 import { marker, setSelf } from "../scripts/lib/logic.mjs";
 import { headOnBranch, recordIssueSteps } from "../scripts/lib/github.mjs";
 import { inOrder, stepsOf } from "./fixtures/steps.mjs";
-import { PACKAGE_CLEAN, PRIVILEGED, changePath, imageTrigger, privilegedChanges, unexplainedChanges } from "../scripts/image.mjs";
+import { INSTALL_USER, PACKAGE_CLEAN, PRIVILEGED, buildImage, changePath, imageTrigger, privilegedChanges, unexplainedChanges } from "../scripts/image.mjs";
 import { resolveInputs } from "../scripts/lib/inputs.mjs";
 import { setupRuns } from "../scripts/doctor.mjs";
 import { whichSync } from "../scripts/lib/proc.mjs";
@@ -211,4 +211,23 @@ esac
   const lines = [`${plain} cap_net_raw=ep`, `${spaced} = cap_net_raw+ep`, `${dir}/gone cap_net_raw=ep`];
   const out = execFileSync("bash", ["-c", `${caps}\ncaps`], { input: `${lines.join("\n")}\n`, encoding: "utf8", env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}` } });
   assert.deepEqual(out.split("\n").filter(Boolean), [`cap\t${plain}\t${lines[0]}`, `cap\t${spaced}\t${lines[1]}`, `cap?\t${lines[2]}`]);
+});
+
+test("the image's install runs as a user made for it, never the default user with its sudo, and the clone is the default user's again after (#1371)", async () => {
+  const runs = [];
+  const users = [];
+  // Every command exits 0 and prints the default user's ids, which is all the build reads back here.
+  const adapter = {
+    create: async () => ({ id: "sb" }),
+    run: async (id, spec) => (runs.push(spec), spec.onStdout?.("1000:1000"), { exitCode: 0 }),
+    addUser: async (id, name) => (users.push(name), { name, home: `/home/${name}` }),
+    writeFiles: async () => {},
+    readFile: async () => "",
+    snapshot: async () => ({ snapshot: "snap_abc" }),
+    destroy: async () => {},
+  };
+  await buildImage({ adapter, base: "vercel/sandbox/node:24", bundle: Buffer.alloc(0), repo: { full: "o/r", name: "r" }, branch: "main", sha: SHA, setup: "", install: "npm ci", versions: VERSIONS, tags: {} });
+  const at = runs.findIndex((r) => r.argv.at(-1) === "npm ci");
+  assert.deepEqual([runs[at].user, users], [INSTALL_USER, [INSTALL_USER]]);
+  assert.equal(runs.slice(at + 1).find((r) => r.argv.includes("1000:1000"))?.user, "root", "root hands the clone back to the default user's ids");
 });
