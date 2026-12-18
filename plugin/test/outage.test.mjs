@@ -2,7 +2,7 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, request } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -562,12 +562,20 @@ test("#1338: a DELETE whose answer was cut, sent again after the wait for its ho
 // --- #594: behind an HTTPS proxy (local mode's stages run with NODE_USE_ENV_PROXY=1), Node's fetch is undici's. ---
 
 /**
- * A real HTTP proxy on a loopback port that answers each CONNECT as `answer(host)` says: a status, refusing the tunnel;
- * or a port, a tunnel to that loopback port (a working proxy, whatever host was asked). Every CONNECT is in `seen`.
+ * A real HTTP proxy on a loopback port that answers each request as `answer(host)` says: a status, its own answer (to a
+ * CONNECT, refusing the tunnel); or a port, the request carried to that loopback port (a working proxy, whatever host
+ * was asked): a CONNECT as a tunnel, an absolute-URL request forwarded. Every request line is in `seen`.
  */
 async function proxyOf(answer) {
   const seen = [];
-  const proxy = createServer((req, res) => (seen.push(`${req.method} ${req.url}`), res.writeHead(500).end()));
+  const proxy = createServer((req, res) => {
+    seen.push(`${req.method} ${req.url}`);
+    const a = answer(new URL(req.url).hostname);
+    if (a.status) return void res.writeHead(a.status, { "content-length": "0" }).end();
+    const up = request({ host: "127.0.0.1", port: a.port, method: req.method, path: new URL(req.url).pathname, headers: req.headers }, (r) => (res.writeHead(r.statusCode, r.headers), r.pipe(res)));
+    up.on("error", () => res.destroy());
+    req.pipe(up);
+  });
   proxy.on("connect", (req, sock, head) => {
     seen.push(`CONNECT ${req.url}`);
     sock.on("error", () => {});
@@ -619,7 +627,10 @@ test("#594: Node's fetch through a real proxy: its 5xx to CONNECT is the host un
   const upstream = createServer((req, res) => res.writeHead(502, { "content-type": "application/json" }).end('{"message":"Server Error"}'));
   await new Promise((r) => upstream.listen(0, "127.0.0.1", r));
   const statuses = { "api.github.test": 502, "s503.github.test": 503, "s504.github.test": 504, "auth.github.test": 407, "deny.github.test": 403 };
-  const proxy = await proxyOf((host) => (statuses[host] ? { status: statuses[host] } : { port: upstream.address().port }));
+  // A plain-http origin the proxy cannot reach: its 502, to a CONNECT (Node 24's fetch) or an absolute URL (Node 26's),
+  // is the host unreached to the probe either way.
+  const answers = { ...statuses, "down.github.test": 502 };
+  const proxy = await proxyOf((host) => (answers[host] ? { status: answers[host] } : { port: upstream.address().port }));
   const net = pathToFileURL(join(import.meta.dirname, "..", "scripts", "lib", "network.mjs")).href;
   const origins = [...Object.keys(statuses).map((h) => `https://${h}`), "http://working.github.test"];
   const code = `import { fetchFailureCode, probe, unreachableCode } from ${JSON.stringify(net)};
@@ -629,6 +640,7 @@ for (const o of ${JSON.stringify(origins)}) {
   catch (e) { const code = await fetchFailureCode(e, o); out[o] = { code, unreachable: unreachableCode(code) }; }
 }
 out.probe = await probe("https://api.github.test");
+out.probeHttpDown = await probe("http://down.github.test");
 console.log(JSON.stringify(out));`;
   try {
     const r = await behind(proxy, ["--input-type=module", "-e", code]);
@@ -641,8 +653,8 @@ console.log(JSON.stringify(out));`;
       "https://deny.github.test": { code: "PROXY_TUNNEL_403", unreachable: false },
       "http://working.github.test": { status: 502 },
       probe: "PROXY_TUNNEL_502",
+      probeHttpDown: "ERR_PROXY_502",
     });
-    assert.ok(proxy.seen.every((l) => l.startsWith("CONNECT ")), "every request went through the proxy's tunnel");
   } finally {
     await proxy.close();
     await new Promise((r) => upstream.close(r));

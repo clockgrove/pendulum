@@ -404,12 +404,23 @@ export async function fetchFailureCode(e, url, env = process.env) {
  */
 export const proxyFailureCode = (code, probed) => probed?.tunnel ?? (unreachableCode(probed?.code) ? probed.code : code);
 
-/** One probe: null when `origin` gives any HTTP answer, else why not (a connect-level code, or "no answer"). */
+/**
+ * The code of a fetch to `url` that got HTTP `status`: null (an answer), except a 502 to an http origin behind the
+ * proxy, which Pendulum's own check of the origin through the same proxy settings reads (proxyFailureCode): a proxy
+ * sends a plain-http origin as an absolute-URL request (Node 26's fetch does) or a CONNECT (Node 24's), and its 502 to
+ * either is the host unreached, as headCheck's PROXY_502 or a tunnel's PROXY_TUNNEL_502, not the host's answer.
+ */
+export async function answerCode(status, url, env = process.env) {
+  if (status !== 502 || env.NODE_USE_ENV_PROXY !== "1" || new URL(url).protocol !== "http:") return null;
+  return proxyFailureCode(null, await headCheck(new URL(url).origin, env, { privateOk: true }));
+}
+
+/** One probe: null when `origin` gives any HTTP answer (answerCode), else why not (a connect-level code, or "no answer"). */
 export async function probe(origin) {
   try {
     const r = await fetch(origin, { method: "HEAD", redirect: "manual", signal: AbortSignal.timeout(OUTAGE.probeTimeoutMs) });
     await r.body?.cancel?.().catch(() => {});
-    return null;
+    return await answerCode(r.status, origin);
   } catch (e) {
     return (await fetchFailureCode(e, origin)) || "no answer";
   }

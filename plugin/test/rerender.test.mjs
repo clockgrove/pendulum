@@ -41,7 +41,7 @@ const CUSTOM = {
   maintainers: "alice#77,bob#88",
   runs_on: "[self-hosted, linux]",
   ci_workflow: "Quality",
-  node_version: "24",
+  node_version: "26.15.0",
 };
 
 test("the real case: the scratch repository's workflow at 96ce800 keeps its validation, setup, checks, notify, plan credential, caps and timeout", () => {

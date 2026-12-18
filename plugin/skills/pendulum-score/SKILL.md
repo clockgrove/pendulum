@@ -5,7 +5,7 @@ description: "Build or print the Pendulum scorecard: one row per Objective with 
 
 # /pendulum:pendulum-score
 
-The scorecard script, `<pendulum clone>/bench/score.mjs`, is not part of the plugin: it runs from a clone of Pendulum's repository (`git clone https://github.com/clockgrove/pendulum`, Node 22 or newer). Without one, write the row by hand (Write the row).
+The scorecard script, `<pendulum clone>/bench/score.mjs`, is not part of the plugin: it runs from a clone of Pendulum's repository (`git clone https://github.com/clockgrove/pendulum`, Node 24 or newer). Without one, write the row by hand (Write the row).
 
 Read [reference.md](reference.md) first: it defines the four numbers, their units and their basis. This page is the wiring. `<plugin root>` is `${CLAUDE_PLUGIN_ROOT}` in Claude Code, elsewhere two directories above this SKILL.md; where `pendulum` is not on PATH (only Claude Code puts the plugin's `bin/` there), run `node <plugin root>/scripts/local.mjs` instead.
 
