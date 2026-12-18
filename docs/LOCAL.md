@@ -339,7 +339,7 @@ Every Pendulum loop on a machine shares one stage budget; each stage doing work 
 - **The budget:** `{"stages": N}` in `~/.cache/pendulum/machine.json`.
   Default: one per thread.
   `PENDULUM_LOCAL_MAX_CONCURRENT` caps one loop below it.
-- **CPU room (Linux):** a minute's reading gives a stage's cost (threads busy ÷ stages held), starting only what fits below where it saturated; the first starts alone.
+- **CPU room (Linux):** a stage's cost is the most threads the processes of one of the loop's running stages were read to use over a minute; a loop starts what fits at that cost in the idle threads, or below where the machine saturated with more busy than it ever had unsaturated; the first starts alone.
 - **Limits,** optional in machine.json:
   - `"pressure": {"cpu_psi": 15, "load": 0.9, "memory_psi": 10, "available_gb": 4}` (the defaults);
   - `"guess_hours": [1, 4, 24]`, each at most 192, which wins over `PENDULUM_GUESS_HOURS` ([Accounts](#accounts)).

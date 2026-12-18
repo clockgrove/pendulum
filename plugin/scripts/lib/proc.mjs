@@ -981,18 +981,18 @@ async function runOut(cmd, args, { env = { PATH: SAFE_PATH, LC_ALL: "C", TZ: "UT
 /** The longest one of a run's readings may wait for a helper (systemctl on a slow D-Bus, sudo, ps, lsof). */
 const READ_TIMEOUT_MS = 60_000;
 
-/** Every process as {ppid, pgid, cpu, start} by pid: Linux /proc, CPU in clock ticks; null when /proc cannot be read. */
-async function procRows() {
+/** Every process as {ppid, pgid, cpu, start} by pid: Linux /proc (`root`), CPU in clock ticks; null when it cannot be read. */
+export async function procRows(root = "/proc") {
   let names;
   try {
-    names = await readdir("/proc");
+    names = await readdir(root);
   } catch {
     return null;
   }
   const rows = new Map();
   await Promise.all(
     names.filter((p) => /^\d+$/.test(p)).map(async (p) => {
-      const f = statFields(await readFile(`/proc/${p}/stat`, "utf8").catch(() => ""));
+      const f = statFields(await readFile(join(root, p, "stat"), "utf8").catch(() => ""));
       // utime + stime, and cutime + cstime: what its children used before it waited for them.
       if (f) rows.set(Number(p), { ppid: Number(f[1]), pgid: Number(f[2]), cpu: Number(f[11]) + Number(f[12]) + Number(f[13]) + Number(f[14]), start: f[19] });
     }),
