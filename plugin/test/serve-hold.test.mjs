@@ -8,7 +8,7 @@ import { Local, MACHINE_PROBE_EVERY_MS, PAUSED_EXIT, START_BACKOFF_MAX_MS, START
 import { stopHold } from "../scripts/lib/local.mjs";
 import { stopStep } from "../scripts/dispatch.mjs";
 import { statusOf } from "../scripts/lib/adapters/github-status.mjs";
-import { OUTAGE, githubOrigin, serverWait } from "../scripts/lib/network.mjs";
+import { OUTAGE, githubOrigin, serverWait, stopWaiting } from "../scripts/lib/network.mjs";
 import { postedError } from "../scripts/lib/inputs.mjs";
 import { openLapseCheck } from "../scripts/lib/lapse-check.mjs";
 import { accountHolds } from "../scripts/lib/holds.mjs";
@@ -419,4 +419,65 @@ test("#911 serve: a review this tick started after the reads keeps dispatch off 
   const { reusableReads } = await import("../scripts/local.mjs");
   const reads = new Map([[1, { comments: [] }], [4, { comments: [] }]]);
   assert.deepEqual([...reusableReads(reads, { before: [], started: [4], running: [] }).keys()], [1]);
+});
+
+test("#1352 serve: one stage per Objective here: a resume whose stage has no record yet and the review its tick lists for the same Objective start one stage; a second start finds the first and does nothing", async (t) => {
+  t.after(stopWaiting);
+  const home = mkdtempSync(join(tmpdir(), "home-"));
+  const started = [];
+  let readsEnd;
+  const reads = new Promise((r) => (readsEnd = r));
+  let resumed;
+  const loop = bareLoop({
+    pendulum: { version: "0.0.0", root: home },
+    machine: { home },
+    children: new Set(),
+    stopOnSignals() {},
+    async refreshSettings() {},
+    applyLocalLimits() {},
+    async followPin() {
+      return false;
+    },
+    async cleanup() {},
+    async recheckStarts() {},
+    machineBox: () => ({ room: 4, cap: 4, budget: 4, why: null, dir: join(home, "slots") }),
+    slotFor: () => ({ assign() {}, release() {} }),
+    async machineWait() {
+      return {};
+    },
+    probeGate: () => null,
+    async pausedHere() {
+      return [6];
+    },
+    // The resume reads GitHub before its review stage starts: no stage record exists while the tick lists reviews.
+    resume(n) {
+      resumed = reads.then(() => (started.push(`#${n} resume`), { exit: "delivered" }));
+      return resumed;
+    },
+    async pendingReviews() {
+      this.stopping = true;
+      return [{ issue: 6, pr: 24, labels: [] }];
+    },
+    limitHold: () => null,
+    startHolds: () => ({}),
+    withLease: (n, stage, fn) => fn({ act: async () => {} }),
+    async review(n, pr) {
+      started.push(`#${n} review of PR #${pr}`);
+      return { exit: "delivered" };
+    },
+  });
+  const lines = await logged(() => loop.serve({ once: true }));
+  readsEnd();
+  await resumed;
+  assert.deepEqual(started, ["#6 resume"]);
+  // The tick never lists the resumed Objective's review: no review start is tried and turned down beside it.
+  assert.deepEqual(lines.filter((l) => l.includes("no review start beside it")), []);
+  // Any path's second start on an Objective whose stage runs here (a take-up, a resume, a review, a pick).
+  const running = new Map();
+  const slots = loop.takeSlots({ room: 2, dir: join(home, "slots") }, running);
+  slots.take(2);
+  const ran = [];
+  slots.start(7, "review", () => (ran.push("take-up"), new Promise(() => {})), 9);
+  slots.start(7, "resume", () => (ran.push("resume"), Promise.resolve()));
+  assert.deepEqual([ran, running.size, slots.left()], [["take-up"], 1, 1]);
 });
