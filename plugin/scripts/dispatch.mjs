@@ -418,6 +418,16 @@ export const waitingDraw = (state, labels) => state === "Waiting" || (state === 
 export const WAITING_DRAWS = 30;
 
 /**
+ * The held Waiting draws in the order one tick makes them (#1356): those whose label is wrong first, then those whose
+ * label is right and only the card is not. A card the token cannot move is redrawn every tick, and would otherwise fill
+ * the WAITING_DRAWS a tick ahead of Objectives still missing their label.
+ */
+export const waitingOrder = (draws) => {
+  const labelWrong = ({ r, state }) => (state === "Waiting") !== (r.facts.labels || []).includes(PROJECTION.Waiting.label);
+  return [...draws.filter(labelWrong), ...draws.filter((d) => !labelWrong(d))];
+};
+
+/**
  * The issues among `list` (each carrying pendulum:waiting) a person stopped, by Draft or by taking `label` off (stop.mjs
  * stopCause), that this process tends: the stopped pass takes their Waiting label off (#1356).
  */
@@ -2241,7 +2251,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // The Waiting draws held back above (#1356), at most WAITING_DRAWS a tick; a later tick draws the rest. One picked or
   // moved on since (no longer Queued) was drawn by that pass.
   const waitingNext = waitingDraws.filter(({ issue }) => statuses[issue.number] === "Queued" && !picked.ready.includes(issue.number));
-  for (const { issue, r, state } of waitingNext.slice(0, WAITING_DRAWS)) await redraw(issue, r, state);
+  for (const { issue, r, state } of waitingOrder(waitingNext).slice(0, WAITING_DRAWS)) await redraw(issue, r, state);
   if (waitingNext.length > WAITING_DRAWS) log(`${waitingNext.length - WAITING_DRAWS} Waiting label change(s) left for a later tick (at most ${WAITING_DRAWS} a tick)`);
   // The Done and stopped tidies come after the picks are marked Running (#911): a finish card waits for no start. A
   // tidy that throws is retried on a wake and the tick still returns its picks: thrown, the picks marked Running would

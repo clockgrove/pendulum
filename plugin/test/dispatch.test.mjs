@@ -490,9 +490,13 @@ test("#1023: an event's tick reads only the Objective it names, a schedule's eve
 });
 
 test("#1356: a Queued-Waiting draw waits for the starts; the stopped pass takes pendulum:waiting off an Objective made a Draft or with its label off, and off no other", async () => {
-  const { waitingDraw, waitingStops } = await import("../scripts/dispatch.mjs");
+  const { waitingDraw, waitingOrder, waitingStops } = await import("../scripts/dispatch.mjs");
   // A move between Queued and Waiting waits until after the tick's starts; any other draw is made at once.
   assert.deepEqual([waitingDraw("Waiting", []), waitingDraw("Queued", ["pendulum:waiting"]), waitingDraw("Queued", []), waitingDraw("Running", ["pendulum:waiting"])], [true, true, false, false]);
+  // A card the token cannot move stays mismatched every tick: those still missing or keeping a wrong label go first.
+  const d = (n, state, labels) => ({ issue: { number: n }, r: { facts: { labels } }, state });
+  const order = waitingOrder([d(1, "Waiting", ["pendulum:waiting"]), d(2, "Waiting", []), d(3, "Queued", ["pendulum:waiting"]), d(4, "Waiting", ["pendulum:waiting"])]);
+  assert.deepEqual(order.map((x) => x.issue.number), [2, 3, 1, 4]);
   const list = [issue(1, ["pendulum:objective", "pendulum:waiting", "pendulum:draft"]), issue(2, ["pendulum:waiting"]), issue(3, ["pendulum:objective", "pendulum:waiting"]), issue(4, ["pendulum:objective", "pendulum:waiting", "pendulum:restart"])];
   assert.deepEqual(waitingStops(list, "pendulum:objective").map((i) => i.number), [1, 2]);
   assert.deepEqual(waitingStops(list, "pendulum:objective", (i) => i.number !== 2).map((i) => i.number), [1]);
