@@ -2555,40 +2555,52 @@ export const SCENARIOS = [
     covers: ["plugin/scripts/lib/session.mjs"],
     issues: "#1376",
     minutes: 60,
-    proves: "with auto_merge on and a default branch that requires no check (and no PENDULUM_CI_CHECKS), a reviewed Objective PR is never merged on Pendulum's own validation alone: after its review stage the merge pass Blocks the Objective with cause `setup`, the PR left open and unqueued",
+    proves: "with auto_merge on, a reviewed Objective PR whose default branch stops requiring any check (and no PENDULUM_CI_CHECKS) is never merged on Pendulum's own validation alone: the merge pass Blocks the Objective with cause `setup` and the no-required-check reason, the PR left open and unqueued (a stage that starts with no required check is Blocked by its doctor first)",
     cost: "one small Objective (a work and a review stage); nothing merges",
-    changes: "starts with PENDULUM_CI_CHECKS empty in pendulum.yml's env block (its `fresh`); once the repository is ready (doctor wants a required check), rewrites its ruleset to require none",
+    changes: "starts with PENDULUM_CI_CHECKS empty in pendulum.yml's env block (its `fresh`); makes the pendulum:merge-hold label when its repository has none and applies it to the PR; rewrites the ruleset to require no check while the PR is held",
     fresh: { env: { PENDULUM_CI_CHECKS: "" } },
     bases: ["digitPeakCount"],
-    steps: ["rewrite the ruleset to require no check (setup's protection step, no --ci-checks)", "file the Objective", "wait for its PR and for its review stage to end", "assert the Objective Blocks, its newest Block record of cause `setup` carrying the merge pass's no-required-check reason, and the PR open and not queued", "sweep"],
+    steps: [`file the Objective; when its PR opens, apply ${HOLD_LABEL} to it as the operator`, "after the review stage ends and Pendulum's held progress comment is on the issue: rewrite the ruleset to require no check (setup's protection step, no --ci-checks)", "take the label off and tick the dispatcher", "assert the Objective Blocks, its newest Block record of cause `setup` carrying the merge pass's no-required-check reason, and the PR open and not queued", "sweep"],
     objectives: ([fn]) => [mathObjective(fn, "how many decimal digits of an integer are larger than both neighbours", `\`${fn}(0)\` returns 0, \`${fn}(1324)\` returns 1, \`${fn}(13254)\` returns 2 and \`${fn}(-191)\` returns 1 (the sign is ignored)`)],
     async run(c) {
-      // The bench repository is made ready with the required check (doctor fails without one); this run takes it off.
-      const { applyProtection } = await import("../../plugin/scripts/setup.mjs");
-      c.log(await applyProtection(repoOf(c.repo), { ciChecks: [], queue: true }, {}));
+      // Each stage's doctor Blocks a start with no required check, so the check comes off only once the reviewed PR is
+      // held (as maintainer-hold holds it): the merge pass after the hold lifts is what this proves.
+      await c.api(`repos/${c.repo}/labels`, { method: "POST", body: { name: HOLD_LABEL, color: "fef2c0" } }).catch((e) => (e.status === 422 ? null : Promise.reject(e)));
       const [o] = this.objectives(c.names);
       const f = await c.file(o);
       const n = f.number;
       const pr = await c.prOrEnd(n, { every: 5_000 });
-      const reviewEnd = await c.whileRuns(n, `the review stage on PR #${pr.number} to end`, async () => {
+      await c.api(`repos/${c.repo}/issues/${pr.number}/labels`, { method: "POST", body: { labels: [HOLD_LABEL] } });
+      const applied = (await c.prEvents(pr.number)).filter((e) => e.event === "labeled" && e.label?.name === HOLD_LABEL).at(-1);
+      await c.whileRuns(n, `the review stage on PR #${pr.number} to end`, async () => {
         const js = await c.jobs((j) => j.name === `review (pendulum/${n})`);
-        return js.length && js.every((j) => j.status === "completed") ? js.map((j) => j.completed_at).sort().at(-1) : null;
+        return js.length && js.every((j) => j.status === "completed");
       });
+      const key = marker(n, "progress", `merge:hold-pr-${Date.parse(applied?.created_at) || 0}`);
+      const heldSaid = async () => (await c.issueComments(n)).find((x) => x.user?.type === "Bot" && x.body.startsWith(key));
+      if (!(await c.whileRuns(n, `Pendulum's held progress comment (${key}) on #${n}`, heldSaid, { every: 20_000, until: Date.now() + 10 * 60_000, soft: true }))) {
+        await c.dispatchTick();
+        if (!(await c.whileRuns(n, "the held comment after a tick", heldSaid, { every: 20_000, until: Date.now() + 6 * 60_000, soft: true }))) return c.fail(`no held progress comment (${key}) on #${n}`);
+      }
+      const held = await c.mergeFacts(pr.number);
+      if (held.merged || held.queued) return c.fail(`PR #${pr.number} was ${held.merged ? "merged" : "put in the merge queue"} while ${HOLD_LABEL} was on`);
+      const { applyProtection } = await import("../../plugin/scripts/setup.mjs");
+      c.log(await applyProtection(repoOf(c.repo), { ciChecks: [], queue: true }, {}));
+      await c.api(`repos/${c.repo}/issues/${pr.number}/labels/${encodeURIComponent(HOLD_LABEL)}`, { method: "DELETE" });
+      await c.dispatchTick();
       const end = await c.ended(n);
       if (end !== "blocked") return c.fail(`#${n} ended ${end}, not Blocked for want of a required check`);
-      // The merge pass's own Block: its exit record's cause and its reason, the record's form of UNCHECKED_REASON (the
-      // pass may write it before the review job's own end is recorded, so no clock decides it).
+      // The merge pass's own Block: its exit record's cause and its reason, the record's form of UNCHECKED_REASON.
       const { UNCHECKED_REASON } = await import("../../plugin/scripts/lib/session.mjs");
       const want = exitRecord({ kind: "blocked", stage: "dispatch", reason: UNCHECKED_REASON }).reason;
       setSelf(c.appLogin);
       const block = (exitsOf(await c.issueComments(n), n).records ?? []).findLast((r) => r.kind === "blocked");
       c.evidence.block = block ?? null;
-      c.evidence.reviewEnd = reviewEnd;
       if (block?.cause !== "setup" || block.reason !== want) return c.fail(`#${n}'s newest Block (cause ${block?.cause ?? "none"}) is not the merge pass's for want of a required check: ${block?.reason ?? "no Block record"}`);
       const facts = await c.mergeFacts(pr.number);
       c.evidence.facts = { merged: facts.merged, queued: facts.queued };
       if (facts.merged || facts.queued) return c.fail(`PR #${pr.number} was ${facts.merged ? "merged" : "put in the merge queue"} with no required check`);
-      return c.pass(`PR #${pr.number} reviewed, then #${n} Blocked (setup) with the PR open and unqueued: no merge on Pendulum's validation alone`);
+      return c.pass(`PR #${pr.number} reviewed and held; once no check was required and the hold came off, #${n} Blocked (setup) with the PR open and unqueued`);
     },
   },
   {

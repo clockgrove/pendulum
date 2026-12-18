@@ -16,7 +16,7 @@ import { cacheSummary } from "../scripts/lib/usage.mjs";
 import { TRIAGE_QUESTION } from "../scripts/lib/triage.mjs";
 import { DRIFT_QUESTION } from "../scripts/lib/drift.mjs";
 import { sumSpend } from "../scripts/lib/logic.mjs";
-import { dropHeldSecrets, holdSecrets, logTo } from "../scripts/lib/inputs.mjs";
+import { dropHeldSecrets, holdSecrets, holdWorkerSecrets, logTo } from "../scripts/lib/inputs.mjs";
 import { setAgent } from "../scripts/lib/proc.mjs";
 import { KEPT_QUESTION, openKeptCheck } from "../scripts/lib/kept.mjs";
 import { judgeCalls } from "../scripts/lib/outbox.mjs";
@@ -266,7 +266,7 @@ test("#379: Codex and Copilot are asked the same way: no shell, no write, no ses
 });
 
 test("#379: the two production launches: locally in the stage's outer sandbox, on a runner as the agent in a home of its own; no worker secret by name or value, no Copilot trust variable", () => {
-  holdSecrets(["held-worker-value-0123456789"]);
+  holdWorkerSecrets(["held-worker-value-0123456789"]);
   const given = { PATH: "/usr/bin:/bin", HOME: "/home/dev", TMPDIR: "/stage/tmp", CLAUDE_CONFIG_DIR: "/home/dev/.claude-b", CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-dummy", OTHER_NAME: "held-worker-value-0123456789", PENDULUM_SHELL_SECRETS: "packed", COPILOT_ALLOW_ALL: "1", GITHUB_COPILOT_PROMPT_MODE_EXTENSIONS: "1" };
   const local = decisionLaunch({ harness: "claude", model: "m-1", prompt: "q", env: given, agent: null, outer: "/ws/.sandbox/srt-harness.json", dir: "/cache/s/decision-abc123" });
   assert.equal(local.cmd, "srt");
