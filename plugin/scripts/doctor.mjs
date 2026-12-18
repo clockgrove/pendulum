@@ -760,15 +760,17 @@ export const PLUGIN_UPDATE =
 /**
  * The installed plugin (this process's, `version`) against the release the workflow pins: a session's skills and
  * scripts, and local mode's stages, are the plugin's, so one older than the pin follows an older Pendulum than the Action
- * runs. WARN when older, PASS otherwise; null when the workflow pins no release it names (pinnedRelease).
+ * runs. WARN when older, PASS otherwise; null when the workflow pins no release it names (pinnedRelease). A commit pin
+ * names its release only in the comment beside it, which anyone may have written: a plugin that runs from that very
+ * commit (`commit`, asked only then: release.mjs runningPendulum's) is the pinned release, whatever the comment says.
  */
-export function pluginVersionCheck(text, version = PENDULUM_VERSION) {
+export function pluginVersionCheck(text, version = PENDULUM_VERSION, commit = () => null) {
   const pin = pinnedRelease(text);
   const have = releaseOf(`v${version}`);
   if (!pin || !have) return null;
   const ref = pendulumRef(text);
   const pinned = releaseOf(ref) ? ref : `${ref.slice(0, 12)} (v${pin})`;
-  if (!olderRelease(have, pin)) return PASS("plugin version", `the installed plugin is v${version}; the workflow pins clockgrove/pendulum@${pinned}`);
+  if (!olderRelease(have, pin) || (!releaseOf(ref) && ref === commit())) return PASS("plugin version", `the installed plugin is v${version}; the workflow pins clockgrove/pendulum@${pinned}`);
   return WARN("plugin version", `the installed plugin is v${version}, older than clockgrove/pendulum@${pinned}, which the workflow pins: a session's skills and local mode's stages run the older release`, PLUGIN_UPDATE);
 }
 

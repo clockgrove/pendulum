@@ -364,6 +364,10 @@ test("#1413: a re-render moves a pin older than the newest release on, by semver
   assert.equal(pluginVersionCheck(wf("v1.0.0-rc.1"), "0.10.123").status, "WARN", "a plugin older than an rc pin");
   assert.equal(pluginVersionCheck(wf("v1.0.0-rc.1"), "1.0.0-rc.1").status, "PASS");
   assert.equal(pluginVersionCheck(wf("v1.0.0"), "1.0.0-rc.1").status, "WARN", "an rc plugin is older than its release");
+  // #1441: a commit pin whose comment names a later version than the commit's own, read by the plugin at that commit.
+  const sha = "a".repeat(40);
+  assert.equal(pluginVersionCheck(wf(`${sha} # v1.0.0-rc.2-rc.1`), "1.0.0-rc.2", () => sha).status, "PASS");
+  assert.equal(pluginVersionCheck(wf(`${sha} # v1.0.0-rc.3`), "1.0.0-rc.2", () => "b".repeat(40)).status, "WARN");
 });
 
 test("every action the rendered workflow (both routes), the Action and this repository's workflows call is pinned: Pendulum to a release tag, any other to a full commit SHA with its version beside it, in a file Dependabot updates", () => {
