@@ -13,7 +13,7 @@
   <!-- npm badge: add when published -->
 </p>
 
-You write an issue. Claude Code, Codex or Copilot CLI plans, builds and tests it; a second agent reviews; your CI gates the merge. Pendulum runs on GitHub Actions or your own machine and keeps its state in GitHub. There is no server; nothing goes to Clockgrove.
+You write an issue. Claude Code, Codex or Copilot CLI plans, builds and tests it; a second agent reviews; your CI gates the merge. Pendulum runs on GitHub Actions or your own machine and keeps its state in GitHub. There is no server and nothing goes to Clockgrove.
 
 <img src="assets/screenshots/objective-pr-review.png" width="720" alt="A pull request: the reviewer judges each Acceptance entry, the merge queue merges it.">
 
@@ -49,7 +49,7 @@ Setup asks before each change: a PR adding `.github/workflows/pendulum.yml`, a G
 
 1. Merge the setup PR and ask "Is Pendulum set up correctly here?" The check ends with `ready`, or names each fix.
 2. Ask "File a Pendulum Objective: …" ([example](docs/USAGE.md#write-an-objective)). Read the issue, then let it remove `pendulum:draft`.
-3. Follow the issue's progress comment until a reviewed PR waits for your merge.
+3. Follow the issue until a reviewed PR waits for your merge.
 
 [Manual setup](docs/INSTALL.md#set-it-up) needs no plugin.
 
@@ -79,7 +79,7 @@ Setup asks before each change: a PR adding `.github/workflows/pendulum.yml`, a G
 A label picks the agent and models [per Objective](docs/USAGE.md#choose-the-harness-and-models).
 
 - **GitHub Actions** (default): GitHub's runners or your own.
-- **[Local mode](docs/LOCAL.md):** your Linux or WSL2 machine, every command sandboxed.
+- **[Local mode](docs/LOCAL.md):** your Linux or WSL2 machine (macOS for Claude Code and Codex), every command sandboxed.
 - **[Cloud sandbox](docs/ADAPTERS.md#cloud-sandbox)** (opt-in): one Vercel Sandbox per Objective.
 
 ## Cost
@@ -87,7 +87,7 @@ A label picks the agent and models [per Objective](docs/USAGE.md#choose-the-harn
 You pay for model tokens and GitHub:
 
 - **Tokens** bill to your credential: an API key, a Claude plan (your own repository only), a Copilot seat or, in local mode, a ChatGPT plan.
-- **Caps** default to $25 per job and $100 per day ([tune them](docs/INSTALL.md#inputs-that-tune-cost)). They count only reported spend; an unrecorded cost shows as unknown, never an estimate.
+- **Caps:** after the first-run preset, $25 per job and $100 per day ([tune them](docs/INSTALL.md#inputs-that-tune-cost)). They count only reported spend; an unrecorded cost shows as unknown, never an estimate.
 - **GitHub:** a private repository needs Pro, Team or Enterprise Cloud for branch rules, and Pendulum's jobs on GitHub's runners use your plan's included Actions usage.
 
 `pendulum report` shows [where the money went](docs/REPORT.md). The [live scorecard](https://clockgrove.github.io/pendulum/) shows how often Objectives merge with no human input, and their cost.
