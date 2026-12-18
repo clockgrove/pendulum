@@ -73,18 +73,20 @@ jobs:
   # The plugin tests, in four slices on runners of their own (Node's --test-shard: every fourth file, in name order), so
   # each slice keeps the runner's own concurrency and none is raised.
   plugin-tests:
-    name: plugin tests (${{ matrix.slice }}/4)
+    name: plugin tests (node ${{ matrix.node }}, ${{ matrix.slice }}/4)
     runs-on: ubuntu-latest
     strategy:
       # Every slice runs to its end, so a red names all its failing tests at once.
       fail-fast: false
       matrix:
+        # 26.15.0 is the default, 24 the floor (engines.node): the suite runs on both so the floor stays true.
+        node: ["26.15.0", "24"]
         slice: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 26.15.0
+          node-version: ${{ matrix.node }}
       # Local mode needs ripgrep (the sandboxes' scan for protected paths), so tests of its real stage setup do too. Its
       # own release package, pinned and checked, not apt: some runners have no Ubuntu archive in their apt sources (#985).
       - name: ripgrep, as local mode needs it
@@ -103,7 +105,7 @@ jobs:
         run: mkdir "$RUNNER_TEMP/tests"
       # The same bounds as the bench tests' (above): two minutes a test, no file outlives its last test, and every file of
       # the slice reports to its end.
-      - name: Plugin tests, slice ${{ matrix.slice }} of 4
+      - name: Plugin tests on Node.js ${{ matrix.node }}, slice ${{ matrix.slice }} of 4
         run: node --test --test-timeout=120000 --test-force-exit --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./tools/test-files-reported.mjs --test-reporter-destination=stderr --test-shard=${{ matrix.slice }}/4 plugin/test/*.test.mjs
         env:
           TMPDIR: ${{ runner.temp }}/tests
@@ -112,39 +114,12 @@ jobs:
           left="$(ls -A "$RUNNER_TEMP/tests")"
           if [ -n "$left" ]; then echo "::error::the tests left these in their temp folder: $(echo $left)"; exit 1; fi
 
-  # The floor: the whole suite on the least Node.js Pendulum supports (engines.node), so the floor stays true. One job, not
-  # sliced; the default (Node 26.15.0) runs in plugin-tests above.
-  plugin-tests-floor:
-    name: plugin tests on the Node.js floor (24)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-      - name: ripgrep, as local mode needs it
-        env:
-          RG_VERSION: 16.0.0
-          RG_SHA256: 85805ba7789271983505acf690c9d9dcc53219e71cff87311e84e64cd1632939
-        run: |
-          deb="$RUNNER_TEMP/ripgrep.deb"
-          curl -fsSL --retry 4 -o "$deb" "https://github.com/BurntSushi/ripgrep/releases/download/$RG_VERSION/ripgrep_${RG_VERSION}-1_amd64.deb"
-          echo "$RG_SHA256  $deb" | sha256sum -c -
-          sudo dpkg -i "$deb"
-          rm "$deb"
-      - name: An empty temp folder for the tests
-        run: mkdir "$RUNNER_TEMP/tests"
-      - name: Plugin tests on Node.js 24
-        run: node --test --test-timeout=120000 --test-force-exit --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./tools/test-files-reported.mjs --test-reporter-destination=stderr plugin/test/*.test.mjs
-        env:
-          TMPDIR: ${{ runner.temp }}/tests
-
   # The one required check the ruleset and the merge queue name: green only when the checks above and every slice
   # passed. It runs whatever they ended as, so a slice that failed, was cancelled or was skipped turns it red, never
   # leaves it skipped (which a required check would read as passing).
   quality:
     name: quality
-    needs: [checks, plugin-tests, plugin-tests-floor]
+    needs: [checks, plugin-tests]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -152,7 +127,6 @@ jobs:
         env:
           CHECKS: ${{ needs.checks.result }}
           PLUGIN_TESTS: ${{ needs.plugin-tests.result }}
-          FLOOR_TESTS: ${{ needs.plugin-tests-floor.result }}
         run: |
-          echo "lint, skills and bench: $CHECKS; plugin tests: $PLUGIN_TESTS; floor: $FLOOR_TESTS"
-          if [ "$CHECKS" != success ] || [ "$PLUGIN_TESTS" != success ] || [ "$FLOOR_TESTS" != success ]; then echo "::error::lint, skills and bench $CHECKS, plugin tests $PLUGIN_TESTS, floor $FLOOR_TESTS"; exit 1; fi
+          echo "lint, skills and bench: $CHECKS; plugin tests: $PLUGIN_TESTS"
+          if [ "$CHECKS" != success ] || [ "$PLUGIN_TESTS" != success ]; then echo "::error::lint, skills and bench $CHECKS, plugin tests $PLUGIN_TESTS"; exit 1; fi
