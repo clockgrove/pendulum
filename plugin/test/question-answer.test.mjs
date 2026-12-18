@@ -363,12 +363,12 @@ test("#449 the newest start decides, in the pick and in requeuedIn alike: a writ
   assert.equal(refusalNote({ actor: start.actor }, { label: OBJ, stays: "Queued" }).body.split(". ")[0], "Pendulum: `pendulum:objective` applied by triager was not taken, so the Objective stays Queued and does not run");
 });
 
-test("#1376: a Question's form is read from Pendulum's own notice only; another App's or a writer's copy of the marker is none", () => {
+test("#1376: a Question's form is read from Pendulum's notice or a writer's (a --here delivery's); another App's or a stranger's copy of the marker is none", () => {
   setSelf(BOT.login);
   try {
     repo();
     const copy = (user) => comment(user, notice(7, 10, "issue").body, 10);
-    assert.deepEqual([notice(7, 10), copy(APP), copy(PERSON)].map((c) => questionFormOf([c], { issue: 7, since: at(0) })), ["issue", null, null]);
+    assert.deepEqual([notice(7, 10), copy(PERSON), copy(APP), copy(STRANGER)].map((c) => questionFormOf([c], { issue: 7, since: at(0) })), ["issue", "issue", null, null]);
   } finally {
     setSelf(null);
     setWriters(null, []);

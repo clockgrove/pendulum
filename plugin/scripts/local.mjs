@@ -77,7 +77,7 @@ import { landLine, landPr, openedOut, prNumberOf } from "./lib/land.mjs";
 import { handoverOrder } from "./lib/owed.mjs";
 import { dropOwned, privateTmp } from "./lib/fsafe.mjs";
 import { git as gitIn } from "./lib/proc.mjs";
-import { BACKENDS } from "./lib/backend.mjs";
+import { BACKENDS, runHere } from "./lib/backend.mjs";
 import { childBilling, runDecision, scrubbedEnv, subscriptionCredential } from "./lib/harness.mjs";
 import { jsonLines, modelFamily, passBilling, refusalCause, refusalFields, unknownOf, windowFamily } from "./lib/usage.mjs";
 import { REVIEWER_STAGE_ENV, choiceOf, reviewerOverlay } from "./lib/choice.mjs";
@@ -6391,7 +6391,7 @@ async function deliverOn(issue, flags, card) {
   if (current !== branch) throw new Error(`the clone is on ${current}; deliver runs on ${branch}`);
   // Run from a session (/pendulum:pendulum-run --here): the developer's explicit choice to run commands unsandboxed
   // (backend.mjs LOCAL `command`), and the App's key is not read here: notices post with this token.
-  process.env.PENDULUM_HERE = "1";
+  runHere();
   if (process.env.PENDULUM_LOCAL_APP_ID) log("notices post with your own token here, so their @mention notifies no one; the App posts them only for serve and run");
   const { defaultBranch, inputs } = await sessionInputs(clone);
   const issueNow = await getIssue(repo, issue, opts);

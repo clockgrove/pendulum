@@ -259,7 +259,8 @@ test("#1106: a head the work stage hands off with its required checks running ge
     execFileSync("git", ["-C", dir, "init", "-q"]);
     // srt stands where local mode's sandbox would, and runs what it is given.
     writeFileSync(join(dir, "srt"), '#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done; shift; exec "$@"\n', { mode: 0o755 });
-    const env = { ...process.env, ...quiet, PATH: `${dir}:${process.env.PATH}`, PENDULUM_LOCAL: "1", PENDULUM_HERE: "1", PENDULUM_LOCAL_SRT_GIT: join(dir, "none") };
+    writeFileSync(join(dir, "srt.json"), "{}");
+    const env = { ...process.env, ...quiet, PATH: `${dir}:${process.env.PATH}`, PENDULUM_LOCAL: "1", PENDULUM_LOCAL_SRT: join(dir, "srt.json"), PENDULUM_LOCAL_SANDBOX: "{}", PENDULUM_LOCAL_SRT_GIT: join(dir, "none") };
     process.env.PENDULUM_LOCAL = "1";
     let chosen = 0;
     const paths = { rounds: async () => ((chosen += 1), { head: "a".repeat(40), run: ["slow"], idle: [], rounds: [{ label: PATH_CHECK_LABEL, commands: ["false"] }] }), line: () => "path checks" };

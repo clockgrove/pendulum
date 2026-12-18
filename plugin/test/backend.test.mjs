@@ -878,7 +878,13 @@ test("#1376: Pendulum's commands profile denies the clone's whole .git (its git 
   assert.equal(new Set(srtSettings({ clone: "/c", home: "/h" }).filesystem.denyWrite).has(join("/c", ".git")), true);
 });
 
-test("#1376: a local command without srt's settings fails closed; only an explicit --here run takes it as it is", () => {
+test("#1376: a local command without srt's settings fails closed; only a --here delivery's process takes it as it is", async () => {
+  const { runHere } = await import("../scripts/lib/backend.mjs");
   assert.throws(() => BACKENDS.local.sandbox.command(["true"], { PENDULUM_LOCAL: "1" }));
-  assert.deepEqual(BACKENDS.local.sandbox.command(["true"], { PENDULUM_LOCAL: "1", PENDULUM_HERE: "1" }), ["true", []]);
+  runHere();
+  try {
+    assert.deepEqual(BACKENDS.local.sandbox.command(["true"], { PENDULUM_LOCAL: "1" }), ["true", []]);
+  } finally {
+    runHere(false);
+  }
 });

@@ -39,6 +39,7 @@ export async function openRedIssues(repo, labels, opts) {
  */
 export async function redIssuesCited(repo, labels, opts) {
   const red = await openRedIssues(repo, labels, opts);
+  const trusted = labelTrust(repo, opts);
   for (const r of red) {
     const events = [];
     let after = null;
@@ -54,7 +55,7 @@ export async function redIssuesCited(repo, labels, opts) {
       if (!got?.pageInfo?.hasNextPage || !got.pageInfo.endCursor) break;
       after = got.pageInfo.endCursor;
     }
-    r.cited = await citedBy(events, labelTrust(repo, opts));
+    r.cited = await citedBy(events, trusted);
   }
   return red;
 }

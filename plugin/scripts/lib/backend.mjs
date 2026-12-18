@@ -143,10 +143,11 @@ const LOCAL = {
      * options (srt has a -c of its own). A writable directory swapped for a symlink is refused first.
      */
     command: (inner, env, { probe = null, platform = process.platform } = {}) => {
-      // Without its srt settings a local command fails closed (#1376); only a run the developer made explicitly in their
-      // own session (/pendulum:pendulum-run --here: `pendulum deliver`, PENDULUM_HERE) runs it as it is.
+      // Without its srt settings a local command fails closed (#1376); only this process's own `pendulum deliver`, the
+      // hand-off of a run the developer made in their own session (/pendulum:pendulum-run --here, runHere), runs it as
+      // it is. The opt-in is the process's, never an environment key a child could carry on.
       if (!env.PENDULUM_LOCAL_SRT) {
-        if (env.PENDULUM_HERE === "1") return [inner[0], inner.slice(1)];
+        if (HERE) return [inner[0], inner.slice(1)];
         throw new Error(NO_SRT_LINE);
       }
       localSandbox(env);
@@ -230,6 +231,13 @@ const LOCAL = {
    * pushed head while CI runs on it (session.mjs validationLoop, #907).
    */
   gate: { commandsWithChecks: true },
+};
+
+// Whether this process delivers a --here run (local.mjs deliverOn): its validation runs unsandboxed, as the session did.
+let HERE = false;
+/** Mark this process as a --here delivery (`on`), or not. */
+export const runHere = (on = true) => {
+  HERE = on === true;
 };
 
 export const BACKENDS = { actions: ACTIONS, local: LOCAL };

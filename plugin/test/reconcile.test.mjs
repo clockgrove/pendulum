@@ -15,6 +15,7 @@ import { reopenedIn } from "../scripts/lib/stop.mjs";
 import { blockFields, mergeStepWrites } from "../scripts/lib/session.mjs";
 import { questionStands, readyMark } from "../scripts/review.mjs";
 import { mergeOf } from "./fixtures/merge-steps.mjs";
+import { unprotected } from "../scripts/lib/github.mjs";
 import { jobEndedInStint, outageSince, stintKey } from "../scripts/lib/relaunch.mjs";
 import { marker, setSelf } from "../scripts/lib/logic.mjs";
 
@@ -873,4 +874,6 @@ test("#1376: with auto_merge and no required check, the merge pass Blocks as a s
   assert.deepEqual([pass.value, pass.names.includes("merge")], ["unchecked", false]);
   const d = is({ exits: [exit("delivered", -10, { pr: 40, stage: "review" })], pr: open(), merge: { how: "unchecked", report: {} } }, "Blocked", "block");
   assert.equal(d.cause, "setup");
+  // Only GitHub's 404 on the protection read is "no check": a refused or rate-limited read is not.
+  assert.deepEqual([{ status: 404 }, { status: 403 }, { status: 404, rateLimited: true }].map(unprotected), [true, false, false]);
 });

@@ -15,7 +15,7 @@ import { installEnd } from "./continue.mjs";
 import { withFailureLines } from "./failure-lines.mjs";
 import { planExitAsked } from "./ledger.mjs";
 import { EXIT_ASK_MIN_MS, SESSION_TOTALS_FILE, copilotCreditUsd, decisionSpend, finalText, reservedSpend, openPasses, passesRunning, runHarness, seedSessionTotal, setStageBilling, setStageRan, stagePasses, stageSpendNow, stageSpendSoFar, stageUnstarted, UsageLimitReached } from "./harness.mjs";
-import { STOP_EXIT_MS, STOP_SETTLE_MS, STOP_TIDY_MS, applyStop, claimExit, exitCommitted, labelTrust, lastLabelChange, pendulumActor, readDraftActivationHold, readRecoveryEpoch, requestStageStop, stopCause, stopText, stoppedRecords } from "./stop.mjs";
+import { STOP_EXIT_MS, STOP_SETTLE_MS, STOP_TIDY_MS, applyStop, claimExit, exitCommitted, labelTrust, lastLabelChange, pendulumEvent, readDraftActivationHold, readRecoveryEpoch, requestStageStop, stopCause, stopText, stoppedRecords } from "./stop.mjs";
 import {
   addLabels,
   awaitChecks,
@@ -118,7 +118,7 @@ import { GOALS } from "./drift.mjs";
 import { exactJudge, otherVersionJudges, redNames, sameRed, signed } from "./fix-progress.mjs";
 import { baseCheckRecord, baseWaitFor, baseWaitRecord } from "./base-wait.mjs";
 import { BASE_PROBE_MS, allOnBase, baseFailureReason, baseWaitOf, commandNames, commandWindow, commandsDetail, evidenceText, besideRed, flakyRerun, passedFact, passedText, lastGreenHead, leadJobs, redDetail, sameKeptOut, undecidedOnBase } from "./reds.mjs";
-import { UNJUDGED_PROGRESS, EDIT_CODE, HOLD_CODE, HOLD_LABEL, quietRef, HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, parseOnto, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ledgerCut, ledgerOfComment, planAskedMarker, planDecidedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText } from "./logic.mjs";
+import { UNJUDGED_PROGRESS, EDIT_CODE, HOLD_CODE, HOLD_LABEL, learnPendulumApp, pendulumAppBotKnown, pendulumAppId, quietRef, HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, parseOnto, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ledgerCut, ledgerOfComment, planAskedMarker, planDecidedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText } from "./logic.mjs";
 
 export const TASK_CARD_TEMPLATE = (pluginRoot) => join(pluginRoot, "templates", "task-card.md");
 
@@ -6235,7 +6235,7 @@ function* holdLabelSteps({ issue, prNumber, pr, issueNow, events }) {
     if (has(item)) return hold;
     if (!timeline) return { unread: true };
     const last = lastLabelChange(timeline, HOLD_LABEL);
-    if (last?.event !== "unlabeled" || pendulumActor(last.actor)) continue;
+    if (last?.event !== "unlabeled" || pendulumEvent(last)) continue;
     const ok = last.actor ? yield { read: "label-trust", actor: last.actor } : false;
     if (ok === "unread") return { unread: true };
     if (ok !== true) return { ...hold, removedBy: last.actor?.login ?? "a deleted account", removedAt: last.created_at };
@@ -6467,6 +6467,11 @@ export async function mergeReadyOne(repo, ctx, opts) {
   let trials = null;
   // Who may lift a hold (holdLabelSteps): each login's permission read once per call.
   let trust = null;
+  // Pendulum's App's bot login, learned from the Objective's comments (logic.mjs learnPendulumApp) before a trust check
+  // that meets a Bot with no `performed_via_github_app` (a red issue's cross-reference): once per call, and only while the
+  // App's id is known and its bot is not.
+  let learned = null;
+  const learnApp = () => (learned ??= pendulumAppId() !== null && !pendulumAppBotKnown() ? listComments(repo, issue, opts).then(learnPendulumApp, () => {}) : Promise.resolve());
   // The merge order's own reads and its note (overlap.mjs orderIO); its trial merges are this call's.
   const order = orderIO(repo, opts, { trials: () => ctx.trials?.() ?? (trials ??= siblingTrials(repo, opts)), memo: ctx.memo ?? {}, log });
   const merge = (s) => mergeVerified(repo, prNumber, s.sha, { queue: s.queue, title: s.title, message: s.message }, opts);
@@ -6488,10 +6493,10 @@ export async function mergeReadyOne(repo, ctx, opts) {
       case "pr-timeline":
         return listTimeline(repo, prNumber, opts);
       case "label-trust":
-        return (trust ??= labelTrust(repo, opts))(s.actor);
+        return learnApp().then(() => (trust ??= labelTrust(repo, opts))(s.actor));
       case "reds":
         // The caller's read of this tick (the dispatcher reads them once for every PR), else read here.
-        return redIssues ? redIssues() : redIssuesCited(repo, redLabels, opts);
+        return learnApp().then(() => (redIssues ? redIssues() : redIssuesCited(repo, redLabels, opts)));
       case "red-closes":
         return redCloses(repo, prNumber, opts);
       case "draft-hold":
