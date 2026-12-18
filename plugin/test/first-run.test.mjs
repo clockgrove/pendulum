@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { PREVIOUS_NAME, previousKeyDirProblem, repoFromRemote, tokenFile } from "../scripts/lib/local.mjs";
+import { repoFromRemote, tokenFile } from "../scripts/lib/local.mjs";
 import { whichSync } from "../scripts/lib/proc.mjs";
 import { SETUP_USAGE } from "../scripts/setup.mjs";
 
@@ -117,23 +117,6 @@ test("#457: no token is saved through a symbolic link in ~/.config/pendulum, whi
 test("#457: repoFromRemote takes github.com alone as the host, never a name that ends in it", () => {
   for (const url of ["https://github.com/acme/widget.git", "git@github.com:acme/widget.git", "ssh://git@github.com/acme/widget", "https://x-access-token:t@github.com/acme/widget/"]) assert.equal(repoFromRemote(url), REPO, url);
   for (const url of ["https://evilgithub.com/acme/widget", "git@notgithub.com:acme/widget.git", "https://github.com.evil.io/acme/widget", "https://gitlab.com/acme/widget"]) assert.equal(repoFromRemote(url), null, url);
-});
-
-test("#465: the key folder under the previous name in ~/.config is a problem that names the mv; none once it is moved", () => {
-  const fx = fixture();
-  const old = join(fx.home, ".config", PREVIOUS_NAME);
-  const now = join(fx.home, ".config", "pendulum");
-  assert.equal(previousKeyDirProblem(fx.home), null, "nothing there");
-  mkdirSync(join(old, "tokens", "acme"), { recursive: true, mode: 0o700 });
-  writeFileSync(join(old, "tokens", "acme", "widget"), "github_pat_left_behind", { mode: 0o600 });
-  const why = previousKeyDirProblem(fx.home);
-  assert.ok(why.includes(`mv ${old} ${now}`), why);
-  // A link under the old name counts too; moved away, nothing is refused.
-  renameSync(old, now);
-  symlinkSync(now, old);
-  assert.ok(previousKeyDirProblem(fx.home));
-  rmSync(old);
-  assert.equal(previousKeyDirProblem(fx.home), null);
 });
 
 test("#1366: pendulum setup passes its command line to setup.mjs, whose --help prints its flags and reaches no step", async () => {

@@ -5,7 +5,7 @@
 // - `issues`, `comments` (each with its `issue_url`), `pulls` (newest updated first, as the period's PR list reads);
 // - `artifacts`: by name, each artifact as GitHub lists it with the usage `record` its download gives;
 // - `permissions`: each author's or labeller's permission by login, or a refusal: 403, or "rate-limited";
-// - `timelines` (by issue; `timelineStatus`, an issue's refused read), `parents` (by issue, its sub-issues;
+// - `timelines` (by issue), `parents` (by issue, its sub-issues;
 //   `subIssuesStatus`, a refused read), `linked`
 //   (by issue, its linked PRs' nodes) and `appVariable` (PENDULUM_APP_ID's value, {status} a refusal, or a function of
 //   the token reading it);
@@ -75,7 +75,6 @@ export function answerFrom(w, { login = null } = {}) {
         return pr;
       }
       case "timeline":
-        if (w.timelineStatus?.[step.issue]) throw refusal(w.timelineStatus[step.issue]);
         return page(step, w.timelines?.[step.issue] ?? []);
       case "artifacts":
         return page(step, (w.artifacts?.[step.name] ?? []).map(({ record, ...a }) => a), (artifacts, total) => ({ total_count: total, artifacts }));

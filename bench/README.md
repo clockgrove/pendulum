@@ -70,7 +70,7 @@ Every Blocked notice ends with `<!-- pendulum:block {"cause":"<code>"} -->` (wit
 
 `walkAway.bucket` is `walk-away`, `external`, `miss` or `unknown`, with `walkAway.blocks` (`{at, cause}` per notice). External: not a walk-away, every notice external, no Question, every human action asked for by a Block, no stall, every source read. A notice with no cause line is a miss.
 
-`unknown` is for an issue whose label events predate the rename to Pendulum (`walkAway.clockRenamed`), so the clock starts late. A miss or External result stands; a walk-away becomes `unknown` (`value` null) and counts in no walk-away figure.
+`unknown` is for a merged Draft whose activation was not recorded, so the clock's start is not known: `value` null, in no walk-away figure.
 
 ## The streak
 
