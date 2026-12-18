@@ -53,7 +53,7 @@ jobs:
           # The check bites: a skill that breaks the rules must fail it.
           if "$RUNNER_TEMP/skills-ref/bin/python" -I tools/deps/skills-validate.py bench/test/fixtures/skills/bad-name/; then echo "::error::skills-ref accepted a skill that breaks the rules"; exit 1; fi
       # The tests run with an empty temp folder of their own, and must leave it empty: a developer's box runs them many
-      # times a day, and what they left behind once filled /tmp's inodes (#2565).
+      # times a day, and leftovers fill /tmp's inodes.
       - name: An empty temp folder for the tests
         run: mkdir "$RUNNER_TEMP/tests"
       # No test may hold the job: one still running after two minutes fails by name (the slowest takes seconds), and a
