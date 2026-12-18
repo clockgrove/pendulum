@@ -18,7 +18,7 @@ Leave out tokens, keys and private code. Report a security problem privately ins
 
 ## Pull requests
 
-Pendulum takes no outside pull requests until its owner says otherwise, through 0.10.x and 1.0 alike; only maintainers open them. The reason: until 1.0, Pendulum is built by its maintainers' coding agents, each change through a tight loop of CI and review that an outside pull request does not fit. An issue that shows the problem is the way to get a change made.
+Pendulum takes no outside pull requests until its owner says otherwise; only maintainers open them. The reason: Pendulum is built by its maintainers' coding agents, each change through a tight loop of CI and review that an outside pull request does not fit. An issue that shows the problem is the way to get a change made.
 
 ## Conduct
 

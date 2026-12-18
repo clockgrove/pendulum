@@ -37,7 +37,7 @@ Rules:
 - **The SDK loads only when an adapter opens,** installed from the adapter's lockfile into Pendulum's cache (`vercel-sdk.mjs`). A failed install is `unavailable`.
 - **A snapshot is deleted only through its source sandbox:** a snapshot id alone is valid team-wide.
 
-Vercel specifics: the id is the sandbox's name. A sandbox keeps only its latest stop's snapshot; any call on a stopped one resumes it. vCPUs are 1 or even up to 32, with 2 GB each. The default user is `ubuntu` (home `/vercel`), with passwordless sudo that keeps the caller's environment. `baseImage` is `vercel/sandbox/node:<major>` for Node.js 22, 24 and 26, else `vercel/sandbox/universal`. An image is a Vercel snapshot, made in the same VM a stage runs in (no systemd, no Dockerfile). A snapshot expires 30 days after its last use. Cost uses Pro list rates in `iad1` (`VERCEL_RATES`); data transfer, included on Pro, is not priced.
+Vercel specifics: the id is the sandbox's name. A sandbox keeps only its latest stop's snapshot; any call on a stopped one resumes it. vCPUs are 1 or even up to 32, with 2 GB each. The default user is `ubuntu` (home `/vercel`), with passwordless sudo that keeps the caller's environment. `baseImage` is `vercel/sandbox/node:<major>` for Node.js 24 and 26, else `vercel/sandbox/universal`. An image is a Vercel snapshot, made in the same VM a stage runs in (no systemd, no Dockerfile). A snapshot expires 30 days after its last use. Cost uses Pro list rates in `iad1` (`VERCEL_RATES`); data transfer, included on Pro, is not priced.
 
 Proof, never against a fake: `node bench/sandbox-conformance.mjs --vendor vercel`, with the credentials in env. It checks every operation and the uid split, then destroys what it made.
 
