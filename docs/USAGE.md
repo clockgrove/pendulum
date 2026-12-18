@@ -154,7 +154,7 @@ The first work stage plans from the title, body, and harness, model and host lab
 - **The stage running when you edit finishes on the text it read.** The next stage asks the decider whether the edit changes what must be built.
 - **A wording-only edit** keeps the plan and code; the progress comment says `edit judged wording-only by <decider> (<confidence>); plan kept`.
 - **Any other edit Blocks,** and any PR becomes a draft and leaves the merge queue. So does an edit with no decider to judge it, and any harness, model or host label change. Line endings and trailing spaces are no edit.
-- **To continue from the new text,** run `pendulum resume <issue>`; the work stage plans again on the same branch and PR. A manual run Blocks until then. To start over instead, apply `pendulum:restart`.
+- **To continue from the new text,** run `pendulum resume <issue>`; the work stage plans again on the same branch and PR. A manual run Blocks until then. To start over, apply `pendulum:restart`.
 - **Comments are not edits.** An answer to a Question or a recorded decision keeps the plan.
 - **An unread comment holds the merge.** A comment by someone who can push that no pass has read holds a reviewed PR until the review stage applies it. If the decider reads every such comment as asking nothing (thanks, an approval), the PR merges. A review requesting changes always holds it.
 - **An editor or renamer who cannot push** Blocks the run. Someone who can push fixes it by saving the body or changing the title, then resumes.
@@ -163,17 +163,17 @@ The first work stage plans from the title, body, and harness, model and host lab
 
 Two states mean Pendulum needs you. Neither holds up the queue.
 
-- **Blocked:** the issue comment gives the reason, the fix, and whether to resume or restart. The card moves to Blocked and any PR becomes a draft.
+- **Blocked:** the issue comment gives the reason, the fix, and whether to resume or restart. The card moves to Blocked; any PR becomes a draft.
 - **Question:** the work depends on a decision that would change or remove an existing public contract, contradict a recorded decision, or grant new access. The worker takes the simplest reading, finishes the rest, and asks in the draft PR's body. Plan-time Questions come on the issue ([below](#questions-before-any-code)).
 
 Then:
 
-- **Blocked:** fix what the comment names, then `pendulum resume`. Restart only when the work must be redone: it discards the PR, its review and the branch's commits. For red CI, the quoted output lists red required checks first.
+- **Blocked:** fix what the comment names, then `pendulum resume`. A failed setup or install command's Block resumes itself once those settings change. Restart only to redo the work: it discards the PR, its review and the branch's commits. For red CI, the quoted output lists red required checks first.
 - **A work pass blocked with no cause** (no commit, plan item, question or host) gets one fresh session first.
-- **Red checks a fix pass could not change:** one fresh worker session gets the failing output, once per head, when `max_usd` and time allow. A Block naming both passes means both failed: fix the branch, then resume.
+- **Red checks a fix pass could not change:** one fresh worker session gets the failing output, once per head, when `max_usd` and time allow. A Block naming both passes: fix the branch, then resume.
 - **A red the default branch shares** waits for it, with no Block; so, told once, does a red outside the change that a sibling shares or a fix pass on its files leaves.
-- **Lost to the network:** a pass cut off from its provider reruns at most twice. With its exit record written, green validation on an open PR delivers its work; else it Blocks (`outage`). On Actions and the cloud sandbox, a stage whose runner lost its network, could not install sandbox tools or vanished is relaunched, at most twice per start, then Blocks. Each relaunch spends within `max_usd`: one start can spend three times it. A stage cancelled on Actions Blocks without relaunch. A work job failing before Pendulum's first step is relaunched once, then Blocks (`setup`). Local mode pauses and resumes instead.
-- **Question on the PR:** comment the decision on the issue or PR, then mark the PR ready. The review job applies it. With no answer since the question, the PR goes back to a Question.
+- **Lost to the network:** a pass cut off from its provider reruns at most twice. With its exit record written, green validation on an open PR delivers its work; else it Blocks (`outage`). On Actions and the cloud sandbox, a stage whose runner lost its network, could not install sandbox tools or vanished is relaunched, at most twice per start, then Blocks; one start can spend three times `max_usd`. A stage cancelled on Actions Blocks without relaunch. A work job failing before Pendulum's first step is relaunched once, then Blocks (`setup`). Local mode pauses and resumes instead.
+- **Question on the PR:** comment the decision on the issue or PR, then mark the PR ready. The review job applies it; with no answer since the question, the PR returns to a Question.
 - **Question on the issue:** comment there; the next tick requeues it with your answer.
 - **The answer check:** a decider reads whether your comments decide the Question. "I'll look tomorrow" leaves it open, and Pendulum says so once. With no decider, any comment resumes it. `pendulum resume` resumes it unjudged.
 

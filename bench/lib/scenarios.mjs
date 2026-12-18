@@ -2521,6 +2521,45 @@ export const SCENARIOS = [
     },
   },
   {
+    name: "setup-resume",
+    issues: "#1392",
+    minutes: 70,
+    proves: "an Objective Blocked by the repository's own setup command (its exit record carrying the digest of the command settings its stage ran with) is resumed by Pendulum itself once PENDULUM_SETUP changes on the default branch: the dispatcher writes a `resumed` exit record naming the new digest, no person takes Draft off, and the Objective merges and closes",
+    cost: "one small Objective (a work and a review stage) and one stage start that Blocks at its setup, before any model runs; the direct PR's CI and queue run",
+    changes: `starts with PENDULUM_SETUP: "exit 1" in ${WORKFLOW}'s env block (setup is workflow-only; its \`fresh\`); merges a direct PR setting it to "true"`,
+    fresh: { env: { PENDULUM_SETUP: "exit 1" } },
+    covers: [...STATE, "plugin/scripts/lib/commands-resume.mjs"],
+    bases: ["digitTroughOf"],
+    steps: ["file the Objective", "assert it Blocks and its newest exit record is a Block that names its command settings' digest", `merge a direct PR that sets PENDULUM_SETUP to "true" in ${WORKFLOW}`, "wait for a `resumed` exit record: assert it names another digest", "assert the Objective merges and closes, and no pendulum:draft label was ever applied to it", "sweep"],
+    objectives: ([fn]) => [mathObjective(fn, "the smallest decimal digit of an integer", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(1592)\` returns 1 and \`${fn}(-385)\` returns 3 (the sign is ignored)`)],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      const f = await c.file(o);
+      const n = f.number;
+      const first = await c.ended(n);
+      if (first !== "blocked") return c.fail(`#${n} ended ${first}, not Blocked by its setup`);
+      // exitsOf trusts only Pendulum's own records, by its login, as a stage does.
+      setSelf(c.appLogin);
+      const records = async () => exitsOf(await c.issueComments(n), n).records ?? [];
+      const block = (await records()).at(-1);
+      c.evidence.block = block ?? null;
+      if (block?.kind !== "blocked" || typeof block.commands !== "string") return c.fail(`#${n}'s newest exit record is ${block?.kind ?? "none"}${block?.kind === "blocked" ? " with no command settings digest" : ""}`);
+      const fix = await c.directPr({ branch: `scenario/setup-resume-${c.stamp}`, path: `.github/workflows/${WORKFLOW}`, edit: (text) => withEnvLine(text, "PENDULUM_SETUP", `  PENDULUM_SETUP: "true"`), title: `${WORKFLOW}: a setup that passes (setup-resume scenario)`, body: "The setup command fixed on the default branch: Pendulum resumes the Objective it Blocked." });
+      c.evidence.fix = fix.number;
+      await c.mergeQueued(fix);
+      const resumed = await c.waitFor(`#${n}'s resumed record after PR #${fix.number} merged`, async () => (await records()).find((r) => r.kind === "resumed") ?? null, { every: 20_000, until: Date.now() + 30 * 60_000, soft: true });
+      c.evidence.resumed = resumed ?? null;
+      if (!resumed) return c.fail(`#${n} was not resumed within 30 minutes of PR #${fix.number}'s merge`);
+      if (resumed.commands === block.commands) return c.fail(`#${n}'s resumed record names the digest its Block ran with (${block.commands})`);
+      const end = await c.ended(n);
+      const pr = await c.prOf(n);
+      if (end !== "closed" || !(pr && (await c.pull(pr.number))?.merged)) return c.fail(`#${n} ended ${end} after Pendulum's resume${pr ? `; PR #${pr.number} not merged` : ", no PR"}`);
+      const drafted = (await ghApi(`repos/${c.repo}/issues/${n}/events?per_page=100`)).some((e) => e.event === "labeled" && e.label?.name === "pendulum:draft");
+      if (drafted) return c.fail(`#${n} had pendulum:draft applied: a person's resume, not Pendulum's`);
+      return c.pass(`#${n} Blocked at its setup (settings ${block.commands}); after PR #${fix.number} Pendulum resumed it (settings ${resumed.commands}) with no Draft toggle; PR #${pr.number} merged`);
+    },
+  },
+  {
     name: "accept-merge",
     issues: "pendulum accept-merge",
     minutes: 150,

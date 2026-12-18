@@ -2187,7 +2187,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     // A pass with no command of the stage's own (one a hand-over's workflow file may give the first, #1369) checks none.
     if (scratch?.install && (commands.length || regeneration) && (!byChecks || commandsNow || regeneration)) {
       const i = await installIntact(checkout, scratch.install, { env, tools: scratch.tools ?? [], timeoutMs: Math.max(1000, remainingMs(deadlineAt)), continued: !!scratch.continued });
-      if (!i.ok && !i.proceed) return { green: false, stuck: { reason: i.reason, cause: "setup", step: "commands" }, command: "install", sha: await checkoutHead() };
+      if (!i.ok && !i.proceed) return { green: false, stuck: { reason: i.reason, cause: "setup", step: "commands", commands: true }, command: "install", sha: await checkoutHead() };
       if (i.proceed) {
         installNote = installEnd(i, { continued: true, command: scratch.install }).note;
         log(`${label}: the install before validation exited ${i.code} on this continued stage's kept checkout, which may hold an unfinished dependency change: the commands run all the same, and a fix pass is told`);
@@ -3893,16 +3893,19 @@ export function undraftedBlock(pr, error, reason) {
   };
 }
 
+/** What the Blocked notice adds when the repository's own setup or install command made the Block (commands-resume.mjs commandsResume). */
+export const COMMANDS_RESUME_NOTE = "Pendulum also resumes it by itself, once, when the setup, install or validation settings its stages run with change.";
+
 /**
  * The Blocked notice's line: the stage, the reason, what fixes it, which is `fix` when the stage knows better than a
  * push or an edit (objective-trust.mjs AUTHOR_FIX: an untrusted author is fixed by no edit), and whether to resume or
  * restart (nextStep; `next` defaults to the cause's, nextOf), the resume's command naming `repo` when given.
  */
-export const blockedLine = ({ issue, pr = null, stage, reason, fix = null, delivered = false, cause = "pendulum", next = null, repo = null }) => {
+export const blockedLine = ({ issue, pr = null, stage, reason, fix = null, delivered = false, cause = "pendulum", next = null, repo = null, commands = false }) => {
   // A reason that ends in a list (#1234: the checkout's reflog) keeps the rest in a paragraph of its own.
   const listed = reason.includes("\n");
   const draft = pr ? (delivered ? `PR #${pr.number} was delivered; it is a draft until this is fixed.` : `PR #${pr.number} is a draft with what exists.`) : "";
-  return `Blocked (${stage}): ${reason}${pr || listed || /[.!?]$/.test(reason) ? "" : "."}${draft ? (listed ? `\n\n${draft}` : ` — ${draft}`) : ""}${listed ? "\n\n" : " "}${fix || `Fix by pushing to \`pendulum/${issue}\` or editing the issue.`}\n\n${nextStep({ issue, pr, delivered, next: next || nextOf(cause), repo })}`;
+  return `Blocked (${stage}): ${reason}${pr || listed || /[.!?]$/.test(reason) ? "" : "."}${draft ? (listed ? `\n\n${draft}` : ` — ${draft}`) : ""}${listed ? "\n\n" : " "}${fix || `Fix by pushing to \`pendulum/${issue}\` or editing the issue.`}\n\n${nextStep({ issue, pr, delivered, next: next || nextOf(cause), repo })}${commands ? `\n\n${COMMANDS_RESUME_NOTE}` : ""}`;
 };
 
 /**
@@ -3925,7 +3928,9 @@ export function doctorBlock(rows) {
  * `notice` (local mode with a Pendulum App, app-token.mjs noticeMinter): the notices that @mention `notify` post as the
  * App, since local mode writes as the operator and GitHub notifies no one of their own mention (#2522).
  * `cause` (logic.mjs BLOCK_CAUSES) goes on a Blocked notice as its cause line (blockMarker, with `pr`'s number: overtakenBlock), for the bench scorer, and
- * decides whether the notice says to resume or restart (nextStep), unless `next` says it. Returns the exit applied and
+ * decides whether the notice says to resume or restart (nextStep), unless `next` says it. `commands`: the digest of the
+ * command settings the stage ran with (commands-resume.mjs commandsDigest), given only for a Block the repository's own setup or
+ * install command made: Pendulum resumes that one by itself once they change (commandsResume). Returns the exit applied and
  * its reason: a Question whose PR GitHub would not draft is applied as a Block (cause `pendulum`).
  */
 /** How long a Blocked or Question end waits on its finish card (stateCard) before it goes on without it. */
@@ -3977,9 +3982,9 @@ export async function questionWrites({ pr, record, draft }) {
  * A Block's own fields on its exit record (applyExit): its `cause`, its way on (`next`, else the cause's: nextOf), and
  * its kept merge: `kept`, else the one this process set aside for `issue` (outbox.mjs keptAside), so no stage passes it.
  */
-export const blockFields = ({ issue, cause, next = null, kept = null }) => ({ cause, next: next || nextOf(cause), kept: kept ?? keptAside(issue) });
+export const blockFields = ({ issue, cause, next = null, kept = null, commands = null }) => ({ cause, next: next || nextOf(cause), kept: kept ?? keptAside(issue), ...(commands ? { commands } : {}) });
 
-export async function applyExit(repo, { issue, pr, exit, reason, question = "", detail = "", notify, stage = "work", key = null, askOnIssue = false, fix = null, cause = "pendulum", next = null, card = true, delivers = null, followed = null, kept = null, maxParts }, { token, notice = null, holder = undefined }) {
+export async function applyExit(repo, { issue, pr, exit, reason, question = "", detail = "", notify, stage = "work", key = null, askOnIssue = false, fix = null, cause = "pendulum", next = null, card = true, delivers = null, followed = null, kept = null, commands = null, maxParts }, { token, notice = null, holder = undefined }) {
   // The split's cap the drawn state reads (reconcile.mjs partCap): checked first, so no exit is half written without it.
   partCap(maxParts);
   // The reason and the output can carry the harness's words (its exit record, a command's output): published as
@@ -3999,10 +4004,10 @@ export async function applyExit(repo, { issue, pr, exit, reason, question = "", 
   if (exit === "blocked") {
     // Delivered means an open PR out of draft (worker.mjs): the notice says so, since the Block puts it back to draft.
     const delivered = pr?.draft === false;
-    await blockWrites({ pr, record: () => record(blockFields({ issue, cause, next, kept })), draft: (on) => setDraft(repo, pr.number, on, { token }) });
+    await blockWrites({ pr, record: () => record(blockFields({ issue, cause, next, kept, commands })), draft: (on) => setDraft(repo, pr.number, on, { token }) });
     await draw();
     // `key` names a Block whose repeats are one condition (local mode's git-identity): each repeat updates that comment.
-    const body = `${at}${blockedLine({ issue, pr, stage, reason, fix, delivered, cause, next, repo: repo.full })}${detail ? `\n\n<details><summary>Last output</summary>\n\n\`\`\`\n${String(detail).slice(-DETAIL_CHARS).replace(/\`\`\`/g, "\`\`'")}\n\`\`\`\n</details>` : ""}\n${blockMarker(cause, pr?.number, { stage, reason, next: next || nextOf(cause) })}`;
+    const body = `${at}${blockedLine({ issue, pr, stage, reason, fix, delivered, cause, next, repo: repo.full, commands: !!commands })}${detail ? `\n\n<details><summary>Last output</summary>\n\n\`\`\`\n${String(detail).slice(-DETAIL_CHARS).replace(/\`\`\`/g, "\`\`'")}\n\`\`\`\n</details>` : ""}\n${blockMarker(cause, pr?.number, { stage, reason, next: next || nextOf(cause) })}`;
     await postNotice("Blocked notice", (o) => upsertComment(repo, issue, marker(issue, "blocked", key || `${stage}:${runId}`), body, o));
     if (card) await stateCard(repo, issue, { exit, reason, next: next || nextOf(cause), cause }, { token });
     return { exit, reason };

@@ -31,6 +31,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
 import { RELATION_READS, dispatch } from "./dispatch.mjs";
+import { commandsDigest } from "./lib/commands-resume.mjs";
 import { objectiveOfPr, tendedHere } from "./lib/overlap.mjs";
 import { laySeed, seedCaches } from "./lib/seed.mjs";
 import { cloneManager, fillManager, layManager } from "./lib/pm-cache.mjs";
@@ -925,17 +926,18 @@ export const heldHere = ({ starts, pending, running }) => ({ ...starts, ...Objec
 
 /**
  * The repository's settings (the default branch's workflow and the repository's variables) a running serve takes at its
- * next tick (refreshSettings): how many run, on which models and effort (held with the harness when it changes), what
+ * next tick (refreshSettings): how many run, on which models and effort (held with the harness when it changes), a
+ * local stage's setup and install (#1392: a Block on one resumes once they change, commands-resume.mjs), what
  * validation runs and the regeneration command placed among it (PENDULUM_REGENERATE, which goes with the default branch's
  * `pendulum-generated` declarations a stage reads as it runs), how a session resumes and its cache, whether hand-offs wait for siblings, how many rebases a PR
  * gets, how long a usage limit with no reset passes its account over, the zone visible times are written in, and the
  * hosts every stage's sandboxes allow (PENDULUM_LOCAL_DOMAINS, #846: read through domains() and baseEnv() as each stage
  * is set up, with this shell's own list still added to it), the Git LFS media a branch may add (#993), and whether it takes
  * the Objectives without pendulum:local (PENDULUM_ROUTE, actionState). One this shell sets (inputs.mjs machineSettings)
- * keeps the shell's value whatever the repository says. What a stage may receive (secrets, PENDULUM_LOCAL_ENV), spend, protect or
- * be set up with, and the harness, are taken only when serve starts.
+ * keeps the shell's value whatever the repository says. What a stage may receive (secrets, PENDULUM_LOCAL_ENV), spend or protect,
+ * and the harness, are taken only when serve starts.
  */
-export const HOT_SETTINGS = ["PENDULUM_MAX_CONCURRENT", "PENDULUM_LOCAL_MAX_CONCURRENT", "PENDULUM_MODEL", "PENDULUM_SUBAGENT_MODEL", "PENDULUM_SUBAGENT_EFFORT", "PENDULUM_REVIEWER_MODEL", "PENDULUM_EFFORT", "PENDULUM_REVIEWER_EFFORT", "PENDULUM_REBASE_EFFORT", "PENDULUM_VALIDATION", "PENDULUM_LOCAL_VALIDATION", "PENDULUM_REGENERATE", "PENDULUM_RESUME_POLICY", "PENDULUM_PROMPT_CACHE_TTL", "PENDULUM_REBASE_LIMIT", "PENDULUM_GUESS_HOURS", "PENDULUM_TIME_ZONE", "PENDULUM_LOCAL_DOMAINS", "PENDULUM_LOCAL_MEDIA_MAX_MB", "PENDULUM_ROUTE"];
+export const HOT_SETTINGS = ["PENDULUM_MAX_CONCURRENT", "PENDULUM_LOCAL_MAX_CONCURRENT", "PENDULUM_MODEL", "PENDULUM_SUBAGENT_MODEL", "PENDULUM_SUBAGENT_EFFORT", "PENDULUM_REVIEWER_MODEL", "PENDULUM_EFFORT", "PENDULUM_REVIEWER_EFFORT", "PENDULUM_REBASE_EFFORT", "PENDULUM_VALIDATION", "PENDULUM_LOCAL_VALIDATION", "PENDULUM_LOCAL_SETUP", "PENDULUM_INSTALL", "PENDULUM_REGENERATE", "PENDULUM_RESUME_POLICY", "PENDULUM_PROMPT_CACHE_TTL", "PENDULUM_REBASE_LIMIT", "PENDULUM_GUESS_HOURS", "PENDULUM_TIME_ZONE", "PENDULUM_LOCAL_DOMAINS", "PENDULUM_LOCAL_MEDIA_MAX_MB", "PENDULUM_ROUTE"];
 
 // The zone this shell set when serve started (inputs.mjs MACHINE_FALLBACK_SETTINGS), before takeZone wrote the repository's.
 const SHELL_ZONE = process.env.PENDULUM_TIME_ZONE;
@@ -1095,6 +1097,19 @@ export function settingsEnv({ workflow = {}, variables = {}, env = process.env, 
   // Where the validation came from (inputs.mjs commandSources, #1369); the setup and install are the workflow file's alone.
   const sources = { validation: layers.from.PENDULUM_VALIDATION === "variable" ? "variable" : "workflow" };
   return { ...shell, ...servedSettings(layers.values, env, harness), PENDULUM_HARNESS: harness, PENDULUM_COMMAND_SOURCES: JSON.stringify(sources) };
+}
+
+/**
+ * A local stage's setup and validation settings, as its env names them (stageEnv), from the settings serve read (`wf`)
+ * and this shell's. Its setup is PENDULUM_LOCAL_SETUP alone: the workflow's setup assumes a runner (sudo, a fresh VM),
+ * and on a box the toolchain is the box's own. Its validation is PENDULUM_LOCAL_VALIDATION where one is set: the
+ * commands that can run in this machine's sandboxes, when not all can (a suite that needs a unix socket); the task card
+ * names these, and the repository's required checks on GitHub still run the full set. Serve's dispatcher digests the
+ * same at each tick (commands-resume.mjs commandsDigest), so a Block's digest and the tick's are of one reading (#1392).
+ */
+export function localStageCommands(wf = {}, env = process.env) {
+  const validation = env.PENDULUM_LOCAL_VALIDATION ?? wf.PENDULUM_LOCAL_VALIDATION;
+  return { PENDULUM_SETUP: env.PENDULUM_LOCAL_SETUP ?? wf.PENDULUM_LOCAL_SETUP ?? "", ...(validation ? { PENDULUM_VALIDATION: validation } : {}) };
 }
 
 /**
@@ -2501,11 +2516,7 @@ export class Local {
     return {
       ...base,
       PENDULUM_CREDENTIAL: "login",
-      // The workflow's setup assumes a runner (sudo, a fresh VM); on a box the toolchain is the box's own.
-      PENDULUM_SETUP: process.env.PENDULUM_LOCAL_SETUP ?? this.wf.PENDULUM_LOCAL_SETUP ?? "",
-      // The commands that can run in this machine's sandboxes, when not all can (a suite that needs a unix socket):
-      // the task card names these, and the repository's required checks on GitHub still run the full set.
-      ...((process.env.PENDULUM_LOCAL_VALIDATION ?? this.wf.PENDULUM_LOCAL_VALIDATION) ? { PENDULUM_VALIDATION: process.env.PENDULUM_LOCAL_VALIDATION ?? this.wf.PENDULUM_LOCAL_VALIDATION } : {}),
+      ...localStageCommands(this.wf, process.env),
       // Where those two and the install came from (inputs.mjs commandSources): a hand-over's change to the workflow file
       // reaches only one the file sets (#1369).
       PENDULUM_COMMAND_SOURCES: JSON.stringify(localCommandSources(this.wf, this.from, process.env)),
@@ -5037,11 +5048,11 @@ export class Local {
 
   /**
    * The repository's settings as they are now, read at each serve tick (#276, #284): the default branch's workflow and
-   * the repository's variables over it (readVariables). Only HOT_SETTINGS (caps, models and effort, validation, resume
+   * the repository's variables over it (readVariables). Only HOT_SETTINGS (caps, models and effort, a local stage's setup and install, validation, resume
    * policy, cache TTL, the sandboxes' hosts) apply while serve runs: from that tick, to this loop's limit, the dispatcher's
    * caps and every stage that starts from then on, never to a stage in flight or being set up, and said once, by name,
    * with the layer each comes from when a variable is involved. Every other setting (what a stage may receive, budgets,
-   * maintainers, protected paths, the harness, setup) keeps its value from serve's start until serve starts again, said once. The
+   * maintainers, protected paths, the harness) keeps its value from serve's start until serve starts again, said once. The
    * read also brings the workflow's Pendulum pin (followPin).
    */
   /**
@@ -5709,6 +5720,9 @@ export class Local {
         await this.cleanup(new Set([...running.keys(), ...left.map((t) => t.issue)])).catch((e) => log(`cleanup: ${e.message.slice(0, 160)}`));
       }
       const inputs = resolveInputs({ args: { repo: this.repoFull }, env: { ...this.baseEnv(), PENDULUM_INPUT_GITHUB_TOKEN: this.token } });
+      // The command settings a stage started now would run with (localStageCommands), as the dispatcher's resume of a
+      // Block on them compares (dispatch.mjs, #1392): a stage's own, never the workflow's runner setup.
+      const commands = commandsDigest(resolveInputs({ args: { repo: this.repoFull }, env: { ...this.baseEnv(), ...localStageCommands(this.wf, process.env) } }));
       // Failed starts whose holder was unknown: read their leases again once their backoff ends.
       await this.recheckStarts(running).catch((e) => log(`start recheck: ${e.message.slice(0, 160)}`));
       // The machine's room for new starts (machineBox): its budget, shared by every loop here, this loop's cap and the
@@ -5781,7 +5795,7 @@ export class Local {
       // Work waiting this tick, which keeps the next one at its interval (idle, below): a pick the machine had no slot
       // left for, a Queued Objective its account's usage limit holds, or a dispatch that failed.
       let waiting = false;
-      const tick = (fresh = false) => dispatch(inputs, { token: this.token, decisionRole: "serve", adopt, notice: this.notice, localSlots: waitLine ? 0 : slots.left(), localTake: (n) => {
+      const tick = (fresh = false) => dispatch(inputs, { token: this.token, decisionRole: "serve", commands, adopt, notice: this.notice, localSlots: waitLine ? 0 : slots.left(), localTake: (n) => {
           const got = slots.take(n);
           if (got < n) waiting = true;
           return got;

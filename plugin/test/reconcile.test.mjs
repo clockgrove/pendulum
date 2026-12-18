@@ -6,10 +6,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { LEASE_MS, PROJECTION, STATES, checksWaitOf, columnOn, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, keptAfterEdit, keptOf, keptReads, keptStamp, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, reconcile, stageHolder, stintOf, waitFields, writes } from "../scripts/lib/reconcile.mjs";
 import { ledgerLine } from "../scripts/lib/ledger.mjs";
+import { blockCommands, commandsDigest, commandsResume } from "../scripts/lib/commands-resume.mjs";
 import { startVerdict } from "../scripts/lib/act.mjs";
 import { drawn, owedWait, reviewLeased, reviewUnbegun } from "../scripts/dispatch.mjs";
 import { RUN_SHOWS_MS, reviewLost } from "../scripts/lib/relaunch.mjs";
-import { DONE_WINDOW_HOURS, closedCardTidies, doneTidies } from "../scripts/lib/logic.mjs";
+import { DONE_WINDOW_HOURS, closedCardTidies, decideExit, doneTidies, exitValidation } from "../scripts/lib/logic.mjs";
 import { reopenedIn } from "../scripts/lib/stop.mjs";
 import { mergeStepWrites } from "../scripts/lib/session.mjs";
 import { questionStands, readyMark } from "../scripts/review.mjs";
@@ -106,6 +107,46 @@ test("Blocked: a Block stands until a person who can push resumes it after it", 
   is({ exits: blocked }, "Blocked", "nothing");
   is({ exits: blocked, go: at(-20) }, "Blocked", "nothing");
   is({ exits: blocked, go: at(-1) }, "Queued", "start work");
+});
+
+test("#1392: a setup Block made by the repository's own command is resumed by Pendulum once per digest in its run of such Blocks, and two serves reading different settings never resume each other forever", () => {
+  const block = (commands, min, more = {}) => exit("blocked", min, { stage: "setup", cause: "setup", commands, ...more });
+  const resumed = (commands, min) => exit("resumed", min, { stage: "dispatch", commands });
+  // The same settings, an unread digest, another cause, a Block that names none, or a Block that is not the newest record: it stands.
+  assert.equal(commandsResume([block("aaaa", -60)], "aaaa"), null);
+  assert.equal(commandsResume([block("aaaa", -60)], null), null);
+  assert.equal(commandsResume([block("aaaa", -60, { cause: "work" })], "bbbb"), null);
+  assert.equal(commandsResume([exit("blocked", -60, { cause: "setup" })], "bbbb"), null);
+  assert.equal(commandsResume([block("aaaa", -60), exit("stopped", -5)], "bbbb"), null);
+  // The settings changed: the pass writes this record, and every reader starts the work from it with no person's go.
+  const resume = commandsResume([block("aaaa", -60)], "bbbb");
+  assert.deepEqual([resume.kind, resume.commands], ["resumed", "bbbb"]);
+  assert.equal(is({ exits: [block("aaaa", -60), exitRecord({ ...resume, stage: "dispatch", at: at(-1) })] }, "Queued", "start work").why, resume.reason);
+  // Still broken on bbbb: it waits. Reverting the bad setup to aaaa resumes it; then neither digest resumes this run again.
+  const again = [block("aaaa", -60), resumed("bbbb", -30), block("bbbb", -20)];
+  assert.equal(commandsResume(again, "bbbb"), null);
+  is({ exits: again }, "Blocked", "nothing");
+  assert.equal(commandsResume(again, "aaaa").commands, "aaaa");
+  assert.equal(commandsResume([...again, resumed("aaaa", -15), block("aaaa", -10)], "bbbb"), null);
+  // Any other record ends the run: a Block after a delivery is resumed for bbbb afresh.
+  assert.equal(commandsResume([...again, resumed("aaaa", -15), exit("delivered", -12, { pr: 40 }), block("aaaa", -10)], "bbbb").commands, "bbbb");
+  // Two serves, one reading aaaa and one bbbb: whichever of them runs the stage that Blocks next (the one that resumed
+  // it, or the other), each resumes the run at most once, then both wait.
+  const resumesWhen = (nextBlock) => {
+    const records = [block("aaaa", -60)];
+    const done = [];
+    for (let serve; done.length < 8 && (serve = ["aaaa", "bbbb"].find((d) => commandsResume(records, d))); ) {
+      done.push(serve);
+      records.push(resumed(serve, -50 + done.length), block(nextBlock(serve), -50 + done.length));
+    }
+    return done;
+  };
+  assert.deepEqual(resumesWhen((serve) => serve), ["bbbb", "aaaa"]);
+  assert.deepEqual(resumesWhen((serve) => (serve === "aaaa" ? "bbbb" : "aaaa")), ["bbbb"]);
+  // A validation loop's failed install is the same Block: its decision says so, and only while it is still a setup gap.
+  const stuck = decideExit({ harness: { ok: true }, pr: { exists: true, draft: false, body: "" }, commits: 1, validation: exitValidation({ passes: 1, green: false, stuck: { reason: "install failed", cause: "setup", commands: true } }) });
+  assert.equal(blockCommands(stuck, { setup: "make deps" }), commandsDigest({ setup: "make deps" }));
+  assert.equal(blockCommands({ ...stuck, cause: "work" }, {}), null);
 });
 
 test("Done: a closed issue is Done whatever its records say, and is tidied once", () => {

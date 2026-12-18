@@ -386,7 +386,7 @@ export const MERGING_ANSWERS = Object.freeze(["queued", "in-queue", "queue-wait"
 const PERSON_ANSWERS = new Set(["held", "person-threads", "red-wait"]);
 
 /** The exit records (reconcile.mjs EXIT_KINDS) after which Pendulum still drives the Objective: any other one (paused, waiting, blocked, ...) ends what came before it. */
-const GOING_EXITS = new Set(["delivered", "answered", "followed"]);
+const GOING_EXITS = new Set(["delivered", "answered", "followed", "resumed"]);
 
 /**
  * When Objective `issue`'s PR became ready, from that PR's `reviews` (GitHub's list): its earliest review by Pendulum

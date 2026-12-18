@@ -16,6 +16,7 @@ import { mintInstallationToken } from "./lib/app-token.mjs";
 import { imageOwedNow } from "./lib/image.mjs";
 import { CHECKS_APPEAR_MS, activePendulumJobs, addLabels, blockedByRelations, checksOn, closedPrsUpdatedSince, queueCheckTimeout, downloadArtifactResult, findPr, boardRead, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, strictUpToDate, labelRemovedAt, labeledBy, listComments, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, setCardStatus, requiredCheckSpecs, requiredChecks, rest, upsertComment } from "./lib/github.mjs";
 import { log, mask, parseArgs, resolveInputs, setOutput } from "./lib/inputs.mjs";
+import { commandsDigest, commandsResume } from "./lib/commands-resume.mjs";
 import { clockText, whenText } from "./lib/clock.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
@@ -637,7 +638,7 @@ export function relaunchAfter({ record, flight }, since, now, { grace, failed = 
   return now - Date.parse(since) > RELAUNCH_GRACE_MS ? { relaunch: true } : { due: failed ? "start-retry" : grace, at: Date.parse(since) + RELAUNCH_GRACE_MS + 1000 };
 }
 
-export async function dispatch(inputs, { token, known = null, decisionRole = "dispatcher", notice = null, now = new Date(), dryRun = false, localSlots = null, localTake = null, localFull = null, localHeld = {}, localHold = null, localStopped = {}, localLive = null, localStopping = null, localMarked = null, adopt = false, failedLaunch = null, thirdPartyReads = null, readCache = null, kept = null, event = null, jobToken = null }) {
+export async function dispatch(inputs, { token, known = null, decisionRole = "dispatcher", notice = null, now = new Date(), dryRun = false, localSlots = null, localTake = null, localFull = null, localHeld = {}, localHold = null, localStopped = {}, localLive = null, localStopping = null, localMarked = null, adopt = false, failedLaunch = null, thirdPartyReads = null, readCache = null, kept = null, event = null, jobToken = null, commands = null }) {
   const repo = repoOf(inputs.repo);
   // Whether this dispatcher is the sandbox route's: a cloud sandbox set (PENDULUM_SANDBOX) and a backend whose Objectives
   // run in it. A local loop's (serve) never is: its Objectives run on its box, so it writes no sandbox record, launch
@@ -1103,6 +1104,36 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     answered.push(issue.number);
   }
   if (answered.length) log(`${sandbox ? "answered Questions with no launch since the answer" : "Questions a maintainer answered"}, Queued again: ${answered.map((n) => `#${n}`).join(", ")}`);
+
+  // A Block the repository's own setup or install command made (its record carries `commands`: the digest of the
+  // command settings its stage ran with) is resumed by Pendulum itself once those settings have changed (#1392;
+  // commands-resume.mjs): the digest is of the settings this tick already read (`inputs`; a local loop gives its
+  // stages' own, `commands`), never a timer. The resume is a record, as an answer's is, so every later pass reads the
+  // Objective as Queued, and the rule reads that record so one digest resumes a run of such Blocks at most once. Under
+  // the lease the rule is asked again on the records as GitHub has them then: another pass may have resumed it since.
+  const resumedHere = [];
+  const commandsNow = commands ?? commandsDigest(inputs);
+  for (const issue of wanted) {
+    const n = issue.number;
+    const r = recon[n];
+    if (!r || reset.includes(n) || recoveryWaits.has(n) || restarting[n] || r.decision.state !== "Blocked" || r.decision.action !== "nothing") continue;
+    const resume = commandsResume(r.facts.exits, commandsNow);
+    if (!resume) continue;
+    if (dryRun) statuses[n] = "Queued";
+    else {
+      const wrote = await under(n, "resume", async () => {
+        const still = commandsResume(exitsOf(await listComments(repo, n, { ...opts, fresh: true }), n).records ?? [], commandsNow);
+        if (still) await writeExit(repo, n, { ...still, stage: "dispatch" }, opts);
+        return !!still;
+      });
+      if (wrote === null) continue;
+      await reread(issue);
+      if (!wrote) continue;
+      await draw(n, "Queued");
+    }
+    resumedHere.push(n);
+  }
+  if (resumedHere.length) log(`Blocked on the repository's setup or install, resumed by Pendulum after its command settings changed: ${resumedHere.map((n) => `#${n}`).join(", ")}`);
 
   watch.mark("recovery");
   // A stage that stopped to wait for CI on its branch's head is resumed by the check event; when that event is lost,
@@ -2023,7 +2054,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   for (const [key, reason] of Object.entries(localStopped || {})) {
     const n = Number(key);
     const issue = wanted.find((i) => i.number === n);
-    const step = stopStep({ listed: !!issue, cleared: reset.includes(n) || answered.includes(n), state: issue && statuses[n] });
+    const step = stopStep({ listed: !!issue, cleared: reset.includes(n) || answered.includes(n) || resumedHere.includes(n), state: issue && statuses[n] });
     if (step === "release") released.push(n);
     else if (step === "read") {
       const fresh = await getIssue(repo, n, opts).catch(() => null);
