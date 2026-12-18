@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { CPU_WINDOW_MS, cpuFits, cpuReading, cpuRoom, cpuWindow, machineRoom, readCpu, saveCpu, slotHolders, slotsDir, takeSlot, takenSince, windowBase } from "../scripts/lib/machine.mjs";
+import { CPU_WINDOW_MS, cpuFits, cpuReading, cpuRoom, cpuWindow, machineRoom, readCpu, saturatedAt, saveCpu, slotHolders, slotsDir, takeSlot, takenSince, windowBase } from "../scripts/lib/machine.mjs";
 import { Local } from "../scripts/local.mjs";
 import { bootId } from "../scripts/lib/proc.mjs";
 import { fakeProc } from "./fixtures/machine.mjs";
@@ -66,6 +66,44 @@ test("the CPU room: a stage started inside the window is not counted in a stage'
   const holders = [100_000, 90_000, 80_000, 40_000].map((ago) => ({ since: new Date(Date.now() - ago).toISOString() }));
   const cpu = cpuRoom(read, holders.length, takenSince(holders, read.from));
   assert.deepEqual([cpu.seen, cpu.newer, cpu.cost, cpu.starts], [3, 1, 4, 2]);
+  assert.equal(takenSince([...holders, { since: "soon" }, {}], read.from), 3, "a holder whose time does not read is not known to have been held through it");
+});
+
+test("the CPU room: room is measured up to the threads busy at which this machine saturated, and to its thread count until it has", () => {
+  // 13 of 24 busy under 10 stages, 1.3 a stage. This machine saturated at 18 busy: 5 to spare fit 3, not the 8 that
+  // the 11 idle threads would (the six picks of #1361).
+  const read = reading(13);
+  assert.deepEqual([cpuRoom(read, 10, 0, 18).starts, cpuRoom(read, 10, 0, null).starts], [3, 8]);
+  assert.equal(cpuRoom(read, 10, 0, 12).starts, 0, "busier than where it saturated: none");
+});
+
+test("the CPU room: the level a machine saturates at is the fewest threads busy over a window it was found saturated on CPU, on this boot", () => {
+  const sat = { code: "cpu" };
+  assert.equal(saturatedAt(null, reading(18), null), null, "not saturated: nothing learned");
+  assert.equal(saturatedAt(null, reading(18), sat), 18);
+  assert.deepEqual([saturatedAt(18, reading(20), sat), saturatedAt(18, reading(16), sat)], [18, 16], "a lower reading replaces a higher one, never the other way");
+  assert.equal(saturatedAt(null, { busy: null, idle: null, from: 0, at: 0 }, sat), null, "saturated with no window read: unknown");
+  assert.equal(saturatedAt(18, reading(10), { code: "memory" }), 18, "short of memory says nothing of the CPU");
+  // Kept with the snapshots, for every loop of this boot and no other.
+  const homeDir = home();
+  const now = 10_000_000;
+  const first = cpuWindow({ home: homeDir, root: stat(1000, 1000), cpus: 24, now, boot: "b1" });
+  saveCpu(homeDir, first.shots, cpuRoom(first.cpu, 0, 0), first.cpu, 16);
+  assert.deepEqual([cpuWindow({ home: homeDir, root: stat(1000, 1000), cpus: 24, now: now + 1000, boot: "b1" }).level, cpuWindow({ home: homeDir, root: stat(1000, 1000), cpus: 24, now: now + 1000, boot: "b2" }).level], [16, null]);
+});
+
+test("the CPU room: a stage taken up by a loop started again keeps its own start in its slot, so a reading counts it as held throughout", () => {
+  const homeDir = home();
+  const dir = slotsDir(homeDir);
+  const loop = Object.assign(Object.create(Local.prototype), { repoFull: "o/r", wf: {}, machine: { home: homeDir } });
+  const slots = loop.takeSlots({ room: 0, budget: 24, dir }, new Map());
+  slots.take(2, { force: true });
+  const began = Date.now() - 10 * 60_000;
+  slots.start(7, "work", () => new Promise(() => {}), null, {}, began);
+  slots.start(8, "work", () => new Promise(() => {}));
+  // #7 ran through the minute before this loop took its slot; #8 starts now.
+  assert.equal(takenSince(slotHolders(dir), Date.now() - CPU_WINDOW_MS), 1);
+  assert.deepEqual(slotHolders(dir).map((h) => [h.issue, Date.parse(h.since) === began]), [[7, true], [8, false]]);
 });
 
 test("the CPU room: a loop's first tick has no window to read, so one stage starts whatever is held, and none beside it at the next", () => {

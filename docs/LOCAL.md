@@ -342,14 +342,14 @@ Every Pendulum loop on a machine shares one stage budget; each stage doing work 
 - **The budget:** `{"stages": N}` in `~/.cache/pendulum/machine.json`.
   Default: one per thread.
   `PENDULUM_LOCAL_MAX_CONCURRENT` caps one loop below it.
-- **CPU room (Linux):** a minute's reading gives a stage's cost (threads busy ÷ stages held), starting only what idle threads fit; the first starts alone.
+- **CPU room (Linux):** a minute's reading gives a stage's cost (threads busy ÷ stages held), starting only what fits below where it saturated; the first starts alone.
 - **Limits,** optional in machine.json:
   - `"pressure": {"cpu_psi": 15, "load": 0.9, "memory_psi": 10, "available_gb": 4}` (the defaults);
-  - `"guess_hours": [1, 4, 24]`, each at most 192, which wins over `PENDULUM_GUESS_HOURS` here ([Accounts](#accounts)).
+  - `"guess_hours": [1, 4, 24]`, each at most 192, which wins over `PENDULUM_GUESS_HOURS` ([Accounts](#accounts)).
 - **Saturated:** CPU pressure (PSI `some` avg60) at least `cpu_psi`%, or without PSI (macOS) a 1-minute load per thread at least `load`;
   memory pressure (PSI `some` avg10) at least `memory_psi`%, or under `available_gb` GB available (Linux only).
   A saturated machine starts nothing new, resumes included.
-- **No loop starves:** a loop holding no slot starts one stage regardless.
+- **No loop starves:** a loop holding none starts one stage regardless.
 - The tick line and `pendulum doctor` say what holds starts.
 
 ### Settings and repins while `serve` runs
