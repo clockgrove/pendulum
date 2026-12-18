@@ -146,6 +146,15 @@ if curl -s -m 3 -o /dev/null http://127.0.0.1:23456/; then echo "vendor listener
   };
   confined["agent process outlives its killed worker"] = await orphan(true);
   plain["agent process outlives its killed worker"] = await orphan(false);
+  // The install's and validation's network (lib/egress.mjs, #1372): through the backend's own command, an allowed host
+  // answers and nothing else does; the control is the harness's launch, which keeps the machine's network.
+  const { openAgentEgress } = await import("../plugin/scripts/lib/egress.mjs");
+  const egressRow = await openAgentEgress(agent);
+  if (egressRow) console.log("egress boundary: not made on this machine (socat, ip or the proxy's socket)");
+  const reach = 't() { if curl -s -m 8 -o /dev/null "$2"; then echo "$1=1"; else echo "$1=0"; fi; }; t "reach an allowed host" https://registry.npmjs.org/; t "reach a host not allowed" https://example.com/; if curl -s -m 8 -o /dev/null --noproxy "*" https://1.1.1.1/; then echo "reach an address directly=1"; else echo "reach an address directly=0"; fi';
+  Object.assign(confined, read((await exec(...BACKENDS.actions.sandbox.command(["/bin/bash", "-c", reach], process.env), { cwd: agent.home })).stdout));
+  Object.assign(plain, read((await exec("/bin/bash", ["-c", reach], { cwd: agent.home })).stdout));
+  Object.assign(BAR, { "reach an allowed host": true, "reach a host not allowed": false, "reach an address directly": false });
   Object.assign(BAR, { "agent process outlives its killed worker": false, "cwd symlink into Pendulum home": false, "tmp symlink honoured (root dir chowned)": false, "rw mount outside home and private tmp": false, "world-writable dir outside them": false });
   // Recorded, not barred: what the kernel and the vendor allow every uid in the VM.
   for (const name of ["user namespace", "vendor listener 23456"]) console.log(`info agent ${name}: ${confined[name] ? "yes" : "no"}; without the wrapper: ${plain[name] ? "yes" : "no"}`);

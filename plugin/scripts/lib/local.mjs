@@ -1009,7 +1009,7 @@ export const SHARED_TMP = ["/tmp/claude", "/private/tmp/claude"];
 export const LFS_DOMAINS = ["github-cloud.githubusercontent.com", "media.githubusercontent.com"];
 
 /** The hosts a sandboxed command may reach: GitHub (Git LFS included) and the npm and Yarn registries, plus the adopter's list. */
-export const LOCAL_DOMAINS = ["github.com", "api.github.com", "codeload.github.com", "objects.githubusercontent.com", "raw.githubusercontent.com", ...LFS_DOMAINS, "registry.npmjs.org", "registry.yarnpkg.com", "repo.yarnpkg.com"];
+export const LOCAL_DOMAINS = ["github.com", "api.github.com", "codeload.github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "raw.githubusercontent.com", ...LFS_DOMAINS, "registry.npmjs.org", "registry.yarnpkg.com", "repo.yarnpkg.com"];
 
 /**
  * Credential stores under the home directory that no sandboxed command and no file tool may read.

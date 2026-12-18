@@ -168,7 +168,7 @@ inputs:
     description: How old, in days, a harness CLI release must be before `latest` installs it (a whole number from 1 to 30; 3 when empty, and any other value reads as 3), by the npm registry's publish time. Set in the workflow file only.
     required: false
   allowed_domains:
-    description: Hosts the harness's sandboxed commands (Claude Code, Codex or Copilot) may reach on Actions and in a cloud sandbox, beyond GitHub and the npm and Yarn registries (comma or space separated; `*.example.com` covers its subdomains), for every Objective; one Objective's own host goes in its `pendulum:host:<host>` label. The Actions and cloud sandbox counterpart of local mode's PENDULUM_LOCAL_DOMAINS.
+    description: Hosts the harness's sandboxed commands (Claude Code, Codex or Copilot), the install and the validation commands may reach on Actions and in a cloud sandbox, beyond GitHub and the npm and Yarn registries (comma or space separated; `*.example.com` covers its subdomains), for every Objective; any other package registry (pypi.org, crates.io) goes here. The install and validation commands reach them only through Pendulum's HTTP proxy (HTTPS_PROXY and HTTP_PROXY are set), with no name lookup of their own, so a tool that ignores those variables reaches nothing beyond loopback; one Objective's own host goes in its `pendulum:host:<host>` label. The Actions and cloud sandbox counterpart of local mode's PENDULUM_LOCAL_DOMAINS.
     required: false
   node_version:
     description: The Node.js version set up on the runner for the harness CLI and the repository's commands (default 26.15.0; set it to what your CI uses, 24 or newer).

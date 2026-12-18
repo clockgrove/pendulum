@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { test } from "node:test";
 import { BACKENDS } from "../scripts/lib/backend.mjs";
-import { setSelf, setVerified, setWriters, trustedAuthor } from "../scripts/lib/logic.mjs";
+import { deniedHostsFix, setSelf, setVerified, setWriters, trustedAuthor } from "../scripts/lib/logic.mjs";
 import { actionStateOf, takeRoute } from "../scripts/local.mjs";
 import { adoptableBy } from "../scripts/dispatch.mjs";
 
@@ -92,6 +92,41 @@ test("agent uid: its commands run in a confined systemd unit with an allowlisted
   }
 });
 
+
+test("#1372 Pendulum's commands on the agent's tree reach only loopback and its proxy; the harness's own launch is as it was", async () => {
+  const { asAgent, setAgent, CONFINED_PROPS, EGRESS_BRIDGE } = await import("../scripts/lib/proc.mjs");
+  const passed = [];
+  const egress = { port: 41999, socket: "/var/lib/pendulum-egress/stage-x/proxy.sock", proxy: { allow: (h) => passed.push(h), services: () => {}, refused: () => ["pypi.org", "files.pythonhosted.org"] } };
+  const agent = { user: "pendulum-agent", home: "/a", tmp: "/a/tmp", allow: new Set(), uid: 1500, egress };
+  setAgent(agent);
+  try {
+    const inner = ["bash", "-eo", "pipefail", "-c", "npm ci"];
+    for (const run of [BACKENDS.actions.sandbox.command, BACKENDS.actions.sandbox.git]) {
+      const [, args] = run(inner, { PATH: "/usr/bin", PENDULUM_INPUT_ALLOWED_DOMAINS: "pypi.org" });
+      for (const p of CONFINED_PROPS) assert.ok(args.includes(`--property=${p}`), p);
+      assert.ok(args.includes("--setenv=HTTPS_PROXY=http://127.0.0.1:41999") && args.includes("--setenv=NODE_USE_ENV_PROXY=1"));
+      const hosts = new Set(passed.at(-1));
+      assert.deepEqual(["pypi.org", "registry.npmjs.org"].filter((h) => !hosts.has(h)), [], "the proxy passes the workflow's hosts and the built-in ones");
+    }
+    // A Block of the install or validation names the hosts the proxy refused that the workflow does not allow yet.
+    const fix = BACKENDS.actions.sandbox.refusedFix({ PENDULUM_INPUT_ALLOWED_DOMAINS: "pypi.org" });
+    assert.equal(fix, deniedHostsFix(["files.pythonhosted.org"], [], "runner", "Pendulum's proxy for the install and validation"));
+    assert.ok(!asAgent("claude", ["-p"], { PATH: "/usr/bin" })[1].some((a) => a.startsWith("--property=IPAddress") || a.startsWith("--setenv=HTTP")), "the harness's unit is not confined");
+    agent.egress = null;
+    const [, bare] = BACKENDS.actions.sandbox.command(inner, { PATH: "/usr/bin" });
+    assert.ok(bare.includes("--property=IPAddressDeny=any") && !bare.some((a) => a.includes("PROXY")), "no proxy open: still no way out");
+    // The namespace launcher (a cloud sandbox VM): a network namespace of its own, and the bridge before the command.
+    Object.assign(agent, { launcher: "namespace", egress: { ...egress, socat: "/usr/bin/socat" } });
+    const [, ns] = BACKENDS.actions.sandbox.command(inner, { PATH: "/usr/bin" }, {});
+    const w = ns.indexOf("pendulum-agent-wrap");
+    assert.deepEqual(ns.slice(ns.indexOf("/usr/bin/unshare"), ns.indexOf("/bin/bash")), ["/usr/bin/unshare", "--mount", "--pid", "--ipc", "--net", "--fork", "--kill-child", "--mount-proc"]);
+    assert.deepEqual(ns.slice(w + 7), ["1", "HTTP_PROXY=http://127.0.0.1:3128", "HTTPS_PROXY=http://127.0.0.1:3128", "http_proxy=http://127.0.0.1:3128", "https_proxy=http://127.0.0.1:3128", "NO_PROXY=localhost,127.0.0.1,::1", "no_proxy=localhost,127.0.0.1,::1", "NODE_USE_ENV_PROXY=1", "/bin/bash", "-p", "-c", EGRESS_BRIDGE, "bash", "/usr/bin/socat", "3128", egress.socket, agent.egress.services.join(" "), ...inner]);
+    const plain = asAgent("claude", ["-p"], { PATH: "/usr/bin" })[1];
+    assert.ok(!plain.includes("--net") && plain[plain.indexOf("pendulum-agent-wrap") + 7] === "0");
+  } finally {
+    setAgent(null);
+  }
+});
 
 test("#909: every agent process names the package managers' stores in the agent's home, unless its env names its own, through the backend's command too", async () => {
   const { asAgent, setAgent, sudoEnv } = await import("../scripts/lib/proc.mjs");

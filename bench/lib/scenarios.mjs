@@ -725,7 +725,8 @@ export const SCENARIOS = [
         return { "package.json": store.pkg, "package-lock.json": store.lock };
       },
     },
-    covers: ["plugin/workflow-template.yml", "plugin/scripts/lib/agent.mjs"],
+    // Its install is a confined command (#1372): it reaches the registry only through Pendulum's proxy, on a runner whose IP filter the stage probed.
+    covers: ["plugin/workflow-template.yml", "plugin/scripts/lib/agent.mjs", "plugin/scripts/lib/egress.mjs", "plugin/scripts/lib/sandbox-proxy.mjs"],
     bases: ["digitCubeSum"],
     steps: ["check main's pendulum.yml has the template's pendulum-store cache steps and main has a package.json (read only); cannot run, nothing written, if not", "delete the repository's pendulum-store- caches, so the work job's restore misses", "file the Objective; wait for it to end", "assert a pendulum-store- cache on main created after the Objective was filed", "assert it was read again after it was saved (the review job's restore)"],
     objectives: ([fn]) => [mathObjective(fn, "the sum of the cubes of the decimal digits of an integer's absolute value", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 343, \`${fn}(123)\` returns 36 and \`${fn}(-305)\` returns 152 (the sign is ignored).`)],

@@ -21,7 +21,7 @@ import { noteFault } from "./faults.mjs";
 import { noteCommandRun } from "./objective-time.mjs";
 import { NetworkDown, OUTAGE, downFor, githubOrigin, machineDown, machineKey, minutesText, networkBack, pastKeys, stepCutOff, stoppedWaiting, waitingOutages } from "./network.mjs";
 import { WORKFLOW_FILE, isSandboxHost, restoreCwd, workflowEnv, workflowSetsElsewhere } from "./local.mjs";
-import { prepareClaudeHome, preparePendulumHome, runnerLayout } from "./claude-runner.mjs";
+import { noteSetupStart, prepareClaudeHome, preparePendulumHome, runnerLayout } from "./claude-runner.mjs";
 import { CODEX_RUNNER_HOME, codexRunnerRoles } from "./codex-runner.mjs";
 import { CODEX_ROLES, CODEX_ROLE_SOURCE, codexRoleFields, codexRoleFiles, codexRoleText } from "./codex-roles.mjs";
 import { copilotRunnerLayout, prepareCopilotHome } from "./copilot-runner.mjs";
@@ -1270,9 +1270,13 @@ export const stepText = ({ met = null, up = false, proxied = false } = {}) =>
 /**
  * The repository's setup in the work and review stages: on the runner, as the runner on a clean tree of the default
  * branch (it may need sudo), else in the checkout's sandbox, through the outage wait (throughOutages). {ok} or {ok:
- * false, reason}, the reason `<head> <command> exited <code>` and stepText's.
+ * false, reason}, the reason `<head> <command> exited <code>` and stepText's. As the runner, on every harness, what
+ * listens on loopback before it is noted (claude-runner.mjs noteSetupStart, `listeners` its reader): only what the setup
+ * starts is a service of its, which Claude Code's commands reach, and the install and validation in a cloud sandbox
+ * (egress.mjs confine).
  */
-export async function runSetup({ tree, command, env, asRunner = false, deadlineAt, head = "setup failed:" }) {
+export async function runSetup({ tree, command, env, asRunner = false, deadlineAt, head = "setup failed:", listeners }) {
+  if (asRunner) noteSetupStart(listeners);
   const s = await throughOutages("setup", () => sh(tree, command, { env, asRunner, timeoutMs: remainingUntil(deadlineAt) }), { deadlineAt });
   return s.ok ? { ok: true } : { ok: false, reason: `${head} ${command} exited ${s.timedOut ? "by timeout" : s.code}${stepText(s)}` };
 }

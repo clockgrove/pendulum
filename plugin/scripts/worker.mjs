@@ -13,7 +13,7 @@
 // and usage/result.json for the artifact. The harness writes nothing to GitHub.
 // First: a sealed start's credentials, from their pipe into this process's memory (lib/sealed-env.mjs).
 import "./lib/sealed-env.mjs";
-import { agentServicePorts, noteSetupStart, pinRunnerGit } from "./lib/claude-runner.mjs";
+import { agentServicePorts, pinRunnerGit } from "./lib/claude-runner.mjs";
 import { pathToFileURL } from "node:url";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -894,8 +894,6 @@ async function main() {
   const resumedBy = rebaseMode ? null : (exitsOf(await listComments(repo, issue, token).catch(() => []), issue).records ?? []).at(-1);
   if (resumedBy?.kind === "resumed" && resumeReason(resumedBy.cause)) await progress(resumeReason(resumedBy.cause), { step: "setup", resumeCause: resumedBy.cause });
   if (first) await progress(`first-time setup: cloned in ${Math.round(firstMs / 1000)} s`, { step: "setup", first: true, start: Date.now() - firstMs, end: Date.now() });
-  // What already listens on loopback is no service of the setup's: Claude Code's commands reach only what it starts.
-  if (inputs.harness === "claude" && access.agent) noteSetupStart();
   if (inputs.setup) {
     log(`setup: ${inputs.setup}`);
     const setupStep = { step: "setup", span: true };
