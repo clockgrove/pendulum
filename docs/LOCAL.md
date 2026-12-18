@@ -250,7 +250,7 @@ The state label and Project card are drawn from those and decide nothing.
 ### Spend
 
 Each stage writes its dollars into its progress comment, so `daily_usd` counts local and Actions spend together.
-Once the UTC day's spend reaches `daily_usd`, no new stage starts until the next day; running stages, reviews and answer passes go on.
+Once the UTC day's spend reaches `daily_usd`, no new stage starts that day; running stages, reviews and answer passes go on.
 A `--here` run writes no spend: its Delivery comment is no stage.
 
 Each figure says how it is billed:
@@ -280,7 +280,7 @@ Before resuming a GitHub 5xx pause, it reads githubstatus.com (`GITHUB_STATUS_UR
 During an incident it keeps waiting; with all operational, the request gets one more try, and a second 5xx Blocks with cause `pendulum`.
 
 An Objective paused on one outage for `PENDULUM_LOCAL_OUTAGE_HOURS` (12) is Blocked with External cause `outage`.
-That count lives in one `serve`'s memory; another `serve` starts it afresh.
+One `serve` keeps that count in memory.
 
 `run --wait` and `review --wait` wait in place by the same rules and renew the lease every five minutes.
 Past twelve hours they exit 75 instead of Blocking.
@@ -418,7 +418,7 @@ Any other `PENDULUM_*` name is dropped from stages and logged, and doctor warns.
 - **`PENDULUM_RESUME_POLICY`, `PENDULUM_COMPACTION_WINDOW`, `PENDULUM_PROMPT_CACHE_TTL`:** the session settings, as on the Action.
 - **`PENDULUM_LOCAL_DOMAINS`:** more hosts every stage may reach, space or comma separated; the workflow's list and your shell's add together.
   Write host or `*.` names; Codex and Copilot drop `host:port`, IP and `localhost` entries, and doctor warns.
-- **`PENDULUM_LOCAL_ENV`:** more variable names a stage may see; the stage environment is an allow-list.
+- **`PENDULUM_LOCAL_ENV`:** variable names a stage may see, each only if `~/.cache/pendulum/machine.json` lists it too (`{"env": ["DATABASE_URL"]}`); doctor names the rest.
 - **`PENDULUM_WORKER_SECRETS`:** the worker's secrets ([Worker secrets](#worker-secrets)).
 - **`PENDULUM_LOCAL_SETUP`:** the setup command for your machine (the workflow's assumes a fresh runner).
 - **`PENDULUM_LOCAL_VALIDATION`:** local validation commands, for when some of the workflow's cannot run sandboxed; required checks still run the full set.

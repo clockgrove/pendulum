@@ -3,7 +3,7 @@
 // Both live under the user's ~/.cache/pendulum, which no sandbox may write:
 //   machine.json   {"stages": N}: the budget, set once per machine; without it, from the machine's size (defaultStages);
 //                  beside it the machine's limits (machineLimits): when it counts as saturated, and how long a usage
-//                  limit with no reset passes an account over
+//                  limit with no reset passes an account over; and the shell variables a stage may receive (machineEnv)
 //   slots/         numbered slots, each a file <slot>.<generation>.json: its holder's process record (pid, start time,
 //                  boot) and what it runs (repository, issue, stage), or {"free": true} once let go
 //   cpu.json       the machine's CPU counters as its loops read them over the last minute or more (cpuWindow), which
@@ -110,6 +110,23 @@ export function machineLimits({ home = homedir() } = {}) {
     }
   }
   return { pressure: Object.freeze(pressure), guessMs, from, file, problems };
+}
+
+/**
+ * The shell variables this machine lets local stages receive, from machine.json's `env` (a list of variable names): a
+ * name the repository's PENDULUM_LOCAL_ENV lists reaches a stage only when this list names it too (lib/local.mjs
+ * localEnvNames). The workflow file is repository content and a merged change can name any variable, while machine.json
+ * is the person's own, under ~/.cache/pendulum, which no sandbox may write. Returns `{names, file, problem}`: none
+ * without the key, and none, with `problem` saying why, when it is not a list of variable names.
+ */
+export function machineEnv({ home = homedir() } = {}) {
+  const file = machineFile(home);
+  const { data, problem } = readMachine(home);
+  if (problem) return { names: [], file, problem };
+  const given = data?.env;
+  if (given === undefined) return { names: [], file, problem: null };
+  if (!Array.isArray(given) || !given.every((n) => typeof n === "string")) return { names: [], file, problem: `${file}: "env" is not a list of variable names` };
+  return { names: [...new Set(given)], file, problem: null };
 }
 
 /** The limits in force as one line, for doctor: when the machine counts as saturated, and the no-reset guess's steps. */

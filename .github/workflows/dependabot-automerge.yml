@@ -1,8 +1,9 @@
 # Dependabot PRs that need no review join the merge queue by themselves (Kirk, 2026-11-09: App token + review).
 # Hourly on the default branch, never on a PR event, no checkout. With a Pendulum App installation token scoped to this
 # repository, it queues an open Dependabot PR only when it is not a draft, every commit is Dependabot's, it comes from
-# the minor-and-patch group or a security group with no major update, its ecosystem is not github-actions, and it
-# changes nothing under .github/ (the App has no workflows permission). The required checks and the merge queue still
+# the minor-and-patch group or a security group with no major update, its ecosystem is not github-actions, it changes
+# nothing under .github/ (the App has no workflows permission), and it changes no runtime dependency (RUNTIME_DEPS: the
+# Vercel adapter's SDK, which runs beside the App key and model credentials, #1375). The required checks and the merge queue still
 # decide. Everything else waits for a person's review. Without the Pendulum App secrets (a repository that is not a
 # Pendulum adopter) the job does nothing. Part of the clockgrove repository standard (~/work/ops/repo-standard.sh).
 name: Dependabot auto-merge
@@ -40,6 +41,8 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           GH_REPO: ${{ github.repository }}
+          # Runtime dependencies: an update here always waits for a person's review.
+          RUNTIME_DEPS: plugin/scripts/lib/adapters/vercel/
         run: |
           for pr in $(gh pr list --author app/dependabot --state open --limit 100 --json number --jq '.[].number'); do
             info=$(gh pr view "$pr" --json isDraft,isCrossRepository,headRefName,headRefOid,commits,files,autoMergeRequest)
@@ -53,6 +56,7 @@ jobs:
             elif [ "$(jq '[.commits[].authors[].login | select(. != "dependabot[bot]")] | length' <<<"$info")" != 0 ]; then why="a commit not by Dependabot"
             elif [ "$eco" = github_actions ]; then why="github-actions"
             elif [ "$(jq '[.files[].path | select(startswith(".github/"))] | length' <<<"$info")" != 0 ]; then why="changes .github/"
+            elif [ "$(jq --arg d "$RUNTIME_DEPS" '[.files[].path | select(startswith($d))] | length' <<<"$info")" != 0 ]; then why="a runtime dependency (${RUNTIME_DEPS})"
             elif grep -q 'update-type: version-update:semver-major' <<<"$msgs"; then why="a major update"
             elif [ "$group" != minor-and-patch ] && [[ "$group" != *-security ]]; then why="not in minor-and-patch or a security group (${group:-ungrouped})"
             fi

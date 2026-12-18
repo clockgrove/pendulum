@@ -50,7 +50,7 @@ import { RESUME_SCHEMA, resumeObjective, resumeText } from "./lib/resume.mjs";
 import { ACCEPT_MERGE_SCHEMA, acceptMerge, acceptMergeText } from "./lib/accept-merge.mjs";
 import { CONTEXT_SCHEMA, contextReport, hasLocalRecords, readContext, renderContext } from "./lib/context-report.mjs";
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
-import { ReadCache, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
+import { ReadCache, ownHeadPrs, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
 import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLabels, planSummary, problemLine, problemOf, relationsOf, releasePlanSteps } from "./lib/file-plan.mjs";
 import { PRIORITIES, issueTypesOf, metaOf, metaProblems } from "./lib/issue-meta.mjs";
@@ -64,7 +64,7 @@ import { RELAYED_NAMES } from "./lib/gateway-relay.mjs";
 import { passMaxUsd } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
-import { LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, previousKeyDirProblem, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
+import { LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, LOCAL_ENV_FIX, previousKeyDirProblem, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
 import { JOB_TOKEN_LOGIN, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp } from "./lib/logic.mjs";
 import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, partsBlock, planExit, planIn, planRefusal, planProofsIn } from "./lib/ledger.mjs";
@@ -93,7 +93,7 @@ import { EDITED_REASON, authorGate, foundationTrusted, labelsVouched, objectiveI
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
 import { DRAFT_LABEL, draftActivationHold, goTrust, isDraft, labelTrust, readDraftActivationHold, stopCause } from "./lib/stop.mjs";
-import { cpuFits, cpuRoom, cpuWindow, freeOwnSlots, loopCap, machineBudget, machineLimits, machineRoom, readPressure, saturatedAt, saturation, saveCpu, slotHolders, slotsDir, takeSlot, takenSince } from "./lib/machine.mjs";
+import { cpuFits, cpuRoom, cpuWindow, freeOwnSlots, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, readPressure, saturatedAt, saturation, saveCpu, slotHolders, slotsDir, takeSlot, takenSince } from "./lib/machine.mjs";
 import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, hostAfterFailedLaunch, launchStage, stageExitOf, writeWhole } from "./stage-host.mjs";
 import { lapseFacts, lapseInput, openLapseCheck } from "./lib/lapse-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -1819,13 +1819,17 @@ export class Local {
   /**
    * The start's settings, logged once nothing stops the start (takeSettings): each one set, named once with its layer,
    * this machine's own included, and each variable ignored. Every setting left at Pendulum's default is named only with
-   * --verbose (`verbose`); with none set and none ignored, nothing is said.
+   * --verbose (`verbose`); with none set and none ignored, nothing is said. Then PENDULUM_LOCAL_ENV's names this machine
+   * does not allow (localEnv), when there are any.
    */
   logSettings(verbose = this.verbose) {
     const lines = layerLines(settingLayers({ workflow: this.workflowWf, variables: this.variables || {}, machine: machineSettings(process.env) }), { defaults: !!verbose });
-    if (!lines.length) return;
-    log(`settings, each over the one below (Pendulum's defaults, the workflow${this.settingsBranch ? ` on origin/${this.settingsBranch}` : ""}, the repository's variables, this machine)${verbose ? "" : "; --verbose names the ones left at Pendulum's defaults too"}:`);
-    for (const line of lines) log(`  ${line}`);
+    if (lines.length) {
+      log(`settings, each over the one below (Pendulum's defaults, the workflow${this.settingsBranch ? ` on origin/${this.settingsBranch}` : ""}, the repository's variables, this machine)${verbose ? "" : "; --verbose names the ones left at Pendulum's defaults too"}:`);
+      for (const line of lines) log(`  ${line}`);
+    }
+    const env = this.localEnv();
+    if (env.refused.length) log(`${localEnvRefusedLine(env)}; ${LOCAL_ENV_FIX}`);
   }
 
   /**
@@ -2335,13 +2339,24 @@ export class Local {
     }
   }
 
+  /**
+   * The shell variables PENDULUM_LOCAL_ENV names (this shell's list, else the default branch's workflow's) split by this
+   * machine's own allow-list, machine.json's `env` (lib/local.mjs localEnvNames, machine.mjs machineEnv): `passed`
+   * reach every stage, `refused` none. `problem`: machine.json's `env` could not be read, so none pass.
+   */
+  localEnv() {
+    const allowed = machineEnv({ home: this.machinePlaces().home });
+    return { ...localEnvNames(list(process.env.PENDULUM_LOCAL_ENV || this.wf?.PENDULUM_LOCAL_ENV), allowed.names), problem: allowed.problem };
+  }
+
   /** The env every child starts from: an allow-list plus the repository's PENDULUM_* settings, never the whole shell. */
   baseEnv() {
     // The repository's settings with this shell's over them where it wins (servedSettings): the same layering every
     // reader of an Objective's state outside serve resolves with (settingsEnv).
     const wf = servedSettings(this.wf, process.env, this.harness);
-    // A worker secret's NAME or SOURCE never joins every stage's env through PENDULUM_LOCAL_ENV (lib/local.mjs localBaseEnv).
-    const env = { ...localBaseEnv(process.env, list(process.env.PENDULUM_LOCAL_ENV || this.wf.PENDULUM_LOCAL_ENV), { workerSecrets: wf.PENDULUM_WORKER_SECRETS || "" }), ...wf };
+    // PENDULUM_LOCAL_ENV's names that machine.json allows (localEnv); a worker secret's NAME or SOURCE never joins every
+    // stage's env through it (lib/local.mjs localBaseEnv).
+    const env = { ...localBaseEnv(process.env, this.localEnv().passed, { workerSecrets: wf.PENDULUM_WORKER_SECRETS || "" }), ...wf };
     // The Pendulum App's id alone (never its key), so a stage knows the notices its App posted (answer-check.mjs pendulumNotice).
     const appId = String(process.env.PENDULUM_LOCAL_APP_ID || "").trim();
     // Pendulum's App id as serve read it (keepAppId), so a stage knows the App's own records (app-id.mjs primePendulumApp).
@@ -6902,13 +6917,13 @@ async function handoverForPerson(issue, flags) {
   };
   // The hand-over's open PR, as GitHub lists it for its branch: a rerun of --push follows it.
   if (flags.push) {
-    const open = ((await rest(`repos/${repo.full}/pulls?head=${encodeURIComponent(`${repo.owner}:${branch}`)}&state=open`, opts)) || []).find((p) => Number.isInteger(p?.number));
+    const open = ownHeadPrs(repo, await rest(`repos/${repo.full}/pulls?head=${encodeURIComponent(`${repo.owner}:${branch}`)}&state=open`, opts)).find((p) => Number.isInteger(p?.number));
     if (open) return land(open.number, open.html_url, true);
   }
   // The protected paths as the default branch's workflow sets them: the hand-over may change only files under them.
   const protectedList = protectedPaths((await committedInputs(dir, repo.full, defaultBranch)).protectedAdditions);
   // #1104: the Objective's PR that carries the hand-over merges first; until it has, the diff is shown and not pushed.
-  const order = handoverOrder((await rest(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${issue}`)}&per_page=100`, { ...opts, paginate: true })) || [], issue, trusted.at);
+  const order = handoverOrder(ownHeadPrs(repo, await rest(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${issue}`)}&per_page=100`, { ...opts, paginate: true })), issue, trusted.at);
   const r = await applyHandover({ dir, issue, repoFull: repo.full, trusted, defaultBranch, protectedList, push: !!flags.push && order.push, order, env });
   if (r.why) return fail(r.why);
   if (!r.steps) {
@@ -6927,7 +6942,7 @@ async function handoverForPerson(issue, flags) {
       continue;
     }
     // A failed create: GitHub's list of the branch's open pull requests says whether one is already there.
-    const open = done.code === 0 ? [] : await rest(`repos/${repo.full}/pulls?head=${encodeURIComponent(`${repo.owner}:${branch}`)}&state=open`, opts).catch(() => []);
+    const open = done.code === 0 ? [] : ownHeadPrs(repo, await rest(`repos/${repo.full}/pulls?head=${encodeURIComponent(`${repo.owner}:${branch}`)}&state=open`, opts).catch(() => []));
     opened = prCreated(done, open);
     if (opened.why) return fail(`gh pr create failed: ${opened.why}; run \`pendulum handover ${issue} --push\` again to open it`, [{ why: "open it", command: again }]);
   }

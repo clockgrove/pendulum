@@ -2567,13 +2567,29 @@ export function mountRoles(env = {}) {
 }
 
 /**
+ * The PENDULUM_LOCAL_ENV names (`requested`, the default branch's workflow's, else this shell's) a local stage receives:
+ * `passed`, those this machine's own settings also allow (`allowed`, machine.mjs machineEnv: machine.json's `env`), and
+ * `refused`, the rest, which doctor and serve name. The workflow is repository content, so a merged change naming a
+ * developer's variable never hands it to every stage on its own.
+ */
+export function localEnvNames(requested = [], allowed = []) {
+  const ok = new Set(allowed);
+  const names = [...new Set(requested.filter(Boolean))];
+  return { passed: names.filter((n) => ok.has(n)), refused: names.filter((n) => !ok.has(n)) };
+}
+/** What serve and doctor say of PENDULUM_LOCAL_ENV's `refused` names (localEnvNames), with machine.json's `problem`. */
+export const localEnvRefusedLine = ({ refused, problem = null }) => `PENDULUM_LOCAL_ENV names ${refused.join(", ")}, which this machine does not allow${problem ? ` (${problem})` : ""}: no stage gets ${refused.length === 1 ? "it" : "them"}`;
+/** The fix for localEnvRefusedLine. */
+export const LOCAL_ENV_FIX = 'to pass one, add its name to "env" in ~/.cache/pendulum/machine.json, such as {"env": ["DATABASE_URL"]}';
+
+/**
  * The env a local child starts from: an allow-list, not the developer's whole shell, so AWS_*, NPM_TOKEN
  * and the like never reach the harness. `extra` names more variables the adopter's commands need
  * (PENDULUM_LOCAL_ENV, such as DATABASE_URL); Pendulum's own service keys (inputs.mjs PENDULUM_SECRET_KEYS) and the
  * adopter's gateway key's names (GATEWAY_KEY_NAMES) are never among them, since the workflow file that can name them is repository content, nor any of its control variables
  * (inputs.mjs PENDULUM_CONTROL_KEYS: a stage's own, which serve alone sets). Nor is a worker secret's NAME or SOURCE
  * (`workerSecrets`, the worker_secrets setting): that reaches the work lineage's harness alone (lib/worker-secrets.mjs),
- * never every stage's every command; doctor warns when PENDULUM_LOCAL_ENV names one.
+ * never every stage's every command; doctor warns when PENDULUM_LOCAL_ENV names one. `extra` is localEnvNames's `passed`.
  */
 export function localBaseEnv(env = process.env, extra = [], { workerSecrets = "" } = {}) {
   const keep = /^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LANGUAGE|LC_[A-Z]+|TERM|COLORTERM|TMPDIR|TZ|XDG_[A-Z_]+|HTTPS?_PROXY|NO_PROXY|https?_proxy|no_proxy|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|MISE_[A-Z_]+|NVM_DIR|VOLTA_HOME|PNPM_HOME|COREPACK_HOME|BUN_INSTALL|CARGO_HOME|RUSTUP_HOME|GOPATH|GOROOT|JAVA_HOME|CLAUDE_CONFIG_DIR|CODEX_HOME)$/;

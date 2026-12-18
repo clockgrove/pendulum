@@ -83,7 +83,7 @@ Include a test runner that takes a file or filter. A reviewer finding is settled
 A generated file (a golden file, a snapshot) changed on both sides cannot be merged hunk by hunk. Declare it, and Pendulum takes the default branch's version and regenerates:
 
 1. **Declare the paths** in `.gitattributes` on the default branch: `test/golden/*.json pendulum-generated`. Only the default branch's attributes count.
-2. **Set the command** as `regenerate` (`PENDULUM_REGENERATE`, setup's `--regenerate`), such as `npm run goldens:write`. Workflow file only; each check reads it with the declarations, from one default-branch commit.
+2. **Set the command** as `regenerate` (`PENDULUM_REGENERATE`, setup's `--regenerate`), such as `npm run goldens:write`. Each check reads it with the declarations, from one default-branch commit.
 
 It runs from the repository root like a validation command, after Pendulum deletes the declared files the branch touches. It must exit 0, write each again in place, and change no other path.
 
@@ -94,7 +94,7 @@ An undeclared conflicting file is judged as text in at most 88 model calls; a hu
 
 ## Path checks
 
-A check CI runs only after merge can run before delivery on a change to the paths it covers. Name each path's checks in `.gitattributes` on the default branch (`src/server/** pendulum-check=slow`, several as `=slow,nightly`, `!pendulum-check` to clear); the branch's never count. Map each name in `path_checks` (`PENDULUM_PATH_CHECKS`, file only) to a command, or a workflow and its check names:
+A check CI runs only after merge can run before delivery on a change to the paths it covers. Name each path's checks in `.gitattributes` on the default branch (`src/server/** pendulum-check=slow`, several as `=slow,nightly`, `!pendulum-check` to clear); the branch's never count. Map each name in `path_checks` (`PENDULUM_PATH_CHECKS`) to a command, or a workflow and its check names:
 
 ```yaml
   PENDULUM_PATH_CHECKS: |
@@ -110,7 +110,7 @@ Claude Code can bill your Claude subscription instead of an API key: the `plan` 
 
 1. **Get a token:** run `claude setup-token` on your machine. It prints a year-long token and saves it nowhere.
 2. **Save it:** `gh secret set CLAUDE_CODE_OAUTH_TOKEN`, pasting at the prompt (`--body` leaves it in shell history). A declared account other than `claude` uses `CLAUDE_CODE_OAUTH_TOKEN_<NAME>` ([Several accounts](#several-accounts)).
-3. **Select it:** render the workflow with setup's `--credential plan`. Only the workflow file sets `PENDULUM_CREDENTIAL`.
+3. **Select it:** render the workflow with setup's `--credential plan`.
 
 Every Claude call then uses only this token, never an `ANTHROPIC_API_KEY` beside it. A pass that hits the plan's usage limit waits for the reset up to `usage_limit_waits` times. Doctor fails without the secret.
 
@@ -183,7 +183,7 @@ The caps count every figure whatever its billing.
 | `subagent_effort`, `reviewer_effort` | The sub-agents' and reviewer's effort. Codex: `medium` and `high`; Claude Code and Copilot: the CLI's. A missed Claude review reruns on `claude-opus-5-5` at `xhigh`. |
 | `compaction_window` | Tokens at which sessions compact; Claude Code and Codex only. Default: `action.yml`. |
 | `decision_route` | Who answers decision calls (red-check triage, the drift advisory). `auto`: the Vercel AI Gateway with `vercel_ai_gateway_key`, else OpenRouter with `openrouter_api_key`, else the stage's harness and credential. `gateway`: those only. `off`: none; each check uses its fixed rule. Caps, costs and each check's rule: [ADAPTERS.md](ADAPTERS.md#decision-model). |
-| `toolchain_paths` | Extra paths a fix pass treats as toolchain, like lockfiles: changed only when plan.json's `files` or a review comment's file list them, or the fence check judges the change part of the fix. Comma-separated; a trailing `/` is a directory from the root; a file name matches at any depth unless it starts with `/`. |
+| `toolchain_paths` | Extra paths a fix pass treats as toolchain, like lockfiles: changed only when plan.json's `files` or a review comment's file list them, or the fence check judges the change part of the fix. Comma-separated; a trailing `/` is a directory from the root; a file name matches at any depth unless it starts with `/`. File. |
 | `rebase_limit` | `5`: rebases in 24 hours a PR gets before its Objective Blocks. |
 | `guess_hours` | `1, 4, 24`: hours automatic account choice skips an account whose limit gave no reset, for the first, second, and later in a row. At most 192 each. |
 | `usage_limit_waits` | `2`: times a pass waits for its usage limit to reset before the stage ends. 0 to 10. |
@@ -208,13 +208,13 @@ Each layer overrides the one before it:
 3. Repository variables named `PENDULUM_<NAME>`, such as `gh variable set PENDULUM_MAX_CONCURRENT --body 6`. Anyone who can push, or a token with Variables write, can set them with no review.
 4. In local mode, the machine's environment ([LOCAL.md](LOCAL.md#configuration)).
 
-These are workflow file only, because they steer trust, money, merges, network reach, publishing or setup: `PENDULUM_CREDENTIAL`, `PENDULUM_AUTO_MERGE`, `PENDULUM_PUBLISH_TRANSCRIPTS`, `PENDULUM_NOTIFY`, `PENDULUM_MAINTAINERS`, `PENDULUM_THIRD_PARTY_REVIEWERS`, `PENDULUM_THIRD_PARTY_WAIT_MINUTES`, `PENDULUM_RED_LABELS`, `PENDULUM_REVIEW_POLICY`, `PENDULUM_REVIEW_VALIDATION`, `PENDULUM_CI_CHECKS`, `PENDULUM_CROSS_OS_WORKFLOW`, `PENDULUM_CROSS_OS_CHECKS`, `PENDULUM_CROSS_OS_WAIT_MINUTES`, `PENDULUM_PATH_CHECKS`, `PENDULUM_PROTECTED_PATHS`, `PENDULUM_ALLOWED_DOMAINS`, `PENDULUM_LOCAL_DOMAINS`, `PENDULUM_WORKER_SECRETS`, `PENDULUM_LOCAL_ENV`, `PENDULUM_ROUTE`, `PENDULUM_SANDBOX`, `PENDULUM_HARNESS_VERSION`, `PENDULUM_HARNESS_MIN_AGE_DAYS`, `PENDULUM_SETUP`, `PENDULUM_INSTALL`, `PENDULUM_BUDGET_COMMAND`, `PENDULUM_REGENERATE`, `PENDULUM_LOCAL_SETUP`, `PENDULUM_LOCAL_DB`, `PENDULUM_PG_BIN`, `PENDULUM_NODE_VERSION`, `PENDULUM_PROJECT`, `PENDULUM_APP_ID`, `PENDULUM_ANTHROPIC_OIDC_EXCHANGE_URL`, `PENDULUM_VERCEL_TEAM_ID`, `PENDULUM_VERCEL_PROJECT_ID`, `PENDULUM_IMAGE_OWED`. `PENDULUM_ACCOUNTS` and `PENDULUM_AUTO_ACCOUNT` are read from the workflow file alone too.
+These are workflow file only, because they steer trust, money, merges, gates, commands, network reach, publishing or setup: `PENDULUM_CREDENTIAL`, `PENDULUM_AUTO_MERGE`, `PENDULUM_PUBLISH_TRANSCRIPTS`, `PENDULUM_NOTIFY`, `PENDULUM_MAINTAINERS`, `PENDULUM_THIRD_PARTY_REVIEWERS`, `PENDULUM_THIRD_PARTY_WAIT_MINUTES`, `PENDULUM_RED_LABELS`, `PENDULUM_REVIEW_POLICY`, `PENDULUM_REVIEW_VALIDATION`, `PENDULUM_VALIDATION`, `PENDULUM_LOCAL_VALIDATION`, `PENDULUM_LOCAL_DB_INIT`, `PENDULUM_TOOLCHAIN_PATHS`, `PENDULUM_TRIAGE_MODEL`, `PENDULUM_TRIAGE_MIN_CONFIDENCE`, `PENDULUM_CI_CHECKS`, `PENDULUM_CROSS_OS_WORKFLOW`, `PENDULUM_CROSS_OS_CHECKS`, `PENDULUM_CROSS_OS_WAIT_MINUTES`, `PENDULUM_PATH_CHECKS`, `PENDULUM_PROTECTED_PATHS`, `PENDULUM_ALLOWED_DOMAINS`, `PENDULUM_LOCAL_DOMAINS`, `PENDULUM_WORKER_SECRETS`, `PENDULUM_LOCAL_ENV`, `PENDULUM_ROUTE`, `PENDULUM_SANDBOX`, `PENDULUM_HARNESS_VERSION`, `PENDULUM_HARNESS_MIN_AGE_DAYS`, `PENDULUM_SETUP`, `PENDULUM_INSTALL`, `PENDULUM_BUDGET_COMMAND`, `PENDULUM_REGENERATE`, `PENDULUM_LOCAL_SETUP`, `PENDULUM_LOCAL_DB`, `PENDULUM_PG_BIN`, `PENDULUM_NODE_VERSION`, `PENDULUM_PROJECT`, `PENDULUM_APP_ID`, `PENDULUM_ANTHROPIC_OIDC_EXCHANGE_URL`, `PENDULUM_VERCEL_TEAM_ID`, `PENDULUM_VERCEL_PROJECT_ID`, `PENDULUM_IMAGE_OWED`. `PENDULUM_ACCOUNTS` and `PENDULUM_AUTO_ACCOUNT` are read from the workflow file alone too.
 
-The job log, `serve` and doctor name and ignore a variable that sets one of these, names no setting, or holds a value Pendulum would not take (a non-numeric cap, an unknown harness).
+The job log, `serve` and doctor name and ignore a variable that sets one of these, names no setting, or holds a value Pendulum would not take (a non-numeric or raised cap).
 
 - A variable that switches the harness also drops the workflow's models and effort, unless variables set those too.
 - A layer that changes `PENDULUM_TRIAGE_MODEL` drops lower layers' `PENDULUM_TRIAGE_MIN_CONFIDENCE`.
-- On Actions a variable can lower `PENDULUM_TIMEOUT_MINUTES` but not raise it, because the jobs' `timeout-minutes` comes from the file.
+- A variable may only lower `PENDULUM_MAX_USD`, `PENDULUM_DAILY_USD`, `PENDULUM_MAX_OBJECTIVE_USD` and, on Actions, `PENDULUM_TIMEOUT_MINUTES` (the jobs' `timeout-minutes` is the file's), and only raise `PENDULUM_COPILOT_CREDIT_USD`.
 - Set variables on the repository. On Actions an organization `PENDULUM_*` variable also applies, because the Action cannot tell it apart; `serve` and doctor name each one.
 - Doctor prints each set setting and its layer.
 

@@ -33,7 +33,7 @@ import { unprefixedGatewayKey, unrelayedGatewayKeys } from "./lib/worker-relay.m
 import { backend } from "./lib/backend.mjs";
 import { LFS_FETCH_WARN_BYTES, defaultFetch, lfsVersion, usesLfs } from "./lib/lfs.mjs";
 import { ROUTE_CREDENTIAL_INPUTS, ROUTE_SECRETS, accountEnv, accountSecretText, accountToken, chatgptLogin, defaultAccount, jobLevelCredentials, loadAccounts, routeAccounts, routeAccountsText, routeAutoSetting, routeCredentialEnv, routeCredentialSecrets, routeInputs, routeSecretSuffix, routeStageAccount, sandboxRoots } from "./lib/accounts.mjs";
-import { LOCAL_DOMAINS, PREVIOUS_NAME, SRT_FIX, SRT_FLOOR, TOKEN_LINK_FIX, pendulumKeyDir, previousKeyDirProblem, cloneRepo, codexLocalConfig, tokenLinkDetail, codexWrapper, credentialPaths, committedWorkflowEnv, droppedDomains, gitGuardScript, harnessInstall, harnessLogins, harnessOuterSettings, localBaseEnv, localToken, loginsExposedBy, ownLogin, ownLoginProblems, outerProbe, sandboxDroppedHosts, readWorkflowEnv, srtAtFloor, srtVersion, stageTemp, stageTmpBase, workflowEnv, writeOuterBwrap } from "./lib/local.mjs";
+import { LOCAL_DOMAINS, PREVIOUS_NAME, SRT_FIX, SRT_FLOOR, TOKEN_LINK_FIX, pendulumKeyDir, previousKeyDirProblem, cloneRepo, codexLocalConfig, tokenLinkDetail, codexWrapper, credentialPaths, committedWorkflowEnv, droppedDomains, gitGuardScript, harnessInstall, harnessLogins, harnessOuterSettings, localBaseEnv, localEnvNames, localEnvRefusedLine, LOCAL_ENV_FIX, localToken, loginsExposedBy, ownLogin, ownLoginProblems, outerProbe, sandboxDroppedHosts, readWorkflowEnv, srtAtFloor, srtVersion, stageTemp, stageTmpBase, workflowEnv, writeOuterBwrap } from "./lib/local.mjs";
 import { parseYaml, workflowEvents, writeGrants } from "./lib/yaml.mjs";
 import { appIdSetLine, appIdWhyText, learnAppId } from "./lib/app-id.mjs";
 import { AGENT_HOME, AGENT_USER, agentHomeProblem, agentLauncher } from "./lib/agent.mjs";
@@ -57,7 +57,7 @@ import { renderWorkflow, usesTag } from "./setup.mjs";
 import { TokenType } from "../vendor/@actions/expressions/dist/lexer.js";
 import { dropOwned } from "./lib/fsafe.mjs";
 import { sdkCommand, vercelSdk } from "./lib/adapters/vercel-sdk.mjs";
-import { cpuLine, limitsLine, loopCap, machineBudget, machineLimits, pressureLine, readCpuNote, readPressure, saturation, slotHolders, slotsDir } from "./lib/machine.mjs";
+import { cpuLine, limitsLine, loopCap, machineBudget, machineEnv, machineLimits, pressureLine, readCpuNote, readPressure, saturation, slotHolders, slotsDir } from "./lib/machine.mjs";
 import { probeRows } from "./lib/probe.mjs";
 import { REFUSAL_TEXT, nameLabel, parseWorkerSecrets, refusedEntry, secretLabel, parseSecretValues, workerSecrets } from "./lib/worker-secrets.mjs";
 
@@ -3042,6 +3042,20 @@ export function localDomainChecks({ inputs, env = process.env, local }) {
 }
 
 /**
+ * Local mode: the shell variables PENDULUM_LOCAL_ENV names (`env`'s, this shell's over the repository's) against this
+ * machine's allow-list, machine.json's `env` (lib/local.mjs localEnvNames, as serve's baseEnv splits them): a WARN naming
+ * each that no stage gets, else a PASS naming those every stage gets; nothing when it names none.
+ */
+export function localEnvChecks({ env = process.env, local, home = homedir() }) {
+  const requested = String(env.PENDULUM_LOCAL_ENV || "").split(/[\s,]+/).filter(Boolean);
+  if (!local || !requested.length) return [];
+  const allowed = machineEnv({ home });
+  const { passed, refused } = localEnvNames(requested, allowed.names);
+  if (refused.length) return [WARN("PENDULUM_LOCAL_ENV", localEnvRefusedLine({ refused, problem: allowed.problem }), LOCAL_ENV_FIX)];
+  return [PASS("PENDULUM_LOCAL_ENV", `${passed.join(", ")} reach every local stage from this shell (machine.json allows ${passed.length === 1 ? "it" : "them"})`)];
+}
+
+/**
  * The settings doctor checks with (#236, #284). On Actions they are this process's own: the workflow's env block, with
  * the repository's variables laid over it (inputs.mjs applyVariables). Off Actions the env block is not: with
  * `--checkout`, or in local mode from a clone, it is read as local mode does, from the default branch's committed
@@ -3210,6 +3224,7 @@ async function main() {
   results.push(...workerSecretChecks({ inputs, env }));
   results.push(...gatewayRelayChecks({ inputs, env }));
   results.push(...localDomainChecks({ inputs, env, local }));
+  results.push(...localEnvChecks({ env, local }));
   // The login a stage of this harness runs on: its default declared account's, else this shell's (lib/accounts.mjs).
   // The clone's directory is a root a sandbox writes under only when doctor runs from one (as serve does from its own).
   const clone = found && !found.noClone ? checkout : null;

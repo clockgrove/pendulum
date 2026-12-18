@@ -2,7 +2,7 @@
 // the lease, and the actions that are the same on every route (the merge, a branch update, a send-back's notice, a
 // Block, a merged part's next part, a finished Objective's issue). Every pass calls these, so the merge has one caller
 // and a refusal one meaning, whoever met it.
-import { getPr, listComments, prComment, primeWriters, rest, strictUpToDate, transientError, updatePrBranch, githubNow } from "./github.mjs";
+import { getPr, listComments, ownHeadPrs, prComment, primeWriters, rest, strictUpToDate, transientError, updatePrBranch, githubNow } from "./github.mjs";
 import { log } from "./inputs.mjs";
 import { dropDropped, dropKept } from "./stop.mjs";
 import { STATES, closingBook, exitReadBack, exitsOf, holds, leaseOf, ledgerOf, prFact, project, readFacts, reconcile, releaseLease, renewLease, self, takeLease, writeExit, writes, LEASE_RENEW_MS, renewEvery, renewalNext } from "./reconcile.mjs";
@@ -299,7 +299,7 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
  * (inside FINISH_RETRY_MS), rather than finish with the claim unbooked.
  */
 export async function bookClosingMerge(repo, issue, opts) {
-  const [newest] = (await rest(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${issue}`)}&sort=created&direction=desc&per_page=1`, opts)) || [];
+  const [newest] = ownHeadPrs(repo, await rest(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${issue}`)}&sort=created&direction=desc&per_page=20`, opts));
   if (!newest?.merged_at) return null;
   const comments = await listComments(repo, issue, opts);
   const exits = exitsOf(comments, issue);

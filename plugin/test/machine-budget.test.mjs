@@ -366,3 +366,44 @@ test("slots: loops taking the last slot at once leave exactly one of them holdin
     for (const r of raced) await killed(r.child);
   }
 });
+
+/** A fake home whose machine.json holds `data`, written as is. */
+const homeWith = (data) => {
+  const dir = home();
+  mkdirSync(join(dir, ".cache", "pendulum"), { recursive: true });
+  writeFileSync(join(dir, ".cache", "pendulum", "machine.json"), typeof data === "string" ? data : JSON.stringify(data));
+  return dir;
+};
+
+test("#1374: a variable PENDULUM_LOCAL_ENV names reaches a stage only when this machine's machine.json `env` allows it", () => {
+  const shell = { DATABASE_URL: "postgres://x", AWS_SECRET_ACCESS_KEY: "aws-secret" };
+  const was = Object.fromEntries(Object.keys(shell).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, shell);
+  const stageEnv = (homeDir) => Object.assign(Object.create(Local.prototype), { repoFull: "o/r", harness: "claude", wf: { PENDULUM_LOCAL_ENV: "DATABASE_URL AWS_SECRET_ACCESS_KEY" }, machine: { home: homeDir } }).baseEnv();
+  try {
+    const allowed = stageEnv(homeWith({ stages: 2, env: ["DATABASE_URL"] }));
+    assert.deepEqual([allowed.DATABASE_URL, allowed.AWS_SECRET_ACCESS_KEY], ["postgres://x", undefined], "the workflow named both; the machine allows one");
+    for (const data of [{ stages: 2 }, { env: "DATABASE_URL" }, { env: ["DATABASE_URL", 1] }, "not json"]) {
+      const env = stageEnv(homeWith(data));
+      assert.deepEqual([env.DATABASE_URL, env.AWS_SECRET_ACCESS_KEY], [undefined, undefined], `none passes: ${JSON.stringify(data)}`);
+    }
+  } finally {
+    for (const [k, v] of Object.entries(was)) if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+});
+
+test("#1374: doctor names each PENDULUM_LOCAL_ENV name this machine does not allow, with the machine.json fix", async () => {
+  const { localEnvChecks } = await import("../scripts/doctor.mjs");
+  const { LOCAL_ENV_FIX, localEnvRefusedLine } = await import("../scripts/lib/local.mjs");
+  const { machineEnv } = await import("../scripts/lib/machine.mjs");
+  const env = { PENDULUM_LOCAL_ENV: "DATABASE_URL, AWS_SECRET_ACCESS_KEY" };
+  const [warn] = localEnvChecks({ env, local: true, home: homeWith({ env: ["DATABASE_URL"] }) });
+  assert.deepEqual([warn.status, warn.detail], ["WARN", "PENDULUM_LOCAL_ENV names AWS_SECRET_ACCESS_KEY, which this machine does not allow: no stage gets it"]);
+  assert.equal(warn.fix, LOCAL_ENV_FIX);
+  const unusable = homeWith({ env: 1 });
+  assert.ok(machineEnv({ home: unusable }).problem);
+  assert.equal(localEnvChecks({ env, local: true, home: unusable })[0].detail, localEnvRefusedLine({ refused: ["DATABASE_URL", "AWS_SECRET_ACCESS_KEY"], problem: machineEnv({ home: unusable }).problem }), "an unusable list allows none, and says why");
+  assert.deepEqual(localEnvChecks({ env, local: true, home: homeWith({ env: ["DATABASE_URL", "AWS_SECRET_ACCESS_KEY"] }) }).map((c) => c.status), ["PASS"]);
+  assert.deepEqual(localEnvChecks({ env, local: false, home: home() }), [], "local mode's alone");
+});

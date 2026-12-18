@@ -10,7 +10,7 @@
 // (attention.mjs attentionOf: an Objective nothing on any route takes on) is a state, told once per anchor. So is a
 // spend cap holding ready work (`held`, cap-hold.mjs): the dispatcher's note on each Objective it holds, read with the
 // Objective's facts, told once per hold (its cap and start), again only after its notes were deleted (it lifted) and a new hold began.
-import { listTimeline, openIssuesOf, primeSelf, rest as restCall } from "./github.mjs";
+import { listTimeline, openIssuesOf, ownHeadPrs, primeSelf, rest as restCall } from "./github.mjs";
 import { attentionAnchor, attentionOf, draftedOf } from "./attention.mjs";
 import { drive } from "./steps.mjs";
 import { pendulumNotice } from "./answer-check.mjs";
@@ -230,7 +230,8 @@ export async function waitQueue(repo, { opts, objectiveLabel = "pendulum:objecti
     if (step.read === "events") return restCall(`repos/${repo.full}/issues/events?per_page=${WAIT_PAGE}${step.page > 1 ? `&page=${step.page}` : ""}`, { ...opts, cache });
     if (step.read === "state") return objectiveRead(repo, step, { opts: { ...opts, cache }, objectiveLabel, maxParts: now.maxParts, settings: now.settings, appId });
     if (step.read === "open") return restCall(`repos/${repo.full}/issues?state=open&labels=${encodeURIComponent(objectiveLabel)}&per_page=100`, { ...opts, paginate: true, cache });
-    return restCall(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${step.issue}`)}&per_page=1`, opts);
+    // Newest first; a page, so a newer PR from another repository's branch of that name never hides this one's (ownHeadPrs).
+    return ownHeadPrs(repo, await restCall(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${step.issue}`)}&per_page=20`, opts));
   });
 }
 

@@ -37,7 +37,7 @@ import { exec, whichSync } from "./lib/proc.mjs";
 import { COLUMNS, createProject, ensureLabel, optionsLiteral, statusOptions, ensureRuleset, findProjectSteps, getRepo, graphql, listRulesets, projectRead, projectTitle, repoOf, requiredChecks, rest } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
 import { PROJECTION, WAITING_DESCRIPTION } from "./lib/reconcile.mjs";
-import { DEFAULTS, PENDULUM_VERSION, localRoute, SECRET_INPUTS, VARIABLE_SETTINGS, mask, parseArgs, resolveInputs, validationRun } from "./lib/inputs.mjs";
+import { DEFAULTS, PENDULUM_VERSION, localRoute, SECRET_INPUTS, VARIABLE_SETTINGS, mask, moneyLoosened, parseArgs, resolveInputs, validationRun } from "./lib/inputs.mjs";
 import { ADAPTERS } from "./lib/adapters/sandbox.mjs";
 import { parseMaintainer, protectedPaths, unprotectedFiles } from "./lib/logic.mjs";
 import { ciRunner, ciWorkflowTriggers, neededSecrets, pinRow, secretReferences, runnerLabels, setupRuns, unreadableRunners } from "./doctor.mjs";
@@ -1050,7 +1050,8 @@ async function applyApp(repo, repoData, secretScope, { replace = false } = {}) {
 /**
  * Named sets of workflow settings `--preset <name>` gives, each as the flag it stands for: a flag given beside the preset
  * wins over it. `first-run`: a low per-job cap, one stage at a time and auto-merge off, for a repository's first
- * Objectives, raised later by a re-render with the flag (`--max-usd 25`) or the repository variable.
+ * Objectives, raised later by a re-render with the flag (`--max-usd 25`); a repository variable may raise
+ * max_concurrent, never a money cap (inputs.mjs MONEY_BOUNDS).
  */
 export const PRESETS = {
   "first-run": { max_usd: "5", max_concurrent: "1", auto_merge: "false" },
@@ -1199,15 +1200,18 @@ export async function defaultTokenPlan(repo, opts) {
 /**
  * The repository variables that set a preset's settings over the workflow file (Settings in layers), so the preset's
  * value does not apply while they stand: one warning clause, or "" with none; a variable that cannot be read is named.
+ * One that would raise a money cap the preset sets is ignored (inputs.mjs moneyLoosened), so it is not named.
  */
 export async function presetOverrides(repo, preset, opts) {
   const keys = Object.keys(PRESETS[preset] || {}).map((k) => `PENDULUM_${k.toUpperCase()}`).filter((k) => VARIABLE_SETTINGS.has(k));
+  const below = Object.fromEntries(Object.entries(PRESETS[preset] || {}).map(([k, v]) => [`PENDULUM_${k.toUpperCase()}`, v]));
+  const stands = (k, value) => !moneyLoosened(below, { [k]: String(value ?? "") }).length;
   const over = [];
   const unread = [];
   for (const k of keys) {
     try {
       const v = await rest(`repos/${repo.full}/actions/variables/${k}`, opts);
-      over.push(`the repository variable ${k} (${v?.value})`);
+      if (stands(k, v?.value)) over.push(`the repository variable ${k} (${v?.value})`);
     } catch (e) {
       if (e.status !== 404) unread.push(`the repository's variables (${e.status ? `HTTP ${e.status}` : e.message})`);
     }
@@ -1215,7 +1219,7 @@ export async function presetOverrides(repo, preset, opts) {
   // An organization's variables shared with the repository reach the Action's jobs too (INSTALL.md, Settings in layers).
   try {
     const org = (await rest(`repos/${repo.full}/actions/organization-variables?per_page=30`, { ...opts, paginate: true })) || [];
-    for (const v of org) if (keys.includes(v?.name) && !over.some((o) => o.includes(` ${v.name} `))) over.push(`the organization variable ${v.name} (${v.value}), shared with this repository,`);
+    for (const v of org) if (keys.includes(v?.name) && stands(v.name, v.value) && !over.some((o) => o.includes(` ${v.name} `))) over.push(`the organization variable ${v.name} (${v.value}), shared with this repository,`);
   } catch (e) {
     if (e.status !== 404) unread.push(`the organization variables shared with it (${e.status ? `HTTP ${e.status}` : e.message})`);
   }

@@ -1466,9 +1466,18 @@ export async function upsertComment(repo, number, mark, body, opts, { head = "" 
 
 // --------------------------------------------------------------------- PRs
 
+/**
+ * Whether PR `pr`'s head branch lives in repository `repo` itself (#1375). GitHub's `pulls?head=OWNER:BRANCH` lists PRs
+ * from every repository OWNER owns with that branch name, so a lookup by branch keeps only these: a PR from another
+ * repository is never taken for Pendulum's. A head repository deleted since (null) is not this one.
+ */
+export const headInRepo = (repo, pr) => typeof pr?.head?.repo?.full_name === "string" && pr.head.repo.full_name.toLowerCase() === String(repo.full).toLowerCase();
+/** A `pulls?head=` list as GitHub returned it, cut to the PRs whose head is in `repo` (headInRepo), in its order. */
+export const ownHeadPrs = (repo, list) => (Array.isArray(list) ? list.filter((pr) => headInRepo(repo, pr)) : []);
+
+/** The open PR from branch `head` of `repo` itself (ownHeadPrs), or null. */
 export async function findPr(repo, head, opts) {
-  const list = await rest(`repos/${repo.full}/pulls?state=open&head=${encodeURIComponent(`${repo.owner}:${head}`)}&per_page=10`, opts);
-  return Array.isArray(list) && list.length ? list[0] : null;
+  return ownHeadPrs(repo, await rest(`repos/${repo.full}/pulls?state=open&head=${encodeURIComponent(`${repo.owner}:${head}`)}&per_page=10`, opts))[0] ?? null;
 }
 
 export async function getPr(repo, number, opts) {
@@ -1499,9 +1508,9 @@ export async function updatePr(repo, number, fields, opts) {
   return rest(`repos/${repo.full}/pulls/${number}`, { ...opts, method: "PATCH", body: fields });
 }
 
-/** The branch's closed PRs, newest first (a split Objective's merged parts among them). */
+/** The branch's closed PRs from `repo` itself (ownHeadPrs), newest first (a split Objective's merged parts among them). */
 export async function closedPrsFor(repo, head, opts) {
-  return (await rest(`repos/${repo.full}/pulls?state=closed&head=${encodeURIComponent(`${repo.owner}:${head}`)}&sort=created&direction=desc&per_page=20`, opts)) || [];
+  return ownHeadPrs(repo, await rest(`repos/${repo.full}/pulls?state=closed&head=${encodeURIComponent(`${repo.owner}:${head}`)}&sort=created&direction=desc&per_page=20`, opts));
 }
 
 /** A reply in a review comment's thread. */
