@@ -17,7 +17,7 @@ GitHub holds every Objective's state on every route: branch, PR, issue comments 
 
 - **Actions (the default):** each job runs on a fresh GitHub-hosted runner, or on your own (`--runs-on`), and is discarded. On your own runner Pendulum installs no system packages, only the harness CLI (`npm install -g` into the job's Node.js), and creates a `pendulum-agent` user, adds it to `/etc/cron.deny` and `/etc/at.deny`, and sets the runner's home and temp directory to mode 700. These outlast the job.
 - **Local mode** ([LOCAL.md](LOCAL.md)): the same worker and reviewer on your machine, through `pendulum serve` or `pendulum run <issue>`, every command sandboxed. The Action leaves an Objective labelled `pendulum:local` alone. Setup's `--route local` (`PENDULUM_ROUTE: local`) leaves the workflow only `workflow_dispatch`: Actions starts no runs and `serve` takes every Objective; nothing runs while no `serve` does.
-- **Cloud sandbox** ([ADAPTERS.md](ADAPTERS.md)): opt-in, one pausable Vercel Sandbox per Objective, stopped between stages. Turn it on with setup's `--sandbox vercel` and the `VERCEL_TOKEN`, `VERCEL_TEAM_ID` and `VERCEL_PROJECT_ID` secrets. Its cost goes in a vendor-cost comment and counts toward `daily_usd`.
+- **Cloud sandbox** ([ADAPTERS.md](ADAPTERS.md)): opt-in, one pausable Vercel Sandbox per Objective, stopped between stages. Turn it on with setup's `--sandbox vercel` and the secrets `VERCEL_TOKEN`, `VERCEL_TEAM_ID`, `VERCEL_PROJECT_ID`. Its cost goes in a vendor-cost comment and counts toward `daily_usd`.
 
 The rest of this page covers Actions.
 
@@ -35,13 +35,13 @@ The rest of this page covers Actions.
 
 What each credential can do:
 
-- **The job token:** `contents: read`, `issues: write`, `actions: read`, and `actions: write` on jobs that tick the dispatcher or rerun flaky CI. It never writes code. Your repository's default workflow token must be read-only.
-- **The harness:** no GitHub write access. On Actions it runs as its own uid with a read-only token, which needs passwordless sudo (GitHub's hosted runners have it).
-- **Secrets:** piped into hosted stages, scrubbed from every non-harness child, masked in uploaded logs.
+- **The job token:** `contents: read`, `issues: write`, `actions: read`, `actions: write` on jobs that tick the dispatcher or rerun flaky CI. It never writes code. Your repository's default workflow token must be read-only.
+- **The harness:** no GitHub write access. On Actions it runs as its own uid with a read-only token, which needs passwordless sudo (hosted runners do).
+- **Secrets:** scrubbed from every non-harness child, masked in uploaded logs; off Windows runners, absent from Pendulum's start environment. `setup` stays trusted: it can change later steps (`GITHUB_ENV`, `GITHUB_PATH`, Action files) and, with sudo, read memory.
 
 ## Set it up
 
-In a session in your repository's clone, ask to set up Pendulum (`/pendulum:pendulum-setup`). It runs the steps below, asking before each change. Without the plugin:
+In a session in your clone, ask to set up Pendulum (`/pendulum:pendulum-setup`). It runs the steps below, asking before each change. Without the plugin:
 
 1. **Workflow file and GitHub settings.** In your repository's clone:
 
@@ -125,7 +125,7 @@ Every Claude call then uses only this token, never an `ANTHROPIC_API_KEY` beside
 - Copilot CLI: `copilot plugin marketplace add clockgrove/pendulum`, then `copilot plugin install pendulum@clockgrove`
 - npm, no plugin: `npx @clockgrove/pendulum setup`, or any other `pendulum` command.
 
-Commands: `/pendulum:pendulum-` followed by `file`, `status`, `stop`, `restart`, `run`, `serve`, `review-here`, `kick`, `handover`, `score`, `report`, `doctor` or `setup`. The plugin installs from `main`, never a release tag, and stays at its version until you update it ([Upgrade](#upgrade)); doctor and `pendulum serve` warn when it is older than the workflow's pin. To run setup at exactly a release, use a clone at that tag ([Set it up](#set-it-up)).
+Commands: `/pendulum:pendulum-` plus `file`, `status`, `stop`, `restart`, `run`, `serve`, `review-here`, `kick`, `handover`, `score`, `report`, `doctor` or `setup`. The plugin installs from `main`, never a release tag, and keeps its version until you update it ([Upgrade](#upgrade)); doctor and `pendulum serve` warn when it is older than the workflow's pin. To run setup at exactly a release, use a clone at that tag ([Set it up](#set-it-up)).
 
 ## Check and run
 
@@ -135,20 +135,20 @@ node <pendulum clone>/plugin/scripts/doctor.mjs --repo OWNER/NAME --checkout .  
 gh workflow run pendulum.yml -f issue=811                                         # one Objective now
 ```
 
-Until the setup PR merges, doctor's warning that the workflow file is not on the default branch is expected.
+Until the setup PR merges, doctor warns the workflow file is off the default branch.
 
 Each job uploads `pendulum-usage-<issue>` (`-review` for review):
 
 - `result.json`: harness and version, models, tokens, dollars, `usdByPass`, `exit`, turns and sessions. `ran` names the models and the labels that chose them; `ran.pendulum` names the Pendulum build (`0.10.2`, `0.10.2+main`, `0.10.2+8a783bda3cca`).
 - The harness's event stream and sessions, sealed on a public repository ([PRIVACY.md](PRIVACY.md#what-goes-to-github)).
 
-`bench/score.mjs` turns these, the progress comments and the PR into the scorecard. A cancelled job still uploads `result.json` (`exit` `cancelled`) and stops the harness's processes. A job killed with no stop signal leaves none, and counts as one run of unknown cost.
+`bench/score.mjs` turns these, the progress comments and the PR into the scorecard. A cancelled job still uploads `result.json` (`exit` `cancelled`) and stops the harness's processes. A job killed with no stop signal leaves none: one run of unknown cost.
 
 ### GitHub API traffic in hosted logs
 
-On exit, a hosted controller writes one `Hosted GitHub HTTP responses` JSON line to its job log. `routes` groups its shared GitHub client's responses by credential (`job`: the default workflow token; `app`: an installation token it minted; `other`: anything else), method and route family: `n` counts responses other than 304, `free` the 304s. `quotas` holds the last rate-limit headers per resource: limit, used, remaining, reset. Responses are traffic, not quota: requests cost differently.
+On exit, a hosted controller logs one `Hosted GitHub HTTP responses` JSON line. `routes` groups its GitHub client's responses by credential (`job`: the default workflow token; `app`: an installation token it minted; `other`: anything else), method and route family: `n` counts responses other than 304, `free` the 304s. `quotas` holds the last rate-limit headers per resource: limit, used, remaining, reset. Responses are traffic, not quota: requests cost differently.
 
-App token minting, external actions, CLI subprocesses, failed connections and redirected downloads are not counted; a hard cancellation or lost log drops the line. Local service logs keep their hourly summary.
+Not counted: App token minting, external actions, CLI subprocesses, failed connections, redirected downloads; a hard cancellation or lost log drops the line. Local service logs keep their hourly summary.
 
 ## Inputs that tune cost
 

@@ -670,9 +670,11 @@ runs:
         # The sandbox modes (launch, image, sweep) install the vendor SDK on first need, into the runner's Pendulum cache,
         # from the adapter's lockfile (lib/adapters/vercel-sdk.mjs); the launcher starts it early, beside its GitHub reads.
         # Every mode starts sealed (plugin/scripts/sealed.sh, #1371): the credentials above leave the environment and reach
-        # the script on a pipe, and this shell is replaced, so no process's /proc/<pid>/environ holds one while the
-        # repository's setup, its install or what they start runs. Replacing the shell also sends a cancelled job's SIGINT
-        # and SIGTERM to the stage itself (a shell waiting on its child never passes them on), which writes its usage record first.
+        # the script on a pipe, and this shell is replaced, so the stage's own process starts with none in its
+        # environment (/proc/<pid>/environ) for the repository's setup to read later. Until the shell is replaced (while
+        # sealed.sh reads the names, a fraction of a second, before any repository command of this job) this step's
+        # environment still holds them. Replacing the shell also sends a cancelled job's SIGINT and SIGTERM to the stage
+        # itself (a shell waiting on its child never passes them on), which writes its usage record first.
         run() { exec bash "$PENDULUM_PLUGIN_ROOT/scripts/sealed.sh" "$PENDULUM_PLUGIN_ROOT/scripts/$1" --repo "$GITHUB_REPOSITORY" "${@:2}"; }
         case "$PENDULUM_INPUT_MODE" in
           dispatch) run dispatch.mjs ;;
@@ -701,5 +703,8 @@ runs:
         # What the sealed file is bound to: the Objective (the review job's, from its PR's branch) and the stage.
         PENDULUM_INPUT_ISSUE: ${{ steps.run.outputs.issue || inputs.issue }}
         PENDULUM_INPUT_MODE: ${{ inputs.mode }}
-      # Sealed as the stage was: what the repository's setup started may still be running beside this step.
+      # Sealed as the stage was, which shortens a window and does not close it: this step starts with the App's key in its
+      # environment, as every step given a secret does, and holds it there until sealed.sh replaces the shell (a fraction
+      # of a second). A process the repository's setup left running as the runner can read it then. Setup is trusted as
+      # the workflow's own steps are (docs/INSTALL.md): it could as well change this step through GITHUB_ENV or GITHUB_PATH.
       run: exec bash "$GITHUB_ACTION_PATH/plugin/scripts/sealed.sh" "$GITHUB_ACTION_PATH/plugin/scripts/usage-upload.mjs" --repo "$GITHUB_REPOSITORY" --issue "$PENDULUM_INPUT_ISSUE" --stage "$PENDULUM_INPUT_MODE" --from "$RUNNER_TEMP/pendulum-usage" --to "$RUNNER_TEMP/pendulum-upload"

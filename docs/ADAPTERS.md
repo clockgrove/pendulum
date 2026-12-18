@@ -263,7 +263,7 @@ The adopter's image is a snapshot of a sandbox that ran the adopter's setup comm
 | --- | --- |
 | Base | `baseImage(PENDULUM_NODE_VERSION)`, 2 vCPUs, full network, tagged `pendulum=image`, `pendulum-image=<repository id>`, `sha=<head>`. |
 | Clone | The default branch's head into `/opt/pendulum/<repo>` from a git bundle; origin the plain GitHub URL, no credential. |
-| Packages | git-lfs, gh, getcap, bubblewrap, socat, ripgrep, as root. |
+| Packages | git-lfs, gh, getcap, bubblewrap, socat, ripgrep, procps: root. |
 | Setup | `PENDULUM_SETUP` with `CI=true`; its exports kept at `/opt/pendulum/setup-env.json`. |
 | Dependencies | The worker's install (`PENDULUM_INSTALL`), online, unprivileged. |
 | Harness CLIs | Claude Code, Codex and Copilot, each at its `harness_version` pin, else the newest release at least `harness_min_age_days` old. |

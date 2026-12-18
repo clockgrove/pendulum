@@ -24,7 +24,8 @@ export function sealedSplit(env = process.env) {
 export function forkSealed(script, args, { env, stdio, ...rest }) {
   const { open, sealed } = sealedSplit(env);
   const child = fork(script, args, { ...rest, env: { ...open, [SEALED_FD]: String(stdio.length) }, stdio: [...stdio, "pipe"] });
-  child.stdio[stdio.length].end(JSON.stringify(sealed));
+  // A child that ends before it reads closes the pipe: its exit is the caller's to see (`exit`), never a throw here.
+  child.stdio[stdio.length].on("error", () => {}).end(JSON.stringify(sealed));
   return child;
 }
 

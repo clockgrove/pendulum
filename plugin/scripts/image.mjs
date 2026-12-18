@@ -41,10 +41,11 @@ export const SECRET_ENV = new Set([...[...SECRET_INPUTS].map((n) => `PENDULUM_IN
 /** Pendulum's directory in the image, owned by the default user. */
 const PREPARE = `sudo install -d -m 755 -o "$(id -u)" -g "$(id -g)" ${IMAGE_DIR}`;
 /**
- * git-lfs and gh, from the base's apt (every vendor base Pendulum uses is Ubuntu), and what Claude Code's sandbox needs
- * (bubblewrap, socat, ripgrep: harness.mjs claudeRunner); each must answer --version.
+ * git-lfs and gh, from the base's apt (every vendor base Pendulum uses is Ubuntu), what Claude Code's sandbox needs
+ * (bubblewrap, socat, ripgrep: harness.mjs claudeRunner) and procps (pgrep and pkill: INSTALL_USER_GONE); each of the
+ * first must answer --version.
  */
-export const BASE_PACKAGES = "set -euo pipefail; export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y -qq git-lfs gh libcap2-bin bubblewrap socat ripgrep >/dev/null; git lfs version; gh --version | head -1; bwrap --version; command -v socat";
+export const BASE_PACKAGES = "set -euo pipefail; export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y -qq git-lfs gh libcap2-bin bubblewrap socat ripgrep procps >/dev/null; git lfs version; gh --version | head -1; bwrap --version; command -v socat";
 /** Clone the bundle at `sha` on `branch`, origin the plain URL, no credential anywhere in the git config. */
 const CLONE = [
   'set -euo pipefail; git clone -q --no-checkout "$BUNDLE" "$CHECKOUT"; cd "$CHECKOUT"',
@@ -140,16 +141,26 @@ export const INSTALL_USER = "pendulum-install";
  */
 export const installStep = ({ install, checkout, setupEnv = {}, user }) => ({ argv: ["bash", "-c", install], cwd: checkout, env: { CI: "true", ...setupEnv }, user });
 /**
- * As root, with the user, the default user's `uid:gid`, the clone and the user's home as arguments: the user's processes
- * killed, the clone the default user's again, the account and its home removed. Fails while the account still exists.
+ * As root, with the user, the default user's `uid:gid`, the clone and the user's home as arguments: nothing of the
+ * install user's is left in the image. By its uid, read first: its processes killed until none is listed (the step's
+ * time limit bounds it); the clone the default user's again, with no mode bit the install could have added for others
+ * (world-writable, setuid, setgid); what it owns in the shared temp directories removed; then the account and its home.
+ * Fails while a process, a file there or the account remains.
  */
 const INSTALL_USER_GONE = [
   "set -eu",
-  'pkill -KILL -u "$1" || true',
+  "command -v pgrep pkill >/dev/null",
+  'uid=$(id -u "$1")',
+  'while pgrep -U "$uid" >/dev/null; do pkill -KILL -U "$uid" || true; done',
   'chown -R --no-dereference "$2" "$3"',
+  'chmod -R o-w,ug-s "$3"',
+  'shared="/tmp /var/tmp /dev/shm"',
+  'for d in $shared; do [ -d "$d" ] && find "$d" -xdev -uid "$uid" -prune -exec rm -rf --one-file-system -- {} +; done',
   'userdel -r -f "$1" >/dev/null 2>&1 || userdel -f "$1" >/dev/null 2>&1 || true',
   'case "$4" in /home/?*) rm -rf --one-file-system -- "$4" ;; esac',
   '! id -u "$1" >/dev/null 2>&1',
+  '! pgrep -U "$uid" >/dev/null',
+  'for d in $shared; do [ ! -d "$d" ] || [ -z "$(find "$d" -xdev -uid "$uid" -print -quit)" ]; done',
 ].join("\n");
 
 /**
@@ -208,6 +219,8 @@ export async function buildImage({ adapter, base, bundle, repo, branch, sha, set
       // The install runs as INSTALL_USER (#1371), as a stage's does as its agent uid: whatever it runs (a package's
       // install scripts, a build backend) cannot become root or write the default user's home. The clone is that
       // user's for the install alone, then the default user's again.
+      // Its home goes with it, package caches included: no stage read the default user's home caches before either
+      // (agent.mjs: that home is 700 and a stage's install runs as the agent uid with stores in its own home).
       const owner = (await step("owner", ["bash", "-c", 'printf "%s:%s" "$(id -u)" "$(id -g)"'], { quiet: true })).trim();
       const ids = owner.split(":");
       if (ids.length !== 2 || ids.some((n) => String(Number.parseInt(n, 10)) !== n)) throw Object.assign(new Error("the default user's ids could not be read"), { step: "owner" });

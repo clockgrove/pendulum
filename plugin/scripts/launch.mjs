@@ -505,8 +505,9 @@ export const START = [
   "umask 077",
   // The stage's start time, the launcher's and the stage's alike (its record writes carry it).
   't="$(date -u +%s%3N)"; echo "$t"',
-  // Sealed (scripts/sealed.sh, #1371): the stage's tokens and credentials go to it on a pipe, so its environment, which
-  // the repository's setup can read as this user for as long as the stage lives, holds none.
+  // Sealed (scripts/sealed.sh, #1371): the stage's tokens and credentials go to it on a pipe, so its start environment,
+  // which the repository's setup could read as this user for as long as the stage lives, holds none. This start command
+  // itself holds them in its environment until then: before the stage runs any repository command.
   'PENDULUM_STAGE_COMMAND_MS="$t" setsid nohup bash "$d/plugin/scripts/sealed.sh" "$d/plugin/scripts/stage.mjs" >>"$d/logs/stage-$1.log" 2>&1 </dev/null &',
 ].join("\n");
 
@@ -1035,7 +1036,13 @@ export const withLock = (run, ref, fn) => drive(lockedSteps(run, ref, fn), lockS
 /** What GitHub says now, read again under a lock (the event's time stays the first read's). */
 const reread = ({ repo, n, ev, inputs, opts, runId }, ctx) => readContext({ repo, n, ev, inputs, opts, readEventTime: false, runId }).then((c) => (c.skip ? c : { ...c, eventAt: ctx.eventAt }));
 
-/** A running stage's fresh tokens, into its memory over its socket (stage.mjs --deliver); never a file. Once per request. */
+/**
+ * A running stage's fresh tokens, into its memory over its socket (stage.mjs --deliver); never a file. Once per request.
+ * The adapter's run takes values in the command's environment alone (no standard input: adapters/sandbox.mjs RunSpec),
+ * so the hand-over command starts with the tokens in its environment and holds them there until sealed.sh replaces its
+ * shell (a fraction of a second): a process the repository's setup left running as that user can read them then. Not
+ * closed here; the tokens are installation tokens, an hour long.
+ */
 function handOver(run, ctx) {
   const { n, ev, adapter, tokens, decide, out } = run;
   return withLock(run, stageLock(n, ev, ctx.record), async (hold) => {

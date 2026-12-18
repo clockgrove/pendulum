@@ -5,6 +5,9 @@
 // lib/sealed.mjs forkSealed (a sandbox stage's worker) write the names scrubbedEnv keeps from every child as one JSON
 // object to a pipe and name its descriptor in SEALED_FD; this module, the first import of every entry script, reads it
 // once, closes it and sets each name in process.env, which is this process's memory and no part of what /proc shows.
+// What this does not do: it separates nothing. Setup still runs as the same user, with sudo where the runner has it,
+// so it can read any process's memory as root, change later steps through GITHUB_ENV and GITHUB_PATH, or rewrite the
+// Action's own files; and the launching shell holds the names for a fraction of a second (scripts/sealed.sh).
 // Nothing here imports Pendulum's own modules: it runs before any of them reads the environment.
 import { closeSync, readFileSync } from "node:fs";
 
