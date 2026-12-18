@@ -646,13 +646,14 @@ export const LIMIT_WAIT_MS = 60_000;
 const limitedUntil = (e, now) => Math.max(Number.isFinite(e.resetAt) ? e.resetAt : now + (e.waitMs ?? 0), now + LIMIT_WAIT_MS);
 
 /**
- * The process's record of a rate-limited answer (rateLimitOf: its status and headers) the call ends on, for a caller
- * that goes on without it (network.mjs noteLimit): its quota is asked again at limitedUntil, whether or not it is the
- * primary limit spent (a secondary limit's Retry-After; a refusal with x-ratelimit-remaining 0 that GitHub's count
- * disagrees with).
+ * The process's record of GitHub's own rate limit (githubLimit, or the primary limit markSpent marked) that a call ends
+ * on, for a caller that goes on without its answer (network.mjs noteLimit): its quota is asked again at limitedUntil,
+ * `asked` when GitHub gave that time (a reset, a wait ahead) and not when it named none. A 403 that only met the last
+ * quota point is no limit and leaves no record.
  */
 const metLimit = (e, quota) => {
-  if (quota && e?.rateLimited === true) noteLimit(quota, limitedUntil(e, OUTAGE.now()));
+  if (!quota || !(githubLimit(e) || e?.code === RATE_LIMIT_SPENT)) return;
+  noteLimit(quota, limitedUntil(e, OUTAGE.now()), { asked: Number.isFinite(e.resetAt) || e.waitMs > 0 });
 };
 
 /**

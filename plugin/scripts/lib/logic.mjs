@@ -5140,13 +5140,14 @@ export const RETRY_WAKE_MS = 2 * 60_000;
 export const rateLimitRetryAt = (resetAt, now) => Math.max(resetAt + WAKE_SLACK_MS, now + RETRY_WAKE_MS);
 
 /**
- * A tick's deadlines once GitHub's rate limit refused it, `spentAt` (ms) the earliest time GitHub gave for the quotas
- * that did (dispatch.mjs tickSpentAt; null when none): every `retry`, which would meet the same limit in RETRY_WAKE_MS,
- * gives way to one `rate-limit` deadline at rateLimitRetryAt. Unchanged when nothing is spent.
+ * A tick's deadlines once GitHub's rate limit refused it, `spentAt` (ms) the earliest time its quotas are asked again
+ * (dispatch.mjs tickLimit; null when none): every `retry`, which would meet the same limit in RETRY_WAKE_MS, gives way
+ * to one `rate-limit` deadline at rateLimitRetryAt, a time already past included. `untimed`: GitHub named no time for
+ * it, so the wakes that keep meeting it wait longer each time (nextWake). Unchanged when nothing refused.
  */
-export function rateLimitDeadlines(deadlines, spentAt, now) {
+export function rateLimitDeadlines(deadlines, spentAt, now, { untimed = false } = {}) {
   if (!Number.isFinite(spentAt)) return deadlines;
-  return [...deadlines.filter((d) => d.kind !== "retry"), { issue: null, kind: "rate-limit", at: new Date(rateLimitRetryAt(spentAt, now)).toISOString() }];
+  return [...deadlines.filter((d) => d.kind !== "retry"), { issue: null, kind: "rate-limit", at: new Date(rateLimitRetryAt(spentAt, now)).toISOString(), ...(untimed ? { untimed } : {}) }];
 }
 
 /**
@@ -5183,11 +5184,29 @@ export const nextUtcMidnight = (now) => {
 };
 
 // Every kind a wake is armed for: a kind this does not read is a sleeper the dispatcher never sees, so they pile up.
-const WAKE = new RegExp(`^(${WAKE_KINDS.join("|")}) (\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{3})?Z)$`);
-/** A wake's `{kind, at}` from its job name (`wake (<kind> <iso>)`) or its tick's `wake` input (`<kind> <iso>`); else null. */
+const WAKE = new RegExp(`^(${WAKE_KINDS.join("|")})(?:\\.(\\d+))? (\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{3})?Z)$`);
+/**
+ * A wake's `{kind, at}` from its job name (`wake (<kind> <iso>)`) or its tick's `wake` input (`<kind> <iso>`); else null.
+ * With `step` when its kind carries one (`rate-limit.<step>`, wakeKindText).
+ */
 export function parseWake(text) {
   const m = WAKE.exec(String(text ?? "").replace(/^wake \((.*)\)$/, "$1"));
-  return m && Number.isFinite(Date.parse(m[2])) ? { kind: m[1], at: m[2] } : null;
+  return m && Number.isFinite(Date.parse(m[3])) ? { kind: m[1], at: m[3], ...(m[2] ? { step: Number(m[2]) } : {}) } : null;
+}
+
+/** A wake's kind as its job's name and its tick's input carry it (parseWake): with its `step`, when it has one. */
+export const wakeKindText = (wake) => (wake.step ? `${wake.kind}.${wake.step}` : wake.kind);
+
+/**
+ * An `untimed` rate-limit deadline (rateLimitDeadlines) as this run arms it: GitHub asks for exponentially longer waits
+ * from a client it keeps limiting without naming a time, so each `rate-limit` wake in a row that meets such a limit
+ * doubles the wait, `step` counting them from 1 (RETRY_WAKE_MS, then twice that, and so on). A wake of another kind, a
+ * time GitHub gave or a tick it refused nothing starts over. Any other deadline as it is.
+ */
+function steppedDeadline(d, firedBy, now) {
+  if (d?.kind !== "rate-limit" || d.untimed !== true) return d;
+  const step = firedBy?.kind === "rate-limit" && firedBy.step ? firedBy.step + 1 : 1;
+  return { ...d, step, at: new Date(Math.max(Date.parse(d.at), now + RETRY_WAKE_MS * 2 ** (step - 1))).toISOString() };
 }
 
 /**
@@ -5196,12 +5215,14 @@ export function parseWake(text) {
  * WAKE_SLACK_MS after it: that wake's tick arms the rest, so sleepers never pile up and none is ever cancelled. A run a
  * wake started (`firedBy`, its tick's input) never arms that same deadline again (a runner clock behind the sleeper's
  * would loop on it), nor any retry after a retry wake (a read that keeps failing waits for the next event or the cron).
- * A `rate-limit` deadline is armed after either: it is at a reset GitHub stated, at least RETRY_WAKE_MS ahead. A run
+ * A `rate-limit` deadline is armed after either: it is at the time GitHub gave, at least RETRY_WAKE_MS ahead, or, when
+ * GitHub named none, at a wait that doubles with each such wake in a row (steppedDeadline; the wake carries its `step`). A run
  * that could not list the armed wakes arms none (dispatch.mjs armWake, unlistedDeadlines).
  */
 export function nextWake(deadlines, { now = Date.now(), armed = [], firedBy = null, kinds = WAKE_KINDS } = {}) {
   const fired = firedBy ? Date.parse(firedBy.at) : NaN;
   const ahead = (deadlines || [])
+    .map((d) => steppedDeadline(d, firedBy, now))
     .filter((d) => kinds.includes(d?.kind) && Date.parse(d.at) > now)
     .filter((d) => !(firedBy?.kind === d.kind && (d.kind === "retry" || Date.parse(d.at) === fired)));
   if (!ahead.length) return null;
@@ -5213,7 +5234,7 @@ export function nextWake(deadlines, { now = Date.now(), armed = [], firedBy = nu
     const fires = wakeFiresAt(w, now);
     return fires !== null && fires > now && fires <= at + WAKE_SLACK_MS;
   })) return null;
-  return { kind: first.kind, at: new Date(at).toISOString(), issue: first.issue ?? null };
+  return { kind: first.kind, at: new Date(at).toISOString(), issue: first.issue ?? null, ...(first.step ? { step: first.step } : {}) };
 }
 
 /** Event time to command start, in milliseconds, or null when either end is unknown. */

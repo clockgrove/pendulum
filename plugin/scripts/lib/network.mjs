@@ -281,8 +281,8 @@ const RECENT = new Map();
 // The reset (ms) of each quota's spent primary rate limit (quotaKey) as this process last met it, whether it waits or not
 // (spentUntil); gone once that quota answers.
 const SPENT = new Map();
-// Each quota's last rate-limited refusal (noteLimit), kept past its next answer until the time it is asked again
-// (spentSince): `{resetAt, n}`, `n` its place among this process's meetings.
+// Each quota's last rate-limited refusal (noteLimit), kept past its next answer (limitsSince): `{resetAt, asked, n}`,
+// `n` its place among this process's meetings.
 const MET = new Map();
 let MEETINGS = 0;
 // Bumped by resetNetwork: an episode from before it records nothing after it.
@@ -371,28 +371,25 @@ export function noteSpent(key, resetAt) {
 
 /**
  * Quota `key` refused a request this process went on without, to be asked again at `until` (ms): a primary limit spent
- * (noteSpent), or any other rate limit past the client's retries, at the time GitHub gave (github.mjs limitedUntil).
- * Read by spentSince only: spentUntil, and so the route of a comment's edit, stays the primary limit's.
+ * (noteSpent), or any other rate limit of GitHub's past the client's retries (github.mjs metLimit). `asked`: GitHub gave
+ * that time itself (a reset, a Retry-After); false when it named none and `until` is only the minute it documents.
+ * Read by limitsSince only: spentUntil, and so the route of a comment's edit, stays the primary limit's. One entry a
+ * quota, kept for the process's life, so a caller's mark still finds a limit whose time has passed.
  */
-export function noteLimit(key, until) {
-  if (!key || !Number.isFinite(until)) return;
-  for (const [k, m] of MET) if (m.resetAt <= OUTAGE.now()) MET.delete(k);
-  MET.set(key, { resetAt: until, n: (MEETINGS += 1) });
+export function noteLimit(key, until, { asked = true } = {}) {
+  if (key && Number.isFinite(until)) MET.set(key, { resetAt: until, asked, n: (MEETINGS += 1) });
 }
 
-/** How many times this process has met a quota's rate limit (noteLimit): a caller's mark for spentSince. */
+/** How many times this process has met a quota's rate limit (noteLimit): a caller's mark for limitsSince. */
 export const spentMeetings = () => MEETINGS;
 
 /**
- * The earliest time still ahead (ms) at which a quota this process met rate limited after the mark `since`
- * (spentMeetings) is asked again, each quota's as last met and only `keys` when given; else null. Unlike spentUntil, an
- * answer since does not forget it: GitHub can refuse one path and answer the next with the same token, and a caller that
- * went on past the refusal still waits for its time (dispatch.mjs: a tick's `rate-limit` wake and its hold on starts).
+ * The rate limits quotas `keys` met after the mark `since` (spentMeetings), each quota's as last met: `[{resetAt,
+ * asked}]`, a time already past included. Unlike spentUntil, an answer since does not forget one: GitHub can refuse one
+ * path and answer the next with the same token, and a caller that went on past the refusal still waits for its time
+ * (dispatch.mjs: a tick's `rate-limit` wake and its hold on starts).
  */
-export const spentSince = (since, keys = null) => {
-  const ahead = [...MET].filter(([k, m]) => m.n > since && m.resetAt > OUTAGE.now() && (!keys || keys.includes(k))).map(([, m]) => m.resetAt);
-  return ahead.length ? Math.min(...ahead) : null;
-};
+export const limitsSince = (since, keys) => keys.map((k) => MET.get(k)).filter((m) => m && m.n > since).map(({ resetAt, asked }) => ({ resetAt, asked }));
 
 /** Quota `key` answered a request: no longer spent. */
 export function clearSpent(key) {
