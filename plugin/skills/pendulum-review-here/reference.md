@@ -6,7 +6,7 @@ When `pendulum issue` says the Objective is a foundation one (`pendulum:foundati
 {"acceptance": [...], "comments": [...], "foundation": {"comments": [...]}}
 ```
 
-On a foundation Objective whose reviews lack `<!-- pendulum:<issue>:foundation -->`, the foundation pass has not run: re-applying `pendulum:review` has the review job run it alone. The review job runs it on such an Objective and this review replaces the job's, so `post-review` refuses a foundation Objective's file without it, and any other Objective's file with it.
+On a foundation Objective whose reviews lack `<!-- pendulum:<issue>:foundation -->`, the foundation pass has not run: re-applying `pendulum:review-trigger` has the review job run it alone. The review job runs it on such an Objective and this review replaces the job's, so `post-review` refuses a foundation Objective's file without it, and any other Objective's file with it.
 
 # Review policy
 

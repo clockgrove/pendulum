@@ -43,7 +43,7 @@ The rendered task card is your instructions, `$PENDULUM_IN/issue.md` verbatim th
 
 ### Hand off to Pendulum
 
-Show the commits (`git log --oneline origin/<default branch>..HEAD`), PR title (first line of `$PENDULUM_OUT/pr.md`) and exit record. Explain that `pendulum deliver <issue>` rechecks trust and protected paths, pushes `pendulum/<issue>`, posts the PR and hand-off records, and applies the exit. A delivered PR becomes ready with `pendulum:review`. The Action reviews it and merges once green if `auto_merge` is on. Ask for a yes.
+Show the commits (`git log --oneline origin/<default branch>..HEAD`), PR title (first line of `$PENDULUM_OUT/pr.md`) and exit record. Explain that `pendulum deliver <issue>` rechecks trust and protected paths, pushes `pendulum/<issue>`, posts the PR and hand-off records, and applies the exit. A delivered PR becomes ready with `pendulum:review-trigger`. The Action reviews it and merges once green if `auto_merge` is on. Ask for a yes.
 
 On a yes, recheck eligibility and ownership, then run `pendulum deliver <issue>` from the clone. When it answers `nothing was delivered`, fix what it names and run it again. Without the workflow, say that the PR waits for the pendulum-review-here skill and a human merge.
 

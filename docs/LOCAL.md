@@ -99,7 +99,7 @@ pendulum token set                                # save the local token
 ### Routing
 
 An Objective labelled `pendulum:local` runs in the local loop, and the Action leaves it alone.
-The Action's review job still starts when the local loop labels the PR `pendulum:review`; it ends at once, writing nothing on the issue.
+The Action's review job still starts when the local loop labels the PR `pendulum:review-trigger`; it ends at once, writing nothing on the issue.
 Where no Action runs, `serve` and `run` take unlabelled Objectives and add `pendulum:local` as they start them.
 Pendulum marks each label it adds with a comment, so the scorer tells it from yours.
 
@@ -114,7 +114,7 @@ Objectives the loop takes run here even when the workflow sets a cloud sandbox (
 ### Where `run` starts
 
 `run` starts from the Objective's state on GitHub:
-- an open, non-draft PR labelled `pendulum:review` goes to review;
+- an open, non-draft PR labelled `pendulum:review-trigger` goes to review;
 - a Running issue goes to the work stage;
 - an In-review issue with a reviewed PR waits for its merge (with `--wait`);
 - anything else starts the work stage.
@@ -207,7 +207,7 @@ Every Objective is filed as a Draft, its blockers become issue dependencies and 
 ### Third-party reviewers
 
 With `PENDULUM_THIRD_PARTY_REVIEWERS` set (INSTALL.md), a review whose named reviewer has not reviewed the head records the wait on the PR and frees its slot.
-`serve` puts `pendulum:review` back once that review exists, `PENDULUM_THIRD_PARTY_WAIT_MINUTES` (20) passes, or a new head is pushed.
+`serve` puts `pendulum:review-trigger` back once that review exists, `PENDULUM_THIRD_PARTY_WAIT_MINUTES` (20) passes, or a new head is pushed.
 The wait lives on the PR, so a restarted `serve` takes it up; `run` and `review` wait in place.
 
 ### Each Objective's clone
@@ -384,7 +384,7 @@ Every pass that changes an Objective first takes its lease: one comment under `<
   - With no verdict, or no decision key, it resumes once; a second such end in a row Blocks.
   - The Block (cause `pendulum`) names the stage, its exit code or signal, the check's verdict and its log's path here (home shown as `~`).
 - **The loop is away:** a `pendulum:local` Objective whose lease expired waits `claim_pause_hours` (a day) for its machine's `serve`, then Blocks with cause `setup`.
-  An owed review counts its day from the later of its delivery and its last `pendulum:review` label.
+  An owed review counts its day from the later of its delivery and its last `pendulum:review-trigger` label.
 - **A reviewed PR** waiting on checks or the merge queue has no local deadline.
   The Action leaves `pendulum:local` PRs to `serve`; without one they wait.
 - **A start that fails** before its stage runs returns the Objective to Queued.

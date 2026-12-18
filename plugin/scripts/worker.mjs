@@ -975,7 +975,7 @@ async function main() {
 
   // 5. The prompt, the hand-off and the harness.
   // Codex through the Vercel AI Gateway: one session id for the Objective's run of stages, so its resumes keep their credential.
-  const gatewayId = inputs.harness === "codex" && inputs.codexVercelGatewayKey ? gatewaySession({ repo: repo.full, issue, since: await runGuards().then((g) => g.running, () => null) }) : null;
+  const gatewayId = inputs.harness === "codex" && inputs.codexVercelAiGatewayKey ? gatewaySession({ repo: repo.full, issue, since: await runGuards().then((g) => g.running, () => null) }) : null;
   cred = await credentialEnv({ harness: inputs.harness, credential: inputs.credential, inputs, session: gatewayId });
   credentialBasis = cred.basis;
   credentialBilling = cred.billing;
@@ -1096,7 +1096,7 @@ async function main() {
         : { resumed: false, from: null, reason: inputs.resumePolicy !== "fix-passes" ? "resume policy is fresh" : rebaseMode ? "a clean rebase runs no session" : "a new run" };
   const entered = continued ? `continued the paused work pass from ${reentry.from} on its kept checkout, ${reentry.resumed ? `resumed session ${restored.id.slice(0, 8)}` : `fresh session (${reentry.reason})`}` : reentry.resumed ? `resumed session ${restored.id.slice(0, 8)} from ${reentry.from}` : `fresh (${reentry.reason})`;
   await progress(`re-entry: ${entered}`, { step: "setup", session: entered, resumed: !!reentry.resumed });
-  const unpriced = unpricedCodex(inputs.harness, inputs.model, { gateway: !!inputs.codexVercelGatewayKey });
+  const unpriced = unpricedCodex(inputs.harness, inputs.model, { gateway: !!inputs.codexVercelAiGatewayKey });
   if (unpriced) {
     log(`warning: ${unpriced}`);
     await progress(`unpriced: ${unpriced}`, { step: "setup", unpriced });

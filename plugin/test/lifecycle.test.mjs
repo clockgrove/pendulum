@@ -182,7 +182,7 @@ test("liveStage: a recorded stage counts while it is the same process", () => {
   assert.equal(liveStage(ws), null);
 });
 
-const pr = (o = {}) => ({ number: 5, state: "open", draft: false, labels: [{ name: "pendulum:review" }], head: { ref: "pendulum/7" }, ...o });
+const pr = (o = {}) => ({ number: 5, state: "open", draft: false, labels: [{ name: "pendulum:review-trigger" }], head: { ref: "pendulum/7" }, ...o });
 const issue = (...labels) => ({ number: 7, labels: labels.map((name) => ({ name })) });
 
 /** Objective #7's facts with exit records `exits` and PR `p`, as reconcile reads them (lib/reconcile.mjs factsOf). */

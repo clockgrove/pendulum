@@ -6,7 +6,7 @@ Every third-party service Pendulum uses sits behind an adapter contract: one mod
 
 Contract: `plugin/scripts/lib/adapters/sandbox.mjs`. Vendors: `vercel` (`sandbox-vercel.mjs`, on `@vercel/sandbox`, pinned in `adapters/vercel/package-lock.json`). Proof: `bench/sandbox-conformance.mjs` against the real vendor, never a fake.
 
-A stage runs in one sandbox session (Fresh session per stage, below). Each harness runs there on an API credential: Claude Code on `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, Codex on `PENDULUM_CODEX_VERCEL_GATEWAY_KEY` or `CODEX_API_KEY`, Copilot on `COPILOT_GITHUB_TOKEN`. A Codex ChatGPT login is refused before any sandbox starts.
+A stage runs in one sandbox session (Fresh session per stage, below). Each harness runs there on an API credential: Claude Code on `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, Codex on `PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY` or `CODEX_API_KEY`, Copilot on `COPILOT_GITHUB_TOKEN`. A Codex ChatGPT login is refused before any sandbox starts.
 
 | Operation | Does |
 | --- | --- |
@@ -145,11 +145,11 @@ Rules:
 
 ## Codex model provider
 
-Contract: Codex's own model-provider configuration, set by flags (`lib/harness.mjs` `codexGatewayArgs`). Vendors: the OpenAI API (`CODEX_API_KEY`) and the Vercel AI Gateway (`PENDULUM_CODEX_VERCEL_GATEWAY_KEY`, the `codex_vercel_gateway_key` input), which wins when both are set.
+Contract: Codex's own model-provider configuration, set by flags (`lib/harness.mjs` `codexGatewayArgs`). Vendors: the OpenAI API (`CODEX_API_KEY`) and the Vercel AI Gateway (`PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY`, the `codex_vercel_ai_gateway_key` input), which wins when both are set.
 
 | Part | The gateway's |
 | --- | --- |
-| Endpoint | `-c model_provider="vercel"` with `model_providers.vercel.{name, base_url="https://ai-gateway.vercel.sh/codex/v1", env_key="PENDULUM_CODEX_VERCEL_GATEWAY_KEY", wire_api="responses"}` ([Vercel's Codex guide](https://vercel.com/docs/ai-gateway/coding-agents/openai-codex)). |
+| Endpoint | `-c model_provider="vercel"` with `model_providers.vercel.{name, base_url="https://ai-gateway.vercel.sh/codex/v1", env_key="PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY", wire_api="responses"}` ([Vercel's Codex guide](https://vercel.com/docs/ai-gateway/coding-agents/openai-codex)). |
 | Model ids | `openai/<id>` unless the setting has a provider prefix, on resumes too. Prices strip the prefix (`usage.mjs` `codexRate`). |
 | Session affinity | `env_http_headers={ "x-session-id" = "PENDULUM_GATEWAY_SESSION" }`, one id per Objective per run of stages, so a resume reaches the credential that wrote its encrypted reasoning. A resume refused anyway (`invalid_encrypted_content`, `organization_mismatch`) runs fresh once; the exit-record ask Blocks instead. |
 | Usage | `turn.completed.usage` with `cache_write_input_tokens`, priced from `codex-prices.json` at OpenAI's Standard rates, writes at the 30-minute rate. Requests over 272K input tokens are at long-context rates, read from the rollout (`usage.mjs` `rolloutLong`). |
@@ -164,11 +164,11 @@ With `PENDULUM_SANDBOX` set (setup `--sandbox vercel`), launch jobs replace the 
 
 | Event | Jobs | Outcome |
 | --- | --- | --- |
-| Dispatcher pick or relaunch | `launch (<n>)` | `work` for a Running Objective; `review` for a `pendulum:review` PR |
+| Dispatcher pick or relaunch | `launch (<n>)` | `work` for a Running Objective; `review` for a `pendulum:review-trigger` PR |
 | Maintainer comment on a Question | `launch gate`, `launch (<n>)` | back to Queued and a tick, unless the answer check reads no decision |
 | CI done on `pendulum/<n>` (`workflow_run`, or `check_suite` for App CI) | `launch gate`, then `launch (<n>)` or `merge tick (<n>)` | the stage waiting on that head; else, In review, a tick for the merge pass |
-| `pendulum:review` label, or PR marked ready | `launch gate`, `launch (<n>)` | `review` |
-| A third-party App's review (`pull_request_review`) | `dispatch` | `pendulum:review` back on once that reviewer reviewed the head |
+| `pendulum:review-trigger` label, or PR marked ready | `launch gate`, `launch (<n>)` | `review` |
+| A third-party App's review (`pull_request_review`) | `dispatch` | `pendulum:review-trigger` back on once that reviewer reviewed the head |
 | Stage asks for tokens (`repository_dispatch` `pendulum-stage`, `want: token`) | `launch gate`, `launch (<n>)` | fresh tokens; the session is not extended |
 | Work or review stage asks for cross-OS CI or a path check's workflow (`want: cross-os`) | `launch gate`, `launch (<n>)` | that workflow, if `cross_os_workflow` or `path_checks` names it, dispatched on `pendulum/<n>` at that head, the run id handed over (INSTALL.md, Cross-OS CI, Path checks) |
 | Review stage's check of the default branch ends another Objective's wait on its red (`want: tick`) | `launch gate`, `merge tick (<n>)` | a dispatcher tick |
@@ -289,7 +289,7 @@ Rules:
 **Lost events** (each dispatcher tick, with `PENDULUM_SANDBOX` set). After a three-minute grace the dispatcher relaunches:
 
 - a Running Objective with no work start since its lease's `since`;
-- a `pendulum:review` PR with no review start since its label;
+- a `pendulum:review-trigger` PR with no review start since its label;
 - a stage waiting on CI (`waiting: "checks"`) once the head's checks are done.
 
 A Question a maintainer answered whose requeue was lost goes back to Queued.

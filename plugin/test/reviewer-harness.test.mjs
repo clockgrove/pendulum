@@ -141,7 +141,7 @@ test("#1050 Pendulum's default reviewer runs only on a subscription login, never
   assert.equal(subscriptionCredential("codex", { CODEX_HOME: login("chatgpt") }, home), true);
   assert.equal(subscriptionCredential("codex", { CODEX_HOME: login("apikey") }, home), false);
   assert.equal(subscriptionCredential("codex", { CODEX_HOME: login("chatgpt"), CODEX_API_KEY: "sk-test" }, home), false, "a key in the env is what the CLI runs on");
-  assert.equal(subscriptionCredential("codex", { PENDULUM_CODEX_VERCEL_GATEWAY_KEY: "vck-test" }, home), false);
+  assert.equal(subscriptionCredential("codex", { PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY: "vck-test" }, home), false);
   assert.equal(subscriptionCredential("codex", {}, home), false);
   // Claude: its plan token is a subscription; an API key is not. Copilot's credits are not.
   assert.equal(subscriptionCredential("claude", { CLAUDE_CODE_OAUTH_TOKEN: "t" }), true);

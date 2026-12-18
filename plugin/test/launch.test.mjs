@@ -30,7 +30,7 @@ test("launchEvent: each trigger names its Objective; other events, forks and Pen
   assert.match(launchEvent("check_suite", { action: "completed", check_suite: { head_branch: "main" } }).skip, /not pendulum/);
 
   const pr = (action, extra = {}) => launchEvent("pull_request", { action, sender: { type: "Bot" }, pull_request: { number: 40, head: { ref: "pendulum/9", sha: "e", repo: { full_name: REPO } } }, ...extra }, { repoFull: REPO });
-  assert.deepEqual([pr("labeled", { label: { name: "pendulum:review" } }).kind, pr("labeled", { label: { name: "pendulum:review" } }).pr], ["review", 40]);
+  assert.deepEqual([pr("labeled", { label: { name: "pendulum:review-trigger" } }).kind, pr("labeled", { label: { name: "pendulum:review-trigger" } }).pr], ["review", 40]);
   assert.match(pr("labeled", { label: { name: "bug" } }).skip, /labeled/);
   assert.equal(pr("ready_for_review").ready, true);
   assert.match(launchEvent("schedule", {}).skip, /names no Objective/);
@@ -95,14 +95,14 @@ test("review requests: one request is one cue and one start, whichever event or 
   const bot = { type: "Bot", login: "acme-pendulum[bot]" };
   const timeline = [
     { event: "ready_for_review", actor: bot, created_at: "2026-11-08T10:00:00Z" },
-    { event: "labeled", label: { name: "pendulum:review" }, actor: bot, created_at: "2026-11-08T10:00:05Z" },
+    { event: "labeled", label: { name: "pendulum:review-trigger" }, actor: bot, created_at: "2026-11-08T10:00:05Z" },
   ];
   // The worker marks its PR ready (an App's transition, not a cue) and labels it.
   assert.deepEqual(reviewRequestOf(timeline, { labelled: true }), { labelledAt: "2026-11-08T10:00:05Z", readyAt: null, since: "2026-11-08T10:00:05Z" });
   // A person marks a PR ready, then labels it within the minute: the later of the two is the request.
   const person = [
     { event: "ready_for_review", actor: human, created_at: "2026-11-08T11:00:00Z" },
-    { event: "labeled", label: { name: "pendulum:review" }, actor: human, created_at: "2026-11-08T11:00:40Z" },
+    { event: "labeled", label: { name: "pendulum:review-trigger" }, actor: human, created_at: "2026-11-08T11:00:40Z" },
   ];
   const req = { draft: false, labelled: true, ...reviewRequestOf(person, { labelled: true }) };
   assert.equal(req.since, "2026-11-08T11:00:40Z");

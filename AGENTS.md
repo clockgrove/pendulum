@@ -1,6 +1,6 @@
 # Pendulum
 
-A GitHub Action (`action.yml`), a plugin (`plugin/`: skills, agents, task card, scripts, tests) and a bench (`bench/`). `npm test` runs every test and `npm run lint` the correctness lint. CI enforces the mechanical rules (lint, including ratchets on hard-coded text matching in code and wording assertions in tests; doc word budgets, skill format, vendored libraries, temp-folder hygiene, the per-PR job set). These are the rules it cannot check:
+A GitHub Action (`action.yml`), a plugin (`plugin/`: skills, agents, task card, scripts, tests) and a bench (`bench/`). `npm test` runs every test and `npm run lint` the correctness lint. CI enforces the mechanical rules (lint, including ratchets on hard-coded text matching in code and wording assertions in tests; doc word budgets, the surface list in `docs/SURFACE.md` (a changed name: `node tools/surface.mjs --write`), skill format, vendored libraries, temp-folder hygiene, the per-PR job set). These are the rules it cannot check:
 
 - **No back-compat before 1.0.** Change a record, marker, setting or format in place: no migrations, no code that reads the old form and the new, no tests that old data still reads.
 - **One regression test per fix:** the smallest unit test of the decision that fails without the fix. No case tables or snapshot assertions, and no end-to-end run where a unit test covers the rule.
