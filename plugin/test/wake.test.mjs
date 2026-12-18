@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { LAUNCH_JOB_MS, RETRY_WAKE_MS, START_RETRY_MS, WAKE_KINDS, WAKE_SLACK_MS, failedSince, launchDecision, launchJobName, launchJobState, lostLaunch, pendingMarkers, marker, nextUtcMidnight, nextWake, parseWake, rateLimitDeadlines, sandboxRecordOf, setSelf, settleStale, startBackoffMs, startFailures, startRetryAt, transientHold, refusalStreakAt, vendorEvidence, wakeKinds } from "../scripts/lib/logic.mjs";
+import { LAUNCH_JOB_MS, RETRY_WAKE_MS, START_RETRY_MS, WAKE_KINDS, WAKE_SLACK_MS, failedSince, launchDecision, launchJobName, launchJobState, lostLaunch, pendingMarkers, marker, nextUtcMidnight, nextWake, parseWake, rateLimitDeadlines, sandboxRecordOf, wakeKindText, setSelf, settleStale, startBackoffMs, startFailures, startRetryAt, transientHold, refusalStreakAt, vendorEvidence, wakeKinds } from "../scripts/lib/logic.mjs";
 import { recordBody, recordWrite } from "../scripts/launch.mjs";
 
 const T = Date.parse("2026-11-10T12:00:00.000Z");
@@ -52,15 +52,65 @@ test("a read that met GitHub's rate limit spent is read again just after its res
   assert.equal(rateLimitDeadlines(unread, null, T), unread, "nothing spent: the one short retry");
 });
 
-test("runs in a spent window that cannot list the armed wakes arm no rate-limit sleeper; with the list, one", async () => {
+test("#1434: a tick whose read met the rate limit spent arms the reset's wake after a retry wake, though a later read with the same token was answered", async () => {
+  const { restQuota, tickHoldUntil, tickLimit } = await import("../scripts/dispatch.mjs");
+  const { answerError, withRetry } = await import("../scripts/lib/github.mjs");
+  const { noteSpent, resetNetwork, spentMeetings, spentUntil } = await import("../scripts/lib/network.mjs");
+  resetNetwork();
+  const now = Date.now();
+  const reset = now + 15 * min;
+  const quota = restQuota("t");
+  const since = spentMeetings();
+  const retried = { kind: "retry", at: iso(now) };
+  const answered = () => withRetry("GET repos/o/r/issues", async () => ({ ok: 1 }), async () => true, { quota });
+  const refused = (e, opts = {}) => assert.rejects(withRetry("GET repos/o/r/pulls", async () => { throw e; }, async () => true, { quota, ...opts }), (x) => x === e);
+  // The facts read refused (the client's record of it), then another read with the same token answered.
+  noteSpent(quota, reset);
+  await answered();
+  assert.equal(spentUntil(quota), null, "the answer cleared the quota's record");
+  assert.deepEqual(tickLimit(since, ["t"]), { at: reset, asked: true });
+  const deadlines = rateLimitDeadlines([{ issue: null, kind: "retry", at: iso(now + RETRY_WAKE_MS) }], reset, now);
+  assert.deepEqual(deadlines, [{ issue: null, kind: "rate-limit", at: iso(reset + WAKE_SLACK_MS) }]);
+  assert.deepEqual(nextWake(deadlines, { now, firedBy: retried, kinds: wakeKinds(false) }), deadlines[0]);
+  assert.equal(tickHoldUntil(since, "t", now), reset, "and it starts nothing until then");
+  assert.deepEqual([tickHoldUntil(since, "u", now), tickLimit(since, ["u"])], [null, null], "another token's quota is not this tick's");
+  assert.equal(tickLimit(spentMeetings(), ["t"]), null, "the next tick, refused nothing: its own short retry");
+  // A refusal that is no primary limit spent (points left, a Retry-After past the client's retries): GitHub's own time.
+  let mark = spentMeetings();
+  await refused(answerError("GET repos/o/r/pulls", 403, new Headers({ "retry-after": "600", "x-ratelimit-remaining": "4000" }), "{}"));
+  await answered();
+  const asked = tickLimit(mark, ["t"]);
+  assert.ok(asked.asked && asked.at >= now + 10 * min && asked.at <= Date.now() + 10 * min, JSON.stringify(asked));
+  // A 403 on the last quota point that cites another page (no access) is no limit: no wake at its reset, no hold.
+  mark = spentMeetings();
+  await refused(answerError("GET repos/o/r/collaborators", 403, new Headers({ "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.ceil(reset / 1000)) }), JSON.stringify({ documentation_url: "https://docs.github.com/rest/collaborators/collaborators" })));
+  assert.equal(tickLimit(mark, ["t"]), null);
+  // A limit GitHub names no time for, its documented minute over before the tick ends: still the tick's, with no hold
+  // left; each rate-limit wake in a row that meets it again waits twice as long, and the wake carries the count.
+  await refused(answerError("GET repos/o/r/pulls", 429, new Headers(), "{}"), { noRateWait: true });
+  const end = Date.now() + 5 * min;
+  const untimed = tickLimit(mark, ["t"]);
+  assert.ok(untimed.asked === false && untimed.at < end, JSON.stringify(untimed));
+  assert.equal(tickHoldUntil(mark, "t", end), null);
+  const late = rateLimitDeadlines([{ issue: null, kind: "retry", at: iso(end + RETRY_WAKE_MS) }], untimed.at, end, { untimed: true });
+  const first = nextWake(late, { now: end, firedBy: retried, kinds: wakeKinds(false) });
+  assert.deepEqual(first, { kind: "rate-limit", at: iso(end + RETRY_WAKE_MS), issue: null, step: 1 });
+  const second = nextWake(late, { now: end, firedBy: parseWake(`${wakeKindText(first)} ${first.at}`), kinds: wakeKinds(false) });
+  assert.deepEqual(second, { kind: "rate-limit", at: iso(end + 2 * RETRY_WAKE_MS), issue: null, step: 2 });
+  assert.equal(parseWake(`wake (${wakeKindText(second)} ${second.at})`).step, 2);
+  assert.equal(nextWake(late, { now: end, firedBy: { kind: "rate-limit", at: iso(end - min) }, kinds: wakeKinds(false) }).step, 1, "after a wake at a time GitHub gave: from the start");
+  resetNetwork();
+});
+
+test("#1434: a run in a spent window that cannot list the armed wakes arms the reset's wake anyway, after a retry wake too; with the list, one", async () => {
   const { armWake } = await import("../scripts/dispatch.mjs");
   const reset = T + 40 * min;
   const tick = (t) => rateLimitDeadlines([{ issue: 2, kind: "retry", at: iso(t + RETRY_WAKE_MS) }], reset, t);
   const unlisted = () => Promise.reject(new Error("403"));
   const armedUnlisted = [];
   for (const t of [T, T + min, T + 2 * min]) armedUnlisted.push(await armWake({}, tick(t), { now: t, readJobs: unlisted }));
-  assert.deepEqual(armedUnlisted.map((w) => w.kind), ["retry", "retry", "retry"], "the short retry each, never a sleeper to the reset");
-  assert.equal(await armWake({}, tick(T), { now: T, firedBy: { kind: "retry", at: iso(T) }, readJobs: unlisted }), null, "and none after a retry wake");
+  assert.deepEqual(armedUnlisted.map((w) => w.kind), ["rate-limit", "rate-limit", "rate-limit"], "one sleeper to the reset each: the list may be what the limit refuses");
+  assert.deepEqual(await armWake({}, tick(T), { now: T, firedBy: { kind: "retry", at: iso(T) }, readJobs: unlisted }), { kind: "rate-limit", at: iso(reset + WAKE_SLACK_MS), issue: null }, "and after a retry wake");
   // Listed (the App's quota spent, the job token's read of the jobs answering): the first run arms it, the rest see it.
   const wakes = [];
   for (const t of [T, T + min, T + 2 * min]) {
@@ -68,6 +118,12 @@ test("runs in a spent window that cannot list the armed wakes arm no rate-limit 
     if (w) wakes.push(w);
   }
   assert.deepEqual(wakes, [{ kind: "rate-limit", at: iso(reset + WAKE_SLACK_MS), issue: null }]);
+  // Unlisted, GitHub keeps the newest of those sleepers: the wake job's group is shared by rate-limit kinds only.
+  const { parseYaml } = await import("../scripts/lib/yaml.mjs");
+  const { renderWorkflow } = await import("../scripts/setup.mjs");
+  const { jobs } = parseYaml(renderWorkflow(readFileSync(join(import.meta.dirname, "..", "workflow-template.yml"), "utf8"), { harness: "claude", runs_on: "ubuntu-latest", action: "clockgrove/pendulum@v1.2.3", ci_workflow: "Quality", sandbox: "vercel", default_branch: "main" }));
+  assert.deepEqual(jobs.wake.concurrency, { group: "${{ startsWith(needs.dispatch.outputs.wake_kind, 'rate-limit') && 'pendulum-wake-rate-limit' || format('pendulum-wake-{0}', github.run_id) }}", "cancel-in-progress": "true" });
+  assert.deepEqual([jobs["sweep-wake"].concurrency, jobs["image-wake"].concurrency], [undefined, undefined]);
 });
 
 const SINCE = "2026-11-10T11:00:00.000Z";

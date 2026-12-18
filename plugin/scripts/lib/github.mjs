@@ -14,7 +14,7 @@ import { log, redactSecrets } from "./inputs.mjs";
 import { exec } from "./proc.mjs";
 import { countResponse, hosted } from "./hosted-calls.mjs";
 import { drive } from "./steps.mjs";
-import { OUTAGE, RATE_LIMIT_SPENT, causeCode, clearSpent, downFor, fetchFailureCode, networkBack, noteSpent, outageOn, quotaKey, quotaNow, quotaResource, resetCode, spentCandidate, spentOn, spentResetOf, spentUntil, stoppedWaiting, unreachableCode, waitingOutages } from "./network.mjs";
+import { OUTAGE, RATE_LIMIT_SPENT, causeCode, clearSpent, downFor, fetchFailureCode, networkBack, noteLimit, noteSpent, outageOn, quotaKey, quotaNow, quotaResource, resetCode, spentCandidate, spentOn, spentResetOf, spentUntil, stoppedWaiting, unreachableCode, waitingOutages } from "./network.mjs";
 
 /** Run gh and throw on non-zero exit, with stderr on the error. */
 async function run(cmd, args, opts = {}) {
@@ -494,6 +494,7 @@ export async function withRetry(what, attempt, again, { deadlineAt = Infinity, n
     }
     const cut = cutOff(e);
     if (serverError(e) || githubLimit(e) || cut) failingSince ??= OUTAGE.now();
+    if (noRateWait) metLimit(e, quota);
     if (!transientError(e) || (noRateWait && e.rateLimited)) throw e;
     const may = !again.possible || again.possible(e);
     // Cut mid-request while the host does not answer: this machine's network is down. No try; `again` decides after.
@@ -638,6 +639,24 @@ export const githubLimit = (e) => e?.rateLimited === true && (e.status === 429 |
 export const LIMIT_WAIT_MS = 60_000;
 
 /**
+ * When a rate-limited answer `e` is asked again (ms): the reset markSpent set, else the wait GitHub asked for (`waitMs`:
+ * its Retry-After, else a spent quota's x-ratelimit-reset), and never sooner than the minute it documents for a limit
+ * that names no wait (LIMIT_WAIT_MS).
+ */
+const limitedUntil = (e, now) => Math.max(Number.isFinite(e.resetAt) ? e.resetAt : now + (e.waitMs ?? 0), now + LIMIT_WAIT_MS);
+
+/**
+ * The process's record of GitHub's own rate limit (githubLimit, or the primary limit markSpent marked) that a call ends
+ * on, for a caller that goes on without its answer (network.mjs noteLimit): its quota is asked again at limitedUntil,
+ * `asked` when GitHub gave that time (a reset, a wait ahead) and not when it named none. A 403 that only met the last
+ * quota point is no limit and leaves no record.
+ */
+const metLimit = (e, quota) => {
+  if (!quota || !(githubLimit(e) || e?.code === RATE_LIMIT_SPENT)) return;
+  noteLimit(quota, limitedUntil(e, OUTAGE.now()), { asked: Number.isFinite(e.resetAt) || e.waitMs > 0 });
+};
+
+/**
  * An error that outlasted the client's retries (`since`: the first such answer in the call, ms on OUTAGE's clock), as
  * the outage network.mjs reads (unreachable, outageMet, outageOf), so a stage ends on it (paused locally, the serve
  * resuming it; an External Block elsewhere) rather than crashing into a Block that the same refusal keeps from being
@@ -653,13 +672,13 @@ export const LIMIT_WAIT_MS = 60_000;
  * Any other error as it is.
  */
 function outlasted(e, what, origin, since, quota = null) {
+  metLimit(e, quota);
   if (!origin) return e;
   if (serverError(e)) return Object.assign(e, { offline: true, origin, code: `HTTP ${e.status}`, since: since ?? OUTAGE.now(), endpoint: what });
   if (cutOff(e)) return Object.assign(e, { offline: true, origin, since: since ?? OUTAGE.now(), endpoint: what });
   if (!githubLimit(e)) return e;
   const now = OUTAGE.now();
-  const resetAt = Math.max(Number.isFinite(e.resetAt) ? e.resetAt : now + (e.waitMs ?? 0), now + LIMIT_WAIT_MS);
-  return Object.assign(e, { offline: true, origin, code: RATE_LIMIT_SPENT, since: since ?? now, resetAt, key: quota, endpoint: what });
+  return Object.assign(e, { offline: true, origin, code: RATE_LIMIT_SPENT, since: since ?? now, resetAt: limitedUntil(e, now), key: quota, endpoint: what });
 }
 
 /**
