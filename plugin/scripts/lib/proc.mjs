@@ -92,15 +92,22 @@ const literal = (a) => String(a).replaceAll("$", () => "$$");
  * that home bound in), /run read-only, a private /tmp, /dev/shm, /run/lock and IPC namespace, no privilege gain, and when its main process ends systemd kills everything left
  * in its cgroup. The variables' values travel in the environment (`-E NAME` takes them from there), never on the
  * command line, where every uid could read them. Returns [cmd, args, env] for spawn.
+ * `confined` (#1372): Pendulum's own commands on the agent's tree (backend.mjs sandbox.command and sandbox.git), which
+ * run repository code. The unit reaches no address but 127.0.0.1 and ::1 (IPAddressDeny=any: the kernel drops every
+ * other packet of its cgroup, the name server's included) and not the resolver's or the system bus's socket, so its way
+ * out is Pendulum's proxy on loopback (egress.mjs: `AGENT.egress`, named in the proxy variables). With no proxy open
+ * it has no way out.
  */
-export function asAgent(cmd, args, env = {}, extra = [], cwd = null) {
+export function asAgent(cmd, args, env = {}, extra = [], cwd = null, { confined = false } = {}) {
   // The package managers' stores in the agent's home (agent.mjs STORE_DIRS), unless the env names its own.
   const store = AGENT.store || {};
   env = { ...store, ...env };
   const keys = Object.keys(env).filter((k) => env[k] !== undefined && env[k] !== null && (AGENT_ENV.test(k) || AGENT.allow.has(k) || extra.includes(k) || k in store));
   const out = Object.fromEntries(keys.map((k) => [k, String(env[k])]));
-  if (AGENT.launcher === "namespace") return [...asAgentInNamespace(cmd, args, env, keys, cwd), out];
+  const egress = confined ? AGENT.egress || {} : null;
+  if (AGENT.launcher === "namespace") return [...asAgentInNamespace(cmd, args, env, keys, cwd, egress), out];
   const props = [
+    ...(egress ? CONFINED_PROPS : []),
     "ProtectSystem=strict",
     "ProtectHome=tmpfs",
     `BindPaths=${AGENT.home}`,
@@ -135,12 +142,44 @@ export function asAgent(cmd, args, env = {}, extra = [], cwd = null) {
     `--setenv=HOME=${AGENT.home}`,
     `--setenv=TMPDIR=${AGENT.tmp}`,
     `--setenv=PATH=${env.PATH || process.env.PATH}`,
+    ...(egress?.port ? proxyEnv(egress.port).map((v) => `--setenv=${v}`) : []),
     "--",
     "/usr/bin/env",
     ...[cmd, ...args].map(literal),
   ];
   return ["/usr/bin/sudo", runArgs, out];
 }
+
+/**
+ * A confined unit's network (asAgent `confined`): IPv4 and IPv6 loopback by address alone (not 127.0.0.0/8, where
+ * systemd-resolved's stub answers), and none of the sockets that resolve names for any uid where they exist:
+ * systemd-resolved's own, the system bus (its resolve1 service) and nscd's.
+ */
+export const CONFINED_PROPS = ["IPAddressDeny=any", "IPAddressAllow=127.0.0.1", "IPAddressAllow=::1", "InaccessiblePaths=-/run/systemd/resolve/io.systemd.Resolve", "InaccessiblePaths=-/run/dbus/system_bus_socket", "InaccessiblePaths=-/run/nscd/socket"];
+
+/**
+ * The proxy variables of a confined command, as `NAME=value`: Pendulum's proxy on loopback port `port` for HTTP and
+ * HTTPS, loopback itself direct, and Node's own fetch told to read them (as local mode's stages run, local.mjs).
+ */
+const proxyEnv = (port) => {
+  const url = `http://127.0.0.1:${port}`;
+  const direct = "localhost,127.0.0.1,::1";
+  return [`HTTP_PROXY=${url}`, `HTTPS_PROXY=${url}`, `http_proxy=${url}`, `https_proxy=${url}`, `NO_PROXY=${direct}`, `no_proxy=${direct}`, "NODE_USE_ENV_PROXY=1"];
+};
+
+/**
+ * A confined command's start in the namespace launcher's own network namespace (NAMESPACE_WRAP `net`), as the agent:
+ * socat on the namespace's 127.0.0.1:<port> to the proxy's Unix socket, one more on each service port to the same port
+ * of the machine through the proxy (sandbox-proxy.mjs services), each waited for (up to 2 s), then the command.
+ * Arguments: socat, the port, the socket, the service ports (space separated), then the command.
+ */
+export const EGRESS_BRIDGE = [
+  'x="$1"; p="$2"; s="$3"; v="$4"; shift 4',
+  '"$x" "TCP4-LISTEN:$p,bind=127.0.0.1,fork,reuseaddr" "UNIX-CONNECT:$s" </dev/null >/dev/null 2>&1 &',
+  'for q in $v; do "$x" "TCP4-LISTEN:$q,bind=127.0.0.1,fork,reuseaddr" "PROXY:127.0.0.1:127.0.0.1:$q,proxyport=$p" </dev/null >/dev/null 2>&1 & done',
+  'for q in $p $v; do for ((i = 0; i < 100; i++)); do if (exec 9<>"/dev/tcp/127.0.0.1/$q") 2>/dev/null; then break; fi; /bin/sleep 0.02; done; done',
+  'exec "$@"',
+].join("\n");
 
 /** The cgroup every namespace-launched agent process joins, so a reap can kill all of them at once. */
 export const AGENT_CGROUP = "/sys/fs/cgroup/pendulum-agent";
@@ -155,15 +194,18 @@ export const AGENT_CGROUP = "/sys/fs/cgroup/pendulum-agent";
  * As root it touches only what root owns: the cgroup file and mount points. Its home is refused when it is a symlink;
  * the working directory and the temp directory are the agent's own paths (it can swap either for a symlink), so they
  * are entered and created after setpriv, as the agent, and a temp directory that is a symlink is refused.
- * Arguments: home, tmp, cwd, user, PATH, the lane's cgroup, then the command. Values of the environment never appear here.
+ * `net` 1 (a confined command, asAgent): it runs in a network namespace of its own (`unshare --net`), whose loopback is
+ * brought up here and which holds no other interface, so nothing leaves it but through a Unix socket (EGRESS_BRIDGE).
+ * Arguments: home, tmp, cwd, user, PATH, the lane's cgroup, net, then the command. Values of the environment never appear here.
  */
 export const NAMESPACE_WRAP = [
   "set -eu",
-  'home=$1; tmp=$2; cwd=$3; user=$4; path=$5; cg=$6; shift 6',
+  'home=$1; tmp=$2; cwd=$3; user=$4; path=$5; cg=$6; net=$7; shift 7',
   '[ -d "$home" ] && [ ! -L "$home" ] || { echo "pendulum: the agent home is not a plain directory" >&2; exit 126; }',
   `case "$cg" in ${AGENT_CGROUP}/*) ;; *) echo "pendulum: the agent cgroup is not Pendulum's" >&2; exit 126 ;; esac`,
   'mkdir -p -- "$cg"',
   'echo $$ > "$cg/cgroup.procs"',
+  'if [ "$net" = 1 ]; then ip link set lo up || { echo "pendulum: the confined command\'s loopback could not be brought up (ip, from iproute2)" >&2; exit 126; }; fi',
   "mount --make-rprivate /",
   'private="/tmp /var/tmp /dev/shm /run/lock"',
   'for d in $private; do [ -d "$d" ] && [ ! -L "$d" ] && mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs "$d"; done',
@@ -184,10 +226,13 @@ export const NAMESPACE_WRAP = [
 ].join("\n");
 
 /** `cmd args` as the agent through NAMESPACE_WRAP: `sudo -n --preserve-env=NAMES unshare ... bash -c WRAP ...`. */
-function asAgentInNamespace(cmd, args, env, keys, cwd) {
+function asAgentInNamespace(cmd, args, env, keys, cwd, egress = null) {
+  // Confined: behind the bridge to the proxy when one is open (the wrapper's last step is `env "$@"`, which takes the
+  // proxy variables first); with none, in the empty namespace alone.
+  const inner = egress?.port ? [...proxyEnv(egress.port), "/bin/bash", "-p", "-c", EGRESS_BRIDGE, "bash", egress.socat, String(egress.port), egress.socket, (egress.services || []).join(" "), cmd, ...args] : [cmd, ...args];
   return [
     "/usr/bin/sudo",
-    ["-n", `--preserve-env=${keys.join(",")}`, "/usr/bin/unshare", "--mount", "--pid", "--ipc", "--fork", "--kill-child", "--mount-proc", "/bin/bash", "-c", NAMESPACE_WRAP, "pendulum-agent-wrap", AGENT.home, AGENT.tmp, cwd || AGENT.home, AGENT.user, env.PATH || process.env.PATH, laneCgroup(agentLane()), cmd, ...args],
+    ["-n", `--preserve-env=${keys.join(",")}`, "/usr/bin/unshare", "--mount", "--pid", "--ipc", ...(egress ? ["--net"] : []), "--fork", "--kill-child", "--mount-proc", "/bin/bash", "-c", NAMESPACE_WRAP, "pendulum-agent-wrap", AGENT.home, AGENT.tmp, cwd || AGENT.home, AGENT.user, env.PATH || process.env.PATH, laneCgroup(agentLane()), egress ? "1" : "0", ...inner],
   ];
 }
 

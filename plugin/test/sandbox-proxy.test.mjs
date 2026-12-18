@@ -68,3 +68,24 @@ test("#1053 the proxy: the relay by its name, plain or tunnelled on port 80; not
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("#1372 a proxy with no relay refuses the relay's name, and passes loopback only at a port named as a service", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "proxy-"));
+  const service = net.createServer((s) => s.end());
+  await new Promise((r) => service.listen(0, "127.0.0.1", r));
+  const port = service.address().port;
+  const proxy = await openSandboxProxy({ socketPath: join(dir, "proxy.sock"), relaySocket: null });
+  try {
+    proxy.allow(["example.com"]);
+    const before = await exchange(proxy.socketPath, `CONNECT 127.0.0.1:${port} HTTP/1.1\r\n\r\n`);
+    proxy.services([port]);
+    const named = await exchange(proxy.socketPath, `CONNECT 127.0.0.1:${port} HTTP/1.1\r\n\r\n`);
+    const byName = await exchange(proxy.socketPath, `CONNECT localhost:${port} HTTP/1.1\r\n\r\n`);
+    const relay = await exchange(proxy.socketPath, `CONNECT ${RELAY_HOST}:80 HTTP/1.1\r\n\r\n`);
+    assert.deepEqual([before, named, byName, relay].map(status), [403, 200, 403, 403]);
+  } finally {
+    await proxy.close();
+    service.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

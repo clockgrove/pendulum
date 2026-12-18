@@ -100,6 +100,7 @@ import { judgeUnread } from "./comment-check.mjs";
 import { TokenKeeper } from "./token-keeper.mjs";
 import { noticeFromParent } from "./app-token.mjs";
 import { agentPrereqs, prepareAgent, readTokenFiles } from "./agent.mjs";
+import { openAgentEgress } from "./egress.mjs";
 import { TrialUnread, credentialEnv as gitCredentialEnv, keptAside, mergeTree, replay } from "./outbox.mjs";
 import { writeNew, writeOwn } from "./fsafe.mjs";
 import { drive } from "./steps.mjs";
@@ -142,8 +143,10 @@ export async function openAccess({ inputs, repo, args, given }) {
   const fixedRead = process.env.PENDULUM_READ_TOKEN || null;
   delete process.env.PENDULUM_READ_TOKEN;
   // A runner without sudo or systemd: no agent and no harness; the caller Blocks with the reason.
-  const agentError = onActions ? await agentPrereqs() : null;
+  let agentError = onActions ? await agentPrereqs() : null;
   const agent = onActions && !agentError ? await prepareAgent() : null;
+  // The network boundary of the install and validation (egress.mjs, #1372): where it cannot be made, the stage Blocks.
+  if (agent) agentError = await openAgentEgress(agent);
   const keeper = await new TokenKeeper({
     appId: inputs.appId,
     privateKey: inputs.appPrivateKey,

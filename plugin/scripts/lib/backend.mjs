@@ -10,6 +10,7 @@ import { SANDBOX_START, agentUser, asAgent, exec, reapAgent } from "./proc.mjs";
 import { ROUTES, deniedHostsFix } from "./logic.mjs";
 import { input, localRoute } from "./inputs.mjs";
 import { openedStageHosts, runnerDomains } from "./local.mjs";
+import { confine } from "./egress.mjs";
 import { fileURLToPath } from "node:url";
 
 /** The sandbox probe's launcher (lib/probe-srt.mjs): srt's library with its violations read. */
@@ -68,19 +69,18 @@ const ACTIONS = {
   sandbox: {
     /**
      * Pendulum's commands on the agent's tree (install, validation, hand-off reads and writes) run as the agent uid
-     * (agent.mjs), with its own allowlisted env; before the agent exists (doctor, tests), as they are.
+     * (agent.mjs), with its own allowlisted env; before the agent exists (doctor, tests), as they are. They run
+     * repository code, so they are confined (proc.mjs asAgent `confined`, #1372): no way out but Pendulum's proxy, which
+     * passes this stage's hosts (egress.mjs confine).
      */
     command: (inner, env = process.env) => {
       if (!agentUser()) return [inner[0], inner.slice(1)];
-      const [cmd, args] = asAgent(inner[0], inner.slice(1), env);
+      confine(ACTIONS.hosts(env));
+      const [cmd, args] = asAgent(inner[0], inner.slice(1), env, [], null, { confined: true });
       return [cmd, args];
     },
-    /** Pendulum's git work on the agent's checkout (branch prep, Git LFS, the default branch handed over): as the agent too. */
-    git: (inner, env = process.env) => {
-      if (!agentUser()) return [inner[0], inner.slice(1)];
-      const [cmd, args] = asAgent(inner[0], inner.slice(1), env);
-      return [cmd, args];
-    },
+    /** Pendulum's git work on the agent's checkout (branch prep, Git LFS, the default branch handed over): as the agent too, confined the same. */
+    git: (inner, env = process.env) => ACTIONS.sandbox.command(inner, env),
     /** After an agent run, every process the agent uid left behind is killed. */
     reap: () => reapAgent(),
     /** Nothing is made before commands run side by side: no sandbox here makes a mount point per command. */
