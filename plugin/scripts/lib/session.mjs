@@ -5807,7 +5807,7 @@ export function* queueConflictSteps({ issue, prNumber, head, base, removal }) {
 export const mergeBlockCause = (how, report = {}) => (how === "red" || how === "edited" || how === "threads" ? "work" : report.cause ?? "pendulum");
 
 /** Why a reviewed PR whose default branch requires no check Blocks (mergeSteps "unchecked"). */
-export const UNCHECKED_REASON = "auto_merge is on but the default branch requires no check, so only Pendulum's own validation would stand behind the merge; require the CI workflow's checks (`node scripts/setup.mjs --apply protection --ci-checks <names>`, or `ci_checks`), or set `auto_merge: false` and merge by hand, then resume";
+export const UNCHECKED_REASON = "auto_merge is on but Pendulum finds no required check to gate the merge on (no ruleset on the default branch requires one, and classic branch protection requires none or is closed to its token), so only Pendulum's own validation would stand behind it; list the CI workflow's checks in `ci_checks`, or require them in a ruleset (`pendulum setup --apply protection --ci-checks <names>`), or set `auto_merge: false` and merge by hand, then resume";
 
 export function mergeBlockReason(how, report = {}) {
   if (how === "red") return "a required check is red on the reviewed head";

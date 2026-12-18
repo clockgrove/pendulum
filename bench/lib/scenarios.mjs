@@ -25,7 +25,7 @@ import { HANDOVER_LABEL, handoverMarker, handoverOf } from "../../plugin/scripts
 import { ghLoginToken, repoOf } from "../../plugin/scripts/lib/github.mjs";
 import { LAND_EXIT, landLine, landPr } from "../../plugin/scripts/lib/land.mjs";
 import { PROBE_STOP_KEY } from "../../plugin/scripts/lib/probe.mjs";
-import { checksWaitOf, exitsOf, leaseMarker } from "../../plugin/scripts/lib/reconcile.mjs";
+import { checksWaitOf, exitRecord, exitsOf, leaseMarker } from "../../plugin/scripts/lib/reconcile.mjs";
 import { movesOf, updateLinesOf } from "../../plugin/scripts/lib/updates.mjs";
 import { ROWS } from "../../plugin/scripts/lib/progress-card.mjs";
 import { progressNowOf } from "../../plugin/scripts/lib/status.mjs";
@@ -2560,7 +2560,7 @@ export const SCENARIOS = [
     changes: "starts with a ruleset that requires no check and PENDULUM_CI_CHECKS empty in pendulum.yml's env block (its `fresh`)",
     fresh: { checks: [], env: { PENDULUM_CI_CHECKS: "" } },
     bases: ["digitPeakCount"],
-    steps: ["file the Objective", "wait for its PR and for its review stage to end", "assert the Objective Blocks, its newest Blocked notice of cause `setup` written after the review ended, and the PR open and not queued", "sweep"],
+    steps: ["file the Objective", "wait for its PR and for its review stage to end", "assert the Objective Blocks, its newest Block record of cause `setup` carrying the merge pass's no-required-check reason, and the PR open and not queued", "sweep"],
     objectives: ([fn]) => [mathObjective(fn, "how many decimal digits of an integer are larger than both neighbours", `\`${fn}(0)\` returns 0, \`${fn}(1324)\` returns 1, \`${fn}(13254)\` returns 2 and \`${fn}(-191)\` returns 1 (the sign is ignored)`)],
     async run(c) {
       const [o] = this.objectives(c.names);
@@ -2573,11 +2573,15 @@ export const SCENARIOS = [
       });
       const end = await c.ended(n);
       if (end !== "blocked") return c.fail(`#${n} ended ${end}, not Blocked for want of a required check`);
-      const block = (await c.issueComments(n)).filter((x) => x.user?.type === "Bot" && blockCauseOf(x.body)).at(-1);
-      if (!block) return c.fail(`#${n} is Blocked with no Blocked notice of Pendulum's`);
-      c.evidence.block = block.html_url;
-      if (blockCauseOf(block.body) !== "setup") return c.fail(`#${n}'s Blocked notice records cause ${blockCauseOf(block.body)}, not setup`);
-      if (!(Date.parse(block.created_at) >= Date.parse(reviewEnd))) return c.fail(`#${n}'s Blocked notice (${block.created_at}) came before its review ended (${reviewEnd}): not the merge pass's`);
+      // The merge pass's own Block: its exit record's cause and its reason, the record's form of UNCHECKED_REASON (the
+      // pass may write it before the review job's own end is recorded, so no clock decides it).
+      const { UNCHECKED_REASON } = await import("../../plugin/scripts/lib/session.mjs");
+      const want = exitRecord({ kind: "blocked", stage: "dispatch", reason: UNCHECKED_REASON }).reason;
+      setSelf(c.appLogin);
+      const block = (exitsOf(await c.issueComments(n), n).records ?? []).findLast((r) => r.kind === "blocked");
+      c.evidence.block = block ?? null;
+      c.evidence.reviewEnd = reviewEnd;
+      if (block?.cause !== "setup" || block.reason !== want) return c.fail(`#${n}'s newest Block (cause ${block?.cause ?? "none"}) is not the merge pass's for want of a required check: ${block?.reason ?? "no Block record"}`);
       const facts = await c.mergeFacts(pr.number);
       c.evidence.facts = { merged: facts.merged, queued: facts.queued };
       if (facts.merged || facts.queued) return c.fail(`PR #${pr.number} was ${facts.merged ? "merged" : "put in the merge queue"} with no required check`);

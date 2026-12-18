@@ -2424,8 +2424,12 @@ export async function queueCheckTimeout(repo, opts) {
   return null;
 }
 
-/** Whether a branch-protection read failed because the branch has no protection: GitHub's 404, never a 403 or a retry. */
-export const unprotected = (e) => e?.status === 404 && !e.rateLimited;
+/**
+ * Whether a failed branch-protection read shows no classic check this token can gate on: GitHub's 404 (the branch is
+ * not protected) or a 403 that is no rate limit (the App's and local mode's tokens have no Administration: read, so
+ * classic protection is closed to them, as strictUpToDate takes it). A rate limit, a 5xx or a network failure is not.
+ */
+export const classicUnseen = (e) => (e?.status === 404 || e?.status === 403) && !e.rateLimited;
 
 /**
  * The required checks on the default branch as `{name, app}`: an active ruleset's, else branch protection's. `app` is
@@ -2444,10 +2448,10 @@ export async function requiredCheckSpecs(repo, opts) {
     for (const rule of full.rules || []) if (rule.type === "required_status_checks") specs.push(...(rule.parameters?.required_status_checks || []).map((c) => ({ name: c.context, app: app(c.integration_id) })));
   }
   if (!specs.length) {
-    // Only GitHub's 404 (the branch is not protected) reads as no classic check; any other failure throws, as a ruleset
-    // read does, so the caller waits rather than taking an unread protection for none (#1376).
+    // No protection, or protection this token cannot read (classicUnseen), is no classic check; a rate limit or a
+    // transient failure throws, as a ruleset read does, so the caller waits and reads again (#1376).
     const bp = await rest(`repos/${repo.full}/branches/${encodeURIComponent(branch)}/protection`, opts).catch((e) => {
-      if (unprotected(e)) return null;
+      if (classicUnseen(e)) return null;
       throw e;
     });
     const rsc = bp?.required_status_checks;
