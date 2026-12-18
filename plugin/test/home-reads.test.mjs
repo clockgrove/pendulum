@@ -1,11 +1,11 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { cliInstall, codexLocalConfig, credentialPaths, harnessHiddenLinks, harnessLinks, harnessOuterSettings, hiddenHome, homeBut, localReads, sandboxOwnReads, srtSettings, startMarkDir, stageLogin, stageReads, toolchainHomes, toolchainMoved } from "../scripts/lib/local.mjs";
+import { TRANSCRIPT_EXIT, claudeProjectLink, claudeTranscript, cliInstall, codexLocalConfig, credentialPaths, harnessHiddenLinks, harnessLinks, harnessOuterSettings, hiddenHome, homeBut, localReads, sandboxOwnReads, srtSettings, startMarkDir, stageLogin, stageReads, toolchainHomes, toolchainMoved, transcriptLaunch } from "../scripts/lib/local.mjs";
 import { localTools } from "../scripts/lib/copilot-runner.mjs";
 import { machineFile } from "../scripts/lib/machine.mjs";
 import { BACKENDS } from "../scripts/lib/backend.mjs";
@@ -148,7 +148,7 @@ for (const harness of ["claude", "codex"]) {
   });
 }
 
-test("a link's target is shared through machine.json's `read` alone, never one that bears a login; doctor gives the line to add and fails the login entry", () => {
+test("a link's target opens only where machine.json's `read` names it, never one that bears a login; doctor fails that entry and suggests no line for the links", () => {
   const { h } = home();
   const { def, own, env, credentials } = linkedAccount(h, "claude");
   mkdirSync(dirname(machineFile(h)), { recursive: true });
@@ -157,15 +157,26 @@ test("a link's target is shared through machine.json's `read` alone, never one t
   const fs = harnessOuterSettings({ harness: "claude", home: h, env, credentials, readable: reads.all }).filesystem;
   assert.ok(fs.allowRead.includes(join(def, "skills")), "the person's entry opens it");
   assert.ok(!fs.allowRead.some(under(join(def, "sessions"))) && fs.denyRead.includes(join(def, "sessions")), "a login-bearing target stays closed though `read` names it");
-  const rows = homeReadRows({ checkout: join(h, "work", "proj"), home: h, env: { PATH: "/usr/bin" }, harness: "claude", loginEnv: env });
-  // The links the harness cannot read, by value: the shared one is gone from the list, the login-bearing one never leaves it.
+  // The links the harness cannot read, by value: the opened one is gone from the list, the login-bearing one never leaves it.
   assert.deepEqual(harnessHiddenLinks("claude", env, h, { reads: reads.all, credentials }).map((l) => [l.link, l.real, l.store]), [
     [join(own, "rules.md"), join(h, "dotfiles", "rules.md"), null],
     [join(own, "sessions"), join(def, "sessions"), join(def, "sessions")],
     [join(own, "settings.json"), join(def, "settings.json"), null],
   ]);
-  assert.deepEqual(rows.map((r) => [r.name, r.status]), [["home reads", "PASS"], ["home reads: machine.json", "FAIL"], ["home reads: links", "WARN"]]);
-  assert.ok(rows[2].fix.endsWith(JSON.stringify({ read: ["~/.claude/skills", "~/dotfiles/rules.md", "~/.claude/settings.json"] }).replace(":", ": ")), rows[2].fix);
+  const rows = homeReadRows({ checkout: join(h, "work", "proj"), home: h, env: { PATH: "/usr/bin" }, harness: "claude", loginEnv: env });
+  assert.deepEqual(rows.map((r) => [r.name, r.status]), [["home reads", "PASS"], ["home reads: machine.json", "FAIL"], ["home reads: links", "PASS"]]);
+  assert.ok(!rows[2].fix, "a stage needs none of the links: said, with nothing to add to `read`");
+});
+
+test("a name of the stage's own login that is a link out of its folder is not its own: the credential store it leads to stays denied to the harness", () => {
+  const { h, cargo } = home();
+  const own = join(h, ".claude-second");
+  mkdirSync(own);
+  symlinkSync(join(cargo, "credentials.toml"), join(own, ".claude.json.backup.9"));
+  const env = { CLAUDE_CONFIG_DIR: own };
+  const fs = harnessOuterSettings({ harness: "claude", home: h, env, credentials: credentialPaths(h, env, { own: stageLogin("claude", env, h) }), readable: [cargo] }).filesystem;
+  for (const p of [join(cargo, "credentials.toml"), join(own, ".claude.json.backup.9")]) assert.ok(fs.denyRead.includes(p), p);
+  assert.ok(!fs.denyRead.includes(join(own, ".credentials.json")), "its own login file, no link, is the harness's to read");
 });
 
 /** An executable file at `p` with `text`. */
@@ -269,4 +280,21 @@ test("in srt a command still marks its start and runs with the home hidden: its 
   const fifo = startFifo(starts);
   const r = spawnSync(cmd, markedArgs(args, fifo.path), { cwd: clone, encoding: "utf8" });
   assert.deepEqual([r.stdout.trim(), fifo.started()], ["ran", true], r.stderr);
+});
+
+test("in srt Claude Code's transcript folder is reached through a `projects` linked into the hidden home, and with no folder to link the harness is not started", { skip: process.platform !== "linux" || !onPath("srt") || !onPath("bwrap") }, () => {
+  const { h, ws, clone } = home();
+  const [def, own, project] = [join(h, ".claude"), join(h, ".claude-second"), join(ws, "claude-project")];
+  mkdirSync(join(def, "projects"), { recursive: true });
+  mkdirSync(own);
+  symlinkSync(join(def, "projects"), join(own, "projects"));
+  const env = { CLAUDE_CONFIG_DIR: own };
+  const projectDir = claudeProjectLink(clone, project, env, h);
+  const file = join(ws, "outer.json");
+  writeFileSync(file, JSON.stringify(harnessOuterSettings({ harness: "claude", domains: [], home: h, env, credentials: credentialPaths(h, env, { own: stageLogin("claude", env, h) }), writable: [clone], clone, projectDir })));
+  const run = (t) => spawnSync("srt", ["-s", file, "--", ...transcriptLaunch(t, ["sh", "-c", 'echo turn > "$0/t.jsonl"', t.path])], { cwd: clone, encoding: "utf8" });
+  const linked = claudeTranscript(clone, projectDir, env, h);
+  assert.equal(run(linked).status, 0);
+  assert.equal(readFileSync(join(project, "t.jsonl"), "utf8"), "turn\n", "written where the next pass resumes from");
+  assert.equal(run(claudeTranscript(clone, null, env, h)).status, TRANSCRIPT_EXIT, "a transcript that would be lost starts nothing");
 });

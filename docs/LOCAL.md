@@ -661,7 +661,8 @@ Every sandbox, file tools included, hides your home; a stage reads only:
 - **Toolchain folders**, read-only: nvm, Volta, mise, asdf, fnm, pnpm, Bun, Deno, Cargo, rustup, `~/go/pkg`, `~/go/bin`, pyenv, rbenv, uv, SDKMAN, Playwright, or their variables' paths.
   Copilot gets none holding credentials (`~/.cargo`).
 - **machine.json's `read`:** home paths (`{"read": ["~/bin"]}`), re-read every stage.
-  Doctor names dropped entries, hidden PATH folders and harness-folder links, whose targets only `read` shares, never a login.
+  Doctor names dropped entries and hidden PATH folders.
+  Stages follow no harness-folder link and need none.
 
 Linux's hidden home is a writable tmpfs; writes are lost.
 Without the outer sandbox, Codex's commands list your home and read files made mid-run.

@@ -341,6 +341,8 @@ export function srtVersion(env = process.env) {
 export const srtAtFloor = (version) => !!version && (version[0] - SRT_FLOOR[0] || version[1] - SRT_FLOOR[1] || version[2] - SRT_FLOOR[2]) >= 0;
 /** The rule Copilot's runner probe names when a command does not find or run the stage's toolchain (copilot-runner.mjs probeDriver). */
 export const TOOLCHAIN_RULE = "the stage's toolchain does not run in a command";
+/** The rule a Claude Code stage Blocks on when its outer sandbox cannot write its session's transcript (transcriptLaunch). */
+export const TRANSCRIPT_RULE = "the session transcript is not writable";
 /**
  * The Blocked reason for a harness start Pendulum refused (GitRefusal): fixed text per code, no local path and no command
  * output (both go to the stage log).
@@ -357,6 +359,8 @@ export const gitRefusalReason = (code, issue, { path = null, rule = null, harnes
           ? `Codex's sandbox cannot protect the checkout's \`${path}\`, a link to nothing (sandbox); the harness was not started. Remove the link from the branch, or point it at a path that exists`
           : rule === TOOLCHAIN_RULE
             ? `${harness === "claude" ? "Claude Code" : "Copilot"}'s sandbox started but its commands do not find or cannot run the stage's toolchain (node on the stage's PATH, the npm beside it, the repository's pnpm or yarn) (sandbox); the harness was not started. ${local ? "The stage log on the local machine" : "The work job's log"} names the node`
+            : rule === TRANSCRIPT_RULE
+            ? "Claude Code's sandbox cannot write its session's transcript, so a pass there could not be resumed (sandbox); the harness was not started. The stage log on the local machine names the folder: keep `projects` in the Claude Code folder stages run on as a folder of its own"
             : rule
             ? `${harness === "copilot" ? "Copilot" : harness === "claude" ? "Claude Code" : "Codex"}'s sandbox started but does not confine here (${rule}) (sandbox); the harness was not started, so no command ran unconfined. ${local ? "The stage log on the local machine" : "The work job's log"} has the probe's output`
             : local
@@ -1592,16 +1596,21 @@ export function ownLoginProblems(harness, env = process.env, home = homedir()) {
 
 /**
  * The paths the `harness` stage's own process reads in its outer sandbox: what bears its own login (credentialPaths
- * `own`), by the name it has in the stage's own folder and by where that really is. Never a path that really is
- * another login's, or inside one (a `sessions` linked into another account's folder, as a second account's layout or a
- * planted link would have it): that one stays denied under both names, whatever links lead to it.
+ * `own`), by the name it has and by where that really is. A name counts only where it really stays inside the stage's
+ * own folder, or is no link at all (the default `~/.claude.json`): its harness can write the top of that folder, so a
+ * link there to another account's `sessions`, or a backup's name linked to `~/.cargo/credentials.toml`, may be one a
+ * stage planted. Such a name and its target stay denied, whatever links lead there.
  */
 const ownLoginTest = (harness, env, home) => {
   const own = stageLogin(harness, env, home);
   const l = own && harnessLogins(home, env, { declared: [own] }).find((x) => x.harness === harness && sameDir(x.dir, own.dir));
   const { dirs, files } = otherLogins(harness, env, home);
-  const others = (real) => files.includes(real) || dirs.some((d) => within(real, d));
-  const set = new Set((l ? (harness === "claude" ? l.bearing : l.files) : []).filter((p) => !others(realish(p))).flatMap((p) => [resolve(p), realish(p)]));
+  const root = own ? realish(own.dir) : null;
+  const mine = (p) => {
+    const real = realish(p);
+    return (real === resolve(p) || within(real, root)) && !files.includes(real) && !dirs.some((d) => within(real, d));
+  };
+  const set = new Set((l ? (harness === "claude" ? l.bearing : l.files) : []).filter(mine).flatMap((p) => [resolve(p), realish(p)]));
   return (p) => set.has(p);
 };
 
@@ -2712,6 +2721,37 @@ export function claudeProjectLink(clone, dir, env = {}, home = homedir()) {
   symlinkSync(dir, link);
   return dir;
 }
+/**
+ * Where a Claude Code stage's transcript goes as its outer sandbox has it, {made, to, name, path}, for the launch that
+ * checks it (TRANSCRIPT_LAUNCH). `path`: the folder Claude Code writes, `<config>/projects/<name>` (with `projectDir`
+ * null, a clone whose project name it shortens, `projects` itself). `made`: where `<config>/projects` really is. That is
+ * the hidden home when a second account's folder links its `projects` to the first's (#1370): the link claudeProjectLink
+ * made is then out of sight and the transcript's write fails, the turn still ending well and the next pass finding no
+ * session to resume. So the launch makes that one link again inside the sandbox's own empty home, `made`/`name` to
+ * `to` (`projectDir`), and nothing of the first account's folder is opened for it.
+ */
+export function claudeTranscript(clone, projectDir, env = {}, home = homedir()) {
+  const projects = join(harnessStateDir("claude", env, home), "projects");
+  const name = claudeProject(clone);
+  return { made: realish(projects), to: projectDir || "", name, path: projectDir ? join(projects, name) : projects };
+}
+
+/** The status TRANSCRIPT_LAUNCH ends with when the transcript's folder cannot be written: the harness is not started. */
+export const TRANSCRIPT_EXIT = 96;
+
+/**
+ * The launch's script, in the outer sandbox before the harness: `$1` made, `$2` to, `$3` name, `$4` path
+ * (claudeTranscript), then the command. Where the path leads nowhere and there is a folder to link, the link is made
+ * where `projects` really is; then the harness runs only if the path is a folder it can write.
+ */
+const TRANSCRIPT_SCRIPT = `if [ ! -d "$4" ] && [ -n "$2" ]; then mkdir -p "$1" && ln -s "$2" "$1/$3"; fi
+if [ -d "$4" ] && [ -w "$4" ]; then shift 4; exec "$@"; fi
+echo "pendulum: Claude Code's transcript folder is not writable in its sandbox: $4" >&2
+exit ${TRANSCRIPT_EXIT}`;
+
+/** `cmd` (words) started through TRANSCRIPT_SCRIPT for `t` (claudeTranscript); as it is with none. */
+export const transcriptLaunch = (t, cmd) => (t ? ["/bin/sh", "-c", TRANSCRIPT_SCRIPT, "sh", t.made, t.to, t.name, t.path, ...cmd] : cmd);
+
 /** The link claudeProjectLink made for a clone, removed with the Objective's directory (a regular directory is left). */
 export function dropClaudeProjectLink(clone, env = {}, home = homedir()) {
   const link = claudeProjectPath(clone, env, home);

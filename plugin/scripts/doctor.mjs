@@ -11,7 +11,7 @@ import { homedir, platform } from "node:os";
 import { pathToFileURL } from "node:url";
 import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { appPermissionsText, mintInstallationToken, noticeAppExtra } from "./lib/app-token.mjs";
 import { CLAUDE_EFFORTS, PLUGIN_ROOT, installChoice, installCommand } from "./lib/checkout.mjs";
 import { cloneManager, fillManager, layManager } from "./lib/pm-cache.mjs";
@@ -57,7 +57,7 @@ import { renderWorkflow, usesTag } from "./setup.mjs";
 import { TokenType } from "../vendor/@actions/expressions/dist/lexer.js";
 import { dropOwned } from "./lib/fsafe.mjs";
 import { sdkCommand, vercelSdk } from "./lib/adapters/vercel-sdk.mjs";
-import { cpuLine, limitsLine, loopCap, machineBudget, machineEnv, machineFile, machineRead, machineLimits, pressureLine, readCpuNote, readPressure, saturation, slotHolders, slotsDir } from "./lib/machine.mjs";
+import { cpuLine, limitsLine, loopCap, machineBudget, machineEnv, machineFile, machineLimits, pressureLine, readCpuNote, readPressure, saturation, slotHolders, slotsDir } from "./lib/machine.mjs";
 import { probeRows } from "./lib/probe.mjs";
 import { REFUSAL_TEXT, nameLabel, parseWorkerSecrets, refusedEntry, secretLabel, parseSecretValues, workerSecrets } from "./lib/worker-secrets.mjs";
 
@@ -2856,11 +2856,11 @@ export function localToolchainRows({ checkout, env = process.env, commands = loc
  * Local mode: what a stage's commands read under the home directory, which every sandbox hides otherwise (#1370; local.mjs
  * stageReads): the toolchain folders found on this machine and machine.json's `read` entries, named from `~`. The
  * stage's own directories and the node, package manager and tools resolved for it (their own rows) go without saying.
- * WARNs: a `read` that cannot be used or an entry of it that is not opened, with why; each link at the top of the
- * folder `harness` stages run on (`loginEnv`: the account's environment) whose target the harness cannot read
- * (local.mjs harnessHiddenLinks), with the machine.json line that shares them; and each folder of this shell's PATH
- * inside the home that a stage's commands will not find (a tool there that no command of the repository names is not
- * resolved for it), with the machine.json line that shows it. A FAIL: a `read` entry that names a login or credential.
+ * WARNs: a `read` that cannot be used or an entry of it that is not opened, with why; and each folder of this shell's
+ * PATH inside the home that a stage's commands will not find (a tool there that no command of the repository names is
+ * not resolved for it), with the machine.json line that shows it. A FAIL: a `read` entry that names a login or
+ * credential. A PASS names the links at the top of the folder `harness` stages run on (`loginEnv`: the account's
+ * environment) that lead into the hidden home (local.mjs harnessHiddenLinks), which a stage neither follows nor needs.
  */
 export function homeReadRows({ checkout, env = process.env, home = homedir(), local = true, commands = {}, harness = null, loginEnv = env }) {
   if (!local || env.GITHUB_ACTIONS) return [];
@@ -2882,13 +2882,11 @@ export function homeReadRows({ checkout, env = process.env, home = homedir(), lo
   const names = (list) => list.map((d) => `${JSON.stringify(d.entry)} (${d.why})`).join(", ");
   if (login.length) out.push(FAIL("home reads: machine.json", `"read" names what bears a login or a credential, which no stage reads whatever names it: ${names(login)}`, `remove ${login.length > 1 ? "them" : "it"} from "read" in ${file}`));
   if (other.length) out.push(WARN("home reads: machine.json", `"read" entries not opened to stages: ${names(other)}`, `name paths inside your home in ${file}'s "read" (docs/LOCAL.md, What a stage reads under your home)`));
-  // The harness folder's own links: its outer sandbox follows none by itself, so each hidden target is the person's to share.
+  // The harness folder's own links into the hidden home: its outer sandbox follows none, and a headless stage needs
+  // none (it runs on Pendulum's own settings and plugin folder). Said, never a `read` line: that list reaches every
+  // command of the stage, and these lead to an account's settings, transcripts and state.
   const links = harness ? harnessHiddenLinks(harness, loginEnv, home, { reads: [checkout, ...reads.all].filter(Boolean), credentials: stores }) : [];
-  if (links.length) {
-    const open = links.filter((l) => !l.store);
-    const line = JSON.stringify([...new Set([...(reads.problem ? [] : machineRead({ home }).entries.filter((e) => !login.some((d) => d.entry === e))), ...open.map((l) => short(l.real))])]);
-    out.push(WARN("home reads: links", `links in the ${harness} folder stages run on whose target its harness cannot read (no link there is followed by itself: a stage could have made it): ${links.map((l) => `${short(l.link)} -> ${short(l.real)}${l.store ? " (bears a login: never shared)" : ""}`).join(", ")}`, open.length ? `if they are yours, share their targets in ${file}: {"read": ${line}}` : "a link into another login is never shared; keep that state in the folder itself"));
-  }
+  if (links.length) out.push(PASS("home reads: links", `${links.length} link${links.length > 1 ? "s" : ""} in the ${harness} folder stages run on lead${links.length > 1 ? "" : "s"} into the hidden home (${links.map((l) => basename(l.link)).join(", ")}); a stage follows none and loads none of them: it runs on Pendulum's own settings`));
   const shown = [checkout, ...reads.all].filter(Boolean).flatMap((p) => [p, realish(p)]);
   const inside = (p, d) => p === d || p.startsWith(`${d}/`);
   const unseen = [...new Set(path.split(":").filter((d) => isAbsolute(d)))].filter((d) => inside(d, home) && d !== home && existsSync(d) && ![d, realish(d)].some((p) => shown.some((s) => inside(p, s))));
