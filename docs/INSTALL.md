@@ -125,7 +125,7 @@ Every Claude call uses only this token, never an `ANTHROPIC_API_KEY` beside it. 
 - Copilot CLI: `copilot plugin marketplace add clockgrove/pendulum`, then `copilot plugin install pendulum@clockgrove`
 - npm, no plugin: `npx @clockgrove/pendulum setup`, or any other `pendulum` command.
 
-Commands: `/pendulum:pendulum-` plus `file`, `status`, `stop`, `restart`, `run`, `serve`, `review-here`, `kick`, `handover`, `score`, `report`, `doctor` or `setup`. The plugin installs from a release tag, never `main`, and keeps its version until you update it ([Upgrade](#upgrade)); doctor and `pendulum serve` warn when it is older than the workflow's pin. To run setup at exactly a release, use a clone at that tag ([Set it up](#set-it-up)).
+Commands: `/pendulum:pendulum-` plus `file`, `status`, `stop`, `restart`, `run`, `serve`, `review-here`, `kick`, `handover`, `score`, `report`, `doctor` or `setup`. The plugin installs from a release tag, never `main`, and keeps its version until you update it ([Upgrade](#upgrade)); doctor and `pendulum serve` warn when it is older than the workflow's pin. To run setup at one release, clone its tag ([Set it up](#set-it-up)).
 
 ## Check and run
 
@@ -139,7 +139,7 @@ Until the setup PR merges, doctor warns the workflow is off the default branch.
 
 Each job uploads `pendulum-usage-<issue>` (`-review` for review):
 
-- `result.json`: harness and version, models, tokens, dollars, `usdByPass`, `exit`, turns and sessions. `ran` names the models and the labels that chose them; `ran.pendulum` the Pendulum build (`1.0.0`, `1.0.0+main`, `1.0.0+8a783bda3cca`).
+- `result.json`: harness and version, models, tokens, dollars, `usdByPass`, `exit`, turns and sessions. `ran` names the models and the labels that chose them; `ran.pendulum` names the Pendulum build (`1.0.0`, `1.0.0+main`, `1.0.0+8a783bda3cca`).
 - The harness's event stream and sessions, sealed on a public repository ([PRIVACY.md](PRIVACY.md#what-goes-to-github)).
 
 `bench/score.mjs` turns these, the progress comments and the PR into the scorecard. A cancelled job uploads `result.json` (`exit` `cancelled`) and stops the harness's processes. A job killed with no stop signal leaves none: one run of unknown cost.
