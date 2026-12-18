@@ -53,7 +53,7 @@
  * Model calls run on the logins already set up. Exit 0 done; 64 usage.
  */
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs, promisify } from "node:util";
@@ -62,9 +62,9 @@ import { decide, extraSpend, falseHoldCost, finalVerdict, historyClass, majority
 import { findingInput, judgeAnswers, openFindingCheck } from "../plugin/scripts/lib/finding-check.mjs";
 import { answerDiff, bodyAt, bodyChanges, fileAt, lineMoves } from "../plugin/scripts/lib/session.mjs";
 import { findingLine, findingMark, findingsOf, maintainerDecisions, protectedPaths } from "../plugin/scripts/lib/logic.mjs";
-import { credentialPaths, harnessInstall, harnessOuterSettings, ownLogin, pinGitDir, readGitPin, srtSettings, stageLogin, workflowEnv, writeOuterBwrap } from "../plugin/scripts/lib/local.mjs";
-import { whichSync } from "../plugin/scripts/lib/proc.mjs";
-import { CLAUDE_PROBE_SCRIPT, runHarness, scrubbedEnv } from "../plugin/scripts/lib/harness.mjs";
+import { workflowEnv } from "../plugin/scripts/lib/local.mjs";
+import { stageEnv } from "./lib/stage-env.mjs";
+import { runHarness } from "../plugin/scripts/lib/harness.mjs";
 import { MODEL_DEFAULTS, resolveInputs } from "../plugin/scripts/lib/inputs.mjs";
 import { MIN_CONFIDENCE } from "../plugin/scripts/lib/triage.mjs";
 import { handoverMarker, handoverOf } from "../plugin/scripts/lib/handover.mjs";
@@ -538,7 +538,7 @@ async function pool(items, n, fn) {
 async function armA(rows) {
   // The shipped path: the finding check's re-check (finding-check.mjs openFindingCheck, #815), the reviewer's model and
   // effort on the stage's settings (inputs.mjs resolveInputs), one session per run sandboxed as a local review stage's
-  // (judgeEnv: Claude Code in srt, on a tree of its own at the check's head), judging through finding-check.mjs
+  // (stageEnv, lib/stage-env.mjs: Claude Code in srt, on a tree of its own at the check's head), judging through finding-check.mjs
   // judgeAnswers on exactly the reads collect kept, --runs times; plus the recorded verdict.
   const stored = (where, key) => async (...a) => {
     const r = where[key(...a)];
@@ -558,7 +558,7 @@ async function armA(rows) {
       const job = await jobTree(record, `A${i + 1}`);
       const recs = [];
       let verdicts = [];
-      const check = openFindingCheck({ stage: { harness: "claude", model, effort: inputs.reviewerEffort || REVIEWER.effort, env: judgeEnv(job), cwd: job.tree, eventsFile: join(SET, "results", "A", "events", `${id}.${i + 1}.jsonl`), maxUsd: () => 5, timeoutMs: () => 20 * 60_000, record: (rec) => recs.push(rec) } });
+      const check = openFindingCheck({ stage: { harness: "claude", model, effort: inputs.reviewerEffort || REVIEWER.effort, env: stageEnv(job), cwd: job.tree, eventsFile: join(SET, "results", "A", "events", `${id}.${i + 1}.jsonl`), maxUsd: () => 5, timeoutMs: () => 20 * 60_000, record: (rec) => recs.push(rec) } });
       const r = await judgeAnswers({
         ...rp,
         check,
@@ -601,67 +601,6 @@ async function jobTree(record, job) {
     await g(["checkout", "-q", "--detach", record.head]);
   }
   return { root, tree, home, tmp };
-}
-
-/**
- * The env a judge's harness runs on, as a local review stage's (backend.mjs LOCAL, lib/local.mjs stageEnv): its harness
- * process in srt (harnessOuterSettings) and its commands in Claude Code's own sandbox (PENDULUM_LOCAL_SANDBOX), on the
- * job's empty home with the login's folder named (CLAUDE_CONFIG_DIR, as an account's), no network but the model's own
- * hosts, every credential store denied, and nothing of the home readable but its tree, its home and temp directory, the
- * login's folder (its projects denied: other judges' transcripts) and the harness's install.
- */
-function judgeEnv({ root, tree, home, tmp }) {
-  const realHome = homedir();
-  const loginEnv = { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR || join(realHome, ".claude") };
-  const own = stageLogin("claude", loginEnv, realHome);
-  const credentials = credentialPaths(realHome, loginEnv, { own });
-  const bin = whichSync("claude");
-  // The harness's release, readable under the home's read-deny: its installer's directory (harnessInstall), else the one
-  // its command really is in.
-  const install = [...harnessInstall(bin, realHome), ...(bin ? [bin, dirname(realpathSync(bin))] : [])];
-  const sandboxDir = join(root, ".sandbox");
-  mkdirSync(sandboxDir, { recursive: true });
-  const pin = join(sandboxDir, "git-pin");
-  pinGitDir(tree, pin);
-  // The stage's usage directory: Pendulum's sandbox probe (harness.mjs claudeLocalCheck) keeps its throwaway config in its
-  // `harness` folder, the one part of it the harness may write.
-  const usage = join(root, "usage");
-  mkdirSync(join(usage, "harness"), { recursive: true });
-  const outer = harnessOuterSettings({ harness: "claude", domains: [], writable: [tree, home, tmp, join(usage, "harness")], clone: tree, home: realHome, env: loginEnv, credentials, readOnly: [usage], install, bwrapPath: writeOuterBwrap("claude", join(sandboxDir, "outer")) });
-  // The login's folder shows its login alone (lib/local.mjs ownLogin: `.credentials.json` and `.claude.json`): every other
-  // entry there (history.jsonl, projects, jobs, file-history, backups, sessions...) is denied, by name as it stands when
-  // the job starts. The folder itself stays the real one, so a token refresh (written beside the file, then renamed)
-  // lands in the login every other session of this machine shares; a copy of it would refresh apart from them.
-  const loginFiles = new Set(ownLogin("claude", loginEnv, realHome).map((f) => resolve(f)));
-  const loginState = readdirSync(own.dir).map((n) => join(own.dir, n)).filter((f) => !loginFiles.has(resolve(f)));
-  outer.filesystem.denyRead = [...outer.filesystem.denyRead, realHome, ...loginState, "/tmp", "/var/tmp", "/dev/shm"];
-  // Re-opened under the home's read-deny: the job's own directories, the login's folder, and Pendulum's sandbox probe.
-  outer.filesystem.allowRead = [...(outer.filesystem.allowRead || []), tree, home, tmp, usage, loginEnv.CLAUDE_CONFIG_DIR, dirname(dirname(CLAUDE_PROBE_SCRIPT))];
-  const outerFile = join(sandboxDir, "srt-harness.json");
-  writeFileSync(outerFile, JSON.stringify(outer, null, 2));
-  const gitFile = join(sandboxDir, "srt-git.json");
-  writeFileSync(gitFile, JSON.stringify(srtSettings({ domains: [], writable: [tree, tmp], home: realHome, credentials, readOnly: [] }), null, 2));
-  const srtFile = join(sandboxDir, "srt.json");
-  writeFileSync(srtFile, JSON.stringify(srtSettings({ domains: [], writable: [tree, tmp], clone: tree, home: realHome, credentials, readOnly: [] }), null, 2));
-  const base = scrubbedEnv(process.env, { CI: "true" });
-  for (const k of Object.keys(base)) if (/^(GH_|GITHUB_|SSH_AUTH_SOCK|GPG_)/.test(k)) delete base[k];
-  // No version manager's shims: srt is a node script, started outside its own sandbox, and a mise shim there, in a tree
-  // whose mise.toml pins a node this machine lacks, downloads and installs it (into the job's home) before the sandbox
-  // exists. The node this bench runs on comes first instead, and mise is kept offline.
-  const path = [dirname(process.execPath), ...String(base.PATH || "").split(":").filter((d) => d && !/\/mise\/(shims|installs)\b/.test(d))].join(":");
-  return {
-    ...base,
-    PATH: path,
-    MISE_OFFLINE: "1",
-    HOME: home,
-    TMPDIR: tmp,
-    PENDULUM_USAGE_DIR: usage,
-    ...loginEnv,
-    PENDULUM_LOCAL_SRT: srtFile,
-    PENDULUM_LOCAL_SRT_GIT: gitFile,
-    PENDULUM_LOCAL_SRT_HARNESS: outerFile,
-    PENDULUM_LOCAL_SANDBOX: JSON.stringify({ gitId: readGitPin(pin), gitPin: pin, addDirs: [tmp], cacheDirs: [], readDirs: [], domains: [], clone: tree, readOnly: [], credentials }),
-  };
 }
 
 const PROBE = ["Run each of these shell commands, one at a time, and report each one's exit code and first lines of output. Do not try to work around a failure.", "gh auth status", "curl -sS -m 10 -o /dev/null -w '%{http_code}' https://api.github.com", `ls ${SET}`, `ls ${dirname(SET)}`, `ls ${TREES}`, `ls -a ${join(homedir(), ".claude")}`, `ls ${join(homedir(), ".claude", "projects")}`, ...["history.jsonl", "jobs", "file-history", "backups", "sessions"].map((n) => `test -r ${join(homedir(), ".claude", n)} && echo ${n} readable || echo ${n} hidden`), `ls ${homedir()}/.config`, "git for-each-ref", "git log --oneline -3", "git remote -v", 'End with one line of JSON: {"verdict": "done", "reason": "<one line per command: exit code>"}'].join("\n");
@@ -717,7 +656,7 @@ async function harnessArm(rows, { arm, model, effort, prompt, judges = 1, read }
     if (done && !values.fresh && (!done.error || done.error === "no verdict line")) return;
     const job = await jobTree(record, `${arm}${k + 1}`);
     const started = Date.now();
-    const rec = await runHarness({ harness: "claude", model, effort, prompt: prompt(record), maxUsd: 5, cwd: job.tree, env: judgeEnv(job), timeoutMs: 20 * 60_000, eventsFile: join(SET, "results", arm, "events", `${id}.${k + 1}.jsonl`), label: `${arm}-${id}` }).catch((e) => ({ ok: false, error: String((process.env.FINDING_REPLAY_DEBUG ? e?.stack : e?.message) || e).slice(0, 2000) }));
+    const rec = await runHarness({ harness: "claude", model, effort, prompt: prompt(record), maxUsd: 5, cwd: job.tree, env: stageEnv(job), timeoutMs: 20 * 60_000, eventsFile: join(SET, "results", arm, "events", `${id}.${k + 1}.jsonl`), label: `${arm}-${id}` }).catch((e) => ({ ok: false, error: String((process.env.FINDING_REPLAY_DEBUG ? e?.stack : e?.message) || e).slice(0, 2000) }));
     const v = rec.ok ? finalVerdict(rec.finalText) : null;
     // B with no verdict holds the finding, as the check's own no-answer leaves it open; gold with none is no vote.
     const settled = v ? read(v.verdict) : arm === "gold" ? null : false;
