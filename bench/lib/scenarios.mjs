@@ -232,6 +232,26 @@ export function afterPush(commits, pushed) {
   return { verdict: "next", next: commits[at + 1] };
 }
 
+/**
+ * mid-stage-push-review: the review stage's answer pass running now, from progressNowOf's row `now` (the stage's progress
+ * comment and when its step began): `{key, url}`, `key` one per pass and `url` its stage's progress comment; null for any
+ * other step, an ended stage or none.
+ */
+export const answerNow = (now) => (now?.stage === "review" && !now.ended && String(now.step ?? "").startsWith(ROWS.answer[1]) ? { key: `${now.url} ${now.since}`, url: now.url } : null);
+
+/**
+ * mid-stage-push-review: the head a review stage's answer pass leases its push on, from the PR's `reviews`: the commit_id
+ * of Pendulum's newest review of Objective `issue`, which review.mjs posts on the head its reviewer read, and only while
+ * that is still GitHub's head, before the answer pass runs. The operator's commit goes onto it as a fast-forward, which
+ * GitHub refuses once the answer has pushed, so a push that lands always lands before the answer's. Null when there is
+ * none.
+ */
+export function reviewedHead(reviews, issue) {
+  const mark = marker(issue, "review");
+  const own = (reviews || []).filter((r) => r?.user?.type === "Bot" && String(r?.body ?? "").startsWith(mark) && r.commit_id);
+  return own.sort((a, b) => Date.parse(a.submitted_at) - Date.parse(b.submitted_at)).at(-1)?.commit_id ?? null;
+}
+
 /** `base`, or `base2`, `base3`… : the first not in `taken` (a re-run never adds a function the module already has). */
 export function freeName(base, taken) {
   if (!taken.has(base)) return base;
@@ -1164,10 +1184,10 @@ export const SCENARIOS = [
     issues: "#1348",
     minutes: 75,
     proves: "a person's push to an Objective's existing branch while its review stage's answer pass runs is taken as the branch's newest state: the answer's leased push is refused as stale, Pendulum carries the answer's commits onto the person's head and pushes them, the review runs again on the commits it never read, and the Objective merges with the person's commit on its PR and no Block",
-    cost: "one small Objective (a work stage, a review stage with one answer pass, and the review stage the push sends it back to)",
-    changes: "posts a maintainer's comment on the Objective's PR asking for a line in src/<fn>.mjs that carries a ticket minted then (an answer pass applies it), then pushes one commit of the operator's adding notes/<fn>.md onto the PR's head while that answer pass runs",
+    cost: "one small Objective (a work stage, a review stage with one answer pass, and the review stage the push sends it back to); one more review stage with an answer pass for each round the answer's push wins",
+    changes: "posts a maintainer's comment on the Objective's PR asking for a line in src/<fn>.mjs that carries a ticket minted then (an answer pass applies it), then pushes one commit of the operator's adding notes/<fn>.md onto the head Pendulum's review read while that answer pass runs; a fresh ticket and push for each round the answer's push wins",
     bases: ["digitFlipCount"],
-    steps: ["file the Objective; once its PR opens, comment on it as a maintainer asking for `// Review ticket <ticket>` as src/<fn>.mjs's first line, the ticket minted then, so the answer pass always has a commit to make", "once the review stage's progress card says it is answering the review, push one commit adding notes/<fn>.md onto the PR's head (not exercised when the head moved first: the answer was pushed already)", "wait for the Objective to end; assert merged, closed, no Blocked notice, the operator's commit on the PR followed straight by the answer's commit carried onto it (it changes src/<fn>.mjs, authored before it was committed again; none after the operator's fails), and notes/<fn>.md on main", "sweep"],
+    steps: ["file the Objective; once its PR opens, comment on it as a maintainer asking for `// Review ticket <ticket>` as src/<fn>.mjs's first line, the ticket minted then, so the answer pass always has a commit to make", "once the review stage's progress card says it is answering the review, push one commit adding notes/<fn>.md as a fast-forward onto the head Pendulum's newest review read; when GitHub refuses it (the answer pushed first), wait for that stage's end and go again with a fresh ticket", "wait for the Objective to end; assert merged, closed, no Blocked notice, the operator's commit on the PR followed straight by the answer's commit carried onto it (it changes src/<fn>.mjs, authored before it was committed again; none after the operator's fails), and notes/<fn>.md on main", "sweep"],
     objectives: ([fn]) => [mathObjective(fn, "how many times an integer's decimal digits switch between even and odd", `\`${fn}(0)\` returns 0, \`${fn}(12)\` returns 1, \`${fn}(2468)\` returns 0 and \`${fn}(-1234)\` returns 3 (the sign is ignored)`, { extra: [`\`notes/${fn}.md\`, if a maintainer adds it to the branch, is theirs: keep it as they wrote it.`], also: [`notes/${fn}.md`] })],
     async run(c) {
       const [o] = this.objectives(c.names);
@@ -1176,29 +1196,45 @@ export const SCENARIOS = [
       const branch = `pendulum/${n}`;
       const own = (x) => x.user?.type === "Bot";
       const pr = await c.prOrEnd(n, { every: 10_000 });
-      // A maintainer's word no pass has read: the review stage's answer pass applies it in a commit, and pushes it. Its
-      // ticket is minted now, so the work stage cannot have met it already and that commit is always there (#1382).
-      const ask = reviewAsk(o.fn);
-      c.evidence.ticket = ask.ticket;
-      await c.api(`repos/${c.repo}/issues/${pr.number}/comments`, { method: "POST", body: { body: ask.body } });
-      // A review with nothing to answer ends with no answer pass: nothing to push into, so not exercised.
-      const reached = await c.waitFor(`#${n}'s review stage answering the review, or #${n}'s end`, async () => {
-        const now = progressNowOf(await c.issueComments(n), n, own);
-        if (now?.stage === "review" && !now.ended && String(now.step ?? "").startsWith(ROWS.answer[1])) return "answer";
-        return objectiveEnd(await c.issue(n)) ? "ended" : null;
-      }, { every: 5_000 });
-      if (reached === "ended") return c.notExercised(`#${n} ended with no answer pass running in its review stage`);
-      const head = (await c.pull(pr.number)).head.sha;
-      const commit = await operatorCommit(c, { parent: head, path: `notes/${o.fn}.md`, text: `A maintainer's note on ${o.fn}, pushed to ${branch} while its answer pass ran.\n`, message: `notes/${o.fn}.md: a maintainer's push mid-review (mid-stage-push-review scenario)` });
-      try {
+      // Rounds until the operator's push lands inside an answer pass (#1382). Each round posts a maintainer's word no pass
+      // has read, whose ticket is minted then, so the work stage cannot have met it and the answer pass always has a
+      // commit to push; an unread decision holds the merge until an answer pass applies it. When that pass's own push wins
+      // the race, GitHub refuses the operator's fast-forward; that stage is left to end and the next round's ticket gets
+      // an answer pass of its own. The scenario's bound ends the rounds.
+      const tickets = [];
+      const spent = new Set();
+      let ask = null;
+      let commit = null;
+      for (;;) {
+        ask = reviewAsk(o.fn);
+        tickets.push(ask.ticket);
+        c.evidence.tickets = tickets;
+        await c.api(`repos/${c.repo}/issues/${pr.number}/comments`, { method: "POST", body: { body: ask.body } });
+        let pass = null;
+        const reached = await c.waitFor(`#${n}'s review stage answering ticket ${ask.ticket}, or #${n}'s end`, async () => {
+          pass = answerNow(progressNowOf(await c.issueComments(n), n, own));
+          if (pass && !spent.has(pass.key)) return "answer";
+          return objectiveEnd(await c.issue(n)) ? "ended" : null;
+        }, { every: 5_000 });
+        // An unread maintainer decision holds the merge until an answer pass applies it: an end before one is a failure.
+        if (reached === "ended") return c.fail(`#${n} ended ${objectiveEnd(await c.issue(n))} with no answer pass for the maintainer's ticket ${ask.ticket}`);
+        const head = reviewedHead(await ghApi(`repos/${c.repo}/pulls/${pr.number}/reviews?per_page=100`, { paginate: true }), n);
+        const made = head ? await operatorCommit(c, { parent: head, path: `notes/${o.fn}.md`, text: `A maintainer's note on ${o.fn}, pushed to ${branch} while its answer pass ran.\n`, message: `notes/${o.fn}.md: a maintainer's push mid-review (mid-stage-push-review scenario)` }) : null;
         // A fast-forward only: refused when the answer was pushed first.
-        await c.api(`repos/${c.repo}/git/refs/heads/${branch}`, { method: "PATCH", body: { sha: commit.sha, force: false } });
-      } catch (e) {
-        if (e.status === 422) return c.notExercised(`${branch} moved past ${head.slice(0, 8)} before the operator's push: the answer was pushed first`);
-        throw e;
+        const landed = made && (await c.api(`repos/${c.repo}/git/refs/heads/${branch}`, { method: "PATCH", body: { sha: made.sha, force: false } }).then(() => true, (e) => (e.status === 422 ? false : Promise.reject(e))));
+        if (landed) {
+          commit = made;
+          break;
+        }
+        spent.add(pass.key);
+        c.log(`round ${tickets.length}: ${branch} had moved past ${head ? head.slice(0, 8) : "(no review of Pendulum's)"} before the operator's push, the answer pushed first; a fresh ticket once that stage ends`);
+        await c.whileRuns(n, `the review stage that answered ticket ${ask.ticket} to end`, async () => {
+          const now = progressNowOf(await c.issueComments(n), n, own);
+          return !now || now.url !== pass.url || now.ended;
+        }, { every: 5_000 });
       }
       c.evidence.pushed = commit.sha;
-      c.log(`${branch} moved by the operator to ${commit.sha.slice(0, 8)} while #${n}'s answer pass runs`);
+      c.log(`${branch} moved by the operator to ${commit.sha.slice(0, 8)} while #${n}'s answer pass runs (round ${tickets.length})`);
       const end = await c.ended(n);
       const merged = await c.pull(pr.number);
       const blocks = await c.blockMarks(n);
