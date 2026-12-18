@@ -80,8 +80,10 @@ export function correctiveBrief({ branch, defaultBranch, draft, lost }) {
  * - the result built and checked exactly (outbox.mjs result): a file left unresolved (unchanged from the draft or holding
  *   its marker lines) gets one more pass (`again`) on the same checkout, then names the files;
  * - the check on content of both sides' change to the conflicted files (outbox.mjs kept, `judge`: kept.mjs
- *   openKeptCheck, null with no decider); hunks it judged surely lost or under its floor (#763, #830) get the one
- *   corrective pass (correctiveBrief), and the result is built and checked again; `limited()`: the stage harness's usage limit that stopped its questions, which throws
+ *   openKeptCheck, null with no decider); a hunk it names whose lines the other side left alone is put back by Pendulum
+ *   from that side's file (#1395, outbox.mjs restore) and the result checked again, with no pass; other hunks it judged
+ *   surely lost or under its floor (#763, #830) get the one corrective pass (correctiveBrief), and the result is built
+ *   and checked again; `limited()`: the stage harness's usage limit that stopped its questions, which throws
  *   UsageLimitReached with nothing pushed;
  * - the regeneration check (`regenerate.check(paths)`) on the declared generated paths the draft took the default
  *   branch's side of.
@@ -111,24 +113,48 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
   };
   // Whether what stops the result is the check on content alone (a merge built exactly): only such a merge is kept for
   // a person to accept (`pendulum accept-merge`).
-  let left = exact();
+  let left = "";
   let doubted = false;
-  if (!left) {
+  // #1395: what Pendulum put back itself, for the progress comment.
+  const restored = [];
+  const named = (hs) => hs.map((h) => `hunk ${h.at} of ${h.of} of ${h.path}`).join(", ");
+  // The exact check, then the check on content. A hunk that names lines the other side left alone, which the result
+  // does not have as their side does (`outbox.rebaseRestore`), is put back by Pendulum (outbox.mjs restore) and the
+  // result checked again, until the check names no such hunk: each round leaves fewer such lines, and a restore that
+  // fails or changes nothing ends it with the check's reason.
+  const judged = async () => {
+    left = exact();
+    doubted = false;
+    if (left) return;
     left = await check();
     doubted = !!left;
-  }
+    while (left && outbox.restore && (outbox.rebaseRestore || []).length) {
+      const hunks = outbox.rebaseRestore;
+      const next = await outbox.restore({ draft, head: built.sha, hunks });
+      if (next.problem || next.sha === built.sha) {
+        log(`conflict check: ${next.problem || `restoring ${named(hunks)} changed nothing`}`);
+        return;
+      }
+      built = next;
+      restored.push(...hunks);
+      log(`conflict check: ${left}; Pendulum restored ${named(hunks)} from ${[...new Set(hunks.map((h) => (h.side === "main" ? `\`${defaultBranch}\`` : "the branch")))].join(" and ")}: lines the other side left alone`);
+      left = exact();
+      doubted = false;
+      if (left) return;
+      left = await check();
+      doubted = !!left;
+    }
+  };
+  await judged();
   // #763: hunks surely lost, or judged under the floor (#830), get one corrective pass told what it dropped, before any Block.
   const lost = left && !built.problem && !built.open.length ? outbox.rebaseLost || [] : [];
   if (lost.length && again) {
-    const which = lost.map((h) => `hunk ${h.at} of ${h.of} of ${h.path}`).join(", ");
+    const which = named(lost);
     log(`conflict check: ${left}; one corrective pass on ${which}`);
     if (await again(correctiveBrief({ branch, defaultBranch, draft, lost }))) {
       built = await outbox.result(draft);
-      left = exact();
-      doubted = false;
-      if (!left) {
-        left = await check();
-        doubted = !!left;
+      await judged();
+      if (!built.problem && !built.open.length) {
         // "did not restore" only for a hunk it was told of that the check names again; anything else stands on its own reason.
         const key = (h) => `${h.path}\0${h.side ?? ""}\0${h.at}\0${h.header}`;
         const again2 = new Set((outbox.rebaseLost || []).map(key));
@@ -138,7 +164,7 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
       }
     }
   }
-  const note = outbox.rebaseNote || "";
+  const note = [outbox.rebaseNote || "", restored.length ? `Pendulum restored ${named(restored)}, whose lines the other side left alone and the conflict pass changed. They are put back verbatim, as their side has them` : ""].filter(Boolean).join("; ");
   if (!left && note) {
     log(`conflict check: ${note}`);
     try {

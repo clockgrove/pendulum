@@ -11,7 +11,7 @@ import { withFailureLines } from "./failure-lines.mjs";
 import { checkRuns, getRepo, jobLog, listComments, logWindow, rest } from "./github.mjs";
 import { log as logLine } from "./inputs.mjs";
 import { filesDiff, trustedAuthor } from "./logic.mjs";
-import { FAILURE_WINDOW, MAX_JOBS, cachedAnnotations, cachedJob, checkCancel, failedStep, failureSignature, failureSpots, failureWindow, isAggregate, logRead, needsOf, otherFailure, rerunJob, workflowJobs } from "./triage.mjs";
+import { FAILURE_WINDOW, MAX_JOBS, cachedAnnotations, cachedJob, checkCancel, failedStep, failureSignature, failureSpots, failureWindow, fileLines, isAggregate, logRead, namedFiles, needsOf, otherFailure, rerunJob, workflowJobs } from "./triage.mjs";
 
 /** The largest log or diff handed to the harness as one file; past it the head is cut and the tail kept. */
 export const RED_FILE_CAP = 8 * 1024 * 1024;
@@ -198,12 +198,37 @@ export function evidenceText({ branch, job, evidence, lines }) {
 }
 
 /**
- * The detail of a checks red on `sha`: {jobs: [{name, id, required, log, window, sig, base, baseUndecided, evidence, cancel}],
+ * The default branch's run of a job that passed (redDetail's `passed`), as the fact a triage line, a fix pass and the
+ * progress check are given (#1396): which commit and job, and how it was read. `how`: the probe's run beside the red
+ * (`probe` a rerun, `newer` a run already there), which makes the red the change's; or `newest`, the branch's newest
+ * run of the job, from before the red, which says only that.
+ */
+export const passedFact = (p) => `${p.branch}@${String(p.sha).slice(0, 7)} passes it (job ${p.id}, ${{ probe: "rerun beside this red", newer: "a run newer than this red", newest: "its newest run there, from before this red" }[p.how] ?? "read beside this red"})`;
+
+/** Whether a base pass is the probe's (passedFact): a run beside the red, not one from before it. */
+export const besideRed = (p) => !!p && p.how !== "newest";
+
+/**
+ * The base comparison of one failing job the default branch passes (`passed`: {branch, sha, id, how, files, lines,
+ * own}), as evidence for the fix prompt and the progress check's question, never an instruction: the fact, and, when
+ * the failure's lines name files (triage.mjs namedFiles), the passing run's log lines that name them (`lines`) beside
+ * this run's (`own`, triage.mjs fileLines): the same test's result and duration on each side. Only the fact when the
+ * passing run's log names none of them.
+ */
+export function passedText({ job, passed }) {
+  const show = (ls) => ls.map((l) => `    ${l}`).join("\n");
+  const fact = `${job}: ${passedFact(passed)}${besideRed(passed) ? ", so its failure here is this change's" : ""}.`;
+  if (!passed.lines?.length) return fact;
+  return `${fact}\nThat passing run's log lines that name ${passed.files.join(", ")}:\n${show(passed.lines)}\nThis run's log lines that name ${passed.files.length > 1 ? "them" : "it"}:\n${show(passed.own?.length ? passed.own : ["(none)"])}`;
+}
+
+/**
+ * The detail of a checks red on `sha`: {jobs: [{name, id, required, log, window, sig, base, baseUndecided, evidence, passed, cancel}],
  * truncated, branch, green, diff, diffError}. `base` is {sha, said} when the job fails the same way, steadily, on the
  * default branch (baseMatch, with `same`: session.mjs baseJudge, triage.mjs openTriage `same` when nothing on the head
  * points at the change or a fix pass was handed a red, else sameKeptOut; none, sameByStructure), else null;
  * `baseUndecided` ({cause, said, limited?}) when a judgement that could have made it so got no answer; `evidence` is
- * what the base's newest runs of it show (baseEvidence), for the prompt; `cancel` (triage.mjs checkCancel) when the job
+ * what the base's newest runs of it show (baseEvidence), for the prompt; `passed` the base comparison of a job the default branch's probe saw pass (passedText); `cancel` (triage.mjs checkCancel) when the job
  * was cancelled (at its time limit, by fail-fast or otherwise), else null, read through `cache` (triage's: openTriage
  * `cache`), so a job triage read is not read again. `green` is the PR's last green head; `diff` the
  * two-dot diff from it to `sha`, made by `diffOf(from, to)` (Pendulum's own mirror) or, when the red head descends from
@@ -259,10 +284,12 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
   const no = (r, why) => (logLine(`base probe of ${r.name} on ${branch}: ${why}; the steady rule (${BASE_MATCHES} of ${BASE_RUNS} runs) decides`), null);
   // The probe (#727): the one base run read beside the red, {run, sha, how}, or null for the steady rule. `runs` are the
   // base's newest completed runs of the job. A skipped run is no evidence: never read as the fresh run, never rerun.
-  const freshBase = async (r, runs) => {
+  // `free`: only a run GitHub or this stage already has (`newer`, `reused`) is read; nothing is rerun and nothing said.
+  const freshBase = async (r, runs, free = false) => {
     const head = baseCommits[0];
     // The head's runs were read with the base's newest runs (baseRunsOf starts at the head), so this reads no more.
     const t = probeTarget({ red: r, runs, branch, head, headRuns: head ? await onCommit(head) : [], until: probe.until, now: Date.now(), probed: probe.probed });
+    if (free && !t.newer && !t.reused) return null;
     if (t.no) return no(r, t.no);
     // Kept with what readSide reads of it, so a reuse reads no log again.
     if (t.newer) return keepProbe(probe.probed, { name: r.name, head }, { ...t.newer, how: "newer" });
@@ -328,14 +355,25 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
       branch,
       truncated,
       defer: (j) => probe.defer?.(kept.get(j).r) ?? null,
-      fresh: async (j) => {
+      fresh: async (j, { free = false } = {}) => {
         const { r, runs, side } = kept.get(j);
-        const fresh = await freshBase(r, runs);
-        if (!fresh) return null;
+        const fresh = await freshBase(r, runs, free);
+        if (!fresh || (free && !PASSED.includes(fresh.run.conclusion))) return null;
         await readSide(fresh, r.name);
         return { ...fresh, match: await baseMatch(side, [fresh], probeSame ?? same ?? sameByStructure, 1), runs };
       },
     });
+  }
+  // The base comparison of each job the default branch passes (#1396): that passing run's log, read once, for the lines
+  // that name the files this run's failure lines name. A log that cannot be read leaves the fact alone.
+  // A job no probe read (the red was already the change's) still has the branch's newest run of it, when that passed.
+  for (const j of jobs) {
+    const newest = kept.get(j).runs[0];
+    if (!j.passed && !j.probed && !j.base && !j.aggregate && branch && newest?.run.conclusion === "success") j.passed = { branch, sha: newest.sha, id: newest.run.id, how: "newest" };
+    if (!j.passed) continue;
+    const files = namedFiles({ lines: j.sig.lines });
+    const lines = files.length ? fileLines(files, logRead(await jobLog(repo, j.passed.id, actions).catch(() => ""))) : [];
+    j.passed = { ...j.passed, files, lines, own: lines.length ? fileLines(files, j.log) : [] };
   }
   // A red required check whose run has other failing jobs: its workflow file at the run's head says which of them it
   // needs and which may fail without failing the run (triage.mjs workflowJobs), so the Block's lead (leadJobs) quotes a
@@ -367,7 +405,9 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
  * first whose fresh run says the red is not all the base's (or that could not be read); `fresh(j)` is that one base
  * run ({run, sha, how, match, runs}: redDetail freshBase, `match` its baseMatch with `need` 1, `runs` the steady rule's),
  * or null when there is none (the steady rule decides, and freshBase said why). Each fresh run decides its job alone:
- * one independent red beside the PR's. Sets each probed job's `base`, `baseUndecided` and `evidence`.
+ * one independent red beside the PR's. Sets each probed job's `base`, `baseUndecided` and `evidence`, `probed` (true) and `passed`
+ * ({branch, sha, id, how}) on one whose fresh run passed. After the first job that is not the base's, the jobs left are
+ * read with `fresh(j, {free: true})`: a run already there that passed, or null; none is rerun for it.
  */
 export async function probeJobs({ jobs, branch, truncated = false, defer = () => null, fresh }) {
   const open = branch && !truncated ? jobs.filter((j) => !j.base && !j.aggregate) : [];
@@ -384,16 +424,24 @@ export async function probeJobs({ jobs, branch, truncated = false, defer = () =>
     return;
   }
   const short = (s) => String(s).slice(0, 7);
+  // Once a job's probe says the red is not all the base's, no later job is rerun there for it: only a run GitHub or the
+  // stage already has is read (`free`), for the fact that the base passes that job (`passed`, #1396).
+  let settled = false;
   for (const j of open) {
-    const f = await fresh(j);
-    if (!f) break;
+    const f = await fresh(j, { free: settled });
+    if (!f && !settled) break;
+    if (!f) continue;
     const { match } = f;
     logLine(`base probe of ${j.name}: ${branch}@${short(f.sha)}'s ${f.reused ? "run this stage's probe read" : f.how === "probe" ? "rerun" : "run newer than this red"} ${PASSED.includes(f.run.conclusion) ? "passed: the red is this change's" : match.base ? "fails the same way: a base failure" : "fails another way, or could not be judged"}`);
+    // The fact the red's triage, fix pass and progress check are given: the base passes this job beside the red.
+    if (PASSED.includes(f.run.conclusion)) j.passed = { branch, sha: f.sha, id: f.run.id, how: f.how };
+    j.probed = true;
+    if (settled) continue;
     j.base = match.base ? { sha: f.sha, said: match.said, exact: match.exact, fresh: f.how } : null;
     j.baseUndecided = undecidedOf(match);
     const runs = f.runs || [];
     if (!runs.some((x) => x.run.id === f.run.id)) j.evidence = baseEvidence([f, ...runs].slice(0, BASE_RUNS));
-    if (!j.base && (!j.baseUndecided || j.baseUndecided.limited)) break;
+    if (!j.base && (!j.baseUndecided || j.baseUndecided.limited)) settled = true;
   }
 }
 

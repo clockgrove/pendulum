@@ -374,13 +374,15 @@ export function placesOf(landed, file, min = 2) {
     });
 }
 
+/** A text's lines, each with its line break; the last has none when the text ends without one. */
+const linesWithBreaks = (text) => String(text ?? "").match(/[^\n]*\n|[^\n]+$/g) ?? [];
+
 /**
  * #830: `before` with only `hunk` of the diff from `before` to `after` applied (hunksOf, either side's text whole): its
  * old lines replaced by its new ones, every other line as `before` has it.
  */
 export function withHunk(before, after, hunk) {
-  const lines = (text) => String(text ?? "").match(/[^\n]*\n|[^\n]+$/g) ?? [];
-  const [b, a] = [lines(before), lines(after)];
+  const [b, a] = [linesWithBreaks(before), linesWithBreaks(after)];
   // A side with no line (git's `-N,0`, `+N,0`) sits after line N.
   const at = hunk.count ? hunk.from - 1 : hunk.from;
   const to = hunk.toCount ? hunk.to - 1 : hunk.to;
@@ -474,6 +476,71 @@ export function removedAtPlace(hunk, mine, toHead, onMain = []) {
 export async function hunkHeld({ head, before, after, hunk, dir, prose = false, ours = null, mine = [], toHead = [], onMain = [] }) {
   if (!linesGone(removedOf(hunk), after, head, before, ours)) return false;
   return removedAtPlace(hunk, mine, toHead, onMain) || holdsChange({ head, base: before, theirs: withHunk(before, after, hunk), dir, prose });
+}
+
+/** The base's lines a `-U0` change spans, as the gaps between them: [a, b), `a === b` for a change that only adds lines. */
+const spanOf = (m) => (m.count ? [m.from - 1, m.from - 1 + m.count] : [m.from, m.from]);
+/** Whether two such spans share a line or touch: git's merge takes changes that touch as one conflict. */
+const meets = ([a, b], [c, d]) => c <= b && d >= a;
+/** Where the base's lines [a, b) are in the file `moves` lead to, when no change of `moves` meets them from outside. */
+const carried = ([a, b], moves) => {
+  let [shift, grow] = [0, 0];
+  for (const m of moves) {
+    const [c, d] = spanOf(m);
+    if (d < a) shift += m.toCount - m.count;
+    else if (c >= a && d <= b) grow += m.toCount - m.count;
+  }
+  return [a + shift, b + shift + grow];
+};
+/**
+ * #1395: the places where a merge (`head`) lacks changes of one side (`subs`, `-U0` changes from `base` to `after`, that
+ * side's file) that the other side had no say in, decided on lines alone: `mine`, `other` and `toHead` are every `-U0`
+ * change from `base` of that side, of the other side and of the merge. A change's region is the base's lines it spans,
+ * widened by each change of the side's or of the merge's that meets it (spanOf, meets), so both files hold the region
+ * whole. A region no change of the other side meets is outside every conflict: git's merge has that side's lines there,
+ * and anything else in the merge is the conflict pass's own writing. Each such region whose lines in the merge are not
+ * that side's: `{at, to, lines, stands, was}`, the merge's lines `[at, to)` (from 0) to replace with `lines`, `stands`
+ * when the merge has the base's lines there untouched (the side's change reverted), and `was` the base's lines of the
+ * region. [] when the merge has them all.
+ */
+export function restorable({ subs, mine, other, toHead, base, after, head }) {
+  const [was, theirs, now] = [base, after, head].map(linesWithBreaks);
+  const same = (x, y) => x.length === y.length && x.every((l, i) => l === y[i]);
+  const out = [];
+  for (const s of subs) {
+    let r = spanOf(s);
+    for (let grown = true; grown; ) {
+      grown = false;
+      for (const x of [...toHead, ...mine].map(spanOf)) {
+        if (!meets(r, x) || (x[0] >= r[0] && x[1] <= r[1])) continue;
+        r = [Math.min(r[0], x[0]), Math.max(r[1], x[1])];
+        grown = true;
+      }
+    }
+    if (other.some((o) => meets(r, spanOf(o)))) continue;
+    const [at, to] = carried(r, toHead);
+    if (out.some((x) => x.at === at && x.to === to)) continue;
+    const [from, end] = carried(r, mine);
+    const lines = theirs.slice(from, end);
+    if (same(lines, now.slice(at, to))) continue;
+    // Only a file's last line may lack a line break: a region that ends one file and not the other is not restored.
+    if ((end === theirs.length) !== (to === now.length)) continue;
+    const old = was.slice(r[0], r[1]);
+    out.push({ at, to, lines, stands: r[1] > r[0] && same(now.slice(at, to), old), was: old });
+  }
+  return out;
+}
+
+/**
+ * #1395: `head` with each of `regions` (restorable, of one file, each once) replaced by its side's lines. Throws for
+ * regions that overlap: two sides' lines for one place are a conflict, never a restore.
+ */
+export function restoreText(head, regions) {
+  const now = linesWithBreaks(head);
+  const last = [...regions].sort((x, y) => y.at - x.at || y.to - x.to);
+  if (last.some((r, i) => i > 0 && r.to > last[i - 1].at)) throw new Error("the regions to restore overlap");
+  for (const r of last) now.splice(r.at, r.to - r.at, ...r.lines);
+  return now.join("");
 }
 
 /** #740: whether `moves` (hunksOf a diff of the same old file) remove or replace every one of `lines`; false for none. */

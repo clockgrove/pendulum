@@ -9,7 +9,8 @@ import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { acceptMergeIO, acceptMergeSteps, acceptMergeText, acceptRef, acceptPush, cloneGit } from "../scripts/lib/accept-merge.mjs";
+import { acceptMergeIO, acceptMergeSteps, acceptMergeText, acceptRef, acceptPush, cloneGit, keptSettles } from "../scripts/lib/accept-merge.mjs";
+import { keptToSettle } from "../scripts/dispatch.mjs";
 import { holdSecrets } from "../scripts/lib/inputs.mjs";
 import { openKeptCheck } from "../scripts/lib/kept.mjs";
 import { KEPT_CHARS, keptMergeOf, keptRef, setSelf } from "../scripts/lib/logic.mjs";
@@ -75,7 +76,7 @@ test("a merge the conflict check stopped is kept as refs/pendulum-kept/<n>, reco
   assert.equal(r.run(r.origin, "rev-parse", keptRef(1)), kept.sha, "GitHub holds it");
   assert.deepEqual(r.run(r.origin, "rev-list", "--parents", "-n", "1", kept.sha).split(" ").slice(1), [draft.from, draft.onto]);
   assert.equal(r.run(r.origin, "rev-parse", "pendulum/1"), draft.from, "nothing went out on the branch");
-  assert.deepEqual({ ...kept, paths: kept.paths.map((p) => ({ ...p, hunks: p.hunks.map((h) => h.at) })) }, { sha: kept.sha, from: draft.from, onto: draft.onto, host: hostname(), ref: keptRef(1), generated: [], paths: [{ path: "doc.txt", side: "branch", hunks: [1] }], omitted: { paths: 0, hunks: 0 } });
+  assert.deepEqual({ ...kept, paths: kept.paths.map((p) => ({ ...p, hunks: p.hunks.map((h) => h.at) })) }, { sha: kept.sha, from: draft.from, onto: draft.onto, host: hostname(), ref: keptRef(1), restores: true, generated: [], paths: [{ path: "doc.txt", side: "branch", hunks: [1] }], omitted: { paths: 0, hunks: 0 } });
   assert.equal(r.run(r.work, "rev-parse", "pendulum/1-conflict-pass"), kept.sha, "and the Objective's clone keeps it too");
   // The stage's Block carries it (session.mjs applyExit's fields, read from keptAside) on its exit record.
   assert.deepEqual(blockFields({ issue: 1, cause: "work" }).kept, kept);
@@ -258,4 +259,36 @@ test("a merge that carries a held worker secret is kept on no ref and offered to
   const pushed = await acceptPush({ dir: t.r.other, git: cloneGit(t.r.other), remote: t.r.origin, branch: "pendulum/1", sha, head: t.draft.from, token: null, defaultBranch: "main", protectedList: [".github/"], base: t.r.root });
   assert.equal(pushed.kind, "secret");
   assert.equal(t.r.run(t.r.origin, "rev-parse", "pendulum/1"), t.draft.from);
+});
+
+test("#1395: a Block whose kept merge names only hunks with lines the other side left alone is Pendulum's to take up again; one that names a line both sides changed stays a person's", async () => {
+  // doc.txt: the branch changes lines 2 and 6, main line 6. `merged`: the file a conflict pass left.
+  const doc = (two, six) => `a\n${two}\nc\nd\ne\n${six}\ng\n`;
+  const kept = async (merged) => {
+    const r = repos();
+    r.put(r.work, "doc.txt", doc("b", "f"));
+    r.run(r.work, "commit", "-q", "-m", "base");
+    r.run(r.work, "push", "-q", "origin", "HEAD:main");
+    r.run(r.other, "pull", "-q", "origin", "main");
+    r.put(r.work, "doc.txt", doc("branch 2", "branch 6"));
+    r.run(r.work, "commit", "-q", "-m", "c1");
+    r.put(r.other, "doc.txt", doc("b", "main 6"));
+    r.run(r.other, "commit", "-q", "-m", "main");
+    r.run(r.other, "push", "-q", "origin", "HEAD:main");
+    r.run(r.work, "fetch", "-q", "origin", "main");
+    const [from, onto] = [r.run(r.work, "rev-parse", "HEAD"), r.run(r.work, "rev-parse", "FETCH_HEAD")];
+    r.put(r.work, "doc.txt", merged);
+    const sha = r.run(r.work, "commit-tree", r.run(r.work, "write-tree"), "-p", from, "-p", onto, "-m", "merge");
+    const record = keptMergeOf({ sha, from, onto, ref: keptRef(1), paths: [{ path: "doc.txt", side: "branch", hunks: [{ at: 1, header: "@@ -1,7 +1,7 @@" }] }] });
+    return { settles: await keptSettles(cloneGit(r.work), record), record };
+  };
+  // The pass kept both sides' line 6 and put the base's line 2 back: the check restores line 2 itself.
+  const settled = await kept(doc("b", "branch 6 and main 6"));
+  assert.equal(settled.settles, true);
+  // The pass took main's line 6 alone: nothing to restore from the text, a person's (or the corrective pass's).
+  assert.equal((await kept(doc("branch 2", "main 6"))).settles, false);
+  // The dispatch asks only about a Block with a kept merge and no go since, and never about a merge the restoring check
+  // itself stopped (`restores`, as setAside records it): what it could not put back is not taken up tick after tick.
+  const r = (more = {}, kept = settled.record) => ({ facts: { ...facts(), exits: [blocked(kept)], ...more }, decision: { state: "Blocked", action: "nothing" } });
+  assert.deepEqual([keptToSettle(r()), keptToSettle(r({ go: at(-1) })), keptToSettle(r({}, null)), keptToSettle(r({}, keptMergeOf({ ...settled.record, restores: true })))], [settled.record, null, null, null]);
 });

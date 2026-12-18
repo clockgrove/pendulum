@@ -16,7 +16,7 @@ import { resumeCommand } from "./activation.mjs";
 import { pendulumNotice } from "./answer-check.mjs";
 import { rest } from "./github.mjs";
 import { keptRef } from "./logic.mjs";
-import { addedOf, hunkView, hunksOf, lineCounts, linesMissing } from "./kept.mjs";
+import { addedOf, hunkView, hunksOf, lineCounts, linesMissing, restorable, subsOf } from "./kept.mjs";
 import { openOutbox } from "./outbox.mjs";
 import { exec } from "./proc.mjs";
 import { reconcile } from "./reconcile.mjs";
@@ -215,6 +215,61 @@ export const cloneGit = (dir, env = process.env) => (args, o = {}) => exec("git"
  * adds that the merge holds fewer times than both sides need (kept.mjs linesMissing).
  */
 export async function keptView(git, kept) {
+  const paths = [];
+  for (const { p, mine, theirs, files, moves } of await keptSides(git, kept)) {
+    const counts = lineCounts(files);
+    const hunks = namedHunks(p, mine).map(({ at, h }) => {
+      const end = h.from + Math.max(h.count, 1);
+      const over = theirs.filter((t) => t.from < end && t.from + Math.max(t.count, 1) > h.from);
+      const view = files.head === null ? null : hunkView({ file: files.head, hunk: h, moves, max: VIEW.max, context: VIEW.context, whole: false });
+      return { side: p.side, at, header: h.header, ours: h.text, theirs: over.map((t) => t.text).join("\n"), merged: view?.file ?? null, lines: view?.lines ?? null, missing: linesMissing(addedOf(h), counts) };
+    });
+    paths.push({ path: p.path, side: p.side, hunks });
+  }
+  return paths;
+}
+
+/** The hunks a kept merge's record names for path `p`, of its side's diff `mine`: all of them when it names none. */
+const namedHunks = (p, mine) => (p.hunks.length ? p.hunks.map((h) => ({ at: h.at, h: mine.find((m) => m.header === h.header) ?? mine[h.at - 1] })).filter((x) => x.h) : mine.map((h, i) => ({ at: i + 1, h })));
+
+/**
+ * #1395: whether the conflict check as it is now settles Objective's kept merge `kept` (logic.mjs keptMergeOf) from the
+ * text, read with `git` (cloneGit) from a clone that holds it: every path it doubted names its hunks, none left out, and
+ * every hunk named holds lines the other side left alone that the merge does not have as their side does (kept.mjs
+ * restorable): lines the check puts back itself (outbox.mjs restore) instead of Blocking. Such a Block needs no person:
+ * the work stage merges again, and its check restores them. False for any other, a merge the check Blocked on
+ * with nothing left to restore included, so no Block of the check as it is now is ever taken up again for this.
+ */
+export async function keptSettles(git, kept) {
+  if (!kept?.paths?.length || kept.omitted?.paths || kept.omitted?.hunks || kept.paths.some((p) => !p.hunks.length)) return false;
+  for (const { p, mine, files, diff, ids, other } of await keptSides(git, kept)) {
+    if ([files.before, files.after, files.other, files.head].includes(null)) return false;
+    const u0 = ["-U0", "--inter-hunk-context=0"];
+    const [own, theirs, toHead] = [await diff(ids.base, ids[p.side], u0), await diff(ids.base, ids[other], u0), await diff(ids.base, ids.merged, u0)];
+    const named = namedHunks(p, mine);
+    if (named.length !== p.hunks.length) return false;
+    if (!named.every(({ h }) => restorable({ subs: subsOf(h, own), mine: own, other: theirs, toHead, base: files.before, after: files.after, head: files.head }).length)) return false;
+  }
+  return true;
+}
+
+/**
+ * keptSettles for Objective `n` in the clone `dir`: the kept merge fetched as acceptMergeIO fetches it (this machine's
+ * Objective clone, else GitHub's kept ref), read, and its ref dropped. False when nothing holds it.
+ */
+export async function keptSettlesIn(repo, n, opts, { dir, kept }) {
+  const record = kept && { ...kept, ref: kept.ref === keptRef(n) ? kept.ref : null };
+  if (!record) return false;
+  const io = acceptMergeIO(repo, n, opts, { dir, context: null });
+  try {
+    return !!(await io({ git: "fetch", kept: record })) && (await keptSettles(cloneGit(dir), record));
+  } finally {
+    await io({ git: "forget" }).catch(() => {});
+  }
+}
+
+/** Each doubted path of `kept` with both sides' diffs from the merge base and its four files, read with `git`. */
+async function keptSides(git, kept) {
   const mb = await git(["merge-base", kept.from, kept.onto]);
   if (mb.code !== 0) throw new Error(`git merge-base failed: ${String(mb.stderr).trim().slice(0, 200)}`);
   const base = mb.stdout.trim();
@@ -232,7 +287,7 @@ export async function keptView(git, kept) {
     const r = await git(["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--indent-heuristic", "--diff-algorithm=myers", ...extra, a || empty, b || empty], pinned);
     return hunksOf(r.stdout);
   };
-  const paths = [];
+  const sides = [];
   for (const p of kept.paths) {
     const ids = { base: await blobAt(base, p.path), branch: await blobAt(kept.from, p.path), main: await blobAt(kept.onto, p.path), merged: await blobAt(kept.sha, p.path) };
     const other = p.side === "main" ? "branch" : "main";
@@ -240,17 +295,9 @@ export async function keptView(git, kept) {
     const theirs = await diff(ids.base, ids[other]);
     const files = { before: await text(ids.base), after: await text(ids[p.side]), other: await text(ids[other]), head: await text(ids.merged) };
     const moves = await diff(ids.base, ids.merged, ["-U0", "--inter-hunk-context=0"]);
-    const counts = lineCounts(files);
-    const named = p.hunks.length ? p.hunks.map((h) => ({ at: h.at, h: mine.find((m) => m.header === h.header) ?? mine[h.at - 1] })).filter((x) => x.h) : mine.map((h, i) => ({ at: i + 1, h }));
-    const hunks = named.map(({ at, h }) => {
-      const end = h.from + Math.max(h.count, 1);
-      const over = theirs.filter((t) => t.from < end && t.from + Math.max(t.count, 1) > h.from);
-      const view = files.head === null ? null : hunkView({ file: files.head, hunk: h, moves, max: VIEW.max, context: VIEW.context, whole: false });
-      return { side: p.side, at, header: h.header, ours: h.text, theirs: over.map((t) => t.text).join("\n"), merged: view?.file ?? null, lines: view?.lines ?? null, missing: linesMissing(addedOf(h), counts) };
-    });
-    paths.push({ path: p.path, side: p.side, hunks });
+    sides.push({ p, ids, other, mine, theirs, files, moves, diff });
   }
-  return paths;
+  return sides;
 }
 
 /**

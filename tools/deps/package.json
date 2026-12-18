@@ -9,7 +9,7 @@
     "@actions/expressions": "0.3.62",
     "canonicalize": "5.1.0",
     "smol-toml": "1.9.1",
-    "tldts": "7.6.6",
+    "tldts": "7.6.7",
     "unbash": "6.0.6",
     "yaml": "2.9.1"
   },

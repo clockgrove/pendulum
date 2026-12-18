@@ -1326,8 +1326,21 @@ export const BLOCK_CAUSES = Object.freeze({
   pendulum: Object.freeze({ external: false, what: "Pendulum itself: a crash, a lost or stuck stage, an exit it could not apply, or a cause it did not place" }),
 });
 
-/** Why Pendulum resumed a Block by itself (commands-resume.mjs commandsResume): its `resumed` record's reason, and its stage's progress line. */
-export const COMMANDS_RESUMED = "resumed by Pendulum: the setup, install or validation settings its stages run with changed since its Block";
+/**
+ * Why Pendulum resumed a Block by itself, by its `resumed` record's `cause` (reconcile.mjs RESUME_CAUSES): the record's
+ * reason, and what the stage it starts says on its card's Set up row (progress-card.mjs).
+ */
+export const RESUME_REASONS = Object.freeze({
+  commands: "resumed by Pendulum: the setup, install or validation settings its stages run with changed since its Block",
+  launch: "resumed by Pendulum: its sandbox did not start the harness before, which was Pendulum's own failure",
+  unjudged: "resumed by Pendulum: its progress judge could not decide before, and this version of Pendulum decides from facts first",
+});
+
+/** The reason of a `resumed` record of cause `cause` (RESUME_REASONS), or null for no such cause. */
+export const resumeReason = (cause) => (Object.hasOwn(RESUME_REASONS, cause ?? "") ? RESUME_REASONS[cause] : null);
+
+/** How a Block says its fix pass got no judgement of progress (session.mjs validationLoop, queueRedSteps). */
+export const UNJUDGED_PROGRESS = "could not be judged for progress";
 
 /** A Block's ways on (session.mjs nextStep): resume, resume once the work's cause is fixed, restart, replan, or none. */
 export const BLOCK_NEXT = Object.freeze(["resume", "work", "restart", "replan", "none"]);
@@ -1389,7 +1402,9 @@ const SHA_ID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
  * the regeneration check never ran on (update.mjs updateGuard); `paths`: the conflicted paths the conflict check
  * doubted, each with its `side` (`branch` or `main`, whose change it doubts) and the hunks it named of that side's diff
  * (`at` its 1-based index, `header` its `@@` line). What would take the record past KEPT_CHARS is left out, paths and
- * hunks last first, and counted in `omitted`; the merge itself still holds them. Null when it names no commit, or no
+ * hunks last first, and counted in `omitted`; the merge itself still holds them. `restores` (#1395), true when the
+ * check that stopped the merge puts back itself the lines the text settles (outbox.mjs restore), so what it names is
+ * not Pendulum's to settle again (dispatch.mjs keptToSettle); absent otherwise. Null when it names no commit, or no
  * place that holds it.
  */
 export function keptMergeOf(k) {
@@ -1403,7 +1418,7 @@ export function keptMergeOf(k) {
     .filter((p) => p.path);
   // A record already bounded once (setAside's, read again by exitRecord) keeps the counts it left out.
   const before = (n) => (Number.isInteger(n) && n > 0 ? n : 0);
-  const out = { sha: k.sha, from: k.from, onto: k.onto, host, ref, generated: [], paths: [], omitted: { paths: before(k.omitted?.paths), hunks: before(k.omitted?.hunks) } };
+  const out = { sha: k.sha, from: k.from, onto: k.onto, host, ref, ...(k.restores === true ? { restores: true } : {}), generated: [], paths: [], omitted: { paths: before(k.omitted?.paths), hunks: before(k.omitted?.hunks) } };
   const room = () => KEPT_CHARS - JSON.stringify(out).length;
   for (const g of Array.isArray(k.generated) ? k.generated : []) {
     const path = text(g, KEPT_MAX.path);
@@ -1729,8 +1744,8 @@ export function exitValidation(validation) {
   if (validation.handedOff) return { passes: validation.passes, green: true };
   const fixDied = !!validation.died && !validation.green && !validation.conflict;
   if (validation.question || validation.conflict || (!fixDied && (validation.died || validation.harness))) return undefined;
-  const { passes, green, lastOutput, command, baseFailure, baseWait, notStarted, triageRefused, triageRefusedCause, scope, unchanged, freshPass, stalled, stalledCause } = validation;
-  return { passes, green, lastOutput, command, baseFailure, baseWait, notStarted, stuck: validation.stuck?.reason, stuckCause: validation.stuck?.cause, stuckCommands: validation.stuck?.commands === true, triageRefused, triageRefusedCause, scope, unchanged, freshPass, stalled, stalledCause, ...(fixDied ? { fixDied: validation.harness || {} } : {}) };
+  const { passes, green, lastOutput, command, baseFailure, baseWait, notStarted, triageRefused, triageRefusedCause, scope, unchanged, freshPass, stalled, stalledCause, stalledUnjudged } = validation;
+  return { passes, green, lastOutput, command, baseFailure, baseWait, notStarted, stuck: validation.stuck?.reason, stuckCause: validation.stuck?.cause, stuckCommands: validation.stuck?.commands === true, triageRefused, triageRefusedCause, scope, unchanged, freshPass, stalled, stalledCause, stalledUnjudged, ...(fixDied ? { fixDied: validation.harness || {} } : {}) };
 }
 
 /**
@@ -1890,7 +1905,9 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
     // the refusal's (`triageRefusedCause`, triage.mjs refusedRerunCause: `setup` or `outage`), Pendulum's when none was given.
     const refused = validation.triageRefused ? (Object.hasOwn(BLOCK_CAUSES, validation.triageRefusedCause ?? "") ? validation.triageRefusedCause : "pendulum") : "work";
     const cause = validation.stalled && Object.hasOwn(BLOCK_CAUSES, validation.stalledCause ?? "") ? validation.stalledCause : refused;
-    return { exit: "blocked", reason: `${validation.triageRefused ? `${red}; ${validation.triageRefused}` : red}${whole}`, cause };
+    // `unjudged`: the fix pass's progress got no judgement (session.mjs validationLoop), which another version of
+    // Pendulum resumes (reconcile.mjs ownResume).
+    return { exit: "blocked", reason: `${validation.triageRefused ? `${red}; ${validation.triageRefused}` : red}${whole}`, cause, ...(validation.stalled && validation.stalledUnjudged === true && !validation.triageRefused && cause === "pendulum" ? { unjudged: true } : {}) };
   }
   // No exit record because the pass it would be asked after was cut off (session.mjs exitRecord): the provider's stop,
   // findings it left open included.

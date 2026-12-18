@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { JUDGE_PATH_MAX_BYTES } from "../scripts/lib/outbox.mjs";
-import { EDIT_WORDS, KEPT_QUESTION, WORD_DIFF, editsOf, hunkHeld, hunksOf, keptInput, mootQuestion, nearOf, openKeptCheck, withNear } from "../scripts/lib/kept.mjs";
+import { EDIT_WORDS, KEPT_QUESTION, WORD_DIFF, editsOf, hunkHeld, hunksOf, keptInput, mootQuestion, nearOf, openKeptCheck, restorable, restoreText, withNear } from "../scripts/lib/kept.mjs";
 import { sentenceMerge } from "../scripts/lib/sentences.mjs";
 import { updateGuard } from "../scripts/lib/update.mjs";
 import { open, repos } from "./fixtures/outbox.mjs";
@@ -205,7 +205,7 @@ async function drafted({ base, commits, main, outbox = {} }) {
   const kept = async (judge) => {
     const built = await box.result(draft);
     assert.deepEqual([built.problem, built.open], [undefined, []]);
-    return { why: await box.kept({ draft, head: built.sha, judge }), lost: box.rebaseLost, note: box.rebaseNote };
+    return { why: await box.kept({ draft, head: built.sha, judge }), lost: box.rebaseLost, note: box.rebaseNote, restore: box.rebaseRestore };
   };
   const guard = (judge, again = null) => updateGuard({ outbox: box, draft, branch: "pendulum/1", defaultBranch: "main", issue: 1, judge, again });
   return { r, box, draft, write, kept, guard, from: draft.from, onto: draft.onto };
@@ -258,9 +258,9 @@ test("#515: a long doc table both sides edited, over 32 KiB of the branch's diff
     assert.ok(Buffer.byteLength(a.input) <= JUDGE_PATH_MAX_BYTES, `a question of ${Buffer.byteLength(a.input)} bytes`);
     assert.deepEqual(a.hunks, Array.from({ length: a.hunks.length }, (_, i) => a.hunks[0] + i), "a group is a run of hunks");
   }
-  // The worker's join drops one of the branch's rows: named for that hunk; only the group holding it is asked hunk by
-  // hunk, up to that hunk, then its other hunks alone for the corrective pass (#763).
-  const dropped = await resolvedAs(table((i) => (i === 900 ? null : joined(i)), intro));
+  // The worker's join writes its own note over one of the branch's rows: named for that hunk; only the group holding it
+  // is asked hunk by hunk, up to that hunk, then its other hunks alone for the corrective pass (#763).
+  const dropped = await resolvedAs(table((i) => (i === 900 ? "the worker's own words" : joined(i)), intro));
   const d = hunkReader();
   const left = await dropped.kept(d.judge);
   assert.deepEqual(left.lost.map((h) => [h.path, h.side, h.at, h.of]), [["docs/models.md", "branch", 90, 120]]);
@@ -573,9 +573,10 @@ test("#1197: a block the branch moves up, its later copy deleted, is kept with n
   const right = ["open();", "prepare();", ...first, ...later, "const helper = make(later);", ...mid, ...last, ...mainCall, "close();"];
   const kept = await left(right);
   assert.deepEqual([kept.why, kept.asked.length], ["", 0]);
+  // The later copy left standing where main changed nothing is decided on the text (#1395): no question, Pendulum's to restore.
   const both = await left([...right.slice(0, -(last.length + mainCall.length + 1)), ...later, ...last, ...mainCall, "close();"]);
   assert.notEqual(both.why, "");
-  assert.deepEqual(both.lost.map((h) => [h.path, h.side, h.at, h.of]), [["src/run.js", "branch", 3, 3]]);
+  assert.deepEqual([both.restore.map((h) => [h.path, h.side, h.at, h.of]), both.asked.length], [[["src/run.js", "branch", 3, 3]], 0]);
   // An edited copy of the later block left at its place is not its removal.
   const edited = await left([...right.slice(0, -(last.length + mainCall.length + 1)), 'const later = build("c", "d");', ...last, ...mainCall, "close();"]);
   assert.deepEqual(edited.lost.map((h) => [h.path, h.side, h.at, h.of]), [["src/run.js", "branch", 3, 3]]);
@@ -901,15 +902,15 @@ test("clockgrove#1433: an undeclared generated file, `linguist-generated` or not
 });
 
 test("clockgrove#1433: the check's calls go to judging both sides first: a path its calls ran out on is named so, and a sweep never costs another path its judgement or a lost hunk its corrective pass", async () => {
-  // a.txt: the branch edits lines 0, 10, 20, 30 and 40, main line 0; the resolution keeps main's line 0 and drops the
-  // branch's line 20. b.txt and c.txt: one line each side changed, kept whole.
+  // a.txt: the branch edits lines 0, 10, 20, 30 and 40, main line 0; the resolution keeps main's line 0 and writes its
+  // own line over the branch's line 20. b.txt and c.txt: one line each side changed, kept whole.
   const lines = (edit) => `${Array.from({ length: 50 }, (_, i) => edit(i) ?? `line ${i}`).join("\n")}\n`;
   const t = await drafted({
     base: { "a.txt": lines(() => null), "b.txt": "b\n", "c.txt": "c\n" },
     commits: [{ "a.txt": lines((i) => (i % 10 === 0 ? `branch ${i}` : null)), "b.txt": "branch\n", "c.txt": "branch\n" }],
     main: { "a.txt": lines((i) => (i === 0 ? "main 0" : null)), "b.txt": "main\n", "c.txt": "main\n" },
   });
-  t.write({ "a.txt": lines((i) => (i === 0 ? "main 0" : i % 10 === 0 && i !== 20 ? `branch ${i}` : null)), "b.txt": "branch and main\n", "c.txt": "branch and main\n" });
+  t.write({ "a.txt": lines((i) => (i === 0 ? "main 0" : i === 20 ? "worker 20" : i % 10 === 0 ? `branch ${i}` : null)), "b.txt": "branch and main\n", "c.txt": "branch and main\n" });
   const built = await t.box.result(t.draft);
   const check = async (paths, maxCalls) => {
     const { asked, judge } = fakeJudge({ "a.txt": "lost" });
@@ -933,4 +934,83 @@ test("clockgrove#1433: the check's calls go to judging both sides first: a path 
   assert.deepEqual(two.asked.sort(), ["b.txt", "c.txt"]);
   assert.match(two.why, /^the result drops the default branch's change to 2 path\(s\): b\.txt \([0-9a-f]{7}\): not judged: the check made the 2 decision calls it may before deciding its 1 hunk\(s\); c\.txt \([0-9a-f]{7}\): not judged: the check made the 2 decision calls it may before deciding its 1 hunk\(s\)$/);
   assert.deepEqual(two.lost, [], "no corrective pass for a path not judged");
+});
+
+// #1395 (clockgrove/assetgrove#1194): a command reference, one paragraph a line. The branch trims three paragraphs; main
+// adds a sentence to the third of them (the one conflict) and to a fourth. The conflict pass resolves the conflict and
+// also puts back, where main changed nothing, the sentence the branch took out of the first two: one line left as the
+// base has it, one written anew.
+const SAID = " Only a person runs it.";
+const reference = ({ spends = "Spends nothing; only a person runs it.", approve = `Sets the card's state to approved.${SAID}`, adopt = "Hands off an edit (its sha256 must equal the lock).", confirm = "Confirms a request at a terminal." } = {}) => `${["# Commands", "Writes one strip per family.", spends, approve, adopt, confirm].join("\n\n")}\n`;
+const trimmed = { spends: "Spends nothing.", approve: "Sets the card to approved.", adopt: "Hands off an edit (sha256 equal to the lock)." };
+const said = { adopt: `Hands off an edit (its sha256 must equal the lock).${SAID}`, confirm: `Confirms a request at a terminal.${SAID}` };
+const passed = { approve: `${trimmed.approve}${SAID}`, adopt: `${trimmed.adopt}${SAID}`, confirm: said.confirm };
+const both = { ...trimmed, adopt: passed.adopt, confirm: said.confirm };
+
+test("#1395: lines a side changed and the other side left alone, which a merge has otherwise, are that side's to restore: the base's line left standing, a line written anew, never the line both sides changed", () => {
+  const dir = mkdtempSync(join(tmpdir(), "restore-"));
+  const file = (name, text) => {
+    writeFileSync(join(dir, name), text);
+    return join(dir, name);
+  };
+  const u0 = (a, b) => hunksOf(execFileSync("git", ["diff", "--no-index", "--no-color", "-U0", "--exit-code", file("a", a), file("b", b)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).toString());
+  const changes = (a, b) => {
+    try {
+      return u0(a, b);
+    } catch (e) {
+      return hunksOf(e.stdout);
+    }
+  };
+  const [base, after, main, head] = [reference(), reference(trimmed), reference(said), reference(passed)];
+  const mine = changes(base, after);
+  const regions = restorable({ subs: mine, mine, other: changes(base, main), toHead: changes(base, head), base, after, head });
+  assert.deepEqual(regions, [
+    { at: 4, to: 5, lines: ["Spends nothing.\n"], stands: true, was: ["Spends nothing; only a person runs it.\n"] },
+    { at: 6, to: 7, lines: ["Sets the card to approved.\n"], stands: false, was: [`Sets the card's state to approved.${SAID}\n`] },
+  ]);
+  assert.equal(restoreText(head, regions), reference(both));
+});
+
+test("#1395: a conflict pass that puts back, outside the conflict, what the branch took out is restored by Pendulum with no corrective pass and no Block, the base's line left standing named with no question", async () => {
+  const t = await drafted({ base: { "docs/commands.md": reference() }, commits: [{ "docs/commands.md": reference(trimmed) }], main: { "docs/commands.md": reference(said) } });
+  t.write({ "docs/commands.md": reference(passed) });
+  const { asked, judge } = always("kept");
+  const passes = [];
+  assert.equal(await t.guard(judge, async (brief) => passes.push(brief)), "");
+  assert.equal(t.r.run(t.r.work, "show", "HEAD:docs/commands.md"), reference(both).trim());
+  // The branch's side is asked nothing while the base's line stands (the default branch's is, once), then one question a
+  // side on the restored merge; no pass is asked for the lines.
+  assert.deepEqual([asked.length, passes.length], [3, 0]);
+});
+
+test("#1395: a block the branch moved, which the conflict pass left standing where it was, is restored at both ends in one step: never removed where it was and then left to a question where it goes", async () => {
+  // The branch moves `block` from after `first` to after `second`, lines main left alone; both sides change the last line.
+  const run = (k) => Array.from({ length: 10 }, (_, i) => `${k} ${i + 1}`);
+  const block = ["block one", "block two", "block three"];
+  const [first, second, third] = [run("first"), run("second"), run("third")];
+  const file = (lines) => `${lines.join("\n")}\n`;
+  const t = await drafted({
+    base: { "notes.txt": file([...first, ...block, ...second, ...third, "end"]) },
+    commits: [{ "notes.txt": file([...first, ...second, ...block, ...third, "end of the branch"]) }],
+    main: { "notes.txt": file([...first, ...block, ...second, ...third, "end of main"]) },
+  });
+  t.write({ "notes.txt": file([...first, ...block, ...second, ...third, "end of the branch and of main"]) });
+  assert.equal(await t.guard(always("kept").judge), "");
+  assert.equal(t.r.run(t.r.work, "show", "HEAD:notes.txt"), file([...first, ...second, ...block, ...third, "end of the branch and of main"]).trim());
+});
+
+test("#1395: a block the branch moved and main changed in place, kept at its place by the conflict pass, is not put back a second time where the branch moved it, though another line of the branch's is restored", async () => {
+  const run = (k) => Array.from({ length: 10 }, (_, i) => `${k} ${i + 1}`);
+  const block = (two = "block two") => ["block one", two, "block three"];
+  const [first, second, third] = [run("first"), run("second"), run("third")];
+  const file = (lines) => `${lines.join("\n")}\n`;
+  const t = await drafted({
+    base: { "notes.txt": file(["top", ...first, ...block(), ...second, ...third, "end"]) },
+    commits: [{ "notes.txt": file(["top of the branch", ...first, ...second, ...block(), ...third, "end"]) }],
+    main: { "notes.txt": file(["top", ...first, ...block("block two of main"), ...second, ...third, "end"]) },
+  });
+  // The pass keeps main's block where it was, drops the branch's copy, and leaves the base's first line.
+  t.write({ "notes.txt": file(["top", ...first, ...block("block two of main"), ...second, ...third, "end"]) });
+  assert.equal(await t.guard(always("kept").judge), "");
+  assert.equal(t.r.run(t.r.work, "show", "HEAD:notes.txt"), file(["top of the branch", ...first, ...block("block two of main"), ...second, ...third, "end"]).trim());
 });
