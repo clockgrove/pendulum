@@ -225,6 +225,48 @@ export function runnerCommand(cmd, env) {
   throw new Error(`${cmd} is not in ${SAFE_PATH}`);
 }
 
+// What must live as the agent while its harness runs (stage-requests.mjs's request watcher). Each hook in AT_AGENT_RUN
+// is told `{phase: "start", lane}` as a harness run starts in `lane`, and `{phase: "reaped", covered}` after every reap
+// of the agent's processes (`covered`: the lane the reap was kept to, null for every lane), which may have killed what
+// it started. `onAgentRun(fn)` returns its removal; a hook's failure is its own.
+const AT_AGENT_RUN = new Set();
+/** The harness runs under way, by lane. */
+const RUNS = new Map();
+/** Reaps under way: a process of the agent's that ends while one runs was reaped. */
+let reapsOn = 0;
+export const onAgentRun = (fn) => {
+  AT_AGENT_RUN.add(fn);
+  return () => AT_AGENT_RUN.delete(fn);
+};
+const agentRunHooks = (event) => {
+  for (const fn of AT_AGENT_RUN) {
+    try {
+      fn(event);
+    } catch {
+      // a hook never stops a run
+    }
+  }
+};
+/** The lanes with a harness run under way. */
+export const agentRunLanes = () => [...RUNS.keys()];
+/** Whether a reap of the agent's processes is under way. */
+export const agentReaping = () => reapsOn > 0;
+/** `fn()` with every agent run it starts named for lane `lane` (an existing lane's run: no lane is opened). */
+export const asLane = (lane, fn) => LANE_OF.run(lane, fn);
+/** A harness run starts in the caller's lane: each onAgentRun hook is told. */
+export function agentRunStarts() {
+  const lane = agentLane();
+  RUNS.set(lane, (RUNS.get(lane) ?? 0) + 1);
+  agentRunHooks({ phase: "start", lane });
+}
+/** A harness run in the caller's lane has ended (its reap follows). */
+export function agentRunEnded() {
+  const lane = agentLane();
+  const left = (RUNS.get(lane) ?? 1) - 1;
+  if (left > 0) RUNS.set(lane, left);
+  else RUNS.delete(lane);
+}
+
 /**
  * After an agent run: every unit the agent runs in is stopped (its whole cgroup killed) and any process of the agent's
  * left is killed, before Pendulum reads anything it left. While another lane runs, only the caller's lane (laneReap).
@@ -232,8 +274,14 @@ export function runnerCommand(cmd, env) {
 export async function reapAgent() {
   if (!AGENT) return;
   const lane = laneReap(agentLane());
-  if (AGENT.launcher === "namespace" && lane === null) return reapNamespace(AGENT.user);
-  for (const { args } of reapSteps(AGENT.launcher === "namespace" ? "namespace" : "systemd", AGENT.user, FIXED_TOOL, lane)) await exec("/usr/bin/sudo", args, { env: { PATH: SAFE_PATH } });
+  reapsOn += 1;
+  try {
+    if (AGENT.launcher === "namespace" && lane === null) return await reapNamespace(AGENT.user);
+    for (const { args } of reapSteps(AGENT.launcher === "namespace" ? "namespace" : "systemd", AGENT.user, FIXED_TOOL, lane)) await exec("/usr/bin/sudo", args, { env: { PATH: SAFE_PATH } });
+  } finally {
+    reapsOn -= 1;
+    agentRunHooks({ phase: "reaped", covered: lane });
+  }
 }
 
 /**

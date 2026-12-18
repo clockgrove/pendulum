@@ -354,7 +354,8 @@ Every Pendulum loop on a machine shares one stage budget; each stage doing work 
 
 ### Settings and repins while `serve` runs
 
-Every three minutes `serve` rereads the default branch's workflow and repository variables; a failed read, logged once with its cause, keeps both until the next good read, retried each tick; the tick line and `pendulum status` show their age.
+Every three minutes `serve` rereads the default branch's workflow and repository variables.
+A failed read is logged once and keeps both until a good read; the tick line and `pendulum status` show their age.
 Later stages take:
 `PENDULUM_MAX_CONCURRENT`, `PENDULUM_LOCAL_MAX_CONCURRENT`, `PENDULUM_MODEL`, `PENDULUM_SUBAGENT_MODEL`, `PENDULUM_SUBAGENT_EFFORT`, `PENDULUM_REVIEWER_MODEL`, `PENDULUM_EFFORT`, `PENDULUM_REVIEWER_EFFORT`, `PENDULUM_REBASE_EFFORT`, `PENDULUM_VALIDATION`, `PENDULUM_LOCAL_VALIDATION`, `PENDULUM_LOCAL_SETUP`, `PENDULUM_INSTALL`, `PENDULUM_REGENERATE`, `PENDULUM_RESUME_POLICY`, `PENDULUM_PROMPT_CACHE_TTL`, `PENDULUM_REBASE_LIMIT`, `PENDULUM_GUESS_HOURS`, `PENDULUM_TIME_ZONE`, `PENDULUM_LOCAL_MEDIA_MAX_MB` and `PENDULUM_LOCAL_DOMAINS` (plus your shell's hosts).
 Other settings and your shell's variables wait for a restart; `serve` logs each change.
@@ -563,8 +564,8 @@ Every harness login on disk is hidden:
 - the folders `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `COPILOT_HOME` name in `serve`'s environment;
 - every declared account.
 
-Each path is judged by where it really leads.
-The stage's own login files are denied to every command; only the harness process reads them.
+Each path is judged by its real target.
+The stage's own login files are denied to every command; only the harness reads them.
 A login stored elsewhere under another name is not found.
 On macOS, Claude Code's Keychain login is not covered.
 `pendulum doctor` lists the logins it found and warns about any a harness could write.
@@ -597,9 +598,9 @@ Each gap is a FAIL row with its fix, and doctor exits 1:
 - a worker secret whose source this shell does not export;
 - any other failed command, with its exit and output tail.
 
-A first setup runs the probe once at its end.
-`serve` reruns it in the background when its inputs (lockfiles, commands, hosts, secrets) change.
-Work starts meanwhile; a sandbox gap stops it, Blocked naming it; new work waits for the inputs to change.
+A first setup runs the probe once at its end; `serve` reruns it in the background when its inputs (lockfiles, commands, hosts, secrets) change.
+Work starts meanwhile; a sandbox gap Blocks it by name.
+New work waits for the inputs to change.
 Reviews never wait; resumed work meets a found gap too.
 
 ### Pendulum moves Git LFS media
@@ -611,14 +612,14 @@ Reviews never wait; resumed work meets a found gap too.
 ### No harness loads code-running configuration from the clone
 
 - Claude Code runs with Pendulum's settings only, hooks off; the repository's `CLAUDE.md` still loads.
-- Codex treats the clone as an untrusted project and Copilot as an untrusted folder, skipping its config, hooks and MCP servers.
+- Codex and Copilot treat the clone as untrusted, skipping its config, hooks and MCP servers.
 - Before every harness start Pendulum restores the clone's harness settings and hooks to the commit.
 
 ### The harness's own git reads only the clone's git directory
 
 Each harness runs git on the host, outside its command sandbox.
 - Pendulum removes from `.git` anything that could point git at another directory, and checks out no submodule.
-- The harness's git ignores submodules, so submodule changes do not show.
+- The harness's git ignores submodules and their changes.
 - The first `git` on the harness's PATH is Pendulum's guard, which refuses once `.git` is not the directory Pendulum cloned.
 - A stage that finds another `.git` Blocks (`git-identity`) until you remove its `.pendulum/<issue>` directory.
 - A changed `.git/config`, `.git/commondir`, `.git/info/attributes` or hook refuses a harness start (`git-state`).
@@ -632,21 +633,22 @@ On Linux the whole harness runs in `srt`, so what it runs on the host cannot:
 - reach hosts beyond the sandboxes' list and the harness's API hosts;
 - reach the host's unix sockets (buses, container daemons, X and WSL sockets, ssh and gpg agents) or a VM's host (AF_VSOCK).
 
-macOS has no outer sandbox, because Seatbelt cannot nest.
+macOS has no outer sandbox: Seatbelt cannot nest.
 In the harness's own state, only what a run needs is writable; settings, hooks, MCP servers, plugins, skills and other projects are read-only.
 If `srt` leaves PATH mid-stage, the stage waits up to `PENDULUM_LOCAL_WAIT_MINUTES`, then Blocks naming `npm i -g @anthropic-ai/sandbox-runtime@latest`.
 
 Codex runs in the outer sandbox only where its own sandbox starts inside it, checked once per machine, account and version set.
-Where it does not, `serve` says so once and Codex runs with the other guards.
+Otherwise `serve` says so once and Codex runs with the other guards.
 
 Copilot needs `/dev/net/tun`, `slirp4netns`, `iptables` and related tools inside the outer sandbox, checked once per machine.
 Where that fails, `serve` refuses `PENDULUM_HARNESS=copilot`.
-On Linux Copilot gets a private `TMPDIR`, denied to its commands, and writes no logs, because it would open both to every command.
+On Linux Copilot gets a private `TMPDIR`, denied to its commands, and writes no logs: it would open both to every command.
 
 ### The GitHub token
 
 The harness holds no GitHub token; what it needs from GitHub is in `$PENDULUM_IN`.
-Pendulum's own calls use the fine-grained token for this repository, never your `gh` login.
+CI results come on request (`$PENDULUM_CI/pendulum-ci`) with the token's Actions read, only from jobs on the branch's commits or the default branch's head.
+Pendulum's own calls use this repository's fine-grained token, never your `gh` login.
 Each stage reads the token once from a pipe, never from its environment or a file, and no sandbox can read `/proc`.
 
 ### Your toolchain in the sandbox
@@ -659,7 +661,7 @@ Pendulum makes visible only what the repository's commands need, read-only:
 
 A tool whose install is all its own (a pyenv or rbenv version, a Homebrew Cellar keg, `/nix/store`, `/opt/<name>`, `/usr/local`) gets that install, whichever command names it.
 Otherwise a word from a `package.json` script, which the agent can edit, gets its executable alone.
-Nothing in your home root, near a credential store, or sandbox-writable is ever exposed, and a `package.json` script never exposes `pendulum`, `claude`, `codex`, `copilot`, `srt` or `bwrap`.
+Nothing in your home root, near a credential store, or sandbox-writable is exposed, and a `package.json` script never exposes `pendulum`, `claude`, `codex`, `copilot`, `srt` or `bwrap`.
 rustup's proxies are not supported.
 `serve` names any word it cannot resolve.
 

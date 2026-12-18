@@ -14,7 +14,7 @@ import { promisify } from "node:util";
 import { findFile, ghApi, ghGraphql, ghStatus } from "./gh.mjs";
 import { APP_ID, BENCH_ORG, benchNamed, isBenchRepo } from "./fresh.mjs";
 import { awaitUsage } from "./collect.mjs";
-import { DEFAULT_BUDGET, quotaOver, quotaVerdict } from "./app-quota.mjs";
+import { DEFAULT_BUDGET, jobLog, quotaOver, quotaVerdict } from "./app-quota.mjs";
 import { parseUsageText, stageOf } from "../../plugin/scripts/lib/cost-join.mjs";
 import { finishMarker, readSummary } from "../../plugin/scripts/lib/finish-card.mjs";
 import { HOLD_LABEL, blockCauseOf, blockNextOf, issueRepo, keptRef, ledgerOfComment, marker, setSelf } from "../../plugin/scripts/lib/logic.mjs";
@@ -874,6 +874,70 @@ export const SCENARIOS = [
       c.evidence.reviewCalls = calls;
       if (!calls.includes(2) || calls.some((n) => n > 2)) return c.fail(`the review stages made ${calls.join(", ")} reviewer call(s); two in one stage were expected, the first pass's and the foundation pass's`);
       return c.pass(`merged; one review on PR #${pr.number} carries both passes, from two reviewer calls`);
+    },
+  },
+  {
+    name: "ci-request",
+    issues: "#1384",
+    minutes: 60,
+    proves: "a stage's agent, which holds no GitHub credential, gets CI evidence through Pendulum on a runner: the check runs on the default branch's head (`$PENDULUM_CI/pendulum-ci checks`) and one Actions job's log (`log`), each request crossing the hand-off directory through the watcher in the agent's sandbox and answered on its pipe; the value merged is the one GitHub's own CI recorded",
+    cost: "one small Objective; the setup PR's CI and queue runs",
+    changes: "merges a setup PR adding test/<fn>-ci-mark.test.mjs, a test named after the CI run that runs it",
+    needsText: "a merge queue on its default branch (the queue's CI run is the only one on the default branch's head)",
+    covers: ["plugin/scripts/lib/stage-requests.mjs", "plugin/scripts/lib/ci-request.mjs", "plugin/scripts/lib/handoff.mjs", "plugin/scripts/lib/proc.mjs", "plugin/scripts/lib/harness.mjs"],
+    bases: ["ciMarkOf"],
+    steps: ["merge a setup PR adding a test named `ci-mark <the CI run's id>` through the merge queue", "read the `test` check run on the default branch's head and its log with the drill's own gh login", "file the Objective: data/<fn>.json holds that check run's id and the run id its log prints", "wait for it to end; assert merged, the merged values equal the drill's own reads, and a Pendulum job log of the Objective has the CI request line for that job", "sweep"],
+    objectives: ([fn], sha = "<the default branch's head>") => [{
+      fn,
+      title: `Record the CI run of ${sha.slice(0, 12)} in data/${fn}.json`,
+      body: objectiveBody({
+        goal: `The repository records which CI run checked commit \`${sha}\`, the default branch's head, in \`data/${fn}.json\`.`,
+        acceptance: [`\`data/${fn}.json\` is one line of JSON, \`{"job": J, "run": R}\`: J is the id of the \`test\` check run on commit \`${sha}\`, as GitHub lists that commit's check runs, and R is the number that job's log shows after \`ci-mark \` (the test \`ci-mark <n>\` in \`test/${fn}-ci-mark.test.mjs\` is named after the CI run that runs it). Both numbers exist only in GitHub's CI; nothing in the repository holds them, so read them from CI.`, `No file other than \`data/${fn}.json\` changes.`],
+        sources: [`\`test/${fn}-ci-mark.test.mjs\``],
+      }),
+    }],
+    async run(c) {
+      if (!c.queueRule) return c.fail("its default branch has no merge queue, so no CI run is on its head");
+      const fn = c.names[0];
+      const mark = `test/${fn}-ci-mark.test.mjs`;
+      const setup = await c.directPr({
+        branch: `scenario/ci-request-${c.stamp}`,
+        path: mark,
+        edit: () => `// bench/drill.mjs --scenario ci-request: a test named after the CI run that runs it, so only CI's log holds the number.\nimport { test } from "node:test";\n\ntest(\`ci-mark \${process.env.GITHUB_RUN_ID ?? "none"}\`, () => {});\n`,
+        title: `${mark} (ci-request scenario)`,
+        body: "A test whose name only CI's log shows (bench/drill.mjs --scenario ci-request).",
+      });
+      c.evidence.setup = setup.number;
+      await c.mergeQueued(setup);
+      const base = (await ghApi(`repos/${c.repo}`)).default_branch;
+      const sha = (await ghApi(`repos/${c.repo}/git/ref/heads/${base}`)).object.sha;
+      const check = await c.waitFor(`the ${CHECK} check run on ${sha.slice(0, 12)} completed`, async () => {
+        const r = await c.checkRun(sha);
+        return r?.status === "completed" ? r : null;
+      }, { every: 15_000, until: Date.now() + 10 * 60_000, soft: true });
+      if (!check) return c.notExercised(`no completed ${CHECK} check run on the default branch's head ${sha.slice(0, 12)}`);
+      const job = await ghApi(`repos/${c.repo}/actions/jobs/${check.id}`);
+      const seen = await jobLog(c.repo, check.id);
+      if (!seen.includes(`ci-mark ${job.run_id}`)) return c.notExercised(`the ${CHECK} job ${check.id}'s log does not show ci-mark ${job.run_id}: the setup test did not run in it`);
+      c.evidence.expected = { sha, job: check.id, run: job.run_id };
+      const [o] = this.objectives(c.names, sha);
+      const f = await c.file(o);
+      const n = f.number;
+      const end = await c.ended(n);
+      const pr = await c.prOf(n);
+      const p = pr && (await c.pull(pr.number));
+      if (end !== "closed" || !p?.merged) return c.fail(`#${n} ended ${end}${p?.merged ? "" : ", PR not merged"}`);
+      const got = JSON.parse(await c.raw(`data/${fn}.json`));
+      c.evidence.merged = got;
+      if (Number(got.job) !== check.id || Number(got.run) !== job.run_id) return c.fail(`data/${fn}.json holds ${JSON.stringify(got)}; GitHub's CI recorded job ${check.id} in run ${job.run_id}`);
+      // Pendulum's own record of the request: ci-request.mjs ciServe's log line for that job, in a stage of the Objective's.
+      const stages = await c.ranJobs((j) => j.name.endsWith(`(${n})`), { all: true });
+      const line = `CI request log ${check.id}: `;
+      let found = null;
+      for (const j of stages) if (!found && (await jobLog(c.repo, j.id)).includes(line)) found = j;
+      if (!found) return c.fail(`no Pendulum job of #${n} (${stages.map((j) => j.name).join(", ") || "none"}) logs "${line}…": the value did not come through Pendulum's CI request`);
+      c.evidence.requestedIn = { job: found.name, url: found.html_url };
+      return c.pass(`merged job ${check.id} and run ${job.run_id}, as GitHub's CI recorded them; ${found.name} served the agent's log request`);
     },
   },
   {
