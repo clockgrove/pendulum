@@ -259,8 +259,6 @@ Each figure says how it is billed:
 - "Copilot AI credits, billed to the seat": Copilot.
 - "billing not recorded": a custom `ANTHROPIC_BASE_URL` with no key, an unknown key source, Claude paid extra usage (`isUsingOverage`), or no sign either way.
 
-`max_usd`, `daily_usd` and `max_objective_usd` count every figure whatever its billing.
-
 While a stage runs, each write of its comment carries the dollars reported so far (`usd`).
 A pass still running or ended without a report counts as a run of unknown cost (`usdUnknown`), so a killed stage never shows $0.
 `daily_usd` names unknown runs ("plus N runs of unknown cost") without counting them.
@@ -517,7 +515,7 @@ An account is bad when:
 
 A worker spends through the repository's own key only on opt-in:
 - `PENDULUM_WORKER_SECRETS: VERCEL_AI_GATEWAY_API_KEY=WORKER_VERCEL_AI_GATEWAY_API_KEY` in the workflow's env block (or your shell);
-- `export WORKER_VERCEL_AI_GATEWAY_API_KEY=...` in `pendulum serve`'s shell.
+- `export WORKER_VERCEL_AI_GATEWAY_API_KEY=...` in `pendulum serve`'s shell, listed in machine.json's `env`; serve and doctor name an unlisted SOURCE.
 
 `VERCEL_AI_GATEWAY_API_KEY` and `OPENROUTER_API_KEY` go through Pendulum's relay, outside the sandbox: the worker gets a relay token under that name and `PENDULUM_GATEWAY_URL`. OpenRouter's relayed `/api/v1` endpoints: chat/completions, completions, embeddings, decisions, models; each with `provider.data_collection` deny.
 It needs `socat` and `bwrap`, no `PENDULUM_LOCAL_DOMAINS` entry.

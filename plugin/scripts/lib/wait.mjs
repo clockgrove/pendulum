@@ -231,7 +231,7 @@ export async function waitQueue(repo, { opts, objectiveLabel = "pendulum:objecti
     if (step.read === "state") return objectiveRead(repo, step, { opts: { ...opts, cache }, objectiveLabel, maxParts: now.maxParts, settings: now.settings, appId });
     if (step.read === "open") return restCall(`repos/${repo.full}/issues?state=open&labels=${encodeURIComponent(objectiveLabel)}&per_page=100`, { ...opts, paginate: true, cache });
     // Newest first; a page, so a newer PR from another repository's branch of that name never hides this one's (ownHeadPrs).
-    return ownHeadPrs(repo, await restCall(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${step.issue}`)}&per_page=20`, opts));
+    return ownHeadPrs(await restCall(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${step.issue}`)}&per_page=20`, opts));
   });
 }
 

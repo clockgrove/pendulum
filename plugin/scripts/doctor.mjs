@@ -22,7 +22,7 @@ import { preparePendulumHome, realRoots, runnerLaunch } from "./lib/claude-runne
 import { CODEX_RUNNER_HOME, CONFINEMENT_PROBE, DECOY_LAUNCH, PROBE_MARKER, offListHost, resetCodexState } from "./lib/codex-runner.mjs";
 import { randomBytes } from "node:crypto";
 import { COLUMNS, actionsRefused, blockedByRelations, collaboratorPermission, findProject, getRepo, ghLoginToken, jobLogRead, listRulesets, repoOf, rest, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
-import { APP_ID_VARIABLE, UNION_LOCAL_SETTINGS, localRoute, unionList, valueProblem, appIdVariable, PENDULUM_VERSION, validationRun, GUESS_MAX_HOURS, guessHoursMs, timeZoneName, localLimits, machineSettings, input, mask, logTo, readFlags, resolveInputs, workflowDriftLines, workflowSettings, appliedLayers, ignoredLines, layerLines, organizationVariablesLine, settingLayers, workflowHarness } from "./lib/inputs.mjs";
+import { APP_ID_VARIABLE, GATE_SETTINGS, UNION_LOCAL_SETTINGS, localRoute, unionList, valueProblem, appIdVariable, PENDULUM_VERSION, validationRun, GUESS_MAX_HOURS, guessHoursMs, timeZoneName, localLimits, machineSettings, input, mask, logTo, readFlags, resolveInputs, workflowDriftLines, workflowSettings, appliedLayers, ignoredLines, layerLines, organizationVariablesLine, settingLayers, workflowHarness } from "./lib/inputs.mjs";
 import { machineZone } from "./lib/clock.mjs";
 import { REVIEW_LABEL, commandRefs, commandText, dependenciesRefused, parseMaintainer, protectedPaths, refusalReason, selfLogin, setupGuard, unprotectedFiles } from "./lib/logic.mjs";
 import { SAFE_PATH, agentUser, exec, onPath, whichSync } from "./lib/proc.mjs";
@@ -33,7 +33,7 @@ import { unprefixedGatewayKey, unrelayedGatewayKeys } from "./lib/worker-relay.m
 import { backend } from "./lib/backend.mjs";
 import { LFS_FETCH_WARN_BYTES, defaultFetch, lfsVersion, usesLfs } from "./lib/lfs.mjs";
 import { ROUTE_CREDENTIAL_INPUTS, ROUTE_SECRETS, accountEnv, accountSecretText, accountToken, chatgptLogin, defaultAccount, jobLevelCredentials, loadAccounts, routeAccounts, routeAccountsText, routeAutoSetting, routeCredentialEnv, routeCredentialSecrets, routeInputs, routeSecretSuffix, routeStageAccount, sandboxRoots } from "./lib/accounts.mjs";
-import { LOCAL_DOMAINS, PREVIOUS_NAME, SRT_FIX, SRT_FLOOR, TOKEN_LINK_FIX, pendulumKeyDir, previousKeyDirProblem, cloneRepo, codexLocalConfig, tokenLinkDetail, codexWrapper, credentialPaths, committedWorkflowEnv, droppedDomains, gitGuardScript, harnessInstall, harnessLogins, harnessOuterSettings, localBaseEnv, localEnvNames, localEnvRefusedLine, LOCAL_ENV_FIX, localToken, loginsExposedBy, ownLogin, ownLoginProblems, outerProbe, sandboxDroppedHosts, readWorkflowEnv, srtAtFloor, srtVersion, stageTemp, stageTmpBase, workflowEnv, writeOuterBwrap } from "./lib/local.mjs";
+import { LOCAL_DOMAINS, PREVIOUS_NAME, SRT_FIX, SRT_FLOOR, TOKEN_LINK_FIX, pendulumKeyDir, previousKeyDirProblem, cloneRepo, codexLocalConfig, tokenLinkDetail, codexWrapper, credentialPaths, committedWorkflowEnv, droppedDomains, gitGuardScript, harnessInstall, harnessLogins, harnessOuterSettings, localBaseEnv, localEnvNames, localEnvRefusedLine, LOCAL_ENV_FIX, workerSecretSources, localToken, loginsExposedBy, ownLogin, ownLoginProblems, outerProbe, sandboxDroppedHosts, readWorkflowEnv, srtAtFloor, srtVersion, stageTemp, stageTmpBase, workflowEnv, writeOuterBwrap } from "./lib/local.mjs";
 import { parseYaml, workflowEvents, writeGrants } from "./lib/yaml.mjs";
 import { appIdSetLine, appIdWhyText, learnAppId } from "./lib/app-id.mjs";
 import { AGENT_HOME, AGENT_USER, agentHomeProblem, agentLauncher } from "./lib/agent.mjs";
@@ -317,10 +317,14 @@ export function localEnvWorkerNames(spec, localEnv) {
   return String(localEnv || "").split(/[\s,]+/).filter((n) => n && named.has(n));
 }
 
-export function workerSecretChecks({ inputs, env = process.env, pendulumKey = () => pendulumKeys({ inputs, env }) }) {
+export function workerSecretChecks({ inputs, env = process.env, pendulumKey = () => pendulumKeys({ inputs, env }), allowed = null }) {
   if (!String(inputs.workerSecrets || "").trim()) return [];
   const values = parseSecretValues(inputs.workerSecretValues);
-  const ws = workerSecrets({ spec: inputs.workerSecrets, lookup: (s) => values.get(s) ?? (env.GITHUB_ACTIONS ? undefined : env[s]), pendulumKey: pendulumKey() });
+  // Local mode reads a SOURCE from this shell only when machine.json's `env` allows it (`allowed`; localEnvChecks names
+  // the rest): null, no such gate.
+  const barred = (s) => !!allowed && !allowed.includes(s) && !values.has(s);
+  const ws = workerSecrets({ spec: inputs.workerSecrets, lookup: (s) => values.get(s) ?? (env.GITHUB_ACTIONS || barred(s) ? undefined : env[s]), pendulumKey: pendulumKey() });
+  ws.missing = ws.missing.filter((n) => !ws.entries.some((e) => e.name === n && barred(e.source)));
   const out = [];
   for (const r of ws.refused) out.push(WARN("worker secrets", `refused ${refusedEntry(r)}: ${REFUSAL_TEXT[r.code]}`, "remove it from worker_secrets (PENDULUM_WORKER_SECRETS); pass a key of its own as NAME=SOURCE"));
   // A gateway key under the unprefixed name: a FAIL, so the work stage's job checks Block before any run.
@@ -3042,17 +3046,22 @@ export function localDomainChecks({ inputs, env = process.env, local }) {
 }
 
 /**
- * Local mode: the shell variables PENDULUM_LOCAL_ENV names (`env`'s, this shell's over the repository's) against this
- * machine's allow-list, machine.json's `env` (lib/local.mjs localEnvNames, as serve's baseEnv splits them): a WARN naming
- * each that no stage gets, else a PASS naming those every stage gets; nothing when it names none.
+ * Local mode: the shell variables a stage may get against this machine's allow-list, machine.json's `env` (lib/local.mjs
+ * localEnvNames, as serve's localEnv splits them): those PENDULUM_LOCAL_ENV names (`env`'s, this shell's over the
+ * repository's) and the worker secrets' SOURCEs (`workerSecrets`, the worker_secrets setting). A WARN naming each that
+ * is not allowed, else a PASS naming those that pass; nothing when neither names any.
  */
-export function localEnvChecks({ env = process.env, local, home = homedir() }) {
+export function localEnvChecks({ env = process.env, local, home = homedir(), secretSpec = "" }) {
   const requested = String(env.PENDULUM_LOCAL_ENV || "").split(/[\s,]+/).filter(Boolean);
-  if (!local || !requested.length) return [];
+  const sources = workerSecretSources(secretSpec);
+  if (!local || !(requested.length || sources.length)) return [];
   const allowed = machineEnv({ home });
-  const { passed, refused } = localEnvNames(requested, allowed.names);
-  if (refused.length) return [WARN("PENDULUM_LOCAL_ENV", localEnvRefusedLine({ refused, problem: allowed.problem }), LOCAL_ENV_FIX)];
-  return [PASS("PENDULUM_LOCAL_ENV", `${passed.join(", ")} reach every local stage from this shell (machine.json allows ${passed.length === 1 ? "it" : "them"})`)];
+  const shared = localEnvNames(requested, allowed.names);
+  const secrets = localEnvNames(sources, allowed.names);
+  const line = localEnvRefusedLine({ refused: shared.refused, secrets: secrets.refused, problem: allowed.problem });
+  if (line) return [WARN("machine.json env", line, LOCAL_ENV_FIX)];
+  const them = (xs) => (xs.length === 1 ? "it" : "them");
+  return [PASS("machine.json env", [...(shared.passed.length ? [`${shared.passed.join(", ")} reach every local stage from this shell`] : []), ...(secrets.passed.length ? [`worker_secrets' SOURCE ${secrets.passed.join(", ")} reach the worker`] : [])].join("; ") + ` (machine.json allows ${them([...shared.passed, ...secrets.passed])})`)];
 }
 
 /**
@@ -3164,8 +3173,12 @@ export function settingsRows(layers, { verbose = true } = {}) {
     .filter((k) => layers.from?.[k] !== "variable" && String(layers.values[k] ?? "") !== "" && valueProblem(k, String(layers.values[k])))
     .sort()
     .map((k) => `${k} ${JSON.stringify(String(layers.values[k]).slice(0, 40))} (${layers.from[k] === "machine" ? "this machine" : layers.from[k]}): ${valueProblem(k, String(layers.values[k]))}`);
+  // A command or gate a repository variable alone sets (inputs.mjs GATE_SETTINGS): the variable is ignored and the
+  // workflow sets none, so the gate the repository meant is not in force.
+  const gateless = (layers.excluded || []).filter((k) => GATE_SETTINGS.has(k) && String(layers.values?.[k] ?? "").trim() === "").sort();
   return [
     PASS("settings", lines.length ? `each over the one below (Pendulum's defaults, the workflow, the repository's variables, this machine)${more}:\n       ${lines.join("\n       ")}` : `every one at Pendulum's defaults${more}`),
+    ...(gateless.length ? [FAIL("gate settings", `${gateless.join(", ")} ${gateless.length === 1 ? "is" : "are"} set only as a repository variable, which Pendulum ignores, and the workflow sets none: ${gateless.length === 1 ? "that command or gate is" : "those commands or gates are"} not in force`, "move each into .github/workflows/pendulum.yml's env block on the default branch, through a pull request, then delete the variable")] : []),
     ...(ignored.length ? [WARN("repository variables", ignored.join("; "), "delete or correct those variables; a setting only the workflow file sets goes in its env block, through a pull request")] : []),
     ...(untaken.length ? [WARN("setting values", `${untaken.join("; ")}; each reads as its default`, "correct the value in the workflow's env block (or this machine's environment)")] : []),
   ];
@@ -3221,10 +3234,10 @@ async function main() {
   const results = [defaultsCheck(inputs), ...(previous ? [FAIL("key folder", previous, `mv ${join(homedir(), ".config", PREVIOUS_NAME)} ${pendulumKeyDir(homedir())}`)] : []), ...(linked ? [linked] : []), ...source, ...settingsRows(layers, { verbose: !!args.verbose }), timeZoneCheck(stage), reviewValidationCheck(inputs), ...ownerLimitChecks({ inputs, local, stage })];
   results.push(...(await credentialChecks({ inputs, probe: !!args.probe, local })));
   results.push(...(await reviewerCredentialChecks({ inputs, probe: !!args.probe, local })));
-  results.push(...workerSecretChecks({ inputs, env }));
+  results.push(...workerSecretChecks({ inputs, env, allowed: local ? machineEnv().names : null }));
   results.push(...gatewayRelayChecks({ inputs, env }));
   results.push(...localDomainChecks({ inputs, env, local }));
-  results.push(...localEnvChecks({ env, local }));
+  results.push(...localEnvChecks({ env, local, secretSpec: inputs.workerSecrets }));
   // The login a stage of this harness runs on: its default declared account's, else this shell's (lib/accounts.mjs).
   // The clone's directory is a root a sandbox writes under only when doctor runs from one (as serve does from its own).
   const clone = found && !found.noClone ? checkout : null;

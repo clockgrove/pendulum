@@ -399,11 +399,26 @@ test("#1374: doctor names each PENDULUM_LOCAL_ENV name this machine does not all
   const { machineEnv } = await import("../scripts/lib/machine.mjs");
   const env = { PENDULUM_LOCAL_ENV: "DATABASE_URL, AWS_SECRET_ACCESS_KEY" };
   const [warn] = localEnvChecks({ env, local: true, home: homeWith({ env: ["DATABASE_URL"] }) });
-  assert.deepEqual([warn.status, warn.detail], ["WARN", "PENDULUM_LOCAL_ENV names AWS_SECRET_ACCESS_KEY, which this machine does not allow: no stage gets it"]);
+  assert.deepEqual([warn.name, warn.status, warn.detail], ["machine.json env", "WARN", localEnvRefusedLine({ refused: ["AWS_SECRET_ACCESS_KEY"] })]);
   assert.equal(warn.fix, LOCAL_ENV_FIX);
   const unusable = homeWith({ env: 1 });
   assert.ok(machineEnv({ home: unusable }).problem);
   assert.equal(localEnvChecks({ env, local: true, home: unusable })[0].detail, localEnvRefusedLine({ refused: ["DATABASE_URL", "AWS_SECRET_ACCESS_KEY"], problem: machineEnv({ home: unusable }).problem }), "an unusable list allows none, and says why");
   assert.deepEqual(localEnvChecks({ env, local: true, home: homeWith({ env: ["DATABASE_URL", "AWS_SECRET_ACCESS_KEY"] }) }).map((c) => c.status), ["PASS"]);
   assert.deepEqual(localEnvChecks({ env, local: false, home: home() }), [], "local mode's alone");
+});
+
+test("#1386: a worker_secrets SOURCE reaches the worker from the shell only when this machine's machine.json `env` allows it, and doctor names the one it does not", async () => {
+  const { localEnvChecks } = await import("../scripts/doctor.mjs");
+  const { localEnvRefusedLine } = await import("../scripts/lib/local.mjs");
+  const { localSecretValues } = await import("../scripts/lib/worker-secrets.mjs");
+  const spec = "NPM_TOKEN, DEPLOY_KEY=SHELL_DEPLOY_KEY";
+  const shell = { NPM_TOKEN: "npm-1", SHELL_DEPLOY_KEY: "deploy-1" };
+  const machine = homeWith({ env: ["NPM_TOKEN"] });
+  const local = Object.assign(Object.create(Local.prototype), { repoFull: "o/r", harness: "claude", wf: { PENDULUM_WORKER_SECRETS: spec }, machine: { home: machine } }).localEnv();
+  assert.deepEqual([local.secrets, local.allowed], [{ passed: ["NPM_TOKEN"], refused: ["SHELL_DEPLOY_KEY"] }, ["NPM_TOKEN"]]);
+  assert.equal(localSecretValues(spec, shell, local.allowed), "NPM_TOKEN=npm-1", "the stage's values: the allowed source alone");
+  assert.equal(localSecretValues(spec, shell, null), "NPM_TOKEN=npm-1\nSHELL_DEPLOY_KEY=deploy-1", "null: no gate (the redaction scan's read)");
+  const [row] = localEnvChecks({ env: {}, local: true, home: machine, secretSpec: spec });
+  assert.deepEqual([row.name, row.status, row.detail], ["machine.json env", "WARN", localEnvRefusedLine({ secrets: ["SHELL_DEPLOY_KEY"] })]);
 });

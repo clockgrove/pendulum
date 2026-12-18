@@ -299,7 +299,7 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
  * (inside FINISH_RETRY_MS), rather than finish with the claim unbooked.
  */
 export async function bookClosingMerge(repo, issue, opts) {
-  const [newest] = ownHeadPrs(repo, await rest(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${issue}`)}&sort=created&direction=desc&per_page=20`, opts));
+  const [newest] = ownHeadPrs(await rest(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${issue}`)}&sort=created&direction=desc&per_page=20`, opts));
   if (!newest?.merged_at) return null;
   const comments = await listComments(repo, issue, opts);
   const exits = exitsOf(comments, issue);

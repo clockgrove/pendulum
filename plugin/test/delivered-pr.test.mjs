@@ -30,10 +30,11 @@ test("#261: a PR marked ready is returned as delivered, so a later Block in the 
 });
 
 test("#1375: a lookup by branch takes only PRs whose head is in the repository itself, never another repository's of the same owner and branch name", () => {
-  const repo = { full: "acme/app", owner: "acme" };
-  const pr = (number, full_name) => ({ number, head: { ref: "pendulum/7", repo: full_name === null ? null : { full_name } } });
-  // GitHub's `pulls?head=acme:pendulum/7`, newest first: acme's other repository's PR, a deleted head repository's, then this one's.
-  const listed = [pr(12, "acme/app-fork"), pr(11, null), pr(10, "Acme/App")];
-  assert.deepEqual(ownHeadPrs(repo, listed).map((p) => p.number), [10]);
-  assert.deepEqual(ownHeadPrs(repo, null), []);
+  const base = { repo: { id: 1, full_name: "acme/app" } };
+  const pr = (number, head) => ({ number, base, head: { ref: "pendulum/7", repo: head } });
+  // GitHub's `pulls?head=acme:pendulum/7` on acme/app, newest first: acme's other repository's PR, a deleted head
+  // repository's, then this one's, its name read in another case (the ids decide, never the name).
+  const listed = [pr(12, { id: 2, full_name: "acme/app" }), pr(11, null), pr(10, { id: 1, full_name: "Acme/App" })];
+  assert.deepEqual(ownHeadPrs(listed).map((p) => p.number), [10]);
+  assert.deepEqual(ownHeadPrs(null), []);
 });

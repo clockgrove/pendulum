@@ -24,9 +24,12 @@ const MARK = (n) => marker(Number(n), "held");
 const iso = (ms) => new Date(ms).toISOString();
 const money = (v) => Math.round(Number(v) * 100) / 100;
 
-/** What lifts a hold of `cap` before it lifts by itself at `until` (ISO): the setting to raise, and where it is set. */
+/**
+ * What lifts a hold of `cap` before it lifts by itself at `until` (ISO): the setting raised in the reviewed workflow file,
+ * since a repository variable may only lower a money cap (inputs.mjs MONEY_BOUNDS), and any such variable deleted.
+ */
 export const holdFix = (cap, until) =>
-  `Raise \`${cap}\` (\`gh variable set ${HOLD_CAPS[cap]} --body <dollars>\`, which a running \`pendulum serve\` takes at its next settings read; where the workflow's env or, in local mode, the machine's environment sets ${HOLD_CAPS[cap]}, change it there), or set it to 0 for no cap; else the hold lifts at ${until} (UTC midnight)`;
+  `Raise \`${cap}\` in the workflow file (${HOLD_CAPS[cap]} in .github/workflows/pendulum.yml's env block on the default branch, or a re-render with setup's \`--${cap.replace(/_/g, "-")} <dollars>\`), or set it to 0 there for no cap, and delete any ${HOLD_CAPS[cap]} repository variable, which can only lower it; else the hold lifts at ${until} (UTC midnight)`;
 
 /** The hold's reason as a line and the note say it: the cap, the day's spend against it, and what is held. */
 export const holdReason = (rec) => `today's spend (UTC) is ${rec.spend}, which has reached ${rec.cap} ($${rec.limit}); no Queued Objective starts and no lost stage relaunches until it lifts`;

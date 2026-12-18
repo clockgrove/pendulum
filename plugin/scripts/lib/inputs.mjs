@@ -240,9 +240,15 @@ export function workflowSettings(wf = {}) {
   return { kept, dropped, otherRoute };
 }
 /**
- * Settings that steer trust or money's route, whom Pendulum answers and what gates a merge or a change (the triage
- * model every gating decision call asks and its confidence floor, the toolchain paths a fix pass may not touch), what a
- * stage may reach or receive or what it publishes, the commands a stage runs (validation, local database init), or how
+ * The commands a stage runs and the settings of the gates a change passes (#1374): validation, local validation and the
+ * local database's init; the toolchain paths a fix pass may not touch; who answers the gating decision calls
+ * (decision_route), the model they ask and its confidence floor. Workflow-file-only (WORKFLOW_ONLY_SETTINGS); doctor
+ * FAILs on one a repository variable alone sets (doctor.mjs settingsRows), since that gate is not in force.
+ */
+export const GATE_SETTINGS = new Set(["VALIDATION", "LOCAL_VALIDATION", "LOCAL_DB_INIT", "TOOLCHAIN_PATHS", "DECISION_ROUTE", "TRIAGE_MODEL", "TRIAGE_MIN_CONFIDENCE"].map((n) => `PENDULUM_${n}`));
+/**
+ * Settings that steer trust or money's route, whom Pendulum answers and what gates a merge or a change
+ * (GATE_SETTINGS), what a stage may reach or receive or what it publishes, the commands a stage runs (GATE_SETTINGS), or how
  * it is set up and installed (the binaries it runs and the Node.js it runs on included), and the ids of the App, the sandbox vendor
  * and the federation endpoint the credentials go with, and the dispatcher's own per-run `image_owed`: only the reviewed
  * workflow file sets them, never a repository variable (#284, #1374), since anyone with write access can set one. One set as a
@@ -254,8 +260,10 @@ export const WORKFLOW_ONLY_SETTINGS = new Set(
     ...["THIRD_PARTY_REVIEWERS", "THIRD_PARTY_WAIT_MINUTES", "RED_LABELS", "REVIEW_POLICY", "REVIEW_VALIDATION", "CI_CHECKS", "PG_BIN", "NODE_VERSION", "PROJECT"],
     ...["CROSS_OS_WORKFLOW", "CROSS_OS_CHECKS", "CROSS_OS_WAIT_MINUTES", "PATH_CHECKS"],
     ...["APP_ID", "ANTHROPIC_OIDC_EXCHANGE_URL", "VERCEL_TEAM_ID", "VERCEL_PROJECT_ID", "IMAGE_OWED"],
-    ...["PUBLISH_TRANSCRIPTS", "VALIDATION", "LOCAL_VALIDATION", "LOCAL_DB_INIT", "TOOLCHAIN_PATHS", "TRIAGE_MODEL", "TRIAGE_MIN_CONFIDENCE"],
-  ].map((n) => `PENDULUM_${n}`),
+    ...["PUBLISH_TRANSCRIPTS"],
+  ]
+    .map((n) => `PENDULUM_${n}`)
+    .concat([...GATE_SETTINGS]),
 );
 /** The settings a repository variable of the same name sets over the workflow's env block (#284): caps (a money cap only lower, MONEY_BOUNDS), the harness, models, effort, sweep, scheduling. */
 export const VARIABLE_SETTINGS = new Set([...WORKFLOW_SETTINGS].filter((k) => !WORKFLOW_ONLY_SETTINGS.has(k)));
@@ -480,12 +488,13 @@ const TRIAGE_FLOOR_OF = "PENDULUM_TRIAGE_MIN_CONFIDENCE";
  * only higher. The reviewed workflow file sets either way.
  */
 export const MONEY_BOUNDS = Object.freeze({ PENDULUM_MAX_USD: "cap", PENDULUM_DAILY_USD: "cap", PENDULUM_MAX_OBJECTIVE_USD: "cap", PENDULUM_COPILOT_CREDIT_USD: "price" });
+/** A MONEY_BOUNDS setting's text as the value in force, `{value, own}`: `own` false when it reads as Pendulum's default. */
 const moneyValue = (name, v) => {
   const s = String(v ?? "").trim();
   const n = number(s) ? Number(s) : null;
-  if (MONEY_BOUNDS[name] === "price") return n > 0 ? n : COPILOT_CREDIT_USD;
-  if (n === null) return moneyValue(name, DEFAULTS[name.replace(/^PENDULUM_/, "").toLowerCase()] || "0");
-  return n > 0 ? n : Infinity;
+  if (MONEY_BOUNDS[name] === "price") return n > 0 ? { value: n, own: true } : { value: COPILOT_CREDIT_USD, own: false };
+  if (n === null) return { value: moneyValue(name, DEFAULTS[name.replace(/^PENDULUM_/, "").toLowerCase()] || "0").value, own: false };
+  return { value: n > 0 ? n : Infinity, own: true };
 };
 /**
  * The variables (`kept`, variableSettings's) that would loosen a MONEY_BOUNDS setting over `below` (the values the
@@ -495,10 +504,11 @@ export function moneyLoosened(below = {}, kept = {}) {
   const out = [];
   for (const [name, kind] of Object.entries(MONEY_BOUNDS)) {
     if (!(name in kept)) continue;
-    const was = moneyValue(name, below[name]);
-    const now = moneyValue(name, kept[name]);
+    const { value: was, own } = moneyValue(name, below[name]);
+    const now = moneyValue(name, kept[name]).value;
     if (kind === "cap" ? now <= was : now >= was) continue;
-    const whose = String(below[name] ?? "").trim() ? "the workflow's" : "Pendulum's default";
+    // Whose value stands: the workflow's only where it is one Pendulum takes, else the default it reads as.
+    const whose = own ? "the workflow's" : "Pendulum's default";
     out.push({ name, value: String(kept[name]), why: kind === "cap" ? `${now === Infinity ? "no cap, " : ""}over ${whose} ${was === Infinity ? "(no cap)" : was}: a variable may only lower a money cap` : `under ${whose} ${was}: a variable may only raise the price per AI credit` });
   }
   return out;

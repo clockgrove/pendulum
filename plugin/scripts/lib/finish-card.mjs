@@ -1755,7 +1755,7 @@ const cardIo = (repo, n, opts, records) => async (step) => {
   if (step.owed) return owedIo(repo, opts)(step);
   switch (step.read ?? step.write) {
     case "branch":
-      return ownHeadPrs(repo, await rest(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${n}`)}&sort=created&direction=desc&per_page=20`, opts));
+      return ownHeadPrs(await rest(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${n}`)}&sort=created&direction=desc&per_page=20`, opts));
     case "comments":
       return listComments(repo, n, opts);
     case "timeline":

@@ -2577,10 +2577,20 @@ export function localEnvNames(requested = [], allowed = []) {
   const names = [...new Set(requested.filter(Boolean))];
   return { passed: names.filter((n) => ok.has(n)), refused: names.filter((n) => !ok.has(n)) };
 }
-/** What serve and doctor say of PENDULUM_LOCAL_ENV's `refused` names (localEnvNames), with machine.json's `problem`. */
-export const localEnvRefusedLine = ({ refused, problem = null }) => `PENDULUM_LOCAL_ENV names ${refused.join(", ")}, which this machine does not allow${problem ? ` (${problem})` : ""}: no stage gets ${refused.length === 1 ? "it" : "them"}`;
+/**
+ * What serve and doctor say of the shell variables this machine does not allow (localEnvNames's `refused`): those
+ * PENDULUM_LOCAL_ENV names (`refused`) and the worker secrets' SOURCEs (`secrets`), with machine.json's `problem`; ""
+ * when there are none.
+ */
+export function localEnvRefusedLine({ refused = [], secrets = [], problem = null }) {
+  const them = (xs) => (xs.length === 1 ? "it" : "them");
+  const parts = [...(refused.length ? [`PENDULUM_LOCAL_ENV's ${refused.join(", ")} (no stage gets ${them(refused)})`] : []), ...(secrets.length ? [`worker_secrets' SOURCE ${secrets.join(", ")} (the worker does not get ${them(secrets)})`] : [])];
+  return parts.length ? `this machine does not allow ${parts.join(" or ")}${problem ? `: ${problem}` : ""}` : "";
+}
 /** The fix for localEnvRefusedLine. */
 export const LOCAL_ENV_FIX = 'to pass one, add its name to "env" in ~/.cache/pendulum/machine.json, such as {"env": ["DATABASE_URL"]}';
+/** The SOURCE names a worker_secrets setting (`spec`) reads from the shell, in order, each once. */
+export const workerSecretSources = (spec) => [...new Set(parseWorkerSecrets(spec).entries.map((e) => e.source))];
 
 /**
  * The env a local child starts from: an allow-list, not the developer's whole shell, so AWS_*, NPM_TOKEN
