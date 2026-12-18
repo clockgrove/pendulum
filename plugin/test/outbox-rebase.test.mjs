@@ -482,6 +482,8 @@ test("#763: a conflict pass that keeps an entry the branch removed from a JSON a
   // transcript, exit 1): it is not run (worker.mjs conflictRerun), and the Block names no pass that did not restore.
   const none = parseUsage("claude", readFileSync(new URL("./fixtures/claude-2.1.353-resume-target-not-found.jsonl", import.meta.url), "utf8"), "claude-opus-5-5", 1, {});
   assert.deepEqual([none.turns, none.startupFailure, ranNoTurn(none)], [0, "resume_target_not_found", true]);
+  // Codex counts only completed turns: a failed one that did work still reads zero, and that is no proof nothing ran.
+  assert.equal(ranNoTurn({ ok: false, harness: "codex", turns: 0, tokens: {}, models: {} }), false);
   const unrun = await sendBack(false, false, !ranNoTurn(none));
   assert.deepEqual([said(unrun.why, true), said(unrun.why, false)], [false, true]);
   assert.equal(await unrun.t.box.push(), false);

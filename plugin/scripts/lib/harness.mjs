@@ -1617,11 +1617,12 @@ const usedModel = (rec) => Object.keys(rec?.models || {}).length > 0 || ["input"
 
 /**
  * A failed pass that ran no turn, by the harness's own report: Claude Code naming no session to resume
- * (`startup_failure_reason: "resume_target_not_found"`), or a result of zero turns with no model usage and no provider
- * error. Such a pass did nothing, whatever it wrote on stdout: its callers report it as not run (worker.mjs
+ * (`startup_failure_reason: "resume_target_not_found"`), or a Claude result of zero turns (`num_turns`, the turns it
+ * started) with no model usage and no provider error. Codex counts only the turns it completed, so its zero says nothing
+ * of a turn that ran and failed. Such a pass did nothing, whatever it wrote on stdout: its callers report it as not run (worker.mjs
  * conflictRerun, review.mjs), and a resume that ended so runs fresh (resumeUnstarted).
  */
-export const ranNoTurn = (rec) => !!rec && !rec.ok && (rec.startupFailure === "resume_target_not_found" || (rec.turns === 0 && !usedModel(rec) && !rec.providerError));
+export const ranNoTurn = (rec) => !!rec && !rec.ok && (rec.startupFailure === "resume_target_not_found" || (rec.harness === "claude" && rec.turns === 0 && !usedModel(rec) && !rec.providerError));
 
 /**
  * A resumed pass that never started, and nothing else ended it (a stop, the wall clock, a hang judgement, the dollar
