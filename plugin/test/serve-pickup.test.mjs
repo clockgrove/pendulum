@@ -80,6 +80,15 @@ test("pinDecision: a release tag or a full SHA other than the running one is fol
   assert.deepEqual(pinDecision(["v0.10.0"], running), { follow: true, ref: "v0.10.0" }, "versions compare as numbers");
 });
 
+test("pinDecision: a pre-release tag is a release, ordered by semver: before its release, rc.2 before rc.10 (#1413)", () => {
+  const rc = (version) => ({ version, commit: "a".repeat(40) });
+  assert.deepEqual(pinDecision(["v1.0.0-rc.1"], rc("0.10.123")), { follow: true, ref: "v1.0.0-rc.1" });
+  assert.deepEqual(pinDecision(["v1.0.0-rc.1"], rc("1.0.0-rc.1")), { same: true });
+  assert.deepEqual(pinDecision(["v1.0.0-rc.10"], rc("1.0.0-rc.2")), { follow: true, ref: "v1.0.0-rc.10" });
+  assert.deepEqual(pinDecision(["v1.0.0"], rc("1.0.0-rc.2")), { follow: true, ref: "v1.0.0" });
+  for (const [ref, version] of [["v1.0.0-rc.2", "1.0.0"], ["v1.0.0-rc.2", "1.0.0-rc.10"], ["v1.0.0-rc", "1.0.0-rc.1"]]) assert.equal(pinDecision([ref], rc(version)).older, true, `${ref} under ${version}`);
+});
+
 test("releaseCheckout: each switch fetches a fresh checkout of a tag, or of a SHA on Pendulum's main that comes after the running commit; anything else is refused", async () => {
   const fx = pendulumRepo();
   const home = mkdtempSync(join(tmpdir(), "home-"));

@@ -17,6 +17,7 @@ import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { RELEASE_TAG } from "../plugin/scripts/lib/logic.mjs";
 import { parseYaml } from "../plugin/scripts/lib/yaml.mjs";
 
 export const SKILL_PAGE = { lines: 60, words: 700 };
@@ -112,7 +113,7 @@ export function unshippedRefs(pluginDir) {
     let text = readFileSync(file, "utf8");
     for (const [link, ref, path, anchor] of text.matchAll(PENDULUM_LINK)) {
       const target = join(checkout, path.replace(/\/$/, ""));
-      if (!/^v\d+\.\d+\.\d+$/.test(ref)) flag(link, "a link into Pendulum's repository pins a release tag (vX.Y.Z)");
+      if (!RELEASE_TAG.test(ref)) flag(link, "a link into Pendulum's repository pins a release tag (vX.Y.Z, or vX.Y.Z-rc.N)");
       else if (!existsSync(target)) flag(link, `the checkout has no ${path}`);
       else if (anchor && (statSync(target).isDirectory() || !readFileSync(target, "utf8").split("\n").some((l) => /^#{1,6}\s/.test(l) && slug(l.replace(/^#+\s+/, "")) === anchor))) flag(link, `${path} has no heading #${anchor}`);
     }

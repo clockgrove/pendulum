@@ -4277,12 +4277,18 @@ export function findingsOf(body) {
  * A pass's times in milliseconds (`ms`) take 7 characters more than the seconds of a line from before them (`t`), a few
  * percent of a typical pass's entry, so a little fewer passes fit: a stage of 20 still does.
  */
+/**
+ * A Pendulum version as its records carry it: major.minor.patch, then an optional pre-release and an optional build part
+ * (semver: 1.0.0-rc.1+0a1b2c3d4e5f), each bounded.
+ */
+export const VERSION_SHAPE = /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[0-9A-Za-z.-]{1,40})?(?:\+[0-9A-Za-z.-]{1,40})?$/;
+/** A release tag of Pendulum's: `v` and a version with no build part (v0.10.123, v1.0.0-rc.1). */
+export const RELEASE_TAG = /^v\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[0-9A-Za-z.-]{1,40})?$/;
 export const LEDGER_MAX = 6_000;
 const LEDGER = /^<!-- pendulum:ledger (\{[^\n]*\}) -->$/m;
 const LEDGER_LABEL = /^[a-z][a-z0-9-]{0,60}$/;
 const LEDGER_MODEL = /^[A-Za-z0-9._:/-]{1,80}$/;
 const LEDGER_EFFORT = /^[a-z]{1,16}$/;
-const LEDGER_VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:[-+][A-Za-z0-9.-]{1,40})?$/;
 const ledgerUsd = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.round(v * 1e6) / 1e6 : null);
 const ledgerCount = (v) => (typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : null);
 const ledgerWord = (re, v) => (typeof v === "string" && re.test(v) ? v : null);
@@ -4319,7 +4325,7 @@ export function ledgerMarker(ledger, { model = null, version = null, published =
   const passes = (Array.isArray(ledger) ? ledger : []).filter((e) => e && typeof e === "object");
   const shown = (x) => (Array.isArray(published) && published.includes(x) ? x : null);
   const stageModel = Array.isArray(published) && !published.length ? ledgerWord(LEDGER_MODEL, model) : shown(ledgerWord(LEDGER_MODEL, model));
-  const top = { ...(ledgerWord(LEDGER_VERSION, version) ? { v: version } : {}), ...(stageModel ? { m: stageModel } : {}) };
+  const top = { ...(ledgerWord(VERSION_SHAPE, version) ? { v: version } : {}), ...(stageModel ? { m: stageModel } : {}) };
   const firstBilling = ledgerBilling(passes[0]?.billing);
   if (firstBilling) top.b = firstBilling;
   const p = passes.map((e) => {
@@ -4415,7 +4421,7 @@ export function ledgerOfComment(body) {
       firstCache: c ? { cached: ledgerCount(c[0]), written: ledgerCount(c[1]) } : null,
     };
   });
-  return { ledger, model, version: ledgerWord(LEDGER_VERSION, v.v) };
+  return { ledger, model, version: ledgerWord(VERSION_SHAPE, v.v) };
 }
 
 const money = (n) => (Number.isFinite(n) ? `$${n.toFixed(n < 1 ? 4 : 2)}` : "?");

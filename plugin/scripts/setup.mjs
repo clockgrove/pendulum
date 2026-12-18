@@ -39,7 +39,7 @@ import { drive } from "./lib/steps.mjs";
 import { PROJECTION, WAITING_DESCRIPTION } from "./lib/reconcile.mjs";
 import { DEFAULTS, PENDULUM_VERSION, localRoute, SECRET_INPUTS, VARIABLE_SETTINGS, mask, moneyLoosened, parseArgs, resolveInputs, validationRun } from "./lib/inputs.mjs";
 import { ADAPTERS } from "./lib/adapters/sandbox.mjs";
-import { parseMaintainer, protectedPaths, unprotectedFiles } from "./lib/logic.mjs";
+import { RELEASE_TAG, parseMaintainer, protectedPaths, unprotectedFiles } from "./lib/logic.mjs";
 import { ciRunner, ciWorkflowTriggers, neededSecrets, pinRow, secretReferences, runnerLabels, setupRuns, unreadableRunners } from "./doctor.mjs";
 import { parseYaml, workflowEvents, writeGrants } from "./lib/yaml.mjs";
 import { ACCOUNT_HARNESSES, ROUTE_AUTO_ENV, ROUTE_CREDENTIAL_INPUTS, routeAccounts, routeAccountsText, routeCredentialRef, validAccountName } from "./lib/accounts.mjs";
@@ -1012,7 +1012,7 @@ export async function latestRelease() {
 /** The pin for the latest release's tag (null when unread): the tag, or this plugin's own version for none, an odd one or one from before Pendulum. */
 export function releasePin(tag) {
   // A tag before the first Pendulum release is the product under its previous name (doctor.mjs pinRow): never pinned.
-  return /^v\d+\.\d+\.\d+$/.test(tag || "") && pinRow(tag).status === "PASS" ? tag : `v${PENDULUM_VERSION}`;
+  return RELEASE_TAG.test(tag || "") && pinRow(tag).status === "PASS" ? tag : `v${PENDULUM_VERSION}`;
 }
 
 /** What the App step does, for the dry run. */
