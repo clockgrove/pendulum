@@ -6,7 +6,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { srtSettings, writeBwrapSockets } from "../scripts/lib/local.mjs";
+import { sandboxOwnReads, srtSettings, writeBwrapSockets } from "../scripts/lib/local.mjs";
 
 // #1211: Pendulum's validation, setup and install commands may bind a unix socket in the stage's temp directory, as a
 // test suite does on a CI runner, and reach nothing more than before. Proven in srt itself, with local mode's settings.
@@ -20,7 +20,9 @@ function stage() {
   const tmp = join(base, "1211-own");
   for (const d of [tmp, join(base, "1212-other"), join(root, "host")]) mkdirSync(d, { recursive: true });
   const file = join(root, "srt.json");
-  const settle = () => writeFileSync(file, JSON.stringify(srtSettings({ domains: ["github.com"], writable: [tmp], sockets: [tmp], bwrapPath: writeBwrapSockets(join(root, "usage", "sockets")), hide: [base] })));
+  // The home is hidden (#1370): of it the command reads what the sandbox itself runs, this node included (under nvm or
+  // mise it lives there), as a stage's own commands do (stageReads).
+  const settle = () => writeFileSync(file, JSON.stringify(srtSettings({ domains: ["github.com"], writable: [tmp], readable: sandboxOwnReads(), sockets: [tmp], bwrapPath: writeBwrapSockets(join(root, "usage", "sockets")), hide: [base] })));
   // Asynchronous, so this process's own sockets answer while the command runs.
   const run = (script) =>
     new Promise((resolve) => {
@@ -51,7 +53,7 @@ test("#1211 in srt a validation command binds a unix socket under its TMPDIR and
   const bind = `const net = require("node:net"); const p = require("node:path").join(process.env.TMPDIR, "bridge.sock");
 const s = net.createServer((c) => c.end("ok")); s.on("error", (e) => { console.log(e.code); process.exit(1); });
 s.listen(p, () => net.connect(p).on("data", (d) => { console.log(String(d)); s.close(); }));`;
-  const r = await run(["node", "-e", bind]);
+  const r = await run([process.execPath, "-e", bind]);
   assert.equal(r.stdout.trim(), "ok", r.stderr);
 });
 
@@ -62,7 +64,7 @@ test("#1211 in srt that command still reaches no host socket, other stage's sock
   settle();
   const other = await listen(join(base, "1212-other", "o.sock"));
   try {
-    const sockets = await run(["node", "-e", reach([join(root, "host", "h.sock"), join(base, "1212-other", "o.sock")])]);
+    const sockets = await run([process.execPath, "-e", reach([join(root, "host", "h.sock"), join(base, "1212-other", "o.sock")])]);
     const got = JSON.parse(sockets.stdout || "null");
     assert.ok(got?.length === 2 && got.every((c) => c !== "reached"), sockets.stdout + sockets.stderr);
     // srt's proxy answers CONNECT to a host off the list with 403.

@@ -4,8 +4,8 @@
 // (lib/local.mjs). A stage asks backend() rather than testing for local mode itself, so a third backend is one
 // more entry here.
 import { mkdirSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { GitRefusal, checkGitState, clearHarnessConfig, gitDirChanged, pinGitState, hasLocalLabel, isLocal, localSandbox, mountRoles, protectTrees, restoreCwd, srtConfined } from "./local.mjs";
+import { dirname, join } from "node:path";
+import { GitRefusal, checkGitState, clearHarnessConfig, gitDirChanged, pinGitState, hasLocalLabel, isLocal, localSandbox, mountRoles, protectTrees, restoreCwd, srtConfined, startMarkDir } from "./local.mjs";
 import { SANDBOX_START, agentUser, asAgent, exec, reapAgent } from "./proc.mjs";
 import { ROUTES, deniedHostsFix } from "./logic.mjs";
 import { input, localRoute } from "./inputs.mjs";
@@ -144,9 +144,12 @@ const LOCAL = {
      */
     command: (inner, env, { probe = null, platform = process.platform } = {}) => {
       if (!env.PENDULUM_LOCAL_SRT) return [inner[0], inner.slice(1)];
-      localSandbox(env);
+      const s = localSandbox(env);
       // srt points TMPDIR at /tmp/claude, writable in every srt sandbox on the box; the stage's own one goes back in.
-      const tmp = env.TMPDIR ? ["env", `TMPDIR=${env.TMPDIR}`] : [];
+      // The stage's resolved tools lead PATH (`lead`): a version manager's shim is hidden with the home (#1370).
+      // macOS: git stops on a global config it may not read, so there it reads none.
+      const vars = [...(env.TMPDIR ? [`TMPDIR=${env.TMPDIR}`] : []), ...(s?.lead?.length ? [`PATH=${[...s.lead, env.PATH || ""].join(":")}`] : []), ...(platform === "darwin" ? ["GIT_CONFIG_GLOBAL=/dev/null"] : [])];
+      const tmp = vars.length ? ["env", ...vars] : [];
       const rest = [...tmp, ...(env.PENDULUM_LOCAL_DB === "1" && env.PENDULUM_DB_WRAP === "1" ? ["pendulum-db"] : []), ...inner];
       // The sandbox probe (lib/probe.mjs): the same settings through srt's library, its violations written to `probe`.
       if (probe) return [process.execPath, markStart([PROBE_SRT, env.PENDULUM_LOCAL_SRT, probe, "--", ...rest], env.PENDULUM_LOCAL_SRT, env, platform)];
@@ -159,7 +162,8 @@ const LOCAL = {
      */
     git: (inner, env, { platform = process.platform } = {}) => {
       if (!env.PENDULUM_LOCAL_SRT_GIT) throw new Error("local mode without its git sandbox settings (PENDULUM_LOCAL_SRT_GIT); refusing to run git on the agent's checkout unsandboxed");
-      const tmp = env.TMPDIR ? ["env", `TMPDIR=${env.TMPDIR}`] : [];
+      const vars = [...(env.TMPDIR ? [`TMPDIR=${env.TMPDIR}`] : []), ...(platform === "darwin" ? ["GIT_CONFIG_GLOBAL=/dev/null"] : [])];
+      const tmp = vars.length ? ["env", ...vars] : [];
       return ["srt", markStart(["-s", env.PENDULUM_LOCAL_SRT_GIT, "--", ...tmp, ...inner], env.PENDULUM_LOCAL_SRT_GIT, env, platform)];
     },
     /** The harness runs its model's commands in its own sandbox (lib/local.mjs), and refuses without the settings. */
@@ -238,7 +242,7 @@ export const BACKENDS = { actions: ACTIONS, local: LOCAL };
  */
 export function markStart(args, settings, env, platform = process.platform) {
   // Not enumerable: the launch's words compare and print as they are.
-  if (platform === "linux") Object.defineProperty(args, SANDBOX_START, { value: { dir: resolve(dirname(settings), "starts"), at: args.indexOf("--") + 1, mounts: () => mountRoles(env) } });
+  if (platform === "linux") Object.defineProperty(args, SANDBOX_START, { value: { dir: startMarkDir(settings), at: args.indexOf("--") + 1, mounts: () => mountRoles(env) } });
   return args;
 }
 

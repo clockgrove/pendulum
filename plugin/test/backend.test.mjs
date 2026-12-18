@@ -400,7 +400,9 @@ test("the outer sandbox: host sockets unreadable, the harness's settings, MCP co
   const s = harnessOuterSettings({ harness: "claude", writable: ["/c"], clone: "/c", home: "/h", env: { SSH_AUTH_SOCK: "/tmp/ssh-x/agent.1" } });
   const covered = (list, p) => list.some((q) => p === q || p.startsWith(`${q}/`));
   for (const p of [`/run/user/${process.getuid()}`, "/run/dbus", "/var/run/docker.sock", "/tmp/ssh-x", "/run/WSL", "/mnt/wslg", "/run/snapd.socket", "/run/snapd-snap.socket", "/tmp/.X11-unix"]) assert.ok(covered(s.filesystem.denyRead, p), p);
-  assert.deepEqual(s.filesystem.denyRead.filter((p) => s.filesystem.denyRead.some((q) => q !== p && p.startsWith(`${q}/`))), [], "one entry per tree");
+  // Outside the home, which is hidden whole with its credential stores denied again inside whatever is bound back (#1370).
+  const sockets = s.filesystem.denyRead.filter((p) => !covered(["/h"], p));
+  assert.deepEqual(sockets.filter((p) => sockets.some((q) => q !== p && p.startsWith(`${q}/`))), [], "one entry per tree");
   assert.ok(hostSockets({}, 1000, { roots: [], bound: () => [] }).includes("/run/user/1000"));
   for (const p of harnessHomeGuards("claude", {}, "/h")) assert.ok(s.filesystem.denyWrite.includes(p), p);
   assert.ok(s.filesystem.denyWrite.includes("/h/.claude.json") && !s.filesystem.allowWrite.includes("/h/.claude.json"), "its MCP servers live there");
@@ -454,16 +456,18 @@ test("#1393: another stage's socket is denied through Pendulum's own root, never
     assert.deepEqual(hostSockets({}, 1000, { ...opts, bound: () => [socks.own, socks.ownRelay] }).filter((p) => p.startsWith(`${root}/`)), []);
     // The outer sandbox denies both roots whole, socket or not, reads its relay's directory inside them, and srt binds
     // what it may write back itself.
-    const s = harnessOuterSettings({ harness: "claude", writable: [dirs.own], clone: "/c", home, env: {}, relaySocketDir: dirs.ownRelay });
-    for (const root of stageRoots(home)) assert.ok(s.filesystem.denyRead.includes(root), root);
-    assert.ok(s.filesystem.allowRead.includes(dirs.ownRelay) && s.filesystem.allowWrite.includes(dirs.own));
-    // A decision call's files (its schema) are made where that sandbox reads and cannot write: under no denied path.
-    const { callDir } = await import("../scripts/lib/harness.mjs");
+    // The stage's usage directory is read as serve hands it over: the home around it is hidden (#1370).
     const usage = join(home, "ws", "usage");
     mkdirSync(usage, { recursive: true });
+    const s = harnessOuterSettings({ harness: "claude", writable: [dirs.own], clone: "/c", home, env: {}, relaySocketDir: dirs.ownRelay, readable: [usage] });
+    for (const root of stageRoots(home)) assert.ok(s.filesystem.denyRead.includes(root), root);
+    assert.ok(s.filesystem.allowRead.includes(dirs.ownRelay) && s.filesystem.allowWrite.includes(dirs.own));
+    // A decision call's files (its schema) are made where that sandbox reads and cannot write: under a path read back
+    // inside the hidden home, and under no other denied one.
+    const { callDir } = await import("../scripts/lib/harness.mjs");
     const decision = callDir("decision-", { PENDULUM_USAGE_DIR: usage });
     const under = (list) => list.some((q) => decision === q || decision.startsWith(`${q}/`));
-    assert.ok(decision.startsWith(`${usage}/`) && !under(s.filesystem.denyRead) && !under(s.filesystem.allowWrite), decision);
+    assert.ok(decision.startsWith(`${usage}/`) && under(s.filesystem.allowRead) && !under(s.filesystem.denyRead.filter((p) => p !== home)) && !under(s.filesystem.allowWrite), decision);
   } finally {
     for (const s of servers) s.close();
     rmSync(root, { recursive: true, force: true });
