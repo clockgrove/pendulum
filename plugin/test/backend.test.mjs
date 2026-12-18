@@ -424,6 +424,42 @@ test("the outer sandbox: host sockets unreadable, the harness's settings, MCP co
   assert.ok(guards.includes("/u/c/pkg"), "a release in its home would run too");
 });
 
+test("#1393: another stage's socket is denied through Pendulum's own root, never by its own path, and the stage's own directories stay in reach", { skip: process.platform !== "linux" }, async () => {
+  const { harnessOuterSettings, hostSockets, stageRoots } = await import("../scripts/lib/local.mjs");
+  const { mkdtempSync, mkdirSync, realpathSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { createServer } = await import("node:net");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "pendulum-sockets-")));
+  const [home, tmp] = [join(root, "h"), join(root, "t")];
+  const [stages, relays] = stageRoots(home, 1000, tmp);
+  const dirs = { other: join(stages, "39-Yc8pe3"), own: join(stages, "1571-AbCdEf"), relay: join(relays, "aaaaaaaaaaaa"), ownRelay: join(relays, "bbbbbbbbbbbb") };
+  const servers = [];
+  const socks = {};
+  for (const [k, d] of Object.entries(dirs)) {
+    mkdirSync(d, { recursive: true });
+    socks[k] = join(d, "s.sock");
+    servers.push(await new Promise((done) => {
+      const s = createServer();
+      s.listen(socks[k], () => done(s));
+    }));
+  }
+  try {
+    const opts = { roots: [], bound: () => Object.values(socks), keep: [dirs.own, dirs.ownRelay], home, tmp };
+    const denied = hostSockets({}, 1000, opts);
+    assert.ok(denied.includes(stages) && denied.includes(relays), denied.join(" "));
+    assert.deepEqual(denied.filter((p) => p.startsWith(`${root}/`)), [stages, relays], "nothing below a root, which a stage's end would remove");
+    // Only this stage's own sockets bound: no root is denied for them.
+    assert.deepEqual(hostSockets({}, 1000, { ...opts, bound: () => [socks.own, socks.ownRelay] }).filter((p) => p.startsWith(`${root}/`)), []);
+    // The outer sandbox reads its relay's directory inside the denied root; srt binds what it may write back itself.
+    const s = harnessOuterSettings({ harness: "claude", writable: [dirs.own], clone: "/c", home, env: {}, relaySocketDir: dirs.ownRelay });
+    assert.ok(s.filesystem.allowRead.includes(dirs.ownRelay) && s.filesystem.allowWrite.includes(dirs.own));
+  } finally {
+    for (const s of servers) s.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("local Copilot runs only inside the outer sandbox: serve refuses a host where it does not start, and a stage that finds it off Blocks", async () => {
   const { preflight, copilotOuterReason, Local } = await import("../scripts/local.mjs");
   const refused = (problems) => problems.filter((p) => /runs Copilot only inside the outer sandbox/.test(p));

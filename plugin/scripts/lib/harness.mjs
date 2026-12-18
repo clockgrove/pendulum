@@ -1599,7 +1599,7 @@ function noRunUsage(harness, model, extra = {}) {
  * A resume that never started (resumeUnstarted) runs fresh in runCutOff, once no outage explains it.
  */
 async function runResumable(opts) {
-  const rec = await runOnce(opts);
+  const rec = await runStarted(opts);
   if (!opts.resume || !(rec.pinRotated || requestRefused(rec.refusal)) || typeof opts.freshPrompt !== "string" || !opts.freshPrompt) return rec;
   log(`${opts.label || "run"}: the provider refused to resume ${opts.resume.slice(0, 8)} (${rec.refusal ? refusalFields(rec.refusal) : "rotated credential"}): ${rec.pinRotated ? "its thread was written through another credential" : "the refusal may be its session's alone"}; running a fresh session once`);
   const fresh = await runOnce({ ...opts, resume: null, prompt: opts.freshPrompt });
@@ -1614,6 +1614,41 @@ async function runResumable(opts) {
  * once, as runResumable does for a refused resume.
  */
 export const resumeUnstarted = (rec) => !!rec.resumed && !rec.ok && rec.events === 0 && !rec.sessionId && !rec.timedOut && !rec.idle && !rec.stopped && !rec.budgetExceeded && !rec.refusal && !rec.busy;
+
+/**
+ * A pass whose sandbox never started its harness (#1393): launched through Pendulum's own sandbox (srt, `sandboxed`),
+ * the launcher itself exited non-zero, with no JSON line on stdout and no session, and nothing else ended it (a stop,
+ * the wall clock, a hang judgement, the dollar cap, a provider's refusal or busy answer). bubblewrap stops so when a
+ * path the sandbox's settings name goes away between srt's listing and its mount (lib/local.mjs hostSockets). The
+ * failure is Pendulum's own launch, never the harness's or the work's: runStarted launches the pass once more, and a
+ * Block it still ends in is one Pendulum resumes by itself (reconcile.mjs launchResume).
+ */
+export const sandboxUnstarted = (rec) => !!rec.sandboxed && !rec.ok && rec.events === 0 && !rec.sessionId && Number.isInteger(rec.exitCode) && rec.exitCode !== 0 && !rec.timedOut && !rec.idle && !rec.stopped && !rec.budgetExceeded && !rec.refusal && !rec.busy;
+
+/** A sandboxUnstarted pass's error: what failed, the launcher's exit and the end of what it wrote on stderr. */
+export const sandboxUnstartedText = (rec) => {
+  const said = String(rec.stderrTail || "").trim().split("\n").slice(-3).join("\n").slice(-600);
+  return `Pendulum's sandbox did not start the harness: its launcher (srt) exited ${rec.exitCode} before any harness event${said ? `: ${said}` : ""}`;
+};
+
+/** Whether the stage's newest harness pass ended as sandboxUnstarted: what a Block it leads to records (session.mjs blockFields). */
+export const stageUnstarted = () => {
+  const last = PASSES.findLast((p) => !p.decision);
+  return !!last && sandboxUnstarted(last);
+};
+
+/**
+ * runOnce, and the same pass once more when its sandbox never started the harness (sandboxUnstarted): each launch lists
+ * the paths afresh, so one launch more is enough for a path that went away under the first. Never waited for: nothing
+ * of the first launch is left to end. A second failure stands, as the pass's end.
+ */
+async function runStarted(opts) {
+  const rec = await runOnce(opts);
+  if (!sandboxUnstarted(rec)) return rec;
+  log(`${opts.label || "run"}: ${rec.error}; launching it once more`);
+  // The launch that never started stays among the stage's passes (runOnce), as a refused resume's does (runResumable).
+  return { ...(await runOnce(opts)), relaunched: true };
+}
 
 async function runOnce(opts) {
   RUNNING += 1;
@@ -1997,6 +2032,10 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   rec.events = jsonLines(r.stdout).length;
   rec.stdoutTail = String(r.stdout).slice(-4000);
   rec.stderrTail = String(r.stderr).slice(-4000);
+  // Launched through Pendulum's own sandbox (srt): one that exits before any harness event never started the harness,
+  // which is Pendulum's failure and is named as that, with the launcher's own words (sandboxUnstarted).
+  rec.sandboxed = !!outer;
+  if (sandboxUnstarted(rec)) rec.error = sandboxUnstartedText(rec);
   // The pass's own dollars, or its unknown cost, join the stage's spend so far; its key spend is the relay's total there.
   // Its record, whole but for the relay's part below, joins the stage's passes (stagePasses) at the same moment, so no
   // progress write counts its dollars in the spend line without its row, or the other way round.

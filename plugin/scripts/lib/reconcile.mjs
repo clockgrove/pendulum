@@ -15,6 +15,8 @@ import { BLOCK_NEXT, isSelf, keptMergeOf, knownWriter, marker, openBlockersOf, o
 import { goTrust, labelTrust, reopenedIn, requeuedIn } from "./stop.mjs";
 import { objectiveZone, timeZone, whenText } from "./clock.mjs";
 import { NO_LEDGER, NO_LEDGER_FIX, claimOf, leftAfter, ledgerIn, openItems, planHomeIn } from "./ledger.mjs";
+import { commandsResume } from "./commands-resume.mjs";
+import { NO_EVENTS } from "./usage.mjs";
 
 // ------------------------------------------------------------------ states
 
@@ -438,7 +440,8 @@ export function lazyLease(repo, issue, who, opts, { renewMs = LEASE_RENEW_MS } =
  * The exits a stage or a pass records. `skipped` is none: a stage that did nothing left no fact. `followed` and
  * `finished` and `answered` are a pass's: a merged part's next part queued, a closed or merged Objective tidied (its
  * finish card), and a maintainer's answer to a Question asked on the issue taken (screened: lib/answer-check.mjs).
- * `resumed` is a pass's too: Pendulum's own resume of a Block (commands-resume.mjs), which no person asked for.
+ * `resumed` is a pass's too: Pendulum's own resume of a Block (ownResume), which no person asked for; its `cause` is
+ * one of RESUME_CAUSES.
  */
 export const EXIT_KINDS = Object.freeze(["delivered", "question", "blocked", "waiting", "paused", "stopped", "cancelled", "followed", "finished", "answered", "resumed"]);
 const EXITS = (issue) => marker(issue, "exits");
@@ -510,8 +513,10 @@ export function waitFields(kind, { wait = null, usageLimit = null, at = new Date
  * PR whose merge this record follows. `kept`: a Block's kept merge (logic.mjs keptMergeOf). `commands`: on a Block that
  * the repository's own setup or install command made, the digest of the command settings its stage ran with
  * (commands-resume.mjs commandsDigest); on a `resumed` record, the digest Pendulum resumed it for (commandsResume).
+ * `launch`: on a Block whose stage's sandbox never started its harness (harness.mjs sandboxUnstarted), the Pendulum
+ * version that launched it; on a `resumed` record, the version that resumed it (launchResume).
  */
-export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, next = null, form = null, event = null, until = null, on = null, delivers = null, followed = null, kept = null, commands = null, at = new Date().toISOString() }) {
+export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, next = null, form = null, event = null, until = null, on = null, delivers = null, followed = null, kept = null, commands = null, launch = null, at = new Date().toISOString() }) {
   if (!EXIT_KINDS.includes(kind)) throw new Error(`unknown exit kind ${kind}`);
   // A Block's kept merge (logic.mjs keptMergeOf): what `pendulum accept-merge` shows and pushes on a person's yes.
   const keptMerge = kind === "blocked" ? keptMergeOf(kept) : null;
@@ -531,8 +536,38 @@ export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, 
     ...(Number.isInteger(followed) && followed > 0 ? { followed } : {}),
     ...(keptMerge ? { kept: keptMerge } : {}),
     ...((kind === "blocked" || kind === "resumed") && typeof commands === "string" && commands ? { commands } : {}),
+    ...((kind === "blocked" || kind === "resumed") && typeof launch === "string" && launch ? { launch } : {}),
   };
 }
+
+/** Why Pendulum resumes a Block by itself, as its `resumed` record's `cause`: the repository's command settings changed (commands-resume.mjs), or its stage's harness never started (launchResume). */
+export const RESUME_CAUSES = Object.freeze(["commands", "launch"]);
+
+/** A launchResume's `resumed` record's reason. */
+export const LAUNCH_RESUMED = "resumed by Pendulum: its stage's harness never started, which was Pendulum's own failure";
+
+/**
+ * Whether Pendulum resumes a Blocked Objective by itself because its stage never started (#1393), from its exit records
+ * and `version`, the Pendulum this pass runs: the newest record is a Block of Pendulum's own making (`cause`) for a
+ * stage whose harness never started (it carries `launch`, harness.mjs sandboxUnstarted; or its reason is exactly
+ * usage.mjs NO_EVENTS, a harness that ended with no event at all), and no `resumed` record since its last restart is
+ * this version's. So each Pendulum version resumes it at most once: a launch that still fails Blocks again and waits for
+ * a person or the next version, and nothing is resumed in a loop. Returns the `resumed` record's fields, or null.
+ */
+export function launchResume(exits, version) {
+  const last = (exits || []).at(-1);
+  if (last?.kind !== "blocked" || last.cause !== "pendulum" || typeof version !== "string" || !version) return null;
+  if (typeof last.launch !== "string" && last.reason !== NO_EVENTS) return null;
+  if (exits.some((x) => x.kind === "resumed" && x.launch === version)) return null;
+  return { kind: "resumed", cause: "launch", launch: version, reason: LAUNCH_RESUMED };
+}
+
+/**
+ * Pendulum's own resume of a Blocked Objective, the one rule the dispatcher asks: the `resumed` record's fields (its
+ * `cause` one of RESUME_CAUSES), or null. `commands`: the digest of the command settings a stage on this pass's route
+ * would run with (commandsResume); `version`: the Pendulum this pass runs (launchResume).
+ */
+export const ownResume = (exits, { commands = null, version = null } = {}) => commandsResume(exits, commands) ?? launchResume(exits, version);
 
 /**
  * The Objective's exit records since its last restart, oldest first, from Pendulum's record comment on the issue; the
@@ -990,7 +1025,7 @@ function decide(f) {
     case "answered":
       return { state: "Queued", action: "answer pass", stage: "work", why: "a maintainer answered its Question" };
     case "resumed":
-      // Pendulum's own resume of a Block (commands-resume.mjs): its work starts as after a person's.
+      // Pendulum's own resume of a Block (ownResume): its work starts as after a person's.
       return { state: "Queued", action: "start work", stage: "work", why: last.reason || "resumed by Pendulum after its Block" };
     case "finished":
       // Finished, and its issue is open again: a person who can push reopened it for new work; anyone else's changes nothing.

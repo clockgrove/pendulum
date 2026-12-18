@@ -4,7 +4,7 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LEASE_MS, PROJECTION, STATES, checksWaitOf, columnOn, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, keptAfterEdit, keptOf, keptReads, keptStamp, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, reconcile, stageHolder, stintOf, waitFields, writes } from "../scripts/lib/reconcile.mjs";
+import { LEASE_MS, PROJECTION, STATES, checksWaitOf, columnOn, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, keptAfterEdit, keptOf, keptReads, keptStamp, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, launchResume, ownResume, reconcile, stageHolder, stintOf, waitFields, writes } from "../scripts/lib/reconcile.mjs";
 import { ledgerLine } from "../scripts/lib/ledger.mjs";
 import { blockCommands, commandsDigest, commandsResume } from "../scripts/lib/commands-resume.mjs";
 import { startVerdict } from "../scripts/lib/act.mjs";
@@ -803,4 +803,26 @@ test("#996: an Objective its listing shows unchanged is not read again, nor afte
   const before = keptOf(issue, { comments });
   const after = keptStamp(answered, { comments }, { given: true, listedAt: 1 }) ?? before;
   assert.equal(keptReads(after, answered), null);
+});
+
+test("#1393: a Block made before its stage's harness started is resumed by Pendulum itself, once per Pendulum version; any other Block waits for a person", () => {
+  const block = exit("blocked", -30, { stage: "review", cause: "pendulum", launch: "0.1.0" });
+  is({ exits: [block] }, "Blocked", "nothing");
+  // The dispatcher's one rule answers, and the record names why: a launch here, the command settings for #1392's.
+  const resume = ownResume([block], { commands: "aaaa", version: "0.1.0" });
+  assert.deepEqual([resume.kind, resume.cause, resume.launch], ["resumed", "launch", "0.1.0"]);
+  assert.equal(ownResume([exit("blocked", -5, { stage: "setup", cause: "setup", commands: "aaaa" })], { commands: "bbbb", version: "0.1.0" }).cause, "commands");
+  const d = is({ exits: [block, exitRecord({ ...resume, stage: "dispatch", at: at(-1) })] }, "Queued", "start work");
+  assert.equal(d.why, resume.reason);
+  assert.equal(blockFields({ issue: 7, cause: "pendulum", unstarted: true }).launch, exitRecord({ kind: "blocked", stage: "review", ...blockFields({ issue: 7, cause: "pendulum", unstarted: true }) }).launch);
+  assert.equal(blockFields({ issue: 7, cause: "work", unstarted: true }).launch, undefined);
+  // Its launch failed again under the version that resumed it: it waits, and the next version resumes it once more.
+  const again = [block, exit("resumed", -20, { stage: "dispatch", cause: "launch", launch: "0.1.0" }), exit("blocked", -10, { stage: "work", cause: "pendulum", launch: "0.1.0" })];
+  assert.equal(launchResume(again, "0.1.0"), null);
+  assert.equal(launchResume(again, "0.1.1").launch, "0.1.1");
+  // A harness that ended with no event at all, as its Block's reason records it (clockgrove#1571's).
+  assert.equal(launchResume([exit("blocked", -5, { stage: "review", cause: "pendulum", reason: "no JSONL events on stdout" })], "0.1.0").kind, "resumed");
+  // The work's own Block, and Pendulum's for another reason, are a person's to resume.
+  assert.equal(launchResume([exit("blocked", -5, { cause: "work", launch: "0.1.0" })], "0.1.0"), null);
+  assert.equal(launchResume([exit("blocked", -5, { cause: "pendulum", reason: "its stage was lost" })], "0.1.0"), null);
 });

@@ -35,5 +35,5 @@ export function commandsResume(exits, now) {
   let i = list.length - 1;
   while (i > 0 && (list[i - 1].kind === "resumed" || (list[i - 1].kind === "blocked" && typeof list[i - 1].commands === "string"))) i -= 1;
   if (list.slice(i).some((x) => x.kind === "resumed" && x.commands === now)) return null;
-  return { kind: "resumed", commands: now, reason: COMMANDS_RESUMED };
+  return { kind: "resumed", cause: "commands", commands: now, reason: COMMANDS_RESUMED };
 }
