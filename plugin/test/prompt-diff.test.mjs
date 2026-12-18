@@ -2,7 +2,7 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { diffPaths, promptDiff } from "../scripts/lib/logic.mjs";
+import { diffPaths, promptDiff, ruleFileCandidates } from "../scripts/lib/logic.mjs";
 
 const file = (path, added, body = "x") => [`diff --git a/${path} b/${path}`, "index 1..2 100644", `--- a/${path}`, `+++ b/${path}`, "@@ -1 +1 @@", "-old", ...Array.from({ length: added }, () => `+${body}`), ""].join("\n");
 const DIFF = [file("src/a.ts", 2), file("worlds/goldens/big.json", 50, "y".repeat(100)), file("src/b.ts", 1)].join("");
@@ -23,4 +23,8 @@ test("promptDiff: over the cap, the smallest files shown whole and the largest l
 
 test("diffPaths: each file's new-side path", () => {
   assert.deepEqual(diffPaths(DIFF), ["src/a.ts", "worlds/goldens/big.json", "src/b.ts"]);
+});
+
+test("ruleFileCandidates: the instruction files at the root and in each directory above a changed file, never a sibling's (#1378)", () => {
+  assert.deepEqual(ruleFileCandidates(["src/api/a.ts", "README.md"]), ["AGENTS.md", "CLAUDE.md", "src/AGENTS.md", "src/CLAUDE.md", "src/api/AGENTS.md", "src/api/CLAUDE.md", ".github/copilot-instructions.md"]);
 });

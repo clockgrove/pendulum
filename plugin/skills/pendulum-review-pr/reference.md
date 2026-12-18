@@ -6,6 +6,29 @@ Lookup detail for the pendulum-review-pr skill. SKILL.md says when to load each 
 
 A comment that fits no line of the diff goes on the file's first changed line.
 
+## Repository rules
+
+The repository's rule files are its instruction files (`AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`) at its root and in each directory above a file the diff changes, plus the documents those name as rules. The prompt lists the instruction files it found under "Rule files"; where it lists none and does not say there are none, look for them at those places yourself.
+
+- Read each instruction file whole, before the diff.
+- A document one of them names as rules to follow (a testing guide, a decisions file, a design rule list) is read only where it covers what the diff changes: search it for the changed files' subject and read those sections, never a long document whole. Follow such a pointer one step from an instruction file; a document none of them names is not a rule file.
+- Check the diff against every rule that speaks of the kind of code, test, document or behaviour its lines add or change. Go rule by rule, not from memory of the gist.
+
+A line the diff adds or changes that breaks a rule is a finding on that line, whether or not an acceptance entry covers it and whether or not the rule is about style: the repository made it a rule. Its body starts with the file and the rule in the file's own words (`AGENTS.md: no fallback for a missing setting`), and its `entry` is null. Not a finding: a break only in lines the diff leaves as they were; one that the issue, a recorded decision or the rule's own stated exception permits.
+
+## Pendulum review rules
+
+Beside acceptance and the repository's rules, read every line the diff adds or changes for the six defects below. Each is a fault in what the code does or in what the PR delivers, never a preference, and holds in any repository. A finding sits on the line that has the defect, starts `Pendulum review rule: <name>`, states the case that goes wrong (the input or state, and the wrong result), and has `entry` null unless an acceptance entry covers the line too. Where a repository rule covers the same defect, cite that rule instead.
+
+- **swallowed error:** a `catch`, an ignored result, a default or a fallback that turns a failure, or missing or corrupt data, into a value its caller cannot tell from a real one: an unreadable file read as empty, a failed lookup as "none", a limit that could not be read replaced by a looser one. Not this: a failure the caller can still see (rethrown, returned, reported), or an optional value given its documented default.
+- **duplicated logic:** code that does again what a helper in the repository already does, or a second copy of a flow the diff itself adds. Search the checkout for the helper before the comment, and name its `path:line`. Not this: code that looks alike and decides something else.
+- **dead code:** code the diff adds that nothing reaches or uses: an unused function, export, parameter or branch, or a condition no caller can make true. Search for its callers first, and name what rules it out.
+- **scope left out:** work the issue names as this Objective's that the diff does not deliver: left as a stub, a to-do or a note that it comes later, in the code or the PR body, with no recorded decision that assigns it elsewhere. Put it on the stub, or on the line the work belongs beside. On a split part, the items left for a later part are not this ("Split parts").
+- **test of implementation:** a test the diff adds or changes that asserts how the code is written instead of what it does (the order or count of internal calls, the source's text, a stub's own answer), or that puts a fake where the repository has a real path for that behaviour. Say which break of the behaviour the test would still pass, and for a fake name the real path's `path:line`.
+- **lossy text transform:** a transform of text a person reads or a program parses (sanitising, truncating, escaping, normalising, a pattern replace) that drops or changes meaning for an input it can meet. Give one such input and what comes out.
+
+No finding without the line and the failing case. A name, a layout, an equivalent approach, a refactor or "more tests" is taste, not one of these. Where reading the callers leaves the defect in doubt, write no comment.
+
 ## Repository checklists
 
 Findings to look for where the repository has a design checklist or checklist questions of its own:
@@ -20,7 +43,7 @@ Only when the prompt says the PR is a part of a split Objective: it names the pl
 - An entry the prompt defers is judged `"met": false, "deferred": true`, its evidence naming the later items, and gets no comment. No other entry is deferred, whatever the PR body says: Pendulum counts any other deferred judgment as not met.
 - An entry a claimed item serves is judged on what the claimed items deliver of it. An item the prompt leaves for a later part is not this part's to deliver: its work missing is no finding.
 - Still a finding: a claimed item, or a piece of one, the diff does not deliver; a deferred entry this part's own changes depend on; a schema, constraint, signature or error this part adds that a deferred entry cannot be built on as it stands (a column that cannot hold a record the entry needs, a call with no way to bound or stop it, a refusal whose reason is lost). Put it on this part's line, naming the entry.
-- Deferring changes only those judgments. Every line this part changes is reviewed as in any PR: a defect in this part's code, a claim its body makes for this part (a test, a refusal, a bound), a design-checklist answer, a repository rule. A finding on this part's code is posted even when the entry it falls under is deferred.
+- Deferring changes only those judgments. Every line this part changes is reviewed as in any PR: a defect in this part's code, a claim its body makes for this part (a test, a refusal, a bound), a design-checklist answer, a repository rule, a Pendulum review rule. A finding on this part's code is posted even when the entry it falls under is deferred.
 
 An entry no prompt defers (the last part, an Objective in one PR) is judged against the code, never deferred.
 
@@ -55,7 +78,7 @@ Pendulum never pushes a change on a protected path (`.github/`, `CODEOWNERS`, `.
 `{"acceptance": [...], "comments": [...]}`, only JSON, no prose around it; the job's answer schema checks it, every field given.
 
 - `acceptance` has one `{entry, met, path, line, evidence, deferred, decision}` per acceptance entry of the issue: `entry` its id exactly as the prompt lists it, `"deferred": true` on an entry deferred to a later part ("Split parts"), `"decision": "<key>"` on one a recorded decision assigns elsewhere ("Entries a decision assigns elsewhere"); else `false` and `null`.
-- `comments` holds `{path, line, entry, body, decision}`: `entry` an entry's id, or null on a finding about a repository rule; `"decision": "<key>"` on one about a recorded decision the code does not carry out ("Entries a decision assigns elsewhere"), else null. It may be empty, but every entry not met has one unless it is deferred or assigned by a decision.
+- `comments` holds `{path, line, entry, body, decision}`: `entry` an entry's id, or null on a finding about a repository rule or a Pendulum review rule; `"decision": "<key>"` on one about a recorded decision the code does not carry out ("Entries a decision assigns elsewhere"), else null. It may be empty, but every entry not met has one unless it is deferred or assigned by a decision.
 - The foundation pass ("Foundation review") answers `{"comments": [...]}` only.
 
 ## SDK first

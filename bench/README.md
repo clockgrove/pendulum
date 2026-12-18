@@ -130,7 +130,7 @@ node bench/drill.mjs --repo OWNER/NAME --set conflict --dispatch               #
 
 The drill files Objectives on a practice repository (a bench one, or your own; never Pendulum's or a product's); without `--repo` it makes and keeps a bench repository at HEAD. It removes Draft, follows the dispatcher, and scores them once merged, Blocked or asking a Question. Each stage's usage artifact is awaited `--usage-wait-minutes` (default 10); a missing one is named in `usageMissing`. An Objective still running at `--wait-minutes` (default 40) has its finished stages scored; its dollars are a floor.
 
-The medium set measures changes to the worker's skills; the reviewer's are measured with `bench/review-replay.mjs` against the private replay set.
+The medium set measures the worker's skills; `bench/review-replay.mjs` measures the reviewer's, on the private replay set or the public one `bench/review-defects.mjs` builds.
 
 **The medium base.** The medium set builds on the notes CLI in `bench/medium-base/`: its sources, unit and database tests, `AGENTS.md` (the worker's testing guide) and CI's `test` job with a pgvector Postgres service. A repository the drill makes has it in its first commit. Otherwise each base file missing or different on the default branch is laid by one PR (`bench/lib/land.mjs`), and the Objectives are filed once it merged. If it cannot be laid, or GitHub's record is not a bench repository's (`isBenchRepo`), the drill files nothing and exits 1. The base keeps a bench repository's own modules: `npm test` runs `test/*.test.mjs`.
 
@@ -181,7 +181,7 @@ Probes local mode's sandbox bar on this machine: one probe script under srt (Pen
 
 ## Skills, versioned
 
-`node bench/skills.mjs` records every plugin skill's files (SHA-256, lines, words) in `bench/skills.json`, one entry per skill on lines of its own, so PRs changing different skills do not conflict. The skill-set digest is computed from the entries; each scorecard row carries it. A skill change re-records `bench/skills.json` in the same PR; CI runs `node bench/skills.mjs --check`.
+`node bench/skills.mjs` records every plugin skill's files (SHA-256, lines, words) in `bench/skills.json`, one entry per skill on lines of its own, so PRs changing different skills do not conflict. Each scorecard row carries the skill-set digest of the entries. A skill change re-records `bench/skills.json` in the same PR; CI runs `node bench/skills.mjs --check`.
 
 | Exit | Means |
 | --- | --- |

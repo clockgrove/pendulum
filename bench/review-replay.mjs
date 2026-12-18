@@ -70,7 +70,7 @@ if (!answerSchemaFile) usage(`${plugin} predates the reviewer's answer schema (i
 // Scoring (what Pendulum would post from an answer) comes from this checkout, never --plugin: both sides of an A/B are
 // scored by the same code, and a plugin without these exports (but with the answer schema) still runs as a baseline.
 const own = join(here, "..", "plugin", "scripts", "lib");
-const { acceptanceEntries, reviewOfValue, reviewSchema } = await import(pathToFileURL(join(own, "logic.mjs")).href);
+const { acceptanceEntries, diffPaths, reviewOfValue, reviewSchema, ruleFileCandidates } = await import(pathToFileURL(join(own, "logic.mjs")).href);
 const { reviewPost } = await import(pathToFileURL(join(own, "handoff.mjs")).href);
 const { reviewerPrompt } = await import(pathToFileURL(join(plugin, "scripts", "review.mjs")).href);
 const { MODEL_DEFAULTS } = await import(pathToFileURL(join(scripts, "inputs.mjs")).href);
@@ -131,7 +131,9 @@ async function reviewOne(r) {
   }
   installPlugin(wt, plugin, { harness: "claude" });
   const diff = await git(["diff", `${r.candidate.base}..${r.candidate.commit}`]);
-  const prompt = reviewerPrompt({ issue: r.objective, issueTitle: `${r.item} (Objective #${r.objective})`, issueBody: issueBody(r), prBody: prBody(r), diff, harness: "claude" });
+  // The instruction files the review stage would name (review.mjs ruleFilesAt), read in the candidate's tree.
+  const ruleFiles = ruleFileCandidates(diffPaths(diff)).filter((f) => existsSync(join(wt, f)));
+  const prompt = reviewerPrompt({ issue: r.objective, issueTitle: `${r.item} (Objective #${r.objective})`, issueBody: issueBody(r), prBody: prBody(r), diff, harness: "claude", ruleFiles });
   const env = scrubbedEnv(process.env, { CI: "true" });
   const started = Date.now();
   const entries = acceptanceEntries(issueBody(r));
