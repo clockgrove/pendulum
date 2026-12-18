@@ -2613,9 +2613,9 @@ export async function watchQueue(repo, prs, opts, { now = () => Date.now(), slee
  * The wake this dispatcher run arms (workflow-template.yml `wake`): the earliest deadline of the kinds the repository's
  * visibility arms (`isPublic`, logic.mjs wakeKinds) still ahead, unless a wake already queued or sleeping covers it
  * (read from the live jobs' names; an unreadable list arms anyway, since a second sleeper only ticks twice: a
- * `rate-limit` wake too, whose list GitHub's limit itself may refuse, so each such run in the window leaves one sleeper
- * to the reset, a run arms one wake at most and a wake starts one run, and the first tick that lists them arms the one
- * the rest then see). `firedBy` is the wake whose tick started this run, or null. The sweep's wakes are armed the same way (armSweepWake), with their
+ * `rate-limit` wake too, whose list GitHub's limit itself may refuse: each such run in the window arms a sleeper to
+ * the reset, and the wake job's concurrency group keeps only the newest). `firedBy` is the wake whose tick started
+ * this run, or null. The sweep's wakes are armed the same way (armSweepWake), with their
  * own `kinds`, where only an armed wake of the kinds in `runs` covers a deadline; every wake's tick runs the dispatcher.
  */
 export async function armWake(repo, deadlines, { now = Date.now(), firedBy = null, isPublic = false, kinds = wakeKinds(isPublic), runs = null, readJobs }) {

@@ -5202,7 +5202,8 @@ function steppedDeadline(d, firedBy, now) {
 /**
  * The one wake this run arms, `{kind, at, issue}`, or null. Only `kinds` (wakeKinds), only deadlines still ahead of `now`, the
  * earliest first. None when a wake already queued or sleeping (`armed`, from the job names) fires before it or within
- * WAKE_SLACK_MS after it: that wake's tick arms the rest, so sleepers never pile up and none is ever cancelled. A run a
+ * WAKE_SLACK_MS after it: that wake's tick arms the rest, so sleepers never pile up and none is cancelled (but a `rate-limit` sleeper by a
+ * newer one: workflow-template.yml `wake`, its concurrency group). A run a
  * wake started (`firedBy`, its tick's input) never arms that same deadline again (a runner clock behind the sleeper's
  * would loop on it), nor any retry after a retry wake (a read that keeps failing waits for the next event or the cron).
  * A `rate-limit` deadline is armed after either: it is at the time GitHub gave, at least RETRY_WAKE_MS ahead, or, when

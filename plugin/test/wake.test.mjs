@@ -118,6 +118,12 @@ test("#1434: a run in a spent window that cannot list the armed wakes arms the r
     if (w) wakes.push(w);
   }
   assert.deepEqual(wakes, [{ kind: "rate-limit", at: iso(reset + WAKE_SLACK_MS), issue: null }]);
+  // Unlisted, GitHub keeps the newest of those sleepers: the wake job's group is shared by rate-limit kinds only.
+  const { parseYaml } = await import("../scripts/lib/yaml.mjs");
+  const { renderWorkflow } = await import("../scripts/setup.mjs");
+  const { jobs } = parseYaml(renderWorkflow(readFileSync(join(import.meta.dirname, "..", "workflow-template.yml"), "utf8"), { harness: "claude", runs_on: "ubuntu-latest", action: "clockgrove/pendulum@v1.2.3", ci_workflow: "Quality", sandbox: "vercel", default_branch: "main" }));
+  assert.deepEqual(jobs.wake.concurrency, { group: "${{ startsWith(needs.dispatch.outputs.wake_kind, 'rate-limit') && 'pendulum-wake-rate-limit' || format('pendulum-wake-{0}', github.run_id) }}", "cancel-in-progress": "true" });
+  assert.deepEqual([jobs["sweep-wake"].concurrency, jobs["image-wake"].concurrency], [undefined, undefined]);
 });
 
 const SINCE = "2026-11-10T11:00:00.000Z";
