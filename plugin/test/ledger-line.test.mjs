@@ -156,6 +156,8 @@ test("ledger line (#1293): a review stage that ran no reviewer call still names 
 test("a pre-release with a build is a version, and a pre-release tag a release tag (#1413)", () => {
   for (const v of ["0.10.123", "0.10.123+0a1b2c3d4e5f", "1.0.0-rc.1", "1.0.0-rc.1+d6882ea4e64c", "1.0.0-rc.1+d6882ea4e64c.dirty"]) assert.ok(VERSION_SHAPE.test(v), v);
   for (const v of ["1.0", "v1.0.0", "1.0.0-", "1.0.0+", "1.0.0-rc 1", `1.0.0-${"x".repeat(41)}`]) assert.ok(!VERSION_SHAPE.test(v), v);
+  assert.ok(VERSION_SHAPE.test("1.0.0-rc.1+dependabot-npm-and-yarn-a.b.c.d.e"), "a build from a ref with many dots");
+  assert.ok(!VERSION_SHAPE.test(`1.0.0+${"a".repeat(41)}`), "a build is at most 40 characters");
   for (const t of ["v0.10.123", "v1.0.0-rc.1"]) assert.ok(RELEASE_TAG.test(t), t);
   for (const t of ["1.0.0", "v1.0", "v1.0.0+abc", "v1.0.0-rc.1+abc"]) assert.ok(!RELEASE_TAG.test(t), t);
 });

@@ -4280,7 +4280,8 @@ export function findingsOf(body) {
 // One semver pre-release identifier: 0, a number with no leading zero, or a word (bounded, so a number stays exact).
 const PRE_ID = String.raw`(?:0|[1-9]\d{0,8}|\d{0,9}[A-Za-z-][0-9A-Za-z-]{0,30})`;
 const PRE = String.raw`(?:-${PRE_ID}(?:\.${PRE_ID}){0,5})?`;
-const BUILD = String.raw`(?:\+[0-9A-Za-z-]{1,40}(?:\.[0-9A-Za-z-]{1,40}){0,3})?`;
+// The build part: dot-separated identifiers, 40 characters in all (release.mjs pendulumBuild writes it from a ref).
+const BUILD = String.raw`(?:\+(?=[0-9A-Za-z.-]{1,40}$)[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?`;
 const CORE = String.raw`(?:0|[1-9]\d{0,3})\.(?:0|[1-9]\d{0,3})\.(?:0|[1-9]\d{0,3})`;
 /** A Pendulum version as its records carry it: semver major.minor.patch, an optional pre-release and build (1.0.0-rc.1+0a1b2c3d4e5f). */
 export const VERSION_SHAPE = new RegExp(`^${CORE}${PRE}${BUILD}$`);
@@ -4294,7 +4295,7 @@ const versionOf = (v) => {
 /** Semver order of two pre-release identifiers: numbers by value and below words, words by ASCII. */
 const preOrder = (a, b) => {
   // A numeric identifier is one that round-trips through Number: VERSION_SHAPE allows no leading zero.
-  const num = (x) => Number.isSafeInteger(Number(x)) && String(Number(x)) === x;
+  const num = (x) => Number.isSafeInteger(Number(x)) && Number(x) >= 0 && String(Number(x)) === x;
   const [na, nb] = [num(a), num(b)];
   if (na && nb) return Number(a) - Number(b);
   if (na !== nb) return na ? -1 : 1;
