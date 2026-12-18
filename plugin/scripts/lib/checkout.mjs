@@ -15,12 +15,12 @@ import { holdIfStopped } from "./stop.mjs";
 import { AGENT_MODELS, validationGroups } from "./logic.mjs";
 import { includedOids, lfsRoutedGrep, noReplace, noSmudge, serverBase } from "./lfs.mjs";
 import { parseYaml } from "./yaml.mjs";
-import { CLAUDE_EFFORTS, log } from "./inputs.mjs";
+import { CLAUDE_EFFORTS, log, validationRun } from "./inputs.mjs";
 import { failureLines, withFailureLines } from "./failure-lines.mjs";
 import { noteFault } from "./faults.mjs";
 import { noteCommandRun } from "./objective-time.mjs";
 import { NetworkDown, OUTAGE, downFor, githubOrigin, machineDown, machineKey, minutesText, networkBack, pastKeys, stepCutOff, stoppedWaiting, waitingOutages } from "./network.mjs";
-import { isSandboxHost, restoreCwd } from "./local.mjs";
+import { WORKFLOW_FILE, isSandboxHost, restoreCwd, workflowEnv } from "./local.mjs";
 import { prepareClaudeHome, preparePendulumHome, runnerLayout } from "./claude-runner.mjs";
 import { CODEX_RUNNER_HOME, codexRunnerRoles } from "./codex-runner.mjs";
 import { CODEX_ROLES, CODEX_ROLE_SOURCE, codexRoleFields, codexRoleFiles, codexRoleText } from "./codex-roles.mjs";
@@ -495,6 +495,50 @@ export function sandboxStartStuck(v) {
 /** What a command of the hand-over's validation is called (scratchRun `handover`): the command, with the hand-over applied. */
 export const withHandover = (command) => `${command} (with the hand-over applied)`;
 
+/**
+ * What a stage's hand-over validation needs of its settings to follow a hand-over that changes Pendulum's own workflow
+ * file (#1369, scratchRun `follow`): the setup, install and validation settings as the stage took them (`inputs`,
+ * inputs.mjs resolveInputs), the budget and regeneration commands, which stay the stage's, the tree the stage resolves
+ * `install: auto` in (`installTree`), whether the stage runs in local mode, whose setup and validation are
+ * PENDULUM_LOCAL_SETUP and PENDULUM_LOCAL_VALIDATION (local.mjs stage env), and whether its commands run in a sandbox:
+ * `pendulum deliver` runs them without one (`sandboxed` false), so there a hand-over's own commands never run.
+ */
+export const handoverFollow = (inputs, { installTree, local = false, sandboxed = true }) => ({ setup: inputs.setup, install: inputs.install, validation: inputs.validation, budgetCommand: inputs.budgetCommand, regenerate: inputs.regenerate, installTree, local: !!local, sandboxed });
+
+/** A list setting as resolveInputs splits one: by commas and newlines, each trimmed, the empty ones dropped. */
+const settingList = (v) => String(v ?? "").split(/\r?\n|,/).map((c) => c.trim()).filter(Boolean);
+
+/**
+ * The setup, install and validation a hand-over's validation runs with when it changes the workflow file (#1369):
+ * `before` and `after`, that file's env block (local.mjs workflowEnv) on the head and with the hand-over applied;
+ * `follow`, handoverFollow's. A setting is taken from `after` when the hand-over changes it there and the stage's own
+ * value is `before`'s (the file set it, no repository variable, Action input or machine setting over it), so the run is
+ * what the repository runs once the hand-over lands; otherwise null, the stage's stands. Only these three: trust,
+ * network, secrets, the sandbox and the budget command stay the default branch's. {setup, install, validation, taken}:
+ * `setup` and `install` the settings' text (an empty one, as the stage reads it, its default), `validation` its list,
+ * `taken` the names taken.
+ */
+export function handoverSettings(follow, before, after) {
+  const local = !!follow?.local;
+  const read = (wf) => ({
+    setup: String((local ? wf.PENDULUM_LOCAL_SETUP : wf.PENDULUM_SETUP) ?? "").trim(),
+    install: String(wf.PENDULUM_INSTALL ?? "").trim() || "auto",
+    validation: settingList(local && wf.PENDULUM_LOCAL_VALIDATION ? wf.PENDULUM_LOCAL_VALIDATION : wf.PENDULUM_VALIDATION),
+  });
+  const was = read(before || {});
+  const now = read(after || {});
+  const stage = { setup: String(follow?.setup ?? "").trim(), install: String(follow?.install ?? "").trim() || "auto", validation: settingList((follow?.validation ?? []).join("\n")) };
+  const names = { setup: local ? "PENDULUM_LOCAL_SETUP" : "PENDULUM_SETUP", install: "PENDULUM_INSTALL", validation: local && (after?.PENDULUM_LOCAL_VALIDATION || before?.PENDULUM_LOCAL_VALIDATION) ? "PENDULUM_LOCAL_VALIDATION" : "PENDULUM_VALIDATION" };
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const out = { setup: null, install: null, validation: null, taken: [] };
+  for (const k of ["setup", "install", "validation"]) {
+    if (same(was[k], now[k]) || !same(stage[k], was[k])) continue;
+    out[k] = now[k];
+    out.taken.push(names[k]);
+  }
+  return out;
+}
+
 /** Git's settings on each of scratchRun's calls: no hook, no fsmonitor, no signing, no background maintenance. */
 const SCRATCH_GIT = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "commit.gpgsign=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "advice.detachedHead=false"];
 /** The identity of the commit scratchRun makes of a hand-over. */
@@ -509,7 +553,9 @@ const SCRATCH_WHO = ["GIT_AUTHOR_NAME=Pendulum", "GIT_AUTHOR_EMAIL=pendulum@user
  * the commands' own (sandbox.command). Each git call runs with SCRATCH_GIT's settings. The checkout is neither written
  * nor moved (a reviewer may be reading it). The repository's `setup` is not run again there: it prepares the machine (its
  * toolchain), and on Actions never runs in the tree the commands run in, so the scratch tree, on the same machine in the
- * same stage, has what the checkout has of it.
+ * same stage, has what the checkout has of it. Only a `setup` given runs there, first, in the commands' sandbox: with
+ * `follow` (handoverFollow), a hand-over that changes the setup, install or validation in the workflow file runs with
+ * its own (followHandover, #1369), so one that replaces a script its install runs is not judged by the old command.
  * Its two uses:
  * - the default branch's head (#1103, base-runs.mjs openBaseRuns): whether a command's red is the default branch's;
  * - a hand-over on the checkout's head (#1105, `handover`: handoff.mjs handoverChecker toValidate, `kept`: {path: {mode,
@@ -527,9 +573,10 @@ const SCRATCH_WHO = ["GIT_AUTHOR_NAME=Pendulum", "GIT_AUTHOR_EMAIL=pendulum@user
  * the commands ran on); or {skipped} with why none ran: no clone, a hand-over git refused, an install that failed, or
  * Git LFS media that could not be laid (`media`: the paths whose object the checkout's store lacks, if that is why; the
  * tree would hold pointers where the checkout holds the media; `base`: `sha`), or a sandbox that did not start a command (`sandboxStart`:
- * runValidation's, #1133), which says nothing of the commit.
+ * runValidation's, #1133), which says nothing of the commit. A hand-over's run, and a setup or install that failed,
+ * also carry `ran` ({setup, install, tools, commands}: what ran) and `taken` (the settings taken from the hand-over).
  */
-export async function scratchRun(checkout, { sha = null, commands, handover = null, install = null, tools = [], media = null, env = process.env, timeoutMs, keepDir = null, quiet = true } = {}) {
+export async function scratchRun(checkout, { sha = null, commands, handover = null, install = null, tools = [], setup = null, follow = null, media = null, env = process.env, timeoutMs, keepDir = null, quiet = true } = {}) {
   const started = Date.now();
   const left = () => (timeoutMs ? Math.max(1000, timeoutMs - (Date.now() - started)) : timeoutMs);
   const gitEnv = scrubbedEnv(env);
@@ -574,21 +621,61 @@ export async function scratchRun(checkout, { sha = null, commands, handover = nu
     // The paths the sandboxes protect, made in the new tree once its commit is out and before anything runs there (#1133);
     // runValidation's concurrent groups make them again.
     await sandbox.beforeGroup(tree, gitEnv).catch((e) => log(`scratch run: the sandboxes' protected paths were not made in the scratch tree: ${String(e?.message || e).slice(0, 200)}`));
-    if (install) {
-      const i = await installDeps(tree, install, { env, timeoutMs: left(), tools });
-      if (!i.ok) return { skipped: `the install failed on ${head.slice(0, 7)}` };
+    // What runs (#1369): the stage's setup (none: it prepared this machine already), install and commands, or, where
+    // the hand-over changes them in the workflow file, its own (handoverSettings).
+    const ran = { setup, install, tools, commands };
+    const taken = handover && follow ? await followHandover(inTree, sha, handover, follow, tree, ran) : [];
+    // Commands the hand-over wrote run only where the stage's own run: in the commands' sandbox.
+    if (taken.length && follow.sandboxed === false) return { skipped: `the hand-over changes ${taken.join(", ")}, and this route runs commands without a sandbox`, unsandboxed: true, base: sha };
+    // A setup to run here: in the commands' sandbox, as the install and the commands are, never as the runner.
+    if (ran.setup) {
+      const s = await sh(tree, ran.setup, { env, timeoutMs: left(), echo: !quiet });
+      if (!s.ok) return { skipped: `the setup \`${ran.setup}\` ${s.timedOut ? "timed out" : `exited ${s.code}`} on ${head.slice(0, 7)}${taken.length ? " (the hand-over's)" : ""}`, ran, taken };
     }
-    const r = await runValidation(tree, commands, { env, timeoutMs: left(), quiet, keepDir });
+    if (ran.install) {
+      const i = await installDeps(tree, ran.install, { env, timeoutMs: left(), tools: ran.tools });
+      if (!i.ok) return { skipped: ran.install !== install ? `the hand-over's install \`${ran.install}\` failed on ${head.slice(0, 7)}` : `the install failed on ${head.slice(0, 7)}`, ran, taken };
+    }
+    const r = await runValidation(tree, ran.commands, { env, timeoutMs: left(), quiet, keepDir });
     // A command whose sandbox did not start says nothing of the commit, nor do the others of its run (#1133).
     if (r.sandboxStart.length) return { skipped: `the sandbox did not start ${r.sandboxStart.map((c) => `\`${c}\``).join(", ")} on ${head.slice(0, 7)}`, sandboxStart: r.sandboxStart };
     if (!handover) return { ...r, base: sha, head };
     const named = (x) => ({ ...x, command: withHandover(x.command), plain: x.command });
-    return { ...r, results: r.results.map(named), failures: r.failures.map(named), failed: r.failed ? named(r.failed) : null, base: sha, head };
+    return { ...r, results: r.results.map(named), failures: r.failures.map(named), failed: r.failed ? named(r.failed) : null, base: sha, head, ran, taken };
   } finally {
     // A directory a command left read-only is made writable first (chmod -R follows no link), so it goes too.
     const gone = await exec(...sandbox.command(["sh", "-c", 'rm -rf -- "$1" 2>/dev/null || { chmod -R u+w -- "$1"; rm -rf -- "$1"; }', "sh", tree], gitEnv), { env: gitEnv }).catch((e) => ({ code: null, stderr: String(e?.message || e) }));
     if (gone.code !== 0) log(`the scratch clone ${tree} was not removed: ${said(gone)}`);
   }
+}
+
+/**
+ * scratchRun's settings for hand-over `handover` on commit `sha` (#1369): when it carries the workflow file, `ran`
+ * ({setup, install, tools, commands}) takes what handoverSettings takes from it, read against the file at `sha` in the
+ * scratch clone (`inTree`), the install resolved as the stage resolves its own (installChoice in `follow.installTree`),
+ * the commands as resolveInputs makes them (validationRun, with the stage's budget and regeneration commands). Returns
+ * the names taken; none when the file is not carried, is removed, or either version does not parse.
+ */
+async function followHandover(inTree, sha, handover, follow, tree, ran) {
+  const file = handover.kept?.[WORKFLOW_FILE];
+  if (!file) return [];
+  const pre = await inTree(["cat-file", "blob", `${sha}:${WORKFLOW_FILE}`]);
+  let s;
+  try {
+    s = handoverSettings(follow, pre.code === 0 ? workflowEnv(pre.stdout, { warn: () => {} }) : {}, workflowEnv(String(file.bytes), { warn: () => {} }));
+  } catch (e) {
+    log(`hand-over validation: the stage's setup, install and commands stand: ${String(e?.message || e).slice(0, 160)}`);
+    return [];
+  }
+  if (s.setup !== null) ran.setup = s.setup || null;
+  if (s.install !== null) {
+    const c = installChoice(follow.installTree || tree, s.install);
+    ran.install = c.command;
+    ran.tools = c.installs;
+  }
+  if (s.validation !== null) ran.commands = validationRun(s.validation, follow.budgetCommand, follow.regenerate);
+  if (s.taken.length) log(`hand-over validation: the hand-over's ${WORKFLOW_FILE} changes ${s.taken.join(", ")}; its run takes them from it`);
+  return s.taken;
 }
 
 const HEX = new Set("0123456789abcdef");

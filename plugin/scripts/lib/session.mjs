@@ -1995,7 +1995,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   const byChecks = !!(checks && checks.names?.length && checks.prNumber);
   // A hand-over (#1105, handoff.mjs handoverChecker `toValidate`, `record`) is validated with its change applied, in a
   // scratch clone of the checkout's head (checkout.mjs scratchRun, with the stage's install and Git LFS copy: `scratch`,
-  // {install, tools, media}), once the branch's own validation is green on the pass; with no commands to run, its
+  // {install, tools, media, follow}), once the branch's own validation is green on the pass; with no commands to run, its
   // record says so.
   const noCommands = async (why) => {
     const h = handoverLeg ? await handoverLeg.toValidate().catch(() => null) : null;
@@ -2045,7 +2045,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     const said = `${label} pass ${passes}: ${commands.length} command(s) with the hand-over applied (${h.files.join(", ")}), in a scratch clone of the head`;
     log(said);
     if (onPhase) await onPhase(said, { step: "commands", commands: commands.length });
-    const r = await validateHandover(checkout, commands, h, handoverLeg, { env, timeoutMs: Math.max(1000, remainingMs(deadlineAt)), keepDir: usageDir, install: scratch?.install ?? null, tools: scratch?.tools ?? [], media: scratch?.media ?? null, label: `${label} pass ${passes}` });
+    const r = await validateHandover(checkout, commands, h, handoverLeg, { env, timeoutMs: Math.max(1000, remainingMs(deadlineAt)), keepDir: usageDir, install: scratch?.install ?? null, tools: scratch?.tools ?? [], media: scratch?.media ?? null, follow: scratch?.follow ?? null, label: `${label} pass ${passes}` });
     if (r.problem) return { green: false, stuck: { reason: `the hand-over could not be validated with it applied: ${r.problem}`, cause: "pendulum", step: "commands" }, command: "hand-over validation", sha: null };
     return r.red ?? null;
   };
@@ -2840,7 +2840,8 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
 /**
  * One run of hand-over `h`'s validation (handoff.mjs handoverChecker `toValidate`) with `commands`, in a scratch clone
  * of `checkout`'s head with it laid over (checkout.mjs scratchRun, `install` and `tools` the stage's install, `media`
- * its Git LFS copy), its
+ * its Git LFS copy; with `follow`, handoverFollow's, the setup, install and commands a hand-over changes in the
+ * workflow file are its own, and the run without it, which tells whether a red is its own, runs those too), its
  * outcome recorded on `leg` (`record`): {} when it passed, when its red is not its own (the commands that failed fail
  * the same in a scratch clone of the head without it), or when the head's Git LFS media could not be laid (the record
  * says why); {red} (runValidation's shape, `handover: true`) for a red of its own, a file it carries whose Git LFS
@@ -2848,9 +2849,9 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
  * could not be made ready otherwise or a sandbox did not start a command (#1133), with or without the hand-over: the
  * stage then ends stuck on Pendulum's cause, and the hand-over is never posted unvalidated for it. `timeoutMs` bounds both runs.
  */
-export async function validateHandover(checkout, commands, h, leg, { env, timeoutMs, keepDir = null, install = null, tools = [], media = null, label = "hand-over validation" }) {
+export async function validateHandover(checkout, commands, h, leg, { env, timeoutMs, keepDir = null, install = null, tools = [], media = null, follow = null, label = "hand-over validation" }) {
   const started = Date.now();
-  const r = await scratchRun(checkout, { commands, handover: h, install, tools, media, env, timeoutMs, keepDir: keepDir ? join(keepDir, "with-handover") : null, quiet: false });
+  const r = await scratchRun(checkout, { commands, handover: h, install, tools, follow, media, env, timeoutMs, keepDir: keepDir ? join(keepDir, "with-handover") : null, quiet: false });
   if (r.media) {
     // The media a file the hand-over itself carries lacks is its own red (#1138): never a skip it could opt out with.
     const carried = new Set(h.files);
@@ -2859,13 +2860,19 @@ export async function validateHandover(checkout, commands, h, leg, { env, timeou
     leg.record(h.text, { skipped: r.skipped }, h.patch);
     return {};
   }
+  // Its own commands on a route that runs them without a sandbox (`pendulum deliver`): it goes out unvalidated, said.
+  if (r.unsandboxed) {
+    leg.record(h.text, { skipped: r.skipped }, h.patch);
+    return {};
+  }
   if (r.skipped) return { problem: r.skipped };
   if (r.green) {
-    leg.record(h.text, { head: r.base, passed: commands }, h.patch);
+    leg.record(h.text, { head: r.base, passed: r.ran.commands }, h.patch);
     return {};
   }
   const left = timeoutMs ? Math.max(1000, timeoutMs - (Date.now() - started)) : timeoutMs;
-  const plain = await scratchRun(checkout, { sha: r.base, commands: r.failures.map((f) => f.plain), install, tools, media, env, timeoutMs: left });
+  // Without the hand-over, with what its run ran (#1369): the files are all that differ.
+  const plain = await scratchRun(checkout, { sha: r.base, commands: r.failures.map((f) => f.plain), install: r.ran.install, tools: r.ran.tools, setup: r.ran.setup, media, env, timeoutMs: left });
   if (plain.skipped) return { problem: plain.skipped };
   const redThere = new Set(plain.failures.map((f) => f.command));
   const failures = r.failures.filter((f) => !redThere.has(f.plain));

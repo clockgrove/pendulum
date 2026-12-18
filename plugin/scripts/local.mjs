@@ -40,7 +40,7 @@ import { githubStatus } from "./lib/adapters/github-status.mjs";
 /** A paused stage's failed request as serve tells its 5xx pauses apart: the request (`endpoint`) and its host. */
 const requestKey = (o) => `${o.origin ?? o.host ?? ""} ${o.endpoint ?? ""}`;
 const pausesText = (n) => `${n} pause${n === 1 ? "" : "s"}`;
-import { PLUGIN_ROOT, installCommand, installDeps, installTools, runnerFileEnv, sh as sandboxSh, throughOutages } from "./lib/checkout.mjs";
+import { PLUGIN_ROOT, handoverFollow, installCommand, installDeps, installTools, runnerFileEnv, sh as sandboxSh, throughOutages } from "./lib/checkout.mjs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { pendulumKeys } from "./lib/triage.mjs";
 import { PROBE_OWNER, branchLockfiles, commandStatus, gapFixes, secretPresence, staleProbeDirs, holdsStarts, missingWorkerSecrets, probeHold, probeInputs, PROBE_STOP_KEY, probeStopReason, readProbe, resumeGap, violationGaps, writeProbe } from "./lib/probe.mjs";
@@ -6404,7 +6404,7 @@ async function deliverOn(issue, flags, card) {
       else if (!here) checker.record(h.text, { skipped: HERE_UNSANDBOXED }, h.patch);
       else {
         log(`#${issue}: validating the hand-over (${h.files.join(", ")}) with ${commands.length} command(s), in a scratch clone of this clone's HEAD`);
-        const v = await validateHandover(dir, commands, h, checker, { env: process.env, timeoutMs: remainingMs(stageDeadline(Date.now(), inputs.timeoutMinutes)), install: installCommand(dir, inputs.install), tools: installTools(dir, inputs.install) });
+        const v = await validateHandover(dir, commands, h, checker, { env: process.env, timeoutMs: remainingMs(stageDeadline(Date.now(), inputs.timeoutMinutes)), install: installCommand(dir, inputs.install), tools: installTools(dir, inputs.install), follow: handoverFollow(inputs, { installTree: dir, sandboxed: false }) });
         if (v.problem) throw new Error(`the branch is pushed, nothing else was delivered: the hand-over could not be validated with it applied: ${v.problem}; run deliver again`);
         const red = v.red?.media ? `the hand-over carries ${v.red.media.join(", ")} as Git LFS pointer(s) to objects this clone's store lacks` : `with the hand-over applied, ${v.red?.failures.map((f) => `\`${f.plain}\``).join(", ")} failed, though not without it`;
         if (v.red) throw new Error(`the branch is pushed, nothing else was delivered: ${red}; fix the hand-over under ${sessionHandoverDir(dir)} and run deliver again`);

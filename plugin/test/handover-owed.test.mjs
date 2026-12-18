@@ -13,6 +13,7 @@ import { test } from "node:test";
 import { exec } from "../scripts/lib/proc.mjs";
 import { POINTER_HEAD, lfsVersion } from "../scripts/lib/lfs.mjs";
 import { checkHandover } from "../scripts/lib/outbox.mjs";
+import { handoverFollow, handoverSettings } from "../scripts/lib/checkout.mjs";
 import { handoverLine, handoverMarker, handoverText } from "../scripts/lib/handover.mjs";
 import { handoverOrder, owedOf, standingObjects, standingQuery, standingRun } from "../scripts/lib/owed.mjs";
 import { statusReads } from "../scripts/lib/status.mjs";
@@ -317,6 +318,32 @@ test("#1133: a hand-over whose validation commands' sandbox did not start is no 
   const h = { text: "two\n", patch: "two\n", files: [skill], kept: { [skill]: { mode: "100644", bytes: Buffer.from("two\n") } } };
   const r = await validateHandover(work, ["true"], h, { record: (text, fields) => recorded.push([text, fields]) }, { env: stageEnv, timeoutMs: 60_000 });
   assert.deepEqual([Object.keys(r), typeof r.problem, recorded], [["problem"], "string", []]);
+});
+
+test("#1369: a hand-over that removes the script its install runs and replaces the command is validated with the workflow's new install and commands; a setting a variable overrides stays the stage's", async () => {
+  const root = mkdtempSync(join(tmpdir(), "handover-follow-"));
+  const work = join(root, "work");
+  const wf = ".github/workflows/pendulum.yml";
+  const workflow = (install, validation) => `name: pendulum\non: push\nenv:\n  PENDULUM_INSTALL: ${install}\n  PENDULUM_VALIDATION: ${validation}\n  PENDULUM_PROTECTED_PATHS: scripts/fetch.sh\njobs: {}\n`;
+  execFileSync("git", ["init", "-q", "-b", "main", work], { env });
+  mkdirSync(join(work, ".github", "workflows"), { recursive: true });
+  mkdirSync(join(work, "scripts"));
+  writeFileSync(join(work, "scripts", "fetch.sh"), "touch fetched\n");
+  writeFileSync(join(work, wf), workflow("bash scripts/fetch.sh", "test -f fetched"));
+  sh(work, "add", "-A");
+  sh(work, "commit", "-q", "-m", "base");
+  const head = sh(work, "rev-parse", "HEAD");
+  // The stage's settings, as the default branch's workflow set them; the hand-over deletes the script and moves both.
+  const inputs = { setup: "", install: "bash scripts/fetch.sh", validation: ["test -f fetched"], budgetCommand: "", regenerate: "" };
+  const moved = workflow("touch installed", "test -f installed");
+  const h = { text: "t", patch: "t", files: ["scripts/fetch.sh", wf], kept: { "scripts/fetch.sh": null, [wf]: { mode: "100644", bytes: Buffer.from(moved) } } };
+  const recorded = [];
+  const leg = { record: (text, fields) => recorded.push(fields) };
+  const r = await validateHandover(work, ["test -f fetched"], h, leg, { env: { ...env, TMPDIR: mkdtempSync(join(root, "tmp-")) }, timeoutMs: 60_000, install: inputs.install, follow: handoverFollow(inputs, { installTree: work }) });
+  assert.deepEqual([r, recorded], [{}, [{ head, passed: ["test -f installed"] }]]);
+  // A repository variable over the workflow's validation: the hand-over's change to the file does not reach it.
+  const taken = handoverSettings({ ...inputs, validation: ["npm test"] }, { PENDULUM_INSTALL: inputs.install, PENDULUM_VALIDATION: "test -f fetched" }, { PENDULUM_INSTALL: "touch installed", PENDULUM_VALIDATION: "test -f installed" });
+  assert.deepEqual([taken.validation, taken.taken], [null, ["PENDULUM_INSTALL"]]);
 });
 
 test("#1105: beside a harness no hand-over's command runs: its validation is an owed round, run once nothing runs beside it, and no other round runs it again", async () => {
