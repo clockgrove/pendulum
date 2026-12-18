@@ -517,13 +517,23 @@ export function cpuWindow({ home = homedir(), root = "/proc", cpus = availablePa
 }
 
 /**
- * The threads busy at which this machine saturates, learned: the fewest busy over a window (`cpu`, cpuWindow's) at
- * which a loop found it saturated on CPU (`sat`, saturation's answer now) on this boot, `level` being the fewest
- * before; null until one has. The pressure bar trips well short of every thread busy (processes wait for a CPU while
+ * The threads busy at which this machine saturates, learned on this boot from each loop's reading (`cpu`, cpuWindow's)
+ * and whether the machine is saturated on CPU now (`sat`, saturation's answer); `level` is what was learned before,
+ * null until anything was. The pressure bar trips well short of every thread busy (processes wait for a CPU while
  * others idle: on a 24-thread machine, at about 18), so room measured against the thread count admits stages into
- * saturation. A lower reading replaces a higher one; a saturated tick with no window read teaches nothing.
+ * saturation. The latest evidence wins each way:
+ * - saturated with fewer threads busy than the level (or with none learned): the level is that many;
+ * - not saturated with more busy than the level: the level was too low, and is that many.
+ * Only a reading that spans less than twice CPU_WINDOW_MS teaches: pressure is the last minute's, and a reading that
+ * began long before it (no loop left a snapshot since) averages in a time the pressure says nothing of, so a quiet
+ * hour before a busy minute would teach a level far too low, and a busy hour before a quiet minute one too high.
+ * Under twice the window, the minute pressure covers is most of the reading. A reading with no window teaches nothing.
  */
-export const saturatedAt = (level, cpu, sat) => (sat?.code === "cpu" && Number.isFinite(cpu?.busy) && cpu.busy > 0 && (level === null || cpu.busy < level) ? cpu.busy : level);
+export function saturatedAt(level, cpu, sat) {
+  if (!Number.isFinite(cpu?.busy) || !(cpu.busy > 0) || !(cpu.at - cpu.from < 2 * CPU_WINDOW_MS)) return level;
+  if (sat?.code === "cpu") return level === null || cpu.busy < level ? cpu.busy : level;
+  return level !== null && cpu.busy > level ? cpu.busy : level;
+}
 
 /**
  * Keep `shots` (cpuWindow's), the level this boot saturates at (`level`, saturatedAt) and the room found (`room`,

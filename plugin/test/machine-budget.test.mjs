@@ -77,11 +77,16 @@ test("the CPU room: room is measured up to the threads busy at which this machin
   assert.equal(cpuRoom(read, 10, 0, 12).starts, 0, "busier than where it saturated: none");
 });
 
-test("the CPU room: the level a machine saturates at is the fewest threads busy over a window it was found saturated on CPU, on this boot", () => {
+test("the CPU room: the level a machine saturates at follows the latest reading of about a minute: down when saturated below it, up when not saturated above it", () => {
   const sat = { code: "cpu" };
   assert.equal(saturatedAt(null, reading(18), null), null, "not saturated: nothing learned");
   assert.equal(saturatedAt(null, reading(18), sat), 18);
-  assert.deepEqual([saturatedAt(18, reading(20), sat), saturatedAt(18, reading(16), sat)], [18, 16], "a lower reading replaces a higher one, never the other way");
+  assert.deepEqual([saturatedAt(18, reading(20), sat), saturatedAt(18, reading(16), sat)], [18, 16], "saturated below the level lowers it; saturated above it says nothing new");
+  // Not saturated with more busy than the level: the level was too low. With fewer busy: nothing new.
+  assert.deepEqual([saturatedAt(8, reading(14), null), saturatedAt(18, reading(14), null)], [14, 18]);
+  // A reading that began long before the minute pressure covers teaches nothing, either way.
+  const long = { ...reading(6), from: 1_000_000 - 2 * CPU_WINDOW_MS };
+  assert.deepEqual([saturatedAt(null, long, sat), saturatedAt(18, long, sat), saturatedAt(4, long, null)], [null, 18, 4]);
   assert.equal(saturatedAt(null, { busy: null, idle: null, from: 0, at: 0 }, sat), null, "saturated with no window read: unknown");
   assert.equal(saturatedAt(18, reading(10), { code: "memory" }), 18, "short of memory says nothing of the CPU");
   // Kept with the snapshots, for every loop of this boot and no other.
