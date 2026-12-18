@@ -1479,8 +1479,8 @@ export const SERVE_RECORD = "serve.json";
 
 /**
  * The serve of `checkout` on this machine, from the record it writes at each start (SERVE_RECORD), with no GitHub call:
- * {running (its process lives: sameProcess; null when that cannot be told), pid, holder, release, since (ms)}, or null
- * when no serve ever ran there.
+ * {running (its process lives: sameProcess; null when that cannot be told), pid, holder, release, since (ms), settingsAt
+ * (ms of its last settings read that got through, while later ones fail; else null)}, or null when no serve ever ran there.
  */
 export function localServeStatus(checkout) {
   let rec = null;
@@ -1490,14 +1490,36 @@ export function localServeStatus(checkout) {
     return null;
   }
   const same = sameProcess(rec);
-  return { running: same === null ? null : same, pid: rec?.pid ?? null, holder: rec?.holder ?? null, release: rec?.release ?? null, since: Number.isFinite(rec?.since) ? rec.since : null };
+  return { running: same === null ? null : same, pid: rec?.pid ?? null, holder: rec?.holder ?? null, release: rec?.release ?? null, since: Number.isFinite(rec?.since) ? rec.since : null, settingsAt: Number.isFinite(rec?.settingsAt) ? rec.settingsAt : null };
 }
 
 /** localServeStatus's view as one line, times in this machine's zone. */
 export function localServeText(s, { now = Date.now() } = {}) {
   if (!s) return "serve: none has run in this clone\n";
   const at = s.since ? ` since ${clockText(s.since, { date: now - s.since >= 12 * 3600_000 })}` : "";
-  return s.running === false ? `serve: not running (it last ran ${s.release}, pid ${s.pid}${at})\n` : `serve: ${s.running ? "running" : "probably running"} ${s.release} (pid ${s.pid})${at}\n`;
+  const stale = s.settingsAt ? `; ${settingsAgeText(s.settingsAt, now)}` : "";
+  return s.running === false ? `serve: not running (it last ran ${s.release}, pid ${s.pid}${at})\n` : `serve: ${s.running ? "running" : "probably running"} ${s.release} (pid ${s.pid})${at}${stale}\n`;
+}
+
+/** The age of serve's settings while its reads of them fail (`at`: the last read that got through), for its tick line and status. */
+export const settingsAgeText = (at, now = Date.now()) => (Number.isFinite(at) ? `settings last read ${minutesText(Math.max(0, now - at))} ago, later reads failed` : "settings unread, reads failing");
+
+/**
+ * Serve's settings read (refreshSettings) against the one before: `read` committedWorkflowNow's, `failed` null or the
+ * first failure of a run of them ({at, cause}), `readAt` when the last read got through (serve's start when none has).
+ * Returns the next {failed, readAt} and the line to log, if any: a failure once, with its cause, until a read gets
+ * through, and that one once, with how old the settings serve kept had grown (`staleMs`). A failed read leaves `readAt` as it was,
+ * so the next tick tries again; one that gets through sets it to `now`, and the next waits the settings interval.
+ */
+export function settingsReadStep({ read, failed, readAt, branch, now }) {
+  if (read.unfetched) {
+    if (failed) return { failed, readAt, line: null };
+    const kept = Number.isFinite(readAt) ? `it read ${minutesText(Math.max(0, now - readAt))} ago` : "it has";
+    return { failed: { at: now, cause: read.cause ?? null }, readAt, line: `settings: origin/${branch} could not be fetched${read.cause ? ` (${read.cause})` : ""}; serve keeps the settings ${kept}, and tries again at each tick` };
+  }
+  if (!failed) return { failed: null, readAt: now, line: null };
+  const staleMs = Math.max(0, now - (Number.isFinite(readAt) ? readAt : failed.at));
+  return { failed: null, readAt: now, staleMs, line: `settings: origin/${branch} read again; the settings serve kept were ${minutesText(staleMs)} old` };
 }
 
 /** localStageStatus's view as text, times in this machine's zone. */
@@ -5006,15 +5028,42 @@ export class Local {
     OUTAGE.stageWaitMs = waitMs;
   }
 
+  /** The default branch's workflow as its origin has it now (committedWorkflowNow), for refreshSettings. */
+  fetchSettings() {
+    return committedWorkflowNow(this.dev, this.settingsBranch, { token: this.token });
+  }
+
+  /** Serve's record for `pendulum status` (SERVE_RECORD): its start's fields, and while settings reads fail, the last good one's time. */
+  writeServeRecord() {
+    if (!this.serveRecord) return;
+    try {
+      mkdirSync(join(this.dev, ".pendulum"), { recursive: true });
+      const file = join(this.dev, ".pendulum", SERVE_RECORD);
+      writeFileSync(`${file}.part`, JSON.stringify({ ...this.serveRecord, settingsAt: this.settingsFailed ? (this.settingsReadAt ?? this.serveRecord.since) : null }), { mode: 0o600 });
+      renameSync(`${file}.part`, file);
+    } catch (e) {
+      log(`serve's own record for pendulum status could not be written (${String(e?.message || e).slice(0, 160)})`);
+    }
+  }
+
   async refreshSettings() {
     if (!this.settingsBranch) return;
-    // Fetched every SETTINGS_EVERY_MS; each tick between takes what the last read brought.
+    // Fetched SETTINGS_EVERY_MS after a read that got through, and at the next tick after one that failed (settingsReadStep);
+    // each tick between takes what the last read brought.
     if (Date.now() - (this.settingsReadAt ?? 0) >= (this.settingsEveryMs ?? SETTINGS_EVERY_MS)) {
-      this.settingsReadAt = Date.now();
-      const read = await committedWorkflowNow(this.dev, this.settingsBranch, { token: this.token });
-      // Offline: nothing read, nothing changes (lib/network.mjs says when the network goes and comes back).
-      if (!read.unfetched) this.settingsRead = read;
-      await this.readVariables();
+      const read = await this.fetchSettings();
+      const step = settingsReadStep({ read, failed: this.settingsFailed ?? null, readAt: this.settingsReadAt ?? this.serveRecord?.since ?? null, branch: this.settingsBranch, now: Date.now() });
+      this.settingsFailed = step.failed;
+      if (step.line) {
+        log(step.line);
+        this.writeServeRecord();
+      }
+      // A failed fetch reads nothing and changes nothing; the variables are read with each read that gets through.
+      if (!read.unfetched) {
+        this.settingsReadAt = step.readAt;
+        this.settingsRead = read;
+        await this.readVariables();
+      }
     }
     const now = this.settingsRead;
     if (!now) return;
@@ -5551,14 +5600,8 @@ export class Local {
     // A release checkout serve fetched stays while this process runs from it: no serve on this machine prunes it.
     markInUse(this.pendulum.root, this.releaseOpts);
     // Named for `pendulum status`: this process, its loop and the release it runs, written again at each start.
-    try {
-      mkdirSync(join(this.dev, ".pendulum"), { recursive: true });
-      const file = join(this.dev, ".pendulum", SERVE_RECORD);
-      writeFileSync(`${file}.part`, JSON.stringify({ ...processRecord(process.pid), holder: this.holder, release: runningName(this.pendulum), root: this.pendulum.root, since: Date.now() }), { mode: 0o600 });
-      renameSync(`${file}.part`, file);
-    } catch (e) {
-      log(`serve's own record for pendulum status could not be written (${String(e?.message || e).slice(0, 160)})`);
-    }
+    this.serveRecord = { ...processRecord(process.pid), holder: this.holder, release: runningName(this.pendulum), root: this.pendulum.root, since: Date.now() };
+    this.writeServeRecord();
     // The machine's slots this process held before it started again on a new release (restartOn): its stages in flight
     // take theirs again as they are taken up (leftHere), so none counts twice.
     try {
@@ -5795,7 +5838,7 @@ export class Local {
       const hold = box.why && result.reason !== box.why ? `; holding new starts: ${box.why}` : "";
       // Each stage in flight here by its kind (flightName): a rebase says so.
       const flying = [...running.keys()].map((n) => `#${n} ${this.stagesHere?.has(n) ? flightName(this.stagesHere.get(n)) : "stage"}`).join(", ");
-      log(`tick: ${picks.length ? `starting ${picks.map((n) => `#${n}`).join(", ")}` : "nothing ready"}${holding.length ? `; holding ${holding.map((s) => `#${s.number} (${s.reason})`).join(", ")}` : ""}${reviews.length ? `; reviewing ${reviews.map((r) => `PR #${r.pr}`).join(", ")}` : ""}${result.reason ? ` (${result.reason})` : ""}${waitLine && result.reason !== waitLine ? `; ${waitLine}` : ""}${pinLine}${hold}; ${running.size} in flight here${flying ? ` (${flying})` : ""}, ${Number.isFinite(result.spentToday) ? spendText({ usd: result.spentToday, unknown: result.unknownToday ?? 0, byBilling: result.billingToday }) : "?"} spent today`);
+      log(`tick: ${picks.length ? `starting ${picks.map((n) => `#${n}`).join(", ")}` : "nothing ready"}${holding.length ? `; holding ${holding.map((s) => `#${s.number} (${s.reason})`).join(", ")}` : ""}${reviews.length ? `; reviewing ${reviews.map((r) => `PR #${r.pr}`).join(", ")}` : ""}${result.reason ? ` (${result.reason})` : ""}${waitLine && result.reason !== waitLine ? `; ${waitLine}` : ""}${pinLine}${hold}${this.settingsFailed ? `; ${settingsAgeText(this.settingsReadAt ?? this.serveRecord?.since, Date.now())}` : ""}; ${running.size} in flight here${flying ? ` (${flying})` : ""}, ${Number.isFinite(result.spentToday) ? spendText({ usd: result.spentToday, unknown: result.unknownToday ?? 0, byBilling: result.billingToday }) : "?"} spent today`);
       for (const n of picks) {
         if (probeWindow) this.probeStart(probeWindow, n);
         const run = () => this.runObjective(n).finally(() => probeWindow && this.probeStarts?.get(n) === probeWindow && this.probeStarts.delete(n));

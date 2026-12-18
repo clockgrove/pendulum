@@ -11,7 +11,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { dropOwned, ownedTemp, sweepOwned } from "./fsafe.mjs";
 import { addLabels, listComments, primeSelf, prComment, rest } from "./github.mjs";
 import { isSelf, marker, protectedTouched, selfLogin } from "./logic.mjs";
-import { GATEWAY_KEY_NAMES, PENDULUM_CONTROL_KEYS, commandFailed, isPendulumSecret, log } from "./inputs.mjs";
+import { GATEWAY_KEY_NAMES, PENDULUM_CONTROL_KEYS, commandFailed, gitError, isPendulumSecret, log, redactSecrets } from "./inputs.mjs";
 import { GATEWAY, HOSTED } from "./adapters/decider.mjs";
 import { parseWorkerSecrets } from "./worker-secrets.mjs";
 import { SKIP_SMUDGE_ENV } from "./lfs.mjs";
@@ -2829,10 +2829,10 @@ function committedWorkflow(text, branch) {
 /**
  * The same read for a running `serve`, every few minutes (#276): the default branch serve found at its start, fetched now,
  * without blocking the loop's event loop while git talks to GitHub. A fetch that fails (offline) reads nothing:
- * `unfetched`, and serve keeps the settings it has, never an older commit's. The developer works in this clone
+ * `unfetched`, with its `cause` (fetchCause), and serve keeps the settings it has, never an older commit's. The developer works in this clone
  * meanwhile, so the fetch writes only a ref of serve's own (refs/pendulum/serve/<branch>; --refmap= keeps git from
  * moving origin's ref with it) and no FETCH_HEAD: their own fetch never meets serve's lock on origin's ref, and their
- * `git pull` never merges what serve fetched. `git(args)` resolves to {code, stdout}.
+ * `git pull` never merges what serve fetched. `git(args)` resolves to exec's {code, stdout, stderr, timedOut}.
  */
 export async function committedWorkflowNow(dir, branch, { token = "", timeoutMs = 60_000, git = (args) => exec("git", ["-C", dir, ...args], { env: { ...localBaseEnv(process.env), PENDULUM_LOCAL_TOKEN: token, GIT_TERMINAL_PROMPT: "0" }, timeoutMs, group: true }) } = {}) {
   const own = `refs/pendulum/serve/${branch}`;
@@ -2840,10 +2840,22 @@ export async function committedWorkflowNow(dir, branch, { token = "", timeoutMs 
   // transfer ends (http.lowSpeed*), and at the timeout the whole command does, every process it started included.
   const helper = '!f() { echo username=x-access-token; echo "password=$PENDULUM_LOCAL_TOKEN"; }; f';
   const safe = ["-c", "credential.helper=", "-c", `credential.https://github.com.helper=${helper}`, "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60"];
-  const fetched = await git([...safe, "fetch", "-q", "--no-tags", "--no-auto-maintenance", "--no-write-fetch-head", "--refmap=", "origin", `+refs/heads/${branch}:${own}`]).catch(() => null);
-  if (fetched?.code !== 0) return { wf: {}, pins: [], branch, error: `origin/${branch} could not be fetched`, unfetched: true };
+  const fetched = await git([...safe, "fetch", "-q", "--no-tags", "--no-auto-maintenance", "--no-write-fetch-head", "--refmap=", "origin", `+refs/heads/${branch}:${own}`]).catch((e) => ({ code: null, thrown: e }));
+  if (fetched?.code !== 0) return { wf: {}, pins: [], branch, error: `origin/${branch} could not be fetched`, unfetched: true, cause: fetchCause(fetched, token, timeoutMs) };
   const r = await git(["-c", "core.fsmonitor=", "show", `${own}:.github/workflows/pendulum.yml`]).catch(() => null);
   return committedWorkflow(r?.code === 0 ? String(r.stdout) : null, branch);
+}
+
+/**
+ * Why serve's fetch of the default branch failed (committedWorkflowNow), as one short phrase for its log: git's exit and
+ * its error line (gitError: credentials in URLs and GitHub token shapes masked), the time it ran out, or why git did not
+ * start; serve's own token masked too.
+ */
+export function fetchCause(r, token = "", timeoutMs = 60_000) {
+  if (r?.thrown) return redactSecrets(`git did not run: ${String(r.thrown?.message || r.thrown).slice(0, 160)}`, [token].filter(Boolean));
+  if (r?.timedOut) return `git fetch had no answer in ${Math.round(timeoutMs / 1000)} s`;
+  const said = gitError(r?.stderr);
+  return redactSecrets(`git fetch exit ${r?.code ?? r?.signal ?? "unknown"}${said ? `: ${said}` : ""}`, [token].filter(Boolean)).slice(0, 300);
 }
 
 /**

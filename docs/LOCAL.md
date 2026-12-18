@@ -99,7 +99,7 @@ pendulum token set                                # save the local token
 ### Routing
 
 An Objective labelled `pendulum:local` runs in the local loop, and the Action leaves it alone.
-The Action's review job still starts when the local loop labels the PR `pendulum:review`; it ends at once, writing nothing on the issue.
+The Action's review job still starts when the local loop labels the PR `pendulum:review`; it ends at once, writing nothing.
 Where no Action runs, `serve` and `run` take unlabelled Objectives and add `pendulum:local` as they start them.
 Pendulum marks each label it adds with a comment, so the scorer tells it from yours.
 
@@ -131,7 +131,7 @@ Start `serve` in its own session:
 - macOS: `pendulum serve >serve.log 2>&1 </dev/null &!` in zsh (`&` then `disown` in bash);
 - anywhere: inside `tmux` or `screen`.
 
-On WSL2, Windows may shut the distribution down with no WSL terminal attached: keep a WSL window open or raise `.wslconfig`'s idle timeout.
+On WSL2, Windows may stop the distribution with no WSL terminal attached: keep one open or raise `.wslconfig`'s idle timeout.
 Nothing restarts `serve` after a reboot.
 
 ### Stopping and pausing
@@ -312,10 +312,10 @@ Only when the branch, restart record, stage history and issue text match the pau
 Claude Code resumes its session on another account too.
 Codex resumes its thread only on the same login, else starts a fresh one on the kept clone, as Copilot always does.
 Review stages, fix passes and rebase send-backs start fresh.
-A resumed long session's first call can cost far more: its prompt cache has expired.
+A resumed long session's first call costs more: its prompt cache expired.
 
 **Re-checking a hold.** A provider can lift a limit early.
-`serve` probes a held account whose reset is over an hour away, at most once per 30 minutes per account, while work waits on it.
+`serve` probes a held account whose reset is over an hour away, at most every 30 minutes, while work waits on it.
 The probe is one fixed one-line call through that account's harness, on the loop's model or the held window's model family.
 A served answer releases the hold for every `serve`; anything else keeps it.
 The probe's cost is logged but counted in no stage, `daily_usd` or `pendulum report`.
@@ -332,9 +332,9 @@ A name with nothing held exits 1, naming the held ones.
 ### What a start finds left over
 
 Each stage records its process and its harness's (pid, start time, run tag) in its usage directory.
-Before a new start, a harness a dead stage of the same Objective left running is killed, only if its start time and run tag still match.
+Before a new start, a harness a dead stage of the same Objective left running is killed if its start time and run tag still match.
 A stage still running here is not run twice: `run` refuses and `serve` skips it, naming the pid.
-When the start time is unreadable, it refuses too and names the record file; delete it once you have checked the pid.
+With the start time unreadable, it refuses too, naming the record file; delete it after checking the pid.
 
 ### One machine, one budget
 
@@ -355,16 +355,17 @@ Every Pendulum loop on a machine shares one stage budget; each stage doing work 
 ### Settings and repins while `serve` runs
 
 Every three minutes `serve` rereads the default branch's workflow and repository variables.
+A failed read is logged once with its cause and retried each tick, the tick line and `pendulum status` showing the settings' age.
 These apply to stages started after the read:
 `PENDULUM_MAX_CONCURRENT`, `PENDULUM_LOCAL_MAX_CONCURRENT`, `PENDULUM_MODEL`, `PENDULUM_SUBAGENT_MODEL`, `PENDULUM_SUBAGENT_EFFORT`, `PENDULUM_REVIEWER_MODEL`, `PENDULUM_EFFORT`, `PENDULUM_REVIEWER_EFFORT`, `PENDULUM_REBASE_EFFORT`, `PENDULUM_VALIDATION`, `PENDULUM_LOCAL_VALIDATION`, `PENDULUM_REGENERATE`, `PENDULUM_RESUME_POLICY`, `PENDULUM_PROMPT_CACHE_TTL`, `PENDULUM_REBASE_LIMIT`, `PENDULUM_GUESS_HOURS`, `PENDULUM_TIME_ZONE`, `PENDULUM_LOCAL_MEDIA_MAX_MB` and `PENDULUM_LOCAL_DOMAINS` (your shell's own hosts still added to it).
 Other settings and your shell's variables wait for a restart; `serve` logs each change.
 
 **Following a new pin.** A `serve` started from a clean checkout of a release tag follows a later pin (`uses: clockgrove/pendulum@<ref>`, a `vX.Y.Z` tag or full commit SHA).
 - It fetches only from `github.com/clockgrove/pendulum`, without your git config, into `~/.cache/pendulum/releases` (the newest three kept).
-- It hashes every file after the fetch and again before running; any difference stops the switch.
+- Every file is hashed after the fetch and before running; a difference stops the switch.
 - New stages start on it at once.
-- At the next tick no stage is starting or ending and no probe runs, `serve` restarts on it, same pid, holding picks, resumes and reviews until then. Stages in flight run on; it collects each once.
-- `pendulum status` names serve's release or that it is not running; with `<issue>`, the stage's too.
+- Once no stage is starting or ending and no probe runs, `serve` restarts on it (same pid), holding picks, resumes and reviews meanwhile; stages in flight run on, each collected once.
+- `pendulum status` names serve's release, or that it is not running; with `<issue>`, the stage's.
 - An older release, a branch, a short SHA or a moving tag (`v0.9`) is named once and not followed.
 - A failed fetch is retried in ten minutes.
 - A `serve` from any other checkout, or `serve --once`, keeps its code and says the pin differs.
