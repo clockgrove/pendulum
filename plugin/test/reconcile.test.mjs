@@ -175,6 +175,8 @@ test("#1396: a Block made because a fix pass's progress got no judgement is resu
   const stall = (more) => decideExit({ harness: { ok: true }, pr: { exists: true, draft: false, body: "" }, commits: 1, validation: exitValidation({ passes: 2, green: false, stalled: "the fix pass before it stalled", ...more }) });
   assert.equal(blockFields({ issue: 7, cause: "pendulum", unjudged: stall({ stalledCause: "pendulum", stalledUnjudged: true }).unjudged }).unjudged, true);
   assert.equal(Object.hasOwn(stall({ stalledCause: "work" }), "unjudged"), false);
+  // A refused flake rerun beside it needs a person: no stamp.
+  assert.equal(Object.hasOwn(stall({ stalledCause: "pendulum", stalledUnjudged: true, triageRefused: "the rerun was refused" }), "unjudged"), false);
   // clockgrove#1574's record as it stands on the issue: no `by`, no `unjudged`.
   const legacy = { kind: "blocked", stage: "review", at: at(-60), pr: 1578, reason: "validation red on Pendulum's pass 2: the fix pass before it could not be judged for progress: the failing jobs changed without fewer of them failing and the rest passing, and the decision model (perplexity/pplx-decider-v1.2) judged it no closer to green at 0.16, under 0.7; failing: quality, tests (q", cause: "pendulum", next: "resume" };
   assert.equal(ownResume([legacy], opts).cause, "unjudged");

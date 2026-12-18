@@ -1905,7 +1905,7 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
     const cause = validation.stalled && Object.hasOwn(BLOCK_CAUSES, validation.stalledCause ?? "") ? validation.stalledCause : refused;
     // `unjudged`: the fix pass's progress got no judgement (session.mjs validationLoop), which another version of
     // Pendulum resumes (reconcile.mjs ownResume).
-    return { exit: "blocked", reason: `${validation.triageRefused ? `${red}; ${validation.triageRefused}` : red}${whole}`, cause, ...(validation.stalled && validation.stalledUnjudged === true && cause === "pendulum" ? { unjudged: true } : {}) };
+    return { exit: "blocked", reason: `${validation.triageRefused ? `${red}; ${validation.triageRefused}` : red}${whole}`, cause, ...(validation.stalled && validation.stalledUnjudged === true && !validation.triageRefused && cause === "pendulum" ? { unjudged: true } : {}) };
   }
   // No exit record because the pass it would be asked after was cut off (session.mjs exitRecord): the provider's stop,
   // findings it left open included.
