@@ -21,7 +21,7 @@ import { parseArgs } from "node:util";
 import { ERROR_CODES, OPERATIONS, SandboxError, checkRates, openSandbox, stageVendorCost } from "../plugin/scripts/lib/adapters/sandbox.mjs";
 
 const { values } = parseArgs({ options: { vendor: { type: "string", default: "vercel" }, image: { type: "string" }, json: { type: "string" } } });
-// Without --image: the adapter's base image for Node.js 24 (what an image build would start from).
+// Without --image: the adapter's base image for Node.js 26 (what an image build would start from).
 let IMAGE = values.image;
 const AGENT = "pendulum-agent";
 const ALLOWED_HOST = "example.com";

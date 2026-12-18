@@ -193,12 +193,12 @@
       "words": 700,
       "files": {
         "local.md": {
-          "sha256": "b0efbcebc12f78a57af2a413608de59a63bb6c073bb47248d26b53c35c65ad17",
+          "sha256": "4fcbdb7835741ad851f5f61f9f2ecf512f218104d6942019220dd0318402bd58",
           "lines": 36,
           "words": 678
         },
         "reference.md": {
-          "sha256": "90d827c80e24317937fe5456f388c3b488e43b332d79ce66f0fe4a9080c72038",
+          "sha256": "d5d8e44095bcbc80ef779c27d272d646e8c1300511ee54236442b01163425999",
           "lines": 112,
           "words": 2310
         }

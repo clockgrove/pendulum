@@ -211,11 +211,11 @@ test("doctor reads an if: wrapped in ${{ }} as the bare condition (#966)", () =>
   assert.equal(expressionShape("${{ github.event.action == 'closed' }}"), expressionShape("github.event.action == 'closed'"));
 });
 
-test("doctor FAILs a Node.js below 22.19, which @vercel/sandbox 5 needs, naming node_version (#654)", () => {
-  assert.equal(nodeCheck("22.19.0").status, "PASS");
-  const old = nodeCheck("22.18.0");
-  assert.deepEqual([old.status, old.detail], ["FAIL", "Node.js 22.18.0 is older than 22.19.0, the least Pendulum runs on"]);
-  assert.match(old.fix, /node_version \(or PENDULUM_NODE_VERSION\) to 22\.19 or newer/);
+test("doctor FAILs a Node.js below 24, the floor, naming node_version (#654)", () => {
+  assert.equal(nodeCheck("24.0.0").status, "PASS");
+  const old = nodeCheck("23.11.0");
+  assert.deepEqual([old.status, old.detail], ["FAIL", "Node.js 23.11.0 is older than 24.0.0, the least Pendulum runs on"]);
+  assert.match(old.fix, /node_version \(or PENDULUM_NODE_VERSION\) to 24\.0 or newer/);
 });
 
 test("doctor and serve FAIL an srt below 0.0.83, naming the update, from its package's version field (#657)", () => {

@@ -2338,8 +2338,8 @@ export async function runnerChecks({ inputs, env = process.env, srt = false }) {
   return out;
 }
 
-/** The least Node.js Pendulum runs on: @vercel/sandbox 5 (the Vercel adapter) needs 22.19. */
-export const NODE_FLOOR = [22, 19, 0];
+/** The least Node.js Pendulum runs on: the line the runner and the sandbox image support (Node.js 24 is LTS). */
+export const NODE_FLOOR = [24, 0, 0];
 
 /** The Node.js running Pendulum here (`version`, process.versions.node): FAIL below NODE_FLOOR, naming the fix. */
 export function nodeCheck(version = process.versions.node) {

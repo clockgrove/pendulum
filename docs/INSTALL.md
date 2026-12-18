@@ -6,7 +6,7 @@ What Pendulum adds, and how to set it up, check, tune, upgrade or remove it. [US
 
 - A GitHub repository you administer, with a CI workflow that runs on `pull_request`.
 - A public repository, or a private one on GitHub Pro, Team or Enterprise Cloud: Pendulum needs a required check, and GitHub Free has branch rules on public repositories only.
-- The `gh` CLI, logged in, and Node 22.19 or newer where you run setup.
+- The `gh` CLI, logged in, and Node 24 or newer where you run setup.
 - A model credential for Claude Code, Codex or Copilot CLI ([Install footprint](#install-footprint)).
 - A merge queue where GitHub offers one (organization-owned, public or on Enterprise Cloud); elsewhere, strict required checks.
 - On a private repository, Pendulum's jobs on GitHub-hosted runners, the ten-minute tick included, count against your plan's included Actions usage.
@@ -196,7 +196,7 @@ The caps count every figure whatever its billing.
 | `publish_transcripts` | `false`: a public repository's artifacts carry sealed sessions; `true` makes them readable ([PRIVACY.md](PRIVACY.md#what-goes-to-github)). File. |
 | `prompt_cache_ttl` | Claude Code only. `off`: the CLI's own. `auto`: one hour when billing an API key, which otherwise rewrites the cache after each CI wait. `1h` or `5m` force one. |
 | `harness_version` | Exact versions or `latest`, per harness (`claude=2.1.331,codex=0.172.0`) or one value. Unpinned, the newest stable release at least `harness_min_age_days` (3; 1 to 30) old installs; if npm cannot be read, the stage Blocks. File. |
-| `node_version` | `24`: Node.js on the runner and the sandbox image; match your CI, 22.19 or newer. File. |
+| `node_version` | `26.15.0`: Node.js on the runner and the sandbox image; match your CI, 24 or newer. File. |
 | `allowed_domains` | Hosts the harness's commands may reach beyond GitHub and the npm and Yarn registries (`*.example.com` for subdomains). For one Objective, use a `pendulum:host:<host>` label ([USAGE.md](USAGE.md#open-a-network-host-for-one-objective)). File. |
 
 ## Settings in layers
