@@ -61,6 +61,8 @@ test("jobsToTriage: only a structural aggregate whose job needs another failing 
   const matrixYml = "jobs:\n  commands:\n    name: ${{ matrix.share }}\n    strategy:\n      matrix:\n        share: ${{ fromJSON('[\"database\",\"checks\"]') }}\n    steps: [{ run: x }]\n  quality:\n    needs: commands\n    if: always()\n    steps: [{ run: x }]\n";
   assert.deepEqual(needsOf(matrixYml, quality, all), ["database", "checks"], "the aggregate beside an expression-named matrix job");
   assert.equal(needsOf("jobs:\n  a:\n    name: ${{ matrix.x }}\n    steps: [{ run: x }]\n  b:\n    name: ${{ matrix.y }}\n    steps: [{ run: x }]\n", quality, all), null, "two expression names stay unknown");
+  const leg = run(6, "test (ubuntu)", 9, "2026-11-08T10:00:00Z", "2026-11-08T10:05:00Z");
+  assert.equal(needsOf("jobs:\n  lint:\n    steps: [{ run: x }]\n  test:\n    needs: lint\n    steps: [{ run: x }]\n  legs:\n    name: test (${{ matrix.os }})\n    strategy:\n      matrix:\n        os: [ubuntu, mac]\n    steps: [{ run: x }]\n", leg, [leg]), null, "a job with no matrix never makes a leg's name");
   assert.deepEqual(jobsToTriage(all, ["quality"], new Map([[1, null]])).map((r) => r.name), ["quality", "database", "checks"], "a job its workflow file does not name is asked about");
   // A required job queued behind a failing optional one on one runner is no aggregate: it needs none of them, whatever its log prints.
   const lint = run(7, "lint", 7, "2026-11-08T10:00:00Z", "2026-11-08T10:01:00Z");
