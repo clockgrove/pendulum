@@ -965,8 +965,8 @@ test("#1395: lines a side changed and the other side left alone, which a merge h
   const mine = changes(base, after);
   const regions = restorable({ subs: mine, mine, other: changes(base, main), toHead: changes(base, head), base, after, head });
   assert.deepEqual(regions, [
-    { at: 4, to: 5, lines: ["Spends nothing.\n"], stands: true },
-    { at: 6, to: 7, lines: ["Sets the card to approved.\n"], stands: false },
+    { at: 4, to: 5, lines: ["Spends nothing.\n"], stands: true, was: ["Spends nothing; only a person runs it.\n"] },
+    { at: 6, to: 7, lines: ["Sets the card to approved.\n"], stands: false, was: [`Sets the card's state to approved.${SAID}\n`] },
   ]);
   assert.equal(restoreText(head, regions), reference(both));
 });
@@ -997,4 +997,20 @@ test("#1395: a block the branch moved, which the conflict pass left standing whe
   t.write({ "notes.txt": file([...first, ...block, ...second, ...third, "end of the branch and of main"]) });
   assert.equal(await t.guard(always("kept").judge), "");
   assert.equal(t.r.run(t.r.work, "show", "HEAD:notes.txt"), file([...first, ...second, ...block, ...third, "end of the branch and of main"]).trim());
+});
+
+test("#1395: a block the branch moved and main changed in place, kept at its place by the conflict pass, is not put back a second time where the branch moved it, though another line of the branch's is restored", async () => {
+  const run = (k) => Array.from({ length: 10 }, (_, i) => `${k} ${i + 1}`);
+  const block = (two = "block two") => ["block one", two, "block three"];
+  const [first, second, third] = [run("first"), run("second"), run("third")];
+  const file = (lines) => `${lines.join("\n")}\n`;
+  const t = await drafted({
+    base: { "notes.txt": file(["top", ...first, ...block(), ...second, ...third, "end"]) },
+    commits: [{ "notes.txt": file(["top of the branch", ...first, ...second, ...block(), ...third, "end"]) }],
+    main: { "notes.txt": file(["top", ...first, ...block("block two of main"), ...second, ...third, "end"]) },
+  });
+  // The pass keeps main's block where it was, drops the branch's copy, and leaves the base's first line.
+  t.write({ "notes.txt": file(["top", ...first, ...block("block two of main"), ...second, ...third, "end"]) });
+  assert.equal(await t.guard(always("kept").judge), "");
+  assert.equal(t.r.run(t.r.work, "show", "HEAD:notes.txt"), file(["top of the branch", ...first, ...block("block two of main"), ...second, ...third, "end"]).trim());
 });

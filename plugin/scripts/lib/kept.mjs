@@ -499,8 +499,9 @@ const carried = ([a, b], moves) => {
  * widened by each change of the side's or of the merge's that meets it (spanOf, meets), so both files hold the region
  * whole. A region no change of the other side meets is outside every conflict: git's merge has that side's lines there,
  * and anything else in the merge is the conflict pass's own writing. Each such region whose lines in the merge are not
- * that side's: `{at, to, lines, stands}`, the merge's lines `[at, to)` (from 0) to replace with `lines`, and `stands`
- * when the merge has the base's lines there untouched (the side's change reverted). [] when the merge has them all.
+ * that side's: `{at, to, lines, stands, was}`, the merge's lines `[at, to)` (from 0) to replace with `lines`, `stands`
+ * when the merge has the base's lines there untouched (the side's change reverted), and `was` the base's lines of the
+ * region. [] when the merge has them all.
  */
 export function restorable({ subs, mine, other, toHead, base, after, head }) {
   const [was, theirs, now] = [base, after, head].map(linesWithBreaks);
@@ -524,7 +525,8 @@ export function restorable({ subs, mine, other, toHead, base, after, head }) {
     if (same(lines, now.slice(at, to))) continue;
     // Only a file's last line may lack a line break: a region that ends one file and not the other is not restored.
     if ((end === theirs.length) !== (to === now.length)) continue;
-    out.push({ at, to, lines, stands: r[1] > r[0] && same(now.slice(at, to), was.slice(r[0], r[1])) });
+    const old = was.slice(r[0], r[1]);
+    out.push({ at, to, lines, stands: r[1] > r[0] && same(now.slice(at, to), old), was: old });
   }
   return out;
 }

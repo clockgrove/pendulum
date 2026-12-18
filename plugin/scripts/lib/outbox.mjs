@@ -1097,15 +1097,19 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         }
       }
       // #1395: a hunk whose lines the other side left alone, with the base's lines standing where it changed them, is lost
-      // on the text: named with no question, and the path's other hunks are asked once those lines are back. With it go
-      // this side's regions of the file the result has no line of (the lines are only added, and absent): a block this
-      // side moved, left standing where it was, is restored at both ends in one step, never removed there and then left
-      // to a question here.
+      // on the text: named with no question, and the path's other hunks are asked once those lines are back. With it goes
+      // the other end of a move it undid: a region of this side's the result has no line of (`at === to`: lines only
+      // added and absent, or a replacement the result deleted) whose lines are exactly the base's lines a standing
+      // region of this side only removes. A block this side moved, left standing where it was, is so restored at both
+      // ends in one step. Any other absent region is the question's: where the other side changed the block in place and
+      // the result keeps that, this side's copy put back at the new place would be a second, stale one.
       const stood = (h) => !h.held && h.restore?.some((x) => x.stands);
-      const absent = (x) => x.at === x.to;
+      // The lines a standing region only removes: a block this side took from there.
+      const taken = hunks.filter(stood).flatMap((h) => h.restore.filter((x) => x.stands && !x.lines.length).map((x) => x.was));
+      const moved = (x) => x.at === x.to && taken.some((t) => t.length === x.lines.length && t.every((l, i) => l === x.lines[i]));
       if (hunks.some(stood)) {
-        const reverted = hunks.filter((h) => stood(h) || (!h.held && h.restore?.some(absent)));
-        return reverted.map((h) => named(h, `the result has the base's lines where ${who} changed them, or lacks lines ${who} added, and ${other} changed none of them`, stood(h) ? h.restore : h.restore.filter(absent))).join(", ");
+        const reverted = hunks.filter((h) => stood(h) || (!h.held && h.restore?.some(moved)));
+        return reverted.map((h) => named(h, `the result has the base's lines where ${who} changed them, or lacks lines ${who} moved from there, and ${other} changed none of them`, stood(h) ? h.restore : h.restore.filter(moved))).join(", ");
       }
       const unjudged = [];
       for (const h of hunks.filter((x) => x.over && !x.held)) {
