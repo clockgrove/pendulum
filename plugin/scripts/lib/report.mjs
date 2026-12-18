@@ -2122,10 +2122,10 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
 function comparisonOf(arms, objectives, measures) {
   const both = new Set(arms[0].trusted.filter((n) => arms[1].trusted.includes(n)));
   // Over `rows`, out of `of` (the merged Objectives): those of `of` not measured are `leftOut`.
-  const measured = (rows, pick, digits, of = rows) => {
+  const measured = (rows, pick, digits) => {
     const xs = rows.map(pick);
     const s = spread(xs, digits);
-    return { median: s.median, p25: s.p25, p75: s.p75, n: s.n, leftOut: of.length - s.n };
+    return { median: s.median, p25: s.p25, p75: s.p75, n: s.n, leftOut: rows.length - s.n };
   };
   return {
     inBoth: [...both].sort((a, b) => a - b),

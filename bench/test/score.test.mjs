@@ -144,7 +144,9 @@ test("only a Pendulum-owned refusal excludes the exact Draft removal from clock 
   assert.match(query, /created=2031-03-02T01:03:00Z\.\./);
 });
 
-test("missing Draft removal leaves the merged wall clock and walk-away unknown", () => {
+test("missing Draft removal leaves the merged wall clock and walk-away unknown, in no streak or baseline count", async () => {
+  const { streaks, pooledStreak, verdict } = await import("../lib/streak.mjs");
+  const { baselineOf } = await import("../lib/baseline.mjs");
   const c = cleanMerge(42, usage("claude"));
   const [filed, ...working] = c.issueTimeline;
   c.issueTimeline = [filed, { ...filed, label: { name: "pendulum:draft" } }, ...working];
@@ -153,6 +155,15 @@ test("missing Draft removal leaves the merged wall clock and walk-away unknown",
   assert.ok(row.missing.includes("Draft activation event"));
   assert.equal(row.operator.minutes, "unknown");
   assert.match(summaryLine([row]), /Not known \(Draft activation was not recorded\), in no count: #42\./);
+  // The streak skips it: it neither extends nor breaks, and is not finished; the baseline's walk-away rate leaves it out.
+  const other = scoreObjective(cleanMerge(43, usage("claude")), { prices, now: NOW });
+  assert.match(markdownTable([row, other]), /^\| #42 \| merged \| unknown: /m);
+  assert.deepEqual(verdict(row), { ok: null, unknown: true, why: `walk-away unknown: ${row.walkAway.reason}` });
+  const h = Object.values(streaks([row, other], { from: "2031-02-01T00:00:00Z" }).harnesses)[0];
+  assert.deepEqual([h.finished, h.walkAway, h.current, h.sequence.map((x) => [x.issue, x.ok])], [1, 1, 1, [[42, null], [43, true]]]);
+  const pooled = pooledStreak([{ ...row, repository: REPO }, { ...other, repository: REPO }], { from: "2031-02-01T00:00:00Z" });
+  assert.deepEqual([pooled.finished, pooled.walkAway, pooled.current], [1, 1, 1]);
+  assert.equal(baselineOf([row, other]).walkAway, 100);
 });
 
 test("human push: a maintainer's commit on the branch after the label breaks walk-away and names itself", () => {
