@@ -35,7 +35,6 @@ import { BASIS, BASIS_NOTE, COLORS, unionMs, basisText, causeSentences, cellCost
 
 // The shared look's helpers this module has always exported (card-kit.mjs holds them now).
 export { COLORS, centsOf, costText, durationText, modelName };
-import { PREVIOUS_NAME } from "./local.mjs";
 import { BILLING, BILLING_WORDS, PASS_KEYS, UNKNOWN_WHY, addBilling, billingRead, modelName as reportName, passRead, rerunRead, unknownRuns } from "./usage.mjs";
 
 const OBJECTIVE = DEFAULTS.objective_label;
@@ -75,20 +74,8 @@ export function clockStart(timeline = [], label = OBJECTIVE, clockAfter = null, 
 export const labelTime = (issue, timeline, label = OBJECTIVE, clockAfter = null, options) =>
   clockStart(timeline, label, clockAfter, { issue, ...options })?.created_at ?? null;
 
-/**
- * Whether the issue's clock started before the rename to Pendulum (#567): a label event named exactly
- * `<previous name>:objective` or `<previous name>:running` (local.mjs PREVIOUS_NAME), the name GitHub keeps on the events
- * from before a label was renamed. Its wall clock is then not known: labelTime matches only the current names, so it would
- * start at a later label and come out short. Nothing else is read from those events.
- */
-export const clockRenamed = (timeline) => (timeline || []).some((e) => (e?.event === "labeled" || e?.event === "unlabeled") && [`${PREVIOUS_NAME}:objective`, `${PREVIOUS_NAME}:running`].includes(e.label?.name));
-
-/** The reasons a finish card summary records for a wall clock it does not know (`clockWhy`, #587). */
-export const CLOCK_WHY = Object.freeze(["renamed"]);
-
-/** Why a card's wall clock is not known (clockRenamed), as the card says it. */
-export const RENAMED_CLOCK_WHY = "its wall clock is not known: it was labelled before the rename to Pendulum";
-const UNRECORDED_ACTIVATION_WHY = "its wall clock is not known because its activation was not recorded";
+/** Why a card has no wall clock: no activation was recorded. */
+const UNRECORDED_ACTIVATION_WHY = "Its wall clock is not known because its activation was not recorded";
 
 /**
  * Whether a comment, review or PR is Pendulum's own, whose markers the card trusts: by the login this process writes as
@@ -645,8 +632,6 @@ export function finishData({ repo, issue, timeline = [], comments = [], pulls = 
     planned: own.some((c) => (c.body || "").startsWith(marker(n, "plan")) && inRun(c.created_at)),
     // The scorecard's first activation without the restart window.
     labelled: labelTime(issue, timeline, label, null, { comments, mine }),
-    // Labelled before the rename to Pendulum: no wall clock (clockRenamed).
-    clockRenamed: clockRenamed(timeline),
     clockActivationMissing: !start && latestDraftEvent(timeline) !== null,
     commits: sum("commits"),
     additions: sum("additions"),
@@ -662,7 +647,7 @@ export function finishData({ repo, issue, timeline = [], comments = [], pulls = 
     // The zone its filer's machine recorded in its body (clock.mjs objectiveZone), null with none: the card's times only.
     zone: objectiveZone(issue.body),
     // Where its wall clock went (#1224, objective-time.mjs), each moment once; null with no wall clock (finishTotals).
-    time: clockRenamed(timeline) || (!start && latestDraftEvent(timeline) !== null) ? null : objectiveTime({ started, ended: endAt, stages, holds, queue, exits }),
+    time: !start && latestDraftEvent(timeline) !== null ? null : objectiveTime({ started, ended: endAt, stages, holds, queue, exits }),
   };
 }
 
@@ -706,7 +691,7 @@ export function finishTotals(d) {
   // No stage found at all: the run's cost was not read, so it is unknown, never $0.
   const unknown = d.stages.reduce((s, x) => s + (x.unknown || 0), 0) + (d.sandbox?.unknown ?? 0) + (d.stages.length ? 0 : 1);
   const why = [...new Set([...d.stages.flatMap((x) => (x.unknown ? x.why ?? [] : [])), ...sandboxWhy(d), ...(d.stages.length ? [] : ["no-record"])])].sort();
-  const wall = d.clockRenamed || d.clockActivationMissing ? null : ms(d.ended ?? d.merged) - ms(d.started);
+  const wall = d.clockActivationMissing ? null : ms(d.ended ?? d.merged) - ms(d.started);
   const waited = waitedMs(d);
   const keyUsd = Math.round(d.stages.reduce((s, x) => s + (x.keyUsd ?? 0), 0) * 1e6) / 1e6;
   return { wall, waited, worked: wall === null ? null : Math.max(0, wall - waited), usd: Math.round(usd * 1e6) / 1e6, unknown, why, byBilling: addBilling(...d.stages.map((s) => s.byBilling)), keyUsd };
@@ -766,8 +751,7 @@ export function subline(d) {
   if (t.keyUsd >= 0.005) parts.push(`${dollars(t.keyUsd)} of it the worker's own relayed calls (Vercel AI Gateway or OpenRouter), on your worker key`);
   if (t.unknown) parts.push(`plus ${many(t.unknown, "AI run")} of unknown cost`);
   if (t.wall === null) {
-    const why = d.clockRenamed ? RENAMED_CLOCK_WHY : UNRECORDED_ACTIVATION_WHY;
-    parts.push(`${why[0].toUpperCase()}${why.slice(1)}`);
+    parts.push(UNRECORDED_ACTIVATION_WHY);
   }
   return parts.join(" · ");
 }
@@ -1362,9 +1346,7 @@ export const reportStageKind = (kind) => (kind === "review" || kind === "rebase"
  * `passes` is), `modelMinutes` (the minutes of every harness pass, null unless
  * `passes` is known and each harness pass has its times), `tokens` (every stage's, summed), and `labelled` and
  * `labelledWallMs` (the first activation with no restart window, and the wall clock from it to the merge; null with
- * no clock event, or one labelled before the rename to Pendulum: clockRenamed),
- * and `clockWhy`, why the wall clock is not known when that is the rename (`renamed`; null otherwise), so a reader takes
- * it from the card (#587) rather than from the shape of its other fields.
+ * no clock event).
  */
 function objectivePasses(d) {
   const figures = d.stages.map((s) => (Array.isArray(s.ledger) ? stagePassFigures(s.ledger) : null));
@@ -1375,8 +1357,8 @@ function objectivePasses(d) {
   const passes = whole ? { total: count((kind) => !isDecision(kind)), answer: count(isAnswer), fix: count(isFix) } : null;
   const decisionRecords = whole ? count(isDecision) : null;
   const modelMinutes = whole && !kinds.some((k) => k.untimed) ? kinds.reduce((t, k) => t + (k.harnessMinutes ?? 0), 0) : null;
-  const wall = !d.clockRenamed && d.labelled && ms(d.merged) >= ms(d.labelled) ? ms(d.merged) - ms(d.labelled) : null;
-  return { passes, decisionRecords, modelMinutes, tokens: d.stages.reduce((t, s) => addTokens(t, s.tokens), zeroTokens()), labelled: d.labelled ?? null, labelledWallMs: wall, clockWhy: d.clockRenamed ? "renamed" : null };
+  const wall = d.labelled && ms(d.merged) >= ms(d.labelled) ? ms(d.merged) - ms(d.labelled) : null;
+  return { passes, decisionRecords, modelMinutes, tokens: d.stages.reduce((t, s) => addTokens(t, s.tokens), zeroTokens()), labelled: d.labelled ?? null, labelledWallMs: wall };
 }
 
 /**
@@ -1627,9 +1609,6 @@ export function readSummary(body, n) {
     tokens: tokensRead(v.tokens ?? {}) ?? zeroTokens(),
     labelled: timeOf(v.labelled) ?? null,
     labelledWallMs: countOf(v.labelledWallMs) ?? null,
-    // Why its wall clock is not known, as the card records it (#587): `renamed`, else null; undefined on a card from before
-    // it recorded the reason, whose reader checks the issue's timeline itself.
-    clockWhy: !Object.hasOwn(v, "clockWhy") ? undefined : CLOCK_WHY.includes(v.clockWhy) ? v.clockWhy : null,
     cost: { ...cost, why },
     sandbox: sandbox ? { usd: sandbox.usd, cents: sandbox.cents, unknown: sandbox.unknown, why: sandboxWhy, foreign: [...foreign] } : null,
     stages,

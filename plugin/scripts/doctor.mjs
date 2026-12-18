@@ -33,7 +33,7 @@ import { unprefixedGatewayKey, unrelayedGatewayKeys } from "./lib/worker-relay.m
 import { backend } from "./lib/backend.mjs";
 import { LFS_FETCH_WARN_BYTES, defaultFetch, lfsVersion, usesLfs } from "./lib/lfs.mjs";
 import { ROUTE_CREDENTIAL_INPUTS, ROUTE_SECRETS, accountEnv, accountSecretText, accountToken, chatgptLogin, defaultAccount, jobLevelCredentials, loadAccounts, routeAccounts, routeAccountsText, routeAutoSetting, routeCredentialEnv, routeCredentialSecrets, routeInputs, routeSecretSuffix, routeStageAccount, sandboxRoots } from "./lib/accounts.mjs";
-import { LOCAL_DOMAINS, PREVIOUS_NAME, SRT_FIX, SRT_FLOOR, TOKEN_LINK_FIX, pendulumKeyDir, previousKeyDirProblem, cloneRepo, codexLocalConfig, tokenLinkDetail, codexWrapper, credentialPaths, committedWorkflowEnv, droppedDomains, gitGuardScript, harnessInstall, harnessHiddenLinks, harnessLinks, harnessLogins, harnessOuterSettings, realish, stageReads, stageLogin, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, localToken, loginsExposedBy, ownLogin, ownLoginProblems, outerProbe, sandboxDroppedHosts, readWorkflowEnv, srtAtFloor, srtVersion, stageTemp, stageTmpBase, workflowEnv, writeOuterBwrap } from "./lib/local.mjs";
+import { LOCAL_DOMAINS, SRT_FIX, SRT_FLOOR, TOKEN_LINK_FIX, cloneRepo, codexLocalConfig, tokenLinkDetail, codexWrapper, credentialPaths, committedWorkflowEnv, droppedDomains, gitGuardScript, harnessInstall, harnessHiddenLinks, harnessLinks, harnessLogins, harnessOuterSettings, realish, stageReads, stageLogin, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, localToken, loginsExposedBy, ownLogin, ownLoginProblems, outerProbe, sandboxDroppedHosts, readWorkflowEnv, srtAtFloor, srtVersion, stageTemp, stageTmpBase, workflowEnv, writeOuterBwrap } from "./lib/local.mjs";
 import { parseYaml, workflowEvents, writeGrants } from "./lib/yaml.mjs";
 import { appIdSetLine, appIdWhyText, learnAppId } from "./lib/app-id.mjs";
 import { AGENT_HOME, AGENT_USER, agentHomeProblem, agentLauncher } from "./lib/agent.mjs";
@@ -753,22 +753,6 @@ export function pinnedRelease(text) {
   return releaseOf(ref) ?? (ref ? releaseOf(usesTag(text, `clockgrove/pendulum@${ref}`)) : null);
 }
 
-/** The first Pendulum release: every earlier tag is the product under its previous name, which reads none of Pendulum's names. */
-export const FIRST_RELEASE = [0, 10, 0];
-
-/**
- * The `pendulum pin` row for the ref the workflow calls (pendulumRef): FAIL on a release, or a floating vX / vX.Y tag,
- * before FIRST_RELEASE; PASS on a later one; null for a branch or a commit, which is no release to compare.
- */
-export function pinRow(ref) {
-  const parts = (RELEASE_TAG.test(String(ref || "")) ? /^v(\d+)\.(\d+)\.(\d+)/ : /^v(\d+)(?:\.(\d+))?$/).exec(String(ref || ""))?.slice(1).filter((n) => n !== undefined).map(Number);
-  if (!parts) return null;
-  const i = parts.findIndex((n, k) => n !== FIRST_RELEASE[k]);
-  const first = `v${FIRST_RELEASE.join(".")}`;
-  if (i >= 0 && parts[i] < FIRST_RELEASE[i]) return FAIL("pendulum pin", `the workflow calls clockgrove/pendulum@${ref}, a tag before ${first}: tags before ${first} are the product under its previous name, which reads none of Pendulum's labels, settings or markers`, `pin ${first} or later: re-render the workflow with setup --apply workflow`);
-  return PASS("pendulum pin", `clockgrove/pendulum@${ref}`);
-}
-
 /** Update commands for the plugin, per harness: each marketplace is named `clockgrove` (docs/INSTALL.md, Upgrade). */
 export const PLUGIN_UPDATE =
   "update the plugin, then start a new session: Claude Code `claude plugin marketplace update clockgrove && claude plugin update pendulum@clockgrove`; Codex `codex plugin marketplace upgrade clockgrove && codex plugin add pendulum@clockgrove`; Copilot `copilot plugin update pendulum@clockgrove`";
@@ -1043,8 +1027,6 @@ export async function githubChecks({ inputs, repo, token, app, notice = false, e
   // The job token: read-only on code. Visible only inside Actions, through the workflow file.
   if (text !== null) {
     out.push(jobTokenCheck(text));
-    const pin = pinRow(pendulumRef(text));
-    if (pin) out.push(pin);
     // A session's skills and scripts are the installed plugin's, not the Action's: in a job they are the same tree.
     const plugin = job ? null : pluginVersionCheck(text);
     if (plugin) out.push(plugin);
@@ -3299,8 +3281,6 @@ async function main() {
   // A token file reached through a symbolic link is not read (lib/local.mjs tokenPlaceProblem): a FAIL row with its fix.
   let linked = null;
   let ownToken = "";
-  // Local mode's key folder under the product's previous name: no sandbox denies it (lib/local.mjs previousKeyDirProblem).
-  const previous = local ? previousKeyDirProblem(homedir()) : null;
   if (local) {
     try {
       ownToken = localToken(repo.full);
@@ -3311,7 +3291,7 @@ async function main() {
   }
   const varsToken = ownToken || token;
   const { wf, committed, env, stage, inputs, layers, listed, checks: source } = await doctorSettings({ args, checkout, repo, token, varsToken, committed: found, local });
-  const results = [defaultsCheck(inputs), ...(previous ? [FAIL("key folder", previous, `mv ${join(homedir(), ".config", PREVIOUS_NAME)} ${pendulumKeyDir(homedir())}`)] : []), ...(linked ? [linked] : []), ...source, ...settingsRows(layers, { verbose: !!args.verbose }), timeZoneCheck(stage), reviewValidationCheck(inputs), ...ownerLimitChecks({ inputs, local, stage })];
+  const results = [defaultsCheck(inputs), ...(linked ? [linked] : []), ...source, ...settingsRows(layers, { verbose: !!args.verbose }), timeZoneCheck(stage), reviewValidationCheck(inputs), ...ownerLimitChecks({ inputs, local, stage })];
   results.push(...(await credentialChecks({ inputs, probe: !!args.probe, local })));
   results.push(...(await reviewerCredentialChecks({ inputs, probe: !!args.probe, local })));
   // Local mode reads a worker secret's SOURCE from this shell only when machine.json's `secrets` lists it.

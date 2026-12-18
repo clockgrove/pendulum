@@ -29,7 +29,7 @@ import { exitRecordsIn } from "../../plugin/scripts/lib/reconcile.mjs";
 import { billingText, unknownText } from "../../plugin/scripts/lib/usage.mjs";
 import { HANDOVER_LABEL, carriesHandover, handoverMarker, handoverOf } from "../../plugin/scripts/lib/handover.mjs";
 import { activationEvents, DRAFT_LABEL, latestDraftEvent } from "../../plugin/scripts/lib/activation.mjs";
-import { clockRenamed, clockStart } from "../../plugin/scripts/lib/finish-card.mjs";
+import { clockStart } from "../../plugin/scripts/lib/finish-card.mjs";
 
 export const ROW_VERSION = 1;
 
@@ -809,11 +809,6 @@ export function runnerMinutes(collected) {
  * of extra machine logins), label (the Objective label), app (Pendulum's App
  * login, else read from the timeline: lib/phases.mjs pendulumLogin).
  */
-/** Why a row labelled before the rename to Pendulum has no walk-away, operator minutes, waiting or wall clock (#567). */
-export const RENAMED_WHY = "not known: labelled before the rename to Pendulum, so the clock's start, and any input, Block, Question or stall before the later label, are not read";
-/** The note on a renamed row's miss: what was seen after the later label stands, from a window that starts late. */
-export const RENAMED_NOTE = "the window starts late: labelled before the rename to Pendulum";
-
 export function scoreObjective(collected, opts = {}) {
   const { prices, minutes: given, ownerMinutes = undefined, handover = HANDOVER_DEFAULT, baseline = null, bots = new Set(), label = OBJECTIVE_LABEL, clockAfter = null, checks = [], app = null, stallMinutes = STALL_MINUTES } = opts;
   if (!HANDOVER_SCORING.includes(handover)) throw new Error(`handover: ${handover} is not one of ${HANDOVER_SCORING.join(", ")}`);
@@ -838,13 +833,6 @@ export function scoreObjective(collected, opts = {}) {
     sinceBasis = clockAfter && since === clockAfter ? `--clock-after (no "${label}" label event at or after it)` : `issue created (no "${label}" label event found)`;
     missing.push("label event");
   }
-  // Labelled before the rename to Pendulum (finish-card.mjs clockRenamed): GitHub keeps the old label name on those
-  // events, so the clock above starts at a later label. Everything seen after it is a fact and is scored as read (a miss
-  // stays a miss and an External result External, their Blocks, Question and human actions kept, with a note that the
-  // window starts late); only what the unread start could change is not known: a walk-away (bucket `unknown`, in no
-  // walk-away count; lib/streak.mjs skips it), an asked-only yes, the operator minutes, the waiting and the wall clock.
-  const renamed = clockRenamed(collected.issueTimeline);
-  if (renamed) missing.push("clock start (labelled before the rename to Pendulum)");
   const pulls = branchPulls(collected);
   const merged = pulls.find((pr) => pr.merged_at) ?? null;
   const open = pulls.find((pr) => !pr.merged_at && pr.state === "open") ?? null;
@@ -946,15 +934,6 @@ export function scoreObjective(collected, opts = {}) {
     walkAway.bucket = "unknown";
     walkAway.askedOnly.value = null;
   }
-  // Labelled before the rename (`renamed`): a walk-away with every input source read, and an asked-only yes, are not
-  // known; anything else stays as read, noted (a walk-away with an input source unread still breaks the streak).
-  if (renamed) {
-    walkAway.clockRenamed = true;
-    if (walkAway.value && walkAway.unseen.length === 0) Object.assign(walkAway, { value: null, bucket: "unknown", reason: RENAMED_WHY });
-    else walkAway.reason = `${walkAway.reason} (${RENAMED_NOTE})`;
-    if (walkAway.askedOnly.value) walkAway.askedOnly = { value: null, reason: RENAMED_WHY };
-    else walkAway.askedOnly.reason = `${walkAway.askedOnly.reason} (${RENAMED_NOTE})`;
-  }
 
   // Every stage on every route, once: the usage artifacts (GitHub Actions, the cloud sandbox) and the spend lines in
   // Pendulum's own progress comments (local mode uploads no artifact), a line a record names left out (withLines). Beside
@@ -979,11 +958,11 @@ export function scoreObjective(collected, opts = {}) {
   phases.setupBasis = setup.basis;
   const dispatch = dispatchLatency(collected, issue.number, { app });
   if (collected.jobs === null || collected.jobs === undefined) missing.push("job log");
-  const wall = merged && !renamed ? minutes(since, merged.merged_at) : null;
+  const wall = merged ? minutes(since, merged.merged_at) : null;
 
   let operator;
   if (typeof given === "number" && Number.isFinite(given)) operator = { minutes: given, basis: "--minutes (stopwatch)" };
-  else if (renamed || noStart) operator = { minutes: "unknown", basis: `${renamed ? RENAMED_WHY : sinceBasis}; give --minutes <issue>=<n> from a stopwatch` };
+  else if (noStart) operator = { minutes: "unknown", basis: `${sinceBasis}; give --minutes <issue>=<n> from a stopwatch` };
   else if (walkAway.value) operator = { minutes: 0, basis: ownerStep ? "clean merge; the owner step's minutes are apart (ownerStep)" : "clean merge" };
   else if (merged && !blocked && !actions.length) operator = { minutes: 0, basis: "no human action (stalled)" };
   else operator = { minutes: "unknown", basis: actions.some((a) => a.kind === "workflow hand-over") ? "a workflow hand-over is a person's step: give --minutes <issue>=<n> from a stopwatch" : "give --minutes <issue>=<n> from a stopwatch" };
@@ -1040,9 +1019,9 @@ export function scoreObjective(collected, opts = {}) {
     runnerMinutes: runner.minutes,
     runnerBasis: runner.basis,
     wallMinutes: wall,
-    wallBasis: !merged ? "not merged" : renamed ? "unknown: labelled before the rename to Pendulum" : noStart ? sinceBasis : `${sinceBasis} to merged`,
-    waitingMinutes: renamed ? null : waiting.minutes,
-    waitingBasis: renamed ? RENAMED_WHY : waiting.basis,
+    wallBasis: !merged ? "not merged" : noStart ? sinceBasis : `${sinceBasis} to merged`,
+    waitingMinutes: waiting.minutes,
+    waitingBasis: waiting.basis,
     workingMinutes: wall === null || waiting.minutes === null ? null : Math.max(0, Math.round((wall - waiting.minutes) * 10) / 10),
     decisions: decisionsOf(actions),
     skills: opts.skills ?? null,
@@ -1124,8 +1103,6 @@ export function summaryLine(rows) {
   const owners = rows.filter((r) => r.ownerStep);
   const inputs = rows.filter((r) => !r.ownerStep && (r.walkAway.interventions?.requests || []).some((q) => q.kind === "workflow hand-over"));
   const handovers = `${owners.length ? ` Owner steps (a workflow hand-over, scored as normal work, its minutes apart): ${owners.map((r) => `#${r.issue} ${ownerCell(r)}`).join(", ")}.` : ""}${inputs.length ? ` Workflow hand-overs scored as input: ${inputs.map((r) => `#${r.issue}`).join(", ")}.` : ""}`;
-  const unknownNote = (affected, why) => affected.length ? ` Not known (${why}), in no count: ${affected.map((r) => `#${r.issue}`).join(", ")}.` : "";
-  const notKnown = unknownNote(unknown.filter((r) => r.walkAway.clockRenamed), "labelled before the rename to Pendulum")
-    + unknownNote(unknown.filter((r) => !r.walkAway.clockRenamed), "Draft activation was not recorded");
+  const notKnown = unknown.length ? ` Not known (Draft activation was not recorded), in no count: ${unknown.map((r) => `#${r.issue}`).join(", ")}.` : "";
   return `Walk-away: ${strict} of ${n} Objective(s) (${merged} merged) with no human input; ${askedOnly} of ${n} counting only input Pendulum asked for. Interventions: ${sum("asked")} asked for (Question, Blocked notice, review request), ${sum("unprompted")} unprompted.${stalls}${handovers}${notKnown}`;
 }
