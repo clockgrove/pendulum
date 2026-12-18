@@ -56,7 +56,7 @@ import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLa
 import { PRIORITIES, issueTypesOf, metaOf, metaProblems } from "./lib/issue-meta.mjs";
 import { act, endLease } from "./lib/act.mjs";
 import { EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, mergedPartsOf, holds as holdsLease, leaseOf, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
-import { MODEL_DEFAULTS, PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, localRoute, heldSecrets, holdSecrets, holdWorkerSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers, WORKFLOW_SETTINGS } from "./lib/inputs.mjs";
+import { MODEL_DEFAULTS, PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, localRoute, heldSecrets, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers, WORKFLOW_SETTINGS } from "./lib/inputs.mjs";
 import { clockText, logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
 import { localSecretValues, openWorkerSecrets, packShellSecrets, parseSecretValues, parseWorkerSecrets, takeShellSecrets } from "./lib/worker-secrets.mjs";
 import { RELAY_SOCKET_DIR_ENV, closeWorkerRelay, dropSocketDir, handSocketDir, localRelayDir, relaySocketDir, openWorkerRelay, readSocketDirRecord } from "./lib/worker-relay.mjs";
@@ -2870,7 +2870,7 @@ export class Local {
     const values = script === "worker.mjs" || script === "review.mjs" ? localSecretValues(input("worker_secrets", { env }), process.env, this.localEnv().allowed) : "";
     // This process posts what the stage leaves too: none of those values. Its host redacts every one it relays. Only
     // the handed ones: a stage here never sees another, and holding one would refuse a push that writes it.
-    holdWorkerSecrets([...parseSecretValues(values).values()]);
+    holdSecrets([...parseSecretValues(values).values()]);
     const root = this.stageRoot();
     const pr = args.includes("--pr") ? Number(args[args.indexOf("--pr") + 1]) : null;
     // What any loop of this checkout needs to collect the stage's end (stageEnded): this process, this loop started
@@ -5571,7 +5571,7 @@ export class Local {
       await this.layPackageManager(issue, clone, env.COREPACK_HOME);
       // The worker secrets' values as serve hands a work stage them, opened as the worker opens them.
       const values = localSecretValues(input("worker_secrets", { env }), process.env, this.localEnv().allowed);
-      holdWorkerSecrets([...parseSecretValues(values).values()]);
+      holdSecrets([...parseSecretValues(values).values()]);
       const inputs = resolveInputs({ args: { repo: this.repoFull }, env: values ? { ...env, PENDULUM_INPUT_WORKER_SECRET_VALUES: values } : env });
       // An opted-in Vercel AI Gateway or OpenRouter key stays in this process behind the relay, opened with the stage's cap; the shell gets
       // its token (lib/worker-relay.mjs). A relay that cannot start is this machine's, never the repository's gap.
@@ -7415,7 +7415,7 @@ export async function acceptMergeCommand(issue, flags, { out = (t) => process.st
   // refuses a merge that carries one.
   const context = async () => {
     const inputs = await committedInputs(dir, repoFull, defaultBranch);
-    holdWorkerSecrets(scannedSecretValues(inputs.repoWorkerSecrets, inputs.workerSecrets, process.env));
+    holdSecrets(scannedSecretValues(inputs.repoWorkerSecrets, inputs.workerSecrets, process.env));
     tmp = privateTmp({ ...process.env });
     return { defaultBranch, protectedList: protectedPaths(inputs.protectedAdditions), setup: inputs.setup, setupContext: { env: process.env, roots: [dir] }, author: commitAuthor(await gitIdentity(null, opts.token)), base: tmp.pendulum };
   };

@@ -24,7 +24,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { AGENT_USER } from "./lib/agent.mjs";
 import { findPr, listComments, repoOf, rest } from "./lib/github.mjs";
-import { holdWorkerSecrets, input, log, resolveInputs } from "./lib/inputs.mjs";
+import { holdSecrets, input, log, resolveInputs } from "./lib/inputs.mjs";
 import { STAGE_GRACE_MS, dispatchLatency, sandboxMarkerLine, sandboxRecord, sessionCapNote, setSelf, stageDeadline, stageMarker, stageMinutes, stagePartComment, watchdogMs } from "./lib/logic.mjs";
 import { credentialEnv as gitCredentialEnv } from "./lib/outbox.mjs";
 import { reapNamespace } from "./lib/proc.mjs";
@@ -131,7 +131,7 @@ async function run() {
   const opted = optedValues(input("worker_secrets", { env }), secrets.PENDULUM_INPUT_WORKER_SECRET_VALUES);
   const given = new Set([...Object.values(secrets).filter((v, i) => Object.keys(secrets)[i] !== "PENDULUM_INPUT_WORKER_SECRET_VALUES"), ...opted].filter(Boolean));
   // What this process posts (the stage's record, an ended stage's exit): none of those values.
-  holdWorkerSecrets(opted);
+  holdSecrets(opted);
   const repo = repoOf(env.GITHUB_REPOSITORY);
   const issue = Number(env.PENDULUM_STAGE_ISSUE);
   const stage = env.PENDULUM_STAGE;
