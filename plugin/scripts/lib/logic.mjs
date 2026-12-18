@@ -1286,6 +1286,9 @@ export const BLOCK_CAUSES = Object.freeze({
   pendulum: Object.freeze({ external: false, what: "Pendulum itself: a crash, a lost or stuck stage, an exit it could not apply, or a cause it did not place" }),
 });
 
+/** Why Pendulum resumed a Block by itself (commands-resume.mjs commandsResume): its `resumed` record's reason, and its stage's progress line. */
+export const COMMANDS_RESUMED = "resumed by Pendulum: the default branch's setup, install or validation settings changed since its Block";
+
 /** A Block's ways on (session.mjs nextStep): resume, resume once the work's cause is fixed, restart, replan, or none. */
 export const BLOCK_NEXT = Object.freeze(["resume", "work", "restart", "replan", "none"]);
 

@@ -22,6 +22,7 @@ import { AGENT_DIRS, PLUGIN_ROOT, branchIdentity, handoverFollow, installCommand
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, setStageBilling, srtBack, stageLimits, startFloorUsd, subscriptionCredential } from "./lib/harness.mjs";
 import { ReadCache, keepStageReads, mirrorComments, addLabels, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviewComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, removeLabel, repoOf, resolvePendulumThreads, rest, transientError } from "./lib/github.mjs";
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
+import { commandsDigest } from "./lib/commands-resume.mjs";
 import { cutOffStands, refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
 import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, acceptanceEntries, capReached, conflictFiles, copilotCount, costByPhase, cutOffStop, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, diffPaths, findingPath, marker, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor, validationOutweighs } from "./lib/logic.mjs";
 import { SRT_GONE, agentUser, inLane } from "./lib/proc.mjs";
@@ -1699,7 +1700,7 @@ async function main() {
     if (e instanceof InstallBlocked) {
       log(e.message);
       await dropLabel();
-      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason: e.message, cause: "setup", notify: inputs.notify, stage: "install" }, token);
+      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason: e.message, cause: "setup", commands: commandsDigest(inputs), notify: inputs.notify, stage: "install" }, token);
       await finish("blocked", e.message);
       return;
     }
@@ -2082,7 +2083,7 @@ async function main() {
     setupStep.end = Date.now();
     if (!s.ok) {
       await dropLabel();
-      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason: s.reason, cause: "setup", notify: inputs.notify, stage: "review" }, token);
+      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason: s.reason, cause: "setup", commands: commandsDigest(inputs), notify: inputs.notify, stage: "review" }, token);
       await finish("blocked", "setup failed");
       return;
     }

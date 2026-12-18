@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { WORKFLOW_ONLY_SETTINGS, VARIABLE_SETTINGS, WORKFLOW_SETTINGS, layerLines, organizationVariablesLine, resolveInputs, valueProblem, machineSettings, settingLayers, variableSettings } from "../scripts/lib/inputs.mjs";
-import { HOT_SETTINGS, Local, repoSettings, scannedSecretValues, settingsRefresh, startVariablesStep, stateInputs, statusCommand } from "../scripts/local.mjs";
+import { HOT_SETTINGS, Local, localStageCommands, repoSettings, scannedSecretValues, settingsRefresh, startVariablesStep, stateInputs, statusCommand } from "../scripts/local.mjs";
+import { commandsDigest } from "../scripts/lib/commands-resume.mjs";
 import { variablesRefusal } from "../scripts/lib/github.mjs";
 import { variablesRefusedLine } from "../scripts/lib/local.mjs";
 import { SPENT_GUESS_MS } from "../scripts/lib/holds.mjs";
@@ -274,4 +275,18 @@ test("#1312: accept-merge's secret scan holds the repository's worker secrets an
   assert.deepEqual(scannedSecretValues("STRIPE_KEY NPM_TOKEN", "NPM_TOKEN", env).sort(), ["npm_xyz", "sk_live_abc"]);
   assert.deepEqual(scannedSecretValues("NPM_TOKEN", "OTHER", env).sort(), ["npm_xyz", "o"]);
   assert.deepEqual(scannedSecretValues("", "", env), []);
+});
+
+test("#1392: the command settings' digest moves with the setup, the install or the validation alone, and serve digests what its stages run: the local setup, never the runner's", () => {
+  const of = (env) => commandsDigest(resolveInputs({ env }));
+  const base = { PENDULUM_SETUP: "make deps", PENDULUM_INSTALL: "npm ci", PENDULUM_VALIDATION: "npm test" };
+  assert.equal(of(base), of({ ...base, PENDULUM_MAX_USD: "3" }), "no other setting moves it");
+  for (const k of Object.keys(base)) assert.notEqual(of({ ...base, [k]: "true" }), of(base), k);
+  // A local stage's env (stageEnv) and serve's tick resolve the same commands (localStageCommands).
+  const wf = { ...base, PENDULUM_LOCAL_SETUP: "touch ready" };
+  const local = (w, shell = {}) => of({ ...w, ...localStageCommands(w, shell) });
+  assert.equal(resolveInputs({ env: { ...wf, ...localStageCommands(wf, {}) } }).setup, "touch ready");
+  assert.equal(local({ ...wf, PENDULUM_SETUP: "make all" }), local(wf), "the runner's setup is no local stage's");
+  assert.notEqual(local({ ...wf, PENDULUM_LOCAL_SETUP: "touch ok" }), local(wf));
+  assert.notEqual(local(wf, { PENDULUM_LOCAL_VALIDATION: "npm run unit" }), local(wf), "this machine's validation is the stage's");
 });

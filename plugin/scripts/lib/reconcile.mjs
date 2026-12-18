@@ -438,8 +438,9 @@ export function lazyLease(repo, issue, who, opts, { renewMs = LEASE_RENEW_MS } =
  * The exits a stage or a pass records. `skipped` is none: a stage that did nothing left no fact. `followed` and
  * `finished` and `answered` are a pass's: a merged part's next part queued, a closed or merged Objective tidied (its
  * finish card), and a maintainer's answer to a Question asked on the issue taken (screened: lib/answer-check.mjs).
+ * `resumed` is a pass's too: Pendulum's own resume of a Block (commands-resume.mjs), which no person asked for.
  */
-export const EXIT_KINDS = Object.freeze(["delivered", "question", "blocked", "waiting", "paused", "stopped", "cancelled", "followed", "finished", "answered"]);
+export const EXIT_KINDS = Object.freeze(["delivered", "question", "blocked", "waiting", "paused", "stopped", "cancelled", "followed", "finished", "answered", "resumed"]);
 const EXITS = (issue) => marker(issue, "exits");
 /**
  * What a `waiting` or `paused` exit waits for, as its record's `event`: `account` (a usage limit moved the Objective to
@@ -506,9 +507,11 @@ export function waitFields(kind, { wait = null, usageLimit = null, at = new Date
  * or a pause's `event` (what it waits for: WAIT_EVENTS), `on` (which one: the branch and jobs, the reviewers, the
  * account) and `until` (ISO: when the wait ends by time alone; none when only its event ends it), and `delivers`: the
  * plan items a work stage's PR claims (ledger.mjs planExit validated them; a merge books them). `followed`: the merged
- * PR whose merge this record follows. `kept`: a Block's kept merge (logic.mjs keptMergeOf).
+ * PR whose merge this record follows. `kept`: a Block's kept merge (logic.mjs keptMergeOf). `commands`: on a Block that
+ * the repository's own setup or install command made, the digest of the command settings its stage ran with
+ * (commands-resume.mjs commandsDigest); on a `resumed` record, the digest Pendulum resumed it for (commandsResume).
  */
-export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, next = null, form = null, event = null, until = null, on = null, delivers = null, followed = null, kept = null, at = new Date().toISOString() }) {
+export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, next = null, form = null, event = null, until = null, on = null, delivers = null, followed = null, kept = null, commands = null, at = new Date().toISOString() }) {
   if (!EXIT_KINDS.includes(kind)) throw new Error(`unknown exit kind ${kind}`);
   // A Block's kept merge (logic.mjs keptMergeOf): what `pendulum accept-merge` shows and pushes on a person's yes.
   const keptMerge = kind === "blocked" ? keptMergeOf(kept) : null;
@@ -527,6 +530,7 @@ export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, 
     ...(Array.isArray(delivers) && delivers.length ? { delivers: delivers.map(String) } : {}),
     ...(Number.isInteger(followed) && followed > 0 ? { followed } : {}),
     ...(keptMerge ? { kept: keptMerge } : {}),
+    ...((kind === "blocked" || kind === "resumed") && typeof commands === "string" && commands ? { commands } : {}),
   };
 }
 
@@ -597,7 +601,7 @@ export const lastBlockAt = (exits) => (exits || []).findLast((x) => x.kind === "
 export const lastAskedAt = (exits) => (exits || []).findLast((x) => x.kind === "question" && x.form === "pr")?.at ?? null;
 
 /** The exits that end a run of the Objective's stages: what starts after one (a pick, an answer pass, a next part) is a new run. */
-const RUN_ENDS = new Set(["question", "blocked", "stopped", "cancelled", "followed", "answered", "finished"]);
+const RUN_ENDS = new Set(["question", "blocked", "stopped", "cancelled", "followed", "answered", "resumed", "finished"]);
 
 /**
  * When the Objective's current run of stages began, as one stable time: the newest of its last restart (`restart`,
@@ -985,6 +989,9 @@ function decide(f) {
       return { state: "Queued", action: "start work", stage: "work", why: last.kind === "followed" ? "the next part starts from the default branch" : "started again after its stop" };
     case "answered":
       return { state: "Queued", action: "answer pass", stage: "work", why: "a maintainer answered its Question" };
+    case "resumed":
+      // Pendulum's own resume of a Block (commands-resume.mjs): its work starts as after a person's.
+      return { state: "Queued", action: "start work", stage: "work", why: last.reason || "resumed by Pendulum after its Block" };
     case "finished":
       // Finished, and its issue is open again: a person who can push reopened it for new work; anyone else's changes nothing.
       if (later(f.reopened, last.at) || later(f.go, last.at)) return { state: "Queued", action: "start work", stage: "work", why: "a person reopened it after it finished" };

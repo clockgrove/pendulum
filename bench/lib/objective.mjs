@@ -25,6 +25,7 @@
 import { bySelf, dispatchLatency, lastWrite, pendulumLogin, phaseMinutes, setupSeconds } from "./phases.mjs";
 import { ACCOUNT, accountUse, costOf, decisionSpendRecords, stageHarnessOf, stageOf, stageSpendRecords, withLines } from "./cost.mjs";
 import { BLOCK_CAUSES, blockCauseOf, blockReasonOf, rebaseTally, spendText } from "../../plugin/scripts/lib/logic.mjs";
+import { exitRecordsIn } from "../../plugin/scripts/lib/reconcile.mjs";
 import { billingText, unknownText } from "../../plugin/scripts/lib/usage.mjs";
 import { HANDOVER_LABEL, carriesHandover, handoverMarker, handoverOf } from "../../plugin/scripts/lib/handover.mjs";
 import { activationEvents, DRAFT_LABEL, latestDraftEvent } from "../../plugin/scripts/lib/activation.mjs";
@@ -155,6 +156,21 @@ export function decisionsOf(actions) {
 const LOCAL_STATE_KIND = /^(?:(un)?labeled pendulum:(running|in-review|blocked|question|review)|unlabeled pendulum:restart)$/;
 /** The state labels a Done pass removes from a closed Objective. */
 const DONE_LABELS = /^pendulum:(running|in-review|blocked|question)$/;
+/**
+ * When Pendulum resumed the Objective by itself (ms, oldest first): its `resumed` exit records (plugin
+ * commands-resume.mjs) in the record comment `login` wrote. The newest record's time is the comment's last write, as the
+ * plugin reads it (exitsOf).
+ */
+export function ownResumes(collected, login) {
+  const n = collected.issue?.number;
+  return (collected.issueComments || [])
+    .filter((c) => c.user?.login === login && (c.body || "").startsWith(`<!-- pendulum:${n}:exits -->`))
+    .flatMap((c) => exitRecordsIn(c.body).map((r, i, all) => ({ kind: r.kind, at: ms(i === all.length - 1 ? (c.updated_at ?? r.at) : r.at) })))
+    .filter((r) => r.kind === "resumed" && Number.isFinite(r.at))
+    .map((r) => r.at)
+    .sort((x, y) => x - y);
+}
+
 export function localPendulumActions(collected, { label = OBJECTIVE_LABEL } = {}) {
   const { records: done, closedAt } = doneRecords(collected);
   const routes = localRouteMarks(collected);
@@ -176,11 +192,15 @@ export function localPendulumActions(collected, { label = OBJECTIVE_LABEL } = {}
   const handoverLabel = (at) => handoverBodies.length > 0 || inRun(at);
   const dropped = handoverBodies.some((b) => handoverOf(b.slice(mark.length)) === null);
   const relabeled = (at) => labels.some((e) => e.label?.name === HANDOVER_LABEL && (e.actor?.login ?? e.actor?.name) === login && ms(e.created_at) > ms(at) && handoverLabel(e.created_at));
-  // Pendulum lifts its own Blocked only on a new activation after the latest block.
+  // Pendulum lifts its own Blocked only on a new activation after the latest block, or after its own resume of that
+  // Block (plugin commands-resume.mjs): a `resumed` exit record the login wrote since the block, which is
+  // Pendulum's act and no person's.
   const timeline = collected.issueTimeline || [];
   const starts = activationEvents(timeline, label, { assumeObjective: true, issue: collected.issue });
+  const selfResumes = ownResumes(collected, login);
   const recovered = (at) => {
     const block = labels.filter((e) => e.label?.name === BLOCKED_LABEL && ms(e.created_at) <= ms(at)).at(-1);
+    if (block && selfResumes.some((t) => t > ms(block.created_at) && t <= ms(at))) return true;
     return !!block && starts.some((e) => ms(e.created_at) <= ms(at) && (ms(e.created_at) > ms(block.created_at) || (ms(e.created_at) === ms(block.created_at) && timeline.indexOf(e) > timeline.indexOf(block))));
   };
   return (at, actor, kind, id = null) => {

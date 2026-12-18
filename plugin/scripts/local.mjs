@@ -31,6 +31,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
 import { RELATION_READS, dispatch } from "./dispatch.mjs";
+import { commandsDigest } from "./lib/commands-resume.mjs";
 import { objectiveOfPr, tendedHere } from "./lib/overlap.mjs";
 import { laySeed, seedCaches } from "./lib/seed.mjs";
 import { cloneManager, fillManager, layManager } from "./lib/pm-cache.mjs";
@@ -1095,6 +1096,19 @@ export function settingsEnv({ workflow = {}, variables = {}, env = process.env, 
   // Where the validation came from (inputs.mjs commandSources, #1369); the setup and install are the workflow file's alone.
   const sources = { validation: layers.from.PENDULUM_VALIDATION === "variable" ? "variable" : "workflow" };
   return { ...shell, ...servedSettings(layers.values, env, harness), PENDULUM_HARNESS: harness, PENDULUM_COMMAND_SOURCES: JSON.stringify(sources) };
+}
+
+/**
+ * A local stage's setup and validation settings, as its env names them (stageEnv), from the settings serve read (`wf`)
+ * and this shell's. Its setup is PENDULUM_LOCAL_SETUP alone: the workflow's setup assumes a runner (sudo, a fresh VM),
+ * and on a box the toolchain is the box's own. Its validation is PENDULUM_LOCAL_VALIDATION where one is set: the
+ * commands that can run in this machine's sandboxes, when not all can (a suite that needs a unix socket); the task card
+ * names these, and the repository's required checks on GitHub still run the full set. Serve's dispatcher digests the
+ * same at each tick (commands-resume.mjs commandsDigest), so a Block's digest and the tick's are of one reading (#1392).
+ */
+export function localStageCommands(wf = {}, env = process.env) {
+  const validation = env.PENDULUM_LOCAL_VALIDATION ?? wf.PENDULUM_LOCAL_VALIDATION;
+  return { PENDULUM_SETUP: env.PENDULUM_LOCAL_SETUP ?? wf.PENDULUM_LOCAL_SETUP ?? "", ...(validation ? { PENDULUM_VALIDATION: validation } : {}) };
 }
 
 /**
@@ -2501,11 +2515,7 @@ export class Local {
     return {
       ...base,
       PENDULUM_CREDENTIAL: "login",
-      // The workflow's setup assumes a runner (sudo, a fresh VM); on a box the toolchain is the box's own.
-      PENDULUM_SETUP: process.env.PENDULUM_LOCAL_SETUP ?? this.wf.PENDULUM_LOCAL_SETUP ?? "",
-      // The commands that can run in this machine's sandboxes, when not all can (a suite that needs a unix socket):
-      // the task card names these, and the repository's required checks on GitHub still run the full set.
-      ...((process.env.PENDULUM_LOCAL_VALIDATION ?? this.wf.PENDULUM_LOCAL_VALIDATION) ? { PENDULUM_VALIDATION: process.env.PENDULUM_LOCAL_VALIDATION ?? this.wf.PENDULUM_LOCAL_VALIDATION } : {}),
+      ...localStageCommands(this.wf, process.env),
       // Where those two and the install came from (inputs.mjs commandSources): a hand-over's change to the workflow file
       // reaches only one the file sets (#1369).
       PENDULUM_COMMAND_SOURCES: JSON.stringify(localCommandSources(this.wf, this.from, process.env)),
@@ -5709,6 +5719,9 @@ export class Local {
         await this.cleanup(new Set([...running.keys(), ...left.map((t) => t.issue)])).catch((e) => log(`cleanup: ${e.message.slice(0, 160)}`));
       }
       const inputs = resolveInputs({ args: { repo: this.repoFull }, env: { ...this.baseEnv(), PENDULUM_INPUT_GITHUB_TOKEN: this.token } });
+      // The command settings a stage started now would run with (localStageCommands), as the dispatcher's resume of a
+      // Block on them compares (dispatch.mjs, #1392): a stage's own, never the workflow's runner setup.
+      const commands = commandsDigest(resolveInputs({ args: { repo: this.repoFull }, env: { ...this.baseEnv(), ...localStageCommands(this.wf, process.env) } }));
       // Failed starts whose holder was unknown: read their leases again once their backoff ends.
       await this.recheckStarts(running).catch((e) => log(`start recheck: ${e.message.slice(0, 160)}`));
       // The machine's room for new starts (machineBox): its budget, shared by every loop here, this loop's cap and the
@@ -5781,7 +5794,7 @@ export class Local {
       // Work waiting this tick, which keeps the next one at its interval (idle, below): a pick the machine had no slot
       // left for, a Queued Objective its account's usage limit holds, or a dispatch that failed.
       let waiting = false;
-      const tick = (fresh = false) => dispatch(inputs, { token: this.token, decisionRole: "serve", adopt, notice: this.notice, localSlots: waitLine ? 0 : slots.left(), localTake: (n) => {
+      const tick = (fresh = false) => dispatch(inputs, { token: this.token, decisionRole: "serve", commands, adopt, notice: this.notice, localSlots: waitLine ? 0 : slots.left(), localTake: (n) => {
           const got = slots.take(n);
           if (got < n) waiting = true;
           return got;

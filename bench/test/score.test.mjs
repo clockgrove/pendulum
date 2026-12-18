@@ -638,3 +638,17 @@ test("#589: the scorecard reads progress comments with the card over their log a
   const local = localMerge(60);
   assert.ok(newForms(local.issueComments).some((x, i) => x.body !== local.issueComments[i].body), "the fixture has progress comments, now in the new form");
 });
+
+test("#1392: local mode: the Blocked label Pendulum lifts after its own resume record is Pendulum's act; lifted with no such record since the Block, it is the person's", () => {
+  const stopped = (records) => {
+    const c = localMerge(62);
+    c.issueTimeline.push({ event: "labeled", label: { name: "pendulum:blocked" }, actor: OPERATOR, created_at: "2031-03-02T01:10:00Z" });
+    c.issueComments.push({ id: 77, user: OPERATOR, created_at: "2031-03-02T01:09:59Z", updated_at: "2031-03-02T01:20:00Z", body: `<!-- pendulum:62:exits -->\n<!-- pendulum:exits ${JSON.stringify(records)} -->` });
+    return localPendulumActions(c)("2031-03-02T01:20:05Z", OPERATOR, "unlabeled pendulum:blocked");
+  };
+  const block = { kind: "blocked", stage: "setup", cause: "setup", commands: "aaaa", at: "2031-03-02T01:09:59Z" };
+  assert.equal(stopped([block, { kind: "resumed", stage: "dispatch", commands: "bbbb", at: "2031-03-02T01:19:58Z" }]), true);
+  assert.equal(stopped([block]), false);
+  // A resume of an earlier Block lifts no later one.
+  assert.equal(stopped([{ ...block, at: "2031-03-02T00:50:00Z" }, { kind: "resumed", stage: "dispatch", commands: "bbbb", at: "2031-03-02T01:00:00Z" }, block]), false);
+});

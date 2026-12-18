@@ -18,7 +18,7 @@ import { resumeHow } from "./activation.mjs";
 import { AGENTS, BASIS_NOTE, codeSpan, unionMs, basisText, causeSentences, causesShort, cellCost, centsOf, durationText, ganttChart, kindsOf, many, minutesText, modelId, modelName, moneyText, plainText, stateBadge, stateWords, tableCell } from "./card-kit.mjs";
 import { passKind } from "./usage.mjs";
 import { sanitize } from "./handoff.mjs";
-import { quietRef, recordLine, waitingText } from "./logic.mjs";
+import { COMMANDS_RESUMED, quietRef, recordLine, waitingText } from "./logic.mjs";
 
 /** The rows' words: [name, what the Now row says]. */
 export const ROWS = Object.freeze({
@@ -130,7 +130,7 @@ export function stepOf(step, t, line = "") {
   if (count(s.lfsAsked) > 0) Object.assign(e, { lfsAsked: count(s.lfsAsked), lfsDone: bytes(s.lfsDone), lfsTotal: bytes(s.lfsTotal) });
   switch (s.step) {
     case "setup":
-      Object.assign(e, { first: s.first === true, installFailed: s.installFailed === true, session: text(s.session, 400), resumed: s.resumed === true, unpriced: text(s.unpriced, 600), account: text(s.account, 600) });
+      Object.assign(e, { first: s.first === true, installFailed: s.installFailed === true, settingsResume: s.settingsResume === true, session: text(s.session, 400), resumed: s.resumed === true, unpriced: text(s.unpriced, 600), account: text(s.account, 600) });
       // The stage's first step (#1072, session.mjs checkoutStep): its checkout prepared, and the Git LFS download's
       // bytes done of its total once known (null before; a total of 0: nothing to download).
       Object.assign(e, { checkout: s.checkout === true, lfsDone: bytes(s.lfsDone), lfsTotal: bytes(s.lfsTotal) });
@@ -356,6 +356,8 @@ function rowDetail(r, { at, max, data }) {
   const w = [];
   switch (r.kind) {
     case "setup":
+      // Pendulum's own resume of a Block (commands-resume.mjs, #1392): why this stage started with no person's go.
+      if (ev.some((e) => e.settingsResume)) w.push(COMMANDS_RESUMED);
       if (ev.some((e) => e.first)) w.push("first clone on this machine");
       // What the stage's checkout step downloaded (#1072): all of it, or how much of it when the download ended short.
       if (ev.some((e) => e.checkout && e.lfsTotal > 0)) w.push(`${lfsWords(last((e) => e.checkout && e.lfsTotal > 0))} of Git LFS files downloaded`);
