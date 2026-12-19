@@ -2342,7 +2342,10 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const waitingNext = waitingDraws.filter(({ issue }) => statuses[issue.number] === "Queued" && !picked.ready.includes(issue.number));
   for (const { issue, r, state } of waitingOrder(waitingNext).slice(0, WAITING_DRAWS)) {
     // Said as it turns Waiting (#1449): a Blocked one a person resumed would otherwise leave Blocked with no line.
-    if (state === "Waiting" && !r.facts.labels.includes(PROJECTION.Waiting.label)) log(`  #${issue.number}: Waiting on ${openBlockersOf(issue, repo.full).names.join(", ") || "a Blocked-by dependency whose state was not read"}; it starts by itself once every Blocked-by dependency has closed`);
+    if (state === "Waiting" && !r.facts.labels.includes(PROJECTION.Waiting.label)) {
+      const open = openBlockersOf(issue, repo.full);
+      log(`  #${issue.number}: Waiting on ${[open.names.join(", "), open.unseen ? `${open.unseen} it cannot read` : ""].filter(Boolean).join(" and ")}; it starts by itself once every Blocked-by dependency has closed`);
+    }
     await redraw(issue, r, state);
   }
   if (waitingNext.length > WAITING_DRAWS) log(`${waitingNext.length - WAITING_DRAWS} Waiting label change(s) left for a later tick (at most ${WAITING_DRAWS} a tick)`);

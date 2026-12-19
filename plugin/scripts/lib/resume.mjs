@@ -143,9 +143,9 @@ export function resumeNext(r, { serve = undefined, checkout = null } = {}) {
  * the writes leaves the result unconfirmed. Returns the result: `{schema, repo, issue, url, checkout, app, outcome,
  * exit, refused, from, lost, writes, go, to, blockers, route, error, stopped, next}`; `lost` is resumeVerdict's (null when its
  * stage is not lost); `to` is the state it shows after the go, as the dispatcher draws it (reconcile.mjs shownState):
- * Waiting, never Queued, with an open Blocked-by dependency, which `blockers` names (`{open, unseen}`: logic.mjs
- * openBlockersOf's names and its count of blockers whose state was not read; null when it is not Queued or its
- * relations could not be read); `outcome` is resumed, already, refused,
+ * Waiting, never Queued, with an open Blocked-by dependency. `blockers` is what a Queued one waits on (`{open,
+ * unseen}`: logic.mjs openBlockersOf's names and its count of blockers whose state was not read; `{open: [], unseen:
+ * 0}` with none, when it stays Queued), and null when it is not Queued or its relations could not be read; `outcome` is resumed, already, refused,
  * unconfirmed (written, the go not read back) or failed (a write failed; `error` says why); `stopped`: Draft was added
  * and not removed, so the Objective is stopped until a removal lands.
  */
