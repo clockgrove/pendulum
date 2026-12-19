@@ -40,7 +40,7 @@ import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
 import { latestDraftEvent, resumeHow } from "./lib/activation.mjs";
 import { act, bookClosingMerge, ordered } from "./lib/act.mjs";
-import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptGiven, keptStamp, lazyLease, ownResume, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
+import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, blockedOf, checksWaitOf, columnOn, shownState, checksWaitResume, exitedInStint, exitsOf, holderRun, keptGiven, keptStamp, lazyLease, ownResume, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
 import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, refusedMarker, requeuedIn, restartObjective, stopCause } from "./lib/stop.mjs";
 import { RATE_LIMIT_SPENT, githubOrigin, limitsSince, quotaKey, spentMeetings, spentUntil } from "./lib/network.mjs";
 import { openAnswerCheck, screenAnswer } from "./lib/answer-check.mjs";
@@ -881,7 +881,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // that decision's, never a label or a card. One whose facts cannot be read is left alone this tick. A pass that
   // changes an Objective's facts (a restart, an answer taken, a merge followed) reads them again (`reread`).
   // Its open blockers are the ones among the relations read above for the starts (#1467): no read of its own, and
-  // none for an Objective this route does not start.
+  // none for an Objective this route does not start. Counted and not read, they are unknown: nothing merges on that.
   const me = self();
   const recon = {};
   const openPrOf = prFinder(repo, cached, {});
@@ -889,7 +889,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const reread = async (issue, extra = {}, { given = false } = {}) => {
     const n = issue.number;
     try {
-      const facts = await readFacts(repo, n, cached, { issue, openPr: (await openPrOf(n)) ?? null, label: inputs.objectiveLabel, holder: me.holder, autoMerge: !!inputs.autoMerge, maxParts: inputs.maxParts, pauseMs: claimPause, reads, blocked: openBlockersOf({ blockedBy: issue.blockedBy ?? [] }, repo.full).names, ...extra });
+      const facts = await readFacts(repo, n, cached, { issue, openPr: (await openPrOf(n)) ?? null, label: inputs.objectiveLabel, holder: me.holder, autoMerge: !!inputs.autoMerge, maxParts: inputs.maxParts, pauseMs: claimPause, reads, blocked: blockedOf(issue, repo.full), ...extra });
       recon[n] = { facts, decision: reconcile(facts) };
       statuses[n] = recon[n].decision.state;
       const stamp = keptStamp(issue, facts.read, { given, listedAt });

@@ -12,7 +12,7 @@ import { drawn, owedWait, reviewLeased, reviewUnbegun } from "../scripts/dispatc
 import { RUN_SHOWS_MS, reviewLost } from "../scripts/lib/relaunch.mjs";
 import { DONE_WINDOW_HOURS, UNJUDGED_PROGRESS, closedCardTidies, decideExit, doneTidies, exitValidation, selectReady } from "../scripts/lib/logic.mjs";
 import { reopenedIn, stopCause } from "../scripts/lib/stop.mjs";
-import { blockFields, mergeStepWrites } from "../scripts/lib/session.mjs";
+import { blockFields, mergeGate, mergeStepWrites } from "../scripts/lib/session.mjs";
 import { questionStands, readyMark } from "../scripts/review.mjs";
 import { mergeOf } from "./fixtures/merge-steps.mjs";
 import { classicUnseen } from "../scripts/lib/github.mjs";
@@ -114,6 +114,19 @@ test("#1467: a blocker added to an Objective in review holds it: nothing merges 
   const waits = is(blocked(after), "Queued", "start work");
   assert.deepEqual(picks(waits, blockedBy("open")), []);
   assert.deepEqual(picks(is(after, "Queued", "start work"), blockedBy("closed")), [7]);
+  // A hold on record whose PR is still ready is tidied again; a PR a person closed unmerged is left to them.
+  is(blocked({ ...after, pr: open() }), "Queued", "hold");
+  is(blocked({ ...reviewed, pr: open({ state: "closed" }) }), "In review", "wait");
+});
+
+test("#1467: a blocker GitHub counts whose relations were not read merges nothing: the merge gate answers pending, and reconcile names no merge", () => {
+  const listed = (more = {}) => ({ number: 7, state: "open", labels: [{ name: "pendulum:objective" }], issue_dependencies_summary: { total_blocked_by: 1 }, ...more });
+  assert.equal(mergeGate(listed(), "pendulum:objective"), "pending");
+  assert.equal(mergeGate(listed({ blockedBy: [{ number: 3, state: "open", repo: null }] }), "pendulum:objective"), "stopped");
+  assert.equal(mergeGate(listed({ blockedBy: [{ number: 3, state: "closed", repo: null }] }), "pendulum:objective"), null);
+  const reviewed = { exits: [exit("delivered", -9, { pr: 40 }), exit("delivered", -5, { stage: "review", pr: 40 })], pr: open() };
+  const d = is({ ...reviewed, issue: { ...facts().issue, blockersUnread: true } }, "In review", "wait");
+  assert.equal(d.event, "read");
 });
 
 test("#1467: a blocker added while a stage runs stops that stage: its own read of the issue says so, and a pass waits for its lease", () => {

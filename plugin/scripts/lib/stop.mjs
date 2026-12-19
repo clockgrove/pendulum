@@ -222,6 +222,9 @@ export async function withBlockers(repo, issue, opts, read = blockedByRelations)
   return blockedBy ? { ...issue, blockedBy } : issue;
 }
 
+/** Whether GitHub's summary counts a blocker on `issue` whose relations are not on it (withBlockers could not read them): unknown, never none. */
+export const blockersUnread = (issue) => issue?.issue_dependencies_summary?.total_blocked_by > 0 && !Array.isArray(issue.blockedBy);
+
 /**
  * Whether the issue's Objective may run, and if not why: the one answer the dispatcher, the launcher, the worker, the
  * review job, the merge pass and the local loop each read. "closed", "draft" (DRAFT_LABEL on it, whatever else is),
@@ -280,9 +283,11 @@ export const heldText = (blockers) => `blocked by ${blockers?.length ? blockers.
  */
 export function stageCause(issue, label) {
   const cause = stopCause(issue, label);
-  if (cause === "blocked") STOP.blockers = blockersOn(issue);
+  if (cause === "blocked") stageHeldBy(blockersOn(issue));
   return cause;
 }
+/** The blockers a stage's stop names (stopText), when another read than its own found them (the merge pass's). */
+export const stageHeldBy = (blockers) => void (STOP.blockers = blockers ?? []);
 
 // This process's stage: whether a stop was asked for (its cause), the abort its harness passes listen to, who ends it
 // (`exit`), and whether its own exit is under way (`committed`: an exit being applied, or a merge), which a later stop

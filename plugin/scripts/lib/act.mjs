@@ -273,12 +273,13 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
     }
     case "hold": {
       // An open blocker holds a started Objective (#1467) as a person's stop does (stop.mjs applyStop): its PR out of
-      // the merge queue and a draft without the review label, so nothing merges or reviews it. The `stopped` record is
-      // written only once all of that is done: from it reconcile reads Queued, which goes on from the branch and the
-      // PR once every blocker has closed. A step GitHub refused leaves the hold to the next pass.
+      // the merge queue and a draft without the review label, so nothing merges or reviews it. The `stopped` record
+      // comes first, as a stopped stage's does (session.mjs stoppedEnd): from it reconcile reads Queued, which goes on
+      // from the branch and the PR once every blocker has closed, and never a delivery whose PR a person drafted. A
+      // step GitHub refused then leaves the PR ready, which reconcile holds again: the next pass tidies it.
+      if (facts.exits.at(-1)?.kind !== "stopped") await writeExit(repo, issue, { kind: "stopped", stage, pr: facts.pr?.number ?? null, reason: heldText(facts.issue.blocked) }, opts);
       const failed = await applyStop(repo, issue, { pr: prData ?? undefined }, opts);
       if (failed.length) return { ...out, action: "wait", retry: "hold" };
-      await writeExit(repo, issue, { kind: "stopped", stage, pr: facts.pr?.number ?? null, reason: heldText(facts.issue.blocked) }, opts);
       log(`  #${issue}: held, ${decision.why}${facts.pr?.state === "open" ? `; PR #${facts.pr.number} is a draft until then` : ""}`);
       return { ...out, state: "Queued" };
     }
