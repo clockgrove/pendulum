@@ -395,6 +395,34 @@ export function relationsOf(plan, filed) {
   return { planned, missing };
 }
 
+/**
+ * The plan's shape from its Objectives' `blockedBy` alone (a tracking issue runs nothing), for a plan planProblems passes:
+ * `waves`, each a list of keys in the plan's order, an Objective in the wave after its latest blocker's; `depth`, how many
+ * waves; `widest`, the first wave with the most Objectives, `{wave (1-based), size}` (null for none); and `chain`, a
+ * longest run of blockers, first to last: the last wave's first Objective back through, at each step, its first blocker
+ * in the wave before.
+ */
+export function planShape(plan) {
+  const byKey = new Map(plan.objectives.filter((o) => o.objective !== false).map((o) => [o.key, o]));
+  const wave = new Map();
+  const waveOf = (k) => {
+    if (!wave.has(k)) wave.set(k, 1 + Math.max(0, ...(byKey.get(k).blockedBy ?? []).map(waveOf)));
+    return wave.get(k);
+  };
+  const waves = [];
+  for (const k of byKey.keys()) (waves[waveOf(k) - 1] ??= []).push(k);
+  const widest = waves.reduce((w, keys, i) => (keys.length > (w?.size ?? 0) ? { wave: i + 1, size: keys.length } : w), null);
+  const chain = [];
+  for (let k = waves.at(-1)?.[0]; k; k = (byKey.get(k).blockedBy ?? []).find((b) => wave.get(b) === wave.get(k) - 1)) chain.unshift(k);
+  return { waves, depth: waves.length, widest, chain };
+}
+
+/** A shape (planShape) as the lines `--check` prints: the depth and widest wave, each wave's keys, then the longest chain. */
+export function planShapeLines(shape) {
+  if (!shape?.depth) return [];
+  return [`waves: ${shape.depth}, the widest wave ${shape.widest.wave} with ${shape.widest.size} Objective(s)`, ...shape.waves.map((keys, i) => `  wave ${i + 1}: ${keys.join(", ")}`), `longest chain: ${shape.chain.join(" → ")}`];
+}
+
 /** Issue numbers as text, runs collapsed: `#41-#45, #48`. */
 export function numbersText(numbers) {
   const sorted = [...new Set(numbers)].sort((a, b) => a - b);
@@ -414,7 +442,8 @@ const sha256 = (text) => createHash("sha256").update(text).digest("hex");
  * nothing), each entry with its issue (`number`, `url`, null when not filed; `created` by this run; `draft` while it
  * carries pendulum:draft), its body's source (`file`: its bodyFile, `path` as the plan names it and the file's
  * sha256; `fields` or `body`: the plan's own text, and the sha256 of the body composed from it before the zone line),
- * its blockers and parent as keys with their numbers; `relations` ({planned, added, missing}); `released` (numbers,
+ * its blockers and parent as keys with their numbers; `shape` (planShape; null when the plan has problems of its own);
+ * `relations` ({planned, added, missing}); `released` (numbers,
  * with --release; else null); `problems` (problemOf each; when any, nothing was written); and `next`: `[{why,
  * command}]`, ready to run (planNext; `invalid`: the problems are the plan's own, not a release's missing entries).
  */
@@ -440,7 +469,7 @@ export function filePlanRecord(plan, planFile, { checked = false, filed = new Ma
       parent: o.parent === undefined ? null : numbered(o.parent),
     };
   });
-  const record = { schema: PLAN_SCHEMA, plan: plan?.plan ?? null, file: planFile, checked, objectives, relations, released, problems, next: [] };
+  const record = { schema: PLAN_SCHEMA, plan: plan?.plan ?? null, file: planFile, checked, objectives, shape: invalid ? null : planShape(plan), relations, released, problems, next: [] };
   record.next = planNext(record, commands, { invalid });
   return record;
 }

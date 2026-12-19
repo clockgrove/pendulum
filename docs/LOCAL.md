@@ -197,11 +197,11 @@ Unchanged, its conditional reads cost no rate limit.
 
 ### Filing a plan
 
-`pendulum file-plan <plan.json>` files many Objectives with your own token; `--help` lists the JSON's fields. Each entry's body is `goal`, `acceptance` and optional `context` and `files`, or `bodyFile`: a Markdown file beside the plan with a non-empty `## Goal` and an `## Acceptance` list, and no zone line or plan marker (file-plan writes both). An entry with `objective: false` is a tracking issue that parents others.
+`pendulum file-plan <plan.json>` files Objectives with your own token; `--help` lists the JSON's fields. An entry's body is its fields or a `bodyFile`: a Markdown file beside the plan with a non-empty `## Goal` and an `## Acceptance` list, and no zone line or plan marker (file-plan writes both). An `objective: false` entry is a tracking issue that parents others.
 
-Every Objective is filed as a Draft, its blockers become issue dependencies and its parent a sub-issue (100 per parent, 8 levels). Any problem refuses the plan before any write, exit 1, naming the entry, file, line, section and fix. `--check` reports them and what is filed, writing nothing. A rerun files only what is missing. Past GitHub's rate limit it waits.
+Every Objective is filed as a Draft, its blockers become issue dependencies and its parent a sub-issue (100 per parent, 8 levels). Any problem refuses the plan before any write, exit 1, naming the entry, file, line, section and fix. `--check` reports them, what is filed and the plan's waves and longest chain by `blockedBy`, writing nothing. A rerun files only what is missing. Past GitHub's rate limit it waits.
 
-`--release` removes Draft from every Objective of the plan together, once every issue and relation is in place. `--json` prints `pendulum-file-plan/1`, with each body's source and sha256 and the `next` command.
+`--release` removes Draft from all the plan's Objectives together, once every issue and relation is in place. `--json` prints `pendulum-file-plan/1`, with each body's source and sha256 and the `next` command.
 
 ### Third-party reviewers
 

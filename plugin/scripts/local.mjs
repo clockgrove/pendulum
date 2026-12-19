@@ -53,7 +53,7 @@ import { CONTEXT_SCHEMA, contextReport, hasLocalRecords, readContext, renderCont
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
 import { ReadCache, ownHeadPrs, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, fileIssue, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
-import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLabels, planSummary, problemLine, problemOf, relationsOf, releasePlanSteps } from "./lib/file-plan.mjs";
+import { filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, planLabels, planShapeLines, planSummary, problemLine, problemOf, relationsOf, releasePlanSteps } from "./lib/file-plan.mjs";
 import { PRIORITIES, issueTypesOf, metaOf, metaProblems } from "./lib/issue-meta.mjs";
 import { act, endLease } from "./lib/act.mjs";
 import { EXIT_KINDS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, mergedPartsOf, holds as holdsLease, leaseOf, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
@@ -744,7 +744,7 @@ export const COMMANDS = {
     args: ["plan"],
     flags: { ...WHERE, check: "bool", release: "bool", json: "bool" },
     check: (f) => (f.check && f.release ? "--check writes nothing and --release writes; run --check alone, and --release once it says the plan is filed and linked" : null),
-    about: "file a plan of many Objectives as Drafts (a JSON file: {plan: SLUG, objectives: [{key: SLUG, title, goal, acceptance: [...], context?, files?: [PATH], priority: P0|P1|P2, type: an issue type of the owner's, labels?, blockedBy?: [KEY], parent?: KEY}, with bodyFile: PATH (a Markdown file relative to the plan, with ## Goal and ## Acceptance) in place of goal, acceptance, context and files, or a tracking issue {key, title, objective: false, body or bodyFile, priority, type}]}; docs/LOCAL.md, Filing a plan), with their blockers as issue dependencies and their parents as sub-issues; a rerun files nothing twice; every problem (each body file's too, by line and section, with its fix) refuses the plan before any write, exit 1 (--check: validate and read what is filed, writing nothing; --release: take Draft off every Objective of the plan, once all of it is filed and linked; --json: pendulum-file-plan/1 on stdout, {plan, file, checked, objectives: [{key, number, url, created, draft, body: {source, path, sha256}, blockedBy, parent}], relations, released, problems, next: [{why, command}]}, the log on stderr)",
+    about: "file a plan of many Objectives as Drafts (a JSON file: {plan: SLUG, objectives: [{key: SLUG, title, goal, acceptance: [...], context?, files?: [PATH], priority: P0|P1|P2, type: an issue type of the owner's, labels?, blockedBy?: [KEY], parent?: KEY}, with bodyFile: PATH (a Markdown file relative to the plan, with ## Goal and ## Acceptance) in place of goal, acceptance, context and files, or a tracking issue {key, title, objective: false, body or bodyFile, priority, type}]}; docs/LOCAL.md, Filing a plan), with their blockers as issue dependencies and their parents as sub-issues; a rerun files nothing twice; every problem (each body file's too, by line and section, with its fix) refuses the plan before any write, exit 1 (--check: validate, print the plan's waves by blockedBy alone (each wave's Objectives, the depth, the widest wave and the longest chain) and read what is filed, writing nothing; --release: take Draft off every Objective of the plan, once all of it is filed and linked; --json: pendulum-file-plan/1 on stdout, {plan, file, checked, objectives: [{key, number, url, created, draft, body: {source, path, sha256}, blockedBy, parent}], shape: {waves: [[KEY]], depth, widest: {wave, size}, chain: [KEY]}, relations, released, problems, next: [{why, command}]}, the log on stderr)",
   },
   report: {
     args: [],
@@ -6910,6 +6910,7 @@ async function filePlanCommand(planFile, flags) {
     const { filed } = await drive(filedPlanSteps(plan), perform);
     const record = filePlanRecord(plan, planFile, { checked: true, filed, bodies, relations: { ...relationsOf(plan, filed), added: 0 } }, commands);
     log(planSummary(record));
+    for (const line of planShapeLines(record.shape)) log(line);
     return done(record, 0);
   }
   if (flags.release) {
