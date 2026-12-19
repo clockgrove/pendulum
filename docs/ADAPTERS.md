@@ -71,7 +71,7 @@ Triage and drift have their own model settings; every other call uses triage's. 
 To add a decision call: define the question (`type: "choice"`, `name`, `instructions`, `choices`), open a decider with the stage's `stage` object, call `decide`, and act only on a verdict at the floor.
 
 - **The floor** is `triage_min_confidence` while a hosted triage model answers, else 0.7 (`triage.mjs` `confidenceFloor`). The fence check never goes under 0.7.
-- **No answer equals no decider** for triage, drift and the answer, edit and comment checks. The answer gate reads it as undecided. The conflict check re-asks the harness on an unsure, `moot` or `superseded` hosted answer; `no_answer` gets the corrective pass; others Block naming the file. The fix-progress check reads no answer, and a verdict under the floor, as `off`; only `not_closer` at the floor Blocks as the work's.
+- **No answer equals no decider** for triage, drift and the answer, edit and comment checks. The answer gate reads it as undecided. The conflict check re-asks the harness on an unsure, `moot` or `superseded` hosted answer; `no_answer` gets the corrective pass, outages end the stage, others Block. The fix-progress check reads no answer, and a verdict under the floor, as `off`; only `not_closer` at the floor Blocks as the work's.
 - **Outside a stage** (dispatcher, launcher, `serve`) only a hosted provider answers. With no key the answer check waits for the work stage, and the lapse is resumed once (LOCAL.md, The lease and deadlines).
 - **One stage, one harness adapter:** deciders with the same `stage` share its concurrency cap, usage-limit stop and usage record.
 - **On `auto`, a hosted provider refusing the key or credits** (`auth`, `billing`) hands the stage's rest to the harness, logged once.
@@ -125,7 +125,7 @@ One short call per question on the stage's harness, model and login (`harness.mj
 Rules:
 
 - **No vendor-side state.** Each question is one stateless call.
-- **Errors are codes** from `DECIDER_ERRORS`: `auth`, `billing`, `rate_limited`, `unavailable`, `invalid`, `refused`, `no_answer`, `vendor`, `budget`. Callers act on the verdict and code, never a message.
+- **Errors are codes** from `DECIDER_ERRORS`: `auth`, `billing`, `rate_limited`, `unavailable`, `timeout`, `invalid`, `refused`, `no_answer`, `vendor`, `budget`. Callers act on verdict and code, never a message.
 - **An essential call's unreadable answer is asked once more** (`decider.mjs` `askedAgain`, both routes): `no_answer` only, never the drift advisory, nor after a stop or usage limit. On the harness route the second ask says the first was unreadable, and each unreadable answer's text goes to the log. The second call counts like the first; a second `no_answer` is the answer, so checks fail closed.
 - **A hosted key never leaves Pendulum's process.** `scrubbedEnv` keeps it out of every child.
 - **Doctor names the decider** (`decision calls`): the hosted models, the stage's harness, or off. A refused local key file is a warning.

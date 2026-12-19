@@ -12,6 +12,7 @@
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { openDecider } from "./decider.mjs";
+import { UNJUDGED_OUTAGE } from "./adapters/decider.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
 import { MIN_CONFIDENCE, TRIAGE_MODEL, confidenceFloor } from "./triage.mjs";
 
@@ -33,8 +34,6 @@ export const FENCE_QUESTION = {
 
 /** The most characters of each part of one question's input. */
 export const INPUT_CAPS = Object.freeze({ diff: 32 * 1024, lead: 4000, plan: 6000, comments: 6000, decisions: 6000 });
-/** The decider's codes that are its vendor's outage (adapters/decider.mjs DECIDER_ERRORS): the Block's cause `outage`, any other `pendulum`. */
-const OUTAGE_ERRORS = new Set(["unavailable", "rate_limited"]);
 
 const cut = (s, n) => {
   const t = String(s ?? "");
@@ -98,7 +97,7 @@ export function openFenceCheck({ inputs = {}, env = process.env, home = homedir(
     const limited = ask.limited?.() ?? null;
     const error = a?.error || "no_answer";
     const said = `the decision model (${model}) gave no answer (${error})`;
-    return { allow: false, undecided: true, cause: OUTAGE_ERRORS.has(error) && !limited ? "outage" : "pendulum", why: `${item.path}: ${said}`, told: `${item.path}: ${said}`, ...(limited ? { limited } : {}) };
+    return { allow: false, undecided: true, cause: UNJUDGED_OUTAGE.includes(error) && !limited ? "outage" : "pendulum", why: `${item.path}: ${said}`, told: `${item.path}: ${said}`, ...(limited ? { limited } : {}) };
   };
   return { model, off: ask.off, judge, asked: () => ask.asked(), limited: () => ask.limited?.() ?? null };
 }

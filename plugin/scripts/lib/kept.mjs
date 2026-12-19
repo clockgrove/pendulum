@@ -36,6 +36,10 @@ export const KEPT_QUESTION = {
     "(renamed, reformatted, moved nearby, given more arguments, wrapped or extended, or carried into the other side's new functions, names or interfaces), " +
     "or when the other side made the same change in its own form and that form stands in the file doing what the hunk did. " +
     "The file may differ from a hunk's context and hold lines no hunk mentions: the other side's changes and additions are allowed and are not your concern. " +
+    "A hunk that adds a whole file (from no line) beside the other side's change that adds the same file whole, shown for context, is one of two files made apart, with no version in common: judge the hunk by what its file brings, against both files. " +
+    "You may also be given the keys of the file both sides set to different values, each with the side's value, the other side's and the merge's. A merge can hold one value for a key, so where it holds the other side's, decide whether the hunk's side loses something it needs: " +
+    "its code or scripts depending on that version or setting, or an entry, command or script of its own that no longer exists. That is lost. Where one value must win and the hunk's side needs nothing of its own (the name the file gives the package) it is kept. " +
+    "Only a key's value is such a choice: two function bodies, or any code the two sides wrote differently, are never one value, and code of the hunk's the merge leaves out is judged like any other. " +
     "A hunk that adds lines may be followed by a count of exact lines over the whole file: the lines it adds that the file does not hold as often as both sides' changes need, or that the file holds them all, and the numbers of the lines the merge added to the base that are lines the hunk adds. " +
     "A block both sides added can be kept once, where the other side put it, with this side's lines in it: the file's lines at those numbers follow the hunk, and when the file holds every line, judge the hunk by them, not by where it applied. " +
     "It is kept when they hold its added lines together as the one block or entry it adds, in its order, as written or with the other side's lines among them, whatever stands where the hunk applied. " +
@@ -660,12 +664,18 @@ const spans = (ns) => runsOf(ns).map(([a, b]) => (a === b ? `${a}` : `${a}-${b}`
  * not said, `elsewhere` also holds the places of the lines the hunk adds, `moved` ({path, text}) is each other
  * conflicted file the other side changed, whole as the merge has it (`movedLeft` more not shown), where an adapted carry
  * of the hunk stands on no exact line, and `intent` ({title, body}, the Objective) follows when given.
+ * #1458: `keys` (json-merge.mjs bothSet, this side's value as `ours`): the keys of a JSON file both sides set to
+ * different values, one a line after the hunks, each with this side's value, the other side's and the merge's.
  */
-export function keptInput({ path, side = "branch", hunks = [], of = hunks.length, file = null, rest = [], near = [], main = null, alone = null, back = null, elsewhere = null, same = [], sameLeft = 0, gone = false, intent = null, moved = [], movedLeft = 0 }, tag = randomBytes(8).toString("hex")) {
+export function keptInput({ path, side = "branch", hunks = [], of = hunks.length, file = null, rest = [], near = [], main = null, alone = null, back = null, elsewhere = null, same = [], sameLeft = 0, gone = false, intent = null, moved = [], movedLeft = 0, keys = [] }, tag = randomBytes(8).toString("hex")) {
   const data = (title, text, empty) => block(tag, title, text, empty);
   const other = side === "main" ? "The branch's" : "The default branch's";
   const them = side === "main" ? "the branch" : "the default branch";
-  const parts = hunks.map((h) => hunkPart(h, { of, side, tag }));
+  const [mine, yours] = side === "main" ? ["default branch", "branch"] : ["branch", "default branch"];
+  const parts = [
+    ...hunks.map((h) => hunkPart(h, { of, side, tag })),
+    ...(keys.length ? data(`Keys both sides set to different values, one a line as JSON: the key's names from the top, the ${mine}'s value, the ${yours}'s and the merge's (none: the merge has no such key):`, keys.map((k) => JSON.stringify({ key: k.key, [mine]: k.ours, [yours]: k.theirs, ...("merged" in k ? { merge: k.merged } : {}) })).join("\n")) : []),
+  ];
   // #1327: what a kept question reads its hunks with: the side's other hunks (the rest of the group a hunk asked alone
   // came from) and the other side's hunks near them (nearOf), each for context, never asked about.
   const context = [
@@ -753,6 +763,12 @@ export function openKeptCheck({ inputs, env = process.env, stage = null, decider
     again ??= openSecondOpinion({ inputs, env, model, stage });
     return again.off ? null : again;
   };
+  // #1457: the first answer that was the vendor's outage, decided on the call's own result (the answer's `outage`,
+  // adapters/decider.mjs OUTAGE_ERRORS): no judgement was made, so what the check says of its hunk is no verdict. Never
+  // one `signal` ended (the check's time, a second opinion's cut): that is the check's own stop.
+  let down = null;
+  // #1457: the first question whose decision call timed out twice, {path, which, who}.
+  let slow = null;
   // One ask, and who answered it, read after the call: a gateway that refuses its key on this call hands it to the harness.
   const askOf = async (asker, item, signal, call) => {
     let a;
@@ -763,6 +779,7 @@ export function openKeptCheck({ inputs, env = process.env, stage = null, decider
     }
     const who = asker.asked?.().model ?? asker.model ?? model;
     if (a.thrown) log(`conflict check (${who}): the decision model could not be asked: ${a.thrown}`);
+    if (a.outage && !signal?.aborted) down ??= { origin: a.outage.origin ?? null, code: a.outage.code ?? "", error: a.error, who, since: Date.now() };
     return { a, who };
   };
   // `budget` (outbox.mjs keptOn): `signal`, which ends every ask when the check's time runs out, `endsAt`, that time, and
@@ -772,7 +789,14 @@ export function openKeptCheck({ inputs, env = process.env, stage = null, decider
     // The verdict that passes a hunk not kept, which takes two sure answers: `superseded` (#1426) or `moot`; null for a kept question.
     const two = item.cite ? "superseded" : item.main ? "moot" : null;
     const which = `${item.hunks?.length === 1 ? `hunk ${item.hunks[0].at}/${item.of ?? 1}` : `${item.hunks?.length ?? 0} hunk(s)`}${two ? ` (${two}?)` : ""}`;
-    const { a, who } = await askOf(ask, item, signal, call);
+    let { a, who } = await askOf(ask, item, signal, call);
+    // #1457: a call that ran out of its own time is no judgement and no outage: asked once more, and one that times out
+    // again is kept for the check's end (`timedOut()`), which Blocks on it as Pendulum's, never as a change not kept.
+    if (a.error === "timeout" && !signal?.aborted) {
+      log(`conflict check (${who}): ${item.path} ${which}: the decision call timed out; asking once more`);
+      ({ a, who } = await askOf(ask, item, signal, call));
+      if (a.error === "timeout" && !signal?.aborted) slow ??= { path: item.path, which, who };
+    }
     if (a.error === "budget") return null;
     log(`conflict check (${who}): ${item.path} ${which}: ${saidOf(a)}`);
     // The floor the verdict is read at: the one given, else who answered (triage.mjs confidenceFloor).
@@ -824,7 +848,21 @@ export function openKeptCheck({ inputs, env = process.env, stage = null, decider
   };
   // `limited()`: the stage harness's usage limit that stopped its questions (decider.mjs); the send-back then ends as a
   // pass meeting the limit does (update.mjs updateGuard), never on a "not kept" its unanswered question would read as.
-  return { model, judge, limited: () => ask.limited?.() ?? again?.limited?.() ?? null };
+  // `outage()` (#1457): the vendor's outage a question met since it was last read, {origin, code, error, who, since},
+  // or null; reading it clears it. A check that refuses the merge after one is asked again or ends its stage on the
+  // outage (update.mjs updateGuard), never on the "not kept" its unanswered question reads as.
+  const outage = () => {
+    const met = down;
+    down = null;
+    return met;
+  };
+  // `timedOut()`: the question whose call timed out twice since it was last read ({path, which, who}), or null.
+  const timedOut = () => {
+    const met = slow;
+    slow = null;
+    return met;
+  };
+  return { model, judge, limited: () => ask.limited?.() ?? again?.limited?.() ?? null, outage, timedOut };
 }
 
 /** How long before the conflict check's end its second opinion is cut, for the path's settling after it. */

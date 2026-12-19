@@ -30,7 +30,22 @@ export const roundCallUsd = (n) => Math.round(n * 1e10) / 1e10;
  * The error codes an answer carries. Callers decide on the code, never on a message. `budget` is the interface's own
  * (lib/decider.mjs): a non-essential call not made because the stage's max_usd has less known left than its cap.
  */
-export const DECIDER_ERRORS = Object.freeze(["auth", "billing", "rate_limited", "unavailable", "invalid", "refused", "no_answer", "vendor", "budget"]);
+export const DECIDER_ERRORS = Object.freeze(["auth", "billing", "rate_limited", "unavailable", "timeout", "invalid", "refused", "no_answer", "vendor", "budget"]);
+
+/**
+ * The codes that are the vendor's outage, never a judgement: no answer came from the provider (a network error, a 5xx),
+ * or a limit refused the call. Such an answer carries `outage`, {origin, code}: the provider's origin, for a probe, and
+ * what the call came back with (`HTTP <status>`, a network error's code, or ""), unless the caller ended the call.
+ * `timeout` is none: the stage's harness ran out of its call's time while its provider's host answered.
+ */
+export const OUTAGE_ERRORS = Object.freeze(["unavailable", "rate_limited"]);
+
+/**
+ * The codes of an unmade judgement whose Block is the vendor's (cause `outage`), any other Pendulum's: OUTAGE_ERRORS and
+ * `timeout`. What triage, the fence check and the fix-progress check read; the conflict check alone asks a timed-out
+ * question again and Blocks on a second timeout as Pendulum's (kept.mjs).
+ */
+export const UNJUDGED_OUTAGE = Object.freeze([...OUTAGE_ERRORS, "timeout"]);
 
 /** An HTTP status as one of DECIDER_ERRORS: 402 is the vendor's credits or billing. */
 export const errorOf = (status) => (status === 401 || status === 403 ? "auth" : status === 402 ? "billing" : status === 429 ? "rate_limited" : status >= 500 ? "unavailable" : status >= 400 ? "invalid" : "vendor");

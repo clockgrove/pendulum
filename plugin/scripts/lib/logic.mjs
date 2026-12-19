@@ -1797,6 +1797,7 @@ export function exitValidation(validation) {
  *  reviewUnaddressed: number (review pass: findings still open, session.mjs unaddressedReviewComments)
  *  pushRejected: why Pendulum's push was refused or rejected (outbox.mjs); any such push Blocks
  *  pushCause:  that Block's cause when not the work's (outbox.mjs errorCause: the fence check could not judge a file)
+ *  unresolvedCause: that Block's cause when not the work's (update.mjs updateGuard: its check's decision call timed out)
  *  unresolved: string, why the merge Pendulum built from a send-back's conflict pass does not go out (worker.mjs,
  *              update.mjs updateGuard): Blocked with it after the hard stops, as the work's, or as the provider's stop
  *              when `conflictPass` (the record of the last pass that worked on the conflict) was cut off (cutOffStop)
@@ -1822,7 +1823,7 @@ export function exitValidation(validation) {
  * likewise `missingSecrets`, the variables its shell lacked (worker-secrets.mjs missingSecretsFix).
  * A worker's reason and question are shortened on a word boundary (clip).
  */
-export function decideExit({ harness, pr, commits = 0, validation, protectedHits = [], record = null, recordBasis = "", question, reviewUnaddressed = 0, pushRejected = "", pushCause = null, unresolved = "", conflictPass = null, lfsRefused = false, lfsQuota = false, lfsPlain = [], planNeeds = "", sessionCap = "", handoverRefused = "", handoverOnly = false, handoverCarried = null, ciChecks = [], answered = [] }) {
+export function decideExit({ harness, pr, commits = 0, validation, protectedHits = [], record = null, recordBasis = "", question, reviewUnaddressed = 0, pushRejected = "", pushCause = null, unresolved = "", unresolvedCause = null, conflictPass = null, lfsRefused = false, lfsQuota = false, lfsPlain = [], planNeeds = "", sessionCap = "", handoverRefused = "", handoverOnly = false, handoverCarried = null, ciChecks = [], answered = [] }) {
   // Git LFS first: the branch on GitHub lacks the work (a refused upload) or carries a binary LFS should hold.
   // GitHub's Git LFS quota or storage (the outbox's `lfs-quota` refusal) is a plan limit a person raises; any other LFS refusal is setup.
   if (lfsRefused) return { exit: "blocked", reason: pushRejected || "Git LFS refused the upload (quota or storage)", cause: lfsQuota ? "provider-quota" : "setup" };
@@ -1849,7 +1850,7 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
   if (unresolved) {
     // The pass that worked on the conflict was cut off after its reruns: what it left is the provider's stop, not the work's.
     const cut = cutOffStop(conflictPass);
-    return cut ? { ...cut, reason: `${unresolved}; ${cut.reason}` } : { exit: "blocked", reason: unresolved, cause: "work" };
+    return cut ? { ...cut, reason: `${unresolved}; ${cut.reason}` } : { exit: "blocked", reason: unresolved, cause: Object.hasOwn(BLOCK_CAUSES, unresolvedCause ?? "") ? unresolvedCause : "work" };
   }
   if (protectedHits.length) return { exit: "blocked", reason: protectedReason(protectedHits), cause: "work" };
   // The worker's hand-over could not go out (handover.mjs handoverProblem, outbox.mjs handover).

@@ -5,7 +5,8 @@
 // never the request or the key. The verdict comes back at once; the price settles beside it (`spend.settled`), for the
 // caller to book (lib/decider.mjs).
 import { setTimeout as sleep } from "node:timers/promises";
-import { DECIDER_ERRORS, errorOf, roundCallUsd } from "./decider.mjs";
+import { causeCode } from "../network.mjs";
+import { DECIDER_ERRORS, OUTAGE_ERRORS, errorOf, roundCallUsd } from "./decider.mjs";
 
 /** Fetch failures whose request never left this machine (its socket never connected): no generation ran, $0. */
 export const NEVER_SENT = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH", "UND_ERR_CONNECT_TIMEOUT"]);
@@ -64,7 +65,8 @@ export const DECIDE_RETRY = { ms: 2_000, sleep: (ms) => new Promise((r) => setTi
  * `settled`, a promise (never rejected) of what they cost in usage.mjs's unknown-spend shape: `usd` the known dollars
  * (null when none was priced), `usdUnknown` the tries of unknown cost with `usdUnknownWhy` their reasons
  * (DECISION_UNKNOWN). A lookup runs aside, up to `lookupMaxMs`. `call()` (optional), asked before each try is sent, counts
- * it against the caller's calls and says whether it may be sent; refused, the answer is `budget`.
+ * it against the caller's calls and says whether it may be sent; refused, the answer is `budget`. An answer that is the
+ * provider's outage (OUTAGE_ERRORS) carries `outage`, the provider's `origin` and the last try's `code`, unless `signal` ended the call.
  */
 export function hostedDecider({ name, model, basis, key, endpoint, timeoutMs = 30_000, fetchImpl = (...a) => globalThis.fetch(...a), body: bodyOf, parse, cost: costOf, genId, lookupOnce, lookupDelaysMs, lookupMaxMs, wait = null, waitTries = 0, refusal = null }) {
   // One try's dollars, or `{why}` (unknown, DECISION_UNKNOWN): the reported cost as is; else the larger of its base and
@@ -92,6 +94,9 @@ export function hostedDecider({ name, model, basis, key, endpoint, timeoutMs = 3
         return { ...answer, spend: { model, calls: tries.length, started, ended: new Date().toISOString(), settled } };
       };
       let error = "vendor";
+      // What the last try came back with, for an answer that is the provider's outage: its HTTP status, or the code of
+      // the network error that ended it.
+      let code = "";
       let refused = null;
       let waits = 0;
       // A send again after a transient limit is the same call: counted once, by the caller and in `spend.calls`.
@@ -129,6 +134,7 @@ export function hostedDecider({ name, model, basis, key, endpoint, timeoutMs = 3
           tries.push(price(cost, res.ok && text !== null));
           if (res.ok) return done(doc ? parse(doc, question) : { verdict: null, confidence: null, error: "vendor" });
           error = errorOf(res.status);
+          code = `HTTP ${res.status}`;
           // With a refusal reader, `auth` and `billing` (which hand the stage's later calls to its harness) are only a
           // spent limit it names; another 402 or 403 is this call's alone.
           if (refusal && (res.status === 402 || res.status === 403)) {
@@ -140,11 +146,12 @@ export function hostedDecider({ name, model, basis, key, endpoint, timeoutMs = 3
           // Sent, then timed out, reset or ended: the provider may have run the model, so the try is of unknown cost.
           if (!NEVER_SENT.has(e?.cause?.code)) tries.push(Promise.resolve({ why: DECISION_UNKNOWN.failed }));
           error = "unavailable";
+          code = causeCode(e);
         }
         if (signal?.aborted) break;
         if (attempt < 2) await DECIDE_RETRY.sleep(DECIDE_RETRY.ms);
       }
-      return done({ verdict: null, confidence: null, error: DECIDER_ERRORS.includes(error) ? error : "vendor", ...(refused ? { refused } : {}) });
+      return done({ verdict: null, confidence: null, error: DECIDER_ERRORS.includes(error) ? error : "vendor", ...(refused ? { refused } : {}), ...(OUTAGE_ERRORS.includes(error) && !signal?.aborted ? { outage: { origin: new URL(endpoint).origin, code } } : {}) });
     },
   };
 }

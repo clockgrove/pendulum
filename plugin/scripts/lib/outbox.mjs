@@ -26,7 +26,7 @@ import { untarAsAgent } from "./untar.mjs";
 import { entriesProblem, patchFiles, patchTextProblem, rawEntries } from "./handover.mjs";
 import { addedOf, allChanged, aloneHeld, contextPart, hunkHeld, hunkPart, hunkView, hunksOf, keptInput, lineCounts, linesAt, linesGone, linesHeld, linesMissing, nearOf, newLine, placesOf, removedOf, restorable, restoreText, sameLines, subsOf, supersededInput, withNear, WORD_DIFF, editsOf, mergedAt, standsIn } from "./kept.mjs";
 import { PROSE_ATTRS, isProse, proseAttrs, sentenceMerge } from "./sentences.mjs";
-import { jsonMerge, keepsBoth } from "./json-merge.mjs";
+import { bothSet, jsonMerge, keepsBoth } from "./json-merge.mjs";
 import { GATEWAY } from "./adapters/decider.mjs";
 
 /** Why a push that carries a held secret is refused: Pendulum's own words, never the value. */
@@ -877,7 +877,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * the result holds every line it adds and none it removes more often than the default branch's file does (exact lines);
    * one the branch changed every line of is asked about like any other, and so reaches the moot question, unless it is
    * too large to ask about (then held, kept.mjs sameLines). A JSON file whose value in the result is the three-way
-   * merge of both sides' values is kept with no question (json-merge.mjs keepsBoth). It judges, and resolves {sweep, finish}:
+   * merge of both sides' values is kept with no question (json-merge.mjs keepsBoth), a file both sides added on every
+   * key either brings; a key both set differently is said in the question (bothSet), and a file both sides added is
+   * asked about beside the other side's file (#1458). It judges, and resolves {sweep, finish}:
    * `sweep()` asks the named paths' other hunks alone with the calls left (run once both sides are judged), and `finish()`
    * resolves {why, lost, note, doubted, restore, superseded}: `why` names each path not kept, "" when every
    * one is; `restore` (#1395) each hunk named whose lines the other side left alone and the result does not have as this
@@ -1058,11 +1060,20 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       const { now, change, main, other: otherEntry } = prepare.get(p);
       const { file, hunks, text } = got;
       const of = hunks.length;
-      const item = (hs, rest = []) => ({ path: p, side, of, file: oid(now) ? file : null, hunks: hs.map(({ at, text, view, missing, landed, places }) => ({ at, text, view, missing, landed, places })), rest: rest.map(({ at, text, view, missing }) => ({ at, text, view, missing })) });
+      const read = async (e) => {
+        const r = oid(e) ? await git(["cat-file", "blob", oid(e)], { maxBytes: readMaxBytes }) : { code: 0, stdout: "" };
+        return r.code === 0 && !r.truncated ? r.stdout : null;
+      };
+      // #1458: the keys of a JSON file both sides set to different values (json-merge.mjs bothSet), with each side's value
+      // and the result's: said in every question about the path, so a value the result took from the other side reads as
+      // the choice it is. Left out when a hunk's question would not fit with them.
+      let keys = text !== null && oid(otherEntry) ? bothSet({ base: await read(change.before), ours: await read(change.after), theirs: await read(otherEntry), merged: text }) : [];
+      const item = (hs, rest = []) => ({ path: p, side, of, keys, file: oid(now) ? file : null, hunks: hs.map(({ at, text, view, missing, landed, places }) => ({ at, text, view, missing, landed, places })), rest: rest.map(({ at, text, view, missing }) => ({ at, text, view, missing })) });
       // What every question about the path holds besides its hunks (the path, and the file whole when it is given whole),
       // and what one hunk adds to it, asked about or beside a hunk asked alone (kept.mjs hunkPart, contextPart).
-      const frame = Buffer.byteLength(keptInput(item([])));
       const cost = (h) => Math.max(Buffer.byteLength(hunkPart(h, { of, side })), Buffer.byteLength(contextPart(item([], [h]).rest[0], { of, side }))) + 1;
+      if (keys.length && hunks.some((h) => !h.over && Buffer.byteLength(keptInput(item([]))) + cost(h) > JUDGE_PATH_MAX_BYTES)) keys = [];
+      const frame = Buffer.byteLength(keptInput(item([])));
       const named = (h, why, restore = h.restore ?? []) => {
         doubts.push({ p, at: h.at, header: h.header, of, restore });
         return `hunk ${h.at} of ${of} (${h.header}): ${why}${h.claim ? `; ${h.claim}` : ""}`;
@@ -1101,15 +1112,12 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         if (!u0.has(k)) u0.set(k, hunksOf((await diff(b, a, p, { extra: U0, max: readMaxBytes })) ?? ""));
         return u0.get(k);
       };
-      const read = async (e) => {
-        const r = oid(e) ? await git(["cat-file", "blob", oid(e)], { maxBytes: readMaxBytes }) : { code: 0, stdout: "" };
-        return r.code === 0 && !r.truncated ? r.stdout : null;
-      };
       // A JSON file is kept whole, with no question, when the result's value is exactly the three-way merge of the two
       // sides' values (json-merge.mjs keepsBoth): each side's change to the value is in it by construction, whatever a
       // line diff of a one-line or reflowed file shows. Two removals from one one-line array read as a lost hunk to
-      // a model shown lines.
-      if (text !== null && main && keepsBoth({ base: await read(change.before), ours: await read(change.after), theirs: await read(otherEntry), merged: text })) return "";
+      // a model shown lines. #1458: so is one both sides added (no base: read as "") whose value holds every key either
+      // side's file brings; a key each gave its own value is never kept so, and is the question's.
+      if (text !== null && keepsBoth({ base: await read(change.before), ours: await read(change.after), theirs: await read(otherEntry), merged: text })) return "";
       if (text !== null) {
         const before = await read(change.before);
         const a = before === null ? null : await afterText();
@@ -1238,7 +1246,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       // the other side's rewrite of that code, or made by both sides in two forms, reads as what it is. On
       // clockgrove/threejs#98 the default branch's route constants were judged lost against a merge that kept the
       // branch's route helper for the same movements, a helper the question never showed.
-      const theirs = main ? hunksOf((await diff(main.base, main.ours, p, { extra: ["--diff-algorithm=myers"], max: readMaxBytes })) ?? "") : [];
+      // #1458: a file both sides added has no base: the other side's file whole is its change (one hunk from no line),
+      // so the question about this side's file shows it, and can tell a value the other side set too from one dropped.
+      const theirs = main || oid(otherEntry) ? hunksOf((await diff(main?.base ?? "", otherEntry, p, { extra: ["--diff-algorithm=myers"], max: readMaxBytes })) ?? "") : [];
       // A kept question about `hs`, with `rest` (the other hunks of their group, within JUDGE_PATH_MAX_BYTES by the
       // packing of groups, cost) and the other side's hunks near them (kept.mjs nearOf: near `hs` first, then near
       // `rest`), the last of those dropped first while it is over JUDGE_PATH_MAX_BYTES (withNear): the packing does not
