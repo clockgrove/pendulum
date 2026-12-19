@@ -6164,7 +6164,7 @@ const draftRefusal = (issue, what) => new Error(`${what}: #${issue} is a draft (
 
 /**
  * An Objective an open issue blocks (a GitHub issue dependency, read where GitHub counts any: stop.mjs withBlockers) is
- * run on no route, a session's included (#1467): the refusal names the blockers.
+ * run on no route, a session's `issue` and `deliver` included (#1467): the refusal names the blockers.
  */
 async function refuseBlocked(repo, issue, data, opts, what) {
   const open = blockersOn(await withBlockers(repo, data, opts));
@@ -6173,7 +6173,6 @@ async function refuseBlocked(repo, issue, data, opts, what) {
 
 async function checkDraftRelease(repo, issue, label, opts, data, what) {
   if (isDraft(data)) throw draftRefusal(issue, what);
-  await refuseBlocked(repo, issue, data, opts, what);
   const events = await timelineOf(repo, issue, opts);
   const mayGo = labelTrust(repo, opts);
   const hold = await draftActivationHold(events, issue, label, mayGo);
@@ -6205,7 +6204,11 @@ const SESSION_GATES = { checkDraftRelease, startTime, authorGate, trustedIssue }
 export async function sessionGates(command, { repo, issue, label, opts, data, what, block = null }, gates = SESSION_GATES) {
   const out = {};
   for (const gate of LOCAL_COMMAND_GATES[command]) {
-    if (gate === "draftRelease") Object.assign(out, await gates.checkDraftRelease(repo, issue, label, opts, data, what));
+    if (gate === "draftRelease") {
+      Object.assign(out, await gates.checkDraftRelease(repo, issue, label, opts, data, what));
+      // A blocked Objective is neither handed on nor delivered (#1467); a review may still be posted on its PR.
+      if (command !== "post-review") await refuseBlocked(repo, issue, data, opts, what);
+    }
     else if (gate === "activation") out.labeledAt = await gates.startTime(out.events, label, goTrust(out.events, issue, out.mayGo), data);
     else if (gate === "trustedIssue") {
       out.trusted = block ? await gates.authorGate({ repo, issue, issueData: data, notify: block.notify, opts, apply: (r, exit, o) => applyExit(r, { ...exit, maxParts: block.maxParts }, o) }) : await gates.trustedIssue(repo, issue, data, opts);
