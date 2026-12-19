@@ -2758,6 +2758,12 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
           return { green: false, passes, lastOutput: output, command: v.command, usage, stalled: unjudged.why, stalledCause: unjudged.cause };
         }
       }
+      // The standing red is intermittent on the default branch (#1474, reds.mjs intermittentOnBase): the evidence says
+      // it is not the change's, so the Block says so and is Pendulum's (unchangedBlock), with no fresh worker pass.
+      if (now && intermittentOnBase(now.detail)) {
+        v.unchanged.intermittent = now.detail.jobs.filter((j) => j.intermittent).map((j) => intermittentFact({ job: j.name, intermittent: j.intermittent, rerun: rerunOnce.has(head) })).join(" ");
+        block = unchangedBlock(v.unchanged, lastLead, wayOf(lastFix));
+      }
       // A red that is the work's gets one fresh worker pass, a new session, before the Block: once per head, when what
       // is left of max_usd and the wall clock carries a whole pass. An outage or a setup gap Blocks at once, as no code
       // can fix it.
@@ -3279,7 +3285,9 @@ export function awaitedQuestion({ issue, awaits, sha, exitBefore = null, exitNow
  * for one (#1455), else the branch's. The cause (logic.mjs BLOCK_CAUSES), on
  * structure: a rerun the token may not make (403, 404, or refused before on the Objective) `setup`, any other failed
  * rerun call `outage`; red again with every failed job failing on GitHub's side (triage.mjs infra) before and after the
- * rerun, or after the head's one earlier rerun (`infra`), `outage`; anything else, a rerun declined included, `work`.
+ * rerun, or after the head's one earlier rerun (`infra`), `outage`; a red the default branch shows intermittent
+ * (`intermittent`, its fact: reds.mjs intermittentFact, #1474) `pendulum`, the fact in the reason, as the queue's
+ * (queueDropBlock); anything else, a rerun declined included, `work`.
  */
 export function unchangedBlock(u, lead = "", way = "") {
   const short = String(u?.sha || "").slice(0, 7);
@@ -3289,7 +3297,9 @@ export function unchangedBlock(u, lead = "", way = "") {
   if (u?.refused) return { reason: `${head}; ${refusedRerunText(u.refused)}`, cause: refusedRerunCause(u.refused) };
   const side = u?.infra ? ", again in their set-up or checkout (GitHub's side)" : "";
   const what = u?.red ? `its failed jobs were rerun once and failed again${side}` : u?.already ? `its failed jobs were already rerun once on this head${side}` : `its failed jobs were not rerun (${u?.skipped || "no rerun"})`;
-  return { reason: `${head}; ${what}; ${way || "read the failing job on GitHub, fix the cause on the branch or rerun the failed jobs there, then resume"}`, cause: (u?.red || u?.already) && u.infra ? "outage" : "work" };
+  const outage = (u?.red || u?.already) && u.infra;
+  if (u?.intermittent && !outage) return { reason: `${head}; ${what}; ${u.intermittent} So this is Pendulum's Block, not the work's: steady that test on the default branch or rerun the failed jobs on GitHub, then resume`, cause: "pendulum" };
+  return { reason: `${head}; ${what}; ${way || "read the failing job on GitHub, fix the cause on the branch or rerun the failed jobs there, then resume"}`, cause: outage ? "outage" : "work" };
 }
 
 /**

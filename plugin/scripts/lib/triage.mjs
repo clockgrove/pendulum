@@ -2115,7 +2115,8 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
   };
   // A red the default branch shows intermittent (#1474, reds.mjs intermittentOnBase: `jobs`, each failing the same way
   // on a commit of the default branch that also passed it, or in a run made for another ref): the PR's failed jobs are
-  // rerun once for that head, no model asked and whatever triage read, since GitHub's own runs say the job varies.
+  // rerun once for that head, whatever triage read of the red, since GitHub's own runs say the job varies; the only
+  // question a model may get is rerunBefore's same-failure check.
   // Once per head, and once per failure on the Objective, with red()'s and again()'s record: a head already rerun, a
   // rerun refused earlier, or a failure already rerun once on another head (rerunBefore) reruns nothing, and the red
   // goes to its fix pass. A cancelled job is never rerun so (checkCancel), as in again().
@@ -2147,7 +2148,7 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
       yield* record(failed.line, {}, "fix");
       return { rerun: false, skipped: `workflow run ${failed.incomplete} did not complete` };
     }
-    yield* record(line("failed jobs rerun once, no model asked"), { reruns: [sha], ran }, "flake-rerun");
+    yield* record(line("failed jobs rerun once"), { reruns: [sha], ran }, "flake-rerun");
     return { rerun: true, ignoreIds: new Set(failedRuns.map((r) => r.id)), jobs: failedRuns.map((r) => r.name) };
   };
   // Whether every failed job failed on GitHub's side (githubSide): its set-up or checkout only, annotated on no file,

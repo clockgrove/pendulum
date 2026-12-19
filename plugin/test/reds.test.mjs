@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { decideExit, setSelf } from "../scripts/lib/logic.mjs";
 import { allOnBase, baseEvidence, baseFailureReason, branchRun, evidenceText, intermittentOnBase, lastGreenHead, leadJobs, baseMatch, placeJobs, probeJobs, rollUp, rollupSuites, sameKeptOut } from "../scripts/lib/reds.mjs";
 import { baseWaitRead, jobEvidence } from "../scripts/lib/base-wait.mjs";
-import { failureLead } from "../scripts/lib/session.mjs";
+import { failureLead, unchangedBlock } from "../scripts/lib/session.mjs";
 import { failureSignature } from "../scripts/lib/triage.mjs";
 
 const A = "a".repeat(40);
@@ -174,6 +174,9 @@ test("a red the default branch's commit both passed and failed, or that a run fo
   // The stage: such a job is no base failure, so the red is the flake path's, not a base wait.
   const detail = { branch: "main", truncated: false, jobs: [{ name: "ci", base: null, intermittent: { branch: "main", sha: A, passed: 1, failed: 2 } }] };
   assert.deepEqual([allOnBase(detail), intermittentOnBase(detail)], [false, ["ci"]]);
+  // A fix pass that changed nothing on such a red: Pendulum's Block, the fact in its reason, never the work's.
+  const block = unchangedBlock({ sha: B, red: true, intermittent: "ci: main@aaaaaaa fails it the same way and also passes it." }, "--- ci: timed out");
+  assert.deepEqual([block.cause, block.reason.includes("main@aaaaaaa fails it the same way")], ["pendulum", true]);
   // A head that already shows the job mixed is never rerun for it: a rerun that passed would hide the reading.
   let reruns = 0;
   await probeJobs({ jobs: [{ name: "ci", base: null, headMixed: true }], branch: "main", fresh: async () => ((reruns += 1), null) });

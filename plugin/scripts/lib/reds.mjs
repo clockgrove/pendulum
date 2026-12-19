@@ -387,8 +387,10 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
   // A job the default branch's head already both passes and fails (#1474) is intermittent there by GitHub's own runs:
   // nothing is rerun on that head for it (a rerun that passed would only hide what the head already shows), with or
   // without a probe. This red is judged once against the head's newest failed run of the job: the same failure is the
-  // intermittent one (`intermittent`), anything else leaves the job as the steady rule read it. `headMixed` keeps the
-  // probe off it.
+  // intermittent one (`intermittent`). A judgement an outage or the stage harness's usage limit left unanswered is
+  // `baseUndecided`, as any; one nothing could tell (no decision model, and structure alone does not say) is not, so
+  // the red goes on to its fix pass: only one rerun was at stake, and no Block is owed for it. `headMixed` keeps the
+  // probe off the job.
   const head = baseCommits[0] ?? null;
   if (branch && head && !truncated) {
     for (const j of jobs) {
@@ -398,8 +400,9 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
       const { side } = kept.get(j);
       const there = await readSide({ run: mixed.failed, sha: head }, j.name);
       const match = await baseMatch(side, [there], probeSame ?? same ?? sameByStructure, 1);
+      const open = undecidedOf(match);
       j.base = null;
-      j.baseUndecided = undecidedOf(match);
+      j.baseUndecided = open && (open.cause === "outage" || open.limited) ? open : null;
       if (match.base) j.intermittent = { branch, sha: head, passed: mixed.passed.id, failed: mixed.failed.id, said: match.said };
       logLine(`${j.name} both passes and fails on ${branch}@${short(head)} (jobs ${mixed.passed.id} and ${mixed.failed.id}), so nothing is rerun there: this red ${match.base ? "fails the same way, and is read as intermittent" : "is not judged the same failure"}`);
     }
