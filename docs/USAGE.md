@@ -138,8 +138,8 @@ The state labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, 
 - **Draft.** File with both labels, even to start at once. While Draft is on, no route runs it.
 - **Start.** Remove `pendulum:draft`, keeping `pendulum:objective`; applying `pendulum:objective` without Draft also starts it. The dispatcher starts it at its next tick with capacity. "Start Pendulum Objective #12" checks readiness, then removes Draft on your yes.
 - **Edit.** Free until the first work stage reads the issue; after the plan, see [Edit an Objective](#edit-an-objective).
-- **Restart.** Apply `pendulum:restart` to start over from the issue's current text, in any state. A running stage stops first. The dispatcher writes a restart record naming what it discards, deletes `pendulum/<issue>`, closes the earlier PR, and queues the Objective from the default branch. `git push origin <sha>:refs/heads/pendulum/<issue>` restores the branch from the commit the record names. Earlier comments do not feed the new run. If a ruleset protects the branch, it Blocks and discards nothing. On a held Objective, the restart waits for Draft's removal.
-- **Stop.** Add `pendulum:draft`, or close the issue (the pendulum-stop skill).
+- **Restart.** `pendulum restart <issue>` names what it discards, then applies `pendulum:restart` to start over from the issue's current text, in any state. A running stage stops first. The dispatcher records the discards, deletes `pendulum/<issue>`, closes the earlier PR, and queues the Objective from the default branch. `git push origin <sha>:refs/heads/pendulum/<issue>` restores the branch from the recorded commit. Earlier comments do not feed the new run. If a ruleset protects the branch, it Blocks and discards nothing. On a held Objective, the restart waits for Draft's removal.
+- **Stop.** `pendulum stop <issue>` adds `pendulum:draft`; closing the issue stops it too.
   - **Running:** the stage reads its issue once a minute, records its spend and exits, normally within two minutes, with `exit: stopped`. Its PR becomes a draft without `pendulum:review-trigger`, and its card returns to Queued. If the stage died first, the dispatcher tidies it ten minutes after the stop.
   - **In review, no stage running:** at the next tick the dispatcher takes the PR out of the merge queue and makes it a draft.
   - **Queued, Blocked or Question:** Draft holds it at once.
@@ -297,4 +297,4 @@ Install Pendulum as a plugin ([Quick start](../README.md#quick-start)): skill-on
 
 `/pendulum:pendulum-run --here` and, by default, `/pendulum:pendulum-review-here` run in your own session, unsandboxed, as you, outside Pendulum's spending caps.
 
-On the command line, local mode ([LOCAL.md](LOCAL.md#run-it)) has `pendulum serve`, `pendulum run <issue>` and `pendulum review <pr>`. Any route has `pendulum wait`, `pendulum status`, `pendulum resume <issue>` and `pendulum accept-merge <issue>`.
+On the command line, local mode ([LOCAL.md](LOCAL.md#run-it)) has `pendulum serve`, `pendulum run <issue>` and `pendulum review <pr>`. Any route has `pendulum wait`, `status`, `resume`, `stop`, `restart` and `accept-merge`.

@@ -36,6 +36,7 @@ import { probeRows } from "./lib/probe.mjs";
 import { exec, whichSync } from "./lib/proc.mjs";
 import { COLUMNS, createProject, ensureLabel, optionsLiteral, statusOptions, ensureRuleset, findProjectSteps, getRepo, graphql, listRulesets, projectRead, projectTitle, repoOf, requiredChecks, rest } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
+import { RESTART_LABEL, RESTART_LABEL_SPEC } from "./lib/stop.mjs";
 import { PROJECTION, WAITING_DESCRIPTION } from "./lib/reconcile.mjs";
 import { DEFAULTS, PENDULUM_VERSION, localRoute, SECRET_INPUTS, VARIABLE_SETTINGS, WORKFLOW_SETTINGS, mask, moneyLoosened, parseArgs, resolveInputs, validationRun } from "./lib/inputs.mjs";
 import { ADAPTERS } from "./lib/adapters/sandbox.mjs";
@@ -52,7 +53,7 @@ export const LABELS = [
   ["pendulum:question", "D93F0B", "Pendulum opened a draft PR with a question"],
   [PROJECTION.Waiting.label, "BFDADC", WAITING_DESCRIPTION],
   ["pendulum:review-trigger", "C5DEF5", "Applied by the Pendulum App to trigger the review job"],
-  ["pendulum:restart", "5319E7", "Restart this Objective from the issue's current text (any state)"],
+  [RESTART_LABEL, RESTART_LABEL_SPEC.color, RESTART_LABEL_SPEC.description],
   ["pendulum:draft", "D4C5F9", "A draft Objective: Pendulum never runs it while this label is on"],
   ["pendulum:handover", "BFD4F2", "A person applies the change to protected paths Pendulum handed over, then removes this label"],
   ["pendulum:merge-hold", "FEF2C0", "A maintainer holds this Objective's ready PR out of the merge queue while this label is on"],

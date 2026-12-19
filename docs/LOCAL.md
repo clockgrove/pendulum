@@ -14,7 +14,7 @@ Use it when your tests need your machine (a database, a GPU, a toolchain), to bi
 | Windows | inside WSL2 only | native Windows has no sandbox for the harness; local mode refuses and says so |
 
 Copilot runs locally only inside the outer sandbox, so only on Linux and WSL2 hosts where that starts ([What runs where](#what-runs-where)).
-Elsewhere, macOS included, local mode refuses `PENDULUM_HARNESS=copilot`.
+Elsewhere local mode refuses `PENDULUM_HARNESS=copilot`.
 
 `node bench/sandbox-check.mjs` probes the sandbox for each harness and exits non-zero if any check fails.
 
@@ -71,6 +71,8 @@ Elsewhere, macOS included, local mode refuses `PENDULUM_HARNESS=copilot`.
 pendulum serve [--once] [--all] [--interval 30]   # the loop: every 30 s, every 2 min when idle (/pendulum:pendulum-serve)
 pendulum run <issue> [--wait]                     # one Objective; --wait follows it to merged (/pendulum:pendulum-run)
 pendulum resume <issue> [--json]                  # resume a stopped Objective (/pendulum:pendulum-status)
+pendulum stop <issue> [--json]                    # hold it (/pendulum:pendulum-stop)
+pendulum restart <issue> [--check] [--json]       # start over; --check names its discards (/pendulum:pendulum-restart)
 pendulum review <pr> [--wait]                     # a review re-run
 pendulum issue <issue> [--out FILE]               # the issue for a session (/pendulum:pendulum-run --here, /pendulum:pendulum-review-here)
 pendulum deliver <issue> [--out DIR]              # Pendulum's half of /pendulum:pendulum-run --here: push, PR, plan, replies, exit
@@ -92,7 +94,7 @@ pendulum token set                                # save the local token
 - `pendulum hold --repo OWNER/NAME` lists or releases the holds of GitHub Actions and the cloud sandbox instead (INSTALL.md, Several accounts).
 - Every command but `hold` and `zone` takes `--repo OWNER/NAME` and `--checkout CLONE` (alias `--dir`); `hold` takes `--repo` alone.
 - `--help` or `-h` prints the usage; a usage error exits 64 before anything starts.
-- `run` and `review` exit 0 delivered (with `--wait`, merged), 75 paused (resumable), 1 otherwise; `resume` exits 0 once the go counts, 1 refused, 2 unconfirmed; a signal exits 128 plus its number.
+- `run` and `review` exit 0 delivered (with `--wait`, merged), 75 paused (resumable), 1 otherwise; `resume`, `stop` and `restart` exit 0 done, 1 refused, 2 unconfirmed; a signal exits 128 plus its number.
 
 ### Routing
 
@@ -148,8 +150,8 @@ Other machines and the Action leave a paused Objective alone until the dispatche
 
 ### Stopping one Objective
 
-Apply `pendulum:draft` or close the issue.
-Its stage notices within a minute, ends its harness, records its spend and exits with `exit: stopped`.
+`pendulum stop <issue>` applies `pendulum:draft`; closing the issue stops it too.
+Its stage ends within a minute, recording its spend, with `exit: stopped`.
 The loop drops its lease and starts no review of its PR, which stays a draft.
 Once stopped, `pendulum resume <issue>` queues it again ([An Objective's lifecycle](USAGE.md#an-objectives-lifecycle)).
 
@@ -159,14 +161,13 @@ Once stopped, `pendulum resume <issue>` queues it again ([An Objective's lifecyc
 
 ### Restarting one Objective
 
-`pendulum:restart` stops its stage the same way.
-Once no stage runs, `serve`'s next tick closes the earlier PR, deletes the branch and sets the plan aside.
-The next work stage starts the clone on the default branch.
+`pendulum restart <issue>` names what it discards, then applies `pendulum:restart`, which stops its stage the same way.
+Once no stage runs, `serve`'s next tick closes the earlier PR, deletes the branch and sets the plan aside; the next work stage starts on the default branch.
 
 ### Questions and Blocks
 
 A Question or a Block waits for a trusted answer, as on the Action:
-- **`pendulum resume <issue>`** after you resolve the cause (on GitHub: add `pendulum:draft` if absent, then remove it).
+- **`pendulum resume <issue>`** after you resolve the cause.
 - **A comment answering a Question on the issue** from someone who can push; the worker reruns once the answer check reads it as a decision.
 - **Marking the PR ready,** for a Question its draft PR asks; the next tick reviews it.
 
@@ -471,7 +472,7 @@ It must be a regular file of yours, with one link, writable by no one else.
 - **The pause notice:** a usage-limit pause posts one comment on the issue, updated in place.
   It names the account, its reset and window (Claude Code's `five_hour` or `seven_day`, Codex's `codex/primary`), and each free account with its label.
 
-**Moving an Objective.** Apply `pendulum:account:<name>`, from any GitHub client, to pin all the Objective's stages to that account.
+**Moving an Objective.** Apply `pendulum:account:<name>` to pin all the Objective's stages to that account.
 - A paused Objective resumes on it at once if the account is free; a running stage finishes where it started.
 - Removing the label returns it to the default account.
 - Pendulum acts on the label only when its last applier can push or is a maintainer the workflow names.
@@ -677,7 +678,6 @@ A broken rule Blocks the stage (`sandbox`).
 
 - Local mode runs only while `serve` runs: a sleeping or stopped machine pauses its Objectives, which Block after `claim_pause_hours`.
   A paused Objective keeps its place in `max_concurrent`.
-- Without the optional Projects permission, the token cannot move Project cards, so labels carry the state.
 - Renaming the repository needs two manual steps:
   - Move the token file to `~/.config/pendulum/tokens/OWNER/NEW-NAME`.
   - A workflow with `PENDULUM_PROJECT` still finds the board by node id.
