@@ -5,7 +5,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Local, SERVE_RECORD, deadHereHolder, holderId, inheritedHolder, liveStage, localServeStatus, localServeText, machineIdentity, settingsAgeText, settingsReadStep, switchStep } from "../scripts/local.mjs";
 import { processRecord, sameProcess } from "../scripts/lib/proc.mjs";
@@ -784,6 +784,36 @@ test("followPin: a pin it does not follow is said once and changes nothing: a br
       assert.equal(lines.join("").split(said).length - 1, 1, "said once");
       assert.equal(loop.repin ?? null, null);
     }
+  } finally {
+    process.stdout.write = write;
+  }
+});
+
+test("followPin: an npm install is the release its package.json is stamped with: a pin to that commit says nothing, a pin to another is followed, and a copy with no stamp is no release (#1447)", async () => {
+  const fx = pendulumRepo();
+  const mine = fx.release("9.9.8");
+  const next = fx.release("9.9.9");
+  const home = mkdtempSync(join(tmpdir(), "home-"));
+  const pkg = join(mkdtempSync(join(tmpdir(), "npm-")), "node_modules", "@clockgrove", "pendulum");
+  mkdirSync(pkg, { recursive: true });
+  const at = (stamp) => {
+    writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "@clockgrove/pendulum", version: "9.9.8", ...stamp }));
+    return runningPendulum(dirname(pkg), "9.9.8", home, pkg);
+  };
+  assert.deepEqual([at({}).release, at({}).commit], [false, null], "a copy with no git and no stamp");
+  const pendulum = at({ releaseCommit: mine });
+  assert.deepEqual([pendulum.release, pendulum.commit, pendulum.root], [true, mine, pkg], "its release with no git");
+  const loop = Object.assign(Object.create(Local.prototype), { settingsBranch: "main", pins: [mine], pendulum, releaseOpts: { home, url: fx.url }, execve: () => assert.fail("no restart") });
+  const lines = [];
+  const write = process.stdout.write;
+  process.stdout.write = (chunk, ...rest) => (lines.push(String(chunk)), write.call(process.stdout, chunk, ...rest));
+  try {
+    assert.equal(await loop.followPin([]), false);
+    assert.deepEqual([loop.repin ?? null, lines.filter((l) => l.includes("pins"))], [null, []], "the pin is the release it runs");
+    loop.pins = [next];
+    await loop.followPin([]);
+    await loop.repin.fetch;
+    assert.deepEqual([loop.repin.state, loop.repin.checkout.commit], ["ready", next], "the next release is fetched to run");
   } finally {
     process.stdout.write = write;
   }
