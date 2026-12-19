@@ -13,7 +13,7 @@ Run `gh issue view <issue> --repo OWNER/NAME --json number,title,state,labels`. 
 
 For continuing after a fix or an answer, follow pendulum-status. Resuming via Draft keeps the existing branch and pull request.
 
-Then run `pendulum restart <issue> --repo OWNER/NAME --check --json`, which writes nothing. Its `discards` name what the restart throws away: `pr` (number and state), `branch` (`pendulum/<issue>` and its head commit) and `plan` (the plan comment's link), each null when there is none. A `refused` outcome says why it cannot restart (`refused.reason`): relay it and stop.
+Then run `pendulum restart <issue> --repo OWNER/NAME --check --json`, which writes nothing. Its `discards` name what the restart throws away: `pr` (its open PR's number, and `queued` when the restart takes it out of the merge queue), `branch` (`pendulum/<issue>`, its head commit and `restore`, the command that keeps those commits) and `plan` (the plan comment's link), each null when there is none. A `refused` outcome says why it cannot restart (`refused.reason`): relay it and stop.
 
 ## Ask
 
@@ -21,7 +21,7 @@ Show the issue's number, title and state, list the discards by number, branch, c
 
 - A running stage reads its issue once a minute: it ends its harness run, records the spend so far and exits.
 - Then the dispatcher closes the earlier pull request with a comment linking the restart (its commits and review stay readable there), deletes the `pendulum/<issue>` branch, sets the earlier plan aside, and queues the Objective again. The restarted run starts from the default branch and the issue's current text; comments made before the label was applied do not feed it.
-- The restart record on the issue names the deleted branch's last commit, so the branch can be restored. The retry and rebase counts start over. The scorecard counts the restart as a human action.
+- The restart record on the issue names the deleted branch's last commit and the command that keeps its commits on a new branch. The retry and rebase counts start over. The scorecard counts the restart as a human action.
 
 Ask for a yes. Pendulum restarts an Objective only for a person who can push to the repository or is a maintainer its workflow names; the command refuses anyone else, with nothing written.
 

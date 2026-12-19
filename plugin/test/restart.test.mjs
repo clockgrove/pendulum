@@ -62,7 +62,7 @@ const show = (s) => [kind(s), s.number ?? s.issue ?? s.pr ?? s.id, s.label].filt
 function restart(more = {}) {
   setSelf(BOT.login);
   const answers = { issue: issue(["pendulum:objective", RESTART_LABEL, "pendulum:in-review"]), comments: [[PLAN, EXITS]], pr: { number: 70, node_id: "PR_70", state: "open" }, head: [{ object: { sha: HEAD7 } }, refusal(404)], comment: (s) => ({ id: s.number === 7 ? 100 : 101, html_url: "https://github.test/acme/app/issues/7#issuecomment-100", user: BOT, created_at: "2031-03-02T02:01:00Z", body: s.body }), queue: { state: "QUEUED" }, pull: { number: 70, state: "open" }, dequeue: {}, unlabel: {}, "delete-branch": {}, "drop-kept": {}, close: {}, edit: {}, state: {}, card: {}, ...more };
-  return stepsOf(restartSteps(7, { at: AT, by: "maintainer", project: null }), inOrder(answers, kind)).finally(() => setSelf(null));
+  return stepsOf(restartSteps(7, { repo: "acme/app", at: AT, by: "maintainer", project: null }), inOrder(answers, kind)).finally(() => setSelf(null));
 }
 
 test("restartObjective: the record first; the earlier PR out of the queue, commented, closed; the branch and its kept conflict merge deleted; the plan and split retired; the labels off, restart last", async () => {
@@ -73,9 +73,9 @@ test("restartObjective: the record first; the earlier PR out of the queue, comme
   const record = asked.find((s) => s.write === "comment" && s.number === 7);
   assert.equal(record.key, restartMarker(7, AT));
   assert.match(record.body, new RegExp(`"by":"maintainer","pr":70,"head":"${HEAD7}"`));
-  assert.match(record.body, new RegExp(`git push origin ${HEAD7}:refs/heads/pendulum/7`));
+  assert.match(record.body, new RegExp(`gh api repos/acme/app/git/refs -f ref=refs/heads/pendulum/7-before-restart -f sha=${HEAD7}`));
   // It says first, before anything is discarded, what the restart discards (#274).
-  assert.match(record.body, new RegExp(`This restart discards the earlier work and the spend on it: pull request #70, closed with its review \\(its commits and review stay readable there\\), and the commits on \`pendulum/7\`, whose branch is deleted \\(its last commit is ${HEAD7}; \`git push origin ${HEAD7}:refs/heads/pendulum/7\` restores it\\)\\.`));
+  assert.match(record.body, new RegExp(`This restart discards the earlier work and the spend on it: pull request #70, closed with its review \\(its commits and review stay readable there\\), and the commits on \`pendulum/7\`, whose branch is deleted \\(its last commit is ${HEAD7}; \`gh api repos/acme/app/git/refs -f ref=refs/heads/pendulum/7-before-restart -f sha=${HEAD7}\` keeps its commits\\)\\.`));
   assert.match(asked.find((s) => s.write === "comment" && s.number === 70).key, /^<!-- pendulum:7:restarted:20310302T020000Z -->/);
   // The restarted run reads no plan and no split; the old texts are still there to read, under markers no reader takes.
   const edits = asked.filter((s) => s.write === "edit").map((s) => s.body);

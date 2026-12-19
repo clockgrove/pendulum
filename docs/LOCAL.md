@@ -72,7 +72,7 @@ pendulum serve [--once] [--all] [--interval 30]   # the loop: every 30 s, every 
 pendulum run <issue> [--wait]                     # one Objective; --wait follows it to merged (/pendulum:pendulum-run)
 pendulum resume <issue> [--json]                  # resume a stopped Objective (/pendulum:pendulum-status)
 pendulum stop <issue> [--json]                    # hold it (/pendulum:pendulum-stop)
-pendulum restart <issue> [--check] [--json]       # start over; --check names its discards (/pendulum:pendulum-restart)
+pendulum restart <issue> [--check] [--json]       # start over (/pendulum:pendulum-restart)
 pendulum review <pr> [--wait]                     # a review re-run
 pendulum issue <issue> [--out FILE]               # the issue for a session (/pendulum:pendulum-run --here, /pendulum:pendulum-review-here)
 pendulum deliver <issue> [--out DIR]              # Pendulum's half of /pendulum:pendulum-run --here: push, PR, plan, replies, exit
@@ -151,9 +151,9 @@ Other machines and the Action leave a paused Objective alone until the dispatche
 ### Stopping one Objective
 
 `pendulum stop <issue>` applies `pendulum:draft`; closing the issue stops it too.
-Its stage ends within a minute, recording its spend, with `exit: stopped`.
+Its stage reads its issue once a minute, then records its spend and exits with `exit: stopped`, normally within two minutes.
 The loop drops its lease and starts no review of its PR, which stays a draft.
-Once stopped, `pendulum resume <issue>` queues it again ([An Objective's lifecycle](USAGE.md#an-objectives-lifecycle)).
+Once stopped, `pendulum resume <issue>` queues it again.
 
 ### Drafts
 

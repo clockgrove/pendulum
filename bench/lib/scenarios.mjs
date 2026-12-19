@@ -2693,7 +2693,6 @@ export const SCENARIOS = [
       };
       const stop = await cli("stop");
       c.evidence.stop = stop.out && { outcome: stop.out.outcome, from: stop.out.from, to: stop.out.to, refused: stop.out.refused };
-      if (stop.out?.refused?.code === "queue") return c.notExercised(`PR #${pr.number} was in the merge queue when the stop ran`);
       if (stop.code !== 0 || stop.out?.outcome !== "stopped" || !(await c.issue(n)).labels.includes("pendulum:draft")) return c.fail(`\`pendulum stop ${n}\` exited ${stop.code}, outcome ${stop.out?.outcome ?? stop.err}, and the Draft label is ${(await c.issue(n)).labels.includes("pendulum:draft") ? "on" : "off"}`);
       const check = await cli("restart", "--check");
       const d = check.out?.discards;

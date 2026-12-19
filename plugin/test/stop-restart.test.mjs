@@ -25,12 +25,12 @@ function run(kind, answers, { check = false } = {}) {
   return { result: r.value, made };
 }
 
-test("stop applies Draft, keeps its PR, and names the state it left and the resume back", () => {
+test("stop applies Draft with its PR in the merge queue, says the PR comes out of it, and names the resume back", () => {
   let reads = 0;
-  const { result, made } = run("stop", (s) => (s.read === "facts" ? { url: "u", facts: facts(reads++ ? { draft: true } : {}) } : s.read === "permission" ? true : s.read === "queue" ? false : undefined));
+  const { result, made } = run("stop", (s) => (s.read === "facts" ? { url: "u", facts: facts(reads++ ? { draft: true } : {}) } : s.read === "permission" ? true : s.read === "queue" ? true : undefined));
   assert.deepEqual(made.filter((s) => s.write).map((s) => s.write), ["apply"]);
   assert.deepEqual([result.schema, result.outcome, result.exit, result.from.state, result.to.state], ["pendulum-stop/1", "stopped", 0, "Blocked", "Draft"]);
-  assert.deepEqual(result.writes, [{ op: "add", label: "pendulum:draft" }]);
+  assert.deepEqual([result.writes, result.pr], [[{ op: "add", label: "pendulum:draft" }], { number: 9, queued: true }]);
   assert.deepEqual(result.next.map((x) => x.command), ["pendulum resume 7 --repo acme/app"]);
 });
 
@@ -43,7 +43,7 @@ test("restart names its PR, branch and plan comment before its one write, and a 
     if (s.read === "head") return "b".repeat(40);
     return s.read === "permission" ? true : s.read === "queue" ? false : undefined;
   });
-  assert.deepEqual(result.discards, { pr: { number: 9, state: "open" }, branch: { name: "pendulum/7", head: "b".repeat(40) }, plan: { id: 31, url: plan.html_url } });
+  assert.deepEqual(result.discards, { pr: { number: 9, queued: false }, branch: { name: "pendulum/7", head: "b".repeat(40), restore: `gh api repos/acme/app/git/refs -f ref=refs/heads/pendulum/7-before-restart -f sha=${"b".repeat(40)}` }, plan: { id: 31, url: plan.html_url } });
   assert.deepEqual(order.slice(order.indexOf("show")), ["show", "write:label", "write:apply", "read:facts"], "the discards are said before anything is written");
   assert.deepEqual(made.find((s) => "show" in s).show, result.discards);
   assert.deepEqual([result.schema, result.outcome, result.exit, result.to.action], ["pendulum-restart/1", "restarted", 0, "restart"]);

@@ -49,7 +49,7 @@ test("a plan that cannot stand Blocks the exit: malformed, an item that serves n
   // Merged parts and no ledger: nothing says what they delivered, so only a restart goes on.
   const none = planExit({ ledger: null, planText: text(PLAN), entries: ENTRIES, claim: ["i1"], exit: "delivered", parts: 1 });
   assert.equal(none.fault, NO_LEDGER);
-  assert.match(none.fix, /pendulum:restart/);
+  assert.equal(none.fix, NO_LEDGER_FIX);
 });
 
 test("#1107: every acceptance entry has one proof in plan.json, by its id; none, a second, one the issue lacks or one missing its field cannot stand; the ledger keeps them", () => {

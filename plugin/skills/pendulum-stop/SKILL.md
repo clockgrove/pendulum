@@ -16,7 +16,7 @@ Run `gh issue view <issue> --repo OWNER/NAME --json number,title,state,labels`. 
 Show the issue's number, title and state, and say what the stop does:
 
 - A running stage reads its issue once a minute: it ends its harness run, records the spend so far and exits, normally within two minutes.
-- Its pull request, if it has one, becomes a draft without the `pendulum:review-trigger` label, so nothing merges it and no review starts. A Running or In-review Objective goes back to Queued on the board; a Blocked one or a Question stays as it is.
+- Its pull request, if it has one, leaves the merge queue and becomes a draft without the `pendulum:review-trigger` label, so nothing merges it and no review starts. A Running or In-review Objective goes back to Queued on the board; a Blocked one or a Question stays as it is.
 - While Draft is on, nothing picks it up. After the stop settles, `pendulum resume <issue> --repo OWNER/NAME` queues it with its branch and pull request. Use pendulum-restart to start over from the issue's current text.
 - Closing the issue stops it too, and is the way to drop it for good.
 
@@ -26,8 +26,8 @@ Ask for a yes.
 
 On a yes, run `pendulum stop <issue> --repo OWNER/NAME --json` and relay its result:
 
-- `stopped` or `already` (exit 0): Draft is on. Say `from` and `to`, and the way back `next` names (`pendulum resume`).
-- `refused` (exit 1): nothing was written; say `refused.reason`. It refuses when this person cannot push (Pendulum would not count their stop), its PR is in the merge queue (it merges or drops out by itself), a restart is pending, or the issue is closed or no Objective. With code `app`, `next` names the App id fix.
+- `stopped` or `already` (exit 0): Draft is on. Say `from` and `to`, whether `pr` was in the merge queue (`queued`), and the way back `next` names (`pendulum resume`).
+- `refused` (exit 1): nothing was written; say `refused.reason`. It refuses when this person cannot push, a restart is pending, or the issue is closed or no Objective. With code `app`, `next` names the App id fix.
 - `unconfirmed` or `failed` (exit 2): the label may be on but is not read back yet; run the same command again, as `next` says.
 
 When `stage` names a running stage, follow the stop until that stage exits. Once it has stopped and the user wants it queued again, resume it (pendulum-status, Resume).

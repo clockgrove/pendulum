@@ -118,9 +118,9 @@
       }
     },
     "pendulum-restart": {
-      "sha256": "fbeb1cea92264d046b1fd621340d79660a1ceb75fcaaa83c730990536aa7631f",
+      "sha256": "f01dcc4dc7fff80ea147e9a9a955a28a6bb0701bcf91970739a4e65bd9096511",
       "lines": 37,
-      "words": 559
+      "words": 584
     },
     "pendulum-review-here": {
       "sha256": "a1165e22c48da5763602b4d96958fed3acbcd3ca2c8183d117452d265d79ea1c",
@@ -217,9 +217,9 @@
       }
     },
     "pendulum-stop": {
-      "sha256": "c8bbcdce4bfd33d0fd39eccd291df9d30109da53df0c7b89282998d61d35fcd7",
+      "sha256": "70bf4a60ad41a3a11f0eb9d7ac58f9f23e93f1a817b6d5d8375e1aca4c5a54c8",
       "lines": 36,
-      "words": 471
+      "words": 464
     }
   }
 }

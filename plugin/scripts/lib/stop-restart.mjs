@@ -2,9 +2,9 @@
 // and PR kept) or restart (`pendulum:restart` applied, which the dispatcher acts on once no stage runs: stop.mjs
 // restartSteps) of one Objective, written as the label every pass already reads. Shaped as `pendulum resume`
 // (resume.mjs): the caller, Pendulum's App id and the facts are read first, and the command is refused with nothing
-// written when the issue is closed or no Objective, a restart is pending, the caller cannot push, or its PR is in the
-// merge queue. A restart names what it discards (the PR, the `pendulum/<issue>` branch at its head, the plan comment)
-// before it writes. After the write the facts are read again, and the stop or restart counts once they show the label.
+// written when the issue is closed or no Objective, a restart is pending, or the caller cannot push. A PR in the merge
+// queue is no refusal: either label takes it out (stop.mjs stopSteps, restartSteps), and the output says so. A restart
+// names what it discards (its open PR, the `pendulum/<issue>` branch at its head, the plan comment) before it writes. After the write the facts are read again, and the stop or restart counts once they show the label.
 import { DRAFT_LABEL, resumeCommand } from "./activation.mjs";
 import { primePendulumApp } from "./app-id.mjs";
 import { addLabels, ensureLabel, getIssue, inMergeQueue, rest } from "./github.mjs";
@@ -12,7 +12,7 @@ import { planHomeIn } from "./ledger.mjs";
 import { pendulumAppId, selfLogin, setPendulumApp, setSelf } from "./logic.mjs";
 import { readFacts, reconcile, stateSettings } from "./reconcile.mjs";
 import { READ_BACK } from "./resume.mjs";
-import { RESTART_LABEL, RESTART_LABEL_SPEC, labelTrust } from "./stop.mjs";
+import { RESTART_LABEL, RESTART_LABEL_SPEC, labelTrust, restoreCommand } from "./stop.mjs";
 import { drive } from "./steps.mjs";
 
 /** Each command's JSON schema: its name and major version. */
@@ -51,19 +51,24 @@ export function haltVerdict(kind, facts) {
 }
 
 /**
- * What a restart of Objective `n` discards, from its `facts` and its branch's `head` (null when there is none): its PR
- * unless merged (`{number, state}`, closed with its review), the `pendulum/<n>` branch (`{name, head}`, deleted), and its
- * plan comment (`{id, url}`, set aside; ledger.mjs planHomeIn). Each null when there is none.
+ * What a restart of Objective `n` of `repo` discards, from its `facts`, its open PR's place in the merge queue
+ * (`queued`: true, false, or null when unread) and its branch's `head` (null when there is none): its open PR
+ * (`{number, queued}`, taken out of the merge queue and closed with its review), the `pendulum/<n>` branch (`{name, head,
+ * restore}`, deleted; `restore`: stop.mjs restoreCommand), and its plan comment (`{id, url}`, set aside; ledger.mjs
+ * planHomeIn). Each null when there is none.
  */
-export function restartDiscards(n, facts, head, url = null) {
-  const pr = facts.pr && facts.pr.state !== "merged" ? { number: facts.pr.number, state: facts.pr.state } : null;
+export function restartDiscards(repo, n, facts, { queued = null, head = null, url = null } = {}) {
+  const pr = facts.pr?.state === "open" ? { number: facts.pr.number, queued } : null;
   const plan = planHomeIn(facts.read?.comments || [], n);
-  return { pr, branch: head ? { name: `pendulum/${n}`, head } : null, plan: plan ? { id: plan.id, url: plan.html_url ?? (url ? `${url}#issuecomment-${plan.id}` : null) } : null };
+  return { pr, branch: head ? { name: `pendulum/${n}`, head, restore: restoreCommand(repo, n, head) } : null, plan: plan ? { id: plan.id, url: plan.html_url ?? (url ? `${url}#issuecomment-${plan.id}` : null) } : null };
 }
+
+/** A PR's place in the merge queue (true, false, null unread) as the output says what the label does to it. */
+const queuedText = (q) => (q === true ? "taken out of the merge queue and " : q === null ? "taken out of the merge queue if it is there, and " : "");
 
 /** restartDiscards as the line a person reads before the write. */
 export function discardsText(n, d) {
-  const list = [d.pr ? `PR #${d.pr.number} (${d.pr.state}), closed with its review` : "", d.branch ? `branch \`${d.branch.name}\` at ${d.branch.head}, deleted (\`git push origin ${d.branch.head}:refs/heads/${d.branch.name}\` restores it)` : "", d.plan ? `the plan comment${d.plan.url ? ` ${d.plan.url}` : ""}, set aside` : ""].filter(Boolean);
+  const list = [d.pr ? `PR #${d.pr.number}, ${queuedText(d.pr.queued)}closed with its review` : "", d.branch ? `branch \`${d.branch.name}\` at ${d.branch.head}, deleted (\`${d.branch.restore}\` keeps its commits)` : "", d.plan ? `the plan comment${d.plan.url ? ` ${d.plan.url}` : ""}, set aside` : ""].filter(Boolean);
   return `#${n} restart discards: ${list.length ? list.join("; ") : "no PR, branch or plan comment"}. The restarted run plans from the issue's current text on the default branch.\n`;
 }
 
@@ -89,7 +94,6 @@ export function haltNext(r, { serve = undefined, checkout = null } = {}) {
     case "unread":
       return [again("the read may answer on a second try")];
     case "restart":
-    case "queue":
       return [wait("it goes on by itself; this tells when it stops again")];
     case "app":
       return [
@@ -104,22 +108,24 @@ export function haltNext(r, { serve = undefined, checkout = null } = {}) {
 /**
  * The reads and writes of `pendulum stop` (`kind` "stop") or `pendulum restart` ("restart") as steps (steps.mjs,
  * answered by haltIO), resume.mjs resumeSteps' own: `{read: "user"}`, `{read: "app"}`, `{read: "facts"}`, `{read:
- * "permission", actor}`, `{read: "queue", pr}`; for a restart `{read: "head"}` (the branch's head sha, null when it has
+ * "permission", actor}`, `{read: "queue", pr}` (its open PR's place in the merge queue, unknown when the read fails); for a restart `{read: "head"}` (the branch's head sha, null when it has
  * none) and `{show: discards}` (restartDiscards, said before any write; with `check`, the last step) then `{write: "label"}` (the restart label made
  * when the repository lacks it); `{write: "apply"}` (the command's label), `{pause: ms}` before a read back. A read
  * that fails before any write refuses (`unread`). Returns `{schema, kind, repo, issue, url, checkout, app, outcome,
- * exit, refused, from, stage, discards, writes, to, route, error, next}`: `outcome` stopped, restarted, already (a stop
+ * exit, refused, from, stage, pr, discards, writes, to, route, error, next}`: `pr`, its open PR (`{number, queued}`:
+ * whether it is in the merge queue, which the label takes it out of; null unread), else null; `outcome` stopped, restarted, already (a stop
  * with Draft on: nothing written), checked (a restart's `check`: its discards named, nothing written), refused, unconfirmed (written, the label not read back) or failed (a write failed);
  * `stage`, the stage the label ends (haltVerdict); `to`, its state after the write.
  */
 export function* haltSteps(kind, n, { repo, checkout = null, serve = undefined, check = false, readBack = READ_BACK }) {
-  const out = { schema: HALT_SCHEMA[kind], kind, repo, issue: n, url: null, checkout, app: null, outcome: null, exit: null, refused: null, from: null, stage: null, discards: null, writes: [], to: null, route: null, error: null, next: [] };
+  const out = { schema: HALT_SCHEMA[kind], kind, repo, issue: n, url: null, checkout, app: null, outcome: null, exit: null, refused: null, from: null, stage: null, pr: null, discards: null, writes: [], to: null, route: null, error: null, next: [] };
   const done = (outcome, more = {}) => {
     const r = { ...out, ...more, outcome, exit: HALT_EXIT[outcome] };
     return { ...r, next: haltNext(r, { serve, checkout }) };
   };
   const unread = (what, e) => done("refused", { refused: { code: "unread", reason: `${what} could not be read for now` }, error: String(e?.message || e).slice(0, 200) });
-  let user, read, may, queued;
+  let user, read, may;
+  let queued = null;
   try {
     user = yield { read: "user" };
   } catch (e) {
@@ -148,13 +154,18 @@ export function* haltSteps(kind, n, { repo, checkout = null, serve = undefined, 
   } catch (e) {
     return unread(`whether ${user?.login} can push to ${repo}`, e);
   }
-  if (may !== true) return done("refused", { refused: { code: "push", reason: may === "unread" ? `whether ${user?.login} can push to ${repo} could not be read for now` : `${user?.login} cannot push to ${repo} and is no maintainer the workflow names, so Pendulum would not count the ${kind}` } });
-  try {
-    queued = facts.pr?.state === "open" && (yield { read: "queue", pr: facts.pr.number });
-  } catch (e) {
-    return unread(`whether PR #${facts.pr.number} is in the merge queue`, e);
+  // Draft is honoured from anyone (stop.mjs stopCause); a restart label only from one who can push (labelTrust).
+  const cannot = `${user?.login} cannot push to ${repo} and is no maintainer the workflow names${kind === "restart" ? ", so Pendulum would not count the restart" : ""}`;
+  if (may !== true) return done("refused", { refused: { code: "push", reason: may === "unread" ? `whether ${user?.login} can push to ${repo} could not be read for now` : cannot } });
+  // An open PR in the merge queue is taken out by either label (stop.mjs stopSteps, restartSteps): said, never refused.
+  if (facts.pr?.state === "open") {
+    try {
+      queued = !!(yield { read: "queue", pr: facts.pr.number });
+    } catch {
+      queued = null;
+    }
+    out.pr = { number: facts.pr.number, queued };
   }
-  if (queued) return done("refused", { refused: { code: "queue", reason: `PR #${facts.pr.number} is in the merge queue: it merges, or drops out and Pendulum takes it up, by itself` } });
   if (v.already) return done("already", { to: stateOf(facts) });
   if (kind === "restart") {
     let head;
@@ -163,7 +174,7 @@ export function* haltSteps(kind, n, { repo, checkout = null, serve = undefined, 
     } catch (e) {
       return unread(`the head of \`pendulum/${n}\``, e);
     }
-    out.discards = restartDiscards(n, facts, head, url);
+    out.discards = restartDiscards(repo, n, facts, { queued, head, url });
     yield { show: out.discards };
     if (check) return done("checked", { to: stateOf(facts) });
   }
@@ -251,12 +262,13 @@ const stateText = (s) => (s ? `${s.state}${s.exit?.stage ? ` (${s.exit.stage})` 
 export function haltText(r) {
   const next = r.next.map((x) => `${x.command} (${x.why})`).join("; ");
   const then = next ? ` Next: ${next}` : "";
-  const stage = r.stage ? ` Its ${r.stage.action} stage (${r.stage.holder}) reads the label within a minute and ends, normally within two.` : "";
+  const stage = !r.stage ? "" : r.outcome === "checked" ? ` A restart would stop its running ${r.stage.action} stage (${r.stage.holder}) first, normally within two minutes.` : ` Its ${r.stage.action} stage (${r.stage.holder}) reads the label within a minute and ends, normally within two.`;
+  const pr = r.pr ? ` PR #${r.pr.number} becomes a draft${r.pr.queued === true ? ", taken out of the merge queue" : r.pr.queued === null ? ", taken out of the merge queue if it is there" : ""}.` : "";
   const label = LABEL[r.kind];
   const to = r.to ? `${r.to.state}, ${r.to.action} (${r.to.why})` : "unknown";
   switch (r.outcome) {
     case "stopped":
-      return `#${r.issue} stopped (\`${label}\` on): ${stateText(r.from)} → ${to}; its labels, branch and PR are kept.${stage}${then}\n`;
+      return `#${r.issue} stopped (\`${label}\` on): ${stateText(r.from)} → ${to}; its labels, branch and PR are kept.${pr}${stage}${then}\n`;
     case "restarted":
       return `#${r.issue} restart asked (\`${label}\` on): ${stateText(r.from)} → ${to}. Once no stage runs, the dispatcher discards what is listed above and queues it from the issue's current text.${stage}${then}\n`;
     case "checked":

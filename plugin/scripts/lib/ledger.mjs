@@ -76,7 +76,7 @@ function proofOf(p) {
 
 /** Why an Objective with no ledger cannot go on, and its fix: a restart plans it again and writes one. */
 export const NO_LEDGER = "its plan comment holds no plan ledger, so what is left of it cannot be computed";
-export const NO_LEDGER_FIX = "Fix by restarting it: apply `pendulum:restart` (on a held Objective, then remove `pendulum:draft`); the restarted run plans it again and writes the ledger.";
+export const NO_LEDGER_FIX = "Fix by restarting it: run `pendulum restart <issue> --check`, which names what the restart discards and writes nothing, then, on a yes, the same command without `--check` (on a held Objective, then remove `pendulum:draft`); the restarted run plans it again and writes the ledger.";
 
 /**
  * plan.json's text as the harness wrote it: `{items: [{id, text, acceptance: [entry ids], files: [paths], part?, done?: PR}],
