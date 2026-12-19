@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
-import { bodyLengthProblems, bodyTextProblems, filedOf, filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, ISSUE_BODY_MAX, numbersText, planBody, planBodyFiles, planProblems, planSummary, problemLine, relationsOf, releasePlanSteps } from "../scripts/lib/file-plan.mjs";
+import { bodyLengthProblems, bodyTextProblems, filedOf, filedPlanSteps, filePlanProblems, filePlanRecord, filePlanSteps, ISSUE_BODY_MAX, numbersText, planBody, planBodyFiles, planProblems, planShapeLines, planSummary, problemLine, relationsOf, releasePlanSteps } from "../scripts/lib/file-plan.mjs";
 
 /** Drive steps with plain answers: `answer(step)`, recording every step. */
 function run(steps, answer) {
@@ -213,4 +213,13 @@ test("file-plan: an unreadable body file is a problem with its fix, and --releas
   assert.deepEqual(filePlanProblems(plan, planFile, { release: true }), { bodies: new Map(), problems: [] });
   // The plan's own problems still refuse it.
   assert.deepEqual(filePlanProblems({ ...plan, objectives: [{ ...plan.objectives[0], priority: "P9" }] }, planFile, { release: true }).problems.map((p) => p.kind), ["priority"]);
+});
+
+test("#1463: file-plan --check shows the plan's waves by blockedBy alone, its widest wave and its longest chain", () => {
+  const o = (key, blockedBy) => ({ key, title: key, goal: "g", acceptance: ["a"], priority: "P2", blockedBy });
+  const plan = { plan: "p", objectives: [{ key: "t", title: "t", objective: false, priority: "P2", body: "b" }, o("e", ["d", "c"]), o("a"), o("c", ["a"]), o("b"), o("d", ["b", "a"])] };
+  const { shape } = filePlanRecord(plan, "plan.json", { checked: true });
+  assert.deepEqual(planProblems({ ...plan, objectives: [...plan.objectives, { ...o("f"), blockedBy: "a" }] }).map((p) => [p.key, p.kind]), [["f", "blocker"]]);
+  assert.deepEqual(shape, { waves: [["a", "b"], ["c", "d"], ["e"]], depth: 3, widest: { wave: 1, size: 2 }, chain: ["b", "d", "e"] });
+  assert.deepEqual(planShapeLines(shape), ["waves: 3, the widest wave 1 with 2 Objective(s)", "  wave 1: a, b", "  wave 2: c, d", "  wave 3: e", "longest chain: b → d → e"]);
 });
