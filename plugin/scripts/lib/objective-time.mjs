@@ -179,12 +179,11 @@ export function objectiveTime({ started, ended, stages = [], holds = [], queue =
 const count = (v) => Number.isSafeInteger(v) && v >= 0;
 /**
  * A roll-up read back (a finish card's summary): objectiveTime's shape, every figure checked; null for none or a broken
- * one. A part it does not name took no time: a part added since its card was written was counted in another (`starting`
- * in `between`), so its parts still add up to its clock.
+ * one.
  */
 export function timeRollupRead(v) {
   if (!v || typeof v !== "object" || !count(v.wallMs) || at(v.started) === null || at(v.ended) === null || !v.parts || typeof v.parts !== "object") return null;
-  const parts = Object.fromEntries(TIME_PARTS.map((p) => [p, v.parts[p] ?? 0]));
+  const parts = Object.fromEntries(TIME_PARTS.map((p) => [p, v.parts[p]]));
   if (!TIME_PARTS.every((p) => count(parts[p])) || TIME_PARTS.reduce((s, p) => s + parts[p], 0) !== v.wallMs) return null;
   const list = (x) => (Array.isArray(x) ? x : null);
   const commands = list(v.commands)?.filter((c) => typeof c?.command === "string" && c.command.length <= STEP_COMMAND_CHARS && count(c.runs) && count(c.failed) && count(c.ms));

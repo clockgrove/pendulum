@@ -548,7 +548,7 @@ const conflictedOf = (ev) => {
 /**
  * A conflict pass's row name from its steps' recorded facts (the branch merged in, the files that conflicted), never the
  * agent's words: "Resolved conflicts with `main` in `a.js`", "... in 3 files: `a`, `b`, `c`", "... in 5 files: `a`, `b`,
- * `c` and 2 more". null when its steps name no files (a stage from before they did, a rerun's own step).
+ * `c` and 2 more". null when its steps name no files (a rerun's own step).
  */
 function conflictWords(ev) {
   const { files, n } = conflictedOf(ev);

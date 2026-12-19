@@ -34,7 +34,7 @@ import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/
 import { openOutbox } from "./lib/outbox.mjs";
 import { stageRegenerated } from "./lib/regenerated.mjs";
 import { allowAgentEnv } from "./lib/agent.mjs";
-import { reviewerAccountRefusal, routeInputs, routeStageAccount, stageMoves } from "./lib/accounts.mjs";
+import { routeInputs, routeStageAccount, stageMoves } from "./lib/accounts.mjs";
 import { harnessLimits, routeLimits } from "./lib/route-holds.mjs";
 import { accountGate, authorGate, choiceGate, planGate } from "./lib/objective-trust.mjs";
 import { stageStart } from "./lib/objective-cap.mjs";
@@ -1822,15 +1822,6 @@ async function main() {
     await finish("skipped", "draft PR");
     return;
   }
-  // The worker marks the PR ready and then applies pendulum:review-trigger after its validation pass; the App's own
-  // ready_for_review is that transition seen first, never a review cue (the workflow's `if:` filters it out; this skip
-  // covers a workflow rendered before that filter). A person marking it ready is how a Question is answered: the review job runs, and the answer pass applies
-  // the maintainers' decisions even when the PR was already reviewed.
-  if (eventAction() === "ready_for_review" && !readyMark({ action: eventAction(), sender: eventSender() })) {
-    log(`PR #${pr.number} marked ready; the review runs on the pendulum:review-trigger label, not on this event`);
-    await finish("skipped", "ready_for_review is not a review cue");
-    return;
-  }
   // A stopped Objective (its label removed, its issue closed: stop.mjs) gets no review: the label comes off and nothing
   // else changes. From here on the stage stops when a person stops it (session.mjs stopStage).
   const issueNow = await getIssue(repo, issue, token);
@@ -1983,18 +1974,10 @@ async function main() {
       return subscriptionCredential(inputs.reviewerHarness, { ...scrubbedEnv(reviewerBaseEnv), ...c.env }) ? null : `its credential here is no subscription login (${c.basis}), and Pendulum's default reviewer never moves spend onto an API key`;
     };
     const giveWay = inputs.reviewerFrom !== "default" ? null : fails.length ? `it has no credential this stage can use (${doctorBlock(fails).reason})` : await notSubscription().catch((e) => String(e?.message || e));
-    // On an account, a reviewer a label or setting names needs its own, which a workflow rendered before #1077 never picks.
-    const unrendered = inputs.reviewerFrom === "default" ? null : reviewerAccountRefusal(process.env, process.env[REVIEWER_ACCOUNT_ENV]);
     if (giveWay) {
       log(`review: ${inputs.reviewerHarness}, Pendulum's default reviewer harness, does not run here: ${giveWay}; the reviewer runs on ${inputs.harness}, the work's harness`);
       const back = chosenInputs({ args, env: process.env, choice: chosen.choice, ready: () => false });
       if (back.ok) Object.assign(inputs, back.inputs);
-    } else if (unrendered) {
-      log(`review: ${unrendered.reason}`);
-      await dropLabel();
-      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", ...unrendered, cause: "setup", stage: "doctor", notify: inputs.notify }, token);
-      await finish("blocked", unrendered.reason);
-      return;
     } else if (fails.length) {
       const block = doctorBlock(fails);
       log(`doctor (reviewer harness ${inputs.reviewerHarness}): ${block.reason}`);
@@ -2007,7 +1990,7 @@ async function main() {
   // A reviewer on its own harness (#1077): its account (local mode's choice, handed over in its setup; on GitHub Actions
   // the review job's account step's, accounts.mjs routeStageAccount) and CLI version, which its usage records.
   if (inputs.reviewerHarness !== inputs.harness) {
-    // With none picked (a workflow rendered before #1077), the reviewer's env still names the work's account: none here.
+    // With none picked, the reviewer's env still names the work's account: none here.
     const account = local ? stageAccountName(reviewerBaseEnv.PENDULUM_STAGE_ACCOUNT ?? null) : stageAccountName(process.env[REVIEWER_ACCOUNT_ENV] ?? null) && routeStageAccount(reviewerBaseEnv);
     reviewerUse = { harness: inputs.reviewerHarness, account, env: reviewerBaseEnv, version: harnessVersion(inputs.reviewerHarness, reviewerBaseEnv) };
   }

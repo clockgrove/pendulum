@@ -20,18 +20,6 @@ import { COPILOT_RUNNER_HOME, bakeCopilotRelay, copilotRunnerLayout } from "./co
 /** The relay's directory on a runner and in a cloud sandbox: Pendulum's user owns it, the agent may only pass through. */
 export const RELAY_RUNNER_DIR = "/var/lib/pendulum-relay";
 
-/**
- * A Copilot stage's start on a runner: the shared relay shim an earlier Pendulum left in `runnerDir` (one per host, which
- * concurrent stages overwrote and a crashed one left behind) is removed; each stage's own is in its relay directory.
- */
-export function dropSharedCopilotRelay(runnerDir = RELAY_RUNNER_DIR) {
-  try {
-    rmSync(join(runnerDir, "copilot"), { recursive: true, force: true });
-  } catch (e) {
-    log(`gateway relay: the shared Copilot shim in ${runnerDir} could not be removed (${String(e?.code || e?.message || e).slice(0, 60)})`);
-  }
-}
-
 /** Local mode's relay directory: in the stage's usage directory, which no sandbox may write. */
 export const localRelayDir = (usageDir) => join(usageDir, "relay");
 
@@ -260,7 +248,6 @@ export const unrelayedGatewayKeys = (shell = {}) => {
  * stand-in its own).
  */
 export async function openWorkerRelay({ inputs, shell, usageDir, env = process.env, open = openRelay, which = whichSync, runnerDir = RELAY_RUNNER_DIR, copilotHome = COPILOT_RUNNER_HOME, socketRoot = RELAY_SOCKET_ROOT, socketRootUid = 0 }) {
-  if (inputs.harness === "copilot" && agentUser() && backend(env).name !== "local") dropSharedCopilotRelay(runnerDir);
   const withheld = unrelayedGatewayKeys(shell || {});
   const masked = withheld.map((n) => shell[n]);
   // A gateway key under the unprefixed name: out of the shell, and the stage Blocks naming the rename.

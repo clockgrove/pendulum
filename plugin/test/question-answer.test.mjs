@@ -304,7 +304,6 @@ test("a refusal belongs to its GitHub activation event even when a maintainer ac
     const events = [...base, refused, note, ev("labeled", DRAFT_LABEL, 36, BOT, { id: 1002 }), ev("unlabeled", DRAFT_LABEL, 36, PERSON, { id: 1003 })];
     assert.ok(goNoted(events, 7, r), "the triager's refusal is said");
     assert.ok(!goNoted(events, 7, { at: at(36), id: 1003 }), "the maintainer's activation in the same second is another event");
-    assert.ok(goNoted([{ ...note, body: refusedMarker(7, { at: at(36) }) }], 7, r), "a note marked by time alone (before event ids) still refuses its go");
     assert.equal((await requeuedIn(events, OBJ, goTrust(events, 7, vouch))).requeued, true);
   } finally {
     setSelf(null);

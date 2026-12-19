@@ -1573,7 +1573,7 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
     /**
      * A stage's own comments (`sk` work or review, `key` its run key): its progress comment, its start (its progress
      * comment's, else its vendor comment's) and the route its spend line records (logic.mjs spendParts `route`: its
-     * progress comment's, else its vendor comment's), null when none does (a line written before it, or none). A stage
+     * progress comment's, else its vendor comment's), null when none does (a line that records none, or no spend line). A stage
      * Pendulum cannot attribute (`theirs`) has none.
      */
     const stageOwn = (sk, key, theirs = false) => {
@@ -1854,8 +1854,8 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
       const account = rec.source === "decisions" ? null : [rec.account, line?.account].find((a) => typeof a === "string" && ACCOUNT.test(a)) ?? null;
       // The stage's per-pass ledger, as its finish card takes it (finish-card.mjs objectiveStages), so the card path and
       // the stage path give the same figures whatever else of the Objective is read: its progress comment's ledger line
-      // (times to the millisecond, or to the second on a line from before them), else its usage record's or local mode's
-      // own record of it (to the millisecond). A record the cost join withheld as `unmatched` (cost-join.mjs withLines:
+      // (times to the millisecond), else its usage record's or local mode's own record of it. A record the cost join
+      // withheld as `unmatched` (cost-join.mjs withLines:
       // it may be another stage's) gives no passes.
       const unmatched = rec.unmatched === true;
       const ledger = unmatched ? null : ([onComment, rec, recordOf, localRec].map((x) => x?.ledger).find(Array.isArray) ?? null);
@@ -2371,8 +2371,8 @@ function sourceOf(source, trust, missing, read, summaries = 0) {
   if (missing.ledgerStopped?.length) out.push({ code: "ledger-stopped", count: missing.ledgerStopped.length, counts: { objectives: new Set(missing.ledgerStopped.map((x) => x.issue)).size, stages: missing.ledgerStopped.length }, issues: issuesOf(new Set(missing.ledgerStopped.map((x) => x.issue))), stages: missing.ledgerStopped, text: "stages whose per-pass ledger is in a usage record the call budget stopped the report before reading: no pass breakdown for them" });
   add("no-model", missing.noModel, "stages whose harness line, ledger line and usage record name no model, or that have no usage record: in the model breakdown under no model, but for the passes their ledger names a model of");
   add("model-stopped", missing.modelStopped, "stages whose model only their usage record names, which the call budget stopped the report before reading: under no model in the model breakdown");
-  add("route-unrecorded", missing.routeUnrecorded, "stages of Pendulum's whose spend line records no route (a line written before Pendulum recorded it, final or written while the stage ran, or no spend line): under no route in the route breakdown");
-  add("no-version", missing.noVersion, "stages whose record names no Pendulum version (an older record, or a spend line)");
+  add("route-unrecorded", missing.routeUnrecorded, "stages of Pendulum's whose spend line records no route, or that have no spend line: under no route in the route breakdown");
+  add("no-version", missing.noVersion, "stages whose record names no Pendulum version (a spend line)");
   add("issue-unread", missing.unreadIssue, "issues with Pendulum's markers that could not be read: no outcome or title for them");
   // The vetted labels (#545): an issue whose label's last applier cannot push is not counted, nor one whose was not read.
   const arms = read.arms ?? [];

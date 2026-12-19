@@ -529,20 +529,6 @@ export function routeStageAccount(env = process.env) {
 }
 
 /**
- * A review whose reviewer a label or reviewer_harness puts on another harness, on an account (#1077): Blocked, as a
- * {reason, fix} refusal, when the job's account step picked the reviewer no account (`reviewerAccount`, the review step's
- * `reviewer_account` input), which a workflow rendered before #1077 never does. No job then passes any secret of the
- * reviewer's harness, so a missing credential would name one no re-run could get. Null otherwise.
- */
-export function reviewerAccountRefusal(env, reviewerAccount) {
-  if (!routeStageAccount(env) || validAccountName(String(reviewerAccount ?? "").trim())) return null;
-  return {
-    reason: "this review's reviewer runs on its own harness, and this repository declares accounts (PENDULUM_ACCOUNTS), but the review job's account step picked the reviewer no account: the workflow was rendered before reviewers got accounts of their own, so no job passes the reviewer harness's secrets",
-    fix: `Re-render the workflow (\`/pendulum:pendulum-setup\`, or setup --apply workflow) and merge it: the review job's account step then picks the reviewer's account and passes its secrets. Then resume.`,
-  };
-}
-
-/**
  * The names a harness credential is read from besides the step's inputs: a job-level variable of the default account's
  * name, and Claude's workload identity federation (the job's OIDC token). Not read for a stage on an account.
  */

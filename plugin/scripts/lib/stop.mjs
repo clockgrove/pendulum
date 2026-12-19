@@ -101,11 +101,10 @@ export function goTrust(events, n, trusted) {
   return async (actor, e) => (e && goNoted(events, n, { at: e.created_at, id: e.id }) ? false : trusted(actor, e));
 }
 
-/** A refusal marked only by time predates event IDs. Keep that refusal valid for its recorded second. */
+/** Whether Pendulum's own note (`mine`) on issue `n`'s timeline `events` already refused `activation` (refusedMarker). */
 export function goNoted(events, n, activation, mine = isSelf) {
-  const current = refusedMarker(n, activation);
-  const legacy = refusedMarker(n, { at: activation.at });
-  return (events || []).some((e) => e && (!e.event || e.event === "commented") && (e.body?.startsWith(current) || e.body?.startsWith(legacy)) && mine({ ...e, user: e.user ?? e.actor }));
+  const noted = refusedMarker(n, activation);
+  return (events || []).some((e) => e && (!e.event || e.event === "commented") && e.body?.startsWith(noted) && mine({ ...e, user: e.user ?? e.actor }));
 }
 
 export const DRAFT_REMOVAL_UNREAD = "Draft removal is not yet visible on the Objective's timeline";

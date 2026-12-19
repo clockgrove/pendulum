@@ -2310,7 +2310,7 @@ export class Local {
     const pin = gitPinFile(this.ws(issue));
     if (existsSync(join(dir, ".git"))) {
       if (readGitPin(pin)) return dir;
-      // A clone made before Pendulum pinned its .git cannot be trusted to hold the .git it cloned: made afresh.
+      // A clone with no pinned .git cannot be trusted to hold the .git it cloned: made afresh.
       log(`#${issue}: the clone has no pinned .git identity; cloning it again`);
       rmSync(dir, { recursive: true, force: true });
     }
