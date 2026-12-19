@@ -11,13 +11,12 @@
 //  - One lease per Objective, a marker comment: taken by write-then-read-back, the oldest unexpired holder wins,
 //    renewed while the action runs, released at its end.
 import { CHECKS_APPEAR_MS, addLabels, findPr, findProject, getIssue, getPr, listTimeline, moveCard, removeLabel, rest, listComments, primeWriters, githubNow, verifyAuthors } from "./github.mjs";
-import { BLOCK_NEXT, RESUME_REASONS, UNJUDGED_PROGRESS, isSelf, keptMergeOf, knownWriter, marker, openBlockersOf, ownRecord, pinnedMaintainer, restartedAt, selfLogin, spendParts, staleDecision } from "./logic.mjs";
+import { BLOCK_NEXT, RESUME_REASONS, isSelf, keptMergeOf, knownWriter, marker, openBlockersOf, ownRecord, pinnedMaintainer, restartedAt, selfLogin, spendParts, staleDecision } from "./logic.mjs";
 import { goTrust, labelTrust, reopenedIn, requeuedIn } from "./stop.mjs";
 import { objectiveZone, timeZone, whenText } from "./clock.mjs";
 import { NO_LEDGER, NO_LEDGER_FIX, claimOf, leftAfter, ledgerIn, openItems, planHomeIn } from "./ledger.mjs";
 import { commandsResume, resumedPair } from "./commands-resume.mjs";
 import { PENDULUM_VERSION } from "./inputs.mjs";
-import { NO_EVENTS } from "./usage.mjs";
 
 // ------------------------------------------------------------------ states
 
@@ -555,27 +554,16 @@ export const RESUME_CAUSES = Object.freeze(["commands", "launch", "unjudged"]);
  * restart is this version's. So each Pendulum version resumes it at most once: a launch that still fails Blocks again
  * and waits for a person or the next version, and nothing is resumed in a loop. Returns the `resumed` record's fields,
  * or null.
- *
- * Migration, removed at 1.0: a Block written before Blocks named their writer (no `by`) had no `launch` to carry, and
- * the one this failure left reads usage.mjs NO_EVENTS as its reason (clockgrove#1571). That Block alone is taken as
- * one too; no Block this Pendulum writes is, whatever its reason.
  */
 export function launchResume(exits, version) {
   const last = (exits || []).at(-1);
-  if (last?.kind !== "blocked" || last.cause !== "pendulum" || typeof version !== "string" || !version) return null;
-  if (last.launch !== true && !(typeof last.by !== "string" && last.reason === NO_EVENTS)) return null;
+  if (last?.kind !== "blocked" || last.cause !== "pendulum" || last.launch !== true || typeof version !== "string" || !version) return null;
   if (exits.some((x) => x.kind === "resumed" && x.launch === version)) return null;
   return { kind: "resumed", cause: "launch", launch: version, reason: RESUME_REASONS.launch };
 }
 
-// A Block made because a fix pass's progress got no judgement: it says so (`unjudged`).
-// Migration, removed at 1.0: a Block written before Blocks named their writer (no `by`) had no `unjudged` to carry, and
-// the one this left (clockgrove#1574) is a review stage's, on its PR, Pendulum's own with resume as its way on, whose
-// reason says logic.mjs UNJUDGED_PROGRESS. That Block alone is taken as one too; no Block this Pendulum writes is,
-// whatever its reason.
-const unjudgedBlock = (x) =>
-  x?.kind === "blocked" &&
-  (x.unjudged === true || (typeof x.by !== "string" && x.cause === "pendulum" && x.next === "resume" && x.stage === "review" && Number.isInteger(x.pr) && String(x.reason ?? "").includes(UNJUDGED_PROGRESS)));
+/** A Block made because a fix pass's progress got no judgement: it says so (`unjudged`). */
+const unjudgedBlock = (x) => x?.kind === "blocked" && x.unjudged === true;
 
 /**
  * Whether Pendulum resumes a Blocked Objective by itself because a fix pass's progress got no judgement (#1396), from

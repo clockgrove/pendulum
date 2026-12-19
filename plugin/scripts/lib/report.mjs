@@ -1854,8 +1854,8 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
       const account = rec.source === "decisions" ? null : [rec.account, line?.account].find((a) => typeof a === "string" && ACCOUNT.test(a)) ?? null;
       // The stage's per-pass ledger, as its finish card takes it (finish-card.mjs objectiveStages), so the card path and
       // the stage path give the same figures whatever else of the Objective is read: its progress comment's ledger line
-      // (times to the millisecond, or to the second on a line from before them), else its usage record's or local mode's
-      // own record of it (to the millisecond). A record the cost join withheld as `unmatched` (cost-join.mjs withLines:
+      // (times to the millisecond), else its usage record's or local mode's own record of it. A record the cost join
+      // withheld as `unmatched` (cost-join.mjs withLines:
       // it may be another stage's) gives no passes.
       const unmatched = rec.unmatched === true;
       const ledger = unmatched ? null : ([onComment, rec, recordOf, localRec].map((x) => x?.ledger).find(Array.isArray) ?? null);

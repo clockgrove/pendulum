@@ -107,13 +107,6 @@ test("a Blocked row names the command that resumes it, unless its notice says no
   assert.deepEqual([blockedCommand(notice("replan"), 7, "acme/app"), blockedCommand(notice("none"), 7, "acme/app")], [null, null]);
 });
 
-test("#962: a Blocked notice from before its record held the stage and reason still counts, with its cause and link", () => {
-  const body = `<!-- pendulum:7:blocked:work:r0 -->\n@dev Blocked (work): validation red.\n<!-- pendulum:block {"cause":"work"} -->`;
-  const reason = blockedReasonOf([{ user: ME, html_url: "b0", body }], 7, own);
-  assert.deepEqual(reason, { stage: null, cause: "work", text: null, next: null, url: "b0", at: null });
-  assert.equal(nowText({ now: { kind: "blocked" }, blockedReason: reason }), "Blocked (cause work): its reason is in the notice (b0)");
-});
-
 test("#962: a running stage's step and its start are its Now row's record, with no table to read them from", () => {
   const t0 = at("2026-12-10T06:09:00Z");
   const lines = [

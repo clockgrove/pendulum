@@ -105,10 +105,9 @@ const utcMinute = (t) => `${new Date(msOf(t)).toISOString().slice(11, 16)}Z`;
 export const lineClock = (t, opts = {}) => (Number.isFinite(msOf(t)) ? `${clockText(t, opts)}<!-- ${utcMinute(t)} -->` : "?");
 
 /**
- * A regular expression's source for a progress line's clock, lineClock's or the bare `HH:MMZ` of a line written before
- * it, capturing the UTC hour and minute.
+ * A regular expression's source for a progress line's clock (lineClock), capturing the UTC hour and minute.
  */
-export const LINE_CLOCK = String.raw`(?:[^<\n]*<!-- )?(\d\d):(\d\d)Z(?: -->)?`;
+export const LINE_CLOCK = String.raw`[^<\n]*<!-- (\d\d):(\d\d)Z -->`;
 
 /** The parts of `t`'s wall time in `zone`, each a number: {year, month, day, hour, minute, second}. */
 function wallParts(t, zone) {

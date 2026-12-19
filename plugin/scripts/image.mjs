@@ -333,7 +333,7 @@ export async function imagePlan({ checkout, head, trigger, inputs, base, current
   const made = imageMade({ setup: inputs.setup, install, versions, base, pendulum });
   const notes = [...lines];
   const comparable = !!current && current.sha !== head && !!made && current.made === made && current.covers !== head;
-  if (current && current.sha !== head && made && current.made !== made) notes.push(`${current.sha.slice(0, 7)}'s image was built otherwise (setup, install, a harness CLI's version, the base image or Pendulum itself), or before Pendulum recorded how`);
+  if (current && current.sha !== head && made && current.made !== made) notes.push(`${current.sha.slice(0, 7)}'s image was built otherwise (setup, install, a harness CLI's version, the base image or Pendulum itself)`);
   const change = comparable ? await imageChange(checkout, current.sha, head, { setup: inputs.setup, install, toolchainPaths: inputs.toolchainPaths, env }) : null;
   if (change) notes.push(change.unknown ?? (change.touched ? `${change.touched} changed since ${current.sha.slice(0, 7)}` : `nothing the image is made from changed since ${current.sha.slice(0, 7)}`));
   const decision = imageDecision({ trigger, refresh: inputs.imageRefresh, head, current, made, unchanged: !!change && !change.unknown && change.touched === null, maxAgeDays: inputs.imageMaxAgeDays, lastAttemptAt: builds[0]?.builtAt ?? null, todayMs, dailyMinutes: inputs.imageDailyMinutes, now });

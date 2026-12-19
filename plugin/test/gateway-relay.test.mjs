@@ -722,10 +722,9 @@ test("Copilot: its own shim hands each call to the relay's, which adds the socke
   }
 });
 
-test("Copilot on a runner: each stage's relay shim is its own, in its relay directory, baked into that stage's Copilot shim; a shared one is removed at start", async () => {
+test("Copilot on a runner: each stage's relay shim is its own, in its relay directory, baked into that stage's Copilot shim", async () => {
   const { bakeCopilotRelay } = await import("../scripts/lib/copilot-runner.mjs");
   const { copilotRelayShimIn, copilotRelayExtra } = await import("../scripts/lib/relay-shim.mjs");
-  const { dropSharedCopilotRelay } = await import("../scripts/lib/worker-relay.mjs");
   const dir = mkdtempSync(join(tmpdir(), "relay-copilot-stage-"));
   try {
     const fake = join(dir, "real-bwrap");
@@ -749,12 +748,6 @@ test("Copilot on a runner: each stage's relay shim is its own, in its relay dire
     rmSync(a.relayDir, { recursive: true, force: true });
     assert.ok(run(b.shim).includes(join(b.relayDir, "b.sock")));
     assert.deepEqual(run(a.shim), ["--unshare-net", "--", "sh", "-c", "x"], "nothing left to hand to: the real bubblewrap, as given");
-    // A shared shim from an older Pendulum: removed when a Copilot stage starts.
-    const shared = join(dir, "pendulum-relay", "copilot");
-    mkdirSync(shared, { recursive: true });
-    writeFileSync(join(shared, "bwrap"), "#!/bin/sh\n", { mode: 0o755 });
-    dropSharedCopilotRelay(join(dir, "pendulum-relay"));
-    assert.equal(existsSync(shared), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

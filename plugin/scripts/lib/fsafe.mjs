@@ -118,7 +118,6 @@ export function removeTree(dir) {
 }
 
 const HOUR = 3600_000;
-const WEEK = 7 * 24 * HOUR;
 const uid = () => process.getuid?.() ?? -1;
 const statOr = (p) => {
   try {
@@ -131,11 +130,9 @@ const statOr = (p) => {
 /**
  * Clear what ended processes left in `base`: each directory whose name matches `names` and that this user owns, once
  * the pid in its `<dir>.pid` (ownedTemp) is gone and the pid file is over `minAgeMs` old. A directory whose pid is
- * alive is never touched (a reused pid only keeps a leftover longer). With `legacy`, a matching directory with no pid
- * file (made before Pendulum recorded holders) goes once it is over `legacyAgeMs` old, longer than any stage runs.
- * Returns the names removed.
+ * alive is never touched (a reused pid only keeps a leftover longer), nor one with no pid file. Returns the names removed.
  */
-export function sweepOwned(base, names, { legacy = false, minAgeMs = HOUR, legacyAgeMs = WEEK, now = Date.now(), gone = pidGone } = {}) {
+export function sweepOwned(base, names, { minAgeMs = HOUR, now = Date.now(), gone = pidGone } = {}) {
   let entries;
   try {
     entries = readdirSync(base);
@@ -150,20 +147,15 @@ export function sweepOwned(base, names, { legacy = false, minAgeMs = HOUR, legac
     const d = statOr(dir);
     const p = statOr(pidFile);
     if ((d && (!d.isDirectory() || d.uid !== uid())) || (p && (!p.isFile() || p.uid !== uid()))) continue;
-    let stale;
-    if (p) {
-      let pid = NaN;
-      try {
-        const text = readFileSync(pidFile, "utf8");
-        if (/^\d{1,10}\n?$/.test(text)) pid = Number(text);
-      } catch {
-        continue;
-      }
-      stale = gone(pid) && now - p.mtimeMs > minAgeMs;
-    } else {
-      stale = legacy && d && now - d.mtimeMs > legacyAgeMs;
+    if (!p) continue;
+    let pid = NaN;
+    try {
+      const text = readFileSync(pidFile, "utf8");
+      if (/^\d{1,10}\n?$/.test(text)) pid = Number(text);
+    } catch {
+      continue;
     }
-    if (!stale) continue;
+    if (!(gone(pid) && now - p.mtimeMs > minAgeMs)) continue;
     dropOwned(dir);
     if (!statOr(dir)) removed.push(key);
   }

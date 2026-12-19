@@ -4836,7 +4836,7 @@ export function requeueRecords(comments, issue) {
       const v = JSON.parse(line.slice(REQUEUE_RECORD(issue).length, -4));
       if (Number.isFinite(Date.parse(v?.at)) && typeof v?.code === "string") out.push({ at: v.at, code: v.code, ...(Array.isArray(v.hung) ? { hung: v.hung.map(hungRecord) } : {}) });
     } catch {
-      // no record (an older notice): the removal reads as STALL_CODE
+      // no readable record: the removal reads as STALL_CODE
     }
   }
   return out;

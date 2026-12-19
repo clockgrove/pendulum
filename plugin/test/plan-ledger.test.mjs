@@ -321,7 +321,7 @@ test("#957 a part is the last only when no plan item is left after it, even when
   assert.notEqual(splitPartBrief(part), splitPartBrief({ ...part, last: true, open: [] }));
 });
 
-test("#1325: a PR claims exactly the lowest open part; a plan with no parts ships as one PR; a ledger from before parts is not held to one", () => {
+test("#1325: a PR claims exactly the lowest open part; a plan with no parts ships as one PR", () => {
   const plan = (items, claim, more = {}) => exitOf({ planText: text({ items }), claim, ...more });
   const outcome = (end) => [end.kind ?? null, end.delivers];
   const whole = ({ part: _, ...i }) => i;
@@ -341,16 +341,6 @@ test("#1325: a PR claims exactly the lowest open part; a plan with no parts ship
   const next = (items, claim) => planExit({ ledger, planText: text({ items }), entries: ENTRIES, claim, exit: "delivered", parts: 1 });
   const added = next([...JSON.parse(planIn(ledger)).items, whole(item("i4", ["B"])), { ...item("i5", ["B"]), part: null }], ["i3", "i4", "i5"]);
   assert.deepEqual([outcome(added), added.ledger.items.map((i) => [i.id, i.part])], [[null, ["i3", "i4", "i5"]], [["i1", 1], ["i2", 1], ["i3", 2], ["i4", 2], ["i5", 2]]]);
-  // A ledger written before parts: a later part's subset claim stands as it did, and no part is added for it.
-  const old = { ...first(), items: first().items.map(whole) };
-  const kept = planExit({ ledger: old, planText: planIn(old), entries: ENTRIES, claim: ["i2"], exit: "delivered", parts: 1 });
-  assert.deepEqual([outcome(kept), kept.ledger.items.some((i) => i.part != null)], [[null, ["i2"]], false]);
-  // Its answer pass may write `"part": 1` on the open items with another change: the ledger keeps no part, so the next pass's subset claim still stands.
-  const relabelled = JSON.parse(planIn(old));
-  relabelled.items = relabelled.items.map((i) => (i.done ? i : { ...i, part: 1, ...(i.id === "i2" ? { text: "do i2 better" } : {}) }));
-  const answered = planExit({ ledger: old, planText: JSON.stringify(relabelled), entries: ENTRIES, claim: ["i2"], exit: "delivered", parts: 1 });
-  assert.deepEqual([outcome(answered), answered.write, answered.ledger.items.some((i) => i.part != null)], [[null, ["i2"]], true, false]);
-  assert.deepEqual(outcome(planExit({ ledger: answered.ledger, planText: JSON.stringify(relabelled), entries: ENTRIES, claim: ["i2"], exit: "delivered", parts: 1 })), [null, ["i2"]]);
   for (const part of [0, -1, 1.5, "2"]) assert.deepEqual(outcome(plan([{ ...item("i1", ["1", "2", "B"]), part }], ["i1"])), ["plan", null], JSON.stringify(part));
 });
 

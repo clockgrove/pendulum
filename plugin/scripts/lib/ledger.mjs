@@ -170,12 +170,6 @@ export const doneIn = (text) => {
 export const partOf = (i) => i.part ?? 1;
 
 /**
- * Whether `ledger` predates parts (#1325): one exists and none of its items carries `part`. Its Objective was planned
- * and possibly split before parts were stated, so no claim of it is held to a part.
- */
-export const unparted = (ledger) => !!ledger && !ledger.items.some((i) => i.part != null);
-
-/**
  * The open `items` with their parts numbered as the PRs that deliver them (#1325): the plan's labels in order, the
  * lowest open one being PR `parts + 1` (the merged parts before it, as partBrief counts them), and an item with no
  * `part` in the lowest open part. A booked or dropped item keeps its own.
@@ -221,8 +215,7 @@ export function partsBlock({ ledger = null, planText, parts = 0, maxParts }) {
  * when it has some, every live item serves one, every entry is served by a live item and has one proof (`proofs`,
  * kept as the plan states them). An open item marked `done`
  * (doneFault: `issue`, `merged`, `followed`) is booked to that PR at once. At most ITEMS_MAX live items, and records
- * that fit RECORDS_ROOM. Its open parts are numbered from the merged `parts` (numberParts); a ledger that predates
- * parts (unparted) keeps none. The revision
+ * that fit RECORDS_ROOM. Its open parts are numbered from the merged `parts` (numberParts). The revision
  * (what was added, changed, found done and dropped, `at`, by `pr`) is recorded when anything changed; the newest
  * REVISIONS_MAX are kept. Returns `{ledger, changed}` or `{error}`.
  */
@@ -300,9 +293,7 @@ export function revise(ledger, plan, entries = [], { at = new Date().toISOString
   proofs.sort((a, b) => entries.findIndex((e) => e.id === a.entry) - entries.findIndex((e) => e.id === b.entry));
   const unproved = entries.filter((e) => !proofs.some((p) => p.entry === e.id)).map((e) => e.id);
   if (unproved.length) return { error: `acceptance entr${unproved.length === 1 ? "y" : "ies"} ${unproved.join(", ")} ${unproved.length === 1 ? "has" : "have"} no proof in plan.json's \`proofs\`` };
-  // A ledger planned before parts stays without them, whatever the plan now says; every other has its open parts numbered.
-  if (unparted(ledger)) for (const i of items) delete i.part;
-  else numberParts(items, parts);
+  numberParts(items, parts);
   const live = items.filter((i) => !i.dropped).length;
   if (!live) return { error: "the plan has no item left that is not dropped" };
   if (live > ITEMS_MAX) return { error: `the plan has ${live} items, more than the ${ITEMS_MAX} one ledger holds: split the Objective into smaller ones` };
@@ -334,10 +325,9 @@ export const claimOf = (exits, pr) => (exits || []).findLast((x) => x.pr === pr 
 /**
  * Why `claim` (exit.json's `delivers`) cannot stand against `ledger`, or "": an empty claim, an id the plan does not
  * have, one that was dropped, one a merged PR already delivered, or a claim that is not exactly the items of the
- * lowest open part (partOf, #1325): one PR delivers one part. Not that last on a ledger that predates parts
- * (`unpartedLedger`, unparted), whose Objective may have split before parts were stated.
+ * lowest open part (partOf, #1325): one PR delivers one part.
  */
-export function claimFault(ledger, claim, { unpartedLedger = false } = {}) {
+export function claimFault(ledger, claim) {
   if (!Array.isArray(claim) || !claim.length) return "the exit record claims no plan item: `delivers` names none of the plan's item ids";
   const byId = new Map((ledger?.items ?? []).map((i) => [i.id, i]));
   for (const id of claim) {
@@ -346,7 +336,6 @@ export function claimFault(ledger, claim, { unpartedLedger = false } = {}) {
     if (i.dropped) return `the exit record claims item ${id}, which the plan dropped`;
     if (i.pr) return `the exit record claims item ${id}, which PR #${i.pr} already delivered`;
   }
-  if (unpartedLedger) return "";
   const open = ledger.items.filter((i) => !i.pr && !i.dropped);
   const part = Math.min(...open.map(partOf));
   const due = open.filter((i) => partOf(i) === part).map((i) => i.id);
@@ -394,7 +383,7 @@ export function planExit({ ledger = null, planText = null, entries = [], claim, 
   const misfault = off.length ? { fault: `the plan (plan.json) cannot stand: ${misnamedText(off, facts)}`, fix: null, kind: "plan", key: JSON.stringify(off) } : null;
   if (misfault && !blocked) [fault, key] = [misfault.fault, misfault.key];
   const given = Array.isArray(claim) ? [...new Set(claim.filter((c) => typeof c === "string"))] : null;
-  const claimed = fault || !next ? "" : given?.length || claims ? claimFault(next, given, { unpartedLedger: unparted(ledger) }) : "";
+  const claimed = fault || !next ? "" : given?.length || claims ? claimFault(next, given) : "";
   const delivers = given?.length && !claimed ? given : null;
   if (blocked) return { ledger: fault ? ledger : next, write: !fault && write, delivers: fault ? null : delivers, fault: "", fix: null, ...misfault };
   if (fault) return { ledger, write: false, delivers: null, fault, fix: null, kind: "plan", key };

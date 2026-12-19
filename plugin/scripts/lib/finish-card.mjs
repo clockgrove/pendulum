@@ -1434,14 +1434,14 @@ export const COMMENT_MAX = 65_536;
 /** The line under a card's markers that says how its run ended and when (#589): what a later write compares. */
 export const finishEndMarker = (d) => `<!-- pendulum:${d.issue}:finish-end ${JSON.stringify({ end: d.end ?? "merged", at: d.ended ?? d.merged })} -->`;
 /**
- * How the run a card's `body` shows ended (finishEndMarker), for Objective `n`: {end, at}; a card written before the line
- * was only ever posted on a merge, so it reads as one. Null for a body that is no card.
+ * How the run a card's `body` shows ended (finishEndMarker), for Objective `n`: {end, at}. Null for a body that is no
+ * card, or a card with no such line.
  */
 export function finishEndOf(body, n) {
   const text = String(body ?? "");
   if (!text.startsWith(finishMarker(n))) return null;
   const m = new RegExp(`^<!-- pendulum:${n}:finish-end (\\{[^\\n]*\\}) -->$`, "m").exec(text);
-  if (!m) return { end: "merged", at: null };
+  if (!m) return null;
   try {
     const v = JSON.parse(m[1]);
     return { end: v.end === "merged" || ENDS.includes(v.end) ? v.end : "merged", at: typeof v.at === "string" ? v.at : null };
@@ -1502,10 +1502,9 @@ export const WAIT_KINDS = Object.freeze(["blocked-by", "blocked", "question", "p
 const BLOCKER = new RegExp(`^(?:${OWNER}/[A-Za-z0-9._-]{1,100})?#[1-9]\\d{0,15}$`);
 /**
  * A summary's waits read back (#614): each {kind (WAIT_KINDS), why (WAIT_WHY, or null), start, end, blockers (a blocked-by
- * wait's issues, "#12" or "owner/name#12")}. Null for a card written before waits were recorded, undefined for a broken list.
+ * wait's issues, "#12" or "owner/name#12")}. Undefined for a broken list.
  */
 const waitsRead = (list) => {
-  if (list === undefined) return null;
   if (!Array.isArray(list)) return undefined;
   const out = list.map((w) => {
     const start = timeOf(w?.start);
@@ -1569,22 +1568,13 @@ export function readSummary(body, n) {
   });
   const started = timeOf(v.started);
   const merged = timeOf(v.merged);
-  // The waits (#614): null on a card from before they were recorded, as are its two parts of the wall clock; a broken
-  // list reads as none recorded, never as no wait.
+  // The waits (#614): a broken list reads as none recorded (null, as are its two parts of the wall clock), never as no wait.
   const waits = waitsRead(v.waits) ?? null;
   if (!cost || !why || sandbox === undefined || !sandboxWhy || !foreign || [...stages, ...asked, ...churn].includes(null) || !started || !merged || !v.prs.every((p) => countOf(p))) return null;
   const counts = v.stageCounts && typeof v.stageCounts === "object" ? v.stageCounts : {};
   const passes = v.passes && ["total", "answer", "fix"].every((f) => countOf(v.passes[f]) !== undefined) ? { total: v.passes.total, answer: v.passes.answer, fix: v.passes.fix } : null;
-  // Its decision records, apart from its passes (#617). A card from before they were counted apart has no such field and
-  // counted them in `passes.total`: they are taken back out of it from its stages' passes, which hold each decision
-  // record by kind. Such a card written with no stage's passes (summaryMarker's short form) cannot say how many of its
-  // total they are: its total stays as written and `decisionRecords` is undefined, never 0.
-  let decisionRecords = null;
-  if (passes && Object.hasOwn(v, "decisionRecords")) decisionRecords = countOf(v.decisionRecords) ?? null;
-  else if (passes && stages.every((s) => s.passes)) {
-    decisionRecords = stages.reduce((t, s) => t + s.passes.filter((k) => k.kind === "decision").reduce((n, k) => n + k.passes, 0), 0);
-    passes.total = Math.max(0, passes.total - decisionRecords);
-  } else if (passes) decisionRecords = undefined;
+  // Its decision records, apart from its passes (#617).
+  const decisionRecords = passes ? (countOf(v.decisionRecords) ?? null) : null;
   return {
     v: v.v,
     pendulum: typeof v.pendulum === "string" && VERSION.test(v.pendulum) ? v.pendulum : null,
