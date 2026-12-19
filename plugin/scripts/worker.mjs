@@ -706,8 +706,9 @@ async function main() {
     return;
   }
   const { base, resumed } = outbox;
-  // #1451: a setup, install or validation a person's commit on the branch sets in Pendulum's workflow file is this stage's.
-  await branchSettings(inputs, outbox, { local: backend().name === "local" });
+  // #1451: a setup, install or validation a person's commit on the branch sets in Pendulum's workflow file is this stage's,
+  // and what its setup and install run is guarded beside the default branch's.
+  await branchSettings(inputs, outbox, { local: backend().name === "local", context: { env: process.env, roots: [checkout] } });
   const identity = await gitIdentity(app, keeper.getter);
   // Pendulum's own commits (its rebases and merges of the default branch) carry its identity.
   const botWho = commitAuthor(identity);

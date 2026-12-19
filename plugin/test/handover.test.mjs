@@ -10,7 +10,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { PLUGIN_ROOT, branchSettings } from "../scripts/lib/checkout.mjs";
+import { PLUGIN_ROOT, branchSettings, stageChanges } from "../scripts/lib/checkout.mjs";
 import { handoverOrder } from "../scripts/lib/owed.mjs";
 import { exec } from "../scripts/lib/proc.mjs";
 import { PENDULUM_PROTECTED, decideExit, protectedPaths } from "../scripts/lib/logic.mjs";
@@ -813,6 +813,36 @@ test("#1451: while the Objective's PR is open, `pendulum handover --push` commit
   execFileSync(steps[0][0], steps[0][1], { env });
   assert.deepEqual([git(origin, "rev-parse", "pendulum/7^"), git(origin, "rev-parse", "main"), git(origin, "show", `pendulum/7:${wf}`)], [branchHead, main, file("pnpm check").trimEnd()]);
   assert.deepEqual(await stage(), [["PENDULUM_VALIDATION"], ["pnpm check"]]);
+});
+
+test("#1451: a workflow a person's commit on the branch and the default branch both changed, merged cleanly, is no change of the stage's; the same merge with an edit of its own is", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pendulum-handover-"));
+  const origin = join(root, "origin.git");
+  const work = join(root, "work");
+  const wf = ".github/workflows/ci.yml";
+  const lines = (first, last) => `${first}\n${"#\n".repeat(8)}${last}\n`;
+  const commit = (text, msg) => {
+    mkdirSync(join(work, ".github", "workflows"), { recursive: true });
+    writeFileSync(join(work, wf), text);
+    git(work, "add", ".");
+    git(work, "commit", "-q", "-m", msg);
+    return git(work, "rev-parse", "HEAD");
+  };
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+  execFileSync("git", ["clone", "-q", origin, work], { env });
+  const base = commit(lines("name: ci", "on: push"), "base");
+  git(work, "push", "-q", "origin", "HEAD:main");
+  // The person's hand-over on the branch (the stage's start), then the default branch's own change to the same file.
+  const start = commit(lines("name: ci", "on: [push, pull_request]"), "the hand-over");
+  git(work, "checkout", "-q", "-b", "main-side", base);
+  commit(lines("name: checks", "on: push"), "main");
+  git(work, "push", "-q", "origin", "HEAD:main");
+  git(work, "checkout", "-q", "--detach", start);
+  git(work, "merge", "-q", "--no-edit", "main-side");
+  assert.equal(readFileSync(join(work, wf), "utf8"), lines("name: checks", "on: [push, pull_request]"));
+  assert.deepEqual(await stageChanges(work, start, env), []);
+  commit(lines("name: checks", "on: workflow_dispatch"), "the stage's own edit");
+  assert.deepEqual(await stageChanges(work, start, env), [wf]);
 });
 
 test("hand-over: `pendulum handover` trusts only the named Pendulum App or someone who can write; a triager, another bot and an unreadable permission are refused", async () => {

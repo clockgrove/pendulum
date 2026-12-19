@@ -963,10 +963,13 @@ export const fixScopeReason = (all, unknown = [], judged = [], { checks = false,
 /**
  * The Blocked reason for a push GitHub refused because it would create or update a workflow file, which a token
  * without the Workflows permission (the Pendulum App) may not do. `own`: the workflow files the branch itself changed.
- * Fixed text: GitHub's own message goes to the job log only.
+ * `person` (#1451): this stage changed none of them, so they are a person's commit on the branch (a hand-over applied
+ * onto it), and what GitHub refused is Pendulum's own commit over it (its merge of `defaultBranch`): a person's to
+ * push, never the worker's to redo. Fixed text: GitHub's own message goes to the job log only.
  */
-export const workflowScopeReason = ({ branch, own = [] }) => {
+export const workflowScopeReason = ({ branch, own = [], person = false, defaultBranch = "main" }) => {
   const list = (p) => `${p.slice(0, 3).join(", ")}${p.length > 3 ? ` and ${p.length - 3} more` : ""}`;
+  if (person) return `push rejected (workflow scope): GitHub refused ${branch}, which carries a person's change to ${list(own)}: Pendulum's token may not push a commit that creates or updates a workflow file, its merge of ${defaultBranch} into that branch included. Fix by merging \`origin/${defaultBranch}\` into \`${branch}\` and pushing it yourself, or with Update branch on the pull request's page, then resume`;
   return `push rejected (workflow scope): GitHub refused ${branch} because it changes ${list(own)}, and Pendulum's token may not create or update workflow files; the worker makes a workflow change in $PENDULUM_HANDOVER instead, which Pendulum hands over (pendulum-deliver-pr), so resume to rerun`;
 };
 
