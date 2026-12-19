@@ -8,6 +8,10 @@
 // once every recorded job passes there it refreshes the PR's own red (GitHub's update-branch when the default branch
 // moved, else a rerun of those jobs on the PR's head) and puts the review label back, which starts the review stage again
 // as it always does. A person can still resume or restart it meanwhile.
+// A wait depends only on a red something runs again (#1474): a job the default branch's commit both passed and failed is
+// intermittent, and a run made for another ref (the merge queue's, a pull request's) is never made for the default
+// branch again, so on either the tick puts the review label back and the stage reads the red again, as a flake's or the
+// change's (reds.mjs intermittentOnBase, branchRun). No stage ends in such a wait, and one already recorded ends so.
 // A red of the local validation commands that the default branch's head shares (#1103, reds.mjs commandsDetail) waits
 // the same way, its record marked `commands`. No check on GitHub says when a local command passes on the default
 // branch, so that wait is over when the default branch's head is no longer the commit the commands failed on: the PR's
@@ -27,7 +31,7 @@ import { project } from "./reconcile.mjs";
 import { addLabels, checkRuns, listComments, markReady, objectiveLabeledAt, rest, transientError, updatePrBranch, workflowFile } from "./github.mjs";
 import { log } from "./inputs.mjs";
 import { REVIEW_LABEL, isSelf, quietRef, trustedAuthor, validationGroups } from "./logic.mjs";
-import { BASE_LOOKBACK } from "./reds.mjs";
+import { BASE_LOOKBACK, branchRun, intermittentOn, suiteRun } from "./reds.mjs";
 import { outageMet } from "./network.mjs";
 import { waitEnd } from "./third-party-review.mjs";
 import { branchUpdated } from "./updates.mjs";
@@ -340,6 +344,42 @@ export const baseWaitBlock = (d, end) =>
   Object.assign(d, { exit: "blocked", cause: end.outage ? "outage" : "pendulum", reason: `${d.reason}; ${end.outage ? "an outage's" : "Pendulum's"} Block, not the work's: ${end.why}`, ...(end.outage ? { outage: end.outage } : {}) });
 
 /**
+ * A recorded job's newest evidence on the default branch (pure): its newest completed run that was not skipped, on the
+ * newest of `commits` (the branch's, newest first) that has one. `runsOn` holds the check runs read so far, by commit
+ * (every attempt). {need: sha} when that commit's are not read yet; {none} when no commit has such a run; else {sha,
+ * run, passed, intermittent}: `intermittent` when it is red there and that commit also passed it (reds.mjs
+ * intermittentOn, #1474).
+ */
+export function jobEvidence(job, commits, runsOn) {
+  for (const sha of commits) {
+    if (!runsOn.has(sha)) return { need: sha };
+    const run = runsOn.get(sha).filter((r) => r.name === job && r.status === "completed" && r.conclusion !== "skipped").sort(newestFirst)[0];
+    if (!run) continue;
+    const passed = PASSED.includes(run.conclusion);
+    return { sha, run, passed, intermittent: !passed && !!intermittentOn(job, runsOn.get(sha)) };
+  }
+  return { none: true };
+}
+
+/**
+ * What a wait for jobs to pass on the default branch reads from their evidence (pure, #1474): `seen`, one per recorded
+ * job, {job, ...jobEvidence's, own}, `own` false when its red run was made for another ref (reds.mjs branchRun); `tip`
+ * the branch's newest commit and `lookback` how many were read.
+ *  - {resume: "reread", tip, why}: a job's red is one no wait may depend on (intermittent on its commit, or a run
+ *    nothing makes for the default branch again): the red is not the base's, and the review reads it again;
+ *  - {resume: "green", tip}: every job passed on its newest evidence;
+ *  - {waiting, why}: a job is still red there, or has no run.
+ */
+export function baseWaitRead(wait, seen, { tip, lookback }) {
+  const at = (e) => `${wait.branch}@${e.sha.slice(0, 7)}`;
+  const off = seen.filter((e) => e.intermittent || (e.sha && !e.passed && e.own === false));
+  if (off.length) return { resume: "reread", tip, why: off.map((e) => (e.intermittent ? `${e.job} has both passed and failed on ${at(e)}, so it is intermittent` : `${e.job}'s red run on ${at(e)} was made for another ref, and nothing runs it for ${wait.branch} again`)).join(", ") };
+  const open = seen.filter((e) => !e.passed).map((e) => (e.sha ? `${e.job} (red on ${at(e)})` : `${e.job} (no completed run on ${wait.branch}'s last ${lookback} commits)`));
+  if (open.length) return { waiting: true, why: `not passed yet: ${open.join(", ")}` };
+  return { resume: "green", tip };
+}
+
+/**
  * The dispatcher's read of an unlabelled In-review PR's base wait (`wait`, baseWaitRecord over the comments it already
  * read). Null when there is none, or the PR is closed. Otherwise:
  *  - {stale}: the review label went on since the record was last written, so a stage has taken the wait up;
@@ -347,13 +387,16 @@ export const baseWaitBlock = (d, end) =>
  *  - {resume: "green", tip}: each recorded job passed on its newest evidence on the default branch: its newest completed
  *    run that was not skipped, on the newest of the branch's last BASE_LOOKBACK commits that has one (a head a path filter
  *    or `[skip ci]` gave no run, or whose run still goes, is passed over), `tip` the branch's newest commit;
+ *  - {resume: "reread", tip, why}: a recorded job's red there is one no wait may depend on (baseWaitRead, #1474); the
+ *    workflow run of such a red's check suite is read with `actionsToken`, and one that cannot be read counts as the
+ *    default branch's own;
  *  - for a wait for local validation commands (`commands`, #1103), what `checks` (baseChecks, the tick's: #1124) says
  *    of it against the default branch's head: {resume: "moved", tip, check?}, {adopt: tip} or {waiting};
  *  - {waiting, why}: not yet (or a read failed, `unread`): the PR is left as it is (no merge pass, no update, no send-back).
  * The default branch's commits and their check runs are read through `opts.cache` (rest's ETag cache: an unchanged page
  * answers 304, outside the rate limit), and once a tick per branch and commit (`reads`, the tick's Map).
  */
-export async function baseWaitState({ repo, pr, wait, opts, reads = new Map(), checks = baseChecks() }) {
+export async function baseWaitState({ repo, pr, wait, opts, actionsToken = opts.token, reads = new Map(), checks = baseChecks() }) {
   if (!wait || !pr || pr.state === "closed") return null;
   let labelled;
   try {
@@ -368,22 +411,20 @@ export async function baseWaitState({ repo, pr, wait, opts, reads = new Map(), c
   if (!commits) return { waiting: true, unread: true, why: `${wait.branch}'s newest commits could not be read` };
   if (wait.commands) return checks.state(wait, commits[0]);
   const runsOf = (sha) => once(`base-wait-runs:${sha}`, () => checkRuns(repo, sha, opts, { all: true }).catch(() => null));
-  const open = [];
+  const runOf = (suite) => once(`base-wait-suite:${suite}`, () => suiteRun(repo, suite, { token: actionsToken, cache: opts.cache }).catch(() => null));
+  const runsOn = new Map();
+  const seen = [];
   for (const job of wait.jobs) {
-    let seen = null;
-    for (const sha of commits) {
-      const runs = await runsOf(sha);
-      if (!runs) return { waiting: true, unread: true, why: `the checks on ${wait.branch}@${sha.slice(0, 7)} could not be read` };
-      const newest = runs.filter((r) => r.name === job && r.status === "completed" && r.conclusion !== "skipped").sort(newestFirst)[0];
-      if (newest) {
-        seen = { sha, passed: PASSED.includes(newest.conclusion) };
-        break;
-      }
+    let e = jobEvidence(job, commits, runsOn);
+    for (; e.need; e = jobEvidence(job, commits, runsOn)) {
+      const runs = await runsOf(e.need);
+      if (!runs) return { waiting: true, unread: true, why: `the checks on ${wait.branch}@${e.need.slice(0, 7)} could not be read` };
+      runsOn.set(e.need, runs);
     }
-    if (!seen?.passed) open.push(seen ? `${job} (red on ${wait.branch}@${seen.sha.slice(0, 7)})` : `${job} (no completed run on ${wait.branch}'s last ${commits.length} commits)`);
+    const suite = e.sha && !e.passed && !e.intermittent ? (e.run.check_suite?.id ?? null) : null;
+    seen.push({ job, ...e, own: suite === null || branchRun(await runOf(suite), wait.branch, repo) });
   }
-  if (open.length) return { waiting: true, why: `not passed yet: ${open.join(", ")}` };
-  return { resume: "green", tip: commits[0] };
+  return baseWaitRead(wait, seen, { tip: commits[0], lookback: commits.length });
 }
 
 /**
@@ -418,6 +459,8 @@ export const baseRefresh = ({ state, wait, held = null }) => (state.tip === wait
  * holds (a sibling ahead conflicts, or it is not its turn), or whose order could not be read, is neither updated nor
  * rerun, and the result is {resumed: false, why, order} (`order` that answer: orderWaitOf): the wait and its record
  * stay, the review label stays off (baseRefresh).
+ * For `reread` (#1474: the red is not the default branch's to wait on): nothing is updated or rerun; the review label
+ * goes back and the record is removed, and the stage that starts reads the PR's red again.
  * Each update it makes is recorded and counted with Pendulum's other moves of Objective `issue`'s PR (updates.mjs
  * branchUpdated; `notify`, the mention the issue's line on them carries when first posted).
  */

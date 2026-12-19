@@ -1924,7 +1924,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         // waiting Objective's stage checks that head for all of them, and the rest wait on while it fails them the same
         // way (`adopt`) or go on at once when it does not (#1124, baseChecks).
         if (pr) baseChecked.note({ issue: issue.number, wait: baseWait, check: baseCheck, reviewing });
-        const baseWaiting = !reviewing && baseWait && pr ? await baseWaitState({ repo, pr, wait: baseWait, opts, reads: baseReads, checks: baseChecked }) : null;
+        const baseWaiting = !reviewing && baseWait && pr ? await baseWaitState({ repo, pr, wait: baseWait, opts, actionsToken: inputs.githubToken || token, reads: baseReads, checks: baseChecked }) : null;
         const checking = () => baseChecked.started({ issue: issue.number, branch: baseWait.branch, sha: baseWaiting.tip, jobs: baseWaiting.check.jobs });
         if (baseWaiting?.adopt) {
           log(`  #${issue.number}: PR #${open.number}: waiting for ${baseWait.branch}: ${baseWaiting.why}; its wait moves to ${baseWaiting.adopt.slice(0, 7)}, with no stage`);
@@ -1949,7 +1949,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
               if (why === "retry") retry(`#${issue.number}'s merge order`);
               continue;
             }
-            log(`  #${issue.number}: PR #${open.number}: ${baseWaiting.resume === "head" ? `its head moved from ${baseWait.head.slice(0, 7)} during the wait for ${baseWait.branch}` : baseWaiting.resume === "moved" ? `${baseWait.branch}'s head moved from ${baseWait.sha.slice(0, 7)}, where ${baseWait.jobs.join(", ")} failed${baseWaiting.why ? ` (${baseWaiting.why})` : ""}` : `${baseWait.jobs.join(", ")} pass on ${baseWait.branch}'s head again`}; the review goes on`);
+            log(`  #${issue.number}: PR #${open.number}: ${baseWaiting.resume === "head" ? `its head moved from ${baseWait.head.slice(0, 7)} during the wait for ${baseWait.branch}` : baseWaiting.resume === "moved" ? `${baseWait.branch}'s head moved from ${baseWait.sha.slice(0, 7)}, where ${baseWait.jobs.join(", ")} failed${baseWaiting.why ? ` (${baseWaiting.why})` : ""}` : baseWaiting.resume === "reread" ? `${baseWaiting.why}, so the red is not ${baseWait.branch}'s to wait on` : `${baseWait.jobs.join(", ")} pass on ${baseWait.branch}'s head again`}; the review goes on`);
           } catch (e) {
             log(`  #${issue.number}: the review label could not be put back after the wait for ${baseWait.branch} (${String(e.message).slice(0, 120)}); the next tick tries again`);
             retry(`#${issue.number}'s review label`);

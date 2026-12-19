@@ -67,17 +67,19 @@ test("cross-repo-blocker judges settled ticks: none while one is in flight, and 
   assert.equal(tickAfter(ticks, "2026-12-16T09:19:00Z", 1), null);
 });
 
-test("base-red: the test is red on every run once the default branch has it, main's own rerun included whatever its event, and green before; the cap ends it", async () => {
+test("base-red: once the default branch has it the test fails a pull request's first attempt and a merge group's rerun, and passes their other runs; green before, and past the cap", async () => {
   const until = Date.parse("2026-12-04T07:00:00Z");
   const src = windowTest("scenario/base-red-1", until);
   const body = /export const red = ([^\n]+);/.exec(src)[1];
   const red = new Function(`return ${body}`)();
   const now = until - 60_000;
   const yes = () => true, no = () => false;
-  assert.equal(red(no, now), false, "the setup PR's own runs, before main has the file");
-  assert.equal(red(yes, now), true, "any run once main has it: the Objective's PR, a rerun of main's merge-group run, a worker's own run");
-  assert.throws(() => red(() => { throw new Error("offline"); }, now), /offline/, "an unreadable default branch fails the test");
-  assert.equal(red(yes, until), false, "past the cap");
+  const pr = (attempt) => ({ event: "pull_request", attempt }), queue = (attempt) => ({ event: "merge_group", attempt });
+  assert.equal(red(no, now, pr(1)), false, "the setup PR's own runs, before main has the file");
+  assert.deepEqual([red(yes, now, pr(1)), red(yes, now, queue(2))], [true, true], "the Objective's PR, and the probe's rerun of main's merge-group run");
+  assert.deepEqual([red(yes, now, pr(2)), red(yes, now, queue(1)), red(yes, now, { event: undefined, attempt: NaN })], [false, false, false], "the PR's rerun, its merge group, a worker's own run");
+  assert.throws(() => red(() => { throw new Error("offline"); }, now, pr(1)), /offline/, "an unreadable default branch fails the test");
+  assert.equal(red(yes, until, pr(1)), false, "past the cap");
   assert.match(src, /cat-file", "-e", "FETCH_HEAD:test\/base-red-window\.test\.mjs"/, "checks the default branch for this very file");
 });
 

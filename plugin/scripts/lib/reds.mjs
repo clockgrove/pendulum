@@ -5,6 +5,9 @@
 // else by a decision call (triage.mjs openTriage `same`); with no decision call, it is left unjudged, never "another".
 // A time-varying check (a vulnerability scan, an outside service) fails the world, not a commit: where the default
 // branch's newest run of a job predates the red, that job is rerun there once and its fresh run read (the probe, #727).
+// A base failure stands only on a commit that never passed the job, in a run made for the default branch (#1474): a
+// commit that both passed and failed it shows the job intermittent, and a run made for another ref is never made for
+// the default branch again; neither is waited on (intermittentOn, branchRun).
 // A red the local validation commands found gets the same decision (#1103): each failing command is run on the default
 // branch's head (base-runs.mjs), and its red there, the same failure, is the base's (commandsDetail).
 import { withFailureLines } from "./failure-lines.mjs";
@@ -27,6 +30,35 @@ const PROBE_FLOOR_MS = 5 * 60_000;
 const PASSED = ["success", "neutral", "skipped"];
 /** Check runs newest first: by `completed_at`, a tie by the higher id. */
 const newestFirst = (a, b) => String(b.completed_at).localeCompare(String(a.completed_at)) || (b.id ?? 0) - (a.id ?? 0);
+
+/** A run that ran and passed. */
+const RAN_GREEN = ["success", "neutral"];
+
+/**
+ * Whether job `name` is intermittent on one commit (#1474): among that commit's check runs (`runs`, every attempt), it
+ * has a completed run that passed and one that did not; a skipped run is neither. One commit that both passes and
+ * fails a check says the check varies, not that the commit fails it: such a red on the default branch is never a base
+ * failure, whoever made its runs (the merge queue, a push, Pendulum's own probe). Returns the newest of each,
+ * {passed, failed}, or null.
+ */
+export function intermittentOn(name, runs) {
+  const mine = (runs || []).filter((r) => r.name === name && r.status === "completed" && r.conclusion !== "skipped").sort(newestFirst);
+  const passed = mine.find((r) => RAN_GREEN.includes(r.conclusion));
+  const failed = mine.find((r) => !RAN_GREEN.includes(r.conclusion));
+  return passed && failed ? { passed, failed } : null;
+}
+
+/**
+ * Whether a check's run on a commit of the default branch `branch` is that branch's own (#1474). `run` is the workflow
+ * run its check suite came from, as GitHub gives it; null (no Actions suite, or one that could not be read) says
+ * nothing, and counts as the branch's. A run made for another ref that only shares the commit (the merge queue's, on
+ * its own branch; a pull request's, on its head) is not: nothing runs it for the default branch again, so its red is
+ * no base failure and no wait depends on it.
+ */
+export const branchRun = (run, branch, repo) => !run || (run.head_branch === branch && (run.head_repository?.full_name ?? repo.full) === repo.full);
+
+/** The workflow run a check suite came from, or null when GitHub names none (not an Actions suite). */
+export const suiteRun = async (repo, suite, actions) => (await rest(`repos/${repo.full}/actions/runs?check_suite_id=${suite}&per_page=1`, actions))?.workflow_runs?.[0] ?? null;
 
 /**
  * The default branch's probe of one red job (#727, redDetail freshBase), before any rerun: `{no}` why there is none
@@ -244,6 +276,8 @@ export function passedText({ job, passed }) {
  * sameByStructure) is a base failure, green is not. No run of the job on the head, a rerun
  * refused or not done in time: the steady rule, as without `probe`, and the log says why. Such a job's `base` carries
  * `fresh` ("newer" or "probe").
+ * A base failure read on a commit that also passed the job, or in a run made for another ref (#1474), is not kept:
+ * `base` is null, and for the first `intermittent` is {branch, sha, passed, failed} (the check runs' ids there).
  */
 export async function redDetail({ repo, issue, prNumber, sha, failedRuns, required = [], token, actionsToken = token, diffOf = null, lookBack = BASE_LOOKBACK, sinceGreen = true, same = null, probeSame = null, cache = new Map(), probe = null }) {
   const opts = { token };
@@ -354,7 +388,8 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
       jobs,
       branch,
       truncated,
-      defer: (j) => probe.defer?.(kept.get(j).r) ?? null,
+      // A job the default branch's head already both passes and fails (#1474) is probed now: that reading is the red's.
+      defer: (j) => (intermittentOn(j.name, runsOn.get(baseCommits[0])) ? null : (probe.defer?.(kept.get(j).r) ?? null)),
       fresh: async (j, { free = false } = {}) => {
         const { r, runs, side } = kept.get(j);
         const fresh = await freshBase(r, runs, free);
@@ -363,6 +398,26 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
         return { ...fresh, match: await baseMatch(side, [fresh], probeSame ?? same ?? sameByStructure, 1), runs };
       },
     });
+  }
+  // A base failure stands only on a commit that never passed the job, in a run the default branch's own (#1474): a
+  // commit that both passed and failed it shows the job intermittent (`intermittent`: the stage reruns the PR's failed
+  // jobs once, then the fix pass), and a run made for another ref (the merge queue's, a pull request's) is one nothing
+  // makes again for the default branch. Neither is waited on.
+  const suiteRuns = new Map();
+  const runOfSuite = (suite) => {
+    if (!suiteRuns.has(suite)) suiteRuns.set(suite, suiteRun(repo, suite, actions).catch(() => null));
+    return suiteRuns.get(suite);
+  };
+  for (const j of jobs) {
+    if (!j.base) continue;
+    const there = await onCommit(j.base.sha);
+    const mixed = intermittentOn(j.name, there);
+    const red = mixed ? null : there.filter((r) => r.name === j.name && r.status === "completed" && !PASSED.includes(r.conclusion)).sort(newestFirst)[0];
+    const other = red?.check_suite?.id != null && !branchRun(await runOfSuite(red.check_suite.id), branch, repo);
+    if (!mixed && !other) continue;
+    if (mixed) j.intermittent = { branch, sha: j.base.sha, passed: mixed.passed.id, failed: mixed.failed.id };
+    logLine(`base failure of ${j.name} on ${branch}@${short(j.base.sha)} not taken: ${mixed ? `that commit also passes it (job ${mixed.passed.id}), so the job is intermittent` : `its run there (job ${red.id}) was made for another ref, and nothing runs it for ${branch} again`}`);
+    j.base = null;
   }
   // The base comparison of each job the default branch passes (#1396): that passing run's log, read once, for the lines
   // that name the files this run's failure lines name. A log that cannot be read leaves the fact alone.
@@ -534,7 +589,7 @@ export function flakyRerun(read, { head, rerun = new Set() } = {}) {
 
 /** The workflow file a check suite's run came from, at that run's head: "" when GitHub names none (not an Actions suite). */
 async function workflowAt(repo, suite, opts, actions) {
-  const run = (await rest(`repos/${repo.full}/actions/runs?check_suite_id=${suite}&per_page=1`, actions))?.workflow_runs?.[0];
+  const run = await suiteRun(repo, suite, actions);
   const path = String(run?.path || "").replace(/@.*$/, "");
   if (!path || !/^[0-9a-f]{40,64}$/.test(run?.head_sha || "")) return "";
   return String(await rest(`repos/${repo.full}/contents/${path}?ref=${run.head_sha}`, { ...opts, raw: "Accept: application/vnd.github.raw+json" }));
@@ -640,6 +695,18 @@ async function diffSince({ repo, green, sha, opts, diffOf }) {
  * is passed over when at least one other job is a steady base match, since it is red only because they are.
  */
 export const allOnBase = (detail) => !!detail?.jobs?.length && !detail.truncated && detail.jobs.every((j) => j.base || j.aggregate) && detail.jobs.some((j) => j.base && !j.aggregate);
+
+/**
+ * A red that would be all base failures (allOnBase) but for jobs the default branch's same commit both passes and
+ * fails (`intermittent`, #1474): those jobs' names, else null. Such a red is a flake's: the PR's failed jobs are rerun
+ * once on its head, and one red again goes to its fix pass; it never waits on the default branch.
+ */
+export function intermittentOnBase(detail) {
+  const jobs = detail?.jobs || [];
+  const mixed = jobs.filter((j) => j.intermittent && !j.base && !j.aggregate);
+  if (!mixed.length || detail.truncated || !jobs.every((j) => j.base || j.aggregate || j.intermittent)) return null;
+  return mixed.map((j) => j.name);
+}
 
 /**
  * The one-line reason for a red that is all base failures (the base matches named, each with how the same failure was

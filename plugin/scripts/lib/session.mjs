@@ -118,7 +118,7 @@ import { CANCELLED, ENDED_EARLY, cachedAnnotations, cachedJob, checkCancel, chec
 import { GOALS } from "./drift.mjs";
 import { exactJudge, otherVersionJudges, redNames, sameRed, signed } from "./fix-progress.mjs";
 import { baseCheckRecord, baseWaitFor, baseWaitRecord } from "./base-wait.mjs";
-import { BASE_PROBE_MS, allOnBase, baseFailureReason, baseWaitOf, commandNames, commandWindow, commandsDetail, evidenceText, besideRed, flakyRerun, passedFact, passedText, lastGreenHead, leadJobs, redDetail, sameKeptOut, undecidedOnBase } from "./reds.mjs";
+import { BASE_PROBE_MS, allOnBase, baseFailureReason, baseWaitOf, commandNames, commandWindow, commandsDetail, evidenceText, besideRed, flakyRerun, intermittentOnBase, passedFact, passedText, lastGreenHead, leadJobs, redDetail, sameKeptOut, undecidedOnBase } from "./reds.mjs";
 import { UNJUDGED_PROGRESS, EDIT_CODE, HOLD_CODE, HOLD_LABEL, learnPendulumApp, pendulumAppBotKnown, pendulumAppId, quietRef, HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, parseOnto, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ledgerCut, ledgerOfComment, planAskedMarker, planDecidedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText } from "./logic.mjs";
 
 export const TASK_CARD_TEMPLATE = (pluginRoot) => join(pluginRoot, "templates", "task-card.md");
@@ -2144,6 +2144,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   const beforeRegeneration = regeneration?.after ? commands.slice(0, regeneration.after) : [];
   const validate = async () => {
     installNote = "";
+    readAhead = null;
     // The CI wait's step (progress-card.mjs): its end and its outcome are set on it as the wait returns.
     let waitStep = null;
     // A hand-over with nothing else to validate (worker.mjs: no commit, no PR), or its round owed from beside a harness
@@ -2329,6 +2330,24 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
               ? wait(s.ignoreIds, s.capMs, s.more)
               : postNoProgress(checks.repo, checks.prNumber, checks.issue, sha, { token: checks.token }),
       );
+    // A red the default branch shows intermittent (#1474): it would be all the base's (redOf) but for jobs that pass and
+    // fail on one commit there (reds.mjs intermittentOnBase), so the PR's failed jobs are rerun once on this head
+    // (triage.mjs intermittent: once per head, with triage's own rerun) and no wait on the default branch follows.
+    // Returns {rerun} when one was made; else the red as read is kept for the loop's own reading of it (`readAhead`),
+    // so no red is read twice, with {refused} a rerun GitHub refused.
+    const intermittentRerun = async (x) => {
+      const { detail } = await redOf({ fromChecks: true, sha, failedRuns: x.failedRuns, runs: x.runs, refusal: null, failed: { command, ok: false, code: x.failedNames.length ? 1 : null, timedOut: x.timedOut, output: x.output } });
+      const jobs = triage?.intermittent ? intermittentOnBase(detail) : null;
+      const a = jobs
+        ? await triage.intermittent({ sha, failedRuns: x.failedRuns, jobs, until: runUntil() }).catch((e) => {
+            log(`rerun of the intermittent red failed: ${String(e?.message || e).slice(0, 160)}`);
+            return { rerun: false };
+          })
+        : { rerun: false };
+      if (a.rerun) return { rerun: a };
+      readAhead = { sha, ids: x.failedRuns.map((f) => f.id), detail };
+      return { refused: a.refused ?? null };
+    };
     r = await settle(r);
     if (r.conflict) return { green: false, conflict: true, command, ranCommands: commandsNow };
     if (r.stuck) return { green: false, stuck: r.stuck, command, sha };
@@ -2346,12 +2365,14 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       log(`${label}: ${said}`);
       if (onPhase) await onPhase(`${label}: ${said}`, { step: "fix", sha, why: "rerun", pass: false });
       const before = r.failedRuns;
-      const a = triage?.again
+      let a = triage?.again
         ? await triage.again({ sha, failedRuns: r.failedRuns, until: runUntil() }).catch((e) => {
             log(`rerun on the unchanged head failed: ${String(e?.message || e).slice(0, 160)}`);
             return { rerun: false, skipped: "the rerun could not be asked" };
           })
         : { rerun: false, skipped: "no rerun path" };
+      // Not rerun so, and the default branch shows the red intermittent (#1474): rerun once as that.
+      if (!a.rerun) a = (await intermittentRerun(r)).rerun ?? a;
       if (a.rerun) {
         if (onPhase) await onPhase(`waiting for required checks again on ${sha.slice(0, 7)} after rerunning its failed jobs`, (waitStep = { step: "ci", sha, wait: true, again: true, ...dispatched }));
         r = await settle(await wait(a.ignoreIds), a.ignoreIds);
@@ -2413,6 +2434,19 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
         if (r.green && onPhase) await onPhase(`triage rerun on ${sha.slice(0, 7)} turned green: ${(t.jobs || []).join(", ")} passed on rerun with no change; if this failure comes back, it may be an intermittent defect, not a flake`, { step: "triage", sha, outcome: "rerun-green", jobs: t.jobs || [] });
       }
     }
+    // The red as the default branch has it, read here so one it shows intermittent is rerun once on this head (#1474).
+    if (!signal?.aborted && !r.green && !r.timedOut && r.failedRuns?.length) {
+      const i = await intermittentRerun(r);
+      if (signal?.aborted) return { aborted: true };
+      if (i.refused && !triaged) triaged = i.refused;
+      if (i.rerun) {
+        if (onPhase) await onPhase(`waiting for required checks again on ${sha.slice(0, 7)} after rerunning its failed jobs: ${i.rerun.jobs.join(", ")} ${i.rerun.jobs.length > 1 ? "are" : "is"} intermittent on the default branch`, (waitStep = { step: "ci", sha, wait: true, again: true, ...dispatched }));
+        r = await settle(await wait(i.rerun.ignoreIds), i.rerun.ignoreIds);
+        if (r.conflict) return { green: false, conflict: true, command, ranCommands: commandsNow };
+        if (r.stuck) return { green: false, stuck: r.stuck, command, sha };
+        if (r.green && onPhase) await onPhase(`rerun on ${sha.slice(0, 7)} turned green: ${i.rerun.jobs.join(", ")} passed on rerun with no change; if this failure comes back, it may be an intermittent defect, not a flake`, { step: "triage", sha, outcome: "rerun-green", jobs: i.rerun.jobs });
+      }
+    }
     // Checks that finished passing as a required check would but did not all run (checks.verdict, cross-os.mjs: a skipped
     // or neutral leg): no red for a fix pass, and the stage Blocks with the reason.
     if (r.green && checks.verdict) {
@@ -2444,9 +2478,15 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   // skip it: a job the stage saw fail before (`seen`, `handed`) is probed now. A probe's base run is reused while the
   // default branch's head stands (`probes`, reds.mjs keepProbe).
   const probeOf = (v) => ({ defer: (r) => probeDeferral({ run: r, seen: [handed, ...seen], ask: triage?.probeBase ? (x) => triage.probeBase({ sha: v.sha, run: x }) : null }), probed: probes, until: Date.now() + remainingMs(deadlineAt) - (checks.guardMs ?? CHECKS_WAIT_GUARD_MS), signal, ...(checks.pollMs !== undefined ? { pollMs: checks.pollMs } : {}) });
+  // A checks red's detail a pass read before it returned (validate's intermittentRerun, #1474): {sha, ids, detail}, for
+  // the loop's next reading of that same red (the same head and failed check runs), which takes it and reads nothing.
+  let readAhead = null;
   const redOf = async (v) => {
     const failed = v.failed;
     const read = v.fromChecks && v.failedRuns?.length && !failed.timedOut;
+    const ahead = readAhead;
+    readAhead = null;
+    if (read && ahead?.sha === v.sha && ahead.ids.length === v.failedRuns.length && v.failedRuns.every((f) => ahead.ids.includes(f.id))) return { detail: ahead.detail, ...redOfDetail(ahead.detail, { failures: v.failures, failed, refusal: v.refusal }) };
     // The steady rule's judge (baseJudge); the probe's asks the decision model whatever triage read (#862).
     const same = read ? await baseJudge(triage, { sha: v.sha, failedRuns: v.failedRuns, handed: !!handed }) : null;
     const probeSame = triage?.off ? null : (triage?.same ?? null);
