@@ -5584,9 +5584,9 @@ export function queueRedKind({ sha, detail, verdict, past = [], names = [], pass
  * A record of another head than the PR's `head` now is `superseded` (the head moved on: a fix, a person's push). Else the
  * drop is read (queueRedOf) and: `requeued` (written now: not known to be the PR's change), `blocked` (a job cancelled
  * by a person or the API, queueRedOf `cancelled`, at once; or the PR's own change, or a job past its time limit,
- * and the last fix pass since the Objective's last re-entry, its Objective label, `pendulum:restart` or a Block, made no
- * progress on the red it was handed: fix-progress.mjs, `progressCheck`'s judge, with every red fixed since the re-entry
- * as the ones seen; the stage Blocks with `reason`) or `fixing` (the PR's own change: the
+ * and the last fix pass since the Objective's last re-entry (its Objective label, `pendulum:restart` or a Block) or its
+ * last merged part (a `followed` exit record) made no progress on the red it was handed: fix-progress.mjs,
+ * `progressCheck`'s judge, with every red fixed since then as the ones seen; the stage Blocks with `reason`) or `fixing` (the PR's own change: the
  * answer pass gets `red`; the record stays `handed`, its `tries` counted, until recordQueueFix writes `fixed` once that
  * pass has committed, so a stage that ends early leaves it for the next; a try that ran and committed nothing, recorded
  * `idle` in `ends` (recordQueueIdle), Blocks, as no progress; a record without `ends` Blocks at two tries). Null when nothing is pending. `names()` gives the required checks,
@@ -5619,7 +5619,8 @@ export async function readQueueRed({ repo, issue, prNumber, base, head, names = 
  * exactJudge) and `diffStat` are awaited as the reader's own. Returns what readQueueRed says.
  */
 export function* queueRedSteps({ issue, head, progressCheck = null, diffStat = null }) {
-  const records = queueRedRecords(yield { read: "comments" }, issue);
+  const comments = yield { read: "comments" };
+  const records = queueRedRecords(comments, issue);
   const pending = records.at(-1);
   if (pending?.state !== "handed") return null;
   if (pending.head && head && pending.head !== head) {
@@ -5649,15 +5650,17 @@ export function* queueRedSteps({ issue, head, progressCheck = null, diffStat = n
     yield { write: "queue-red", rec: { ...pending, state: "requeued", kind: q.kind } };
     return { state: "requeued", line: `merge queue run red${where}: ${q.reason}; not known to be the PR's change (${q.kind}), enqueued again as any drop` };
   }
-  // The fix passes since the Objective's last re-entry (an unread timeline counts every one).
+  // The fix passes since the Objective's last re-entry (an unread timeline counts every one) or its last merged part (its
+  // newest `followed` exit record): a fix pass whose PR merged got the queue green, so a later part's red is new work's.
   let entered = null;
   try {
     entered = yield { read: "epoch" };
   } catch {
     entered = null;
   }
-  const fixes = records.filter((r) => r.state === "fixed" && !(Date.parse(entered) > Date.parse(r.at)));
-  // The red the last fix pass was handed, and every one fixed since the re-entry, against this one (fix-progress.mjs),
+  const merged = (exitsOf(comments, issue).records ?? []).findLast((x) => x.kind === "followed")?.at ?? null;
+  const fixes = records.filter((r) => r.state === "fixed" && ![entered, merged].some((t) => Date.parse(t) > Date.parse(r.at)));
+  // The red the last fix pass was handed, and every one fixed since then, against this one (fix-progress.mjs),
   // with what passed on the queue's commit, and for a decision call the before-red's failure lines and the fix pass's own
   // commits (`diffStat(from, to)`: from the PR head that drop was of to this one's). A fix pass is recorded only once it
   // committed (recordQueueFix), so the heads are not compared.
