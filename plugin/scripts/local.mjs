@@ -7048,10 +7048,12 @@ async function handoverForPerson(issue, flags) {
     // A workflow file needs the pushing login's workflow scope, as the hand-over's own PR does (land.mjs).
     const scope = patchFiles(trusted.patch).some((f) => f.startsWith(WORKFLOWS_DIR)) ? [{ why: "if GitHub refused the workflow file, give your gh login the workflow scope", command: "gh auth refresh -h github.com -s workflow" }] : [];
     if (done.code !== 0) return fail(`git push failed: ${gitFailure(done.stderr)}`, [...scope, { why: "push it again", command: again }]);
-    // The PR as GitHub has it now: only one still open with this commit in its head carries the hand-over.
+    // #1456: the push put the branch at this commit, and the branch as git's refs have it now says whether it still holds
+    // it. The PR is read only for whether it is open: the head it reports lags the branch after a push.
     const pr = await getPr(repo, order.pr, opts).catch(() => null);
-    const within = pr?.head?.sha && pr.head.sha !== r.commit ? await rest(`repos/${repo.full}/compare/${r.commit}...${pr.head.sha}`, opts).then((c) => c?.behind_by === 0, () => false) : true;
-    const carried = pr?.state === "open" && !!pr.head?.sha && within;
+    const head = (await rest(`repos/${repo.full}/git/ref/heads/${r.onto}`, opts).catch(() => null))?.object?.sha ?? null;
+    const behind = head && head !== r.commit ? await rest(`repos/${repo.full}/compare/${r.commit}...${head}`, opts).then((c) => c?.behind_by ?? null, () => null) : null;
+    const carried = ontoCarried({ pr, commit: r.commit, head, behind });
     const labels = carried ? await getIssue(repo, issue, opts).then((i) => (i.labels || []).map((l) => l?.name ?? l), () => []) : [];
     const label = carried ? await removeLabel(repo, issue, HANDOVER_LABEL, opts).then(() => true, () => false) : false;
     const end = pushedOnto({ issue, repoFull: repo.full, onto: r.onto, commit: r.commit, pr: order.pr, carried, blocked: labels.some((l) => STATE_LABELS[l] === "Blocked"), label, show, echoed });
@@ -7079,12 +7081,21 @@ async function handoverForPerson(issue, flags) {
 
 /**
  * How `pendulum handover --push` ends once its commit is on the Objective's PR's branch `onto` (#1451): `carried`,
- * whether PR `pr`, read after the push, is still open with that commit in its head; `blocked`, whether the Objective
+ * whether PR `pr` is still open with that commit on its branch (ontoCarried); `blocked`, whether the Objective
  * is Blocked now (its state label); `label`, whether the hand-over label came off. {outcome, reason, failed, next,
  * exit}: `pushed` (exit 0) when the PR carries it, its `next` the resume a Blocked Objective waits for (the person's
  * call, never made here) and the label's removal when that failed; `moved` (exit 1) when the PR merged or closed
- * meanwhile, the label kept: the hand-over is shown again against where it goes now.
+ * meanwhile, or its branch moved to a commit without it, the label kept: the hand-over is shown again against where it goes now.
  */
+/**
+ * Whether the Objective's PR (`pr`, GitHub's object read after the push, null unread) carries the hand-over
+ * `pendulum handover --push` just pushed to its branch as `commit` (#1456): it is open, and the branch still holds the
+ * commit. The push itself put the branch there, so only a branch read to have moved since (`head`, git's ref for it,
+ * null unread) to a commit that lacks it (`behind`, how many commits GitHub's compare of `commit...head` says the head
+ * is behind, null unread) says otherwise. Never the head the PR reports, which lags the branch after a push.
+ */
+export const ontoCarried = ({ pr, commit, head = null, behind = null }) => pr?.state === "open" && !(head && head !== commit && behind > 0);
+
 export function pushedOnto({ issue, repoFull, onto, commit, pr, carried, blocked = false, label = true, show = `pendulum handover ${issue}`, echoed = ["--repo", repoFull] }) {
   const at = String(commit).slice(0, 12);
   if (!carried) return { outcome: "moved", reason: `the hand-over was pushed to ${onto} as ${at}, but PR #${pr} is no longer open with it; the ${HANDOVER_LABEL} label stays on #${issue}`, failed: [], next: [{ why: "show the hand-over against where it goes now", command: show }], exit: 1 };

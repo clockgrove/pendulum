@@ -137,6 +137,7 @@ import {
   recordQueueTry,
   mirrorOwnStat,
   redLines,
+  awaitedAsk,
   lastPass,
   ANSWER_ROUNDS,
 } from "./lib/session.mjs";
@@ -3212,8 +3213,9 @@ async function main() {
       const resumeAnswer = inputs.resumePolicy === "fix-passes" && session.id ? session.id : null;
       let fed = [];
       const comments = toAnswer.map((c) => ({ id: c.id, path: c.path, line: c.line ?? c.original_line, body: c.body, ...(c.from ? { from: c.from } : {}), ...(c.earlier ? { earlier: c.earlier } : {}), ...(c.replied ? { replied: c.replied } : {}), ...(c.earlier && failedTests.has(String(c.id)) ? { testFailed: failedTests.get(String(c.id)) } : {}) }));
-      // The held red as the prompt shows it (session.mjs redLines; its whole outputs are in $PENDULUM_IN/checks/).
-      const red = heldRed ? { sha: heldRed.sha, queue: !!heldRed.queue, lines: redLines(heldRed), ...(heldRed.unsure ? { unsure: heldRed.unsure } : {}) } : null;
+      // The held red as the prompt shows it (session.mjs redLines; its whole outputs are in $PENDULUM_IN/checks/), with
+      // the word on checks that wait for the Objective's hand-over (#1455, session.mjs awaitedAsk).
+      const red = heldRed ? { sha: heldRed.sha, queue: !!heldRed.queue, lines: [...redLines(heldRed), ...(heldRed.awaits?.length ? ["", awaitedAsk(issue, heldRed.awaits)] : [])], ...(heldRed.unsure ? { unsure: heldRed.unsure } : {}) } : null;
       const listedFor = (resume) => (afterPush.length ? afterPush : resume ? decisions : []);
       const answerArgs = (resume) => {
         const listed = listedFor(resume);

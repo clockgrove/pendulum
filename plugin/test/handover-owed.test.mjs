@@ -20,9 +20,10 @@ import { handoverOrder, owedOf, standingObjects, standingQuery, standingRun } fr
 import { statusReads } from "../scripts/lib/status.mjs";
 import { handoverLine as waitLine, waitSteps } from "../scripts/lib/wait.mjs";
 import { HANDOVER_HELD, handoverChecker, heldRefusal } from "../scripts/lib/handoff.mjs";
-import { hereValidates, localCommandSources } from "../scripts/local.mjs";
-import { HANDOVER_RED, validateHandover, validationLoop, workValidation } from "../scripts/lib/session.mjs";
-import { setSelf } from "../scripts/lib/logic.mjs";
+import { hereValidates, localCommandSources, ontoCarried } from "../scripts/local.mjs";
+import { HANDOVER_RED, awaitedEnd, awaitedWay, handoverAwaited, validateHandover, validationLoop, workValidation } from "../scripts/lib/session.mjs";
+import { decideExit, setSelf } from "../scripts/lib/logic.mjs";
+import { proofFacts, proofWays } from "../scripts/lib/proofs.mjs";
 import { driveWith } from "./fixtures/report-read.mjs";
 import { stepsOf } from "./fixtures/steps.mjs";
 import { cardSteps, written } from "./fixtures/finish-steps.mjs";
@@ -105,6 +106,38 @@ test("#1104: `pendulum handover --push` opens the hand-over's own PR only once t
   assert.deepEqual(handoverOrder([], 7), { push: true, pr: null });
   assert.deepEqual(handoverOrder([pr({ body: "no line", state: "closed" })], 7), { push: true, pr: null });
   assert.deepEqual(handoverOrder([pr({ state: "closed", closed_at: "2026-12-12T10:30:00Z" })], 7, "2026-12-12T11:55:30Z"), { push: true, pr: null });
+});
+
+test("#1455: a red required check whose workflow file the Objective's hand-over changes ends the stage on the hand-over once a fix pass commits nothing, as its Question when the pass asked one; the plan-time Question offers the hand-over, not a required check", () => {
+  const file = ".github/workflows/ci.yml";
+  const workflows = [{ check: "checks", file }, { check: "lint", file: ".github/workflows/lint.yml" }];
+  const awaits = handoverAwaited({ workflows, owed: [file], posted: [file] });
+  // Only a check whose workflow file the hand-over changes, as the stage holds it and as Pendulum's comment carries it.
+  assert.deepEqual([awaits, handoverAwaited({ workflows, owed: [file], posted: [] }), handoverAwaited({ workflows, owed: [], posted: [file] })], [[workflows[0]], [], []]);
+  const head = "9".repeat(40);
+  const red = { issue: 7, awaits, sha: head, before: head };
+  // The pass committed nothing: the loop returns this end at once, before any rerun or fresh worker pass, and the stage
+  // Blocks on it with the hand-over's commands as the way on.
+  const end = awaitedEnd({ ...red, after: head });
+  const exit = decideExit({ harness: { ok: true }, pr: { exists: true, draft: false, body: "" }, commits: 1, validation: { passes: 1, green: false, ...end } });
+  assert.deepEqual([Object.keys(end), exit.exit, exit.cause, exit.reason === end.unchanged.reason, exit.reason.includes(awaitedWay(7))], [["unchanged"], "blocked", "work", true, true]);
+  // Its `question` exit record, written by this pass, is honoured; one left from before it is not.
+  const asks = JSON.stringify({ exit: "question", reason: "the checks wait for the hand-over", questions: ["push the hand-over?"] });
+  assert.deepEqual([awaitedEnd({ ...red, after: head, exitNow: asks }).question, awaitedEnd({ ...red, after: head, exitBefore: asks, exitNow: asks }).question], [true, undefined]);
+  // A pass that committed is validated as any other, and a red no hand-over reaches keeps the loop's own path.
+  assert.deepEqual([awaitedEnd({ ...red, after: "8".repeat(40) }), awaitedEnd({ ...red, awaits: [], after: head })], [null, null]);
+  const facts = proofFacts({ validation: ["npm test"], ciChecks: ["checks"], withChecks: true });
+  const unrun = (needs) => ({ entry: "1", text: "x", why: "unrun", proof: { entry: "1", by: "unrun", command: "npm run e2e", needs } });
+  assert.deepEqual([proofWays([unrun("protected-path")], facts), proofWays([unrun("unreachable")], facts)], [{ check: false, handover: true }, { check: true, handover: false }]);
+});
+
+test("#1456: a hand-over pushed onto the open PR's branch is carried while the PR's reported head still lags the push; a closed PR, or a branch moved to a commit without it, is not", () => {
+  const [parent, commit, other] = ["a", "b", "c"].map((c) => c.repeat(40));
+  const lagging = { state: "open", head: { sha: parent } };
+  assert.deepEqual(
+    [ontoCarried({ pr: lagging, commit, head: commit }), ontoCarried({ pr: lagging, commit, head: other, behind: 0 }), ontoCarried({ pr: { ...lagging, state: "closed" }, commit, head: commit }), ontoCarried({ pr: lagging, commit, head: other, behind: 1 })],
+    [true, true, false, false],
+  );
 });
 
 test("#1102: where an owed hand-over stands on the default branch's head is an exact check of GitHub's objects: applies, applied, or stale naming the files that conflict", async () => {
