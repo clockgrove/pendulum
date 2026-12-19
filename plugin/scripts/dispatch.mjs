@@ -749,11 +749,6 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     if (!deadlines.some((d) => d.kind === "retry")) due(null, "retry", now.getTime() + RETRY_WAKE_MS);
     log(`${what} unread this tick; a retry is due`);
   };
-  const draftRemovalUnread = (n, events) => {
-    if (latestDraftEvent(events)?.event !== "labeled") return false;
-    retry(`#${n}'s Draft removal`);
-    return true;
-  };
   // The sandbox record of Objective n, as `{ record }` (null: none written), or null when its comments could not be
   // read: a failed read is no absent record, so the caller decides nothing on that Objective this tick (#430).
   const recordRead = async (n) => {
