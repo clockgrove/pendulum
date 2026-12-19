@@ -1745,7 +1745,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * conflict git writes without markers) is a person's (`person`, each {path, why}). With neither, the merged tree is
    * committed with parents `from` and `onto` (`sha`, with Pendulum's identity, `box.author`): the result when
    * `conflicts` is empty, else the draft the conflict pass's checkout is put on. {from, onto, sha, conflicts, stages
-   * (path to {1, 2, 3} entries, `<mode> <blob>`), settled, generated, handover, person}; rejects when git fails.
+   * (path to {1, 2, 3} entries, `<mode> <blob>`), settled, generated, shapes, handover, person}; rejects when git fails.
+   * `shapes` (#1465): for each of `conflicts` both sides changed, {branch, main}: the lines each side's change to the
+   * whole file adds and removes from the base (`{added, removed}`, git's numstat of the stage's blobs), clean hunks
+   * included: facts the conflict pass's brief states (update.mjs rebuildOf), which decide nothing.
    */
   box.draft = async ({ from, onto }) => {
     const r = await git(["-c", "merge.conflictStyle=merge", "merge-tree", "--write-tree", "--no-messages", "-z", from, onto]);
@@ -1761,8 +1764,18 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     }
     if (r.code === 1 && !stages.size) throw new Error("git merge-tree reported a conflict and named no conflicted file");
     const paths = [...stages.keys()].sort();
-    const out = { from, onto, sha: "", conflicts: [], stages, settled: [], generated: [], handover: conflictHandover(paths, { protectedList, srt }), person: [] };
+    const out = { from, onto, sha: "", conflicts: [], stages, settled: [], generated: [], shapes: new Map(), handover: conflictHandover(paths, { protectedList, srt }), person: [] };
     if (out.handover.length) return out;
+    // One side's change to a file, in lines: git's numstat of the base's blob against the side's.
+    const changed = async (before, after) => {
+      const [added, removed] = (await must(["diff", "--numstat", "--no-ext-diff", "--no-textconv", before.split(" ")[1], after.split(" ")[1]])).split("\t").map((n) => Number(n) || 0);
+      return { added: added ?? 0, removed: removed ?? 0 };
+    };
+    const shape = async (p, st) => {
+      if (!st[1] || !st[2] || !st[3]) return;
+      const [branch, main] = [await changed(st[1], st[2]), await changed(st[1], st[3])];
+      out.shapes.set(p, { branch, main });
+    };
     const marks = [`<<<<<<< ${from}`, `>>>>>>> ${onto}`];
     const declared = await box.generated(paths, onto);
     const merges = (await box.attributes(paths, "merge", onto)) ?? new Map(paths.map((p) => [p, "unread"]));
@@ -1804,6 +1817,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       const now = merged && regularEntry(merged) ? await blob(merged) : null;
       if (now !== null && holdsMark(now, marks)) {
         out.conflicts.push(p);
+        await shape(p, st);
         continue;
       }
       // One side deleted the file and the other changed it: git keeps the changed side with no marker, so Pendulum writes
