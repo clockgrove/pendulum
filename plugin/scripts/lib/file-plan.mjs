@@ -86,7 +86,8 @@ export function planProblems(input, { types } = {}) {
     if (o.files !== undefined && (!Array.isArray(o.files) || o.files.some((f) => typeof f !== "string" || !f.trim()))) bad(key, "files", `${at}: "files" must be a list of paths`);
   }
   for (const o of byKey.values()) {
-    for (const b of o.blockedBy ?? []) {
+    if (o.blockedBy != null && !Array.isArray(o.blockedBy)) bad(o.key, "blocker", `${o.key}: "blockedBy" must be a list of keys, not ${JSON.stringify(o.blockedBy)}`, { fix: `write it as [${JSON.stringify(o.blockedBy)}]` });
+    for (const b of Array.isArray(o.blockedBy) ? o.blockedBy : []) {
       const to = byKey.get(b);
       if (!to) bad(o.key, "blocker", `${o.key}: blocked by ${b}, which is no key of this plan`);
       else if (to.objective === false) bad(o.key, "blocker", `${o.key}: blocked by ${b}, a tracking issue`);
@@ -127,7 +128,8 @@ function blockerCycle(byKey) {
     if (state.get(k) === "open") return [...path.slice(path.indexOf(k)), k];
     state.set(k, "open");
     path.push(k);
-    for (const b of byKey.get(k)?.blockedBy ?? []) {
+    const blockers = byKey.get(k)?.blockedBy;
+    for (const b of Array.isArray(blockers) ? blockers : []) {
       if (!byKey.has(b)) continue;
       const c = visit(b);
       if (c) return c;

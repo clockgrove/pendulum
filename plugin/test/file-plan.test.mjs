@@ -219,6 +219,7 @@ test("#1463: file-plan --check shows the plan's waves by blockedBy alone, its wi
   const o = (key, blockedBy) => ({ key, title: key, goal: "g", acceptance: ["a"], priority: "P2", blockedBy });
   const plan = { plan: "p", objectives: [{ key: "t", title: "t", objective: false, priority: "P2", body: "b" }, o("e", ["d", "c"]), o("a"), o("c", ["a"]), o("b"), o("d", ["b", "a"])] };
   const { shape } = filePlanRecord(plan, "plan.json", { checked: true });
+  assert.deepEqual(planProblems({ ...plan, objectives: [...plan.objectives, { ...o("f"), blockedBy: "a" }] }).map((p) => [p.key, p.kind]), [["f", "blocker"]]);
   assert.deepEqual(shape, { waves: [["a", "b"], ["c", "d"], ["e"]], depth: 3, widest: { wave: 1, size: 2 }, chain: ["b", "d", "e"] });
   assert.deepEqual(planShapeLines(shape), ["waves: 3, the widest wave 1 with 2 Objective(s)", "  wave 1: a, b", "  wave 2: c, d", "  wave 3: e", "longest chain: b → d → e"]);
 });
