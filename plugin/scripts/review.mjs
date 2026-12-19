@@ -3167,7 +3167,7 @@ async function main() {
           await io.collect();
         };
         const stopped = () => crashed(last) || last.timedOut || last.budgetExceeded || last.refusal;
-        await conflictPass(conflictBrief({ branch, defaultBranch, draft, cause: "since the PR's last push" }));
+        await conflictPass(conflictBrief({ branch, defaultBranch, draft, cause: "since the PR's last push", regenerate: inputs.regenerate }));
         const keptCheck = openKeptCheck({ inputs, stage: decisionStage });
         const again = async (brief) => {
           if (stopped() || remainingMs(deadlineAt) <= 0) return false;
@@ -3176,7 +3176,7 @@ async function main() {
           if (ranNoTurn(last)) log(`conflict: the pass ran no turn (${last.startupFailure || last.error || `exit ${last.exitCode ?? last.signal}`}); it counts as not run`);
           return !ranNoTurn(last);
         };
-        const why = cutOffStands(last) ? `the conflict pass did not finish: ${cutOffStop(last).reason}` : await updateGuard({ outbox, draft, branch, defaultBranch, judge: keptCheck?.judge ?? null, progress, limited: keptCheck?.limited ?? null, outage: keptCheck?.outage ?? null, timedOut: keptCheck?.timedOut ?? null, issue, again, answers: conflictAnswers(io), intent: issueData });
+        const why = cutOffStands(last) ? `the conflict pass did not finish: ${cutOffStop(last).reason}` : await updateGuard({ outbox, draft, branch, defaultBranch, judge: keptCheck?.judge ?? null, progress, limited: keptCheck?.limited ?? null, outage: keptCheck?.outage ?? null, timedOut: keptCheck?.timedOut ?? null, issue, regenerate: inputs.regenerate ? { command: inputs.regenerate } : null, again, answers: conflictAnswers(io), intent: issueData });
         if (why) {
           const ended = last.timedOut ? "reached the time cap" : last.budgetExceeded ? "reached the dollar cap" : last.refusal ? `was refused by the provider (${refusalReason(last.refusal)})` : crashed(last) ? `died (exit ${last.exitCode ?? "none"})` : "";
           await blockWith(ended ? `the conflict pass ${ended}: ${why}` : why, cutOffStands(last) ? "outage" : (outbox.error === why && outbox.errorCause) || "work");

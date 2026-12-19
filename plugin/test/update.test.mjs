@@ -13,7 +13,7 @@ import { installDeps, stageRegeneration } from "../scripts/lib/checkout.mjs";
 import { configureGit } from "../scripts/lib/session.mjs";
 import { redProgress } from "../scripts/lib/fix-progress.mjs";
 import { setupPaths } from "../scripts/lib/logic.mjs";
-import { droppedRedoBlock, redOnUpdate, sameFailedChecks, updateGuard, updateToTested } from "../scripts/lib/update.mjs";
+import { conflictBrief, correctiveBrief, droppedRedoBlock, gitCommand, rebuildOf, redOnUpdate, sameFailedChecks, updateGuard, updateToTested } from "../scripts/lib/update.mjs";
 import { open, quiet, repos } from "./fixtures/outbox.mjs";
 
 const RESOLVED = "a\nbranch\nmain\nc\n";
@@ -256,6 +256,35 @@ test("#1206 T24: a conflict only in a declared generated path runs no pass: the 
   r.run(r.work, "commit", "-q", "-am", "regenerate");
   assert.equal((await stage("sh gen.sh")).green, true);
   assert.equal(r.run(r.work, "show", "HEAD:golden.json"), golden("a1", "b1").trim());
+});
+
+test("#1465: the default branch rewrote a file the branch edited: the conflict pass and its corrective pass are given main's version and the branch's own change from the merge base, to re-apply on it", async () => {
+  const r = repos();
+  const main = "uno\ndos\ntres\ncuatro\ncinco\nseis\n";
+  r.put(r.work, "guide.txt", "one\ntwo\nthree\nfour\nfive\nsix\n");
+  r.run(r.work, "commit", "-q", "-m", "base");
+  r.run(r.work, "push", "-q", "origin", "HEAD:main");
+  const base = r.run(r.work, "rev-parse", "HEAD");
+  r.run(r.other, "pull", "-q", "origin", "main");
+  r.put(r.work, "guide.txt", "one\ntwo, as the branch says it\nthree\nfour\nfive\nsix\n");
+  r.run(r.work, "commit", "-q", "-m", "c1");
+  r.run(r.work, "push", "-q", "origin", "HEAD:pendulum/1");
+  r.put(r.other, "guide.txt", main);
+  r.run(r.other, "commit", "-q", "-m", "main rewrites it");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  const box = await open(r);
+  const { draft } = await box.update({ name: "pendulum", email: "p@p" });
+  assert.deepEqual(draft.conflicts, ["guide.txt"]);
+  assert.equal((await box.putOnFromMirror("draft", draft.sha)).code, 0);
+  const re = rebuildOf(draft, "guide.txt");
+  assert.deepEqual([re.on, re.other, re.lines], ["main", "branch", { main: 12, branch: 2 }]);
+  // What the commands print in the pass's checkout: main's file, and the branch's change to it alone.
+  assert.equal(r.run(r.work, ...re.version), main.trim());
+  assert.equal(r.run(r.work, ...re.change), r.run(r.work, "diff", base, draft.from, "--", "guide.txt"));
+  const lost = [{ path: "guide.txt", side: "main", at: 1, of: 1, header: "@@ -1,6 +1,6 @@", text: "", view: null }];
+  for (const brief of [conflictBrief({ branch: "pendulum/1", defaultBranch: "main", draft }), correctiveBrief({ branch: "pendulum/1", defaultBranch: "main", draft, lost })]) {
+    for (const argv of [re.version, re.change]) assert.ok(brief.includes(gitCommand(argv)), brief);
+  }
 });
 
 test("#1206 T25: a conflict in a protected path is a hand-over, never a pass's", async () => {
