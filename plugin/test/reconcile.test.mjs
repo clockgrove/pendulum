@@ -151,8 +151,10 @@ test("#1471: an answered PR Question whose PR conflicts goes back to a worker fo
   // GitHub starts no pull_request workflow on a conflicting PR, so no review job would start for it.
   const onPr = [exit("question", -10, { form: "pr", pr: 40, stage: "review" })];
   assert.equal(is({ exits: onPr, pr: open({ mergeableState: "dirty", base: "conflicting" }) }, "In review", "send back").stage, "work");
-  const rebased = is({ exits: [...onPr, exit("delivered", -5, { pr: 40 })], pr: open({ review: true }) }, "In review", "start review");
-  assert.equal(rebased.answers, true);
+  const after = (more) => is({ exits: [...onPr, exit("delivered", -5, { pr: 40, ...more })], pr: open({ review: true }) }, "In review", "start review").answers;
+  assert.equal(after({ rebase: true }), true);
+  // A work pass a person resumed took the Question on: its delivery is reviewed, never read as the ready mark's answer.
+  assert.equal(after({}), undefined);
 });
 
 test("Blocked: a Block stands until a person who can push resumes it after it", () => {

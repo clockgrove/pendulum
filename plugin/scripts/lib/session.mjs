@@ -4077,7 +4077,7 @@ export async function questionWrites({ pr, record, draft }) {
  */
 export const blockFields = ({ issue, cause, next = null, kept = null, commands = null, unjudged = false, unstarted = stageUnstarted() }) => ({ cause, next: next || nextOf(cause), kept: kept ?? keptAside(issue), ...(commands ? { commands } : {}), ...(unjudged === true && cause === "pendulum" ? { unjudged: true } : {}), ...(cause === "pendulum" && unstarted ? { launch: true } : {}) });
 
-export async function applyExit(repo, { issue, pr, exit, reason, question = "", detail = "", notify, stage = "work", key = null, askOnIssue = false, fix = null, cause = "pendulum", next = null, card = true, delivers = null, followed = null, kept = null, commands = null, unjudged = false, maxParts }, { token, notice = null, holder = undefined }) {
+export async function applyExit(repo, { issue, pr, exit, reason, question = "", detail = "", notify, stage = "work", key = null, askOnIssue = false, fix = null, cause = "pendulum", next = null, card = true, delivers = null, followed = null, kept = null, commands = null, unjudged = false, rebase = false, maxParts }, { token, notice = null, holder = undefined }) {
   // The split's cap the drawn state reads (reconcile.mjs partCap): checked first, so no exit is half written without it.
   partCap(maxParts);
   // The reason and the output can carry the harness's words (its exit record, a command's output): published as
@@ -4093,7 +4093,7 @@ export async function applyExit(repo, { issue, pr, exit, reason, question = "", 
   const postNotice = (what, post) => noticePost({ notice, token, what, post });
   // The exit's one fact about what happens next: its record (reconcile.mjs writeExit). The label and the card are then
   // drawn from it (settle), never set here.
-  const record = (fields) => writeExit(repo, issue, { kind: exit, stage, pr: pr?.number ?? null, reason, delivers, followed, ...fields }, { token });
+  const record = (fields) => writeExit(repo, issue, { kind: exit, stage, pr: pr?.number ?? null, reason, delivers, followed, rebase, ...fields }, { token });
   const draw = () => settleState(repo, issue, { token }, { maxParts, ...(holder ? { holder } : {}) }, { note: log }).catch((e) => log(`state: ${String(e?.message || e).slice(0, 120)}`));
   // One comment per run (not per stage): a second notice must be a new comment so the @mention notifies again.
   const runId = process.env.GITHUB_RUN_ID ? `${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT || 1}` : String(Date.now());

@@ -94,10 +94,12 @@ const settleExit = async () => {
 };
 // The exit the stage applied last (session.mjs appliedExit), for its exit line's "what to do" (endStep).
 let lastApplied = null;
+// Whether this stage is a send-back's rebase (rebase mode): its exit records say so (reconcile.mjs exitRecord `rebase`).
+let rebasing = false;
 const applyExit = async (...args) => {
   await settleExit();
   // The stage writes the Objective's card after its exit line (finish), so the card reads its final spend line.
-  const r = await applyExitNow(args[0], { ...args[1], card: false }, ...args.slice(2));
+  const r = await applyExitNow(args[0], { ...args[1], card: false, rebase: rebasing }, ...args.slice(2));
   lastApplied = appliedExit(args[1], r);
   return r;
 };
@@ -360,7 +362,7 @@ async function main() {
     if (leased && !handedOn) {
       await stopLease();
       if (EXIT_KINDS.includes(exit) && lastApplied?.exit !== exit && !outage) {
-        await writeExit(repo, issue, { kind: exit, stage: "work", pr: pr?.number ?? null, reason, delivers, ...waitFields(exit, { wait, usageLimit }) }, token).catch((e) => log(`exit record: ${String(e?.message || e).slice(0, 120)}`));
+        await writeExit(repo, issue, { kind: exit, stage: "work", pr: pr?.number ?? null, reason, delivers, rebase: rebasing, ...waitFields(exit, { wait, usageLimit }) }, token).catch((e) => log(`exit record: ${String(e?.message || e).slice(0, 120)}`));
         await settleState(repo, issue, token, { label: inputs.objectiveLabel, holder: leased.holder, maxParts: inputs.maxParts }, { note: log }).catch((e) => log(`state: ${String(e?.message || e).slice(0, 120)}`));
       }
       await endLease(repo, issue, leased, token, { exit: EXIT_KINDS.includes(exit) ? { kind: exit, stage: "work" } : null });
@@ -839,6 +841,7 @@ async function main() {
     const behind = await outbox.behind();
     if (behind > 0) {
       rebaseMode = true;
+      rebasing = true;
       if (local) recordSourceAttempt(join(usageDir, ".."), usageDir, {});
       const up = await outbox.update(botWho);
       rebasedTo = up.sha;

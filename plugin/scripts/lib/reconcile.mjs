@@ -516,9 +516,10 @@ export function waitFields(kind, { wait = null, usageLimit = null, at = new Date
  * `by`: on a Block, the Pendulum version that wrote it. `launch`: true on a Block whose stage's sandbox never started
  * its harness (harness.mjs sandboxUnstarted); on a `resumed` record, the Pendulum version that resumed it (launchResume).
  * `unjudged`: true on a Block made because a fix pass's progress got no judgement (session.mjs validationLoop,
- * queueRedSteps); on a `resumed` record, the Pendulum version that resumed it (unjudgedResume).
+ * queueRedSteps); on a `resumed` record, the Pendulum version that resumed it (unjudgedResume). `rebase`: true on a
+ * record a send-back's rebase stage wrote (worker.mjs rebase mode): that stage applied no answer (questionReady).
  */
-export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, next = null, form = null, event = null, until = null, on = null, delivers = null, followed = null, kept = null, commands = null, launch = null, unjudged = null, by = PENDULUM_VERSION, at = new Date().toISOString() }) {
+export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, next = null, form = null, event = null, until = null, on = null, delivers = null, followed = null, kept = null, commands = null, launch = null, unjudged = null, rebase = false, by = PENDULUM_VERSION, at = new Date().toISOString() }) {
   if (!EXIT_KINDS.includes(kind)) throw new Error(`unknown exit kind ${kind}`);
   // A Block's kept merge (logic.mjs keptMergeOf): what `pendulum accept-merge` shows and pushes on a person's yes.
   const keptMerge = kind === "blocked" ? keptMergeOf(kept) : null;
@@ -541,6 +542,7 @@ export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, 
     ...(kind === "blocked" && by ? { by: String(by) } : {}),
     ...((kind === "blocked" && launch === true) || (kind === "resumed" && typeof launch === "string" && launch) ? { launch } : {}),
     ...((kind === "blocked" && unjudged === true) || (kind === "resumed" && typeof unjudged === "string" && unjudged) ? { unjudged } : {}),
+    ...(rebase === true ? { rebase: true } : {}),
   };
 }
 
@@ -983,13 +985,14 @@ export function reconcile(facts) {
 /**
  * Whether the Objective's open Question is one its PR asks and that PR is out of draft: the ready mark that answers it
  * (#339). True on every route and under any lease; a person's go after the Question takes its place. The Question is
- * still open through a send-back's rebase of that PR (rebaseFirst: the work stage's records after it, none of which
- * ends a run), so the review that follows the rebase is the one that answers it.
+ * still open through a send-back's rebase of that PR (rebaseFirst): the records after it are all that rebase stage's
+ * (`rebase`, exitRecord) and end no run, so the review that follows the rebase is the one that answers it. Any other
+ * record after it (a resumed work pass's delivery) is a stage that took the Question on.
  */
 export function questionReady({ exits, pr, go }) {
   const i = exits.findLastIndex((x) => x.kind === "question");
   if (i < 0 || exits[i].form !== "pr" || later(go, exits[i].at)) return false;
-  return exits.slice(i + 1).every((x) => x.stage === "work" && !RUN_ENDS.has(x.kind)) && pr?.state === "open" && !pr.draft;
+  return exits.slice(i + 1).every((x) => x.rebase === true && !RUN_ENDS.has(x.kind)) && pr?.state === "open" && !pr.draft;
 }
 
 /**
