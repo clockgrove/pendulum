@@ -87,7 +87,7 @@ import { appIdOf, appIdSetLine, appIdWhyText, learnAppId, primePendulumApp, read
 import { declaredQuestion, planNeeds as planNeedsOf } from "./lib/one-repo.mjs";
 import { judgedAnswers, openPlanAnswerCheck } from "./lib/plan-answer.mjs";
 import { localDatabaseChecks, noticeAppCheck, pluginVersionCheck, srtCheck, srtVersion } from "./doctor.mjs";
-import { RELEASES_URL, checkoutProblem, markInUse, pinDecision, pinNeedsCommit, releaseCheckout, releaseCommit, runningPendulum, runningName, startProblem } from "./lib/release.mjs";
+import { RELEASES_URL, checkoutProblem, markInUse, pinDecision, releaseCheckout, runningPendulum, runningName, startProblem } from "./lib/release.mjs";
 import { SKIP_SMUDGE_ENV, lfsPinEnv } from "./lib/lfs.mjs";
 import { EDITED_REASON, authorGate, foundationTrusted, labelsVouched, objectiveInputs, planStateNow, recordText, settled, startTime, trustedIssue } from "./lib/objective-trust.mjs";
 import { openEditCheck } from "./lib/edit-check.mjs";
@@ -5264,7 +5264,7 @@ export class Local {
    * up here, no new stage starts, so the switch comes at the next tick that finds none (`this.switchWaits`, which a stage
    * reaching its process wakes). `this.pinWait` says what the switch waits for, for each tick's log line. Only a serve
    * that runs a release follows a pin (a checkout at its own release tag, one serve fetched, or an npm install, whose
-   * commit is its release tag's, read from Pendulum's repository when the pin is a commit: releaseCommit): one started from any
+   * commit the publish stamped into its package.json): one started from any
    * other checkout, a branch or a change of your own, keeps running what you started, and says the pin differs. Never an
    * older release (pinDecision, releaseCheckout). Said once per pin. Returns true while the switch waits (no new stage
    * starts), else false (or restartOn's answer).
@@ -5273,13 +5273,6 @@ export class Local {
     this.pinWait = null;
     this.switchWaits = false;
     this.pendulum ??= runningPendulum();
-    // An npm install has no git: against a commit pin, its own commit is its release tag's, asked of GitHub once.
-    let unread = null;
-    if (pinNeedsCommit(this.pins, this.pendulum)) {
-      const commit = await releaseCommit(this.pendulum.version, this.releaseOpts).catch((e) => ((unread = String(e?.message || e).slice(0, 300)), null));
-      // A package whose version is no tag of Pendulum's is no release serve can place: it keeps running it, as any other copy.
-      if (!unread) this.pendulum = commit ? { ...this.pendulum, commit } : { ...this.pendulum, release: false, packaged: false };
-    }
     const name = runningName(this.pendulum);
     const d = pinDecision(this.pins, this.pendulum);
     const ref = d.follow ? d.ref : null;
@@ -5298,7 +5291,6 @@ export class Local {
       return false;
     };
     if (!d.follow) return note(`the workflow on ${where} pins ${d.why}; serve runs no code from it and keeps running ${name}`);
-    if (unread) return note(`the workflow on ${where} pins clockgrove/pendulum@${ref}; this serve runs ${name} from npm and could not read that release's commit (${unread}), so it keeps running ${name} and asks again at its next tick`);
     if (once) return note(`the workflow on ${where} pins clockgrove/pendulum@${ref}; this serve runs ${name}; a serve that keeps running takes the pin, --once does not`);
     if (!this.pendulum.release) return note(`the workflow on ${where} pins clockgrove/pendulum@${ref}; this serve runs ${name} from ${this.pendulum.root}, which is not a release checkout, so it keeps running that: start serve from ${ref} to run it`);
     if (this.repin?.state === "failed" && Date.now() >= this.repin.retryAt) this.repin = null;

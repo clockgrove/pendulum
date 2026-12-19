@@ -29,9 +29,10 @@ export const releasesDir = (home = homedir()) => join(home, ".cache", "pendulum"
  * repository that vendors Pendulum has no commit of Pendulum's); and whether it is a release, which serve keeps current
  * with the workflow's pin (Local.followPin): a checkout serve fetched (releasesDir), or one at its own release's tag with
  * no tracked file changed. A branch, a commit between releases or a change of the developer's own is not.
- * A copy with no git checkout of its own whose package.json (in `plugin`) is the npm package at that same version is the
- * release too (`packaged`, an npm install): its root is the package, and its commit is not known until serve asks
- * GitHub for its tag's (releaseCommit).
+ * A copy with no git checkout of its own is the release too (`packaged`, an npm install) only when its package.json (in
+ * `plugin`) is the npm package at that same version and carries the release's commit, which the publish stamps into it
+ * (`releaseCommit`, release.yml): its root is the package and its commit the stamp. A copy without the stamp (a copy of
+ * main, a vendored tree) is not.
  * {version, commit, root, release, dirty, packaged}: `dirty`, a tracked file changed in its own checkout.
  */
 export function runningPendulum(root = OWN_ROOT, version = PENDULUM_VERSION, home = homedir(), plugin = root === OWN_ROOT ? OWN_PLUGIN : join(root, "plugin")) {
@@ -57,11 +58,12 @@ export function runningPendulum(root = OWN_ROOT, version = PENDULUM_VERSION, hom
   if (!commit)
     try {
       const pkg = JSON.parse(readFileSync(join(plugin, "package.json"), "utf8"));
-      packaged = pkg.name === PACKAGE_NAME && pkg.version === version;
+      packaged = pkg.name === PACKAGE_NAME && pkg.version === version && COMMIT.test(pkg.releaseCommit);
+      if (packaged) commit = pkg.releaseCommit;
     } catch {
       // no package of its own
     }
-  return { version, commit, root: packaged ? plugin : root, release: packaged || (!!commit && (fetched || atTag)), dirty, packaged };
+  return { version, commit, root: packaged ? plugin : root, release: !!commit && (packaged || fetched || atTag), dirty, packaged };
 }
 
 /**
@@ -127,13 +129,14 @@ export function pinDecision(pins, running) {
 
 /**
  * Git for a release: none of this machine's git config (no url.insteadOf, credential helper, hook or file monitor), no
- * GIT_* variable from this shell, and a home of its own with no .netrc, so nothing redirects the fetch or sends a token.
+ * GIT_* variable from this shell, a home of its own with no .netrc, and no repository above `cwd` read for one
+ * (GIT_CEILING_DIRECTORIES), so nothing redirects the fetch or sends a token.
  */
-function releaseGitEnv(home) {
+function releaseGitEnv(home, cwd) {
   const own = join(releasesDir(home), ".home");
   mkdirSync(own, { recursive: true, mode: 0o700 });
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
-  return { ...env, HOME: own, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", GIT_LFS_SKIP_SMUDGE: "1" };
+  return { ...env, HOME: own, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", GIT_LFS_SKIP_SMUDGE: "1", GIT_CEILING_DIRECTORIES: dirname(resolve(cwd)) };
 }
 /**
  * No helper, hook or file monitor; a transfer slower than a byte a second for a minute ends (http.lowSpeed*), and so does
@@ -144,29 +147,7 @@ export const GIT_SAFE = ["-c", "credential.helper=", "-c", "core.fsmonitor=", "-
 const defaultGit =
   (home, timeoutMs = 5 * 60_000) =>
   (cwd, args) =>
-    exec("git", [...GIT_SAFE, ...args], { cwd, env: releaseGitEnv(home), timeoutMs, group: true });
-
-/** The commit `git ls-remote` output names for `tag`: the peeled `refs/tags/TAG^{}` of an annotated tag, else `refs/tags/TAG`; else null. */
-export function tagCommit(out, tag) {
-  const refs = new Map(String(out).split("\n").map((l) => l.trim().split(/\s+/)).filter((f) => f.length === 2 && COMMIT.test(f[0])).map(([sha, ref]) => [ref, sha]));
-  return refs.get(`refs/tags/${tag}^{}`) ?? refs.get(`refs/tags/${tag}`) ?? null;
-}
-
-/** Whether serve needs the commit of the release it runs to read the workflow's pins: a packaged release against one full commit SHA. */
-export const pinNeedsCommit = (pins, running) => !!running?.packaged && !running.commit && pins?.length === 1 && COMMIT.test(pins[0]);
-
-/**
- * The commit of release `version`'s tag in Pendulum's own repository, asked of GitHub (`git ls-remote`, as setup resolves
- * the tag it pins), with none of this machine's git config: what a packaged release, which has no git, is. Null when
- * the repository has no such tag; throws when it does not answer.
- */
-export async function releaseCommit(version, { home = homedir(), url = RELEASES_URL, timeoutMs = 60_000, git = defaultGit(home, timeoutMs) } = {}) {
-  const tag = `v${version}`;
-  mkdirSync(releasesDir(home), { recursive: true, mode: 0o700 });
-  const r = await git(releasesDir(home), ["ls-remote", "--", url, `refs/tags/${tag}`, `refs/tags/${tag}^{}`]);
-  if (r.code !== 0) throw new Error(`git ls-remote ${url} ${tag}: ${String(r.stderr || "").trim().slice(0, 300) || `git exited ${r.code ?? r.signal}`}`);
-  return tagCommit(r.stdout, tag);
-}
+    exec("git", [...GIT_SAFE, ...args], { cwd, env: releaseGitEnv(home, cwd), timeoutMs, group: true });
 
 /**
  * Why the checkout at `dir`, just fetched, is not exactly `ref` of Pendulum, or null: HEAD the commit fetched, every
@@ -174,7 +155,7 @@ export async function releaseCommit(version, { home = homedir(), url = RELEASES_
  * tag's plugin.json naming that release. Run on a checkout serve made a moment ago with a config of its own.
  */
 function fetchedProblem({ dir, commit, ref }, home) {
-  const git = (args) => spawnSync("git", ["-C", dir, ...GIT_SAFE, ...args], { encoding: "utf8", timeout: 60_000, env: releaseGitEnv(home), stdio: ["ignore", "pipe", "ignore"] });
+  const git = (args) => spawnSync("git", ["-C", dir, ...GIT_SAFE, ...args], { encoding: "utf8", timeout: 60_000, env: releaseGitEnv(home, dir), stdio: ["ignore", "pipe", "ignore"] });
   const out = (args) => {
     const r = git(args);
     return r.status === 0 ? r.stdout : null;

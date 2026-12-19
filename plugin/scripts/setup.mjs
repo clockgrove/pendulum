@@ -40,7 +40,6 @@ import { PROJECTION, WAITING_DESCRIPTION } from "./lib/reconcile.mjs";
 import { DEFAULTS, PENDULUM_VERSION, localRoute, SECRET_INPUTS, VARIABLE_SETTINGS, WORKFLOW_SETTINGS, mask, moneyLoosened, parseArgs, resolveInputs, validationRun } from "./lib/inputs.mjs";
 import { ADAPTERS } from "./lib/adapters/sandbox.mjs";
 import { RELEASE_TAG, olderRelease, parseMaintainer, protectedPaths, unprotectedFiles } from "./lib/logic.mjs";
-import { tagCommit } from "./lib/release.mjs";
 import { ciRunner, ciWorkflowTriggers, neededSecrets, secretReferences, runnerLabels, setupRuns, unreadableRunners } from "./doctor.mjs";
 import { parseYaml, workflowEvents, writeGrants } from "./lib/yaml.mjs";
 import { ACCOUNT_HARNESSES, ROUTE_AUTO_ENV, ROUTE_CREDENTIAL_INPUTS, routeAccounts, routeAccountsText, routeCredentialRef, validAccountName } from "./lib/accounts.mjs";
@@ -532,6 +531,12 @@ export function actionPinTag({ action, explicit, before }) {
   if (COMMIT.test(ref)) return null;
   const hadCommit = !!before?.action && COMMIT.test(before.action.slice(before.action.lastIndexOf("@") + 1));
   return explicit.action || hadCommit ? ref : null;
+}
+
+/** The commit `git ls-remote` output names for `tag`: the peeled `refs/tags/TAG^{}` of an annotated tag, else `refs/tags/TAG`; else null. */
+export function tagCommit(out, tag) {
+  const refs = new Map(String(out).split("\n").map((l) => l.trim().split(/\s+/)).filter((f) => f.length === 2 && COMMIT.test(f[0])).map(([sha, ref]) => [ref, sha]));
+  return refs.get(`refs/tags/${tag}^{}`) ?? refs.get(`refs/tags/${tag}`) ?? null;
 }
 
 /**
