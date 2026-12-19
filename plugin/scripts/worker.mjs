@@ -27,7 +27,7 @@ import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";
 import { cutOffStands, unknownRuns, unpricedCodex } from "./lib/usage.mjs";
 import { REVIEW_LABEL, resumeReason, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, cutOffStop, awaitedExit, decideExit, exitValidation, validationOutweighs, decisionsRead, planAskedOf, planDecidedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote } from "./lib/logic.mjs";
-import { TASK_CARD_TEMPLATE, answersSince, checkoutStep, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, diedRetry, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, harnessAsker, lastPass, PLAN_LEDGER_FAILED, checkoutState, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskMarked, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, recordResolution, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedEnd, stoppedRebase, unreadNow, validationLoop, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
+import { TASK_CARD_TEMPLATE, checkoutStep, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, diedRetry, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, harnessAsker, lastPass, PLAN_LEDGER_FAILED, checkoutState, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskMarked, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, recordResolution, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedEnd, stoppedRebase, unreadNow, validationLoop, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
 import { openBaseRuns } from "./lib/base-runs.mjs";
@@ -49,7 +49,7 @@ import { openStageHosts, stageReadsFile, prepareClone, refusalExit, srtConfined 
 import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/network.mjs";
 import { beginStage, endLease, keepLease, takePick } from "./lib/act.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
-import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, QUESTION_STANDS, questionStands, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
+import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { donePrs, exitFromOut, sanitize, handoverCarrier, handoverChecker, heldRefusal, handoverOnIssue, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger } from "./lib/handoff.mjs";
 import { PLAN_FILE, claimOf, leftAfter, parsePlan, partsBlock, planExit, planProofsIn } from "./lib/ledger.mjs";
 import { askKey, decidedEntries, lateQuestion, proofFacts, proofQuestion, reaskedUnprovable, unprovable } from "./lib/proofs.mjs";
@@ -662,7 +662,8 @@ async function main() {
   }
   // The answer check (lib/answer-check.mjs), first thing once the stage's decider exists: a stint that resumes a Question
   // goes on only when the writer comments since it give a decision, so one that does not costs no branch, no Running
-  // mark, no setup, no install, no hand-off and no relay. A send-back resumes no Question; a relaunch or a continued
+  // mark, no setup, no install, no hand-off and no relay. A send-back resumes no Question, nor does the rebase of a
+  // Question's PR marked ready (its review answers it); a relaunch or a continued
   // pause finds its comment's verdict kept on the issue and asks nothing.
   const answerCheck = openAnswerCheck({ inputs, stage: decisionStage });
   const readyDecisions = async () => {
@@ -828,18 +829,6 @@ async function main() {
     await finish("blocked", reason);
     return true;
   };
-  // A send-back of a Question's PR a person marked ready (#1471: conflicting, it gets no review job until it is rebased).
-  // The ready mark answers only with a maintainer's word since the Question, as at its review (reconcile.mjs
-  // questionStands): with none it is a Question again, and nothing is rebased.
-  if (openPr && sentBack && begun.decision.answers) {
-    const answers = await answersSince(repo, openPr, await objectiveDecisions(repo, { issue, prNumber: openPr.number }, token, { strict: true }), token);
-    if (questionStands({ decision: begun.decision, answers })) {
-      log(`PR #${openPr.number}: ${QUESTION_STANDS}`);
-      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: openPr, exit: "question", reason: QUESTION_STANDS, notify: inputs.notify, stage: "rebase" }, token);
-      await finish("question", QUESTION_STANDS);
-      return;
-    }
-  }
   // A send-back's update (#1206): Pendulum's clean rebase, else its merge (outbox.mjs update); the merge's conflicts
   // left in a draft for the conflict pass (`rebaseDraft`), the checkout put on it once setup and the install have run on
   // the branch's own tree (step 4), never on one with conflict markers in a manifest.
@@ -1850,7 +1839,8 @@ async function main() {
     // stage wrote before this send-back) go to the review job, whose reviewer reads them.
     const prReviews = rebaseMode && rebasedTo && outbox.expected() === rebasedTo ? await listReviews(repo, pr.number, token).catch(() => []) : null;
     const cover = prReviews ? reviewsCover(prReviews, issue) : null;
-    let reviewed = !!cover?.reviewed && (!foundation || cover.foundation);
+    // Nor the rebase of a Question's PR marked ready (reconcile.mjs questionReady): its review answers the Question.
+    let reviewed = !!cover?.reviewed && (!foundation || cover.foundation) && !begun.decision.answers;
     if (reviewed) {
       const scope = await reviewScope(outbox.git, { reviews: prReviews, comments: prComments, issue, base: outbox.base, head: rebasedTo });
       if (!scope.covered) {

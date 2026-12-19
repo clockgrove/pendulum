@@ -625,8 +625,7 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveL
 /**
  * Whether a Running or In-review Objective (`issue`, as listed) needs attention (attention.mjs attentionOf), from its
  * facts as reconcile reads them, built from the reads made already (its `comments`, its `openPr`) and, only as needed,
- * one more: the PR its newest exit record names when none is open, its open PR alone when a review is next (whether it
- * conflicts), its PR's timeline when reconcile waits for a ready
+ * one more: the PR its newest exit record names when none is open, its PR's timeline when reconcile waits for a ready
  * mark (who made it a draft), and its own timeline once a stall is found, so a person's go after the newest exit record
  * (stop.mjs requeuedIn's event; any author, so a doubtful go tells nothing) silences it. Records whose author this token
  * cannot vouch for (not its own login, not Pendulum's App) read as unknown: a lease no one can read is never taken for
@@ -643,16 +642,8 @@ function* attentionRead(repo, issue, { comments, openPr, budget, objectiveLabel,
     pr = yield* getOne(budget, "pull", `repos/${repo.full}/pulls/${named}`);
     if (unread(pr)) return null;
   }
-  const read = (pr) => ({ ...factsOf({ issue, comments, pr, now: githubNow(), label: objectiveLabel, writersKnown: false, maxParts, ...stateSettings(settings) }), progress: stageCardOf(comments, n) });
-  let facts = read(pr);
-  let decision = reconcile(facts);
-  // A review the Action's review job would run: whether its PR conflicts is on the PR read alone, never in a listing.
-  if (decision.stage === "review" && !facts.issue.local && facts.pr?.state === "open" && facts.pr.base === "unknown") {
-    const one = yield* getOne(budget, "pull", `repos/${repo.full}/pulls/${facts.pr.number}`);
-    if (unread(one)) return null;
-    facts = read(one);
-    decision = reconcile(facts);
-  }
+  const facts = { ...factsOf({ issue, comments, pr, now: githubNow(), label: objectiveLabel, writersKnown: false, maxParts, ...stateSettings(settings) }), progress: stageCardOf(comments, n) };
+  const decision = reconcile(facts);
   if (decision.action === "wait" && decision.event === "ready" && facts.pr) {
     const events = yield* getPages(budget, "timeline", `repos/${repo.full}/issues/${facts.pr.number}/timeline`, { issue: facts.pr.number });
     if (unread(events)) return null;

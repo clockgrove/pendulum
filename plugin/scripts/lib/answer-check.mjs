@@ -263,11 +263,13 @@ export async function screenAnswer({ check, repo, issue, since, comments, decisi
  * When the Question this stint resumes was asked: the newest Question among the Objective's exit records (`exits`,
  * reconcile.mjs exitsOf, which a restart retires), unless a Block or a delivery (a send-back's included) was recorded
  * after it, or a trusted activation on the issue's timeline (`events`) started the stint after it. A person can
- * explicitly resume work without an answer by removing Draft. Null when the stint resumes no Question.
+ * explicitly resume work without an answer by removing Draft. Null when the stint resumes no Question, and for a
+ * Question its PR asks (form `pr`): the PR's ready mark answers that one, at its review (reconcile.mjs questionReady),
+ * and the only work stage it gets with no activation is a send-back's rebase.
  */
 export async function questionResumedAt(events, { objectiveLabel, trusted, exits = [] }) {
   const i = exits.findLastIndex((x) => x.kind === "question");
-  if (i < 0 || exits.slice(i + 1).some((x) => x.kind === "blocked" || x.kind === "delivered")) return null;
+  if (i < 0 || exits[i].form === "pr" || exits.slice(i + 1).some((x) => x.kind === "blocked" || x.kind === "delivered")) return null;
   const asked = exits[i].at;
   // GitHub's times have one-second precision: an activation in the record's own second counts as after it.
   for (const e of activationEvents(events, objectiveLabel, { assumeObjective: true })) if (Date.parse(e.created_at) >= Date.parse(asked) && (await trusted(e.actor ?? null, e)) === true) return null;

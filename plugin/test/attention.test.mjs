@@ -84,14 +84,6 @@ test("exit-missing: a stage card newer than the newest exit record, with no reco
   assert.equal(attention([exitsC([delivered]), card("review", at(6), "waiting")], { now: 40, pr: openPr({ labels: [{ name: "pendulum:review-trigger" }] }) }), null);
 });
 
-test("review-conflict: a review that is next on a conflicting PR is a stall on the Action, where no review job starts for one", () => {
-  // A review stage's wait is over on a draft PR that conflicts: nothing sends a draft back, and no pull_request run starts.
-  const waited = { kind: "waiting", stage: "review", at: at(0), pr: 77, event: "wait", until: at(5) };
-  const a = attention([exitsC([waited])], { pr: openPr({ draft: true, mergeable_state: "dirty" }), now: 30 });
-  assert.deepEqual([a.kind, a.since, a.command], ["review-conflict", at(0), `pendulum resume ${N} --repo ${REPO}`]);
-  assert.equal(attention([exitsC([waited])], { pr: openPr({ draft: true }), now: 30 }), null);
-});
-
 test("pr-closed and drafted-silently: reconcile waits on the PR, closed unmerged or made a draft by Pendulum with nothing recorded", () => {
   const closed = attention([exitsC([delivered])], { pr: openPr({ state: "closed", closed_at: at(3) }), now: 30 });
   assert.deepEqual([closed.kind, closed.since, closed.evidence.pr.number], ["pr-closed", at(3), 77]);

@@ -1699,6 +1699,27 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         continue;
       }
       if (await draftHeld(n, events)) continue;
+      // A review of a PR that conflicts with its base is not relaunched (#1471): GitHub starts no review job for one, so
+      // the relaunch would only spend a try. Its dead job's lease released, the In-review pass below sends it back for
+      // its rebase (reconcile.mjs lostLease). The PR as GitHub has settled it: a listing carries no mergeable state.
+      const settled = await getPrSettled(repo, facts.pr.number, opts).catch(() => null);
+      if (!settled) {
+        retry(`PR #${facts.pr.number}`);
+        lostUnsure.add(n);
+        continue;
+      }
+      if (settled.mergeable_state === "dirty") {
+        if (!dryRun && recon[n].facts.lease?.live) {
+          try {
+            await releaseLease(repo, n, facts.lease.holder, opts);
+            await reread(issue);
+          } catch (e) {
+            log(`  #${n}: its lost review's lease could not be released (${String(e?.message || e).slice(0, 120)}); next tick tries again`);
+            retry(`#${n}'s lease`);
+          }
+        }
+        continue;
+      }
       const d = await decideLost(issue, events, { lost: "vanished", key: stintKey(facts.lease?.since ?? unbegunAt[n]) });
       if (!d.block) {
         if (capHold(n)) continue;

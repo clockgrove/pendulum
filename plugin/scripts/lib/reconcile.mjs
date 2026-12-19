@@ -982,22 +982,15 @@ export function reconcile(facts) {
 
 /**
  * Whether the Objective's open Question is one its PR asks and that PR is out of draft: the ready mark that answers it
- * (#339). True on every route and under any lease; a person's go after the Question takes its place.
+ * (#339). True on every route and under any lease; a person's go after the Question takes its place. The Question is
+ * still open through a send-back's rebase of that PR (rebaseFirst: the work stage's records after it, none of which
+ * ends a run), so the review that follows the rebase is the one that answers it.
  */
 export function questionReady({ exits, pr, go }) {
-  const last = exits.at(-1);
-  return last?.kind === "question" && last.form === "pr" && !later(go, last.at) && pr?.state === "open" && !pr.draft;
+  const i = exits.findLastIndex((x) => x.kind === "question");
+  if (i < 0 || exits[i].form !== "pr" || later(go, exits[i].at)) return false;
+  return exits.slice(i + 1).every((x) => x.stage === "work" && !RUN_ENDS.has(x.kind)) && pr?.state === "open" && !pr.draft;
 }
-
-/**
- * Whether a person's ready mark sends the PR back to its Question: Pendulum's records hold a Question its PR asks, open
- * (`decision`: questionReady, `answers`), and no maintainer decision came after it (`answers`, the decisions dated
- * after the Question: session.mjs answersSince). Never the PR body's text: leftover wording does not hold an answered
- * Question, and other wording does not let an unanswered one merge.
- */
-export const questionStands = ({ decision = null, answers = [] }) => !!decision?.answers && !answers.length;
-/** The reason of the Question a ready mark with no answer goes back to (questionStands). */
-export const QUESTION_STANDS = "marked ready, but no maintainer answer since the question; answer in a comment on the issue or the PR, then mark it ready again";
 
 /**
  * Whether `lease` is `holder`'s own: it names that holder, or it is the pick (`start <stage>`) of the pass or loop
@@ -1115,7 +1108,8 @@ function onRecords(f, last, exited) {
       if (later(f.go, last.at)) return { state: "Queued", action: "start work", stage: "work", why: "a person resumed it after its Question" };
       if (last.form === "pr") {
         // A Question its PR asks is answered by the PR marked ready: its review's answer pass applies the answer. A
-        // conflicting PR goes back to a worker first (rebaseFirst), and the review after its rebase applies the answer.
+        // conflicting PR goes back to a worker first (rebaseFirst), and the review after its rebase answers the
+        // Question (questionReady).
         if (pr?.state === "open" && !pr.draft) return rebaseFirst(f, last) ?? { state: "In review", action: "answer pass", stage: "review", why: `PR #${pr.number} was marked ready: the answer to its Question` };
         return { state: "Question", action: "nothing", why: "waiting for the answer and the PR marked ready" };
       }

@@ -10,7 +10,7 @@ import { resumeCommand } from "./activation.mjs";
 import { isPendulumApp, isPendulumAppBot, isSelf } from "./logic.mjs";
 
 /** The stalls attentionOf tells, in its order. */
-export const ATTENTION_KINDS = Object.freeze(["loop-away", "review-conflict", "exit-missing", "pr-closed", "drafted-silently"]);
+export const ATTENTION_KINDS = Object.freeze(["loop-away", "exit-missing", "pr-closed", "drafted-silently"]);
 
 /** The decisions after a stage that only wait: nothing starts, so a stage that went silent stays so. */
 const QUIET = new Set(["wait", "nothing", "merge"]);
@@ -44,8 +44,6 @@ export function draftedOf(events, { local = false } = {}) {
  * attention, given reconcile's `decision` on those facts: null, or `{kind, reason, since, until, evidence, command}`:
  * - `loop-away`: a local loop's lease expired with no exit record, and reconcile waits for that machine's serve
  *   (`local-pause`); `until` is when it Blocks, `command` is `pendulum serve`, on the host its holder names;
- * - `review-conflict`: the decision starts a review stage on a PR that conflicts with its base, on an Objective no
- *   local loop runs: the review job starts from a `pull_request` event, and GitHub sends none for a conflicting PR;
  * - `exit-missing`: no lease, and the newest stage card is newer than the newest exit record with no record of its own
  *   (it never wrote its end, or the exit its end names is not the newest record), while the decision only waits;
  * - `pr-closed`: the decision waits for the PR to open again (`pr`): closed unmerged, or gone;
@@ -69,9 +67,6 @@ export function attentionOf(facts, decision, { repo = null } = {}) {
     if (!(decision.action === "wait" && decision.event === "local-pause" && lease)) return null;
     const host = holderHost(lease.holder);
     return told("loop-away", `the local loop on ${host} holding it for ${lease.action} stopped renewing its lease at ${iso(lease.renewed)}; it Blocks at ${iso(decision.until)} unless that machine's \`pendulum serve\` takes it up`, lease.renewed, { holder: lease.holder, host, action: lease.action, renewed: iso(lease.renewed), expires: iso(lease.expires), exit: exitOf(last) }, { until: decision.until, command: "pendulum serve" });
-  }
-  if (decision.stage === "review" && !QUIET.has(decision.action) && !issue.local && pr?.state === "open" && pr.base === "conflicting") {
-    return told("review-conflict", `its review is next, but PR #${pr.number} conflicts with its base and GitHub starts no review job for a conflicting PR`, last?.at, { pr: { number: pr.number, draft: pr.draft, mergeableState: pr.mergeableState }, exit: exitOf(last), decision: decisionOf(decision) });
   }
   if (!QUIET.has(decision.action)) return null;
 
