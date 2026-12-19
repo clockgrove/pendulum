@@ -2714,6 +2714,46 @@ export const SCENARIOS = [
     },
   },
   {
+    name: "blocker-hold",
+    issues: "#1467",
+    minutes: 90,
+    proves: "a GitHub issue dependency (blocked by) added to an Objective whose PR is open holds it: the PR becomes a draft and does not merge, the Objective carries pendulum:waiting, and once the blocker closes it goes on by itself and merges through that same PR",
+    cost: "one small Objective (a work stage, a review it may stop, then a work and a review stage)",
+    changes: "opens one plain issue, the blocker, on the bench repository, adds it to the Objective as a GitHub issue dependency and closes it",
+    covers: ["plugin/scripts/lib/stop.mjs", "plugin/scripts/lib/act.mjs"],
+    bases: ["evenDigitsOf"],
+    steps: ["file the Objective; wait for its PR", "open a plain issue and add it to the Objective as a blocker (GitHub's REST dependency, by its issue id)", "dispatch a tick; wait until the PR is a draft and the Objective carries pendulum:waiting: assert the PR is not merged and the issue is open", "close the blocker; dispatch a tick", "wait for the Objective to end: assert it closed and the PR that was held merged", "sweep"],
+    objectives: ([fn]) => [mathObjective(fn, "how many even decimal digits an integer has", `\`${fn}(0)\` returns 1, \`${fn}(7)\` returns 0, \`${fn}(1284)\` returns 3 and \`${fn}(-305)\` returns 1 (the sign is ignored)`)],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      const f = await c.file(o);
+      const n = f.number;
+      const pr = await c.prOrEnd(n, { until: Date.now() + 45 * 60_000 });
+      const x = await c.api(`repos/${c.repo}/issues`, { method: "POST", body: { title: `Blocker of the ${o.fn} Objective (blocker-hold scenario)`, body: `Blocks #${n} once it has started; the scenario closes it (bench/drill.mjs --scenario blocker-hold).` } });
+      const close = () => c.api(`repos/${c.repo}/issues/${x.number}`, { method: "PATCH", body: { state: "closed", state_reason: "completed" } });
+      try {
+        await c.api(`repos/${c.repo}/issues/${n}/dependencies/blocked_by`, { method: "POST", body: { issue_id: x.id } });
+        c.evidence.blocker = x.number;
+        await c.dispatchTick();
+        // Held by whichever pass reads it first: its review stage's own watch or merge gate, or the dispatcher's tick.
+        const held = await c.waitFor(`#${n} held on #${x.number}`, async () => ((await c.pull(pr.number)).draft && (await c.issue(n)).labels.includes(WAITING)) || null, { every: 20_000, until: Date.now() + 20 * 60_000, soft: true });
+        const p = await c.pull(pr.number);
+        const v = await c.issue(n);
+        c.evidence.held = { draft: p.draft, merged: p.merged, labels: v.labels, state: v.state };
+        if (!held || p.merged || v.state === "CLOSED") return c.fail(`#${n} was not held on its blocker #${x.number}: PR #${pr.number} ${p.merged ? "merged" : p.draft ? "is a draft" : "is no draft"}, the issue ${v.state}, labels ${v.labels.join(", ")}`);
+      } finally {
+        await close().catch(() => null);
+      }
+      await c.dispatchTick();
+      const end = await c.ended(n);
+      const after = await c.prOf(n);
+      const merged = after && (await c.pull(after.number))?.merged;
+      c.evidence.pr = { held: pr.number, ended: after?.number ?? null, merged: !!merged };
+      if (end !== "closed" || !merged || after.number !== pr.number) return c.fail(`#${n} ended ${end} after its blocker #${x.number} closed${after ? `; its newest PR is #${after.number}${after.number === pr.number ? "" : `, not the held PR #${pr.number}`}${merged ? "" : ", not merged"}` : ", no PR"}`);
+      return c.pass(`#${n} held on #${x.number} with PR #${pr.number} open (a draft, ${WAITING}), went on once it closed and merged through the same PR`);
+    },
+  },
+  {
     name: "setup-resume",
     issues: "#1392",
     minutes: 70,

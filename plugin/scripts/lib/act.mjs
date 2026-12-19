@@ -4,7 +4,7 @@
 // and a refusal one meaning, whoever met it.
 import { getPr, listComments, ownHeadPrs, prComment, primeWriters, rest, strictUpToDate, transientError, updatePrBranch, githubNow } from "./github.mjs";
 import { log } from "./inputs.mjs";
-import { dropDropped, dropKept } from "./stop.mjs";
+import { applyStop, dropDropped, dropKept, heldText } from "./stop.mjs";
 import { STATES, closingBook, exitReadBack, exitsOf, holds, leaseOf, ledgerOf, prFact, project, readFacts, reconcile, releaseLease, renewLease, self, takeLease, writeExit, writes, LEASE_RENEW_MS, renewEvery, renewalNext } from "./reconcile.mjs";
 import { applyExit, mergeBlockReason, mergeReadyOne, rebaseBlock, rebaseNotice } from "./session.mjs";
 import { bookLedger } from "./handoff.mjs";
@@ -188,6 +188,8 @@ export async function endLease(repo, issue, who, opts, { env = process.env, exit
  *  - "block": the Block, with its exit record (session.mjs applyExit).
  *  - "ask": the merge pass's Question on the PR (session.mjs conversationSteps "ask"): the PR drafted, its exit record
  *    (applyExit), and the review request to `notify`; only a maintainer's answer and ready mark take it on.
+ *  - "hold": an open blocker's hold on a started Objective: left as a stop leaves it (stop.mjs applyStop), with a
+ *    `stopped` exit record, so it goes on from its branch and PR once every blocker has closed.
  *  - "next part": the merged part's branch deleted and its merge recorded as followed, so the next part starts.
  *  - "finish": the Objective's issue closed when its last PR's merge left it open.
  * A merge followed (a next part, a finish, the split's cap) books its claim on the plan ledger first (`decision.books`,
@@ -268,6 +270,17 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
       const applied = await applyExit(repo, { maxParts: facts.maxParts, issue, pr: prData ?? { number: facts.pr.number }, exit: "question", reason: decision.reason ?? facts.merge?.reason ?? decision.why, notify, stage }, opts);
       log(`  #${issue}: ${applied.exit === "question" ? "Question" : "Blocked"}: ${applied.reason}`);
       return applied.exit === "question" ? { ...out, state: "Question", applied } : { ...out, state: "Blocked", applied: { ...applied, cause: "pendulum" } };
+    }
+    case "hold": {
+      // An open blocker holds a started Objective (#1467) as a person's stop does (stop.mjs applyStop): its PR out of
+      // the merge queue and a draft without the review label, so nothing merges or reviews it. The `stopped` record is
+      // written only once all of that is done: from it reconcile reads Queued, which goes on from the branch and the
+      // PR once every blocker has closed. A step GitHub refused leaves the hold to the next pass.
+      const failed = await applyStop(repo, issue, { pr: prData ?? undefined }, opts);
+      if (failed.length) return { ...out, action: "wait", retry: "hold" };
+      await writeExit(repo, issue, { kind: "stopped", stage, pr: facts.pr?.number ?? null, reason: heldText(facts.issue.blocked) }, opts);
+      log(`  #${issue}: held, ${decision.why}${facts.pr?.state === "open" ? `; PR #${facts.pr.number} is a draft until then` : ""}`);
+      return { ...out, state: "Queued" };
     }
     case "next part":
       await rest(`repos/${repo.full}/git/refs/heads/${encodeURIComponent(`pendulum/${issue}`).replace(/%2F/g, "/")}`, { ...opts, method: "DELETE" }).catch((e) => {

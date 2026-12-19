@@ -32,7 +32,7 @@ import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
 import { openBaseRuns } from "./lib/base-runs.mjs";
 import { openSharedReds } from "./lib/shared-reds.mjs";
-import { DRAFT_LABEL, RESTART_LABEL, claimExit, draftActivationHold, goTrust, labelTrust, objectiveReader, commitExit, confirmRunning, holdIfStopped, parked, stopCause, watchObjective, stageStopSignal, stageStopped } from "./lib/stop.mjs";
+import { DRAFT_LABEL, RESTART_LABEL, claimExit, draftActivationHold, goTrust, labelTrust, objectiveReader, commitExit, confirmRunning, holdIfStopped, parked, stageCause, stopText, watchObjective, withBlockers, stageStopSignal, stageStopped } from "./lib/stop.mjs";
 import { openOutbox } from "./lib/outbox.mjs";
 import { stageRegenerated } from "./lib/regenerated.mjs";
 import { moveRecorder, sendBacksOf, sentBackAt } from "./lib/updates.mjs";
@@ -415,7 +415,7 @@ async function main() {
 
   async function run() {
   // 1. The issue.
-  let issueData = await getIssue(repo, issue, token);
+  let issueData = await withBlockers(repo, await getIssue(repo, issue, token), token);
   // Its visible times from here on in the zone its body names, if any (lib/clock.mjs); the progress comment's too.
   useObjectiveZone(issueData?.body);
   // This stage's own holder (reconcile.mjs stageHolder), unless its parent handed it one (a local loop's stage): the
@@ -423,13 +423,14 @@ async function main() {
   if (!process.env.PENDULUM_LEASE_HOLDER) setHolder(stageHolder(self().holder, "work", issue));
   // A person's stop (lib/stop.mjs stopCause) runs nothing and spends nothing: a draft (pendulum:draft, its Objective
   // label on or not), an issue closed or with its Objective label off, a restart pending (the dispatcher restarts it
-  // from its current text first). A pick of this stage the stop met ends as a stage stopped while it ran ends (#1326):
+  // from its current text first), an open issue that blocks it (#1467: its relations read above, where GitHub counts
+  // any). A pick of this stage the stop met ends as a stage stopped while it ran ends (#1326):
   // its lease taken over (act.mjs takePick), a `stopped` exit record, the lease released and the Objective left
   // stopped (session.mjs stoppedEnd), so reconcile reads a stop, never a lost stage. With no pick it holds nothing.
-  const stop = stopCause(issueData, inputs.objectiveLabel);
+  const stop = stageCause(issueData, inputs.objectiveLabel);
   if (stop) {
-    const skip = stop === "draft" ? `a draft (${DRAFT_LABEL})` : stop === "restart" ? `a restart is pending (${RESTART_LABEL})` : `not an open ${inputs.objectiveLabel} issue`;
-    log(stop === "draft" ? `#${issue} is a draft (${DRAFT_LABEL}); Pendulum never runs a draft; nothing to do` : stop === "restart" ? `#${issue} has ${RESTART_LABEL}: the dispatcher restarts it first; nothing to do here` : `#${issue} is not an open ${inputs.objectiveLabel} issue; nothing to do`);
+    const skip = stop === "draft" ? `a draft (${DRAFT_LABEL})` : stop === "restart" ? `a restart is pending (${RESTART_LABEL})` : stop === "blocked" ? stopText(stop) : `not an open ${inputs.objectiveLabel} issue`;
+    log(stop === "draft" ? `#${issue} is a draft (${DRAFT_LABEL}); Pendulum never runs a draft; nothing to do` : stop === "restart" ? `#${issue} has ${RESTART_LABEL}: the dispatcher restarts it first; nothing to do here` : stop === "blocked" ? `#${issue} is ${skip}; nothing to do here` : `#${issue} is not an open ${inputs.objectiveLabel} issue; nothing to do`);
     leased = await takePick(repo, issue, "work", stop, token).catch((e) => {
       log(`#${issue}: its pick's lease could not be taken over (${String(e?.message || e).slice(0, 120)}); it expires into the lost-stage rule`);
       return null;
@@ -516,7 +517,7 @@ async function main() {
   // The issue's comments are read once and kept current from the stage's own writes; the watch's reads of the issue
   // say when someone else changed it (github.mjs mirrorComments, #1021).
   mirrorComments(repo, issue);
-  const readObjective = objectiveReader({ read: () => getIssue(repo, issue, token), list: () => listComments(repo, issue, token) });
+  const readObjective = objectiveReader({ read: () => getIssue(repo, issue, token), list: () => listComments(repo, issue, token), blockers: (data) => withBlockers(repo, data, token) });
   await readObjective.prime();
   watch = watchObjective({ read: readObjective, label: inputs.objectiveLabel, onStop: (cause) => void stopNow(cause) });
   beforeExit = (commit = false) => confirmRunning({ read: readObjective, label: inputs.objectiveLabel, onStop: (cause) => void stopNow(cause), commit });

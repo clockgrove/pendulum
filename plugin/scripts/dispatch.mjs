@@ -880,6 +880,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // Every Objective's facts, read once this tick and reconciled (lib/reconcile.mjs): its state for every pass below is
   // that decision's, never a label or a card. One whose facts cannot be read is left alone this tick. A pass that
   // changes an Objective's facts (a restart, an answer taken, a merge followed) reads them again (`reread`).
+  // Its open blockers are the ones among the relations read above for the starts (#1467): no read of its own, and
+  // none for an Objective this route does not start.
   const me = self();
   const recon = {};
   const openPrOf = prFinder(repo, cached, {});
@@ -887,7 +889,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const reread = async (issue, extra = {}, { given = false } = {}) => {
     const n = issue.number;
     try {
-      const facts = await readFacts(repo, n, cached, { issue, openPr: (await openPrOf(n)) ?? null, label: inputs.objectiveLabel, holder: me.holder, autoMerge: !!inputs.autoMerge, maxParts: inputs.maxParts, pauseMs: claimPause, reads, ...extra });
+      const facts = await readFacts(repo, n, cached, { issue, openPr: (await openPrOf(n)) ?? null, label: inputs.objectiveLabel, holder: me.holder, autoMerge: !!inputs.autoMerge, maxParts: inputs.maxParts, pauseMs: claimPause, reads, blocked: openBlockersOf({ blockedBy: issue.blockedBy ?? [] }, repo.full).names, ...extra });
       recon[n] = { facts, decision: reconcile(facts) };
       statuses[n] = recon[n].decision.state;
       const stamp = keptStamp(issue, facts.read, { given, listedAt });
@@ -1040,6 +1042,31 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     }
   }
   watch.mark("restart");
+
+  // Held (#1467): an Objective already started (a stage paused or lost, a PR in review) with an open Blocked-by
+  // dependency, as reconcile reads it from the relations above. It is left as a stop leaves it (act.mjs "hold": its PR
+  // a draft out of the merge queue, a `stopped` record), so no pass below reviews, merges, relaunches or resumes it;
+  // Queued from then on, it shows Waiting and goes on from its branch and PR by the picks below once every blocker
+  // has closed. A stage still running stops itself (its watch on the issue, stop.mjs stopCause "blocked"), and its
+  // lease holds this pass until then.
+  for (const issue of wanted) {
+    const n = issue.number;
+    const r = recon[n];
+    if (dryRun || !r || restarting[n] || r.decision.action !== "hold" || !backend().trigger.routes(issue)) continue;
+    const done = await under(n, "hold", () => act(repo, n, r.facts, r.decision, { stage: "dispatch" }, opts)).catch((e) => {
+      log(`  #${n}: its hold could not be written (${String(e?.message || e).slice(0, 120)}); next tick`);
+      return { action: "wait" };
+    });
+    if (done?.action !== "hold") {
+      if (done) retry(`#${n}'s hold`);
+      continue;
+    }
+    // The stop drew it Queued: what was read of its labels follows, so the Waiting draw below writes only that label.
+    r.facts.labels = r.facts.labels.filter((l) => !STATE_LABELS.includes(l));
+    issue.labels = (issue.labels || []).filter((l) => !STATE_LABELS.includes(typeof l === "string" ? l : l.name));
+    cards[n] = PROJECTION.Queued.column;
+    await reread(issue);
+  }
 
   // Recovery: a trusted activation (Draft removed, or the Objective label applied) after the Objective's newest exit
   // record (its Block, its Question, its delivery) puts it back to its work stage. The go is a fact reconcile reads

@@ -15,7 +15,7 @@ import { installEnd } from "./continue.mjs";
 import { withFailureLines } from "./failure-lines.mjs";
 import { planExitAsked } from "./ledger.mjs";
 import { EXIT_ASK_MIN_MS, SESSION_TOTALS_FILE, copilotCreditUsd, decisionSpend, finalText, reservedSpend, openPasses, passesRunning, runHarness, seedSessionTotal, setStageBilling, setStageRan, stagePasses, stageSpendNow, stageSpendSoFar, stageUnstarted, UsageLimitReached } from "./harness.mjs";
-import { STOP_EXIT_MS, STOP_SETTLE_MS, STOP_TIDY_MS, applyStop, claimExit, exitCommitted, labelTrust, lastLabelChange, pendulumEvent, readDraftActivationHold, readRecoveryEpoch, requestStageStop, stopCause, stopText, stoppedRecords } from "./stop.mjs";
+import { STOP_EXIT_MS, STOP_SETTLE_MS, STOP_TIDY_MS, applyStop, claimExit, exitCommitted, labelTrust, lastLabelChange, pendulumEvent, readDraftActivationHold, readRecoveryEpoch, requestStageStop, stopCause, stopText, stoppedRecords, withBlockers } from "./stop.mjs";
 import {
   addLabels,
   awaitChecks,
@@ -6519,7 +6519,7 @@ export const mergeStepWrites = (s) => ("write" in s && s.write !== "overlap") ||
  * enqueue it again or it gets a new head or re-enters; said on the issue as "held for maintainer", `report.reason`),
  * "red-wait" (#1242: an open issue carrying one of `redLabels` says the default branch is red, and the PR does not
  * reference it: nothing is enqueued or merged until it closes; red-hold.mjs, `report.reason` and `report.red`),
- * or "stopped" (its Objective is stopped or waits for its restart, read first, from `issueData` when the caller has it: nothing merges; the stop's
+ * or "stopped" (its Objective is stopped, waits for its restart or is blocked by an open issue, read first, from `issueData` when the caller has it: nothing merges; the stop's
  * tidy takes the PR out of the queue; an issue that cannot be read is "pending"). In the
  * queue, an entry whose merge_group commit started no check run within `stall.queueMs`, or whose required check started
  * and made no progress (its current step far past its normal duration, or past the fallback bound `hungMs`, else
@@ -6561,7 +6561,8 @@ export async function mergeReadyOne(repo, ctx, opts) {
       case "pr":
         return getPr(repo, prNumber, opts);
       case "issue":
-        return getIssue(repo, issue, opts);
+        // With its Blocked-by relations where GitHub counts any: an open blocker merges nothing (mergeGate, #1467).
+        return getIssue(repo, issue, opts).then((data) => withBlockers(repo, data, opts));
       case "timeline":
         return listTimeline(repo, issue, opts);
       case "pr-timeline":
@@ -6721,7 +6722,7 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
   const pr = yield { read: "pr" };
   if (pr.state !== "open" || pr.draft) return "not-open";
   report.prHead = pr.head?.sha ?? null;
-  // A stopped Objective (its label removed, its issue closed, a restart asked for, a draft: stop.mjs stopCause) never merges, whoever runs this pass:
+  // A stopped Objective (its label removed, its issue closed, a restart asked for, a draft, an open blocker: stop.mjs stopCause) never merges, whoever runs this pass:
   // the dispatcher (with the issue it listed), a review stage that has not seen the stop yet, a local loop following it.
   // An issue that cannot be read merges nothing now: the caller tries again.
   let issueNow = issueData;

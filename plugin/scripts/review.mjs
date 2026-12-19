@@ -143,7 +143,7 @@ import {
   ANSWER_ROUNDS,
 } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
-import { claimExit, commitExit, confirmRunning, holdIfStopped, draftActivationHold, labelTrust, objectiveReader, parked, readRecoveryEpoch, reopenExit, reviewCueTrusted, stopCause, stopText, watchObjective, stageStopSignal, stageStopped } from "./lib/stop.mjs";
+import { claimExit, commitExit, confirmRunning, holdIfStopped, draftActivationHold, labelTrust, objectiveReader, parked, readRecoveryEpoch, reopenExit, reviewCueTrusted, stageCause, stopText, watchObjective, withBlockers, stageStopSignal, stageStopped } from "./lib/stop.mjs";
 import { timelineOf } from "./lib/relaunch.mjs";
 import { CODE_SCANNING, answeredReviewers, clearWait, exitUnaddressed, thirdPartyStep, waitEnd } from "./lib/third-party-review.mjs";
 import { baseCheckRun, baseCheckTick, baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
@@ -1826,10 +1826,10 @@ async function main() {
   }
   // A stopped Objective (its label removed, its issue closed: stop.mjs) gets no review: the label comes off and nothing
   // else changes. From here on the stage stops when a person stops it (session.mjs stopStage).
-  const issueNow = await getIssue(repo, issue, token);
+  const issueNow = await withBlockers(repo, await getIssue(repo, issue, token), token);
   // Its visible times from here on in the zone its body names, if any (lib/clock.mjs); the progress comment's too.
   useObjectiveZone(issueNow?.body);
-  const stopped = stopCause(issueNow, inputs.objectiveLabel);
+  const stopped = stageCause(issueNow, inputs.objectiveLabel);
   if (stopped) {
     log(`#${issue}: ${stopText(stopped, inputs.objectiveLabel)}; no review`);
     await dropLabel();
@@ -1920,7 +1920,7 @@ async function main() {
   // The issue's comments are read once and kept current from the stage's own writes; the watch's reads of the issue
   // say when someone else changed it (github.mjs mirrorComments, #1021).
   mirrorComments(repo, issue);
-  const readObjective = objectiveReader({ read: () => getIssue(repo, issue, token), list: () => listComments(repo, issue, token) });
+  const readObjective = objectiveReader({ read: () => getIssue(repo, issue, token), list: () => listComments(repo, issue, token), blockers: (data) => withBlockers(repo, data, token) });
   await readObjective.prime();
   watch = watchObjective({ read: readObjective, label: inputs.objectiveLabel, onStop: (cause) => void stopNow(cause) });
   beforeExit = (commit = false) => confirmRunning({ read: readObjective, label: inputs.objectiveLabel, onStop: (cause) => void stopNow(cause), commit });
@@ -3607,7 +3607,7 @@ async function main() {
           const end = await endStage(repo, issue, { prData: pr, notify: inputs.notify, stage: "review", deferSendBack: true, rebaseLimit: inputs.rebaseLimit, merge: { queue: await hasMergeQueue(repo, token).catch(() => true), tends: stageTends(), checkNames: inputs.ciChecks, actionsToken: inputs.githubToken || null, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, commentCheck: () => openCommentCheck({ inputs, stage: decisionStage }), reviewPolicy: inputs.reviewPolicy, redLabels: inputs.redLabels, thirdParty, editCheck } }, token, { read: { label: inputs.objectiveLabel, maxParts: inputs.maxParts, queue: await hasMergeQueue(repo, token).catch(() => true), autoMerge: true, rebase: { limit: inputs.rebaseLimit } } });
           log(`PR #${pr.number}: ${end.decision.action} -> ${end.action}${end.how ? ` (${end.how})` : ""}: ${end.why}`);
           // Stopped since the stage's last read: nothing merged, and the stage ends as a stop does.
-          if (end.how === "stopped") stoppedAtMerge = stopCause(await getIssue(repo, issue, token).catch(() => null), inputs.objectiveLabel) || "unlabeled";
+          if (end.how === "stopped") stoppedAtMerge = stageCause(await getIssue(repo, issue, token).then((data) => withBlockers(repo, data, token), () => null), inputs.objectiveLabel) || "unlabeled";
           if (end.applied) {
             // A Block, or the merge pass's Question on the PR (act.mjs "ask", #1190): the stage ends on it as applied.
             ended = end.applied;

@@ -273,8 +273,8 @@ export function* followSteps({ issue, prNumber, pollMs = 60_000, inputs, now = D
       }
       // A Block or the merge pass's Question on the PR (act.mjs "ask"), applied by the pass: only a person takes it on.
       if (m.applied) return false;
-      if (how === "stopped") {
-        log(`#${issue}: the Objective was stopped; PR #${prNumber} is not merged`);
+      if (how === "stopped" || m.action === "hold") {
+        log(`#${issue}: ${m.action === "hold" ? `held, ${m.why}` : "the Objective was stopped"}; PR #${prNumber} is not merged`);
         return false;
       }
       if (how === "held") {
