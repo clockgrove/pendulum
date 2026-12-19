@@ -1746,10 +1746,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * committed with parents `from` and `onto` (`sha`, with Pendulum's identity, `box.author`): the result when
    * `conflicts` is empty, else the draft the conflict pass's checkout is put on. {from, onto, sha, conflicts, stages
    * (path to {1, 2, 3} entries, `<mode> <blob>`), settled, generated, shapes, handover, person}; rejects when git fails.
-   * `shapes` (#1465): for each of `conflicts` both sides changed, {on, branch, main}: the lines each side's change to the
-   * file adds and removes from the base (`{added, removed}`, git's numstat of the stage's blobs), and `on`, the side
-   * that changed more of them ("main" when they are equal): the version the conflict pass builds the file on, the
-   * other side's change re-applied to it (update.mjs rebuildOf).
+   * `shapes` (#1465): for each of `conflicts` both sides changed, {branch, main}: the lines each side's change to the
+   * whole file adds and removes from the base (`{added, removed}`, git's numstat of the stage's blobs), clean hunks
+   * included: facts the conflict pass's brief states (update.mjs rebuildOf), which decide nothing.
    */
   box.draft = async ({ from, onto }) => {
     const r = await git(["-c", "merge.conflictStyle=merge", "merge-tree", "--write-tree", "--no-messages", "-z", from, onto]);
@@ -1775,7 +1774,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     const shape = async (p, st) => {
       if (!st[1] || !st[2] || !st[3]) return;
       const [branch, main] = [await changed(st[1], st[2]), await changed(st[1], st[3])];
-      out.shapes.set(p, { on: branch.added + branch.removed > main.added + main.removed ? "branch" : "main", branch, main });
+      out.shapes.set(p, { branch, main });
     };
     const marks = [`<<<<<<< ${from}`, `>>>>>>> ${onto}`];
     const declared = await box.generated(paths, onto);
