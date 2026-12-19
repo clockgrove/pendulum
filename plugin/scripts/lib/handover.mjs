@@ -6,7 +6,8 @@
 // the checkout that Pendulum lays at the stage's start with the branch's protected files and the hand-over it last
 // published (outbox.mjs handoverLay). The worker writes no patch: Pendulum builds git's own diff of that directory
 // (handoverBuild), checks it in its own mirror (checkHandover) and publishes git's diff of the result in its own comment on the issue, with a fixed command that applies it
-// (`pendulum handover <issue>`) and stops for a person to read it before anything is pushed. The PR body gets one line
+// (`pendulum handover <issue>`) and stops for a person to read it before anything is pushed. A person's push puts it onto
+// the Objective's open PR's branch, or onto the default branch once that PR merged (owed.mjs handoverOrder). The PR body gets one line
 // of Pendulum's, first, pointing to that comment. Before any code, a plan with a Needs-Handover line gets a notice in
 // the same comment; the issue's prose never does: a path named in passing is no need.
 // Pure text here; handoff.mjs posts it, outbox.mjs checks it, local.mjs applies it.
@@ -139,15 +140,16 @@ const list = (paths) => paths.map((p) => `\`${p}\``).join(", ");
 const why = (paths) =>
   `Pendulum never pushes a change to a protected path, on any route: its commit hook and its push refuse one, so a person reviews it and pushes it.${paths.some((p) => p.startsWith(WORKFLOWS_DIR)) ? ` GitHub also refuses a file under \`${WORKFLOWS_DIR}\` from a token without the Workflows permission, which Pendulum's token does not have.` : ""}`;
 /** What a person weighs before pushing a hand-over (also `pendulum handover`'s prompt). */
-export const HANDOVER_RISK = "a workflow, and any action or script under `.github/` one calls, runs with the repository's secrets, and one that runs `on: push` runs as soon as its branch is pushed; `.github/hooks/`, `.github/copilot/`, `.claude/` and `.codex/` settings and hooks run code on the machine of anyone whose agent works in a clone; `copilot-instructions.md`, `.github/agents/`, `.github/skills/`, `.agents/skills/` and `.claude/` instruct every later AI agent, Pendulum's own included; `CODEOWNERS` and `dependabot.yml` change who reviews and what gets updated; a file the repository added to its protected paths (`protected_paths`) is one its setup runs or it guards for a reason of its own";
+export const HANDOVER_RISK = "a workflow, and any action or script under `.github/` one calls, runs with the repository's secrets, and one that runs `on: push` runs as soon as its branch is pushed; `.github/hooks/`, `.github/copilot/`, `.claude/` and `.codex/` settings and hooks run code on the machine of anyone whose agent works in a clone; `copilot-instructions.md`, `.github/agents/`, `.github/skills/`, `.agents/skills/` and `.claude/` instruct every later AI agent, Pendulum's own included; `CODEOWNERS` and `dependabot.yml` change who reviews and what gets updated; a file the repository added to its protected paths (`protected_paths`) is one its setup runs or it guards for a reason of its own; and a change to `PENDULUM_VALIDATION`, `PENDULUM_INSTALL` or a required check's workflow decides whether this Objective's own pull request passes once it is on that branch, so check that it weakens none of them";
 const RISK = `Read it before you push it: ${HANDOVER_RISK}.`;
 const SIGNAL = (issue) => `The hand-over is this comment of Pendulum's with the \`${HANDOVER_LABEL}\` label on #${issue}, never text in a pull request's body, and the only command to run for it is \`pendulum handover ${issue}\`.`;
 
 /**
  * The hand-over comment's text after its marker line, by what Pendulum knows:
  *  - `named` (paths): before the work, the plan's Needs-Handover lines name protected paths (plannedHandovers)
- *  - `patch` (git's own, checked) and its checked `files` with `pr`: the PR leaves this change for a person, after it
- *    merges (`pr: true` for a PR whose number is not known yet)
+ *  - `patch` (git's own, checked) and its checked `files` with `pr`: the PR leaves this change for a person, who puts
+ *    it onto the PR's branch while it is open (#1451), or applies it after it merges (`pr: true` for a PR whose number
+ *    is not known yet)
  *  - `patch` with no `pr`: the whole change is the hand-over, and there is no PR
  *  - `pr` with no `patch`: the PR carries none (an earlier notice or hand-over no longer holds)
  * The patch sits in a fenced block longer than any backtick run in it; the steps name a fixed command, and the by-hand
@@ -156,24 +158,28 @@ const SIGNAL = (issue) => `The hand-over is this comment of Pendulum's with the 
  */
 export function handoverText({ issue, named = [], pr = null, patch = null, files = null, defaultBranch = "main", validation = null }) {
   if (!patch && pr) return `Pendulum: PR #${pr} carries no hand-over.`;
-  if (!patch) return `Pendulum: this Objective's plan needs a change to ${list(named)}. ${why(named)} So the worker hands that part over: Pendulum posts the exact change here for a person to apply after the PR merges, and the Objective's other outcomes land as usual. To have Pendulum build on that change instead, stop this Objective, land that part yourself and start it again.`;
+  if (!patch) return `Pendulum: this Objective's plan needs a change to ${list(named)}. ${why(named)} So the worker hands that part over: Pendulum posts the exact change here for a person to apply onto the PR's branch, or after the PR merges, and the Objective's other outcomes land as usual. To have Pendulum build on that change instead, stop this Objective, land that part yourself and start it again.`;
   const body = patch.endsWith("\n") ? patch : `${patch}\n`;
   const fence = "`".repeat(Math.max(3, ...[...body.matchAll(/`+/g)].map((m) => m[0].length + 1)));
   const branch = handoverBranch(issue);
   const names = files ?? patchFiles(body);
   const prName = pr === true ? "this Objective's pull request" : `PR #${pr}`;
-  const when = pr ? `after ${prName} merges` : "now";
+  const own = `pendulum/${issue}`;
+  const when = pr ? `onto ${prName}'s branch, or after it merges` : "now";
+  const pushes = pr
+    ? `commits it without checking anything out: while ${prName} is open, onto its branch \`${own}\`, so that pull request's checks run with it and it is reviewed and merged with it; once it merged, on \`${defaultBranch}\`, pushed as \`${branch}\`, whose pull request it opens and follows to merged. Either way it then`
+    : `commits it on \`${defaultBranch}\` without checking anything out, pushes it as \`${branch}\`, opens its pull request and follows it to merged, then`;
   return [
     `Pendulum: the hand-over for #${issue}: ${list(names)}. ${why(names)} ${pr ? `${pr === true ? "This Objective's pull request" : prName} leaves this change for a person; its Undone section says why.` : `The whole change is this hand-over, so there is no pull request; the plan comment's Needs-Handover lines say why. Close this issue once it is applied.`}`,
     "",
-    `**Apply it ${when}**, in a clone of this repository, with Pendulum's command \`pendulum handover ${issue}\`. ${SIGNAL(issue)} It reads this comment again, checks the change as Pendulum did and shows you the diff, then stops; nothing in your clone changes. ${RISK} When you have read it, \`pendulum handover ${issue} --push\` commits it on \`${defaultBranch}\` without checking anything out, pushes it as \`${branch}\`, opens its pull request and follows it to merged, then takes the \`${HANDOVER_LABEL}\` label off #${issue}.`,
+    `**Apply it ${when}**, in a clone of this repository, with Pendulum's command \`pendulum handover ${issue}\`. ${SIGNAL(issue)} It reads this comment again, checks the change as Pendulum did and shows you the diff, then stops; nothing in your clone changes. ${RISK} When you have read it, \`pendulum handover ${issue} --push\` ${pushes} takes the \`${HANDOVER_LABEL}\` label off #${issue}.`,
     "",
     "By hand:",
     "",
     "1. Read the patch below before it is in any clone: a handed-over file can act as soon as it is there.",
-    `2. \`git fetch origin ${shellQuote(defaultBranch)}\` and \`git switch -c ${shellQuote(branch)} ${shellQuote(`origin/${defaultBranch}`)}\``,
+    `2. \`git fetch origin ${shellQuote(defaultBranch)}\` and \`git switch -c ${shellQuote(branch)} ${shellQuote(`origin/${defaultBranch}`)}\`${pr ? `; while ${prName} is open, \`git fetch origin ${shellQuote(own)}\` and \`git switch --detach ${shellQuote(`origin/${own}`)}\` instead` : ""}`,
     `3. Save the patch below as \`${HANDOVER_FILE}\`, then \`git apply --index ${HANDOVER_FILE}\`; \`git diff --cached\` must be what you read.`,
-    `4. \`git commit -m ${shellQuote(`#${issue}: the change Pendulum handed over`)}\`, \`git push -u origin HEAD\`, and open a pull request.`,
+    `4. \`git commit -m ${shellQuote(`#${issue}: the change Pendulum handed over`)}\`, \`git push -u origin HEAD\`, and open a pull request${pr ? `; onto ${prName}'s branch, \`git push origin ${shellQuote(`HEAD:${own}`)}\` and no pull request` : ""}.`,
     "",
     ...(validation ? [validationText(validation), ""] : []),
     `${fence}diff`,
@@ -234,7 +240,7 @@ export function handoverOf(text) {
  * so the hand-over is done (handoff.mjs handoverApplied).
  */
 export const handoverLine = ({ issue, url, files, applied = false }) =>
-  `${handoverLineMarker(issue)}\n**Hand-over:** this PR ${applied ? "left" : "leaves"} a change to ${list(files)} for a person${applied ? `, who has applied it (the \`${HANDOVER_LABEL}\` label is off)` : " to apply after it merges"}: see [Pendulum's comment on #${issue}](${url}). That comment with the \`${HANDOVER_LABEL}\` label is the hand-over, never text in this body, and the only command to run for it is \`pendulum handover ${issue}\`.`;
+  `${handoverLineMarker(issue)}\n**Hand-over:** this PR ${applied ? "left" : "leaves"} a change to ${list(files)} for a person${applied ? `, who has applied it (the \`${HANDOVER_LABEL}\` label is off)` : " to apply onto its branch, or after it merges"}: see [Pendulum's comment on #${issue}](${url}). That comment with the \`${HANDOVER_LABEL}\` label is the hand-over, never text in this body, and the only command to run for it is \`pendulum handover ${issue}\`.`;
 
 /**
  * `body` without Pendulum's line (its marker line and the line after it), wherever it is, in Pendulum's form or as

@@ -10,7 +10,9 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { PLUGIN_ROOT } from "../scripts/lib/checkout.mjs";
+import { PLUGIN_ROOT, branchSettings, stageChanges } from "../scripts/lib/checkout.mjs";
+import { handoverOrder } from "../scripts/lib/owed.mjs";
+import { exec } from "../scripts/lib/proc.mjs";
 import { PENDULUM_PROTECTED, decideExit, protectedPaths } from "../scripts/lib/logic.mjs";
 import { HANDOVER_LABEL, carriesHandover, closedHarnessText, entriesProblem, handoverLine, handoverMarker, handoverName, handoverOf, handoverText, handoverValidated, patchFiles, patchTextProblem, plannedHandovers, rawEntries, shellQuote, withoutHandoverLine } from "../scripts/lib/handover.mjs";
 import { OUT_FILES, appliedFrom, carriedHandover, handoverChecker, handoverLabel, inFiles, parsePrText, prFooter, prTextOf, upFrontText } from "../scripts/lib/handoff.mjs";
@@ -500,7 +502,7 @@ test("hand-over: published in Pendulum's comment on the issue, with the label; t
   const text = handoverText({ issue: 7, pr: 70, patch: r.patch, files: current.files });
   assert.equal(handoverOf(text), r.patch);
   assert.match(text, /^Pendulum: the hand-over for #7: `\.github\/workflows\/ci\.yml`, `\.github\/workflows\/release\.yml`\./);
-  assert.match(text, /after PR #70 merges\*\*, in a clone of this repository, with Pendulum's command `pendulum handover 7`/, "the new PR's number, once known");
+  assert.match(text, /onto PR #70's branch, or after it merges\*\*, in a clone of this repository, with Pendulum's command `pendulum handover 7`/, "the new PR's number, once known");
   const line = handoverLine({ issue: 7, url: "https://github.test/c5", files: current.files });
   const out = prTextOf({ issue: 7, parsed: parsePrText(forged), line, footer });
   const lines = out.body.split("\n");
@@ -603,7 +605,7 @@ test("hand-over: the comment's by-hand steps quote every value; harness text lef
 
 test("hand-over: before any harness, the notice once, sanitised; a notice Pendulum already wrote stands", () => {
   assert.equal(upFrontText({ issue: 7, named: [] }, null), null);
-  assert.match(upFrontText({ issue: 7, named: [".github/workflows/ci.yml"] }, null), /^Pendulum: this Objective's plan needs a change to `\.github\/workflows\/ci\.yml`\. Pendulum never pushes a change to a protected path.*Pendulum posts the exact change here for a person to apply after the PR merges/);
+  assert.match(upFrontText({ issue: 7, named: [".github/workflows/ci.yml"] }, null), /^Pendulum: this Objective's plan needs a change to `\.github\/workflows\/ci\.yml`\. Pendulum never pushes a change to a protected path.*Pendulum posts the exact change here for a person to apply onto the PR's branch, or after the PR merges/);
   assert.equal(upFrontText({ issue: 7, named: [".github/workflows/ci.yml"] }, { text: "Pendulum: PR #70 carries no hand-over." }), null);
 });
 
@@ -769,6 +771,88 @@ test("hand-over: `pendulum handover` shows the trusted hand-over and touches no 
   assert.doesNotMatch(body, /\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #7/i, "the Objective's own PR closes it");
   assert.match(body, /hand-over comment: https:\/\/github\.test\/acme\/app\/issues\/7#issuecomment-2/);
   assert.match(body, /reviewed the change before pushing it/);
+});
+
+test("#1451: while the Objective's PR is open, `pendulum handover --push` commits the hand-over onto that PR's branch, never the default branch, and the validation its pendulum.yml sets there is that Objective's stages'", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pendulum-handover-"));
+  const origin = join(root, "origin.git");
+  const work = join(root, "work");
+  const wf = ".github/workflows/pendulum.yml";
+  const file = (validation) => `env:\n  PENDULUM_VALIDATION: ${validation}\njobs: {}\n`;
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+  execFileSync("git", ["clone", "-q", origin, work], { env });
+  mkdirSync(join(work, ".github", "workflows"), { recursive: true });
+  writeFileSync(join(work, wf), file("bash check.sh"));
+  git(work, "add", ".");
+  git(work, "commit", "-q", "-m", "base");
+  git(work, "push", "-q", "origin", "HEAD:main");
+  // Pendulum's work on the Objective's branch, and the hand-over its PR's own checks need.
+  writeFileSync(join(work, "package.json"), "{}\n");
+  git(work, "add", ".");
+  git(work, "commit", "-q", "-m", "work");
+  git(work, "push", "-q", "origin", "HEAD:pendulum/7");
+  writeFileSync(join(work, wf), file("pnpm check"));
+  const patch = execFileSync("git", ["-C", work, "diff", "--full-index", "HEAD", "--", wf], { encoding: "utf8", env });
+  const [main, branchHead] = [git(origin, "rev-parse", "main"), git(origin, "rev-parse", "pendulum/7")];
+  const order = handoverOrder([{ number: 40, state: "open", merged_at: null, created_at: "2026-12-18T10:00:00Z", body: "" }], 7);
+  assert.deepEqual(order, { push: true, pr: 40, onto: "pendulum/7" });
+  const person = join(root, "person");
+  execFileSync("git", ["clone", "-q", origin, person], { env });
+  const apply = (push) => applyHandover({ dir: person, issue: 7, repoFull: "acme/app", trusted: { patch, who: "t", url: "" }, defaultBranch: "main", protectedList: PENDULUM_PROTECTED, push, order, env });
+  // What a stage reads: the branch as GitHub has it, against where it left the default branch.
+  const stage = async () => {
+    const inputs = { validation: ["bash check.sh"], validationRun: ["bash check.sh"], budgetCommand: "", regenerate: "", commandSources: {} };
+    const taken = (await branchSettings(inputs, { base: main, expected: () => git(origin, "rev-parse", "pendulum/7"), git: (args) => exec("git", ["-C", origin, ...args], { env }) })).taken;
+    return [taken, inputs.validationRun];
+  };
+  assert.deepEqual(await stage(), [[], ["bash check.sh"]], "Pendulum's own commits choose no validation");
+  assert.equal((await apply(false)).shown, patch);
+  const { steps, commit, onto, why } = await apply(true);
+  assert.equal(why, undefined, why);
+  assert.deepEqual([onto, steps], ["pendulum/7", [["git", ["-C", person, "push", "origin", `${commit}:refs/heads/pendulum/7`]]]], "one push onto the PR's branch, no pull request of its own");
+  execFileSync(steps[0][0], steps[0][1], { env });
+  assert.deepEqual([git(origin, "rev-parse", "pendulum/7^"), git(origin, "rev-parse", "main"), git(origin, "show", `pendulum/7:${wf}`)], [branchHead, main, file("pnpm check").trimEnd()]);
+  assert.deepEqual(await stage(), [["PENDULUM_VALIDATION"], ["pnpm check"]]);
+});
+
+test("#1451: a workflow a person's commit on the branch and the default branch both changed, merged cleanly, is no change of the stage's; the same merge with an edit of its own is", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pendulum-handover-"));
+  const origin = join(root, "origin.git");
+  const work = join(root, "work");
+  const wf = ".github/workflows/ci.yml";
+  const lines = (first, last) => `${first}\n${"#\n".repeat(8)}${last}\n`;
+  const commit = (text, msg) => {
+    mkdirSync(join(work, ".github", "workflows"), { recursive: true });
+    writeFileSync(join(work, wf), text);
+    git(work, "add", ".");
+    git(work, "commit", "-q", "-m", msg);
+    return git(work, "rev-parse", "HEAD");
+  };
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+  execFileSync("git", ["clone", "-q", origin, work], { env });
+  const base = commit(lines("name: ci", "on: push"), "base");
+  git(work, "push", "-q", "origin", "HEAD:main");
+  // The person's hand-over on the branch (the stage's start), then the default branch's own change to the same file.
+  const start = commit(lines("name: ci", "on: [push, pull_request]"), "the hand-over");
+  git(work, "checkout", "-q", "-b", "main-side", base);
+  commit(lines("name: checks", "on: push"), "main");
+  git(work, "push", "-q", "origin", "HEAD:main");
+  git(work, "checkout", "-q", "--detach", start);
+  git(work, "merge", "-q", "--no-edit", "main-side");
+  assert.equal(readFileSync(join(work, wf), "utf8"), lines("name: checks", "on: [push, pull_request]"));
+  assert.deepEqual(await stageChanges(work, start, env), []);
+  commit(lines("name: checks", "on: workflow_dispatch"), "the stage's own edit");
+  assert.deepEqual(await stageChanges(work, start, env), [wf]);
+  // A person deletes the file and the default branch changes it: git's merge conflicts and leaves the default branch's
+  // file with no marker, so a stage's merge that keeps it is the stage's choice, and is reported.
+  git(work, "checkout", "-q", "--detach", start);
+  git(work, "rm", "-q", wf);
+  git(work, "commit", "-q", "-m", "the person deletes it");
+  const deleted = git(work, "rev-parse", "HEAD");
+  assert.throws(() => git(work, "merge", "-q", "--no-edit", "main-side"));
+  git(work, "add", wf);
+  git(work, "commit", "-q", "-m", "the stage keeps the default branch's file");
+  assert.deepEqual(await stageChanges(work, deleted, env), [wf]);
 });
 
 test("hand-over: `pendulum handover` trusts only the named Pendulum App or someone who can write; a triager, another bot and an unreadable permission are refused", async () => {

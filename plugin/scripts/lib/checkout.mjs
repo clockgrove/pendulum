@@ -12,10 +12,10 @@ import { agentUser, exec } from "./proc.mjs";
 import { scrubbedEnv } from "./harness.mjs";
 import { backend } from "./backend.mjs";
 import { holdIfStopped } from "./stop.mjs";
-import { AGENT_MODELS, validationGroups } from "./logic.mjs";
+import { AGENT_MODELS, setupPaths, validationGroups } from "./logic.mjs";
 import { includedOids, lfsRoutedGrep, noReplace, noSmudge, serverBase } from "./lfs.mjs";
 import { parseYaml } from "./yaml.mjs";
-import { CLAUDE_EFFORTS, log, validationRun } from "./inputs.mjs";
+import { CLAUDE_EFFORTS, log, regenerateAfter, validationRun } from "./inputs.mjs";
 import { failureLines, withFailureLines } from "./failure-lines.mjs";
 import { noteFault } from "./faults.mjs";
 import { noteCommandRun } from "./objective-time.mjs";
@@ -311,8 +311,11 @@ export function pinEffort(text, harness, effort) {
  * branch by a rebase or merge. A path is taken from the default branch when HEAD has it as the default branch has it
  * (at HEAD's merge-base with origin's tip, read from the server: lfs.mjs serverBase) and the branch had not changed it
  * by `start`. `start` is the commit Pendulum read before any harness ran, so what a maintainer or an earlier stage pushed
- * is not the stage's, and commit authors play no part; a stage that reverts such a change made that change. Replace refs
- * and grafts are ignored; when the default branch cannot be read, every changed path counts.
+ * is not the stage's, and commit authors play no part; a stage that reverts such a change made that change. Neither is
+ * a path HEAD has exactly as git's own merge of `start` and the default branch leaves it (#1451: a file a person's
+ * commit on the branch and the default branch both changed, merged cleanly by Pendulum's update, is neither side's
+ * change made again); a path HEAD has any other way counts, and every path when that merge conflicts anywhere. Replace refs and grafts
+ * are ignored; when the default branch cannot be read, every changed path counts.
  */
 export async function stageChanges(checkout, start, env = process.env) {
   const safe = noReplace(env);
@@ -328,7 +331,16 @@ export async function stageChanges(checkout, start, env = process.env) {
   const startBase = mb?.code === 0 ? mb.stdout.trim() : "";
   if (!startBase) return changed;
   const own = new Set([...(await names(taken, "HEAD")), ...(await names(startBase, start))]);
-  return changed.filter((f) => own.has(f));
+  const mine = changed.filter((f) => own.has(f));
+  if (!mine.length || startBase === taken) return mine;
+  // git's merge of the two sides, as a tree (written to the object store, no work tree), only when it is clean (exit
+  // 0). One with a conflict leaves some files as one side has them, with no marker (a delete against a change, a
+  // binary file), so it says nothing of what the stage chose: every such path counts.
+  const merged = await exec("git", ["merge-tree", "--write-tree", "--no-messages", `--merge-base=${startBase}`, start, taken], { cwd: checkout, env: safe });
+  const tree = merged.code === 0 ? merged.stdout.split("\n")[0].trim() : "";
+  // No tree (a conflict, a git without merge-tree's --merge-base, or its failure): every such path counts.
+  const beyond = tree ? await names(tree, "HEAD").catch(() => null) : null;
+  return beyond ? mine.filter((f) => beyond.includes(f)) : mine;
 }
 
 /**
@@ -559,6 +571,47 @@ export function handoverSettings(follow, before, after) {
     out.taken.push(names[k]);
   }
   return out;
+}
+
+/**
+ * #1451: the setup, install and validation the Objective's own branch sets in Pendulum's workflow file, taken for this
+ * stage's own runs. Pendulum never pushes that file (outbox.mjs box.push refuses a stage's change to a protected path,
+ * and GitHub refuses a workflow file from its token), so a change the branch itself makes to it since it left the
+ * default branch is one a person pushed there: a hand-over applied onto the Objective's PR's branch (`pendulum handover
+ * --push`), or their own commit. No commit of Pendulum's chooses its own validation. Without it the stage would judge a
+ * tree that person's commit made valid by the default branch's old commands. `outbox`: the stage's (its mirror holds the
+ * branch as GitHub has it and the default branch); `local`: handoverFollow's. What is taken is handoverSettings's
+ * decision between the file where the branch left the default branch and on the branch's head: only a setting whose
+ * value the stage took from that file, a setup only in local mode (elsewhere it runs as the runner, never from a
+ * branch). `inputs` is changed in place, the default branch's three kept in `inputs.defaultCommands` (what a Block
+ * records, commands-resume.mjs commandsDigest); a setup or install taken is guarded and fenced beside the default
+ * branch's (outbox.mjs box.guardAlso, `context`: setupPaths' own). Returns handoverSettings's answer, NONE_TAKEN with no
+ * branch or no change.
+ */
+export async function branchSettings(inputs, outbox, { local = false, context = {} } = {}) {
+  const head = outbox.expected();
+  if (!head) return NONE_TAKEN;
+  const fork = await outbox.git(["merge-base", outbox.base, head]);
+  if (fork.code !== 0) return NONE_TAKEN;
+  const at = async (rev) => {
+    const r = await outbox.git(["cat-file", "blob", `${rev}:${WORKFLOW_FILE}`]);
+    return r.code === 0 ? r.stdout : null;
+  };
+  const [before, after] = [await at(fork.stdout.trim()), await at(head)];
+  if (before === null || after === null || before === after) return NONE_TAKEN;
+  const s = handoverSettings({ sources: inputs.commandSources ?? {}, local }, before, after);
+  if (s.taken.length) inputs.defaultCommands = { setup: inputs.setup, install: inputs.install, validation: inputs.validation };
+  if (s.setup !== null) inputs.setup = s.setup;
+  if (s.install !== null) inputs.install = s.install;
+  if (s.validation !== null) {
+    inputs.validation = s.validation;
+    inputs.validationRun = validationRun(s.validation, inputs.budgetCommand, inputs.regenerate);
+    inputs.regenerateAfter = regenerateAfter(s.validation, inputs.regenerate);
+  }
+  if (s.setup !== null || s.install !== null) outbox.guardAlso({ setup: s.setup ?? "", toolchain: setupPaths(inputs, context) });
+  if (s.taken.length) log(`${WORKFLOW_FILE} on the branch, which only a person pushes, changes ${s.taken.join(", ")}: this stage runs with the branch's`);
+  if (s.unrun.length) log(`${WORKFLOW_FILE} on the branch changes ${s.unrun.join(", ")}, which runs as the runner: the default branch's stands until it merges`);
+  return s;
 }
 
 /** Git's settings on each of scratchRun's calls: no hook, no fsmonitor, no signing, no background maintenance. */

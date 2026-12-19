@@ -2788,6 +2788,21 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
 
   /** What the setup command runs (logic.mjs setupGuard), read on the default branch as Pendulum fetched it; null with no setup. */
   let guardAtBase = null;
+  /**
+   * #1451: the setup and toolchain this stage runs with beside the default branch's (checkout.mjs branchSettings: what
+   * a person's commit on the branch sets in Pendulum's workflow file), guarded and fenced too: `setup` the command,
+   * `toolchain` logic.mjs setupPaths of it and its install. Both commands' files are the guard's from here.
+   */
+  box.guardAlso = ({ setup: also = "", toolchain: more = null } = {}) => {
+    if (also && also !== setup) {
+      setup = [setup, also].filter(Boolean).join("\n");
+      guardAtBase = null;
+    }
+    if (!more) return;
+    const both = (k) => [...new Set([...(toolchain[k] ?? []), ...(more[k] ?? [])])];
+    const scripts = new Map([...(toolchain.scripts ?? []), ...(more.scripts ?? [])].map((x) => [`${x.pkg}\0${x.name}`, x]));
+    toolchain = { paths: both("paths"), named: [...new Set([...(toolchain.named ?? toolchain.paths ?? []), ...(more.named ?? more.paths ?? [])])], scripts: [...scripts.values()], unresolved: both("unresolved") };
+  };
   box.setupFiles = async () => {
     if (!setup) return null;
     guardAtBase ??= setupGuard(setup, await treeIo(base));
@@ -3308,7 +3323,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       // permission (workflowScopeRefused: the ref's porcelain status, git's merge-base diff, the token's known
       // permissions; never GitHub's reason): named with its cause, in Pendulum's own words. Anything else is a plain refusal.
       const own = await workflowOwn(head).catch(() => []);
-      if (workflowScopeRefused({ out, branch, own, permissions: token.permissions?.() ?? null })) return refuse(workflowScopeReason({ branch, own }));
+      // A workflow change the stage did not make (`files`: a person's commit on the branch, #1451), under a merge of the
+      // default branch Pendulum made (its update `sha`, its catch-up), is no worker's to redo: the person makes that merge.
+      // Any other refused push keeps the worker's advice.
+      if (workflowScopeRefused({ out, branch, own, permissions: token.permissions?.() ?? null })) return refuse(workflowScopeReason({ branch, own, defaultBranch, person: (!!sha || !!caught.merged) && !own.some((f) => files.includes(f)) }));
       return refuse(pushRefusal({ branch, out, code: r.code, where: logName() }), { kind: moved ? "moved" : "" });
     }
     // GitHub's head must now be exactly the commit Pendulum checked, read until it shows (settledHead).

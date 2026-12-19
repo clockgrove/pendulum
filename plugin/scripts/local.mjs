@@ -4,7 +4,7 @@
 //   node scripts/local.mjs review <pr> [--wait]      (a review re-run, as re-applying pendulum:review-trigger does on Actions)
 //   node scripts/local.mjs serve [--repo OWNER/NAME] [--checkout CLONE] [--once] [--all] [--interval SECONDS (30)]
 //   node scripts/local.mjs issue <issue> | deliver <issue> | post-review <pr> <findings.json>   (a session's route)
-//   node scripts/local.mjs handover <issue> [--push [--timeout S] [--json]] [--app ID]   (a person applies Pendulum's hand-over of protected-path files: read it, then --push follows it to merge)
+//   node scripts/local.mjs handover <issue> [--push [--timeout S] [--json]] [--app ID]   (a person applies Pendulum's hand-over of protected-path files: read it, then --push puts it on the Objective's open PR's branch, else follows its own PR to merge)
 //   node scripts/local.mjs wait [<issue>...] [--since CURSOR] [--on KINDS] [--follow] [--interval S] [--timeout S]   (an orchestrator waits on the queue)
 //   node scripts/local.mjs doctor [--json] [--probe] [--verbose] | token set | --version   (readiness check, saving the local token, the release)
 // Without --repo, the repository is the clone's origin remote (lib/local.mjs cloneRepo).
@@ -65,14 +65,14 @@ import { passMaxUsd } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, procRows, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
 import { SRT_FIX, LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, claudeTranscript, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessHiddenLinks, harnessLinks, startMarkDir, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
-import { JOB_TOKEN_LOGIN, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp } from "./lib/logic.mjs";
+import { JOB_TOKEN_LOGIN, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp, STATE_LABELS } from "./lib/logic.mjs";
 import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, partsBlock, planExit, planIn, planRefusal, planProofsIn } from "./lib/ledger.mjs";
 import { askKey, decidedEntries, proofFacts, proofQuestion, unprovable } from "./lib/proofs.mjs";
 import { applyExit, appliedExit, endStep, validateHandover, latestCommit, deadline as stageDeadline, remainingMs, noticePost, servedSilent, reviewerSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
 import { checkHandover, handoverBuild, handoverLay, openOutbox, scratchHistory } from "./lib/outbox.mjs";
 import { moveRecorder } from "./lib/updates.mjs";
-import { HANDOVER_LABEL, HANDOVER_RISK, handoverBranch, handoverMarker, handoverOf, shellQuote } from "./lib/handover.mjs";
+import { HANDOVER_LABEL, HANDOVER_RISK, WORKFLOWS_DIR, handoverBranch, handoverMarker, handoverOf, patchFiles, shellQuote } from "./lib/handover.mjs";
 import { landLine, landPr, openedOut, prNumberOf } from "./lib/land.mjs";
 import { handoverOrder } from "./lib/owed.mjs";
 import { dropOwned, privateTmp } from "./lib/fsafe.mjs";
@@ -717,7 +717,7 @@ export const COMMANDS = {
     args: ["issue"],
     flags: { ...WHERE, push: "bool", app: { value: "ID", number: true }, timeout: { value: "SECONDS", number: true }, json: "bool" },
     check: (f) => (!f.push && (f.json || f.timeout !== undefined) ? "--json and --timeout go with --push" : null),
-    about: "check and show Pendulum's hand-over of protected-path files, changing nothing in your clone, then stop for you to read it (--push: commit it off the working tree, push it, open its pull request and follow it through its checks and the merge queue to merged, then take the label off; a rerun follows the open one; --json: one JSON line per step, the last with outcome, reason, failed and next; exits 0 merged, 1 red checks, dropped, closed, refused or off the default branch, 2 a conflict, 3 at --timeout, 4 waiting for a person: a review, a rule that blocks it, a hold or the gh login's workflow scope)",
+    about: "check and show Pendulum's hand-over of protected-path files, changing nothing in your clone, then stop for you to read it (--push: commit it off the working tree; while the Objective's PR is open, onto that PR's branch, which then carries it, and take the label off; else push it, open its pull request and follow it through its checks and the merge queue to merged, then take the label off; a rerun follows the open one; --json: one JSON line per step, the last with outcome, reason, failed and next; exits 0 pushed onto the PR's branch (the last line's next names the resume a Blocked Objective then needs) or merged, 1 red checks, dropped, closed, refused or off the default branch, 2 a conflict, 3 at --timeout, 4 waiting for a person: a review, a rule that blocks it, a hold or the gh login's workflow scope)",
   },
   wait: {
     args: [],
@@ -6809,8 +6809,9 @@ export function handoverVerdict({ issue, repoFull, events, comments, permissions
  * accepts, says whose it is, checks it again here as Pendulum did (outbox.mjs checkHandover, against the default branch
  * as fetched now and the protected paths its workflow sets), prints git's own diff of it and stops. The second,
  * `--push`, takes and checks the hand-over again and goes on only when that diff is exactly the one shown, then builds
- * the commit from a scratch index and pushes it to `pendulum-handover/<issue>`, opens its pull request with `gh` and
- * follows it to its merge (land.mjs). Nothing here runs a shell: every value goes to git or gh as one argument. Returns
+ * the commit from a scratch index. While the Objective's PR is open it pushes that commit onto the PR's branch (#1451:
+ * the PR's own checks may need it, and it may need the PR) and takes the label off; else it pushes it to
+ * `pendulum-handover/<issue>`, opens its pull request with `gh` and follows it to its merge (land.mjs). Nothing here runs a shell: every value goes to git or gh as one argument. Returns
  * the exit code (land.mjs LAND_EXIT).
  */
 /** GitHub's guidance for many writes: at least a second between mutative requests (REST API docs, Rate limits). */
@@ -7027,17 +7028,36 @@ async function handoverForPerson(issue, flags) {
   }
   // The protected paths as the default branch's workflow sets them: the hand-over may change only files under them.
   const protectedList = protectedPaths((await committedInputs(dir, repo.full, defaultBranch)).protectedAdditions);
-  // #1104: the Objective's PR that carries the hand-over merges first; until it has, the diff is shown and not pushed.
+  // Where it goes (#1104, #1451): onto the Objective's PR's branch while that PR is open, so the two are checked and
+  // merged as one; onto the default branch through its own PR once that PR merged, or with none.
   const order = handoverOrder(ownHeadPrs(await rest(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${issue}`)}&per_page=100`, { ...opts, paginate: true })), issue, trusted.at);
   const r = await applyHandover({ dir, issue, repoFull: repo.full, trusted, defaultBranch, protectedList, push: !!flags.push && order.push, order, env });
   if (r.why) return fail(r.why);
   if (!r.steps) {
     process.stdout.write(r.shown);
     if (flags.push) return fail(`${order.why}; the diff above is shown, and nothing was committed or pushed`);
-    log(`#${issue}: above is the hand-over (${trusted.who}'s) against ${defaultBranch}; nothing is committed or pushed, and your working tree is as it was.`);
-    if (!order.push) log(`Not yet to push: ${order.why}.`);
-    else log(`Read the diff above before you push it: ${HANDOVER_RISK}. When you have, run \`pendulum handover ${issue} --push\` to commit it on ${defaultBranch}, push it as ${branch}, open its pull request and follow it to merge.`);
+    log(`#${issue}: above is the hand-over (${trusted.who}'s) against ${order.onto ?? defaultBranch}; nothing is committed or pushed, and your working tree is as it was.`);
+    if (!order.push) log(`Not to push: ${order.why}.`);
+    else log(`Read the diff above before you push it: ${HANDOVER_RISK}. When you have, run \`pendulum handover ${issue} --push\` to ${order.onto ? `commit it onto ${order.onto}, the branch of PR #${order.pr}, which is open: that PR's checks run with it, and it is reviewed and merged with that PR` : `commit it on ${defaultBranch}, push it as ${branch}, open its pull request and follow it to merge`}.`);
     return 0;
+  }
+  // #1451: onto the Objective's open PR's branch, as the person. Pendulum takes their head as the branch's newest
+  // state, reviews it and delivers the PR; the label goes, since the hand-over is applied.
+  if (r.onto) {
+    const done = await exec(...r.steps[0], { env, cwd: dir });
+    // A workflow file needs the pushing login's workflow scope, as the hand-over's own PR does (land.mjs).
+    const scope = patchFiles(trusted.patch).some((f) => f.startsWith(WORKFLOWS_DIR)) ? [{ why: "if GitHub refused the workflow file, give your gh login the workflow scope", command: "gh auth refresh -h github.com -s workflow" }] : [];
+    if (done.code !== 0) return fail(`git push failed: ${gitFailure(done.stderr)}`, [...scope, { why: "push it again", command: again }]);
+    // The PR as GitHub has it now: only one still open with this commit in its head carries the hand-over.
+    const pr = await getPr(repo, order.pr, opts).catch(() => null);
+    const within = pr?.head?.sha && pr.head.sha !== r.commit ? await rest(`repos/${repo.full}/compare/${r.commit}...${pr.head.sha}`, opts).then((c) => c?.behind_by === 0, () => false) : true;
+    const carried = pr?.state === "open" && !!pr.head?.sha && within;
+    const labels = carried ? await getIssue(repo, issue, opts).then((i) => (i.labels || []).map((l) => l?.name ?? l), () => []) : [];
+    const label = carried ? await removeLabel(repo, issue, HANDOVER_LABEL, opts).then(() => true, () => false) : false;
+    const end = pushedOnto({ issue, repoFull: repo.full, onto: r.onto, commit: r.commit, pr: order.pr, carried, blocked: labels.some((l) => STATE_LABELS[l] === "Blocked"), label, show, echoed });
+    if (flags.json) emit({ event: "pushed", issue, pr: order.pr, head: r.commit, at: new Date(githubNow()).toISOString(), onto: r.onto, label, ...end });
+    else log(`#${issue}: ${end.reason}${end.next.map((n) => `\n  ${n.why}: ${n.command}`).join("")}`);
+    return end.exit;
   }
   let opened = null;
   for (const [cmd, args] of r.steps) {
@@ -7055,6 +7075,25 @@ async function handoverForPerson(issue, flags) {
   const number = prNumberOf(opened?.url);
   if (!number) return fail(`gh named no pull request (${JSON.stringify(opened?.url ?? "")}), so it is not followed to merge`, [{ why: "follow it to merge", command: again }]);
   return land(number, opened.url, !!opened.already);
+}
+
+/**
+ * How `pendulum handover --push` ends once its commit is on the Objective's PR's branch `onto` (#1451): `carried`,
+ * whether PR `pr`, read after the push, is still open with that commit in its head; `blocked`, whether the Objective
+ * is Blocked now (its state label); `label`, whether the hand-over label came off. {outcome, reason, failed, next,
+ * exit}: `pushed` (exit 0) when the PR carries it, its `next` the resume a Blocked Objective waits for (the person's
+ * call, never made here) and the label's removal when that failed; `moved` (exit 1) when the PR merged or closed
+ * meanwhile, the label kept: the hand-over is shown again against where it goes now.
+ */
+export function pushedOnto({ issue, repoFull, onto, commit, pr, carried, blocked = false, label = true, show = `pendulum handover ${issue}`, echoed = ["--repo", repoFull] }) {
+  const at = String(commit).slice(0, 12);
+  if (!carried) return { outcome: "moved", reason: `the hand-over was pushed to ${onto} as ${at}, but PR #${pr} is no longer open with it; the ${HANDOVER_LABEL} label stays on #${issue}`, failed: [], next: [{ why: "show the hand-over against where it goes now", command: show }], exit: 1 };
+  const next = [
+    ...(blocked ? [{ why: `#${issue} is Blocked and stays so until you resume it`, command: ["pendulum", "resume", issue, ...echoed].join(" ") }] : []),
+    ...(label ? [] : [{ why: "take the hand-over label off the issue", command: `gh issue edit ${issue} --repo ${repoFull} --remove-label ${HANDOVER_LABEL}` }]),
+  ];
+  const then = blocked ? `#${issue} is Blocked: Pendulum goes on with that PR only once you resume it` : "Pendulum reviews and delivers that PR";
+  return { outcome: "pushed", reason: `the hand-over is on ${onto} as ${at}, its commit unsigned: PR #${pr} carries it; ${then}${label ? "" : `; the ${HANDOVER_LABEL} label could not be taken off #${issue}`}`, failed: [], next, exit: 0 };
 }
 
 /** The line of git's stderr that says why it failed (`! [rejected] ...`, `error:`, `fatal:`), else its last line. */
@@ -7082,13 +7121,15 @@ export const handoverShownRef = (issue) => `refs/pendulum/handover-shown/${issue
 /**
  * `pendulum handover`'s work in the person's clone (`dir`), once GitHub has been read: the default branch
  * (`defaultBranch`, a name git takes), the hand-over trustedHandover accepted (`trusted`) and the protected paths
- * (`protectedList`). The hand-over is checked against the default branch as fetched now. Without `push`: {shown}, git's
+ * (`protectedList`). The hand-over is checked against the branch it goes on as fetched now: `order.onto` (owed.mjs
+ * handoverOrder: the Objective's open PR's branch, #1451), else the default branch. Without `push`: {shown}, git's
  * diff of it, kept as a blob under handoverShownRef. With `push`: only when that diff is exactly the one shown, the
- * commit (the default branch's tree, the diff applied in a scratch index, written as a tree and committed on the
- * default branch, so no hook runs and nothing signs it) and {steps}, the push of that commit to
- * `pendulum-handover/<issue>` and the pull request (`gh pr create`) the caller runs, each value one argument. A branch
- * already there with that tree on the default branch (an earlier --push whose pull request step failed) is not pushed
- * again; one with anything else is refused. `order` (owed.mjs handoverOrder) is what the PR's body says it depends on.
+ * commit (that branch's tree, the diff applied in a scratch index, written as a tree and committed on its head, so no
+ * hook runs and nothing signs it) and {steps}, each value one argument, which the caller runs. Onto the Objective's
+ * PR's branch that is one push of the commit to that branch, never forced, and {onto}: the PR carries it from there.
+ * Onto the default branch it is the push of the commit to `pendulum-handover/<issue>` and the pull request (`gh pr
+ * create`), whose body says what it depends on (`order`). A branch already there with that tree on the default branch
+ * (an earlier --push whose pull request step failed) is not pushed again; one with anything else is refused.
  * Neither touches the working tree, the index or HEAD. A refusal is {why}.
  */
 export async function applyHandover({ dir, issue, repoFull, trusted, defaultBranch, protectedList, push = false, order = { push: true, pr: null }, env = { ...process.env, GIT_TERMINAL_PROMPT: "0" } }) {
@@ -7098,12 +7139,14 @@ export async function applyHandover({ dir, issue, repoFull, trusted, defaultBran
   const nothing = push ? "nothing was pushed" : "nothing was changed here";
   const scratch = mkdtempSync(join(tmpdir(), "pendulum-handover-"));
   try {
-    const fetched = await git(["fetch", "-q", "--no-tags", "origin", `+refs/heads/${defaultBranch}:refs/remotes/origin/${defaultBranch}`]);
+    // Where it goes: the Objective's open PR's branch (#1451), else the default branch.
+    const target = order.onto ?? defaultBranch;
+    const fetched = await git(["fetch", "-q", "--no-tags", "origin", `+refs/heads/${target}:refs/remotes/origin/${target}`]);
     if (fetched.code !== 0) return { why: `git fetch failed: ${String(fetched.stderr).trim().split("\n").at(-1)?.slice(0, 200)}` };
-    const base = (await git(["rev-parse", "--verify", `refs/remotes/origin/${defaultBranch}^{commit}`])).stdout.trim();
-    const checked = await checkHandover(git, { patch: trusted.patch, tree: base, index: join(scratch, "check.index"), against: defaultBranch, protectedList });
+    const base = (await git(["rev-parse", "--verify", `refs/remotes/origin/${target}^{commit}`])).stdout.trim();
+    const checked = await checkHandover(git, { patch: trusted.patch, tree: base, index: join(scratch, "check.index"), against: target, protectedList });
     if (!checked.ok) return { why: `the hand-over ${checked.problem}; ${nothing}` };
-    if (!checked.patch) return { why: `${defaultBranch} has every change the hand-over makes already; ${nothing}` };
+    if (!checked.patch) return { why: `${target} has every change the hand-over makes already; ${nothing}` };
     const shownRef = handoverShownRef(issue);
     if (!push) {
       const blob = await git(["hash-object", "-w", "--stdin"], { input: checked.patch });
@@ -7112,15 +7155,21 @@ export async function applyHandover({ dir, issue, repoFull, trusted, defaultBran
     }
     const shown = await git(["cat-file", "blob", shownRef]);
     if (shown.code !== 0) return { why: `run \`pendulum handover ${issue}\` first and read the change it shows; ${nothing}` };
-    if (shown.stdout !== checked.patch) return { why: `the hand-over against ${defaultBranch} is not the diff shown (it or ${defaultBranch} changed since); ${nothing}. Run \`pendulum handover ${issue}\` again and read it` };
+    if (shown.stdout !== checked.patch) return { why: `the hand-over against ${target} is not the diff shown (it or ${target} changed since); ${nothing}. Run \`pendulum handover ${issue}\` again and read it` };
     const indexEnv = { ...env, GIT_INDEX_FILE: join(scratch, "commit.index") };
     const title = `#${issue}: the change Pendulum handed over`;
-    if ((await git(["read-tree", base], { env: indexEnv })).code !== 0 || (await git(["apply", "--cached", "-"], { env: indexEnv, input: checked.patch })).code !== 0) return { why: `git could not apply the hand-over to ${defaultBranch}; ${nothing}` };
+    if ((await git(["read-tree", base], { env: indexEnv })).code !== 0 || (await git(["apply", "--cached", "-"], { env: indexEnv, input: checked.patch })).code !== 0) return { why: `git could not apply the hand-over to ${target}; ${nothing}` };
     const tree = (await git(["write-tree"], { env: indexEnv })).stdout.trim();
     if (!/^[0-9a-f]{40,64}$/.test(tree)) return { why: `git could not write the hand-over's tree; ${nothing}` };
     // The tree is the one the check built, compared as trees (no diff text, so no attribute of this clone counts),
     // whatever this clone's apply.* settings did.
     if (tree !== checked.tree) return { why: `git applied the hand-over here as something other than the diff shown (check this clone's apply settings); ${nothing}` };
+    if (order.onto) {
+      // commit-tree signs nothing (commit.gpgsign is not read): the commit is unsigned, and the person's as this clone names them.
+      const commit = await git(["commit-tree", tree, "-p", base, "-m", title]);
+      if (commit.code !== 0) return { why: `git could not commit the hand-over; ${nothing}` };
+      return { commit: commit.stdout.trim(), onto: order.onto, steps: [["git", ["-C", dir, "push", "origin", `${commit.stdout.trim()}:refs/heads/${order.onto}`]]] };
+    }
     const pr = ["gh", ["pr", "create", "--repo", repoFull, "--base", defaultBranch, "--head", branch, "--title", title, "--body", handoverPrBody({ issue, url: trusted.url, defaultBranch, base, order })]];
     // A branch already there is this hand-over pushed by an earlier --push whose pull request step failed (its tree on
     // the default branch as it is now: only the PR is left to open), or anything else, which is refused.

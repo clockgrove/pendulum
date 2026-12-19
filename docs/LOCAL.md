@@ -88,7 +88,7 @@ pendulum token set                                # save the local token
 ```
 
 - `pendulum issue` writes the issue only when its author, last editor and latest title renamer can push.
-- `pendulum handover --push`, after your read, commits the diff shown, pushes it and follows its PR to merged ([USAGE.md](USAGE.md#changes-to-protected-paths); exits and `--json`: `--help`).
+- `pendulum handover --push`, once read, pushes the diff shown onto the Objective's open PR, else its own PR ([USAGE.md](USAGE.md#changes-to-protected-paths); exits and `--json`: `--help`).
 - `pendulum hold --repo OWNER/NAME` lists or releases the holds of GitHub Actions and the cloud sandbox instead (INSTALL.md, Several accounts).
 - Every command but `hold` and `zone` takes `--repo OWNER/NAME` and `--checkout CLONE` (alias `--dir`); `hold` takes `--repo` alone.
 - `--help` or `-h` prints the usage; a usage error exits 64 before anything starts.

@@ -7,8 +7,15 @@ import { RESUME_REASONS } from "./logic.mjs";
  * A digest of the command settings a stage runs with (inputs.mjs resolveInputs' `setup`, `install` and `validation`,
  * the repository's variables applied): what a Block made by the repository's own setup or install command records
  * (reconcile.mjs exitRecord `commands`), and what the dispatcher compares it with at each tick (commandsResume).
+ * Both are of the default branch's settings, which is all the dispatcher reads: a stage running with what a person's
+ * commit on its branch sets instead (#1451, checkout.mjs branchSettings) keeps the default branch's in
+ * `defaultCommands`, and those are digested. So Pendulum's own resume follows the default branch's settings alone; after
+ * a change on the branch, the person who pushed it resumes.
  */
-export const commandsDigest = ({ setup = "", install = "", validation = [] } = {}) => createHash("sha256").update(JSON.stringify([setup ?? "", install ?? "", validation ?? []])).digest("hex").slice(0, 16);
+export const commandsDigest = ({ setup = "", install = "", validation = [], defaultCommands = null } = {}) => {
+  const of = defaultCommands ?? { setup, install, validation };
+  return createHash("sha256").update(JSON.stringify([of.setup ?? "", of.install ?? "", of.validation ?? []])).digest("hex").slice(0, 16);
+};
 
 /**
  * The digest a stage's exit decision (logic.mjs decideExit) puts on its Block, or null: only a Block the repository's

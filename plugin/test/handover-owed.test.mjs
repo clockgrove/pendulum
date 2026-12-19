@@ -90,16 +90,16 @@ async function standingAt(dir, patch, head, tamper = (d) => d) {
   return standingRun({ patch, ...standingObjects(tamper(graphqlAt(dir, q, head)), q) });
 }
 
-test("#1104: `pendulum handover --push` opens the hand-over's PR only once the Objective's PR it applies after has merged", () => {
+test("#1104: `pendulum handover --push` opens the hand-over's own PR only once the Objective's PR has merged; while that PR is open it goes onto its branch (#1451)", () => {
   const line = (n) => `${handoverLine({ issue: n, url: `https://github.com/acme/app/issues/${n}#c1`, files: [A] })}\n\nbody`;
   const pr = (more) => ({ number: 40, state: "open", merged_at: null, created_at: "2026-12-12T10:00:00Z", body: line(7), ...more });
-  // Open, and closed unmerged: no push, the PR named.
-  assert.deepEqual([handoverOrder([pr()], 7).push, handoverOrder([pr()], 7).pr], [false, 40]);
+  // Open: onto the PR's branch. Closed unmerged: no push, the PR named.
+  assert.deepEqual(handoverOrder([pr()], 7), { push: true, pr: 40, onto: "pendulum/7" });
   assert.deepEqual([handoverOrder([pr({ state: "closed" })], 7).push, handoverOrder([pr({ state: "closed" })], 7).pr], [false, 40]);
   // Merged: it pushes, and the PR's body names the PR it applied after.
   assert.deepEqual(handoverOrder([pr({ state: "closed", merged_at: "2026-12-12T13:40:00Z" })], 7), { push: true, pr: 40, mergedAt: "2026-12-12T13:40:00Z" });
   // An open PR whose body does not carry the line yet is still the one it goes with.
-  assert.deepEqual([handoverOrder([pr({ body: "no line yet" })], 7).push, handoverOrder([pr({ body: "no line yet" })], 7).pr], [false, 40]);
+  assert.deepEqual(handoverOrder([pr({ body: "no line yet" })], 7), { push: true, pr: 40, onto: "pendulum/7" });
   // No PR (the hand-over is the whole change), a closed one never carrying it, or one closed unmerged before the
   // hand-over was written again (a restart's new run): it pushes, as before.
   assert.deepEqual(handoverOrder([], 7), { push: true, pr: null });
