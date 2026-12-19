@@ -843,6 +843,16 @@ test("#1451: a workflow a person's commit on the branch and the default branch b
   assert.deepEqual(await stageChanges(work, start, env), []);
   commit(lines("name: checks", "on: workflow_dispatch"), "the stage's own edit");
   assert.deepEqual(await stageChanges(work, start, env), [wf]);
+  // A person deletes the file and the default branch changes it: git's merge conflicts and leaves the default branch's
+  // file with no marker, so a stage's merge that keeps it is the stage's choice, and is reported.
+  git(work, "checkout", "-q", "--detach", start);
+  git(work, "rm", "-q", wf);
+  git(work, "commit", "-q", "-m", "the person deletes it");
+  const deleted = git(work, "rev-parse", "HEAD");
+  assert.throws(() => git(work, "merge", "-q", "--no-edit", "main-side"));
+  git(work, "add", wf);
+  git(work, "commit", "-q", "-m", "the stage keeps the default branch's file");
+  assert.deepEqual(await stageChanges(work, deleted, env), [wf]);
 });
 
 test("hand-over: `pendulum handover` trusts only the named Pendulum App or someone who can write; a triager, another bot and an unreadable permission are refused", async () => {

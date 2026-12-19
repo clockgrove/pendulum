@@ -3323,8 +3323,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       // permission (workflowScopeRefused: the ref's porcelain status, git's merge-base diff, the token's known
       // permissions; never GitHub's reason): named with its cause, in Pendulum's own words. Anything else is a plain refusal.
       const own = await workflowOwn(head).catch(() => []);
-      // A workflow change the stage did not make (`files`: a person's commit on the branch, #1451) is no worker's to redo.
-      if (workflowScopeRefused({ out, branch, own, permissions: token.permissions?.() ?? null })) return refuse(workflowScopeReason({ branch, own, defaultBranch, person: !own.some((f) => files.includes(f)) }));
+      // A workflow change the stage did not make (`files`: a person's commit on the branch, #1451), under a merge of the
+      // default branch Pendulum made (its update `sha`, its catch-up), is no worker's to redo: the person makes that merge.
+      // Any other refused push keeps the worker's advice.
+      if (workflowScopeRefused({ out, branch, own, permissions: token.permissions?.() ?? null })) return refuse(workflowScopeReason({ branch, own, defaultBranch, person: (!!sha || !!caught.merged) && !own.some((f) => files.includes(f)) }));
       return refuse(pushRefusal({ branch, out, code: r.code, where: logName() }), { kind: moved ? "moved" : "" });
     }
     // GitHub's head must now be exactly the commit Pendulum checked, read until it shows (settledHead).

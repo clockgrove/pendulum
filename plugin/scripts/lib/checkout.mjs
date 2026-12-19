@@ -314,7 +314,7 @@ export function pinEffort(text, harness, effort) {
  * is not the stage's, and commit authors play no part; a stage that reverts such a change made that change. Neither is
  * a path HEAD has exactly as git's own merge of `start` and the default branch leaves it (#1451: a file a person's
  * commit on the branch and the default branch both changed, merged cleanly by Pendulum's update, is neither side's
- * change made again); a file that merge conflicts in, or that HEAD has any other way, counts. Replace refs and grafts
+ * change made again); a path HEAD has any other way counts, and every path when that merge conflicts anywhere. Replace refs and grafts
  * are ignored; when the default branch cannot be read, every changed path counts.
  */
 export async function stageChanges(checkout, start, env = process.env) {
@@ -333,11 +333,12 @@ export async function stageChanges(checkout, start, env = process.env) {
   const own = new Set([...(await names(taken, "HEAD")), ...(await names(startBase, start))]);
   const mine = changed.filter((f) => own.has(f));
   if (!mine.length || startBase === taken) return mine;
-  // git's merge of the two sides, as a tree (written to the object store, no work tree): exit 0 clean, 1 with
-  // conflicts, whose files hold markers there and so differ from HEAD's.
+  // git's merge of the two sides, as a tree (written to the object store, no work tree), only when it is clean (exit
+  // 0). One with a conflict leaves some files as one side has them, with no marker (a delete against a change, a
+  // binary file), so it says nothing of what the stage chose: every such path counts.
   const merged = await exec("git", ["merge-tree", "--write-tree", "--no-messages", `--merge-base=${startBase}`, start, taken], { cwd: checkout, env: safe });
-  const tree = merged.code === 0 || merged.code === 1 ? merged.stdout.split("\n")[0].trim() : "";
-  // No tree (a git without merge-tree's --merge-base, or its failure): every such path counts, as before.
+  const tree = merged.code === 0 ? merged.stdout.split("\n")[0].trim() : "";
+  // No tree (a conflict, a git without merge-tree's --merge-base, or its failure): every such path counts.
   const beyond = tree ? await names(tree, "HEAD").catch(() => null) : null;
   return beyond ? mine.filter((f) => beyond.includes(f)) : mine;
 }

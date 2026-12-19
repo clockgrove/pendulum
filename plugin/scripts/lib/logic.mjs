@@ -964,8 +964,8 @@ export const fixScopeReason = (all, unknown = [], judged = [], { checks = false,
  * The Blocked reason for a push GitHub refused because it would create or update a workflow file, which a token
  * without the Workflows permission (the Pendulum App) may not do. `own`: the workflow files the branch itself changed.
  * `person` (#1451): this stage changed none of them, so they are a person's commit on the branch (a hand-over applied
- * onto it), and what GitHub refused is Pendulum's own commit over it (its merge of `defaultBranch`): a person's to
- * push, never the worker's to redo. Fixed text: GitHub's own message goes to the job log only.
+ * onto it), and the push carried Pendulum's own merge of `defaultBranch` over it: a person's to push, never the
+ * worker's to redo. Fixed text: GitHub's own message goes to the job log only.
  */
 export const workflowScopeReason = ({ branch, own = [], person = false, defaultBranch = "main" }) => {
   const list = (p) => `${p.slice(0, 3).join(", ")}${p.length > 3 ? ` and ${p.length - 3} more` : ""}`;
