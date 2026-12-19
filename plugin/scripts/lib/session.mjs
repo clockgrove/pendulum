@@ -105,7 +105,7 @@ import { TrialUnread, credentialEnv as gitCredentialEnv, keptAside, mergeTree, r
 import { writeNew, writeOwn } from "./fsafe.mjs";
 import { drive } from "./steps.mjs";
 import { lfsHook, noReplace } from "./lfs.mjs";
-import { WORKFLOWS_DIR, patchFiles } from "./handover.mjs";
+import { WORKFLOWS_DIR } from "./handover.mjs";
 import { RUNNER_SESSION_ROOT, SESSION_CAPTURE_BYTES, SESSION_CAPTURE_MS, capturedSession, holdSession } from "./claude-runner.mjs";
 import { CODEX_RUNNER_SESSION_ROOT } from "./codex-runner.mjs";
 import { tarAsAgent, untarAsAgent } from "./untar.mjs";
