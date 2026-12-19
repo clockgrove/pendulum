@@ -58,10 +58,8 @@ test("stageTemp: a stage's temp directory is owned, and making one clears what a
   const home = mkdtempSync(join(tmpdir(), "home-"));
   const base = join(home, ".cache", "pendulum", "s");
   mkdirSync(base, { recursive: true });
-  // A stage directory from before Pendulum recorded owners, over a week old; a probe's left by a gone loop; a
-  // live loop's stage directory; and a directory of the sandbox check's, not a stage's.
-  mkdirSync(join(base, "12-legacy"));
-  age(join(base, "12-legacy"), 400 * 24 * HOUR);
+  // A probe's directory left by a gone loop; a live loop's stage directory; and a directory of the sandbox check's,
+  // not a stage's.
   mkdirSync(join(base, "probe-killed"));
   writeFileSync(join(base, "probe-killed.pid"), "999999999\n");
   age(join(base, "probe-killed.pid"), 2 * HOUR);
@@ -72,7 +70,7 @@ test("stageTemp: a stage's temp directory is owned, and making one clears what a
   const dir = stageTemp("14-", home);
   assert.ok(dir.startsWith(join(base, "14-")));
   assert.ok(pidGone(999999999), "past every system's pid limit");
-  assert.ok(!existsSync(join(base, "12-legacy")) && !existsSync(join(base, "probe-killed")) && !existsSync(join(base, "probe-killed.pid")));
+  assert.ok(!existsSync(join(base, "probe-killed")) && !existsSync(join(base, "probe-killed.pid")));
   assert.ok(existsSync(join(base, "13-livexx")) && existsSync(join(base, "fsc-abcdef")));
   dropOwned(dir);
   assert.ok(!existsSync(dir) && !existsSync(`${dir}.pid`));

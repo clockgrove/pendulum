@@ -961,7 +961,7 @@ const STAGE_TMP_NAMES = /^(?:\d+|probe|version|decision|answer)-[A-Za-z0-9]{6}$/
  */
 export function stageTemp(prefix, home = homedir()) {
   const base = stageTmpBase(home);
-  sweepOwned(base, STAGE_TMP_NAMES, { legacy: true });
+  sweepOwned(base, STAGE_TMP_NAMES);
   return ownedTemp(base, prefix);
 }
 
@@ -2412,12 +2412,10 @@ export function outerProbe(harness, { domains = LOCAL_DOMAINS, env = process.env
   }
   if (cache[key]?.on === true) return { ...cache[key], cached: true, cacheFile };
   const result = probe(harness, { domains, env, home });
-  // A no from an older Pendulum is dropped with the rewrite.
-  const kept = Object.fromEntries(Object.entries(cache).filter(([, v]) => v?.on === true));
-  if (result.on || Object.keys(kept).length !== Object.keys(cache).length) {
+  if (result.on) {
     try {
       mkdirSync(dirname(cacheFile), { recursive: true, mode: 0o700 });
-      writeFileSync(cacheFile, `${JSON.stringify({ ...kept, ...(result.on ? { [key]: { ...result, at: new Date().toISOString() } } : {}) }, null, 2)}\n`, { mode: 0o600 });
+      writeFileSync(cacheFile, `${JSON.stringify({ ...cache, [key]: { ...result, at: new Date().toISOString() } }, null, 2)}\n`, { mode: 0o600 });
     } catch {
       // the probe runs again next time
     }

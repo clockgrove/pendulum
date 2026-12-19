@@ -50,4 +50,7 @@ jobs:
           echo "publishing $ver to dist-tag $dist (a stable release on npm: $stable)"
           # npm's page shows the main README, its links and images pinned to this tag.
           node tools/npm-readme.mjs "$tag" > plugin/README.md
+          # The tag's commit, carried in the package: a serve started from it has no git, and knows its release by this
+          # (lib/release.mjs runningPendulum).
+          (cd plugin && npm pkg set "releaseCommit=$(git rev-parse HEAD)")
           npm publish ./plugin --provenance --access public --tag "$dist"

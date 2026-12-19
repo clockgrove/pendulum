@@ -174,7 +174,7 @@ async function noPassWorld({ card = false } = {}) {
 }
 
 
-test("#617: the finish card's summary counts decision records apart, as the report does, and a card from before it did still reads so", async () => {
+test("#617: the finish card's summary counts decision records apart, as the report does", async () => {
   const finish = await import("../scripts/lib/finish-card.mjs");
   // #21: a work pass, a review stage of one decision record alone, a review pass and a fix pass.
   const w = await noPassWorld({ card: true });
@@ -184,30 +184,6 @@ test("#617: the finish card's summary counts decision records apart, as the repo
   const row = async (world) => byIssue((await report(world, ["--issue", "21"])).json, 21);
   const now = await row(w);
   assert.deepEqual([now.passes, now.decisionRecords], [sum.passes, sum.decisionRecords], "the card and the report agree");
-
-  // The card as a release before this wrote it: no `decisionRecords`, the decision record counted in `passes.total`.
-  const older = (body, edit = (v) => v) => {
-    const [head, line, ...rest] = body.split("\n");
-    const v = JSON.parse(/^<!-- pendulum:21:summary (\{.*\}) -->$/.exec(line)[1]);
-    assert.equal(v.decisionRecords, 1);
-    delete v.decisionRecords;
-    v.passes.total += 1;
-    return [head, `<!-- pendulum:21:summary ${JSON.stringify(edit(v))} -->`, ...rest].join("\n");
-  };
-  const old = older(card.body);
-  assert.match(old, /"passes":\{"total":4,"answer":0,"fix":1\},"modelMinutes"/);
-  const read = finish.readSummary(old, 21);
-  assert.deepEqual([read.passes, read.decisionRecords], [{ total: 3, answer: 0, fix: 1 }, 1], "taken back out of its total, from its stages' passes");
-  assert.deepEqual({ ...read, pendulum: null }, { ...sum, pendulum: null }, "every other figure as written");
-  const oldWorld = { ...w, comments: w.comments.map((c) => (c === card ? { ...c, body: old } : c)) };
-  const then = await row(oldWorld);
-  assert.deepEqual([then.passes, then.decisionRecords, then.cost, then.modelMinutes], [now.passes, now.decisionRecords, now.cost, now.modelMinutes], "the report reads an old card to the same figures");
-  // Such a card written with no stage's passes cannot say how many of its total are decision records: never 0.
-  const bare = finish.readSummary(older(card.body, (v) => ({ ...v, stages: v.stages.map((s) => ({ ...s, passes: null })) })), 21);
-  assert.deepEqual([bare.passes, bare.decisionRecords], [{ total: 4, answer: 0, fix: 1 }, undefined]);
-  // A card with no ledger for a stage knows neither.
-  const none = finish.readSummary(older(card.body, (v) => ({ ...v, passes: null })), 21);
-  assert.deepEqual([none.passes, none.decisionRecords], [null, null]);
 });
 
 test("#686: a work stage's time in parts, from its stream to its record, the report and the card, to the second; a stream with no times reads not recorded", async () => {

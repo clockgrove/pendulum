@@ -17,6 +17,10 @@ const COMMIT = /^[0-9a-f]{40}$/;
 
 /** The checkout this process runs from: <root>/plugin/scripts/local.mjs is its loop. */
 const OWN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+/** This process's plugin: its scripts' own folder, `plugin/` in a checkout and the package itself in an npm install. */
+const OWN_PLUGIN = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+/** The npm package a release is published as (plugin/package.json). */
+const PACKAGE_NAME = "@clockgrove/pendulum";
 /** Where serve keeps the releases it fetched, a fresh checkout per switch (Pendulum's cache, read-only in every sandbox). */
 export const releasesDir = (home = homedir()) => join(home, ".cache", "pendulum", "releases");
 
@@ -25,9 +29,13 @@ export const releasesDir = (home = homedir()) => join(home, ".cache", "pendulum"
  * repository that vendors Pendulum has no commit of Pendulum's); and whether it is a release, which serve keeps current
  * with the workflow's pin (Local.followPin): a checkout serve fetched (releasesDir), or one at its own release's tag with
  * no tracked file changed. A branch, a commit between releases or a change of the developer's own is not.
- * {version, commit, root, release, dirty}: `dirty`, a tracked file changed in its own checkout.
+ * A copy with no git checkout of its own is the release too (`packaged`, an npm install) only when its package.json (in
+ * `plugin`) is the npm package at that same version and carries the release's commit, which the publish stamps into it
+ * (`releaseCommit`, release.yml): its root is the package and its commit the stamp. A copy without the stamp (a copy of
+ * main, a vendored tree) is not.
+ * {version, commit, root, release, dirty, packaged}: `dirty`, a tracked file changed in its own checkout.
  */
-export function runningPendulum(root = OWN_ROOT, version = PENDULUM_VERSION, home = homedir()) {
+export function runningPendulum(root = OWN_ROOT, version = PENDULUM_VERSION, home = homedir(), plugin = root === OWN_ROOT ? OWN_PLUGIN : join(root, "plugin")) {
   const git = (args) => {
     // No hook or file monitor a checkout's own config names runs here.
     const r = spawnSync("git", ["-C", root, "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", ...args], { encoding: "utf8", timeout: 30_000, stdio: ["ignore", "pipe", "ignore"] });
@@ -46,7 +54,16 @@ export function runningPendulum(root = OWN_ROOT, version = PENDULUM_VERSION, hom
   // there, which would run a filter its config names in this process.
   const dirty = !fetched && !!commit && git(["status", "--porcelain", "--untracked-files=no"]) !== "";
   const atTag = !fetched && !!commit && git(["rev-parse", "--verify", "-q", `refs/tags/v${version}^{commit}`]) === commit && !dirty;
-  return { version, commit, root, release: !!commit && (fetched || atTag), dirty };
+  let packaged = false;
+  if (!commit)
+    try {
+      const pkg = JSON.parse(readFileSync(join(plugin, "package.json"), "utf8"));
+      packaged = pkg.name === PACKAGE_NAME && pkg.version === version && COMMIT.test(pkg.releaseCommit);
+      if (packaged) commit = pkg.releaseCommit;
+    } catch {
+      // no package of its own
+    }
+  return { version, commit, root: packaged ? plugin : root, release: !!commit && (packaged || fetched || atTag), dirty, packaged };
 }
 
 /**
@@ -112,13 +129,14 @@ export function pinDecision(pins, running) {
 
 /**
  * Git for a release: none of this machine's git config (no url.insteadOf, credential helper, hook or file monitor), no
- * GIT_* variable from this shell, and a home of its own with no .netrc, so nothing redirects the fetch or sends a token.
+ * GIT_* variable from this shell, a home of its own with no .netrc, and no repository above `cwd` read for one
+ * (GIT_CEILING_DIRECTORIES), so nothing redirects the fetch or sends a token.
  */
-function releaseGitEnv(home) {
+function releaseGitEnv(home, cwd) {
   const own = join(releasesDir(home), ".home");
   mkdirSync(own, { recursive: true, mode: 0o700 });
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
-  return { ...env, HOME: own, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", GIT_LFS_SKIP_SMUDGE: "1" };
+  return { ...env, HOME: own, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", GIT_LFS_SKIP_SMUDGE: "1", GIT_CEILING_DIRECTORIES: dirname(resolve(cwd)) };
 }
 /**
  * No helper, hook or file monitor; a transfer slower than a byte a second for a minute ends (http.lowSpeed*), and so does
@@ -129,7 +147,7 @@ export const GIT_SAFE = ["-c", "credential.helper=", "-c", "core.fsmonitor=", "-
 const defaultGit =
   (home, timeoutMs = 5 * 60_000) =>
   (cwd, args) =>
-    exec("git", [...GIT_SAFE, ...args], { cwd, env: releaseGitEnv(home), timeoutMs, group: true });
+    exec("git", [...GIT_SAFE, ...args], { cwd, env: releaseGitEnv(home, cwd), timeoutMs, group: true });
 
 /**
  * Why the checkout at `dir`, just fetched, is not exactly `ref` of Pendulum, or null: HEAD the commit fetched, every
@@ -137,7 +155,7 @@ const defaultGit =
  * tag's plugin.json naming that release. Run on a checkout serve made a moment ago with a config of its own.
  */
 function fetchedProblem({ dir, commit, ref }, home) {
-  const git = (args) => spawnSync("git", ["-C", dir, ...GIT_SAFE, ...args], { encoding: "utf8", timeout: 60_000, env: releaseGitEnv(home), stdio: ["ignore", "pipe", "ignore"] });
+  const git = (args) => spawnSync("git", ["-C", dir, ...GIT_SAFE, ...args], { encoding: "utf8", timeout: 60_000, env: releaseGitEnv(home, dir), stdio: ["ignore", "pipe", "ignore"] });
   const out = (args) => {
     const r = git(args);
     return r.status === 0 ? r.stdout : null;

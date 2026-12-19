@@ -4177,7 +4177,7 @@ export function spendOf(body) {
  * a kind (usage.mjs PASS_KINDS): no work, review, answer, fix or conflict pass, so it is no round of any. `limitPaused`,
  * `outagePaused`: the stage ended paused on a usage limit, or on an outage (stageSpendLine). `exit`: how
  * the stage ended (`blocked`, ...), a code, and `route`, the route it ran on (`actions`, `local`, `sandbox`; a vendor
- * comment's is `sandbox`), each absent on a line written before Pendulum recorded it. `time`: the stage's wall time in
+ * comment's is `sandbox`), each absent on a line that records none. `time`: the stage's wall time in
  * parts (stage-time.mjs timeRead), absent on a line with none. Null when the body has no spend line.
  */
 export function spendParts(body) {
@@ -4277,8 +4277,6 @@ export function findingsOf(body) {
 /**
  * The largest per-pass ledger line a progress comment carries (ledgerMarker), in characters. A stage whose ledger does
  * not fit gets a line saying so and a marker with its pass count alone (`cut`): its usage record stays the ledger's source.
- * A pass's times in milliseconds (`ms`) take 7 characters more than the seconds of a line from before them (`t`), a few
- * percent of a typical pass's entry, so a little fewer passes fit: a stage of 20 still does.
  */
 // One semver pre-release identifier: 0, a number with no leading zero, or a word (bounded, so a number stays exact).
 const PRE_ID = String.raw`(?:0|[1-9]\d{0,8}|\d{0,9}[A-Za-z-][0-9A-Za-z-]{0,30})`;
@@ -4327,12 +4325,8 @@ const ledgerCount = (v) => (typeof v === "number" && Number.isSafeInteger(v) && 
 const ledgerWord = (re, v) => (typeof v === "string" && re.test(v) ? v : null);
 const ledgerBilling = (v) => (BILLING.includes(v) ? v : null);
 const ledgerMs = (at) => (typeof at === "string" && Number.isFinite(Date.parse(at)) ? Date.parse(at) : null);
-/** A pass time read from the line, as ISO: in Unix milliseconds (`unit` 1, `ms`), or seconds (`unit` 1000, `t`). */
-const ledgerIso = (n, unit) => {
-  if (ledgerCount(n) === null || n * unit > 8.64e15) return null;
-  const iso = new Date(n * unit).toISOString();
-  return unit === 1000 ? iso.replace(/\.\d{3}Z$/, "Z") : iso;
-};
+/** A pass time read from the line (`ms`, in Unix milliseconds), as ISO. */
+const ledgerIso = (n) => (ledgerCount(n) === null || n > 8.64e15 ? null : new Date(n).toISOString());
 /** A pass's dollars by billing when nothing splits them (usage.mjs usdByBilling for one pass with no relayed key): its own kind's. */
 const plainByBilling = (billing, usd) => (billing ? { [billing]: usd ?? 0 } : {});
 const sameByBilling = (a, b) => Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([k, v]) => b[k] === v);
@@ -4408,8 +4402,7 @@ export function ledgerCut(passes, why) {
 
 /**
  * The per-pass ledger line in a progress comment's body (ledgerMarker), read back: `{ledger, model, version}`, each
- * entry in usage.mjs passLedger's shape (its `firstCache` as `{cached, written}`, its times to the millisecond from `ms`,
- * or to the second from the `t` of a line written before it, in Unix seconds); `{cut}` (the
+ * entry in usage.mjs passLedger's shape (its `firstCache` as `{cached, written}`, its times to the millisecond from `ms`); `{cut}` (the
  * pass count) when the ledger did not fit; null with no line or a broken one. Only labels and numbers are taken, each
  * checked as its kind; anything else reads as none. The caller decides whose comment it trusts (finish-card.mjs
  * pendulumOwn, report.mjs ownPredicate): this reads a body alone.
@@ -4431,8 +4424,8 @@ export function ledgerOfComment(body) {
   const ledger = v.p.map((e) => {
     const b = Object.hasOwn(e, "b") ? ledgerBilling(e.b) : billing;
     const usd = ledgerUsd(e.u);
-    // Its times: `ms` in Unix milliseconds; a line written before them carries `t`, in Unix seconds.
-    const [t, unit] = Array.isArray(e.ms) ? [e.ms, 1] : Array.isArray(e.t) ? [e.t, 1000] : [[], 1];
+    // Its times: `ms`, in Unix milliseconds.
+    const t = Array.isArray(e.ms) ? e.ms : [];
     const n = Array.isArray(e.n) ? e.n : [];
     const c = Array.isArray(e.c) ? e.c : null;
     const y = e.y && typeof e.y === "object" && !Array.isArray(e.y) ? Object.fromEntries(Object.entries(billingRead(e.y)).map(([kind, x]) => [kind, ledgerUsd(x)])) : null;
@@ -4441,8 +4434,8 @@ export function ledgerOfComment(body) {
       ...(Object.hasOwn(e, "d") ? { decision: true, calls: ledgerCount(e.d) || 1 } : {}),
       model: Object.hasOwn(e, "m") ? ledgerWord(LEDGER_MODEL, e.m) : model,
       effort: ledgerWord(LEDGER_EFFORT, e.e),
-      started: ledgerIso(t[0], unit),
-      ended: ledgerIso(t[1], unit),
+      started: ledgerIso(t[0]),
+      ended: ledgerIso(t[1]),
       usd,
       usdUnknown: ledgerCount(e.q) ?? 0,
       usdUnknownWhy: [...new Set((Array.isArray(e.w) ? e.w : []).filter((x) => typeof x === "string" && Object.hasOwn(UNKNOWN_WHY, x)))],
@@ -4804,13 +4797,12 @@ export function settleStale(record, now = Date.now()) {
   const kept = Array.isArray(record.launches) ? record.launches : [];
   let rec = record;
   // "No start since the claim": by the launcher's claim time (`claimedAt`), never the merged record's `at`, which the
-  // started stage's own beats override; for a claim written before `claimedAt` was, by its launch run (the start's
-  // entry carries the claim's run).
+  // started stage's own beats override.
   const claimedAt = Date.parse(rec.claimedAt);
-  const started = kept.some((l) => l?.ok === true && ((Number.isFinite(claimedAt) && Date.parse(l.at) >= claimedAt) || (!!rec.run && l.run === rec.run && l.stage === rec.stage)));
+  const started = kept.some((l) => l?.ok === true && Date.parse(l.at) >= claimedAt);
   const leaseEnd = Date.parse(rec.leaseUntil);
   // Only a launcher's claim (work or review): the sweep's claim is no launch attempt.
-  if (rec.state === "running" && rec.claim && (rec.stage === "work" || rec.stage === "review") && Number.isFinite(leaseEnd) && now >= leaseEnd && !started && (Number.isFinite(claimedAt) || !!rec.run)) {
+  if (rec.state === "running" && rec.claim && (rec.stage === "work" || rec.stage === "review") && Number.isFinite(leaseEnd) && now >= leaseEnd && !started && Number.isFinite(claimedAt)) {
     const entry = { stage: rec.stage, event: rec.event, ok: false, run: rec.run, at: new Date(leaseEnd).toISOString(), code: "timeout" };
     rec = { ...rec, state: "failed", leaseUntil: null, error: { code: "timeout", status: null }, launches: [...kept, entry].slice(-KEEP_LAUNCHES) };
   }
@@ -4820,7 +4812,7 @@ export function settleStale(record, now = Date.now()) {
 /**
  * The failed starts at or after `since` (the Running stint, or the review request), each `{at, code}`, oldest first:
  * the stored failures of the record as settleStale leaves it, but a quota refusal (its own streak and limit,
- * quotaBackoff). An entry with no code, written before codes were recorded, says nothing and is not counted.
+ * quotaBackoff).
  */
 export function startFailures(record, since, now = Date.now()) {
   const t = Date.parse(since) - CLOCK_SKEW_MS;

@@ -91,20 +91,15 @@ test("ledger line (#543): the stage's end writes its usage record's per-pass led
   assert.deepEqual([odd.model, odd.version, odd.ledger[0].label, odd.ledger[0].model, odd.ledger[0].effort], [null, null, null, null, null]);
 });
 
-test("ledger line (#569): pass times are written in Unix milliseconds (`ms`); a line written before them, with `t` in Unix seconds, still reads, to the second", () => {
+test("ledger line (#569): pass times are written in Unix milliseconds (`ms`)", () => {
   const e = { label: "review", model: "claude-opus-5-5", usd: 0.1, usdByBilling: { api: 0.1 }, billing: "api", started: "2026-11-17T02:26:27.400Z", ended: "2026-11-17T02:26:38.900Z", tokens: {} };
   const line = ledgerMarker([e], { model: "claude-opus-5-5", published: ["claude-opus-5-5"] });
   const p = JSON.parse(/^<!-- pendulum:ledger (\{.*\}) -->$/.exec(line)[1]).p[0];
   assert.deepEqual([p.ms, p.t], [[Date.parse(e.started), Date.parse(e.ended)], undefined]);
   // 11.5 s, as the usage record has it: an 8-second pass never moves by up to a second (about 12%).
   assert.deepEqual(["started", "ended"].map((k) => ledgerOfComment(line).ledger[0][k]), [e.started, e.ended]);
-  // A line from an earlier release, in seconds: read as written.
-  const old = '<!-- pendulum:ledger {"m":"claude-opus-5-5","b":"api","p":[{"l":"review","t":[1794882387,1794882398],"u":0.1}]} -->';
-  assert.deepEqual(["started", "ended"].map((k) => ledgerOfComment(old).ledger[0][k]), ["2026-11-17T02:26:27Z", "2026-11-17T02:26:38Z"]);
   // A time no date can hold reads as none, never a throw.
   assert.deepEqual(["started", "ended"].map((k) => ledgerOfComment('<!-- pendulum:ledger {"p":[{"l":"work-1","ms":[9e15,1794882398000]}]} -->').ledger[0][k]), [null, "2026-11-17T02:26:38.000Z"]);
-  // A pass with both: `ms` is the time, `t` (never written beside it) is not read.
-  assert.deepEqual(["started", "ended"].map((k) => ledgerOfComment('<!-- pendulum:ledger {"p":[{"l":"work-1","ms":[1794882387400,1794882398900],"t":[1,2]}]} -->').ledger[0][k]), [e.started, e.ended]);
 });
 
 test("ledger line (#543): a ledger line that would take the comment past PROGRESS_LEDGER_ROOM is written in its cut form, and the final spend line lands", async () => {

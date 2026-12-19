@@ -2310,7 +2310,7 @@ export class Local {
     const pin = gitPinFile(this.ws(issue));
     if (existsSync(join(dir, ".git"))) {
       if (readGitPin(pin)) return dir;
-      // A clone made before Pendulum pinned its .git cannot be trusted to hold the .git it cloned: made afresh.
+      // A clone with no pinned .git cannot be trusted to hold the .git it cloned: made afresh.
       log(`#${issue}: the clone has no pinned .git identity; cloning it again`);
       rmSync(dir, { recursive: true, force: true });
     }
@@ -5263,7 +5263,8 @@ export class Local {
    * on the release it began on, and the loop started again takes them up (leftHere). While one is being set up or wound
    * up here, no new stage starts, so the switch comes at the next tick that finds none (`this.switchWaits`, which a stage
    * reaching its process wakes). `this.pinWait` says what the switch waits for, for each tick's log line. Only a serve
-   * that runs a release follows a pin (a checkout at its own release tag, or one serve fetched): one started from any
+   * that runs a release follows a pin (a checkout at its own release tag, one serve fetched, or an npm install, whose
+   * commit the publish stamped into its package.json): one started from any
    * other checkout, a branch or a change of your own, keeps running what you started, and says the pin differs. Never an
    * older release (pinDecision, releaseCheckout). Said once per pin. Returns true while the switch waits (no new stage
    * starts), else false (or restartOn's answer).
@@ -5357,7 +5358,7 @@ export class Local {
     }
     const going = [...(this.inStage?.values() ?? [])].map((s) => `#${s.issue}'s ${s.stage} stage on ${s.release}`);
     log(`serve starts again on clockgrove/pendulum@${r.ref} from ${r.checkout.dir}, in this process; it takes up the Objectives this loop holds paused${going.length ? ` and the stages in flight, which run on in their own processes: ${going.join("; ")}` : ""}`);
-    const env = { ...process.env, [HOLDER_ENV]: this.holder, [SWITCHED_FROM_ENV]: this.pendulum?.root || "" };
+    const env = { ...process.env, [HOLDER_ENV]: this.holder, [SWITCHED_FROM_ENV]: PLUGIN_ROOT };
     // The new release's skills and agents, from beside its own scripts.
     delete env.PENDULUM_PLUGIN_ROOT;
     try {
@@ -7702,7 +7703,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   main().catch((e) => {
     process.stderr.write(`[pendulum] local: ${e.message}\n`);
     // Right after a switch to a new pinned release (restartOn): say so, and how to go back.
-    if (SWITCHED_FROM) process.stderr.write(`[pendulum] local: serve stopped at the start of the release it switched to, ${PLUGIN_ROOT}, from ${SWITCHED_FROM}; start serve from ${join(SWITCHED_FROM, "plugin", "bin", "pendulum")} to run that one again\n`);
+    if (SWITCHED_FROM) process.stderr.write(`[pendulum] local: serve stopped at the start of the release it switched to, ${PLUGIN_ROOT}, from ${SWITCHED_FROM}; start serve from ${join(SWITCHED_FROM, "bin", "pendulum")} to run that one again\n`);
     process.exit(1);
   });
 }

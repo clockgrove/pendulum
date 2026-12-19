@@ -133,7 +133,7 @@ export function subIssueChildren(p, kids, { repoFull, objectiveLabel = "pendulum
 /**
  * Blocked Objective `number`'s reason from its `comments`: the newest Blocked notice of Pendulum's own (`own`), never
  * anyone else's paste, as {stage, cause, text, next, url, at}, from its record (logic.mjs blockMarker, blockReasonOf,
- * blockNextOf): a notice written before its record held the stage, the reason and the way on gives those as null. Null
+ * blockNextOf). Null
  * when there is no notice.
  */
 export function blockedReasonOf(comments, number, own) {

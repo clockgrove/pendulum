@@ -61,8 +61,7 @@ test("finish card (#589): the summary of an end other than a merge names it and 
   const body = withEnv(ZONE, () => finishCardBody(merged));
   assert.deepEqual(readSummary(body, 402), finishSummary(merged));
   assert.equal(Object.hasOwn(finishSummary(merged), "end"), false, "a merged summary carries no new field");
-  // A card from before #589 has no end line: it was only ever posted on a merge.
-  assert.deepEqual(finishEndOf(`${finishMarker(402)}\n### Merged`, 402), { end: "merged", at: null });
+  assert.equal(finishEndOf(`${finishMarker(402)}\n### Merged`, 402), null, "a card with no end line");
   assert.equal(finishEndOf("no card", 402), null);
 });
 
@@ -341,7 +340,7 @@ test("finish card (#614): a stage's spend line records a pause on a usage limit 
   assert.equal(withEnv(ZONE, () => finishData({ ...o, comments: bare, records: [{ ...record, exit: "paused", usageLimit: undefined, outage: [] }] })).holds.length, 1, "nor an outage's");
 });
 
-test("finish card (#614): an Objective with no waits looks as before, its summary says so, and a card from before waits were recorded still reads", () => {
+test("finish card (#614): an Objective with no waits looks as before, its summary says so; a broken waits list is no record of waits", () => {
   for (const [name, make] of Object.entries({ mergedClean: F.mergedClean, closedUnmerged: F.closedUnmerged, blockedEnd: F.blockedEnd, questionEnd: F.questionEnd })) {
     const md = card(make);
     assert.equal(shown(md), SNAP[name], name);
@@ -350,15 +349,10 @@ test("finish card (#614): an Objective with no waits looks as before, its summar
     assert.deepEqual([sum.workMs, sum.waitMs, sum.waits], [sum.wallMs, 0, []], name);
   }
   assert.ok(card(F.mergedClean).startsWith("### ✅ Merged in 37 min 33 s · $3.67 + unknown\n"));
-  // A card from before #614: its summary line has none of the three fields. It reads as it did, its waits not recorded.
   const d = data(F.blockedThenPaused);
   const now = withEnv(ZONE, () => summaryMarker(d));
   const v = JSON.parse(/summary (\{.*\}) -->$/.exec(now)[1]);
-  const { workMs: _w, waitMs: _m, waits: _s, ...before } = v;
-  const old = readSummary(`${finishMarker(421)}\n<!-- pendulum:421:summary ${JSON.stringify(before)} -->`, 421);
   const read = readSummary(`${finishMarker(421)}\n${now}`, 421);
-  assert.deepEqual([old.workMs, old.waitMs, old.waits], [null, null, null]);
-  assert.deepEqual({ ...old, workMs: read.workMs, waitMs: read.waitMs, waits: read.waits }, read, "every other figure reads the same");
   // A broken waits list is no record of waits, never a card that cannot be read.
   const broken = readSummary(`${finishMarker(421)}\n<!-- pendulum:421:summary ${JSON.stringify({ ...v, waits: [{ kind: "nap", why: null, start: "x", end: "y" }] })} -->`, 421);
   assert.deepEqual([broken.waits, broken.workMs, broken.cost], [null, null, read.cost]);

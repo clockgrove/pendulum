@@ -153,7 +153,7 @@ test("#1392: a setup Block made by the repository's own command is resumed by Pe
   assert.equal(blockCommands({ ...stuck, cause: "work" }, {}), null);
 });
 
-test("#1396: a Block made because a fix pass's progress got no judgement is resumed once by each other Pendulum version; clockgrove#1574's record, written before Blocks named their writer, is taken as one", () => {
+test("#1396: a Block made because a fix pass's progress got no judgement is resumed once by each other Pendulum version", () => {
   const opts = { version: "0.10.124" };
   const block = (by, min) => exitRecord({ kind: "blocked", stage: "review", pr: 40, cause: "pendulum", next: "resume", unjudged: true, by, at: at(min) });
   const resumed = (version, min) => exitRecord({ kind: "resumed", stage: "dispatch", cause: "unjudged", unjudged: version, at: at(min) });
@@ -178,11 +178,6 @@ test("#1396: a Block made because a fix pass's progress got no judgement is resu
   assert.equal(Object.hasOwn(stall({ stalledCause: "work" }), "unjudged"), false);
   // A refused flake rerun beside it needs a person: no stamp.
   assert.equal(Object.hasOwn(stall({ stalledCause: "pendulum", stalledUnjudged: true, triageRefused: "the rerun was refused" }), "unjudged"), false);
-  // clockgrove#1574's record as it stands on the issue: no `by`, no `unjudged`.
-  const legacy = { kind: "blocked", stage: "review", at: at(-60), pr: 1578, reason: "validation red on Pendulum's pass 2: the fix pass before it could not be judged for progress: the failing jobs changed without fewer of them failing and the rest passing, and the decision model (perplexity/pplx-decider-v1.2) judged it no closer to green at 0.16, under 0.7; failing: quality, tests (q", cause: "pendulum", next: "resume" };
-  assert.equal(ownResume([legacy], opts).cause, "unjudged");
-  assert.equal(ownResume([{ ...legacy, reason: "PR #1578 has a push Pendulum did not make" }], opts), null);
-  assert.equal(ownResume([legacy, resumed("0.10.124", -30), legacy], opts), null);
 });
 
 test("Done: a closed issue is Done whatever its records say, and is tidied once", () => {
@@ -859,13 +854,6 @@ test("#1393: a Block made before its stage's harness started is resumed by Pendu
   assert.equal(launchResume(again, "0.1.1").launch, "0.1.1");
   // Pendulum's Block for another reason is a person's to resume.
   assert.equal(launchResume([exit("blocked", -5, { cause: "pendulum", by: "0.1.0", reason: "its stage was lost" })], "0.1.0"), null);
-});
-
-test("#1393 migration (until 1.0): a Block with no writer and the no-event reason, as clockgrove#1571's, is resumed once; the same reason on a Block this Pendulum wrote is not", () => {
-  const old = exit("blocked", -5, { stage: "review", cause: "pendulum", next: "resume", reason: "no JSONL events on stdout" });
-  assert.equal(launchResume([old], "0.1.0").cause, "launch");
-  assert.equal(launchResume([old, exit("resumed", -4, { stage: "dispatch", cause: "launch", launch: "0.1.0" }), old], "0.1.0"), null);
-  assert.equal(launchResume([{ ...old, by: "0.1.0" }], "0.1.0"), null);
 });
 
 test("#1376: with auto_merge and no required check, the merge pass Blocks as a setup gap instead of merging on Pendulum's validation alone", async () => {

@@ -58,6 +58,24 @@ test("a Blocked Objective is resumed by Draft added then removed, the go read ba
   assert.deepEqual([result.schema, result.repo, result.issue, result.url, result.route], ["pendulum-resume/1", "acme/app", 7, "https://github.com/acme/app/issues/7", "actions"]);
 });
 
+test("a Blocked Objective resumed with an open Blocked-by dependency shows Waiting and names it, where one with none shows Queued", () => {
+  const resumed = (relations, counted = relations.length) => {
+    let reads = 0;
+    return run((s) => {
+      if (s.read === "user") return ME;
+      if (s.read === "facts") return { url: "u", counted: { total_blocked_by: counted }, facts: reads++ === 0 ? facts() : facts({ go: at(1) }) };
+      if (s.read === "blockers") return relations;
+      return s.read === "permission";
+    });
+  };
+  const waiting = resumed([{ number: 1558, state: "open", repo: "acme/app" }, { number: 3, state: "closed", repo: "acme/app" }]);
+  assert.deepEqual([waiting.result.outcome, waiting.result.to.state, waiting.result.blockers], ["resumed", "Waiting", { open: ["#1558"], unseen: 0 }]);
+  const unseen = resumed([], 1);
+  assert.deepEqual([unseen.result.to.state, unseen.result.blockers], ["Waiting", { open: [], unseen: 1 }], "a counted blocker the read left out still holds it");
+  const free = resumed([]);
+  assert.deepEqual([free.result.to.state, free.result.blockers, free.made.some((s) => s.read === "blockers")], ["Queued", { open: [], unseen: 0 }, false]);
+});
+
 test("after a person's stop, resume only removes Draft, and a local Objective with no serve here names serve", () => {
   const stopped = issueWith(facts({ exits: [{ kind: "stopped", stage: "work", at: at(-10) }], read: { comments: [] } }), { draft: true, local: true });
   let reads = 0;

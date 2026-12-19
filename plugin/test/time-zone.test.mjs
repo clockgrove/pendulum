@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { LINE_CLOCK, useObjectiveZone, zoneMarker } from "../scripts/lib/clock.mjs";
+import { useObjectiveZone, zoneMarker } from "../scripts/lib/clock.mjs";
 import { marker, setSelf, spendMarker, vendorBody, vendorLine } from "../scripts/lib/logic.mjs";
 import { progressReporter } from "../scripts/lib/session.mjs";
 import { repoOf } from "../scripts/lib/github.mjs";
@@ -82,7 +82,6 @@ test("markers, spend lines and the scorecard's reads are byte-identical in any z
   // The scorecard reads the same phases from each: its records, never a line's clock.
   const comment = (body) => ({ body, created_at: "2026-11-01T08:30:10Z", updated_at: "2026-11-01T11:35:00Z" });
   for (const body of [la, tokyo]) assert.deepEqual(phaseMinutes([comment(body)], 7), phaseMinutes([comment(utc)], 7));
-  assert.ok(new RegExp(`^${LINE_CLOCK}$`).test("9:00 AM PST<!-- 17:00Z -->"));
   // The vendor comment's spend line is the same; only its visible line's time moves.
   const line = (vars) => withEnv(vars, () => vendorLine({ id: "pendulum-x", state: "stopped", cost: { usd: 0.5, vcpus: 2, memoryMb: 4096, activeCpuMs: 1000, wallMs: 2000 }, rates: {}, at: "2026-11-17T17:00:00Z" }));
   const vendor = (vars) => vendorBody({ line: line(vars), vendorUsd: 0.5 });
