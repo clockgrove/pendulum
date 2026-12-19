@@ -249,7 +249,8 @@ const unknownNow = (why) => ({ kind: "unknown", why });
  *   default branch's (`f.baseWait`: {wait, read}, the PR's base-wait record, base-wait.mjs baseWaitRecord, and for a
  *   wait for jobs what the default branch's checks say of it, baseWaitRead). `stuck`: why the wait has no way out by
  *   waiting (a job intermittent there, or a red run nothing makes for the default branch again, #1474), else null;
- *   `passes` when the jobs pass there again; `command` the resume that takes the Objective up without the wait;
+ *   `passes` when the jobs pass there again; `headRed` the jobs red on the default branch's newest commit in its own
+ *   run, which nothing runs there again until a new commit, a schedule or a rerun; `command` the resume that takes the Objective up without the wait;
  * - `check-waiting`: {check, sha, since, reported, pr}: a required check pending (since its oldest pending run's start),
  *   or not reported yet while a workflow run on the head goes on (since that run's creation);
  * - `check-no-run`: {check, checks, sha, pushedAt, pr}: a required check with no check run or status on the head, and no
@@ -299,7 +300,7 @@ function reviewNow(f) {
   if (unread(f.baseWait)) return unknownNow(`PR #${pr}'s base-wait record: ${unread(f.baseWait)}`);
   if (f.baseWait) {
     const { wait, read } = f.baseWait;
-    return { kind: "base-waiting", jobs: wait.jobs, branch: wait.branch, sha: wait.sha, commands: wait.commands, pr, url: f.pr.url, stuck: read?.resume === "reread" ? read.why : null, passes: read?.resume === "green", command: resumeCommand(f.number, f.repo) };
+    return { kind: "base-waiting", jobs: wait.jobs, branch: wait.branch, sha: wait.sha, commands: wait.commands, pr, url: f.pr.url, stuck: read?.resume === "reread" ? read.why : null, passes: read?.resume === "green", headRed: read?.headRed ?? [], command: resumeCommand(f.number, f.repo) };
   }
   if (unread(f.checks)) return unknownNow(`the checks on ${sha.slice(0, 7)}: ${unread(f.checks)}`);
   const st = evaluateChecks(f.required, f.checks);
@@ -608,9 +609,14 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveL
       f.repo = repo.full;
       const pcs = yield* commentsOf(repo.full, p.number);
       const wait = Array.isArray(pcs) ? baseWaitRecord(pcs, n) : null;
-      // A record for another head is one the tick ends (the PR's head moved): the checks on this head are the line.
+      // A record for another head is one the tick ends (the PR's head moved), and one older than the review label's
+      // last application is one a stage took up since (the tick's stale rule, baseWaitState): neither is a wait now,
+      // and the checks on this head are the line.
+      const events = wait && wait.head === p.head.sha ? yield* getPages(budget, "timeline", `repos/${repo.full}/issues/${p.number}/timeline`, { issue: p.number }) : null;
+      const labelled = Array.isArray(events) ? labeledAtIn(events, REVIEW_LABEL) : null;
       if (!Array.isArray(pcs)) f.baseWait = pcs;
-      else if (wait && wait.head === p.head.sha) f.baseWait = { wait, read: wait.commands ? null : yield* baseWaitReads(repo, wait, budget) };
+      else if (unread(events)) f.baseWait = events;
+      else if (events && !(labelled && Date.parse(labelled) >= wait.updatedAt)) f.baseWait = { wait, read: wait.commands ? null : yield* baseWaitReads(repo, wait, budget) };
     }
     // In review, no sibling wait and no base wait recorded: the required checks on its PR's head.
     if (o.state === "In review" && !unread(f.wait) && !orderWait(f.wait) && !f.baseWait) {
@@ -776,7 +782,7 @@ function nowWords(o) {
     case "base-waiting": {
       const jobs = n.jobs.map((c) => codeSpan(c)).join(", ");
       const what = n.commands ? `${codeSpan(n.branch)}'s head to move from ${short(n.sha)}, where ${jobs} ${n.jobs.length > 1 ? "fail" : "fails"}` : `${jobs} to pass on ${codeSpan(n.branch)}'s head (red on ${short(n.sha)})`;
-      const way = n.stuck ? `: no way out by waiting, as ${n.stuck}; Pendulum's next tick starts its review again, and ${codeSpan(n.command)} takes it up without one` : n.passes ? `: passing there again; Pendulum's next tick starts its review again, and ${codeSpan(n.command)} takes it up without one` : `; ${codeSpan(n.command)} takes it up without waiting`;
+      const way = n.stuck ? `: no way out by waiting, as ${n.stuck}; Pendulum's next tick starts its review again, and ${codeSpan(n.command)} takes it up without one` : n.passes ? `: passing there again; Pendulum's next tick starts its review again, and ${codeSpan(n.command)} takes it up without one` : `${n.headRed?.length ? `: ${n.headRed.map((c) => codeSpan(c)).join(", ")} ${n.headRed.length > 1 ? "are" : "is"} red on ${codeSpan(n.branch)}'s newest commit, and nothing runs ${n.headRed.length > 1 ? "them" : "it"} there again until a new commit, a schedule or a rerun` : ""}; ${codeSpan(n.command)} takes it up without waiting`;
       return `its review${pr} waits for ${what}${way}`;
     }
     case "check-waiting":

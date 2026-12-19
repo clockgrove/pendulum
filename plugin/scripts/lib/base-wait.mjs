@@ -368,14 +368,15 @@ export function jobEvidence(job, commits, runsOn) {
  *  - {resume: "reread", tip, why}: a job's red is one no wait may depend on (intermittent on its commit, or a run
  *    nothing makes for the default branch again): the red is not the base's, and the review reads it again;
  *  - {resume: "green", tip}: every job passed on its newest evidence;
- *  - {waiting, why}: a job is still red there, or has no run.
+ *  - {waiting, why, headRed}: a job is still red there, or has no run; `headRed` the jobs red on `tip` itself, which
+ *    run there again only when something runs them (a new commit, a schedule, a rerun).
  */
 export function baseWaitRead(wait, seen, { tip, lookback }) {
   const at = (e) => `${wait.branch}@${e.sha.slice(0, 7)}`;
   const off = seen.filter((e) => e.intermittent || (e.sha && !e.passed && e.own === false));
   if (off.length) return { resume: "reread", tip, why: off.map((e) => (e.intermittent ? `${e.job} has both passed and failed on ${at(e)}, so it is intermittent` : `${e.job}'s red run on ${at(e)} was made for another ref, and nothing runs it for ${wait.branch} again`)).join(", ") };
   const open = seen.filter((e) => !e.passed).map((e) => (e.sha ? `${e.job} (red on ${at(e)})` : `${e.job} (no completed run on ${wait.branch}'s last ${lookback} commits)`));
-  if (open.length) return { waiting: true, why: `not passed yet: ${open.join(", ")}` };
+  if (open.length) return { waiting: true, why: `not passed yet: ${open.join(", ")}`, headRed: seen.filter((e) => !e.passed && e.sha === tip).map((e) => e.job) };
   return { resume: "green", tip };
 }
 

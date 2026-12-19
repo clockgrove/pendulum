@@ -277,7 +277,9 @@ export function passedText({ job, passed }) {
  * refused or not done in time: the steady rule, as without `probe`, and the log says why. Such a job's `base` carries
  * `fresh` ("newer" or "probe").
  * A base failure read on a commit that also passed the job, or in a run made for another ref (#1474), is not kept:
- * `base` is null, and for the first `intermittent` is {branch, sha, passed, failed} (the check runs' ids there).
+ * `base` is null and `intermittent` is {branch, sha, passed, failed, said, otherRef?} (the check runs' ids there;
+ * `passed` null and `otherRef` for a run made for another ref). A head that already shows the job mixed is read so
+ * with no rerun there.
  */
 export async function redDetail({ repo, issue, prNumber, sha, failedRuns, required = [], token, actionsToken = token, diffOf = null, lookBack = BASE_LOOKBACK, sinceGreen = true, same = null, probeSame = null, cache = new Map(), probe = null }) {
   const opts = { token };
@@ -382,14 +384,33 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
     kept.set(j, { r, runs, side });
     jobs.push(j);
   }
+  // A job the default branch's head already both passes and fails (#1474) is intermittent there by GitHub's own runs:
+  // nothing is rerun on that head for it (a rerun that passed would only hide what the head already shows), with or
+  // without a probe. This red is judged once against the head's newest failed run of the job: the same failure is the
+  // intermittent one (`intermittent`), anything else leaves the job as the steady rule read it. `headMixed` keeps the
+  // probe off it.
+  const head = baseCommits[0] ?? null;
+  if (branch && head && !truncated) {
+    for (const j of jobs) {
+      const mixed = j.aggregate ? null : intermittentOn(j.name, await onCommit(head));
+      if (!mixed) continue;
+      j.headMixed = true;
+      const { side } = kept.get(j);
+      const there = await readSide({ run: mixed.failed, sha: head }, j.name);
+      const match = await baseMatch(side, [there], probeSame ?? same ?? sameByStructure, 1);
+      j.base = null;
+      j.baseUndecided = undecidedOf(match);
+      if (match.base) j.intermittent = { branch, sha: head, passed: mixed.passed.id, failed: mixed.failed.id, said: match.said };
+      logLine(`${j.name} both passes and fails on ${branch}@${short(head)} (jobs ${mixed.passed.id} and ${mixed.failed.id}), so nothing is rerun there: this red ${match.base ? "fails the same way, and is read as intermittent" : "is not judged the same failure"}`);
+    }
+  }
   // The probe (#727, #862): probeJobs, each job's fresh base run read (freshBase) and judged as one independent red.
   if (probe && branch) {
     await probeJobs({
       jobs,
       branch,
       truncated,
-      // A job the default branch's head already both passes and fails (#1474) is probed now: that reading is the red's.
-      defer: (j) => (intermittentOn(j.name, runsOn.get(baseCommits[0])) ? null : (probe.defer?.(kept.get(j).r) ?? null)),
+      defer: (j) => probe.defer?.(kept.get(j).r) ?? null,
       fresh: async (j, { free = false } = {}) => {
         const { r, runs, side } = kept.get(j);
         const fresh = await freshBase(r, runs, free);
@@ -400,9 +421,9 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
     });
   }
   // A base failure stands only on a commit that never passed the job, in a run the default branch's own (#1474): a
-  // commit that both passed and failed it shows the job intermittent (`intermittent`: the stage reruns the PR's failed
-  // jobs once, then the fix pass), and a run made for another ref (the merge queue's, a pull request's) is one nothing
-  // makes again for the default branch. Neither is waited on.
+  // commit that both passed and failed it shows the job intermittent, and a run made for another ref (the merge
+  // queue's, a pull request's: `otherRef`) is one nothing makes again for the default branch. Neither is waited on:
+  // both are `intermittent`, so the stage reruns the PR's failed jobs once, then the fix pass.
   const suiteRuns = new Map();
   const runOfSuite = (suite) => {
     if (!suiteRuns.has(suite)) suiteRuns.set(suite, suiteRun(repo, suite, actions).catch(() => null));
@@ -415,7 +436,7 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
     const red = mixed ? null : there.filter((r) => r.name === j.name && r.status === "completed" && !PASSED.includes(r.conclusion)).sort(newestFirst)[0];
     const other = red?.check_suite?.id != null && !branchRun(await runOfSuite(red.check_suite.id), branch, repo);
     if (!mixed && !other) continue;
-    if (mixed) j.intermittent = { branch, sha: j.base.sha, passed: mixed.passed.id, failed: mixed.failed.id };
+    j.intermittent = mixed ? { branch, sha: j.base.sha, passed: mixed.passed.id, failed: mixed.failed.id, said: j.base.said } : { branch, sha: j.base.sha, passed: null, failed: red.id, said: j.base.said, otherRef: true };
     logLine(`base failure of ${j.name} on ${branch}@${short(j.base.sha)} not taken: ${mixed ? `that commit also passes it (job ${mixed.passed.id}), so the job is intermittent` : `its run there (job ${red.id}) was made for another ref, and nothing runs it for ${branch} again`}`);
     j.base = null;
   }
@@ -424,7 +445,7 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
   // A job no probe read (the red was already the change's) still has the branch's newest run of it, when that passed.
   for (const j of jobs) {
     const newest = kept.get(j).runs[0];
-    if (!j.passed && !j.probed && !j.base && !j.aggregate && branch && newest?.run.conclusion === "success") j.passed = { branch, sha: newest.sha, id: newest.run.id, how: "newest" };
+    if (!j.passed && !j.probed && !j.base && !j.intermittent && !j.aggregate && branch && newest?.run.conclusion === "success") j.passed = { branch, sha: newest.sha, id: newest.run.id, how: "newest" };
     if (!j.passed) continue;
     const files = namedFiles({ lines: j.sig.lines });
     const lines = files.length ? fileLines(files, logRead(await jobLog(repo, j.passed.id, actions).catch(() => ""))) : [];
@@ -463,9 +484,10 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
  * one independent red beside the PR's. Sets each probed job's `base`, `baseUndecided` and `evidence`, `probed` (true) and `passed`
  * ({branch, sha, id, how}) on one whose fresh run passed. After the first job that is not the base's, the jobs left are
  * read with `fresh(j, {free: true})`: a run already there that passed, or null; none is rerun for it.
+ * A job the default branch's head already both passes and fails (`headMixed`, redDetail, #1474) is never probed.
  */
 export async function probeJobs({ jobs, branch, truncated = false, defer = () => null, fresh }) {
-  const open = branch && !truncated ? jobs.filter((j) => !j.base && !j.aggregate) : [];
+  const open = branch && !truncated ? jobs.filter((j) => !j.base && !j.aggregate && !j.headMixed) : [];
   const deferred = [];
   for (const j of open) {
     // A deferral that cannot be read is no reason to wait: the job is probed now.
@@ -706,6 +728,17 @@ export function intermittentOnBase(detail) {
   const mixed = jobs.filter((j) => j.intermittent && !j.base && !j.aggregate);
   if (!mixed.length || detail.truncated || !jobs.every((j) => j.base || j.aggregate || j.intermittent)) return null;
   return mixed.map((j) => j.name);
+}
+
+/**
+ * What the default branch shows of an intermittent job (`intermittent`, redDetail's), as a fact for a fix pass and a
+ * Block, never an instruction: the commit that fails it the same way and also passes it (or whose red run was made for
+ * another ref), and with `rerun` that this head's failed jobs were already rerun once for it.
+ */
+export function intermittentFact({ job, intermittent: i, rerun = false }) {
+  const at = `${i.branch}@${String(i.sha).slice(0, 7)}`;
+  const there = i.otherRef ? `${at} fails it the same way (job ${i.failed}) in a run made for another ref, which nothing makes for ${i.branch} again` : `${at} fails it the same way (job ${i.failed}) and also passes it (job ${i.passed}), so it is intermittent there`;
+  return `${job}: ${there}${rerun ? "; the failed jobs on this head were already rerun once" : ""}. The evidence does not say this change caused it.`;
 }
 
 /**

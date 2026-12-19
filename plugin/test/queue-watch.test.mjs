@@ -375,6 +375,7 @@ test("queue red: what a red drop is, from its reads: a flake, the base's, unjudg
   assert.equal(kind([job({ log: "" })], caused).kind, "none", "no log read: no fix pass spent");
   assert.equal(kind([job()], { flaky: true }).kind, "flaky");
   assert.equal(kind([job({ base: { exact: true } })], caused).kind, "base");
+  assert.equal(kind([job({ intermittent: { branch: "main", sha, passed: 1, failed: 2 } })], caused).kind, "intermittent", "#1474: the default branch's commit both passes and fails it: not the PR's, enqueued again");
   assert.equal(kind([job({ baseUndecided: { cause: "outage", said: "no answer" } })], caused).kind, "unjudged-outage");
   assert.equal(kind([job({ baseUndecided: { cause: "pendulum", said: "a timeout" } })], caused).kind, "unjudged");
   // #964: triage off, with no annotation on a file the PR changes: the fix pass, never enqueued again as any drop.

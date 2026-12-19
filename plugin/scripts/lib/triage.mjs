@@ -2114,11 +2114,14 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
     return { rerun: true, ignoreIds: new Set(failedRuns.map((r) => r.id)), jobs: failedRuns.map((r) => r.name) };
   };
   // A red the default branch shows intermittent (#1474, reds.mjs intermittentOnBase: `jobs`, each failing the same way
-  // on a commit of the default branch that also passed it): the PR's failed jobs are rerun once for that head, no model
-  // asked and whatever triage read, since GitHub's own runs say the job varies. Once per head, with red()'s and
-  // again()'s record: a head already rerun, or a rerun refused earlier, reruns nothing, and the red goes to its fix pass.
+  // on a commit of the default branch that also passed it, or in a run made for another ref): the PR's failed jobs are
+  // rerun once for that head, no model asked and whatever triage read, since GitHub's own runs say the job varies.
+  // Once per head, and once per failure on the Objective, with red()'s and again()'s record: a head already rerun, a
+  // rerun refused earlier, or a failure already rerun once on another head (rerunBefore) reruns nothing, and the red
+  // goes to its fix pass. A cancelled job is never rerun so (checkCancel), as in again().
   const intermittent = function* ({ sha, failedRuns = [], jobs = [], until = 0 }) {
     if (!failedRuns.length) return { rerun: false };
+    const short = String(sha).slice(0, 7);
     const seen = yield* known();
     if (seen.refused || seen.reruns.has(sha)) return { rerun: false, already: seen.reruns.has(sha) };
     const runIds = new Set();
@@ -2126,10 +2129,18 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
     for (const r of failedRuns) {
       const job = yield* actionsJobOf(r);
       if (!job) return { rerun: false, skipped: `${r.name} is not an Actions job, so it cannot be rerun` };
+      const cancel = yield* cancelOf(sha, r, job, failedRuns);
+      if (cancel?.after) continue;
+      if (cancel) return { rerun: false, skipped: `${cancel.text}, which is no flake` };
       runIds.add(job.run_id);
-      ran.push({ id: r.id, name: r.name, step: failedStep(job)?.name || "" });
+      const { text, sig } = yield* readJob(r);
+      const step = failedStep(job)?.name || "";
+      const spots = yield* spotsOf(r.id);
+      const repeat = yield* rerunBefore({ id: r.id, name: r.name, head: sha, sig, step, spots, window: () => failureWindow(text, job), label: `job ${r.id}, on the PR's head ${short}` }, seen);
+      if (repeat) return { rerun: false, skipped: `the failure of ${r.name} was already rerun once on this Objective (${repeat})` };
+      ran.push({ id: r.id, name: r.name, step });
     }
-    const line = (outcome) => `triage: ${jobs.join(", ")} both ${jobs.length > 1 ? "pass and fail" : "passes and fails"} on one commit of the default branch, so the red on ${String(sha).slice(0, 7)} is read as intermittent → ${outcome}`;
+    const line = (outcome) => `triage: ${jobs.join(", ")} ${jobs.length > 1 ? "fail" : "fails"} the same way on the default branch, on a commit that also passes ${jobs.length > 1 ? "them" : "it"} or in a run made for another ref, so the red on ${short} is read as intermittent → ${outcome}`;
     const failed = yield* rerunRuns(runIds, (why) => line(`fix pass (${why})`), until);
     if (failed?.refusal) return { rerun: false, refused: { ...failed.refusal, unchanged: true } };
     if (failed) {

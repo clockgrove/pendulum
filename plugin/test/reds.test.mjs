@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { decideExit, setSelf } from "../scripts/lib/logic.mjs";
-import { allOnBase, baseEvidence, baseFailureReason, branchRun, evidenceText, intermittentOnBase, lastGreenHead, leadJobs, baseMatch, placeJobs, rollUp, rollupSuites, sameKeptOut } from "../scripts/lib/reds.mjs";
+import { allOnBase, baseEvidence, baseFailureReason, branchRun, evidenceText, intermittentOnBase, lastGreenHead, leadJobs, baseMatch, placeJobs, probeJobs, rollUp, rollupSuites, sameKeptOut } from "../scripts/lib/reds.mjs";
 import { baseWaitRead, jobEvidence } from "../scripts/lib/base-wait.mjs";
 import { failureLead } from "../scripts/lib/session.mjs";
 import { failureSignature } from "../scripts/lib/triage.mjs";
@@ -163,7 +163,7 @@ test("rollupSuites and placeJobs: a red required roll-up's run is placed by its 
   assert.deepEqual(unread.map((x) => [x.coe, x.gathers ?? null]), [[null, null], [null, null], [null, null], [null, null], [null, null]]);
 });
 
-test("a red the default branch's commit both passed and failed, or that a run for another ref made, is never waited on (#1474)", () => {
+test("a red the default branch's commit both passed and failed, or that a run for another ref made, is never waited on (#1474)", async () => {
   // The default branch's head as GitHub lists it: the merge queue's run passed the job, and its rerun failed it.
   const run = (id, conclusion, completed_at) => ({ id, name: "ci", status: "completed", conclusion, completed_at, check_suite: { id: 9 } });
   const wait = { branch: "main", sha: A, jobs: ["ci"] };
@@ -174,4 +174,8 @@ test("a red the default branch's commit both passed and failed, or that a run fo
   // The stage: such a job is no base failure, so the red is the flake path's, not a base wait.
   const detail = { branch: "main", truncated: false, jobs: [{ name: "ci", base: null, intermittent: { branch: "main", sha: A, passed: 1, failed: 2 } }] };
   assert.deepEqual([allOnBase(detail), intermittentOnBase(detail)], [false, ["ci"]]);
+  // A head that already shows the job mixed is never rerun for it: a rerun that passed would hide the reading.
+  let reruns = 0;
+  await probeJobs({ jobs: [{ name: "ci", base: null, headMixed: true }], branch: "main", fresh: async () => ((reruns += 1), null) });
+  assert.equal(reruns, 0);
 });
