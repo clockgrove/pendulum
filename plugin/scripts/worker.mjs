@@ -1233,7 +1233,7 @@ async function main() {
     await progress(`conflict with ${defaultBranch}: harness ${inputs.harness} resolves it before the work pass`, { step: "conflict", base: defaultBranch, files: firstDraft.conflicts.slice(0, 100), count: firstDraft.conflicts.length, model: inputs.model || null, effort: efforts.conflict || null });
     await conflictRerun(conflictBrief({ branch, defaultBranch, draft: firstDraft, cause: "since its last stage" }));
     const firstCheck = openKeptCheck({ inputs, stage: decisionStage });
-    firstUnresolved = await updateGuard({ outbox, draft: firstDraft, branch, defaultBranch, judge: firstCheck?.judge ?? null, progress, limited: firstCheck?.limited ?? null, outage: firstCheck?.outage ?? null, issue, regenerate: inputs.regenerate ? { check: regenerateFirst } : null, again, answers: conflictAnswers(io), intent: issueData });
+    firstUnresolved = await updateGuard({ outbox, draft: firstDraft, branch, defaultBranch, judge: firstCheck?.judge ?? null, progress, limited: firstCheck?.limited ?? null, outage: firstCheck?.outage ?? null, timedOut: firstCheck?.timedOut ?? null, issue, regenerate: inputs.regenerate ? { check: regenerateFirst } : null, again, answers: conflictAnswers(io), intent: issueData });
     const pushedFirst = !firstUnresolved && (await outbox.push());
     // What its checks spent after the pass (the conflict check's judge, regeneration fix passes) counts too: a work pass
     // with no budget left never starts, since a harness reads a cap of 0 as none.
@@ -1452,7 +1452,7 @@ async function main() {
   if (partsHold) log(`plan-time Block: ${partsHold.reason}`);
   const planHeld = planNeeds || partsHold?.reason || "";
   const keptCheck = rebaseDraft ? openKeptCheck({ inputs, stage: decisionStage }) : null;
-  const unresolved = rebaseDraft ? await updateGuard({ outbox, draft: rebaseDraft, branch, defaultBranch, judge: keptCheck?.judge ?? null, progress, limited: keptCheck?.limited ?? null, outage: keptCheck?.outage ?? null, issue, regenerate: inputs.regenerate ? { check: regenerateFirst } : null, again, answers: conflictAnswers(io), intent: issueData }) : firstUnresolved;
+  const unresolved = rebaseDraft ? await updateGuard({ outbox, draft: rebaseDraft, branch, defaultBranch, judge: keptCheck?.judge ?? null, progress, limited: keptCheck?.limited ?? null, outage: keptCheck?.outage ?? null, timedOut: keptCheck?.timedOut ?? null, issue, regenerate: inputs.regenerate ? { check: regenerateFirst } : null, again, answers: conflictAnswers(io), intent: issueData }) : firstUnresolved;
   let pushed = await outbox.push();
   // #1348: a person's push to the branch during the run, which the push took as its newest state, with commits of the
   // work it could not carry (they conflict with that push): one conflict pass redoes them on the person's head, within the
@@ -1503,7 +1503,7 @@ async function main() {
           if (cutOffStands(conflictPass)) outbox.block((why = `the conflict pass on ${branch}'s conflict with ${defaultBranch} did not finish: ${cutOffStop(conflictPass).reason}; nothing was pushed`), { cause: "outage" });
           else {
             const caughtCheck = openKeptCheck({ inputs, stage: decisionStage });
-            why = await updateGuard({ outbox, draft, branch, defaultBranch, judge: caughtCheck?.judge ?? null, progress, limited: caughtCheck?.limited ?? null, outage: caughtCheck?.outage ?? null, issue, regenerate: inputs.regenerate ? { check: regenerateFirst } : null, again, answers: conflictAnswers(io), intent: issueData });
+            why = await updateGuard({ outbox, draft, branch, defaultBranch, judge: caughtCheck?.judge ?? null, progress, limited: caughtCheck?.limited ?? null, outage: caughtCheck?.outage ?? null, timedOut: caughtCheck?.timedOut ?? null, issue, regenerate: inputs.regenerate ? { check: regenerateFirst } : null, again, answers: conflictAnswers(io), intent: issueData });
           }
         } else if (inputs.regenerate && draft.generated.length) why = await regenerateFirst(draft.generated);
         if (!why) pushed = await outbox.push();
@@ -1548,7 +1548,7 @@ async function main() {
   // How many people's pushes the outbox had taken when validation ended (#1348): one taken after is on no validated head.
   let takenAfter = null;
   // Hard stops only; a harness that errored but left commits still gets Pendulum's validation pass.
-  const early = decideExit({ harness: { ok: true, died, timedOut: rec.timedOut, budgetExceeded: rec.budgetExceeded, refusal: rec.refusal }, pr: pr ? { exists: true, draft: pr.draft, body: pr.body } : null, commits: delta.count, protectedHits: hits, unresolved, conflictPass, sessionCap: sessionCapNote(process.env.PENDULUM_STAGE_SESSION_CAP) });
+  const early = decideExit({ harness: { ok: true, died, timedOut: rec.timedOut, budgetExceeded: rec.budgetExceeded, refusal: rec.refusal }, pr: pr ? { exists: true, draft: pr.draft, body: pr.body } : null, commits: delta.count, protectedHits: hits, unresolved, unresolvedCause: unresolved && outbox.error === unresolved ? outbox.errorCause : null, conflictPass, sessionCap: sessionCapNote(process.env.PENDULUM_STAGE_SESSION_CAP) });
   if (early.exit !== "blocked" && !planHeld && !firstStop) {
     // Cross-OS CI (lib/cross-os.mjs), when the repository turned it on and there is a PR: its legs on each head this stage
     // validates, once the repository's other validation is green or handed off (session.mjs workValidation). Not on a
@@ -1671,6 +1671,7 @@ async function main() {
     validation: exitValidation(validation),
     protectedHits: protectedTouched(delta.files, protectedList),
     unresolved,
+    unresolvedCause: unresolved && outbox.error === unresolved ? outbox.errorCause : null,
     conflictPass,
     record: asked.record,
     recordBasis: asked.basis,

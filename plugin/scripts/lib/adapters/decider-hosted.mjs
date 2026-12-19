@@ -66,7 +66,7 @@ export const DECIDE_RETRY = { ms: 2_000, sleep: (ms) => new Promise((r) => setTi
  * (null when none was priced), `usdUnknown` the tries of unknown cost with `usdUnknownWhy` their reasons
  * (DECISION_UNKNOWN). A lookup runs aside, up to `lookupMaxMs`. `call()` (optional), asked before each try is sent, counts
  * it against the caller's calls and says whether it may be sent; refused, the answer is `budget`. An answer that is the
- * provider's outage (OUTAGE_ERRORS) carries `outage`: the provider's `origin` and the last try's `code`.
+ * provider's outage (OUTAGE_ERRORS) carries `outage`, the provider's `origin` and the last try's `code`, unless `signal` ended the call.
  */
 export function hostedDecider({ name, model, basis, key, endpoint, timeoutMs = 30_000, fetchImpl = (...a) => globalThis.fetch(...a), body: bodyOf, parse, cost: costOf, genId, lookupOnce, lookupDelaysMs, lookupMaxMs, wait = null, waitTries = 0, refusal = null }) {
   // One try's dollars, or `{why}` (unknown, DECISION_UNKNOWN): the reported cost as is; else the larger of its base and
@@ -151,7 +151,7 @@ export function hostedDecider({ name, model, basis, key, endpoint, timeoutMs = 3
         if (signal?.aborted) break;
         if (attempt < 2) await DECIDE_RETRY.sleep(DECIDE_RETRY.ms);
       }
-      return done({ verdict: null, confidence: null, error: DECIDER_ERRORS.includes(error) ? error : "vendor", ...(refused ? { refused } : {}), ...(OUTAGE_ERRORS.includes(error) ? { outage: { origin: new URL(endpoint).origin, code } } : {}) });
+      return done({ verdict: null, confidence: null, error: DECIDER_ERRORS.includes(error) ? error : "vendor", ...(refused ? { refused } : {}), ...(OUTAGE_ERRORS.includes(error) && !signal?.aborted ? { outage: { origin: new URL(endpoint).origin, code } } : {}) });
     },
   };
 }

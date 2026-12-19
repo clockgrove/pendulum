@@ -49,28 +49,48 @@ export function mergeValues(base, ours, theirs, { removals = false } = {}) {
 
 /**
  * Whether `merged` (a value in a merge) holds both sides' change to a value: it is the sides' merge (mergeValues, array
- * removals too) where they have one; else, of objects, key by key (a base with no such value is an empty one's); else,
- * where the base has no such value and each side set its own that has no parts (a string, a number, a boolean, null),
- * it is either side's (#1458): a merge can hold only one, so its choice drops neither. Anything else both sides
- * changed is not held.
+ * removals too) where they have one; else, of objects, key by key (a base with no such value is an empty one's), so
+ * two objects both sides added hold when the merge has every key either brings. A key both sides gave different
+ * values is never held, whatever the merge has there (#1458): which one stands is a choice, the question's.
  */
 function holdsBoth(base, ours, theirs, merged) {
   const value = mergeValues(base, ours, theirs, { removals: true });
   if (value !== CONFLICT) return same(merged, value);
-  if ((base === ABSENT || isObject(base)) && [ours, theirs, merged].every(isObject)) return [...new Set([ours, theirs, merged].flatMap(Object.keys))].every((k) => holdsBoth(at(base, k), at(ours, k), at(theirs, k), at(merged, k)));
-  const whole = (v) => v !== ABSENT && (v === null || typeof v !== "object");
-  return base === ABSENT && whole(ours) && whole(theirs) && (same(merged, ours) || same(merged, theirs));
+  return (base === ABSENT || isObject(base)) && [ours, theirs, merged].every(isObject) && [...new Set([ours, theirs, merged].flatMap(Object.keys))].every((k) => holdsBoth(at(base, k), at(ours, k), at(theirs, k), at(merged, k)));
 }
+
+/** The three sides' and the merge's values, or null: each text parses; a base of "" (no file, or an empty one) has no value. */
+const valuesOf = ({ base, ours, theirs, merged }) => {
+  const [b, o, t, m] = [base, ours, theirs, merged].map((x) => (typeof x === "string" ? parse(x) : null));
+  return !o || !t || !m || (!b && base !== "") ? null : { base: b ? b.value : ABSENT, ours: o.value, theirs: t.value, merged: m.value };
+};
 
 /**
  * Whether `merged` (a file's text in a merge) holds both sides' change to a JSON file (holdsBoth): the sides' and the
- * merge's texts parse, and so does the base's, or it is "" (no file, or an empty one: no value, as when both sides
- * added the file). Values only: key order within an object and the text's layout are not compared.
+ * merge's texts parse, and so does the base's, or it is "" (as when both sides added the file). Values only: key order
+ * within an object and the text's layout are not compared.
  */
-export function keepsBoth({ base, ours, theirs, merged }) {
-  const [b, o, t, m] = [base, ours, theirs, merged].map((x) => (typeof x === "string" ? parse(x) : null));
-  if (!o || !t || !m || (!b && base !== "")) return false;
-  return holdsBoth(b ? b.value : ABSENT, o.value, t.value, m.value);
+export function keepsBoth(texts) {
+  const v = valuesOf(texts);
+  return !!v && holdsBoth(v.base, v.ours, v.theirs, v.merged);
+}
+
+/**
+ * #1458: the keys of a JSON file both sides set to different values, each {key, ours, theirs, merged}: `key` the names
+ * from the top down to it, then each side's value and the merge's (`merged` left out when the merge has no such key).
+ * A key only one side changed, or both set alike, is none; objects are read key by key. [] when there is none or a
+ * text does not parse (keepsBoth's reading). What a question about the file is shown, which decides nothing.
+ */
+export function bothSet(texts) {
+  const v = valuesOf(texts);
+  const out = [];
+  const walk = (key, base, ours, theirs, merged) => {
+    if (ours === ABSENT || theirs === ABSENT || same(ours, theirs) || same(base, ours) || same(base, theirs)) return;
+    if ((base === ABSENT || isObject(base)) && isObject(ours) && isObject(theirs)) for (const k of new Set([...Object.keys(ours), ...Object.keys(theirs)])) walk([...key, k], at(base, k), at(ours, k), at(theirs, k), at(merged, k));
+    else out.push({ key, ours, theirs, ...(merged === ABSENT ? {} : { merged }) });
+  };
+  if (v) walk([], v.base, v.ours, v.theirs, v.merged);
+  return out;
 }
 
 const parse = (text) => {

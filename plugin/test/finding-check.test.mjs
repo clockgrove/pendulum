@@ -192,7 +192,7 @@ test("#815: an errored, refused or unreadable re-check holds every finding it co
   const answer = { findings: [{ id: 100, verdict: "fixed", reason: "Guarded." }] };
   assert.deepEqual(recheckResults(items, null), held("unavailable"));
   assert.deepEqual(recheckResults(items, { ok: false, structured: answer }), held("vendor"));
-  assert.deepEqual(recheckResults(items, { ok: false, timedOut: true, structured: answer }), held("unavailable"));
+  assert.deepEqual(recheckResults(items, { ok: false, timedOut: true, structured: answer }), held("timeout"));
   assert.deepEqual(recheckResults(items, { ok: false, refusal: { status: 429 }, structured: answer }), held("rate_limited"));
   assert.deepEqual(recheckResults(items, { ok: true, finalText: "I could not decide.", structured: null }), held("no_answer"));
   assert.deepEqual(recheckResults(items, { ok: true, structured: answer }), [

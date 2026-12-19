@@ -355,8 +355,8 @@ export function recheckOf(v, ids = []) {
 /**
  * The re-check's verdict on each of `items` from its session's record (`rec`, runHarness's; null when it did not run,
  * with `why` its code): `[{id, verdict, reason, items?, error}]` in their order. The hold-on-error rule: a session that did not
- * end well (adapters/decider-harness.mjs runError's code: a refusal, a run that did not start, was stopped or ran out
- * of time, any other failure) or an answer recheckOf cannot read holds every finding (no verdict, the error
+ * end well (adapters/decider-harness.mjs runError's code: a refusal, a run that was stopped, ran out of time (`timeout`)
+ * or did not start, any other failure) or an answer recheckOf cannot read holds every finding (no verdict, the error
  * `no_answer` for an unreadable answer); a finding the answer gives no readable entry is held alone.
  */
 export function recheckResults(items, rec, why = null) {

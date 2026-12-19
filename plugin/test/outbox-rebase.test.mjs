@@ -12,7 +12,7 @@ import { JUDGE_PATH_MAX_BYTES } from "../scripts/lib/outbox.mjs";
 import { EDIT_WORDS, KEPT_QUESTION, WORD_DIFF, editsOf, hunkHeld, hunksOf, keptInput, mootQuestion, nearOf, openKeptCheck, restorable, restoreText, withNear } from "../scripts/lib/kept.mjs";
 import { sentenceMerge } from "../scripts/lib/sentences.mjs";
 import { ranNoTurn } from "../scripts/lib/harness.mjs";
-import { OUTAGE, unreachable } from "../scripts/lib/network.mjs";
+import { OUTAGE, resetNetwork, unreachable, waitOutages } from "../scripts/lib/network.mjs";
 import { parseUsage } from "../scripts/lib/usage.mjs";
 import { correctiveSaid, updateGuard } from "../scripts/lib/update.mjs";
 import { open, repos } from "./fixtures/outbox.mjs";
@@ -1151,35 +1151,60 @@ test("#1426: the default branch's change to a file the branch deletes is judged 
   assert.notEqual(dropped.why, "");
 });
 
-test("#1458: a JSON file both sides added, merged with all of each side's keys and the branch's value for a key each set, is kept with no question; a key of main's left out is asked about beside the branch's file", async () => {
+test("#1458: a JSON file both sides added is kept with no question when the merge holds every key either side brings; a key each gave its own value is asked about, shown with both values and both files", async () => {
   const pkg = (o) => `${JSON.stringify(o, null, 2)}\n`;
-  const mine = { name: "app-b", private: true, scripts: { test: "node --test" }, dependencies: { left: "1.0.0" } };
-  const theirs = { name: "app-a", private: true, type: "module", scripts: { pretest: "node prepare.mjs", test: "node --test" }, devDependencies: { right: "2.0.0" } };
-  const both = { ...theirs, ...mine, scripts: theirs.scripts };
-  const added = () => drafted({ base: { "README.md": "# app\n" }, commits: [{ "package.json": pkg(mine) }], main: { "package.json": pkg(theirs) } });
-  const kept = await added();
-  kept.write({ "package.json": pkg(both) });
-  const k = always("lost");
-  assert.deepEqual([(await kept.kept(k.judge)).why, k.asked.length], ["", 0]);
-  const dropped = await added();
-  dropped.write({ "package.json": pkg({ ...both, scripts: mine.scripts }) });
-  const d = always("lost");
-  assert.notEqual((await dropped.kept(d.judge)).why, "");
-  assert.ok(d.asked.some((q) => q.question === KEPT_QUESTION.name && q.input.includes('+  "name": "app-a",') && q.input.includes('+  "name": "app-b",')));
+  const mine = { private: true, scripts: { test: "node --test" }, dependencies: { left: "1.0.0" } };
+  const theirs = { private: true, type: "module", scripts: { pretest: "node prepare.mjs", test: "node --test" }, devDependencies: { right: "2.0.0" } };
+  const union = await drafted({ base: { "README.md": "# app\n" }, commits: [{ "package.json": pkg(mine) }], main: { "package.json": pkg(theirs) } });
+  union.write({ "package.json": pkg({ ...theirs, ...mine, scripts: theirs.scripts }) });
+  const u = always("lost");
+  assert.deepEqual([(await union.kept(u.judge)).why, u.asked.length], ["", 0]);
+  const named = await drafted({ base: { "README.md": "# app\n" }, commits: [{ "package.json": pkg({ name: "app-b", ...mine }) }], main: { "package.json": pkg({ name: "app-a", ...theirs }) } });
+  named.write({ "package.json": pkg({ name: "app-b", ...theirs, ...mine, scripts: theirs.scripts }) });
+  const n = always("kept");
+  assert.equal((await named.kept(n.judge)).why, "");
+  const ofMain = n.asked.find((q) => q.input.includes(JSON.stringify({ key: ["name"], "default branch": "app-a", branch: "app-b", merge: "app-b" })));
+  assert.ok(ofMain && ofMain.question === KEPT_QUESTION.name && ofMain.input.includes('+  "name": "app-a",') && ofMain.input.includes('+  "name": "app-b",'));
 });
+
+// #1457: one line both sides changed, the merge taking main's: the branch's hunk is asked about.
+const outageCase = async (decide) => {
+  const c = await drafted({ base: { "a.txt": "a\nb\nc\n" }, commits: [{ "a.txt": "a\nbranch\nc\n" }], main: { "a.txt": "a\nmain\nc\n" } });
+  c.write({ "a.txt": "a\nmain\nc\n" });
+  const check = openKeptCheck({ inputs: { triageModel: "fake/model" }, decider: { name: "fake", model: "fake/model", decide } });
+  const ran = { passes: 0 };
+  const guard = () => updateGuard({ outbox: c.box, draft: c.draft, branch: "pendulum/1", defaultBranch: "main", issue: 1, judge: check.judge, outage: check.outage, timedOut: check.timedOut, again: async () => ++ran.passes });
+  return { c, guard, ran };
+};
+const ORIGIN = "https://decisions.example";
+const DOWN = { verdict: null, confidence: null, error: "unavailable", outage: { origin: ORIGIN, code: "HTTP 503" } };
 
 test("#1457: a conflict check whose decision calls all came back as the provider's outage ends the stage on that outage: no corrective pass, no Block for a change not kept", async (t) => {
   const probe = OUTAGE.probe;
   t.after(() => (OUTAGE.probe = probe));
   // The provider's host answers a probe: the outage is its own, not this machine's network.
   OUTAGE.probe = async () => null;
-  const c = await drafted({ base: { "a.txt": "a\nb\nc\n" }, commits: [{ "a.txt": "a\nbranch\nc\n" }], main: { "a.txt": "a\nmain\nc\n" } });
-  c.write({ "a.txt": "a\nmain\nc\n" });
-  const origin = "https://decisions.example";
-  const decider = { name: "fake", model: "fake/model", decide: async () => ({ verdict: null, confidence: null, error: "unavailable", outage: { origin, code: "HTTP 503" } }) };
-  const check = openKeptCheck({ inputs: { triageModel: "fake/model" }, decider });
-  let passes = 0;
-  const guard = updateGuard({ outbox: c.box, draft: c.draft, branch: "pendulum/1", defaultBranch: "main", issue: 1, judge: check.judge, outage: check.outage, again: async () => ++passes });
-  await assert.rejects(guard, (e) => unreachable(e) && e.origin === origin && e.code === "HTTP 503" && e.answered === true);
-  assert.equal(passes, 0);
+  const { guard, ran } = await outageCase(async () => DOWN);
+  await assert.rejects(guard(), (e) => unreachable(e) && e.origin === ORIGIN && e.code === "HTTP 503" && e.answered === true);
+  assert.equal(ran.passes, 0);
+});
+
+test("#1457: while the decision model's host answers no probe the check waits for it, then asks again and reads the answer", async (t) => {
+  const saved = { probe: OUTAGE.probe, sleep: OUTAGE.sleep };
+  t.after(() => (Object.assign(OUTAGE, saved), resetNetwork()));
+  const probes = [];
+  OUTAGE.probe = async (origin) => (probes.push(origin) === 1 ? "ENOTFOUND" : null);
+  OUTAGE.sleep = async () => {};
+  waitOutages({ until: (since) => since + OUTAGE.stageWaitMs });
+  let asked = 0;
+  const { guard, ran, c } = await outageCase(async () => (++asked === 1 ? DOWN : { verdict: "kept", confidence: 0.9 }));
+  assert.equal(await guard(), "");
+  assert.deepEqual([probes, asked, ran.passes, c.box.failed], [[ORIGIN, ORIGIN], 2, 0, false]);
+});
+
+test("#1457: a decision call that times out is asked once more; timing out again it Blocks as Pendulum's, with no corrective pass", async () => {
+  let asked = 0;
+  const { guard, ran, c } = await outageCase(async () => (++asked, { verdict: null, confidence: null, error: "timeout" }));
+  const why = await guard();
+  assert.deepEqual([asked, ran.passes, c.box.errorCause, c.box.error === why], [2, 0, "pendulum", true]);
 });

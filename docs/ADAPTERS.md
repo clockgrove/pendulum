@@ -125,7 +125,7 @@ One short call per question on the stage's harness, model and login (`harness.mj
 Rules:
 
 - **No vendor-side state.** Each question is one stateless call.
-- **Errors are codes** from `DECIDER_ERRORS`: `auth`, `billing`, `rate_limited`, `unavailable`, `invalid`, `refused`, `no_answer`, `vendor`, `budget`. Callers act on the verdict and code, never a message.
+- **Errors are codes** from `DECIDER_ERRORS`: `auth`, `billing`, `rate_limited`, `unavailable`, `timeout`, `invalid`, `refused`, `no_answer`, `vendor`, `budget`. Callers act on verdict and code, never a message.
 - **An essential call's unreadable answer is asked once more** (`decider.mjs` `askedAgain`, both routes): `no_answer` only, never the drift advisory, nor after a stop or usage limit. On the harness route the second ask says the first was unreadable, and each unreadable answer's text goes to the log. The second call counts like the first; a second `no_answer` is the answer, so checks fail closed.
 - **A hosted key never leaves Pendulum's process.** `scrubbedEnv` keeps it out of every child.
 - **Doctor names the decider** (`decision calls`): the hosted models, the stage's harness, or off. A refused local key file is a warning.

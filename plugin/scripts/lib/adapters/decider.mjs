@@ -30,12 +30,13 @@ export const roundCallUsd = (n) => Math.round(n * 1e10) / 1e10;
  * The error codes an answer carries. Callers decide on the code, never on a message. `budget` is the interface's own
  * (lib/decider.mjs): a non-essential call not made because the stage's max_usd has less known left than its cap.
  */
-export const DECIDER_ERRORS = Object.freeze(["auth", "billing", "rate_limited", "unavailable", "invalid", "refused", "no_answer", "vendor", "budget"]);
+export const DECIDER_ERRORS = Object.freeze(["auth", "billing", "rate_limited", "unavailable", "timeout", "invalid", "refused", "no_answer", "vendor", "budget"]);
 
 /**
- * The codes that are the vendor's outage, never a judgement: no answer came (a network error, a 5xx, a run that did not
- * start or ran out of time), or a limit refused the call. Such an answer carries `outage`, {origin, code}: the
- * provider's origin, for a probe, and what the call came back with (`HTTP <status>`, a network error's code, or "").
+ * The codes that are the vendor's outage, never a judgement: no answer came from the provider (a network error, a 5xx),
+ * or a limit refused the call. Such an answer carries `outage`, {origin, code}: the provider's origin, for a probe, and
+ * what the call came back with (`HTTP <status>`, a network error's code, or ""), unless the caller ended the call.
+ * `timeout` is none: the stage's harness ran out of its call's time while its provider's host answered.
  */
 export const OUTAGE_ERRORS = Object.freeze(["unavailable", "rate_limited"]);
 
