@@ -146,11 +146,12 @@ export function blockedReasonOf(comments, number, own) {
 }
 
 /**
- * The command that resumes Blocked Objective `number` of `repo` (activation.mjs resumeCommand), from its reason
- * (blockedReasonOf): none when its notice says no resume gets past the Block (`none`, `replan`: the notice names the
- * restart instead). A reason not read still gives it: `pendulum resume` reads the notice itself and refuses then.
+ * The command that moves Blocked Objective `number` of `repo` on, from its reason (blockedReasonOf): its resume
+ * (activation.mjs resumeCommand); for a Block only a restart gets past (`replan`), `pendulum restart --check`, which
+ * names what the restart would discard and writes nothing (the restart itself only on a yes); none when its notice says
+ * neither gets past it (`none`). A reason not read still gives the resume: it reads the notice itself and refuses then.
  */
-export const blockedCommand = (reason, number, repo) => (["none", "replan"].includes(reason?.next) ? null : resumeCommand(number, repo));
+export const blockedCommand = (reason, number, repo) => (reason?.next === "none" ? null : reason?.next === "replan" ? `pendulum restart ${number} --repo ${repo} --check` : resumeCommand(number, repo));
 
 /** The newest of `comments` that is Pendulum's own (`own`) and whose body starts with `prefix`. */
 const newestOwn = (comments, own, test) => (comments || []).filter((c) => own(c) && test(String(c.body || ""))).sort((a, b) => (Date.parse(a.created_at) || 0) - (Date.parse(b.created_at) || 0)).at(-1) ?? null;

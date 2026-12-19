@@ -33,6 +33,8 @@ export const STOP_GRACE_MS = 10 * 60_000;
 
 /** The label a person applies to restart an Objective from its issue's current text, in any state. */
 export const RESTART_LABEL = "pendulum:restart";
+/** Its colour and description, as setup makes it and `pendulum restart` makes it where the repository lacks it. */
+export const RESTART_LABEL_SPEC = Object.freeze({ color: "5319E7", description: "Restart this Objective from the issue's current text (any state)" });
 const names = (issue) => (issue?.labels || []).map((l) => (typeof l === "string" ? l : l?.name));
 
 /**
@@ -528,12 +530,19 @@ export function restartRecordOf(comment) {
 }
 
 /**
+ * The command that keeps the commits of Objective `issue`'s deleted branch, last at `head`, on `repo` (OWNER/NAME): a
+ * new branch `pendulum/<issue>-before-restart`, made through GitHub's API, so it runs outside a clone and never takes the
+ * name the restarted run builds on.
+ */
+export const restoreCommand = (repo, issue, head) => `gh api repos/${repo}/git/refs -f ref=refs/heads/pendulum/${issue}-before-restart -f sha=${head}`;
+
+/**
  * The record's body: the restart's time (when the label was applied), who applied it, and, said plainly before
  * anything else, what the restart discards: the earlier PR with its review and the deleted branch's commits, with the
- * last commit and the command that restores the branch. Written before the restart discards anything.
+ * last commit and the command that keeps its commits (restoreCommand). Written before the restart discards anything.
  */
-export const restartRecord = ({ issue, at, by = null, pr = null, head = null }) => {
-  const lost = [pr ? `pull request #${pr}, closed with its review (its commits and review stay readable there)` : "", head ? `the commits on \`pendulum/${issue}\`, whose branch is deleted (its last commit is ${head}; \`git push origin ${head}:refs/heads/pendulum/${issue}\` restores it)` : ""].filter(Boolean);
+export const restartRecord = ({ repo, issue, at, by = null, pr = null, head = null }) => {
+  const lost = [pr ? `pull request #${pr}, closed with its review (its commits and review stay readable there)` : "", head ? `the commits on \`pendulum/${issue}\`, whose branch is deleted (its last commit is ${head}; \`${restoreCommand(repo, issue, head)}\` keeps its commits)` : ""].filter(Boolean);
   const discards = lost.length ? ` This restart discards the earlier work and the spend on it: ${lost.join(", and ")}.` : "";
   return `<!-- pendulum:restart ${JSON.stringify({ at, ...(by ? { by } : {}), ...(pr ? { pr } : {}), ...(head ? { head } : {}) })} -->\nPendulum restarted this Objective from the issue's current text (\`${RESTART_LABEL}\`, applied ${at}${by ? ` by ${by}` : ""}).${discards} The earlier plan and the comments from before the restart do not feed the restarted run; it starts from the default branch.`;
 };
@@ -559,7 +568,7 @@ export class RestartRefused extends Error {
  * by the next tick. Throws when a step fails: the label stays and the next tick tries again.
  */
 export async function restartObjective(repo, issue, { at, by = null, project = undefined }, opts) {
-  return drive(restartSteps(issue, { at, by, project }), stopIO(repo, opts));
+  return drive(restartSteps(issue, { repo: repo.full, at, by, project }), stopIO(repo, opts));
 }
 
 /**
@@ -572,7 +581,7 @@ export async function restartObjective(repo, issue, { at, by = null, project = u
  * "close"}` (an open one only); `{write: "edit"}` per plan or exit-records comment retired; `{read: "issue"}` again, `{write:
  * "state"}`, `{read: "project"}` (unless given), `{write: "card"}` (a failure logged) and the restart label off last.
  */
-export function* restartSteps(issue, { at, by = null, project = undefined }) {
+export function* restartSteps(issue, { repo, at, by = null, project = undefined }) {
   const key = restartMarker(issue, at);
   const stamp = String(at).replace(/[^0-9TZ]/g, "");
   // The label gone already: another loop finished this restart (or a person took the label off). Nothing to do.
@@ -590,7 +599,7 @@ export function* restartSteps(issue, { at, by = null, project = undefined }) {
     }
   }
   const head = yield* headNow();
-  const fields = { issue, at, by: by ?? prior?.by ?? null, pr: pr?.number ?? prior?.pr ?? null, head: head ?? prior?.head ?? null };
+  const fields = { repo, issue, at, by: by ?? prior?.by ?? null, pr: pr?.number ?? prior?.pr ?? null, head: head ?? prior?.head ?? null };
   const record = yield { write: "comment", number: issue, key, body: restartRecord(fields) };
   if (pr?.number) {
     let queued = null;

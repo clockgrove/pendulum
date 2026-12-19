@@ -168,6 +168,8 @@ A person applies a family label, its value after the prefix ([USAGE.md](USAGE.md
 ```
 pendulum run <issue> [--repo OWNER/NAME] [--checkout CLONE] [--wait] [--verbose]
 pendulum resume <issue> [--repo OWNER/NAME] [--checkout CLONE] [--json] [--app ID]
+pendulum stop <issue> [--repo OWNER/NAME] [--checkout CLONE] [--json] [--app ID]
+pendulum restart <issue> [--repo OWNER/NAME] [--checkout CLONE] [--check] [--json] [--app ID]
 pendulum serve [--repo OWNER/NAME] [--checkout CLONE] [--once] [--all] [--interval SECONDS] [--verbose]
 pendulum review <pr> [--repo OWNER/NAME] [--checkout CLONE] [--wait] [--verbose]
 pendulum doctor [--repo OWNER/NAME] [--checkout CLONE] [--json] [--probe] [--run-setup] [--verbose]
@@ -223,8 +225,10 @@ Each `--json` output names its schema and major version in `schema`; a renamed, 
 | `pendulum-context/1` | `pendulum report --context --json` |
 | `pendulum-file-plan/1` | `pendulum file-plan --json` |
 | `pendulum-report/2` | `pendulum report --json` |
+| `pendulum-restart/1` | `pendulum restart --json` |
 | `pendulum-resume/1` | `pendulum resume --json` |
 | `pendulum-status/1` | `pendulum status --json` |
+| `pendulum-stop/1` | `pendulum stop --json` |
 
 ## GitHub App permissions
 

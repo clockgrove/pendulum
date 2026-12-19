@@ -91,7 +91,7 @@ export const resumeCounted = (after, verdict) => !!after && !after.issue.draft &
 /**
  * The commands that follow a result `r` (its `outcome`, `refused`, `route`), ready to run, each with why: `pendulum wait`
  * on the Objective while it goes on or something else holds it, the same resume again when a read or a write may change
- * on a second try, the restart label for a Block only a restart gets past (on the user's yes: it discards work), and
+ * on a second try, `pendulum restart --check` for a Block only a restart gets past (then, on the user's yes, the restart: it discards work), and
  * `pendulum serve` for a local Objective with no serve running in this clone (`serve`: localServeStatus's view; null
  * for none; undefined when run outside a clone, so unknown), in the clone `checkout` names when known.
  */
@@ -126,7 +126,7 @@ export function resumeNext(r, { serve = undefined, checkout = null } = {}) {
         { why: "an admin saves it once, for every local command on this repository", command: `gh variable set PENDULUM_APP_ID --body <ID> --repo ${repo}` },
       ];
     case "replan":
-      return [{ why: "only on the user's yes (the pendulum-restart skill): a restart plans it again from the issue's text and discards its PR, its branch's commits and their spend", command: `gh issue edit ${r.issue} --repo ${repo} --add-label ${RESTART_LABEL}` }];
+      return [{ why: "names what a restart discards (its PR, its branch's commits and their spend, its plan) and writes nothing; without --check, only on the user's yes (the pendulum-restart skill), it restarts it to plan again from the issue's text", command: `pendulum restart ${r.issue} --repo ${repo} --check` }];
     default:
       return [];
   }

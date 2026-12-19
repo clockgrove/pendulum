@@ -2665,6 +2665,55 @@ export const SCENARIOS = [
     },
   },
   {
+    name: "stop-restart",
+    issues: "#1459",
+    minutes: 100,
+    proves: "`pendulum stop` and `pendulum restart`, run as the operator with `--json`, act through the labels every pass reads: stop puts Draft on and keeps the PR; `restart --check` names the PR and the `pendulum/<issue>` branch at its head and writes nothing; restart applies `pendulum:restart`, which waits for Draft's removal; the dispatcher's restart record then names the same PR and head, and the restarted Objective merges and closes through a new PR",
+    cost: "two runs of one small Objective (a work stage, a stopped review, then a work and a review stage)",
+    changes: "runs `pendulum stop` and `pendulum restart` from this checkout (local.mjs) as the operator's gh login, outside any clone; takes `pendulum:draft` off the Objective",
+    covers: ["plugin/scripts/lib/stop-restart.mjs"],
+    bases: ["evenDigitsOf"],
+    steps: ["file the Objective; wait for its PR", "run `pendulum stop <issue> --repo OWNER/NAME --json`: assert exit 0, outcome stopped, Draft on", "run `pendulum restart <issue> --repo OWNER/NAME --check --json`: assert outcome checked, its discards name the PR and the branch, and no restart label", "run it without --check: assert outcome restarted and the restart label on", "remove pendulum:draft", "wait for the restart record: assert it names the PR and head the discards named", "assert the Objective merges and closes through a new PR", "sweep"],
+    objectives: ([fn]) => [mathObjective(fn, "how many even decimal digits an integer has", `\`${fn}(0)\` returns 1, \`${fn}(7)\` returns 0, \`${fn}(1284)\` returns 3 and \`${fn}(-305)\` returns 1 (the sign is ignored)`)],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      const f = await c.file(o);
+      const n = f.number;
+      const pr = await c.prOrEnd(n, { until: Date.now() + 45 * 60_000 });
+      const local = new URL("../../plugin/scripts/local.mjs", import.meta.url).pathname;
+      // Outside any clone: each command names its repository.
+      const cli = async (kind, ...more) => {
+        const args = [local, kind, String(n), "--repo", c.repo, ...more, "--json"];
+        const r = await c.write(`pendulum ${kind} ${n}`, () => run(process.execPath, args, { cwd: tmpdir(), timeout: 180_000 }).then((x) => ({ code: 0, ...x }), (e) => e));
+        try {
+          return { code: r.code, out: JSON.parse(r.stdout) };
+        } catch {
+          return { code: r.code, out: null, err: String(r.stderr || "").trim().split("\n").at(-1) };
+        }
+      };
+      const stop = await cli("stop");
+      c.evidence.stop = stop.out && { outcome: stop.out.outcome, from: stop.out.from, to: stop.out.to, refused: stop.out.refused };
+      if (stop.code !== 0 || stop.out?.outcome !== "stopped" || !(await c.issue(n)).labels.includes("pendulum:draft")) return c.fail(`\`pendulum stop ${n}\` exited ${stop.code}, outcome ${stop.out?.outcome ?? stop.err}, and the Draft label is ${(await c.issue(n)).labels.includes("pendulum:draft") ? "on" : "off"}`);
+      const check = await cli("restart", "--check");
+      const d = check.out?.discards;
+      c.evidence.discards = d ?? null;
+      if (check.code !== 0 || check.out?.outcome !== "checked" || d?.pr?.number !== pr.number || d?.branch?.name !== `pendulum/${n}` || (await c.issue(n)).labels.includes("pendulum:restart")) return c.fail(`\`pendulum restart ${n} --check\` exited ${check.code}, outcome ${check.out?.outcome ?? check.err}, discards ${JSON.stringify(d ?? null)}`);
+      const restart = await cli("restart");
+      c.evidence.restart = restart.out && { outcome: restart.out.outcome, to: restart.out.to, next: restart.out.next };
+      if (restart.code !== 0 || restart.out?.outcome !== "restarted" || !(await c.issue(n)).labels.includes("pendulum:restart")) return c.fail(`\`pendulum restart ${n}\` exited ${restart.code}, outcome ${restart.out?.outcome ?? restart.err}`);
+      await c.gh("issue", "edit", String(n), "-R", c.repo, "--remove-label", "pendulum:draft");
+      const { restartRecordOf } = await import("../../plugin/scripts/lib/stop.mjs");
+      const record = await c.waitFor(`#${n}'s restart record`, async () => (await c.issueComments(n)).map(restartRecordOf).find(Boolean) ?? null, { every: 20_000, until: Date.now() + 20 * 60_000, soft: true });
+      c.evidence.record = record ?? null;
+      if (!record) return c.fail(`#${n} has no restart record within 20 minutes of Draft's removal`);
+      if (record.pr !== d.pr.number || record.head !== d.branch.head) return c.fail(`#${n}'s restart record names PR #${record.pr} at ${record.head}, where the discards named PR #${d.pr.number} at ${d.branch.head}`);
+      const end = await c.ended(n);
+      const after = await c.prOf(n);
+      if (end !== "closed" || !after || after.number === pr.number || !(await c.pull(after.number))?.merged) return c.fail(`#${n} ended ${end} after the restart${after ? `; its newest PR is #${after.number}${after.number === pr.number ? ", the discarded one" : ", not merged"}` : ", no PR"}`);
+      return c.pass(`#${n} stopped, its discards named (PR #${pr.number}, pendulum/${n} at ${d.branch.head.slice(0, 7)}), restarted; the record named the same, and PR #${after.number} merged`);
+    },
+  },
+  {
     name: "setup-resume",
     issues: "#1392",
     minutes: 70,

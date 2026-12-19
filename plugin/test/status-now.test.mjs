@@ -104,7 +104,7 @@ test("a Blocked row names the command that resumes it, unless its notice says no
   const notice = (next) => blockedReasonOf([{ user: ME, html_url: "b1", body: `<!-- pendulum:7:blocked:work:r1 -->\n${blockMarker("pendulum", null, { stage: "work", reason: "x", next })}` }], 7, own);
   assert.equal(blockedCommand(notice("resume"), 7, "acme/app"), "pendulum resume 7 --repo acme/app");
   assert.equal(blockedCommand(null, 7, "acme/app"), "pendulum resume 7 --repo acme/app", "unread: resume reads the notice itself");
-  assert.deepEqual([blockedCommand(notice("replan"), 7, "acme/app"), blockedCommand(notice("none"), 7, "acme/app")], [null, null]);
+  assert.deepEqual([blockedCommand(notice("replan"), 7, "acme/app"), blockedCommand(notice("none"), 7, "acme/app")], ["pendulum restart 7 --repo acme/app --check", null]);
 });
 
 test("#962: a running stage's step and its start are its Now row's record, with no table to read them from", () => {

@@ -97,7 +97,7 @@ test("a refusal writes nothing: a stage's live lease, and a caller who cannot pu
 test("a Block whose notice says only a restart gets past it is refused, naming the restart", () => {
   const { result, made } = run((s) => (s.read === "user" ? ME : s.read === "facts" ? { url: null, facts: facts({ read: { comments: [notice("replan")] } }) } : true));
   assert.deepEqual([writesOf(made), made.some((s) => s.read === "permission"), result.refused.code], [[], false, "replan"]);
-  assert.deepEqual(result.next.map((x) => x.command), ["gh issue edit 7 --repo acme/app --add-label pendulum:restart"]);
+  assert.deepEqual(result.next.map((x) => x.command), ["pendulum restart 7 --repo acme/app --check"]);
 });
 
 test("a PR in the merge queue is refused before any write", () => {

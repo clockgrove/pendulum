@@ -1,0 +1,58 @@
+// `pendulum stop` and `pendulum restart` (lib/stop-restart.mjs): their steps driven with GitHub's data as plain values,
+// so the refusals that write nothing, the restart's discards said before its write, and the read back are what these test.
+import "./temp.mjs";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { haltSteps } from "../scripts/lib/stop-restart.mjs";
+import { marker, setSelf } from "../scripts/lib/logic.mjs";
+
+setSelf("pendulum-dev");
+const ME = { login: "pendulum-dev", type: "User", id: 1 };
+const AT = "2026-12-15T11:30:00Z";
+const plan = { id: 31, user: ME, html_url: "https://github.com/acme/app/issues/7#issuecomment-31", created_at: AT, updated_at: AT, body: `${marker(7, "plan")}\n1. Build it.` };
+/** Facts as readFacts returns them: an open Objective Blocked in review with its draft PR and plan comment. */
+const facts = (issue = {}) => ({ now: Date.parse("2026-12-15T12:00:00Z"), issue: { number: 7, open: true, objective: true, draft: false, restart: false, local: false, ...issue }, lease: null, exits: [{ kind: "blocked", stage: "review", at: AT, cause: "work" }], ledger: null, pr: { number: 9, state: "open", draft: true, head: "a".repeat(40), base: "clean", review: false, mergedAt: null }, holder: "local:host:1", go: null, maxParts: 6, pauseMs: 86_400_000, read: { comments: [plan] } });
+
+/** Drive haltSteps, answering each step from `answers`; returns the result and the steps made. */
+function run(kind, answers, { check = false } = {}) {
+  const made = [];
+  const steps = haltSteps(kind, 7, { repo: "acme/app", check, readBack: { tries: 2, pauseMs: 1 } });
+  let r = steps.next();
+  while (!r.done) {
+    made.push(r.value);
+    r = steps.next(r.value.read === "app" ? 42 : r.value.read === "user" ? ME : answers(r.value));
+  }
+  return { result: r.value, made };
+}
+
+test("stop applies Draft with its PR in the merge queue, says the PR comes out of it, and names the resume back", () => {
+  let reads = 0;
+  const { result, made } = run("stop", (s) => (s.read === "facts" ? { url: "u", facts: facts(reads++ ? { draft: true } : {}) } : s.read === "permission" ? true : s.read === "queue" ? true : undefined));
+  assert.deepEqual(made.filter((s) => s.write).map((s) => s.write), ["apply"]);
+  assert.deepEqual([result.schema, result.outcome, result.exit, result.from.state, result.to.state], ["pendulum-stop/1", "stopped", 0, "Blocked", "Draft"]);
+  assert.deepEqual([result.writes, result.pr], [[{ op: "add", label: "pendulum:draft" }], { number: 9, queued: true }]);
+  assert.deepEqual(result.next.map((x) => x.command), ["pendulum resume 7 --repo acme/app"]);
+});
+
+test("restart names its PR, branch and plan comment before its one write, and a refusal writes nothing", () => {
+  let reads = 0;
+  const order = [];
+  const { result, made } = run("restart", (s) => {
+    order.push(s.show ? "show" : s.write ? `write:${s.write}` : `read:${s.read}`);
+    if (s.read === "facts") return { url: "u", facts: facts(reads++ ? { restart: true } : {}) };
+    if (s.read === "head") return "b".repeat(40);
+    return s.read === "permission" ? true : s.read === "queue" ? false : undefined;
+  });
+  assert.deepEqual(result.discards, { pr: { number: 9, queued: false }, branch: { name: "pendulum/7", head: "b".repeat(40), restore: `gh api repos/acme/app/git/refs -f ref=refs/heads/pendulum/7-before-restart -f sha=${"b".repeat(40)}` }, plan: { id: 31, url: plan.html_url } });
+  assert.deepEqual(order.slice(order.indexOf("show")), ["show", "write:label", "write:apply", "read:facts"], "the discards are said before anything is written");
+  assert.deepEqual(made.find((s) => "show" in s).show, result.discards);
+  assert.deepEqual([result.schema, result.outcome, result.exit, result.to.action], ["pendulum-restart/1", "restarted", 0, "restart"]);
+  assert.deepEqual(result.next.map((x) => x.command), ["pendulum wait 7 --repo acme/app"]);
+
+  const checked = run("restart", (s) => (s.read === "facts" ? { url: "u", facts: facts() } : s.read === "head" ? null : s.read === "permission" ? true : s.read === "queue" ? false : undefined), { check: true });
+  assert.deepEqual([checked.result.outcome, checked.result.exit, checked.result.discards.branch, checked.made.some((s) => s.write)], ["checked", 0, null, false], "--check names the discards and writes nothing");
+
+  const refused = run("restart", (s) => (s.read === "facts" ? { url: "u", facts: facts() } : s.read === "permission" ? false : undefined));
+  assert.deepEqual([refused.result.outcome, refused.result.exit, refused.result.refused.code, refused.result.discards], ["refused", 1, "push", null]);
+  assert.equal(refused.made.some((s) => s.write || "show" in s), false, "nothing written");
+});
