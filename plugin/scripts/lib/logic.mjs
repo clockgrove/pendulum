@@ -4174,7 +4174,7 @@ export function spendOf(body) {
  * a kind (usage.mjs PASS_KINDS): no work, review, answer, fix or conflict pass, so it is no round of any. `limitPaused`,
  * `outagePaused`: the stage ended paused on a usage limit, or on an outage (stageSpendLine). `exit`: how
  * the stage ended (`blocked`, ...), a code, and `route`, the route it ran on (`actions`, `local`, `sandbox`; a vendor
- * comment's is `sandbox`), each absent on a line written before Pendulum recorded it. `time`: the stage's wall time in
+ * comment's is `sandbox`), each absent on a line that records none. `time`: the stage's wall time in
  * parts (stage-time.mjs timeRead), absent on a line with none. Null when the body has no spend line.
  */
 export function spendParts(body) {

@@ -1822,15 +1822,6 @@ async function main() {
     await finish("skipped", "draft PR");
     return;
   }
-  // The worker marks the PR ready and then applies pendulum:review-trigger after its validation pass; the App's own
-  // ready_for_review is that transition seen first, never a review cue (the workflow's `if:` filters it out; this skip
-  // covers a workflow rendered before that filter). A person marking it ready is how a Question is answered: the review job runs, and the answer pass applies
-  // the maintainers' decisions even when the PR was already reviewed.
-  if (eventAction() === "ready_for_review" && !readyMark({ action: eventAction(), sender: eventSender() })) {
-    log(`PR #${pr.number} marked ready; the review runs on the pendulum:review-trigger label, not on this event`);
-    await finish("skipped", "ready_for_review is not a review cue");
-    return;
-  }
   // A stopped Objective (its label removed, its issue closed: stop.mjs) gets no review: the label comes off and nothing
   // else changes. From here on the stage stops when a person stops it (session.mjs stopStage).
   const issueNow = await getIssue(repo, issue, token);

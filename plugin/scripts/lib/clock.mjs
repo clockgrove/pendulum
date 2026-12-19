@@ -99,15 +99,10 @@ export const logTime = (t, opts = {}) => whenText(t, { ...opts, seconds: true })
 const utcMinute = (t) => `${new Date(msOf(t)).toISOString().slice(11, 16)}Z`;
 
 /**
- * A progress line's clock: the visible time in the zone, then its UTC minute in a hidden stamp, which the scorecard reads
- * (LINE_CLOCK): "9:00 AM PST<!-- 17:00Z -->".
+ * A progress line's clock: the visible time in the zone, then its UTC minute in a hidden stamp, which stays the same in every zone:
+ * "9:00 AM PST<!-- 17:00Z -->".
  */
 export const lineClock = (t, opts = {}) => (Number.isFinite(msOf(t)) ? `${clockText(t, opts)}<!-- ${utcMinute(t)} -->` : "?");
-
-/**
- * A regular expression's source for a progress line's clock (lineClock), capturing the UTC hour and minute.
- */
-export const LINE_CLOCK = String.raw`[^<\n]*<!-- (\d\d):(\d\d)Z -->`;
 
 /** The parts of `t`'s wall time in `zone`, each a number: {year, month, day, hour, minute, second}. */
 function wallParts(t, zone) {
