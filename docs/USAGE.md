@@ -25,7 +25,7 @@ An Objective is a feature or an epic, delivered as one or more PRs. A quick fix 
 
 - **State the goal and the acceptance entries.** List entries under a heading exactly `Acceptance`, at any level. Lists under its sub-headings count too, so put out-of-scope notes elsewhere. The reviewer judges each entry, citing its line. Without the heading, it derives entries from the text.
 - **File it with both `pendulum:objective` and `pendulum:draft`.** Remove Draft when ready to queue.
-- **Order it after another Objective** with a GitHub issue dependency (blocked by), added before you remove Draft. A `Blocked by #N` body line never orders it. Where Pendulum cannot read dependencies, nothing starts; doctor's `issue dependencies` row names the fix.
+- **Order it after another issue** with a GitHub issue dependency (blocked by), never a `Blocked by #N` body line. Added after the start, it stops it as Draft does until every blocker closes, then goes on from its PR. Where Pendulum cannot read dependencies, nothing starts; doctor's `issue dependencies` row names the fix.
 - **Say what you have decided.** Otherwise the worker takes the simplest reading that meets every entry, recorded as an assumption.
 - **File it as someone who can push.** Its author, last editor and latest title renamer must each be able to push, or be maintainers the workflow names. Otherwise the run Blocks before any model reads it. The author is checked every run, so another person's issue needs refiling.
 - **Keep it to one repository** ([Questions before any code](#questions-before-any-code)).
@@ -131,17 +131,17 @@ Every 30 minutes Pendulum checks each running harness; one silent for that windo
 - **a command is open** and no process the harness started used CPU or I/O. A long silent build runs on until the wall clock. Work outside its processes (Docker containers, a remote build) counts as no progress.
 - **no command is open** on Claude Code or Copilot, whose model output streams as it arrives. Codex ends a stalled stream itself, so its silence decides nothing.
 
-The state labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, `pendulum:question`, `pendulum:waiting` while a blocking issue is open) and the board show the state. Pendulum reads it from the issue, PR and records; only the Action counts a `pendulum:local` label toward `max_concurrent`.
+The state labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, `pendulum:question`, `pendulum:waiting` while a blocker is open) and the board show the state. Pendulum reads it from the issue, PR and records; only the Action counts a `pendulum:local` label toward `max_concurrent`.
 
 ## An Objective's lifecycle
 
 - **Draft.** File with both labels, even to start at once. While Draft is on, no route runs it.
-- **Start.** Remove `pendulum:draft`, keeping `pendulum:objective`; applying `pendulum:objective` without Draft also starts it. The dispatcher starts it at its next tick with capacity. "Start Pendulum Objective #12" checks readiness, then removes Draft on your yes.
+- **Start.** Remove `pendulum:draft`, keeping `pendulum:objective`; applying `pendulum:objective` without Draft also starts it. It starts at the next tick with capacity. "Start Pendulum Objective #12" checks readiness, then removes Draft on your yes.
 - **Edit.** Free until the first work stage reads the issue; after the plan, see [Edit an Objective](#edit-an-objective).
 - **Restart.** `pendulum restart <issue>` names what it discards, then applies `pendulum:restart` to start over from the issue's current text, in any state. A running stage stops first. The dispatcher records the discards, deletes `pendulum/<issue>`, closes the earlier PR, and queues it from the default branch. `gh api repos/OWNER/NAME/git/refs -f ref=refs/heads/pendulum/<issue>-before-restart -f sha=<sha>` keeps the recorded commits. Earlier comments do not feed the new run. If a ruleset protects the branch, it Blocks and discards nothing. On a held Objective, the restart waits for Draft's removal.
 - **Stop.** `pendulum stop <issue>` adds `pendulum:draft`; closing the issue stops it too.
-  - **Running:** the stage reads its issue once a minute, records its spend and exits, normally within two minutes, with `exit: stopped`. Its PR becomes a draft without `pendulum:review-trigger`, and its card returns to Queued. If the stage died first, the dispatcher tidies it ten minutes after the stop.
-  - **In review, no stage running:** at the next tick the dispatcher takes the PR out of the merge queue and makes it a draft.
+  - **Running:** the stage reads its issue each minute, records its spend and exits, normally within two, with `exit: stopped`. Its PR becomes a draft without `pendulum:review-trigger`; its card returns to Queued. If the stage died, the dispatcher tidies it ten minutes after the stop.
+  - **In review, idle:** the next tick takes the PR out of the merge queue and makes it a draft.
   - **Queued, Blocked or Question:** Draft holds it at once.
   - **Everything:** run `gh workflow disable pendulum.yml` and cancel its runs in Actions. Stop `pendulum serve` with Ctrl-C, and any cloud sandboxes in your Vercel project.
 - **Resume.** Fix the cause, then `pendulum resume <issue>`, which refuses while a stage runs (on GitHub: add `pendulum:draft` if absent, then remove it). Work continues on the existing branch and PR.

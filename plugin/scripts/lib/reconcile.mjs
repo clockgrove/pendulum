@@ -10,8 +10,8 @@
 //  - A stage's exit writes its exit record and stops there; what follows is the next reconcile's call.
 //  - One lease per Objective, a marker comment: taken by write-then-read-back, the oldest unexpired holder wins,
 //    renewed while the action runs, released at its end.
-import { CHECKS_APPEAR_MS, addLabels, findPr, findProject, getIssue, getPr, listTimeline, moveCard, removeLabel, rest, listComments, primeWriters, githubNow, verifyAuthors } from "./github.mjs";
-import { BLOCK_NEXT, RESUME_REASONS, isSelf, keptMergeOf, knownWriter, marker, openBlockersOf, ownRecord, pinnedMaintainer, restartedAt, selfLogin, spendParts, staleDecision } from "./logic.mjs";
+import { CHECKS_APPEAR_MS, addLabels, blockedByRelations, findPr, findProject, getIssue, getPr, listTimeline, moveCard, removeLabel, rest, listComments, primeWriters, githubNow, verifyAuthors } from "./github.mjs";
+import { BLOCK_NEXT, RESUME_REASONS, dependenciesRefused, isSelf, keptMergeOf, knownWriter, marker, openBlockersOf, ownRecord, pinnedMaintainer, restartedAt, selfLogin, spendParts, staleDecision } from "./logic.mjs";
 import { goTrust, labelTrust, reopenedIn, requeuedIn } from "./stop.mjs";
 import { objectiveZone, timeZone, whenText } from "./clock.mjs";
 import { NO_LEDGER, NO_LEDGER_FIX, claimOf, leftAfter, ledgerIn, openItems, planHomeIn } from "./ledger.mjs";
@@ -65,8 +65,8 @@ export function columnOn(state, board) {
 }
 
 /** The actions `reconcile` names. The ones in WRITES change the Objective, so their pass takes the lease first. */
-export const ACTIONS = Object.freeze(["start work", "start review", "answer pass", "update branch", "send back", "merge", "next part", "finish", "block", "ask", "stop", "restart", "wait", "nothing"]);
-const WRITES = new Set(["start work", "start review", "answer pass", "update branch", "send back", "merge", "next part", "finish", "block", "ask", "stop", "restart"]);
+export const ACTIONS = Object.freeze(["start work", "start review", "answer pass", "update branch", "send back", "merge", "next part", "finish", "block", "ask", "stop", "hold", "restart", "wait", "nothing"]);
+const WRITES = new Set(["start work", "start review", "answer pass", "update branch", "send back", "merge", "next part", "finish", "block", "ask", "stop", "hold", "restart"]);
 export const writes = (action) => WRITES.has(action);
 
 // ------------------------------------------------------------- records' trust
@@ -759,15 +759,17 @@ export function stageCardOf(comments, issue) {
  * `{relaunch, reason, cause}`), `resume` (this pass is the local loop that may take a paused or lost stage of its own
  * up again now) and the settings `autoMerge`, `pauseMs`. `maxParts`, the repository's max_parts setting as the pass
  * read it, has no default: every pass gives it (partCap). A wait is no fact a pass adds: it is read from the exit
- * record that began it (`event`, `on`, `until`). `ledger`: the plan ledger on the plan comment (ledgerOf).
+ * record that began it (`event`, `on`, `until`). `ledger`: the plan ledger on the plan comment (ledgerOf). `blocked`: the
+ * open issues that block it, as read and named (openBlockers), on `issue.blocked`; null, counted and not read, sets
+ * `issue.blockersUnread`.
  */
-export function factsOf({ issue, comments, pr = null, now, label = "pendulum:objective", writersKnown = true, maxParts, ...read }) {
+export function factsOf({ issue, comments, pr = null, now, label = "pendulum:objective", writersKnown = true, maxParts, blocked = [], ...read }) {
   const labels = names(issue);
   const exits = exitsOf(comments, issue.number, { writersKnown });
   const lease = leaseOf(comments, issue.number, now, { writersKnown });
   return {
     now,
-    issue: { number: issue.number, open: !issue.state || issue.state === "open", objective: labels.includes(label), draft: labels.includes("pendulum:draft"), restart: labels.includes("pendulum:restart") || issue.restarted === true, local: labels.includes("pendulum:local") },
+    issue: { number: issue.number, open: !issue.state || issue.state === "open", objective: labels.includes(label), draft: labels.includes("pendulum:draft"), restart: labels.includes("pendulum:restart") || issue.restarted === true, local: labels.includes("pendulum:local"), blocked: blocked ?? [], blockersUnread: blocked === null },
     lease: lease?.unread || exits.unread ? { unread: true } : lease,
     exits: exits.records ?? [],
     ledger: ledgerOf(comments, issue.number, { writersKnown }),
@@ -808,6 +810,29 @@ export const stateSettings = ({ autoMerge, pauseMs } = {}) => ({ ...(autoMerge =
 export const GO_AFTER = new Set(["blocked", "question", "delivered", "waiting", "paused", "finished"]);
 
 /**
+ * The open issues that block `issue` (as listed or read), each named as logic.mjs blockerName names it: the hold a
+ * started Objective is under (#1467, decide). From the relations a pass attached (`blockedBy`: the dispatcher's
+ * read for its starts), else GitHub's, read only where its summary counts any (`issue_dependencies_summary`), with the
+ * caller's conditional reads. Only a blocker read open holds: relations a pass marked unread, or that GitHub refuses
+ * (logic.mjs dependenciesRefused), are null (blockedOf): they stop no stage, merge nothing, and still keep a Queued
+ * one from starting (logic.mjs selectReady).
+ */
+export async function openBlockers(repo, issue, opts) {
+  let relations = issue?.blockedBy;
+  if (!relations && !issue?.relationsUnread && issue?.issue_dependencies_summary?.total_blocked_by > 0) {
+    relations = await blockedByRelations(repo, issue.number, opts).catch((e) => (dependenciesRefused(e) ? null : Promise.reject(e)));
+  }
+  return blockedOf({ ...issue, blockedBy: relations ?? undefined }, repo.full);
+}
+
+/**
+ * openBlockers' answer from an issue as a pass holds it: the names of the blockers read open on it (`blockedBy`), `[]`
+ * where GitHub's summary counts none, and null where it counts some and their relations were not read: unknown, never
+ * none, so nothing merges on it (decide, `issue.blockersUnread`).
+ */
+export const blockedOf = (issue, here) => (Array.isArray(issue?.blockedBy) ? openBlockersOf({ blockedBy: issue.blockedBy }, here).names : issue?.issue_dependencies_summary?.total_blocked_by > 0 ? null : []);
+
+/**
  * Read one Objective's facts from GitHub, the same way on every route: its issue, its comments, its PR (the open PR of
  * pendulum/<n>, else the PR its newest exit record names, which may have merged) and, after an exit a person's go
  * resumes, its timeline for that go. Anything a pass has read already is given (`issue`, `comments`, `pr`, `events`,
@@ -816,12 +841,14 @@ export const GO_AFTER = new Set(["blocked", "question", "delivered", "waiting", 
  * and not read again; `maxParts` is the max_parts setting the pass read, required (partCap); `extra` adds the facts only
  * that pass knows (factsOf). `reads`: the options the issue, its comments and its timeline are read with (an Actions
  * tick's job token, github.mjs listComments `authors`); `opts` reads the rest. `goUnread`: who gave the newest go could
- * not be checked this time. Throws when a read fails: no fact is ever guessed.
+ * not be checked this time. `blocked`: its open blockers as the pass read them (openBlockers), else read here. Throws
+ * when a read fails: no fact is ever guessed.
  */
-export async function readFacts(repo, n, opts, { issue = undefined, comments = undefined, pr = undefined, openPr = undefined, events = undefined, writersKnown = undefined, label = "pendulum:objective", holder = self().holder, maxParts, reads = opts, ...extra } = {}) {
+export async function readFacts(repo, n, opts, { issue = undefined, comments = undefined, pr = undefined, openPr = undefined, events = undefined, writersKnown = undefined, label = "pendulum:objective", holder = self().holder, maxParts, reads = opts, blocked = undefined, ...extra } = {}) {
   partCap(maxParts);
   writersKnown ??= await primeWriters(repo, opts);
   issue ??= await getIssue(repo, n, reads);
+  if (blocked === undefined) blocked = await openBlockers(repo, issue, reads);
   comments ??= await listComments(repo, n, reads);
   const exits = exitsOf(comments, n, { writersKnown }).records ?? [];
   if (pr === undefined) {
@@ -850,7 +877,7 @@ export async function readFacts(repo, n, opts, { issue = undefined, comments = u
   }
   // `read`: the comments and timeline this read made, which a later reader of the same tick may take (#911).
   // `progress`: the newest stage card (stageCardOf), which attention.mjs reads beside the records.
-  return { ...factsOf({ issue, comments, pr, now: githubNow(), label, writersKnown, holder, go, reopened, maxParts, ...extra }), progress: stageCardOf(comments, n), goUnread, goRefused: refused, events: events ?? null, labels: names(issue), read: { comments, ...(events ? { events } : {}) } };
+  return { ...factsOf({ issue, comments, pr, now: githubNow(), label, writersKnown, holder, go, reopened, maxParts, blocked, ...extra }), progress: stageCardOf(comments, n), goUnread, goRefused: refused, events: events ?? null, labels: names(issue), read: { comments, ...(events ? { events } : {}) } };
 }
 
 /**
@@ -943,7 +970,8 @@ export const exitedUnder = (lease, exits) => {
  * PR closes the Objective; `answers`, a ready mark on a Question's PR (questionReady).
  *
  * The order is the rule. What GitHub settles comes first (a closed issue, a merged PR), then what a person set (a
- * stop, a restart), then who holds the Objective (the lease), then Pendulum's own records.
+ * stop, a restart), then who holds the Objective (the lease), then Pendulum's own records. An open Blocked-by
+ * dependency holds what those records would run, review or merge (`hold`).
  */
 export function reconcile(facts) {
   const d = held(facts);
@@ -1030,6 +1058,23 @@ function decide(f) {
   // This pass picked it (its lease names the start): the stage it starts begins under that lease.
   if (mine && (lease.action === "start work" || lease.action === "start review") && !exited) return { state: leaseState(lease.action), action: lease.action, stage: lease.action === "start work" ? "work" : "review", why: "picked by this pass: its stage begins under the lease" };
 
+  // An open Blocked-by dependency holds a started Objective as a draft does (#1467): with a stage running, paused or
+  // lost, or its PR in review, it is held (act.mjs "hold": its PR a draft out of the merge queue, a `stopped` record),
+  // so nothing reviews, merges or resumes it. From that record it is Queued, which starts nothing while a blocker is
+  // open (logic.mjs selectReady) and goes on from its branch and PR once every one has closed. A stage still running
+  // under another's lease stops itself first (stop.mjs stopCause "blocked"); this pass's own is decided above.
+  // A PR a person keeps a draft, or closed unmerged, is that person's call already, and stays theirs. A hold whose
+  // record is written and whose PR is still ready (a step GitHub refused, a person's ready mark) is tidied again.
+  const d = onRecords(f, last, exited);
+  const theirs = d.action === "wait" && (d.event === "ready" || d.event === "pr");
+  const untidy = last?.kind === "stopped" && pr?.state === "open" && (!pr.draft || pr.review);
+  if (issue.blocked?.length && (((d.state === "Running" || d.state === "In review") && !theirs) || untidy)) return { state: "Queued", action: "hold", why: `blocked by ${issue.blocked.join(", ")}` };
+  return d;
+}
+
+/** decide's answer from the lease and the exit records, once nothing GitHub settled or a person set decides it. */
+function onRecords(f, last, exited) {
+  const { pr, lease } = f;
   // A lease that expired with no exit record since: its holder went away mid-action.
   if (lease && !lease.unread && !lease.live && (!exited || (last.kind === "paused" && lease.route === "local"))) {
     const gone = lostLease(f, lease);
@@ -1148,6 +1193,8 @@ function inReview(f, last) {
   if (stale === "stuck" || stale === "limit") return { state: "Blocked", action: "block", cause: "work", rebase: stale, why: `PR #${pr.number} cannot be rebased further (${stale})` };
   if (pr.review) return { state, action: "start review", stage: "review", why: `PR #${pr.number}'s review is owed` };
   if (!f.autoMerge) return { state, action: "nothing", why: "auto_merge is off: a person merges it" };
+  // GitHub counts a blocker whose state was not read: unknown, never none, so nothing merges on it (#1467).
+  if (f.issue.blockersUnread) return { state, action: "wait", event: "read", why: "its Blocked-by dependencies could not be read; nothing merges on that" };
   // The merge's Closes or Refs is the ledger's: with none, nothing says what the merge leaves, so it is not merged.
   if (f.ledger?.unread) return { state, action: "wait", event: "read", why: "who wrote its plan ledger could not be read; nothing rests on that" };
   if (!f.ledger) return { state: "Blocked", action: "block", cause: "pendulum", reason: `PR #${pr.number} is reviewed, but ${NO_LEDGER}`, fix: NO_LEDGER_FIX, next: "replan", why: `PR #${pr.number} has no plan ledger to merge against` };

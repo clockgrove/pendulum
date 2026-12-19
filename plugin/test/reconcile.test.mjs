@@ -10,9 +10,9 @@ import { blockCommands, commandsDigest, commandsResume } from "../scripts/lib/co
 import { startVerdict } from "../scripts/lib/act.mjs";
 import { drawn, owedWait, reviewLeased, reviewUnbegun } from "../scripts/dispatch.mjs";
 import { RUN_SHOWS_MS, reviewLost } from "../scripts/lib/relaunch.mjs";
-import { DONE_WINDOW_HOURS, UNJUDGED_PROGRESS, closedCardTidies, decideExit, doneTidies, exitValidation } from "../scripts/lib/logic.mjs";
-import { reopenedIn } from "../scripts/lib/stop.mjs";
-import { blockFields, mergeStepWrites } from "../scripts/lib/session.mjs";
+import { DONE_WINDOW_HOURS, UNJUDGED_PROGRESS, closedCardTidies, decideExit, doneTidies, exitValidation, selectReady } from "../scripts/lib/logic.mjs";
+import { reopenedIn, stopCause } from "../scripts/lib/stop.mjs";
+import { blockFields, mergeGate, mergeStepWrites } from "../scripts/lib/session.mjs";
 import { questionStands, readyMark } from "../scripts/review.mjs";
 import { mergeOf } from "./fixtures/merge-steps.mjs";
 import { classicUnseen } from "../scripts/lib/github.mjs";
@@ -92,6 +92,50 @@ test("In review: a delivered PR's review is owed while its review label is on; r
   assert.equal(d.closes, true);
   is({ exits: [exit("delivered", -10, { pr: 40, stage: "review" })], pr: open(), autoMerge: false }, "In review", "nothing");
   is({ exits: [exit("delivered", -10, { pr: 40 })], pr: open({ draft: true }) }, "In review", "wait");
+});
+
+test("#1467: a blocker added to an Objective in review holds it: nothing merges or starts, and it goes on from its PR once the blocker closes", () => {
+  // threejs #96: in review with its PR open when the issue that proves one of its entries became its blocker.
+  const reviewed = { exits: [exit("delivered", -9, { pr: 40 }), exit("delivered", -5, { stage: "review", pr: 40 })], pr: open() };
+  is(reviewed, "In review", "merge");
+  const blockedBy = (state) => ({ number: 7, labels: [], issue_dependencies_summary: { total_blocked_by: 1 }, blockedBy: [{ number: 3, state, repo: null }] });
+  const blocked = (more) => ({ ...more, issue: { ...facts().issue, blocked: ["#3"] } });
+  const picks = (decision, listed) => selectReady({ issues: [listed], statuses: { 7: decision.state }, maxConcurrent: 2 }).ready;
+  // Held, whether its review is done or owed: a write, so made under the lease, and no stage is picked meanwhile.
+  for (const pr of [open(), open({ review: true })]) {
+    const held = is(blocked({ ...reviewed, pr }), "Queued", "hold");
+    assert.ok(writes(held.action));
+    assert.deepEqual(picks(held, blockedBy("open")), []);
+    assert.equal(shownState(held, blockedBy("open")), "Waiting");
+  }
+  // The hold on record (its PR a draft): still nothing starts while the blocker is open; closed, its work is picked
+  // again, on the branch and the PR it has.
+  const after = { exits: [...reviewed.exits, exit("stopped", -1, { stage: "dispatch", pr: 40 })], pr: open({ draft: true }) };
+  const waits = is(blocked(after), "Queued", "start work");
+  assert.deepEqual(picks(waits, blockedBy("open")), []);
+  assert.deepEqual(picks(is(after, "Queued", "start work"), blockedBy("closed")), [7]);
+  // A hold on record whose PR is still ready is tidied again; a PR a person closed unmerged is left to them.
+  is(blocked({ ...after, pr: open() }), "Queued", "hold");
+  is(blocked({ ...reviewed, pr: open({ state: "closed" }) }), "In review", "wait");
+});
+
+test("#1467: a blocker GitHub counts whose relations were not read merges nothing: the merge gate answers pending, and reconcile names no merge", () => {
+  const listed = (more = {}) => ({ number: 7, state: "open", labels: [{ name: "pendulum:objective" }], issue_dependencies_summary: { total_blocked_by: 1 }, ...more });
+  assert.equal(mergeGate(listed(), "pendulum:objective"), "pending");
+  assert.equal(mergeGate(listed({ blockedBy: [{ number: 3, state: "open", repo: null }] }), "pendulum:objective"), "stopped");
+  assert.equal(mergeGate(listed({ blockedBy: [{ number: 3, state: "closed", repo: null }] }), "pendulum:objective"), null);
+  const reviewed = { exits: [exit("delivered", -9, { pr: 40 }), exit("delivered", -5, { stage: "review", pr: 40 })], pr: open() };
+  const d = is({ ...reviewed, issue: { ...facts().issue, blockersUnread: true } }, "In review", "wait");
+  assert.equal(d.event, "read");
+});
+
+test("#1467: a blocker added while a stage runs stops that stage: its own read of the issue says so, and a pass waits for its lease", () => {
+  // console #119: its work stage ran on after the blocker was added.
+  const read = (state) => ({ number: 7, state: "open", labels: [{ name: "pendulum:objective" }], blockedBy: [{ number: 3, state, repo: null }] });
+  assert.equal(stopCause(read("open"), "pendulum:objective"), "blocked");
+  assert.equal(stopCause(read("closed"), "pendulum:objective"), null);
+  const d = is({ lease: lease(), issue: { ...facts().issue, blocked: ["#3"] } }, "Running", "wait");
+  assert.equal(d.event, "lease");
 });
 
 test("Question: one asked on the issue resumes on a maintainer's answer; one its PR asks, on the PR marked ready", () => {

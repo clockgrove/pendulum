@@ -4,12 +4,14 @@
 // module is the rest of it: the cause read from the issue, the running stage's own stop (its watch on its issue, the
 // abort every harness pass of the stage listens to, its claim on the exit), and the tidy that leaves the Objective
 // stopped (its PR a draft without the review label, its state label off, its card back in Queued).
+// An open issue that blocks a started Objective (a GitHub issue dependency) stops its stage the same way (stopCause
+// "blocked", #1467), with no label of a person's: it goes on by itself once every blocker has closed.
 import { exitsOf, exitsRetire, lastAskedAt, lastBlockAt, project as draw } from "./reconcile.mjs";
-import { collaboratorPermission, dequeuePr, findPr, findProject, getIssue, getPr, labeledAtIn, listComments, listTimeline, mergeQueueEntry, removeLabel, rest, setDraft, upsertComment } from "./github.mjs";
+import { blockedByRelations, collaboratorPermission, dequeuePr, findPr, findProject, getIssue, getPr, labeledAtIn, listComments, listTimeline, mergeQueueEntry, removeLabel, rest, setDraft, upsertComment } from "./github.mjs";
 import { DRAFT_LABEL, activationEvents, latestDraftEvent } from "./activation.mjs";
 import { log } from "./inputs.mjs";
 import { drive } from "./steps.mjs";
-import { REVIEW_LABEL, droppedRef, isPendulumApp, isPendulumAppBot, isSelf, keptRef, knownWriter, marker, pinnedMaintainer, restartedAt, trustedAuthor } from "./logic.mjs";
+import { REVIEW_LABEL, droppedRef, issueRepo, openBlockersOf, isPendulumApp, isPendulumAppBot, isSelf, keptRef, knownWriter, marker, pinnedMaintainer, restartedAt, trustedAuthor } from "./logic.mjs";
 
 export { DRAFT_LABEL };
 
@@ -206,11 +208,29 @@ export async function requeuedIn(events, label, trusted, since) {
 /** Whether the issue is a draft (DRAFT_LABEL on it). */
 export const isDraft = (issue) => names(issue).includes(DRAFT_LABEL);
 
+/** The open issues that block `issue`, among the Blocked-by relations read onto it (`blockedBy`: withBlockers), each named as logic.mjs blockerName names it. */
+export const blockersOn = (issue) => openBlockersOf({ blockedBy: issue?.blockedBy ?? [] }, issueRepo(issue)).names;
+
+/**
+ * `issue` as read, with its Blocked-by relations on it (`blockedBy`: github.mjs blockedByRelations) where GitHub's
+ * summary counts any (`issue_dependencies_summary`): what stopCause reads a hold from (#1467). Relations that cannot be
+ * read leave the issue as it is: no hold is read from them, and the next read decides.
+ */
+export async function withBlockers(repo, issue, opts, read = blockedByRelations) {
+  if (!issue || issue.blockedBy || !(issue.issue_dependencies_summary?.total_blocked_by > 0)) return issue;
+  const blockedBy = await read(repo, issue.number, opts).catch(() => null);
+  return blockedBy ? { ...issue, blockedBy } : issue;
+}
+
+/** Whether GitHub's summary counts a blocker on `issue` whose relations are not on it (withBlockers could not read them): unknown, never none. */
+export const blockersUnread = (issue) => issue?.issue_dependencies_summary?.total_blocked_by > 0 && !Array.isArray(issue.blockedBy);
+
 /**
  * Whether the issue's Objective may run, and if not why: the one answer the dispatcher, the launcher, the worker, the
  * review job, the merge pass and the local loop each read. "closed", "draft" (DRAFT_LABEL on it, whatever else is),
  * "unlabeled" (its Objective label is off), "restart" (a restart is asked for: its running stage stops first, and
- * nothing starts until the dispatcher has restarted it), or null: it may run.
+ * nothing starts until the dispatcher has restarted it), "blocked" (an issue that blocks it is open, among the
+ * relations read onto it: withBlockers; it goes on by itself once every one has closed), or null: it may run.
  */
 export function stopCause(issue, label) {
   if (!issue) return null;
@@ -219,6 +239,7 @@ export function stopCause(issue, label) {
   if (!names(issue).includes(label)) return "unlabeled";
   // `restarted`: a restart recorded after the reader's stage began (objectiveReader), its label already gone.
   if (names(issue).includes(RESTART_LABEL) || issue.restarted === true) return "restart";
+  if (blockersOn(issue).length) return "blocked";
   return null;
 }
 
@@ -227,14 +248,15 @@ export function stopCause(issue, label) {
  * (`read`), marked `restarted` once its comments (`list`, read again only when the issue's comment count changed) hold a
  * restart record other than, and newer than, the newest one at the stage's first read (`prime()`, called as the stage
  * starts), so a stage that missed the restart's label still learns of it. Records are compared with each other only,
- * never with this machine's clock, which may be behind GitHub's.
+ * never with this machine's clock, which may be behind GitHub's. `blockers`: puts the issue's Blocked-by relations on
+ * it (withBlockers), so a blocker added while the stage runs stops it.
  */
-export function objectiveReader({ read, list }) {
+export function objectiveReader({ read, list, blockers = (issue) => issue }) {
   let count = null;
   let base;
   let restarted = false;
   const reader = async () => {
-    const issue = await read();
+    const issue = await blockers(await read());
     if (!restarted && issue && issue.comments !== count) {
       const at = restartedAt(await list());
       count = issue.comments;
@@ -249,13 +271,28 @@ export function objectiveReader({ read, list }) {
 }
 
 /** The stop's cause in words, for logs, the progress comment and the stage's exit reason (its exit is `stopped`). */
-export const stopText = (cause, label = "pendulum:objective") =>
-  cause === "closed" ? "the issue was closed" : cause === "restart" ? `\`${RESTART_LABEL}\` was applied` : cause === "draft" ? `\`${DRAFT_LABEL}\` was applied` : `\`${label}\` was removed`;
+export const stopText = (cause, label = "pendulum:objective", blockers = STOP.blockers) =>
+  cause === "closed" ? "the issue was closed" : cause === "restart" ? `\`${RESTART_LABEL}\` was applied` : cause === "draft" ? `\`${DRAFT_LABEL}\` was applied` : cause === "blocked" ? heldText(blockers) : `\`${label}\` was removed`;
+
+/** A hold's reason, on the stopped stage's card and its exit record: the open blockers by name (`blockers`), and that it goes on by itself. */
+export const heldText = (blockers) => `blocked by ${blockers?.length ? blockers.join(", ") : "an open issue"}: it goes on from its branch and PR once every Blocked-by dependency has closed`;
+
+/**
+ * A stage's read of stopCause on its issue: the same answer, and for "blocked" the blockers' names kept for the
+ * stage's stop (stopText).
+ */
+export function stageCause(issue, label) {
+  const cause = stopCause(issue, label);
+  if (cause === "blocked") stageHeldBy(blockersOn(issue));
+  return cause;
+}
+/** The blockers a stage's stop names (stopText), when another read than its own found them (the merge pass's). */
+export const stageHeldBy = (blockers) => void (STOP.blockers = blockers ?? []);
 
 // This process's stage: whether a stop was asked for (its cause), the abort its harness passes listen to, who ends it
 // (`exit`), and whether its own exit is under way (`committed`: an exit being applied, or a merge), which a later stop
 // never overrides.
-const STOP = { cause: null, ctl: new AbortController(), exit: false, committed: false };
+const STOP = { cause: null, ctl: new AbortController(), exit: false, committed: false, blockers: [] };
 
 /** The signal every harness pass of this stage is stopped by (harness.mjs runOnce). */
 export const stageStopSignal = () => STOP.ctl.signal;
@@ -323,7 +360,7 @@ export const holdIfStopped = () => (stopping() ? parked() : Promise.resolve());
  */
 export async function confirmRunning({ read, label, onStop, commit = false }) {
   await holdIfStopped();
-  const cause = stopCause(await read().catch(() => null), label);
+  const cause = stageCause(await read().catch(() => null), label);
   // `commit`: the caller's exit begins now (commitExit), with no await between the read and the commit, so a stop after
   // the read ends nothing (the dispatcher's stopped pass tidies what the exit leaves) and one before it parks the caller.
   if (!cause || STOP.committed) return commit && !commitExit() ? parked() : true;
@@ -337,6 +374,7 @@ export function resetStageStop() {
   STOP.ctl = new AbortController();
   STOP.exit = false;
   STOP.committed = false;
+  STOP.blockers = [];
 }
 
 /**
@@ -352,7 +390,7 @@ export function watchObjective({ read, label, everyMs = STOP_POLL_MS, onStop }) 
     busy = true;
     let cause = null;
     try {
-      cause = stopCause(await read(), label);
+      cause = stageCause(await read(), label);
     } catch {
       // unread: the next poll reads it again
     } finally {

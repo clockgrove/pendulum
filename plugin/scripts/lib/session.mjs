@@ -15,7 +15,7 @@ import { installEnd } from "./continue.mjs";
 import { withFailureLines } from "./failure-lines.mjs";
 import { planExitAsked } from "./ledger.mjs";
 import { EXIT_ASK_MIN_MS, SESSION_TOTALS_FILE, copilotCreditUsd, decisionSpend, finalText, reservedSpend, openPasses, passesRunning, runHarness, seedSessionTotal, setStageBilling, setStageRan, stagePasses, stageSpendNow, stageSpendSoFar, stageUnstarted, UsageLimitReached } from "./harness.mjs";
-import { STOP_EXIT_MS, STOP_SETTLE_MS, STOP_TIDY_MS, applyStop, claimExit, exitCommitted, labelTrust, lastLabelChange, pendulumEvent, readDraftActivationHold, readRecoveryEpoch, requestStageStop, stopCause, stopText, stoppedRecords } from "./stop.mjs";
+import { STOP_EXIT_MS, STOP_SETTLE_MS, STOP_TIDY_MS, applyStop, claimExit, exitCommitted, labelTrust, lastLabelChange, pendulumEvent, readDraftActivationHold, readRecoveryEpoch, requestStageStop, blockersOn, blockersUnread, stopCause, stopText, stoppedRecords, withBlockers } from "./stop.mjs";
 import {
   addLabels,
   awaitChecks,
@@ -6463,12 +6463,14 @@ function* textEditSteps(issue) {
 
 /**
  * The merge pass's gate on the Objective's issue as just read (`issueNow`, null when it could not be read): "pending" for
- * an unread issue (it fails closed: the caller tries again), "stopped" for a stopped Objective (stop.mjs stopCause), else
+ * an unread issue, or one whose counted blockers were not read (it fails closed: the caller tries again), "stopped" for a stopped Objective (stop.mjs stopCause), else
  * null (the pass goes on).
  */
 export function mergeGate(issueNow, objectiveLabel) {
   if (!issueNow) return "pending";
   if (stopCause(issueNow, objectiveLabel)) return "stopped";
+  // GitHub counts a blocker whose state was not read (#1467): unknown, never none.
+  if (blockersUnread(issueNow)) return "pending";
   return null;
 }
 
@@ -6519,7 +6521,7 @@ export const mergeStepWrites = (s) => ("write" in s && s.write !== "overlap") ||
  * enqueue it again or it gets a new head or re-enters; said on the issue as "held for maintainer", `report.reason`),
  * "red-wait" (#1242: an open issue carrying one of `redLabels` says the default branch is red, and the PR does not
  * reference it: nothing is enqueued or merged until it closes; red-hold.mjs, `report.reason` and `report.red`),
- * or "stopped" (its Objective is stopped or waits for its restart, read first, from `issueData` when the caller has it: nothing merges; the stop's
+ * or "stopped" (its Objective is stopped, waits for its restart or is blocked by an open issue, read first, from `issueData` when the caller has it: nothing merges; the stop's
  * tidy takes the PR out of the queue; an issue that cannot be read is "pending"). In the
  * queue, an entry whose merge_group commit started no check run within `stall.queueMs`, or whose required check started
  * and made no progress (its current step far past its normal duration, or past the fallback bound `hungMs`, else
@@ -6561,7 +6563,9 @@ export async function mergeReadyOne(repo, ctx, opts) {
       case "pr":
         return getPr(repo, prNumber, opts);
       case "issue":
-        return getIssue(repo, issue, opts);
+        // With its Blocked-by relations where GitHub counts any: an open blocker merges nothing (mergeGate, #1467).
+        // Both read unconditionally (a cache of this read's own), so no kept page answers for a dependency added since.
+        return getIssue(repo, issue, { ...opts, cache: new Map() }).then((data) => withBlockers(repo, data, { ...opts, cache: new Map() }));
       case "timeline":
         return listTimeline(repo, issue, opts);
       case "pr-timeline":
@@ -6721,11 +6725,12 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
   const pr = yield { read: "pr" };
   if (pr.state !== "open" || pr.draft) return "not-open";
   report.prHead = pr.head?.sha ?? null;
-  // A stopped Objective (its label removed, its issue closed, a restart asked for, a draft: stop.mjs stopCause) never merges, whoever runs this pass:
+  // A stopped Objective (its label removed, its issue closed, a restart asked for, a draft, an open blocker: stop.mjs stopCause) never merges, whoever runs this pass:
   // the dispatcher (with the issue it listed), a review stage that has not seen the stop yet, a local loop following it.
   // An issue that cannot be read merges nothing now: the caller tries again.
+  // The caller's issue with a counted blocker and no relations on it is read again here, with them.
   let issueNow = issueData;
-  if (issueNow == null) {
+  if (issueNow == null || blockersUnread(issueNow)) {
     try {
       issueNow = yield { read: "issue" };
     } catch (e) {
@@ -6734,6 +6739,8 @@ function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict =
     }
   }
   const gate = mergeGate(issueNow, objectiveLabel);
+  // `report.stopped`: the stop the gate read, for a stage that ends on it (review.mjs).
+  if (gate === "stopped") report.stopped = { cause: stopCause(issueNow, objectiveLabel), blockers: blockersOn(issueNow) };
   if (gate) return gate;
   let events = issueEvents;
   if (events === undefined) {

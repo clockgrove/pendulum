@@ -93,7 +93,7 @@ import { SKIP_SMUDGE_ENV, lfsPinEnv } from "./lib/lfs.mjs";
 import { EDITED_REASON, authorGate, foundationTrusted, labelsVouched, objectiveInputs, planStateNow, recordText, settled, startTime, trustedIssue } from "./lib/objective-trust.mjs";
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
-import { DRAFT_LABEL, draftActivationHold, goTrust, isDraft, labelTrust, readDraftActivationHold, stopCause } from "./lib/stop.mjs";
+import { DRAFT_LABEL, blockersOn, draftActivationHold, goTrust, heldText, isDraft, labelTrust, readDraftActivationHold, stopCause, withBlockers } from "./lib/stop.mjs";
 import { cpuBar, cpuFits, cpuRoom, cpuWindow, dearest, freeOwnSlots, loopCap, machineBudget, machineEnv, machineLimits, machineRoom, onlyNames, readCpu, readPressure, saturatedAt, saturation, saveCpu, slotHolders, slotsDir, stagePeaks, stageUse, takeSlot, takenSince, treeCpu, windowBase } from "./lib/machine.mjs";
 import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, hostAfterFailedLaunch, launchStage, stageExitOf, writeWhole } from "./stage-host.mjs";
 import { lapseFacts, lapseInput, openLapseCheck } from "./lib/lapse-check.mjs";
@@ -273,8 +273,8 @@ export function* followSteps({ issue, prNumber, pollMs = 60_000, inputs, now = D
       }
       // A Block or the merge pass's Question on the PR (act.mjs "ask"), applied by the pass: only a person takes it on.
       if (m.applied) return false;
-      if (how === "stopped") {
-        log(`#${issue}: the Objective was stopped; PR #${prNumber} is not merged`);
+      if (how === "stopped" || m.action === "hold") {
+        log(`#${issue}: ${m.action === "hold" ? `held, ${m.why}` : "the Objective was stopped"}; PR #${prNumber} is not merged`);
         return false;
       }
       if (how === "held") {
@@ -4707,6 +4707,7 @@ export class Local {
     if (data?.state === "closed") throw new Error(`#${issue} is closed; nothing to run`);
     // Before any lease: a draft is never run (lib/stop.mjs).
     if (isDraft(data)) throw draftRefusal(issue, "nothing to run");
+    await refuseBlocked(this.repo, issue, data, this.opts, "nothing to run");
     const events = await retried(`reading the activation of #${issue}`, () => gh.timelineOf(this.repo, issue, this.opts), { waitMs });
     const hold = await readDraftActivationHold(this.repo, issue, this.objectiveLabel(), this.opts, events);
     if (hold) throw new Error(`#${issue}: ${hold}; nothing to run`);
@@ -6161,6 +6162,15 @@ const untrustedRefusal = (t, what) => new Error(`${what}: ${t.reason}. ${t.fix}`
 /** A draft (pendulum:draft) is run on no route, a session's included (lib/stop.mjs stopCause): the refusal and its fix. */
 const draftRefusal = (issue, what) => new Error(`${what}: #${issue} is a draft (${DRAFT_LABEL}), which Pendulum never runs; start it first (ensure it has the Objective label, then remove ${DRAFT_LABEL}, or ask "Start Pendulum Objective ${issue}")`);
 
+/**
+ * An Objective an open issue blocks (a GitHub issue dependency, read where GitHub counts any: stop.mjs withBlockers) is
+ * run on no route, a session's `issue` and `deliver` included (#1467): the refusal names the blockers.
+ */
+async function refuseBlocked(repo, issue, data, opts, what) {
+  const open = blockersOn(await withBlockers(repo, data, opts));
+  if (open.length) throw new Error(`${what}: #${issue} is ${heldText(open)}`);
+}
+
 async function checkDraftRelease(repo, issue, label, opts, data, what) {
   if (isDraft(data)) throw draftRefusal(issue, what);
   const events = await timelineOf(repo, issue, opts);
@@ -6194,7 +6204,11 @@ const SESSION_GATES = { checkDraftRelease, startTime, authorGate, trustedIssue }
 export async function sessionGates(command, { repo, issue, label, opts, data, what, block = null }, gates = SESSION_GATES) {
   const out = {};
   for (const gate of LOCAL_COMMAND_GATES[command]) {
-    if (gate === "draftRelease") Object.assign(out, await gates.checkDraftRelease(repo, issue, label, opts, data, what));
+    if (gate === "draftRelease") {
+      Object.assign(out, await gates.checkDraftRelease(repo, issue, label, opts, data, what));
+      // A blocked Objective is neither handed on nor delivered (#1467); a review may still be posted on its PR.
+      if (command !== "post-review") await refuseBlocked(repo, issue, data, opts, what);
+    }
     else if (gate === "activation") out.labeledAt = await gates.startTime(out.events, label, goTrust(out.events, issue, out.mayGo), data);
     else if (gate === "trustedIssue") {
       out.trusted = block ? await gates.authorGate({ repo, issue, issueData: data, notify: block.notify, opts, apply: (r, exit, o) => applyExit(r, { ...exit, maxParts: block.maxParts }, o) }) : await gates.trustedIssue(repo, issue, data, opts);
