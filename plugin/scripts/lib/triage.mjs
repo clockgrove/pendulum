@@ -1565,6 +1565,8 @@ export function triageLine({ sha, model, jobs, outcome, floor = confidenceFloor(
  * `again({sha, failedRuns, until})`, with or without a key: the failed jobs rerun once on a head a fix pass left
  * unchanged, no model asked, unless the red reads as the change's (session.mjs validationLoop); returns {rerun,
  * ignoreIds} or why not ({already}, {refused}, {skipped}).
+ * `intermittent({sha, failedRuns, jobs, until})`, with or without a key: the failed jobs rerun once on a head whose red
+ * the default branch shows intermittent (#1474); returns as `again` does.
  * `infra({sha, failedRuns})`: whether every failed job failed on GitHub's side, on structure alone (set-up or checkout,
  * annotated on no file, not read as the change's on that head).
  * `same(a, b)`: whether two failures of a job are the same failure, each {id, name, sig, step, spots, window | text,
@@ -1594,7 +1596,7 @@ export function openTriage({ inputs, env = process.env, home = homedir(), repo, 
   const t = triageSteps({ inputs, env, home, repo, issue, prNumber, progress, stage, decider, goal });
   const io = triageIO(repo, { token, actionsToken, issue, prNumber });
   const run = (steps) => (args) => drive(steps(args), io);
-  const out = { model: t.model, floor: t.floor, red: run(t.red), again: run(t.again), infra: run(t.infra), classify: run(t.classify), same: (a, b) => drive(t.same(a, b), io), modelBase: run(t.modelBase), probeBase: run(t.probeBase), commandBase: run(t.commandBase), commandOwn: run(t.commandOwn), cache: t.cache };
+  const out = { model: t.model, floor: t.floor, red: run(t.red), again: run(t.again), intermittent: run(t.intermittent), infra: run(t.infra), classify: run(t.classify), same: (a, b) => drive(t.same(a, b), io), modelBase: run(t.modelBase), probeBase: run(t.probeBase), commandBase: run(t.commandBase), commandOwn: run(t.commandOwn), cache: t.cache };
   return t.off ? { ...out, off: t.off } : out;
 }
 
@@ -1635,7 +1637,7 @@ const pauseFor = (ms, signal = null) =>
 
 /**
  * openTriage's control flow as steps (steps.mjs; its GitHub reads and writes are triageIO's, its decision model is
- * `decider`'s, its progress lines `progress`'s): the same object, each of red, again, infra, classify, same, modelBase
+ * `decider`'s, its progress lines `progress`'s): the same object, each of red, again, intermittent, infra, classify, same, modelBase
  * and probeBase a generator of steps for drive. One object keeps what one triage learnt (its answers by head, its
  * records, `cache`) across its calls. `now` reads the clock a wait for a workflow run is bounded by.
  */
@@ -2111,6 +2113,44 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
     yield* record(line("failed jobs rerun once, no model asked"), { reruns: [sha], ran }, "rerun-unchanged");
     return { rerun: true, ignoreIds: new Set(failedRuns.map((r) => r.id)), jobs: failedRuns.map((r) => r.name) };
   };
+  // A red the default branch shows intermittent (#1474, reds.mjs intermittentOnBase: `jobs`, each failing the same way
+  // on a commit of the default branch that also passed it, or in a run made for another ref): the PR's failed jobs are
+  // rerun once for that head, whatever triage read of the red, since GitHub's own runs say the job varies; the only
+  // question a model may get is rerunBefore's same-failure check.
+  // Once per head, and once per failure on the Objective, with red()'s and again()'s record: a head already rerun, a
+  // rerun refused earlier, or a failure already rerun once on another head (rerunBefore) reruns nothing, and the red
+  // goes to its fix pass. A cancelled job is never rerun so (checkCancel), as in again().
+  const intermittent = function* ({ sha, failedRuns = [], jobs = [], until = 0 }) {
+    if (!failedRuns.length) return { rerun: false };
+    const short = String(sha).slice(0, 7);
+    const seen = yield* known();
+    if (seen.refused || seen.reruns.has(sha)) return { rerun: false, already: seen.reruns.has(sha) };
+    const runIds = new Set();
+    const ran = [];
+    for (const r of failedRuns) {
+      const job = yield* actionsJobOf(r);
+      if (!job) return { rerun: false, skipped: `${r.name} is not an Actions job, so it cannot be rerun` };
+      const cancel = yield* cancelOf(sha, r, job, failedRuns);
+      if (cancel?.after) continue;
+      if (cancel) return { rerun: false, skipped: `${cancel.text}, which is no flake` };
+      runIds.add(job.run_id);
+      const { text, sig } = yield* readJob(r);
+      const step = failedStep(job)?.name || "";
+      const spots = yield* spotsOf(r.id);
+      const repeat = yield* rerunBefore({ id: r.id, name: r.name, head: sha, sig, step, spots, window: () => failureWindow(text, job), label: `job ${r.id}, on the PR's head ${short}` }, seen);
+      if (repeat) return { rerun: false, skipped: `the failure of ${r.name} was already rerun once on this Objective (${repeat})` };
+      ran.push({ id: r.id, name: r.name, step });
+    }
+    const line = (outcome) => `triage: ${jobs.join(", ")} ${jobs.length > 1 ? "fail" : "fails"} the same way on the default branch, on a commit that also passes ${jobs.length > 1 ? "them" : "it"} or in a run made for another ref, so the red on ${short} is read as intermittent → ${outcome}`;
+    const failed = yield* rerunRuns(runIds, (why) => line(`fix pass (${why})`), until);
+    if (failed?.refusal) return { rerun: false, refused: { ...failed.refusal, unchanged: true } };
+    if (failed) {
+      yield* record(failed.line, {}, "fix");
+      return { rerun: false, skipped: `workflow run ${failed.incomplete} did not complete` };
+    }
+    yield* record(line("failed jobs rerun once"), { reruns: [sha], ran }, "flake-rerun");
+    return { rerun: true, ignoreIds: new Set(failedRuns.map((r) => r.id)), jobs: failedRuns.map((r) => r.name) };
+  };
   // Whether every failed job failed on GitHub's side (githubSide): its set-up or checkout only, annotated on no file,
   // and not read as the change's on this head; no model asked and no log read. Read one job at a time, up to the first
   // that did not. A required aggregate whose job needs the others (jobsToTriage) is red only because they are, and goes
@@ -2135,8 +2175,8 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
     yield* offRed(r);
     return { flaky: false, off: true };
   };
-  if (code) return { model, off: code, floor: floorNow, red: offRed, again, infra, classify: offClassify, same, modelBase, probeBase, commandBase, commandOwn, cache };
-  return { model, floor: floorNow, red, again, infra, classify, same, modelBase, probeBase, commandBase, commandOwn, cache };
+  if (code) return { model, off: code, floor: floorNow, red: offRed, again, intermittent, infra, classify: offClassify, same, modelBase, probeBase, commandBase, commandOwn, cache };
+  return { model, floor: floorNow, red, again, intermittent, infra, classify, same, modelBase, probeBase, commandBase, commandOwn, cache };
 }
 
 /** How often a workflow run that must complete before its rerun is read. */

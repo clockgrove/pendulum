@@ -9,13 +9,15 @@
 
 import { Budget, BudgetStop, githubReads, pagedReads } from "./report.mjs";
 import { drive } from "./steps.mjs";
-import { STATE_LABELS, blockCauseOf, blockNextOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, noBlockersCounted, settledRun, openBlockersOf, rebaseTally, setPendulumApp, setSelf, spendParts } from "./logic.mjs";
+import { REVIEW_LABEL, STATE_LABELS, blockCauseOf, blockNextOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, noBlockersCounted, settledRun, openBlockersOf, rebaseTally, setPendulumApp, setSelf, spendParts } from "./logic.mjs";
 import { pendulumOwn } from "./finish-card.mjs";
 import { DRAFT_LABEL } from "./stop.mjs";
 import { activationEvents, resumeCommand } from "./activation.mjs";
 import { LOCAL_LABEL, workflowEnv } from "./local.mjs";
 import { issueTypesOf, metaOf, metaProblems } from "./issue-meta.mjs";
 import { WAIT_KINDS, overlapOf } from "./overlap.mjs";
+import { baseWaitRead, baseWaitRecord, jobEvidence } from "./base-wait.mjs";
+import { BASE_LOOKBACK, branchRun } from "./reds.mjs";
 import { sendBacksOf } from "./updates.mjs";
 import { githubNow, labeledAtIn, openIssuesOf, ownHeadPrs, statusChecks } from "./github.mjs";
 import { DEFAULTS, settingLayers } from "./inputs.mjs";
@@ -243,6 +245,12 @@ const unknownNow = (why) => ({ kind: "unknown", why });
  * - `waiting-on`: {issue, issues, why, since, url, wait, on}: a sibling's PR ahead in the merge order that Pendulum's
  *   overlap note records (`wait` its kind: rebasewait, mergewait or turnwait, overlap.mjs WAIT_KINDS; `on` the sibling's
  *   PR), or an open dependency (blocked by); each issue named as blockers are;
+ * - `base-waiting`: {jobs, branch, sha, commands, pr, url, stuck, passes, command}: its review waits on a red read as the
+ *   default branch's (`f.baseWait`: {wait, read}, the PR's base-wait record, base-wait.mjs baseWaitRecord, and for a
+ *   wait for jobs what the default branch's checks say of it, baseWaitRead). `stuck`: why the wait has no way out by
+ *   waiting (a job intermittent there, or a red run nothing makes for the default branch again, #1474), else null;
+ *   `passes` when the jobs pass there again; `headRed` the jobs red on the default branch's newest commit in its own
+ *   run, which nothing runs there again until a new commit, a schedule or a rerun; `command` the resume that takes the Objective up without the wait;
  * - `check-waiting`: {check, sha, since, reported, pr}: a required check pending (since its oldest pending run's start),
  *   or not reported yet while a workflow run on the head goes on (since that run's creation);
  * - `check-no-run`: {check, checks, sha, pushedAt, pr}: a required check with no check run or status on the head, and no
@@ -289,6 +297,11 @@ function reviewNow(f) {
   if (!f.pr) return unknownNow(`no open PR from pendulum/${f.number}`);
   const pr = f.pr.number;
   const sha = f.pr.sha;
+  if (unread(f.baseWait)) return unknownNow(`PR #${pr}'s base-wait record: ${unread(f.baseWait)}`);
+  if (f.baseWait) {
+    const { wait, read } = f.baseWait;
+    return { kind: "base-waiting", jobs: wait.jobs, branch: wait.branch, sha: wait.sha, commands: wait.commands, pr, url: f.pr.url, stuck: read?.resume === "reread" ? read.why : null, passes: read?.resume === "green", headRed: read?.headRed ?? [], command: resumeCommand(f.number, f.repo) };
+  }
   if (unread(f.checks)) return unknownNow(`the checks on ${sha.slice(0, 7)}: ${unread(f.checks)}`);
   const st = evaluateChecks(f.required, f.checks);
   if (st.missing.length) {
@@ -519,10 +532,38 @@ function* getPages(budget, read, path, extra = {}) {
 }
 
 /**
+ * What the default branch's checks say of a base wait for jobs (`wait`, base-wait.mjs baseWaitRecord), read as the
+ * dispatcher's tick reads it (baseWaitState): the branch's newest commits, each recorded job's newest evidence there
+ * (jobEvidence) and, for a red one, the workflow run its check suite came from (reds.mjs branchRun). baseWaitRead's
+ * answer; null when a read was refused (the wait is still named, with nothing said of its way out).
+ */
+function* baseWaitReads(repo, wait, budget) {
+  const listed = yield* getOne(budget, "base-commits", `repos/${repo.full}/commits?sha=${encodeURIComponent(wait.branch)}&per_page=${BASE_LOOKBACK}`);
+  const commits = Array.isArray(listed) ? listed.map((c) => c.sha) : [];
+  if (!commits.length) return null;
+  const runsOn = new Map();
+  const seen = [];
+  for (const job of wait.jobs) {
+    let e = jobEvidence(job, commits, runsOn);
+    for (; e.need; e = jobEvidence(job, commits, runsOn)) {
+      const runs = yield* getPages(budget, "base-check-runs", `repos/${repo.full}/commits/${e.need}/check-runs?filter=all`);
+      if (!Array.isArray(runs)) return null;
+      runsOn.set(e.need, runs.map(settledRun));
+    }
+    const suite = e.sha && !e.passed && !e.intermittent ? (e.run.check_suite?.id ?? null) : null;
+    const made = suite === null ? null : yield* getOne(budget, "base-suite-run", `repos/${repo.full}/actions/runs?check_suite_id=${suite}&per_page=1`);
+    seen.push({ job, ...e, own: branchRun(made?.workflow_runs?.[0] ?? null, wait.branch, repo) });
+  }
+  return baseWaitRead(wait, seen, { tip: commits[0], lookback: commits.length });
+}
+
+/**
  * The facts each Objective's now line needs (nowOf), read in the order its state decides on them, and nothing it does
  * not: Pendulum's own comments for a Running, Question or In-review one; for any but a Queued or Waiting one, its open PR (from
  * `pendulum/<n>`: its opening time is the row's `openPr`); for a running rebase, that PR's comments (its send-back
- * count, sendBackOf); for an In-review one with no sibling wait, its base's required checks (once per base), the check runs and statuses on its
+ * count, sendBackOf); for an In-review one with no sibling wait whose PR's review label is off, that PR's comments (its
+ * base-wait record) and, for a wait for jobs, the default branch's checks (baseWaitReads); for an In-review one with
+ * neither wait, its base's required checks (once per base), the check runs and statuses on its
  * head, then only when a required check has none, the head's workflow runs and, with none going, the head's push (the
  * branch's activity); for a Queued or Waiting one, its open dependencies, then with none its comments (a spend cap's hold note,
  * cap-hold.mjs) and the repository's max_concurrent (once: the default branch's workflow, under the repository
@@ -561,8 +602,24 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf, objectiveL
       const pcs = yield* getPages(budget, "pr-comments", `repos/${repo.full}/issues/${p.number}/comments`, { issue: p.number });
       f.sendBack = Array.isArray(pcs) ? sendBackOf(pcs, n, own) : pcs;
     }
-    // In review, no sibling wait recorded: the required checks on its PR's head.
-    if (o.state === "In review" && !unread(f.wait) && !orderWait(f.wait)) {
+    // In review, no sibling wait recorded, its PR's review label off: the PR's base-wait record, and for a wait for
+    // jobs their evidence on the default branch as the dispatcher's tick reads it (base-wait.mjs baseWaitState).
+    const reviewing = (p?.labels || []).some((l) => l?.name === REVIEW_LABEL);
+    if (o.state === "In review" && !unread(f.wait) && !orderWait(f.wait) && p && !reviewing) {
+      f.repo = repo.full;
+      const pcs = yield* commentsOf(repo.full, p.number);
+      const wait = Array.isArray(pcs) ? baseWaitRecord(pcs, n) : null;
+      // A record for another head is one the tick ends (the PR's head moved), and one older than the review label's
+      // last application is one a stage took up since (the tick's stale rule, baseWaitState): neither is a wait now,
+      // and the checks on this head are the line.
+      const events = wait && wait.head === p.head.sha ? yield* getPages(budget, "timeline", `repos/${repo.full}/issues/${p.number}/timeline`, { issue: p.number }) : null;
+      const labelled = Array.isArray(events) ? labeledAtIn(events, REVIEW_LABEL) : null;
+      if (!Array.isArray(pcs)) f.baseWait = pcs;
+      else if (unread(events)) f.baseWait = events;
+      else if (events && !(labelled && Date.parse(labelled) >= wait.updatedAt)) f.baseWait = { wait, read: wait.commands ? null : yield* baseWaitReads(repo, wait, budget) };
+    }
+    // In review, no sibling wait and no base wait recorded: the required checks on its PR's head.
+    if (o.state === "In review" && !unread(f.wait) && !orderWait(f.wait) && !f.baseWait) {
       if (p) {
         if (!required.has(p.base.ref)) {
           const branch = encodeURIComponent(p.base.ref);
@@ -722,6 +779,12 @@ function nowWords(o) {
       return `${stageWords(n)}, ${n.step ? `${codeSpan(n.step)} since ${at(n.since)}` : "between steps"} (progress comment as of ${at(n.asOf)}, ${n.url})`;
     case "waiting-on":
       return `waiting on ${n.issues.join(", ")}: ${n.why}${n.since ? ` since ${n.since}` : ""}${n.url ? ` (${n.url})` : ""}`;
+    case "base-waiting": {
+      const jobs = n.jobs.map((c) => codeSpan(c)).join(", ");
+      const what = n.commands ? `${codeSpan(n.branch)}'s head to move from ${short(n.sha)}, where ${jobs} ${n.jobs.length > 1 ? "fail" : "fails"}` : `${jobs} to pass on ${codeSpan(n.branch)}'s head (red on ${short(n.sha)})`;
+      const way = n.stuck ? `: no way out by waiting, as ${n.stuck}; Pendulum's next tick starts its review again, and ${codeSpan(n.command)} takes it up without one` : n.passes ? `: passing there again; Pendulum's next tick starts its review again, and ${codeSpan(n.command)} takes it up without one` : `${n.headRed?.length ? `: ${n.headRed.map((c) => codeSpan(c)).join(", ")} ${n.headRed.length > 1 ? "are" : "is"} red on ${codeSpan(n.branch)}'s newest commit, and nothing runs ${n.headRed.length > 1 ? "them" : "it"} there again until a new commit, a schedule or a rerun` : ""}; ${codeSpan(n.command)} takes it up without waiting`;
+      return `its review${pr} waits for ${what}${way}`;
+    }
     case "check-waiting":
       return `waiting on required check ${codeSpan(n.check)} on ${short(n.sha)}${pr} since ${at(n.since)}${n.reported ? "" : " (not reported yet; a workflow run on the head is going)"}`;
     case "check-no-run":

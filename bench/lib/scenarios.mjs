@@ -29,6 +29,7 @@ import { checksWaitOf, exitRecord, exitsOf, leaseMarker } from "../../plugin/scr
 import { movesOf, updateLinesOf } from "../../plugin/scripts/lib/updates.mjs";
 import { ROWS } from "../../plugin/scripts/lib/progress-card.mjs";
 import { progressNowOf } from "../../plugin/scripts/lib/status.mjs";
+import { intermittentOn } from "../../plugin/scripts/lib/reds.mjs";
 
 const run = promisify(execFile);
 const WORKFLOW = "pendulum.yml";
@@ -54,9 +55,9 @@ const VERCEL = ["VERCEL_TOKEN", "VERCEL_TEAM_ID", "VERCEL_PROJECT_ID"];
  */
 const STATE = ["plugin/scripts/lib/reconcile.mjs", "plugin/scripts/lib/act.mjs", "plugin/scripts/lib/session.mjs", "plugin/scripts/dispatch.mjs", "plugin/scripts/local.mjs", "plugin/scripts/worker.mjs", "plugin/scripts/review.mjs"];
 const RED_DRILL_LABEL = "drill:red"; // red-hold: the label its PENDULUM_RED_LABELS names
-const WINDOW = "test/base-red-window.test.mjs"; // base-red: the test that turns main red with no commit
-// base-red: the longest main stays red, a safety cap only: the red opens as the setup PR merges and the fix PR ends
-// it as soon as the base-wait record appears.
+const WINDOW = "test/base-red-window.test.mjs"; // base-red: the test that fails a rerun of main's own run
+// base-red: the longest the test stays red, a safety cap only: the red opens as the setup PR merges and the fix PR
+// ends it once the Objective has ended.
 const WINDOW_MINUTES = 45;
 const LOCAL_RED = "test/local-base-red.test.mjs"; // local-base-red: the test that is red for the local validation commands alone
 /**
@@ -379,14 +380,15 @@ const splitObjective = (a, b) => ({
 });
 
 /**
- * base-red: a test that fails on every run once the default branch has it, so the default branch is red from the moment
- * its setup PR merges, with no commit, and a rerun of main's own run (whatever its event: on a repository whose CI runs
- * only on PRs and merge groups, main's newest run is the setup PR's merge-group run) is red too; the setup PR's own runs
- * are green, since the default branch has no copy yet. Green again from `until` (epoch ms), a safety cap only. A default
- * branch that cannot be read is red. Exported for its test.
+ * base-red: a test that is intermittent once the default branch has it, as GitHub's runs show a flaky check: red on a
+ * pull request's first attempt and on a rerun of a merge-group run, green on a pull request's rerun and on a merge
+ * group's first attempt. So the setup PR merges (the default branch has no copy yet), the Objective's PR is red, the
+ * rerun of main's own run that Pendulum's probe makes is red beside the pass that merged it, and the PR's rerun and
+ * its merge-group run are green. Green from `until` (epoch ms), a safety cap only. A default branch that cannot be read
+ * is red. Exported for its test.
  */
-export const windowTest = (branch, until) => `// bench/drill.mjs --scenario base-red: red once its setup PR (${branch}) has merged, until ${new Date(until).toISOString()} at
-// the latest, whatever the commit, as a check that went red on the world (a new advisory) is. The scenario's fix PR deletes this file.
+export const windowTest = (branch, until) => `// bench/drill.mjs --scenario base-red: intermittent once its setup PR (${branch}) has merged, until ${new Date(until).toISOString()} at
+// the latest: red on a pull request's first attempt and on a rerun of a merge-group run. The scenario's fix PR deletes this file.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
@@ -397,8 +399,8 @@ export const merged = () => {
   try { execFileSync("git", ["cat-file", "-e", "FETCH_HEAD:${WINDOW}"], { stdio: "ignore" }); return true; } catch { return false; }
 };
 
-/** Red once the default branch has this file, on any run, until the cap. */
-export const red = (isMerged, now) => now < ${until} && isMerged();
+/** Red once the default branch has this file, until the cap: on a pull request's first attempt, and on a merge group's rerun. */
+export const red = (isMerged, now, run = { event: process.env.GITHUB_EVENT_NAME, attempt: Number(process.env.GITHUB_RUN_ATTEMPT) }) => now < ${until} && isMerged() && ((run.event === "pull_request" && run.attempt === 1) || (run.event === "merge_group" && run.attempt > 1));
 
 test("base-red window", () => {
   assert.ok(!red(merged, Date.now()), "inside the base-red scenario's red window");
@@ -1761,45 +1763,47 @@ export const SCENARIOS = [
   },
   {
     name: "base-red",
-    issues: "#727",
+    issues: "#727, #1474",
     minutes: 120,
-    proves: "a red that is the default branch's (a check that went red on the world, not on a commit, failing on main the same way) ends the stage waiting, not Blocked, with a base-wait record on the PR; once main is green again the review goes on by itself and the PR merges",
-    cost: "one small Objective (a work and a review stage, and the base probe's rerun on main); the setup and fix PRs' CI and queue runs; the window is wall clock",
-    changes: `merges a setup PR writing ${WINDOW}, a test that fails on every run once main has it, main's own rerun included (main turns red with no commit as it merges, as a new advisory turns a scan red; at most ${WINDOW_MINUTES} minutes, a cap), then a fix PR deleting it, as a person fixing main would`,
+    proves: "a red the default branch's head both passes and fails (its merge-group run passed, and the rerun Pendulum's probe makes of it fails the same way) is read as intermittent, never as the default branch's: no base-wait record is written, the PR's failed jobs are rerun once, and the PR merges with no Block",
+    cost: "one small Objective (a work and a review stage, the base probe's rerun on main and the rerun of the PR's failed jobs); the setup and fix PRs' CI and queue runs",
+    changes: `merges a setup PR writing ${WINDOW}, a test that once main has it fails a pull request's first attempt and a rerun of a merge-group run, and passes a pull request's rerun and a merge group's first attempt (at most ${WINDOW_MINUTES} minutes, a cap), then a fix PR deleting it`,
     covers: ["plugin/scripts/lib/base-wait.mjs", "plugin/scripts/lib/reds.mjs", "plugin/scripts/lib/triage.mjs", "plugin/scripts/dispatch.mjs", "plugin/scripts/worker.mjs", "plugin/scripts/review.mjs", "plugin/scripts/lib/logic.mjs", "plugin/scripts/lib/session.mjs"],
     bases: ["maxDigit"],
-    steps: [`merge a setup PR writing ${WINDOW} (red from its merge on, ${WINDOW_MINUTES} minutes at most)`, "file the Objective at once", "wait for Pendulum's base-wait record on its PR; assert no Block", `merge a fix PR deleting ${WINDOW}`, "wait for the Objective to end; assert merged, no Block"],
+    steps: [`merge a setup PR writing ${WINDOW} (intermittent from its merge on, ${WINDOW_MINUTES} minutes at most)`, "file the Objective at once", "wait for the Objective to end; assert no base-wait record on its PR meanwhile", "assert main's head both passed and failed the check (Pendulum's probe reran it)", `merge a fix PR deleting ${WINDOW}`, "assert merged, no Block"],
     objectives: ([fn]) => [mathObjective(fn, "the largest decimal digit of an integer", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(1592)\` returns 9 and \`${fn}(-305)\` returns 5 (the sign is ignored)`)],
     async run(c) {
       const [o] = this.objectives(c.names);
       const until = Date.now() + WINDOW_MINUTES * 60_000;
       const branch = `scenario/base-red-${c.stamp}`;
-      const setup = await c.directPr({ branch, path: WINDOW, edit: () => windowTest(branch, until), title: `${WINDOW}: red once merged (base-red scenario)`, body: "A test that fails on every run once the default branch has it (this PR's own runs are green), so the default branch goes red with no commit (bench/drill.mjs --scenario base-red). The scenario's fix PR deletes it." });
+      const setup = await c.directPr({ branch, path: WINDOW, edit: () => windowTest(branch, until), title: `${WINDOW}: intermittent once merged (base-red scenario)`, body: "A test that, once the default branch has it, fails a pull request's first attempt and a rerun of a merge-group run (this PR's own runs are green), so the default branch's head both passes and fails the check (bench/drill.mjs --scenario base-red). The scenario's fix PR deletes it." });
       c.evidence.setup = setup.number;
       await c.mergeQueued(setup);
       if (Date.now() >= until) return c.notExercised(`setup PR #${setup.number} merged after the red's cap`);
+      // The default branch's head the Objective's red is read against: the setup PR's merge.
+      const main = (await c.api(`repos/${c.repo}/commits/HEAD`)).sha;
       const f = await c.file(o);
       const n = f.number;
       const pr = await c.prOrEnd(n, { every: 15_000 });
       const mark = `<!-- pendulum:${n}:base-wait `;
-      const wait = await c.waitFor(`a base-wait record on PR #${pr.number}`, async () => {
+      const end = await c.waitFor(`#${n} to end, with no base-wait record on PR #${pr.number}`, async () => {
         const rec = (await c.issueComments(pr.number)).find((x) => x.user?.type === "Bot" && x.body.startsWith(mark));
-        if (rec) return rec;
+        if (rec) return { waited: rec.id };
         const held = objectiveEnd(await c.issue(n));
         return held ? { held } : null;
       }, { every: 20_000 });
-      if (wait.held === "closed") return c.notExercised(`#${n} closed before any base-wait record: its checks never ran inside the window`);
-      if (wait.held) return c.fail(`#${n} ended ${wait.held} with no base-wait record: the red on main was read as the PR's own`);
-      c.evidence.baseWait = wait.id;
-      const fix = await c.directPr({ branch: `scenario/base-green-${c.stamp}`, path: WINDOW, edit: () => null, title: `Delete ${WINDOW} (base-red scenario's fix)`, body: "Turns the default branch green again, as a person fixing main would (bench/drill.mjs --scenario base-red)." });
+      if (end.waited) return c.fail(`PR #${pr.number} got a base-wait record (${end.waited}): a red that main's head both passes and fails was waited on`);
+      const mixed = intermittentOn(CHECK, (await c.api(`repos/${c.repo}/commits/${main}/check-runs?filter=all&per_page=100`)).check_runs);
+      const fix = await c.directPr({ branch: `scenario/base-green-${c.stamp}`, path: WINDOW, edit: () => null, title: `Delete ${WINDOW} (base-red scenario's fix)`, body: "Ends the scenario's intermittent test (bench/drill.mjs --scenario base-red)." });
       c.evidence.fix = fix.number;
       await c.mergeQueued(fix);
-      const end = await c.ended(n);
+      if (!mixed) return c.notExercised(`#${n} ended ${end.held} with ${CHECK} never rerun on main's head ${main.slice(0, 7)}: the red was not read against the default branch inside the window`);
+      c.evidence.intermittent = { sha: main, passed: mixed.passed.id, failed: mixed.failed.id };
       const p = await c.pull(pr.number);
-      if (end !== "closed" || !p.merged) return c.fail(`after main turned green the Objective ended ${end}${p.merged ? "" : `, PR #${pr.number} not merged`}`);
+      if (end.held !== "closed" || !p.merged) return c.fail(`with ${CHECK} intermittent on main's head the Objective ended ${end.held}${p.merged ? "" : `, PR #${pr.number} not merged`}`);
       const blocks = await c.blockMarks(n);
       if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${n}`);
-      return c.pass(`waited on main's red (record ${wait.id}), went on once main was green, merged with no Block`);
+      return c.pass(`${CHECK} passed and failed on main's head ${main.slice(0, 7)}: no base wait, PR #${pr.number} merged with no Block`);
     },
   },
   {

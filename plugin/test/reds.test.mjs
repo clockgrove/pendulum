@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { decideExit, setSelf } from "../scripts/lib/logic.mjs";
-import { allOnBase, baseEvidence, baseFailureReason, evidenceText, lastGreenHead, leadJobs, baseMatch, placeJobs, rollUp, rollupSuites, sameKeptOut } from "../scripts/lib/reds.mjs";
-import { failureLead } from "../scripts/lib/session.mjs";
+import { allOnBase, baseEvidence, baseFailureReason, branchRun, evidenceText, intermittentOnBase, lastGreenHead, leadJobs, baseMatch, placeJobs, probeJobs, rollUp, rollupSuites, sameKeptOut } from "../scripts/lib/reds.mjs";
+import { baseWaitRead, jobEvidence } from "../scripts/lib/base-wait.mjs";
+import { failureLead, unchangedBlock } from "../scripts/lib/session.mjs";
 import { failureSignature } from "../scripts/lib/triage.mjs";
 
 const A = "a".repeat(40);
@@ -160,4 +161,24 @@ test("rollupSuites and placeJobs: a red required roll-up's run is placed by its 
   // An unread file places nothing: every job of the run may count, none called not required.
   const unread = placeJobs(jobs(), "");
   assert.deepEqual(unread.map((x) => [x.coe, x.gathers ?? null]), [[null, null], [null, null], [null, null], [null, null], [null, null]]);
+});
+
+test("a red the default branch's commit both passed and failed, or that a run for another ref made, is never waited on (#1474)", async () => {
+  // The default branch's head as GitHub lists it: the merge queue's run passed the job, and its rerun failed it.
+  const run = (id, conclusion, completed_at) => ({ id, name: "ci", status: "completed", conclusion, completed_at, check_suite: { id: 9 } });
+  const wait = { branch: "main", sha: A, jobs: ["ci"] };
+  const read = (runs, own) => baseWaitRead(wait, [{ job: "ci", ...jobEvidence("ci", [A], new Map([[A, runs]])), own }], { tip: A, lookback: 1 });
+  assert.equal(read([run(1, "success", "2026-12-19T18:22:56Z"), run(2, "failure", "2026-12-19T19:24:45Z")], true).resume, "reread", "intermittent: the wait ends and the review reads the red again");
+  assert.equal(read([run(2, "failure", "2026-12-19T19:24:45Z")], true).waiting, true, "red alone, in the branch's own run: the wait stands");
+  assert.equal(read([run(2, "failure", "2026-12-19T19:24:45Z")], branchRun({ head_branch: "gh-readonly-queue/main/pr-32-abc" }, "main", { full: "o/r" })).resume, "reread", "the merge queue's run is not made for main again");
+  // The stage: such a job is no base failure, so the red is the flake path's, not a base wait.
+  const detail = { branch: "main", truncated: false, jobs: [{ name: "ci", base: null, intermittent: { branch: "main", sha: A, passed: 1, failed: 2 } }] };
+  assert.deepEqual([allOnBase(detail), intermittentOnBase(detail)], [false, ["ci"]]);
+  // A fix pass that changed nothing on such a red: Pendulum's Block, the fact in its reason, never the work's.
+  const block = unchangedBlock({ sha: B, red: true, intermittent: "ci: main@aaaaaaa fails it the same way and also passes it." }, "--- ci: timed out");
+  assert.deepEqual([block.cause, block.reason.includes("main@aaaaaaa fails it the same way")], ["pendulum", true]);
+  // A head that already shows the job mixed is never rerun for it: a rerun that passed would hide the reading.
+  let reruns = 0;
+  await probeJobs({ jobs: [{ name: "ci", base: null, headMixed: true }], branch: "main", fresh: async () => ((reruns += 1), null) });
+  assert.equal(reruns, 0);
 });
