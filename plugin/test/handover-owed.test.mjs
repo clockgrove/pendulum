@@ -20,7 +20,7 @@ import { handoverOrder, owedOf, standingObjects, standingQuery, standingRun } fr
 import { statusReads } from "../scripts/lib/status.mjs";
 import { handoverLine as waitLine, waitSteps } from "../scripts/lib/wait.mjs";
 import { HANDOVER_HELD, handoverChecker, heldRefusal } from "../scripts/lib/handoff.mjs";
-import { hereValidates, localCommandSources } from "../scripts/local.mjs";
+import { hereValidates, localCommandSources, ontoCarried } from "../scripts/local.mjs";
 import { HANDOVER_RED, validateHandover, validationLoop, workValidation } from "../scripts/lib/session.mjs";
 import { setSelf } from "../scripts/lib/logic.mjs";
 import { driveWith } from "./fixtures/report-read.mjs";
@@ -105,6 +105,15 @@ test("#1104: `pendulum handover --push` opens the hand-over's own PR only once t
   assert.deepEqual(handoverOrder([], 7), { push: true, pr: null });
   assert.deepEqual(handoverOrder([pr({ body: "no line", state: "closed" })], 7), { push: true, pr: null });
   assert.deepEqual(handoverOrder([pr({ state: "closed", closed_at: "2026-12-12T10:30:00Z" })], 7, "2026-12-12T11:55:30Z"), { push: true, pr: null });
+});
+
+test("#1456: a hand-over pushed onto the open PR's branch is carried while the PR's reported head still lags the push; a closed PR, or a branch moved to a commit without it, is not", () => {
+  const [parent, commit, other] = ["a", "b", "c"].map((c) => c.repeat(40));
+  const lagging = { state: "open", head: { sha: parent } };
+  assert.deepEqual(
+    [ontoCarried({ pr: lagging, commit, head: commit }), ontoCarried({ pr: lagging, commit, head: other, behind: 0 }), ontoCarried({ pr: { ...lagging, state: "closed" }, commit, head: commit }), ontoCarried({ pr: lagging, commit, head: other, behind: 1 })],
+    [true, true, false, false],
+  );
 });
 
 test("#1102: where an owed hand-over stands on the default branch's head is an exact check of GitHub's objects: applies, applied, or stale naming the files that conflict", async () => {

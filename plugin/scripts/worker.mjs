@@ -26,7 +26,7 @@ import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolv
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";
 import { cutOffStands, unknownRuns, unpricedCodex } from "./lib/usage.mjs";
-import { REVIEW_LABEL, resumeReason, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, cutOffStop, decideExit, exitValidation, validationOutweighs, decisionsRead, planAskedOf, planDecidedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote } from "./lib/logic.mjs";
+import { REVIEW_LABEL, resumeReason, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, cutOffStop, awaitedExit, decideExit, exitValidation, validationOutweighs, decisionsRead, planAskedOf, planDecidedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote } from "./lib/logic.mjs";
 import { TASK_CARD_TEMPLATE, checkoutStep, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, diedRetry, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, harnessAsker, lastPass, PLAN_LEDGER_FAILED, checkoutState, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskMarked, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, recordResolution, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedEnd, stoppedRebase, unreadNow, validationLoop, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
@@ -1042,7 +1042,7 @@ async function main() {
   // it needs, #1179, or a command the stage runs that reaches a host its sandbox does not allow, #1189; a hand-over
   // proves its entry as the diff does, #1145), unless a maintainer decision answered it. A rebase send-back changes no plan.
   const decided = decidedEntries(answered, proofEntries);
-  const facts = proofFacts({ validation: inputs.validation, ciChecks: inputs.ciChecks, withChecks: backend().gate.commandsWithChecks, decided, off: planCheck.off, hosts: backend().hosts(process.env) });
+  const facts = proofFacts({ validation: inputs.validation, ciChecks: inputs.ciChecks, withChecks: backend().gate.commandsWithChecks, decided, off: planCheck.off, hosts: backend().hosts(process.env), issue });
   const unprovedOf = (planJson) => (rebaseMode || typeof planJson !== "string" ? [] : unprovable(planProofsIn(planJson), proofEntries, facts));
   const proofsOf = (planJson) => proofQuestion(unprovedOf(planJson), facts);
   // A plan whose parts, with those merged, pass max_parts (ledger.mjs partsBlock, #1325) Blocks while the branch holds
@@ -1664,11 +1664,12 @@ async function main() {
   // With nothing pushed there is no PR to carry the hand-over: it goes on the issue (handoff.mjs handoverOnIssue).
   // One an open hand-over PR carries (handoverChecker `carried`, #1181) is no less the whole change: the Block names that PR.
   const handoverLeft = !pr && !delta.count ? await handoverNow() : undefined;
-  const decision = decideExit({
+  // A Question about a red that waits for the hand-over carries Pendulum's way on; none standing, its Block (#1455).
+  const decision = awaitedExit(validation, (v) => decideExit({
     harness: { ...rec, ok: rec.ok || evidenceOk, died, deaths, refusal, timedOut: rec.timedOut || validation?.harness?.timedOut, budgetExceeded: rec.budgetExceeded || validation?.harness?.budgetExceeded, progressUnknown: validation?.harness?.progressUnknown },
     pr: pr ? { exists: true, draft: pr.draft, body: pr.body } : null,
     commits: delta.count,
-    validation: exitValidation(validation),
+    validation: exitValidation(v),
     protectedHits: protectedTouched(delta.files, protectedList),
     unresolved,
     conflictPass,
@@ -1686,7 +1687,7 @@ async function main() {
     handoverRefused: handover.refused() || handoverRed || heldRefusal(handover, { validated: !!validation?.green }),
     handoverOnly: !pr && !delta.count && (!!handoverLeft || !!handover.carried()),
     handoverCarried: handover.carried()?.number ?? null,
-  });
+  }));
   if (publishRefused && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", reason: publishRefused, cause: "work" });
   if (partsHold) {
     for (const k of ["fix", "next", "question", "deniedHosts", "missingSecrets", "unprovenEntries", "ownBlock"]) delete decision[k];

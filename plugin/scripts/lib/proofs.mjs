@@ -69,17 +69,18 @@ export const UNRUN_NEEDS = Object.freeze(["protected-path", "unreachable", "miss
  * plan-time Question a maintainer decision answered (`[{entry, decision}]`, plan-answer.mjs judgedAnswers, as
  * decidedEntries reads it); `off`, why no decision model can judge a reply (openPlanAnswerCheck's), or null; `hosts`, the
  * hosts the stage's sandbox allows (backend `hosts`: the built-in list, the operator's setting and the Objective's host
- * labels), or null where no sandbox of Pendulum's runs the work (a `--here` session) and no host is out of reach. On the
+ * labels), or null where no sandbox of Pendulum's runs the work (a `--here` session) and no host is out of reach;
+ * `issue`, the Objective's number, which the plan-time Question names in the hand-over's command. On the
  * local route the validation commands are those its sandbox runs (PENDULUM_LOCAL_VALIDATION), and serve starts no work
  * stage while the sandbox probe of the current settings has found a gap in them (probe.mjs probeHold), so a command
  * listed here is one the sandbox runs.
  */
-export function proofFacts({ validation = [], ciChecks = [], withChecks = false, decided = [], off = null, hosts = null } = {}) {
+export function proofFacts({ validation = [], ciChecks = [], withChecks = false, decided = [], off = null, hosts = null, issue = null } = {}) {
   // As plan.json's text is read (ledger.mjs parsePlan): white space collapsed.
   const plain = (c) => String(c).replace(/\s+/g, " ").trim();
   const checks = (ciChecks || []).map(plain).filter(Boolean);
   const commands = checks.length && !withChecks ? [] : (validation || []).map((c) => plain(commandText(c))).filter(Boolean);
-  return { commands, checks, decided: decided || [], off, hosts: Array.isArray(hosts) ? hosts : null };
+  return { commands, checks, decided: decided || [], off, hosts: Array.isArray(hosts) ? hosts : null, issue };
 }
 
 /** Whether a maintainer decision answered where `proof`'s entry is proved (`facts.decided`): it is proved there, whatever `by` the plan wrote. */
@@ -188,10 +189,23 @@ export function misnamedText(list, facts) {
 }
 
 /**
+ * The ways on the plan-time Question offers for the entries `list` (unprovable's) beside rewriting the entry and
+ * answering in a comment, from each proof's structure: `{check, handover}`. `check` (a required check runs the proof)
+ * for any entry but one whose proof needs a handed-over change (`needs: "protected-path"`), which no check of the pull
+ * request runs until a person has pushed the hand-over onto its branch (#1455); `handover` for such an entry, its
+ * answer a comment's, so only where a decision model judges one (`facts.off` null).
+ */
+export function proofWays(list, facts) {
+  const handed = (u) => u.why === "unrun" && u.proof.needs === "protected-path";
+  return { check: list.some((u) => !handed(u)), handover: list.some(handed) && !facts.off };
+}
+
+/**
  * The plan-time Question for the entries `list` (unprovable's), or "": Pendulum's own line, naming each entry by its id
  * and the start of its text with why this stage cannot run its proof, from the proof's structure and `facts`, then the
- * ways on: rewrite the entry and resume, have a required check run its proof, or answer where its proof
- * is accepted (a maintainer decision the next plan names as the entry's `decision` proof).
+ * ways on: rewrite the entry and resume, have a required check run its proof (for a `protected-path` need, the
+ * hand-over instead: applied onto the open pull request's branch, the pull request's checks run with it), or answer
+ * where its proof is accepted (a maintainer decision the next plan names as the entry's `decision` proof).
  */
 export function proofQuestion(list, facts) {
   if (!list?.length) return "";
@@ -214,7 +228,10 @@ export function proofQuestion(list, facts) {
   // fits GitHub's 50-character label limit (logic.mjs deniedHostsFix).
   const labels = [...new Set(list.flatMap((u) => u.hosts || []))].map((h) => `pendulum:host:${h}`).filter((l) => l.length <= 50);
   const open = labels.length ? `, or have a person who can push apply ${labels.map((l) => `\`${l}\``).join(", ")} to open ${labels.length === 1 ? "that host" : "those hosts"} to this Objective and resume` : "";
-  return `no stage here can prove ${n} ${list.slice(0, NAMED).map(one).join("; ")}${more}. Rewrite ${each} so its pull request can prove it and resume${open}, or have a required check run its proof (PENDULUM_CI_CHECKS)${answer}`;
+  const ways = proofWays(list, facts);
+  const check = ways.check ? `, or have a required check run its proof (PENDULUM_CI_CHECKS${ways.handover ? "; not one that needs the handed-over change" : ""})` : "";
+  const handover = ways.handover ? `, or, for a proof that needs the handed-over change, answer in a comment that the hand-over proves it: Pendulum posts that change on the issue, and \`pendulum handover ${facts.issue ?? "<issue>"} --push\` puts it onto the open pull request's branch, where the pull request's checks run with it` : "";
+  return `no stage here can prove ${n} ${list.slice(0, NAMED).map(one).join("; ")}${more}. Rewrite ${each} so its pull request can prove it and resume${open}${check}${handover}${answer}`;
 }
 
 /**

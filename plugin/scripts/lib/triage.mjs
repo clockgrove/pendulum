@@ -1152,6 +1152,20 @@ function* onceSteps(cache, key, steps) {
 }
 /** An Actions job by its check run's id, read once per `cache`; null when it cannot be read. */
 export const cachedJob = (repo, id, { actionsToken, cache }) => once(cache, `job:${id}`, () => rest(`repos/${repo.full}/actions/jobs/${id}`, { token: actionsToken }).catch(() => null));
+/**
+ * The workflow file each of `failedRuns` (check runs) ran from, as GitHub names it on the Actions job's run (`path`):
+ * `[{check, file}]`, a check with no Actions job or an unread run left out. Jobs and runs are read once per `cache`.
+ */
+export async function failedWorkflows(repo, failedRuns, { actionsToken, cache }) {
+  const out = [];
+  for (const r of failedRuns || []) {
+    const job = await cachedJob(repo, r.id, { actionsToken, cache });
+    const run = job?.run_id ? await once(cache, `run:${job.run_id}`, () => rest(`repos/${repo.full}/actions/runs/${job.run_id}`, { token: actionsToken }).catch(() => null)) : null;
+    const file = String(run?.path || "").replace(/@.*$/, "");
+    if (file) out.push({ check: r.name, file });
+  }
+  return out;
+}
 /** cachedJob's step: `{read: "job", id}`, once per `cache`. */
 const jobSteps = (id, cache) => onceSteps(cache, `job:${id}`, tried({ read: "job", id }, null));
 /** A check run's annotations (GitHub's check-runs API, the page triageIO reads), read once per `cache`; null when they cannot be read. */

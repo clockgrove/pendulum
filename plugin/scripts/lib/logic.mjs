@@ -1736,6 +1736,21 @@ const deathOf = (rec) => cutOffStop(rec)?.reason ?? `the harness died (${rec?.er
 export const validationOutweighs = (validation, commands) => commands > 0 && !!(validation?.green || (validation?.conflict && validation?.commandsGreen));
 
 /**
+ * A stage's exit when its validation may have ended on a Question about a red that waits for the hand-over (#1455,
+ * `validation.awaited`: session.mjs awaitedQuestion's way on): `decide(validation)` is the stage's decideExit for a
+ * validation end. A Question that stands at the exit carries Pendulum's way on; when none stands (the record was
+ * replaced by a rebase's or the question check's, or the exit decides otherwise), the validation's Block does
+ * (`unchanged`), decided again without the Question. Without `awaited`, `decide(validation)` as it is.
+ */
+export function awaitedExit(validation, decide) {
+  const way = validation?.awaited;
+  const first = decide(validation);
+  if (!way) return first;
+  if (first.exit === "question") return { ...first, reason: `${first.reason}; ${way}`, ...(first.question ? { question: `${first.question}; ${way}` } : {}) };
+  return validation.question ? decide({ ...validation, question: false }) : first;
+}
+
+/**
  * decideExit's `validation` for the work stage, from its validation's end (session.mjs workValidation). Undefined when
  * that end decides nothing here: a Question, a PR that conflicts with the default branch (no red), or a fix pass a cap
  * or a refusal ended (`harness` without `died`: the caller hands those to decideExit as the harness's own). Handed to

@@ -26,7 +26,7 @@ import { ReadCache, keepStageReads, mirrorComments, addLabels, checksOn, require
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { cutOffStands, refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
-import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, acceptanceEntries, capReached, conflictFiles, copilotCount, costByPhase, cutOffStop, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, diffPaths, findingPath, ruleFileCandidates, marker, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor, validationOutweighs } from "./lib/logic.mjs";
+import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, acceptanceEntries, capReached, conflictFiles, copilotCount, costByPhase, cutOffStop, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, diffPaths, findingPath, ruleFileCandidates, marker, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor, validationOutweighs } from "./lib/logic.mjs";
 import { SRT_GONE, agentUser, inLane } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, stageReadsFile, refusalExit, srtConfined } from "./lib/local.mjs";
@@ -137,6 +137,8 @@ import {
   recordQueueTry,
   mirrorOwnStat,
   redLines,
+  awaitedAsk,
+  awaitedWay,
   lastPass,
   ANSWER_ROUNDS,
 } from "./lib/session.mjs";
@@ -3212,8 +3214,9 @@ async function main() {
       const resumeAnswer = inputs.resumePolicy === "fix-passes" && session.id ? session.id : null;
       let fed = [];
       const comments = toAnswer.map((c) => ({ id: c.id, path: c.path, line: c.line ?? c.original_line, body: c.body, ...(c.from ? { from: c.from } : {}), ...(c.earlier ? { earlier: c.earlier } : {}), ...(c.replied ? { replied: c.replied } : {}), ...(c.earlier && failedTests.has(String(c.id)) ? { testFailed: failedTests.get(String(c.id)) } : {}) }));
-      // The held red as the prompt shows it (session.mjs redLines; its whole outputs are in $PENDULUM_IN/checks/).
-      const red = heldRed ? { sha: heldRed.sha, queue: !!heldRed.queue, lines: redLines(heldRed), ...(heldRed.unsure ? { unsure: heldRed.unsure } : {}) } : null;
+      // The held red as the prompt shows it (session.mjs redLines; its whole outputs are in $PENDULUM_IN/checks/), with
+      // the word on checks that wait for the Objective's hand-over (#1455, session.mjs awaitedAsk).
+      const red = heldRed ? { sha: heldRed.sha, queue: !!heldRed.queue, lines: [...redLines(heldRed), ...(heldRed.awaits?.length ? ["", awaitedAsk(issue, heldRed.awaits)] : [])], ...(heldRed.unsure ? { unsure: heldRed.unsure } : {}) } : null;
       const listedFor = (resume) => (afterPush.length ? afterPush : resume ? decisions : []);
       const answerArgs = (resume) => {
         const listed = listedFor(resume);
@@ -3422,13 +3425,15 @@ async function main() {
     // The entries a maintainer decision answered, as Pendulum's own progress records hold them (logic.mjs planDecidedOf)
     // while that decision stands, as the work stage reads them: listed unproven by the answer pass, they hold nothing.
     const answeredEntries = decidedEntries(recordedAnswers(planDecidedOf(commentsNow, { issue, self: await progress.self() }), decisions), acceptanceEntries(issueData.body)).map((d) => d.entry);
+    // decideExit's `validation` for a validation end `v`: none when a Question, a conflict or a harness end decides.
+    const validationOf = (v) => (v.died || v.harness || v.question || conflict ? undefined : { passes: v.passes, green: v.green, baseFailure: v.baseFailure, baseWait: v.baseWait, notStarted: v.notStarted, stuck: v.stuck?.reason, stuckCause: v.stuck?.cause, stuckCommands: v.stuck?.commands === true, triageRefused: v.triageRefused, triageRefusedCause: v.triageRefusedCause, scope: v.scope, unchanged: v.unchanged, freshPass: v.freshPass, stalled: v.stalled, stalledCause: v.stalledCause, stalledUnjudged: v.stalledUnjudged });
     const exitArgs = {
       ciChecks: inputs.ciChecks,
       answered: answeredEntries,
       harness: validation.harness ?? (answerRun ? { ...answerRun, ok: answerOk } : { ok: true }),
       pr: { exists: true, draft: pr.draft, body: pr.body },
       commits: after.delta.count,
-      validation: validation.died || validation.harness || validation.question || conflict ? undefined : { passes: validation.passes, green: validation.green, baseFailure: validation.baseFailure, baseWait: validation.baseWait, notStarted: validation.notStarted, stuck: validation.stuck?.reason, stuckCause: validation.stuck?.cause, stuckCommands: validation.stuck?.commands === true, triageRefused: validation.triageRefused, triageRefusedCause: validation.triageRefusedCause, scope: validation.scope, unchanged: validation.unchanged, freshPass: validation.freshPass, stalled: validation.stalled, stalledCause: validation.stalledCause, stalledUnjudged: validation.stalledUnjudged },
+      validation: validationOf(validation),
       protectedHits: protectedTouched(after.delta.files, protectedList),
       record: answerRecord,
       recordBasis: answerBasis,
@@ -3442,7 +3447,10 @@ async function main() {
       lfsQuota: outbox.errorKind === "lfs-quota",
       handoverRefused: handover.refused() || heldRefusal(handover, { validated: (validating || owing) && validation.green }),
     };
-    const decision = decideExit(exitArgs);
+    // #1455: a Question about a red that waits for the hand-over (the validation's fix pass's, or the answer pass's on
+    // the red it was given) carries Pendulum's way on; one that does not stand leaves the validation's Block.
+    const awaited = validation.awaited || !heldRed?.awaits?.length ? validation : { ...validation, awaited: awaitedWay(issue, heldRed.awaits) };
+    const decision = awaitedExit(awaited, (v) => decideExit({ ...exitArgs, validation: validationOf(v) }));
     if (publishRefused && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", reason: publishRefused, cause: "work" });
     capOrOwedExit(decision, { overBudget, cap: () => ({ reason: capReason(), cause: capCause() }), owed: owedRounds, applyingDecisions });
     // Stopped meanwhile (the watch's last read, or the issue read once more now): nothing of this exit is applied (no
