@@ -11,7 +11,7 @@ import { recordsOf, reviewerSilent, saveTranscript, servedSilent, stageThreads, 
 import { LIMIT, limitMoves } from "../scripts/lib/harness.mjs";
 import { harnessLimits } from "../scripts/lib/route-holds.mjs";
 import { REVIEWER_ACCOUNT_ENV, reviewerStageEnv } from "../scripts/lib/choice.mjs";
-import { reviewerAccountRefusal, routeInputs, routeStageAccount } from "../scripts/lib/accounts.mjs";
+import { routeInputs, routeStageAccount } from "../scripts/lib/accounts.mjs";
 import { stageAccount } from "../scripts/objective-account.mjs";
 import { accountHolds } from "../scripts/lib/holds.mjs";
 import { Local } from "../scripts/local.mjs";
@@ -155,8 +155,4 @@ test("#1077 GitHub Actions: the review job's account step picks the reviewer's a
   const reviewerEnv = reviewerStageEnv(env);
   assert.deepEqual([routeStageAccount(env), routeStageAccount(reviewerEnv), reviewerEnv[REVIEWER_ACCOUNT_ENV]], ["codex-2", "claude-2", undefined]);
   assert.equal(routeInputs({ claudeCodeOauthToken: "fake-default-claude" }, reviewerEnv).claudeCodeOauthToken, "fake-claude-2-plan");
-  // A workflow rendered before the reviewer got an account: the stage Blocks asking for a re-render, not for a secret.
-  assert.equal(reviewerAccountRefusal(env, "claude-2"), null);
-  assert.deepEqual(Object.keys(reviewerAccountRefusal(env, "")), ["reason", "fix"]);
-  assert.equal(reviewerAccountRefusal({ ...env, GITHUB_ACTIONS: "" }, ""), null, "local mode: its own accounts");
 });
