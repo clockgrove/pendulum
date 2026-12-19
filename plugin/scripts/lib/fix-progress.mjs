@@ -18,6 +18,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { openDecider } from "./decider.mjs";
+import { UNJUDGED_OUTAGE } from "./adapters/decider.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
 import { passedFact, passedText } from "./reds.mjs";
 import { TRIAGE_MODEL, confidenceFloor, foldLine, namedFiles, namedPaths, sameFailure } from "./triage.mjs";
@@ -235,8 +236,6 @@ const noDecider = (off = "") => `no decision model can judge it${off ? ` (${off}
  */
 export const exactJudge = async ({ before, after, seen = [], lines = null, touched = null }) => redProgress(before, after, seen, { touched }) ?? unjudged({ lines: lines ?? linesMatch(before, after, seen), why: noDecider(), decider: false });
 
-/** The decider's codes that are its vendor's outage (adapters/decider.mjs DECIDER_ERRORS): the judgement's Block is `outage`, any other `pendulum`. */
-const OUTAGE_ERRORS = new Set(["unavailable", "rate_limited"]);
 
 /**
  * What Pendulum read exactly of two reds, as lines for the question (and null when nothing): the failure lines gone and
@@ -301,7 +300,7 @@ export function openProgressCheck({ inputs = {}, env = process.env, home = homed
     if (said) return unjudged({ lines: match, why: `the decision model (${model}) judged it ${said} at ${conf || "no stated confidence"}, under ${floor}` });
     const limited = ask.limited?.() ?? null;
     const error = a?.error || "no_answer";
-    return unjudged({ lines: match, why: `the decision model (${model}) gave no answer (${error})`, cause: OUTAGE_ERRORS.has(error) && !limited ? "outage" : "pendulum", limited });
+    return unjudged({ lines: match, why: `the decision model (${model}) gave no answer (${error})`, cause: UNJUDGED_OUTAGE.includes(error) && !limited ? "outage" : "pendulum", limited });
   };
   return { model, off: ask.off, judge, seen: [], probes: new Map() };
 }

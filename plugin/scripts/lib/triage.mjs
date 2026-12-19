@@ -30,7 +30,7 @@ import { falsy } from "../../vendor/@actions/expressions/dist/result.js";
 import { homedir } from "node:os";
 import { basename, extname } from "node:path";
 import { deciderKeyState, deciderKeys, openDecider } from "./decider.mjs";
-import { GATEWAY, hostedOf } from "./adapters/decider.mjs";
+import { GATEWAY, UNJUDGED_OUTAGE, hostedOf } from "./adapters/decider.mjs";
 import { cleanLog, failedStep, failingStep, jobLog, listComments, logWindow, rest, stepLines } from "./github.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
 import { acceptanceEntries, isSelf, latestByName } from "./logic.mjs";
@@ -430,8 +430,6 @@ export function sameInput({ first, second }, tag = randomBytes(8).toString("hex"
   return redactSecrets([...data("first", first, second), ...data("second", second, first)].join("\n"));
 }
 
-/** The decider's codes that are its vendor's outage (adapters/decider.mjs DECIDER_ERRORS): an unmade judgement's cause is `outage`, any other `pendulum`. */
-const OUTAGE_ERRORS = new Set(["unavailable", "rate_limited"]);
 
 // ------------------------------------------------------------------ what the PR changed
 
@@ -1804,7 +1802,7 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
       return { same: sure && verdict === "same_failure", different: sure && verdict === "different_failure", exact: false, said };
     }
     const limited = ask.limited?.() ?? null;
-    return { same: false, different: false, exact: false, undecided: true, cause: OUTAGE_ERRORS.has(error) && !limited ? "outage" : "pendulum", said, ...(limited ? { limited } : {}) };
+    return { same: false, different: false, exact: false, undecided: true, cause: UNJUDGED_OUTAGE.includes(error) && !limited ? "outage" : "pendulum", said, ...(limited ? { limited } : {}) };
   };
   // Whether a failure was already rerun once on this Objective: an earlier rerun of the same job (seen.ran) is not surely
   // another failure (`same`: only `different`, exact or at the floor, lets it be rerun; the same failure, a low

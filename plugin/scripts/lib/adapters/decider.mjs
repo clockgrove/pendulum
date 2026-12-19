@@ -40,6 +40,13 @@ export const DECIDER_ERRORS = Object.freeze(["auth", "billing", "rate_limited", 
  */
 export const OUTAGE_ERRORS = Object.freeze(["unavailable", "rate_limited"]);
 
+/**
+ * The codes of an unmade judgement whose Block is the vendor's (cause `outage`), any other Pendulum's: OUTAGE_ERRORS and
+ * `timeout`. What triage, the fence check and the fix-progress check read; the conflict check alone asks a timed-out
+ * question again and Blocks on a second timeout as Pendulum's (kept.mjs).
+ */
+export const UNJUDGED_OUTAGE = Object.freeze([...OUTAGE_ERRORS, "timeout"]);
+
 /** An HTTP status as one of DECIDER_ERRORS: 402 is the vendor's credits or billing. */
 export const errorOf = (status) => (status === 401 || status === 403 ? "auth" : status === 402 ? "billing" : status === 429 ? "rate_limited" : status >= 500 ? "unavailable" : status >= 400 ? "invalid" : "vendor");
 
