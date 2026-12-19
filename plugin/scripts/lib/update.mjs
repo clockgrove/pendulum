@@ -8,7 +8,7 @@ import { posix } from "node:path";
 import { USAGE_LIMIT, UsageLimitReached } from "./harness.mjs";
 import { commandFailed, log } from "./inputs.mjs";
 import { conflictFiles } from "./logic.mjs";
-import { unreachable } from "./network.mjs";
+import { NetworkDown, OUTAGE, networkBack, unreachable } from "./network.mjs";
 
 /**
  * The conflict pass's brief, and nothing else (no task card): the draft merge the checkout is on, its conflicted files,
@@ -157,7 +157,11 @@ export function correctiveSaid({ lost, ran, same = [] }) {
  *   conflictAnswers, read by supersededClaims; `intent`, the Objective's {title, body}, for the question that weighs
  *   them): a hunk the check accepts as superseded is not named again and never restored, and stays so through that
  *   check's own restores; `limited()`: the stage harness's usage limit that stopped its questions, which throws
- *   UsageLimitReached with nothing pushed;
+ *   UsageLimitReached with nothing pushed; `outage()` (#1457, kept.mjs openKeptCheck): the decision model's outage a
+ *   question of a check that refuses the merge met, which is no judgement of the merge: while the provider's host does
+ *   not answer a probe the check waits for it as any request does (network.mjs networkBack) and asks again; with the
+ *   host answering, or past the wait, it throws that host's NetworkDown with nothing pushed, and the stage ends on the
+ *   outage (session.mjs outageExit), never on a change not kept;
  * - the regeneration check (`regenerate.check(paths)`) on the declared generated paths the draft took the default
  *   branch's side of.
  * `again(brief)` runs one more harness pass on the checkout and resolves whether it ran (falsy: none may run, or the
@@ -168,7 +172,7 @@ export function correctiveSaid({ lost, ran, same = [] }) {
  * reason names `pendulum accept-merge` and its full sha, unless the secret scan stops it; any other result only on that
  * branch, which a person finishes and pushes with no force.
  */
-export async function updateGuard({ outbox, draft, branch, defaultBranch, judge = null, progress = null, limited = null, issue = null, regenerate = null, again = null, answers = null, intent = null }) {
+export async function updateGuard({ outbox, draft, branch, defaultBranch, judge = null, progress = null, limited = null, outage = null, issue = null, regenerate = null, again = null, answers = null, intent = null }) {
   const { from, onto } = draft;
   const unresolvedWhy = (b) => `the conflict pass left ${conflictFiles(b.open)} unresolved (${[b.unchanged.length ? `${conflictFiles(b.unchanged)} unchanged from Pendulum's draft` : "", b.marked.length ? `${conflictFiles(b.marked)} still holding its conflict markers or not a regular file` : ""].filter(Boolean).join("; ")})`;
   let built = await outbox.result(draft);
@@ -178,16 +182,35 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
   // (who answered what), so a later round of the same check, after a restore elsewhere, does not ask about it again.
   let claims = [];
   const check = async () => {
-    const left = await outbox.kept({ draft, head: built.sha, judge, claims, intent: intent ? { title: intent.title ?? "", body: intent.body ?? "" } : null });
-    for (const s of outbox.rebaseSuperseded || []) claims = claims.map((c) => (c.path === s.path && c.at === s.at ? { ...c, settled: s.said } : c));
-    const limit = limited?.() ?? null;
-    if (limit) {
-      const why = `the conflict check met ${limit.harness}'s usage limit; nothing of the conflict pass was pushed, and it is checked again after the reset`;
-      outbox.block(why);
-      log(why);
-      throw new UsageLimitReached(limit, { since: Date.now(), label: "conflict check" });
+    for (;;) {
+      outage?.();
+      const left = await outbox.kept({ draft, head: built.sha, judge, claims, intent: intent ? { title: intent.title ?? "", body: intent.body ?? "" } : null });
+      for (const s of outbox.rebaseSuperseded || []) claims = claims.map((c) => (c.path === s.path && c.at === s.at ? { ...c, settled: s.said } : c));
+      const limit = limited?.() ?? null;
+      if (limit) {
+        const why = `the conflict check met ${limit.harness}'s usage limit; nothing of the conflict pass was pushed, and it is checked again after the reset`;
+        outbox.block(why);
+        log(why);
+        throw new UsageLimitReached(limit, { since: Date.now(), label: "conflict check" });
+      }
+      // #1457: a refusal of a check one of whose questions met the decision model's outage is no verdict on the merge.
+      const down = left ? (outage?.() ?? null) : null;
+      if (!down) return left;
+      const lost = down.origin ? await OUTAGE.probe(down.origin) : null;
+      const said = `the conflict check's decision model (${down.who}) gave no answer (${down.error}${down.code ? `, ${down.code}` : ""})`;
+      try {
+        // The host answers: the outage is the provider's own, and the stage ends on it, as on a request that failed
+        // while its host answered (`answered`). Else the wait, which throws that host's NetworkDown past its bound.
+        if (lost === null) throw Object.assign(new NetworkDown({ origin: down.origin, code: down.code, since: down.since }), { answered: true, endpoint: "the conflict check's decision calls" });
+        log(`${said}; waiting for ${down.origin} to answer again, then checking again`);
+        await networkBack(down.origin, lost);
+      } catch (e) {
+        const why = `${said}; nothing of the conflict pass was pushed, and it is checked again once the provider answers`;
+        outbox.block(why, { cause: "outage" });
+        log(why);
+        throw e;
+      }
     }
-    return left;
   };
   // Whether what stops the result is the check on content alone (a merge built exactly): only such a merge is kept for
   // a person to accept (`pendulum accept-merge`).

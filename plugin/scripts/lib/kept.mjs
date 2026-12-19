@@ -36,6 +36,8 @@ export const KEPT_QUESTION = {
     "(renamed, reformatted, moved nearby, given more arguments, wrapped or extended, or carried into the other side's new functions, names or interfaces), " +
     "or when the other side made the same change in its own form and that form stands in the file doing what the hunk did. " +
     "The file may differ from a hunk's context and hold lines no hunk mentions: the other side's changes and additions are allowed and are not your concern. " +
+    "A hunk that adds a whole file (from no line) beside the other side's change that adds the same file whole, shown for context, is one of two files made apart, with no version in common: judge the hunk by what its file brings that the other side's does not. " +
+    "Where the two files give one thing (the same key, field, setting or declaration) two different values, a merge can hold only one, and the other side's value standing there is no loss; it is lost only when something its file brings that the other side's file has in no form is missing from the merge with nothing doing its job. " +
     "A hunk that adds lines may be followed by a count of exact lines over the whole file: the lines it adds that the file does not hold as often as both sides' changes need, or that the file holds them all, and the numbers of the lines the merge added to the base that are lines the hunk adds. " +
     "A block both sides added can be kept once, where the other side put it, with this side's lines in it: the file's lines at those numbers follow the hunk, and when the file holds every line, judge the hunk by them, not by where it applied. " +
     "It is kept when they hold its added lines together as the one block or entry it adds, in its order, as written or with the other side's lines among them, whatever stands where the hunk applied. " +
@@ -753,6 +755,10 @@ export function openKeptCheck({ inputs, env = process.env, stage = null, decider
     again ??= openSecondOpinion({ inputs, env, model, stage });
     return again.off ? null : again;
   };
+  // #1457: the first answer that was the vendor's outage, decided on the call's own result (the answer's `outage`,
+  // adapters/decider.mjs OUTAGE_ERRORS): no judgement was made, so what the check says of its hunk is no verdict. Never
+  // one `signal` ended (the check's time, a second opinion's cut): that is the check's own stop.
+  let down = null;
   // One ask, and who answered it, read after the call: a gateway that refuses its key on this call hands it to the harness.
   const askOf = async (asker, item, signal, call) => {
     let a;
@@ -763,6 +769,7 @@ export function openKeptCheck({ inputs, env = process.env, stage = null, decider
     }
     const who = asker.asked?.().model ?? asker.model ?? model;
     if (a.thrown) log(`conflict check (${who}): the decision model could not be asked: ${a.thrown}`);
+    if (a.outage && !signal?.aborted) down ??= { origin: a.outage.origin ?? null, code: a.outage.code ?? "", error: a.error, who, since: Date.now() };
     return { a, who };
   };
   // `budget` (outbox.mjs keptOn): `signal`, which ends every ask when the check's time runs out, `endsAt`, that time, and
@@ -824,7 +831,15 @@ export function openKeptCheck({ inputs, env = process.env, stage = null, decider
   };
   // `limited()`: the stage harness's usage limit that stopped its questions (decider.mjs); the send-back then ends as a
   // pass meeting the limit does (update.mjs updateGuard), never on a "not kept" its unanswered question would read as.
-  return { model, judge, limited: () => ask.limited?.() ?? again?.limited?.() ?? null };
+  // `outage()` (#1457): the vendor's outage a question met since it was last read, {origin, code, error, who, since},
+  // or null; reading it clears it. A check that refuses the merge after one is asked again or ends its stage on the
+  // outage (update.mjs updateGuard), never on the "not kept" its unanswered question reads as.
+  const outage = () => {
+    const met = down;
+    down = null;
+    return met;
+  };
+  return { model, judge, limited: () => ask.limited?.() ?? again?.limited?.() ?? null, outage };
 }
 
 /** How long before the conflict check's end its second opinion is cut, for the path's settling after it. */

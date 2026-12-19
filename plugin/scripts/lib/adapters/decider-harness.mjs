@@ -7,7 +7,7 @@
 // Copilot has none, and its answer is its text. Only an answer that is exactly one JSON object naming one of the
 // question's choices, with a confidence from 0 to 1, is a verdict: anything else is no answer.
 import { randomBytes } from "node:crypto";
-import { DECIDER_ERRORS, errorOf } from "./decider.mjs";
+import { DECIDER_ERRORS, OUTAGE_ERRORS, errorOf } from "./decider.mjs";
 import { refusalCause } from "../usage.mjs";
 import { log, redactSecrets } from "../inputs.mjs";
 
@@ -107,6 +107,7 @@ export function runError(rec) {
  * most HARNESS_CALLS run at once; the rest wait their turn, each slot handed straight to the next in line. A model that
  * refused the low reasoning effort is asked with its own from then on. `limited()`: the provider's refusal that stopped
  * the adapter (usage.mjs providerRefusal's), for a caller that ends its stage on it (kept.mjs, the send-back's check).
+ * An answer that is the provider's outage (decider.mjs OUTAGE_ERRORS) carries `outage`, unless `signal` or a stop ended its run.
  * `decide(input, question, {signal, reserve, call})`: `signal` ends the call early (no answer: `unavailable`); `reserve`: the
  * drift reserve pays it (harness.mjs carveDriftReserve); `call()`: the caller's count, asked before each run again
  * (harness.mjs runDecision).
@@ -154,6 +155,8 @@ export function harnessDecider({ harness, model = null, env = process.env, recor
     const error = runError(rec);
     if (error === "rate_limited") limit ??= rec.refusal;
     if (error === "auth" || error === "rate_limited") quiet = error;
+    // The provider's outage, unless the caller or a stop ended the run: its origin, and the refusal's status when it gave one.
+    if (OUTAGE_ERRORS.includes(error) && !rec?.stopped && !signal?.aborted) return { ...no(error), outage: { origin: (await import("../harness.mjs")).providerOrigin(harness, typeof env === "function" ? env() : env), code: Number.isFinite(rec?.refusal?.status) ? `HTTP ${rec.refusal.status}` : "" } };
     if (error) return no(DECIDER_ERRORS.includes(error) ? error : "vendor");
     // A harness asked for structured output is read from it alone (runDecision `structured`); the text is only for the log.
     const a = "structured" in rec ? answerOf(rec.structured, question) : parseAnswer(rec.answer, question);

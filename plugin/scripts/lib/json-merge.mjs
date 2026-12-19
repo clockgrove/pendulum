@@ -48,15 +48,29 @@ export function mergeValues(base, ours, theirs, { removals = false } = {}) {
 }
 
 /**
- * Whether `merged` (a file's text in a merge) holds both sides' change to a JSON file: all four texts parse, the three
- * sides' values merge (mergeValues, array removals too), and `merged` parses to exactly that value. Values only: key
- * order within an object and the text's layout are not compared.
+ * Whether `merged` (a value in a merge) holds both sides' change to a value: it is the sides' merge (mergeValues, array
+ * removals too) where they have one; else, of objects, key by key (a base with no such value is an empty one's); else,
+ * where the base has no such value and each side set its own that has no parts (a string, a number, a boolean, null),
+ * it is either side's (#1458): a merge can hold only one, so its choice drops neither. Anything else both sides
+ * changed is not held.
+ */
+function holdsBoth(base, ours, theirs, merged) {
+  const value = mergeValues(base, ours, theirs, { removals: true });
+  if (value !== CONFLICT) return same(merged, value);
+  if ((base === ABSENT || isObject(base)) && [ours, theirs, merged].every(isObject)) return [...new Set([ours, theirs, merged].flatMap(Object.keys))].every((k) => holdsBoth(at(base, k), at(ours, k), at(theirs, k), at(merged, k)));
+  const whole = (v) => v !== ABSENT && (v === null || typeof v !== "object");
+  return base === ABSENT && whole(ours) && whole(theirs) && (same(merged, ours) || same(merged, theirs));
+}
+
+/**
+ * Whether `merged` (a file's text in a merge) holds both sides' change to a JSON file (holdsBoth): the sides' and the
+ * merge's texts parse, and so does the base's, or it is "" (no file, or an empty one: no value, as when both sides
+ * added the file). Values only: key order within an object and the text's layout are not compared.
  */
 export function keepsBoth({ base, ours, theirs, merged }) {
   const [b, o, t, m] = [base, ours, theirs, merged].map((x) => (typeof x === "string" ? parse(x) : null));
-  if (!b || !o || !t || !m) return false;
-  const value = mergeValues(b.value, o.value, t.value, { removals: true });
-  return value !== CONFLICT && value !== ABSENT && isDeepStrictEqual(m.value, value);
+  if (!o || !t || !m || (!b && base !== "")) return false;
+  return holdsBoth(b ? b.value : ABSENT, o.value, t.value, m.value);
 }
 
 const parse = (text) => {

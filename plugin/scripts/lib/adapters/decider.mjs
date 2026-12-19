@@ -32,6 +32,13 @@ export const roundCallUsd = (n) => Math.round(n * 1e10) / 1e10;
  */
 export const DECIDER_ERRORS = Object.freeze(["auth", "billing", "rate_limited", "unavailable", "invalid", "refused", "no_answer", "vendor", "budget"]);
 
+/**
+ * The codes that are the vendor's outage, never a judgement: no answer came (a network error, a 5xx, a run that did not
+ * start or ran out of time), or a limit refused the call. Such an answer carries `outage`, {origin, code}: the
+ * provider's origin, for a probe, and what the call came back with (`HTTP <status>`, a network error's code, or "").
+ */
+export const OUTAGE_ERRORS = Object.freeze(["unavailable", "rate_limited"]);
+
 /** An HTTP status as one of DECIDER_ERRORS: 402 is the vendor's credits or billing. */
 export const errorOf = (status) => (status === 401 || status === 403 ? "auth" : status === 402 ? "billing" : status === 429 ? "rate_limited" : status >= 500 ? "unavailable" : status >= 400 ? "invalid" : "vendor");
 
