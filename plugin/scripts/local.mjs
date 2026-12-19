@@ -4968,7 +4968,7 @@ export class Local {
    * A Question's PR a person marked ready (#339) is one too, as the Action's ready_for_review event makes it: out of
    * draft, its issue still a Question, and without an activation
    * by a person who can push since it was asked (the dispatcher requeues those for work). The review applies the answer;
-   * with none since the Question, it is a Question again (review.mjs questionStands).
+   * with none since the Question, it is a Question again (reconcile.mjs questionStands).
    */
   async pendingReviews() {
     // Conditional reads (a 304 for an unchanged page is not counted), every tick: the open PRs, the Questions (only when

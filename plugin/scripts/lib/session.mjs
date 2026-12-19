@@ -876,6 +876,15 @@ export async function questionRaisedAt(repo, pr, opts) {
 }
 
 /**
+ * The maintainers' `decisions` (objectiveDecisions) that answer the PR's Question: those posted after it was raised
+ * (questionRaisedAt), an earlier comment edited after it among them.
+ */
+export async function answersSince(repo, pr, decisions, opts) {
+  const questionAt = await questionRaisedAt(repo, pr, opts);
+  return decisions.filter((d) => Date.parse(d.seen ?? d.at) > Date.parse(questionAt));
+}
+
+/**
  * The close of a fix pass's ask: fix the cause, never the check; from what the setup command runs
  * (logic.mjs setupFilesNote), the files the pass must leave alone; and, for a red whose checks run from a workflow file
  * the Objective's hand-over changes (`awaits`, handoverAwaited, on issue `issue`), the Question that is its way on.

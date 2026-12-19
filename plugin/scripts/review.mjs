@@ -62,7 +62,7 @@ import { claimOf, partBrief } from "./lib/ledger.mjs";
 import { recordedAnswers } from "./lib/plan-answer.mjs";
 import { decidedEntries } from "./lib/proofs.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
-import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
+import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, QUESTION_STANDS, questionStands, settle, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { openProgressCheck } from "./lib/fix-progress.mjs";
 import { RECHECK_VERDICTS, answerFedHandled, checkAnswers, listedFindings, namedTestRunner, openFindingCheck } from "./lib/finding-check.mjs";
 import {
@@ -120,7 +120,7 @@ import {
   writeUsage,
   onCancel,
   cancelledEnd,
-  questionRaisedAt,
+  answersSince,
   answeredDuringJob,
   recordMergeable,
   recordCovered,
@@ -773,14 +773,6 @@ export function readyMark({ action = null, sender = null, decision = null }) {
   if (action === "ready_for_review" && sender?.type === "Bot") return false;
   return action === "ready_for_review" || !!decision?.answers;
 }
-
-/**
- * Whether a person's ready mark sends the PR back to its Question: Pendulum's records hold a Question its PR asks, open
- * (`decision`: reconcile.mjs questionReady, `answers`), and no maintainer decision came after it (`answers`, the
- * decisions dated after the Question). Never the PR body's text: leftover wording does not hold an answered Question,
- * and other wording does not let an unanswered one merge.
- */
-export const questionStands = ({ decision = null, answers = [] }) => !!decision?.answers && !answers.length;
 
 /**
  * What the reviewer reads and where its review goes up (#350): `head`, the head Pendulum's checkout is on when the reviewer
@@ -2191,16 +2183,14 @@ async function main() {
   // A person marked a Question ready: only what a maintainer said after the Question answers it. With nothing new and
   // the Question still open by Pendulum's records (questionStands), the PR goes back to a Question rather than merging
   // an unanswered one.
-  const questionAt = humanReady ? await questionRaisedAt(repo, pr, token) : null;
-  // An earlier comment edited after the Question counts as its answer.
-  let newDecisions = humanReady ? decisions.filter((d) => Date.parse(d.seen ?? d.at) > Date.parse(questionAt)) : [];
+  let newDecisions = humanReady ? await answersSince(repo, pr, decisions, token) : [];
   // A maintainer's word no pass has read (posted or edited during or after the worker's run, or during an earlier
   // review job: a change asked for after the review, a regression found by a person) has not reached the code: the
   // answer pass applies it before anything merges, review or no review. A Question answered keeps its own rule above.
   let afterPush = humanReady && newDecisions.length ? [] : unread;
   if (afterPush.length) log(`${afterPush.length} maintainer decision(s) no pass has read yet; the answer pass applies them`);
   if (questionStands({ decision: begun.decision, answers: newDecisions })) {
-    const reason = "marked ready, but no maintainer answer since the question; answer in a comment on the issue or the PR, then mark it ready again";
+    const reason = QUESTION_STANDS;
     log(`PR #${pr.number}: ${reason}`);
     await dropLabel();
     const applied = await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "question", reason, notify: inputs.notify, stage: "review" }, token);

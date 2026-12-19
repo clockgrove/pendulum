@@ -4,7 +4,7 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LEASE_MS, PROJECTION, STATES, checksWaitOf, columnOn, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, keptAfterEdit, keptOf, keptReads, keptStamp, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, launchResume, ownResume, reconcile, stageHolder, stintOf, waitFields, writes } from "../scripts/lib/reconcile.mjs";
+import { LEASE_MS, PROJECTION, STATES, checksWaitOf, columnOn, shownState, exitRecordsIn, exitsBody, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, keptAfterEdit, keptOf, keptReads, keptStamp, leaseBody, leaseOf, leaseTake, leaseVerdict, questionReady, launchResume, ownResume, reconcile, stageHolder, stintOf, waitFields, writes, questionStands } from "../scripts/lib/reconcile.mjs";
 import { ledgerLine } from "../scripts/lib/ledger.mjs";
 import { blockCommands, commandsDigest, commandsResume } from "../scripts/lib/commands-resume.mjs";
 import { startVerdict } from "../scripts/lib/act.mjs";
@@ -13,7 +13,7 @@ import { RUN_SHOWS_MS, reviewLost } from "../scripts/lib/relaunch.mjs";
 import { DONE_WINDOW_HOURS, UNJUDGED_PROGRESS, closedCardTidies, decideExit, doneTidies, exitValidation, selectReady } from "../scripts/lib/logic.mjs";
 import { reopenedIn, stopCause } from "../scripts/lib/stop.mjs";
 import { blockFields, mergeGate, mergeStepWrites } from "../scripts/lib/session.mjs";
-import { questionStands, readyMark } from "../scripts/review.mjs";
+import { readyMark } from "../scripts/review.mjs";
 import { mergeOf } from "./fixtures/merge-steps.mjs";
 import { classicUnseen } from "../scripts/lib/github.mjs";
 import { jobEndedInStint, outageSince, stintKey } from "../scripts/lib/relaunch.mjs";
@@ -145,6 +145,13 @@ test("Question: one asked on the issue resumes on a maintainer's answer; one its
   const onPr = [exit("question", -10, { form: "pr", pr: 40, stage: "review" })];
   is({ exits: onPr, pr: open({ draft: true }) }, "Question", "nothing");
   assert.equal(is({ exits: onPr, pr: open() }, "In review", "answer pass").stage, "review");
+});
+
+test("#1471: an answered PR Question whose PR conflicts goes back to a worker for its rebase, never to a review job GitHub would not start", () => {
+  // clockgrove/threejs#100: PR #113 marked ready while conflicting sat In review, since no pull_request run starts on it.
+  const onPr = [exit("question", -10, { form: "pr", pr: 40, stage: "review" })];
+  const d = is({ exits: onPr, pr: open({ mergeableState: "dirty", base: "conflicting" }) }, "In review", "send back");
+  assert.deepEqual([d.stage, d.answers], ["work", true]);
 });
 
 test("Blocked: a Block stands until a person who can push resumes it after it", () => {
