@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { watchStep } from "../scripts/dispatch.mjs";
 import { HUNG_CODE, QUEUE_CLEARED_MAX, hungOutcome, queueHangs, queueSince, queueStall, setSelf, setVerified, stepKey } from "../scripts/lib/logic.mjs";
 import { mergeBlockReason, queueRedBody, queueRedKind, queueRedMarker, queueRedRecords, queueRedSteps, queueTryEnd, requeueBody, slowHangSteps } from "../scripts/lib/session.mjs";
-import { lastBlockAt } from "../scripts/lib/reconcile.mjs";
+import { exitRecord, exitsBody, lastBlockAt } from "../scripts/lib/reconcile.mjs";
 import { recoveryEpoch } from "../scripts/lib/stop.mjs";
 import { unsureRed } from "../scripts/lib/triage.mjs";
 import { openProgressCheck } from "../scripts/lib/fix-progress.mjs";
@@ -321,6 +321,20 @@ test("queue red: the queue's fix passes go on while each makes progress; a failu
   assert.match(back.value.reason, /after Pendulum's fix pass, which made no progress: the decision model \(\S+\) judged it no closer to green at 0\.90/);
   // A person re-applies the Objective label: the fixes before it are not this re-entry's.
   assert.equal((await reviewReads([...comments, handedAt(ago(3 * MIN))], ownRed(1), { epoch: ago(5 * MIN) })).value.state, "fixing");
+});
+
+test("queue red: a later part's first red gets its fix pass, an earlier merged part's fix pass not judged against it; its second red is (#1469)", async () => {
+  // Part 1's red fixed, then its PR merged and the next part started (the dispatcher's `followed` exit record).
+  const fixed = fixedOf({ at: ago(60 * MIN), state: "handed", head: HEAD, sigs: [sig(1)], jobs: [["Quality", "1".repeat(12), "f1"]], lead: "--- Quality (required check): failure 1", tries: 1, ends: [] });
+  const followedAt = ago(40 * MIN);
+  const exits = { id: 1, user: { login: SELF }, created_at: followedAt, updated_at: followedAt, body: exitsBody(ISSUE, [exitRecord({ kind: "followed", stage: "work", followed: 11, at: followedAt })]) };
+  const no = closer({ verdict: "not_closer", confidence: 0.9 });
+  const first = await reviewReads([exits, fixed, handedAt(ago(20 * MIN))], ownRed(1), { progressCheck: no });
+  assert.equal(first.value.state, "fixing");
+  assert.equal(no.asked.length, 0, "part 1's fix pass is not judged against part 2's red");
+  // Part 2's own fix pass, then red again the same way, judged no closer: Blocked.
+  const again = await reviewReads([exits, fixed, fixedOf(first.value.record), handedAt(ago(5 * MIN))], ownRed(1, { sha: "d".repeat(40) }), { progressCheck: no });
+  assert.equal(again.value.state, "blocked");
 });
 
 test("queue red: each try's end is recorded; tries whose pass never ran never count, one that ran and committed nothing Blocks (#399)", async () => {
