@@ -258,19 +258,18 @@ Accepted answers ([answer check](#blocked-and-question)) are recorded, never ask
 
 ## Changes to protected paths
 
-Pendulum never pushes to a protected path: `.github/`, `CODEOWNERS`, `.agents/skills/`, `.claude/`, `.codex/` and your `protected_paths`. The worker never commits there; its token also lacks Workflows permission. An Objective's change there (a workflow, an issue form, `dependabot.yml`, a skill) is handed over; the rest lands.
+Pendulum never pushes to a protected path: `.github/`, `CODEOWNERS`, `.agents/skills/`, `.claude/`, `.codex/` and your `protected_paths`. Its token also lacks Workflows permission. An Objective's change there is handed over; the rest lands.
 
 - **Before any code,** a plan's `Needs-Handover:` line gets a comment. A later need shows up in the PR.
-- **The hand-over** is Pendulum's issue comment holding the exact change, labelled `pendulum:handover`; the PR's first line points to it. Only readable text: a binary file, a symlink or a patch over 30,000 characters Blocks the stage.
-- **Validated first:** your validation commands (or a handed-over `pendulum.yml`'s) rerun with it applied in a sandboxed scratch clone of HEAD (skipped: no validation commands, `run --here` unless its tree holds it, commands unchanged, or fetched Git LFS media the checkout lacks); a red goes to a fix pass (`--here`: you); the comment names what passed, on which head.
+- **The hand-over** is Pendulum's issue comment holding the exact change, labelled `pendulum:handover`; the PR's first line points to it. A binary file, a symlink or a patch over 30,000 characters Blocks the stage.
+- **Validated first:** your validation commands (or a handed-over `pendulum.yml`'s) rerun with it applied in a sandboxed scratch clone of HEAD (skipped: no validation commands, `run --here` unless its tree holds it, commands unchanged, or fetched Git LFS media the checkout lacks); a red goes to a fix pass (`--here`: you); the comment names what passed.
 - **Owed while labelled, until the default branch holds it:** `pendulum status` lists it and whether it applies; the merged card and `pendulum wait` announce it.
 - **Apply it:** `pendulum handover <issue>` in a clone shows the diff and changes nothing. It trusts only the App `--app <id>` or `PENDULUM_LOCAL_APP_ID` names (the repository's `PENDULUM_APP_ID`), or someone who can write.
-- **Read the diff before you push.** Workflows run with the repository's secrets, `on: push` ones once pushed. `.github/hooks/`, `.github/copilot/` and `.claude/` or `.codex/` settings run code on any machine whose agent works in a clone. `copilot-instructions.md`, `.github/agents/`, `.github/skills/` and `.agents/skills/` instruct every later AI agent. `CODEOWNERS` and `dependabot.yml` change who reviews and what gets updated.
-- **Then** `pendulum handover <issue> --push` commits it without a checkout, opens its PR from `pendulum-handover/<issue>` once the Objective's PR merged, then merges it and removes the label.
+- **Read the diff first.** Workflows run with the repository's secrets, `on: push` ones once pushed. `.github/hooks/`, `.github/copilot/` and `.claude/` or `.codex/` settings run code on any machine whose agent works in a clone. `copilot-instructions.md`, `.github/agents/`, `.github/skills/` and `.agents/skills/` instruct every later AI agent. `CODEOWNERS` and `dependabot.yml` change who reviews and what gets updated.
+- **Then** `pendulum handover <issue> --push` commits it without a checkout and removes the label: onto the Objective's open PR's branch, checked, reviewed and merged with it; once that PR merged, through its own PR from `pendulum-handover/<issue>`.
+- **On that branch,** `pendulum.yml`'s install and validation (local mode: setup too) apply to that Objective's stages: only people push that file.
 - **A hand-over alone** Blocks the Objective until you apply it and close the issue.
 - **On the scorecard,** file the Objective whole, protected part included; pass the owner step's time as `--owner-minutes <issue>=<minutes>` ([bench/README.md](../bench/README.md), Workflow hand-over).
-
-To build on a protected change, land it yourself first.
 
 ## Commands
 

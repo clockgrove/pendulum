@@ -46,17 +46,20 @@ export const carrierOf = (pulls, n, at = null) =>
     .at(-1) ?? null;
 
 /**
- * Whether `pendulum handover <n> --push` may open the hand-over's PR now (#1104), from the PRs on `pendulum/<n>`
- * (`pulls`, any state) and the hand-over's last write (`at`): the Objective's PR it goes with (carrierOf) must have merged first, since the
- * hand-over may use what it adds. {push: true, pr: null} with no such PR (the hand-over is the whole change); {push:
- * true, pr, mergedAt} once it merged; {push: false, pr, why} while it is open, or once it closed without merging.
+ * Where `pendulum handover <n> --push` puts the hand-over now (#1104, #1451), from the PRs on `pendulum/<n>` (`pulls`,
+ * any state) and the hand-over's last write (`at`), by the state of the Objective's PR it goes with (carrierOf). The
+ * hand-over may use what that PR adds, and the PR's own checks may need the hand-over, so the two never land apart
+ * with the hand-over first: while the PR is open it goes onto the PR's branch (`onto`), checked, reviewed and merged
+ * with it; once it merged, onto the default branch through its own PR. {push: true, pr: null} with no such PR (the
+ * hand-over is the whole change); {push: true, pr, onto} while it is open; {push: true, pr, mergedAt} once it merged;
+ * {push: false, pr, why} once it closed without merging.
  */
 export function handoverOrder(pulls, n, at = null) {
   const carrier = carrierOf(pulls, n, at);
   if (!carrier) return { push: true, pr: null };
   if (carrier.merged_at) return { push: true, pr: carrier.number, mergedAt: carrier.merged_at };
-  const why = carrier.state === "open" ? `the hand-over applies after PR #${carrier.number}, which is still open: it must merge first` : `the hand-over was derived with PR #${carrier.number}, which closed without merging: it needs deriving again`;
-  return { push: false, pr: carrier.number, why };
+  if (carrier.state === "open") return { push: true, pr: carrier.number, onto: `pendulum/${n}` };
+  return { push: false, pr: carrier.number, why: `the hand-over was derived with PR #${carrier.number}, which closed without merging: it needs deriving again` };
 }
 
 /**
@@ -65,7 +68,7 @@ export function handoverOrder(pulls, n, at = null) {
  * (outbox.mjs handoverStanding's answer on the default branch's head, or {kind: "unknown", why}). Null when nothing is
  * owed: a hand-over PR merged after the hand-over's last write, or the head holds every change (`applied`). Otherwise
  * {number, title, url, state, posted (Pendulum's comment carries the patch), files, comment, command, pr (the PR carrying it), waitsFor (that PR while unmerged: the
- * hand-over applies after it), since (its merge, or the comment's last write when the hand-over is the whole change;
+ * hand-over goes onto its branch, or after it), since (its merge, or the comment's last write when the hand-over is the whole change;
  * null while it waits), standing}.
  */
 export function owedOf({ issue, comment, pulls = [], handoverPulls = [], standing = null }) {
@@ -270,7 +273,7 @@ export const owedIo = (repo, opts) => (step) => {
  */
 export function owedText(o) {
   const files = o.files.length ? o.files.map((f) => `\`${f}\``).join(", ") : "no file read";
-  const when = o.waitsFor ? `applies after PR #${o.waitsFor} merges` : o.since ? `owed since ${o.since}${o.pr ? ` (PR #${o.pr} merged)` : " (the hand-over is the whole change)"}` : "owed";
+  const when = o.waitsFor ? `goes onto PR #${o.waitsFor}'s branch while it is open, or applies after it merges` : o.since ? `owed since ${o.since}${o.pr ? ` (PR #${o.pr} merged)` : " (the hand-over is the whole change)"}` : "owed";
   const s = o.standing ?? { kind: "unknown", why: "not checked" };
   const at = s.head ? ` at ${s.head.slice(0, 7)}` : "";
   const stands =
