@@ -58,6 +58,11 @@ export function acceptMergeNext(r, { serve = undefined, checkout = null } = {}) 
       ? [{ why: "the push's answer was lost, or GitHub's branch did not read back as the merge: this reads the branch again, pushes nothing once it is the merge, and resumes", command: acceptCommand(n, repo, r.kept.sha) }]
       : [resume("the merge is pushed; this reads the facts again and writes only what is still missing")];
   switch (r.refused?.code) {
+    case "shallow":
+      return [
+        { why: "fetches the history the shallow clone left out, which the hunks and Pendulum's push read", command: checkout ? `git -C ${checkout} fetch --unshallow` : "git fetch --unshallow" },
+        { why: "then this again, in the same clone", command: r.accept ? acceptCommand(n, repo, r.accept) : showCommand(n, repo) },
+      ];
     case "no-kept":
       return [{ why: "the Objective's open issues with each Block's reason and way on", command: `pendulum status --repo ${repo}` }];
     case "not-blocked":
@@ -85,7 +90,9 @@ export function acceptMergeNext(r, { serve = undefined, checkout = null } = {}) 
 }
 
 /**
- * `pendulum accept-merge`'s reads and writes as steps (steps.mjs, answered by acceptMergeIO): `{read: "user"}`, `{read:
+ * `pendulum accept-merge`'s reads and writes as steps (steps.mjs, answered by acceptMergeIO): `{git: "shallow"}` (whether
+ * the person's clone is shallow, read first: its history stops at a boundary, so the hunks cannot be read past it and
+ * Pendulum's push cannot build on its objects; refused as `shallow`), `{read: "user"}`, `{read:
  * "app"}`, `{read: "facts"}` and `{read: "permission", actor}` as resume.mjs resumeSteps reads them; `{read: "head"}`
  * (GitHub's `pendulum/<n>`, "" when there is none); `{git: "fetch", kept}` (the merge into the clone: `{source}`,
  * `clone` or `ref`, or null when neither holds it); `{git: "parents", sha}`; `{git: "show", kept}` (the doubted hunks,
@@ -105,6 +112,13 @@ export function* acceptMergeSteps(n, { repo, accept = null, defaultBranch = "the
   };
   const refuse = (code, reason, more = {}) => done("refused", { refused: { code, reason }, ...more });
   const unread = (what, e) => refuse("unread", `${what} could not be read for now`, { error: String(e?.message || e).slice(0, 200) });
+  let shallow;
+  try {
+    shallow = yield { git: "shallow" };
+  } catch (e) {
+    return unread("whether the clone is shallow", e);
+  }
+  if (shallow) return refuse("shallow", `the clone${checkout ? ` at ${checkout}` : ""} is shallow: the hunks need the history it left out, and Pendulum's push builds on its objects`);
   let user, app, read;
   try {
     user = yield { read: "user" };
@@ -321,6 +335,12 @@ export function acceptMergeIO(repo, n, opts, { dir, here = hostname(), context, 
       }
     }
     if (s.read) return reads(s);
+    if (s.git === "shallow") {
+      // git's own mark of a shallow clone, the file the outbox checks before borrowing a seed's objects.
+      const r = await git(["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+      if (r.code !== 0) throw new Error(`git rev-parse --git-common-dir failed: ${String(r.stderr).trim().slice(0, 200)}`);
+      return existsSync(join(r.stdout.trim(), "shallow"));
+    }
     if (s.git === "fetch") {
       const at = async (from, src) => (await git(["fetch", "-q", "--no-tags", from, `+${src}:${acceptRef(n)}`])).code === 0 && (await git(["rev-parse", "-q", "--verify", `${acceptRef(n)}^{commit}`])).stdout.trim() === s.kept.sha;
       if (s.kept.host === here && existsSync(local) && (await at(local, `refs/heads/pendulum/${n}-conflict-pass`))) return { source: "clone" };
@@ -368,7 +388,7 @@ export async function acceptPush({ dir, git, remote, branch, sha, head, token, d
  * acceptMergeSteps made on GitHub and git (acceptMergeIO; `io`, a test's own steps). Returns its result.
  */
 export async function acceptMerge(repo, n, opts, { dir, accept = null, defaultBranch, context, resumeWith = {}, checkout = null, serve = undefined, io = null }) {
-  return drive(acceptMergeSteps(n, { repo: repo.full, accept, defaultBranch, checkout, serve }), io ?? acceptMergeIO(repo, n, opts, { dir, context, resumeWith }));
+  return drive(acceptMergeSteps(n, { repo: repo.full, accept, defaultBranch, checkout: checkout ?? dir, serve }), io ?? acceptMergeIO(repo, n, opts, { dir, context, resumeWith }));
 }
 
 /** Repository text as one terminal-safe block: control, bidi-override and zero-width characters shown as escapes. */

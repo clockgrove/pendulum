@@ -174,14 +174,14 @@ function run(answers, opts = {}) {
   }
   return { r: r.value, writes: made.filter((s) => s.write).map((s) => s.write), made };
 }
-const base = (more = {}) => ({ user: { login: "pendulum-dev" }, facts: { url: "https://github.com/acme/app/issues/7", facts: facts() }, fetch: { source: "ref" }, parents: [SHA("a"), SHA("b")], head: SHA("a"), show: [{ path: "doc.txt", side: "branch", hunks: [{ side: "branch", at: 1, header: "@@ -1,3 +1,3 @@", ours: "@@ -1,3 +1,3 @@\n a\n-b\n+branch", theirs: "@@ -1,3 +1,3 @@\n a\n-b\n+main", merged: "a\nmain\nc", lines: null, missing: ["branch"] }] }], permission: true, push: { ok: true, head: SHA("c") }, forget: true, resume: { outcome: "resumed", exit: 0, refused: null, to: { state: "Queued", action: "start work" }, next: [{ why: "w", command: "pendulum wait 7 --repo acme/app" }] }, "drop-kept": null, ...more });
+const base = (more = {}) => ({ shallow: false, user: { login: "pendulum-dev" }, facts: { url: "https://github.com/acme/app/issues/7", facts: facts() }, fetch: { source: "ref" }, parents: [SHA("a"), SHA("b")], head: SHA("a"), show: [{ path: "doc.txt", side: "branch", hunks: [{ side: "branch", at: 1, header: "@@ -1,3 +1,3 @@", ours: "@@ -1,3 +1,3 @@\n a\n-b\n+branch", theirs: "@@ -1,3 +1,3 @@\n a\n-b\n+main", merged: "a\nmain\nc", lines: null, missing: ["branch"] }] }], permission: true, push: { ok: true, head: SHA("c") }, forget: true, resume: { outcome: "resumed", exit: 0, refused: null, to: { state: "Queued", action: "start work" }, next: [{ why: "w", command: "pendulum wait 7 --repo acme/app" }] }, "drop-kept": null, ...more });
 
 const gits = (made) => made.filter((s) => s.git).map((s) => s.git);
 
 test("without --accept it only reads: the doubted hunks, and the accept command with the full sha; the fetched ref is dropped", () => {
   const { r, writes, made } = run(base());
   assert.deepEqual(writes, []);
-  assert.deepEqual(gits(made), ["fetch", "parents", "show", "forget"]);
+  assert.deepEqual(gits(made), ["shallow", "fetch", "parents", "show", "forget"]);
   assert.deepEqual([r.schema, r.outcome, r.exit, r.issue, r.pr, r.kept.source], ["pendulum-accept-merge/1", "shown", 0, 7, 9, "ref"]);
   assert.deepEqual(r.next.map((x) => x.command), [`pendulum accept-merge 7 --repo acme/app --accept ${SHA("c")}`, "pendulum resume 7 --repo acme/app"]);
   assert.equal(typeof acceptMergeText(r), "string");
@@ -232,6 +232,12 @@ test("each refusal writes nothing and names its way on", () => {
     const guarded = run(base({ push: { ok: false, kind, error: "refused" } }), { accept: SHA("c") });
     assert.deepEqual([guarded.r.outcome, guarded.r.exit, guarded.r.refused.code, guarded.writes], ["refused", 1, kind || "push", ["push"]]);
   }
+});
+
+test("#1479: a shallow clone is refused before anything is read, naming the unshallow fetch and the same command again", () => {
+  const { r, made } = run(base({ shallow: true }), { accept: SHA("c"), checkout: "/clone" });
+  assert.deepEqual([r.outcome, r.exit, r.refused.code, made], ["refused", 1, "shallow", [{ git: "shallow" }]]);
+  assert.deepEqual(r.next.map((x) => x.command), ["git -C /clone fetch --unshallow", `pendulum accept-merge 7 --repo acme/app --accept ${SHA("c")}`]);
 });
 
 test("a kept record is bounded by characters within the exit-records comment, counting what it left out", () => {
