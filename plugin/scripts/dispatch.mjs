@@ -22,7 +22,7 @@ import { commandsDigest } from "./lib/commands-resume.mjs";
 import { clockText, whenText } from "./lib/clock.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
-import { branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, isSelf, selectReady, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
+import { branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, openBlockersOf, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, isSelf, selectReady, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
 import { holdSteps } from "./lib/cap-hold.mjs";
 import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
@@ -2340,7 +2340,11 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // The Waiting draws held back above (#1356), at most WAITING_DRAWS a tick; a later tick draws the rest. One picked or
   // moved on since (no longer Queued) was drawn by that pass.
   const waitingNext = waitingDraws.filter(({ issue }) => statuses[issue.number] === "Queued" && !picked.ready.includes(issue.number));
-  for (const { issue, r, state } of waitingOrder(waitingNext).slice(0, WAITING_DRAWS)) await redraw(issue, r, state);
+  for (const { issue, r, state } of waitingOrder(waitingNext).slice(0, WAITING_DRAWS)) {
+    // Said as it turns Waiting (#1449): a Blocked one a person resumed would otherwise leave Blocked with no line.
+    if (state === "Waiting" && !r.facts.labels.includes(PROJECTION.Waiting.label)) log(`  #${issue.number}: Waiting on ${openBlockersOf(issue, repo.full).names.join(", ") || "a Blocked-by dependency whose state was not read"}; it starts by itself once every Blocked-by dependency has closed`);
+    await redraw(issue, r, state);
+  }
   if (waitingNext.length > WAITING_DRAWS) log(`${waitingNext.length - WAITING_DRAWS} Waiting label change(s) left for a later tick (at most ${WAITING_DRAWS} a tick)`);
   // The Done and stopped tidies come after the picks are marked Running (#911): a finish card waits for no start. A
   // tidy that throws is retried on a wake and the tick still returns its picks: thrown, the picks marked Running would

@@ -11,9 +11,9 @@
 import { DRAFT_LABEL, resumeCommand } from "./activation.mjs";
 import { pendulumNotice } from "./answer-check.mjs";
 import { primePendulumApp } from "./app-id.mjs";
-import { addLabels, getIssue, inMergeQueue, removeLabel, rest } from "./github.mjs";
-import { BLOCK_NEXT, pendulumAppId, selfLogin, setPendulumApp, setSelf } from "./logic.mjs";
-import { GO_AFTER, exitedUnder, readFacts, reconcile, stateSettings } from "./reconcile.mjs";
+import { addLabels, blockedByRelations, getIssue, inMergeQueue, removeLabel, rest } from "./github.mjs";
+import { BLOCK_NEXT, noBlockersCounted, openBlockersOf, pendulumAppId, selfLogin, setPendulumApp, setSelf } from "./logic.mjs";
+import { GO_AFTER, exitedUnder, readFacts, reconcile, shownState, stateSettings } from "./reconcile.mjs";
 import { blockedReasonOf } from "./status.mjs";
 import { RESTART_LABEL, labelTrust } from "./stop.mjs";
 import { drive } from "./steps.mjs";
@@ -135,18 +135,22 @@ export function resumeNext(r, { serve = undefined, checkout = null } = {}) {
 /**
  * `pendulum resume`'s reads and writes as steps (steps.mjs, answered by resumeIO): `{read: "user"}` (the caller, its
  * token's own login), `{read: "app"}` (Pendulum's App id, primed before any record is read, so the App's exit records,
- * lease and notices count as Pendulum's own; null when none is known, which refuses off the local route: code `app`), `{read: "facts"}` (`{facts, url}`: reconcile.mjs readFacts and the issue's link), `{read:
+ * lease and notices count as Pendulum's own; null when none is known, which refuses off the local route: code `app`), `{read: "facts"}` (`{facts, url, counted}`: reconcile.mjs readFacts, the issue's link and its `issue_dependencies_summary`), `{read: "blockers"}` (its Blocked-by relations,
+ * github.mjs blockedByRelations: read once the go shows it Queued, unless GitHub counts no blocker on it), `{read:
  * "permission", actor}` (stop.mjs labelTrust's answer for the caller: true, false or "unread"), `{read: "queue", pr}`
  * (whether its open PR is in the merge queue), `{write: "add"}` and `{write: "remove"}` (Draft), `{pause: ms}` (before
  * a read back). `repo`: `OWNER/NAME`. A read that fails before any write refuses (`unread`, nothing written); one after
  * the writes leaves the result unconfirmed. Returns the result: `{schema, repo, issue, url, checkout, app, outcome,
- * exit, refused, from, lost, writes, go, to, route, error, stopped, next}`; `lost` is resumeVerdict's (null when its
- * stage is not lost); `outcome` is resumed, already, refused,
+ * exit, refused, from, lost, writes, go, to, blockers, route, error, stopped, next}`; `lost` is resumeVerdict's (null when its
+ * stage is not lost); `to` is the state it shows after the go, as the dispatcher draws it (reconcile.mjs shownState):
+ * Waiting, never Queued, with an open Blocked-by dependency, which `blockers` names (`{open, unseen}`: logic.mjs
+ * openBlockersOf's names and its count of blockers whose state was not read; null when it is not Queued or its
+ * relations could not be read); `outcome` is resumed, already, refused,
  * unconfirmed (written, the go not read back) or failed (a write failed; `error` says why); `stopped`: Draft was added
  * and not removed, so the Objective is stopped until a removal lands.
  */
 export function* resumeSteps(n, { repo, checkout = null, serve = undefined, readBack = READ_BACK }) {
-  const out = { schema: RESUME_SCHEMA, repo, issue: n, url: null, checkout, app: null, outcome: null, exit: null, refused: null, from: null, lost: null, writes: [], go: null, to: null, route: null, error: null, next: [] };
+  const out = { schema: RESUME_SCHEMA, repo, issue: n, url: null, checkout, app: null, outcome: null, exit: null, refused: null, from: null, lost: null, writes: [], go: null, to: null, blockers: null, route: null, error: null, next: [] };
   const done = (outcome, more = {}) => {
     const r = { ...out, ...more, outcome, exit: RESUME_EXIT[outcome] };
     // Draft added and its removal not written: the Objective is stopped now, as a person's stop leaves it.
@@ -172,7 +176,7 @@ export function* resumeSteps(n, { repo, checkout = null, serve = undefined, read
   } catch (e) {
     return unread("the Objective's issue, records and PR", e);
   }
-  const { facts, url } = read;
+  const { facts, url, counted = null } = read;
   Object.assign(out, { url, route: facts.issue.local ? "local" : "actions" });
   const v = resumeVerdict(facts, { next: blockNext(facts.exits.at(-1), facts.read?.comments, n, (c) => pendulumNotice(c, out.app)) });
   out.from = v.from;
@@ -197,7 +201,27 @@ export function* resumeSteps(n, { repo, checkout = null, serve = undefined, read
     const d = reconcile(f);
     return { state: d.state, action: d.action, why: d.why };
   };
-  if (v.already) return done("already", { go: facts.go, to: to(facts) });
+  // What the resumed Objective shows: the dispatcher starts a Queued one only once every Blocked-by dependency has
+  // closed, and draws it Waiting until then (#1449), so the result says so, by the same rule and from the same reads.
+  const shown = function* (f) {
+    const d = reconcile(f);
+    if (d.state !== "Queued") return { to: to(f) };
+    const issue = { issue_dependencies_summary: counted };
+    if (!noBlockersCounted(issue)) {
+      // Relations that did not answer a list are unknown, never none: the result then names no wait.
+      let relations;
+      try {
+        relations = yield { read: "blockers" };
+      } catch {
+        relations = null;
+      }
+      if (!Array.isArray(relations)) return { to: to(f) };
+      issue.blockedBy = relations;
+    }
+    const open = openBlockersOf(issue, repo);
+    return { to: { ...to(f), state: shownState(d, issue, []) }, blockers: { open: open.names, unseen: open.unseen } };
+  };
+  if (v.already) return done("already", { go: facts.go, ...(yield* shown(facts)) });
   for (const op of v.writes) {
     try {
       yield { write: op };
@@ -216,7 +240,8 @@ export function* resumeSteps(n, { repo, checkout = null, serve = undefined, read
       return done("unconfirmed", { go: after?.go ?? null, to: after ? to(after) : null, error: `the read back failed: ${String(e?.message || e).slice(0, 200)}` });
     }
   }
-  return done(resumeCounted(after, v) ? "resumed" : "unconfirmed", { go: after.go, to: to(after) });
+  if (!resumeCounted(after, v)) return done("unconfirmed", { go: after.go, to: to(after) });
+  return done("resumed", { go: after.go, ...(yield* shown(after)) });
 }
 
 /**
@@ -243,10 +268,11 @@ export function resumeIO(repo, n, opts, { label, maxParts, settings = {}, appId 
     }
     if (s.read === "facts") {
       const issue = await getIssue(repo, n, opts);
-      return { url: issue?.html_url ?? null, facts: await readFacts(repo, n, opts, { issue, label, maxParts, ...stateSettings(settings) }) };
+      return { url: issue?.html_url ?? null, counted: issue?.issue_dependencies_summary ?? null, facts: await readFacts(repo, n, opts, { issue, label, maxParts, ...stateSettings(settings) }) };
     }
     if (s.read === "permission") return labelTrust(repo, opts)(s.actor);
     if (s.read === "queue") return inMergeQueue(repo, s.pr, opts);
+    if (s.read === "blockers") return blockedByRelations(repo, n, opts);
     if (s.write === "add") return addLabels(repo, n, [DRAFT_LABEL], opts);
     if (s.write === "remove") return removeLabel(repo, n, DRAFT_LABEL, opts);
     if (s.pause) return sleep(s.pause);
@@ -273,11 +299,18 @@ export async function resumeObjective(repo, n, opts, { label, maxParts, settings
 /** A state and the stage of the exit it came from, as the line says it: `Blocked (review)`. */
 const stateText = (s) => (s ? `${s.state}${s.exit?.stage ? ` (${s.exit.stage})` : ""}` : "unknown");
 
-/** resumeObjective's result as the lines a person reads: what happened, from what to what, and the next command. */
+/** The open Blocked-by dependencies a resumed Objective waits on (the result's `blockers`), by number, as the line says them. */
+function waitsText(b) {
+  const list = [...b.open, ...(b.unseen ? [`${b.unseen} issue${b.unseen === 1 ? "" : "s"} whose state was not read`] : [])];
+  const one = list.length === 1 && !b.unseen;
+  return `Waiting on ${list.join(", ")}, ${one ? "its open Blocked-by dependency" : "its open Blocked-by dependencies"}: it starts by itself once ${one ? "that closes" : "they close"}`;
+}
+
+/** resumeObjective's result as the lines a person reads: what happened, from what to what (a wait on an open Blocked-by dependency by its number), and the next command. */
 export function resumeText(r) {
   const next = r.next.map((x) => `${x.command} (${x.why})`).join("; ");
   const then = next ? ` Next: ${next}` : "";
-  const toText = r.to ? `${r.to.state}, ${r.to.action}` : "";
+  const toText = !r.to ? "" : r.to.state === "Waiting" && r.blockers ? waitsText(r.blockers) : `${r.to.state}, ${r.to.action}`;
   switch (r.outcome) {
     case "resumed":
       return `#${r.issue} resumed: ${stateText(r.from)} → ${toText}${r.lost ? `; \`${DRAFT_LABEL}\` removed, and ${r.lost.paused ? "its paused stage waits for the serve that paused it" : "the lost-stage rule takes its lost stage"} (${r.lost.why})` : ""}.${then}\n`;
