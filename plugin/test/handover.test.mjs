@@ -13,12 +13,13 @@ import { test } from "node:test";
 import { PLUGIN_ROOT, branchSettings, stageChanges } from "../scripts/lib/checkout.mjs";
 import { handoverOrder } from "../scripts/lib/owed.mjs";
 import { exec } from "../scripts/lib/proc.mjs";
-import { PENDULUM_PROTECTED, decideExit, protectedPaths } from "../scripts/lib/logic.mjs";
+import { PENDULUM_PROTECTED, awaitedExit, decideExit, exitValidation, parseExitRecord, protectedPaths } from "../scripts/lib/logic.mjs";
+import { proofFacts, proofWays } from "../scripts/lib/proofs.mjs";
 import { HANDOVER_LABEL, carriesHandover, closedHarnessText, entriesProblem, handoverLine, handoverMarker, handoverName, handoverOf, handoverText, handoverValidated, patchFiles, patchTextProblem, plannedHandovers, rawEntries, shellQuote, withoutHandoverLine } from "../scripts/lib/handover.mjs";
 import { OUT_FILES, appliedFrom, carriedHandover, handoverChecker, handoverLabel, inFiles, parsePrText, prFooter, prTextOf, upFrontText } from "../scripts/lib/handoff.mjs";
 import { applyHandover, gitFailure, handoverPrBody, handoverVerdict, prCreated } from "../scripts/local.mjs";
 import { checkHandover, openOutbox } from "../scripts/lib/outbox.mjs";
-import { configureGit } from "../scripts/lib/session.mjs";
+import { awaitedAsk, awaitedQuestion, awaitedWay, configureGit, fixClosingText, handoverAwaited, unchangedBlock } from "../scripts/lib/session.mjs";
 
 const quiet = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
 const env = { ...process.env, ...quiet };
@@ -813,6 +814,38 @@ test("#1451: while the Objective's PR is open, `pendulum handover --push` commit
   execFileSync(steps[0][0], steps[0][1], { env });
   assert.deepEqual([git(origin, "rev-parse", "pendulum/7^"), git(origin, "rev-parse", "main"), git(origin, "show", `pendulum/7:${wf}`)], [branchHead, main, file("pnpm check").trimEnd()]);
   assert.deepEqual(await stage(), [["PENDULUM_VALIDATION"], ["pnpm check"]]);
+});
+
+test("#1455: a stage's first red, before its hand-over directory is laid, reads a failed check whose workflow file the posted hand-over changes as waiting for it; the pass's Question stands with the hand-over's commands, and with none standing the Block names them", async () => {
+  const r = repos();
+  const box = await openBox(r);
+  const workflows = [{ check: "checks", file: ".github/workflows/ci.yml" }, { check: "lint", file: ".github/workflows/lint.yml" }];
+  // The stage's own reading of its hand-over is none until a pass renders $PENDULUM_HANDOVER (handoff.mjs handoverBuilt),
+  // which comes after the first red: what waits is read from the posted patch against the branch alone.
+  const unlaid = handoverChecker(async () => undefined, box, () => null, async () => null);
+  const awaits = await handoverAwaited({ workflows, posted: r.patch, outbox: box });
+  assert.deepEqual([await unlaid.toValidate(), awaits], [null, [workflows[0]]]);
+  // Once a person has pushed it onto the branch, nothing waits.
+  execFileSync("git", ["-C", r.work, "apply", "--index"], { input: r.patch, env });
+  git(r.work, "commit", "-q", "-m", "the hand-over");
+  git(r.work, "push", "-q", "origin", "HEAD:pendulum/7");
+  assert.deepEqual(await handoverAwaited({ workflows, posted: r.patch, outbox: await openBox(r) }), []);
+  const way = awaitedWay(7, awaits);
+  const sha = "9".repeat(40);
+  assert.equal(fixClosingText({ awaits, issue: 7 }).includes(awaitedAsk(7, awaits)), true);
+  // The pass asked: the Question that stands carries Pendulum's way on; a record a rebase or the question check
+  // replaced leaves the Block, with the same way on.
+  const asks = JSON.stringify({ exit: "question", reason: "", questions: ["the checks wait for the hand-over: push it?"] });
+  const end = awaitedQuestion({ issue: 7, awaits, sha, exitNow: asks });
+  const exit = (record) => awaitedExit({ passes: 1, green: false, ...end }, (v) => decideExit({ harness: { ok: true }, pr: { exists: true, draft: true, body: "" }, commits: 1, validation: exitValidation(v), record }));
+  const [asked, replaced] = [exit(parseExitRecord(asks)), exit({ exit: "delivered", reason: "", questions: [] })];
+  assert.deepEqual([asked.exit, asked.reason.endsWith(way), replaced.exit, replaced.reason === end.unchanged.reason, end.unchanged.reason.endsWith(way)], ["question", true, "blocked", true, true]);
+  // No Question of this pass's: the loop's own path, whose Block names the hand-over instead of the branch's remedy.
+  assert.deepEqual([awaitedQuestion({ issue: 7, awaits, sha, exitBefore: asks, exitNow: asks }), unchangedBlock({ sha, red: true, fresh: true }, "", way).reason.endsWith(way), unchangedBlock({ sha, red: true }).reason.endsWith(way)], [null, true, false]);
+  // At plan time a proof that needs the handed-over change is offered the hand-over, not a required check.
+  const unrun = (needs) => ({ entry: "1", text: "x", why: "unrun", proof: { entry: "1", by: "unrun", command: "npm run e2e", needs } });
+  const facts = proofFacts({ validation: ["npm test"], ciChecks: ["checks"], withChecks: true, issue: 7 });
+  assert.deepEqual([proofWays([unrun("protected-path")], facts), proofWays([unrun("unreachable")], facts)], [{ check: false, handover: true }, { check: true, handover: false }]);
 });
 
 test("#1451: a workflow a person's commit on the branch and the default branch both changed, merged cleanly, is no change of the stage's; the same merge with an edit of its own is", async () => {

@@ -435,7 +435,7 @@ function rowDetail(r, { at, max, data }) {
     case "fix": {
       const why = last((e) => e.why);
       const check = last((e) => e.check)?.check;
-      const said = why && { rerun: "a fix changed nothing; failed jobs rerun", fresh: "a fix changed nothing; one more attempt in a new session", "no-fresh": `no further attempt: ${why.denied ?? ""}`, capped: `reached the ${why.capped ?? ""} limit; not checked`, unchanged: "the failure is unchanged", handover: "a fix changed nothing; the failure waits for the hand-over", "no-progress": "the last fix made no progress", scope: "a fix touched build or CI files outside the plan; put back" }[why.why];
+      const said = why && { rerun: "a fix changed nothing; failed jobs rerun", fresh: "a fix changed nothing; one more attempt in a new session", "no-fresh": `no further attempt: ${why.denied ?? ""}`, capped: `reached the ${why.capped ?? ""} limit; not checked`, unchanged: "the failure is unchanged", handover: "a fix asked about the hand-over the failure waits for", "no-progress": "the last fix made no progress", scope: "a fix touched build or CI files outside the plan; put back" }[why.why];
       if (said && ev.indexOf(why) > ev.findLastIndex((e) => e.check)) w.push(said);
       else if (check) w.push(`last failure: ${codeSpan(check)}`);
       break;

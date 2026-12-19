@@ -1985,7 +1985,7 @@ export async function validationLoop(args) {
 }
 
 /** validationLoop's passes; `kept.paths` is set at each red to its failed commands' kept output files. */
-async function validationPasses({ kept, usageDir = null, checkout, commands, harness, model, effort = null, maxUsd, spentUsd = 0, session, taskCard, env, deadlineAt, eventsFile, label = "validation", progressCheck = null, onPhase = null, checks = null, outbox = null, progress = null, io = null, triage = null, drift = null, handOff = false, holdRed = null, checksOnlyFirst = false, onRead = null, signal = null, handed: handedIn = null, returnAfterFix = false, recurOnFirst = false, regeneration = null, baseRuns = null, sharedReds = null, handoverLeg = null, handoverOwed = handoverLeg, handoverOnly = false, handoverAlone = false, scratch = null, proven = null, checksAlone = false }) {
+async function validationPasses({ kept, usageDir = null, checkout, commands, harness, model, effort = null, maxUsd, spentUsd = 0, session, taskCard, env, deadlineAt, eventsFile, label = "validation", progressCheck = null, onPhase = null, checks = null, outbox = null, progress = null, io = null, triage = null, drift = null, handOff = false, holdRed = null, checksOnlyFirst = false, onRead = null, signal = null, handed: handedIn = null, returnAfterFix = false, recurOnFirst = false, regeneration = null, baseRuns = null, sharedReds = null, handoverLeg = null, handoverOnly = false, handoverAlone = false, scratch = null, proven = null, checksAlone = false }) {
   // The decision calls' spend during this loop (triage and the rest: decisionSpend) is taken off what is left too; the
   // drift advisory's is not, since its reserve is no part of `maxUsd` here (harness.mjs passMaxUsd).
   const passDecisions = () => decisionSpend() - reservedSpend();
@@ -2593,17 +2593,17 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   };
   const setupGuard = outbox?.setupFiles ? await outbox.setupFiles().catch(() => null) : null;
   const fixClosing = (red) => fixClosingText({ commands, setupGuard, awaits: red.awaits ?? [], issue: checks?.issue ?? null });
-  // #1455: the failed required checks of red `v` that run from a workflow file the Objective's hand-over changes
-  // (handoverAwaited): [] with no hand-over the branch lacks, none posted, or no such check. `handoverOwed`: the
-  // stage's hand-over (handoverChecker), also in a loop that validates none (`handoverLeg` null: workValidation).
+  // #1455: the failed required checks of red `v` that wait for the Objective's hand-over (handoverAwaited): the one
+  // Pendulum's comment carries, checked against the branch as GitHub has it. Nothing of the stage's hand-over directory
+  // is read: a stage's first red comes before it is laid.
   const awaiting = async (v) => {
-    if (!v.fromChecks || !v.failedRuns?.length || !handoverOwed || !checks?.issue) return [];
-    const owed = (await handoverOwed.toValidate().catch(() => null))?.files ?? [];
-    if (!owed.length) return [];
-    const posted = patchFiles((await handoverPosted(checks.repo, checks.issue, { token: checks.token }).catch(() => null))?.patch ?? "");
-    if (!posted.length) return [];
-    return handoverAwaited({ workflows: await failedWorkflows(checks.repo, v.failedRuns, { actionsToken: checks.actionsToken || checks.token, cache: cancelReads }).catch(() => []), owed, posted });
+    if (!v.fromChecks || !v.failedRuns?.length || !outbox?.handover || !checks?.issue) return [];
+    const posted = (await handoverPosted(checks.repo, checks.issue, { token: checks.token }).catch(() => null))?.patch;
+    if (!posted) return [];
+    return handoverAwaited({ workflows: await failedWorkflows(checks.repo, v.failedRuns, { actionsToken: checks.actionsToken || checks.token, cache: cancelReads }).catch(() => []), posted, outbox });
   };
+  // The hand-over's way on for red `red` (awaitedWay), "" when none of its checks waits for one.
+  const wayOf = (red) => (red?.awaits?.length ? awaitedWay(checks.issue, red.awaits) : "");
   /**
    * One fix pass on `red` (lastFix): resumed in the stage's session where the harness can. With `fresh`, a new session
    * instead (never a resume), handed the task card, the failing jobs' own failure lines, the red's output and the fix
@@ -2628,6 +2628,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
         ].join("\n")
       : [`Pendulum's validation pass ${red.passes} failed on the branch you delivered${red.failures.length > 1 ? ` (${red.failures.length} commands)` : ""}.`, ...(installNote ? ["", installNote] : []), ...(red.handover ? ["", handoverOnly ? HANDOVER_ONLY_RED : HANDOVER_RED] : []), ...(red.outside ? ["", OUTSIDE_RED] : []), ...failureText(red), "", fixClosing(red)].join("\n");
     const resume = !fresh && session.canResume ? session.id : null;
+    const exitBefore = io?.files?.()?.["exit.json"];
     const full = `${taskCard}\n\n---\n\n${ask}`;
     const left = maxUsd > 0 ? Math.max(0, maxUsd - spentUsd - sumSpend(usage).usd - (passDecisions() - decisionsAtStart)) : 0;
     const live = liveActivity(progress, { harness, model, tick: io?.tick, drift: drift?.watch({ stage, goal: GOALS.fix, root: checkout, plan: () => io?.plan?.() ?? null }) });
@@ -2651,6 +2652,13 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       // A Question: the stage stops here and its exit record decides (the caller passes no validation for it).
       return end({ scope: held.refused, ...(held.cause ? { scopeCause: held.cause } : {}), ...(held.question ? { question: true } : {}) });
     }
+    // #1455: a pass on a red that waits for the hand-over, whose exit record asks a Question: the stage ends on it.
+    const asks = awaitedQuestion({ issue: checks?.issue, awaits: red.awaits, sha: red.sha, exitBefore, exitNow: io?.files?.()?.["exit.json"], lead: lastLead });
+    if (asks) {
+      log(`${label}: ${asks.unchanged.reason}`);
+      if (onPhase) await onPhase(`${label}: ${asks.unchanged.reason}`, { step: "fix", why: "handover", pass: false });
+      return end(asks);
+    }
     return null;
   };
   for (;;) {
@@ -2672,7 +2680,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     if (v.again) passes -= 1;
     if (v.unchanged) {
       const head = v.unchanged.sha;
-      let block = unchangedBlock(v.unchanged, lastLead);
+      let block = unchangedBlock(v.unchanged, lastLead, wayOf(lastFix));
       // A fresh pass that committed nothing hands the stage back the worker's own thread, the one that carries the work.
       if (v.unchanged.fresh && freshHeads.get(head)?.session) session.id = freshHeads.get(head).session;
       // The red as it stands after the fix pass that changed nothing (the head's rerun's, when one was made: it can fail
@@ -2713,7 +2721,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
           seen.push(handed);
           lastLead = now.lead || lastLead;
           last = { ...last, failed: rerun.failed };
-          block = unchangedBlock(v.unchanged, lastLead);
+          block = unchangedBlock(v.unchanged, lastLead, wayOf(lastFix));
         }
         // Read after the rerun's red (its reads can wait on a rate limit): what is left now.
         const runMs = Math.max(0, Date.parse(lastFix.rec?.ended) - Date.parse(lastFix.rec?.started)) || 0;
@@ -2864,7 +2872,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     }
     if (judged && !judged.progress) {
       const first = String(shape.lead).split("\n")[0].replace(/^--- /, "");
-      stalled = `the fix pass before it ${judged.undecided ? UNJUDGED_PROGRESS : "made no progress"}: ${judged.why}; failing: ${redNames(shape).join(", ") || failed.command}${first ? ` (${first})` : ""}${handed?.outside?.length ? `; triage read ${handed.outside.join(", ")} as failing in files this change does not touch, which its fix passes may not change: fix it on the default branch, or list the files in the plan's files (plan.json), and resume` : ""}${awaits.length ? `; ${awaits.map((a) => a.check).join(", ")} ${awaits.length > 1 ? "run" : "runs"} from a workflow file this Objective's hand-over changes, which the pull request's checks run without until a person pushes it: ${awaitedWay(checks.issue)}` : ""}`;
+      stalled = `the fix pass before it ${judged.undecided ? UNJUDGED_PROGRESS : "made no progress"}: ${judged.why}; failing: ${redNames(shape).join(", ") || failed.command}${first ? ` (${first})` : ""}${handed?.outside?.length ? `; triage read ${handed.outside.join(", ")} as failing in files this change does not touch, which its fix passes may not change: fix it on the default branch, or list the files in the plan's files (plan.json), and resume` : ""}${awaits.length ? `; ${awaitedWay(checks.issue, awaits)}` : ""}`;
       // An unmade judgement (the decider gave no answer) is Pendulum's, or its vendor's outage, never the work's.
       // `stalledUnjudged`: Pendulum's own unmade judgement, which another version of Pendulum resumes (reconcile.mjs ownResume).
       if (judged.undecided) stalledCause = judged.cause || "pendulum";
@@ -2924,18 +2932,8 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     if (outbox?.fence) await outbox.fence(fenced).catch((e) => log(`fix-pass scope not set: ${String(e?.message || e).slice(0, 160)}`));
     lastFix = { passes, sha: fixFrom, failures, detail, tail, command: failed.command, checksMs: v.waitedMs ?? 0, rec: null, handover: !!v.handover, outside, awaits };
     given.push(tail);
-    const headBefore = awaits.length ? await checkoutHead() : null;
-    const exitBefore = awaits.length ? io?.files?.()?.["exit.json"] : null;
     const ended = await fixPass(lastFix);
     if (ended) return ended;
-    // #1455: a pass that committed nothing on a red waiting for the hand-over ends the stage on it, as its Question when
-    // its exit record asks one: no rerun, no fresh worker pass.
-    const waits = awaits.length ? awaitedEnd({ issue: checks.issue, awaits, sha: fixFrom, before: headBefore, after: headBefore ? await checkoutHead() : null, exitBefore, exitNow: io?.files?.()?.["exit.json"], lead }) : null;
-    if (waits) {
-      log(`${label}: ${waits.unchanged.reason}`);
-      if (onPhase) await onPhase(`${label}: ${waits.unchanged.reason}`, { step: "fix", why: "handover", pass: false });
-      return { green: false, passes, lastOutput: tail, command: failed.command, usage, ...waits };
-    }
     if (returnAfterFix && (await moved(v.sha || v.head))) return { green: false, fixed: true, passes, lastOutput: "", command: failed.command, usage, handed };
   }
   return { green: false, passes, lastOutput: leadDetail(lastLead, last?.failed?.output || "", last?.failed?.lines), command: last?.failed?.command, usage, ...(stalled ? { stalled, stalledCause, ...(stalledUnjudged ? { stalledUnjudged } : {}) } : {}), ...(last?.refusal ? { triageRefused: refusedRerunText(last.refusal), triageRefusedCause: refusedRerunCause(last.refusal) } : {}), ...(freshHeads.size ? { freshPass: [...freshHeads.keys()].at(-1) } : {}) };
@@ -3068,8 +3066,6 @@ export async function workValidation(args, { cross = null, paths = null, recurFi
   // own (validationPasses `handoverAlone`), owed like the path checks' commands. Every other round validates no
   // hand-over: the first loop's commands did, and a round's own commands or checks never run on one.
   const handoverLater = beside && !!args.handoverLeg;
-  // Every loop reads which red checks wait for the hand-over (#1455), also one that validates none.
-  args = { ...args, handoverOwed: args.handoverLeg ?? null };
   const stuck = async (label, reason, cause, step) => {
     log(`${label}: ${reason}`);
     if (args.onPhase) await args.onPhase(`${label}: ${reason}`, { step: "ci", ...step, red: cause === "setup" ? "setting" : "stuck", clause: reason });
@@ -3181,50 +3177,58 @@ export function redLines({ failures, detail }, { files = true } = {}) {
 
 /**
  * The failed required checks that wait for the Objective's own hand-over (#1455): those of `workflows` (triage.mjs
- * failedWorkflows: `[{check, file}]`) whose workflow file the hand-over changes, both as the stage holds it against the
- * branch (`owed`, its files: handoff.mjs handoverChecker `toValidate`) and as Pendulum's comment carries it (`posted`,
- * its files). The pull request's checks run without a hand-over until a person pushes it, so no commit of a pass
- * changes what such a check runs.
+ * failedWorkflows: `[{check, file}]`) whose workflow file is among the changes the hand-over Pendulum's comment carries
+ * (`posted`, its patch) still makes to the branch as GitHub has it (`outbox.handover`, outbox.mjs checkHandover: the
+ * files git reads back, none once the branch holds them). The pull request's checks run without a hand-over until a
+ * person pushes it, so no commit of a pass changes what such a check runs. [] when the patch cannot be checked.
  */
-export const handoverAwaited = ({ workflows = [], owed = [], posted = [] }) => (workflows || []).filter((w) => owed.includes(w.file) && posted.includes(w.file));
+export async function handoverAwaited({ workflows = [], posted = "", outbox = null }) {
+  if (!workflows?.length || !posted || !outbox?.handover) return [];
+  const checked = await outbox.handover(posted).catch(() => null);
+  const owed = checked?.ok ? (checked.files ?? []) : [];
+  return workflows.filter((w) => owed.includes(w.file));
+}
 
 /** handoverAwaited's checks in words: each check with the workflow file it runs from. */
 const awaitedList = (awaits) => awaits.map((a) => `\`${a.check}\` (\`${a.file}\`)`).join(", ");
 
-/** The commands that put the hand-over of issue `issue` onto its open pull request's branch, then go on. */
-export const awaitedWay = (issue) => `read the hand-over with \`pendulum handover ${issue}\`, put it onto the pull request's branch with \`pendulum handover ${issue} --push\`, then resume`;
+/**
+ * A stage's way on from a red whose checks `awaits` (handoverAwaited) wait for the hand-over of issue `issue`: why, and
+ * the commands that put it onto the open pull request's branch. Pendulum's own words on every such Block and Question.
+ */
+export const awaitedWay = (issue, awaits) =>
+  `${awaitedList(awaits)} ${awaits.length > 1 ? "run" : "runs"} from a workflow file this Objective's hand-over changes, and the pull request's checks run without it until a person pushes it: read the hand-over with \`pendulum handover ${issue}\`, put it onto the pull request's branch with \`pendulum handover ${issue} --push\`, then resume`;
 
 /** A pass's word on a red that may wait for the hand-over (`awaits`, handoverAwaited): what it leaves alone and asks. */
 export const awaitedAsk = (issue, awaits) =>
   `The pull request's checks run without your hand-over until a person pushes it onto this branch, and ${awaitedList(awaits)} ${awaits.length > 1 ? "run" : "runs"} from a workflow file it changes. If this red needs that handed-over change to pass, no commit of yours fixes it: commit nothing for it (never a protected path), say so in pr.md, and your exit record asks that Question, naming \`pendulum handover ${issue} --push\` as the way on.`;
 
 /**
- * The stage's end after a fix pass on a red that waits for the hand-over (`awaits`, handoverAwaited; validationLoop), or
- * null when the pass committed (the checkout's HEAD `before` and `after` it differ: its commit is validated) or its
- * HEAD could not be read. A pass that committed nothing ends the stage there: no rerun of the failed jobs and no fresh
- * worker pass, which could change no more than it did. `{unchanged: {reason, cause}}`, the Block whose way on is the
- * hand-over (awaitedWay), with `question` when the pass wrote a `question` exit record (`exitNow`, not the one there
- * before it, `exitBefore`): the stage then ends as that Question where its exit reads the record. `sha` is the red
- * head, `lead` its failure lead.
+ * The stage's end when a fix pass on a red that waits for the hand-over (`awaits`, handoverAwaited; validationLoop)
+ * wrote a `question` exit record (`exitNow`, not the one there before it, `exitBefore`), else null: the loop's own
+ * path goes on (the rerun, the fresh worker pass, the Block). `{question, awaited, unchanged}`: the stage ends as that
+ * Question with Pendulum's way on added (`awaited`, awaitedWay; logic.mjs awaitedExit), and when no Question stands at
+ * the exit (the record was replaced, or its exit decides otherwise), as the Block `unchanged` ({reason, cause}), which
+ * names the same way on. `sha` is the red head, `lead` its failure lead.
  */
-export function awaitedEnd({ issue, awaits, sha, before, after, exitBefore = null, exitNow = null, lead = "" }) {
-  if (!awaits?.length || !after || after !== before) return null;
+export function awaitedQuestion({ issue, awaits, sha, exitBefore = null, exitNow = null, lead = "" }) {
+  if (!awaits?.length || typeof exitNow !== "string" || exitNow === exitBefore || parseExitRecord(exitNow)?.exit !== "question") return null;
   const first = String(lead || "").split("\n")[0].replace(/^--- /, "");
-  const asks = typeof exitNow === "string" && exitNow !== exitBefore && parseExitRecord(exitNow)?.exit === "question";
-  const reason = `the fix pass changed nothing on ${String(sha || "").slice(0, 7)}${first ? ` (${first})` : ""}, and its red waits for this Objective's hand-over: ${awaitedList(awaits)} ${awaits.length > 1 ? "run" : "runs"} from a workflow file the hand-over changes, and the pull request's checks run without it until a person pushes it; ${awaitedWay(issue)}`;
-  return { unchanged: { reason, cause: "work" }, ...(asks ? { question: true } : {}) };
+  const way = awaitedWay(issue, awaits);
+  return { question: true, awaited: way, unchanged: { reason: `the red on ${String(sha || "").slice(0, 7)} waits for this Objective's hand-over${first ? ` (${first})` : ""}, and the fix pass's Question about it does not stand; ${way}`, cause: "work" } };
 }
 
 /**
  * The Block when a fix pass committed nothing and the red on that head stands (validationLoop): {reason, cause}. The
  * reason names the fresh worker pass when one ran after it and changed nothing either (`fresh`), says the rerun of its
  * failed jobs came back red, was already made, was refused (refusedRerunText) or could not be made, then the failure's
- * lead line (failureLead's first) and the remedy. The cause (logic.mjs BLOCK_CAUSES), on
+ * lead line (failureLead's first) and the remedy: the hand-over's way on (`way`, awaitedWay) for a red whose checks wait
+ * for one (#1455), else the branch's. The cause (logic.mjs BLOCK_CAUSES), on
  * structure: a rerun the token may not make (403, 404, or refused before on the Objective) `setup`, any other failed
  * rerun call `outage`; red again with every failed job failing on GitHub's side (triage.mjs infra) before and after the
  * rerun, or after the head's one earlier rerun (`infra`), `outage`; anything else, a rerun declined included, `work`.
  */
-export function unchangedBlock(u, lead = "") {
+export function unchangedBlock(u, lead = "", way = "") {
   const short = String(u?.sha || "").slice(0, 7);
   const first = String(lead || "").split("\n")[0].replace(/^--- /, "");
   const who = u?.fresh ? "the fix pass and the fresh worker pass after it" : "the fix pass";
@@ -3232,7 +3236,7 @@ export function unchangedBlock(u, lead = "") {
   if (u?.refused) return { reason: `${head}; ${refusedRerunText(u.refused)}`, cause: refusedRerunCause(u.refused) };
   const side = u?.infra ? ", again in their set-up or checkout (GitHub's side)" : "";
   const what = u?.red ? `its failed jobs were rerun once and failed again${side}` : u?.already ? `its failed jobs were already rerun once on this head${side}` : `its failed jobs were not rerun (${u?.skipped || "no rerun"})`;
-  return { reason: `${head}; ${what}; read the failing job on GitHub, fix the cause on the branch or rerun the failed jobs there, then resume`, cause: (u?.red || u?.already) && u.infra ? "outage" : "work" };
+  return { reason: `${head}; ${what}; ${way || "read the failing job on GitHub, fix the cause on the branch or rerun the failed jobs there, then resume"}`, cause: (u?.red || u?.already) && u.infra ? "outage" : "work" };
 }
 
 /**

@@ -6526,7 +6526,7 @@ async function deliverOn(issue, flags, card) {
   // A proof the session's plan.json states that no stage here can run is the other plan-time Question (lib/proofs.mjs), as in the worker.
   // An entry a maintainer decision answered (the plan-answer check, as for a repository) is no Question, whatever its plan says.
   // The session ran its commands in no sandbox of Pendulum's, so no host is out of a stage proof's reach (`hosts` unset).
-  const facts = proofFacts({ validation: inputs.validation, ciChecks: inputs.ciChecks, withChecks: BACKENDS.local.gate.commandsWithChecks, decided: decidedEntries(answered, proofEntries), off: planCheck.off });
+  const facts = proofFacts({ validation: inputs.validation, ciChecks: inputs.ciChecks, withChecks: BACKENDS.local.gate.commandsWithChecks, decided: decidedEntries(answered, proofEntries), off: planCheck.off, issue });
   const unproved = named || typeof files[PLAN_FILE] !== "string" ? [] : unprovable(planProofsIn(files[PLAN_FILE]), proofEntries, facts);
   const planNeeds = [needs.reason, proofQuestion(unproved, facts)].filter(Boolean).join("; ");
   if (planNeeds) {
@@ -7056,7 +7056,7 @@ async function handoverForPerson(issue, flags) {
     const carried = ontoCarried({ pr, commit: r.commit, head, behind });
     const labels = carried ? await getIssue(repo, issue, opts).then((i) => (i.labels || []).map((l) => l?.name ?? l), () => []) : [];
     const label = carried ? await removeLabel(repo, issue, HANDOVER_LABEL, opts).then(() => true, () => false) : false;
-    const end = pushedOnto({ issue, repoFull: repo.full, onto: r.onto, commit: r.commit, pr: order.pr, carried, blocked: labels.some((l) => STATE_LABELS[l] === "Blocked"), label, show, echoed });
+    const end = pushedOnto({ issue, repoFull: repo.full, onto: r.onto, commit: r.commit, pr: order.pr, carried, unread: !pr, blocked: labels.some((l) => STATE_LABELS[l] === "Blocked"), label, show, echoed });
     if (flags.json) emit({ event: "pushed", issue, pr: order.pr, head: r.commit, at: new Date(githubNow()).toISOString(), onto: r.onto, label, ...end });
     else log(`#${issue}: ${end.reason}${end.next.map((n) => `\n  ${n.why}: ${n.command}`).join("")}`);
     return end.exit;
@@ -7080,14 +7080,6 @@ async function handoverForPerson(issue, flags) {
 }
 
 /**
- * How `pendulum handover --push` ends once its commit is on the Objective's PR's branch `onto` (#1451): `carried`,
- * whether PR `pr` is still open with that commit on its branch (ontoCarried); `blocked`, whether the Objective
- * is Blocked now (its state label); `label`, whether the hand-over label came off. {outcome, reason, failed, next,
- * exit}: `pushed` (exit 0) when the PR carries it, its `next` the resume a Blocked Objective waits for (the person's
- * call, never made here) and the label's removal when that failed; `moved` (exit 1) when the PR merged or closed
- * meanwhile, or its branch moved to a commit without it, the label kept: the hand-over is shown again against where it goes now.
- */
-/**
  * Whether the Objective's PR (`pr`, GitHub's object read after the push, null unread) carries the hand-over
  * `pendulum handover --push` just pushed to its branch as `commit` (#1456): it is open, and the branch still holds the
  * commit. The push itself put the branch there, so only a branch read to have moved since (`head`, git's ref for it,
@@ -7096,9 +7088,18 @@ async function handoverForPerson(issue, flags) {
  */
 export const ontoCarried = ({ pr, commit, head = null, behind = null }) => pr?.state === "open" && !(head && head !== commit && behind > 0);
 
-export function pushedOnto({ issue, repoFull, onto, commit, pr, carried, blocked = false, label = true, show = `pendulum handover ${issue}`, echoed = ["--repo", repoFull] }) {
+/**
+ * How `pendulum handover --push` ends once its commit is on the Objective's PR's branch `onto` (#1451): `carried`,
+ * whether PR `pr` is still open with that commit on its branch (ontoCarried); `blocked`, whether the Objective
+ * is Blocked now (its state label); `label`, whether the hand-over label came off. {outcome, reason, failed, next,
+ * exit}: `pushed` (exit 0) when the PR carries it, its `next` the resume a Blocked Objective waits for (the person's
+ * call, never made here) and the label's removal when that failed; `moved` (exit 1) when the PR merged or closed
+ * meanwhile, or its branch moved to a commit without it, the label kept: the hand-over is shown again against where it goes now; so too when the PR
+ * could not be read after the push (`unread`), which the reason says.
+ */
+export function pushedOnto({ issue, repoFull, onto, commit, pr, carried, unread = false, blocked = false, label = true, show = `pendulum handover ${issue}`, echoed = ["--repo", repoFull] }) {
   const at = String(commit).slice(0, 12);
-  if (!carried) return { outcome: "moved", reason: `the hand-over was pushed to ${onto} as ${at}, but PR #${pr} is no longer open with it; the ${HANDOVER_LABEL} label stays on #${issue}`, failed: [], next: [{ why: "show the hand-over against where it goes now", command: show }], exit: 1 };
+  if (!carried) return { outcome: "moved", reason: `the hand-over was pushed to ${onto} as ${at}, but ${unread ? `PR #${pr} could not be read, so whether it still carries it is not known` : `PR #${pr} is no longer open with it`}; the ${HANDOVER_LABEL} label stays on #${issue}`, failed: [], next: [{ why: "show the hand-over against where it goes now", command: show }], exit: 1 };
   const next = [
     ...(blocked ? [{ why: `#${issue} is Blocked and stays so until you resume it`, command: ["pendulum", "resume", issue, ...echoed].join(" ") }] : []),
     ...(label ? [] : [{ why: "take the hand-over label off the issue", command: `gh issue edit ${issue} --repo ${repoFull} --remove-label ${HANDOVER_LABEL}` }]),
