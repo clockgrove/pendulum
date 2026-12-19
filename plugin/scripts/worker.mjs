@@ -94,10 +94,12 @@ const settleExit = async () => {
 };
 // The exit the stage applied last (session.mjs appliedExit), for its exit line's "what to do" (endStep).
 let lastApplied = null;
+// Whether this stage is a send-back's rebase (rebase mode): its exit records say so (reconcile.mjs exitRecord `rebase`).
+let rebasing = false;
 const applyExit = async (...args) => {
   await settleExit();
   // The stage writes the Objective's card after its exit line (finish), so the card reads its final spend line.
-  const r = await applyExitNow(args[0], { ...args[1], card: false }, ...args.slice(2));
+  const r = await applyExitNow(args[0], { ...args[1], card: false, rebase: rebasing }, ...args.slice(2));
   lastApplied = appliedExit(args[1], r);
   return r;
 };
@@ -360,7 +362,7 @@ async function main() {
     if (leased && !handedOn) {
       await stopLease();
       if (EXIT_KINDS.includes(exit) && lastApplied?.exit !== exit && !outage) {
-        await writeExit(repo, issue, { kind: exit, stage: "work", pr: pr?.number ?? null, reason, delivers, ...waitFields(exit, { wait, usageLimit }) }, token).catch((e) => log(`exit record: ${String(e?.message || e).slice(0, 120)}`));
+        await writeExit(repo, issue, { kind: exit, stage: "work", pr: pr?.number ?? null, reason, delivers, rebase: rebasing, ...waitFields(exit, { wait, usageLimit }) }, token).catch((e) => log(`exit record: ${String(e?.message || e).slice(0, 120)}`));
         await settleState(repo, issue, token, { label: inputs.objectiveLabel, holder: leased.holder, maxParts: inputs.maxParts }, { note: log }).catch((e) => log(`state: ${String(e?.message || e).slice(0, 120)}`));
       }
       await endLease(repo, issue, leased, token, { exit: EXIT_KINDS.includes(exit) ? { kind: exit, stage: "work" } : null });
@@ -662,7 +664,8 @@ async function main() {
   }
   // The answer check (lib/answer-check.mjs), first thing once the stage's decider exists: a stint that resumes a Question
   // goes on only when the writer comments since it give a decision, so one that does not costs no branch, no Running
-  // mark, no setup, no install, no hand-off and no relay. A send-back resumes no Question; a relaunch or a continued
+  // mark, no setup, no install, no hand-off and no relay. A send-back resumes no Question, nor does the rebase of a
+  // Question's PR marked ready (its review answers it); a relaunch or a continued
   // pause finds its comment's verdict kept on the issue and asks nothing.
   const answerCheck = openAnswerCheck({ inputs, stage: decisionStage });
   const readyDecisions = async () => {
@@ -838,6 +841,7 @@ async function main() {
     const behind = await outbox.behind();
     if (behind > 0) {
       rebaseMode = true;
+      rebasing = true;
       if (local) recordSourceAttempt(join(usageDir, ".."), usageDir, {});
       const up = await outbox.update(botWho);
       rebasedTo = up.sha;
@@ -1838,7 +1842,8 @@ async function main() {
     // stage wrote before this send-back) go to the review job, whose reviewer reads them.
     const prReviews = rebaseMode && rebasedTo && outbox.expected() === rebasedTo ? await listReviews(repo, pr.number, token).catch(() => []) : null;
     const cover = prReviews ? reviewsCover(prReviews, issue) : null;
-    let reviewed = !!cover?.reviewed && (!foundation || cover.foundation);
+    // Nor the rebase of a Question's PR marked ready (reconcile.mjs questionReady): its review answers the Question.
+    let reviewed = !!cover?.reviewed && (!foundation || cover.foundation) && !begun.decision.answers;
     if (reviewed) {
       const scope = await reviewScope(outbox.git, { reviews: prReviews, comments: prComments, issue, base: outbox.base, head: rebasedTo });
       if (!scope.covered) {

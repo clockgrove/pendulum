@@ -516,9 +516,10 @@ export function waitFields(kind, { wait = null, usageLimit = null, at = new Date
  * `by`: on a Block, the Pendulum version that wrote it. `launch`: true on a Block whose stage's sandbox never started
  * its harness (harness.mjs sandboxUnstarted); on a `resumed` record, the Pendulum version that resumed it (launchResume).
  * `unjudged`: true on a Block made because a fix pass's progress got no judgement (session.mjs validationLoop,
- * queueRedSteps); on a `resumed` record, the Pendulum version that resumed it (unjudgedResume).
+ * queueRedSteps); on a `resumed` record, the Pendulum version that resumed it (unjudgedResume). `rebase`: true on a
+ * record a send-back's rebase stage wrote (worker.mjs rebase mode): that stage applied no answer (questionReady).
  */
-export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, next = null, form = null, event = null, until = null, on = null, delivers = null, followed = null, kept = null, commands = null, launch = null, unjudged = null, by = PENDULUM_VERSION, at = new Date().toISOString() }) {
+export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, next = null, form = null, event = null, until = null, on = null, delivers = null, followed = null, kept = null, commands = null, launch = null, unjudged = null, rebase = false, by = PENDULUM_VERSION, at = new Date().toISOString() }) {
   if (!EXIT_KINDS.includes(kind)) throw new Error(`unknown exit kind ${kind}`);
   // A Block's kept merge (logic.mjs keptMergeOf): what `pendulum accept-merge` shows and pushes on a person's yes.
   const keptMerge = kind === "blocked" ? keptMergeOf(kept) : null;
@@ -541,6 +542,7 @@ export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, 
     ...(kind === "blocked" && by ? { by: String(by) } : {}),
     ...((kind === "blocked" && launch === true) || (kind === "resumed" && typeof launch === "string" && launch) ? { launch } : {}),
     ...((kind === "blocked" && unjudged === true) || (kind === "resumed" && typeof unjudged === "string" && unjudged) ? { unjudged } : {}),
+    ...(rebase === true ? { rebase: true } : {}),
   };
 }
 
@@ -982,11 +984,15 @@ export function reconcile(facts) {
 
 /**
  * Whether the Objective's open Question is one its PR asks and that PR is out of draft: the ready mark that answers it
- * (#339). True on every route and under any lease; a person's go after the Question takes its place.
+ * (#339). True on every route and under any lease; a person's go after the Question takes its place. The Question is
+ * still open through a send-back's rebase of that PR (rebaseFirst): the records after it are all that rebase stage's
+ * (`rebase`, exitRecord) and end no run, so the review that follows the rebase is the one that answers it. Any other
+ * record after it (a resumed work pass's delivery) is a stage that took the Question on.
  */
 export function questionReady({ exits, pr, go }) {
-  const last = exits.at(-1);
-  return last?.kind === "question" && last.form === "pr" && !later(go, last.at) && pr?.state === "open" && !pr.draft;
+  const i = exits.findLastIndex((x) => x.kind === "question");
+  if (i < 0 || exits[i].form !== "pr" || later(go, exits[i].at)) return false;
+  return exits.slice(i + 1).every((x) => x.rebase === true && !RUN_ENDS.has(x.kind)) && pr?.state === "open" && !pr.draft;
 }
 
 /**
@@ -1104,8 +1110,10 @@ function onRecords(f, last, exited) {
     case "question": {
       if (later(f.go, last.at)) return { state: "Queued", action: "start work", stage: "work", why: "a person resumed it after its Question" };
       if (last.form === "pr") {
-        // A Question its PR asks is answered by the PR marked ready: its review's answer pass applies the answer.
-        if (pr?.state === "open" && !pr.draft) return { state: "In review", action: "answer pass", stage: "review", why: `PR #${pr.number} was marked ready: the answer to its Question` };
+        // A Question its PR asks is answered by the PR marked ready: its review's answer pass applies the answer. A
+        // conflicting PR goes back to a worker first (rebaseFirst), and the review after its rebase answers the
+        // Question (questionReady).
+        if (pr?.state === "open" && !pr.draft) return rebaseFirst(f, last) ?? { state: "In review", action: "answer pass", stage: "review", why: `PR #${pr.number} was marked ready: the answer to its Question` };
         return { state: "Question", action: "nothing", why: "waiting for the answer and the PR marked ready" };
       }
       if (later(f.answered, last.at)) return { state: "Queued", action: "answer pass", stage: "work", why: "a maintainer answered its Question" };
@@ -1123,11 +1131,9 @@ function onRecords(f, last, exited) {
       const event = last.event || (last.kind === "paused" ? "pause" : "wait");
       if (ready) {
         // A conflicting PR goes back to a worker whatever exit came before (a send-back's stage that moved accounts
-        // on a usage limit leaves one): a review of it would start nothing.
-        if (pr.mergeableState === "dirty" || pr.base === "conflicting") {
-          const stale = inReview({ ...f, merge: null }, last);
-          if (stale.action === "send back" || stale.action === "block") return stale;
-        }
+        // on a usage limit leaves one).
+        const rebase = rebaseFirst(f, last);
+        if (rebase) return rebase;
         if (pr.review || due) return { state: "In review", action: "start review", stage: "review", resumes: event, why: `its wait (${event}) is over` };
         if (f.resume && last.stage === "review") return { state: "In review", action: "start review", stage: "review", resumes: event, why: "the local loop that paused its review takes it up again" };
         return { state: "In review", action: "wait", event, until: Number.isFinite(Date.parse(last.until)) ? Date.parse(last.until) : null, why: last.reason || `waiting for ${event}` };
@@ -1158,13 +1164,29 @@ function lostLease(f, lease) {
     return { state: "Blocked", lost: true, action: "block", cause: "setup", reason: `the local loop holding it (${lease.holder}) has been away past the claim pause; start \`pendulum serve\` on the machine that runs it, then resume`, why: "its local loop never came back" };
   }
   if (!STAGE_ACTIONS.has(lease.action) && lease.action !== "start work" && lease.action !== "start review") return null;
-  // A review stage's lease with its PR gone, merged or a draft again is only stale: nothing of it is left to run.
-  if (stage === "review" && !(f.pr?.state === "open" && !f.pr.draft)) return null;
+  // A review stage's lease with its PR gone, merged or a draft again is only stale: nothing of it is left to run. Nor
+  // is a review of a conflicting PR relaunched (conflicts): the records decide, and send it back for its rebase.
+  if (stage === "review" && (!(f.pr?.state === "open" && !f.pr.draft) || conflicts(f.pr))) return null;
   // What its job or its sandbox record shows is a fact the pass reads (lib/relaunch.mjs); until it has, nothing is decided.
   if (!f.lost) return { state, lost: true, action: "wait", event: "lost-read", until: null, why: "its stage was lost with no exit record; what its job shows is read first" };
   if (f.lost.wait) return { state, lost: true, action: "wait", event: f.lost.wait, until: f.lost.until ?? null, why: f.lost.reason || "its stage's end is not readable yet" };
   if (f.lost.relaunch) return { state, lost: true, action: stage === "review" ? "start review" : "start work", stage, relaunch: true, why: f.lost.reason || "its stage was lost with no exit record; relaunched" };
   return { state: "Blocked", lost: true, action: "block", cause: f.lost.cause ?? "pendulum", reason: f.lost.reason || "its stage ended with no exit record (its lease expired)", why: "its stage was lost" };
+}
+
+/** Whether GitHub says the PR conflicts with its base. */
+const conflicts = (pr) => pr?.mergeableState === "dirty" || pr?.base === "conflicting";
+
+/**
+ * The decision that takes the place of a review stage's start on a ready PR that conflicts with its base (#1471), or
+ * null when the review starts: GitHub runs no `pull_request` workflow for a conflicting PR, so on the Action no review
+ * job of it would ever start. It goes back to a worker for its rebase, or Blocks, by the rule every conflicting PR in
+ * review has (inReview, logic.mjs staleDecision); the review label its rebase's delivery puts on starts the review.
+ */
+function rebaseFirst(f, last) {
+  if (!conflicts(f.pr)) return null;
+  const stale = inReview({ ...f, merge: null }, last);
+  return stale.action === "send back" || stale.action === "block" ? stale : null;
 }
 
 /** An Objective whose work is delivered: its PR's review, its rebase or update, and its merge. */

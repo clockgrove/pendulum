@@ -231,6 +231,7 @@ test("work stage judges a new answer once and skips judging after explicit activ
   const since = (events, exits = question) => questionResumedAt(events, { objectiveLabel: OBJ, trusted: vouch, exits });
   assert.equal(await since(asked), at(0), "the stint resumes the Question");
   assert.equal(await since([...asked, ev("labeled", "pendulum:question", 0, BOT)], []), null, "the state label alone is no Question asked");
+  assert.equal(await since(asked, [{ kind: "question", form: "pr", at: at(0) }]), null, "a Question its PR asks is answered at its review: a send-back's rebase of it judges no comment");
   // A person re-applying the label is a go; a send-back's stage follows a delivery; a Block ends it; a trusted Draft removal: none resumes a Question.
   assert.equal(await since([...asked, ev("unlabeled", OBJ, 60, PERSON), ev("labeled", OBJ, 61, PERSON)]), null);
   assert.equal(await since(asked, [...question, { kind: "delivered", at: at(60) }]), null);
