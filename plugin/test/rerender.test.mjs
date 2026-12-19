@@ -7,7 +7,8 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { resolveInputs } from "../scripts/lib/inputs.mjs";
 import { parseYaml } from "../scripts/lib/yaml.mjs";
-import { keptArgs, keptNotify, pickRunner, sandboxOnlyFlags, settingsReport, tagCommit, unknownFlags, usesOf, workflowSettings, workflowText } from "../scripts/setup.mjs";
+import { keptArgs, keptNotify, pickRunner, sandboxOnlyFlags, settingsReport, unknownFlags, usesOf, workflowSettings, workflowText } from "../scripts/setup.mjs";
+import { tagCommit } from "../scripts/lib/release.mjs";
 import { inOrder, noAnswer, refusal, stepsOf } from "./fixtures/steps.mjs";
 
 const PLUGIN = join(import.meta.dirname, "..");

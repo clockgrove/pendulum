@@ -5,7 +5,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Local, SERVE_RECORD, deadHereHolder, holderId, inheritedHolder, liveStage, localServeStatus, localServeText, machineIdentity, settingsAgeText, settingsReadStep, switchStep } from "../scripts/local.mjs";
 import { processRecord, sameProcess } from "../scripts/lib/proc.mjs";
@@ -784,6 +784,32 @@ test("followPin: a pin it does not follow is said once and changes nothing: a br
       assert.equal(lines.join("").split(said).length - 1, 1, "said once");
       assert.equal(loop.repin ?? null, null);
     }
+  } finally {
+    process.stdout.write = write;
+  }
+});
+
+test("followPin: an npm install is the release its package names: a pin to that release's tag commit says nothing, and a pin to another is followed (#1447)", async () => {
+  const fx = pendulumRepo();
+  const mine = fx.release("9.9.8");
+  const next = fx.release("9.9.9");
+  const home = mkdtempSync(join(tmpdir(), "home-"));
+  const pkg = join(mkdtempSync(join(tmpdir(), "npm-")), "node_modules", "@clockgrove", "pendulum");
+  mkdirSync(pkg, { recursive: true });
+  writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "@clockgrove/pendulum", version: "9.9.8" }));
+  const pendulum = runningPendulum(dirname(pkg), "9.9.8", home, pkg);
+  assert.deepEqual([pendulum.release, pendulum.commit, pendulum.root], [true, null, pkg], "its release with no git");
+  const loop = Object.assign(Object.create(Local.prototype), { settingsBranch: "main", pins: [mine], pendulum, releaseOpts: { home, url: fx.url }, execve: () => assert.fail("no restart") });
+  const lines = [];
+  const write = process.stdout.write;
+  process.stdout.write = (chunk, ...rest) => (lines.push(String(chunk)), write.call(process.stdout, chunk, ...rest));
+  try {
+    assert.equal(await loop.followPin([]), false);
+    assert.deepEqual([loop.pendulum.commit, loop.repin ?? null, lines.filter((l) => l.includes("pins"))], [mine, null, []], "the pin is the tag's commit, read from the repository");
+    loop.pins = [next];
+    await loop.followPin([]);
+    await loop.repin.fetch;
+    assert.deepEqual([loop.repin.state, loop.repin.checkout.commit], ["ready", next], "the next release is fetched to run");
   } finally {
     process.stdout.write = write;
   }

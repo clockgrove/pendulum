@@ -87,7 +87,7 @@ import { appIdOf, appIdSetLine, appIdWhyText, learnAppId, primePendulumApp, read
 import { declaredQuestion, planNeeds as planNeedsOf } from "./lib/one-repo.mjs";
 import { judgedAnswers, openPlanAnswerCheck } from "./lib/plan-answer.mjs";
 import { localDatabaseChecks, noticeAppCheck, pluginVersionCheck, srtCheck, srtVersion } from "./doctor.mjs";
-import { RELEASES_URL, checkoutProblem, markInUse, pinDecision, releaseCheckout, runningPendulum, runningName, startProblem } from "./lib/release.mjs";
+import { RELEASES_URL, checkoutProblem, markInUse, pinDecision, pinNeedsCommit, releaseCheckout, releaseCommit, runningPendulum, runningName, startProblem } from "./lib/release.mjs";
 import { SKIP_SMUDGE_ENV, lfsPinEnv } from "./lib/lfs.mjs";
 import { EDITED_REASON, authorGate, foundationTrusted, labelsVouched, objectiveInputs, planStateNow, recordText, settled, startTime, trustedIssue } from "./lib/objective-trust.mjs";
 import { openEditCheck } from "./lib/edit-check.mjs";
@@ -5263,7 +5263,8 @@ export class Local {
    * on the release it began on, and the loop started again takes them up (leftHere). While one is being set up or wound
    * up here, no new stage starts, so the switch comes at the next tick that finds none (`this.switchWaits`, which a stage
    * reaching its process wakes). `this.pinWait` says what the switch waits for, for each tick's log line. Only a serve
-   * that runs a release follows a pin (a checkout at its own release tag, or one serve fetched): one started from any
+   * that runs a release follows a pin (a checkout at its own release tag, one serve fetched, or an npm install, whose
+   * commit is its release tag's, read from Pendulum's repository when the pin is a commit: releaseCommit): one started from any
    * other checkout, a branch or a change of your own, keeps running what you started, and says the pin differs. Never an
    * older release (pinDecision, releaseCheckout). Said once per pin. Returns true while the switch waits (no new stage
    * starts), else false (or restartOn's answer).
@@ -5272,6 +5273,13 @@ export class Local {
     this.pinWait = null;
     this.switchWaits = false;
     this.pendulum ??= runningPendulum();
+    // An npm install has no git: against a commit pin, its own commit is its release tag's, asked of GitHub once.
+    let unread = null;
+    if (pinNeedsCommit(this.pins, this.pendulum)) {
+      const commit = await releaseCommit(this.pendulum.version, this.releaseOpts).catch((e) => ((unread = String(e?.message || e).slice(0, 300)), null));
+      // A package whose version is no tag of Pendulum's is no release serve can place: it keeps running it, as any other copy.
+      if (!unread) this.pendulum = commit ? { ...this.pendulum, commit } : { ...this.pendulum, release: false, packaged: false };
+    }
     const name = runningName(this.pendulum);
     const d = pinDecision(this.pins, this.pendulum);
     const ref = d.follow ? d.ref : null;
@@ -5290,6 +5298,7 @@ export class Local {
       return false;
     };
     if (!d.follow) return note(`the workflow on ${where} pins ${d.why}; serve runs no code from it and keeps running ${name}`);
+    if (unread) return note(`the workflow on ${where} pins clockgrove/pendulum@${ref}; this serve runs ${name} from npm and could not read that release's commit (${unread}), so it keeps running ${name} and asks again at its next tick`);
     if (once) return note(`the workflow on ${where} pins clockgrove/pendulum@${ref}; this serve runs ${name}; a serve that keeps running takes the pin, --once does not`);
     if (!this.pendulum.release) return note(`the workflow on ${where} pins clockgrove/pendulum@${ref}; this serve runs ${name} from ${this.pendulum.root}, which is not a release checkout, so it keeps running that: start serve from ${ref} to run it`);
     if (this.repin?.state === "failed" && Date.now() >= this.repin.retryAt) this.repin = null;
@@ -5357,7 +5366,7 @@ export class Local {
     }
     const going = [...(this.inStage?.values() ?? [])].map((s) => `#${s.issue}'s ${s.stage} stage on ${s.release}`);
     log(`serve starts again on clockgrove/pendulum@${r.ref} from ${r.checkout.dir}, in this process; it takes up the Objectives this loop holds paused${going.length ? ` and the stages in flight, which run on in their own processes: ${going.join("; ")}` : ""}`);
-    const env = { ...process.env, [HOLDER_ENV]: this.holder, [SWITCHED_FROM_ENV]: this.pendulum?.root || "" };
+    const env = { ...process.env, [HOLDER_ENV]: this.holder, [SWITCHED_FROM_ENV]: PLUGIN_ROOT };
     // The new release's skills and agents, from beside its own scripts.
     delete env.PENDULUM_PLUGIN_ROOT;
     try {
@@ -7653,7 +7662,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   main().catch((e) => {
     process.stderr.write(`[pendulum] local: ${e.message}\n`);
     // Right after a switch to a new pinned release (restartOn): say so, and how to go back.
-    if (SWITCHED_FROM) process.stderr.write(`[pendulum] local: serve stopped at the start of the release it switched to, ${PLUGIN_ROOT}, from ${SWITCHED_FROM}; start serve from ${join(SWITCHED_FROM, "plugin", "bin", "pendulum")} to run that one again\n`);
+    if (SWITCHED_FROM) process.stderr.write(`[pendulum] local: serve stopped at the start of the release it switched to, ${PLUGIN_ROOT}, from ${SWITCHED_FROM}; start serve from ${join(SWITCHED_FROM, "bin", "pendulum")} to run that one again\n`);
     process.exit(1);
   });
 }

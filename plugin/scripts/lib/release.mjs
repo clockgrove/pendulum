@@ -17,6 +17,10 @@ const COMMIT = /^[0-9a-f]{40}$/;
 
 /** The checkout this process runs from: <root>/plugin/scripts/local.mjs is its loop. */
 const OWN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+/** This process's plugin: its scripts' own folder, `plugin/` in a checkout and the package itself in an npm install. */
+const OWN_PLUGIN = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+/** The npm package a release is published as (plugin/package.json). */
+const PACKAGE_NAME = "@clockgrove/pendulum";
 /** Where serve keeps the releases it fetched, a fresh checkout per switch (Pendulum's cache, read-only in every sandbox). */
 export const releasesDir = (home = homedir()) => join(home, ".cache", "pendulum", "releases");
 
@@ -25,9 +29,12 @@ export const releasesDir = (home = homedir()) => join(home, ".cache", "pendulum"
  * repository that vendors Pendulum has no commit of Pendulum's); and whether it is a release, which serve keeps current
  * with the workflow's pin (Local.followPin): a checkout serve fetched (releasesDir), or one at its own release's tag with
  * no tracked file changed. A branch, a commit between releases or a change of the developer's own is not.
- * {version, commit, root, release, dirty}: `dirty`, a tracked file changed in its own checkout.
+ * A copy with no git checkout of its own whose package.json (in `plugin`) is the npm package at that same version is the
+ * release too (`packaged`, an npm install): its root is the package, and its commit is not known until serve asks
+ * GitHub for its tag's (releaseCommit).
+ * {version, commit, root, release, dirty, packaged}: `dirty`, a tracked file changed in its own checkout.
  */
-export function runningPendulum(root = OWN_ROOT, version = PENDULUM_VERSION, home = homedir()) {
+export function runningPendulum(root = OWN_ROOT, version = PENDULUM_VERSION, home = homedir(), plugin = root === OWN_ROOT ? OWN_PLUGIN : join(root, "plugin")) {
   const git = (args) => {
     // No hook or file monitor a checkout's own config names runs here.
     const r = spawnSync("git", ["-C", root, "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", ...args], { encoding: "utf8", timeout: 30_000, stdio: ["ignore", "pipe", "ignore"] });
@@ -46,7 +53,15 @@ export function runningPendulum(root = OWN_ROOT, version = PENDULUM_VERSION, hom
   // there, which would run a filter its config names in this process.
   const dirty = !fetched && !!commit && git(["status", "--porcelain", "--untracked-files=no"]) !== "";
   const atTag = !fetched && !!commit && git(["rev-parse", "--verify", "-q", `refs/tags/v${version}^{commit}`]) === commit && !dirty;
-  return { version, commit, root, release: !!commit && (fetched || atTag), dirty };
+  let packaged = false;
+  if (!commit)
+    try {
+      const pkg = JSON.parse(readFileSync(join(plugin, "package.json"), "utf8"));
+      packaged = pkg.name === PACKAGE_NAME && pkg.version === version;
+    } catch {
+      // no package of its own
+    }
+  return { version, commit, root: packaged ? plugin : root, release: packaged || (!!commit && (fetched || atTag)), dirty, packaged };
 }
 
 /**
@@ -130,6 +145,28 @@ const defaultGit =
   (home, timeoutMs = 5 * 60_000) =>
   (cwd, args) =>
     exec("git", [...GIT_SAFE, ...args], { cwd, env: releaseGitEnv(home), timeoutMs, group: true });
+
+/** The commit `git ls-remote` output names for `tag`: the peeled `refs/tags/TAG^{}` of an annotated tag, else `refs/tags/TAG`; else null. */
+export function tagCommit(out, tag) {
+  const refs = new Map(String(out).split("\n").map((l) => l.trim().split(/\s+/)).filter((f) => f.length === 2 && COMMIT.test(f[0])).map(([sha, ref]) => [ref, sha]));
+  return refs.get(`refs/tags/${tag}^{}`) ?? refs.get(`refs/tags/${tag}`) ?? null;
+}
+
+/** Whether serve needs the commit of the release it runs to read the workflow's pins: a packaged release against one full commit SHA. */
+export const pinNeedsCommit = (pins, running) => !!running?.packaged && !running.commit && pins?.length === 1 && COMMIT.test(pins[0]);
+
+/**
+ * The commit of release `version`'s tag in Pendulum's own repository, asked of GitHub (`git ls-remote`, as setup resolves
+ * the tag it pins), with none of this machine's git config: what a packaged release, which has no git, is. Null when
+ * the repository has no such tag; throws when it does not answer.
+ */
+export async function releaseCommit(version, { home = homedir(), url = RELEASES_URL, timeoutMs = 60_000, git = defaultGit(home, timeoutMs) } = {}) {
+  const tag = `v${version}`;
+  mkdirSync(releasesDir(home), { recursive: true, mode: 0o700 });
+  const r = await git(releasesDir(home), ["ls-remote", "--", url, `refs/tags/${tag}`, `refs/tags/${tag}^{}`]);
+  if (r.code !== 0) throw new Error(`git ls-remote ${url} ${tag}: ${String(r.stderr || "").trim().slice(0, 300) || `git exited ${r.code ?? r.signal}`}`);
+  return tagCommit(r.stdout, tag);
+}
 
 /**
  * Why the checkout at `dir`, just fetched, is not exactly `ref` of Pendulum, or null: HEAD the commit fetched, every

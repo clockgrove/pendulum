@@ -62,7 +62,7 @@ Elsewhere, macOS included, local mode refuses `PENDULUM_HARNESS=copilot`.
    - `PENDULUM_TRIAGE_MODEL`, `PENDULUM_DRIFT_MODEL` and `PENDULUM_DECISION_ROUTE` work as on the Action (INSTALL.md).
      The conflict check needs git 2.40 or later.
 5. Run `pendulum serve` from a clone of the repository, or `/pendulum:pendulum-serve` in a session.
-   `pendulum` is the plugin's `bin/`, on PATH in Claude Code; elsewhere run `node <pendulum>/plugin/bin/pendulum serve`.
+   `pendulum` is on PATH in Claude Code and after `npm i -g @clockgrove/pendulum`; elsewhere run `node <pendulum>/plugin/bin/pendulum serve`.
    Its first start creates the `pendulum:local` label.
 
 ## Run it
@@ -357,7 +357,7 @@ Later stages take:
 `PENDULUM_MAX_CONCURRENT`, `PENDULUM_LOCAL_MAX_CONCURRENT`, `PENDULUM_MODEL`, `PENDULUM_SUBAGENT_MODEL`, `PENDULUM_SUBAGENT_EFFORT`, `PENDULUM_REVIEWER_MODEL`, `PENDULUM_EFFORT`, `PENDULUM_REVIEWER_EFFORT`, `PENDULUM_REBASE_EFFORT`, `PENDULUM_VALIDATION`, `PENDULUM_LOCAL_VALIDATION`, `PENDULUM_LOCAL_SETUP`, `PENDULUM_INSTALL`, `PENDULUM_REGENERATE`, `PENDULUM_RESUME_POLICY`, `PENDULUM_PROMPT_CACHE_TTL`, `PENDULUM_REBASE_LIMIT`, `PENDULUM_GUESS_HOURS`, `PENDULUM_TIME_ZONE`, `PENDULUM_LOCAL_MEDIA_MAX_MB`, `PENDULUM_ROUTE` and `PENDULUM_LOCAL_DOMAINS` (plus your shell's hosts).
 Other settings and your shell's variables wait for a restart; `serve` logs each change.
 
-**Following a new pin.** A `serve` started from a clean checkout of a release tag follows a later pin (`uses: clockgrove/pendulum@<ref>`, a `vX.Y.Z` or `vX.Y.Z-pre` tag or full commit SHA).
+**Following a new pin.** A `serve` started from the npm package or a clean checkout of a release tag follows a later pin (`uses: clockgrove/pendulum@<ref>`, a `vX.Y.Z` or `vX.Y.Z-pre` tag or full commit SHA).
 - It fetches only from `github.com/clockgrove/pendulum`, without your git config, into `~/.cache/pendulum/releases` (newest three kept).
 - Every file is hashed before running; a mismatch stops the switch.
 - New stages start on it at once.
