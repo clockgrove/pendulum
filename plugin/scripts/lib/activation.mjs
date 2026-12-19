@@ -10,10 +10,10 @@ export const resumeCommand = (n, repo = null) => `pendulum resume ${n}${repo ? `
 export const resumeHow = (n, repo = null) => `run \`${resumeCommand(n, repo)}\` (on GitHub's web page: add \`${DRAFT_LABEL}\` if it is missing, then remove it)`;
 
 /**
- * The `labels` toggles on a timeline, oldest first. GitHub may record a label applied at an issue's creation after its
- * removal in the same second (scratch-4#75: Draft removed at :25 with a lower id than its application at :25), which
- * reads as Draft still on forever. A removal cannot come first, so a label's first toggle, a removal, followed in its
- * own second by that label's application, is put after it.
+ * The `labels` toggles on a timeline, oldest first. GitHub may stamp a label applied at an issue's creation at or after
+ * its removal (scratch-4#75: Draft removed at :25 and applied at :25 with a higher id; clockgrove#1626: removed at :02,
+ * applied at :03), which reads as Draft still on forever. A removal cannot come first, so when a label's first toggle
+ * is a removal, that label's next toggle, an application, is the creation's and is put before it.
  */
 function labelToggles(events, labels) {
   const seen = new Set();
@@ -28,7 +28,7 @@ function labelToggles(events, labels) {
     const i = out.findIndex((e) => e.label.name === name);
     if (out[i]?.event !== "unlabeled") continue;
     const j = out.findIndex((e, k) => k > i && e.label.name === name);
-    if (out[j]?.event === "labeled" && Date.parse(out[j].created_at) === Date.parse(out[i].created_at)) out.splice(j, 0, ...out.splice(i, 1));
+    if (out[j]?.event === "labeled") out.splice(i, 0, ...out.splice(j, 1));
   }
   return out;
 }
