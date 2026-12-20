@@ -11,7 +11,7 @@ import { addLabels, ensureLabel, getIssue, inMergeQueue, rest } from "./github.m
 import { planHomeIn } from "./ledger.mjs";
 import { pendulumAppId, selfLogin, setPendulumApp, setSelf } from "./logic.mjs";
 import { readFacts, reconcile, stateSettings } from "./reconcile.mjs";
-import { READ_BACK } from "./resume.mjs";
+import { READ_BACK, serveNext } from "./resume.mjs";
 import { RESTART_LABEL, RESTART_LABEL_SPEC, labelTrust, restoreCommand } from "./stop.mjs";
 import { drive } from "./steps.mjs";
 
@@ -74,8 +74,8 @@ export function discardsText(n, d) {
 
 /**
  * The commands that follow a result `r`, each with why: after a stop, the resume that is its way back; after a restart,
- * `pendulum wait` (and with Draft on, its removal first, which the restart waits for; and for a local Objective with no
- * serve running in this clone, `pendulum serve`, as resume.mjs resumeNext says); the same command again where a read or
+ * `pendulum wait` (and with Draft on, its removal first, which the restart waits for; and for a local Objective what
+ * resume.mjs serveNext says of the serve that takes it up); the same command again where a read or
  * a write may change on a second try; and for a refusal, what moves it.
  */
 export function haltNext(r, { serve = undefined, checkout = null } = {}) {
@@ -86,7 +86,7 @@ export function haltNext(r, { serve = undefined, checkout = null } = {}) {
   if (r.outcome === "checked") return [{ why: "only on the user's yes: applies the restart, which discards what is listed", command: haltCommand(r.kind, r.issue, repo) }];
   if (r.outcome === "restarted") {
     const held = r.to?.state === "Draft" ? [{ why: "Draft holds it, and the restart waits for Draft's removal: remove it on the user's yes", command: `gh issue edit ${r.issue} --repo ${repo} --remove-label ${DRAFT_LABEL}` }] : [];
-    const local = r.route === "local" && serve?.running !== true && serve?.running !== null ? [{ why: serve === undefined ? `a local Objective restarts only under a serve of ${repo} on its machine: start one in a clone there if none runs` : "no serve runs in this clone, and a local Objective restarts only under one", command: checkout ? `pendulum serve --checkout ${checkout}` : "pendulum serve" }] : [];
+    const local = serveNext(r, { serve, checkout }, "restarts");
     return [...held, wait("one JSON line when it Blocks, asks a Question, goes In review, merges or closes"), ...local];
   }
   if (r.outcome === "unconfirmed" || r.outcome === "failed") return [again("reads the facts again and writes only what is still missing")];

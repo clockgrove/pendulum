@@ -7,7 +7,8 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Local, SERVE_RECORD, deadHereHolder, holderId, inheritedHolder, liveStage, localServeStatus, localServeText, machineIdentity, settingsAgeText, settingsReadStep, switchStep } from "../scripts/local.mjs";
+import { Local, deadHereHolder, holderId, inheritedHolder, liveStage, localServeStatus, localServeText, machineIdentity, repoServe, serveRecordFile, servesDir, settingsAgeText, settingsReadStep, switchStep } from "../scripts/local.mjs";
+import { resumeNext } from "../scripts/lib/resume.mjs";
 import { processRecord, sameProcess } from "../scripts/lib/proc.mjs";
 import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, hostAfterFailedLaunch, launchStage } from "../scripts/stage-host.mjs";
 import { committedWorkflowNow } from "../scripts/lib/local.mjs";
@@ -724,12 +725,22 @@ test("liveStage: a stage whose host wrote its exit record has ended, though the 
 test("pendulum status names this clone's serve: its release while its process runs, else that it is not running (#1125)", () => {
   const checkout = mkdtempSync(join(tmpdir(), "clone-"));
   assert.equal(localServeStatus(checkout), null);
-  mkdirSync(join(checkout, ".pendulum"));
-  const file = join(checkout, ".pendulum", SERVE_RECORD);
-  writeFileSync(file, JSON.stringify({ ...processRecord(process.pid), holder: "h", release: "v9.9.9", since: 1 }));
-  assert.deepEqual(localServeStatus(checkout), { running: true, pid: process.pid, holder: "h", release: "v9.9.9", since: 1, settingsAt: null });
+  mkdirSync(servesDir(), { recursive: true });
+  const file = serveRecordFile(checkout);
+  writeFileSync(file, JSON.stringify({ ...processRecord(process.pid), holder: "h", release: "v9.9.9", since: 1, checkout, repo: "o/r" }));
+  assert.deepEqual(localServeStatus(checkout), { running: true, pid: process.pid, holder: "h", release: "v9.9.9", since: 1, settingsAt: null, checkout, repo: "o/r" });
   writeFileSync(file, JSON.stringify({ ...processRecord(process.pid), start: "1", holder: "h", release: "v9.9.9", since: 1 }));
   assert.equal(localServeStatus(checkout).running, false, "its pid now names another process");
+});
+
+test("resume from a second clone names the serve of the same repository running from another checkout here, and suggests none (#1488)", () => {
+  const home = mkdtempSync(join(tmpdir(), "home-"));
+  const [serving, second] = [mkdtempSync(join(tmpdir(), "clone-")), mkdtempSync(join(tmpdir(), "clone-"))];
+  mkdirSync(servesDir(home), { recursive: true });
+  writeFileSync(serveRecordFile(serving, home), JSON.stringify({ ...processRecord(process.pid), holder: "h", release: "v9.9.9", since: 1, checkout: serving, repo: "Acme/App" }));
+  const serve = repoServe({ checkout: second, repo: "acme/app", home });
+  assert.equal(serve.checkout, serving);
+  assert.deepEqual(resumeNext({ issue: 7, repo: "acme/app", route: "local", outcome: "resumed" }, { serve, checkout: second }).map((x) => x.command), ["pendulum wait 7 --repo acme/app", `pendulum status 7 --checkout ${serving}`]);
 });
 
 test("switchStep: serve's own process starts again on a ready release once every stage in flight here runs in its own process (#1125)", () => {
