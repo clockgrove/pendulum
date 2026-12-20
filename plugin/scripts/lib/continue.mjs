@@ -277,12 +277,17 @@ export function keptPrompt(prompt, { note = "" } = {}) {
  * What a failed install (checkout.mjs installDeps: {ok, reason}) means for a work stage: `block` with its reason, as for
  * any stage; but on a continued stage's kept checkout, whose pass may have stopped mid-way through a dependency change
  * (a manifest edited, its lockfile not yet), the pass goes on and is told (`note`), so it can finish that change,
- * unless a program the install runs is missing (`absent`), which no pass can fix. {} when the install succeeded.
+ * unless a program the install runs is missing (`absent`), which no pass can fix. With Pendulum's merge of the default
+ * branch waiting for its conflict pass (`merging`, #1499), the install ran on the branch's own tree, which that merge
+ * replaces: the stage goes on (`later`), and the install runs again on the resolved merge, so a fix of the install on
+ * the default branch takes effect. {} when the install succeeded.
  */
-export function installEnd(result, { continued, command }) {
+export function installEnd(result, { continued, command, merging = false }) {
   if (result.ok) return {};
   // A program the install needs that is not there (installDeps `absent`) is setup's to bring, never the pass's.
-  if (!continued || result.absent?.length) return { block: result.reason };
+  if (result.absent?.length) return { block: result.reason };
+  if (merging) return { later: true };
+  if (!continued) return { block: result.reason };
   return { note: `Pendulum's install (${command}) failed on this checkout, which keeps your unfinished changes: finish any dependency change, its lockfile included, and install before you validate.` };
 }
 
