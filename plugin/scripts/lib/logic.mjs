@@ -1318,6 +1318,18 @@ export function clip(text, max = REASON_MAX) {
  * the 1.0 streak skips an Objective whose only stops were these (bench/README.md, Block causes). Anything Pendulum cannot place
  * is `pendulum`, never external.
  */
+/**
+ * #1498: the cause updateGuard (update.mjs) refuses a conflict pass's merge with when the only thing left open is a
+ * clash the pass recorded (one key, two values): not a Block's cause, but the mark that the stage asks (clashAsked).
+ */
+export const CLASH_CAUSE = "clash";
+
+/**
+ * #1498: the exit for a refusal `reason` with cause `cause`: a Question naming the clash when the cause is CLASH_CAUSE,
+ * else null. The one decision every route makes on it (decideExit for the work stage's, review.mjs for its update).
+ */
+export const clashAsked = (reason, cause) => (reason && cause === CLASH_CAUSE ? { exit: "question", reason } : null);
+
 export const BLOCK_CAUSES = Object.freeze({
   "max-usd": Object.freeze({ external: true, what: "Pendulum's max_usd cap reached" }),
   "max-objective-usd": Object.freeze({ external: true, what: "Pendulum's max_objective_usd cap reached: the Objective's known spend across its stages" }),
@@ -1828,6 +1840,9 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
   // GitHub's Git LFS quota or storage (the outbox's `lfs-quota` refusal) is a plan limit a person raises; any other LFS refusal is setup.
   if (lfsRefused) return { exit: "blocked", reason: pushRejected || "Git LFS refused the upload (quota or storage)", cause: lfsQuota ? "provider-quota" : "setup" };
   if (lfsPlain.length) return { exit: "blocked", reason: `committed as plain git blobs though .gitattributes routes them to Git LFS: ${lfsPlain.slice(0, 5).join(", ")}`, cause: "work" };
+  // #1498: a conflict left open only by the clashes its pass recorded is the owner's to answer, on any route.
+  const clash = clashAsked(unresolved, unresolvedCause) ?? clashAsked(pushRejected, pushCause);
+  if (clash) return clash;
   // Pendulum refused or GitHub rejected a push (outbox.mjs): what GitHub holds is not what was checked. Always Blocked.
   if (pushRejected) return { exit: "blocked", reason: /^push rejected/.test(pushRejected) ? pushRejected : `push refused: ${pushRejected}`, cause: Object.hasOwn(BLOCK_CAUSES, pushCause ?? "") ? pushCause : "work" };
   // A provider's refusal (usage.mjs providerRefusal) is never retried: it Blocks at once, naming the refusal.

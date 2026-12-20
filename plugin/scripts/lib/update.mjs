@@ -8,7 +8,7 @@ import { posix } from "node:path";
 import { USAGE_LIMIT, UsageLimitReached } from "./harness.mjs";
 import { shellQuote } from "./handover.mjs";
 import { commandFailed, log } from "./inputs.mjs";
-import { conflictFiles } from "./logic.mjs";
+import { CLASH_CAUSE, conflictFiles, decisionsSection } from "./logic.mjs";
 import { NetworkDown, OUTAGE, networkBack, unreachable } from "./network.mjs";
 
 const SIDE = { main: "the default branch", branch: "the branch" };
@@ -50,9 +50,13 @@ const regenerated = (regenerate) =>
  * conflicted region: where one side rewrote it, that side's text is the base and the other side's change is re-applied
  * to it by intent. Which side rewrote a region is the pass's to read from the two changes: Pendulum names none.
  * `regenerate`: the repository's regeneration command (regenerated). #1498: the draft's lockfiles Pendulum regenerates
- * itself (`draft.relock`, outbox.mjs box.draft) are named as such, never as files to resolve.
+ * itself (`draft.relock`, outbox.mjs box.draft) are named as such, never as files to resolve. Where both sides only add
+ * entries (keys of a map, items of a list) the pass keeps both; where they give one key two values it keeps the default
+ * branch's and records the clash in ANSWERS_FILE (clashesOf), which ends the stage as a Question (updateGuard).
+ * `decisions`: the maintainers' decisions the stage's other passes get (session.mjs objectiveDecisions), shown as they
+ * are (logic.mjs decisionsSection), so a Question's answer settles its clash in the next pass.
  */
-export function conflictBrief({ branch, defaultBranch, draft, cause = "after a sibling merged", open = null, regenerate = "" }) {
+export function conflictBrief({ branch, defaultBranch, draft, cause = "after a sibling merged", open = null, regenerate = "", decisions = [] }) {
   const files = open ?? draft.conflicts;
   const relock = open ? [] : (draft.relock ?? []);
   const relocked = relock.length
@@ -72,8 +76,35 @@ export function conflictBrief({ branch, defaultBranch, draft, cause = "after a s
   const rebuild = files.some((p) => rebuildOf(draft, p))
     ? ` Read both sides' changes to a file before you resolve it, and decide each conflicted region on its own. Where one side rewrote the region (replaced or restructured it, where the other only edited within it), take that side's text of the region as it stands, whole, and re-apply the other side's change to it by intent: what that change adds, removes or renames, carried to where the content is now. Carry everything that change adds into the new text, placed where it now belongs. Never splice the old shape back in: do not fit the rewritten text into the other side's old lines, and do not bring back lines the rewrite removed in order to hold the other side's change; leave out only an edit to lines the rewrite removed outright, which has nothing left to apply to. Two regions of one file may go opposite ways.`
     : "";
-  const how = `Edit only ${files.length > 1 ? "these files" : "this file"}: resolve each conflict keeping both the default branch's change and this branch's intent, and leave no marker line.${rebuild} A file one side deleted can be kept, adapted or deleted; where you delete one the other side changed, carry that change to where the file's content moved, if it moved into a conflicted file.${regenerated(regenerate)} The branch's version is \`git show ${draft.from}:<path>\`, the default branch's \`git show ${draft.onto}:<path>\`, and the branch's whole change \`git diff ${draft.onto}...${draft.from}\`. Pendulum builds the merge commit from these files as your working tree has them: you need not commit, and nothing else you change (any other file, a commit, a rebase, merge, reset or stash) is taken. Never fetch or pull. You may run the tests that cover these files. Then stop. Do not ask questions.`;
-  return `${head}${relocked}\n\n${list}\n\n${how}`;
+  const clash = ` Where both sides only add entries (keys of a map, items of a list), keep both sides' entries. Where both give the same key different values, do not guess: unless a maintainer decision below says which value it keeps, keep the default branch's value there and record the clash in \`$PENDULUM_OUT/${ANSWERS_FILE}\` as one JSON object, {"clashes": [{"path": "<file>", "key": "<the key>", "ours": <this branch's value>, "theirs": <the default branch's value>}]}; Pendulum then asks the Objective's owner which to keep. Record nothing else there.`;
+  const how = `Edit only ${files.length > 1 ? "these files" : "this file"}: resolve each conflict keeping both the default branch's change and this branch's intent, and leave no marker line.${clash}${rebuild} A file one side deleted can be kept, adapted or deleted; where you delete one the other side changed, carry that change to where the file's content moved, if it moved into a conflicted file.${regenerated(regenerate)} The branch's version is \`git show ${draft.from}:<path>\`, the default branch's \`git show ${draft.onto}:<path>\`, and the branch's whole change \`git diff ${draft.onto}...${draft.from}\`. Pendulum builds the merge commit from these files as your working tree has them: you need not commit, and nothing else you change (any other file, a commit, a rebase, merge, reset or stash) is taken. Never fetch or pull. You may run the tests that cover these files. Then stop. Do not ask questions.`;
+  const decided = decisionsSection(decisions);
+  return `${head}${relocked}\n\n${list}\n\n${how}${decided ? `\n\n${decided}` : ""}`;
+}
+
+/**
+ * #1498: the clashes a conflict pass recorded in ANSWERS_FILE (`text`): each {path, key, ours, theirs} whose `path` is
+ * one of `paths` (the draft's conflicted files) and whose `key` is a string, the values as JSON text. Anything else (no
+ * file, no JSON, another shape, the corrective pass's answers) records none.
+ */
+export function clashesOf(text, paths) {
+  let v = null;
+  try {
+    v = JSON.parse(String(text ?? ""));
+  } catch {
+    return [];
+  }
+  const value = (x) => JSON.stringify(x ?? null);
+  return (Array.isArray(v?.clashes) ? v.clashes : []).filter((c) => paths.includes(c?.path) && typeof c.key === "string" && c.key).map((c) => ({ path: c.path, key: c.key, ours: value(c.ours), theirs: value(c.theirs) }));
+}
+
+/**
+ * #1498: the Question the clashes `clashes` (clashesOf) ask: each file, key and both values, and which to keep. Each
+ * name and value is one JSON string of repository text.
+ */
+export function clashQuestion({ clashes, branch, defaultBranch }) {
+  const each = clashes.map((c) => `in ${JSON.stringify(c.path)}, key ${JSON.stringify(c.key)}: ${branch} has ${c.ours}, \`${defaultBranch}\` has ${c.theirs}`).join("; ");
+  return `merging \`${defaultBranch}\` into ${branch}, both sides give ${clashes.length > 1 ? "keys" : "a key"} different values: ${each}. Which value should the merge keep${clashes.length > 1 ? " for each" : ""}? Answer in a comment; the next conflict pass keeps the value it names. Nothing of this merge was pushed`;
 }
 
 /**
@@ -224,6 +255,8 @@ export function correctiveSaid({ lost, ran, same = [] }) {
  *   hunk and the timeout, refused as Pendulum's (`outbox.errorCause` "pendulum"), not the work's;
  * - the regeneration check (`regenerate.check(paths)`) on the declared generated paths the draft took the default
  *   branch's side of; `regenerate.command` is the repository's command, which the passes' briefs name.
+ * #1498: before any check on content, a merge built exactly whose pass recorded clashes (`answers`, clashesOf) refuses
+ * with cause CLASH_CAUSE and the Question naming them (clashQuestion), which every route asks (logic.mjs clashAsked).
  * `again(brief)` runs one more harness pass on the checkout and resolves whether it ran (falsy: none may run, or the
  * one started ran no turn, harness.mjs ranNoTurn): only a pass that ran is named as one that did not restore a hunk.
  * `progress`: where the check's note goes (outbox rebaseNote). A result built exactly that the check on content stops,
@@ -238,6 +271,15 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
   let built = await outbox.result(draft);
   if (!built.problem && built.open.length && again && (await again(conflictBrief({ branch, defaultBranch, draft, open: built.open, regenerate: regenerate?.command ?? "" })))) built = await outbox.result(draft);
   const exact = () => built.problem || (built.open.length ? unresolvedWhy(built) : "");
+  // #1498: a merge built exactly whose pass recorded clashes asks which value each key keeps: nothing is pushed, judged
+  // or kept for accept-merge, since the answer decides and the next pass applies it.
+  const clashes = !exact() && answers ? clashesOf(answers.read(), draft.conflicts) : [];
+  if (clashes.length) {
+    const why = clashQuestion({ clashes, branch, defaultBranch });
+    outbox.block(why, { cause: CLASH_CAUSE });
+    log(why);
+    return why;
+  }
   // #1426: the corrective pass's claims that the default branch superseded a hunk; one the check accepted is `settled`
   // (who answered what), so a later round of the same check, after a restore elsewhere, does not ask about it again.
   let claims = [];

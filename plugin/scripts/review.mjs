@@ -26,7 +26,7 @@ import { ReadCache, keepStageReads, mirrorComments, addLabels, checksOn, require
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { cutOffStands, refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
-import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, acceptanceEntries, capReached, conflictFiles, copilotCount, costByPhase, cutOffStop, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, diffPaths, findingPath, ruleFileCandidates, marker, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor, validationOutweighs } from "./lib/logic.mjs";
+import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, acceptanceEntries, capReached, clashAsked, conflictFiles, copilotCount, costByPhase, cutOffStop, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, diffPaths, findingPath, ruleFileCandidates, marker, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor, validationOutweighs } from "./lib/logic.mjs";
 import { SRT_GONE, agentUser, inLane } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, stageReadsFile, refusalExit, srtConfined } from "./lib/local.mjs";
@@ -3145,11 +3145,13 @@ async function main() {
       const up = await outbox.update(botWho);
       const draft = up.draft;
       const fix = `Fix by merging \`origin/${defaultBranch}\` into \`${branch}\` by hand, resolving the conflicts, and pushing it.`;
+      // A Block, or the Question a conflict's recorded clash asks (logic.mjs clashAsked, #1498).
       const blockWith = async (reason, cause = "work") => {
         log(reason);
         await dropLabel();
-        await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason, fix, cause, notify: inputs.notify, stage: "review" }, token);
-        await finish("blocked", reason);
+        const exit = clashAsked(reason, cause)?.exit ?? "blocked";
+        await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit, reason, ...(exit === "blocked" ? { fix, cause } : {}), notify: inputs.notify, stage: "review" }, token);
+        await finish(exit, reason);
       };
       if (!up.sha && (draft.handover.length || draft.person.length)) {
         // A person's to resolve, never the agent's: the hand-over notice on the issue names the paths (worker.mjs protectedConflict).
@@ -3175,7 +3177,7 @@ async function main() {
           await io.collect();
         };
         const stopped = () => crashed(last) || last.timedOut || last.budgetExceeded || last.refusal;
-        await conflictPass(conflictBrief({ branch, defaultBranch, draft, cause: "since the PR's last push", regenerate: inputs.regenerate }));
+        await conflictPass(conflictBrief({ branch, defaultBranch, draft, cause: "since the PR's last push", regenerate: inputs.regenerate, decisions }));
         const keptCheck = openKeptCheck({ inputs, stage: decisionStage });
         const again = async (brief) => {
           if (stopped() || remainingMs(deadlineAt) <= 0) return false;
