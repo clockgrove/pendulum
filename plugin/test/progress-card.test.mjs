@@ -755,3 +755,10 @@ test("#1396: a stage a `resumed` record started says that record's cause on its 
   assert.deepEqual(RESUME_CAUSES.map((cause) => said({ step: "setup", resumeCause: cause })), [["commands"], ["launch"], ["unjudged"]]);
   assert.deepEqual([said({ step: "setup" }), said({ step: "setup", resumeCause: "toString" })], [[], []]);
 });
+
+test("#1518: a stage waiting on anything but an outside reviewer says its own reason", () => {
+  const reason = "waiting for the required checks on faa525c after the review";
+  const { card } = SHORT_STAGE("waiting", endStep({ issue: 1730, exit: "waiting", reason }));
+  const lines = card.split("\n").filter((l) => l.startsWith(">"));
+  assert.deepEqual(lines, ["> **What to do:** nothing; Pendulum goes on by itself.", ">", `> **Why:** ${reason}`]);
+});
