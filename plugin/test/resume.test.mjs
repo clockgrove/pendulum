@@ -5,7 +5,7 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { LEASE_MS, exitRecord, exitsBody, factsOf, leaseBody, reconcile } from "../scripts/lib/reconcile.mjs";
-import { READ_BACK, resumeCounted, resumeIO, resumeNext, resumeObjective, resumeSteps, resumeVerdict } from "../scripts/lib/resume.mjs";
+import { READ_BACK, resumeCounted, resumeIO, resumeNext, resumeObjective, resumeSteps, resumeVerdict, unreadRefusal } from "../scripts/lib/resume.mjs";
 import { blockMarker, pendulumAppId, selfLogin, setPendulumApp, setSelf } from "../scripts/lib/logic.mjs";
 import { pickEnds } from "../scripts/lib/act.mjs";
 
@@ -317,4 +317,10 @@ test("Draft on and a local loop's stage paused under its lease: resume removes D
   // One lost with no record under its lease is no pause.
   assert.equal(resumeVerdict(issueWith(facts({ lease, read: { comments: [] } }), { draft: true, local: true })).lost.paused, false);
   assert.deepEqual(resumeNext({ issue: 7, repo: "acme/app", route: "local", outcome: "resumed", lost: v.lost }, { checkout: "/src/app" }).map((x) => x.command), ["pendulum serve --checkout /src/app", "pendulum wait 7 --repo acme/app"]);
+});
+
+test("#1492 a read GitHub refuses the command's token (403) is a token refusal, not one to try again; a rate limit is", () => {
+  const saved = { repo: "o/r", file: "/home/u/.config/pendulum/tokens/o/r" };
+  assert.equal(unreadRefusal("writers", { status: 403 }, saved).code, "token");
+  assert.equal(unreadRefusal("writers", { status: 403, rateLimited: true }, saved).code, "unread");
 });

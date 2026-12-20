@@ -7,7 +7,7 @@
 // An open issue that blocks a started Objective (a GitHub issue dependency) stops its stage the same way (stopCause
 // "blocked", #1467), with no label of a person's: it goes on by itself once every blocker has closed.
 import { exitsOf, exitsRetire, lastAskedAt, lastBlockAt, project as draw } from "./reconcile.mjs";
-import { blockedByRelations, collaboratorPermission, dequeuePr, findPr, findProject, getIssue, getPr, labeledAtIn, listComments, listTimeline, mergeQueueEntry, removeLabel, rest, setDraft, upsertComment } from "./github.mjs";
+import { blockedByRelations, collaboratorPermission, permissionRefused, dequeuePr, findPr, findProject, getIssue, getPr, labeledAtIn, listComments, listTimeline, mergeQueueEntry, removeLabel, rest, setDraft, upsertComment } from "./github.mjs";
 import { DRAFT_LABEL, activationEvents, latestDraftEvent } from "./activation.mjs";
 import { log } from "./inputs.mjs";
 import { drive } from "./steps.mjs";
@@ -44,16 +44,28 @@ const names = (issue) => (issue?.labels || []).map((l) => (typeof l === "string"
  * with triage access, and any App installed with issue write, apply labels: a person (a `User`, never a Bot or an App)
  * on the repository's writer list (github.mjs primeWriters, read once per process), a maintainer the workflow pins by
  * id, else one whose permission GitHub reads as write or more. Returns the check of an event's `actor`: true, false, or
- * "unread" when that permission read failed for now (no answer: the caller decides at its next tick). Each login's
- * permission is read at most once per check made here.
+ * "unread" when that permission read failed for now (no answer: the caller decides at its next tick). With `refusals`
+ * (a person's command: resume, stop, restart, accept-merge), GitHub refusing the token that read (github.mjs
+ * permissionRefused) rejects with its error instead, which no second try fixes (#1492). Each login's permission is read
+ * at most once per check made here.
  */
-export function labelTrust(repo, opts) {
+export function labelTrust(repo, opts, { refusals = false } = {}) {
   const reads = new Map();
   return async (actor) => {
     const known = labelVouches(actor);
     if (known !== null) return known;
     const key = actor.login.toLowerCase();
-    if (!reads.has(key)) reads.set(key, collaboratorPermission(repo, actor.login, opts).then((p) => labelVouches(actor, p), () => "unread"));
+    if (!reads.has(key))
+      reads.set(
+        key,
+        collaboratorPermission(repo, actor.login, opts).then(
+          (p) => labelVouches(actor, p),
+          (e) => {
+            if (refusals && permissionRefused(e)) throw e;
+            return "unread";
+          },
+        ),
+      );
     return reads.get(key);
   };
 }

@@ -65,7 +65,7 @@ import { RELAYED_NAMES } from "./lib/gateway-relay.mjs";
 import { passMaxUsd } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, procRows, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
-import { SRT_FIX, LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, claudeTranscript, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessHiddenLinks, harnessLinks, startMarkDir, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
+import { SRT_FIX, LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, claudeTranscript, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessHiddenLinks, harnessLinks, startMarkDir, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, fineGrainedToken, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
 import { JOB_TOKEN_LOGIN, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp, STATE_LABELS } from "./lib/logic.mjs";
 import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, partsBlock, planExit, planIn, planRefusal, planProofsIn } from "./lib/ledger.mjs";
@@ -1281,7 +1281,7 @@ export function checkToken(repoFull, token, { max = LOCAL_BOUNDS.PENDULUM_LOCAL_
  * what refuses the token, what is probed and when the probes stop.
  */
 export function* tokenCheckSteps(repoFull, token, max) {
-  if (!token.startsWith("github_pat_")) throw new Error("the local token must be a fine-grained token limited to this repository; a classic token or a gh login reaches every repository you can");
+  if (!fineGrainedToken(token)) throw new Error(NOT_FINE_GRAINED);
   const unknownReach = (message) => Object.assign(new Error(message), { again: true });
   let reach;
   try {
@@ -6144,6 +6144,15 @@ function sessionToken(repoFull) {
   throw new Error(`no token: save one for local mode with \`pendulum token set\` (${tokenFile(repoFull)}), or log in with gh`);
 }
 
+/**
+ * Where sessionToken's token for a repository comes from, for a refusal that names it (resume.mjs unreadRefusal):
+ * `{repo, env}` PENDULUM_LOCAL_TOKEN, `{repo, file}` the saved token, else `{repo}`, the gh login.
+ */
+function sessionTokenFrom(repoFull, env = process.env) {
+  if (env.PENDULUM_LOCAL_TOKEN?.trim()) return { repo: repoFull, env: "PENDULUM_LOCAL_TOKEN" };
+  return localToken(repoFull, env) ? { repo: repoFull, file: tokenFile(repoFull) } : { repo: repoFull };
+}
+
 /** The clone a session command (`issue`, `deliver`, `post-review`) runs in: its top directory, repository and token. */
 function sessionClone(flags) {
   const dir = cloneTop(resolve(flags.checkout || process.cwd()));
@@ -7519,7 +7528,7 @@ async function objectiveCommandContext(flags, env) {
   const { inputs, notes } = await repoSettings(repoFull, { token, env });
   for (const line of notes) log(line);
   const appRead = { noRateWait: true, deadlineAt: Date.now() + APP_ID_READ_MS, signal: AbortSignal.timeout(APP_ID_READ_MS) };
-  return { repo: repoOf(repoFull), token, checkout, serve: repoServe({ checkout, repo: repoFull }), how: { label: inputs.objectiveLabel, maxParts: inputs.maxParts, settings: stateInputs(inputs), appId: flags.app ?? null, appRead, checkout } };
+  return { repo: repoOf(repoFull), token, checkout, serve: repoServe({ checkout, repo: repoFull }), how: { label: inputs.objectiveLabel, maxParts: inputs.maxParts, settings: stateInputs(inputs), appId: flags.app ?? null, appRead, checkout, tokenFrom: sessionTokenFrom(repoFull) } };
 }
 
 /**
@@ -7578,7 +7587,8 @@ export async function acceptMergeCommand(issue, flags, { out = (t) => process.st
     return { defaultBranch, protectedList: protectedPaths(inputs.protectedAdditions), setup: inputs.setup, setupContext: { env: process.env, roots: [dir] }, author: commitAuthor(await gitIdentity(null, opts.token)), base: tmp.pendulum };
   };
   try {
-    const r = await acceptMerge(repo, issue, opts, { dir, accept: flags.accept ?? null, defaultBranch, context, checkout: dir, serve, resumeWith: { label: objectiveLabel, maxParts, settings: stateInputs(settings), appId: flags.app ?? null, appRead, checkout: dir, serve } });
+    const tokenFrom = sessionTokenFrom(repoFull);
+    const r = await acceptMerge(repo, issue, opts, { dir, accept: flags.accept ?? null, defaultBranch, context, checkout: dir, serve, tokenFrom, resumeWith: { label: objectiveLabel, maxParts, settings: stateInputs(settings), appId: flags.app ?? null, appRead, checkout: dir, serve, tokenFrom } });
     out(flags.json ? `${JSON.stringify(r, null, 2)}\n` : acceptMergeText(r));
     return r.exit;
   } finally {

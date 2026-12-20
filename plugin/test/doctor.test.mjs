@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { actionsReadCheck, credentialChecks, loggedJob, dependenciesVerdict, doctorArgs, expressionShape, jobTokenCheck, linuxRunner, mergeTickCheck, nodeCheck, ownedTickCheck, reviewGuardCheck, boardRow, srtCheck, srtVersion, waitingLabelRow, workflowJobDiffs, workflowText } from "../scripts/doctor.mjs";
+import { actionsReadCheck, credentialChecks, issuesWriteCheck, localTokenRow, loggedJob, dependenciesVerdict, doctorArgs, expressionShape, jobTokenCheck, linuxRunner, mergeTickCheck, nodeCheck, ownedTickCheck, reviewGuardCheck, boardRow, srtCheck, srtVersion, waitingLabelRow, workflowJobDiffs, workflowText } from "../scripts/doctor.mjs";
 import { parseYaml } from "../scripts/lib/yaml.mjs";
 import { POINTER_HEAD, defaultFetch, lfsVersion } from "../scripts/lib/lfs.mjs";
 import { LFS_FETCH_WARN_BYTES, lfsFetchCheck } from "../scripts/doctor.mjs";
@@ -311,6 +311,13 @@ test("#1384 doctor: a token GitHub refuses Actions (403, or 404 to the listing) 
   assert.equal(actionsReadCheck({ error: { status: 404 }, at: "log" }).status, "WARN");
   assert.equal(actionsReadCheck({ none: true }).status, "WARN");
   assert.equal(actionsReadCheck({ error: { status: 403, rateLimited: true }, at: "log" }).status, "WARN");
+});
+
+test("#1485 doctor: a local token GitHub forbids an issue with no title fails; one refused as invalid passes", () => {
+  assert.equal(issuesWriteCheck({ status: 403 }, "o/r").status, "FAIL");
+  assert.equal(issuesWriteCheck({ status: 422 }, "o/r").status, "PASS");
+  assert.equal(localTokenRow("o/r", "github_pat_x", { status: 401 }).status, "FAIL", "an expired or revoked token");
+  assert.equal(localTokenRow("o/r", "ghp_x", null).status, "FAIL", "a classic token, which serve refuses");
 });
 
 test("#1384 doctor reads the log of a job that ran steps, not a skipped one", () => {

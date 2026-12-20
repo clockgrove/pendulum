@@ -21,7 +21,7 @@ import { tarAsAgent, untarAsAgent } from "./lib/untar.mjs";
 import { preparePendulumHome, realRoots, runnerLaunch } from "./lib/claude-runner.mjs";
 import { CODEX_RUNNER_HOME, CONFINEMENT_PROBE, DECOY_LAUNCH, PROBE_MARKER, offListHost, resetCodexState } from "./lib/codex-runner.mjs";
 import { randomBytes } from "node:crypto";
-import { COLUMNS, actionsRefused, blockedByRelations, collaboratorPermission, findProject, getRepo, ghLoginToken, jobLogRead, listRulesets, repoOf, rest, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
+import { COLUMNS, actionsRefused, blockedByRelations, permissionRefused, collaboratorPermission, findProject, getRepo, ghLoginToken, jobLogRead, listRulesets, repoOf, rest, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
 import { APP_ID_VARIABLE, GATE_SETTINGS, UNION_LOCAL_SETTINGS, localRoute, unionList, valueProblem, appIdVariable, PENDULUM_VERSION, validationRun, GUESS_MAX_HOURS, guessHoursMs, timeZoneName, localLimits, machineSettings, input, mask, logTo, readFlags, resolveInputs, workflowDriftLines, workflowSettings, appliedLayers, ignoredLines, layerLines, organizationVariablesLine, settingLayers, workflowHarness } from "./lib/inputs.mjs";
 import { machineZone } from "./lib/clock.mjs";
 import { RELEASE_TAG, REVIEW_LABEL, olderRelease, commandRefs, commandText, dependenciesRefused, parseMaintainer, protectedPaths, refusalReason, selfLogin, setupGuard, unprotectedFiles } from "./lib/logic.mjs";
@@ -33,7 +33,7 @@ import { unprefixedGatewayKey, unrelayedGatewayKeys } from "./lib/worker-relay.m
 import { backend } from "./lib/backend.mjs";
 import { LFS_FETCH_WARN_BYTES, defaultFetch, lfsVersion, usesLfs } from "./lib/lfs.mjs";
 import { ROUTE_CREDENTIAL_INPUTS, ROUTE_SECRETS, accountEnv, accountSecretText, accountToken, chatgptLogin, defaultAccount, jobLevelCredentials, loadAccounts, routeAccounts, routeAccountsText, routeAutoSetting, routeCredentialEnv, routeCredentialSecrets, routeInputs, routeSecretSuffix, routeStageAccount, sandboxRoots } from "./lib/accounts.mjs";
-import { LOCAL_DOMAINS, SRT_FIX, SRT_FLOOR, TOKEN_LINK_FIX, cloneRepo, codexLocalConfig, tokenLinkDetail, codexWrapper, credentialPaths, committedWorkflowEnv, droppedDomains, gitGuardScript, harnessInstall, harnessHiddenLinks, harnessLinks, harnessLogins, harnessOuterSettings, realish, stageReads, stageLogin, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, localToken, loginsExposedBy, ownLogin, ownLoginProblems, outerProbe, sandboxDroppedHosts, readWorkflowEnv, srtAtFloor, srtVersion, stageTemp, stageTmpBase, workflowEnv, writeOuterBwrap } from "./lib/local.mjs";
+import { LOCAL_DOMAINS, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, SRT_FIX, fineGrainedToken, SRT_FLOOR, TOKEN_LINK_FIX, cloneRepo, codexLocalConfig, tokenLinkDetail, codexWrapper, credentialPaths, committedWorkflowEnv, droppedDomains, gitGuardScript, harnessInstall, harnessHiddenLinks, harnessLinks, harnessLogins, harnessOuterSettings, realish, stageReads, stageLogin, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, localToken, loginsExposedBy, ownLogin, ownLoginProblems, outerProbe, sandboxDroppedHosts, readWorkflowEnv, srtAtFloor, srtVersion, stageTemp, stageTmpBase, workflowEnv, writeOuterBwrap } from "./lib/local.mjs";
 import { parseYaml, workflowEvents, writeGrants } from "./lib/yaml.mjs";
 import { appIdSetLine, appIdWhyText, learnAppId } from "./lib/app-id.mjs";
 import { AGENT_HOME, AGENT_USER, agentHomeProblem, agentLauncher } from "./lib/agent.mjs";
@@ -712,6 +712,67 @@ export async function probeActionsRead({ repo, token }) {
   }
 }
 
+/** Where a person grants local mode's token Issues write: GitHub's own page for fine-grained tokens. */
+const ISSUES_GRANT = "on https://github.com/settings/personal-access-tokens open this repository's token, then under Repository permissions set Issues to Read and write (docs/LOCAL.md, Set it up, step 2)";
+
+/**
+ * Whether local mode's token may write the repository's issues and labels, as `file-plan`, `file-issue` and the local
+ * loop do with it (#1485): a fine-grained token's Issues write grants both. GitHub lists no fine-grained token's own
+ * permissions, and the repository's `permissions` it answers such a token with are its person's role, not the token's,
+ * so doctor takes GitHub's answer to an issue with no title (probeIssuesWrite), which it refuses before anything is
+ * created: 422 where the token may write issues, 403 (no rate limit) or 404 where it may not, as copilotWriteProbe
+ * reads it. Any other answer leaves it not verified. `answer`: {status, rateLimited}.
+ */
+export function issuesWriteCheck({ status, rateLimited = false }, repoFull) {
+  const name = "issues write";
+  if (status === 422) return PASS(name, "the local token may write the repository's issues and labels: GitHub refused an issue with no title as invalid (422), not as forbidden");
+  if (permissionRefused({ status, rateLimited }) || status === 404) return FAIL(name, `the local token lacks Issues write on ${repoFull}: GitHub answered ${status} to an issue with no title, so file-plan, file-issue and serve's issue and label writes are refused`, ISSUES_GRANT);
+  return WARN(name, `not verified: GitHub answered an issue with no title with ${status || "no answer"}${rateLimited ? " (rate limited)" : ""}`, `run doctor again; the token needs Issues write: ${ISSUES_GRANT}`);
+}
+
+/** probeIssuesWrite's one request: an issue with no title, which GitHub refuses before it creates anything. */
+export async function probeIssuesWrite({ repo, token }) {
+  try {
+    await rest(`repos/${repo.full}/issues`, { token, method: "POST", body: {}, noRateWait: true });
+    return { status: 201 };
+  } catch (e) {
+    return { status: e.status || 0, rateLimited: !!e.rateLimited };
+  }
+}
+
+/**
+ * The `local token` row: whether serve can start on local mode's token. FAIL with none, with one that is not
+ * fine-grained (lib/local.mjs fineGrainedToken, as serve's checkToken refuses it), or with one GitHub rejects (401 to
+ * `answer`, probeIssuesWrite's: expired or revoked); else PASS, saying GitHub accepts it only on an answer that shows
+ * it did (422, 201). The reach checkToken also refuses (another repository it can write) is serve's to check, by probes
+ * doctor does not make.
+ */
+export function localTokenRow(repoFull, token, answer = null) {
+  const name = "local token";
+  const make = `create a fine-grained token for this one repository (${LOCAL_TOKEN_PERMISSIONS}) and save it with \`pendulum token set\` in the clone, or export PENDULUM_LOCAL_TOKEN (docs/LOCAL.md, Set it up, step 2)`;
+  if (!token) return FAIL(name, `no token for ${repoFull}, so serve cannot start`, make);
+  if (!fineGrainedToken(token)) return FAIL(name, `${NOT_FINE_GRAINED}, so serve refuses it`, make);
+  if (answer?.status === 401) return FAIL(name, `GitHub rejected the token for ${repoFull} (401): it has expired or was revoked, so serve cannot start`, `make a new one: ${make}`);
+  const took = answer?.status === 422 || answer?.status === 201;
+  return PASS(name, took ? `a fine-grained token GitHub accepts for ${repoFull}` : `a fine-grained token for ${repoFull}, not rejected as expired or revoked (GitHub answered ${answer?.status || "nothing"})`);
+}
+
+/**
+ * Local mode's token, what serve, every local stage, file-plan and file-issue use: localTokenRow, then, once that
+ * passes, whether it may read CI job logs (actionsReadCheck), write issues and labels (issuesWriteCheck) and, unless no
+ * decision call runs (decision_route off, or gateway with no key), rerun flaky reds' failed jobs (rerunProbeCheck).
+ */
+export async function localTokenChecks({ inputs, env, repo, token, probeRerun = rerunProbeCheck }) {
+  const answer = token && fineGrainedToken(token) ? await probeIssuesWrite({ repo, token }) : null;
+  const row = localTokenRow(repo.full, token, answer);
+  if (row.status === "FAIL") return [row];
+  const out = [row];
+  if (deciderKind({ inputs, env }).name !== "off") out.push(await probeRerun({ repo, token }));
+  out.push(actionsReadCheck(await probeActionsRead({ repo, token })));
+  out.push(issuesWriteCheck(answer, repo.full));
+  return out;
+}
+
 /**
  * The ref the workflow's first `uses: clockgrove/pendulum@<ref>` calls (a step's, or a job's), read from the parsed YAML,
  * so a commented-out line is not one and a quoted value is; "" when there is none or the file does not parse.
@@ -988,7 +1049,7 @@ export async function dependenciesCheck({ repo, token }) {
   return dependenciesVerdict(await blockedByRelations(repo, n, { token }).then(() => ({}), (error) => ({ error })));
 }
 
-export async function githubChecks({ inputs, repo, token, app, notice = false, env = process.env, job = !!env.GITHUB_ACTIONS, local = backend(env).name === "local", probeRerun = rerunProbeCheck, accounts = env.PENDULUM_ACCOUNTS }) {
+export async function githubChecks({ inputs, repo, token, ownToken = null, app, notice = false, env = process.env, job = !!env.GITHUB_ACTIONS, local = backend(env).name === "local", probeRerun = rerunProbeCheck, accounts = env.PENDULUM_ACCOUNTS }) {
   const out = [];
   // The workflow listing and files its checks share: each read once in this call (readOnce, #1021).
   const workflowReads = new Map();
@@ -1002,11 +1063,8 @@ export async function githubChecks({ inputs, repo, token, app, notice = false, e
   else if (app?.appSlug) {
     out.push(...appPermissionChecks(app));
   } else if (token) out.push(PASS("app token", backend().name === "local" ? "local mode's token for this repository; permissions not verified" : "PENDULUM_APP_TOKEN supplied; permissions not verified"));
-  // Local red-check triage (the gateway's model with a key, else the stage's harness) reruns flaky reds with this token:
-  // doctor checks it may (not in a stage), unless no decision call runs (decision_route off, or gateway with no key).
-  if (local && !job && token && deciderKind({ inputs, env }).name !== "off") out.push(await probeRerun({ repo, token }));
-  // Every local stage reads CI job logs with this token (triage, the agent's CI requests): doctor checks it may.
-  if (local && !job && token) out.push(actionsReadCheck(await probeActionsRead({ repo, token })));
+  // Local mode's token (`ownToken`, "" for none; null when it was not read, its FAIL already a row), outside a stage.
+  if (local && !job && ownToken !== null) out.push(...(await localTokenChecks({ inputs, env, repo, token: ownToken, probeRerun })));
   // Which decider answers the decision calls (red-check triage, the drift advisory): where the key is read, a job or local mode.
   if (job || local) out.push(deciderCheck({ inputs, env }));
   // OpenRouter's key limits (GET /api/v1/key, free): Pendulum's decision key and the worker's relayed key.
@@ -3305,7 +3363,7 @@ async function main() {
   const autoAccount = process.env.GITHUB_ACTIONS ? process.env.PENDULUM_AUTO_ACCOUNT : wf.PENDULUM_AUTO_ACCOUNT;
   if (!local) results.push(...routeAccountChecks(accounts, autoAccount));
   if (!local) results.push(...(await holdsIssueChecks({ repo, opts: token ? { token } : {}, accounts, auto: autoAccount, self: app?.appSlug ? `${app.appSlug}[bot]` : selfLogin() })));
-  results.push(...(await githubChecks({ inputs, repo, token, app, local, accounts })));
+  results.push(...(await githubChecks({ inputs, repo, token, ownToken: linked ? null : ownToken, app, local, accounts })));
   results.push(...(await objectiveHostChecks({ inputs, repo, token })));
   results.push(...(await sandboxStorageChecks({ inputs, repo, token })));
   results.push(vercelSdkCheck());
