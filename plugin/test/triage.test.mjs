@@ -12,8 +12,8 @@ import { MIN_CONFIDENCE, TRIAGE_MODEL, TRIAGE_QUESTION, changedNames, failureSig
 import { checkWaitSteps, superseded } from "../scripts/lib/github.mjs";
 import { decideExit, freshPassDenied, latestRuns, setSelf } from "../scripts/lib/logic.mjs";
 import { besideRed, passedText } from "../scripts/lib/reds.mjs";
-import { fileLines, namedFiles } from "../scripts/lib/triage.mjs";
-import { BASE_PROBE_MS, allOnBase, baseFailureReason, baseMatch, baseWaitOf, commandRun, commandsDetail, keepProbe, probeJobs, probeTarget, sameKeptOut, undecidedOnBase } from "../scripts/lib/reds.mjs";
+import { fileLines, namedFiles, rerunJob } from "../scripts/lib/triage.mjs";
+import { BASE_PROBE_MS, PROBE_EVENTS, allOnBase, baseFailureReason, baseMatch, baseWaitOf, commandRun, commandsDetail, keepProbe, probeJobs, probeTarget, sameKeptOut, undecidedOnBase } from "../scripts/lib/reds.mjs";
 import { baseJudge, cappedFreshEnd, freshPassUsd, probeDeferral, queueDropBlock, redJudged, unchangedBlock, unchangedSteps } from "../scripts/lib/session.mjs";
 import { baseWaitBlock } from "../scripts/lib/base-wait.mjs";
 import { inOrder, noAnswer, refusal, stepsOf } from "./fixtures/steps.mjs";
@@ -1381,4 +1381,20 @@ test("#910 checkWaitSteps: the first read comes 15 s after the push, each pause 
     inOrder({ checkRuns: () => [pending], sleep: (s) => (sleeps.push(s.sleep), (t += s.sleep), undefined) }, key),
   );
   assert.deepEqual(sleeps.slice(0, 5), [15_000, 30_000, 60_000, 60_000, 60_000]);
+});
+
+test("#1515: the base probe never reruns a run started by hand: a dispatched run's job is refused with no rerun request", async () => {
+  const saved = globalThis.fetch;
+  const asked = [];
+  globalThis.fetch = async (url, init = {}) => {
+    asked.push(`${init.method || "GET"} ${new URL(url).pathname}`);
+    const body = /\/actions\/jobs\/7$/.test(url) ? { id: 7, run_id: 50, run_attempt: 1 } : { id: 50, run_attempt: 1, event: "workflow_dispatch" };
+    return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  try {
+    const p = await rerunJob({ full: "o/r" }, 7, { token: "t", events: PROBE_EVENTS });
+    assert.deepEqual([p.refused, p.foreign, asked.some((a) => a.startsWith("POST"))], [true, true, false]);
+  } finally {
+    globalThis.fetch = saved;
+  }
 });
