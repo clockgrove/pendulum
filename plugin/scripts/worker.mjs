@@ -1285,7 +1285,9 @@ async function main() {
   if (local && !rebaseMode) pauseNow = async () => pauseRecord({ branch: outbox.expected(), ...(await runGuards()), text: planText, harness: inputs.harness, further: { carried, dropped: droppedNow(), commits: doneCommits, why: lastWhy, passStart } });
   // #1498: a send-back whose draft conflicts only in lockfiles Pendulum regenerates runs no pass: updateGuard builds it.
   const relockOnly = !!rebaseDraft && !rebaseDraft.conflicts.length;
-  if ((rebaseMode && !rebaseConflict) || relockOnly) rec = { ok: true, noRun: true, timedOut: false, budgetExceeded: false, error: null, finalText: "", usd: null, tokens: { input: null, output: null, cached: null }, basis: relockOnly ? "no harness run: only lockfiles Pendulum regenerates conflict" : "no harness run: clean rebase", harness: inputs.harness, model: inputs.model };
+  // A first draft of lockfiles only runs no pass either; when its merge then stops the stage, no work pass sets `rec`.
+  const firstRelockStop = firstStop && !rec;
+  if ((rebaseMode && !rebaseConflict) || relockOnly || firstRelockStop) rec = { ok: true, noRun: true, timedOut: false, budgetExceeded: false, error: null, finalText: "", usd: null, tokens: { input: null, output: null, cached: null }, basis: relockOnly || firstRelockStop ? "no harness run: only lockfiles Pendulum regenerates conflict" : "no harness run: clean rebase", harness: inputs.harness, model: inputs.model };
   // A send-back's conflict pass answers in a conflict.json of its own, never an earlier pass's.
   if (rebaseConflict && !relockOnly) await conflictAnswers(io).clear();
   // A pass that stopped blocked with nothing done (logic.mjs causelessBlock) gets one more pass (#926, #1031). `firstWhy`:
