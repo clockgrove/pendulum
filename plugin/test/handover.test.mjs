@@ -816,6 +816,31 @@ test("#1451: while the Objective's PR is open, `pendulum handover --push` commit
   assert.deepEqual(await stage(), [["PENDULUM_VALIDATION"], ["pnpm check"]]);
 });
 
+test("#1481: off local mode, a stage whose job env carries the branch's changed PENDULUM_SETUP (a pull_request job runs the PR's workflow file) runs the default branch's head's setup, guarded, and records the default branch's commands", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pendulum-handover-"));
+  const origin = join(root, "origin.git");
+  const work = join(root, "work");
+  const wf = ".github/workflows/pendulum.yml";
+  const file = (setup, validation) => `env:\n  PENDULUM_SETUP: ${setup}\n  PENDULUM_VALIDATION: ${validation}\njobs: {}\n`;
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+  execFileSync("git", ["clone", "-q", origin, work], { env });
+  mkdirSync(join(work, ".github", "workflows"), { recursive: true });
+  writeFileSync(join(work, wf), file("bash tools/setup.sh", "bash check.sh"));
+  git(work, "add", ".");
+  git(work, "commit", "-q", "-m", "base");
+  git(work, "push", "-q", "origin", "HEAD:main");
+  writeFileSync(join(work, wf), file("pnpm install", "pnpm check"));
+  git(work, "commit", "-q", "-am", "a person's hand-over");
+  git(work, "push", "-q", "origin", "HEAD:pendulum/7");
+  const inputs = { setup: "pnpm install", install: "auto", validation: ["pnpm check"], validationRun: ["pnpm check"], budgetCommand: "", regenerate: "", commandSources: {} };
+  const guarded = [];
+  const outbox = { base: git(origin, "rev-parse", "main"), expected: () => git(origin, "rev-parse", "pendulum/7"), git: (args) => exec("git", ["-C", origin, ...args], { env }), guardAlso: (g) => guarded.push(g.setup) };
+  const s = await branchSettings(inputs, outbox);
+  assert.deepEqual([s.taken, s.unrun], [["PENDULUM_VALIDATION"], ["PENDULUM_SETUP"]]);
+  assert.deepEqual([inputs.setup, inputs.validationRun, guarded], ["bash tools/setup.sh", ["pnpm check"], ["bash tools/setup.sh"]]);
+  assert.deepEqual(inputs.defaultCommands, { setup: "bash tools/setup.sh", install: "auto", validation: ["bash check.sh"] });
+});
+
 test("#1455: a stage's first red, before its hand-over directory is laid, reads a failed check whose workflow file the posted hand-over changes as waiting for it; the pass's Question stands with the hand-over's commands, and with none standing the Block names them", async () => {
   const r = repos();
   const box = await openBox(r);
