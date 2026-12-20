@@ -24,7 +24,7 @@ function clone(text) {
   return root;
 }
 
-test("doctor: the workflow is read from the default branch on GitHub; a local copy behind it is noted (#2579)", async () => {
+test("doctor: the workflow is read from the default branch on GitHub; a clone's copy behind it is no check, so no stage tells a person to pull serve's checkout (#1487)", async () => {
   const asked = [];
   const read = async (path, ref) => {
     asked.push([path, ref]);
@@ -32,15 +32,7 @@ test("doctor: the workflow is read from the default branch on GitHub; a local co
   };
   const r = await workflowText({ repo, branch: "main", env: {}, root: clone(wf("v0.7.83")), read });
   assert.deepEqual(asked, [[".github/workflows/pendulum.yml", "main"]]);
-  assert.equal(r.text, wf("v0.7.98"));
-  assert.equal(r.checks.length, 1);
-  assert.equal(r.checks[0].status, "WARN");
-  assert.match(r.checks[0].detail, /differs from main on GitHub \(it pins v0\.7\.83, GitHub v0\.7\.98\); the checks read GitHub's/);
-  // The same file: nothing to say. On Actions the workspace is the run's own ref: no note either.
-  assert.deepEqual((await workflowText({ repo, branch: "main", env: {}, root: clone(wf("v0.7.98")), read })).checks, []);
-  assert.deepEqual((await workflowText({ repo, branch: "main", env: { GITHUB_ACTIONS: "true" }, root: clone(wf("v0.7.83")), read })).checks, []);
-  // No local copy at all (a local run's stage): GitHub's.
-  assert.equal((await workflowText({ repo, branch: "main", env: {}, root: clone(null), read })).text, wf("v0.7.98"));
+  assert.deepEqual(r, { text: wf("v0.7.98"), checks: [] });
 });
 
 test("setup files: every repository file the setup command runs must be protected, on every route; doctor FAILs otherwise and setup adds it", async () => {

@@ -1518,31 +1518,69 @@ export function localStageStatus(checkout, issue, { now = Date.now() } = {}) {
   return { issue, stage: stage ?? null, running: !!live, pid: live?.pid ?? null, release: live?.release ?? null, started: Number.isFinite(started) ? started : null, now: doing, lastActivity: last, commit: latestCommit(join(ws, "repo"), Number.isFinite(started) ? started : 0) };
 }
 
-/** The file in a checkout's `.pendulum/` where its serve names its own process, loop and release (Local.serve). */
-export const SERVE_RECORD = "serve.json";
-
 /**
- * The serve of `checkout` on this machine, from the record it writes at each start (SERVE_RECORD), with no GitHub call:
- * {running (its process lives: sameProcess; null when that cannot be told), pid, holder, release, since (ms), settingsAt
- * (ms of its last settings read that got through, while later ones fail; else null)}, or null when no serve ever ran there.
+ * Where each serve on this machine names its own process, loop, release, checkout and repository (Local.serve): one
+ * record per checkout it ran from, in Pendulum's cache, so a command in any clone finds the serves of its repository.
  */
-export function localServeStatus(checkout) {
-  let rec = null;
+export const servesDir = (home = homedir()) => join(home, ".cache", "pendulum", "serves");
+
+/** The serve record of `checkout` (a clone's top, canonical as cloneTop gives it) in servesDir. */
+export const serveRecordFile = (checkout, home = homedir()) => join(servesDir(home), `${createHash("sha256").update(checkout).digest("hex")}.json`);
+
+/** A serve record as its view (localServeStatus), or null when it is none. */
+function serveView(rec) {
+  if (!rec || typeof rec !== "object") return null;
+  const same = sameProcess(rec);
+  return { running: same === null ? null : same, pid: rec.pid ?? null, holder: rec.holder ?? null, release: rec.release ?? null, since: Number.isFinite(rec.since) ? rec.since : null, settingsAt: Number.isFinite(rec.settingsAt) ? rec.settingsAt : null, checkout: typeof rec.checkout === "string" ? rec.checkout : null, repo: typeof rec.repo === "string" ? rec.repo : null };
+}
+
+const readRecord = (file) => {
   try {
-    rec = JSON.parse(readFileSync(join(checkout, ".pendulum", SERVE_RECORD), "utf8"));
+    return JSON.parse(readFileSync(file, "utf8"));
   } catch {
     return null;
   }
-  const same = sameProcess(rec);
-  return { running: same === null ? null : same, pid: rec?.pid ?? null, holder: rec?.holder ?? null, release: rec?.release ?? null, since: Number.isFinite(rec?.since) ? rec.since : null, settingsAt: Number.isFinite(rec?.settingsAt) ? rec.settingsAt : null };
+};
+
+/**
+ * The serve of `checkout` on this machine, from the record it writes at each start (serveRecordFile), with no GitHub
+ * call: {running (its process lives: sameProcess; null when that cannot be told), pid, holder, release, since (ms),
+ * settingsAt (ms of its last settings read that got through, while later ones fail; else null), checkout, repo}, or
+ * null when no serve ever ran there.
+ */
+export function localServeStatus(checkout, { home = homedir() } = {}) {
+  return serveView(readRecord(serveRecordFile(checkout, home)));
 }
 
-/** localServeStatus's view as one line, times in this machine's zone. */
-export function localServeText(s, { now = Date.now() } = {}) {
-  if (!s) return "serve: none has run in this clone\n";
+/**
+ * The serve that takes up `repo`'s local Objectives on this machine, as a command run in clone `checkout` (null outside
+ * one) sees it: this clone's own (localServeStatus) while it runs or may, else a live serve of the same repository from
+ * any other checkout here (one whose process is known to run first), else this clone's record (null: none ran here;
+ * undefined outside a clone). Each view names its `checkout`; a file there that is no record (one being written) is none.
+ */
+export function repoServe({ checkout = null, repo, home = homedir() }) {
+  const same = String(repo).toLowerCase();
+  // A clone's record names its repository: a clone of another one (--repo naming a different repository) has no serve of this one.
+  const record = checkout ? localServeStatus(checkout, { home }) : undefined;
+  const own = record && record.repo && record.repo.toLowerCase() !== same ? null : record;
+  if (own && own.running !== false) return own;
+  let names = [];
+  try {
+    names = readdirSync(servesDir(home));
+  } catch {
+    names = [];
+  }
+  const live = names.map((n) => serveView(readRecord(join(servesDir(home), n)))).filter((v) => v && v.running !== false && v.checkout !== checkout && v.repo?.toLowerCase() === same);
+  return live.find((v) => v.running) ?? live[0] ?? own;
+}
+
+/** repoServe's view, run in clone `checkout`, as one line, times in this machine's zone. */
+export function localServeText(s, { now = Date.now(), checkout = null } = {}) {
+  if (!s) return "serve: none has run in this clone, and none of this repository runs on this machine\n";
   const at = s.since ? ` since ${clockText(s.since, { date: now - s.since >= 12 * 3600_000 })}` : "";
   const stale = s.settingsAt ? `; ${settingsAgeText(s.settingsAt, now)}` : "";
-  return s.running === false ? `serve: not running (it last ran ${s.release}, pid ${s.pid}${at})\n` : `serve: ${s.running ? "running" : "probably running"} ${s.release} (pid ${s.pid})${at}${stale}\n`;
+  const where = s.checkout && s.checkout !== checkout ? ` from ${s.checkout}` : "";
+  return s.running === false ? `serve: not running (it last ran ${s.release}, pid ${s.pid}${at})\n` : `serve: ${s.running ? "running" : "probably running"} ${s.release} (pid ${s.pid})${where}${at}${stale}\n`;
 }
 
 /** The age of serve's settings while its reads of them fail (`at`: the last read that got through), for its tick line and status. */
@@ -5168,12 +5206,13 @@ export class Local {
     return committedWorkflowNow(this.dev, this.settingsBranch, { token: this.token });
   }
 
-  /** Serve's record for `pendulum status` (SERVE_RECORD): its start's fields, and while settings reads fail, the last good one's time. */
+  /** Serve's record for `pendulum status` and resume (serveRecordFile): its start's fields, and while settings reads fail, the last good one's time. */
   writeServeRecord() {
     if (!this.serveRecord) return;
     try {
-      mkdirSync(join(this.dev, ".pendulum"), { recursive: true });
-      const file = join(this.dev, ".pendulum", SERVE_RECORD);
+      const { home } = this.machinePlaces();
+      mkdirSync(servesDir(home), { recursive: true, mode: 0o700 });
+      const file = serveRecordFile(this.dev, home);
       writeFileSync(`${file}.part`, JSON.stringify({ ...this.serveRecord, settingsAt: this.settingsFailed ? (this.settingsReadAt ?? this.serveRecord.since) : null }), { mode: 0o600 });
       renameSync(`${file}.part`, file);
     } catch (e) {
@@ -5759,7 +5798,7 @@ export class Local {
     // A release checkout serve fetched stays while this process runs from it: no serve on this machine prunes it.
     markInUse(this.pendulum.root, this.releaseOpts);
     // Named for `pendulum status`: this process, its loop and the release it runs, written again at each start.
-    this.serveRecord = { ...processRecord(process.pid), holder: this.holder, release: runningName(this.pendulum), root: this.pendulum.root, since: Date.now() };
+    this.serveRecord = { ...processRecord(process.pid), holder: this.holder, release: runningName(this.pendulum), root: this.pendulum.root, since: Date.now(), checkout: this.dev, repo: this.repoFull };
     this.writeServeRecord();
     // The machine's slots this process held before it started again on a new release (restartOn): its stages in flight
     // take theirs again as they are taken up (leftHere), so none counts twice.
@@ -7440,8 +7479,8 @@ export async function statusCommand(flags, { out = (t) => process.stdout.write(t
   if (issues.length) {
     if (!checkout) throw new Error("pendulum status <issue> reads this machine's stages: run it in the clone, or name it with --checkout");
     const views = issues.map((n) => localStageStatus(checkout, n));
-    const serve = localServeStatus(checkout);
-    out(flags.json ? `${JSON.stringify({ serve, stages: views }, null, 2)}\n` : `${localServeText(serve)}${views.map((v) => localStageText(v)).join("")}`);
+    const serve = repoServe({ checkout, repo: cloneRepo(checkout, flags.repo) });
+    out(flags.json ? `${JSON.stringify({ serve, stages: views }, null, 2)}\n` : `${localServeText(serve, { checkout })}${views.map((v) => localStageText(v)).join("")}`);
     return 0;
   }
   const repoFull = cloneRepo(checkout ?? here, flags.repo);
@@ -7453,9 +7492,9 @@ export async function statusCommand(flags, { out = (t) => process.stdout.write(t
   const appId = flags.app ?? (await readAppIdFor(repoFull, env, readToken));
   const view = await readView(repoOf(repoFull), { token: readToken, appId, objectiveLabel, maxParts, settings: stateInputs(inputs), maxCalls: flags["max-calls"] ?? STATUS_MAX_CALLS, log: (line) => err(`${line}\n`) });
   view.unknown.unshift(...notes);
-  // This clone's serve on this machine, when run in one: its own record, no GitHub call.
-  const serve = checkout ? localServeStatus(checkout) : undefined;
-  out(flags.json ? `${JSON.stringify(checkout ? { ...view, serve } : view, null, 2)}\n` : `${renderStatus(view)}${checkout ? `\n${localServeText(serve)}` : ""}`);
+  // The repository's serve on this machine, when run in a clone (repoServe): this clone's, else one from another checkout; no GitHub call.
+  const serve = checkout ? repoServe({ checkout, repo: repoFull }) : undefined;
+  out(flags.json ? `${JSON.stringify(checkout ? { ...view, serve } : view, null, 2)}\n` : `${renderStatus(view)}${checkout ? `\n${localServeText(serve, { checkout })}` : ""}`);
   return view.stoppedAt === null ? 0 : STOPPED_EXIT;
 }
 
@@ -7464,7 +7503,8 @@ export async function statusCommand(flags, { out = (t) => process.stdout.write(t
  * --repo they run outside a clone too), the clone (null when none, or one of another repository), the person's token
  * (the local token, else the gh login), the repository's settings as the dispatcher and serve read them (repoSettings,
  * #1312; a read that fails is said on the log), the bounded read of Pendulum's App id (app-id.mjs primePendulumApp) and
- * this clone's serve on this machine (its own record, no GitHub call), for a local Objective's next command.
+ * the repository's serve on this machine (repoServe: this clone's, else one from another checkout; no GitHub call), for a
+ * local Objective's next command.
  */
 async function objectiveCommandContext(flags, env) {
   logTo(process.stderr);
@@ -7488,7 +7528,7 @@ async function objectiveCommandContext(flags, env) {
   const { inputs, notes } = await repoSettings(repoFull, { token, env });
   for (const line of notes) log(line);
   const appRead = { noRateWait: true, deadlineAt: Date.now() + APP_ID_READ_MS, signal: AbortSignal.timeout(APP_ID_READ_MS) };
-  return { repo: repoOf(repoFull), token, checkout, serve: checkout ? localServeStatus(checkout) : undefined, how: { label: inputs.objectiveLabel, maxParts: inputs.maxParts, settings: stateInputs(inputs), appId: flags.app ?? null, appRead, checkout, tokenFrom: sessionTokenFrom(repoFull) } };
+  return { repo: repoOf(repoFull), token, checkout, serve: repoServe({ checkout, repo: repoFull }), how: { label: inputs.objectiveLabel, maxParts: inputs.maxParts, settings: stateInputs(inputs), appId: flags.app ?? null, appRead, checkout, tokenFrom: sessionTokenFrom(repoFull) } };
 }
 
 /**
@@ -7535,7 +7575,7 @@ export async function acceptMergeCommand(issue, flags, { out = (t) => process.st
   const { objectiveLabel, maxParts } = settings;
   const defaultBranch = (await rest(`repos/${repoFull}`, opts)).default_branch;
   const appRead = { noRateWait: true, deadlineAt: Date.now() + APP_ID_READ_MS, signal: AbortSignal.timeout(APP_ID_READ_MS) };
-  const serve = localServeStatus(dir);
+  const serve = repoServe({ checkout: dir, repo: repoFull });
   let tmp = null;
   // What the push checks need, read only for --accept: the default branch's committed workflow, the pushing identity,
   // and the worker secrets' values this shell has, as serve hands a work stage them, held so the push's secret scan
