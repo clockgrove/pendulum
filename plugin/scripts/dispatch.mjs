@@ -2539,7 +2539,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         if (said !== "same" && said !== "checked") log(`  #${c.number}: merged PR ${prs.map((p) => `#${p}`).join(", ")} changed; its finish card's unanswered threads: ${said}`);
       }
     } catch (e) {
-      retry(`the late review threads (${String(e?.message || e).slice(0, 120)})`);
+      retry(`the late review threads (${e?.status ? `HTTP ${e.status}: ` : ""}${String(e?.message || e).slice(0, 120)})`);
     }
   }
 
