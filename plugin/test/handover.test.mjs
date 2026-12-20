@@ -816,7 +816,7 @@ test("#1451: while the Objective's PR is open, `pendulum handover --push` commit
   assert.deepEqual(await stage(), [["PENDULUM_VALIDATION"], ["pnpm check"]]);
 });
 
-test("#1481: off local mode, a stage whose job env carries the branch's changed PENDULUM_SETUP (a pull_request job runs the PR's workflow file) runs the default branch's head's setup, guarded, and records the default branch's commands", async () => {
+test("#1481: off local mode, a stage whose job env carries the branch's changed PENDULUM_SETUP (a pull_request job runs the PR's workflow file) runs the default branch's head's setup, guarded, and records the default branch's commands; one the default branch's head sets where only a runner reads it Blocks a pull_request job", async () => {
   const root = mkdtempSync(join(tmpdir(), "pendulum-handover-"));
   const origin = join(root, "origin.git");
   const work = join(root, "work");
@@ -839,6 +839,19 @@ test("#1481: off local mode, a stage whose job env carries the branch's changed 
   assert.deepEqual([s.taken, s.unrun], [["PENDULUM_VALIDATION"], ["PENDULUM_SETUP"]]);
   assert.deepEqual([inputs.setup, inputs.validationRun, guarded], ["bash tools/setup.sh", ["pnpm check"], ["bash tools/setup.sh"]]);
   assert.deepEqual(inputs.defaultCommands, { setup: "bash tools/setup.sh", install: "auto", validation: ["bash check.sh"] });
+  // The default branch's head sets the setup in a job's env, which Pendulum cannot read as the runner resolves it: a
+  // pull_request job, whose env may be the branch's, runs no setup and Blocks; a job whose env is the default branch's runs its own.
+  git(work, "checkout", "-q", "HEAD~1");
+  writeFileSync(join(work, wf), "env:\n  PENDULUM_VALIDATION: bash check.sh\njobs:\n  review:\n    env:\n      PENDULUM_SETUP: bash tools/setup.sh\n");
+  git(work, "commit", "-q", "-am", "setup in the job");
+  git(work, "push", "-q", "origin", "HEAD:main");
+  const job = (event) => {
+    const mine = { setup: "pnpm install", install: "auto", validation: ["pnpm check"], validationRun: ["pnpm check"], budgetCommand: "", regenerate: "", commandSources: {} };
+    return branchSettings(mine, { ...outbox, base: git(origin, "rev-parse", "main") }, { event }).then((r) => [r.block ?? null, mine.setup]);
+  };
+  const [blocked, kept] = await Promise.all([job("pull_request"), job("workflow_dispatch")]);
+  assert.match(blocked[0], /this pull_request job runs the PR's own workflow file.*Set PENDULUM_SETUP as plain text/);
+  assert.deepEqual([blocked[1], kept], ["pnpm install", [null, "pnpm install"]]);
 });
 
 test("#1455: a stage's first red, before its hand-over directory is laid, reads a failed check whose workflow file the posted hand-over changes as waiting for it; the pass's Question stands with the hand-over's commands, and with none standing the Block names them", async () => {

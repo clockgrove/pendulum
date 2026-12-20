@@ -534,8 +534,9 @@ const settingList = (v) => String(v ?? "").split(/\r?\n|,/).map((c) => c.trim())
  * job's or step's `env:` or the Action's `with:` (local.mjs workflowSetsElsewhere), which win over it: so the run is what
  * the repository runs once the hand-over lands. A setup is taken only in local mode, whose stage runs its setup in the
  * commands' sandbox; elsewhere a stage's setup runs as the runner, which a hand-over's never does, so a changed one is
- * named in `unrun`. Only these three: trust, network, secrets, the sandbox and the budget command stay the default
- * branch's. {setup, install, validation, taken, unrun}: null where the stage's stands, else `setup` and `install` the
+ * named in `unrun`. Only these three: trust, network, secrets, the sandbox and the budget command stay the stage's own
+ * (on Actions, its job's: a `pull_request` or `pull_request_review` job's are the PR's workflow file's, which GitHub runs
+ * as the branch has it). {setup, install, validation, taken, unrun}: null where the stage's stands, else `setup` and `install` the
  * setting's text (empty: its default), `validation` its list; `taken` and `unrun` the settings' names. A version that
  * does not parse takes nothing.
  */
@@ -600,6 +601,9 @@ export function runnerDefaults(text, keys) {
   return Object.fromEntries(keys.map((k) => [k, read(k)]));
 }
 
+/** The events whose job runs the PR's own workflow file, so its env is the branch's (GitHub runs the PR's merge ref). */
+const PR_WORKFLOW_EVENTS = new Set(["pull_request", "pull_request_review"]);
+
 /**
  * #1451: the setup, install and validation the Objective's own branch sets in Pendulum's workflow file, taken for this
  * stage's own runs. Pendulum never pushes that file (outbox.mjs box.push refuses a stage's change to a protected path,
@@ -610,15 +614,19 @@ export function runnerDefaults(text, keys) {
  * branch as GitHub has it and the default branch); `local`: handoverFollow's. What is taken is handoverSettings's
  * decision between the file where the branch left the default branch and on the branch's head: only a setting whose
  * value the stage took from that file, a setup only in local mode (elsewhere it runs as the runner, never from a
- * branch). Off local mode the job's env may be the branch's own (#1481: a `pull_request` job runs the PR's workflow
- * file), so each setting the branch changes is read again as the default branch's head sets it (runnerDefaults): a
- * setup is that one, which runs as the runner, and the default branch's three kept are those. `inputs` is changed in
- * place, the default branch's three kept in `inputs.defaultCommands` when the branch's are taken (what a Block records,
- * commands-resume.mjs commandsDigest); a setup the stage runs that is not the one its outbox was opened with, and an
- * install taken, are guarded and fenced beside it (outbox.mjs box.guardAlso, `context`: setupPaths' own). Returns
- * handoverSettings's answer, NONE_TAKEN with no branch or no change.
+ * branch). Off local mode the job's env may be the branch's own (#1481: on `event` `pull_request` or
+ * `pull_request_review` GitHub runs the PR's workflow file), so once the branch changes that file anywhere, a setup from
+ * the job's env block or the Action's `setup` input (inputs.mjs commandSources `workflow` or `input`) is the one the
+ * default branch's head sets (runnerDefaults), which runs as the runner; and where that one is not readable (an Actions
+ * expression, a job's or step's `env:`, the Action's `with:`), a job on such an event runs none: the answer carries
+ * `block`, the reason the stage Blocks with (cause setup), and nothing in `inputs` is changed. On any other event the
+ * job's env is the default branch's, and its own setup runs. The default branch's three kept, in
+ * `inputs.defaultCommands` when the branch's are taken (what a Block records, commands-resume.mjs commandsDigest), are
+ * also read from the default branch's head off local mode. `inputs` is changed in place; a setup the stage runs that is
+ * not the one its outbox was opened with, and an install taken, are guarded and fenced beside it (outbox.mjs
+ * box.guardAlso, `context`: setupPaths' own). Returns handoverSettings's answer, NONE_TAKEN with no branch or no change.
  */
-export async function branchSettings(inputs, outbox, { local = false, context = {} } = {}) {
+export async function branchSettings(inputs, outbox, { local = false, context = {}, event = "" } = {}) {
   const head = outbox.expected();
   if (!head) return NONE_TAKEN;
   const fork = await outbox.git(["merge-base", outbox.base, head]);
@@ -630,10 +638,16 @@ export async function branchSettings(inputs, outbox, { local = false, context = 
   const [before, after] = [await at(fork.stdout.trim()), await at(head)];
   if (before === null || after === null || before === after) return NONE_TAKEN;
   const s = handoverSettings({ sources: inputs.commandSources ?? {}, local }, before, after);
-  const changed = ["setup", "install", "validation"].filter((k) => s[k] !== null || (k === "setup" && s.unrun.length));
-  const own = !local && changed.length ? runnerDefaults((await at(outbox.base)) ?? "", changed) : {};
-  const ran = inputs.setup;
-  if (s.unrun.length && own.setup != null) inputs.setup = own.setup;
+  const setupFromJob = !local && ["workflow", "input"].includes(inputs.commandSources?.setup ?? "workflow");
+  const keys = local ? [] : [...(setupFromJob ? ["setup"] : []), ...["install", "validation"].filter((k) => s[k] !== null)];
+  const own = keys.length ? runnerDefaults((await at(outbox.base)) ?? "", keys) : {};
+  if (setupFromJob && own.setup === null && PR_WORKFLOW_EVENTS.has(event)) {
+    const block = `${WORKFLOW_FILE} on the branch differs from where it left the default branch, and this ${event} job runs the PR's own workflow file, so its setup may be the branch's; the default branch's head sets PENDULUM_SETUP where only a runner reads it (an Actions expression, a job's or step's env:, or the Action's setup input), so Pendulum cannot run the default branch's and runs neither as the runner. Set PENDULUM_SETUP as plain text in the top-level env block of the default branch's ${WORKFLOW_FILE}, or merge or revert the branch's change to it, then resume`;
+    log(block);
+    return { ...s, block };
+  }
+  const ran = inputs.setup ?? "";
+  if (setupFromJob && own.setup !== null) inputs.setup = own.setup;
   if (s.taken.length) inputs.defaultCommands = { setup: inputs.setup, install: own.install ?? inputs.install, validation: own.validation ?? inputs.validation };
   if (s.setup !== null) inputs.setup = s.setup;
   if (s.install !== null) inputs.install = s.install;
@@ -644,7 +658,8 @@ export async function branchSettings(inputs, outbox, { local = false, context = 
   }
   if (inputs.setup !== ran || s.install !== null) outbox.guardAlso({ setup: inputs.setup !== ran ? inputs.setup : "", toolchain: setupPaths(inputs, context) });
   if (s.taken.length) log(`${WORKFLOW_FILE} on the branch, which only a person pushes, changes ${s.taken.join(", ")}: this stage runs with the branch's`);
-  if (s.unrun.length) log(`${WORKFLOW_FILE} on the branch changes ${s.unrun.join(", ")}, which runs as the runner: ${own.setup != null ? "the default branch's stands until it merges" : "the default branch's head sets it where only a runner reads it (a job's or step's env:, the Action's with: or an Actions expression), so this job's own runs"}`);
+  if (setupFromJob && inputs.setup !== ran && !s.unrun.length) log(`the setup this job's env carries is not the one the default branch's head sets in ${WORKFLOW_FILE}; that one runs, as the runner, until the branch's change merges`);
+  if (s.unrun.length) log(`${WORKFLOW_FILE} on the branch changes ${s.unrun.join(", ")}, which runs as the runner: ${own.setup != null ? "the default branch's stands until it merges" : `the default branch's head sets it where only a runner reads it, and this job's env${event ? ` (${event})` : ""} is the default branch's, so its own runs`}`);
   return s;
 }
 
