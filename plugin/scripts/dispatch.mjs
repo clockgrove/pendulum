@@ -17,7 +17,7 @@ import { pathToFileURL } from "node:url";
 import { mintInstallationToken } from "./lib/app-token.mjs";
 import { imageOwedNow } from "./lib/image.mjs";
 import { CHECKS_APPEAR_MS, activePendulumJobs, addLabels, blockedByRelations, checksOn, closedPrsUpdatedSince, queueCheckTimeout, downloadArtifactResult, findPr, boardRead, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, strictUpToDate, labelRemovedAt, labeledBy, listComments, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, setCardStatus, requiredCheckSpecs, requiredChecks, rest, upsertComment } from "./lib/github.mjs";
-import { PENDULUM_VERSION, localRoute as localRouteSet, log, mask, parseArgs, resolveInputs, setOutput } from "./lib/inputs.mjs";
+import { PENDULUM_VERSION, log, mask, parseArgs, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { commandsDigest } from "./lib/commands-resume.mjs";
 import { clockText, whenText } from "./lib/clock.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
@@ -66,7 +66,7 @@ export async function appToken(inputs) {
  * Wake the dispatcher of each Objective in another repository that issue `number` of `repo` blocked (#1502): GitHub's
  * `dependencies/blocking` list read with `reads`, the wakes crossWakes picks, and for each one a `repository_dispatch`
  * of WAKE_EVENT naming it, sent with the token `mint` gives for its repository (`{owner, name, full}` to a minted
- * `{token}`). Called by the dispatch job on any issue closing, on every route (main). A repository on Actions runs that
+ * `{token}`). Called by the cross-wake job on any issue closing, on every route (crossWake). A repository on Actions runs that
  * Objective's tick at once; one on the local route, or without the App, takes no event. Every failure (no App key here, the App not installed there, a refusal) is one log line and no
  * more: the schedule stays the backstop. Returns the wakes sent, as `owner/name#n`.
  */
@@ -2899,6 +2899,39 @@ export function reportDispatch(result, inputs, { json = false } = {}) {
   return summary;
 }
 
+/**
+ * The cross-wake job (#1502): on an issue closing, on every route, wake the Objectives it blocks in other repositories
+ * (wakeBlocked), and nothing more. Its own job, outside the dispatcher's concurrency group, where GitHub keeps one pending
+ * run and a merge's other events (pull_request, check_suite, workflow_run) would replace the close's run and lose its
+ * wake. GitHub's count in the payload (`total_blocking` 0) skips a close that blocks nothing before any token is minted.
+ * The blocked issues are read with an App token for every repository its installation covers (issues read), since the
+ * job token sees no other private repository; the job token is the fallback.
+ */
+async function crossWake(inputs, { dryRun = false }) {
+  const { readFileSync } = await import("node:fs");
+  let payload = {};
+  try {
+    payload = process.env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8")) : {};
+  } catch {
+    payload = {};
+  }
+  const number = process.env.GITHUB_EVENT_NAME === "issues" && payload.action === "closed" && Number.isSafeInteger(payload.issue?.number) ? payload.issue.number : null;
+  if (!number) return log("cross-wake: not an issue closing; nothing to wake");
+  if (payload.issue.issue_dependencies_summary?.total_blocking === 0) return log(`issue #${number} closed: it blocks no issue; nothing to wake`);
+  if (dryRun) return log(`issue #${number} closed: a dry run wakes nothing`);
+  const repo = repoOf(inputs.repo);
+  const keyed = !!(inputs.appId && inputs.appPrivateKey);
+  let reader = null;
+  if (keyed) {
+    reader = await mintInstallationToken({ appId: inputs.appId, privateKey: inputs.appPrivateKey, owner: repo.owner, repo: repo.name, permissions: { issues: "read" }, everyRepository: true }).then(
+      (m) => (mask(m.token), m.token),
+      (e) => (log(`issue #${number} closed: no App token to read its dependents (${String(e?.message || e).slice(0, 120)}); reading with the job token, which sees no other private repository`), null),
+    );
+  }
+  const mint = keyed ? (r) => mintInstallationToken({ appId: inputs.appId, privateKey: inputs.appPrivateKey, owner: r.owner, repo: r.name, permissions: { contents: "write" } }).then((m) => (mask(m.token), m)) : null;
+  await wakeBlocked(repo, number, { reads: { token: reader || inputs.githubToken || null }, objectiveLabel: inputs.objectiveLabel, mint });
+}
+
 // Whether main() has written this tick's picks (the `issues` output): a later failure never overwrites them.
 let picksWritten = false;
 
@@ -2906,6 +2939,7 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   const inputs = resolveInputs({ args });
   if (!inputs.repo) throw new Error("--repo OWNER/NAME (or GITHUB_REPOSITORY) is required");
+  if (args.cross_wake !== undefined) return crossWake(inputs, { dryRun: args.dry_run === "true" });
   if (args.watch !== undefined) {
     const token = await appToken(inputs);
     let prs = [];
@@ -2934,21 +2968,7 @@ async function main() {
     nothing();
     return;
   }
-  // Any issue closing, on every route, wakes the Objectives it blocked in other repositories (#1502), with the App's
-  // token for each one's repository: one repository, contents write only. On the local route that is all this run does:
-  // serve runs every Objective here, and the App's secrets may be missing, so no token for this repository is minted.
-  const closed = eventName === "issues" && payload.action === "closed" && Number.isSafeInteger(payload.issue?.number) ? payload.issue.number : null;
-  const local = localRouteSet(inputs.route);
-  const token = local && closed ? null : await appToken(inputs);
-  if (closed && args.dry_run !== "true") {
-    const mint = inputs.appId && inputs.appPrivateKey ? (r) => mintInstallationToken({ appId: inputs.appId, privateKey: inputs.appPrivateKey, owner: r.owner, repo: r.name, permissions: { contents: "write" } }).then((m) => (mask(m.token), m)) : null;
-    await wakeBlocked(repoOf(inputs.repo), closed, { reads: { token: inputs.githubToken || token }, objectiveLabel: inputs.objectiveLabel, mint });
-  }
-  if (local && closed) {
-    log(`issue #${closed} closed: the local route's serve runs this repository's Objectives; this run only wakes other repositories'`);
-    nothing();
-    return;
-  }
+  const token = await appToken(inputs);
   const failedLaunch = eventName === "workflow_dispatch" && /^[1-9]\d{0,9}$/.test(String(payload?.inputs?.failed_launch ?? "")) ? Number(payload.inputs.failed_launch) : null;
   // The tick reads what its event names (tickScope), with the job token where no App permission is needed (#1023).
   const result = await dispatch(inputs, { token, dryRun: args.dry_run === "true", failedLaunch, event: eventName ? { name: eventName, payload } : null, jobToken: inputs.githubToken || null }).finally(() =>

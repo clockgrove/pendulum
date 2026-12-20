@@ -15,8 +15,8 @@ name: pendulum
 on:
   # {{#route}}
   # The local route (PENDULUM_ROUTE below): every Objective runs on a local `pendulum serve`, which polls GitHub itself,
-  # so a manual run of this workflow takes no Objective. Nothing runs while no serve runs. An issue closing runs the
-  # dispatch job only to wake the Objectives it blocked in other repositories (pendulum-wake, with the App's secrets).
+  # so a manual run of this workflow takes no Objective. Nothing runs while no serve runs. An issue closing runs only
+  # the cross-wake job, which wakes the Objectives it blocks in other repositories (pendulum-wake, with the App's secrets).
   issues:
     types: [closed]
   # {{/route}}
@@ -124,7 +124,7 @@ permissions: # the job token reads code and Actions; every write goes through th
 jobs:
   dispatch:
     # Ticks: the */10 cron only (a backstop: GitHub fires schedules late or not at all; other schedules are other
-    # jobs'), a manual run, a new Objective's label or its removal (a stop), a restart's label, a draft's label applied or removed (a stop, a start), any issue closing (it may block an Objective; the tick also wakes the Objectives it blocked in other repositories), a pendulum-wake naming an Objective (its blocker in another repository closed), Pendulum's own jobs'
+    # jobs'), a manual run, a new Objective's label or its removal (a stop), a restart's label, a draft's label applied or removed (a stop, a start), any issue closing (it may block an Objective; the cross-wake job wakes those in other repositories), a pendulum-wake naming an Objective (its blocker in another repository closed), Pendulum's own jobs'
     # last steps (a slot freed, a failed or requeued start), a pendulum:account label, a merged Pendulum PR, any PR merged into the default branch and CI finishing on it or on a merge-group ref (a wait for the default branch ends in that tick), the merge queue dropping one
     # (only GitHub and people with write access dequeue), an App's review on a Pendulum PR that is not Pendulum's own (a
     # third-party reviewer's: a review stage may wait for it; a person's review ticks nothing), the queue watch, and, without a sandbox, CI finishing on a
@@ -138,7 +138,9 @@ jobs:
       (github.event_name == 'schedule' && github.event.schedule == '*/10 * * * *') || (github.event_name == 'workflow_dispatch' && github.event.inputs.image != 'true') ||
       # {{/sandbox}}
       (github.event_name == 'repository_dispatch' && github.event.action == 'pendulum-wake') ||
+      # {{^route}}
       (github.event_name == 'issues' && (github.event.action == 'closed' || github.event.label.name == 'pendulum:objective' || github.event.label.name == 'pendulum:draft' || startsWith(github.event.label.name, 'pendulum:account:') || (github.event.action == 'labeled' && github.event.label.name == 'pendulum:restart') || (github.event.action == 'opened' && contains(join(github.event.issue.labels.*.name, ','), 'pendulum:objective')))) ||
+      # {{/route}}
       (github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.merged == true && github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'pendulum/') || github.base_ref == github.event.repository.default_branch)) ||
       (github.event_name == 'pull_request' && github.event.action == 'dequeued' && startsWith(github.head_ref, 'pendulum/') && github.event.pull_request.head.repo.full_name == github.repository) ||
       (github.event_name == 'pull_request_review' && github.event.review.user.type == 'Bot' && startsWith(github.event.pull_request.head.ref, 'pendulum/') && github.event.pull_request.head.repo.full_name == github.repository && !startsWith(github.event.review.body, '<!-- pendulum:')) ||
@@ -167,6 +169,20 @@ jobs:
       - uses: {{action}}
         id: f
         with: { mode: dispatch, issue: "${{ inputs.issue }}", app_id: "${{ secrets.PENDULUM_APP_ID }}", app_private_key: "${{ secrets.PENDULUM_APP_PRIVATE_KEY }}", vars: "${{ toJSON(vars) }}" }
+  cross-wake:
+    # Any issue closing, on every route: a pendulum-wake repository_dispatch to each Objective it blocks in another
+    # repository, with the App's token for that repository, so that Objective starts now, not at its own schedule. Its
+    # own job with no concurrency group: the dispatcher's group keeps one pending run, and a merge's other events (its
+    # pull_request, check_suite and workflow_run) would replace the close's tick and lose the wake. A close that blocks
+    # no issue ends at once; one with no App secrets here says so in one line.
+    name: cross-wake
+    if: github.event_name == 'issues' && github.event.action == 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { contents: read, issues: read } # the job token only reads the closed issue's dependents, as the fallback
+    steps:
+      - uses: {{action}}
+        with: { mode: cross-wake, app_id: "${{ secrets.PENDULUM_APP_ID }}", app_private_key: "${{ secrets.PENDULUM_APP_PRIVATE_KEY }}", vars: "${{ toJSON(vars) }}" }
   queue-watch:
     # The PRs the merge pass left in the merge queue: this job reads each entry every 30 s until it leaves the queue,
     # then ticks the dispatcher, whose merge pass re-enqueues a dropped PR once, then Blocks. The tick is this job's own

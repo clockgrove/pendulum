@@ -565,7 +565,7 @@ export function workflowSecretChecks(text) {
 }
 
 /**
- * The local route's wake row (#1502), from the secret `names` the repository's workflow can read (a Set): the dispatch
+ * The local route's wake row (#1502), from the secret `names` the repository's workflow can read (a Set): the cross-wake
  * job an issue closing runs mints the App's token for each repository whose Objective it blocked from
  * PENDULUM_APP_ID and PENDULUM_APP_PRIVATE_KEY, so without them no such Objective wakes before its own schedule.
  */

@@ -1,4 +1,4 @@
-# clockgrove/pendulum: one composite Action, nine modes (dispatch | work | review | gate | launch | image | sweep | watch | account).
+# clockgrove/pendulum: one composite Action, ten modes (dispatch | work | review | gate | launch | image | sweep | watch | account | cross-wake).
 # The adopter's workflow (see workflow-template.yml) calls it once per job: dispatch, then work and review on the
 # runner, or, with a cloud sandbox (`sandbox: vercel`), launch jobs that start each stage in the Objective's sandbox and an
 # image job that builds the sandbox image every stage starts from. Every
@@ -15,7 +15,7 @@ branding:
 
 inputs:
   mode:
-    description: Which job this call runs. `dispatch` outputs the ready issue list; `work` builds one issue (needs `issue`); `review` reviews one PR (needs `pr`); `gate` decides whether an event starts anything (no install, no sandbox call); `launch` turns the event (or the dispatcher's pick, `issue`) into one stage start in the Objective's cloud sandbox (needs `sandbox`); `image` builds the sandbox image from the default branch's head with the repository's setup command (needs `sandbox` and a checkout); `sweep` destroys the Objective sandboxes no live Objective needs (needs `sandbox`); `watch` reads the merge queue entries of the PRs in `pr` (the dispatcher's `queue_watch`) until one leaves the queue or stalls there, and outputs `tick` (no install, reads only). `account` picks the account the next step's stage runs on, when the workflow's env block declares PENDULUM_ACCOUNTS (the Objective in `issue`, or the review's PR branch; with PENDULUM_AUTO_ACCOUNT on, a free one by the account holds Pendulum keeps on GitHub), and outputs `account`, the account whose secrets the stage's step gets (no install, reads only).
+    description: Which job this call runs. `dispatch` outputs the ready issue list; `work` builds one issue (needs `issue`); `review` reviews one PR (needs `pr`); `gate` decides whether an event starts anything (no install, no sandbox call); `launch` turns the event (or the dispatcher's pick, `issue`) into one stage start in the Objective's cloud sandbox (needs `sandbox`); `image` builds the sandbox image from the default branch's head with the repository's setup command (needs `sandbox` and a checkout); `sweep` destroys the Objective sandboxes no live Objective needs (needs `sandbox`); `watch` reads the merge queue entries of the PRs in `pr` (the dispatcher's `queue_watch`) until one leaves the queue or stalls there, and outputs `tick` (no install, reads only). `account` picks the account the next step's stage runs on, when the workflow's env block declares PENDULUM_ACCOUNTS (the Objective in `issue`, or the review's PR branch; with PENDULUM_AUTO_ACCOUNT on, a free one by the account holds Pendulum keeps on GitHub), and outputs `account`, the account whose secrets the stage's step gets (no install, reads only). `cross-wake`, on an issue closing, sends a `pendulum-wake` `repository_dispatch` to each Objective the issue blocks in another repository, with the App's token for that repository (no install).
     required: true
   issue:
     description: The Objective issue number (mode work, mode account), or one issue to dispatch alone (mode dispatch, from workflow_dispatch).
@@ -418,7 +418,7 @@ runs:
 
     - name: Install the harness CLI
       id: install
-      if: inputs.mode != 'dispatch' && inputs.mode != 'launch' && inputs.mode != 'gate' && inputs.mode != 'image' && inputs.mode != 'watch' && inputs.mode != 'account'
+      if: inputs.mode != 'dispatch' && inputs.mode != 'launch' && inputs.mode != 'gate' && inputs.mode != 'image' && inputs.mode != 'watch' && inputs.mode != 'account' && inputs.mode != 'cross-wake'
       shell: bash
       # The harness comes from the Objective's harness label when it names one, else `with:` when given, else the
       # repository's PENDULUM_HARNESS variable, else the workflow's PENDULUM_HARNESS env block (visible to composite steps at
@@ -686,8 +686,9 @@ runs:
           image)    run image.mjs --checkout "$GITHUB_WORKSPACE" ;;
           sweep)    run sweep.mjs ;;
           watch)    run dispatch.mjs --watch "${PENDULUM_INPUT_PR:-[]}" ;;
+          cross-wake) run dispatch.mjs --cross-wake ;;
           account)  run objective-account.mjs --issue "${PENDULUM_INPUT_ISSUE:-0}" --branch "${GITHUB_HEAD_REF:-none}" --pr "${PENDULUM_INPUT_PR:-0}" ;;
-          *) echo "mode must be dispatch, work, review, gate, launch, image, sweep, watch or account" >&2; exit 1 ;;
+          *) echo "mode must be dispatch, work, review, gate, launch, image, sweep, watch, account or cross-wake" >&2; exit 1 ;;
         esac
 
     # The usage artifact the job uploads (`usage_dir`), whatever the stage's outcome: the usage record and the stage's

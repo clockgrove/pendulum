@@ -161,12 +161,13 @@ export function narrowPermissions(narrowTo, granted) {
 }
 
 /**
- * Mint an installation token scoped to one repository. Returns
+ * Mint an installation token scoped to one repository (`everyRepository`: to every repository the installation covers,
+ * for a read that crosses repositories, such as an issue's dependents). Returns
  * {token, expiresAt, permissions, installationId, appSlug, extra}, where `extra`
  * lists granted permissions beyond APP_PERMISSIONS (permissionGaps), which doctor warns on, and `missing` what it lacks
  * of them, which doctor and setup fail on.
  */
-export async function mintInstallationToken({ appId, privateKey, owner, repo, permissions = null, narrowTo = null }) {
+export async function mintInstallationToken({ appId, privateKey, owner, repo, permissions = null, narrowTo = null, everyRepository = false }) {
   if (!appId || !privateKey) throw new Error("app_id and app_private_key are required");
   const jwt = appJwt(appId, privateKey);
   const app = await api("app", { token: jwt });
@@ -174,7 +175,7 @@ export async function mintInstallationToken({ appId, privateKey, owner, repo, pe
   const granted = inst.permissions || {};
   if (narrowTo) permissions = narrowPermissions(narrowTo, granted);
   // `permissions`: a subset of the installation's, for a narrower token (the agent's read-only one, token-keeper.mjs).
-  const tok = await api(`app/installations/${inst.id}/access_tokens`, { token: jwt, method: "POST", body: { repositories: [repo], ...(permissions ? { permissions } : {}) } });
+  const tok = await api(`app/installations/${inst.id}/access_tokens`, { token: jwt, method: "POST", body: { ...(everyRepository ? {} : { repositories: [repo] }), ...(permissions ? { permissions } : {}) } });
   hosted?.minted(tok.token);
   // Every minted token joins this process's redaction set (inputs.mjs holdSecrets), on every route.
   holdSecrets([tok.token]);
