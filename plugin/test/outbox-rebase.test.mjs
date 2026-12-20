@@ -1209,23 +1209,24 @@ test("#1457: a decision call that times out is asked once more; timing out again
   assert.deepEqual([asked, ran.passes, c.box.errorCause, c.box.error === why], [2, 0, "pendulum", true]);
 });
 
-test("#1395: a restore the check still refuses is made once and checked once, never repeated until a cap", async () => {
+test("#1510: each hunk the check names is restored at most once: a second hunk named after the first's restore is restored, one named again ends the rounds", async () => {
   let checks = 0;
   let restores = 0;
-  const hunk = { path: "src/scene.js", side: "branch", at: 3, of: 5, header: "@@ -331,48 +393,87 @@", regions: [] };
+  let blocks = 0;
+  const hunk = (at) => ({ path: "src/scene.js", side: "branch", at, of: 5, header: `@@ -${at} +${at} @@`, regions: [] });
+  // The first check names hunk 1 alone (its base lines standing), the next names hunk 3, the last names hunk 3 again.
+  const named = [[hunk(1)], [hunk(3)], [hunk(3)]];
   const outbox = {
     result: async () => ({ sha: "m0", open: [], unchanged: [], marked: [] }),
     kept: async () => {
-      checks += 1;
-      outbox.rebaseRestore = [hunk];
+      outbox.rebaseRestore = named[checks++];
       return "the result drops the Objective's change to src/scene.js";
     },
     // Each restore builds a new merge, as one that appends another copy of an added block does.
     restore: async () => ({ sha: `m${++restores}`, open: [], unchanged: [], marked: [] }),
     block: () => (blocks += 1),
   };
-  let blocks = 0;
   const draft = { from: "f", onto: "b", conflicts: ["src/scene.js"], generated: [] };
   const why = await updateGuard({ outbox, draft, branch: "pendulum/1", defaultBranch: "main", judge: async () => ({}) });
-  assert.deepEqual([restores, checks, blocks, why !== ""], [1, 2, 1, true]);
+  assert.deepEqual([restores, checks, blocks, why !== ""], [2, 3, 1, true]);
 });

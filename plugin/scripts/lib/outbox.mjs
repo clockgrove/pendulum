@@ -1236,7 +1236,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       const keptPlaces = superseded.filter((x) => x.path === p).flatMap((x) => x.regions);
       if (keptPlaces.length) for (const h of hunks.filter((x) => !x.held && x.restore)) h.restore = h.restore.filter((x) => !keptPlaces.some((k) => (x.at === k.at && x.to === k.to) || (x.at < k.to && k.at < x.to)));
       // #1395: a hunk whose lines the other side left alone, with the base's lines standing where it changed them, is lost
-      // on the text: named with no question, and the path's other hunks are asked once those lines are back. With it goes
+      // on the text: named with no question, and the path's other hunks are asked once those lines are back (update.mjs
+      // updateGuard restores each hunk at most once). With it goes
       // the other end of a move it undid: a region of this side's the result has no line of (`at === to`: lines only
       // added and absent, or a replacement the result deleted) whose lines are exactly the base's lines a standing
       // region of this side only removes. A block this side moved, left standing where it was, is so restored at both
