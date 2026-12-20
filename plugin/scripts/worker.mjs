@@ -348,7 +348,7 @@ async function main() {
       const passesRan = records.filter((r) => r && !r.noRun && !r.decision).length;
       rebaseText = `; ${await rebaseExitLine(progress, issue, { cost, conflict: rebaseStage.conflict, passes: passesRan }, read)}`;
     }
-    const lastStep = endStep({ issue, exit, reason, applied: lastApplied, resetAt: usageLimit?.reset ?? null, rebase: rebaseText.replace(/^; /, "") || null });
+    const lastStep = endStep({ issue, exit, reason, applied: lastApplied, resetAt: usageLimit?.reset ?? null, rebase: rebaseText.replace(/^; /, "") || null, event: wait?.event ?? null });
     if (!quiet) await progress(`exit: ${exit}${reason ? ` (${reason})` : ""}; usd ${usdText(usage)}${copilotCount(usage)}${costByPhase(records)}${rebaseText}`, lastStep);
     // Every progress write asked so far lands before the stage records its end (progress writes do not hold the stage, #911).
     await progress.settled?.();

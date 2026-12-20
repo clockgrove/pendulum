@@ -3988,14 +3988,16 @@ export function questionAnswer({ pr = null, askOnIssue = false }) {
  * The exit line's step (progress-card.mjs, `exit`): the stage's exit and reason and, from the exit the stage applied
  * (`applied`: applyExit's arguments and the exit it applied), how a person goes on: a Block's way on (`next`: nextStep's
  * code), a Question's form (logic.mjs questionForm) and its PR; `resetAt`, a pause's usage limit reset (ISO); `rebase`,
- * a send-back rebase stage's rebase line (rebaseExitLine), for the card's headline.
+ * a send-back rebase stage's rebase line (rebaseExitLine), for the card's headline; `event`, a wait's kind (reconcile.mjs
+ * WAIT_EVENTS), for the card's action line.
  */
-export function endStep({ issue, exit, reason = "", applied = null, resetAt = null, rebase = null }) {
+export function endStep({ issue, exit, reason = "", applied = null, resetAt = null, rebase = null, event = null }) {
   const a = applied && applied.exit === exit ? applied : null;
   const out = { step: "exit", exit, reason: reason || "", issue, ...(rebase ? { rebase } : {}) };
   if (a && exit === "blocked") out.next = a.next || nextOf(a.cause ?? "pendulum");
   if (a && exit === "question") Object.assign(out, { form: questionForm({ pr: a.pr ?? null, askOnIssue: !!a.askOnIssue }), pr: a.pr?.number ?? null });
   if (resetAt && Number.isFinite(Date.parse(resetAt))) out.resetAt = Date.parse(resetAt);
+  if (exit === "waiting" && event) out.event = event;
   return out;
 }
 

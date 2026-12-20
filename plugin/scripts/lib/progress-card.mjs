@@ -779,9 +779,10 @@ function actionLines(d, atZ) {
     if (b) return [`> **What to do:** nothing; waiting for ${b.waitJobs.map((j) => codeSpan(j)).join(", ")} to pass on ${b.base ? codeSpan(b.base) : "the default branch"}'s head (failing there at ${b.baseSha ? codeSpan(b.baseSha) : "its last run"}, so not this change's). Pendulum goes on by itself then.`];
     const o = eventsOf(d, "outside").findLast((e) => e.waiting?.length);
     if (o) return [`> **What to do:** nothing; waiting for ${o.waiting.join(", ")} until ${o.until ? atZ(o.until) : "its bound"}.`];
-    // Any other wait (#1518) says its own reason, such as the required checks a review waits on.
-    const r = clean(s?.reason, 300);
-    return [`> **What to do:** nothing; Pendulum goes on by itself.`, ...(r ? [">", `> **Why:** ${why(r)}`] : [])];
+    // Any other wait (#1518) says its own reason, such as the required checks a review waits on. Two account labels
+    // wait on a person (account-wait.mjs): one of them comes off.
+    const todo = s?.event === "account-labels" ? "remove one of the account labels; Pendulum goes on then." : "nothing; Pendulum goes on by itself.";
+    return [`> **What to do:** ${todo}`, ...(clean(s?.reason) ? [">", `> **Why:** ${why(s.reason)}`] : [])];
   }
   return [];
 }
