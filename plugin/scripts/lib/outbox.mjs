@@ -13,7 +13,7 @@ import { isAbsolute, join } from "node:path";
 import { backend } from "./backend.mjs";
 import { WORKFLOW_FILE, conflictHandover, restoreCwd, restoreToHead, workflowRegenerate } from "./local.mjs";
 import { holdIfStopped } from "./stop.mjs";
-import { INSTALLS, chooseInstalls, managerNamed, sh, stageChanges } from "./checkout.mjs";
+import { INSTALLS, chooseInstalls, managerNamed, sh, stageChanges, throughOutages } from "./checkout.mjs";
 import { LOCK_STALL_MS, lfsStoreDir, openLfsStore } from "./lfs-store.mjs";
 import { LEGACY_POINTER_HEAD, LFS_FETCH_WARN_BYTES, lfsRoutedGrep, LFS_REQUEST_CEILING, fetchListed, includedOids, lfsBatch, lfsEndpoint, lfsPinArgs, lfsPinConfig, lfsRefusal, lfsVersion, localMediaCapMb, noReplace, noSmudge, plainLfsBlobs, POINTER_HEAD } from "./lfs.mjs";
 import { WORKFLOWS_DIR, WORKSPACE_FILES, branchMoved, droppedRef, movedStatus, fenceDecidable, fixScopeReason, fixScopeRefused, membershipOnly, protectedReason, protectedTouched, pushRefusal, guardCovers, guardLinks, keptMergeOf, keptRef, scriptsChanged, settingsFile, setupGuard, setupGuardReason, workflowScopeReason, workflowScopeRefused, workspaceDeclarations, workspaceLockDirs } from "./logic.mjs";
@@ -23,7 +23,7 @@ import { UsageLimitReached } from "./harness.mjs";
 import { NetworkDown, OUTAGE, downFor, gitProxyEnv, networkBack, originOf, stoppedWaiting, unreachableNow, waitingOutages } from "./network.mjs";
 import { commandFailed, gitError, heldSecrets, log, logName, redactSecrets, secretForms } from "./inputs.mjs";
 import { untarAsAgent } from "./untar.mjs";
-import { entriesProblem, patchFiles, patchTextProblem, rawEntries, shellQuote } from "./handover.mjs";
+import { entriesProblem, patchFiles, patchTextProblem, rawEntries } from "./handover.mjs";
 import { addedOf, allChanged, aloneHeld, contextPart, hunkHeld, hunkPart, hunkView, hunksOf, keptInput, lineCounts, linesAt, linesGone, linesHeld, linesMissing, nearOf, newLine, placesOf, removedOf, restorable, restoreText, sameLines, subsOf, supersededInput, withNear, WORD_DIFF, editsOf, mergedAt, standsIn } from "./kept.mjs";
 import { PROSE_ATTRS, isProse, proseAttrs, sentenceMerge } from "./sentences.mjs";
 import { bothSet, jsonMerge, keepsBoth } from "./json-merge.mjs";
@@ -831,9 +831,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * supersededClaims): the corrective pass's answers that it left a hunk of the branch's change out because the default
    * branch requires otherwise, each {path, at, cite: {path, line}, settled}; one the check accepts (keptOn) keeps its hunk,
    * which is neither named nor restored, and is in `box.rebaseSuperseded` ({path, side, at, of, header, cite, said}) and
-   * `box.rebaseNote`. `intent`: the Objective ({title, body}), for that question.
+   * `box.rebaseNote`. `intent`: the Objective ({title, body}), for that question. `decisions` (#1498): the stage's
+   * maintainer decisions, which each moot question weighs (kept.mjs mootQuestion `decided`).
    */
-  box.kept = async ({ draft, head, judge = null, maxMs = JUDGE_MAX_MS, maxCalls = JUDGE_MAX_CALLS, claims = [], intent = null }) => {
+  box.kept = async ({ draft, head, judge = null, maxMs = JUDGE_MAX_MS, maxCalls = JUDGE_MAX_CALLS, claims = [], intent = null, decisions = [] }) => {
     box.rebaseLost = [];
     box.rebaseNote = "";
     box.rebaseDoubted = [];
@@ -857,7 +858,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
           const st = draft.stages.get(p) ?? {};
           return [p, { 1: st[order[0]] || "", 2: st[order[1]] || "", 3: st[order[2]] || "" }];
         }));
-        judged.push(await keptOn({ paths: draft.conflicts, old: old || draft.onto, head, onto, stages, from, side, attrs: draft.onto, judge, maxMs, calls, claims: side === "branch" ? claims : [], intent }));
+        judged.push(await keptOn({ paths: draft.conflicts, old: old || draft.onto, head, onto, stages, from, side, attrs: draft.onto, judge, maxMs, calls, claims: side === "branch" ? claims : [], intent, decisions }));
       }
       for (const j of judged) await j.sweep();
       for (const j of judged) results.push(await j.finish());
@@ -908,7 +909,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * is, so never named, and no region of it is restored; `superseded` lists those, and `note` says each with the line
    * that requires it. A claim not accepted is said in the reason its hunk is named under.
    */
-  const keptOn = async ({ paths, old, head, onto, stages, from, side, attrs, judge, maxMs = JUDGE_MAX_MS, calls = judgeCalls(), claims = [], intent = null }) => {
+  const keptOn = async ({ paths, old, head, onto, stages, from, side, attrs, judge, maxMs = JUDGE_MAX_MS, calls = judgeCalls(), claims = [], intent = null, decisions = [] }) => {
     const whose = side === "main" ? "the default branch's" : "the branch's";
     const who = side === "main" ? "the default branch" : "the branch";
     const other = side === "main" ? "the branch" : "the default branch";
@@ -1415,12 +1416,13 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
             const body = is && plain(is) && !(await binary(is)) ? await read(is) : null;
             if (body !== null) moved.push({ path: q, text: body });
           }
-        let question = { ...item([asked]), main: touching.map((m) => m.text).join("\n"), ...facts, same, sameLeft: 0, ...(gone ? { gone, intent, moved, movedLeft: 0 } : {}) };
+        let question = { ...item([asked]), main: touching.map((m) => m.text).join("\n"), ...facts, same, sameLeft: 0, ...(gone ? { gone, intent, moved, movedLeft: 0 } : {}), ...(decisions.length ? { decisions } : {}) };
         if (gone && Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, intent: null };
         while (gone && question.moved.length && Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, moved: question.moved.slice(0, -1), movedLeft: question.movedLeft + 1 };
         if (Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, elsewhere: null };
         if (Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, back: null };
         while (question.same.length && Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, same: question.same.slice(0, -1), sameLeft: question.sameLeft + 1 };
+        if (question.decisions && Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, decisions: undefined };
         if (Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) return lostHunk(h, `${why}; ${by}, too much with the file to ask whether that made it moot`);
         const a = await ask(question);
         // Unasked for the check's calls (not its time): the hunk stays judged lost, for the corrective pass.
@@ -1897,28 +1899,58 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * mirror takes it (take), where it is checked exactly: its parents are `from` and `onto`, it differs from the draft only
    * in the conflicted paths, and each conflicted path is a regular file or none, differs from the draft, and holds none of
    * the draft's marker lines. {sha, open: the paths that do not (`unchanged`, `marked`)} or {problem} when it cannot be
-   * built or read. #1498: first, each of the draft's `relock` lockfiles is put back as the default branch has it and its
-   * lockfile-only install run on the manifests the checkout holds (checkout.mjs sh, in the commands' sandbox, as the
-   * install runs); the merge takes the lockfile it wrote, and one that fails is the problem.
+   * built or read. #1498: then the draft's `relock` lockfiles are regenerated on that merge's own tree (relocked).
    */
   // The last merge box.result built: a push whose head holds it records its move as that merge's (box.onMoved `resolved`).
   let builtMerge = "";
   box.result = async (draft) => {
-    const { from, onto, conflicts } = draft;
-    const relock = draft.relock ?? [];
-    for (const { path, command, entry } of relock) {
-      const timeoutMs = Number.isFinite(Number(deadlineAt)) ? Math.max(0, Number(deadlineAt) - Date.now()) : undefined;
-      const r = await sh(checkout, `git cat-file blob ${entry.split(" ")[1]} > ${shellQuote(path)} && ${command}`, { env: agentEnv, timeoutMs, echo: false });
-      if (!r.ok) return { problem: `Pendulum could not regenerate ${path} on the merged manifests: \`${command}\` ${r.timedOut ? "timed out" : `exited ${r.code}`}${r.output ? `: ${redactSecrets(r.output).slice(-400)}` : ""}` };
-    }
+    const first = await buildOn(draft, draft.sha, draft.conflicts);
+    if (first.problem) return first;
+    const on = await box.putOn(first.sha);
+    if (on.code !== 0) return { problem: `the checkout could not be put on the merge Pendulum built (${first.sha.slice(0, 7)}): ${on.error}` };
+    const re = await relocked(draft, first.sha);
+    if (re.problem) return re;
+    return takenCheck(draft, re.sha);
+  };
+
+  /**
+   * A merge of the draft's `from` and `onto` with Pendulum's identity: the tree of `base` (a commit) with `paths` as the
+   * checkout's working tree has them (a missing file is a deletion), built in the checkout as the agent, in its sandbox,
+   * on a scratch index. {sha} or {problem}.
+   */
+  const buildOn = async (draft, base, paths) => {
     const { name, email } = box.author;
     const script = 'set -e; cd "$1"; i="$(git rev-parse --git-path pendulum-result.index)"; rm -f "$i"; trap \'rm -f "$i"\' EXIT; export GIT_INDEX_FILE="$i"; git read-tree "$2"; git update-index --add --remove -z --stdin; t="$(git write-tree)"; git -c user.name="$3" -c user.email="$4" commit-tree "$t" -p "$5" -p "$6" -m "$7"';
     const message = `Merge ${defaultBranch} into ${branch}`;
-    const built = await exec(...backend(agentGitEnv).sandbox.git(["sh", "-c", script, "sh", checkout, draft.sha, name, email, from, onto, message], agentGitEnv), { env: agentGitEnv, input: [...conflicts, ...relock.map((r) => r.path)].map((p) => `${p}\0`).join("") });
+    const built = await exec(...backend(agentGitEnv).sandbox.git(["sh", "-c", script, "sh", checkout, base, name, email, draft.from, draft.onto, message], agentGitEnv), { env: agentGitEnv, input: paths.map((p) => `${p}\0`).join("") });
     const sha = built.code === 0 ? String(built.stdout).trim() : "";
-    if (!sha) return { problem: `Pendulum could not build the merge from the conflicted files in the checkout: ${gitError(built.stderr) || `exit ${built.code}`}` };
-    const on = await box.putOn(sha);
-    if (on.code !== 0) return { problem: `the checkout could not be put on the merge Pendulum built (${sha.slice(0, 7)}): ${on.error}` };
+    return sha ? { sha } : { problem: `Pendulum could not build the merge from the conflicted files in the checkout: ${gitError(built.stderr) || `exit ${built.code}`}` };
+  };
+
+  /**
+   * #1498: the draft's `relock` lockfiles regenerated on the merge `sha` the checkout was just put on (box.putOn: its
+   * tracked files are that merge's tree, the default branch's lockfile and the merged manifests, whatever a pass left in
+   * the working tree): each lockfile-only install runs in the commands' sandbox as the install does, through the same
+   * outage wait (checkout.mjs throughOutages, which ends the stage on an outage), and the merge is built again from
+   * `sha` with the lockfiles it wrote, the checkout put on it. {sha} (`sha` itself with no lockfile to regenerate) or
+   * {problem}, naming the lockfile and the command.
+   */
+  const relocked = async (draft, sha) => {
+    const relock = draft.relock ?? [];
+    if (!relock.length) return { sha };
+    for (const { path, command } of relock) {
+      const timeoutMs = () => (Number.isFinite(Number(deadlineAt)) ? Math.max(1, Number(deadlineAt) - Date.now()) : undefined);
+      const r = await throughOutages(`regenerating ${path}`, () => sh(checkout, command, { env: agentEnv, timeoutMs: timeoutMs(), echo: false }), { deadlineAt });
+      if (!r.ok) return { problem: `Pendulum could not regenerate the lockfile ${path} on the merged manifests: \`${command}\` ${r.timedOut ? "timed out" : `exited ${r.code}`}${r.output ? `: ${redactSecrets(r.output).slice(-400)}` : ""}` };
+    }
+    const next = await buildOn(draft, sha, relock.map((r) => r.path));
+    if (next.problem) return next;
+    const on = await box.putOn(next.sha);
+    return on.code === 0 ? next : { problem: `the checkout could not be put on the merge Pendulum built (${next.sha.slice(0, 7)}): ${on.error}` };
+  };
+
+  /** The merge `sha` the checkout was put on, taken into the mirror and checked exactly (builtCheck). */
+  const takenCheck = async (draft, sha) => {
     let head;
     try {
       head = await take();
@@ -1958,7 +1990,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * (kept.mjs restoreText): lines the other side left alone, so what git's merge has there. Built in the mirror from
    * `head`'s tree with only those files' blobs changed, same parents and identity, the checkout then put on it, and
    * checked as box.result checks its own: {sha, open, unchanged, marked}, or {problem}. No pass edits it and no line
-   * outside those regions changes.
+   * outside those regions changes, but for the draft's `relock` lockfiles, regenerated on it as box.result's are (#1498).
    */
   box.restore = async ({ draft, head, hunks }) => {
     const { from, onto } = draft;
@@ -1991,7 +2023,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       const on = await box.putOnFromMirror("restored", sha);
       if (on.code !== 0) return { problem: `the checkout could not be put on the merge Pendulum restored (${sha.slice(0, 7)}): ${on.error}` };
       if ((await take()) !== sha) return { problem: `the checkout is not on the merge Pendulum restored (${sha.slice(0, 7)})` };
-      return builtCheck(draft, sha);
+      // #1498: a restored manifest's lockfile is regenerated as box.result's is.
+      const re = await relocked(draft, sha);
+      if (re.problem) return re;
+      return re.sha === sha ? builtCheck(draft, sha) : takenCheck(draft, re.sha);
     } catch (e) {
       return { problem: `Pendulum could not restore the lines its check named: ${String(e?.message || e).slice(0, 200)}` };
     }

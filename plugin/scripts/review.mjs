@@ -54,7 +54,7 @@ import { GOALS, openDrift } from "./lib/drift.mjs";
 import { openFenceCheck } from "./lib/fence-check.mjs";
 import { openLfsCheck } from "./lib/lfs.mjs";
 import { hunksOf, openKeptCheck } from "./lib/kept.mjs";
-import { conflictAnswers, conflictBrief, testedBaseOwed, updateGuard } from "./lib/update.mjs";
+import { conflictAnswers, conflictBrief, draftFiles, testedBaseOwed, updateGuard } from "./lib/update.mjs";
 import { drive } from "./lib/steps.mjs";
 import { moveRecorder } from "./lib/updates.mjs";
 import { beginStage, endLease, endStage, keepLease } from "./lib/act.mjs";
@@ -3165,8 +3165,10 @@ async function main() {
         const on = await outbox.putOnFromMirror("draft", draft.sha);
         if (on.code !== 0) throw commandFailed(`the checkout could not be put on Pendulum's draft merge of ${defaultBranch}`, { code: on.code, stderr: on.error, mounts: on.mounts });
         if (on.warning) log(`warning: ${on.warning}`);
-        log(`${branch} conflicts with ${defaultBranch} in ${conflictFiles(draft.conflicts)}: a conflict pass resolves them before the answer pass`);
-        await progress(`conflict with ${defaultBranch}: harness ${inputs.harness} resolves it`, { step: "conflict", base: defaultBranch, files: draft.conflicts.slice(0, 100), count: draft.conflicts.length, model: inputs.model || null, effort: rebaseRun(inputs).effort || null });
+        // #1498: a draft whose only conflicts are lockfiles Pendulum regenerates gets no pass: updateGuard builds it.
+        const passNeeded = draft.conflicts.length > 0;
+        log(`${branch} conflicts with ${defaultBranch} in ${conflictFiles(draftFiles(draft))}: ${passNeeded ? "a conflict pass resolves them" : "Pendulum regenerates them"} before the answer pass`);
+        if (passNeeded) await progress(`conflict with ${defaultBranch}: harness ${inputs.harness} resolves it`, { step: "conflict", base: defaultBranch, files: draft.conflicts.slice(0, 100), count: draft.conflicts.length, model: inputs.model || null, effort: rebaseRun(inputs).effort || null });
         let last = null;
         const conflictPass = async (brief) => {
           const live = liveActivity(progress, { harness: inputs.harness, model: inputs.model, tick: io.tick });
@@ -3176,8 +3178,12 @@ async function main() {
           records.push(last);
           await io.collect();
         };
-        const stopped = () => crashed(last) || last.timedOut || last.budgetExceeded || last.refusal;
-        await conflictPass(conflictBrief({ branch, defaultBranch, draft, cause: "since the PR's last push", regenerate: inputs.regenerate, decisions }));
+        // No pass ran (`last` null): none runs after it either.
+        const stopped = () => !last || crashed(last) || last.timedOut || last.budgetExceeded || last.refusal;
+        if (passNeeded) {
+          await conflictAnswers(io).clear();
+          await conflictPass(conflictBrief({ branch, defaultBranch, draft, cause: "since the PR's last push", regenerate: inputs.regenerate, decisions }));
+        }
         const keptCheck = openKeptCheck({ inputs, stage: decisionStage });
         const again = async (brief) => {
           if (stopped() || remainingMs(deadlineAt) <= 0) return false;
@@ -3186,9 +3192,9 @@ async function main() {
           if (ranNoTurn(last)) log(`conflict: the pass ran no turn (${last.startupFailure || last.error || `exit ${last.exitCode ?? last.signal}`}); it counts as not run`);
           return !ranNoTurn(last);
         };
-        const why = cutOffStands(last) ? `the conflict pass did not finish: ${cutOffStop(last).reason}` : await updateGuard({ outbox, draft, branch, defaultBranch, judge: keptCheck?.judge ?? null, progress, limited: keptCheck?.limited ?? null, outage: keptCheck?.outage ?? null, timedOut: keptCheck?.timedOut ?? null, issue, regenerate: inputs.regenerate ? { command: inputs.regenerate } : null, again, answers: conflictAnswers(io), intent: issueData });
+        const why = cutOffStands(last) ? `the conflict pass did not finish: ${cutOffStop(last).reason}` : await updateGuard({ outbox, draft, branch, defaultBranch, judge: keptCheck?.judge ?? null, progress, limited: keptCheck?.limited ?? null, outage: keptCheck?.outage ?? null, timedOut: keptCheck?.timedOut ?? null, issue, regenerate: inputs.regenerate ? { command: inputs.regenerate } : null, again, answers: conflictAnswers(io), intent: issueData, decisions });
         if (why) {
-          const ended = last.timedOut ? "reached the time cap" : last.budgetExceeded ? "reached the dollar cap" : last.refusal ? `was refused by the provider (${refusalReason(last.refusal)})` : crashed(last) ? `died (exit ${last.exitCode ?? "none"})` : "";
+          const ended = !last ? "" : last.timedOut ? "reached the time cap" : last.budgetExceeded ? "reached the dollar cap" : last.refusal ? `was refused by the provider (${refusalReason(last.refusal)})` : crashed(last) ? `died (exit ${last.exitCode ?? "none"})` : "";
           await blockWith(ended ? `the conflict pass ${ended}: ${why}` : why, cutOffStands(last) ? "outage" : (outbox.error === why && outbox.errorCause) || "work");
           return;
         }

@@ -13,6 +13,7 @@ import { installDeps, stageRegeneration } from "../scripts/lib/checkout.mjs";
 import { configureGit } from "../scripts/lib/session.mjs";
 import { redProgress } from "../scripts/lib/fix-progress.mjs";
 import { CLASH_CAUSE, decideExit, setupPaths } from "../scripts/lib/logic.mjs";
+import { keptInput } from "../scripts/lib/kept.mjs";
 import { clashQuestion, clashesOf, conflictBrief, correctiveBrief, droppedRedoBlock, gitCommand, rebuildOf, redOnUpdate, sameFailedChecks, updateGuard, updateToTested } from "../scripts/lib/update.mjs";
 import { open, quiet, repos } from "./fixtures/outbox.mjs";
 
@@ -427,6 +428,10 @@ test("#1498: a clash the conflict pass recorded ends the stage as a Question nam
   assert.ok([clashes[0].key, clashes[0].ours, clashes[0].theirs].every((v) => exit.reason.includes(v)), exit.reason);
   const answer = { key: "c1", author: "owner", at: "2026-12-20T08:00:00Z", body: "credential_missing stays 400" };
   assert.ok(conflictBrief({ branch: "pendulum/49", defaultBranch: "main", draft, decisions: [answer] }).includes(answer.body));
+  // The check's moot question and the corrective pass weigh the same answer, so the branch's 500 left out on it is settled.
+  const hunk = { path: "src/wire.ts", side: "branch", at: 1, of: 1, header: "@@ -3 +3 @@", text: "-  credential_missing: 400,\n+  credential_missing: 500,", view: null };
+  assert.ok(keptInput({ path: hunk.path, hunks: [hunk], main: "-  credential_missing: 300,\n+  credential_missing: 400,", decisions: [answer] }).includes(answer.body));
+  assert.ok(correctiveBrief({ branch: "pendulum/49", defaultBranch: "main", draft, lost: [hunk], decisions: [answer] }).includes(answer.body));
 });
 
 test("#1206 T19: a new branch's catch-up conflict (the default branch changed a workflow file during the run) goes through Pendulum's draft and its check, and pushes a merge", async () => {
