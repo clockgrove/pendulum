@@ -176,7 +176,7 @@ jobs:
     # pull_request, check_suite and workflow_run) would replace the close's tick and lose the wake. A close that blocks
     # no issue ends at once; one with no App secrets here says so in one line.
     name: cross-wake
-    if: github.event_name == 'issues' && github.event.action == 'closed'
+    if: github.event_name == 'issues' && github.event.action == 'closed' && (github.event.issue.issue_dependencies_summary.total_blocking > 0 || !github.event.issue.issue_dependencies_summary)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: { contents: read, issues: read } # the job token only reads the closed issue's dependents, as the fallback
