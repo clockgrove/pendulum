@@ -83,7 +83,7 @@ import { childBilling, runDecision, scrubbedEnv, subscriptionCredential } from "
 import { jsonLines, modelFamily, passBilling, refusalCause, refusalFields, unknownOf, windowFamily } from "./lib/usage.mjs";
 import { REVIEWER_STAGE_ENV, choiceOf, reviewerOverlay } from "./lib/choice.mjs";
 import { bwrapShim, claudeEnvText, localTools, stageCommands } from "./lib/copilot-runner.mjs";
-import { mintInstallationToken, noticeMinter, serveNotices } from "./lib/app-token.mjs";
+import { noticeMinter, serveNotices } from "./lib/app-token.mjs";
 import { appIdOf, appIdSetLine, appIdWhyText, learnAppId, primePendulumApp, readLocalAppId } from "./lib/app-id.mjs";
 import { declaredQuestion, planNeeds as planNeedsOf } from "./lib/one-repo.mjs";
 import { judgedAnswers, openPlanAnswerCheck } from "./lib/plan-answer.mjs";
@@ -1815,9 +1815,6 @@ export class Local {
     this.notice = app ? noticeMinter({ appId: app.id, privateKey: app.key, owner: this.repo.owner, repo: this.repo.name }) : null;
     // Handed to each stage's host alone (stage-host.mjs), which answers that stage's notice-token requests as this does.
     this.noticeApp = app ? { appId: app.id, privateKey: app.key, owner: this.repo.owner, repo: this.repo.name } : null;
-    // The App's token for another repository, to wake an Objective there that this loop's closed Objective blocked
-    // (dispatch.mjs wakeBlocked, #1502): that one repository, contents write only, in this process only.
-    this.wakeMint = app ? (r) => mintInstallationToken({ appId: app.id, privateKey: app.key, owner: r.owner, repo: r.name, permissions: { contents: "write" } }) : null;
     // `project`: the board's node id from the repository's settings (github.mjs findProject), read when a call is made.
     const settings = () => this.wf || {};
     // Every GET this loop repeats is conditional (rest's `cache`, #715, #996): a page unchanged since its last read answers
@@ -5959,7 +5956,7 @@ export class Local {
       // Work waiting this tick, which keeps the next one at its interval (idle, below): a pick the machine had no slot
       // left for, a Queued Objective its account's usage limit holds, or a dispatch that failed.
       let waiting = false;
-      const tick = (fresh = false) => dispatch(inputs, { token: this.token, decisionRole: "serve", commands, adopt, notice: this.notice, wakeMint: this.wakeMint, localSlots: waitLine ? 0 : slots.left(), localTake: (n) => {
+      const tick = (fresh = false) => dispatch(inputs, { token: this.token, decisionRole: "serve", commands, adopt, notice: this.notice, localSlots: waitLine ? 0 : slots.left(), localTake: (n) => {
           const got = slots.take(n);
           if (got < n) waiting = true;
           return got;

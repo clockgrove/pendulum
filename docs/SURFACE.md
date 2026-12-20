@@ -242,6 +242,6 @@ Each `--json` output names its schema and major version in `schema`; within 1.x 
 | --- | --- | --- |
 | GitHub Actions | `schedule`, `workflow_dispatch`, `issues`, `pull_request`, `repository_dispatch`, `issue_comment`, `pull_request_review`, `check_suite`, `workflow_run` | `dispatch`, `queue-watch`, `wake`, `work`, `review` |
 | cloud sandbox | `schedule`, `workflow_dispatch`, `issues`, `pull_request`, `push`, `repository_dispatch`, `issue_comment`, `pull_request_review`, `check_suite`, `workflow_run` | `dispatch`, `queue-watch`, `wake`, `launch`, `launch-gate`, `launch-event`, `launch-tick`, `image`, `sweep`, `sweep-wake`, `image-wake` |
-| local | `workflow_dispatch` | `dispatch`, `queue-watch`, `wake`, `work`, `review` |
+| local | `issues`, `workflow_dispatch` | `dispatch`, `queue-watch`, `wake`, `work`, `review` |
 
 `repository_dispatch` event types, by route: GitHub Actions: `pendulum-wake`; cloud sandbox: `pendulum-wake`, `pendulum-stage`.

@@ -201,7 +201,7 @@ inputs:
     description: 'A fine-grained token with only the Copilot Requests permission, from a user with a Copilot seat, for the Copilot harness; it bills that seat. Passed to the harness process only; doctor checks it cannot write to the repository. Required for Copilot: the job token is never used.'
     required: false
   route:
-    description: '`local`: every Objective runs on a local `pendulum serve`, which takes those without the `pendulum:local` label too, and this Action''s dispatcher takes none (the workflow setup renders for it has no event trigger). Empty (default): the Action takes every Objective without `pendulum:local`. Set in the workflow file only.'
+    description: '`local`: every Objective runs on a local `pendulum serve`, which takes those without the `pendulum:local` label too, and this Action''s dispatcher takes none (the workflow setup renders for it takes only a manual run and an issue closing, which only wakes the Objectives it blocked in other repositories). Empty (default): the Action takes every Objective without `pendulum:local`. Set in the workflow file only.'
     required: false
   sandbox:
     description: 'The cloud-sandbox vendor the launch jobs start stages in (docs/ADAPTERS.md): `vercel`. Empty (default) runs Objectives on the runner, in the work and review jobs.'

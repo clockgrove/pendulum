@@ -5,7 +5,8 @@
 # the Pendulum App's pendulum-wake when an Objective's blocker in another repository closes.
 # {{/route}}
 # {{#route}}
-# Triggers: manual only; on the local route a local `pendulum serve` runs every Objective.
+# Triggers: manual, and any issue closing, which only wakes the Objectives it blocked in other repositories; on the
+# local route a local `pendulum serve` runs every Objective.
 # {{/route}}
 # Never from a fork: the Objective text (a writer) and the label (a maintainer) are the only inputs. PENDULUM_AUTO_MERGE (below) decides the merge: true merges the reviewed head
 # with no human read, gated by your CI workflow's checks on that exact head (and the merge queue's commit), the
@@ -14,7 +15,10 @@ name: pendulum
 on:
   # {{#route}}
   # The local route (PENDULUM_ROUTE below): every Objective runs on a local `pendulum serve`, which polls GitHub itself,
-  # so no event starts this workflow, and a manual run of it takes no Objective. Nothing runs while no serve runs.
+  # so a manual run of this workflow takes no Objective. Nothing runs while no serve runs. An issue closing runs the
+  # dispatch job only to wake the Objectives it blocked in other repositories (pendulum-wake, with the App's secrets).
+  issues:
+    types: [closed]
   # {{/route}}
   # {{^route}}
   schedule:
@@ -101,7 +105,7 @@ env:
   PENDULUM_PROJECT: {{project}} # the Pendulum board's node id (setup records it with the board)
   # {{/project}}
   # {{#route}}
-  PENDULUM_ROUTE: {{route}} # every Objective runs on a local serve, and no event starts this workflow (docs/INSTALL.md, Where Pendulum runs); re-run setup to change
+  PENDULUM_ROUTE: {{route}} # every Objective runs on a local serve, and only an issue closing (a wake of other repositories' Objectives) starts this workflow (docs/INSTALL.md, Where Pendulum runs); re-run setup to change
   # {{/route}}
   # {{#sandbox}}
   PENDULUM_SANDBOX: {{sandbox}} # each stage runs in the Objective's cloud sandbox, started by a launch job; re-run setup to change
