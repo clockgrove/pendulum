@@ -247,12 +247,12 @@ export function correctiveSaid({ lost, ran, same = [] }) {
  *   its marker lines) gets one more pass (`again`) on the same checkout, then names the files;
  * - the check on content of both sides' change to the conflicted files (outbox.mjs kept, `judge`: kept.mjs
  *   openKeptCheck, null with no decider); a hunk it names whose lines the other side left alone is put back by Pendulum
- *   from that side's file (#1395, outbox.mjs restore) and the result checked again, with no pass; other hunks it judged
+ *   from that side's file (#1395, outbox.mjs restore), each hunk at most once, and the result checked again, with no pass; other hunks it judged
  *   surely lost or under its floor (#763, #830) get the one corrective pass (correctiveBrief), and the result is built
  *   and checked again, with the pass's claims that the default branch superseded a hunk (#1426: `answers`,
  *   conflictAnswers, read by supersededClaims; `intent`, the Objective's {title, body}, for the question that weighs
  *   them): a hunk the check accepts as superseded is not named again and never restored, and stays so through that
- *   check's own restores; `limited()`: the stage harness's usage limit that stopped its questions, which throws
+ *   check's restore; `limited()`: the stage harness's usage limit that stopped its questions, which throws
  *   UsageLimitReached with nothing pushed; `outage()` (#1457, kept.mjs openKeptCheck): the decision model's outage a
  *   question of a check that refuses the merge met, which is no judgement of the merge: while the provider's host does
  *   not answer a probe the check waits for it as any request does (network.mjs networkBack) and asks again; with the
@@ -332,16 +332,25 @@ export async function updateGuard({ outbox, draft, branch, defaultBranch, judge 
   const restored = [];
   // The exact check, then the check on content. A hunk that names lines the other side left alone, which the result
   // does not have as their side does (`outbox.rebaseRestore`), is put back by Pendulum (outbox.mjs restore) and the
-  // result checked again, until the check names no such hunk: each round leaves fewer such lines, and a restore that
-  // fails or changes nothing ends it with the check's reason.
+  // result checked again, which may name another such hunk (outbox.mjs keptOn asks a path's other hunks once its
+  // standing lines are back). Each hunk is restored at most once per check: one named again after its restore is
+  // beyond what the restore settles (#1510), so it ends the rounds with the check's reason, as a restore that fails or
+  // changes nothing does.
   const judged = async () => {
     left = exact();
     doubted = false;
     if (left) return;
     left = await check();
     doubted = !!left;
+    const done = new Set();
+    const key = (h) => `${h.path}\0${h.side ?? ""}\0${h.at}\0${h.header}`;
     while (left && outbox.restore && (outbox.rebaseRestore || []).length) {
-      const hunks = outbox.rebaseRestore;
+      const hunks = outbox.rebaseRestore.filter((h) => !done.has(key(h)));
+      if (!hunks.length) {
+        log(`conflict check: Pendulum already restored ${named(outbox.rebaseRestore)} and the check names it again`);
+        return;
+      }
+      for (const h of hunks) done.add(key(h));
       const next = await outbox.restore({ draft, head: built.sha, hunks });
       if (next.problem || next.sha === built.sha) {
         log(`conflict check: ${next.problem || `restoring ${named(hunks)} changed nothing`}`);
