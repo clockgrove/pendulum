@@ -17,7 +17,7 @@ import { awaitUsage } from "./collect.mjs";
 import { DEFAULT_BUDGET, jobLog, quotaOver, quotaVerdict } from "./app-quota.mjs";
 import { parseUsageText, stageOf } from "../../plugin/scripts/lib/cost-join.mjs";
 import { finishMarker, readSummary } from "../../plugin/scripts/lib/finish-card.mjs";
-import { HOLD_LABEL, blockCauseOf, blockNextOf, issueRepo, keptRef, ledgerOfComment, marker, setSelf } from "../../plugin/scripts/lib/logic.mjs";
+import { HOLD_LABEL, WAKE_SLACK_MS, blockCauseOf, blockNextOf, issueRepo, keptRef, ledgerOfComment, marker, parseWake, setSelf } from "../../plugin/scripts/lib/logic.mjs";
 import { passKind } from "../../plugin/scripts/lib/usage.mjs";
 import { ledgerIn } from "../../plugin/scripts/lib/ledger.mjs";
 import { parseYaml, workflowEvents } from "../../plugin/scripts/lib/yaml.mjs";
@@ -672,12 +672,19 @@ export const SCENARIOS = [
       // still going: the checks then end when CI does, and its completion (a workflow_run event) ticks the dispatcher, as
       // an adopter's CI ending after the review does. A re-run that ended before a poll saw it going is run again. The
       // scenario dispatches no tick of its own.
+      // A head the PR moved to before any review stage ended waiting on checks: an answer pass pushed and waits on the
+      // checks inside its stage, behind the hold, so the hold is let go and the path is not exercised (#1508).
       let rerun = null;
       let noCi = false;
+      let moved = null;
       const release = async () => {
         if (await over()) return true;
-        if (!(await waitsOf()).length) return false;
         const head = (await c.pull(pr.number)).head.sha;
+        if (!(await waitsOf()).length) {
+          if (head === pr.head.sha) return false;
+          moved = head;
+          return true;
+        }
         if (rerun) {
           const t = await testOn(head);
           if (t && t.id !== rerun.before && t.status !== "completed") return true;
@@ -694,6 +701,7 @@ export const SCENARIOS = [
       await hold.released;
       const waits = await waitsOf();
       c.evidence.checksWaits = waits.map((r) => ({ on: r.on, at: r.at }));
+      if (moved && !waits.length) return c.notExercised(`PR #${pr.number}'s head moved from ${pr.head.sha.slice(0, 7)} to ${moved.slice(0, 7)} with no review stage ending waiting on its checks; ${HOLD_CHECK} released`);
       if (!waits.length) return c.fail(`#${n} ended ${await c.ended(n)} while ${HOLD_CHECK} was pending on its PR, with no review stage ending waiting on its checks`);
       if (noCi || !rerun) return c.fail(`no ended CI run on PR #${pr.number}'s head to run again`);
       const end = await c.ended(n);
@@ -1386,7 +1394,7 @@ export const SCENARIOS = [
     cost: "one small Objective with up to two answer passes; the Codex connector's review is the connector's own",
     changes: "none (posts one `@codex review` comment on the PR as the operator; the Codex connector, installed on every repository of the organization, must cover its repository)",
     bases: ["digitProductOf"],
-    steps: ["file the Objective; once its PR merged, comment `@codex review` on the PR as the operator, asking for at least one inline comment (a clean change otherwise gets none)", "wait for the Codex connector's line comment (none in 20 min: not exercised)", "wait for the Objective to end, then up to 8 min more; assert each App thread is resolved, answered by Pendulum, or named on the finish card by its link (written again for one after the merge)"],
+    steps: ["file the Objective; once its PR merged, comment `@codex review` on the PR as the operator, asking for at least one inline comment (a clean change otherwise gets none)", "wait for the Codex connector's line comment (none in 20 min: not exercised)", "wait for the Objective to end, then up to 8 min more (from a rate-limit wake's time when a tick armed one; not exercised when that is past the bound); assert each App thread is resolved, answered by Pendulum, or named on the finish card by its link (written again for one after the merge)"],
     objectives: ([fn]) => [mathObjective(fn, "the product of an integer's decimal digits", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(-234)\` returns 24 and \`${fn}(1105)\` returns 0 (the sign is ignored)`)],
     async run(c) {
       const [o] = this.objectives(c.names);
@@ -1428,12 +1436,26 @@ export const SCENARIOS = [
       let last;
       let card;
       const settled = (t) => t.resolved || t.answered || (card?.body || "").includes(`#discussion_r${t.rootId}`);
-      await c.waitFor(`each App thread on PR #${pr.number} answered, resolved or named`, async () => {
+      const SETTLE_MS = 8 * 60_000;
+      const settle = (until) => c.waitFor(`each App thread on PR #${pr.number} answered, resolved or named`, async () => {
         last = await appThreads();
         const comments = await c.issueComments(n);
         card = comments.find((x) => x.user?.type === "Bot" && x.body.startsWith(finishMarker(n)));
         return last.threads.every(settled);
-      }, { every: 30_000, until: Date.now() + 8 * 60_000, soft: true });
+      }, { every: 30_000, until, soft: true });
+      await settle(Date.now() + SETTLE_MS);
+      // A late-thread tick GitHub's rate limit refused arms a rate-limit wake (its job's name, parseWake) for after the
+      // reset, and the tick that wake starts writes the card: the settle window then runs from that wake (#1508).
+      if (!last.threads.every(settled)) {
+        const wake = (await c.jobs((j) => parseWake(j.name)?.kind === "rate-limit" && Date.parse(j.started_at) >= Date.parse(asked.created_at))).map((j) => parseWake(j.name).at).sort().at(-1);
+        if (wake) {
+          c.evidence.rateLimitWake = wake;
+          const until = Date.parse(wake) + WAKE_SLACK_MS + SETTLE_MS;
+          if (until > c.deadline) return c.notExercised(`a dispatcher tick met GitHub's rate limit and armed a rate-limit wake for ${wake}, past the scenario's bound`);
+          c.log(`a rate-limit wake is armed for ${wake}; waiting for its tick`);
+          await settle(until);
+        }
+      }
       c.evidence.threads = last.threads.map((t) => ({ rootId: t.rootId, resolved: t.resolved, answered: t.answered, onCard: (card?.body || "").includes(`#discussion_r${t.rootId}`) }));
       const loose = last.threads.filter((t) => !settled(t));
       if (loose.length) return c.fail(`${loose.length} App thread(s) on PR #${pr.number} ended unanswered and unnamed (${end}${last.merged ? ", merged" : ""}): ${loose.map((t) => `${t.author} on ${t.where}`).join("; ")}`);
@@ -1793,7 +1815,7 @@ export const SCENARIOS = [
         return held ? { held } : null;
       }, { every: 20_000 });
       if (end.waited) return c.fail(`PR #${pr.number} got a base-wait record (${end.waited}): a red that main's head both passes and fails was waited on`);
-      const mixed = intermittentOn(CHECK, (await c.api(`repos/${c.repo}/commits/${main}/check-runs?filter=all&per_page=100`)).check_runs);
+      const mixed = intermittentOn(CHECK, (await c.api(`repos/${c.repo}/commits/${main}/check-runs?check_name=${CHECK}&filter=all&per_page=100`)).check_runs);
       const fix = await c.directPr({ branch: `scenario/base-green-${c.stamp}`, path: WINDOW, edit: () => null, title: `Delete ${WINDOW} (base-red scenario's fix)`, body: "Ends the scenario's intermittent test (bench/drill.mjs --scenario base-red)." });
       c.evidence.fix = fix.number;
       await c.mergeQueued(fix);
