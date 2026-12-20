@@ -21,6 +21,23 @@ export const RED_FILE_CAP = 8 * 1024 * 1024;
 /** How many of the default branch's newest runs of a job are read, and how many must fail the same way. */
 export const BASE_RUNS = 3;
 export const BASE_MATCHES = 2;
+/**
+ * The runs the probe reruns: the default branch's own integration runs (a push, the merge queue). A run started by
+ * hand or on a schedule may feed something else (a deploy's evidence, #1515), so the probe never reruns or reads it
+ * (ownRuns); with no other run on the head, the steady rule decides.
+ */
+export const PROBE_EVENTS = ["push", "merge_group"];
+
+/**
+ * The check runs of `checks` (one commit's) that belong to a workflow run of `workflowRuns` (the same commit's Actions
+ * runs) whose event is one of `events`: the probe's choices (#1515), matched by check suite. A commit status or another
+ * app's check belongs to no such suite, and has no Actions job to rerun.
+ */
+export function ownRuns(checks, workflowRuns, events = PROBE_EVENTS) {
+  const own = new Set(workflowRuns.filter((w) => events.includes(w.event)).map((w) => w.check_suite_id));
+  return checks.filter((c) => c.check_suite?.id != null && own.has(c.check_suite.id));
+}
+
 /** The longest the default branch's probe (a rerun of its job, #727) is waited for, within the stage's own time. */
 export const BASE_PROBE_MS = 30 * 60_000;
 /** How many of the default branch's newest commits are read back through for a job's runs (and by base-wait.mjs's wake). */
@@ -323,8 +340,10 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
   // `free`: only a run GitHub or this stage already has (`newer`, `reused`) is read; nothing is rerun and nothing said.
   const freshBase = async (r, runs, free = false) => {
     const head = baseCommits[0];
-    // The head's runs were read with the base's newest runs (baseRunsOf starts at the head), so this reads no more.
-    const t = probeTarget({ red: r, runs, branch, head, headRuns: head ? await onCommit(head) : [], until: probe.until, now: Date.now(), probed: probe.probed });
+    // The head's runs from a push or the merge queue alone (#1515): a run started by hand or on a schedule may feed
+    // something else (a deploy's evidence), so it is never rerun, nor read as the probe's run.
+    const ownOn = async () => ownRuns(await onCommit(head), (await rest(`repos/${repo.full}/actions/runs?head_sha=${head}&per_page=100`, actions).catch(() => null))?.workflow_runs ?? []);
+    const t = probeTarget({ red: r, runs, branch, head, headRuns: head ? await ownOn() : [], until: probe.until, now: Date.now(), probed: probe.probed });
     if (free && !t.newer && !t.reused) return null;
     if (t.no) return no(r, t.no);
     // Kept with what readSide reads of it, so a reuse reads no log again.
@@ -336,12 +355,12 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
     let going = t.going;
     const { last, until } = t;
     const waitFor = { token: actionsToken, until, signal: probe.signal, ...(probe.pollMs !== undefined ? { pollMs: probe.pollMs } : {}) };
-    logLine(`base probe of ${r.name}: ${branch}'s newest run of it started before this red; ${going ? "waiting for its run already going" : "rerunning it"} on ${branch}@${short(head)}`);
+    logLine(`base probe of ${r.name}: ${branch}'s newest run of it started before this red; ${going ? "waiting for its run already going" : "rerunning it"} on ${branch}@${short(head)} (job ${(going ?? last).id})`);
     let p = await rerunJob(repo, (going ?? last).id, { ...waitFor, running: !!going });
     if (p.refused && !going) {
       // Another stage's probe may have rerun it since this stage read the head: read it afresh, and wait for that run.
       runsOn.delete(head);
-      going = (await onCommit(head)).find((x) => x.name === r.name && x.status !== "completed");
+      going = (await ownOn()).find((x) => x.name === r.name && x.status !== "completed");
       if (going) {
         logLine(`base probe of ${r.name}: the rerun was refused (${p.status || "error"}), as the job is running again on ${branch}@${short(head)}; waiting for that run`);
         p = await rerunJob(repo, going.id, { ...waitFor, running: true });
@@ -349,7 +368,7 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
     }
     if (!p.done) return no(r, p.why);
     runsOn.delete(head);
-    const after = (await onCommit(head)).filter((x) => x.name === r.name && x.status === "completed" && x.id !== last?.id).sort(newestFirst)[0];
+    const after = (await ownOn()).filter((x) => x.name === r.name && x.status === "completed" && x.id !== last?.id).sort(newestFirst)[0];
     if (!after) return no(r, `no new run of it on ${branch}@${short(head)} could be read`);
     if (after.conclusion === "skipped") return no(r, `its run on ${branch}@${short(head)} was skipped`);
     return keepProbe(probe.probed, { name: r.name, head }, { run: after, sha: head, how: "probe" });

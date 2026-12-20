@@ -13,7 +13,7 @@ import { checkWaitSteps, superseded } from "../scripts/lib/github.mjs";
 import { decideExit, freshPassDenied, latestRuns, setSelf } from "../scripts/lib/logic.mjs";
 import { besideRed, passedText } from "../scripts/lib/reds.mjs";
 import { fileLines, namedFiles } from "../scripts/lib/triage.mjs";
-import { BASE_PROBE_MS, allOnBase, baseFailureReason, baseMatch, baseWaitOf, commandRun, commandsDetail, keepProbe, probeJobs, probeTarget, sameKeptOut, undecidedOnBase } from "../scripts/lib/reds.mjs";
+import { BASE_PROBE_MS, allOnBase, ownRuns, baseFailureReason, baseMatch, baseWaitOf, commandRun, commandsDetail, keepProbe, probeJobs, probeTarget, sameKeptOut, undecidedOnBase } from "../scripts/lib/reds.mjs";
 import { baseJudge, cappedFreshEnd, freshPassUsd, probeDeferral, queueDropBlock, redJudged, unchangedBlock, unchangedSteps } from "../scripts/lib/session.mjs";
 import { baseWaitBlock } from "../scripts/lib/base-wait.mjs";
 import { inOrder, noAnswer, refusal, stepsOf } from "./fixtures/steps.mjs";
@@ -1381,4 +1381,11 @@ test("#910 checkWaitSteps: the first read comes 15 s after the push, each pause 
     inOrder({ checkRuns: () => [pending], sleep: (s) => (sleeps.push(s.sleep), (t += s.sleep), undefined) }, key),
   );
   assert.deepEqual(sleeps.slice(0, 5), [15_000, 30_000, 60_000, 60_000, 60_000]);
+});
+
+test("#1515: the base probe picks only the head's push and merge-queue runs: a newer dispatched run of the job is never rerun or read", () => {
+  const job = (id, suite) => ({ id, name: "tests", status: "completed", conclusion: "success", check_suite: { id: suite } });
+  const checks = [job(36, 9), job(15, 8), job(10, 7), { id: 5, name: "tests", status: "completed" }];
+  const runs = [{ id: 900, check_suite_id: 9, event: "workflow_dispatch" }, { id: 801, check_suite_id: 8, event: "push" }, { id: 700, check_suite_id: 7, event: "merge_group" }];
+  assert.deepEqual(ownRuns(checks, runs).map((c) => c.id), [15, 10]);
 });
