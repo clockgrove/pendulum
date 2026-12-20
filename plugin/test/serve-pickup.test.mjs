@@ -741,6 +741,10 @@ test("resume from a second clone names the serve of the same repository running 
   const serve = repoServe({ checkout: second, repo: "acme/app", home });
   assert.equal(serve.checkout, serving);
   assert.deepEqual(resumeNext({ issue: 7, repo: "acme/app", route: "local", outcome: "resumed" }, { serve, checkout: second }).map((x) => x.command), ["pendulum wait 7 --repo acme/app", `pendulum status 7 --checkout ${serving}`]);
+  // A refusal for a stage this machine's loop holds names that serve too, never a second one in this clone.
+  assert.deepEqual(resumeNext({ issue: 7, repo: "acme/app", route: "local", outcome: "refused", refused: { code: "away" } }, { serve, checkout: second }).map((x) => x.command), [`pendulum status 7 --checkout ${serving}`]);
+  // The serving clone's own record, asked for another repository, is none of that one's.
+  assert.equal(repoServe({ checkout: serving, repo: "acme/other", home }), null);
 });
 
 test("switchStep: serve's own process starts again on a ready release once every stage in flight here runs in its own process (#1125)", () => {

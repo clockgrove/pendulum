@@ -1559,7 +1559,10 @@ export function localServeStatus(checkout, { home = homedir() } = {}) {
  * undefined outside a clone). Each view names its `checkout`; a file there that is no record (one being written) is none.
  */
 export function repoServe({ checkout = null, repo, home = homedir() }) {
-  const own = checkout ? localServeStatus(checkout, { home }) : undefined;
+  const same = String(repo).toLowerCase();
+  // A clone's record names its repository: a clone of another one (--repo naming a different repository) has no serve of this one.
+  const record = checkout ? localServeStatus(checkout, { home }) : undefined;
+  const own = record && record.repo && record.repo.toLowerCase() !== same ? null : record;
   if (own && own.running !== false) return own;
   let names = [];
   try {
@@ -1567,7 +1570,6 @@ export function repoServe({ checkout = null, repo, home = homedir() }) {
   } catch {
     names = [];
   }
-  const same = String(repo).toLowerCase();
   const live = names.map((n) => serveView(readRecord(join(servesDir(home), n)))).filter((v) => v && v.running !== false && v.checkout !== checkout && v.repo?.toLowerCase() === same);
   return live.find((v) => v.running) ?? live[0] ?? own;
 }

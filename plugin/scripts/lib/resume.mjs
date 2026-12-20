@@ -113,9 +113,11 @@ export function resumeNext(r, { serve = undefined, checkout = null } = {}) {
   const again = (why) => ({ why, command: resumeCommand(r.issue, repo) });
   const serveCmd = checkout ? `pendulum serve --checkout ${checkout}` : "pendulum serve";
   const local = serveNext(r, { serve, checkout });
+  // A stage the machine's loop held: while a serve of the repository runs here, serveNext's (it takes the stage up); else start one.
+  const heldBy = (why) => (serve && serve.running !== false ? serveNext({ ...r, route: "local" }, { serve, checkout }) : [{ why, command: serveCmd }]);
   // Draft removed from a stage lost with no exit record (resumeVerdict `lost`): the lost-stage rule takes it from here.
   if (r.outcome === "resumed" && r.lost) {
-    if (r.lost.route === "local" && r.lost.action !== "block") return [{ why: "on the machine whose loop held it (`lost.why` names it): its serve takes the stage up again", command: serveCmd }, wait("one JSON line when it Blocks, asks a Question, goes In review, merges or closes")];
+    if (r.lost.route === "local" && r.lost.action !== "block") return [...heldBy("on the machine whose loop held it (`lost.why` names it): its serve takes the stage up again"), wait("one JSON line when it Blocks, asks a Question, goes In review, merges or closes")];
     return [wait(r.lost.action === "block" ? "the lost-stage rule Blocks it; resume after the Block" : "the lost-stage rule relaunches it or Blocks it; resume after a Block")];
   }
   if (r.outcome === "resumed" || r.outcome === "already") return [wait("one JSON line when it Blocks, asks a Question, goes In review, merges or closes"), ...local];
@@ -129,7 +131,7 @@ export function resumeNext(r, { serve = undefined, checkout = null } = {}) {
     case "queue":
       return [wait("it goes on by itself; this tells when it stops again")];
     case "away":
-      return [{ why: "on the machine whose loop held it (the reason names it): its serve takes the stage up again", command: serveCmd }];
+      return heldBy("on the machine whose loop held it (the reason names it): its serve takes the stage up again");
     case "lost":
       return [wait("the lost-stage rule relaunches it or Blocks it; resume after a Block")];
     case "app":
