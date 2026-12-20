@@ -13,6 +13,7 @@ import { humanActions, localPendulumActions, markdownTable, scoreObjective, summ
 import { blocked, cleanMerge, humanPush, localMerge, OPERATOR, REPO, snapshotOf, withHandover } from "./fixtures/github.mjs";
 import { CODEX_NO_TOKENS } from "../../plugin/scripts/lib/usage.mjs";
 import { refusedMarker } from "../../plugin/scripts/lib/stop.mjs";
+import { recordLine } from "../../plugin/scripts/lib/logic.mjs";
 import { newForms } from "../../plugin/test/fixtures/progress-new-form.mjs";
 
 const BENCH = join(import.meta.dirname, "..");
@@ -613,8 +614,13 @@ test("#589: the scorecard reads progress comments with the card over their log a
   assert.ok(newForms(local.issueComments).some((x, i) => x.body !== local.issueComments[i].body), "the fixture has progress comments, now in the new form");
 });
 
-test("#1484: local mode: Pendulum's Waiting label, written as the operator, is neither a human action nor idle time; the operator's own Draft label is a human action", () => {
+test("#1484: local mode: what Pendulum writes as the operator (its Waiting label, a stage's pushes before its card is posted at the end, a marked review) is neither a human action nor idle time; the operator's own Draft label is a human action", () => {
   const c = localMerge(63);
+  // The work stage's card, posted once at its end (01:40) with its start kept in its `posted` record: the push at 01:30 is the stage's.
+  const work = c.issueComments[0];
+  const [head, ...rest] = work.body.split("\n");
+  c.issueComments[0] = { ...work, created_at: "2031-03-02T01:40:00Z", body: [head, recordLine("posted", { at: work.created_at }), ...rest].join("\n") };
+  c.pullDetails[200].reviews.push({ user: OPERATOR, state: "COMMENTED", submitted_at: "2031-03-02T02:10:00Z", body: "<!-- pendulum:63:review -->\nNo findings." });
   c.issueTimeline.push(
     { event: "labeled", label: { name: "pendulum:waiting" }, actor: OPERATOR, created_at: "2031-03-02T01:52:30Z" },
     { event: "unlabeled", label: { name: "pendulum:waiting" }, actor: OPERATOR, created_at: "2031-03-02T02:29:30Z" },

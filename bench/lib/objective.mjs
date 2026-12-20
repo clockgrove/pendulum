@@ -24,7 +24,7 @@
 //   wall       activation to merged; runner minutes from the job log.
 import { bySelf, dispatchLatency, lastWrite, pendulumLogin, phaseMinutes, setupSeconds } from "./phases.mjs";
 import { ACCOUNT, accountUse, costOf, decisionSpendRecords, stageHarnessOf, stageOf, stageSpendRecords, withLines } from "./cost.mjs";
-import { BLOCK_CAUSES, blockCauseOf, blockReasonOf, rebaseTally, REVIEW_LABEL, spendText } from "../../plugin/scripts/lib/logic.mjs";
+import { BLOCK_CAUSES, blockCauseOf, blockReasonOf, firstPostedAt, rebaseTally, REVIEW_LABEL, spendText } from "../../plugin/scripts/lib/logic.mjs";
 import { exitRecordsIn, PROJECTION, STATE_LABELS } from "../../plugin/scripts/lib/reconcile.mjs";
 import { RESTART_LABEL } from "../../plugin/scripts/lib/stop.mjs";
 import { billingText, unknownText } from "../../plugin/scripts/lib/usage.mjs";
@@ -143,8 +143,10 @@ export function decisionsOf(actions) {
  *     run's window. Removing it is Pendulum's only when it is Pendulum's drop: inside a run's window, and either that
  *     comment carries no patch (Pendulum replaced it with "carries none") or Pendulum applied the label again later.
  *     Any other removal is the person's mark that they applied it, which Pendulum takes as applied.
+ *   - a review or review comment carrying a marker is Pendulum's, as a PR comment carrying one is.
  *   - anything else (a push, a review, a draft toggle) is Pendulum's inside a run's window: the login's progress
- *     comment's creation to its last edit, with two minutes' slack.
+ *     comment's first posting (plugin logic.mjs firstPostedAt, the stage's start: a local stage posts its card again
+ *     below newer comments, and once at its end, keeping that time) to its last edit, with two minutes' slack.
  * On any route, a Done pass that runs under a person's login (a local loop's dispatcher) posts its `done` record before
  * it removes a closed Objective's state labels: each label its `removed:` line names, removed by the record's author
  * after the record while the issue is closed, is Pendulum's (#2668). No upper bound: a removal that failed waits for a
@@ -185,7 +187,7 @@ export function localPendulumActions(collected, { label = OBJECTIVE_LABEL } = {}
   if (!login) return tidied;
   const progress = (collected.issueComments || []).filter((c) => /^<!-- pendulum:\d+:progress/.test(c.body || "") && c.user?.login === login);
   const slack = 2 * 60_000;
-  const windows = progress.map((c) => [ms(c.created_at) - slack, ms(c.updated_at || c.created_at) + slack]);
+  const windows = progress.map((c) => [ms(firstPostedAt(c)) - slack, ms(c.updated_at || c.created_at) + slack]);
   const labels = (collected.issueTimeline || []).filter((e) => e.event === "labeled").sort((a, b) => ms(a.created_at) - ms(b.created_at));
   const inRun = (at) => windows.some(([a, b]) => ms(at) >= a && ms(at) <= b);
   // The workflow hand-over: the login's hand-over comment, and whether it still carries a patch (handoverOf).
@@ -388,10 +390,10 @@ export function humanActions(collected, since, { bots = new Set(), label = OBJEC
       if (mergeConsequence(e.event, e.created_at, mergedTimes)) continue;
       push(e.created_at, where, e.label ? `${e.event} ${e.label.name}` : e.event, e.actor);
     }
-    // Pendulum's own PR comments carry a marker; in local mode they are its own, posted as the operator.
+    // Pendulum's own PR comments, reviews and review comments carry a marker; in local mode they are its own, posted as the operator.
     for (const c of d.comments || []) push(c.created_at, where, /<!-- pendulum:/.test(c.body || "") ? "marker comment" : "comment", c.user, (c.body || "").slice(0, 80));
-    for (const r of d.reviews || []) push(r.submitted_at, where, `review ${String(r.state || "").toLowerCase()}`, r.user, (r.body || "").slice(0, 80));
-    for (const c of d.reviewComments || []) push(c.created_at, where, "review comment", c.user, (c.body || "").slice(0, 80));
+    for (const r of d.reviews || []) push(r.submitted_at, where, /<!-- pendulum:/.test(r.body || "") ? "marker comment" : `review ${String(r.state || "").toLowerCase()}`, r.user, (r.body || "").slice(0, 80));
+    for (const c of d.reviewComments || []) push(c.created_at, where, /<!-- pendulum:/.test(c.body || "") ? "marker comment" : "review comment", c.user, (c.body || "").slice(0, 80));
   }
   const end = branch.find((pr) => pr.merged_at)?.merged_at ?? collected.issue.closed_at ?? null;
   out.push(...humanRuns(collected, since, end, { bots }));
@@ -551,8 +553,8 @@ export function pendulumActivity(collected, { app = null } = {}) {
   for (const c of collected.issueComments || []) {
     if ((c.body || "").startsWith(`<!-- pendulum:${n}:vendor:`)) continue;
     if ((c.body || "").startsWith(`<!-- pendulum:${n}:progress`) && mine(c.created_at, c.user, "progress")) {
-      const end = Math.max(ms(c.created_at), lastWrite(c) ?? 0);
-      if (Number.isFinite(ms(c.created_at))) spans.push([ms(c.created_at), end]);
+      const start = ms(firstPostedAt(c));
+      if (Number.isFinite(start)) spans.push([start, Math.max(start, lastWrite(c) ?? 0)]);
     } else point(c.created_at, c.user, /<!-- pendulum:/.test(c.body || "") ? "marker comment" : "comment");
   }
   for (const pr of branchPulls(collected)) {
