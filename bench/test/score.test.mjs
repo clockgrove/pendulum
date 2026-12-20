@@ -613,6 +613,17 @@ test("#589: the scorecard reads progress comments with the card over their log a
   assert.ok(newForms(local.issueComments).some((x, i) => x.body !== local.issueComments[i].body), "the fixture has progress comments, now in the new form");
 });
 
+test("#1484: local mode: Pendulum's Waiting label, written as the operator, is neither a human action nor idle time; the operator's own Draft label is a human action", () => {
+  const c = localMerge(63);
+  c.issueTimeline.push(
+    { event: "labeled", label: { name: "pendulum:waiting" }, actor: OPERATOR, created_at: "2031-03-02T01:52:30Z" },
+    { event: "unlabeled", label: { name: "pendulum:waiting" }, actor: OPERATOR, created_at: "2031-03-02T02:29:30Z" },
+    { event: "labeled", label: { name: "pendulum:draft" }, actor: OPERATOR, created_at: "2031-03-02T02:29:45Z" },
+  );
+  const row = scoreObjective(c, { prices, now: NOW, stallMinutes: 30 });
+  assert.deepEqual([row.walkAway.humanActions, row.walkAway.firstHumanAction.kind, row.walkAway.stall], [1, "labeled pendulum:draft", null]);
+});
+
 test("#1392: local mode: the Blocked label Pendulum lifts after its own resume record is Pendulum's act; lifted with no such record since the Block, it is the person's", () => {
   const stopped = (records) => {
     const c = localMerge(62);

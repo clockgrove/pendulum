@@ -24,8 +24,9 @@
 //   wall       activation to merged; runner minutes from the job log.
 import { bySelf, dispatchLatency, lastWrite, pendulumLogin, phaseMinutes, setupSeconds } from "./phases.mjs";
 import { ACCOUNT, accountUse, costOf, decisionSpendRecords, stageHarnessOf, stageOf, stageSpendRecords, withLines } from "./cost.mjs";
-import { BLOCK_CAUSES, blockCauseOf, blockReasonOf, rebaseTally, spendText } from "../../plugin/scripts/lib/logic.mjs";
-import { exitRecordsIn } from "../../plugin/scripts/lib/reconcile.mjs";
+import { BLOCK_CAUSES, blockCauseOf, blockReasonOf, rebaseTally, REVIEW_LABEL, spendText } from "../../plugin/scripts/lib/logic.mjs";
+import { exitRecordsIn, PROJECTION, STATE_LABELS } from "../../plugin/scripts/lib/reconcile.mjs";
+import { RESTART_LABEL } from "../../plugin/scripts/lib/stop.mjs";
 import { billingText, unknownText } from "../../plugin/scripts/lib/usage.mjs";
 import { HANDOVER_LABEL, carriesHandover, handoverMarker, handoverOf } from "../../plugin/scripts/lib/handover.mjs";
 import { activationEvents, DRAFT_LABEL, latestDraftEvent } from "../../plugin/scripts/lib/activation.mjs";
@@ -128,9 +129,10 @@ export function decisionsOf(actions) {
 /**
  * Local mode (the pendulum:local label): Pendulum acts under the developer's own login, so a person's actions and
  * Pendulum's share an actor. Pendulum's are told apart by structure, never by a time window alone:
- *   - labels: only the pendulum state labels the local loop sets (running, in-review, blocked, question, review-trigger) are
- *     Pendulum's, and removing pendulum:restart once it restarted the Objective. Any other label, applying
- *     pendulum:restart and re-applying pendulum:objective among them, is a person's. Removing pendulum:blocked is
+ *   - labels: only the labels Pendulum itself writes are Pendulum's: its state labels (plugin reconcile.mjs
+ *     STATE_LABELS, the projection: waiting, running, in-review, question, blocked), the PR's review-trigger label,
+ *     and removing pendulum:restart once it restarted the Objective. Any other label (Draft, applying pendulum:restart,
+ *     re-applying pendulum:objective) is a person's. Removing pendulum:blocked is
  *     Pendulum's only after a new activation (the recovery it answers); without one it is a person's
  *     manual un-block.
  *   - comments: Pendulum's comments all carry a `<!-- pendulum:... -->` marker. One without a marker is a person's, even
@@ -153,9 +155,9 @@ export function decisionsOf(actions) {
  * The returned check takes the event's id as its fourth argument.
  */
 // A restart's label is the person's (a human action); its removal is Pendulum's, once it has restarted the Objective.
-const LOCAL_STATE_KIND = /^(?:(un)?labeled pendulum:(running|in-review|blocked|question|review-trigger)|unlabeled pendulum:restart)$/;
+const LOCAL_LABEL_KINDS = new Set([...[...STATE_LABELS, REVIEW_LABEL].flatMap((l) => [`labeled ${l}`, `unlabeled ${l}`]), `unlabeled ${RESTART_LABEL}`]);
 /** The state labels a Done pass removes from a closed Objective. */
-const DONE_LABELS = /^pendulum:(running|in-review|blocked|question)$/;
+const DONE_LABELS = new Set(STATE_LABELS);
 /**
  * When Pendulum resumed the Objective by itself (ms, oldest first): its `resumed` exit records (plugin
  * commands-resume.mjs) in the record comment `login` wrote. The newest record's time is the comment's last write, as the
@@ -208,7 +210,7 @@ export function localPendulumActions(collected, { label = OBJECTIVE_LABEL } = {}
     if ((actor?.login ?? actor?.name) !== login) return false;
     if (kind === `labeled ${HANDOVER_LABEL}`) return handoverLabel(at);
     if (kind === `unlabeled ${HANDOVER_LABEL}`) return inRun(at) && (dropped || relabeled(at));
-    if (/^(un)?labeled /.test(kind)) return LOCAL_STATE_KIND.test(kind) && (kind !== `unlabeled ${BLOCKED_LABEL}` || recovered(at));
+    if (/^(un)?labeled /.test(kind)) return LOCAL_LABEL_KINDS.has(kind) && (kind !== `unlabeled ${BLOCKED_LABEL}` || recovered(at));
     if (kind === "comment") return false;
     if (kind === "marker comment" || kind === "merged") return true;
     return windows.some(([a, b]) => ms(at) >= a && ms(at) <= b);
@@ -228,7 +230,7 @@ function doneRecords(collected) {
     .filter((c) => (c.body || "").startsWith(mark) && isHuman(c.user) && closedAt(c.created_at))
     .map((c) => ({
       login: c.user.login,
-      labels: new Set((/^removed: (.*)$/m.exec(c.body)?.[1] ?? "").split(/\s+/).filter((l) => DONE_LABELS.test(l))),
+      labels: new Set((/^removed: (.*)$/m.exec(c.body)?.[1] ?? "").split(/\s+/).filter((l) => DONE_LABELS.has(l))),
       at: ms(c.created_at),
     }));
   return { records, closedAt };
@@ -570,7 +572,8 @@ export function pendulumActivity(collected, { app = null } = {}) {
  * The longest time a merged Objective sat idle between Pendulum's acts, from its first act after the clock to the
  * merge: `{minutes, from, until, thresholdMinutes, stalled}`, or null when it did not merge or Pendulum never acted.
  * The label-to-first-act wait is not counted: it is the first run's dispatch (dispatchLatency, slot wait apart). A
- * gap while a Question or Blocked request of Pendulum's was open is a person's turn, not idle. `stalled` when the gap is
+ * gap while a Question or Blocked request of Pendulum's was open is a person's turn, not idle, and one while the
+ * Objective carried pendulum:waiting (an open Blocked-by dependency held it) is that dependency's. `stalled` when the gap is
  * longer than the threshold: something other than Pendulum had to move it (the next tick, an unrelated event).
  */
 export function idleStall(collected, since, mergedAt, { app = null, requests = [], thresholdMinutes = STALL_MINUTES } = {}) {
@@ -579,6 +582,16 @@ export function idleStall(collected, since, mergedAt, { app = null, requests = [
   const spans = pendulumActivity(collected, { app }).filter(([a, b]) => b >= ms(since) && a <= stop);
   if (!spans.length) return null;
   const waits = requests.filter((r) => r.kind === "question" || r.kind === "blocked").map((r) => [ms(r.at), r.until === null ? Number.POSITIVE_INFINITY : ms(r.until)]);
+  let held = null;
+  for (const e of [...(collected.issueTimeline || [])].sort((x, y) => ms(x.created_at) - ms(y.created_at))) {
+    if (e.label?.name !== PROJECTION.Waiting.label) continue;
+    if (e.event === "labeled") held ??= ms(e.created_at);
+    else if (e.event === "unlabeled" && held !== null) {
+      waits.push([held, ms(e.created_at)]);
+      held = null;
+    }
+  }
+  if (held !== null) waits.push([held, Number.POSITIVE_INFINITY]);
   let end = Math.max(ms(since), spans[0][1]);
   let worst = null;
   for (const [a, b] of [...spans.slice(1), [stop, stop]]) {
