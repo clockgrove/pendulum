@@ -1703,11 +1703,15 @@ export function deniedHostsFix(hosts, domains = [], route = "local", who = route
   const labels = left.map((h) => `pendulum:host:${h}`).filter((l) => l.length <= 50);
   const short = labels.length < left.length ? " (the rest are too long for a label)" : "";
   const alone = labels.length ? `a person who can push applies ${labels.map(tick).join(", ")} to this issue${short}, which opens ${labels.length === 1 ? "it" : "them"} to this Objective alone, then resumes. To open ${them} to every Objective, ` : "";
-  // On Actions and in a cloud sandbox, each harness's sandbox: the workflow's `allowed_domains` input (harness.mjs
-  // claudeRunner, codexRunner, copilotRunner).
-  const setting = route === "runner" ? "the Pendulum workflow's `allowed_domains` input (or `PENDULUM_ALLOWED_DOMAINS` in its env block)" : "`PENDULUM_LOCAL_DOMAINS` (a running `serve` takes the workflow's at its next settings read, your shell's when it restarts)";
-  return `${who} denied ${left.map(tick).join(", ")}. If the Objective needs ${them}, ${alone}add ${them} to ${setting}, then resume.`;
+  return `${who} denied ${left.map(tick).join(", ")}. If the Objective needs ${them}, ${alone}add ${them} to ${hostSetting(route)}, then resume.`;
 }
+
+/**
+ * The setting that opens a host to every Objective on `route`: local mode's PENDULUM_LOCAL_DOMAINS, or on Actions and
+ * in a cloud sandbox ("runner") each harness's sandbox's, the workflow's `allowed_domains` input (harness.mjs
+ * claudeRunner, codexRunner, copilotRunner).
+ */
+export const hostSetting = (route) => (route === "runner" ? "the Pendulum workflow's `allowed_domains` input (or `PENDULUM_ALLOWED_DOMAINS` in its env block)" : "`PENDULUM_LOCAL_DOMAINS` (a running `serve` takes the workflow's at its next settings read, your shell's when it restarts)");
 
 /** session.mjs exitRecord's `basis` for a record it filled in without asking, the pass it would follow being cut off. */
 export const CUT_OFF_BASIS = "cut off";
@@ -1804,8 +1808,9 @@ export function exitValidation(validation) {
  *  lfsRefused: boolean, the refusal was Git LFS's (quota, storage, cap, pointers)
  *  lfsQuota:   boolean, that refusal was GitHub's Git LFS quota or storage (outbox.mjs errorKind "lfs-quota")
  *  lfsPlain:   string[], files .gitattributes routes to Git LFS but committed as plain blobs
- *  planNeeds:  string, why the plan needs another repository (one-repo.mjs planNeeds) or states a proof no stage here
- *              can run (proofs.mjs planQuestion): a Question, asked whether or not the run committed, before any other
+ *  planNeeds:  string, why the plan needs another repository (one-repo.mjs planNeeds) or a host the stage's sandboxes
+ *              do not allow (plan-hosts.mjs hostQuestion), or states a proof no stage here can run (proofs.mjs
+ *              planQuestion): a Question, asked whether or not the run committed, before any other
  *              check but the hard stops
  *  sessionCap: string, sessionCapNote: the sandbox vendor's session cut this stage's wall clock; a time cap names it
  *  handoverRefused: string, why the worker's hand-over could not go out (handover.mjs handoverRefusedReason)

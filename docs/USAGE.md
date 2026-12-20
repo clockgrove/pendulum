@@ -96,14 +96,14 @@ Label an Objective `pendulum:foundation` when later work builds on what it adds:
 
 ## Open a network host for one Objective
 
-Sandboxes reach GitHub, the npm and Yarn registries, and the repository's `allowed_domains` (`PENDULUM_LOCAL_DOMAINS` in local mode). Add one more host for one Objective with `pendulum:host:<host>`, such as `pendulum:host:huggingface.co`. Use one label per host.
+Sandboxes reach GitHub, the npm and Yarn registries and the repository's `allowed_domains` (`PENDULUM_LOCAL_DOMAINS` in local mode). Open more for one Objective with a `pendulum:host:<host>` label each.
 
 - **It opens the host to this Objective's sandboxes alone,** on every route and stage.
 - **Who applied it counts,** as for a model label. An untrusted label Blocks before any spend.
-- **A host name only:** `example.com`, or `*.` and a name. No scheme, port, path, IP address or `localhost`. The 50-character label cap leaves 36 for the host; put a longer one in the repository setting.
+- **A host name only:** `example.com`, or `*.` and a name. No scheme, port, path, IP address or `localhost`. A label holds 36 characters of host; a longer one goes in the repository setting.
 - **The check is on the name alone.** `*.` is refused over a public suffix (`*.co.uk`, `*.github.io`) or a top-level name; a name resolving to a loopback or link-local address is not. In local mode, anyone who can push can open a host from your machine.
-- **Adding, removing or changing one after the plan is an edit.**
-- **See them** on the progress comment's Network line, the usage record's `ran.hosts`, and doctor's `objective hosts` line.
+- **Changing them after the plan is an edit.**
+- **See them** on the progress comment's Network line, the usage record's `ran.hosts` and doctor's `objective hosts` line.
 
 ## Run an experiment
 
@@ -252,6 +252,7 @@ Without `auto_merge`, each conflicting PR goes back at once. Each rebase's progr
 ## Questions before any code
 
 - **Another repository:** the plan needs a change there, or the issue has a `Pendulum-Repository:` line. Split the Objective and resume, or, for a plan's need, comment how to work here alone.
+- **A host:** a plan's `Needs-Host:` line names one sandboxes block; [open it](#open-a-network-host-for-one-objective).
 - **An unprovable entry:** its proof runs only after merge, or needs a protected-path change, an unreachable host or tool, or a command the default branch lacks. The stage runs other commands. Rewrite it and resume, or comment where its proof is accepted.
 
 Accepted answers ([answer check](#blocked-and-question)) are recorded, never asked again.

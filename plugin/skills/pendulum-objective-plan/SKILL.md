@@ -31,9 +31,11 @@ An assumption is not yours to make silently when it changes or removes an existi
 
 ## Beyond this stage
 
-An Objective works in one repository; for a change in another, do not work around it: add the line `Needs-Repository: OWNER/NAME` and why. Delete it once a recorded decision takes that change out of scope.
+Name each outside need on a line, then why; never work around one:
 
-Pendulum never pushes a protected path: for each file there the plan changes, add the line `Needs-Handover: <path>` and why, and hand the change over (pendulum-deliver-pr); the hand-over proves what it shows.
+- `Needs-Repository: OWNER/NAME`: a change in another repository. Delete it once a recorded decision drops it.
+- `Needs-Handover: <path>`: each protected file the plan changes, which Pendulum never pushes; hand it over (pendulum-deliver-pr), which proves what it shows.
+- `Needs-Host: <host>`: each host the work reaches beyond GitHub and the npm and Yarn registries.
 
 A proof you cannot run (`unrun`) or another repository's change is a plan-time Question: write a `question` exit record and stop before code.
 
