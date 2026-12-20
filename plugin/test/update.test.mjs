@@ -12,8 +12,9 @@ import { test } from "node:test";
 import { installDeps, stageRegeneration } from "../scripts/lib/checkout.mjs";
 import { configureGit } from "../scripts/lib/session.mjs";
 import { redProgress } from "../scripts/lib/fix-progress.mjs";
-import { setupPaths } from "../scripts/lib/logic.mjs";
-import { conflictBrief, correctiveBrief, droppedRedoBlock, gitCommand, rebuildOf, redOnUpdate, sameFailedChecks, updateGuard, updateToTested } from "../scripts/lib/update.mjs";
+import { CLASH_CAUSE, decideExit, setupPaths } from "../scripts/lib/logic.mjs";
+import { keptInput } from "../scripts/lib/kept.mjs";
+import { clashQuestion, clashesOf, conflictBrief, correctiveBrief, droppedRedoBlock, gitCommand, rebuildOf, redOnUpdate, sameFailedChecks, updateGuard, updateToTested } from "../scripts/lib/update.mjs";
 import { open, quiet, repos } from "./fixtures/outbox.mjs";
 
 const RESOLVED = "a\nbranch\nmain\nc\n";
@@ -209,7 +210,6 @@ test("#1206 T14: a pass that rewrites the branch's own commits: delivered with t
 });
 
 test("#1206 T23: a pass killed mid-edit Blocks on its cap with nothing pushed, and its partial result is kept and named", async () => {
-  const { decideExit } = await import("../scripts/lib/logic.mjs");
   const t = await conflicted({ outbox: { local: true } });
   const partial = readFileSync(join(t.r.work, "doc.txt"), "utf8").replace("branch\n", "branch, half done\n");
   writeFileSync(join(t.r.work, "doc.txt"), partial);
@@ -384,6 +384,54 @@ test("#1206: a send-back whose conflict is in a manifest installs on the branch'
   writeFileSync(join(r.work, "package.json"), pkg("2.1.0"));
   assert.equal(await updateGuard({ outbox: box, draft: up.draft, branch: "pendulum/1", defaultBranch: "main", issue: 1 }), "");
   assert.equal(await box.push(), true, box.error);
+});
+
+test("#1498: a conflict in the lockfile of an `install: auto` install takes the default branch's lockfile and reruns its lockfile-only install on the merged manifests: no pass merges it, no check judges it", async () => {
+  // The branch bumps the version, the default branch adds a license: package.json merges clean, npm's lockfile does not.
+  const pkg = (fields) => `${JSON.stringify({ name: "app", version: "1.0.0", description: "d", keywords: [], private: true, ...fields }, null, 2)}\n`;
+  const r = repos();
+  const relock = (cwd) => {
+    execFileSync("npm", ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd, stdio: "pipe" });
+    r.run(cwd, "add", "package-lock.json");
+  };
+  r.put(r.work, "package.json", pkg({}));
+  relock(r.work);
+  r.run(r.work, "commit", "-q", "-m", "base");
+  r.run(r.work, "push", "-q", "origin", "HEAD:main");
+  r.run(r.other, "pull", "-q", "origin", "main");
+  r.put(r.work, "package.json", pkg({ version: "1.1.0" }));
+  relock(r.work);
+  r.run(r.work, "commit", "-q", "-m", "c1");
+  r.run(r.work, "push", "-q", "origin", "HEAD:pendulum/1");
+  r.put(r.other, "package.json", pkg({ license: "MIT" }));
+  relock(r.other);
+  r.run(r.other, "commit", "-q", "-m", "main");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  const box = await open(r, { install: "auto" });
+  const up = await box.update({ name: "pendulum", email: "p@p" });
+  assert.deepEqual([up.sha, up.draft.conflicts, up.draft.relock.map((x) => x.path)], [null, [], ["package-lock.json"]]);
+  assert.equal((await box.putOnFromMirror("draft", up.draft.sha)).code, 0);
+  assert.equal(await updateGuard({ outbox: box, draft: up.draft, branch: "pendulum/1", defaultBranch: "main", issue: 1 }), "");
+  assert.equal(await box.push(), true, box.error);
+  const root = JSON.parse(r.run(r.origin, "show", "pendulum/1:package-lock.json")).packages[""];
+  assert.deepEqual([root.version, root.license], ["1.1.0", "MIT"]);
+});
+
+test("#1498: a clash the conflict pass recorded ends the stage as a Question naming both values, and the next pass's brief carries the owner's answer", () => {
+  const draft = { from: "a".repeat(40), onto: "b".repeat(40), conflicts: ["src/wire.ts"], shapes: new Map() };
+  const recorded = { clashes: [{ path: "src/wire.ts", key: "credential_missing", ours: 500, theirs: 400 }, { path: "elsewhere.ts", key: "k", ours: 1, theirs: 2 }] };
+  const clashes = clashesOf(JSON.stringify(recorded), draft.conflicts);
+  assert.deepEqual(clashes, [{ path: "src/wire.ts", key: "credential_missing", ours: "500", theirs: "400" }], "only a conflicted file's clash counts");
+  const why = clashQuestion({ clashes, branch: "pendulum/49", defaultBranch: "main" });
+  const exit = decideExit({ harness: { ok: true }, pr: { exists: true }, unresolved: why, unresolvedCause: CLASH_CAUSE });
+  assert.equal(exit.exit, "question");
+  assert.ok([clashes[0].key, clashes[0].ours, clashes[0].theirs].every((v) => exit.reason.includes(v)), exit.reason);
+  const answer = { key: "c1", author: "owner", at: "2026-12-20T08:00:00Z", body: "credential_missing stays 400" };
+  assert.ok(conflictBrief({ branch: "pendulum/49", defaultBranch: "main", draft, decisions: [answer] }).includes(answer.body));
+  // The check's moot question and the corrective pass weigh the same answer, so the branch's 500 left out on it is settled.
+  const hunk = { path: "src/wire.ts", side: "branch", at: 1, of: 1, header: "@@ -3 +3 @@", text: "-  credential_missing: 400,\n+  credential_missing: 500,", view: null };
+  assert.ok(keptInput({ path: hunk.path, hunks: [hunk], main: "-  credential_missing: 300,\n+  credential_missing: 400,", decisions: [answer] }).includes(answer.body));
+  assert.ok(correctiveBrief({ branch: "pendulum/49", defaultBranch: "main", draft, lost: [hunk], decisions: [answer] }).includes(answer.body));
 });
 
 test("#1206 T19: a new branch's catch-up conflict (the default branch changed a workflow file during the run) goes through Pendulum's draft and its check, and pushes a merge", async () => {

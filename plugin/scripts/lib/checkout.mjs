@@ -1496,39 +1496,50 @@ export async function installDeps(checkout, command, { timeoutMs, env = process.
  * alternatives for the same manifest, so one install per ecosystem: for Node.js the one package.json's
  * `packageManager` names when its lockfile is there, else the first present in this order. `fetchOnly`: it runs no
  * code of the repository's or its packages', so local mode's seed store may take what it fetched (seed.mjs seedable).
+ * `relock` (#1498): the manager's lockfile-only mode, which writes the lockfile from the manifests and the lockfile there
+ * without installing; a conflict in the lockfile is regenerated with it (outbox.mjs box.draft). None for a manager
+ * whose lockfile-only mode depends on its major version (Yarn's, Poetry's) or that also rewrites a manifest (Go's).
  */
 export const INSTALLS = Object.freeze([
-  { ecosystem: "node", manager: "pnpm", tool: "pnpm", lockfile: "pnpm-lock.yaml", command: "pnpm install --frozen-lockfile --offline --ignore-scripts || pnpm install --frozen-lockfile --ignore-scripts", fetchOnly: true },
-  { ecosystem: "node", manager: "npm", tool: "npm", lockfile: "package-lock.json", command: "npm ci --ignore-scripts", fetchOnly: true },
+  { ecosystem: "node", manager: "pnpm", tool: "pnpm", lockfile: "pnpm-lock.yaml", command: "pnpm install --frozen-lockfile --offline --ignore-scripts || pnpm install --frozen-lockfile --ignore-scripts", fetchOnly: true, relock: "pnpm install --lockfile-only --ignore-scripts" },
+  { ecosystem: "node", manager: "npm", tool: "npm", lockfile: "package-lock.json", command: "npm ci --ignore-scripts", fetchOnly: true, relock: "npm install --package-lock-only --ignore-scripts --no-audit --no-fund" },
   { ecosystem: "node", manager: "yarn", tool: "yarn", lockfile: "yarn.lock", command: "yarn install --frozen-lockfile --ignore-scripts", fetchOnly: true },
-  { ecosystem: "rust", tool: "cargo", lockfile: "Cargo.lock", command: "cargo fetch --locked", fetchOnly: true },
+  { ecosystem: "rust", tool: "cargo", lockfile: "Cargo.lock", command: "cargo fetch --locked", fetchOnly: true, relock: "cargo update --workspace" },
   { ecosystem: "python", tool: "poetry", lockfile: "poetry.lock", command: "poetry install --no-root" },
-  { ecosystem: "python", tool: "uv", lockfile: "uv.lock", command: "uv sync --frozen" },
+  { ecosystem: "python", tool: "uv", lockfile: "uv.lock", command: "uv sync --frozen", relock: "uv lock" },
   { ecosystem: "go", tool: "go", lockfile: "go.sum", command: "go mod download", fetchOnly: true },
 ]);
 
-/** The manager package.json's `packageManager` names (`pnpm@9.1.0` gives pnpm), or "". */
-function namedManager(checkout) {
+/** The manager a package.json's text `text` names in `packageManager` (`pnpm@9.1.0` gives pnpm), or "". */
+export function managerNamed(text) {
   try {
-    return /^(npm|pnpm|yarn)@/.exec(String(JSON.parse(readFileSync(join(checkout, "package.json"), "utf8")).packageManager || ""))?.[1] || "";
+    return /^(npm|pnpm|yarn)@/.exec(String(JSON.parse(text).packageManager || ""))?.[1] || "";
   } catch {
     return "";
   }
 }
 
 /**
- * The installs `auto` runs in `checkout` (INSTALLS entries): one for every ecosystem whose lockfile is in its root, in
- * that table's order, so a repository with a package-lock.json and a Cargo.lock gets both.
+ * The installs `auto` runs where the lockfiles `present` (INSTALLS entries) are in the root and package.json names
+ * manager `named` (managerNamed): one for every ecosystem among them, in that table's order, so a repository with a
+ * package-lock.json and a Cargo.lock gets both.
  */
-export function autoInstalls(checkout) {
-  const present = INSTALLS.filter((i) => existsSync(join(checkout, i.lockfile)));
-  const named = namedManager(checkout);
+export function chooseInstalls(present, named = "") {
   const picked = [];
   for (const i of present) {
     if (picked.some((p) => p.ecosystem === i.ecosystem)) continue;
     picked.push(present.find((x) => x.ecosystem === i.ecosystem && named && x.manager === named) ?? i);
   }
   return picked;
+}
+
+/** The installs `auto` runs in `checkout` (chooseInstalls on its files). */
+export function autoInstalls(checkout) {
+  let text = "";
+  try {
+    text = readFileSync(join(checkout, "package.json"), "utf8");
+  } catch {}
+  return chooseInstalls(INSTALLS.filter((i) => existsSync(join(checkout, i.lockfile))), managerNamed(text));
 }
 
 /**

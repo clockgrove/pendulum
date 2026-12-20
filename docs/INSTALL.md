@@ -80,17 +80,18 @@ Include a test runner that takes a file or filter. A reviewer finding is settled
 
 ## Generated files
 
-A generated file (a golden file, a snapshot) changed on both sides cannot be merged hunk by hunk. Declare it, and Pendulum takes the default branch's version and regenerates:
+A generated file (a golden file, a snapshot) changed on both sides cannot merge by hunk; declared, it takes the default branch's version and is regenerated:
 
 1. **Declare the paths** in `.gitattributes` on the default branch: `test/golden/*.json pendulum-generated`. Only the default branch's count.
-2. **Set the command** as `regenerate` (`PENDULUM_REGENERATE`, setup's `--regenerate`), like `npm run goldens:write`. Each check reads it with the declarations, from one default-branch commit.
+2. **Set the command** as `regenerate` (`PENDULUM_REGENERATE`, setup's `--regenerate`), like `npm run goldens:write`, read with the declarations from one default-branch commit.
 
-It runs from the repository root like a validation command, after Pendulum deletes the declared files the branch touches. It must exit 0, write each again in place, and change no other path.
+It runs from the root like a validation command, after Pendulum deletes the declared files the branch touches, and must exit 0, rewrite each in place and change no other path.
 
-- **Conflicts:** Pendulum's merge of the default branch takes the default branch's side of each declared path, and the regeneration check runs the command on the merge.
-- **Regeneration check:** whenever the branch touches a declared path, Pendulum runs the command before validating each new head (locally, each new tree, command or setup); listed among the `validation` commands, it runs in that place instead. Commands listed before it must read no declared path. Green needs the rules above kept and every declared path left as committed; a red names the deleted files, the command and the commit both came from.
+- **Conflicts:** Pendulum's merge takes the default branch's side of each declared path, then the regeneration check runs the command.
+- **Lockfiles** (`install: auto`; pnpm, npm, Cargo, uv) need none: a conflict takes the default branch's, then its lockfile-only install reruns.
+- **Regeneration check:** whenever the branch touches a declared path, Pendulum runs the command before validating each new head (locally, each new tree, command or setup); listed in `validation`, it runs there instead. Commands listed before it must read no declared path. Green needs those rules kept and every declared path as committed; a red names the deleted files, the command and the commit both came from.
 
-An undeclared conflicting file is judged as text in at most 88 model calls; a hunk over 64 KiB, or a file needing more calls than remain, Blocks, naming this fix. Doctor's `regenerate` row checks the command and warns when command and declared paths are unpaired.
+An undeclared conflicting file is judged as text in at most 88 model calls; a hunk over 64 KiB, or a file needing more calls than remain, Blocks, naming this fix. Doctor's `regenerate` row checks the command and warns when it and the declarations are unpaired.
 
 ## Path checks
 

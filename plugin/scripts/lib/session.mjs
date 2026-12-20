@@ -2959,7 +2959,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       const up = await updateToTested({ outbox, prNumber: checks.prNumber, red: v.sha });
       if (up.refused) return { green: false, passes, lastOutput: "", command: "push", usage, pushRefused: up.refused };
       if (up.conflict) {
-        const files = up.conflict.conflicts.length ? up.conflict.conflicts : [...up.conflict.handover, ...up.conflict.person.map((x) => x.path)];
+        const files = [...up.conflict.conflicts, ...(up.conflict.relock ?? []).map((x) => x.path), ...up.conflict.handover, ...up.conflict.person.map((x) => x.path)];
         log(`${label} pass ${passes}: GitHub merged the head with the default branch at ${up.onto.slice(0, 7)}, which the branch lacks, and the branch's update with it conflicts in ${conflictFiles(files)}; ending for a send-back rebase`);
         return { green: false, passes, lastOutput: "", command: failed.command, usage, conflict: true };
       }

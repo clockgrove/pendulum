@@ -13,7 +13,7 @@ import { isAbsolute, join } from "node:path";
 import { backend } from "./backend.mjs";
 import { WORKFLOW_FILE, conflictHandover, restoreCwd, restoreToHead, workflowRegenerate } from "./local.mjs";
 import { holdIfStopped } from "./stop.mjs";
-import { stageChanges } from "./checkout.mjs";
+import { INSTALLS, chooseInstalls, managerNamed, sh, stageChanges, throughOutages } from "./checkout.mjs";
 import { LOCK_STALL_MS, lfsStoreDir, openLfsStore } from "./lfs-store.mjs";
 import { LEGACY_POINTER_HEAD, LFS_FETCH_WARN_BYTES, lfsRoutedGrep, LFS_REQUEST_CEILING, fetchListed, includedOids, lfsBatch, lfsEndpoint, lfsPinArgs, lfsPinConfig, lfsRefusal, lfsVersion, localMediaCapMb, noReplace, noSmudge, plainLfsBlobs, POINTER_HEAD } from "./lfs.mjs";
 import { WORKFLOWS_DIR, WORKSPACE_FILES, branchMoved, droppedRef, movedStatus, fenceDecidable, fixScopeReason, fixScopeRefused, membershipOnly, protectedReason, protectedTouched, pushRefusal, guardCovers, guardLinks, keptMergeOf, keptRef, scriptsChanged, settingsFile, setupGuard, setupGuardReason, workflowScopeReason, workflowScopeRefused, workspaceDeclarations, workspaceLockDirs } from "./logic.mjs";
@@ -392,6 +392,8 @@ attempt();
  * runs (proc.mjs exec `record`), so a later start reaps one a killed stage left (local.mjs reapLeftRuns).
  * `personClone`: the checkout is a person's own clone (`pendulum accept-merge`'s push), where Pendulum keeps and
  * deletes no branch of its own (setAside).
+ * `install`: the stage's install setting (inputs.mjs `install`); with `auto`, a conflicted lockfile of an install it
+ * picks is regenerated, not left to the conflict pass (box.draft `relock`). Null: no lockfile is regenerated.
  */
 export async function openOutbox({ base: tmpBase = tmpdir(), ...opts }) {
   const mirror = mkdtempSync(join(tmpBase, "mirror-"));
@@ -415,7 +417,7 @@ const asides = new Map();
 /** The kept merge record (logic.mjs keptMergeOf) this process set aside for Objective `issue`'s Block, or null. */
 export const keptAside = (issue) => asides.get(issue) ?? null;
 
-async function outboxIn({ branch, defaultBranch, checkout, remote, token = () => null, agentEnv = process.env, local = false, sandboxed = false, srt = false, protectedList = [], seed = null, toolchain = { paths: [], scripts: [], unresolved: [] }, toolchainPaths = [], setup = "", setupContext = {}, deadlineAt = Infinity, readMaxBytes = 64 * 1024 * 1024, mirror, scratch, networkOrigin = originOf(remote), lfsStore = local ? lfsStoreDir(remote) : null, lfsStallMs = LOCK_STALL_MS, recordDir = null, personClone = false }) {
+async function outboxIn({ branch, defaultBranch, checkout, remote, token = () => null, agentEnv = process.env, local = false, sandboxed = false, srt = false, protectedList = [], seed = null, toolchain = { paths: [], scripts: [], unresolved: [] }, toolchainPaths = [], setup = "", setupContext = {}, deadlineAt = Infinity, readMaxBytes = 64 * 1024 * 1024, mirror, scratch, networkOrigin = originOf(remote), lfsStore = local ? lfsStoreDir(remote) : null, lfsStallMs = LOCK_STALL_MS, recordDir = null, personClone = false, install = null }) {
   // Pendulum's own git sees the real history (no replace refs or grafts), none of the box's global or system config,
   // and no hook: it runs only here, never in the agent's checkout. Its proxy is the stage's Node fetch's (gitProxyEnv).
   const gitEnv = () => noReplace(addConfig({ PATH: process.env.PATH, HOME: mirror, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TEMPLATE_DIR: "", GIT_TERMINAL_PROMPT: "0", GIT_LFS_SKIP_PUSH: "1", LANG: "C", ...gitProxyEnv(process.env, remote), ...credentialEnv(token()) }, [["core.hooksPath", "/dev/null"], ["core.fsmonitor", "false"]]));
@@ -725,6 +727,20 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   };
 
   /**
+   * #1498: the lockfiles `rev`'s tree regenerates rather than merges: those of the installs `install: auto` picks on that
+   * tree (checkout.mjs chooseInstalls, the root's lockfiles and package.json's `packageManager` as `rev` has them) whose
+   * manager has a lockfile-only mode (INSTALLS `relock`), each to that command. Empty with any other install setting.
+   */
+  box.relocks = async (rev = base) => {
+    if (install !== "auto") return new Map();
+    const present = [];
+    for (const i of INSTALLS) if (await treeEntry(rev, i.lockfile)) present.push(i);
+    const manifest = await treeEntry(rev, "package.json");
+    const text = manifest && regularEntry(manifest) ? await textBlob(manifest.split(" ")[1]) : null;
+    return new Map(chooseInstalls(present, managerNamed(text ?? "")).filter((i) => i.relock).map((i) => [i.lockfile, i.relock]));
+  };
+
+  /**
    * The regeneration command `rev`'s tree sets (PENDULUM_REGENERATE in the env block of its WORKFLOW_FILE, local.mjs
    * workflowEnv), read in Pendulum's mirror beside box.generated's declarations of the same commit, so the two come from
    * one point in time (checkout.mjs stageRegeneration). {command} when it sets one as plain text; {command: null, why}
@@ -815,9 +831,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * supersededClaims): the corrective pass's answers that it left a hunk of the branch's change out because the default
    * branch requires otherwise, each {path, at, cite: {path, line}, settled}; one the check accepts (keptOn) keeps its hunk,
    * which is neither named nor restored, and is in `box.rebaseSuperseded` ({path, side, at, of, header, cite, said}) and
-   * `box.rebaseNote`. `intent`: the Objective ({title, body}), for that question.
+   * `box.rebaseNote`. `intent`: the Objective ({title, body}), for that question. `decisions` (#1498): the stage's
+   * maintainer decisions, which each moot question weighs (kept.mjs mootQuestion `decided`).
    */
-  box.kept = async ({ draft, head, judge = null, maxMs = JUDGE_MAX_MS, maxCalls = JUDGE_MAX_CALLS, claims = [], intent = null }) => {
+  box.kept = async ({ draft, head, judge = null, maxMs = JUDGE_MAX_MS, maxCalls = JUDGE_MAX_CALLS, claims = [], intent = null, decisions = [] }) => {
     box.rebaseLost = [];
     box.rebaseNote = "";
     box.rebaseDoubted = [];
@@ -841,7 +858,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
           const st = draft.stages.get(p) ?? {};
           return [p, { 1: st[order[0]] || "", 2: st[order[1]] || "", 3: st[order[2]] || "" }];
         }));
-        judged.push(await keptOn({ paths: draft.conflicts, old: old || draft.onto, head, onto, stages, from, side, attrs: draft.onto, judge, maxMs, calls, claims: side === "branch" ? claims : [], intent }));
+        judged.push(await keptOn({ paths: draft.conflicts, old: old || draft.onto, head, onto, stages, from, side, attrs: draft.onto, judge, maxMs, calls, claims: side === "branch" ? claims : [], intent, decisions }));
       }
       for (const j of judged) await j.sweep();
       for (const j of judged) results.push(await j.finish());
@@ -892,7 +909,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * is, so never named, and no region of it is restored; `superseded` lists those, and `note` says each with the line
    * that requires it. A claim not accepted is said in the reason its hunk is named under.
    */
-  const keptOn = async ({ paths, old, head, onto, stages, from, side, attrs, judge, maxMs = JUDGE_MAX_MS, calls = judgeCalls(), claims = [], intent = null }) => {
+  const keptOn = async ({ paths, old, head, onto, stages, from, side, attrs, judge, maxMs = JUDGE_MAX_MS, calls = judgeCalls(), claims = [], intent = null, decisions = [] }) => {
     const whose = side === "main" ? "the default branch's" : "the branch's";
     const who = side === "main" ? "the default branch" : "the branch";
     const other = side === "main" ? "the branch" : "the default branch";
@@ -1399,12 +1416,13 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
             const body = is && plain(is) && !(await binary(is)) ? await read(is) : null;
             if (body !== null) moved.push({ path: q, text: body });
           }
-        let question = { ...item([asked]), main: touching.map((m) => m.text).join("\n"), ...facts, same, sameLeft: 0, ...(gone ? { gone, intent, moved, movedLeft: 0 } : {}) };
+        let question = { ...item([asked]), main: touching.map((m) => m.text).join("\n"), ...facts, same, sameLeft: 0, ...(gone ? { gone, intent, moved, movedLeft: 0 } : {}), ...(decisions.length ? { decisions } : {}) };
         if (gone && Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, intent: null };
         while (gone && question.moved.length && Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, moved: question.moved.slice(0, -1), movedLeft: question.movedLeft + 1 };
         if (Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, elsewhere: null };
         if (Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, back: null };
         while (question.same.length && Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, same: question.same.slice(0, -1), sameLeft: question.sameLeft + 1 };
+        if (question.decisions && Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) question = { ...question, decisions: undefined };
         if (Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) return lostHunk(h, `${why}; ${by}, too much with the file to ask whether that made it moot`);
         const a = await ask(question);
         // Unasked for the check's calls (not its time): the hunk stays judged lost, for the corrective pass.
@@ -1729,14 +1747,17 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       if (sha) return { sha, how: "rebase", draft: null };
     }
     const draft = await box.draft({ from: expected, onto: base });
-    return draft.conflicts.length || draft.handover.length || draft.person.length ? { sha: null, draft } : { sha: draft.sha, how: "merge", draft };
+    return draft.conflicts.length || draft.relock?.length || draft.handover.length || draft.person.length ? { sha: null, draft } : { sha: draft.sha, how: "merge", draft };
   };
 
   /**
    * #1206: Pendulum's merge of `onto` (the default branch's head) into `from` (the branch's head), computed in its mirror
    * by git merge-tree: no worktree, no hooks, nothing in progress anywhere. Each conflicted path is decided on git's
    * stages: one `onto` declares generated (GENERATED_ATTR) takes `onto`'s side (none: removed), and the regeneration check
-   * runs on it (`generated`, kept in box.generatedMet once the merge is committed); one that merges clean by structure
+   * runs on it (`generated`, kept in box.generatedMet once the merge is committed); a lockfile `onto` regenerates
+   * (box.relocks, #1498) takes `onto`'s side, and box.result runs its lockfile-only install on the merged manifests
+   * before it builds the merge (`relock`, each {path, command, entry}: `entry` the default branch's, `<mode> <blob>`), so
+   * no pass merges it and no check judges it; one that merges clean by structure
    * (fineMerge) takes that merge (`settled`); a regular text file whose merged blob holds Pendulum's own marker lines
    * (`<<<<<<< <from>`, `>>>>>>> <onto>`: git's, labelled with the two commit ids, in the file's own line ending: holdsMark)
    * is left for the conflict pass (`conflicts`), as is a text file one side deleted and the other changed,
@@ -1744,8 +1765,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * conflictHandover) is a hand-over (`handover`); any other (binary, a Git LFS pointer, a symlink or submodule, a
    * conflict git writes without markers) is a person's (`person`, each {path, why}). With neither, the merged tree is
    * committed with parents `from` and `onto` (`sha`, with Pendulum's identity, `box.author`): the result when
-   * `conflicts` is empty, else the draft the conflict pass's checkout is put on. {from, onto, sha, conflicts, stages
-   * (path to {1, 2, 3} entries, `<mode> <blob>`), settled, generated, shapes, handover, person}; rejects when git fails.
+   * `conflicts` and `relock` are empty, else the draft the conflict pass's checkout is put on. {from, onto, sha,
+   * conflicts, stages (path to {1, 2, 3} entries, `<mode> <blob>`), settled, generated, relock, shapes, handover,
+   * person}; rejects when git fails.
    * `shapes` (#1465): for each of `conflicts` both sides changed, {branch, main}: the lines each side's change to the
    * whole file adds and removes from the base (`{added, removed}`, git's numstat of the stage's blobs), clean hunks
    * included: facts the conflict pass's brief states (update.mjs rebuildOf), which decide nothing.
@@ -1764,7 +1786,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     }
     if (r.code === 1 && !stages.size) throw new Error("git merge-tree reported a conflict and named no conflicted file");
     const paths = [...stages.keys()].sort();
-    const out = { from, onto, sha: "", conflicts: [], stages, settled: [], generated: [], shapes: new Map(), handover: conflictHandover(paths, { protectedList, srt }), person: [] };
+    const out = { from, onto, sha: "", conflicts: [], stages, settled: [], generated: [], relock: [], shapes: new Map(), handover: conflictHandover(paths, { protectedList, srt }), person: [] };
     if (out.handover.length) return out;
     // One side's change to a file, in lines: git's numstat of the base's blob against the side's.
     const changed = async (before, after) => {
@@ -1778,6 +1800,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     };
     const marks = [`<<<<<<< ${from}`, `>>>>>>> ${onto}`];
     const declared = await box.generated(paths, onto);
+    const relocks = await box.relocks(onto);
     const merges = (await box.attributes(paths, "merge", onto)) ?? new Map(paths.map((p) => [p, "unread"]));
     const kinds = await git(["check-attr", `--source=${onto}`, "-z", ...PROSE_ATTRS, "--", ...paths]);
     const kind = kinds.code === 0 ? proseAttrs(kinds.stdout) : new Map();
@@ -1792,6 +1815,11 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       if (declared.has(p)) {
         rows.push(st[3] ? `${st[3]}\t${p}` : `0 ${"0".repeat(from.length)}\t${p}`);
         out.generated.push(p);
+        continue;
+      }
+      if (relocks.has(p) && st[3] && regularEntry(st[3])) {
+        rows.push(`${st[3]}\t${p}`);
+        out.relock.push({ path: p, command: relocks.get(p), entry: st[3] });
         continue;
       }
       const sides = [st[3], st[1], st[2]];
@@ -1840,8 +1868,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       const merge = await must(["write-tree"], { env });
       const { name, email } = box.author;
       const who = { GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email };
-      const left = out.conflicts.length ? `\n\nPendulum's draft: the conflicts in ${listed(out.conflicts)} are left for the conflict pass.` : "";
-      out.sha = await must(["commit-tree", merge, "-p", from, "-p", onto, "-m", `Merge ${defaultBranch} into ${branch}${left}`], { env: { ...gitEnv(), ...who } });
+      const left = [out.conflicts.length ? `the conflicts in ${listed(out.conflicts)} are left for the conflict pass` : "", out.relock.length ? `${listed(out.relock.map((r) => r.path))} ${out.relock.length > 1 ? "are" : "is"} regenerated from the default branch's` : ""].filter(Boolean);
+      const draftNote = left.length ? `\n\nPendulum's draft: ${left.join("; ")}.` : "";
+      out.sha = await must(["commit-tree", merge, "-p", from, "-p", onto, "-m", `Merge ${defaultBranch} into ${branch}${draftNote}`], { env: { ...gitEnv(), ...who } });
     } finally {
       rmSync(index, { force: true });
     }
@@ -1870,20 +1899,58 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * mirror takes it (take), where it is checked exactly: its parents are `from` and `onto`, it differs from the draft only
    * in the conflicted paths, and each conflicted path is a regular file or none, differs from the draft, and holds none of
    * the draft's marker lines. {sha, open: the paths that do not (`unchanged`, `marked`)} or {problem} when it cannot be
-   * built or read.
+   * built or read. #1498: then the draft's `relock` lockfiles are regenerated on that merge's own tree (relocked).
    */
   // The last merge box.result built: a push whose head holds it records its move as that merge's (box.onMoved `resolved`).
   let builtMerge = "";
   box.result = async (draft) => {
-    const { from, onto, conflicts } = draft;
+    const first = await buildOn(draft, draft.sha, draft.conflicts);
+    if (first.problem) return first;
+    const on = await box.putOn(first.sha);
+    if (on.code !== 0) return { problem: `the checkout could not be put on the merge Pendulum built (${first.sha.slice(0, 7)}): ${on.error}` };
+    const re = await relocked(draft, first.sha);
+    if (re.problem) return re;
+    return takenCheck(draft, re.sha);
+  };
+
+  /**
+   * A merge of the draft's `from` and `onto` with Pendulum's identity: the tree of `base` (a commit) with `paths` as the
+   * checkout's working tree has them (a missing file is a deletion), built in the checkout as the agent, in its sandbox,
+   * on a scratch index. {sha} or {problem}.
+   */
+  const buildOn = async (draft, base, paths) => {
     const { name, email } = box.author;
     const script = 'set -e; cd "$1"; i="$(git rev-parse --git-path pendulum-result.index)"; rm -f "$i"; trap \'rm -f "$i"\' EXIT; export GIT_INDEX_FILE="$i"; git read-tree "$2"; git update-index --add --remove -z --stdin; t="$(git write-tree)"; git -c user.name="$3" -c user.email="$4" commit-tree "$t" -p "$5" -p "$6" -m "$7"';
     const message = `Merge ${defaultBranch} into ${branch}`;
-    const built = await exec(...backend(agentGitEnv).sandbox.git(["sh", "-c", script, "sh", checkout, draft.sha, name, email, from, onto, message], agentGitEnv), { env: agentGitEnv, input: conflicts.map((p) => `${p}\0`).join("") });
+    const built = await exec(...backend(agentGitEnv).sandbox.git(["sh", "-c", script, "sh", checkout, base, name, email, draft.from, draft.onto, message], agentGitEnv), { env: agentGitEnv, input: paths.map((p) => `${p}\0`).join("") });
     const sha = built.code === 0 ? String(built.stdout).trim() : "";
-    if (!sha) return { problem: `Pendulum could not build the merge from the conflicted files in the checkout: ${gitError(built.stderr) || `exit ${built.code}`}` };
-    const on = await box.putOn(sha);
-    if (on.code !== 0) return { problem: `the checkout could not be put on the merge Pendulum built (${sha.slice(0, 7)}): ${on.error}` };
+    return sha ? { sha } : { problem: `Pendulum could not build the merge from the conflicted files in the checkout: ${gitError(built.stderr) || `exit ${built.code}`}` };
+  };
+
+  /**
+   * #1498: the draft's `relock` lockfiles regenerated on the merge `sha` the checkout was just put on (box.putOn: its
+   * tracked files are that merge's tree, the default branch's lockfile and the merged manifests, whatever a pass left in
+   * the working tree): each lockfile-only install runs in the commands' sandbox as the install does, through the same
+   * outage wait (checkout.mjs throughOutages, which ends the stage on an outage), and the merge is built again from
+   * `sha` with the lockfiles it wrote, the checkout put on it. {sha} (`sha` itself with no lockfile to regenerate) or
+   * {problem}, naming the lockfile and the command.
+   */
+  const relocked = async (draft, sha) => {
+    const relock = draft.relock ?? [];
+    if (!relock.length) return { sha };
+    for (const { path, command } of relock) {
+      const timeoutMs = () => (Number.isFinite(Number(deadlineAt)) ? Math.max(1, Number(deadlineAt) - Date.now()) : undefined);
+      const r = await throughOutages(`regenerating ${path}`, () => sh(checkout, command, { env: agentEnv, timeoutMs: timeoutMs(), echo: false }), { deadlineAt });
+      if (!r.ok) return { problem: `Pendulum could not regenerate the lockfile ${path} on the merged manifests: \`${command}\` ${r.timedOut ? "timed out" : `exited ${r.code}`}${r.output ? `: ${redactSecrets(r.output).slice(-400)}` : ""}` };
+    }
+    const next = await buildOn(draft, sha, relock.map((r) => r.path));
+    if (next.problem) return next;
+    const on = await box.putOn(next.sha);
+    return on.code === 0 ? next : { problem: `the checkout could not be put on the merge Pendulum built (${next.sha.slice(0, 7)}): ${on.error}` };
+  };
+
+  /** The merge `sha` the checkout was put on, taken into the mirror and checked exactly (builtCheck). */
+  const takenCheck = async (draft, sha) => {
     let head;
     try {
       head = await take();
@@ -1900,7 +1967,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     builtMerge = sha;
     const parents = (await must(["rev-list", "--parents", "-n", "1", sha])).split(" ").slice(1);
     if (parents.join(" ") !== `${from} ${onto}`) return { problem: `the merge Pendulum built has parents ${parents.map((x) => x.slice(0, 7)).join(", ")}, not ${from.slice(0, 7)} and ${onto.slice(0, 7)}` };
-    const outside = (await names([draft.sha, sha])).filter((p) => !conflicts.includes(p));
+    const relocked = (draft.relock ?? []).map((r) => r.path);
+    const outside = (await names([draft.sha, sha])).filter((p) => !conflicts.includes(p) && !relocked.includes(p));
     if (outside.length) return { problem: `the merge Pendulum built changes ${listed(outside)}, outside the conflicted files` };
     const marks = [`<<<<<<< ${from}`, `>>>>>>> ${onto}`];
     const unchanged = [];
@@ -1922,7 +1990,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * (kept.mjs restoreText): lines the other side left alone, so what git's merge has there. Built in the mirror from
    * `head`'s tree with only those files' blobs changed, same parents and identity, the checkout then put on it, and
    * checked as box.result checks its own: {sha, open, unchanged, marked}, or {problem}. No pass edits it and no line
-   * outside those regions changes.
+   * outside those regions changes, but for the draft's `relock` lockfiles, regenerated on it as box.result's are (#1498).
    */
   box.restore = async ({ draft, head, hunks }) => {
     const { from, onto } = draft;
@@ -1955,7 +2023,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       const on = await box.putOnFromMirror("restored", sha);
       if (on.code !== 0) return { problem: `the checkout could not be put on the merge Pendulum restored (${sha.slice(0, 7)}): ${on.error}` };
       if ((await take()) !== sha) return { problem: `the checkout is not on the merge Pendulum restored (${sha.slice(0, 7)})` };
-      return builtCheck(draft, sha);
+      // #1498: a restored manifest's lockfile is regenerated as box.result's is.
+      const re = await relocked(draft, sha);
+      if (re.problem) return re;
+      return re.sha === sha ? builtCheck(draft, sha) : takenCheck(draft, re.sha);
     } catch (e) {
       return { problem: `Pendulum could not restore the lines its check named: ${String(e?.message || e).slice(0, 200)}` };
     }

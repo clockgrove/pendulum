@@ -26,7 +26,7 @@ import { ReadCache, keepStageReads, mirrorComments, addLabels, checksOn, require
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { blockCommands, commandsDigest } from "./lib/commands-resume.mjs";
 import { cutOffStands, refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
-import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, acceptanceEntries, capReached, conflictFiles, copilotCount, costByPhase, cutOffStop, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, diffPaths, findingPath, ruleFileCandidates, marker, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor, validationOutweighs } from "./lib/logic.mjs";
+import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, acceptanceEntries, capReached, clashAsked, conflictFiles, copilotCount, costByPhase, cutOffStop, awaitedExit, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, diffPaths, findingPath, ruleFileCandidates, marker, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, reviewOfValue, reviewSchema, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor, validationOutweighs } from "./lib/logic.mjs";
 import { SRT_GONE, agentUser, inLane } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, stageReadsFile, refusalExit, srtConfined } from "./lib/local.mjs";
@@ -54,7 +54,7 @@ import { GOALS, openDrift } from "./lib/drift.mjs";
 import { openFenceCheck } from "./lib/fence-check.mjs";
 import { openLfsCheck } from "./lib/lfs.mjs";
 import { hunksOf, openKeptCheck } from "./lib/kept.mjs";
-import { conflictAnswers, conflictBrief, testedBaseOwed, updateGuard } from "./lib/update.mjs";
+import { conflictAnswers, conflictBrief, draftFiles, testedBaseOwed, updateGuard } from "./lib/update.mjs";
 import { drive } from "./lib/steps.mjs";
 import { moveRecorder } from "./lib/updates.mjs";
 import { beginStage, endLease, endStage, keepLease } from "./lib/act.mjs";
@@ -2087,7 +2087,7 @@ async function main() {
   const srt = srtConfined(inputs.harness, process.env);
   // The progress card, on the issue before the checkout is prepared (#1072, session.mjs checkoutStep).
   const preparing = await checkoutStep(progress);
-  const outbox = await openOutbox({ branch, defaultBranch, checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, seed: access.agent ? join(pendulumTree, ".git") : null, local: backend().name === "local", sandboxed: true, srt, protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [checkout] }, deadlineAt, base: tmp.pendulum, recordDir: usageDir });
+  const outbox = await openOutbox({ branch, defaultBranch, checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, seed: access.agent ? join(pendulumTree, ".git") : null, local: backend().name === "local", sandboxed: true, srt, protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [checkout] }, deadlineAt, base: tmp.pendulum, recordDir: usageDir, install: inputs.install });
   // Before each push, the issue once more: a stopped or restarted Objective pushes nothing (stop.mjs confirmRunning).
   outbox.beforePush = () => beforeExit?.();
   // Each move of the PR's branch onto the default branch this stage pushes (Pendulum's update before the answer pass, its
@@ -3145,11 +3145,13 @@ async function main() {
       const up = await outbox.update(botWho);
       const draft = up.draft;
       const fix = `Fix by merging \`origin/${defaultBranch}\` into \`${branch}\` by hand, resolving the conflicts, and pushing it.`;
+      // A Block, or the Question a conflict's recorded clash asks (logic.mjs clashAsked, #1498).
       const blockWith = async (reason, cause = "work") => {
         log(reason);
         await dropLabel();
-        await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason, fix, cause, notify: inputs.notify, stage: "review" }, token);
-        await finish("blocked", reason);
+        const exit = clashAsked(reason, cause)?.exit ?? "blocked";
+        await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit, reason, ...(exit === "blocked" ? { fix, cause } : {}), notify: inputs.notify, stage: "review" }, token);
+        await finish(exit, reason);
       };
       if (!up.sha && (draft.handover.length || draft.person.length)) {
         // A person's to resolve, never the agent's: the hand-over notice on the issue names the paths (worker.mjs protectedConflict).
@@ -3163,8 +3165,10 @@ async function main() {
         const on = await outbox.putOnFromMirror("draft", draft.sha);
         if (on.code !== 0) throw commandFailed(`the checkout could not be put on Pendulum's draft merge of ${defaultBranch}`, { code: on.code, stderr: on.error, mounts: on.mounts });
         if (on.warning) log(`warning: ${on.warning}`);
-        log(`${branch} conflicts with ${defaultBranch} in ${conflictFiles(draft.conflicts)}: a conflict pass resolves them before the answer pass`);
-        await progress(`conflict with ${defaultBranch}: harness ${inputs.harness} resolves it`, { step: "conflict", base: defaultBranch, files: draft.conflicts.slice(0, 100), count: draft.conflicts.length, model: inputs.model || null, effort: rebaseRun(inputs).effort || null });
+        // #1498: a draft whose only conflicts are lockfiles Pendulum regenerates gets no pass: updateGuard builds it.
+        const passNeeded = draft.conflicts.length > 0;
+        log(`${branch} conflicts with ${defaultBranch} in ${conflictFiles(draftFiles(draft))}: ${passNeeded ? "a conflict pass resolves them" : "Pendulum regenerates them"} before the answer pass`);
+        if (passNeeded) await progress(`conflict with ${defaultBranch}: harness ${inputs.harness} resolves it`, { step: "conflict", base: defaultBranch, files: draft.conflicts.slice(0, 100), count: draft.conflicts.length, model: inputs.model || null, effort: rebaseRun(inputs).effort || null });
         let last = null;
         const conflictPass = async (brief) => {
           const live = liveActivity(progress, { harness: inputs.harness, model: inputs.model, tick: io.tick });
@@ -3174,8 +3178,12 @@ async function main() {
           records.push(last);
           await io.collect();
         };
-        const stopped = () => crashed(last) || last.timedOut || last.budgetExceeded || last.refusal;
-        await conflictPass(conflictBrief({ branch, defaultBranch, draft, cause: "since the PR's last push", regenerate: inputs.regenerate }));
+        // No pass ran (`last` null): none runs after it either.
+        const stopped = () => !last || crashed(last) || last.timedOut || last.budgetExceeded || last.refusal;
+        if (passNeeded) {
+          await conflictAnswers(io).clear();
+          await conflictPass(conflictBrief({ branch, defaultBranch, draft, cause: "since the PR's last push", regenerate: inputs.regenerate, decisions }));
+        }
         const keptCheck = openKeptCheck({ inputs, stage: decisionStage });
         const again = async (brief) => {
           if (stopped() || remainingMs(deadlineAt) <= 0) return false;
@@ -3184,9 +3192,9 @@ async function main() {
           if (ranNoTurn(last)) log(`conflict: the pass ran no turn (${last.startupFailure || last.error || `exit ${last.exitCode ?? last.signal}`}); it counts as not run`);
           return !ranNoTurn(last);
         };
-        const why = cutOffStands(last) ? `the conflict pass did not finish: ${cutOffStop(last).reason}` : await updateGuard({ outbox, draft, branch, defaultBranch, judge: keptCheck?.judge ?? null, progress, limited: keptCheck?.limited ?? null, outage: keptCheck?.outage ?? null, timedOut: keptCheck?.timedOut ?? null, issue, regenerate: inputs.regenerate ? { command: inputs.regenerate } : null, again, answers: conflictAnswers(io), intent: issueData });
+        const why = cutOffStands(last) ? `the conflict pass did not finish: ${cutOffStop(last).reason}` : await updateGuard({ outbox, draft, branch, defaultBranch, judge: keptCheck?.judge ?? null, progress, limited: keptCheck?.limited ?? null, outage: keptCheck?.outage ?? null, timedOut: keptCheck?.timedOut ?? null, issue, regenerate: inputs.regenerate ? { command: inputs.regenerate } : null, again, answers: conflictAnswers(io), intent: issueData, decisions });
         if (why) {
-          const ended = last.timedOut ? "reached the time cap" : last.budgetExceeded ? "reached the dollar cap" : last.refusal ? `was refused by the provider (${refusalReason(last.refusal)})` : crashed(last) ? `died (exit ${last.exitCode ?? "none"})` : "";
+          const ended = !last ? "" : last.timedOut ? "reached the time cap" : last.budgetExceeded ? "reached the dollar cap" : last.refusal ? `was refused by the provider (${refusalReason(last.refusal)})` : crashed(last) ? `died (exit ${last.exitCode ?? "none"})` : "";
           await blockWith(ended ? `the conflict pass ${ended}: ${why}` : why, cutOffStands(last) ? "outage" : (outbox.error === why && outbox.errorCause) || "work");
           return;
         }
