@@ -15,7 +15,7 @@ import { asClaudeAgent, agentServicePorts, archiveSession, captureSession, captu
 import { CONFINEMENT_PROBE, DECOY_LAUNCH, PROBE_MARKER, PROBE_PASS, codexRunnerConfig, codexRunnerEnv, codexRunnerLayout, offListHost, presentPaths, resetCodexState } from "./codex-runner.mjs";
 import { COPILOT_DECOY_LAUNCH, PROBE_PERSIST, PROBE_RESULT, RELAY_RULE, TOOLCHAIN_RULE, copilotLaunch, copilotRunnerEnv, copilotRunnerFlags, copilotRunnerLayout, probeEnv, probeMarker, probeModel, probeResult, resetCopilotState, resetProbe, stageNode } from "./copilot-runner.mjs";
 import { wholeJson } from "./adapters/decider-harness.mjs";
-import { BILLING, COPILOT_CREDIT_USD, UNKNOWN_WHY, addBilling, codexPlanLimits, passBilling, answeredError, backgroundJobs, busyCode, stoppedSubAgents, jsonLines, markUnknown, mergeUsage, noResetLimit, parseUsage, quotaReading, refusalFields, requestRefused, cutOffStands, runningTokens, sinceSession, subAgentRefusal, unknownOf, unknownRuns, usageLimited, modelLimited } from "./usage.mjs";
+import { BILLING, COPILOT_CREDIT_USD, UNKNOWN_WHY, addBilling, billingRead, codexPlanLimits, passBilling, answeredError, backgroundJobs, busyCode, stoppedSubAgents, jsonLines, markUnknown, mergeUsage, noResetLimit, parseUsage, quotaReading, refusalFields, requestRefused, cutOffStands, runningTokens, sinceSession, subAgentRefusal, unknownOf, unknownRuns, usageLimited, modelLimited } from "./usage.mjs";
 import { NetworkDown, OUTAGE, SRT_WAIT, givenUp, minutesText, networkBack, noteBusy, passCutOff, serverWait, stoppedWaiting, waitBound, waitingOutages } from "./network.mjs";
 import { MAX_ROLLOUT_BYTES, codexRolloutFiles, codexSessionRoot, codexThreads, localRollouts, plainThread, withSubAgents } from "./codex-threads.mjs";
 import { backend, markStart } from "./backend.mjs";
@@ -1554,8 +1554,11 @@ async function outageCut(rec, { harness, env }) {
   return passCutOff(rec.providerOutage ?? null, providerOrigin(harness, env), { startedMs: started, endedMs: ended });
 }
 
-/** What says what a record's dollars are (usage.mjs passBilling), carried to a record made from it: its billing, key source and plan limits. */
-const billingSigns = (rec) => ({ ...(rec.billing ? { billing: rec.billing } : {}), ...(typeof rec.apiKeySource === "string" ? { apiKeySource: rec.apiKeySource } : {}), ...(rec.planLimits === true ? { planLimits: true } : {}), ...(rec.overage === true ? { overage: true } : {}) });
+/**
+ * What says what a record's dollars are (usage.mjs passBilling), carried to a record made from it: its billing, its
+ * dollars by billing when it is a merge of records of different kinds (usage.mjs mergeUsage, #1521), key source and plan limits.
+ */
+const billingSigns = (rec) => ({ ...(rec.billing ? { billing: rec.billing } : {}), ...(Object.keys(billingRead(rec.usdByBilling)).length ? { usdByBilling: billingRead(rec.usdByBilling) } : {}), ...(typeof rec.apiKeySource === "string" ? { apiKeySource: rec.apiKeySource } : {}), ...(rec.planLimits === true ? { planLimits: true } : {}), ...(rec.overage === true ? { overage: true } : {}) });
 
 /**
  * The record of a pass that ran again after the network cut it off (`lost`, its earlier runs), with `limit` after it

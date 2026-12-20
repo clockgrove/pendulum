@@ -221,6 +221,13 @@ export function usdByBilling(records, billing, { extraKeyUsd = 0 } = {}) {
     if (kind) out[kind] = round6((out[kind] ?? 0) + (usd ?? 0));
   };
   for (const r of (records || []).filter((x) => x && !x.noRun)) {
+    // A merged record (mergeUsage: a stage's folded decision calls, a pass's reruns) carries its runs' own split, the
+    // relayed key's share in it, though their kinds differ and its `billing` is then `unknown` (#1521).
+    const own = billingRead(r.usdByBilling);
+    if (Object.keys(own).length) {
+      for (const [kind, usd] of Object.entries(own)) put(kind, usd);
+      continue;
+    }
     const key = nonNeg(r.workerKeyUsd);
     const usd = nonNeg(r.usd);
     // A record that names no billing, on a credential of none, is in no part.
@@ -1884,6 +1891,14 @@ export function mergeUsage(records) {
     if (r.planLimits === true) out.planLimits = true;
     if (r.overage === true) out.overage = true;
     if (out.billing !== undefined || r.billing !== undefined) out.billing = out.billing === r.billing ? out.billing : "unknown";
+  }
+  // Records of different billings (or one already a merge of them) keep each one's known dollars at its own kind
+  // (usdByBilling), the split their one `billing`, then `unknown`, cannot carry (#1521).
+  delete out.usdByBilling;
+  const paid = live.filter((r) => !r.noRun);
+  if (paid.some((r) => Object.keys(billingRead(r.usdByBilling)).length) || new Set(paid.map((r) => r.billing)).size > 1) {
+    const byBilling = usdByBilling(paid, null);
+    if (Object.keys(byBilling).length) out.usdByBilling = byBilling;
   }
   // Codex's long-context shares, summed (unknown when any is: usage.mjs longShare).
   if (first.harness === "codex") out.tokens = withLong(out.tokens, sumLong(live.map((r) => longShare(r.tokens, CODEX_PRICES.longContextAbove))), CODEX_PRICES.longContextAbove);
