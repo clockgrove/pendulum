@@ -237,12 +237,16 @@ export async function waitQueue(repo, { opts, objectiveLabel = "pendulum:objecti
 
 /**
  * Whether the stage holding `lease` ended with its newest exit record (reconcile.mjs exitedUnder): written in the
- * lease's stint by that same stage, of a kind no stint goes on after. A `waiting` or `paused` record, or the other
- * stage's (a review chained after its work under one lease), leaves the lease's stage the state.
+ * lease's stint, of a kind no stint goes on after. A Block or a Question ends it whichever stage wrote it: a conflict
+ * pass runs the worker (`work`) under a review or start lease (#1497). Any other record ends it only when the lease's
+ * own stage wrote it: a `waiting` or `paused` one, or the other stage's (a review chained after its work under one
+ * lease), leaves the lease's stage the state.
  */
 const stageEnded = (lease, exits) => {
   const last = exits?.at(-1);
-  return exitedUnder(lease, exits) && last?.stage === lease.action && last.kind !== "waiting" && last.kind !== "paused";
+  if (!exitedUnder(lease, exits)) return false;
+  if (last.kind === "blocked" || last.kind === "question") return true;
+  return last.stage === lease.action && last.kind !== "waiting" && last.kind !== "paused";
 };
 
 /**
