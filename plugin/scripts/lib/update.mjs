@@ -49,10 +49,16 @@ const regenerated = (regenerate) =>
  * versions and both sides' own changes from the merge base (rebuildOf), and the pass is told the rule for each
  * conflicted region: where one side rewrote it, that side's text is the base and the other side's change is re-applied
  * to it by intent. Which side rewrote a region is the pass's to read from the two changes: Pendulum names none.
- * `regenerate`: the repository's regeneration command (regenerated).
+ * `regenerate`: the repository's regeneration command (regenerated). #1498: the draft's lockfiles Pendulum regenerates
+ * itself (`draft.relock`, outbox.mjs box.draft) are named as such, never as files to resolve.
  */
 export function conflictBrief({ branch, defaultBranch, draft, cause = "after a sibling merged", open = null, regenerate = "" }) {
   const files = open ?? draft.conflicts;
+  const relock = open ? [] : (draft.relock ?? []);
+  const relocked = relock.length
+    ? ` Pendulum put the default branch's ${relock.map((r) => `${JSON.stringify(r.path)} (regenerated with \`${r.command}\`)`).join(", ")} in the merge, and once you stop it regenerates ${relock.length > 1 ? "each" : "it"} from the manifests as your working tree has them: leave ${relock.length > 1 ? "those lockfiles" : "that lockfile"} alone.`
+    : "";
+  if (!files.length) return `Your branch ${branch} fell behind ${defaultBranch} ${cause}. Pendulum merged origin/${defaultBranch} (${draft.onto}) into it and committed the merge as a draft, which your checkout is on; it holds no conflict for you to resolve.${relocked} Change nothing, and stop.`;
   const entry = (p) => {
     const re = rebuildOf(draft, p);
     if (!re) return `- ${JSON.stringify(p)}`;
@@ -67,7 +73,7 @@ export function conflictBrief({ branch, defaultBranch, draft, cause = "after a s
     ? ` Read both sides' changes to a file before you resolve it, and decide each conflicted region on its own. Where one side rewrote the region (replaced or restructured it, where the other only edited within it), take that side's text of the region as it stands, whole, and re-apply the other side's change to it by intent: what that change adds, removes or renames, carried to where the content is now. Carry everything that change adds into the new text, placed where it now belongs. Never splice the old shape back in: do not fit the rewritten text into the other side's old lines, and do not bring back lines the rewrite removed in order to hold the other side's change; leave out only an edit to lines the rewrite removed outright, which has nothing left to apply to. Two regions of one file may go opposite ways.`
     : "";
   const how = `Edit only ${files.length > 1 ? "these files" : "this file"}: resolve each conflict keeping both the default branch's change and this branch's intent, and leave no marker line.${rebuild} A file one side deleted can be kept, adapted or deleted; where you delete one the other side changed, carry that change to where the file's content moved, if it moved into a conflicted file.${regenerated(regenerate)} The branch's version is \`git show ${draft.from}:<path>\`, the default branch's \`git show ${draft.onto}:<path>\`, and the branch's whole change \`git diff ${draft.onto}...${draft.from}\`. Pendulum builds the merge commit from these files as your working tree has them: you need not commit, and nothing else you change (any other file, a commit, a rebase, merge, reset or stash) is taken. Never fetch or pull. You may run the tests that cover these files. Then stop. Do not ask questions.`;
-  return `${head}\n\n${list}\n\n${how}`;
+  return `${head}${relocked}\n\n${list}\n\n${how}`;
 }
 
 /**

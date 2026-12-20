@@ -386,6 +386,37 @@ test("#1206: a send-back whose conflict is in a manifest installs on the branch'
   assert.equal(await box.push(), true, box.error);
 });
 
+test("#1498: a conflict in the lockfile of an `install: auto` install takes the default branch's lockfile and reruns its lockfile-only install on the merged manifests: no pass merges it, no check judges it", async () => {
+  // The branch bumps the version, the default branch adds a license: package.json merges clean, npm's lockfile does not.
+  const pkg = (fields) => `${JSON.stringify({ name: "app", version: "1.0.0", description: "d", keywords: [], private: true, ...fields }, null, 2)}\n`;
+  const r = repos();
+  const relock = (cwd) => {
+    execFileSync("npm", ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd, stdio: "pipe" });
+    r.run(cwd, "add", "package-lock.json");
+  };
+  r.put(r.work, "package.json", pkg({}));
+  relock(r.work);
+  r.run(r.work, "commit", "-q", "-m", "base");
+  r.run(r.work, "push", "-q", "origin", "HEAD:main");
+  r.run(r.other, "pull", "-q", "origin", "main");
+  r.put(r.work, "package.json", pkg({ version: "1.1.0" }));
+  relock(r.work);
+  r.run(r.work, "commit", "-q", "-m", "c1");
+  r.run(r.work, "push", "-q", "origin", "HEAD:pendulum/1");
+  r.put(r.other, "package.json", pkg({ license: "MIT" }));
+  relock(r.other);
+  r.run(r.other, "commit", "-q", "-m", "main");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  const box = await open(r, { install: "auto" });
+  const up = await box.update({ name: "pendulum", email: "p@p" });
+  assert.deepEqual([up.sha, up.draft.conflicts, up.draft.relock.map((x) => x.path)], [null, [], ["package-lock.json"]]);
+  assert.equal((await box.putOnFromMirror("draft", up.draft.sha)).code, 0);
+  assert.equal(await updateGuard({ outbox: box, draft: up.draft, branch: "pendulum/1", defaultBranch: "main", issue: 1 }), "");
+  assert.equal(await box.push(), true, box.error);
+  const root = JSON.parse(r.run(r.origin, "show", "pendulum/1:package-lock.json")).packages[""];
+  assert.deepEqual([root.version, root.license], ["1.1.0", "MIT"]);
+});
+
 test("#1206 T19: a new branch's catch-up conflict (the default branch changed a workflow file during the run) goes through Pendulum's draft and its check, and pushes a merge", async () => {
   const r = repos();
   r.put(r.work, "doc.txt", "a\nb\nc\n");
