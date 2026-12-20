@@ -1718,7 +1718,7 @@ async function main() {
       const line = stageSpendLine(usage);
       progress.spend(line.usd, line.parts, line.ledger, usage.faults ? faultsMarker(usage.faults) : null);
     }
-    const lastStep = endStep({ issue, exit, reason, applied: lastApplied, resetAt: usageLimit?.reset ?? null });
+    const lastStep = endStep({ issue, exit, reason, applied: lastApplied, resetAt: usageLimit?.reset ?? null, event: wait?.event ?? null });
     if (!quiet) await progress(`exit: ${exit}${reason ? ` (${reason})` : ""}; usd ${usdText(usage)}${copilotCount(usage)}${costByPhase(records)}`, lastStep);
     // Every progress write asked so far lands before the stage records its end (progress writes do not hold the stage, #911).
     await progress.settled?.();

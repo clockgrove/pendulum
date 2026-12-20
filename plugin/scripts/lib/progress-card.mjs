@@ -778,7 +778,11 @@ function actionLines(d, atZ) {
     if (b?.waitCommands) return [`> **What to do:** nothing here; ${b.waitJobs.map((j) => codeSpan(j)).join(", ")} ${b.waitJobs.length > 1 ? "fail" : "fails"} the same way on ${b.base ? codeSpan(b.base) : "the default branch"} (at ${b.baseSha ? codeSpan(b.baseSha) : "its head"}), so not this change's: fix ${b.waitJobs.length > 1 ? "them" : "it"} there. Pendulum goes on by itself when that branch's head moves.`];
     if (b) return [`> **What to do:** nothing; waiting for ${b.waitJobs.map((j) => codeSpan(j)).join(", ")} to pass on ${b.base ? codeSpan(b.base) : "the default branch"}'s head (failing there at ${b.baseSha ? codeSpan(b.baseSha) : "its last run"}, so not this change's). Pendulum goes on by itself then.`];
     const o = eventsOf(d, "outside").findLast((e) => e.waiting?.length);
-    return [`> **What to do:** nothing; waiting for ${o ? `${o.waiting.join(", ")} until ${o.until ? atZ(o.until) : "its bound"}` : "an outside review"}.`];
+    if (o) return [`> **What to do:** nothing; waiting for ${o.waiting.join(", ")} until ${o.until ? atZ(o.until) : "its bound"}.`];
+    // Any other wait (#1518) says its own reason, such as the required checks a review waits on. Two account labels
+    // wait on a person (account-wait.mjs): one of them comes off.
+    const todo = s?.event === "account-labels" ? "remove one of the account labels; Pendulum goes on then." : "nothing; Pendulum goes on by itself.";
+    return [`> **What to do:** ${todo}`, ...(clean(s?.reason) ? [">", `> **Why:** ${why(s.reason)}`] : [])];
   }
   return [];
 }
