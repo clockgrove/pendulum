@@ -2213,13 +2213,11 @@ export function* runWaitSteps(id, { until = 0, pollMs = RUN_POLL_MS, signal = nu
  * {done} (the run completed), {done: false, why} (not within the bound, or aborted), or {refused, status, rateLimited,
  * why} when GitHub would not rerun it (a 403 is a missing permission only when no run of the job is going); never throws.
  */
-export async function rerunJob(repo, jobId, { token, until = 0, signal = null, pollMs = RUN_POLL_MS, running = false, events = null }) {
+export async function rerunJob(repo, jobId, { token, until = 0, signal = null, pollMs = RUN_POLL_MS, running = false }) {
   const job = await rest(`repos/${repo.full}/actions/jobs/${jobId}`, { token }).catch(() => null);
   if (!job?.run_id) return { refused: true, why: `job ${jobId} is no Actions job that can be read` };
   // The run's attempt now (an earlier probe of another of its jobs may have moved it on): the rerun's is the next one.
   const run = await rest(`repos/${repo.full}/actions/runs/${job.run_id}`, { token }).catch(() => null);
-  // `events`: the only events whose runs may be rerun; any other run (one started by hand, say) is its starter's to rerun.
-  if (!running && events && !events.includes(run?.event)) return { refused: true, foreign: true, why: `job ${jobId} is in ${run?.event ? `a ${run.event} run` : "a run whose event could not be read"} (${job.run_id}), which only whoever started it reruns` };
   let attempt = Math.max(job.run_attempt ?? 1, run?.run_attempt ?? 1);
   if (!running) {
     try {
