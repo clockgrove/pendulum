@@ -672,16 +672,22 @@ export const SCENARIOS = [
       // still going: the checks then end when CI does, and its completion (a workflow_run event) ticks the dispatcher, as
       // an adopter's CI ending after the review does. A re-run that ended before a poll saw it going is run again. The
       // scenario dispatches no tick of its own.
-      // A head the PR moved to before any review stage ended waiting on checks: an answer pass pushed and waits on the
-      // checks inside its stage, behind the hold, so the hold is let go and the path is not exercised (#1508).
+      // A head the PR moved to, once ready for review, before any review stage ended waiting on checks: an answer pass
+      // pushed and waits on the checks inside its stage, behind the hold, so the hold is let go and the path is not
+      // exercised (#1508). The baseline is the head the PR became ready with: the work stage's own fix passes push to
+      // the draft before that.
       let rerun = null;
       let noCi = false;
       let moved = null;
+      let base = null;
       const release = async () => {
         if (await over()) return true;
-        const head = (await c.pull(pr.number)).head.sha;
+        const p = await c.pull(pr.number);
+        const head = p.head.sha;
         if (!(await waitsOf()).length) {
-          if (head === pr.head.sha) return false;
+          if (p.draft) return false;
+          base ??= head;
+          if (head === base) return false;
           moved = head;
           return true;
         }
@@ -701,7 +707,7 @@ export const SCENARIOS = [
       await hold.released;
       const waits = await waitsOf();
       c.evidence.checksWaits = waits.map((r) => ({ on: r.on, at: r.at }));
-      if (moved && !waits.length) return c.notExercised(`PR #${pr.number}'s head moved from ${pr.head.sha.slice(0, 7)} to ${moved.slice(0, 7)} with no review stage ending waiting on its checks; ${HOLD_CHECK} released`);
+      if (moved && !waits.length) return c.notExercised(`PR #${pr.number}'s head moved from ${base.slice(0, 7)} to ${moved.slice(0, 7)} with no review stage ending waiting on its checks; ${HOLD_CHECK} released`);
       if (!waits.length) return c.fail(`#${n} ended ${await c.ended(n)} while ${HOLD_CHECK} was pending on its PR, with no review stage ending waiting on its checks`);
       if (noCi || !rerun) return c.fail(`no ended CI run on PR #${pr.number}'s head to run again`);
       const end = await c.ended(n);
