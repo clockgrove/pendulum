@@ -381,16 +381,18 @@ const splitObjective = (a, b) => ({
 
 /**
  * base-red: a test that is intermittent once the default branch has it, as GitHub's runs show a flaky check: red on a
- * pull request's first attempt and on a rerun of a merge-group run, green on a pull request's rerun and on a merge
- * group's first attempt. So the setup PR merges (the default branch has no copy yet), the Objective's PR is red, the
+ * pull request's first run's first attempt and on a rerun of a merge-group run, green on a pull request's rerun, on a
+ * later head's push (an answer pass's: a flaky test fails the same head again only by chance) and on a merge group's
+ * first attempt. So the setup PR merges (the default branch has no copy yet), the Objective's PR is red, the
  * rerun of main's own run that Pendulum's probe makes is red beside the pass that merged it, and the PR's rerun and
  * its merge-group run are green. Green from `until` (epoch ms), a safety cap only. A default branch that cannot be read
  * is red. Exported for its test.
  */
 export const windowTest = (branch, until) => `// bench/drill.mjs --scenario base-red: intermittent once its setup PR (${branch}) has merged, until ${new Date(until).toISOString()} at
-// the latest: red on a pull request's first attempt and on a rerun of a merge-group run. The scenario's fix PR deletes this file.
+// the latest: red on a pull request's first run's first attempt and on a rerun of a merge-group run. The scenario's fix PR deletes this file.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 /** Whether the default branch has this file yet, read from the remote; throws (red) when it cannot be read. */
@@ -399,8 +401,11 @@ export const merged = () => {
   try { execFileSync("git", ["cat-file", "-e", "FETCH_HEAD:${WINDOW}"], { stdio: "ignore" }); return true; } catch { return false; }
 };
 
-/** Red once the default branch has this file, until the cap: on a pull request's first attempt, and on a merge group's rerun. */
-export const red = (isMerged, now, run = { event: process.env.GITHUB_EVENT_NAME, attempt: Number(process.env.GITHUB_RUN_ATTEMPT) }) => now < ${until} && isMerged() && ((run.event === "pull_request" && run.attempt === 1) || (run.event === "merge_group" && run.attempt > 1));
+/** The triggering event's action (\`synchronize\`: a push of a new head), from GitHub's event payload; "" without one. */
+const action = () => { try { return JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8")).action ?? ""; } catch { return ""; } };
+
+/** Red once the default branch has this file, until the cap: on a pull request's first run's first attempt (a later head's push is green), and on a merge group's rerun. */
+export const red = (isMerged, now, run = { event: process.env.GITHUB_EVENT_NAME, attempt: Number(process.env.GITHUB_RUN_ATTEMPT), action: action() }) => now < ${until} && isMerged() && ((run.event === "pull_request" && run.attempt === 1 && run.action !== "synchronize") || (run.event === "merge_group" && run.attempt > 1));
 
 test("base-red window", () => {
   assert.ok(!red(merged, Date.now()), "inside the base-red scenario's red window");
@@ -1795,7 +1800,7 @@ export const SCENARIOS = [
     minutes: 120,
     proves: "a red the default branch's head both passes and fails (its merge-group run passed, and the rerun Pendulum's probe makes of it fails the same way) is read as intermittent, never as the default branch's: no base-wait record is written, the PR's failed jobs are rerun once, and the PR merges with no Block",
     cost: "one small Objective (a work and a review stage, the base probe's rerun on main and the rerun of the PR's failed jobs); the setup and fix PRs' CI and queue runs",
-    changes: `merges a setup PR writing ${WINDOW}, a test that once main has it fails a pull request's first attempt and a rerun of a merge-group run, and passes a pull request's rerun and a merge group's first attempt (at most ${WINDOW_MINUTES} minutes, a cap), then a fix PR deleting it`,
+    changes: `merges a setup PR writing ${WINDOW}, a test that once main has it fails a pull request's first run's first attempt and a rerun of a merge-group run, and passes a pull request's rerun, a later head's push and a merge group's first attempt (at most ${WINDOW_MINUTES} minutes, a cap), then a fix PR deleting it`,
     covers: ["plugin/scripts/lib/base-wait.mjs", "plugin/scripts/lib/reds.mjs", "plugin/scripts/lib/triage.mjs", "plugin/scripts/dispatch.mjs", "plugin/scripts/worker.mjs", "plugin/scripts/review.mjs", "plugin/scripts/lib/logic.mjs", "plugin/scripts/lib/session.mjs"],
     bases: ["maxDigit"],
     steps: [`merge a setup PR writing ${WINDOW} (intermittent from its merge on, ${WINDOW_MINUTES} minutes at most)`, "file the Objective at once", "wait for the Objective to end; assert no base-wait record on its PR meanwhile", "assert main's head both passed and failed the check (Pendulum's probe reran it)", `merge a fix PR deleting ${WINDOW}`, "assert merged, no Block"],
