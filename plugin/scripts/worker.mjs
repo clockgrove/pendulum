@@ -954,7 +954,10 @@ async function main() {
     if (fetched && access.agent) await keepStore(access.agent).then((kept) => (kept ? setOutput("store_kept", "true") : log("install: no download store kept for the cache (none in the agent's home, or no runner temp directory)")), (e) => log(`install: the download store was not kept for the cache (${String(e?.message || e).slice(0, 160)})`));
     else if (i.ok && access.agent) log("install: the download store is not kept for the cache: not a fetch-only install of the default branch's lockfiles on a fresh branch");
     if (i.repaired) log(`install: ${i.first} the first time; repaired by ${i.repairs === 1 ? "a clean reinstall" : `${i.repairs} clean reinstalls`}`);
-    const ended = installEnd(i, { continued: !!continued, command: install });
+    // With Pendulum's merge of the default branch waiting for its conflict pass, this install ran on the branch's own
+    // tree: one that failed runs again on the resolved merge (installOnMerge, #1499), which may hold the default branch's fix.
+    const ended = installEnd(i, { continued: !!continued, command: install, merging: !!(rebaseDraft || firstDraft) });
+    if (ended.later) log(`${i.reason}; it runs again on Pendulum's merge of ${defaultBranch} once its conflicts are resolved`);
     if (ended.block) {
       const reason = ended.block;
       await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: null, exit: "blocked", reason, cause: "setup", commands: commandsDigest(inputs), notify: inputs.notify, stage: "install" }, token);
@@ -1231,6 +1234,22 @@ async function main() {
     await progress("conflict: one more pass on what Pendulum's check found unresolved or dropped", { step: "conflict", model: inputs.model || null, effort: efforts.conflict || null });
     return conflictRerun(brief);
   };
+  // The install on Pendulum's merge of the default branch, its conflicts resolved (a send-back's or the one before a
+  // resumed work pass): the default branch may have changed what it installs (its lockfiles, its toolchain, its package
+  // manager's settings), and the install before the conflict pass ran on the branch's own tree (#1499). One that fails
+  // Blocks the stage; returns whether the stage goes on.
+  const installOnMerge = async () => {
+    if (!install) return true;
+    const step = { step: "setup", span: true };
+    await progress("install on Pendulum's merge", step);
+    const i = await installDeps(checkout, install, { env: childBase, timeoutMs: remainingMs(deadlineAt), tools: installTools(installTree, inputs.install) });
+    step.end = Date.now();
+    const ended = installEnd(i, { continued: false, command: install });
+    if (!ended.block) return true;
+    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: openPr, exit: "blocked", reason: ended.block, cause: "setup", commands: commandsDigest(inputs), notify: inputs.notify, stage: "install" }, token);
+    await finish("blocked", ended.block);
+    return false;
+  };
   // #1321: a resumed work pass whose branch conflicts with the default branch (`firstDraft`) first gets what a send-back's
   // conflict stage gets: Pendulum's draft merge, one conflict pass on its conflicted files, the merge built, checked
   // (update.mjs updateGuard) and pushed. The work pass then goes on from that merge, never from a stale base that invites a
@@ -1254,19 +1273,7 @@ async function main() {
     firstStopWhy = firstUnresolved || (!pushedFirst ? `Pendulum's merge of ${defaultBranch} into ${branch}, its conflicts resolved, was not pushed${outbox.error ? `: ${outbox.error}` : ""}; no work pass ran` : capped ? `the conflict pass before the work pass reached ${capped}; Pendulum's merge of ${defaultBranch} was pushed, and no work pass ran` : "");
     firstStop = !!firstStopWhy;
     if (pushedFirst) log(`Pendulum's merge of ${defaultBranch} into ${branch}, its conflicts resolved, pushed as ${outbox.expected().slice(0, 7)}${firstStop ? "" : "; the work pass goes on from it"}`);
-    // The merged tree's install: the default branch may have changed what it installs (its lockfiles, its toolchain).
-    if (!firstStop && install) {
-      const step = { step: "setup", span: true };
-      await progress("install on Pendulum's merge", step);
-      const i = await installDeps(checkout, install, { env: childBase, timeoutMs: remainingMs(deadlineAt), tools: installTools(installTree, inputs.install) });
-      step.end = Date.now();
-      const ended = installEnd(i, { continued: false, command: install });
-      if (ended.block) {
-        await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: openPr, exit: "blocked", reason: ended.block, cause: "setup", commands: commandsDigest(inputs), notify: inputs.notify, stage: "install" }, token);
-        await finish("blocked", ended.block);
-        return;
-      }
-    }
+    if (!firstStop && !(await installOnMerge())) return;
     // The work pass is a fresh one of its own: its record, deaths, session and Block cause are not the conflict pass's.
     if (!firstStop) {
       rec = null;
@@ -1466,6 +1473,9 @@ async function main() {
   const keptCheck = rebaseDraft ? openKeptCheck({ inputs, stage: decisionStage }) : null;
   const unresolved = rebaseDraft ? await updateGuard({ outbox, draft: rebaseDraft, branch, defaultBranch, judge: keptCheck?.judge ?? null, progress, limited: keptCheck?.limited ?? null, outage: keptCheck?.outage ?? null, timedOut: keptCheck?.timedOut ?? null, issue, regenerate: inputs.regenerate ? { check: regenerateFirst, command: inputs.regenerate } : null, again, answers: conflictAnswers(io), intent: issueData }) : firstUnresolved;
   let pushed = await outbox.push();
+  // A send-back's merge, its conflicts resolved and pushed: validation runs on its own install (installOnMerge). Not
+  // after a cap, a refusal or a second death, which the stage Blocks on (decideExit).
+  if (rebaseDraft && !unresolved && pushed && !(rec?.timedOut || rec?.budgetExceeded || rec?.refusal || died >= 2) && !(await installOnMerge())) return;
   // #1348: a person's push to the branch during the run, which the push took as its newest state, with commits of the
   // work it could not carry (they conflict with that push): one conflict pass redoes them on the person's head, within the
   // stage's caps, and Pendulum pushes again; validation then decides whether the work is there (a pass that commits

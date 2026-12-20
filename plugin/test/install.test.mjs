@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { installDeps, installIntact, repairEnd } from "../scripts/lib/checkout.mjs";
+import { installEnd } from "../scripts/lib/continue.mjs";
 
 // A checkout whose package.json needs `typescript` (bin tsc). `install` is a shell script standing in for the package
 // manager: the first run leaves the package's bin out (an interrupted or partial install), later runs per `heals`.
@@ -94,6 +95,11 @@ test("repairEnd: a repair install that exits non-zero validates on only on a con
   assert.equal(repairEnd(failed).proceed, undefined);
   // Exited 0 and still incomplete: no dependency change explains it.
   assert.equal(repairEnd({ ...failed, code: 0 }, { continued: true }).proceed, undefined);
+});
+
+test("#1499: an install that fails on the branch's own tree while Pendulum's merge of the default branch waits for its conflict pass runs again on that merge, not Blocked", () => {
+  const failed = { ok: false, reason: "install failed", code: 1 };
+  assert.deepEqual(installEnd(failed, { continued: false, command: "pnpm install", merging: true }), { later: true });
 });
 
 test("installIntact: on a continued stage an install that exits non-zero runs once and leaves the kept install as it is", async () => {
