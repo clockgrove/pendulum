@@ -103,7 +103,7 @@ Sandboxes reach GitHub, the npm and Yarn registries and the repository's `allowe
 - **A host name only:** `example.com`, or `*.` and a name. No scheme, port, path, IP address or `localhost`. A label holds 36 characters of host; a longer one goes in the repository setting.
 - **The check is on the name alone.** `*.` is refused over a public suffix (`*.co.uk`, `*.github.io`) or a top-level name; a name resolving to a loopback or link-local address is not. In local mode, anyone who can push can open a host from your machine.
 - **Changing them after the plan is an edit.**
-- **See them** on the progress comment's Network line, the usage record's `ran.hosts` and doctor's `objective hosts` line.
+- **See them** on the progress comment's Network line, the usage record's `ran.hosts` and doctor's `objective hosts`.
 
 ## Run an experiment
 
@@ -252,7 +252,7 @@ Without `auto_merge`, each conflicting PR goes back at once. Each rebase's progr
 ## Questions before any code
 
 - **Another repository:** the plan needs a change there, or the issue has a `Pendulum-Repository:` line. Split the Objective and resume, or, for a plan's need, comment how to work here alone.
-- **A host:** a plan's `Needs-Host:` line names one sandboxes block; [open it](#open-a-network-host-for-one-objective).
+- **A host** a `Needs-Host:` line names, which sandboxes block: [open it](#open-a-network-host-for-one-objective) and resume.
 - **An unprovable entry:** its proof runs only after merge, or needs a protected-path change, an unreachable host or tool, or a command the default branch lacks. The stage runs other commands. Rewrite it and resume, or comment where its proof is accepted.
 
 Accepted answers ([answer check](#blocked-and-question)) are recorded, never asked again.

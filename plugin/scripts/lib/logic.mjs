@@ -1684,8 +1684,15 @@ export function unprovenBlocked(record, ciChecks = [], answered = []) {
   return { exit: "blocked", reason: `${record.exit === "question" ? "a Question" : "delivered"} with ${n} not proven through its stated path: ${list.slice(0, UNPROVEN_NAMED).map(one).join("; ")}${more(list)}${asked}`, cause: "work", unprovenEntries: list.map((u) => u.entry), ...(deniedHosts.length ? { deniedHosts } : {}) };
 }
 
-/** Whether `host` is on a sandbox allow list: named exactly, or under a `*.` entry. */
-export const allowedBy = (host, domains) => domains.some((d) => d === host || (typeof d === "string" && d.startsWith("*.") && host.endsWith(d.slice(1))));
+/** Whether `host` is on a sandbox allow list: named exactly, or under a `*.` entry, in any case (host names are case-insensitive). */
+export const allowedBy = (host, domains) => {
+  const h = String(host).toLowerCase();
+  return domains.some((entry) => {
+    if (typeof entry !== "string") return false;
+    const d = entry.toLowerCase();
+    return d === h || (d.startsWith("*.") && h.endsWith(d.slice(1)));
+  });
+};
 
 /**
  * The fix line of a Block whose worker named the hosts its sandbox denied. For this Objective alone: a person who can

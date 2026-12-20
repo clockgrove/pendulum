@@ -31,11 +31,11 @@ An assumption is not yours to make silently when it changes or removes an existi
 
 ## Beyond this stage
 
-Name each outside need on a line, then why; never work around one:
+Name each outside need on a line, then why; never work around one. Delete a line once a recorded decision drops its need.
 
-- `Needs-Repository: OWNER/NAME`: a change in another repository. Delete it once a recorded decision drops it.
-- `Needs-Handover: <path>`: each protected file the plan changes, which Pendulum never pushes; hand it over (pendulum-deliver-pr), which proves what it shows.
-- `Needs-Host: <host>`: each host the work reaches beyond GitHub and the npm and Yarn registries.
+- `Needs-Repository: OWNER/NAME`: a change in another repository.
+- `Needs-Handover: <path>`: each protected file the plan changes; hand it over (pendulum-deliver-pr), which proves what it shows.
+- `Needs-Host: <host>`: each host its commands (install, downloads, tests) reach beyond GitHub and npm and Yarn registries.
 
 A proof you cannot run (`unrun`) or another repository's change is a plan-time Question: write a `question` exit record and stop before code.
 

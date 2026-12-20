@@ -13,15 +13,19 @@ import { keyedLines, unwrapWord } from "./one-repo.mjs";
 /** The plan line that names a host the work needs (the pendulum-objective-plan skill), then why. */
 export const HOST_KEY = "Needs-Host";
 
-/** One word as a host a sandbox can allow (a URL's host name taken), or "" when it is none (a placeholder such as `none`). */
+/**
+ * One word as a host a sandbox can allow, or "" when it is none (a placeholder such as `none`): a URL's host name, else
+ * the word before any path or port (`huggingface.co/models`, `example.com:8443`).
+ */
 function hostWord(word) {
   const value = unwrapWord(word).toLowerCase();
-  let host = value;
+  let host = "";
   try {
-    host = new URL(value).hostname || value;
+    host = new URL(value).hostname;
   } catch {
-    // Not a URL: the word is the host.
+    // Not a URL: the word is the host, with any path or port after it.
   }
+  host ||= value.split(/[/:]/)[0];
   return isSandboxHost(host) ? host : "";
 }
 

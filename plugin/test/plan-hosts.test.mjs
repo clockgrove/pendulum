@@ -12,4 +12,6 @@ test("#1500: a host the plan's Needs-Host line names that the stage's sandboxes 
   assert.deepEqual(hostQuestion(plan, { hosts: [...base, "huggingface.co"], route: "runner" }), {}, "opened by a pendulum:host: label or the setting");
   assert.deepEqual(hostQuestion(plan, { hosts: null, route: "local" }), {}, "no allow list known: no Question");
   assert.deepEqual(hostQuestion("The tests fetch from huggingface.co.", { hosts: base, route: "runner" }), {}, "only the plan's line names a host");
+  assert.deepEqual(plannedHosts("Needs-Host: huggingface.co/models\nNeeds-Host: Example.com:8443 why").hosts, ["huggingface.co", "example.com"], "a path or port after the host");
+  assert.deepEqual(hostQuestion("Needs-Host: HuggingFace.co", { hosts: [...base, "HuggingFace.CO"], route: "local" }), {}, "an allow-list entry in any case");
 });
