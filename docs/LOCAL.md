@@ -2,7 +2,7 @@
 
 Local mode runs Pendulum's worker and reviewer on your machine instead of a GitHub runner.
 The task card, skills, exits and GitHub state are the same; only the sandbox differs.
-Use it when your tests need your machine (a database, a GPU, a toolchain), to bill your own harness login, or to try Pendulum without the App.
+Use it when your tests need your machine (a database, a toolchain), to bill your own harness login, or to try Pendulum without the App.
 [USAGE.md, Glossary](USAGE.md#glossary) defines the terms.
 
 ## Platforms
@@ -13,15 +13,12 @@ Use it when your tests need your machine (a database, a GPU, a toolchain), to bi
 | macOS | sandbox verified, not run end to end; Claude Code and Codex only | `ripgrep` (Seatbelt is built in); no `PENDULUM_LOCAL_DB` |
 | Windows | inside WSL2 only | native Windows has no sandbox for the harness; local mode refuses and says so |
 
-Copilot runs locally only inside the outer sandbox, so only on Linux and WSL2 hosts where that starts ([What runs where](#what-runs-where)).
-Elsewhere local mode refuses `PENDULUM_HARNESS=copilot`.
-
-`node bench/sandbox-check.mjs` probes the sandbox for each harness and exits non-zero if any check fails.
+`node bench/sandbox-check.mjs` probes each harness's sandbox, exiting non-zero on any failed check.
 
 ## Set it up
 
 1. Install `git`, `gh`, Node 24 or newer, your harness CLI (logged in), and `srt` (0.0.83 or newer): `npm i -g @anthropic-ai/sandbox-runtime@~0.0.83`.
-   Add the platform packages above, for example `sudo apt-get install -y bubblewrap socat ripgrep`.
+   Add the platform packages above (`sudo apt-get install -y bubblewrap socat ripgrep`).
 
    On Ubuntu 24.04 and later, AppArmor stops srt's and Claude Code's sandboxes from starting; local mode names what it finds first.
    WSL2 has no AppArmor.
@@ -30,7 +27,7 @@ Elsewhere local mode refuses `PENDULUM_HARNESS=copilot`.
 2. Create a fine-grained token on GitHub (Settings, Developer settings, Fine-grained tokens):
    - **Repository access:** this one repository only.
    - **Permissions:** Contents, Issues and Pull requests read and write; Actions read; Variables read.
-     Give Actions read and write for red-check triage (it reruns failed CI jobs) or dispatched workflows (INSTALL.md, Cross-OS CI).
+     Give Actions read and write for red-check triage, which reruns failed CI jobs (with read only, every red goes to the fix pass), or dispatched workflows (INSTALL.md, Cross-OS CI).
      Without Variables read, `serve` and doctor warn once and the workflow's values stand (INSTALL.md, Settings in layers).
    - **Optional, for the Project board:** on an organization's repository, make the organization the resource owner and add Organization permissions, Projects: Read and write.
      Without it, labels carry the state.
@@ -48,7 +45,6 @@ Elsewhere local mode refuses `PENDULUM_HARNESS=copilot`.
 
    `serve`, doctor and setup copy the repository variable `PENDULUM_APP_ID` to `~/.config/pendulum/repos/OWNER/NAME.json` for `pendulum report`.
 
-   `~/.config/pendulum` is the key folder every sandbox hides.
 3. **Copilot only:** create a fine-grained token with Copilot Requests (Read) from a user with a Copilot seat.
    Save it to `~/.config/pendulum/copilot-token`, export `COPILOT_GITHUB_TOKEN`, or declare it as an account ([Accounts](#accounts)).
    Copilot's sandbox uses a home Pendulum owns, not your `copilot login`.
@@ -58,7 +54,6 @@ Elsewhere local mode refuses `PENDULUM_HARNESS=copilot`.
    - Only Pendulum's own process reads it, never from the environment.
      It must be a regular file with one link and no group or world bits.
    - Its `~/.config/pendulum` must be no symlink and inside no harness home (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME` or another login folder); otherwise `serve` refuses to start.
-   - Triage's rerun needs the token's Actions write; with read only, every red goes to the fix pass.
    - `PENDULUM_TRIAGE_MODEL`, `PENDULUM_DRIFT_MODEL` and `PENDULUM_DECISION_ROUTE` work as on the Action (INSTALL.md).
      The conflict check needs git 2.40 or later.
 5. Run `pendulum serve` from a clone of the repository, or `/pendulum:pendulum-serve` in a session.
@@ -225,8 +220,7 @@ Otherwise each stage starts on the branch as GitHub has it, without leftovers or
 
 ### Pendulum's push
 
-The harness pushes nothing.
-Pendulum takes the branch as a bundle, checks it in a mirror under `.pendulum/<issue>/.private/`, pushes with a lease on the head it last saw, and reads it back.
+Pendulum, not the harness, takes the branch as a bundle, checks it in a mirror under `.pendulum/<issue>/.private/`, pushes with a lease on the head it last saw, and reads it back.
 Every git command on the clone runs inside `srt`, so nothing planted in the clone's `.git` runs on your machine.
 
 ### Hand-off
@@ -266,7 +260,7 @@ A stage that resumes a killed stage's session counts only what the session added
 
 ### This machine's network
 
-A lost network, a GitHub 5xx or a busy model provider (408, 425, 429 or 5xx) pauses a stage rather than crashing it.
+A lost network, a GitHub 5xx or a busy model provider (408, 425, 429 or 5xx) pauses a stage, never crashing it.
 A GitHub 5xx, past the client's own retries, ends the stage `paused`.
 A busy provider is waited out in place on the same doubling; the pass reruns from its session.
 A lost network is waited out in place; a pass cut off from its provider reruns from its session, at most twice.
@@ -286,7 +280,7 @@ A paused `run` or `review` ends with the resume command.
 
 ### GitHub's rate limit
 
-A spent quota (REST, GraphQL or search) pauses rather than crashes.
+A spent quota (REST, GraphQL or search) pauses, never crashes.
 A stage waits out a reset within 15 minutes in place; a later one ends it `paused`, and `serve` resumes it after the reset.
 `serve` itself starts nothing until a quota its own reads spent resets.
 
@@ -424,7 +418,7 @@ Any other `PENDULUM_*` name is dropped from stages and logged, and doctor warns.
   For `PENDULUM_PG_BIN` the workflow wins; a shell value reaches a stage only when `PENDULUM_LOCAL_ENV` names it.
 - **`PENDULUM_TIME_ZONE`:** the zone for visible times (INSTALL.md, Time zone); the repository's setting wins over your shell's.
 - **`PENDULUM_LOCAL_APP_ID`, `PENDULUM_LOCAL_APP_KEY`:** the Pendulum App's id and private-key path.
-  Blocked and Question notices then post as the App, so their @mention reaches `PENDULUM_NOTIFY` even when that is you.
+  Blocked and Question notices then post as the App, so their @mention reaches `PENDULUM_NOTIFY`, even you.
   The key must be a real file under `~/.config/pendulum`, mode 600, one hard link, inside no harness home; move, not copy, the `.pem` there.
   Only `run` or `serve` and each stage's host hold it; a stage gets an issues-only token over IPC.
   The App must be installed on the repository.
@@ -531,7 +525,7 @@ A sandbox has no route to the machine's services.
 With `PENDULUM_LOCAL_DB=1` (Linux and WSL2), each validation command runs through `plugin/bin/pendulum-db`, which:
 1. starts a fresh Postgres on the sandbox's own loopback, with no unix socket;
 2. sets `DATABASE_URL` and the `PG*` variables;
-3. runs `PENDULUM_LOCAL_DB_INIT`, for example `psql -qc 'create extension if not exists vector'`;
+3. runs `PENDULUM_LOCAL_DB_INIT` (`psql -qc 'create extension if not exists vector'`);
 4. runs the command;
 5. removes the database.
 
@@ -685,12 +679,15 @@ A broken rule Blocks the stage (`sandbox`).
 - Validation, setup and install commands may bind unix sockets under `$TMPDIR`; the harness's own commands may not (on Linux, a plain failure).
   Playwright's headless shell (`chromium_headless_shell`, its `headless: true` default) runs, but not full Chrome, which needs one.
   A `127.0.0.1` server works: each sandbox owns its loopback.
+- No stage reaches a GPU: srt gives the harness and Pendulum's commands a `/dev` without `/dev/dri`, `/dev/nvidia*` or `/dev/dxg` on Linux, and opens no GPU driver on macOS.
+  Rendering falls back to software (SwiftShader, llvmpipe) or fails.
+  Run GPU checks on a GPU runner (`PENDULUM_CI_CHECKS`, or a path check's workflow); stages read their results through `$PENDULUM_CI`.
 - `/tmp` is read-only in the sandboxes; temp files go to `$TMPDIR`.
   Turborepo's strict mode drops `TMPDIR` unless `turbo.json` lists it in `globalPassThroughEnv`.
 - srt write-protects shell, git and editor settings in the clone (`.bashrc`, `.gitconfig`, `.vscode` and others); a command that must change one fails.
   Claude Code's sandbox replaces its settings under `.claude/` with `/dev/null`, so a check that walks `.claude/` must skip non-regular files.
 - A nested git checkout in the clone (its own `.git`, not a submodule) stays writable on Linux; on macOS its hooks and config are read-only.
-- Each Objective downloads packages into its own caches, because a shared cache would let one Objective plant code in another.
+- Each Objective downloads packages into its own caches: a shared cache would let one Objective plant code in another.
   Only the pinned package manager is shared: fetched once per machine, hash-checked, then copied into each stage.
   A failing fetch-only install is retried for two minutes before Blocking.
   Proven with pnpm 12.9, Bun 1.4 and Yarn 1; Yarn 4 is untested.
