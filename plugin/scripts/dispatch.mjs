@@ -22,7 +22,7 @@ import { commandsDigest } from "./lib/commands-resume.mjs";
 import { clockText, whenText } from "./lib/clock.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
-import { branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, openBlockersOf, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, isSelf, selectReady, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
+import { WAKE_EVENT, crossWakes, branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, openBlockersOf, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, isSelf, selectReady, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
 import { holdSteps } from "./lib/cap-hold.mjs";
 import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
@@ -60,6 +60,51 @@ export async function appToken(inputs) {
   // Pendulum's own login is the App's bot, from the App's own record (logic.mjs isSelf).
   if (minted.appSlug) setSelf(`${minted.appSlug}[bot]`);
   return minted.token;
+}
+
+/**
+ * Wake the dispatcher of each Objective in another repository that issue `number` of `repo` blocked (#1502): GitHub's
+ * `dependencies/blocking` list read with `reads`, the wakes crossWakes picks, and for each one a `repository_dispatch`
+ * of WAKE_EVENT naming it, sent with the token `mint` gives for its repository (`{owner, name, full}` to a minted
+ * `{token}`). A repository on Actions runs that Objective's tick at once; one on the local route, or without the App,
+ * takes no event. Every failure (no App key here, the App not installed there, a refusal) is one log line and no
+ * more: the schedule stays the backstop. Returns the wakes sent, as `owner/name#n`.
+ */
+export async function wakeBlocked(repo, number, { reads, objectiveLabel, mint }) {
+  let items;
+  try {
+    items = await rest(`repos/${repo.full}/issues/${number}/dependencies/blocking?per_page=100`, { ...reads, paginate: true });
+  } catch (e) {
+    log(`  #${number} closed: the issues it blocks could not be read (${String(e?.message || e).slice(0, 120)}); other repositories' Objectives wake on their own schedule`);
+    return [];
+  }
+  const byRepo = new Map();
+  for (const w of crossWakes(Array.isArray(items) ? items : [], { here: repo.full, objectiveLabel })) byRepo.set(w.repo, [...(byRepo.get(w.repo) || []), w.issue]);
+  const sent = [];
+  for (const [full, issues] of byRepo) {
+    const names = issues.map((n) => `${full}#${n}`).join(", ");
+    if (!mint) {
+      log(`  #${number} closed: ${names} not woken (no Pendulum App key here to mint its token); its schedule picks it up`);
+      continue;
+    }
+    let token;
+    try {
+      token = (await mint(repoOf(full))).token;
+    } catch (e) {
+      log(`  #${number} closed: ${names} not woken (no App token for ${full}: ${String(e?.message || e).slice(0, 120)}); its schedule picks it up`);
+      continue;
+    }
+    for (const n of issues) {
+      await rest(`repos/${full}/dispatches`, { token, method: "POST", body: { event_type: WAKE_EVENT, client_payload: { issue: n } } }).then(
+        () => {
+          sent.push(`${full}#${n}`);
+          log(`  #${number} closed: woke ${full}#${n}`);
+        },
+        (e) => log(`  #${number} closed: ${full}#${n} not woken (${String(e?.message || e).slice(0, 120)}); its schedule picks it up`),
+      );
+    }
+  }
+  return sent;
 }
 
 /** At most this many blocked-by relation reads at once (GitHub's secondary rate limit counts concurrent requests). */
@@ -677,7 +722,7 @@ export function relaunchAfter({ record, flight }, since, now, { grace, failed = 
   return now - Date.parse(since) > RELAUNCH_GRACE_MS ? { relaunch: true } : { due: failed ? "start-retry" : grace, at: Date.parse(since) + RELAUNCH_GRACE_MS + 1000 };
 }
 
-export async function dispatch(inputs, { token, known = null, decisionRole = "dispatcher", notice = null, now = new Date(), dryRun = false, localSlots = null, localTake = null, localFull = null, localHeld = {}, localHold = null, localStopped = {}, localLive = null, localStopping = null, localMarked = null, adopt = false, failedLaunch = null, thirdPartyReads = null, readCache = null, kept = null, keptSettles = null, event = null, jobToken = null, commands = null }) {
+export async function dispatch(inputs, { token, wakeMint = null, known = null, decisionRole = "dispatcher", notice = null, now = new Date(), dryRun = false, localSlots = null, localTake = null, localFull = null, localHeld = {}, localHold = null, localStopped = {}, localLive = null, localStopping = null, localMarked = null, adopt = false, failedLaunch = null, thirdPartyReads = null, readCache = null, kept = null, keptSettles = null, event = null, jobToken = null, commands = null }) {
   const repo = repoOf(inputs.repo);
   // Whether this dispatcher is the sandbox route's: a cloud sandbox set (PENDULUM_SANDBOX) and a backend whose Objectives
   // run in it. A local loop's (serve) never is: its Objectives run on its box, so it writes no sandbox record, launch
@@ -701,6 +746,11 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const reads = jobToken ? { token: jobToken, cache: opts.cache, authors: opts } : opts;
   // Actions reads (live jobs, usage artifacts) use the job token (actions: read), which the App has not.
   const readToken0 = { token: inputs.githubToken || token, cache: opts.cache };
+  // An issue closing on Actions (any issue: the event names it) wakes the Objectives it blocked in other repositories
+  // (#1502); a local loop's own Objectives wake theirs in the Done pass below.
+  if (!dryRun && event?.name === "issues" && event.payload?.action === "closed" && event.payload.issue?.number) {
+    await wakeBlocked(repo, event.payload.issue.number, { reads, objectiveLabel: inputs.objectiveLabel, mint: wakeMint });
+  }
   const watch = stopwatch();
   // This tick's mark among the process's rate-limit meetings: what refuses it from here on (tickLimit, tickHoldUntil).
   const spentFrom = spentMeetings();
@@ -2461,6 +2511,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         };
         const r = await drive(doneSteps({ number, labels, due, closed, local: backend().name === "local", asPerson: backend().trigger.asPerson, now }), step);
         if (r.finished) finished.push(number);
+        // A local loop sees a close only here, while its finish is due (#1502): the Objectives it blocked in other repositories wake.
+        if (due && backend().name === "local") await wakeBlocked(repo, number, { reads: opts, objectiveLabel: inputs.objectiveLabel, mint: wakeMint });
         // A closed issue's PRs: a line on Pendulum's updates of one still open says it merged (the merge queue's, with no pass of
         // Pendulum's on it) or was closed unmerged (updates.mjs).
         if (due) await endUpdates(repo, number, { comments: closedComments.get(number) ?? null }, opts, { log });
@@ -2744,6 +2796,8 @@ export function closedIssueTicks(eventName, payload, { objectiveLabel }) {
  * - pull_request_review: the pendulum/<n> PR's Objective.
  * - check_suite, workflow_run: the pendulum/<n> branch's Objective. The default branch's or a merge group's is null: a
  *   wait for the default branch may be any Objective's.
+ * - repository_dispatch WAKE_EVENT: the Objective its `client_payload.issue` names, whose blocker in another
+ *   repository closed (wakeBlocked).
  * - schedule, workflow_dispatch (a plain run, a wake, a job's last step, a failed launch) and any other: null.
  * Only this repository's own branches count: a fork's pendulum/<n> is no Objective's.
  */
@@ -2758,6 +2812,7 @@ function eventNames(eventName, payload, objectiveLabel) {
   if (eventName === "pull_request_review") return one(objectiveOfPr(payload.pull_request, repoFull));
   if (eventName === "check_suite") return one(branchIssue(payload.check_suite?.head_branch));
   if (eventName === "workflow_run") return payload.workflow_run?.head_repository?.full_name === repoFull ? one(branchIssue(payload.workflow_run.head_branch)) : null;
+  if (eventName === "repository_dispatch") return payload.action === WAKE_EVENT ? one(payload.client_payload?.issue) : null;
   return null;
 }
 
@@ -2885,7 +2940,9 @@ async function main() {
   }
   const failedLaunch = eventName === "workflow_dispatch" && /^[1-9]\d{0,9}$/.test(String(payload?.inputs?.failed_launch ?? "")) ? Number(payload.inputs.failed_launch) : null;
   // The tick reads what its event names (tickScope), with the job token where no App permission is needed (#1023).
-  const result = await dispatch(inputs, { token, dryRun: args.dry_run === "true", failedLaunch, event: eventName ? { name: eventName, payload } : null, jobToken: inputs.githubToken || null }).finally(() =>
+  // The App's token for another repository, to wake an Objective there (wakeBlocked): one repository, contents write only.
+  const wakeMint = inputs.appId && inputs.appPrivateKey ? (r) => mintInstallationToken({ appId: inputs.appId, privateKey: inputs.appPrivateKey, owner: r.owner, repo: r.name, permissions: { contents: "write" } }).then((m) => (mask(m.token), m)) : null;
+  const result = await dispatch(inputs, { token, wakeMint, dryRun: args.dry_run === "true", failedLaunch, event: eventName ? { name: eventName, payload } : null, jobToken: inputs.githubToken || null }).finally(() =>
     // The tick's decision calls outside a stage that no record carried (the merge pass's edit and comment checks, an
     // answer check with no verdict): the dispatcher's decisions comment, before the job ends (decision-spend.mjs).
     flushDecisionSpend(repoOf(inputs.repo), { token }, { role: "dispatcher", dryRun: args.dry_run === "true" }),

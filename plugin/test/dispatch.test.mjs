@@ -563,3 +563,12 @@ test("#1021: a full reads file drops the pages the fewest stages read first, an 
   const keys = new Set([readKey(api, { token: "one" }), readKey(api, { token: "two" }), readKey(api, { token: "one", raw: "application/vnd.github.raw" })]);
   assert.equal(keys.size, 3);
 });
+
+test("#1502: a closed issue wakes only the open Objectives it blocks in other repositories, and the wake's tick reads the one it names", async () => {
+  const { crossWakes, WAKE_EVENT } = await import("../scripts/lib/logic.mjs");
+  const { tickScope } = await import("../scripts/dispatch.mjs");
+  const blocked = (repo, number, state, labels) => ({ number, state, labels: labels.map((name) => ({ name })), repository_url: `https://api.github.com/repos/${repo}` });
+  const items = [blocked("clockgrove/text", 7, "open", ["pendulum:objective"]), blocked("Clockgrove/Engine", 8, "open", ["pendulum:objective"]), blocked("clockgrove/text", 9, "closed", ["pendulum:objective"]), blocked("clockgrove/text", 10, "open", ["bug"])];
+  assert.deepEqual(crossWakes(items, { here: "clockgrove/engine", objectiveLabel: "pendulum:objective" }), [{ repo: "clockgrove/text", issue: 7 }]);
+  assert.deepEqual(tickScope("repository_dispatch", { action: WAKE_EVENT, client_payload: { issue: 7 } }, { listed: [] }), { issues: [7] });
+});

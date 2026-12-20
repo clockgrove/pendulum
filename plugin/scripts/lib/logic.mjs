@@ -1058,6 +1058,20 @@ export function priorityOf(issue) {
 /** The `owner/name` of an issue as GitHub's REST API gives it (its `repository.full_name`, else its `repository_url`), or null. */
 export const issueRepo = (i) => i?.repository?.full_name ?? /\/repos\/([^/]+\/[^/]+)$/.exec(String(i?.repository_url ?? ""))?.[1] ?? null;
 
+/** The `repository_dispatch` event type that wakes a repository's dispatcher for one Objective (`client_payload.issue`, #1502). */
+export const WAKE_EVENT = "pendulum-wake";
+
+/**
+ * The Objectives in other repositories a closed issue of `here` (`owner/name`) still blocks, from GitHub's
+ * `dependencies/blocking` list (`items`, its issue objects): each open one with `objectiveLabel` whose repository is
+ * not `here` (case ignored), as `{repo, issue}`. A same-repository one needs no wake: the close's own event ticks it.
+ */
+export const crossWakes = (items, { here, objectiveLabel }) =>
+  (items || [])
+    .filter((i) => i?.state === "open" && (i.labels || []).some((l) => (typeof l === "string" ? l : l?.name) === objectiveLabel))
+    .map((i) => ({ repo: issueRepo(i), issue: i.number }))
+    .filter((w) => w.repo && Number.isSafeInteger(w.issue) && w.repo.toLowerCase() !== String(here).toLowerCase());
+
 /**
  * A blocking issue's name (#1007): `#n` in the Objective's own repository (`here`, `owner/name`), else `owner/name#n`,
  * since GitHub's issue dependencies cross repositories. `b`: {number, repo}, `repo` the blocker's `owner/name`

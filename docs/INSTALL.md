@@ -25,7 +25,7 @@ This page covers Actions.
 
 | Added | What |
 | --- | --- |
-| `.github/workflows/pendulum.yml` | Rendered by setup from `plugin/workflow-template.yml`. It runs on a `*/10` cron backstop, manual dispatch, issue, comment, PR and review events, and CI finishing. Jobs that end a stage tick the dispatcher. It never runs from a fork. |
+| `.github/workflows/pendulum.yml` | Rendered by setup from `plugin/workflow-template.yml`; runs on a `*/10` cron backstop, manual dispatch, issue, comment, PR, review and `pendulum-wake` events, and CI finishing. Jobs that end a stage tick the dispatcher. It never runs from a fork. |
 | A Pendulum GitHub App | Secrets `PENDULUM_APP_ID` and `PENDULUM_APP_PRIVATE_KEY`, and the variable `PENDULUM_APP_ID`, which `pendulum report` reads ([REPORT.md](REPORT.md)). Permissions: contents, pull requests, issues, projects: write; checks, commit statuses: read; actions: read, optional (cloud-sandbox logs and session restore); nothing else, never workflows. Every write uses its short-lived installation token for this one repository. |
 | A model credential | Claude Code: `ANTHROPIC_API_KEY`, workload identity federation (`id-token: write`), or your subscription ([Claude on your subscription](#claude-on-your-subscription)). Codex: `CODEX_API_KEY`, or a Vercel AI Gateway key as `PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY`, which wins and bills gateway credits. Copilot: `COPILOT_GITHUB_TOKEN`, a fine-grained token with only the Copilot Requests permission from a user with a Copilot seat; doctor checks it cannot write to the repository. Only the harness step gets it. |
 | Ruleset, labels, Project board, read-only default workflow token | GitHub settings that setup applies. The board exists only on an organization's repository. |
