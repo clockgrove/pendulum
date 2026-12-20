@@ -1874,17 +1874,12 @@ function workflowPath(env) {
   return m ? m[1] : ".github/workflows/pendulum.yml";
 }
 
-/** The Pendulum ref a workflow calls (a release tag, or a commit shortened), or "". */
-const pinOf = (text) => {
-  const ref = pendulumRef(text);
-  return /^[0-9a-f]{40}$/.test(ref) ? ref.slice(0, 7) : ref;
-};
-
 /**
  * The workflow doctor checks: read from the default branch on GitHub, which is what the next run uses. A local copy
- * (the workspace on Actions, the developer's clone otherwise) is read only when GitHub's cannot be; outside Actions one
- * that differs from GitHub's is noted, since local mode reads its settings from it. `read` fetches a path's text at a
- * ref, for tests. Returns {text (null when there is none), checks}.
+ * (the workspace on Actions, the clone otherwise) is read only when GitHub's cannot be: one that differs from GitHub's
+ * is no check, since nothing reads it while GitHub's reads (local mode takes its settings from the default branch as
+ * committed, and doctor --local's `workflow source` row names a working tree whose settings differ). `read` fetches a
+ * path's text at a ref, for tests. Returns {text (null when there is none), checks}.
  */
 export async function workflowText({ repo, branch, token, env = process.env, root = env.GITHUB_WORKSPACE || process.cwd(), read = null }) {
   const path = workflowPath(env);
@@ -1901,12 +1896,7 @@ export async function workflowText({ repo, branch, token, env = process.env, roo
     if (status === 404) return { text: null, checks: local !== null ? [WARN("workflow file", `${path} is in this copy but not on ${branch} on GitHub`, `merge it to ${branch}; runs use the default branch's workflow`)] : [] };
     return { text: local, checks: [WARN("workflow file", `${path} could not be read from ${branch} on GitHub (${status ? `HTTP ${status}` : "error"})${local !== null ? "; the checks read the local copy" : ""}`, "give the token contents: read, or run doctor with a gh login that can read the repository")] };
   }
-  const checks = [];
-  if (!env.GITHUB_ACTIONS && local !== null && local !== remote) {
-    const [here, there] = [pinOf(local), pinOf(remote)];
-    checks.push(WARN("workflow copy", `this clone's ${path} differs from ${branch} on GitHub${here !== there ? ` (it pins ${here || "no Pendulum ref"}, GitHub ${there || "no Pendulum ref"})` : ""}; the checks read GitHub's`, `pull ${branch} into this clone: local mode reads its settings from the clone's copy`));
-  }
-  return { text: remote, checks };
+  return { text: remote, checks: [] };
 }
 
 // ------------------------------------------------------------- repository

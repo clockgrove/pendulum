@@ -89,21 +89,35 @@ export function resumeVerdict(facts, { next = null } = {}) {
 export const resumeCounted = (after, verdict) => !!after && !after.issue.draft && (!verdict.needsGo || !!after.go);
 
 /**
+ * What a command that sends local Objective `r` on (`verb`: "runs", "restarts") says of the serve that takes it up,
+ * from `serve` (local.mjs repoServe: this clone's serve, else a live one of the repository from another checkout on
+ * this machine; null when none ran in this clone and none runs here; undefined when run outside a clone and none runs
+ * here): while one runs or may from another checkout, where (`pendulum status` there shows its stage); while one runs
+ * or may in this clone, nothing; else `pendulum serve`, in the clone `checkout` names when known.
+ */
+export function serveNext(r, { serve = undefined, checkout = null } = {}, verb = "runs") {
+  if (r.route !== "local") return [];
+  if (serve && serve.running !== false) return serve.checkout && serve.checkout !== checkout ? [{ why: `the serve of ${r.repo} on this machine ${serve.running ? "runs" : "probably runs"} from ${serve.checkout} and takes it up`, command: `pendulum status ${r.issue} --checkout ${serve.checkout}` }] : [];
+  return [{ why: serve === undefined ? `a local Objective ${verb} only under a serve of ${r.repo} on its machine: start one in a clone there if none runs` : `no serve of ${r.repo} runs on this machine, and a local Objective ${verb} only under one`, command: checkout ? `pendulum serve --checkout ${checkout}` : "pendulum serve" }];
+}
+
+/**
  * The commands that follow a result `r` (its `outcome`, `refused`, `route`), ready to run, each with why: `pendulum wait`
  * on the Objective while it goes on or something else holds it, the same resume again when a read or a write may change
  * on a second try, `pendulum restart --check` for a Block only a restart gets past (then, on the user's yes, the restart: it discards work), and
- * `pendulum serve` for a local Objective with no serve running in this clone (`serve`: localServeStatus's view; null
- * for none; undefined when run outside a clone, so unknown), in the clone `checkout` names when known.
+ * for a local Objective what serveNext says of the serve that takes it up.
  */
 export function resumeNext(r, { serve = undefined, checkout = null } = {}) {
   const repo = r.repo;
   const wait = (why) => ({ why, command: `pendulum wait ${r.issue} --repo ${repo}` });
   const again = (why) => ({ why, command: resumeCommand(r.issue, repo) });
   const serveCmd = checkout ? `pendulum serve --checkout ${checkout}` : "pendulum serve";
-  const local = r.route === "local" && serve?.running !== true && serve?.running !== null ? [{ why: serve === undefined ? `a local Objective runs only under a serve of ${repo} on its machine: start one in a clone there if none runs` : "no serve runs in this clone, and a local Objective runs only under one", command: serveCmd }] : [];
+  const local = serveNext(r, { serve, checkout });
+  // A stage the machine's loop held: while a serve of the repository runs here, serveNext's (it takes the stage up); else start one.
+  const heldBy = (why) => (serve && serve.running !== false ? serveNext({ ...r, route: "local" }, { serve, checkout }) : [{ why, command: serveCmd }]);
   // Draft removed from a stage lost with no exit record (resumeVerdict `lost`): the lost-stage rule takes it from here.
   if (r.outcome === "resumed" && r.lost) {
-    if (r.lost.route === "local" && r.lost.action !== "block") return [{ why: "on the machine whose loop held it (`lost.why` names it): its serve takes the stage up again", command: serveCmd }, wait("one JSON line when it Blocks, asks a Question, goes In review, merges or closes")];
+    if (r.lost.route === "local" && r.lost.action !== "block") return [...heldBy("on the machine whose loop held it (`lost.why` names it): its serve takes the stage up again"), wait("one JSON line when it Blocks, asks a Question, goes In review, merges or closes")];
     return [wait(r.lost.action === "block" ? "the lost-stage rule Blocks it; resume after the Block" : "the lost-stage rule relaunches it or Blocks it; resume after a Block")];
   }
   if (r.outcome === "resumed" || r.outcome === "already") return [wait("one JSON line when it Blocks, asks a Question, goes In review, merges or closes"), ...local];
@@ -117,7 +131,7 @@ export function resumeNext(r, { serve = undefined, checkout = null } = {}) {
     case "queue":
       return [wait("it goes on by itself; this tells when it stops again")];
     case "away":
-      return [{ why: "on the machine whose loop held it (the reason names it): its serve takes the stage up again", command: serveCmd }];
+      return heldBy("on the machine whose loop held it (the reason names it): its serve takes the stage up again");
     case "lost":
       return [wait("the lost-stage rule relaunches it or Blocks it; resume after a Block")];
     case "app":
