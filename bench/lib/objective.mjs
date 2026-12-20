@@ -143,10 +143,9 @@ export function decisionsOf(actions) {
  *     run's window. Removing it is Pendulum's only when it is Pendulum's drop: inside a run's window, and either that
  *     comment carries no patch (Pendulum replaced it with "carries none") or Pendulum applied the label again later.
  *     Any other removal is the person's mark that they applied it, which Pendulum takes as applied.
- *   - a review or review comment carrying a marker is Pendulum's, as a PR comment carrying one is.
  *   - anything else (a push, a review, a draft toggle) is Pendulum's inside a run's window: the login's progress
- *     comment's first posting (plugin logic.mjs firstPostedAt, the stage's start: a local stage posts its card again
- *     below newer comments, and once at its end, keeping that time) to its last edit, with two minutes' slack.
+ *     comment's first posting (plugin logic.mjs firstPostedAt, the stage's start: a card posted again below a newer
+ *     comment, also at its end, keeps that time in its `posted` record) to its last edit, with two minutes' slack.
  * On any route, a Done pass that runs under a person's login (a local loop's dispatcher) posts its `done` record before
  * it removes a closed Objective's state labels: each label its `removed:` line names, removed by the record's author
  * after the record while the issue is closed, is Pendulum's (#2668). No upper bound: a removal that failed waits for a
@@ -390,10 +389,10 @@ export function humanActions(collected, since, { bots = new Set(), label = OBJEC
       if (mergeConsequence(e.event, e.created_at, mergedTimes)) continue;
       push(e.created_at, where, e.label ? `${e.event} ${e.label.name}` : e.event, e.actor);
     }
-    // Pendulum's own PR comments, reviews and review comments carry a marker; in local mode they are its own, posted as the operator.
+    // Pendulum's own PR comments carry a marker; in local mode they are its own, posted as the operator.
     for (const c of d.comments || []) push(c.created_at, where, /<!-- pendulum:/.test(c.body || "") ? "marker comment" : "comment", c.user, (c.body || "").slice(0, 80));
-    for (const r of d.reviews || []) push(r.submitted_at, where, /<!-- pendulum:/.test(r.body || "") ? "marker comment" : `review ${String(r.state || "").toLowerCase()}`, r.user, (r.body || "").slice(0, 80));
-    for (const c of d.reviewComments || []) push(c.created_at, where, /<!-- pendulum:/.test(c.body || "") ? "marker comment" : "review comment", c.user, (c.body || "").slice(0, 80));
+    for (const r of d.reviews || []) push(r.submitted_at, where, `review ${String(r.state || "").toLowerCase()}`, r.user, (r.body || "").slice(0, 80));
+    for (const c of d.reviewComments || []) push(c.created_at, where, "review comment", c.user, (c.body || "").slice(0, 80));
   }
   const end = branch.find((pr) => pr.merged_at)?.merged_at ?? collected.issue.closed_at ?? null;
   out.push(...humanRuns(collected, since, end, { bots }));
@@ -549,7 +548,8 @@ export function pendulumActivity(collected, { app = null } = {}) {
     if (Number.isFinite(ms(at)) && mine(at, actor, kind, id)) spans.push([ms(at), ms(at)]);
   };
   const n = collected.issue.number;
-  for (const e of collected.issueTimeline || []) point(e.created_at, e.actor ?? e.user, e.label ? `${e.event} ${e.label.name}` : e.event, e.id ?? null);
+  // The Waiting label is a projection of an open blocker, no work of Pendulum's: its going off is not a start (idleStall holds the span it was on).
+  for (const e of collected.issueTimeline || []) if (e.label?.name !== PROJECTION.Waiting.label) point(e.created_at, e.actor ?? e.user, e.label ? `${e.event} ${e.label.name}` : e.event, e.id ?? null);
   for (const c of collected.issueComments || []) {
     if ((c.body || "").startsWith(`<!-- pendulum:${n}:vendor:`)) continue;
     if ((c.body || "").startsWith(`<!-- pendulum:${n}:progress`) && mine(c.created_at, c.user, "progress")) {
@@ -574,7 +574,7 @@ export function pendulumActivity(collected, { app = null } = {}) {
  * The longest time a merged Objective sat idle between Pendulum's acts, from its first act after the clock to the
  * merge: `{minutes, from, until, thresholdMinutes, stalled}`, or null when it did not merge or Pendulum never acted.
  * The label-to-first-act wait is not counted: it is the first run's dispatch (dispatchLatency, slot wait apart). A
- * gap while a Question or Blocked request of Pendulum's was open is a person's turn, not idle, and one while the
+ * gap while a Question or Blocked request of Pendulum's was open is a person's turn, not idle, and the part of a gap the
  * Objective carried pendulum:waiting (an open Blocked-by dependency held it) is that dependency's. `stalled` when the gap is
  * longer than the threshold: something other than Pendulum had to move it (the next tick, an unrelated event).
  */
@@ -584,20 +584,23 @@ export function idleStall(collected, since, mergedAt, { app = null, requests = [
   const spans = pendulumActivity(collected, { app }).filter(([a, b]) => b >= ms(since) && a <= stop);
   if (!spans.length) return null;
   const waits = requests.filter((r) => r.kind === "question" || r.kind === "blocked").map((r) => [ms(r.at), r.until === null ? Number.POSITIVE_INFINITY : ms(r.until)]);
+  // The spans the Objective carried pendulum:waiting, each on to off (no act of Pendulum's, so a gap's held part is left out).
+  const holds = [];
   let held = null;
   for (const e of [...(collected.issueTimeline || [])].sort((x, y) => ms(x.created_at) - ms(y.created_at))) {
     if (e.label?.name !== PROJECTION.Waiting.label) continue;
     if (e.event === "labeled") held ??= ms(e.created_at);
     else if (e.event === "unlabeled" && held !== null) {
-      waits.push([held, ms(e.created_at)]);
+      holds.push([held, ms(e.created_at)]);
       held = null;
     }
   }
-  if (held !== null) waits.push([held, Number.POSITIVE_INFINITY]);
+  if (held !== null) holds.push([held, Number.POSITIVE_INFINITY]);
+  const heldIn = (from, until) => holds.reduce((sum, [h0, h1]) => sum + Math.max(0, Math.min(h1, until) - Math.max(h0, from)), 0);
   let end = Math.max(ms(since), spans[0][1]);
   let worst = null;
   for (const [a, b] of [...spans.slice(1), [stop, stop]]) {
-    const gap = a - end;
+    const gap = a - end - heldIn(end, a);
     if (gap > 0 && !waits.some(([w0, w1]) => w0 <= end && w1 >= a) && (!worst || gap > worst.gap)) worst = { gap, from: end, until: a };
     end = Math.max(end, b);
   }
