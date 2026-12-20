@@ -2,7 +2,7 @@
 
 Every name an adopter or a user depends on, as the code has it.
 `node tools/surface.mjs --write` writes this file, and `plugin/test/surface.test.mjs` fails while it differs from the code.
-From 1.0 a name here changes only in a release whose notes list the change.
+Within 1.x a name here is only added, never renamed or removed; a change that would break one waits for 2.0. Every addition is in its release's notes.
 
 ## Action inputs and settings
 

@@ -13,13 +13,11 @@
   <a href="https://www.npmjs.com/package/@clockgrove/pendulum"><img src="https://img.shields.io/npm/v/%40clockgrove%2Fpendulum" alt="npm"></a>
 </p>
 
-You write an issue. Claude Code, Codex or Copilot CLI plans, builds and tests it; a second agent reviews; your CI gates the merge. Pendulum runs on GitHub Actions or your own machine and keeps its state in GitHub. There is no server and nothing goes to Clockgrove.
-
-<img src="assets/screenshots/objective-pr-review.png" width="720" alt="A pull request: the reviewer judges each Acceptance entry, the merge queue merges it.">
+File a GitHub issue with a goal and acceptance entries, then walk away. Claude Code, Codex or Copilot CLI builds and tests it, a second agent reviews the PR, and your CI gates the merge. You come back to a merged PR, or to an issue saying what it needs. It runs on GitHub Actions or your own machine, GitHub holds its state, and nothing goes to Clockgrove.
 
 ## Quick start
 
-You need admin rights, CI that runs on pull requests, a credential for your agent, a logged-in `gh` CLI and Node 24 or newer ([Requirements](docs/INSTALL.md#requirements)). In your repository's clone, run your agent's block.
+You need admin rights on a repository whose CI runs on pull requests, a model credential, a logged-in `gh` CLI and Node 24 or newer ([Requirements](docs/INSTALL.md#requirements)). In your clone, run your agent's block.
 
 Claude Code:
 
@@ -45,7 +43,7 @@ copilot plugin install pendulum@clockgrove
 copilot -i "Set up Pendulum for this repository."
 ```
 
-Setup asks before each change: a PR adding `.github/workflows/pendulum.yml`, a GitHub App, labels, and branch rules requiring your CI checks. You save the model credential (`gh secret set`). Its first-run preset caps each job at $5, runs one Objective at a time and leaves merging to you. Then:
+Setup asks before each change (a PR adding `.github/workflows/pendulum.yml`, a GitHub App, labels, a ruleset requiring your CI checks), and you save the model credential with `gh secret set`. For a first run it recommends $5 per job, one Objective at a time, and merging left to you. Then:
 
 1. Merge the setup PR and ask "Is Pendulum set up correctly here?" It ends with `ready`, or names each fix.
 2. Ask "File a Pendulum Objective: …" ([example](docs/USAGE.md#write-an-objective)). Read the issue, then let it remove `pendulum:draft`.
@@ -57,50 +55,51 @@ Setup asks before each change: a PR adding `.github/workflows/pendulum.yml`, a G
 
 1. **You write an Objective:** an issue with a Goal and Acceptance entries, labelled `pendulum:objective` and `pendulum:draft`. Removing `pendulum:draft` queues it.
 
-   <img src="assets/screenshots/objective-issue.png" width="720" alt="An issue with Goal and Acceptance headings; pendulum:draft removed, pendulum:running added.">
+   <img src="assets/screenshots/objective-issue.png" width="720" alt="An Objective: Goal, Acceptance, then pendulum:draft removed.">
 
-2. **The agent plans, builds and tests.** It posts its plan on the issue and proves each Acceptance entry through your tests; Pendulum opens the PR. If it cannot finish, the issue says why ([Blocked](docs/USAGE.md#blocked-and-question)) or asks you to decide (a Question).
+2. **The agent plans, builds and tests.** It proves each Acceptance entry through your tests, and Pendulum opens the PR. If it cannot finish, the issue says why ([Blocked](docs/USAGE.md#blocked-and-question)) or asks you (a Question).
 3. **A second agent reviews,** judging each Acceptance entry. The first answers every comment.
-4. **Pendulum merges** once findings are settled and your required checks pass, through GitHub's merge queue where offered.
+
+   <img src="assets/screenshots/objective-pr-review.png" width="720" alt="The review judging each Acceptance entry, then the merge.">
+
+4. **Pendulum merges** once findings are settled and your required checks pass.
 5. **A [finish card](docs/USAGE.md#the-finish-card)** on the issue gives the run's time and cost.
 
-   <img src="assets/screenshots/objective-finish-card.png" width="720" alt="The finish card: outcome, timeline chart, time and cost per stage.">
+   <img src="assets/screenshots/objective-finish-card.png" width="720" alt="The finish card: time and cost per stage.">
 
-## Why it is safe to let it merge
+## Safety
 
-- **Your CI gates the merge.** Pendulum merges only the reviewed head, once your required checks are green; a merge queue runs them again on the integrated commit.
-- **The reviewer never approves.** It only comments; every finding holds the merge until settled.
-- **Only maintainers start work.** An Objective's author and last editor, and whoever removes `pendulum:draft`, must be able to push or be maintainers you name; otherwise it Blocks before any model reads it. The workflow never runs from a fork.
-- **The agent cannot write to GitHub.** Pendulum's App pushes for it, on this one repository, without the Workflows permission. A change to `.github/` or another protected path is [handed to you](docs/USAGE.md#changes-to-protected-paths).
+- **Your CI gates the merge:** only the reviewed head merges, once your required checks pass; a merge queue reruns them on the integrated commit.
+- **The reviewer never approves.** It only comments, and each finding holds the merge until settled.
+- **Only people who can push start work:** whoever wrote, last edited, retitled or started an Objective must have push access or be a named maintainer; otherwise no model reads it. Forks never run the workflow.
+- **The agent cannot write to GitHub.** Pendulum pushes for it, to this repository only and never to `.github/` or another [protected path](docs/USAGE.md#changes-to-protected-paths), which it hands to you. On Actions its App lacks the Workflows permission.
 - **You can keep the merge:** with `auto_merge` off, reviewed PRs wait for you.
 
-## Agents and routes
+## Where it runs
 
-A label picks the agent and models [per Objective](docs/USAGE.md#choose-the-harness-and-models).
+A label can override the agent and models [per Objective](docs/USAGE.md#choose-the-harness-and-models).
 
 - **GitHub Actions** (default): GitHub's runners or your own.
-- **[Local mode](docs/LOCAL.md):** your Linux or WSL2 machine (macOS for Claude Code and Codex), every command sandboxed.
+- **[Local mode](docs/LOCAL.md):** Linux or WSL2, every command sandboxed; macOS for Claude Code and Codex, sandbox verified but not run end to end.
 - **[Cloud sandbox](docs/ADAPTERS.md#cloud-sandbox)** (opt-in): one Vercel Sandbox per Objective.
 
 ## Cost
 
-You pay for model tokens and GitHub:
+- **Tokens** bill to your credential: an API key, a Claude subscription (your own repository only), a Copilot seat or, in local mode, a ChatGPT plan.
+- **Caps:** $25 per job and $100 per day by default ([tune them](docs/INSTALL.md#inputs-that-tune-cost)). A run that reported no cost shows as unknown, never estimated.
+- **GitHub:** a private repository needs Pro, Team or Enterprise Cloud, and Pendulum's jobs on GitHub's runners count against its included Actions usage.
 
-- **Tokens** bill to your credential: an API key, a Claude plan (your own repository only), a Copilot seat or, in local mode, a ChatGPT plan.
-- **Caps:** after the first-run preset, $25 per job and $100 per day ([tune them](docs/INSTALL.md#inputs-that-tune-cost)). They count only reported spend; unrecorded cost shows as unknown, never an estimate.
-- **GitHub:** a private repository needs Pro, Team or Enterprise Cloud for branch rules, and Pendulum's jobs on GitHub's runners use your plan's included Actions usage.
+[`pendulum report`](docs/REPORT.md) shows where the money went. The [live scorecard](https://clockgrove.github.io/pendulum/) shows how often Objectives merge with no human input.
 
-`pendulum report` shows [where the money went](docs/REPORT.md). The [live scorecard](https://clockgrove.github.io/pendulum/) shows how often Objectives merge with no human input, and their cost.
+## Versions and support
+
+- **Releases:** your workflow pins one exact tag (`vX.Y.Z`); nothing changes until you [upgrade](docs/INSTALL.md#upgrade).
+- **Semantic versioning:** within 1.x a name in [SURFACE.md](docs/SURFACE.md) is only added, never renamed or removed. Fixes ship as patches.
+- **Security fixes** go to the latest 1.x release ([SECURITY.md](SECURITY.md)).
 
 ## Documentation
 
-- [INSTALL.md](docs/INSTALL.md): setup, credentials, tuning, upgrade, uninstall.
-- [USAGE.md](docs/USAGE.md): Objectives, every command.
-- [SURFACE.md](docs/SURFACE.md): every name.
-- [PRIVACY.md](docs/PRIVACY.md): what goes where.
-- [COMPARISON.md](docs/COMPARISON.md): beside other tools.
-- [SECURITY.md](SECURITY.md): reporting vulnerabilities.
-- [Report a bug](https://github.com/clockgrove/pendulum/issues/new?template=bug.yml) or [ask a question](https://github.com/clockgrove/pendulum/issues/new?template=question.yml) ([CONTRIBUTING.md](CONTRIBUTING.md)).
+[INSTALL.md](docs/INSTALL.md) (setup, tuning, upgrade, uninstall), [USAGE.md](docs/USAGE.md), [PRIVACY.md](docs/PRIVACY.md) and [COMPARISON.md](docs/COMPARISON.md). Bugs and questions: [open an issue](https://github.com/clockgrove/pendulum/issues/new/choose) ([CONTRIBUTING.md](CONTRIBUTING.md)).
 
 ## License
 
