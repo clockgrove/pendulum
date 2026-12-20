@@ -11,7 +11,7 @@ import { addLabels, ensureLabel, getIssue, inMergeQueue, rest } from "./github.m
 import { planHomeIn } from "./ledger.mjs";
 import { pendulumAppId, selfLogin, setPendulumApp, setSelf } from "./logic.mjs";
 import { readFacts, reconcile, stateSettings } from "./reconcile.mjs";
-import { READ_BACK } from "./resume.mjs";
+import { READ_BACK, unreadRefusal } from "./resume.mjs";
 import { RESTART_LABEL, RESTART_LABEL_SPEC, labelTrust, restoreCommand } from "./stop.mjs";
 import { drive } from "./steps.mjs";
 
@@ -93,6 +93,8 @@ export function haltNext(r, { serve = undefined, checkout = null } = {}) {
   switch (r.refused?.code) {
     case "unread":
       return [again("the read may answer on a second try")];
+    case "token":
+      return [{ why: `a token that reads ${repo}, saved for it, then run it again`, command: `pendulum token set --repo ${repo}` }];
     case "restart":
       return [wait("it goes on by itself; this tells when it stops again")];
     case "app":
@@ -117,13 +119,13 @@ export function haltNext(r, { serve = undefined, checkout = null } = {}) {
  * with Draft on: nothing written), checked (a restart's `check`: its discards named, nothing written), refused, unconfirmed (written, the label not read back) or failed (a write failed);
  * `stage`, the stage the label ends (haltVerdict); `to`, its state after the write.
  */
-export function* haltSteps(kind, n, { repo, checkout = null, serve = undefined, check = false, readBack = READ_BACK }) {
+export function* haltSteps(kind, n, { repo, checkout = null, serve = undefined, check = false, readBack = READ_BACK, tokenFrom = null }) {
   const out = { schema: HALT_SCHEMA[kind], kind, repo, issue: n, url: null, checkout, app: null, outcome: null, exit: null, refused: null, from: null, stage: null, pr: null, discards: null, writes: [], to: null, route: null, error: null, next: [] };
   const done = (outcome, more = {}) => {
     const r = { ...out, ...more, outcome, exit: HALT_EXIT[outcome] };
     return { ...r, next: haltNext(r, { serve, checkout }) };
   };
-  const unread = (what, e) => done("refused", { refused: { code: "unread", reason: `${what} could not be read for now` }, error: String(e?.message || e).slice(0, 200) });
+  const unread = (what, e) => done("refused", { refused: unreadRefusal(what, e, tokenFrom), error: String(e?.message || e).slice(0, 200) });
   let user, read, may;
   let queued = null;
   try {
@@ -223,7 +225,7 @@ export function haltIO(kind, repo, n, opts, { label, maxParts, settings = {}, ap
       const issue = await getIssue(repo, n, opts);
       return { url: issue?.html_url ?? null, facts: await readFacts(repo, n, opts, { issue, label, maxParts, ...stateSettings(settings) }) };
     }
-    if (s.read === "permission") return labelTrust(repo, opts)(s.actor);
+    if (s.read === "permission") return labelTrust(repo, opts, { refusals: true })(s.actor);
     if (s.read === "queue") return inMergeQueue(repo, s.pr, opts);
     if (s.read === "head") {
       try {
@@ -246,10 +248,10 @@ export function haltIO(kind, repo, n, opts, { label, maxParts, settings = {}, ap
  * on GitHub (haltIO; `io`, a test's own steps). Its caller's own login (logic.mjs setSelf) is saved before and restored
  * after, as resume.mjs resumeObjective does. Returns haltSteps' result.
  */
-export async function haltObjective(kind, repo, n, opts, { label, maxParts, settings = {}, appId = null, appRead = {}, checkout = null, serve = undefined, check = false, show = () => {}, readBack = READ_BACK, io = null } = {}) {
+export async function haltObjective(kind, repo, n, opts, { label, maxParts, settings = {}, appId = null, appRead = {}, checkout = null, serve = undefined, check = false, show = () => {}, readBack = READ_BACK, tokenFrom = null, io = null } = {}) {
   const self = selfLogin();
   try {
-    return await drive(haltSteps(kind, n, { repo: repo.full, checkout, serve, check, readBack }), io ?? haltIO(kind, repo, n, opts, { label, maxParts, settings, appId, appRead, show }));
+    return await drive(haltSteps(kind, n, { repo: repo.full, checkout, serve, check, readBack, tokenFrom }), io ?? haltIO(kind, repo, n, opts, { label, maxParts, settings, appId, appRead, show }));
   } finally {
     setSelf(self);
   }

@@ -3183,6 +3183,13 @@ export function cloneRepo(dir, repo = null) {
 /** The permissions local mode's token needs, as the set-up and every message that asks for them name them. */
 export const LOCAL_TOKEN_PERMISSIONS = "Contents, Issues and Pull requests read and write; Actions and Variables read";
 /**
+ * Whether a local token is fine-grained, the only kind local mode takes (serve's checkToken, doctor's local token row): a
+ * classic token or a gh login reaches every repository its person can. GitHub marks a fine-grained token by its prefix.
+ */
+export const fineGrainedToken = (token) => String(token ?? "").startsWith("github_pat_");
+/** Why local mode refuses a token that is not fine-grained (fineGrainedToken). */
+export const NOT_FINE_GRAINED = "the local token must be a fine-grained token limited to this repository; a classic token or a gh login reaches every repository you can";
+/**
  * What local mode says when its token cannot list the repository's variables (HTTP `status`, 403 or 404): the variable
  * layer of its settings (inputs.mjs settingLayers) is off on this machine and the workflow's values stand.
  */

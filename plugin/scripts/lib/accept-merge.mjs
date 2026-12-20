@@ -20,7 +20,7 @@ import { addedOf, hunkView, hunksOf, lineCounts, linesMissing, restorable, subsO
 import { openOutbox } from "./outbox.mjs";
 import { exec } from "./proc.mjs";
 import { reconcile } from "./reconcile.mjs";
-import { RESUME_EXIT, blockNext, resumeIO, resumeNext, resumeObjective, resumeVerdict } from "./resume.mjs";
+import { RESUME_EXIT, blockNext, resumeIO, resumeNext, resumeObjective, resumeVerdict, unreadRefusal } from "./resume.mjs";
 import { drive } from "./steps.mjs";
 import { dropKept } from "./stop.mjs";
 
@@ -63,6 +63,8 @@ export function acceptMergeNext(r, { serve = undefined, checkout = null } = {}) 
         { why: "fetches the history the shallow clone left out, which the hunks and Pendulum's push read", command: checkout ? `git -C ${checkout} fetch --unshallow` : "git fetch --unshallow" },
         { why: "then this again, in the same clone", command: r.accept ? acceptCommand(n, repo, r.accept) : showCommand(n, repo) },
       ];
+    case "token":
+      return [{ why: `a token that reads ${repo}, saved for it, then this again`, command: `pendulum token set --repo ${repo}` }];
     case "no-kept":
       return [{ why: "the Objective's open issues with each Block's reason and way on", command: `pendulum status --repo ${repo}` }];
     case "not-blocked":
@@ -104,14 +106,14 @@ export function acceptMergeNext(r, { serve = undefined, checkout = null } = {}) 
  * accept, outcome, exit, refused, kept: {sha, from, onto, source, host, ref, omitted}, generated, defaultBranch, paths,
  * pushed: {branch, sha, confirmed}, resumed, dropped, error, next}`; `outcome` shown, accepted, refused or unconfirmed.
  */
-export function* acceptMergeSteps(n, { repo, accept = null, defaultBranch = "the default branch", checkout = null, serve = undefined }) {
+export function* acceptMergeSteps(n, { repo, accept = null, defaultBranch = "the default branch", checkout = null, serve = undefined, tokenFrom = null }) {
   const out = { schema: ACCEPT_MERGE_SCHEMA, repo, issue: n, url: null, pr: null, accept, outcome: null, exit: null, refused: null, kept: null, generated: [], defaultBranch, paths: [], pushed: null, resumed: null, dropped: null, error: null, next: [] };
   const done = (outcome, more = {}) => {
     const r = { ...out, ...more, outcome, exit: ACCEPT_MERGE_EXIT[outcome] };
     return { ...r, next: acceptMergeNext(r, { serve, checkout }) };
   };
   const refuse = (code, reason, more = {}) => done("refused", { refused: { code, reason }, ...more });
-  const unread = (what, e) => refuse("unread", `${what} could not be read for now`, { error: String(e?.message || e).slice(0, 200) });
+  const unread = (what, e) => done("refused", { refused: unreadRefusal(what, e, tokenFrom), error: String(e?.message || e).slice(0, 200) });
   let shallow;
   try {
     shallow = yield { git: "shallow" };
@@ -387,8 +389,8 @@ export async function acceptPush({ dir, git, remote, branch, sha, head, token, d
  * Accept or show Objective `n`'s kept merge (`accept`: the sha said yes to, null to show) in the person's clone `dir`:
  * acceptMergeSteps made on GitHub and git (acceptMergeIO; `io`, a test's own steps). Returns its result.
  */
-export async function acceptMerge(repo, n, opts, { dir, accept = null, defaultBranch, context, resumeWith = {}, checkout = null, serve = undefined, io = null }) {
-  return drive(acceptMergeSteps(n, { repo: repo.full, accept, defaultBranch, checkout: checkout ?? dir, serve }), io ?? acceptMergeIO(repo, n, opts, { dir, context, resumeWith }));
+export async function acceptMerge(repo, n, opts, { dir, accept = null, defaultBranch, context, resumeWith = {}, checkout = null, serve = undefined, tokenFrom = null, io = null }) {
+  return drive(acceptMergeSteps(n, { repo: repo.full, accept, defaultBranch, checkout: checkout ?? dir, serve, tokenFrom }), io ?? acceptMergeIO(repo, n, opts, { dir, context, resumeWith }));
 }
 
 /** Repository text as one terminal-safe block: control, bidi-override and zero-width characters shown as escapes. */

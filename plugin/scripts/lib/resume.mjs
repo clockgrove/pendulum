@@ -11,7 +11,7 @@
 import { DRAFT_LABEL, resumeCommand } from "./activation.mjs";
 import { pendulumNotice } from "./answer-check.mjs";
 import { primePendulumApp } from "./app-id.mjs";
-import { addLabels, blockedByRelations, getIssue, inMergeQueue, removeLabel, rest } from "./github.mjs";
+import { addLabels, blockedByRelations, getIssue, inMergeQueue, permissionRefused, removeLabel, rest } from "./github.mjs";
 import { BLOCK_NEXT, noBlockersCounted, openBlockersOf, pendulumAppId, selfLogin, setPendulumApp, setSelf } from "./logic.mjs";
 import { GO_AFTER, exitedUnder, readFacts, reconcile, shownState, stateSettings } from "./reconcile.mjs";
 import { blockedReasonOf } from "./status.mjs";
@@ -111,6 +111,8 @@ export function resumeNext(r, { serve = undefined, checkout = null } = {}) {
   switch (r.refused?.code) {
     case "unread":
       return [again("the read may answer on a second try")];
+    case "token":
+      return [{ why: `a token that reads ${repo}, saved for it, then resume again`, command: `pendulum token set --repo ${repo}` }];
     case "lease":
     case "not-stopped":
     case "restart":
@@ -149,7 +151,22 @@ export function resumeNext(r, { serve = undefined, checkout = null } = {}) {
  * unconfirmed (written, the go not read back) or failed (a write failed; `error` says why); `stopped`: Draft was added
  * and not removed, so the Objective is stopped until a removal lands.
  */
-export function* resumeSteps(n, { repo, checkout = null, serve = undefined, readBack = READ_BACK }) {
+/**
+ * A person's command refused by a read before any write (resume, stop, restart, accept-merge), as `refused`: `token`
+ * when GitHub refused the command's token that read (github.mjs permissionRefused), which no second try fixes (#1492),
+ * naming where the token came from (`tokenFrom`, local.mjs sessionTokenFrom: `{repo, file}` the saved token, `{repo,
+ * env}` PENDULUM_LOCAL_TOKEN, `{repo}` the gh login) and its fix; else `unread`, a read that failed for now.
+ */
+export function unreadRefusal(what, e, tokenFrom = null) {
+  if (!permissionRefused(e)) return { code: "unread", reason: `${what} could not be read for now` };
+  const repo = tokenFrom?.repo ?? "this repository";
+  const grant = `grant it access to ${repo} (https://github.com/settings/personal-access-tokens, the token's Repository access)`;
+  if (tokenFrom?.file) return { code: "token", reason: `the saved token for ${repo} (${tokenFrom.file}) cannot read ${what}: GitHub refused it (403); ${grant}, or save a new one with \`pendulum token set --repo ${repo}\`` };
+  if (tokenFrom?.env) return { code: "token", reason: `the token in ${tokenFrom.env} cannot read ${what}: GitHub refused it (403); ${grant}, or export a new one` };
+  return { code: "token", reason: `your gh login cannot read ${what}: GitHub refused it (403); log in as a person with access to ${repo}, or save a token for it with \`pendulum token set --repo ${repo}\`` };
+}
+
+export function* resumeSteps(n, { repo, checkout = null, serve = undefined, readBack = READ_BACK, tokenFrom = null }) {
   const out = { schema: RESUME_SCHEMA, repo, issue: n, url: null, checkout, app: null, outcome: null, exit: null, refused: null, from: null, lost: null, writes: [], go: null, to: null, blockers: null, route: null, error: null, next: [] };
   const done = (outcome, more = {}) => {
     const r = { ...out, ...more, outcome, exit: RESUME_EXIT[outcome] };
@@ -158,7 +175,7 @@ export function* resumeSteps(n, { repo, checkout = null, serve = undefined, read
     return { ...r, next: resumeNext(r, { serve, checkout }) };
   };
   // Before any write a failed read refuses, nothing written, so the result is always printed.
-  const unread = (what, e) => done("refused", { refused: { code: "unread", reason: `${what} could not be read for now` }, error: String(e?.message || e).slice(0, 200) });
+  const unread = (what, e) => done("refused", { refused: unreadRefusal(what, e, tokenFrom), error: String(e?.message || e).slice(0, 200) });
   let user, app, read, may, queued;
   try {
     user = yield { read: "user" };
@@ -270,7 +287,7 @@ export function resumeIO(repo, n, opts, { label, maxParts, settings = {}, appId 
       const issue = await getIssue(repo, n, opts);
       return { url: issue?.html_url ?? null, counted: issue?.issue_dependencies_summary ?? null, facts: await readFacts(repo, n, opts, { issue, label, maxParts, ...stateSettings(settings) }) };
     }
-    if (s.read === "permission") return labelTrust(repo, opts)(s.actor);
+    if (s.read === "permission") return labelTrust(repo, opts, { refusals: true })(s.actor);
     if (s.read === "queue") return inMergeQueue(repo, s.pr, opts);
     if (s.read === "blockers") return blockedByRelations(repo, n, opts);
     if (s.write === "add") return addLabels(repo, n, [DRAFT_LABEL], opts);
@@ -287,10 +304,10 @@ export function resumeIO(repo, n, opts, { label, maxParts, settings = {}, appId 
  * stands: Pendulum's App id, once known, is kept (resumeIO never unsets it), and its own login (logic.mjs setSelf),
  * which the resume sets to the token's for its reads, is saved before and restored after. Returns resumeSteps' result.
  */
-export async function resumeObjective(repo, n, opts, { label, maxParts, settings = {}, appId = null, appRead = {}, checkout = null, serve = undefined, readBack = READ_BACK, io = null } = {}) {
+export async function resumeObjective(repo, n, opts, { label, maxParts, settings = {}, appId = null, appRead = {}, checkout = null, serve = undefined, readBack = READ_BACK, tokenFrom = null, io = null } = {}) {
   const self = selfLogin();
   try {
-    return await drive(resumeSteps(n, { repo: repo.full, checkout, serve, readBack }), io ?? resumeIO(repo, n, opts, { label, maxParts, settings, appId, appRead }));
+    return await drive(resumeSteps(n, { repo: repo.full, checkout, serve, readBack, tokenFrom }), io ?? resumeIO(repo, n, opts, { label, maxParts, settings, appId, appRead }));
   } finally {
     setSelf(self);
   }

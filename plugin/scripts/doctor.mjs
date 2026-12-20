@@ -21,7 +21,7 @@ import { tarAsAgent, untarAsAgent } from "./lib/untar.mjs";
 import { preparePendulumHome, realRoots, runnerLaunch } from "./lib/claude-runner.mjs";
 import { CODEX_RUNNER_HOME, CONFINEMENT_PROBE, DECOY_LAUNCH, PROBE_MARKER, offListHost, resetCodexState } from "./lib/codex-runner.mjs";
 import { randomBytes } from "node:crypto";
-import { COLUMNS, actionsRefused, blockedByRelations, collaboratorPermission, findProject, getRepo, ghLoginToken, jobLogRead, listRulesets, repoOf, rest, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
+import { COLUMNS, actionsRefused, blockedByRelations, permissionRefused, collaboratorPermission, findProject, getRepo, ghLoginToken, jobLogRead, listRulesets, repoOf, rest, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
 import { APP_ID_VARIABLE, GATE_SETTINGS, UNION_LOCAL_SETTINGS, localRoute, unionList, valueProblem, appIdVariable, PENDULUM_VERSION, validationRun, GUESS_MAX_HOURS, guessHoursMs, timeZoneName, localLimits, machineSettings, input, mask, logTo, readFlags, resolveInputs, workflowDriftLines, workflowSettings, appliedLayers, ignoredLines, layerLines, organizationVariablesLine, settingLayers, workflowHarness } from "./lib/inputs.mjs";
 import { machineZone } from "./lib/clock.mjs";
 import { RELEASE_TAG, REVIEW_LABEL, olderRelease, commandRefs, commandText, dependenciesRefused, parseMaintainer, protectedPaths, refusalReason, selfLogin, setupGuard, unprotectedFiles } from "./lib/logic.mjs";
@@ -33,7 +33,7 @@ import { unprefixedGatewayKey, unrelayedGatewayKeys } from "./lib/worker-relay.m
 import { backend } from "./lib/backend.mjs";
 import { LFS_FETCH_WARN_BYTES, defaultFetch, lfsVersion, usesLfs } from "./lib/lfs.mjs";
 import { ROUTE_CREDENTIAL_INPUTS, ROUTE_SECRETS, accountEnv, accountSecretText, accountToken, chatgptLogin, defaultAccount, jobLevelCredentials, loadAccounts, routeAccounts, routeAccountsText, routeAutoSetting, routeCredentialEnv, routeCredentialSecrets, routeInputs, routeSecretSuffix, routeStageAccount, sandboxRoots } from "./lib/accounts.mjs";
-import { LOCAL_DOMAINS, LOCAL_TOKEN_PERMISSIONS, SRT_FIX, SRT_FLOOR, TOKEN_LINK_FIX, cloneRepo, codexLocalConfig, tokenLinkDetail, codexWrapper, credentialPaths, committedWorkflowEnv, droppedDomains, gitGuardScript, harnessInstall, harnessHiddenLinks, harnessLinks, harnessLogins, harnessOuterSettings, realish, stageReads, stageLogin, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, localToken, loginsExposedBy, ownLogin, ownLoginProblems, outerProbe, sandboxDroppedHosts, readWorkflowEnv, srtAtFloor, srtVersion, stageTemp, stageTmpBase, workflowEnv, writeOuterBwrap } from "./lib/local.mjs";
+import { LOCAL_DOMAINS, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, SRT_FIX, fineGrainedToken, SRT_FLOOR, TOKEN_LINK_FIX, cloneRepo, codexLocalConfig, tokenLinkDetail, codexWrapper, credentialPaths, committedWorkflowEnv, droppedDomains, gitGuardScript, harnessInstall, harnessHiddenLinks, harnessLinks, harnessLogins, harnessOuterSettings, realish, stageReads, stageLogin, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, localToken, loginsExposedBy, ownLogin, ownLoginProblems, outerProbe, sandboxDroppedHosts, readWorkflowEnv, srtAtFloor, srtVersion, stageTemp, stageTmpBase, workflowEnv, writeOuterBwrap } from "./lib/local.mjs";
 import { parseYaml, workflowEvents, writeGrants } from "./lib/yaml.mjs";
 import { appIdSetLine, appIdWhyText, learnAppId } from "./lib/app-id.mjs";
 import { AGENT_HOME, AGENT_USER, agentHomeProblem, agentLauncher } from "./lib/agent.mjs";
@@ -726,7 +726,7 @@ const ISSUES_GRANT = "on https://github.com/settings/personal-access-tokens open
 export function issuesWriteCheck({ status, rateLimited = false }, repoFull) {
   const name = "issues write";
   if (status === 422) return PASS(name, "the local token may write the repository's issues and labels: GitHub refused an issue with no title as invalid (422), not as forbidden");
-  if ((status === 403 && !rateLimited) || status === 404) return FAIL(name, `the local token lacks Issues write on ${repoFull}: GitHub answered ${status} to an issue with no title, so file-plan, file-issue and serve's issue and label writes are refused`, ISSUES_GRANT);
+  if (permissionRefused({ status, rateLimited }) || status === 404) return FAIL(name, `the local token lacks Issues write on ${repoFull}: GitHub answered ${status} to an issue with no title, so file-plan, file-issue and serve's issue and label writes are refused`, ISSUES_GRANT);
   return WARN(name, `not verified: GitHub answered an issue with no title with ${status || "no answer"}${rateLimited ? " (rate limited)" : ""}`, `run doctor again; the token needs Issues write: ${ISSUES_GRANT}`);
 }
 
@@ -741,16 +741,33 @@ export async function probeIssuesWrite({ repo, token }) {
 }
 
 /**
- * Local mode's token, what serve, every local stage, file-plan and file-issue use: there is one, and it may read CI job
- * logs (actionsReadCheck), write issues and labels (issuesWriteCheck) and, unless no decision call runs (decision_route
- * off, or gateway with no key), rerun flaky reds' failed jobs (rerunProbeCheck).
+ * The `local token` row: whether serve can start on local mode's token. FAIL with none, with one that is not
+ * fine-grained (lib/local.mjs fineGrainedToken, as serve's checkToken refuses it), or with one GitHub rejects (401 to
+ * `answer`, probeIssuesWrite's: expired or revoked); else PASS. The reach checkToken also refuses (another repository
+ * it can write) is serve's to check, by probes doctor does not make.
+ */
+export function localTokenRow(repoFull, token, answer = null) {
+  const name = "local token";
+  const make = `create a fine-grained token for this one repository (${LOCAL_TOKEN_PERMISSIONS}) and save it with \`pendulum token set\` in the clone, or export PENDULUM_LOCAL_TOKEN (docs/LOCAL.md, Set it up, step 2)`;
+  if (!token) return FAIL(name, `no token for ${repoFull}, so serve cannot start`, make);
+  if (!fineGrainedToken(token)) return FAIL(name, `${NOT_FINE_GRAINED}, so serve refuses it`, make);
+  if (answer?.status === 401) return FAIL(name, `GitHub rejected the token for ${repoFull} (401): it has expired or was revoked, so serve cannot start`, `make a new one: ${make}`);
+  return PASS(name, `a fine-grained token GitHub accepts for ${repoFull}`);
+}
+
+/**
+ * Local mode's token, what serve, every local stage, file-plan and file-issue use: localTokenRow, then, once that
+ * passes, whether it may read CI job logs (actionsReadCheck), write issues and labels (issuesWriteCheck) and, unless no
+ * decision call runs (decision_route off, or gateway with no key), rerun flaky reds' failed jobs (rerunProbeCheck).
  */
 export async function localTokenChecks({ inputs, env, repo, token, probeRerun = rerunProbeCheck }) {
-  if (!token) return [FAIL("local token", `no token for ${repo.full}, so serve cannot start`, `create a fine-grained token for this one repository (${LOCAL_TOKEN_PERMISSIONS}) and save it with \`pendulum token set\` in the clone, or export PENDULUM_LOCAL_TOKEN (docs/LOCAL.md, Set it up, step 2)`)];
-  const out = [];
+  const answer = token && fineGrainedToken(token) ? await probeIssuesWrite({ repo, token }) : null;
+  const row = localTokenRow(repo.full, token, answer);
+  if (row.status === "FAIL") return [row];
+  const out = [row];
   if (deciderKind({ inputs, env }).name !== "off") out.push(await probeRerun({ repo, token }));
   out.push(actionsReadCheck(await probeActionsRead({ repo, token })));
-  out.push(issuesWriteCheck(await probeIssuesWrite({ repo, token }), repo.full));
+  out.push(issuesWriteCheck(answer, repo.full));
   return out;
 }
 

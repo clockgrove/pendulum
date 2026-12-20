@@ -48,6 +48,9 @@ export class GitHubError extends Error {
  * mint), a 5xx, a 429 or a rate limit (REST or GraphQL RATE_LIMITED). Anything else is permanent: a refusal (4xx), any
  * other GraphQL error, a git failure, Pendulum's own errors.
  */
+/** Whether GitHub refused the token the read was made with (a 403 that is no rate limit): no passing failure (#1492). */
+export const permissionRefused = (e) => e?.status === 403 && !e.rateLimited;
+
 export const transientError = (e) => !!e && (e.transport === true || e.rateLimited === true || (Number.isInteger(e.status) && (e.status >= 500 || e.status === 429)));
 
 /**
@@ -1988,7 +1991,7 @@ export function logWindow(text, chars = 4000, job = null) {
 }
 
 /** Whether GitHub refused a read (`e`): a 403 that is no rate limit, or a 404 (its answer for what a token may not see). */
-export const actionsRefused = (e) => e?.status === 404 || (e?.status === 403 && !e.rateLimited);
+export const actionsRefused = (e) => e?.status === 404 || permissionRefused(e);
 
 /**
  * A refused read on GitHub's Actions API (`e`, of `what`) as an error that names the permission it needs (#1384): a 403
@@ -3140,7 +3143,7 @@ export async function verifyAuthors(repo, items, opts) {
           (p) => setVerified(repo.full, login, WRITE_PERMISSIONS.has(p)),
           (e) => {
             setReadFailed(repo.full, login);
-            log(`writers: ${login}'s permission on ${repo.full} could not be read (${e?.status || String(e?.message).slice(0, 60)}); their comments count as no writer's for now`);
+            log(`writers: ${login}'s permission on ${repo.full} could not be read (${e?.status || String(e?.message).slice(0, 60)}); their comments count as no writer's${permissionRefused(e) ? ": the token is refused that read" : " for now"}`);
           },
         ).finally(() => authorReads.delete(key)),
       );
