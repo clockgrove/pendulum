@@ -11,7 +11,7 @@ import { addLabels, ensureLabel, getIssue, inMergeQueue, rest } from "./github.m
 import { planHomeIn } from "./ledger.mjs";
 import { pendulumAppId, selfLogin, setPendulumApp, setSelf } from "./logic.mjs";
 import { readFacts, reconcile, stateSettings } from "./reconcile.mjs";
-import { READ_BACK, unreadRefusal } from "./resume.mjs";
+import { READ_BACK, tokenNext, unreadRefusal } from "./resume.mjs";
 import { RESTART_LABEL, RESTART_LABEL_SPEC, labelTrust, restoreCommand } from "./stop.mjs";
 import { drive } from "./steps.mjs";
 
@@ -94,7 +94,7 @@ export function haltNext(r, { serve = undefined, checkout = null } = {}) {
     case "unread":
       return [again("the read may answer on a second try")];
     case "token":
-      return [{ why: `a token that reads ${repo}, saved for it, then run it again`, command: `pendulum token set --repo ${repo}` }];
+      return tokenNext(r.refused, repo, "run it again");
     case "restart":
       return [wait("it goes on by itself; this tells when it stops again")];
     case "app":

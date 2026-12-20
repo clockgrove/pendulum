@@ -43,14 +43,14 @@ export class GitHubError extends Error {
   }
 }
 
+/** Whether GitHub refused the token the read was made with (a 403 that is no rate limit): no passing failure (#1492). */
+export const permissionRefused = (e) => e?.status === 403 && !e.rateLimited;
+
 /**
  * Whether an error is GitHub or the network failing for now: no answer at all (`transport`, here and in the token
  * mint), a 5xx, a 429 or a rate limit (REST or GraphQL RATE_LIMITED). Anything else is permanent: a refusal (4xx), any
  * other GraphQL error, a git failure, Pendulum's own errors.
  */
-/** Whether GitHub refused the token the read was made with (a 403 that is no rate limit): no passing failure (#1492). */
-export const permissionRefused = (e) => e?.status === 403 && !e.rateLimited;
-
 export const transientError = (e) => !!e && (e.transport === true || e.rateLimited === true || (Number.isInteger(e.status) && (e.status >= 500 || e.status === 429)));
 
 /**

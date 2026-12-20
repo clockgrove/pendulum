@@ -843,10 +843,11 @@ export const blockedOf = (issue, here) => (Array.isArray(issue?.blockedBy) ? ope
  * and not read again; `maxParts` is the max_parts setting the pass read, required (partCap); `extra` adds the facts only
  * that pass knows (factsOf). `reads`: the options the issue, its comments and its timeline are read with (an Actions
  * tick's job token, github.mjs listComments `authors`); `opts` reads the rest. `goUnread`: who gave the newest go could
- * not be checked this time. `blocked`: its open blockers as the pass read them (openBlockers), else read here. Throws
+ * not be checked this time; with `refusals` (a person's command, stop.mjs labelTrust's), GitHub refusing the token
+ * that check reads with throws instead (#1492). `blocked`: its open blockers as the pass read them (openBlockers), else read here. Throws
  * when a read fails: no fact is ever guessed.
  */
-export async function readFacts(repo, n, opts, { issue = undefined, comments = undefined, pr = undefined, openPr = undefined, events = undefined, writersKnown = undefined, label = "pendulum:objective", holder = self().holder, maxParts, reads = opts, blocked = undefined, ...extra } = {}) {
+export async function readFacts(repo, n, opts, { issue = undefined, comments = undefined, pr = undefined, openPr = undefined, events = undefined, writersKnown = undefined, label = "pendulum:objective", holder = self().holder, maxParts, reads = opts, blocked = undefined, refusals = false, ...extra } = {}) {
   partCap(maxParts);
   writersKnown ??= await primeWriters(repo, opts);
   issue ??= await getIssue(repo, n, reads);
@@ -864,7 +865,7 @@ export async function readFacts(repo, n, opts, { issue = undefined, comments = u
   let refused = [];
   if (last && GO_AFTER.has(last.kind) && (!issue.state || issue.state === "open")) {
     events ??= await listTimeline(repo, n, reads);
-    const r = await requeuedIn(events, label, goTrust(events, n, labelTrust(repo, opts)), last.at);
+    const r = await requeuedIn(events, label, goTrust(events, n, labelTrust(repo, opts, { refusals })), last.at);
     go = r.requeued ? r.at : null;
     goUnread = r.unread;
     refused = r.refused;
@@ -873,7 +874,7 @@ export async function readFacts(repo, n, opts, { issue = undefined, comments = u
   let reopened = null;
   if ((!issue.state || issue.state === "open") && (pr?.merged_at || pr?.merged || last?.kind === "finished")) {
     events ??= await listTimeline(repo, n, reads);
-    const r = await reopenedIn(events, labelTrust(repo, opts));
+    const r = await reopenedIn(events, labelTrust(repo, opts, { refusals }));
     reopened = r.at;
     goUnread ||= r.unread;
   }

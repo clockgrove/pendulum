@@ -112,7 +112,7 @@ export function resumeNext(r, { serve = undefined, checkout = null } = {}) {
     case "unread":
       return [again("the read may answer on a second try")];
     case "token":
-      return [{ why: `a token that reads ${repo}, saved for it, then resume again`, command: `pendulum token set --repo ${repo}` }];
+      return tokenNext(r.refused, repo, "resume again");
     case "lease":
     case "not-stopped":
     case "restart":
@@ -135,14 +135,41 @@ export function resumeNext(r, { serve = undefined, checkout = null } = {}) {
 }
 
 /**
+ * A person's command refused by a read before any write (resume, stop, restart, accept-merge), as `refused`: `token`
+ * when GitHub refused the command's token that read (github.mjs permissionRefused), which no second try fixes (#1492),
+ * with `from` where the token came from (`tokenFrom`, local.mjs sessionTokenFrom: `{repo, file}` the saved token,
+ * "file"; `{repo, env}` PENDULUM_LOCAL_TOKEN, "env"; `{repo}` the gh login, "gh") and the fix in its reason; else
+ * `unread`, a read that failed for now.
+ */
+export function unreadRefusal(what, e, tokenFrom = null) {
+  if (!permissionRefused(e)) return { code: "unread", reason: `${what} could not be read for now` };
+  const repo = tokenFrom?.repo ?? "this repository";
+  const grant = `grant it access to ${repo} (https://github.com/settings/personal-access-tokens, the token's Repository access)`;
+  if (tokenFrom?.file) return { code: "token", from: "file", reason: `the saved token for ${repo} (${tokenFrom.file}) cannot read ${what}: GitHub refused it (403); ${grant}, or save a new one with \`pendulum token set --repo ${repo}\`` };
+  if (tokenFrom?.env) return { code: "token", from: "env", reason: `the token in ${tokenFrom.env} cannot read ${what}: GitHub refused it (403); ${grant}, or export a new one, or unset it so the saved token is read` };
+  return { code: "token", from: "gh", reason: `your gh login cannot read ${what}: GitHub refused it (403); log in as a person with access to ${repo}, or save a token for it with \`pendulum token set --repo ${repo}\`` };
+}
+
+/**
+ * The next command after a `token` refusal (unreadRefusal) of `repo`'s command, which `again` runs once fixed: with
+ * PENDULUM_LOCAL_TOKEN set (`from` env) a saved token is not read, so its next is the variable's; else a token saved for
+ * the repository, which wins over the gh login.
+ */
+export function tokenNext(refused, repo, again) {
+  if (refused?.from === "env") return [{ why: `PENDULUM_LOCAL_TOKEN wins over a saved token: export one that reads ${repo} instead, or unset it so the saved token is read, then ${again}`, command: "unset PENDULUM_LOCAL_TOKEN" }];
+  return [{ why: `a token that reads ${repo}, saved for it, then ${again}`, command: `pendulum token set --repo ${repo}` }];
+}
+
+/**
  * `pendulum resume`'s reads and writes as steps (steps.mjs, answered by resumeIO): `{read: "user"}` (the caller, its
  * token's own login), `{read: "app"}` (Pendulum's App id, primed before any record is read, so the App's exit records,
  * lease and notices count as Pendulum's own; null when none is known, which refuses off the local route: code `app`), `{read: "facts"}` (`{facts, url, counted}`: reconcile.mjs readFacts, the issue's link and its `issue_dependencies_summary`), `{read: "blockers"}` (its Blocked-by relations,
  * github.mjs blockedByRelations: read once the go shows it Queued, unless GitHub counts no blocker on it), `{read:
  * "permission", actor}` (stop.mjs labelTrust's answer for the caller: true, false or "unread"), `{read: "queue", pr}`
  * (whether its open PR is in the merge queue), `{write: "add"}` and `{write: "remove"}` (Draft), `{pause: ms}` (before
- * a read back). `repo`: `OWNER/NAME`. A read that fails before any write refuses (`unread`, nothing written); one after
- * the writes leaves the result unconfirmed. Returns the result: `{schema, repo, issue, url, checkout, app, outcome,
+ * a read back). `repo`: `OWNER/NAME`. A read that fails before any write refuses, nothing written: `token` when GitHub
+ * refused the token (the facts and permission reads throw that refusal, labelTrust's `refusals`), else `unread`
+ * (unreadRefusal, with `tokenFrom`); one after the writes leaves the result unconfirmed. Returns the result: `{schema, repo, issue, url, checkout, app, outcome,
  * exit, refused, from, lost, writes, go, to, blockers, route, error, stopped, next}`; `lost` is resumeVerdict's (null when its
  * stage is not lost); `to` is the state it shows after the go, as the dispatcher draws it (reconcile.mjs shownState):
  * Waiting, never Queued, with an open Blocked-by dependency. `blockers` is what a Queued one waits on (`{open,
@@ -151,21 +178,6 @@ export function resumeNext(r, { serve = undefined, checkout = null } = {}) {
  * unconfirmed (written, the go not read back) or failed (a write failed; `error` says why); `stopped`: Draft was added
  * and not removed, so the Objective is stopped until a removal lands.
  */
-/**
- * A person's command refused by a read before any write (resume, stop, restart, accept-merge), as `refused`: `token`
- * when GitHub refused the command's token that read (github.mjs permissionRefused), which no second try fixes (#1492),
- * naming where the token came from (`tokenFrom`, local.mjs sessionTokenFrom: `{repo, file}` the saved token, `{repo,
- * env}` PENDULUM_LOCAL_TOKEN, `{repo}` the gh login) and its fix; else `unread`, a read that failed for now.
- */
-export function unreadRefusal(what, e, tokenFrom = null) {
-  if (!permissionRefused(e)) return { code: "unread", reason: `${what} could not be read for now` };
-  const repo = tokenFrom?.repo ?? "this repository";
-  const grant = `grant it access to ${repo} (https://github.com/settings/personal-access-tokens, the token's Repository access)`;
-  if (tokenFrom?.file) return { code: "token", reason: `the saved token for ${repo} (${tokenFrom.file}) cannot read ${what}: GitHub refused it (403); ${grant}, or save a new one with \`pendulum token set --repo ${repo}\`` };
-  if (tokenFrom?.env) return { code: "token", reason: `the token in ${tokenFrom.env} cannot read ${what}: GitHub refused it (403); ${grant}, or export a new one` };
-  return { code: "token", reason: `your gh login cannot read ${what}: GitHub refused it (403); log in as a person with access to ${repo}, or save a token for it with \`pendulum token set --repo ${repo}\`` };
-}
-
 export function* resumeSteps(n, { repo, checkout = null, serve = undefined, readBack = READ_BACK, tokenFrom = null }) {
   const out = { schema: RESUME_SCHEMA, repo, issue: n, url: null, checkout, app: null, outcome: null, exit: null, refused: null, from: null, lost: null, writes: [], go: null, to: null, blockers: null, route: null, error: null, next: [] };
   const done = (outcome, more = {}) => {
@@ -285,7 +297,7 @@ export function resumeIO(repo, n, opts, { label, maxParts, settings = {}, appId 
     }
     if (s.read === "facts") {
       const issue = await getIssue(repo, n, opts);
-      return { url: issue?.html_url ?? null, counted: issue?.issue_dependencies_summary ?? null, facts: await readFacts(repo, n, opts, { issue, label, maxParts, ...stateSettings(settings) }) };
+      return { url: issue?.html_url ?? null, counted: issue?.issue_dependencies_summary ?? null, facts: await readFacts(repo, n, opts, { issue, label, maxParts, ...stateSettings(settings), refusals: true }) };
     }
     if (s.read === "permission") return labelTrust(repo, opts, { refusals: true })(s.actor);
     if (s.read === "queue") return inMergeQueue(repo, s.pr, opts);

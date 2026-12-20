@@ -20,7 +20,7 @@ import { addedOf, hunkView, hunksOf, lineCounts, linesMissing, restorable, subsO
 import { openOutbox } from "./outbox.mjs";
 import { exec } from "./proc.mjs";
 import { reconcile } from "./reconcile.mjs";
-import { RESUME_EXIT, blockNext, resumeIO, resumeNext, resumeObjective, resumeVerdict, unreadRefusal } from "./resume.mjs";
+import { RESUME_EXIT, blockNext, resumeIO, resumeNext, resumeObjective, resumeVerdict, tokenNext, unreadRefusal } from "./resume.mjs";
 import { drive } from "./steps.mjs";
 import { dropKept } from "./stop.mjs";
 
@@ -64,7 +64,7 @@ export function acceptMergeNext(r, { serve = undefined, checkout = null } = {}) 
         { why: "then this again, in the same clone", command: r.accept ? acceptCommand(n, repo, r.accept) : showCommand(n, repo) },
       ];
     case "token":
-      return [{ why: `a token that reads ${repo}, saved for it, then this again`, command: `pendulum token set --repo ${repo}` }];
+      return tokenNext(r.refused, repo, "this again");
     case "no-kept":
       return [{ why: "the Objective's open issues with each Block's reason and way on", command: `pendulum status --repo ${repo}` }];
     case "not-blocked":

@@ -743,8 +743,9 @@ export async function probeIssuesWrite({ repo, token }) {
 /**
  * The `local token` row: whether serve can start on local mode's token. FAIL with none, with one that is not
  * fine-grained (lib/local.mjs fineGrainedToken, as serve's checkToken refuses it), or with one GitHub rejects (401 to
- * `answer`, probeIssuesWrite's: expired or revoked); else PASS. The reach checkToken also refuses (another repository
- * it can write) is serve's to check, by probes doctor does not make.
+ * `answer`, probeIssuesWrite's: expired or revoked); else PASS, saying GitHub accepts it only on an answer that shows
+ * it did (422, 201). The reach checkToken also refuses (another repository it can write) is serve's to check, by probes
+ * doctor does not make.
  */
 export function localTokenRow(repoFull, token, answer = null) {
   const name = "local token";
@@ -752,7 +753,8 @@ export function localTokenRow(repoFull, token, answer = null) {
   if (!token) return FAIL(name, `no token for ${repoFull}, so serve cannot start`, make);
   if (!fineGrainedToken(token)) return FAIL(name, `${NOT_FINE_GRAINED}, so serve refuses it`, make);
   if (answer?.status === 401) return FAIL(name, `GitHub rejected the token for ${repoFull} (401): it has expired or was revoked, so serve cannot start`, `make a new one: ${make}`);
-  return PASS(name, `a fine-grained token GitHub accepts for ${repoFull}`);
+  const took = answer?.status === 422 || answer?.status === 201;
+  return PASS(name, took ? `a fine-grained token GitHub accepts for ${repoFull}` : `a fine-grained token for ${repoFull}, not rejected as expired or revoked (GitHub answered ${answer?.status || "nothing"})`);
 }
 
 /**
