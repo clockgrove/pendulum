@@ -1809,7 +1809,7 @@ export const SCENARIOS = [
       const [o] = this.objectives(c.names);
       const until = Date.now() + WINDOW_MINUTES * 60_000;
       const branch = `scenario/base-red-${c.stamp}`;
-      const setup = await c.directPr({ branch, path: WINDOW, edit: () => windowTest(branch, until), title: `${WINDOW}: intermittent once merged (base-red scenario)`, body: "A test that, once the default branch has it, fails a pull request's first attempt and a rerun of a merge-group run (this PR's own runs are green), so the default branch's head both passes and fails the check (bench/drill.mjs --scenario base-red). The scenario's fix PR deletes it." });
+      const setup = await c.directPr({ branch, path: WINDOW, edit: () => windowTest(branch, until), title: `${WINDOW}: intermittent once merged (base-red scenario)`, body: "A test that, once the default branch has it, fails a pull request's first run's first attempt and a rerun of a merge-group run (this PR's own runs are green), so the default branch's head both passes and fails the check (bench/drill.mjs --scenario base-red). The scenario's fix PR deletes it." });
       c.evidence.setup = setup.number;
       await c.mergeQueued(setup);
       if (Date.now() >= until) return c.notExercised(`setup PR #${setup.number} merged after the red's cap`);
