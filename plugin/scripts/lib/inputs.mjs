@@ -178,7 +178,7 @@ export function localBound(name, value) {
 }
 /**
  * Whether a `route` setting's value (the workflow's PENDULUM_ROUTE) is the local route (#1227): every Objective runs on
- * a local serve, which takes those without pendulum:local too, and the Action takes none; the workflow has no event trigger.
+ * a local serve, which takes those without pendulum:local too, and the Action takes none; the workflow's only event is an issue closing, which wakes the Objectives it blocked in other repositories.
  */
 export const localRoute = (value) => String(value ?? "").trim().toLowerCase() === "local";
 /** DEFAULTS keys that are no input of the Action (action.yml): Pendulum's own, or a run's argument. */

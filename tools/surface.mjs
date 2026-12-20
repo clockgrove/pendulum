@@ -85,11 +85,14 @@ function inputs() {
 function workflow() {
   const template = readFileSync(join(ROOT, "plugin", "workflow-template.yml"), "utf8");
   const routes = { "GitHub Actions": {}, "cloud sandbox": { sandbox: "vercel" }, local: { route: "local" } };
+  const dispatchTypes = [];
   const rows = Object.entries(routes).map(([name, values]) => {
     const doc = parseYaml(renderWorkflow(template, { maintainer_ids: { raw: "" }, ...values }));
+    const types = doc.on.repository_dispatch?.types || [];
+    if (types.length) dispatchTypes.push(`${name}: ${ticks(types)}`);
     return `| ${name} | ${ticks(Object.keys(doc.on))} | ${ticks(Object.keys(doc.jobs))} |`;
   });
-  return { rows, secrets: [...new Set([...template.matchAll(/\bsecrets\.([A-Z0-9_]+)/g)].map((m) => m[1]))].sort() };
+  return { rows, dispatchTypes, secrets: [...new Set([...template.matchAll(/\bsecrets\.([A-Z0-9_]+)/g)].map((m) => m[1]))].sort() };
 }
 
 function labels() {
@@ -110,7 +113,7 @@ function schemas() {
 /** docs/SURFACE.md as the code has it. */
 export function surface() {
   const { rows: inputRows, outputs, settings: inputSettings } = inputs();
-  const { rows: jobRows, secrets } = workflow();
+  const { rows: jobRows, dispatchTypes, secrets } = workflow();
   const { rows: labelRows, families } = labels();
   const localOnly = [...WORKFLOW_SETTINGS].filter((s) => !inputSettings.has(s));
   const strays = localOnly.filter((s) => !LOCAL_WORKFLOW_SETTINGS.includes(s));
@@ -216,6 +219,8 @@ ${permissions.join("; ")}; nothing else.
 | Route | Triggers | Jobs |
 | --- | --- | --- |
 ${jobRows.join("\n")}
+
+\`repository_dispatch\` event types, by route: ${dispatchTypes.join("; ")}.
 `;
 }
 

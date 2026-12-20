@@ -371,6 +371,9 @@ test("a Block label's cue read while its stage still holds its lease: the Block 
     // A work stage that paused for its account and goes on under the same lease: its `paused` record ends no stage.
     const work = comment(leaseBody(N, { holder: "box:1:loop:stage:2", route: "local", action: "work", since: ago(70), renewed: ago(1) }), ago(70));
     assert.equal((await read([exits([delivered, { kind: "paused", stage: "work", at: ago(5), pr: 13, event: "account" }]), work])).state, "Running");
+    // #1497: a conflict pass runs the worker under the serve's review lease; its Block is the state, not In review.
+    const conflict = { kind: "blocked", stage: "work", at: ago(1), pr: 13, reason: "x", cause: "work", next: "resume", rebase: true };
+    assert.equal((await read([exits([delivered, conflict]), lease])).state, "Blocked");
   } finally {
     setSelf(null);
   }

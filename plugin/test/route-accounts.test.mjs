@@ -144,10 +144,10 @@ function actionInputEnv() {
 const CREDENTIALS = ["anthropic_api_key", "claude_code_oauth_token", "codex_api_key", "codex_vercel_ai_gateway_key", "copilot_github_token"];
 const ALL_ACCOUNTS = JSON.stringify({ claude: ["claude", "claude-2"], codex: ["codex", "codex-2"], copilot: ["copilot-2"] });
 // The secrets each job names, on each route, with no accounts declared (#267), plus OpenRouter's decision key (#1318).
-const BASELINE_RUNNER = { dispatch: ["PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY"], "queue-watch": ["PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY"], work: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", "COPILOT_GITHUB_TOKEN", "PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY", "PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY", "PENDULUM_OPENROUTER_API_KEY", "PENDULUM_VERCEL_AI_GATEWAY_KEY", "PENDULUM_WORKER_SECRET_VALUES"] };
+const BASELINE_RUNNER = { dispatch: ["PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY"], "cross-wake": ["PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY"], "queue-watch": ["PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY"], work: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", "COPILOT_GITHUB_TOKEN", "PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY", "PENDULUM_CODEX_VERCEL_AI_GATEWAY_KEY", "PENDULUM_OPENROUTER_API_KEY", "PENDULUM_VERCEL_AI_GATEWAY_KEY", "PENDULUM_WORKER_SECRET_VALUES"] };
 BASELINE_RUNNER.review = BASELINE_RUNNER.work;
 const VERCEL = ["VERCEL_PROJECT_ID", "VERCEL_TEAM_ID", "VERCEL_TOKEN"];
-const BASELINE_SANDBOX = { dispatch: BASELINE_RUNNER.dispatch, "queue-watch": BASELINE_RUNNER.dispatch, launch: [...BASELINE_RUNNER.work, ...VERCEL].sort(), "launch-gate": BASELINE_RUNNER.dispatch, "launch-event": [...BASELINE_RUNNER.work, ...VERCEL].sort(), image: [...BASELINE_RUNNER.dispatch, ...VERCEL].sort(), sweep: [...BASELINE_RUNNER.dispatch, ...VERCEL].sort() };
+const BASELINE_SANDBOX = { dispatch: BASELINE_RUNNER.dispatch, "cross-wake": BASELINE_RUNNER.dispatch, "queue-watch": BASELINE_RUNNER.dispatch, launch: [...BASELINE_RUNNER.work, ...VERCEL].sort(), "launch-gate": BASELINE_RUNNER.dispatch, "launch-event": [...BASELINE_RUNNER.work, ...VERCEL].sort(), image: [...BASELINE_RUNNER.dispatch, ...VERCEL].sort(), sweep: [...BASELINE_RUNNER.dispatch, ...VERCEL].sort() };
 
 test("no workflow Pendulum renders reads a secret by a computed name, so GitHub sends a job only the secrets it names (#351)", () => {
   const template = readFileSync(join(ROOT, "plugin", "workflow-template.yml"), "utf8");

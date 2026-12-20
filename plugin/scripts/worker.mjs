@@ -73,6 +73,7 @@ import { openKeptCheck } from "./lib/kept.mjs";
 import { conflictAnswers, conflictBrief, draftFiles, droppedBrief, droppedRedoBlock, updateGuard } from "./lib/update.mjs";
 import { answerAtStart, openAnswerCheck, reopenQuestion } from "./lib/answer-check.mjs";
 import { declaredQuestion, planNeeds as planNeedsOf, plannedRepos, repliedRepos } from "./lib/one-repo.mjs";
+import { hostQuestion, plannedHosts } from "./lib/plan-hosts.mjs";
 import { judgedAnswers, openPlanAnswerCheck } from "./lib/plan-answer.mjs";
 import { CLEAN_REFUSED, checkoutHolds, continuePrompt, decisionsFed, enterStage, installEnd, interruptedSource, furtherOf, keptPassStart, keptPrompt, loginOf, pauseRecord, recordSourceAttempt, restoreWorkSource } from "./lib/continue.mjs";
 import { openEditCheck } from "./lib/edit-check.mjs";
@@ -939,6 +940,9 @@ async function main() {
   const scratch = { install, tools: installTools(installTree, inputs.install), media: backend().name === "local" ? openScratchMedia(join(tmp.pendulum, "scratch-media")) : null, continued: !!continued, follow: handoverFollow(inputs, { installTree, local: backend().name === "local" }) };
   // A continued stage's install that failed on its kept checkout: the pass is told, and finishes it (continue.mjs installEnd).
   let installNote = "";
+  // The install failed on the branch's own tree with Pendulum's merge waiting for its conflict pass (installEnd `later`,
+  // #1499): it runs again on the resolved merge (installOnMerge), before anything that runs on that merge's install.
+  let deferredInstall = false;
   if (install) {
     log(`install: ${install}`);
     const installStep = { step: "setup", first, span: true };
@@ -954,7 +958,11 @@ async function main() {
     if (fetched && access.agent) await keepStore(access.agent).then((kept) => (kept ? setOutput("store_kept", "true") : log("install: no download store kept for the cache (none in the agent's home, or no runner temp directory)")), (e) => log(`install: the download store was not kept for the cache (${String(e?.message || e).slice(0, 160)})`));
     else if (i.ok && access.agent) log("install: the download store is not kept for the cache: not a fetch-only install of the default branch's lockfiles on a fresh branch");
     if (i.repaired) log(`install: ${i.first} the first time; repaired by ${i.repairs === 1 ? "a clean reinstall" : `${i.repairs} clean reinstalls`}`);
-    const ended = installEnd(i, { continued: !!continued, command: install });
+    // With Pendulum's merge of the default branch waiting for its conflict pass, this install ran on the branch's own
+    // tree: one that failed runs again on the resolved merge (installOnMerge, #1499), which may hold the default branch's fix.
+    const ended = installEnd(i, { continued: !!continued, command: install, merging: !!(rebaseDraft || firstDraft) });
+    deferredInstall = !!ended.later;
+    if (ended.later) log(`${i.reason}; it runs again on Pendulum's merge of ${defaultBranch} once its conflicts are resolved`);
     if (ended.block) {
       const reason = ended.block;
       await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: null, exit: "blocked", reason, cause: "setup", commands: commandsDigest(inputs), notify: inputs.notify, stage: "install" }, token);
@@ -1057,6 +1065,9 @@ async function main() {
   const facts = proofFacts({ validation: inputs.validation, ciChecks: inputs.ciChecks, withChecks: backend().gate.commandsWithChecks, decided, off: planCheck.off, hosts: backend().hosts(process.env), issue });
   const unprovedOf = (planJson) => (rebaseMode || typeof planJson !== "string" ? [] : unprovable(planProofsIn(planJson), proofEntries, facts));
   const proofsOf = (planJson) => proofQuestion(unprovedOf(planJson), facts);
+  // The plan-time Question about a host the plan's Needs-Host lines name that this stage's sandboxes do not allow
+  // (lib/plan-hosts.mjs, #1500): its label or setting answers it, so no reply is judged. A rebase send-back changes no plan.
+  const hostsOf = (plan) => (rebaseMode ? "" : hostQuestion(plan, { hosts: facts.hosts, route: backend().name === "local" ? "local" : "runner" }).reason || "");
   // A plan whose parts, with those merged, pass max_parts (ledger.mjs partsBlock, #1325) Blocks while the branch holds
   // no commit of its part yet (none ahead of the default branch), stopped as the plan-time Questions are. Once the part is
   // built it delivers, and a later part's cap is reconcile's, as before. Merged parts and ledger are read once.
@@ -1185,6 +1196,9 @@ async function main() {
   // The conflict pass's generated files, before the push: the regeneration check on those paths, its red handed to fix
   // passes as a validation red is; still red, the pass is unresolved and nothing goes out.
   const regenerateFirst = async (met) => {
+    // A deferred install first: the regeneration command runs on the merge's install, never on the one that failed.
+    // One that fails again is the stage's install Block (blockedOnMerge), not the generated files'.
+    if (deferredInstall && (await mergeInstall()).block) return "the install on Pendulum's merge failed";
     const g = await validationLoop({ onPhase: progress, progress, outbox, checkout, commands: [], checks: null, regeneration, harness: inputs.harness, effort: efforts.regeneration, model: inputs.model, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard: prompt, env: harnessEnv, deadlineAt, eventsFile, io, drift, progressCheck: openProgressCheck({ inputs, stage: decisionStage }) });
     records.push(...g.usage);
     passes += g.passes || 0;
@@ -1231,6 +1245,30 @@ async function main() {
     await progress("conflict: one more pass on what Pendulum's check found unresolved or dropped", { step: "conflict", model: inputs.model || null, effort: efforts.conflict || null });
     return conflictRerun(brief);
   };
+  // The install on Pendulum's merge of the default branch, its conflicts resolved (a send-back's or the one before a
+  // resumed work pass): the default branch may have changed what it installs (its lockfiles, its toolchain, its package
+  // manager's settings), and the install before the conflict pass ran on the branch's own tree (#1499). One that fails
+  // Blocks the stage; returns whether the stage goes on.
+  // Run once per stage (`mergeInstalled`), whichever of the regeneration check and the stage asks first.
+  let mergeInstalled = null;
+  const mergeInstall = () =>
+    (mergeInstalled ??= (async () => {
+      const step = { step: "setup", span: true };
+      await progress("install on Pendulum's merge", step);
+      const i = await installDeps(checkout, install, { env: childBase, timeoutMs: remainingMs(deadlineAt), tools: installTools(installTree, inputs.install) });
+      step.end = Date.now();
+      return installEnd(i, { continued: false, command: install });
+    })());
+  const installOnMerge = async () => {
+    if (!install) return true;
+    const ended = await mergeInstall();
+    if (!ended.block) return true;
+    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: openPr, exit: "blocked", reason: ended.block, cause: "setup", commands: commandsDigest(inputs), notify: inputs.notify, stage: "install" }, token);
+    await finish("blocked", ended.block);
+    return false;
+  };
+  // A merge's install the regeneration check ran and saw fail: the stage Blocks on it, whatever the check concluded.
+  const blockedOnMerge = async () => !!mergeInstalled && !(await installOnMerge());
   // #1321: a resumed work pass whose branch conflicts with the default branch (`firstDraft`) first gets what a send-back's
   // conflict stage gets: Pendulum's draft merge, one conflict pass on its conflicted files, the merge built, checked
   // (update.mjs updateGuard) and pushed. The work pass then goes on from that merge, never from a stale base that invites a
@@ -1250,6 +1288,7 @@ async function main() {
     }
     const firstCheck = openKeptCheck({ inputs, stage: decisionStage });
     firstUnresolved = await updateGuard({ outbox, draft: firstDraft, branch, defaultBranch, judge: firstCheck?.judge ?? null, progress, limited: firstCheck?.limited ?? null, outage: firstCheck?.outage ?? null, timedOut: firstCheck?.timedOut ?? null, issue, regenerate: inputs.regenerate ? { check: regenerateFirst, command: inputs.regenerate } : null, again, answers: conflictAnswers(io), intent: issueData, decisions });
+    if (await blockedOnMerge()) return;
     const pushedFirst = !firstUnresolved && (await outbox.push());
     // What its checks spent after the pass (the conflict check's judge, regeneration fix passes) counts too: a work pass
     // with no budget left never starts, since a harness reads a cap of 0 as none.
@@ -1258,19 +1297,7 @@ async function main() {
     firstStopWhy = firstUnresolved || (!pushedFirst ? `Pendulum's merge of ${defaultBranch} into ${branch}, its conflicts resolved, was not pushed${outbox.error ? `: ${outbox.error}` : ""}; no work pass ran` : capped ? `the conflict pass before the work pass reached ${capped}; Pendulum's merge of ${defaultBranch} was pushed, and no work pass ran` : "");
     firstStop = !!firstStopWhy;
     if (pushedFirst) log(`Pendulum's merge of ${defaultBranch} into ${branch}, its conflicts resolved, pushed as ${outbox.expected().slice(0, 7)}${firstStop ? "" : "; the work pass goes on from it"}`);
-    // The merged tree's install: the default branch may have changed what it installs (its lockfiles, its toolchain).
-    if (!firstStop && install) {
-      const step = { step: "setup", span: true };
-      await progress("install on Pendulum's merge", step);
-      const i = await installDeps(checkout, install, { env: childBase, timeoutMs: remainingMs(deadlineAt), tools: installTools(installTree, inputs.install) });
-      step.end = Date.now();
-      const ended = installEnd(i, { continued: false, command: install });
-      if (ended.block) {
-        await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: openPr, exit: "blocked", reason: ended.block, cause: "setup", commands: commandsDigest(inputs), notify: inputs.notify, stage: "install" }, token);
-        await finish("blocked", ended.block);
-        return;
-      }
-    }
+    if (!firstStop && !(await installOnMerge())) return;
     // The work pass is a fresh one of its own: its record, deaths, session and Block cause are not the conflict pass's.
     if (!firstStop) {
       rec = null;
@@ -1319,7 +1346,8 @@ async function main() {
         planHandover(plan);
         if (planStop.signal.aborted) return;
         const repoNeed = !!needsOf(plan, new Set([...answered.keys(), ...replied])).reason;
-        const overParts = !repoNeed && !proofsOf(planJson) && partsHeld(planJson);
+        const hostNeed = !!hostsOf(plan);
+        const overParts = !repoNeed && !hostNeed && !proofsOf(planJson) && partsHeld(planJson);
         if (overParts) {
           unbuilt().then((none) => {
             if (!none || planStop.signal.aborted) return;
@@ -1329,8 +1357,8 @@ async function main() {
           });
           return;
         }
-        if (!repoNeed && !proofsOf(planJson)) return;
-        log(`plan-time Question: ${repoNeed ? "the plan needs another repository" : "the plan states an acceptance entry's proof no stage here can run"}; stopping the harness`);
+        if (!repoNeed && !hostNeed && !proofsOf(planJson)) return;
+        log(`plan-time Question: ${repoNeed ? "the plan needs another repository" : hostNeed ? "the plan needs a host this stage's sandboxes do not allow" : "the plan states an acceptance entry's proof no stage here can run"}; stopping the harness`);
         stoppedPlan = plan;
         stoppedProofs = planJson;
         planStop.abort();
@@ -1460,14 +1488,17 @@ async function main() {
   await holdIfStopped();
   await io.collect();
   // A plan that needs a change in another repository (its Needs-Repository line, pendulum-objective-plan, lib/one-repo.mjs)
-  // or states a proof no stage here can run (plan.json's `proofs`, lib/proofs.mjs) is a Question at plan time: the
-  // harness stops after its plan, and Pendulum runs no validation, fix pass or exit-record call for it. Whatever it committed anyway still goes up, as a draft. A rebase send-back changes no plan.
+  // or a host this stage's sandboxes do not allow (its Needs-Host line, lib/plan-hosts.mjs), or states a proof no stage
+  // here can run (plan.json's `proofs`, lib/proofs.mjs), is a Question at plan time: the harness stops after its plan, and Pendulum runs no validation, fix pass or exit-record call for it. Whatever it committed anyway still goes up, as a draft. A rebase send-back changes no plan.
   const ignoredNeeds = plannedRepos(io.plan()).ignored;
   if (ignoredNeeds) log(`plan: ${ignoredNeeds} Needs-Repository line(s) name no OWNER/NAME (a placeholder): no need`);
+  const ignoredHosts = plannedHosts(io.plan()).ignored;
+  if (ignoredHosts) log(`plan: ${ignoredHosts} Needs-Host line(s) name no host (a placeholder): no need`);
   // A harness stopped at its plan is asked about that plan, even if it rewrote plan.md or plan.json as it was stopped.
   const needs = needsOf(io.plan()).reason || !stoppedPlan ? needsOf(io.plan()) : needsOf(stoppedPlan);
   const unprovedList = unprovedOf(io.files()[PLAN_FILE]).length ? unprovedOf(io.files()[PLAN_FILE]) : unprovedOf(stoppedProofs);
-  const planNeeds = [needs.reason, proofQuestion(unprovedList, facts)].filter(Boolean).join("; ");
+  const hostNeeds = hostsOf(io.plan()) || (stoppedPlan ? hostsOf(stoppedPlan) : "");
+  const planNeeds = [needs.reason, hostNeeds, proofQuestion(unprovedList, facts)].filter(Boolean).join("; ");
   if (planNeeds) log(`plan-time Question: ${planNeeds}`);
   // A plan past max_parts (partsBlock): the stage Blocks as a plan-time Question stops, with nothing validated or asked.
   const partsHold = planNeeds ? null : (partsStopped ?? ((await unbuilt()) ? partsHeld(io.files()[PLAN_FILE]) : null));
@@ -1475,7 +1506,11 @@ async function main() {
   const planHeld = planNeeds || partsHold?.reason || "";
   const keptCheck = rebaseDraft ? openKeptCheck({ inputs, stage: decisionStage }) : null;
   const unresolved = rebaseDraft ? await updateGuard({ outbox, draft: rebaseDraft, branch, defaultBranch, judge: keptCheck?.judge ?? null, progress, limited: keptCheck?.limited ?? null, outage: keptCheck?.outage ?? null, timedOut: keptCheck?.timedOut ?? null, issue, regenerate: inputs.regenerate ? { check: regenerateFirst, command: inputs.regenerate } : null, again, answers: conflictAnswers(io), intent: issueData, decisions }) : firstUnresolved;
+  if (rebaseDraft && (await blockedOnMerge())) return;
   let pushed = await outbox.push();
+  // A send-back's merge, its conflicts resolved and pushed, whose install was deferred: validation runs on the merge's
+  // install (installOnMerge). Not after a cap, a refusal or a second death, which the stage Blocks on (decideExit).
+  if (rebaseDraft && deferredInstall && !unresolved && pushed && !(rec?.timedOut || rec?.budgetExceeded || rec?.refusal || died >= 2) && !(await installOnMerge())) return;
   // #1348: a person's push to the branch during the run, which the push took as its newest state, with commits of the
   // work it could not carry (they conflict with that push): one conflict pass redoes them on the person's head, within the
   // stage's caps, and Pendulum pushes again; validation then decides whether the work is there (a pass that commits

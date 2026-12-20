@@ -171,10 +171,10 @@ test("doctor's dispatcher ticks row compares the workflow's parsed jobs with thi
   assert.deepEqual(workflowJobDiffs(parseYaml(dropped), parseYaml(shipped)).ticks, ["the dispatch job's if condition"]);
 });
 
-test("#1227: doctor's dispatcher ticks and merge ticks rows pass the local route's render, which has workflow_dispatch alone", async () => {
+test("#1227: doctor's dispatcher ticks and merge ticks rows pass the local route's render, which has workflow_dispatch and issues closed alone", async () => {
   const { renderWorkflow } = await import("../scripts/setup.mjs");
   const local = renderWorkflow(readFileSync(join(import.meta.dirname, "..", "workflow-template.yml"), "utf8"), { harness: "claude", runs_on: "ubuntu-latest", action: { raw: "clockgrove/pendulum@v1.2.3" }, ci_workflow: "Quality", maintainer_ids: { raw: "42" }, route: "local" });
-  assert.deepEqual([Object.keys(parseYaml(local).on), ownedTickCheck(local, {}, { job: false, version: "1.2.3" }).status, mergeTickCheck(local, {}, { job: false }).status], [["workflow_dispatch"], "PASS", "PASS"]);
+  assert.deepEqual([Object.keys(parseYaml(local).on), ownedTickCheck(local, {}, { job: false, version: "1.2.3" }).status, mergeTickCheck(local, {}, { job: false }).status], [["issues", "workflow_dispatch"], "PASS", "PASS"]);
 });
 
 test("doctor's dispatcher ticks row reads a commit pin's release from setup's `# vX.Y.Z`, and never FAILs a pin with none (#966)", async () => {

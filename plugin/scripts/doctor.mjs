@@ -564,16 +564,41 @@ export function workflowSecretChecks(text) {
   return out;
 }
 
-export async function secretChecks({ inputs, repo, accounts = "" }) {
+/**
+ * The local route's wake row (#1502), from the secret `names` the repository's workflow can read (a Set): the cross-wake
+ * job an issue closing runs mints the App's token for each repository whose Objective it blocked from
+ * PENDULUM_APP_ID and PENDULUM_APP_PRIVATE_KEY, so without them no such Objective wakes before its own schedule.
+ */
+export function wakeSecretsVerdict(names) {
+  const missing = ["PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY"].filter((n) => !names.has(n));
+  if (missing.length) return WARN("wake secrets", `missing ${missing.join(", ")}: an issue closing here wakes no Objective it blocks in another repository, which waits for its own schedule`, "run setup's app step (pendulum-setup), or add them: gh secret set NAME");
+  return PASS("wake secrets", "an issue closing here wakes the Objectives it blocks in other repositories where the App is installed");
+}
+
+/** The local route's wake row (wakeSecretsVerdict), from the secret names listed with the developer's gh login. */
+export async function wakeSecretsCheck({ repo }) {
+  const names = await secretNames(repo).catch(() => null);
+  if (!names) return WARN("wake secrets", "could not list secret names, so whether an issue closing here can wake Objectives in other repositories is unknown", "run doctor with a gh login that administers the repository");
+  return wakeSecretsVerdict(names);
+}
+
+/** The secret names the repository's workflows can read: its own and the organization's visible to it. */
+async function secretNames(repo) {
   const names = new Set();
+  for (const s of (await rest(`repos/${repo.full}/actions/secrets?per_page=100`, {}))?.secrets || []) names.add(s.name);
+  // A repository a user owns has no organization: GitHub answers this list with 422, which means none, not unreadable.
+  const org = await rest(`repos/${repo.full}/actions/organization-secrets?per_page=100`, {}).catch((e) => {
+    if (e?.status === 422) return { secrets: [] };
+    throw e;
+  });
+  for (const s of org?.secrets || []) names.add(s.name);
+  return names;
+}
+
+export async function secretChecks({ inputs, repo, accounts = "" }) {
+  let names;
   try {
-    for (const s of (await rest(`repos/${repo.full}/actions/secrets?per_page=100`, {}))?.secrets || []) names.add(s.name);
-    // A repository a user owns has no organization: GitHub answers this list with 422, which means none, not unreadable.
-    const org = await rest(`repos/${repo.full}/actions/organization-secrets?per_page=100`, {}).catch((e) => {
-      if (e?.status === 422) return { secrets: [] };
-      throw e;
-    });
-    for (const s of org?.secrets || []) names.add(s.name);
+    names = await secretNames(repo);
   } catch (e) {
     return [WARN("secrets", `could not list secret names (${String(e.message).slice(0, 100)})`, "run doctor with a gh login that administers the repository")];
   }
@@ -1090,6 +1115,7 @@ export async function githubChecks({ inputs, repo, token, ownToken = null, app, 
     const owned = ownedTickCheck(text, env, { job });
     if (owned) out.push(owned);
     out.push(...workflowSecretChecks(text));
+    if (local && !job && localRoute(workflowValue(text, "PENDULUM_ROUTE"))) out.push(await wakeSecretsCheck({ repo }));
     const waits = longWaitCheck(repoData);
     if (waits) out.push(waits);
   }
@@ -1641,7 +1667,7 @@ export function mergeTickCheck(text, env = process.env, { job = !!env.GITHUB_ACT
   } catch {
     return WARN("merge ticks", "the workflow file could not be parsed here", "re-run setup --apply workflow");
   }
-  // The local route (#1227) has no event trigger: serve runs the merge pass and the queue watch itself, at each tick.
+  // The local route (#1227) ticks no dispatcher on events (an issue closing only wakes other repositories): serve runs the merge pass and the queue watch itself, at each tick.
   if (localRoute(doc?.env?.PENDULUM_ROUTE)) return PASS("merge ticks", "the local route: serve's own ticks run the merge pass and watch the queue");
   const on = doc?.on ?? doc?.true ?? {};
   const types = on?.pull_request?.types;
@@ -1680,7 +1706,7 @@ export function varsInputCheck(text) {
 /**
  * Whether the installed workflow carries the dispatcher's own ticks (workflow-template.yml): its triggers and jobs as
  * this release's renderWorkflow renders them for the same route (the file's PENDULUM_SANDBOX and PENDULUM_ROUTE: the
- * local route's file has workflow_dispatch alone, #1227), compared on structure by
+ * local route's file has workflow_dispatch and issues closed, #1227), compared on structure by
  * workflowJobDiffs. A workflow rendered before a tick (any issue closing, the wake job, the launch jobs' tick on a failed
  * or deferred launch, the sweep's own wakes, the owed image build, an App's review on a Pendulum PR) leaves that wait to
  * GitHub's cron, which fires late or not at all: FAIL from a person's doctor run, WARN inside a run (as mergeTickCheck)
@@ -1706,7 +1732,7 @@ export function ownedTickCheck(text, env = process.env, { job = !!env.GITHUB_ACT
     return (job || unknown ? WARN : FAIL)("dispatcher ticks", `the workflow's ticks differ from this release's render in ${ticks.join(", ")}${unknown}: an Objective whose start failed or was deferred, whose blocker closed, or whose stage died, a review waiting for a third-party reviewer, a sandbox left to sweep or an image build an earlier day left, may stall until GitHub's cron fires, often hours late${also}`, fix);
   }
   if (other.length) return WARN("dispatcher ticks", `every tick is this release's, but the workflow differs from its render in ${other.join(", ")}: rendered by an older or other release`, fix);
-  if (route) return PASS("dispatcher ticks", "the triggers and jobs are this release's render for the local route: workflow_dispatch alone, and serve's own ticks run every wait");
+  if (route) return PASS("dispatcher ticks", "the triggers and jobs are this release's render for the local route: workflow_dispatch, an issue closing that wakes other repositories' Objectives, and serve's own ticks run every wait");
   return PASS("dispatcher ticks", `the triggers and jobs are this release's render${sandbox ? " (sandbox route)" : ""}: a closed issue, a failed launch and the waits only time ends tick the dispatcher on time`);
 }
 
