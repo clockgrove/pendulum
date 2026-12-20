@@ -217,7 +217,7 @@ Every Blocked notice carries one cause code ([bench/README.md](../bench/README.m
 
 ## JSON schemas
 
-Each `--json` output names its schema and major version in `schema`; a renamed, removed or retyped field is a new version.
+Each `--json` output names its schema and major version in `schema`; within 1.x a schema's fields are only added, and a renamed, removed or retyped field (a new major version) waits for 2.0.
 
 | Schema | Printed by |
 | --- | --- |

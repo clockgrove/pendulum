@@ -313,7 +313,7 @@ The progress comment, `ran.account` and the scorecard name each stage's account.
 
 ## Upgrade
 
-Your workflow pins an exact tag (`clockgrove/pendulum@vX.Y.Z`). Pendulum publishes no floating tag, and release tags cannot be moved or deleted: what runs changes only when you upgrade.
+Your workflow pins an exact tag (`clockgrove/pendulum@vX.Y.Z`). No tag floats or moves: Pendulum changes only when you upgrade, while the agent CLI follows `harness_version` (default: its newest release `harness_min_age_days` old).
 
 1. Read the release notes between your tag and the new one.
 2. Re-render the workflow with the new release's setup: `node <pendulum clone at vX.Y.Z>/plugin/scripts/setup.mjs --repo OWNER/NAME --apply workflow --action clockgrove/pendulum@vX.Y.Z --yes`. It keeps your env lines as written and moves the pin. A commit-pinned file gets `@<sha> # <tag>` on every `uses:` line. Re-render on every upgrade: an older file lacks jobs the new Action expects.

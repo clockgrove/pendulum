@@ -43,10 +43,10 @@ copilot plugin install pendulum@clockgrove
 copilot -i "Set up Pendulum for this repository."
 ```
 
-Setup asks before each change (a PR adding `.github/workflows/pendulum.yml`, a GitHub App, labels, a ruleset requiring your CI checks), and you save the model credential with `gh secret set`. For a first run it recommends $5 per job, one Objective at a time, and merging left to you. Then:
+Setup asks before each change (a PR adding `.github/workflows/pendulum.yml`, a GitHub App, labels, a ruleset), and you save the model credential with `gh secret set`. For a first run it recommends $5 per job, one Objective at a time, and merging left to you.
 
 1. Merge the setup PR and ask "Is Pendulum set up correctly here?" It ends with `ready`, or names each fix.
-2. Ask "File a Pendulum Objective: …" ([example](docs/USAGE.md#write-an-objective)). Read the issue, then let it remove `pendulum:draft`.
+2. Ask "File a Pendulum Objective: …" ([example](docs/USAGE.md#write-an-objective)). Read it, then let it remove `pendulum:draft`.
 3. Follow the issue until a reviewed PR waits for your merge.
 
 [Manual setup](docs/INSTALL.md#set-it-up) needs no plugin.
@@ -89,12 +89,12 @@ A label can override the agent and models [per Objective](docs/USAGE.md#choose-t
 - **Caps:** $25 per job and $100 per day by default ([tune them](docs/INSTALL.md#inputs-that-tune-cost)). A run that reported no cost shows as unknown, never estimated.
 - **GitHub:** a private repository needs Pro, Team or Enterprise Cloud, and Pendulum's jobs on GitHub's runners count against its included Actions usage.
 
-[`pendulum report`](docs/REPORT.md) shows where the money went. The [live scorecard](https://clockgrove.github.io/pendulum/) shows how often Objectives merge with no human input.
+[`pendulum report`](docs/REPORT.md) shows where the money went; the [live scorecard](https://clockgrove.github.io/pendulum/), how often Objectives merge untouched.
 
 ## Versions and support
 
-- **Releases:** your workflow pins one exact tag (`vX.Y.Z`); nothing changes until you [upgrade](docs/INSTALL.md#upgrade).
-- **Semantic versioning:** within 1.x a name in [SURFACE.md](docs/SURFACE.md) is only added, never renamed or removed. Fixes ship as patches.
+- **Releases:** you pin one exact tag and Pendulum changes only when you [upgrade](docs/INSTALL.md#upgrade); the agent CLI follows its latest release unless pinned.
+- **Semantic versioning:** within 1.x a name in [SURFACE.md](docs/SURFACE.md) is only added, never renamed or removed; a breaking change waits for 2.0.
 - **Security fixes** go to the latest 1.x release ([SECURITY.md](SECURITY.md)).
 
 ## Documentation
