@@ -72,8 +72,8 @@
       }
     },
     "pendulum-objective-plan": {
-      "sha256": "43a0121a22d0185b9e93f9d16f2f043926455807365d7311d6a55e31aadbb17e",
-      "lines": 47,
+      "sha256": "28b4c2e5f64a379cf3b0bf166e963b65d991b62e9b9a499109872e0dcf2bb64d",
+      "lines": 49,
       "words": 700,
       "files": {
         "agents/openai.yaml": {

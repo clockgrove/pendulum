@@ -16,7 +16,8 @@ const key = (full) => String(full).toLowerCase();
 /**
  * The values of every `KEY: value` line (any case for the key, a leading `- ` or `* ` allowed) outside fenced code.
  * `loose` (a plan line, the harness's own markdown) also takes a numbered item (`1. `), a task-list item (`- [ ] `), a
- * blockquote and a bold key. A plan's Needs-Handover lines (handover.mjs) are read the same way.
+ * blockquote and a bold key. A plan's Needs-Handover lines (handover.mjs) and Needs-Host lines (plan-hosts.mjs) are read
+ * the same way.
  */
 export function keyedLines(text, name, { loose = false } = {}) {
   const out = [];
@@ -37,11 +38,18 @@ export function keyedLines(text, name, { loose = false } = {}) {
   return out;
 }
 
-/** One word as OWNER/NAME, or "" when it is none: a placeholder, or an owner and a name of one character each (`N/A`). */
-function repoWord(word) {
+/** One word of a keyed line with its markdown taken off: trailing punctuation, and backticks, bold or angle brackets around it. */
+export function unwrapWord(word) {
   const trim = (v) => v.replace(/[.,;:]+$/, "");
   let value = trim(String(word || "").trim());
   for (const [a, b] of [["`", "`"], ["**", "**"], ["__", "__"], ["<", ">"], ["`", "`"]]) if (value.length > a.length + b.length && value.startsWith(a) && value.endsWith(b)) value = trim(value.slice(a.length, -b.length).trim());
+  return value;
+}
+
+/** One word as OWNER/NAME, or "" when it is none: a placeholder, or an owner and a name of one character each (`N/A`). */
+function repoWord(word) {
+  const trim = (v) => v.replace(/[.,;:]+$/, "");
+  let value = unwrapWord(word);
   const url = /^(?:https?:\/\/)?(?:www\.)?github\.com\/([^/?#\s]+)\/([^/?#\s]+)/i.exec(value);
   if (url) value = `${url[1]}/${url[2].replace(/\.git$/i, "")}`;
   value = trim(value.replace(/\/$/, ""));

@@ -73,6 +73,7 @@ import { openKeptCheck } from "./lib/kept.mjs";
 import { conflictAnswers, conflictBrief, droppedBrief, droppedRedoBlock, updateGuard } from "./lib/update.mjs";
 import { answerAtStart, openAnswerCheck, reopenQuestion } from "./lib/answer-check.mjs";
 import { declaredQuestion, planNeeds as planNeedsOf, plannedRepos, repliedRepos } from "./lib/one-repo.mjs";
+import { hostQuestion, plannedHosts } from "./lib/plan-hosts.mjs";
 import { judgedAnswers, openPlanAnswerCheck } from "./lib/plan-answer.mjs";
 import { CLEAN_REFUSED, checkoutHolds, continuePrompt, decisionsFed, enterStage, installEnd, interruptedSource, furtherOf, keptPassStart, keptPrompt, loginOf, pauseRecord, recordSourceAttempt, restoreWorkSource } from "./lib/continue.mjs";
 import { openEditCheck } from "./lib/edit-check.mjs";
@@ -1064,6 +1065,9 @@ async function main() {
   const facts = proofFacts({ validation: inputs.validation, ciChecks: inputs.ciChecks, withChecks: backend().gate.commandsWithChecks, decided, off: planCheck.off, hosts: backend().hosts(process.env), issue });
   const unprovedOf = (planJson) => (rebaseMode || typeof planJson !== "string" ? [] : unprovable(planProofsIn(planJson), proofEntries, facts));
   const proofsOf = (planJson) => proofQuestion(unprovedOf(planJson), facts);
+  // The plan-time Question about a host the plan's Needs-Host lines name that this stage's sandboxes do not allow
+  // (lib/plan-hosts.mjs, #1500): its label or setting answers it, so no reply is judged. A rebase send-back changes no plan.
+  const hostsOf = (plan) => (rebaseMode ? "" : hostQuestion(plan, { hosts: facts.hosts, route: backend().name === "local" ? "local" : "runner" }).reason || "");
   // A plan whose parts, with those merged, pass max_parts (ledger.mjs partsBlock, #1325) Blocks while the branch holds
   // no commit of its part yet (none ahead of the default branch), stopped as the plan-time Questions are. Once the part is
   // built it delivers, and a later part's cap is reconcile's, as before. Merged parts and ledger are read once.
@@ -1332,7 +1336,8 @@ async function main() {
         planHandover(plan);
         if (planStop.signal.aborted) return;
         const repoNeed = !!needsOf(plan, new Set([...answered.keys(), ...replied])).reason;
-        const overParts = !repoNeed && !proofsOf(planJson) && partsHeld(planJson);
+        const hostNeed = !!hostsOf(plan);
+        const overParts = !repoNeed && !hostNeed && !proofsOf(planJson) && partsHeld(planJson);
         if (overParts) {
           unbuilt().then((none) => {
             if (!none || planStop.signal.aborted) return;
@@ -1342,8 +1347,8 @@ async function main() {
           });
           return;
         }
-        if (!repoNeed && !proofsOf(planJson)) return;
-        log(`plan-time Question: ${repoNeed ? "the plan needs another repository" : "the plan states an acceptance entry's proof no stage here can run"}; stopping the harness`);
+        if (!repoNeed && !hostNeed && !proofsOf(planJson)) return;
+        log(`plan-time Question: ${repoNeed ? "the plan needs another repository" : hostNeed ? "the plan needs a host this stage's sandboxes do not allow" : "the plan states an acceptance entry's proof no stage here can run"}; stopping the harness`);
         stoppedPlan = plan;
         stoppedProofs = planJson;
         planStop.abort();
@@ -1473,14 +1478,17 @@ async function main() {
   await holdIfStopped();
   await io.collect();
   // A plan that needs a change in another repository (its Needs-Repository line, pendulum-objective-plan, lib/one-repo.mjs)
-  // or states a proof no stage here can run (plan.json's `proofs`, lib/proofs.mjs) is a Question at plan time: the
-  // harness stops after its plan, and Pendulum runs no validation, fix pass or exit-record call for it. Whatever it committed anyway still goes up, as a draft. A rebase send-back changes no plan.
+  // or a host this stage's sandboxes do not allow (its Needs-Host line, lib/plan-hosts.mjs), or states a proof no stage
+  // here can run (plan.json's `proofs`, lib/proofs.mjs), is a Question at plan time: the harness stops after its plan, and Pendulum runs no validation, fix pass or exit-record call for it. Whatever it committed anyway still goes up, as a draft. A rebase send-back changes no plan.
   const ignoredNeeds = plannedRepos(io.plan()).ignored;
   if (ignoredNeeds) log(`plan: ${ignoredNeeds} Needs-Repository line(s) name no OWNER/NAME (a placeholder): no need`);
+  const ignoredHosts = plannedHosts(io.plan()).ignored;
+  if (ignoredHosts) log(`plan: ${ignoredHosts} Needs-Host line(s) name no host (a placeholder): no need`);
   // A harness stopped at its plan is asked about that plan, even if it rewrote plan.md or plan.json as it was stopped.
   const needs = needsOf(io.plan()).reason || !stoppedPlan ? needsOf(io.plan()) : needsOf(stoppedPlan);
   const unprovedList = unprovedOf(io.files()[PLAN_FILE]).length ? unprovedOf(io.files()[PLAN_FILE]) : unprovedOf(stoppedProofs);
-  const planNeeds = [needs.reason, proofQuestion(unprovedList, facts)].filter(Boolean).join("; ");
+  const hostNeeds = hostsOf(io.plan()) || (stoppedPlan ? hostsOf(stoppedPlan) : "");
+  const planNeeds = [needs.reason, hostNeeds, proofQuestion(unprovedList, facts)].filter(Boolean).join("; ");
   if (planNeeds) log(`plan-time Question: ${planNeeds}`);
   // A plan past max_parts (partsBlock): the stage Blocks as a plan-time Question stops, with nothing validated or asked.
   const partsHold = planNeeds ? null : (partsStopped ?? ((await unbuilt()) ? partsHeld(io.files()[PLAN_FILE]) : null));
