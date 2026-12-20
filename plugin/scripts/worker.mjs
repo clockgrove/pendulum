@@ -939,6 +939,9 @@ async function main() {
   const scratch = { install, tools: installTools(installTree, inputs.install), media: backend().name === "local" ? openScratchMedia(join(tmp.pendulum, "scratch-media")) : null, continued: !!continued, follow: handoverFollow(inputs, { installTree, local: backend().name === "local" }) };
   // A continued stage's install that failed on its kept checkout: the pass is told, and finishes it (continue.mjs installEnd).
   let installNote = "";
+  // The install failed on the branch's own tree with Pendulum's merge waiting for its conflict pass (installEnd `later`,
+  // #1499): it runs again on the resolved merge (installOnMerge), before anything that runs on that merge's install.
+  let deferredInstall = false;
   if (install) {
     log(`install: ${install}`);
     const installStep = { step: "setup", first, span: true };
@@ -957,6 +960,7 @@ async function main() {
     // With Pendulum's merge of the default branch waiting for its conflict pass, this install ran on the branch's own
     // tree: one that failed runs again on the resolved merge (installOnMerge, #1499), which may hold the default branch's fix.
     const ended = installEnd(i, { continued: !!continued, command: install, merging: !!(rebaseDraft || firstDraft) });
+    deferredInstall = !!ended.later;
     if (ended.later) log(`${i.reason}; it runs again on Pendulum's merge of ${defaultBranch} once its conflicts are resolved`);
     if (ended.block) {
       const reason = ended.block;
@@ -1188,6 +1192,9 @@ async function main() {
   // The conflict pass's generated files, before the push: the regeneration check on those paths, its red handed to fix
   // passes as a validation red is; still red, the pass is unresolved and nothing goes out.
   const regenerateFirst = async (met) => {
+    // A deferred install first: the regeneration command runs on the merge's install, never on the one that failed.
+    // One that fails again is the stage's install Block (blockedOnMerge), not the generated files'.
+    if (deferredInstall && (await mergeInstall()).block) return "the install on Pendulum's merge failed";
     const g = await validationLoop({ onPhase: progress, progress, outbox, checkout, commands: [], checks: null, regeneration, harness: inputs.harness, effort: efforts.regeneration, model: inputs.model, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard: prompt, env: harnessEnv, deadlineAt, eventsFile, io, drift, progressCheck: openProgressCheck({ inputs, stage: decisionStage }) });
     records.push(...g.usage);
     passes += g.passes || 0;
@@ -1238,18 +1245,26 @@ async function main() {
   // resumed work pass): the default branch may have changed what it installs (its lockfiles, its toolchain, its package
   // manager's settings), and the install before the conflict pass ran on the branch's own tree (#1499). One that fails
   // Blocks the stage; returns whether the stage goes on.
+  // Run once per stage (`mergeInstalled`), whichever of the regeneration check and the stage asks first.
+  let mergeInstalled = null;
+  const mergeInstall = () =>
+    (mergeInstalled ??= (async () => {
+      const step = { step: "setup", span: true };
+      await progress("install on Pendulum's merge", step);
+      const i = await installDeps(checkout, install, { env: childBase, timeoutMs: remainingMs(deadlineAt), tools: installTools(installTree, inputs.install) });
+      step.end = Date.now();
+      return installEnd(i, { continued: false, command: install });
+    })());
   const installOnMerge = async () => {
     if (!install) return true;
-    const step = { step: "setup", span: true };
-    await progress("install on Pendulum's merge", step);
-    const i = await installDeps(checkout, install, { env: childBase, timeoutMs: remainingMs(deadlineAt), tools: installTools(installTree, inputs.install) });
-    step.end = Date.now();
-    const ended = installEnd(i, { continued: false, command: install });
+    const ended = await mergeInstall();
     if (!ended.block) return true;
     await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: openPr, exit: "blocked", reason: ended.block, cause: "setup", commands: commandsDigest(inputs), notify: inputs.notify, stage: "install" }, token);
     await finish("blocked", ended.block);
     return false;
   };
+  // A merge's install the regeneration check ran and saw fail: the stage Blocks on it, whatever the check concluded.
+  const blockedOnMerge = async () => !!mergeInstalled && !(await installOnMerge());
   // #1321: a resumed work pass whose branch conflicts with the default branch (`firstDraft`) first gets what a send-back's
   // conflict stage gets: Pendulum's draft merge, one conflict pass on its conflicted files, the merge built, checked
   // (update.mjs updateGuard) and pushed. The work pass then goes on from that merge, never from a stale base that invites a
@@ -1265,6 +1280,7 @@ async function main() {
     await conflictRerun(conflictBrief({ branch, defaultBranch, draft: firstDraft, cause: "since its last stage", regenerate: inputs.regenerate }));
     const firstCheck = openKeptCheck({ inputs, stage: decisionStage });
     firstUnresolved = await updateGuard({ outbox, draft: firstDraft, branch, defaultBranch, judge: firstCheck?.judge ?? null, progress, limited: firstCheck?.limited ?? null, outage: firstCheck?.outage ?? null, timedOut: firstCheck?.timedOut ?? null, issue, regenerate: inputs.regenerate ? { check: regenerateFirst, command: inputs.regenerate } : null, again, answers: conflictAnswers(io), intent: issueData });
+    if (await blockedOnMerge()) return;
     const pushedFirst = !firstUnresolved && (await outbox.push());
     // What its checks spent after the pass (the conflict check's judge, regeneration fix passes) counts too: a work pass
     // with no budget left never starts, since a harness reads a cap of 0 as none.
@@ -1472,10 +1488,11 @@ async function main() {
   const planHeld = planNeeds || partsHold?.reason || "";
   const keptCheck = rebaseDraft ? openKeptCheck({ inputs, stage: decisionStage }) : null;
   const unresolved = rebaseDraft ? await updateGuard({ outbox, draft: rebaseDraft, branch, defaultBranch, judge: keptCheck?.judge ?? null, progress, limited: keptCheck?.limited ?? null, outage: keptCheck?.outage ?? null, timedOut: keptCheck?.timedOut ?? null, issue, regenerate: inputs.regenerate ? { check: regenerateFirst, command: inputs.regenerate } : null, again, answers: conflictAnswers(io), intent: issueData }) : firstUnresolved;
+  if (rebaseDraft && (await blockedOnMerge())) return;
   let pushed = await outbox.push();
-  // A send-back's merge, its conflicts resolved and pushed: validation runs on its own install (installOnMerge). Not
-  // after a cap, a refusal or a second death, which the stage Blocks on (decideExit).
-  if (rebaseDraft && !unresolved && pushed && !(rec?.timedOut || rec?.budgetExceeded || rec?.refusal || died >= 2) && !(await installOnMerge())) return;
+  // A send-back's merge, its conflicts resolved and pushed, whose install was deferred: validation runs on the merge's
+  // install (installOnMerge). Not after a cap, a refusal or a second death, which the stage Blocks on (decideExit).
+  if (rebaseDraft && deferredInstall && !unresolved && pushed && !(rec?.timedOut || rec?.budgetExceeded || rec?.refusal || died >= 2) && !(await installOnMerge())) return;
   // #1348: a person's push to the branch during the run, which the push took as its newest state, with commits of the
   // work it could not carry (they conflict with that push): one conflict pass redoes them on the person's head, within the
   // stage's caps, and Pendulum pushes again; validation then decides whether the work is there (a pass that commits
