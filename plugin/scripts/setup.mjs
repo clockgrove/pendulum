@@ -737,7 +737,7 @@ export function workflowText({ template, inputs, args, explicit = args, before =
 
 /**
  * The route the workflow states (#1227), from --route or the existing file's PENDULUM_ROUTE (keptArgs): `local`, where
- * every Objective runs on a local serve and the file keeps workflow_dispatch alone of its triggers, or "" (the Action
+ * every Objective runs on a local serve and the file keeps workflow_dispatch and issues closed (a wake only) of its triggers, or "" (the Action
  * takes the Objectives without pendulum:local). Throws on any other value, and on the local route beside a cloud
  * sandbox, whose launch jobs are the Action's.
  */
@@ -1002,7 +1002,7 @@ async function applyWorkflow({ inputs, args, explicit, before, template, checkou
       ? `; WARNING: no repository file found in the setup command to protect; with a sandbox setup runs as root into every stage's image, so add the files it runs to --protected-paths`
       : "";
   const report = settingsReport(before, workflowSettings(text), explicit).map((l) => `\n  ${l}`).join("");
-  const start = localRoute(args.route) ? "where serve reads it: on the local route no event starts it, so nothing runs while no serve does" : "to start the cron";
+  const start = localRoute(args.route) ? "where serve reads it: on the local route only an issue closing starts it, to wake other repositories' Objectives, so nothing runs here while no serve does" : "to start the cron";
   return `wrote ${out}${runner ? `; ${runner.note}` : ""}${added}; commit it on the default branch ${start} (through a pull request once the ruleset is on: direct pushes to a protected branch are refused)${accounts ? `\n  ${accounts}` : ""}${report}`;
 }
 
@@ -1305,8 +1305,9 @@ Without --yes it prints what each step would do and changes nothing.
   --sandbox vercel [--ci-workflow NAME]
       stages run in a cloud sandbox, started by launch jobs (docs/ADAPTERS.md)
   --route local
-      every Objective runs on a local serve (PENDULUM_ROUTE): the workflow keeps workflow_dispatch alone of its
-      triggers and the Action takes no Objective; --route= clears it
+      every Objective runs on a local serve (PENDULUM_ROUTE): the workflow keeps workflow_dispatch and issues
+      closed (a wake of other repositories' Objectives only) of its triggers and the Action takes no Objective;
+      --route= clears it
   --runs-on RUNNER  [--ci-workflow NAME]
       the work and review jobs' runner (Linux); default: the Linux runner of the CI workflow's (NAME, else the one on
       pull_request) job that runs setup or validation, else a required check's, else ubuntu-latest. Doctor's runner
@@ -1459,7 +1460,7 @@ async function main() {
     project: `create the Pendulum Project (v2) with Status ${COLUMNS.join(", ")} and link it, or add missing columns (none on a repository a user owns: no GitHub App can move its cards)`,
     protection: `create or update the "pendulum" ruleset on the default branch (a merge queue where GitHub offers one, required checks ${checksText}, no deletion or force push) and set squash commits to take the PR's title and body; runs as your gh login (needs admin), not the App`,
     "default-token": null,
-    workflow: `write ${args.out || ".github/workflows/pendulum.yml"} from workflow-template.yml${args.preset ? ` with the ${args.preset} preset (${Object.entries(PRESETS[args.preset]).map(([k, v]) => `${k} ${v}`).join(", ")}; a flag beside it wins)${presetNote}` : ""}${args.sandbox ? ` with launch jobs for the ${args.sandbox} sandbox (secrets VERCEL_TOKEN, VERCEL_TEAM_ID, VERCEL_PROJECT_ID)` : ""}${localRoute(args.route) ? " on the local route (PENDULUM_ROUTE local: workflow_dispatch alone of its triggers; every Objective runs on a local serve)" : ""}${before ? `, keeping the settings the existing file states unless a flag gives one` : ""}${accountsLine ? `; ${accountsLine}` : ""}`,
+    workflow: `write ${args.out || ".github/workflows/pendulum.yml"} from workflow-template.yml${args.preset ? ` with the ${args.preset} preset (${Object.entries(PRESETS[args.preset]).map(([k, v]) => `${k} ${v}`).join(", ")}; a flag beside it wins)${presetNote}` : ""}${args.sandbox ? ` with launch jobs for the ${args.sandbox} sandbox (secrets VERCEL_TOKEN, VERCEL_TEAM_ID, VERCEL_PROJECT_ID)` : ""}${localRoute(args.route) ? " on the local route (PENDULUM_ROUTE local: workflow_dispatch and issues closed, a wake only, of its triggers; every Objective runs on a local serve)" : ""}${before ? `, keeping the settings the existing file states unless a flag gives one` : ""}${accountsLine ? `; ${accountsLine}` : ""}`,
   };
   if (!yes) {
     // The default token's line reads which workflows the change reaches, as the user's own gh login (it needs admin).
