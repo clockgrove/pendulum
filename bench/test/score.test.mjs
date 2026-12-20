@@ -13,6 +13,7 @@ import { humanActions, localPendulumActions, markdownTable, scoreObjective, summ
 import { blocked, cleanMerge, humanPush, localMerge, OPERATOR, REPO, snapshotOf, withHandover } from "./fixtures/github.mjs";
 import { CODEX_NO_TOKENS } from "../../plugin/scripts/lib/usage.mjs";
 import { refusedMarker } from "../../plugin/scripts/lib/stop.mjs";
+import { recordLine } from "../../plugin/scripts/lib/logic.mjs";
 import { newForms } from "../../plugin/test/fixtures/progress-new-form.mjs";
 
 const BENCH = join(import.meta.dirname, "..");
@@ -611,6 +612,26 @@ test("#589: the scorecard reads progress comments with the card over their log a
   }
   const local = localMerge(60);
   assert.ok(newForms(local.issueComments).some((x, i) => x.body !== local.issueComments[i].body), "the fixture has progress comments, now in the new form");
+});
+
+test("#1484: local mode: what Pendulum writes as the operator (its Waiting label, a stage's pushes before its card is posted again at its end) is no human action, and time Waiting is not idle; the operator's own Draft label is a human action", () => {
+  const c = localMerge(63);
+  // Activated an hour early and held Waiting on a blocker, then a slot wait to the first run (01:01).
+  c.issueTimeline[0] = { ...c.issueTimeline[0], created_at: "2031-03-01T23:00:00Z" };
+  // The work stage's card, posted again at its end (01:40), its start kept in its `posted` record: the push at 01:30 is the stage's.
+  const work = c.issueComments[0];
+  const [head, ...rest] = work.body.split("\n");
+  c.issueComments[0] = { ...work, created_at: "2031-03-02T01:40:00Z", body: [head, recordLine("posted", { at: work.created_at }), ...rest].join("\n") };
+  c.issueTimeline.push(
+    { event: "labeled", label: { name: "pendulum:waiting" }, actor: OPERATOR, created_at: "2031-03-01T23:00:30Z" },
+    { event: "unlabeled", label: { name: "pendulum:waiting" }, actor: OPERATOR, created_at: "2031-03-02T00:05:00Z" },
+    // Held again while in review, until just before the merge.
+    { event: "labeled", label: { name: "pendulum:waiting" }, actor: OPERATOR, created_at: "2031-03-02T01:52:30Z" },
+    { event: "unlabeled", label: { name: "pendulum:waiting" }, actor: OPERATOR, created_at: "2031-03-02T02:29:30Z" },
+    { event: "labeled", label: { name: "pendulum:draft" }, actor: OPERATOR, created_at: "2031-03-02T02:29:45Z" },
+  );
+  const row = scoreObjective(c, { prices, now: NOW, stallMinutes: 30 });
+  assert.deepEqual([row.walkAway.humanActions, row.walkAway.firstHumanAction.kind, row.walkAway.stall], [1, "labeled pendulum:draft", null]);
 });
 
 test("#1392: local mode: the Blocked label Pendulum lifts after its own resume record is Pendulum's act; lifted with no such record since the Block, it is the person's", () => {
