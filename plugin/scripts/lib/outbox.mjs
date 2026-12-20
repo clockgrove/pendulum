@@ -2638,6 +2638,17 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     return { onto, held: (await git(["merge-base", "--is-ancestor", onto, expected || head])).code === 0 };
   };
 
+  /**
+   * #1481: whether commit `sha` (an object id: Actions' GITHUB_WORKFLOW_SHA, the commit the running workflow file came
+   * from, a pull_request job's being its PR's merge commit) is in the mirror, fetched from GitHub by its id when it is
+   * not yet. false when GitHub has no such commit; `sha` is never read as an option.
+   */
+  box.fetchCommit = async (sha) => {
+    const has = async () => (await git(["cat-file", "-e", "--end-of-options", `${sha}^{commit}`])).code === 0;
+    if (await has()) return true;
+    return (await net("fetch", ["fetch", "-q", "--no-tags", "--end-of-options", "origin", sha])).code === 0 && (await has());
+  };
+
   /** How many commits the default branch has that the Objective's branch (as GitHub has it) lacks. */
   box.behind = async () => (expected ? Number(await must(["rev-list", "--count", `${expected}..${base}`])) || 0 : 0);
 

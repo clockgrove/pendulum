@@ -712,12 +712,12 @@ async function main() {
   const { base, resumed } = outbox;
   // #1451: a setup, install or validation a person's commit on the branch sets in Pendulum's workflow file is this stage's,
   // and what its setup and install run is guarded beside the default branch's.
-  // #1481: on a job whose env may be the branch's, a default branch's setup Pendulum cannot read runs not at all.
-  const branchSet = await branchSettings(inputs, outbox, { local: backend().name === "local", context: { env: process.env, roots: [checkout] }, event: process.env.GITHUB_EVENT_NAME || "" });
+  // #1481: a job whose workflow file is not the default branch's runs the default branch's setup, or, unreadable, none.
+  const branchSet = await branchSettings(inputs, outbox, { local: backend().name === "local", context: { env: process.env, roots: [checkout] }, event: process.env.GITHUB_EVENT_NAME || "", workflowSha: process.env.GITHUB_WORKFLOW_SHA || "" });
   if (branchSet.block) {
     preparing.end();
-    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: null, exit: "blocked", reason: branchSet.block, cause: "setup", notify: inputs.notify, stage: "branch" }, token);
-    await finish("blocked", branchSet.block);
+    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: null, exit: "blocked", reason: branchSet.block.reason, cause: branchSet.block.cause, notify: inputs.notify, stage: "branch" }, token);
+    await finish("blocked", branchSet.block.reason);
     return;
   }
   const identity = await gitIdentity(app, keeper.getter);

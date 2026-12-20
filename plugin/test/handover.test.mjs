@@ -816,7 +816,7 @@ test("#1451: while the Objective's PR is open, `pendulum handover --push` commit
   assert.deepEqual(await stage(), [["PENDULUM_VALIDATION"], ["pnpm check"]]);
 });
 
-test("#1481: off local mode, a stage whose job env carries the branch's changed PENDULUM_SETUP (a pull_request job runs the PR's workflow file) runs the default branch's head's setup, guarded, and records the default branch's commands; one the default branch's head sets where only a runner reads it Blocks a pull_request job", async () => {
+test("#1481: off local mode, a stage's setup is decided by the workflow file its job ran from: one not the default branch's head's (the PR's own, on a pull_request job, whether or not the stage's branch changes it) runs the default branch's head's setup, guarded, with the default branch's commands recorded; a default branch's setup only a runner reads Blocks such a job, and a job run from the default branch's file runs its own", async () => {
   const root = mkdtempSync(join(tmpdir(), "pendulum-handover-"));
   const origin = join(root, "origin.git");
   const work = join(root, "work");
@@ -828,30 +828,35 @@ test("#1481: off local mode, a stage whose job env carries the branch's changed 
   writeFileSync(join(work, wf), file("bash tools/setup.sh", "bash check.sh"));
   git(work, "add", ".");
   git(work, "commit", "-q", "-m", "base");
-  git(work, "push", "-q", "origin", "HEAD:main");
+  git(work, "push", "-q", "origin", "HEAD:main", "HEAD:pendulum/8");
   writeFileSync(join(work, wf), file("pnpm install", "pnpm check"));
   git(work, "commit", "-q", "-am", "a person's hand-over");
   git(work, "push", "-q", "origin", "HEAD:pendulum/7");
-  const inputs = { setup: "pnpm install", install: "auto", validation: ["pnpm check"], validationRun: ["pnpm check"], budgetCommand: "", regenerate: "", commandSources: {} };
+  const rev = (ref) => git(origin, "rev-parse", ref);
+  const prFile = rev("pendulum/7");
   const guarded = [];
-  const outbox = { base: git(origin, "rev-parse", "main"), expected: () => git(origin, "rev-parse", "pendulum/7"), git: (args) => exec("git", ["-C", origin, ...args], { env }), guardAlso: (g) => guarded.push(g.setup) };
-  const s = await branchSettings(inputs, outbox);
-  assert.deepEqual([s.taken, s.unrun], [["PENDULUM_VALIDATION"], ["PENDULUM_SETUP"]]);
-  assert.deepEqual([inputs.setup, inputs.validationRun, guarded], ["bash tools/setup.sh", ["pnpm check"], ["bash tools/setup.sh"]]);
-  assert.deepEqual(inputs.defaultCommands, { setup: "bash tools/setup.sh", install: "auto", validation: ["bash check.sh"] });
-  // The default branch's head sets the setup in a job's env, which Pendulum cannot read as the runner resolves it: a
-  // pull_request job, whose env may be the branch's, runs no setup and Blocks; a job whose env is the default branch's runs its own.
+  const outbox = (branch) => ({ base: rev("main"), expected: () => rev(branch), git: (args) => exec("git", ["-C", origin, ...args], { env }), fetchCommit: async () => true, guardAlso: (g) => guarded.push(g.setup) });
+  const stage = async (branch, event, workflowSha) => {
+    const inputs = { setup: "pnpm install", install: "auto", validation: ["pnpm check"], validationRun: ["pnpm check"], budgetCommand: "", regenerate: "", commandSources: {} };
+    const s = await branchSettings(inputs, outbox(branch), { event, workflowSha });
+    return { s, inputs, block: s.block ? { cause: s.block.cause, code: s.block.code } : null };
+  };
+  // The Objective's PR's own job: its branch changes the setup and the validation.
+  const pr = await stage("pendulum/7", "pull_request", prFile);
+  assert.deepEqual([pr.s.taken, pr.s.unrun], [["PENDULUM_VALIDATION"], ["PENDULUM_SETUP"]]);
+  assert.deepEqual([pr.inputs.setup, pr.inputs.validationRun, guarded], ["bash tools/setup.sh", ["pnpm check"], ["bash tools/setup.sh"]]);
+  assert.deepEqual(pr.inputs.defaultCommands, { setup: "bash tools/setup.sh", install: "auto", validation: ["bash check.sh"] });
+  // Another Objective's work job, started by the dispatcher of PR 7's event: its branch leaves the file alone.
+  const other = await stage("pendulum/8", "pull_request", prFile);
+  assert.deepEqual([other.s.taken, other.inputs.setup, other.block], [[], "bash tools/setup.sh", null]);
+  // The default branch's head sets the setup in a job's env, which only a runner reads.
   git(work, "checkout", "-q", "HEAD~1");
   writeFileSync(join(work, wf), "env:\n  PENDULUM_VALIDATION: bash check.sh\njobs:\n  review:\n    env:\n      PENDULUM_SETUP: bash tools/setup.sh\n");
   git(work, "commit", "-q", "-am", "setup in the job");
   git(work, "push", "-q", "origin", "HEAD:main");
-  const job = (event) => {
-    const mine = { setup: "pnpm install", install: "auto", validation: ["pnpm check"], validationRun: ["pnpm check"], budgetCommand: "", regenerate: "", commandSources: {} };
-    return branchSettings(mine, { ...outbox, base: git(origin, "rev-parse", "main") }, { event }).then((r) => [r.block ?? null, mine.setup]);
-  };
-  const [blocked, kept] = await Promise.all([job("pull_request"), job("workflow_dispatch")]);
-  assert.match(blocked[0], /this pull_request job runs the PR's own workflow file.*Set PENDULUM_SETUP as plain text/);
-  assert.deepEqual([blocked[1], kept], ["pnpm install", [null, "pnpm install"]]);
+  const [blocked, fallback, own] = await Promise.all([stage("pendulum/8", "pull_request", prFile), stage("pendulum/8", "pull_request", ""), stage("pendulum/7", "workflow_dispatch", rev("main"))]);
+  assert.deepEqual([blocked.block, blocked.inputs.setup, fallback.block], [{ cause: "setup", code: "default-setup-unread" }, "pnpm install", { cause: "setup", code: "default-setup-unread" }]);
+  assert.deepEqual([own.block, own.inputs.setup], [null, "pnpm install"]);
 });
 
 test("#1455: a stage's first red, before its hand-over directory is laid, reads a failed check whose workflow file the posted hand-over changes as waiting for it; the pass's Question stands with the hand-over's commands, and with none standing the Block names them", async () => {

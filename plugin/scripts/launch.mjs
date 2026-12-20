@@ -138,7 +138,7 @@ export function refusedCredential(inputs) {
 }
 
 /** The GitHub context a stage's scripts read, as an Actions job has it. */
-const GITHUB_CONTEXT = ["GITHUB_EVENT_NAME", "GITHUB_REPOSITORY", "GITHUB_REPOSITORY_ID", "GITHUB_REPOSITORY_OWNER", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_SERVER_URL", "GITHUB_API_URL", "GITHUB_GRAPHQL_URL", "GITHUB_WORKFLOW_REF"];
+const GITHUB_CONTEXT = ["GITHUB_EVENT_NAME", "GITHUB_REPOSITORY", "GITHUB_REPOSITORY_ID", "GITHUB_REPOSITORY_OWNER", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_SERVER_URL", "GITHUB_API_URL", "GITHUB_GRAPHQL_URL", "GITHUB_WORKFLOW_REF", "GITHUB_WORKFLOW_SHA"];
 
 const clock = (t) => (t && Number.isFinite(Date.parse(t)) ? clockText(t, { seconds: true }) : "?");
 const secs = (ms) => (Number.isFinite(ms) ? `${(ms / 1000).toFixed(1)} s` : "unknown");
