@@ -629,7 +629,7 @@ macOS has none: Seatbelt cannot nest.
 In the harness's own state, only what a run needs is writable; settings, hooks, MCP servers, plugins, skills and other projects are read-only.
 If `srt` leaves PATH mid-stage, it waits up to `PENDULUM_LOCAL_WAIT_MINUTES`, then Blocks naming `npm i -g @anthropic-ai/sandbox-runtime@~0.0.83`.
 
-Codex runs in it only where its own sandbox starts inside, checked once per machine, account and version set.
+Codex runs in it only where its sandbox starts inside, checked once per machine, account and version set.
 Elsewhere `serve` says so once and the other guards apply.
 Commands and file tools run in a login-free executor; `doctor --probe` warns without.
 
