@@ -2494,7 +2494,8 @@ const findingAt = (path, line) => (path ? `\`${shownPath(path)}\`${Number.isInte
  * The record line Pendulum's reviewer's finding starts with (`<!-- pendulum:review-finding {...} -->`), what Pendulum
  * decides on later:
  * `entry`, the acceptance entry a first-pass finding is about (the next review's open findings), `decision`, the
- * trusted writer decision it carries out (findingDecision), and, on a finding fitComments moved to a line GitHub takes, the `path` and `line` it was raised on (`path` null for
+ * trusted writer decision it carries out (findingDecision), `test`, what one of Pendulum's own findings on an entry's
+ * test was raised for (base-proofs.mjs raisedKey), and, on a finding fitComments moved to a line GitHub takes, the `path` and `line` it was raised on (`path` null for
  * the PR as a whole; findingPath). The reviewer's own text is sanitised (`<!--` escaped), so only Pendulum writes it.
  */
 export const findingLine = (v) => recordLine("review-finding", v);
