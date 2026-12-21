@@ -143,7 +143,7 @@ test("#269: a Codex stage on another CODEX_HOME reads nothing in ~/.codex but th
   assert.ok(deniedBy(codexLocalConfig({ home: h, env: { CODEX_HOME: env.CODEX_HOME } })).includes(d));
   // A default-home stage: its own home by its login, config.toml its own.
   const own = deniedBy(codexLocalConfig({ home: h, env: { PATH: env.PATH } })).filter((p) => within(p, d));
-  assert.deepEqual(own, [join(d, "auth.json*"), join(d, "sessions")]);
+  assert.deepEqual(own, [join(d, "auth.json*"), join(d, ".auth-*"), join(d, "sessions")]);
   // ~/.codex a link to its real folder: each entry once (the profile is a TOML table) and where it really is.
   const l = mkdtempSync(join(tmpdir(), "home-"));
   mkdirSync(join(l, "codex-real"));
