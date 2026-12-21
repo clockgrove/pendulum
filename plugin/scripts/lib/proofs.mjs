@@ -14,7 +14,7 @@
 // (plan-answer.mjs), as a repository's is. Whether a stated proof is faithful to the entry's words is the reviewer's to
 // judge; nothing here reads them. Pure: no read, no write.
 import { createHash } from "node:crypto";
-import { allowedBy, clip, commandText, entryKey, entryLabel, marker } from "./logic.mjs";
+import { allowedBy, clip, commandText, entryKey, entryLabel } from "./logic.mjs";
 import { noDecider } from "./one-repo.mjs";
 
 /** How many unprovable entries a Question names before "and N more", each clipped to NAMED_CLIP, so it fits a notice (applyExit's 2000 characters). */
@@ -69,9 +69,6 @@ export const UNRUN_NEEDS = Object.freeze(["protected-path", "unreachable", "miss
  */
 export const TESTED_BY = Object.freeze(["command", "check", "stage"]);
 export const TEST_BEHAVIOUR = Object.freeze(["new", "kept"]);
-
-/** The marker line above Pendulum's line in Objective `issue`'s PR body on how the entries' tests ended on the starting commit (base-proofs.mjs). */
-export const proofsLineMarker = (issue) => marker(issue, "proofs-line");
 
 /**
  * What a stage of this repository runs to prove an entry, from its settings: `commands`, the validation commands

@@ -10,7 +10,7 @@ Every acceptance entry gets a proof a reviewer can run.
 
 ## The real path
 
-Prove each entry through the path the repository's testing guide calls real: the component that owns the behaviour, the real database, the real HTTP or CLI surface, the real browser where the guide places browser tests. One lasting test per claim, asserting exact values, placed where the guide says that kind of test lives. A proof that runs only against a fake, a mock or an in-memory stand-in is not a proof of the entry. Browser proofs run Playwright's installed headless shell; the sandbox refuses full Chrome. If the real path cannot run here (a host denied, a refused launch), never deliver around it: list the entry by its id in exit.json's `unproven` with its command, `why` (`denied-host` with its `hosts`, `sandbox` or `other`) and the `error` it printed, and mark any fake-only test as such in its name or a comment. New behaviour's test must fail without the change; its proof names it (`test`). Delete scaffolding tests the guide calls disposable before handoff. Run a `stage` proof's command here; name it and its result in pr.md. A `decision` proof is proved where that decision says, a `handover` one by the hand-over under `$PENDULUM_HANDOVER`; neither is `unproven`.
+Prove each entry through the path the repository's testing guide calls real: the component that owns the behaviour, the real database, the real HTTP or CLI surface, the real browser where the guide places browser tests. One lasting test per claim, asserting exact values, placed where the guide says that kind of test lives. A proof that runs only against a fake, a mock or an in-memory stand-in is not a proof of the entry. Follow the repository's own skill for running or verifying the project, if any, for each entry it covers, and name its result in pr.md. Browser proofs run Playwright's installed headless shell; the sandbox refuses full Chrome. If the real path cannot run here (a host denied, a refused launch), never deliver around it: list the entry by its id in exit.json's `unproven` with its command, `why` (`denied-host` with its `hosts`, `sandbox` or `other`) and the `error` it printed, and mark any fake-only test as such in its name or a comment. Delete scaffolding tests the guide calls disposable before handoff. Run a `stage` proof's command here; name it and its result in pr.md. A `decision` proof is proved where that decision says, a `handover` one by the hand-over under `$PENDULUM_HANDOVER`; neither is `unproven`.
 
 ## Never weaken a test
 
@@ -32,11 +32,11 @@ A test that fails identically on the untouched base is not yours: before chasing
 
 ## Iterate locally
 
-Read every failure, fix and rerun until green: your iterations are cheap, Pendulum's are not, and a fix of its red that commits nothing, leaves the same failures or brings back an earlier red Blocks the Objective. Run the formatter before the final run.
+Read every failure, fix and rerun until green: a fix of its red that commits nothing, leaves the same failures or brings back an earlier red Blocks the Objective. Run the formatter before the final run.
 
 ## Comments
 
-Comment only what the code does not explain: a non-obvious invariant, a number's source, a workaround's issue. No narration or restated signatures.
+Comment only what the code does not explain: a non-obvious invariant, a number's source, a workaround's issue.
 
 ## Before leaving this step
 

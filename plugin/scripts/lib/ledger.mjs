@@ -45,7 +45,7 @@ const line = (s) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, TEXT_MA
  * A proof's optional `test` (proofs.mjs TESTED_BY, #1556) as `{test: {command, files, behaviour}}`, for the proof to
  * carry; {} for none, or one that is not that shape (a command that is not one line the ledger holds whole, no `files`
  * or one that is no planPath, another `behaviour`). It only adds to a proof, so it never makes the plan a fault: the
- * entry then names no test, which the PR's line says (base-proofs.mjs).
+ * entry then names no test, which the review says (base-proofs.mjs).
  */
 function testOf({ by, test }) {
   const command = typeof test?.command === "string" ? test.command.trim() : "";

@@ -48,7 +48,7 @@ Interface: `plugin/scripts/lib/decider.mjs`. Contract: `plugin/scripts/lib/adapt
 | Call | Module | Asks | With `decision_route: off` |
 | --- | --- | --- | --- |
 | Red-check triage | `lib/triage.mjs` | per failing CI job: rerun or fix; per red validation command: the change's own (never run on the default branch), the fix pass first, or the default branch first | every red goes to the fix pass |
-| Drift advisory | `lib/drift.mjs` | every two minutes while a worker runs | no drift check |
+| Drift advisory | `lib/drift.mjs` | every two minutes of a worker's run | no drift check |
 | Answer gate | `review.mjs` `answerGate` | per part of a review stage's answer and fix commits, with the re-check verdicts; a part more than asked, unsure after a second opinion, or unanswered gets its files reviewed; a third hold in a row Blocks | every such commit gets a review pass |
 | Conflict check | `lib/kept.mjs` | per conflicted file, then hunk, of each side's change | the exact checks only |
 | Answer check | `lib/answer-check.mjs` | per version of the newest writer comment on a Question | the comment resumes it unjudged |
@@ -58,10 +58,10 @@ Interface: `plugin/scripts/lib/decider.mjs`. Contract: `plugin/scripts/lib/adapt
 | Git LFS refusal check | `lib/lfs.mjs` `openLfsCheck` | per Git LFS refusal whose batch API status and object codes name no cause | no quota: the refusal Blocks as setup, still named as Git LFS's |
 | Comment check | `lib/comment-check.mjs` | per set of unread writer comments before a merge | the merge holds until the review stage applies them |
 | Plan-answer check | `lib/plan-answer.mjs` | per repository or acceptance entry a plan-time Question named, once: an answer is recorded | no comment answers it; the Question names both ways out (a decision model, or a split or rewrite), and a rerun on a reply stops at its plan |
-| Base-test check | `lib/base-proofs.mjs` | per acceptance test red only on the starting commit: failed or not runnable | "not settled" |
+| Base-test check | `lib/base-proofs.mjs` | an acceptance test on the starting commit: passed, failed, never ran | "not settled" |
 | Lapse check | `lib/lapse-check.mjs` | `serve`, on a stage that ended with no exit record | the lapse is resumed once |
 
-Triage and drift have their own model settings; other calls use triage's. The finding check is the reviewer's session, no decision call.
+Triage and drift have their own model settings; other calls use triage's. The finding check is the reviewer's own session, no decision call.
 
 | Operation | Does |
 | --- | --- |
@@ -75,8 +75,8 @@ To add a call: define the question (`type: "choice"`, `name`, `instructions`, `c
 - **No answer equals no decider** for triage, drift and the answer, edit and comment checks. The answer gate reads it as undecided. The conflict check re-asks the harness on an unsure, `moot` or `superseded` hosted answer; `no_answer` gets the corrective pass, outages end the stage, others Block. The fix-progress check reads no answer, and a verdict under the floor, as `off`; only `not_closer` at the floor Blocks as the work's.
 - **Outside a stage** (dispatcher, launcher, `serve`) only a hosted provider answers. With no key the answer check waits for the work stage, and the lapse is resumed once (LOCAL.md, The lease and deadlines).
 - **Deciders with the same `stage`** share its concurrency cap, usage-limit stop and usage record.
-- **On `auto`, a hosted provider refusing the key or credits** (`auth`, `billing`) hands the stage's rest to the harness.
-- **A worker key** (`worker_secrets`) never answers decision calls, and `decide` strips every held secret from its input.
+- **On `auto`, a hosted provider refusing the key or credits** (`auth`, `billing`) hands the stage's rest to the harness (logged).
+- **A worker key** (`worker_secrets`) never answers decision calls, and `decide` strips every held secret, worker secrets' too, from its input.
 - **On Copilot each harness call is a premium request.** Doctor warns; use a hosted key or `decision_route: off`.
 
 ### The `vercel-ai-gateway` vendor
@@ -88,7 +88,7 @@ To add a call: define the question (`type: "choice"`, `name`, `instructions`, `c
   - Else unknown cost, with an `UNKNOWN_WHY` code: `decision-no-cost`, `decision-lookup`, `decision`, or `decision-unsettled` (the stage wrote its usage first).
 - **In a stage** (`decider.mjs` `gatewayCall`): a call counts as running, of unknown cost, until priced. It then counts in the stage's spend, `max_usd` and the validation budget, in one usage record labelled `decision` (`decider`, `calls`). The stage's end waits up to two minutes for prices (`settleDecisionCosts`). `result.json` has them in `usd` and as `gatewayDecisionUsd` and `gatewayDecisionCalls`.
 - **Outside a stage** (`lib/decision-spend.mjs`): one line per UTC day, `<!-- pendulum:decision-spend {...} -->`, on the Objective's issue. It goes in a record the check writes anyway, else in the role's comment `<!-- pendulum:<n>:decisions:<role> -->` (`dispatcher`, `launcher`, `serve`, `cli`, `worker`, `review`). `daily_usd` and the scorecard count only lines in Pendulum's comments (`daily_usd` also a pusher's).
-- **No per-call cap.** The key's own budget bounds this route; the drift reserve bounds the advisory.
+- **No per-call cap.** The key's budget bounds this route; the drift reserve, the advisory.
 
 ### The `openrouter` vendor
 

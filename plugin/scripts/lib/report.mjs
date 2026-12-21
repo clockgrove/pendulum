@@ -16,18 +16,21 @@
 // login `--self` names that can push; a stage comment by someone else who can push, or through another App, is a run of
 // unknown cost; anyone else's counts nothing. A MEMBER or COLLABORATOR author can push only on their own permission read
 // (writerBy), as the finish card counts them; one not read is never trusted (unverifiedBy). An artifact a fork's run uploaded is never read (github.mjs ownRunArtifact).
-// No reason, Block text, task card, transcript or credential reaches the report, and no account unless asked for.
+// No reason, Block text, task card, transcript or credential reaches the report, and no account unless asked for; review
+// findings' own text and answers only with `--findings` (findingList).
 
 import { pendulumBuild } from "./release.mjs";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { costOf, coversLine, decisionSpendRecords, loadPrices, stageHarnessOf, stageOf, stageSpendRecords, withLines, ACCOUNT } from "./cost-join.mjs";
 import { WRITE_PERMISSIONS, collaboratorPermission, downloadArtifactResult, graphql, ownRunArtifact, rest } from "./github.mjs";
 import { drive } from "./steps.mjs";
 import { DEFAULTS } from "./inputs.mjs";
+import { codeSpan } from "./card-kit.mjs";
 import { appIdReads, appIdSetLine, appIdWhyText } from "./app-id.mjs";
-import { VERSION_SHAPE as VERSION, reviewPassesRead, FINDING_OUTCOMES, MEMBER_ASSOCIATIONS, STATE_LABELS, decisionSpendEntries, findingsOf, firstPostedAt, ledgerOfComment, loginKey, publishedModels, rebaseCostOf, setSelf, selfLogin, spendParts } from "./logic.mjs";
+import { VERSION_SHAPE as VERSION, reviewPassesRead, FINDING_OUTCOMES, MEMBER_ASSOCIATIONS, STATE_LABELS, decisionSpendEntries, findingsOf, firstPostedAt, ledgerOfComment, loginKey, publishedModels, rebaseCostOf, setSelf, selfLogin, spendParts, bodyFindingId, bodyFindings, findingPath, isBodyFindingId, splitFinding } from "./logic.mjs";
 import { ASKED, CHURN, finishMarker, labelTime, markChurn, modellessStages, pendulumOwn, readSummary, reportStageKind, spendBreakdown, throughApp } from "./finish-card.mjs";
 import { BILLING, BILLING_WORDS, CLAUDE_MODELS, UNKNOWN_WHY, codexRow, longShare, modelName, passKind, sumLong } from "./usage.mjs";
 import { EXPERIMENT_NAME, EXPERIMENT_PREFIX, isExperimentLabel } from "./choice.mjs";
@@ -126,7 +129,7 @@ export function reportModels(values = []) {
 }
 
 /** The cost report's flags `--context` (context-report.mjs) does not take. */
-const CONTEXT_REFUSES = Object.freeze(["label", "parent", "compare", "compare-label", "by", "rates", "app", "self"]);
+const CONTEXT_REFUSES = Object.freeze(["label", "parent", "compare", "compare-label", "by", "rates", "app", "self", "findings"]);
 
 /** Why `pendulum report`'s flags do not make a report (a line for the usage message), or null. */
 export function reportCheck(f) {
@@ -607,7 +610,8 @@ export function cutOf(comments, { reading = null, floor = null, threadsLeft = nu
  * (app-id.mjs readLocalAppId), else `envAppId`; `source.appFrom` names the one taken, or why none was (`unset`,
  * `forbidden`); `self`: the logins `--self` names; `by`: the `--by` values (summaryFor:
  * a merged Objective read from its finish card's summary has no usage artifact read); `stages`: read every Objective's
- * stages, none from its summary (`--rates`). `download(repo, artifact, token)` reads
+ * stages, none from its summary (`--rates`); `findings`: read the text of the merged Objectives' review findings
+ * (`--findings`, findingReads). `download(repo, artifact, token)` reads
  * an artifact's result.json (github.mjs downloadArtifactResult). A BudgetStop ends the reads early, with what was read
  * kept and `source.stopped` set. Its reads are reportReads' steps, made on GitHub (githubReads).
  */
@@ -620,7 +624,7 @@ export function readReport(repo, scope, { download = downloadArtifactResult, ...
  * sub-issues, comments, pulls, permission, timeline, artifacts, download; with its `path` or item), and the report's
  * whole control flow, its plans, stops and skips, is here. Returns readReport's value.
  */
-export function* reportReads(repo, scope, { token, fallback = null, maxCalls = DEFAULT_MAX_CALLS, appId = null, localCopy = null, envAppId = null, self = [], by = [], stages = false, checkout = null, cacheDir = reportCacheDir(repo.full), log = () => {} } = {}) {
+export function* reportReads(repo, scope, { token, fallback = null, maxCalls = DEFAULT_MAX_CALLS, appId = null, localCopy = null, envAppId = null, self = [], by = [], stages = false, findings = false, checkout = null, cacheDir = reportCacheDir(repo.full), log = () => {} } = {}) {
   const budget = new Budget(maxCalls, log);
   const source = { stopped: null, comments: 0, pullsRead: false, artifactsRead: new Set(), artifacts: { listed: 0, downloaded: 0, cached: 0, expired: 0, noResult: 0, failed: 0, unreadable: 0, foreign: 0 }, foreignIssues: new Set(), cut: new Map(), threadsWhole: new Set(), localRecords: 0, selfKnown: false, login: null, appFrom: appId !== null ? "flag" : null };
   const issues = new Map();
@@ -628,6 +632,8 @@ export function* reportReads(repo, scope, { token, fallback = null, maxCalls = D
   let comments = [];
   const artifacts = new Map();
   const summaries = new Map();
+  // What `--findings` reads, by PR (findingReads); null when it was not asked for.
+  const findingPrs = findings ? new Map() : null;
   // The merged Objectives read from their finish card's summary (summaryFor), from the comments read so far.
   const readSummaries = () => {
     summaries.clear();
@@ -819,6 +825,8 @@ export function* reportReads(repo, scope, { token, fallback = null, maxCalls = D
     source.comments = comments.length;
     // The merged Objectives read from their finish card's summary: none of their stages' usage artifacts is read.
     readSummaries();
+    // The review findings asked for (--findings), before the usage artifacts, which the call budget may not reach.
+    if (findingPrs) yield* findingReads(base, mergedFindings({ issues, pulls, comments, scope, mine, source }), { budget, into: findingPrs });
     // The usage artifacts of the Objectives with a stage of Pendulum's own in the period whose record the report needs: one
     // with no spend line (its dollars), or one whose comment has no per-pass ledger line beside its spend line (logic.mjs
     // ledgerOfComment: an older stage, or one whose ledger did not fit) and that no local record on this machine gives the
@@ -899,7 +907,49 @@ export function* reportReads(repo, scope, { token, fallback = null, maxCalls = D
   readSummaries();
   for (const n of issues.keys()) localOf(n);
   source.localRecords = [...local.values()].reduce((s, m) => s + m.size, 0);
-  return { repo, scope, appId: app, self: [...new Set((self || []).map(loginKey))], authors, issues, pulls, comments, artifacts, summaries, local, ...(arms.length ? { arms, started } : {}), source: { ...source, calls: budget } };
+  return { repo, scope, appId: app, self: [...new Set((self || []).map(loginKey))], authors, issues, pulls, comments, artifacts, summaries, local, findingPrs, ...(arms.length ? { arms, started } : {}), source: { ...source, calls: budget } };
+}
+
+/** Comments oldest first. */
+const sorted = (list) => [...list].sort((a, b) => ms(a.created_at) - ms(b.created_at));
+
+/**
+ * The merged Objectives in scope (mergedThreads), each with its review findings from Pendulum's own records (#1557), every
+ * review round of theirs, the ones before the period included: `{issue, recorded, unnamed, items: [{id, outcome, from,
+ * pr}]}`; `recorded` false for one with no findings record, `unnamed` the findings its records count but do not name.
+ */
+function mergedFindings({ issues, pulls, comments, scope, mine, source }) {
+  if (!source.pullsRead) return [];
+  return mergedThreads(issues, pulls, comments, { scope, mine, threadsWhole: new Set(), pullsUnread: source.pullsUnread }).map((n) => {
+    const recorded = findingRecords(n, sorted(comments.filter((c) => markerIssue(c) === n && mine(c))));
+    const items = [...settledFindings(recorded, scope)].map(([id, f]) => ({ id, outcome: f.outcome, from: f.from, pr: f.first.rec.pr }));
+    return { issue: n, recorded: recorded.length > 0, unnamed: recorded.reduce((sum, s) => sum + s.rec.more, 0), items };
+  });
+}
+
+/**
+ * The reads of `--findings`: per PR with a named finding, its line comments (the findings and the answers in their
+ * threads), and, for a finding set out in a review's body, its reviews and its own comments (the answers to those).
+ * `into`, by PR: `{lines, reviews, comments, read}`, `read` naming each list read to its end, so a BudgetStop keeps the
+ * pages read before it and says which are partial.
+ */
+function* findingReads(base, objectives, { budget, into }) {
+  const wanted = new Map();
+  for (const f of objectives.flatMap((o) => o.items)) if (f.pr !== null) wanted.set(f.pr, wanted.get(f.pr) || isBodyFindingId(f.id));
+  if (!wanted.size) return;
+  budget.plan([...wanted.values()].reduce((sum, inBody) => sum + (inBody ? 3 : 1), 0), `the review findings of ${wanted.size} PR(s) (a paged read's first page each, each further page planned as it is reached)`, { atLeast: true });
+  for (const [pr, inBody] of wanted) {
+    const got = { lines: [], reviews: [], comments: [], read: new Set() };
+    into.set(pr, got);
+    yield* pagedReads(`${base}/pulls/${pr}/comments`, budget, "review comments", { into: got.lines, read: { read: "review-comments", pr } });
+    got.read.add("lines");
+    if (inBody) {
+      yield* pagedReads(`${base}/pulls/${pr}/reviews`, budget, "reviews", { into: got.reviews, read: { read: "reviews", pr } });
+      got.read.add("reviews");
+      yield* pagedReads(`${base}/issues/${pr}/comments`, budget, "comments", { into: got.comments, read: { read: "comments", issue: pr } });
+      got.read.add("comments");
+    }
+  }
 }
 
 /**
@@ -1550,7 +1600,6 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
     const isStage = (c) => new RegExp(`^<!-- pendulum:${n}:(?:progress|vendor):`).test(c.body || "");
     const own = summary ? ownAll.filter((c) => !isStage(c)) : ownAll;
     const vouched = summary ? vouchedAll.filter((c) => !isStage(c)) : vouchedAll;
-    const sorted = (list) => [...list].sort((a, b) => ms(a.created_at) - ms(b.created_at));
     const progress = new RegExp(`^<!-- pendulum:${n}:progress:(work|review)[:\\s-]`);
     const vendorHead = new RegExp(`^<!-- pendulum:${n}:vendor:(work|review)[:\\s-]`);
     const keyOf = (body, kind) => new RegExp(`^<!-- pendulum:${n}:${kind}:([A-Za-z0-9:-]{1,100}) -->`).exec(body || "")?.[1] ?? null;
@@ -2091,6 +2140,7 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
       totals: findingTotals,
       byReviewer: [...findingRows.values()],
       byStage: findingStages,
+      list: read.findingPrs ? findingList(read, mine) : null,
     },
     hotSpots: {
       reviewLoops: { rankBy: "reviews", items: rank(objectives.filter((o) => o.reviewRounds > 0).map((o) => ({ issue: o.issue, reviews: o.reviewRounds, reviewerPasses: reviewerPassesOf.get(o.issue) ?? null })), "reviews") },
@@ -2253,6 +2303,86 @@ const noRecordCost = () => ({ ...zeroCost(), unknownRuns: 1, unknownWhy: ["no-re
 /** A count per finding outcome (logic.mjs FINDING_OUTCOMES), each at zero. */
 const zeroOutcomes = () => Object.fromEntries(FINDING_OUTCOMES.map((o) => [o, 0]));
 
+/** Objective `n`'s review stages with a findings record (logic.mjs findingsOf), from Pendulum's own comments `own`, in their order. */
+function findingRecords(n, own) {
+  const head = new RegExp(`^<!-- pendulum:${n}:progress:review:`);
+  return own
+    .filter((c) => head.test(c.body || ""))
+    .map((c) => ({ body: c.body, at: c.created_at, written: c.updated_at ?? c.created_at, rec: findingsOf(c.body) }))
+    .filter((s) => s.rec);
+}
+
+/** Each finding the records (`recorded`, findingRecords, oldest first) name, by id: `{first, outcome, review, from}`, `first` the record that first named it. */
+function settledFindings(recorded, scope) {
+  // An outcome only from a record written before the period's end, so the same period reads the same; a later listed
+  // `open` (no check of that stage's judged it) replaces only an earlier `open`, never a judgement.
+  const byId = new Map();
+  for (const s of recorded) {
+    const settled = !scope.until || ms(s.written) < ms(scope.until);
+    for (const x of s.rec.items) {
+      const had = byId.get(String(x.id));
+      const outcome = !settled ? (had?.outcome ?? "open") : x.listed && had && had.outcome !== "open" ? had.outcome : x.outcome;
+      byId.set(String(x.id), { first: had?.first ?? s, outcome, review: had?.review ?? x.review ?? null, from: had?.from ?? x.from ?? null });
+    }
+  }
+  return byId;
+}
+
+/**
+ * `--findings` (#1557): every named review finding of the Objectives merged in scope, as facts for a model to judge:
+ * where it is, the acceptance entry its record names, how it ended, its text and Pendulum's latest answer to it, each
+ * with its link. The text is a reviewer's own words, untrusted, given as it is and never read here. `textWhy` where it
+ * has none: `stopped` (the call budget stopped before it was read) or `missing` (GitHub no longer holds it, or its
+ * record names no PR). `answerWhy` is `stopped` where the call budget stopped before its answers were all read: `answer`
+ * is then null or an earlier one, never proof of none. `noRecord`: the merged Objectives with no findings record; `unnamed`: findings counted, not named.
+ */
+function findingList({ repo, issues, pulls, comments, scope, source, findingPrs }, mine) {
+  const objectives = mergedFindings({ issues, pulls, comments, scope, mine, source });
+  // GitHub names no App on a line comment, so an answer of Pendulum's is known by the logins its own comments are by.
+  const logins = new Set(comments.filter(mine).map((c) => c.user?.login).filter(Boolean));
+  const items = objectives.flatMap(({ issue, items: found }) =>
+    found.map(({ id, outcome, from, pr }) => {
+      const got = findingPrs.get(pr);
+      const at = got ? findingAt(id, got) : null;
+      const stopped = (list) => pr !== null && !got?.read.has(list);
+      const reply = new RegExp(`^<!-- pendulum:${issue}:reply:${id}(?::\\S+)? -->\\n?`);
+      const answer = sorted([...(got?.lines ?? []), ...(got?.comments ?? [])].filter((c) => logins.has(c.user?.login) && reply.test(c.body || ""))).at(-1);
+      return {
+        issue,
+        pr: pr === null ? null : { number: pr, url: `https://github.com/${repo.full}/pull/${pr}` },
+        id,
+        from,
+        outcome,
+        url: at?.url ?? null,
+        path: at?.path ?? null,
+        line: at?.line ?? null,
+        entry: at?.entry ?? null,
+        text: at?.text ?? null,
+        textWhy: at ? null : stopped(isBodyFindingId(id) ? "reviews" : "lines") ? "stopped" : "missing",
+        answer: answer ? { url: answer.html_url ?? null, text: answer.body.replace(reply, "").trim() } : null,
+        answerWhy: stopped(isBodyFindingId(id) ? "comments" : "lines") ? "stopped" : null,
+      };
+    }),
+  );
+  return { objectives: objectives.length, noRecord: objectives.filter((o) => !o.recorded).map((o) => o.issue), unnamed: objectives.reduce((sum, o) => sum + o.unnamed, 0), items };
+}
+
+/** Finding `id` in what was read of its PR (findingReads), its line the one it was raised on; null when it is not there. */
+function findingAt(id, { lines, reviews }) {
+  const shaped = (body, at) => {
+    const { mark, text } = splitFinding(body);
+    return { ...at, entry: mark?.entry ?? null, text: text.trim() };
+  };
+  const c = lines.find((x) => String(x.id) === id);
+  if (c) {
+    const mark = splitFinding(c.body).mark;
+    // A finding moved to a line GitHub takes names the place it is about in its record.
+    return shaped(c.body, { url: c.html_url ?? null, path: findingPath(c), line: (mark && Object.hasOwn(mark, "path") ? mark.line : (c.original_line ?? c.line)) ?? null });
+  }
+  for (const v of reviews) for (const f of bodyFindings(v.body)) if (bodyFindingId(v.id, f.n) === id) return shaped(f.body, { url: v.html_url ?? null, path: f.path, line: f.line });
+  return null;
+}
+
 /**
  * One Objective's review findings (#546), from the findings records in Pendulum's own review progress comments (`own`,
  * its stage comments, oldest first; logic.mjs findingsOf), never from prose. A finding's outcome is the one the latest
@@ -2268,25 +2398,11 @@ const zeroOutcomes = () => Object.fromEntries(FINDING_OUTCOMES.map((o) => [o, 0]
  * period), or null when it has no findings record at all.
  */
 function findingsFor({ n, own, scope, runOf, reviewStages, rows, stageRows, totals }) {
-  const head = new RegExp(`^<!-- pendulum:${n}:progress:review:`);
-  const recorded = own
-    .filter((c) => head.test(c.body || ""))
-    .map((c) => ({ key: runOf(c.body), at: c.created_at, written: c.updated_at ?? c.created_at, rec: findingsOf(c.body) }))
-    .filter((s) => s.rec && s.key);
+  const recorded = findingRecords(n, own).map((s) => ({ ...s, key: runOf(s.body) })).filter((s) => s.key);
   const counted = recorded.filter((s) => inWindow(s.at, scope));
   const raisedIn = new Map();
   for (const s of recorded) for (const r of s.rec.reviews) if (!raisedIn.has(r)) raisedIn.set(r, s);
-  // An outcome only from a record written before the period's end, so the same period reads the same; a later listed
-  // `open` (no check of that stage's judged it) replaces only an earlier `open`, never a judgement.
-  const byId = new Map();
-  for (const s of recorded) {
-    const settled = !scope.until || ms(s.written) < ms(scope.until);
-    for (const x of s.rec.items) {
-      const had = byId.get(String(x.id));
-      const outcome = !settled ? (had?.outcome ?? "open") : x.listed && had && had.outcome !== "open" ? had.outcome : x.outcome;
-      byId.set(String(x.id), { first: had?.first ?? s, outcome, review: had?.review ?? x.review ?? null, from: had?.from ?? x.from ?? null });
-    }
-  }
+  const byId = settledFindings(recorded, scope);
   if (!counted.length && !byId.size) return null;
   const rowsByKey = new Map(counted.map((s) => [s.key, { issue: n, stage: s.key, model: reviewStages.get(s.key)?.model ?? null, findings: 0, outcomes: zeroOutcomes(), cost: reviewStages.get(s.key)?.cost ?? noRecordCost() }]));
   const rowOf = (key, outside) => {
@@ -2638,7 +2754,7 @@ export function renderReport(r) {
   if (r.comparison) {
     // Two arms: their figures side by side, and the source; no figure across both arms.
     out.push(...renderComparison(r.comparison, r.words));
-    return `${[...out, ...renderRates(r.rates), ...renderSource(r.source)].join("\n")}\n`;
+    return `${[...out, ...renderFindings(r.findings.list), ...renderRates(r.rates), ...renderSource(r.source)].join("\n")}\n`;
   }
   out.push("", "## Totals", "", "Each kind's dollars are apart; they are never added together.", "", table(COST_HEAD, [costCells(r.totals.cost)]));
   out.push("", `- API: ${r.words.api}. Subscription: ${r.words.subscription}. Copilot: ${r.words.credits}. Sandbox: ${r.words.sandbox}.`);
@@ -2688,6 +2804,7 @@ export function renderReport(r) {
     if (rows.length) out.push("", table(["Issue", "Findings", ...f.outcomes, "Review stages", ...COST_HEAD], rows.map((o) => [`#${o.issue}`, ...counts(o.findings), o.findings.reviewStages, ...costCells(o.findings.cost)])));
     if (f.byStage.length) out.push("", table(["Issue", "Review stage", "Model", "Findings raised", ...f.outcomes, ...COST_HEAD], f.byStage.map((x) => [`#${x.issue}`, x.stage, x.model ?? "not recorded", ...counts(x), ...costCells(x.cost)])));
   }
+  out.push(...renderFindings(f.list));
   const h = r.hotSpots;
   out.push("", "## Hot spots", "", "Ranked by exact counts; nothing is flagged against a threshold.");
   const list = (title, items, line) => out.push("", `**${title}**: ${items.length ? items.map(line).join("; ") : "none"}`);
@@ -2713,6 +2830,17 @@ export function renderReport(r) {
   if (fs.pendulumBlocks.uncaused) out[out.length - 1] += `; ${fs.pendulumBlocks.uncaused} Block(s) record no cause`;
   list("PRs Pendulum updated again with no merge between", fs.updates.items, (x) => `#${x.issue} PR #${x.pr}: ${x.updates} updates, first ${x.first}, last ${x.last}, ${x.merged ? `merged ${x.merged}` : x.closed ? `closed unmerged ${x.closed}` : "open"}`);
   return `${[...out, ...renderRates(r.rates), ...renderSource(r.source)].join("\n")}\n`;
+}
+
+/** `--findings`' lines: a row per finding with its links; each text, answer, path and entry in a code span on one line, without control or format characters (bidi overrides), so nothing in it is live Markdown. */
+function renderFindings(list) {
+  if (!list) return [];
+  const link = (text, url) => (url ? `[${text}](${url})` : text);
+  const inert = (t) => codeSpan(stripVTControlCharacters(String(t)).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").trim() || "(empty)");
+  const answer = (x) => (x.answer ? `${inert(x.answer.text)} ${link("answer", x.answer.url)}${x.answerWhy ? `; any later one not read (${x.answerWhy})` : ""}` : x.answerWhy ? `not read (${x.answerWhy})` : "—");
+  const out = ["", "## Findings of merged Objectives", "", `${list.items.length} finding(s) over ${list.objectives} merged Objective(s)${list.unnamed ? `, and ${list.unnamed} more no record names one by one` : ""}${list.noRecord.length ? `; no findings record: ${list.noRecord.map((n) => `#${n}`).join(", ")}` : ""}. The text is each reviewer's own, untrusted.`];
+  if (list.items.length) out.push("", table(["PR", "Finding", "Entry", "Outcome", "Text", "Answer"], list.items.map((x) => [x.pr ? link(`#${x.pr.number}`, x.pr.url) : "not recorded", link(inert(x.path ? `${x.path}${x.line === null ? "" : `:${x.line}`}` : x.id), x.url), x.entry === null ? "—" : inert(x.entry), x.outcome, x.text === null ? `not read (${x.textWhy})` : inert(x.text), answer(x)])));
+  return out;
 }
 
 /** `--rates`' lines: each ratio with its basis, never a dollar figure, then what has none and why. */

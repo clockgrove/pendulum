@@ -58,7 +58,7 @@ import { conflictAnswers, conflictBrief, draftFiles, testedBaseOwed, updateGuard
 import { drive } from "./lib/steps.mjs";
 import { moveRecorder } from "./lib/updates.mjs";
 import { beginStage, endLease, endStage, keepLease } from "./lib/act.mjs";
-import { claimOf, partBrief } from "./lib/ledger.mjs";
+import { claimOf, partBrief, planIn, planProofsIn } from "./lib/ledger.mjs";
 import { recordedAnswers } from "./lib/plan-answer.mjs";
 import { decidedEntries } from "./lib/proofs.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
@@ -149,6 +149,7 @@ import { CODE_SCANNING, answeredReviewers, clearWait, exitUnaddressed, thirdPart
 import { baseCheckRun, baseCheckTick, baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
 import { BASE_PROBE_MS } from "./lib/reds.mjs";
 import { openBaseRuns } from "./lib/base-runs.mjs";
+import { openBaseProofs, openBaseTestCheck, reviewProofs } from "./lib/base-proofs.mjs";
 import { openSharedReds } from "./lib/shared-reds.mjs";
 import { stageSpendLine, usdText } from "./lib/logic.mjs";
 import { stageTends } from "./lib/overlap.mjs";
@@ -1696,6 +1697,8 @@ async function main() {
   let watch = null;
   // A pre-review pass still waiting for the checks beside the reviewer (reviewOverlap): ended with the stage.
   let stopOverlap = null;
+  // The acceptance entries' tests on the starting commit beside the reviewer (lib/base-proofs.mjs): ended with the stage.
+  let baseProofs = null;
   // Automatic account choice on GitHub Actions and the cloud sandbox (lib/route-holds.mjs routeLimits, #268): a usage
   // limit holds this stage's account in Pendulum's records on GitHub, and the review goes on on a free one.
   let limits = null;
@@ -1734,6 +1737,7 @@ async function main() {
   const finish = async (exit, reason, outage = null, usageLimit = null, wait = null) => {
     watch?.stop();
     stopOverlap?.();
+    baseProofs?.take();
     if (!claimExit()) return parked();
     return finishNow(exit, reason, outage, usageLimit, wait);
   };
@@ -1871,6 +1875,7 @@ async function main() {
     throw e;
   } finally {
     stopInstall?.stop();
+    await baseProofs?.end();
   }
 
   async function run() {
@@ -2659,6 +2664,21 @@ async function main() {
     // The reviewer's effort is passed on its call: no harness applies its reviewer agent file's effort to this run.
     log(`reviewer on ${inputs.reviewerHarness}: ${inputs.reviewerModel || `${inputs.reviewerHarness}'s default model`} at ${inputs.reviewerEffort || `${inputs.reviewerHarness}'s default effort`}`);
     await progress(`reviewer ${inputs.reviewerModel || inputs.reviewerHarness}${overlap ? overlap.besideText() : ""}`, { step: "review", model: inputs.reviewerModel || null, harness: inputs.reviewerHarness, beside: !!overlap?.besideText() });
+    // Each acceptance entry's own test on the commit the PR started from (#1556), beside the reviewer: once per review
+    // of a head, for the tests this review's diff changes. What it has when the review is ready goes up with it.
+    await baseProofs?.end();
+    baseProofs = !ledgerNow || ledgerNow.unread ? null : openBaseProofs({
+      checkout,
+      git: outbox.git,
+      base: outbox.base,
+      head: read.head,
+      plan: planProofsIn(planIn(ledgerNow)),
+      entries: acceptanceEntries(issueData.body),
+      claim: claimOf(exitsNow, pr.number),
+      changed: diffPaths(reviewDiff),
+      scratch: { install, tools: scratch.tools, media: scratch.media, env: passEnv, timeoutMs: remainingMs(deadlineAt) },
+      judge: openBaseTestCheck({ inputs, stage: decisionStage }),
+    });
   }
   // A foundation Objective's second pass (foundationReview). Where the backend keeps each harness run apart (local mode,
   // backend.mjs `apart`), it starts beside the first (#906): neither reads the other's answer, so the review takes about
@@ -2941,8 +2961,10 @@ async function main() {
           },
         )
       : [];
+  const proofs = alreadyReviewed ? null : reviewProofs(baseProofs?.take(), { safetyOnly: inputs.reviewPolicy === SAFETY_ONLY });
+  if (proofs) log(proofs.line);
   const post = !alreadyReviewed
-    ? reviewPost({ issue, review: reviewOf(answer), diff, entries, ok: answer.ok, deferred: part?.deferred ?? [], foundation: found?.review ?? null, since: sinceReviewed, decisions, open: openFindings })
+    ? reviewPost({ issue, review: reviewOf(answer), diff, entries, ok: answer.ok, deferred: part?.deferred ?? [], foundation: found?.review ?? null, since: sinceReviewed, decisions, open: openFindings, proofs })
     : found
       ? reviewPost({ issue, review: null, diff, entries, foundation: found.review })
       : null;
@@ -3063,10 +3085,10 @@ async function main() {
   // What the check found on each finding it left open (a failed test, a no, a test it could not run), for the exit (#516).
   const checkFound = [];
   // The finding check judges answers by the rule files the reviewer got (ruleFiles: the default branch's, never the PR's),
-  // each to its first 64 KiB, the bound this prompt's one AGENTS.md read had.
+  // each to its first 64 KiB, the bound this prompt's one AGENTS.md read had; last, so a long one never cuts the rest.
   const findingRules = () => {
     const cut = (text) => Buffer.from(text).subarray(0, 64 * 1024).toString();
-    return [...(ruleFiles || []).map((f) => `${f.path} (as the default branch holds it):\n${cut(f.text)}`), `Protected paths (never committed: a change to one is handed over, made in the hand-over directory): ${protectedList.join(", ")}`, inputs.validation.length ? `Validation commands: ${inputs.validation.join("; ")}` : ""].filter(Boolean).join("\n\n");
+    return [`Protected paths (never committed: a change to one is handed over, made in the hand-over directory): ${protectedList.join(", ")}`, inputs.validation.length ? `Validation commands: ${inputs.validation.join("; ")}` : "", ...(ruleFiles || []).map((f) => `${f.path} (as the default branch holds it):\n${cut(f.text)}`)].filter(Boolean).join("\n\n");
   };
   // The hand-over as the answer pass left it (#705): the one its hand-over directory holds (handoverChecker), else the one Pendulum's
   // comment on the issue carries (handoverPosted); null for none. A fix to a protected file is only there.

@@ -52,14 +52,14 @@ Ready Objectives start by priority (`P0` to `P2`, then lowest issue number), up 
 
 ### Split Objectives and the plan ledger
 
-The plan comment ends with the plan ledger: each checklist item with an id, the acceptance entries it serves, and the PR that delivered it, `open`, or dropped with a reason. Each work stage's PR claims its items; only its merge books them. What is left comes from the ledger, never the worker:
+The plan comment ends with the plan ledger: each checklist item with an id, the acceptance entries it serves, and the PR that delivered it, `open`, or dropped with a reason. Each work stage's PR claims its items; only its merge books them. The ledger, never the worker, says what is left:
 
 - **Merged with items open:** the PR says `Refs #N`, the issue stays open, and the next part starts from the default branch.
 - **Merged with nothing open:** the PR says `Closes #N`, and the Objective is Done.
 - **Review:** the reviewer judges the items the PR claims. An acceptance entry that only later items serve is deferred, not "not met".
 - **Revisions:** a later part may add items or drop open ones with a reason; booked items never change. The ledger lists each revision.
 - **Blocks at the exit:** a malformed plan, an item that serves no entry, an entry no item serves or no proof states, a proof naming an unlisted command or check, or a claim empty or naming an unknown or booked item.
-- **No ledger** (none on its plan comment): the Objective Blocks. Restart it (`pendulum:restart`) to plan it again; the new plan marks work its merged PRs already delivered as done, and Pendulum checks each such PR.
+- **No ledger** (none on its plan comment): the Objective Blocks. Restart it (`pendulum:restart`) to plan it again; the new plan marks work merged PRs delivered as done, and Pendulum checks each.
 - **A blocked part you merge by hand** books what its exit claimed; whatever is left goes to the next part.
 
 ## Choose the harness and models
@@ -164,7 +164,7 @@ The first work stage plans from the title, body, and harness, model and host lab
 Two states mean Pendulum needs you. Neither holds up the queue.
 
 - **Blocked:** the issue comment gives the reason, the fix, and whether to resume or restart. The card moves to Blocked; any PR becomes a draft.
-- **Question:** the work depends on a decision that would change or remove an existing public contract, contradict a recorded decision, or grant new access. The worker takes the simplest reading, finishes the rest, and asks in the draft PR's body. Plan-time Questions come on the issue ([below](#questions-before-any-code)).
+- **Question:** the work depends on a decision that would change or remove an existing public contract, contradict a recorded decision, or grant new access. The worker takes the simplest reading, finishes the rest, and asks in the draft PR. Plan-time Questions come on the issue ([below](#questions-before-any-code)).
 
 Then:
 
@@ -183,11 +183,11 @@ A comment counts only when its author has write access or is a maintainer the wo
 
 ## Pendulum merges on its own
 
-Code lands with no human read. The gate is your CI's checks on the reviewed head and the integrated commit, the comment-only reviewer pass (acceptance, `AGENTS.md` and `CLAUDE.md` rules, engineering defects), and any merge queue's re-run. With no required check, a reviewed PR Blocks instead of merging. `PENDULUM_AUTO_MERGE: false` leaves ready PRs for a person to merge.
+Code lands with no human read. The gate is your CI's checks on the reviewed head and the integrated commit, the comment-only reviewer pass (acceptance, `AGENTS.md`, `CLAUDE.md` and `REVIEW.md` rules, engineering defects), and any merge queue's re-run. With no required check, a reviewed PR Blocks instead of merging. `PENDULUM_AUTO_MERGE: false` leaves ready PRs for a person.
 
-- **Test proof:** Pendulum runs each acceptance entry's test on the starting commit. One for new behaviour passing there goes back to the worker once. The PR body shows results; none Block.
+- **Test proof:** beside the reviewer (not for `--here`), changed acceptance tests run on the starting commit. A new behaviour's passing there is a finding.
 - **The reviewer runs beside the first CI run;** the answer pass starts when the review is posted. A red found by then is the answer pass's; a later one gets a fix pass.
-- **A red merge-queue run caused by the PR** gets a fix pass before any Block, and more while each makes progress, so CI can run the full suite only there. Without a decider, unattributed queue failures get one too.
+- **A red merge-queue run caused by the PR** gets a fix pass before any Block, and more while each makes progress, so CI can run the full suite only there. Without a decider, one neither GitHub's nor the default branch's gets it too.
 - **A flaky or unreadable queue red** is enqueued again once. The same failure after its fix pass Blocks, naming the job and its first failing line.
 - **Hold a ready PR** with `pendulum:merge-hold` on the Objective or its PR: it stays out of the merge queue (a queued one comes out) while other passes go on. A writer's removal enqueues it next pass. A PR you dequeue by hand stays out until re-enqueued or a new head is pushed.
 - **Push to an Objective's branch anytime.** A stage takes your push as the head, carrying its commits onto it; one that conflicts gets a pass to redo it. If it cannot run or ends early, the stage Blocks, naming where the commit is kept.
@@ -221,18 +221,20 @@ On Actions and the cloud sandbox, the merged PR's body gets the card's headline;
 **Every figure comes from a record, never an estimate.** The card trusts only Pendulum's own markers: its login on this route, or its App matched by id (`app_id`, or `PENDULUM_LOCAL_APP_ID`). Anyone else's stage comment, a writer's or another App's, is a run of unknown cost, and the total says "+ unknown".
 
 - **Clock:** from the first activation (usually Draft's removal) to the merge, Block, Question or close.
-- **Waits:** from a Blocked or Question notice to the next stage; a stage paused on a usage limit or outage, to the next stage; and another issue's blocked-by relation before the first stage, to its close or removal. A gap with no record is no wait.
+- **Waits:** from a Blocked or Question notice to the next stage; a stage paused on a usage limit or outage, to the next stage; and another issue's blocked-by relation before the first stage, to its close or removal. No time counts twice; an unrecorded gap is no wait.
 - **Stage time:** Run details splits each work stage's harness time by kind, with its three slowest commands ([REPORT.md](REPORT.md#where-a-stages-time-went)).
-- **Stage names:** "Plan + build" ("Build" with no plan), "Part 2", "Rebase", "Work" or "Review", numbered when repeated. Past 20 rows, like stages in a row fold into one ("Review ×3").
-- **Dollars:** each stage's spend line, else its own run's usage artifact (`pendulum-usage-<issue>`, `-review`), never a fork's; with neither, unknown. CI minutes are not included.
-- **Where the money went:** shown for a split Objective, any overhead, or any answer or fix pass. One table is what the issue asked for (work, review, answering, fixing CI, AI judge calls); the other is overhead Pendulum caused (rebases after other merges, catch-up passes, reruns after a Block, review stages that only judged answers).
+- **Stage names:** "Plan + build" ("Build" with no plan), "Part 2", "Rebase", "Work" or "Review", numbered when repeated. Past 20 rows, consecutive like stages fold into one ("Review ×3").
+- **Dollars:** each stage's spend line, else its own run's usage artifact (`pendulum-usage-<issue>`, `-review`), never a fork's; else unknown. Rows round to cents adding up to the total. CI minutes are excluded.
+- **Where the money went:** shown for a split Objective, overhead, or an answer or fix pass. One table is what the issue asked for (work, review, answering, fixing CI, AI judge calls); the other, overhead Pendulum caused (rebases after other merges, catch-up passes, reruns after a Block, review stages that only judged answers).
 - **The change:** commits, lines and files from the merged PRs. **CI checks:** each check's latest completed run on the commit that gated the merge.
+
+It counts no human actions or added tests.
 
 ## Siblings that touch the same files
 
 When two Objectives edit the same lines, Pendulum merges the default branch into the later; its worker resolves conflicted files, checked to keep both sides, or what two different models agree the default branch requires. A doubted result Blocks; `pendulum accept-merge` shows it, `--accept <sha>` pushes and resumes. Adjacent JSON keys and Markdown sections keep both. After `rebase_limit` rebases in 24 hours, it Blocks. Without a merge queue, a PR merely behind gets update-branch.
 
-An Objective's known files are its open PR's and its plan.json items' `files`; before its plan, it overlaps nothing. Two PRs conflict when a trial merge (`git merge-tree`) of both heads clashes.
+An Objective's known files are its open PR's and plan.json items' `files`; before its plan, none. Two PRs conflict when a trial merge (`git merge-tree`) of both heads clashes.
 
 - **Starting:** every Queued Objective starts as slots allow; a comment names active siblings sharing its files.
 - **Review:** every PR is reviewed when ready, conflicts or not.

@@ -84,9 +84,9 @@
       }
     },
     "pendulum-prove-acceptance": {
-      "sha256": "7f199eadb765086e13997ba6c5a03979a9c92b6cb6480849c30fd60b887875cd",
+      "sha256": "6840ec5cef3366ad093919c5547e8c639c05cf4b43cdc2551a5e4bbca58c853f",
       "lines": 44,
-      "words": 700,
+      "words": 698,
       "files": {
         "agents/openai.yaml": {
           "sha256": "1547cc657528cab6dd0ccfc3ec669c9bdb22d5ca1e2bd716f9577cd8cf049136",
@@ -96,9 +96,9 @@
       }
     },
     "pendulum-report": {
-      "sha256": "b706d5eb7dc10c58459f6d6a73a5501aa0f7431bb740ce8c7c8a35231d35e555",
+      "sha256": "aa6828fca6450db514074d6879127cb69db8dc594328f6a359906e05efbcf919",
       "lines": 32,
-      "words": 675,
+      "words": 698,
       "files": {
         "context.md": {
           "sha256": "462db88431bafc871fc5fc5158fac3ade7b2aca0cb43254b85b2e8344421143f",
@@ -111,9 +111,14 @@
           "words": 894
         },
         "reference.md": {
-          "sha256": "24d599b32b4fe8e02f60f8100f241ff41c919f7793fa51a6b7799e2849d1375e",
+          "sha256": "5e1b3db0142f172a7865ac8943a26cef0375f6cb0a0f96599331a358c0b161d9",
           "lines": 24,
-          "words": 1249
+          "words": 1269
+        },
+        "repeats.md": {
+          "sha256": "a77eb5b7ceaf4ac574d2419042eae8b8b8a537e4645f01ed5d2688a52d328056",
+          "lines": 56,
+          "words": 735
         }
       }
     },
@@ -135,9 +140,9 @@
       }
     },
     "pendulum-review-pr": {
-      "sha256": "a9b9129edf354ea4e827065e3fd43fdac2c964500fb92859c0d631566434c80d",
+      "sha256": "07b5e16b7594c2afa42d831f9d3d8ae701a4123ba2b105bf692fff2ea451a507",
       "lines": 51,
-      "words": 700,
+      "words": 699,
       "files": {
         "agents/openai.yaml": {
           "sha256": "f063214cb1f6d39628390a15f88c1ebe5130b8aaf8c96e86743775e00caebb4e",
@@ -145,9 +150,9 @@
           "words": 22
         },
         "reference.md": {
-          "sha256": "c6d70b4bcb133a06dd21abff8c545fe3e2494f111ee4cbef63ebbf2c92343cdd",
-          "lines": 90,
-          "words": 2429
+          "sha256": "81b445fbd4973dbd78a4eff0eef61b41606273fd8a482e125698980ff0d66cdb",
+          "lines": 91,
+          "words": 2480
         }
       }
     },

@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WRITE_PERMISSIONS } from "../scripts/lib/github.mjs";
-import { blockMarker, decisionSpendMarker, findingsMarker, findingsOf, harnessMarker, ledgerMarker, ledgerOfComment, rebaseCostMarker, setSelf, setVerified, spendMarker, stageSpendLine, unverifiedAuthors } from "../scripts/lib/logic.mjs";
+import { blockMarker, decisionSpendMarker, findingLine, findingsMarker, findingsOf, harnessMarker, ledgerMarker, ledgerOfComment, rebaseCostMarker, reviewBody, setSelf, setVerified, spendMarker, stageSpendLine, unverifiedAuthors } from "../scripts/lib/logic.mjs";
 import { pendulumBuild } from "../scripts/lib/release.mjs";
 import { progressTail, writeUsage } from "../scripts/lib/session.mjs";
 import { costOf, loadPrices } from "../scripts/lib/cost-join.mjs";
@@ -279,7 +279,7 @@ test("report: --json keeps its schema: every field the documented shape names, o
   const { json: r } = await report(world(), { since: "2026-11-17", by: "account" });
   const keys = (o) => Object.keys(o).sort();
   assert.deepEqual(keys(r), ["breakdowns", "comparison", "faults", "findings", "generatedAt", "hotSpots", "objectives", "pendulum", "rates", "repository", "schema", "scope", "source", "totals", "unknown", "words"]);
-  assert.deepEqual(keys(r.findings), ["byReviewer", "byStage", "outcomes", "totals"]);
+  assert.deepEqual(keys(r.findings), ["byReviewer", "byStage", "list", "outcomes", "totals"]);
   assert.deepEqual(keys(r.findings.totals), ["cost", "findings", "outcomes", "reviewStages", "unnamed"]);
   assert.deepEqual(keys(r.scope), ["by", "compare", "defaultPeriod", "issues", "label", "parent", "since", "until"]);
   assert.deepEqual(keys(r.words), ["api", "credits", "sandbox", "subscription", "unknown"]);
@@ -759,6 +759,45 @@ test("report (#546): each finding counts once, at the outcome its latest record 
   assert.match(md, /^## Review findings$/m);
   assert.match(md, /^\| claude-fable-5-2 \| 2 \| 1 \| 0 \| 1 \| 0 \| 0 \| 0 \| 0 \| 1 \| \$0\.40 \|/m);
   assert.match(md, /^\| greptile-apps\[bot\] \(outside Pendulum\) \| 1 \| 0 \| 0 \| 0 \| 0 \| 0 \| 0 \| 1 \| — \|/m);
+});
+
+test("report (#1557): --findings lists a merged Objective's findings, each with its links, entry, outcome, text and answer", async () => {
+  const line = (id, user, body, more = {}) => ({ id, user, body, path: "src/a", line: null, original_line: 7, html_url: `https://x/c${id}`, created_at: "2026-11-17T06:30:00Z", ...more });
+  const w = {
+    ...reviewed([comment(110, "<!-- pendulum:11:reply:r1101-1 -->\nDeclined: the entry allows it.", { user: ME, at: "2026-11-17T07:00:00Z" })]),
+    issues: [{ ...reviewed().issues[0], state: "closed" }],
+    pulls: [{ number: 110, head: { ref: "pendulum/11", repo: { id: 1 } }, base: { repo: { id: 1 } }, state: "closed", merged_at: "2026-11-17T09:00:00Z", created_at: "2026-11-17T05:00:00Z", updated_at: "2026-11-17T09:00:00Z" }],
+    reviewComments: { 110: [line(1, BOT, `${findingLine({ entry: "2" })}\nThe total is wrong.`), line(5, ME, "<!-- pendulum:11:reply:1 -->\nFixed.", { in_reply_to_id: 1 }), line(6, { login: "stranger", type: "User" }, "<!-- pendulum:11:reply:1 -->\nForged.", { in_reply_to_id: 1, created_at: "2026-11-17T07:30:00Z" })] },
+    reviews: { 110: [{ id: 1101, html_url: "https://x/r1101", body: reviewBody("", [{ path: "src/b", line: 3, body: "Not needed." }]) }] },
+  };
+  const full = await report(w, { issue: 11, findings: true });
+  const r = full.json;
+  const { items, ...rest } = r.findings.list;
+  assert.deepEqual(rest, { objectives: 1, noRecord: [], unnamed: 0 });
+  const facts = items.map((x) => [x.id, x.pr.number, x.outcome, x.url, x.path, x.line, x.entry, x.textWhy, x.answer?.url ?? null]);
+  assert.deepEqual(facts, [
+    ["1", 110, "fixed-test", "https://x/c1", "src/a", 7, "2", null, "https://x/c5"],
+    ["r1101-1", 110, "answered", "https://x/r1101", "src/b", 3, null, null, null],
+    ["3", 110, "open", null, null, null, null, "missing", null],
+  ]);
+  assert.equal(items[0].text, "The total is wrong.");
+  assert.deepEqual(items.map((x) => x.answer?.text ?? null), ["Fixed.", "Declined: the entry allows it.", null]);
+  assert.deepEqual(items.map((x) => x.answerWhy), [null, null, null]);
+  // The call budget stops before the PR's own comments: the body finding's answer is unread, not absent.
+  const before = full.steps.findIndex((s) => s.read === "comments" && s.issue === 110);
+  const cut = await report(w, { issue: 11, findings: true, "max-calls": before });
+  assert.deepEqual(cut.json.findings.list.items.map((x) => [x.textWhy, x.answer?.text ?? null, x.answerWhy]), [[null, "Fixed.", null], [null, null, "stopped"], ["missing", null, null]]);
+  // In the Markdown, a reviewer's text and path are code spans, so neither is live; the JSON keeps them as given.
+  const hostile = "@x `#1` ![i](u)\u202e\u0007 <b>";
+  w.reviewComments[110][0] = line(1, BOT, hostile, { path: "a](u) [`b" });
+  const shown = (await report(w, { issue: 11, findings: true })).json;
+  assert.equal(shown.findings.list.items[0].text, hostile);
+  const row = renderReport(shown).split("\n").find((l) => l.includes("https://x/c1"));
+  assert.ok(row.includes("| [`` a](u) [`b:7 ``](https://x/c1) |") && row.includes("| `` @x `#1` ![i](u) <b> `` |"), row);
+  // A plain report reads none of them.
+  const plain = await report(w, { issue: 11 });
+  assert.equal(plain.json.findings.list, null);
+  assert.equal(plain.steps.some((s) => s.read === "review-comments" || s.read === "reviews"), false);
 });
 
 test("report (#546): a forged findings record counts nothing: a stranger's, a member's who is not Pendulum, and one outside a review stage's progress comment", async () => {

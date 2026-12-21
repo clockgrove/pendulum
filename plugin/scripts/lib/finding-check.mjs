@@ -29,11 +29,13 @@ import { runError } from "./adapters/decider-harness.mjs";
 import { listReviewComments, postReply, rest, resolveThread, reviewThreads } from "./github.mjs";
 import { parseReplies, sanitize } from "./handoff.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
-import { CODE_SCANNING, acceptanceEntries, commandText, findingDecision, handledReply, isBodyFindingId, marker, promptDiff } from "./logic.mjs";
-import { USAGE_LIMIT, runHarness } from "./harness.mjs";
+import { CODE_SCANNING, acceptanceEntries, commandText, coverReads, dependencyFile, dependencyKind, findingDecision, governingLock, handledReply, isBodyFindingId, lockCandidates, lockfileChanged, marker, packageInstallChanged, packageOutsideLockChanged, promptDiff } from "./logic.mjs";
+import { runValidation } from "./checkout.mjs";
+import { backend } from "./backend.mjs";
+import { USAGE_LIMIT, runHarness, scrubbedEnv } from "./harness.mjs";
+import { exec } from "./proc.mjs";
 import { simpleCommand } from "./shell.mjs";
 import { shellQuote } from "./handover.mjs";
-import { TEST_MIN_MS, TEST_RESERVE_MS, checkoutGit, openTestTree } from "./test-trees.mjs";
 import { hunksOf, newLine } from "./kept.mjs";
 import { drive } from "./steps.mjs";
 
@@ -281,7 +283,7 @@ export function recheckPrompt({ repo, prNumber, head = null, items = [], diffs =
       `The working directory is the repository at that head${head ? `, ${head}` : ""}. Read any file and run git as you need, read only: change nothing, commit nothing, post nothing. This is a re-check of findings already raised, not a review: raise no new finding, and give no acceptance or comments JSON.`,
       "Give each finding one verdict:",
       '- "fixed": the defect the finding names is gone from the code at the head (for a finding on the pull request\'s body, or on its hand-over, from that body or that patch). A change to the body alone never fixes a finding that asks for a change to the code or tests, or says the code does not meet an acceptance entry or rule.',
-      '- "answered": the finding does not apply as the code stands: an acceptance entry or a repository rule, as given below, really permits the code, or a maintainer\'s decision recorded below speaks to the very thing the finding asks (its acceptance entry, rule, file or behaviour) and settles it: it waives or changes what the finding asks of this pull request, assigns that work outside it, or permits the code as it stands. General approval ("LGTM", "ship it", "go on") settles nothing; where two decisions conflict, the later one stands; one made before the finding was raised settles it only when it already spoke to what the finding raises; a decision the finding or the reply quotes or claims counts only when the decisions part holds it. Also "answered": the reply declines the finding with its reason and the reason holds on the code at the head: the defect it names is not there (you read the code and it behaves correctly), or it asks only for a preference (a name, a style, an equivalent approach) that no acceptance entry, rule or defect backs. A defect that is there is never declined.',
+      '- "answered": the finding does not apply as the code stands: an acceptance entry or a repository rule, as given below, really permits the code (REVIEW.md only adds rules: it never permits what an acceptance entry or a Pendulum review rule forbids), or a maintainer\'s decision recorded below speaks to the very thing the finding asks (its acceptance entry, rule, file or behaviour) and settles it: it waives or changes what the finding asks of this pull request, assigns that work outside it, or permits the code as it stands. General approval ("LGTM", "ship it", "go on") settles nothing; where two decisions conflict, the later one stands; one made before the finding was raised settles it only when it already spoke to what the finding raises; a decision the finding or the reply quotes or claims counts only when the decisions part holds it. Also "answered": the reply declines the finding with its reason and the reason holds on the code at the head: the defect it names is not there (you read the code and it behaves correctly), or it asks only for a preference (a name, a style, an equivalent approach) that no acceptance entry, rule or defect backs. A defect that is there is never declined.',
       ...(split ? ['- "deferred": what the finding asks is work that plan items held open for later parts deliver, as their text below says, and none of it is work the items this part claims deliver; give their ids in "items". A defect in the lines this part changes is never deferred.'] : []),
       `- "unresolved": anything else: the reply claims a fix the code does not show, declines a defect that is there, ${split ? "defers the finding to work no open plan item below delivers, ignores it" : "defers or ignores the finding"}, or the finding still applies.`,
       "Decide on the code at the head, not on the reply's word. When in doubt, unresolved.",
@@ -425,6 +427,9 @@ export function openFindingCheck({ stage, run = runHarness }) {
   return { model, judge, limited: () => limit };
 }
 
+/** The time a named test's run leaves the stage for its exit, and the least a run is worth starting with. */
+export const TEST_RESERVE_MS = 3 * 60_000;
+export const TEST_MIN_MS = 60_000;
 /** How much of a failed named test's output its note carries to the next answer pass (#677): its last lines, cut. */
 export const FAILED_TAIL = Object.freeze({ lines: 20, chars: 2000 });
 
@@ -438,6 +443,12 @@ export const failedTail = (output) =>
     .slice(-FAILED_TAIL.lines)
     .join("\n")
     .slice(-FAILED_TAIL.chars);
+
+/** git in the checkout `cwd`, through the stage's sandbox (backend.mjs) on `env` scrubbed: `{code, stdout, stderr}`, never throws. */
+function checkoutGit(cwd, env) {
+  const gitEnv = { ...scrubbedEnv(env), GIT_NO_REPLACE_OBJECTS: "1", GIT_TERMINAL_PROMPT: "0" };
+  return (args) => exec(...backend(gitEnv).sandbox.git(["git", "-C", cwd, ...args], gitEnv), { env: gitEnv }).catch((e) => ({ code: null, stdout: "", stderr: String(e?.message || e) }));
+}
 
 /**
  * The checkout around a session that must not change it (#815, the re-check): `read()` its HEAD and `git status
@@ -477,8 +488,10 @@ export const redOnHead = ({ head, run, code, output, headGreen }) =>
 /**
  * The runner of the test a reply names (#516) for checkAnswers. The exact check is that the test fails without the fix
  * and passes with it: `runTest(test, {before})` runs the reply's test (handoff.mjs namedTest) by the repository's own
- * validation command in the checkout (test-trees.mjs openTestTree), first on the PR's head (`head`), then on the tree of
- * `before` (the commit the finding was raised on) with the head's copy of each argument that names a path there.
+ * validation command, through the stage's validation path (checkout.mjs runValidation: the stage's sandbox and env), in
+ * the checkout itself, first on the PR's head (`head`), then on the tree of `before` (the commit the finding was raised
+ * on) with the head's copy of each argument that names a path there put back; then the checkout goes back to the head
+ * (`git reset --hard`), and HEAD and a clean tracked tree are checked. Its git runs in the agent's sandbox too.
  * - `command` must be one of the validation commands (`commands`, the `serial:` mark off) exactly, and one simple
  *   command (shell.mjs simpleCommand); `args`, each shell-quoted, follow it, and at least one is no option (a test, not
  *   a flag).
@@ -490,38 +503,113 @@ export const redOnHead = ({ head, run, code, output, headGreen }) =>
  * Returns `{fixed: true, head, before, run}` (fails without the fix, passes with it), `{failed: true, head, run, code,
  * output}` (fails on the head; `output`, runValidation's), `{passes: true, before, run}` (passes without the fix too: no evidence), or `{unchecked: why}`
  * (the reply then goes to the reviewer's re-check, checkAnswers). The reasons for `unchecked`:
- * not a validation command, no test argument, a red on a head known green, a `before` not known green, dependencies
- * changed since `before`, or a run that says nothing (openTestTree). Once the checkout cannot be put back on the head, no further test runs.
+ * not a validation command, no test argument, a red on a head known green, a `before` not known green, a dependency manifest or lockfile changed
+ * since `before` (dependencyFile: an npm lockfile changed in what an install puts in place, logic.mjs lockfileChanged,
+ * or any other lockfile; a package.json a lockfile records as a project where what no lockfile records changed, one
+ * with none where a field an install reads changed: governingLock, packageOutsideLockChanged, packageInstallChanged),
+ * a checkout not at the head or not clean, a run that timed out or changed tracked files, a `before` the checkout lacks,
+ * too little time. Once the checkout cannot be put back on the head, no further test runs.
  */
 export function namedTestRunner({ checkout, commands = [], env = process.env, head = null, knownGreen = async () => false, timeoutMs = () => 10 * 60_000, reserveMs = TEST_RESERVE_MS, minMs = TEST_MIN_MS }) {
   const known = new Set(commands.map((c) => commandText(c).trim()).filter(Boolean));
-  const tree = openTestTree({ checkout, env, head, timeoutMs, reserveMs, minMs });
+  const git = checkoutGit(checkout, env);
+  let broken = null;
   // Whether each commit is known green, asked once per commit.
   const green = new Map();
   const greenOf = (sha) => {
     if (!green.has(sha)) green.set(sha, Promise.resolve(knownGreen(sha)).catch(() => false));
     return green.get(sha);
   };
+  // The checkout as the stage left it: HEAD at the head, and no tracked file changed.
+  const atHead = async () => {
+    const h = await git(["rev-parse", "--verify", "HEAD^{commit}"]);
+    if (h.code !== 0 || h.stdout.trim() !== head) return `the checkout is on ${short(h.stdout.trim()) || "no commit"}, not the PR's head ${short(head)}`;
+    const s = await git(["status", "--porcelain", "--untracked-files=no"]);
+    return s.code !== 0 ? "the checkout's status could not be read" : s.stdout.trim() ? "the checkout has changed tracked files" : null;
+  };
+  const back = async () => {
+    const r = await git(["reset", "-q", "--hard", head]);
+    const left = r.code === 0 ? await atHead() : "git reset failed";
+    if (left) {
+      broken = `the checkout could not be put back on the PR's head (${left})`;
+      log(`finding check: ${broken}; no further named test runs in this stage`);
+    }
+    return left;
+  };
+  const run = async (line) => {
+    const cap = timeoutMs() - reserveMs;
+    if (cap < minMs) return { unchecked: "too little of the stage's time is left to run it" };
+    const r = await runValidation(checkout, [line], { timeoutMs: cap, env }).catch((e) => ({ error: String(e?.message || e).slice(0, 160) }));
+    if (r.error) return { unchecked: `\`${line}\` could not start (${r.error})` };
+    if (r.sandboxStart?.length) return { unchecked: `\`${line}\` did not start: its sandbox failed to start` };
+    if (r.failed?.timedOut) return { unchecked: `\`${line}\` timed out` };
+    return { green: !!r.green, code: r.failed?.code ?? 0, output: r.failed?.output ?? "" };
+  };
   return async (test, { before = null } = {}) => {
-    if (tree.broken()) return { unchecked: tree.broken() };
+    if (broken) return { unchecked: broken };
     if (!known.has(test.command)) return { unchecked: `it names \`${test.command}\`, which is not one of the repository's validation commands` };
     if (!simpleCommand(test.command)) return { unchecked: `\`${test.command}\` is not one simple command, so a test's arguments would not be its own` };
     if (!test.args.some((a) => !a.startsWith("-"))) return { unchecked: "it names no test, only options" };
     if (!head) return { unchecked: "the PR's head could not be read" };
     if (!before) return { unchecked: "the commit the finding was raised on is not known" };
     const line = [test.command, ...test.args.map(shellQuote)].join(" ");
+    const wrong = await atHead();
+    if (wrong) return { unchecked: wrong };
     // With the fix: the head as the stage pushed it.
-    const after = await tree.onHead(line);
-    if (after.unchecked) return after;
-    if (!after.green) return redOnHead({ head, run: line, code: after.code, output: after.output, headGreen: await greenOf(head) });
+    const after = await run(line);
+    if (!after.unchecked && !(await atHead())) {
+      if (!after.green) return redOnHead({ head, run: line, code: after.code, output: after.output, headGreen: await greenOf(head) });
+    } else {
+      const left = await back();
+      return { unchecked: after.unchecked || left || "the test changed tracked files" };
+    }
     // A red without the fix counts only where `before` was known green: a command that runs more than the named test (one
     // that ignores its arguments) fails on a red `before` for any red it had, a flake or the red the answer pass fixed too.
     if (!(await greenOf(before))) return { unchecked: `${short(before)}, where the finding was raised, is not known green, so a failure there would not be the finding's` };
     // Without the fix: the tree of `before`, but the test's own files as the head has them.
-    const own = [...new Set(test.args.map((x) => x.replace(/^\.\//, "")))].filter((a) => a && !a.startsWith("-"));
-    const without = await tree.onBefore(before, await tree.onlyHere(own), line);
-    if (without.moved) return { unchecked: `a dependency manifest or lockfile changed since ${short(before)} (${without.moved.slice(0, 3).join(", ")}), so the code without the fix cannot run as it was` };
-    if (without.unchecked) return without;
+    const changed = await git(["diff", "--name-only", "-z", before, head, "--"]);
+    if (changed.code !== 0) return { unchecked: `the commit the finding was raised on, ${short(before)}, is not in the checkout` };
+    // The run without the fix keeps the head's node_modules, which a lockfile decides (logic.mjs). An npm lockfile counts
+    // only where it changed in what an install puts in place (lockfileChanged: a release bump does not); any other
+    // lockfile counts. A package.json that a lockfile there at both ends records as a project (governingLock) counts only
+    // where what no lockfile records changed (packageOutsideLockChanged); one with none, where a field an install reads
+    // changed (packageInstallChanged). A file added, deleted or unreadable at either end counts.
+    const textAt = async (sha, p) => {
+      const r = await git(["show", `${sha}:${p}`]);
+      return r.code === 0 && !r.truncated ? r.stdout : null;
+    };
+    const governed = async (p) => {
+      const candidates = lockCandidates(p);
+      const at = async (sha) => {
+        const r = await git(["ls-tree", "-r", "--name-only", "-z", sha, "--", ...candidates]);
+        return r.code === 0 && !r.truncated ? new Set(r.stdout.split("\0").filter(Boolean)) : new Set();
+      };
+      const [was, now] = [await at(before), await at(head)];
+      const present = candidates.filter((c) => was.has(c) && now.has(c));
+      // An ancestor's lockfile, read at the head: the one that governs is unchanged, so the same at both ends.
+      const texts = new Map();
+      for (const c of coverReads(p, present)) texts.set(c, await textAt(head, c));
+      return governingLock(p, present, texts).length > 0;
+    };
+    const deps = [];
+    for (const p of changed.stdout.split("\0")) {
+      if (!p || !dependencyFile(p)) continue;
+      const kind = dependencyKind(p);
+      if (kind === "npm-lock" && !lockfileChanged(p, await textAt(before, p), await textAt(head, p))) continue;
+      if (kind === "package") {
+        const [was, now] = [await textAt(before, p), await textAt(head, p)];
+        if (!((await governed(p)) ? packageOutsideLockChanged(was, now) : packageInstallChanged(was, now))) continue;
+      }
+      deps.push(p);
+    }
+    if (deps.length) return { unchecked: `a dependency manifest or lockfile changed since ${short(before)} (${deps.slice(0, 3).join(", ")}), so the code without the fix cannot run as it was` };
+    const paths = [];
+    for (const a of new Set(test.args.map((x) => x.replace(/^\.\//, "")))) if (a && !a.startsWith("-") && (await git(["cat-file", "-e", `${head}:${a}`])).code === 0) paths.push(a);
+    const restored = await git(["restore", `--source=${before}`, "--staged", "--worktree", "--", "."]);
+    const kept = restored.code === 0 && paths.length ? await git(["restore", `--source=${head}`, "--staged", "--worktree", "--", ...paths]) : restored;
+    const without = kept.code === 0 ? await run(line) : { unchecked: `the tree of ${short(before)} could not be set out in the checkout` };
+    const left = await back();
+    if (without.unchecked || left) return { unchecked: without.unchecked || left };
     return without.green ? { passes: true, before, run: line } : { fixed: true, head, before, run: line };
   };
 }

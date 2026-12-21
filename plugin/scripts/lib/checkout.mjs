@@ -1,6 +1,7 @@
 // The worker's checkout: the branch, the plugin's skills and agent definitions
 // written in (git-excluded, never committed), the repository's validation and
 // setup commands, and the commit guard for protected paths.
+import { AsyncResource } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, constants as FS, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import * as fsp from "node:fs/promises";
@@ -438,13 +439,13 @@ export async function stageChanges(checkout, start, env = process.env) {
  * (proc.mjs SANDBOX_START), so a sandbox that failed to start, twice, is told from a command that failed; null where
  * nothing marks it.
  */
-export async function sh(checkout, command, { timeoutMs, env = process.env, extraEnv = {}, echo = true, asRunner = false, reap = true, probe = null, signal = null } = {}) {
+export async function sh(checkout, command, { timeoutMs, env = process.env, extraEnv = {}, echo = true, asRunner = false, reap = true, probe = null, signal = null, group = false } = {}) {
   // A stopped stage starts no command (stop.mjs holdIfStopped): one left running would outlive the stage on a local box.
   await holdIfStopped();
   const childEnv = scrubbedEnv(env, extraEnv);
   // `probe`: the sandbox probe's file for the violations srt records (lib/probe.mjs); local mode only.
   const [cmd, args] = asRunner ? ["bash", ["-eo", "pipefail", "-c", command]] : backend(childEnv).sandbox.command(["bash", "-eo", "pipefail", "-c", command], childEnv, { probe });
-  const r = await exec(cmd, args, { cwd: checkout, env: childEnv, timeoutMs, echo, ...(signal ? { signal } : {}) });
+  const r = await exec(cmd, args, { cwd: checkout, env: childEnv, timeoutMs, echo, ...(signal ? { signal } : {}), ...(group && !agentUser() ? { group } : {}) });
   if (!asRunner && reap) await backend(childEnv).sandbox.reap();
   return { ok: r.code === 0 && !r.timedOut, code: r.code, timedOut: r.timedOut, output: `${r.stdout}\n${r.stderr}`.trim(), started: r.started ?? null };
 }
@@ -793,13 +794,17 @@ const SCRATCH_WHO = ["GIT_AUTHOR_NAME=Pendulum", "GIT_AUTHOR_EMAIL=pendulum@user
  * same stage, has what the checkout has of it. Only a `setup` given runs there, first, in the commands' sandbox: with
  * `follow` (handoverFollow), a hand-over that changes the setup, install or validation in the workflow file runs with
  * its own (followHandover, #1369), so one that replaces a script its install runs is not judged by the old command.
- * Its two uses:
+ * Its three uses:
  * - the default branch's head (#1103, base-runs.mjs openBaseRuns): whether a command's red is the default branch's;
  * - a hand-over on the checkout's head (#1105, `handover`: handoff.mjs handoverChecker toValidate, `kept`: {path: {mode,
  *   bytes} | null}): its files committed onto `sha` in the clone's own object store with git's plumbing (hash-object,
  *   update-index, write-tree, commit-tree), so nothing is written through a work tree and no link is followed, and
  *   git's path checks refuse a `..` or `.git` path; with a fixed identity and time (`sha`'s own), so one head and one
  *   hand-over always make one commit. Each command is named withHandover.
+ * - the acceptance entries' tests on the commit the PR started from (#1556, `lay`: {from, files}, base-proofs.mjs): the
+ *   files as commit `from` has them, whole tree entries copied into the commit the same way (layFrom); nothing else of
+ *   `from` is there. `onCommand` is runValidation's, and `signal` (an AbortSignal) stops whatever runs, its
+ *   children with it (its process group, or on a runner its lane's reap), but not the removal.
  * The commit is checked out into the clone's empty work tree with its Git LFS files as pointers; when `sha` routes files
  * through Git LFS, each object they need is copied in from the checkout's own store (scratchMedia: verified, never
  * linked, the store only read), or, with `media` (openScratchMedia), taken from the stage's one verified copy, which
@@ -817,7 +822,7 @@ const SCRATCH_WHO = ["GIT_AUTHOR_NAME=Pendulum", "GIT_AUTHOR_EMAIL=pendulum@user
  * changes the commands on a route that runs them without a sandbox, or no command is left to run (`none`: why the stage
  * has none).
  */
-export async function scratchRun(checkout, { sha = null, commands, handover = null, install = null, tools = [], setup = null, follow = null, none = null, media = null, env = process.env, timeoutMs, keepDir = null, quiet = true } = {}) {
+export async function scratchRun(checkout, { sha = null, commands, handover = null, lay = null, install = null, tools = [], setup = null, follow = null, none = null, media = null, env = process.env, timeoutMs, keepDir = null, quiet = true, onCommand = null, signal = null } = {}) {
   const started = Date.now();
   const left = () => (timeoutMs ? Math.max(1000, timeoutMs - (Date.now() - started)) : timeoutMs);
   const gitEnv = scrubbedEnv(env);
@@ -829,7 +834,7 @@ export async function scratchRun(checkout, { sha = null, commands, handover = nu
     } catch (e) {
       return Promise.resolve({ code: null, stdout: "", stderr: String(e?.message || e) });
     }
-    return exec(...launch, { env: gitEnv, input, timeoutMs: left() }).catch((e) => ({ code: null, stdout: "", stderr: String(e?.message || e) }));
+    return exec(...launch, { env: gitEnv, input, timeoutMs: left(), signal }).catch((e) => ({ code: null, stdout: "", stderr: String(e?.message || e) }));
   };
   const onCheckout = (args) => run(sandbox.git, ["git", ...SCRATCH_GIT, ...args]);
   const said = (r) => (r.timedOut ? "timed out" : `${r.stderr || ""}\n${r.stdout || ""}`.trim().split("\n").filter(Boolean).at(-1)?.slice(0, 160) || `exited ${r.code}`);
@@ -840,6 +845,11 @@ export async function scratchRun(checkout, { sha = null, commands, handover = nu
   sha = commit;
   const at = sha.slice(0, 7);
   const tree = join(env.TMPDIR || tmpdir(), `pendulum-scratch-${at}-${randomBytes(6).toString("hex")}`);
+  // On a runner a stopped command's children live in its unit until its lane is reaped (proc.mjs); an abort's listener
+  // runs in the aborting caller's context, so the reap is bound to this run's lane.
+  let reaped = null;
+  const reap = AsyncResource.bind(() => (reaped = sandbox.reap().catch(() => {})));
+  signal?.addEventListener("abort", reap, { once: true });
   const inTree = (args, { vars = [], input } = {}) => run(sandbox.command, ["env", ...vars, "git", ...SCRATCH_GIT, "-C", tree, ...args], { input });
   try {
     const made = await onCheckout(["clone", "-q", "--shared", "--no-checkout", "--", resolve(checkout), tree]);
@@ -848,6 +858,11 @@ export async function scratchRun(checkout, { sha = null, commands, handover = nu
     if (handover) {
       const laid = await layHandover(inTree, sha, handover.kept || {}, join(tree, ".git", "pendulum-handover.index"));
       if (laid.problem) return { skipped: `the hand-over could not be laid onto ${at}: ${laid.problem}` };
+      head = laid.commit;
+    }
+    if (lay) {
+      const laid = await layFrom(inTree, sha, lay, join(tree, ".git", "pendulum-lay.index"));
+      if (laid.problem) return { skipped: `the files could not be laid onto ${at}: ${laid.problem}` };
       head = laid.commit;
     }
     const routed = (await inTree(lfsRoutedGrep(sha))).code === 0;
@@ -884,17 +899,19 @@ export async function scratchRun(checkout, { sha = null, commands, handover = nu
       if (!s.ok) return { skipped: `the setup \`${ran.setup}\` ${s.timedOut ? "timed out" : `exited ${s.code}`} on ${head.slice(0, 7)}`, step: "setup" };
     }
     if (ran.install) {
-      const i = await installDeps(tree, ran.install, { env, timeoutMs: left(), tools: ran.tools });
+      const i = await installDeps(tree, ran.install, { env, timeoutMs: left(), tools: ran.tools, signal, group: !!signal });
       if (!i.ok && took.install !== null) return own(ran.install, { ...i, output: `${i.reason}\n${i.output || ""}` });
       if (!i.ok) return { skipped: `the install failed on ${head.slice(0, 7)}`, step: "install" };
     }
-    const r = await runValidation(tree, ran.commands, { env, timeoutMs: left(), quiet, keepDir });
+    const r = await runValidation(tree, ran.commands, { env, timeoutMs: left(), quiet, keepDir, onCommand, signal, group: !!signal });
     // A command whose sandbox did not start says nothing of the commit, nor do the others of its run (#1133).
     if (r.sandboxStart.length) return { skipped: `the sandbox did not start ${r.sandboxStart.map((c) => `\`${c}\``).join(", ")} on ${head.slice(0, 7)}`, sandboxStart: r.sandboxStart };
     if (!handover) return { ...r, base: sha, head };
     const named = (x) => ({ ...x, command: withHandover(x.command), plain: x.command });
     return { ...r, results: r.results.map(named), failures: r.failures.map(named), failed: r.failed ? named(r.failed) : null, base: sha, head, ran, taken, unrun };
   } finally {
+    signal?.removeEventListener("abort", reap);
+    await reaped;
     // A directory a command left read-only is made writable first (chmod -R follows no link), so it goes too.
     const gone = await exec(...sandbox.command(["sh", "-c", 'rm -rf -- "$1" 2>/dev/null || { chmod -R u+w -- "$1"; rm -rf -- "$1"; }', "sh", tree], gitEnv), { env: gitEnv }).catch((e) => ({ code: null, stderr: String(e?.message || e) }));
     if (gone.code !== 0) log(`the scratch clone ${tree} was not removed: ${said(gone)}`);
@@ -1085,12 +1102,42 @@ async function layHandover(inTree, sha, kept, index) {
   const held = new Map(listed.stdout.split("\0").filter(Boolean).map((l) => [l.slice(l.indexOf("\t") + 1), l.slice(0, l.indexOf("\t")).split(" ").slice(0, 2).join(" ")]));
   const missed = files.map(([f]) => f).filter((f) => (want.has(f) ? held.get(f) !== want.get(f) : held.has(f)));
   if (missed.length) return { problem: `git would not lay ${missed.join(", ")}` };
+  return laidCommit(inTree, ix, sha, ct.stdout.trim(), "The hand-over, applied to validate it");
+}
+
+/** The commit on `sha` of what index `ix` holds, with a fixed identity and `sha`'s own time (`ct`): {commit} or {problem}. */
+async function laidCommit(inTree, ix, sha, ct, message) {
+  const said = (r) => `${r.stderr || ""}\n${r.stdout || ""}`.trim().split("\n").filter(Boolean).at(-1)?.slice(0, 160) || `exited ${r.code}`;
   const tree = await inTree(["write-tree"], ix);
   if (tree.code !== 0) return { problem: `git write-tree: ${said(tree)}` };
-  const when = `@${ct.stdout.trim()} +0000`;
-  const commit = await inTree(["commit-tree", tree.stdout.trim(), "-p", sha, "-m", "The hand-over, applied to validate it"], { vars: [...SCRATCH_WHO, `GIT_AUTHOR_DATE=${when}`, `GIT_COMMITTER_DATE=${when}`] });
+  const when = `@${ct} +0000`;
+  const commit = await inTree(["commit-tree", tree.stdout.trim(), "-p", sha, "-m", message], { vars: [...SCRATCH_WHO, `GIT_AUTHOR_DATE=${when}`, `GIT_COMMITTER_DATE=${when}`] });
   if (commit.code !== 0) return { problem: `git commit-tree: ${said(commit)}` };
   return { commit: commit.stdout.trim() };
+}
+
+/**
+ * scratchRun's commit of `files` as commit `from` has them, on commit `sha` (`lay`), built in its own index file as
+ * layHandover's is: each file's entry in `from` (the clone shares the checkout's objects) goes into `sha`'s tree, a file
+ * `from` lacks out of it. {commit}, or {problem}.
+ */
+async function layFrom(inTree, sha, { from, files }, index) {
+  const said = (r) => `${r.stderr || ""}\n${r.stdout || ""}`.trim().split("\n").filter(Boolean).at(-1)?.slice(0, 160) || `exited ${r.code}`;
+  const ix = { vars: [`GIT_INDEX_FILE=${index}`] };
+  const ct = await inTree(["log", "-1", "--format=%ct", sha]);
+  if (ct.code !== 0 || !ct.stdout.trim()) return { problem: `git log: ${said(ct)}` };
+  const has = await inTree(["--literal-pathspecs", "ls-tree", "-z", from, "--", ...files]);
+  if (has.code !== 0) return { problem: `git ls-tree: ${said(has)}` };
+  const steps = [
+    [["read-tree", sha], {}],
+    [["update-index", "--force-remove", "--", ...files], {}],
+    [["update-index", "--add", "-z", "--index-info"], { input: has.stdout }],
+  ];
+  for (const [args, o] of steps) {
+    const r = await inTree(args, { ...ix, ...o });
+    if (r.code !== 0) return { problem: `git ${args[0]}: ${said(r)}` };
+  }
+  return laidCommit(inTree, ix, sha, ct.stdout.trim(), "The acceptance entries' tests alone");
 }
 
 /**
@@ -1524,13 +1571,13 @@ export const FETCH_RETRY_MS = 2 * 60_000;
  * whose program for one of them is not on PATH where the install runs names it (`absent`, the programs) and is not
  * reinstalled: only setup can bring the program.
  */
-export async function installDeps(checkout, command, { timeoutMs, env = process.env, now = Date.now, tools = [], probe = null, signal = null, once = false } = {}) {
+export async function installDeps(checkout, command, { timeoutMs, env = process.env, now = Date.now, tools = [], probe = null, signal = null, group = false, once = false } = {}) {
   const started = now();
   const left = () => (timeoutMs ? Math.max(1000, timeoutMs - (now() - started)) : timeoutMs);
   const deadlineAt = timeoutMs ? OUTAGE.now() + timeoutMs : Infinity;
   const attempt = async () => {
     // `probe`: the sandbox probe's violations file (lib/probe.mjs), which every try of the install appends to.
-    const r = await throughOutages("install", () => sh(checkout, command, { env, timeoutMs: left(), ...(probe ? { probe } : {}), ...(signal ? { signal } : {}) }), { deadlineAt });
+    const r = await throughOutages("install", () => sh(checkout, command, { env, timeoutMs: left(), ...(probe ? { probe } : {}), ...(signal ? { signal } : {}), group }), { deadlineAt });
     if (!r.ok) return { ok: false, code: r.code, timedOut: r.timedOut, missing: [], met: r.met, up: r.up, proxied: r.proxied, output: r.output };
     const missing = await installGaps(checkout, { env, timeoutMs: left() });
     return { ok: !missing.length, code: 0, timedOut: false, missing, output: r.output };

@@ -5,12 +5,12 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { flaggedOf, openBaseTestCheck, proveOnBase } from "../scripts/lib/base-proofs.mjs";
+import { openBaseProofs, openBaseTestCheck, reviewProofs } from "../scripts/lib/base-proofs.mjs";
 import { planProofsIn } from "../scripts/lib/ledger.mjs";
 import { exec } from "../scripts/lib/proc.mjs";
 
-// #1556: each acceptance entry's test, run on the starting commit with only its own files from the PR.
-test("#1556: a new entry's test that passes on the starting commit is flagged and a kept one's is not; a red there is a proven failure only on the decision model's word, a test that could not run never is; the checkout is back on the head", async () => {
+// #1556: each acceptance entry's test, run on the starting commit with only its own files from the PR, beside the review.
+test("#1556: an exit 0 on the starting commit is a finding only where the test ran and passed there, for new behaviour; one that ran nothing, one still running when the review is ready and one this PR does not change are none", async () => {
   const dir = mkdtempSync(join(tmpdir(), "base-proofs-"));
   const git = (...a) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8" }).trim();
   const put = (path, text) => {
@@ -20,31 +20,41 @@ test("#1556: a new entry's test that passes on the starting commit is flagged an
   const commit = () => (git("add", "-A"), git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c"), git("rev-parse", "HEAD"));
   git("init", "-q", "-b", "main");
   put("value", "old\n");
+  put("suites", "");
+  put("checks/earlier", "true\n");
   const before = commit();
   put("value", "new\n");
-  put("tool", "exit 0\n");
-  put("checks/new", "grep -qx new value\n");
-  put("checks/[same]", "test -s value\n");
-  put("checks/needs-tool", "sh ./tool || exit 3\n");
+  put("suites", "checks/listed\n");
+  put("checks/new", "grep -qx new value && echo ran 1\n");
+  put("checks/[same]", "test -s value && echo ran 1\n");
+  put("checks/listed", "true\n");
+  put("checks/slow", "sleep 600\n");
   const head = commit();
   const entries = ["1", "2", "3", "4", "5", "6"].map((id) => ({ id, text: `entry ${id}` }));
   const proof = (entry, file, behaviour, command = `sh 'checks/${file}'`) => ({ entry, by: "check", check: "ci", test: { command, files: [`checks/${file}`], behaviour } });
   const plan = planProofsIn(
     JSON.stringify({
       items: [{ id: "i1", text: "do it", acceptance: entries.map((e) => e.id), files: ["value"] }],
-      proofs: [proof("1", "new", "new"), proof("2", "[same]", "new"), proof("3", "[same]", "kept"), proof("4", "needs-tool", "new"), proof("5", "new", "new", "no-such-command-1556"), { entry: "6", by: "check", check: "ci", test: { command: "x", files: [], behaviour: "new" } }],
+      // Entry 4's runner takes its suites from a list the change itself extends: on the starting commit it runs none.
+      proofs: [proof("1", "new", "new"), proof("2", "[same]", "new"), proof("3", "[same]", "kept"), proof("4", "listed", "new", "n=0; for s in $(cat suites); do sh $s; n=1; done; echo ran $n"), proof("5", "slow", "new"), proof("6", "earlier", "new")],
     }),
   );
-  const env = { PATH: process.env.PATH, HOME: process.env.HOME };
-  const found = (verdicts) => {
-    const decider = { decide: async (input) => ({ verdict: verdicts.shift(), confidence: 0.9, input }) };
-    return proveOnBase({ checkout: dir, env, git: (args) => exec("git", ["-C", dir, ...args], { env }), base: before, head, plan, entries, claim: ["i1"], judge: openBaseTestCheck({ decider }), timeLeft: () => 3_600_000 });
+  let judged = 0;
+  let enough;
+  const three = new Promise((r) => (enough = r));
+  const decider = {
+    decide: async (input) => {
+      if (++judged === 3) setImmediate(enough);
+      return { verdict: input.includes("ran 1") ? "passed" : input.includes("ran 0") ? "did_not_run" : "check_failed", confidence: 0.9 };
+    },
   };
-  const outcomes = (f) => f.results.map((r) => [r.entry, r.outcome]);
-  const first = await found(["check_failed", "could_not_run"]);
-  assert.deepEqual(outcomes(first), [["1", "fails"], ["2", "passes"], ["3", "passes"], ["4", "unrun"], ["5", "unrun"], ["6", "unnamed"]]);
-  assert.deepEqual([first.before, flaggedOf(first).map((r) => r.entry)], [before, ["2"]]);
-  // No verdict: neither a proven failure nor a test that could not run.
-  assert.deepEqual(outcomes(await found([])).filter(([id]) => id === "1" || id === "4"), [["1", "unsettled"], ["4", "unsettled"]]);
+  const env = { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: tmpdir() };
+  const changed = git("diff", "--name-only", before, head).split("\n");
+  const proofs = openBaseProofs({ checkout: dir, git: (args) => exec("git", ["-C", dir, ...args], { env }), base: before, head, plan, entries, claim: ["i1"], changed, scratch: { env, timeoutMs: 600_000 }, judge: openBaseTestCheck({ decider }) });
+  await three;
+  const taken = proofs.take();
+  await proofs.end();
+  assert.deepEqual([taken.before, taken.results.map((r) => [r.entry, r.outcome])], [before, [["1", "fails"], ["2", "passes"], ["3", "passes"], ["4", "unrun"], ["5", "unsettled"]]]);
+  assert.deepEqual(reviewProofs(taken).findings.map((f) => f.path), ["checks/[same]"]);
   assert.deepEqual([git("rev-parse", "HEAD"), git("status", "--porcelain")], [head, ""]);
 });
