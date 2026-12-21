@@ -103,4 +103,4 @@ A label can override the agent and models [per Objective](docs/USAGE.md#choose-t
 
 ## License
 
-[MIT](LICENSE) © Clockgrove
+[MIT](LICENSE) © Kirk Marple
