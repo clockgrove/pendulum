@@ -505,6 +505,22 @@ test("#1520: the corrective pass is told the other side's hunk over the lost hun
   };
   assert.equal(await t.guard(hunkReader().judge, again), "");
   assert.deepEqual(told, [[[file, "main", 1, 2]]]);
+  // Main rewrites two lines, one of which the branch edits; the merge has its own line there. The branch's hunk is moot,
+  // main's lost: the pass is told to keep nothing of the branch's.
+  const pair = (a, b) => [a, b, ...Array.from({ length: 8 }, (_, i) => `const fill${i} = ${i};`), ""].join("\n");
+  const m = await drafted({ base: { [file]: pair("const a = 1;", "const b = 1;") }, commits: [{ [file]: pair("const a = 2;", "const b = 1;") }], main: { [file]: pair("const a = 3;", "const b = 3;") } });
+  m.write({ [file]: pair("const a = 4;", "const b = 3;") });
+  const decider = {
+    name: "fake",
+    model: "fake/model",
+    decide: async (input, question) => (question.name === "hunk_moot" ? { verdict: input.includes("of the branch's change") ? "moot" : "lost", confidence: 0.9 } : { verdict: "lost", confidence: 0.9 }),
+  };
+  const kept = [];
+  await m.guard(openKeptCheck({ inputs: { triageModel: "fake/model" }, decider }).judge, async () => {
+    kept.push([m.box.rebaseLost.map((h) => [h.side, h.at]), m.box.rebaseKeep.map((h) => [h.side, h.at])]);
+    return false;
+  });
+  assert.deepEqual(kept, [[[["main", 1]], []]]);
 });
 
 test("#830: prose both sides edited merges at sentence grain; a conflict pass's paragraph git finds kept is not asked, and an unsure verdict gets the corrective pass before any Block", async () => {

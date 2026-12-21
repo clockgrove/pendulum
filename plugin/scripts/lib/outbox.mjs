@@ -71,7 +71,11 @@ export const JUDGE_VIEW_LINES = 60;
 export const JUDGE_PATH_MAX_BYTES = 64 * 1024;
 /** The options of every `-U0` diff the conflict check reads ranges from: no hunks joined, one fixed algorithm. */
 const U0 = ["-U0", "--inter-hunk-context=0", "--diff-algorithm=myers"];
-/** #1520: whether two hunks' spans of base lines ({from, count}, as a hunk header gives them) share a line or meet. */
+/**
+ * #1520: whether two hunks' spans of base lines ({from, count}, as a hunk header gives them) share a line or meet. The
+ * spans include the diff's lines of context, so hunks a few lines apart meet: a pass rewriting one region reaches them
+ * (pendulum-beach-tune #13).
+ */
 const overlaps = (a, b) => a.from <= b.from + b.count && b.from <= a.from + a.count;
 /** The gitattributes attribute that declares a path generated: written whole by the repository's `regenerate` command. */
 export const GENERATED_ATTR = "pendulum-generated";
@@ -964,6 +968,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     const prepare = new Map();
     // #740: a hunk the default branch made moot (judgePath settle): said on the progress comment too.
     const mooted = [];
+    // #1520: `${path}\0${at}` of each hunk the merge leaves out by the check's verdict (moot, or superseded): no corrective pass keeps it.
+    const leftOut = new Set();
     // #1426: each hunk the default branch superseded: {path, side, at, of, header, cite, said}.
     const superseded = [];
     // #763: each hunk judged surely lost and not moot, or under the floor (#830), with the path's reason it was named under
@@ -1250,6 +1256,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
           }
           h.held = true;
           superseded.push({ path: p, side, at: h.at, of, header: h.header, cite: c.cite, said: r.said, regions: h.restore ?? [] });
+          leftOut.add(`${p}\0${h.at}`);
         }
       // No restore reaches into a superseded hunk's lines: a region of another hunk's that overlaps one of its own is not put back.
       const keptPlaces = superseded.filter((x) => x.path === p).flatMap((x) => x.regions);
@@ -1449,6 +1456,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         if (!a) return over ? null : lostHunk(h, `${why}; ${by}, and the moot question could not be asked: the check made the ${calls.max} decision calls it may`);
         if (!a.moot) return lostHunk(h, `${why}; ${by}, and the decision model did not judge it moot (${a.why})`);
         mooted.push(`hunk ${h.at} of ${p} (${a.said})`);
+        leftOut.add(`${p}\0${h.at}`);
         return "";
       };
       // #1426: a file the other side deleted (the conflict's own entries: the base has it, the other side none) that the
@@ -1622,12 +1630,13 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       return { why: "", lost: [], doubted: [], restore: [], superseded: settled, note: notes.filter(Boolean).join("; ") };
     };
     // #1520: this side's hunks of path `p` from the base, numbered as the check numbers them (ready: the same diff), each
-    // with the base lines it spans; [] for a path whose diff is over readMaxBytes.
+    // with the base lines it spans, but for those the check settled as left out (`leftOut`: moot or superseded), which no
+    // pass is to put back; [] for a path whose diff is over readMaxBytes.
     const hunksAt = async (p) => {
       const st = stages.get(p);
       const d = await diff(st[1] || "", st[3] || "", p, { extra: ["--diff-algorithm=myers"], max: readMaxBytes });
       const list = hunksOf(d ?? "");
-      return list.map((h, i) => ({ path: p, side, at: i + 1, of: list.length, header: h.header, text: h.text, base: { from: h.from, count: h.count } }));
+      return list.map((h, i) => ({ path: p, side, at: i + 1, of: list.length, header: h.header, text: h.text, base: { from: h.from, count: h.count } })).filter((h) => !leftOut.has(`${p}\0${h.at}`));
     };
     return { sweep, finish, hunksAt };
   };
