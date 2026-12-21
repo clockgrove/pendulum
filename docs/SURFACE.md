@@ -184,7 +184,7 @@ pendulum wait [<issue>...] [--repo OWNER/NAME] [--checkout CLONE] [--since CURSO
 pendulum accept-merge <issue> [--repo OWNER/NAME] [--checkout CLONE] [--accept SHA] [--json] [--app ID]
 pendulum file-issue [--repo OWNER/NAME] [--checkout CLONE] [--title TITLE] [--body FILE] [--type TYPE] [--priority P0|P1|P2] [--labels NAME[,NAME...]]
 pendulum file-plan <plan> [--repo OWNER/NAME] [--checkout CLONE] [--check] [--release] [--json]
-pendulum report [--repo OWNER/NAME] [--checkout CLONE] [--since DATE] [--until DATE] [--issue N[,N...]] [--label NAME] [--parent N] [--compare NAME[,NAME]] [--compare-label LABEL] [--json] [--max-calls N] [--by account] [--rates MODEL[,MODEL...]] [--app ID] [--self LOGIN] [--context] [--artifacts]
+pendulum report [--repo OWNER/NAME] [--checkout CLONE] [--since DATE] [--until DATE] [--issue N[,N...]] [--label NAME] [--parent N] [--compare NAME[,NAME]] [--compare-label LABEL] [--json] [--max-calls N] [--by account] [--rates MODEL[,MODEL...]] [--app ID] [--self LOGIN] [--findings] [--context] [--artifacts]
 pendulum status [<issue>...] [--repo OWNER/NAME] [--checkout CLONE] [--json] [--max-calls N] [--app ID]
 pendulum setup [--repo OWNER/NAME] [--apply STEP[,STEP...]] [--yes] [setup's other flags]
 pendulum zone

@@ -1,6 +1,6 @@
 ---
 name: pendulum-report
-description: "Report what Pendulum's Objectives cost and how many tokens they used, over a period or a set of Objectives, from `pendulum report --json`: totals by billing kind, runs of unknown cost with their reasons, breakdowns by stage, pass, model, harness and Pendulum version, per-Objective rows, review findings and their outcomes, hot spots and repeated faults, every figure precomputed; presented as a table, chart, page or document as the user asks; on request, model-usage proposals. Use when the user asks what Pendulum cost, where its spend or tokens went, which model to try where, or for a cost report, chart or dashboard of its runs. Not for one Objective's walk-away scorecard row (pendulum-score) or what is running now (pendulum-status)."
+description: "Report what Pendulum's Objectives cost and how many tokens they used, over a period or a set of Objectives, from `pendulum report --json`: totals by billing kind, runs of unknown cost with their reasons, breakdowns by stage, pass, model, harness and Pendulum version, per-Objective rows, review findings and their outcomes, hot spots and repeated faults, every figure precomputed; presented as a table, chart, page or document as the user asks; on request, model-usage proposals, or one check for each cause of repeated review findings. Use when the user asks what Pendulum cost, where its spend or tokens went, which model to try where, which review findings keep coming back, or for a cost report, chart or dashboard of its runs. Not for one Objective's walk-away scorecard row (pendulum-score) or what is running now (pendulum-status)."
 ---
 
 # /pendulum:pendulum-report [scope]
@@ -28,4 +28,4 @@ Shape it as asked (table, chart, page, doc). The schema is in [reference.md](ref
 
 ## After
 
-End with one line: the scope, the Objectives counted, and the unknown count. Only when the user asks what to try, write proposals by [proposals.md](proposals.md). For what the model calls and their context were, follow [context.md](context.md).
+End with one line: the scope, the Objectives counted, and the unknown count. Only when the user asks what to try, write proposals by [proposals.md](proposals.md). Asked which review findings repeat, follow [repeats.md](repeats.md). For what the model calls and their context were, follow [context.md](context.md).

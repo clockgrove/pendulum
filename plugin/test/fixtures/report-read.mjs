@@ -7,7 +7,7 @@
 // - `permissions`: each author's or labeller's permission by login, or a refusal: 403, or "rate-limited";
 // - `timelines` (by issue), `parents` (by issue, its sub-issues;
 //   `subIssuesStatus`, a refused read), `linked`
-//   (by issue, its linked PRs' nodes) and `appVariable` (PENDULUM_APP_ID's value, {status} a refusal, or a function of
+//   (by issue, its linked PRs' nodes), `reviewComments` and `reviews` (by PR, its line comments and its reviews) and `appVariable` (PENDULUM_APP_ID's value, {status} a refusal, or a function of
 //   the token reading it);
 // - the status view's now line: `blockedBy` (by issue, its blocked-by relations {number, state}), `workflow` (the
 //   default branch's pendulum.yml text; none: 404), `maxConcurrent` (the PENDULUM_MAX_CONCURRENT variable; none: 404),
@@ -63,6 +63,10 @@ export function answerFrom(w, { login = null } = {}) {
         return page(step, step.issue === null ? w.comments.filter((c) => !step.since || Date.parse(c.updated_at) >= Date.parse(step.since)) : w.comments.filter((c) => onIssue(c, step.issue)));
       case "pulls":
         return page(step, step.head ? w.pulls.filter((p) => p.head?.ref === step.head) : step.issue === null ? w.pulls : w.pulls.filter((p) => p.head?.ref === `pendulum/${step.issue}`));
+      case "review-comments":
+        return page(step, w.reviewComments?.[step.pr] ?? []);
+      case "reviews":
+        return page(step, w.reviews?.[step.pr] ?? []);
       case "permission": {
         const p = w.permissions?.[step.login];
         if (p === "rate-limited") throw refusal(403, { rateLimited: true });
@@ -140,7 +144,7 @@ export async function reportOf(w, args, { repo, login, now, localCopy = null, en
   const by = f.by ? [f.by] : [];
   const log = [];
   try {
-    const { value: read, steps } = await driveWith(w, reportReads(repo, reportScope(f, now), { token: "t", fallback, localCopy: f.app ? null : localCopy, maxCalls: f["max-calls"] ?? DEFAULT_MAX_CALLS, appId: f.app ?? null, envAppId, self: f.self ?? [], by, stages: !!f.rates, checkout, cacheDir, log: (l) => log.push(l) }), { login });
+    const { value: read, steps } = await driveWith(w, reportReads(repo, reportScope(f, now), { token: "t", fallback, localCopy: f.app ? null : localCopy, maxCalls: f["max-calls"] ?? DEFAULT_MAX_CALLS, appId: f.app ?? null, envAppId, self: f.self ?? [], by, stages: !!f.rates, findings: !!f.findings, checkout, cacheDir, log: (l) => log.push(l) }), { login });
     return { json: JSON.parse(JSON.stringify(buildReport(read, { by, rates: f.rates ? reportModels(f.rates) : null, now: new Date(now).toISOString() }))), read, steps, log };
   } finally {
     setSelf(null);
