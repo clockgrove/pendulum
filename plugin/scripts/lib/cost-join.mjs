@@ -133,9 +133,10 @@ export function stageOf(rec) {
  */
 /**
  * A part's known dollars by billing (usage.mjs BILLING) from its record's `usdByBilling`: as recorded, except a
- * Codex part the bench re-priced, whose harness dollars (the part's less the relayed key's) take the record's own
- * `billing` (the kind its harness passes share, as the worker wrote it) and the key's stay `api`. {} when the record
- * names none.
+ * Codex part the bench re-priced, whose harness dollars (the part's less the relayed key's) are booked by the record's
+ * own split of its harness dollars (its `usdByBilling` less the gateway key's `api` share), in proportion to each
+ * kind's dollars there, and the key's stay `api`. Only a split with no harness dollars falls back to the record's
+ * `billing` (the kind its harness passes share, `unknown` when they differ, #1521). {} when the record names none.
  */
 function partBilling(rec, part) {
   const map = billingRead(rec.usdByBilling);
@@ -143,7 +144,18 @@ function partBilling(rec, part) {
   // The relayed key's dollars and the Vercel AI Gateway decision calls' (`gatewayDecisionUsd`) are billed to a gateway key: `api`.
   const key = (num(rec.workerKeyUsd) ?? 0) + (num(rec.gatewayDecisionUsd) ?? 0);
   const harnessUsd = part.usd === null ? 0 : Math.max(0, part.usd - key);
-  return addBilling({ [billingCode(rec.billing) ?? "unknown"]: harnessUsd }, key > 0 ? { api: key } : {});
+  const split = Object.entries({ ...map, ...(map.api !== undefined ? { api: Math.max(0, map.api - key) } : {}) }).filter(([, v]) => v > 0);
+  const total = split.reduce((t, [, v]) => t + v, 0);
+  if (!(total > 0)) return addBilling({ [billingCode(rec.billing) ?? "unknown"]: harnessUsd }, key > 0 ? { api: key } : {});
+  // Each kind its share of the re-priced dollars; the last takes what rounding leaves, so the parts sum to the whole.
+  const out = {};
+  let left = harnessUsd;
+  split.forEach(([kind, v], i) => {
+    const share = i === split.length - 1 ? left : Math.round(((harnessUsd * v) / total) * 1e6) / 1e6;
+    out[kind] = Math.max(0, share);
+    left -= share;
+  });
+  return addBilling(out, key > 0 ? { api: key } : {});
 }
 
 /**

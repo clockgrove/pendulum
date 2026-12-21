@@ -329,6 +329,10 @@ test("a stage's decision calls of different billings folded keep each call's dol
   foldDecision(kept, call(0, "unknown", { usdUnknown: 1, usdUnknownWhy: ["failed-request"] }));
   foldDecision(kept, call(1.5, "subscription"));
   assert.deepEqual([kept.billing, usdByBilling([kept], "unknown")], ["unknown", { subscription: 4, unknown: 0 }]);
+  // The stage's usage artifact the bench re-prices keeps that split, not the `unknown` its passes share.
+  const rec = { harness: "codex", model: "gpt-6.1-sol", artifact: "pendulum-usage-7", tokens: { input: 200000, output: 5000, cached: 100000, written: 0 }, usd: 4, usdByBilling: usdByBilling([kept], "unknown"), billing: "unknown", runs: 1 };
+  const cost = costOf([rec], prices, { harness: "codex" });
+  assert.deepEqual(cost.parts[0].usdByBilling, { subscription: cost.usd });
 });
 
 test("the rebase line, the rebase tally, the vendor comment and an account's share carry the billing, with no stray $0.00 part", async () => {

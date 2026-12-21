@@ -1893,11 +1893,12 @@ export function mergeUsage(records) {
     if (out.billing !== undefined || r.billing !== undefined) out.billing = out.billing === r.billing ? out.billing : "unknown";
   }
   // Records of different billings (or one already a merge of them) keep each one's known dollars at its own kind
-  // (usdByBilling), the split their one `billing`, then `unknown`, cannot carry (#1521).
+  // (usdByBilling), the split their one `billing`, then `unknown`, cannot carry; a record no billing is stamped on is
+  // booked `unknown` there, so the split sums to the merged dollars (#1521).
   delete out.usdByBilling;
   const paid = live.filter((r) => !r.noRun);
   if (paid.some((r) => Object.keys(billingRead(r.usdByBilling)).length) || new Set(paid.map((r) => r.billing)).size > 1) {
-    const byBilling = usdByBilling(paid, null);
+    const byBilling = usdByBilling(paid.map((r) => (isKind(r.billing) || Object.keys(billingRead(r.usdByBilling)).length ? r : { ...r, billing: "unknown" })), null);
     if (Object.keys(byBilling).length) out.usdByBilling = byBilling;
   }
   // Codex's long-context shares, summed (unknown when any is: usage.mjs longShare).
