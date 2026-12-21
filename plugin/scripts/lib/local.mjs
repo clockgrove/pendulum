@@ -1783,8 +1783,11 @@ export function writeNestedGitScan(dir, rg = ripgrepOnPath(), { node = process.e
 /**
  * The Windows drive mounts on this machine (WSL: `/mnt/c` and the like), from /proc/mounts: a `drvfs` mount, or a 9p one
  * that serves drvfs (WSL2). A Windows profile holds its own logins and keys, outside the home directory every sandbox
- * hides, so no sandbox reads a drive: srt binds back only what a stage is given there (its clone, the paths it names).
- * WSL's other 9p mounts (its GPU drivers) are no drive and stay.
+ * hides. Hidden from: Pendulum's command sandbox and the harness's outer sandbox (srtSettings, harnessOuterSettings),
+ * where srt binds back what a stage is given there (its clone, the paths it names); and Codex's own sandbox when it
+ * hides the home (codexLocalConfig), which covers a Codex stage that runs without the outer sandbox. WSL's other 9p
+ * mounts (its GPU drivers) are no drive and stay. Not found: a drive WSL serves another way (virtiofs), whose
+ * /proc/mounts form is not confirmed here.
  */
 export const windowsDrives = (mounts = readOr("/proc/mounts")) => [
   ...new Set(
@@ -1799,7 +1802,11 @@ export const windowsDrives = (mounts = readOr("/proc/mounts")) => [
 /**
  * What the developer keeps in the Claude Code folder a stage runs on that a stage loads none of (harness.mjs: no user
  * settings, and skills from Pendulum's copy alone): plugins (their MCP settings with them), skills, agents, commands,
- * rules, the session environments and shell snapshots, and the user CLAUDE.md.
+ * rules, the session environments and shell snapshots, and the user CLAUDE.md. Shell snapshots: Claude Code writes its
+ * session's snapshot there and sources it ahead of each command. In the outer sandbox that folder is read-only
+ * (HOME_GUARDS), so a stage's session has none and its commands run on Claude Code's own environment; outside it
+ * (macOS) the snapshot is made, hidden here with every other session's, and commands run the same way (checked with
+ * Claude Code 2.1.353).
  */
 export const CLAUDE_CONFIG_PRIVATE = ["plugins", "skills", "agents", "commands", "rules", "session-env", "shell-snapshots", "CLAUDE.md"];
 /** CLAUDE_CONFIG_PRIVATE in the folder a Claude Code stage runs on (stageLogin), each by its name and by where it really is. */
@@ -2023,15 +2030,19 @@ const tq = JSON.stringify;
  * (homeBut: Codex binds no `read` rule back under a `deny`). `commandPath`: the PATH its commands get, led by the stage's
  * resolved tools, since a version manager's shim is hidden with the home.
  */
-export function codexLocalConfig({ domains = LOCAL_DOMAINS, clone = null, addDirs = [], home = homedir(), env = process.env, credentials = null, readOnly = [], secretEnv = [], homeRead = null, commandPath = null, platform = osPlatform(), secrets = codexLoginFiles(credentials ?? credentialPaths(home, env, { own: stageLogin("codex", env, home) }), stageLogin("codex", env, home).dir, codexRelease(whichPath("codex", env))), exists = (p) => !!lstatSync(p, { throwIfNoEntry: false }), commandEnv = null, denyProc = true } = {}) {
+export function codexLocalConfig({ domains = LOCAL_DOMAINS, clone = null, addDirs = [], home = homedir(), env = process.env, credentials = null, readOnly = [], secretEnv = [], homeRead = null, commandPath = null, platform = osPlatform(), secrets = codexLoginFiles(credentials ?? credentialPaths(home, env, { own: stageLogin("codex", env, home) }), stageLogin("codex", env, home).dir, codexRelease(whichPath("codex", env))), exists = (p) => !!lstatSync(p, { throwIfNoEntry: false }), commandEnv = null, denyProc = true, drives = platform === "linux" ? windowsDrives() : [] } = {}) {
   // /proc: no command reads a process outside Codex's sandbox: each runs in a user namespace of its own without
   // CAP_SYS_PTRACE, so the kernel refuses the read, and where bubblewrap can mount a fresh /proc it has its own PID
   // namespace too. Locally the profile denies /proc as well. On a runner it does not (`denyProc` false): under a systemd
   // unit that deny holds and takes /dev/fd with it (bash's process substitution, /dev/stdin); the runner's confinement
   // probe checks the read refusal with a decoy before every start (codex-runner.mjs).
   // The hidden home, one rule per tree: an entry under a denied one adds nothing, and a path names one rule (a TOML key).
-  const others = homeRead ? homeBut(home, [clone, ...addDirs, ...readOnly, stageLogin("codex", env, home).dir, codexRelease(whichPath("codex", env))?.[0], ...homeRead]).map(codexDenyPath) : [];
-  const denied = [...new Set([...secrets, ...others])].filter((p, _, all) => !all.some((q) => q !== p && p.startsWith(`${q}/`)));
+  const keeps = [clone, ...addDirs, ...readOnly, stageLogin("codex", env, home).dir, codexRelease(whichPath("codex", env))?.[0], ...(homeRead || [])];
+  const others = homeRead ? homeBut(home, keeps).map(codexDenyPath) : [];
+  // The Windows drives with it (windowsDrives): each whole, or entry by entry down to what is kept on it.
+  const onDrive = (d) => keeps.filter(Boolean).some((k) => within(resolve(k), d) || within(realish(k), d));
+  const windows = homeRead ? drives.flatMap((d) => (onDrive(d) ? homeBut(d, keeps) : [d])).map(codexDenyPath) : [];
+  const denied = [...new Set([...secrets, ...others, ...windows])].filter((p, _, all) => !all.some((q) => q !== p && p.startsWith(`${q}/`)));
   const deny = [...denied.map((p) => `${tq(p)}="deny"`), ...(denyProc ? [`${tq("/proc")}="deny"`] : [])];
   // The clone's harness configuration by absolute path, where present: a path relative to the workspace roots applies to
   // every root, and Codex's sandbox fails to start on an absent one (a stage's temp directory has no .github). Pendulum makes
