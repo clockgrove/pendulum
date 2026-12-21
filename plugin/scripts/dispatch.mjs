@@ -20,7 +20,7 @@ import { CHECKS_APPEAR_MS, activePendulumJobs, addLabels, blockedByRelations, ch
 import { PENDULUM_VERSION, log, mask, parseArgs, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { commandsDigest } from "./lib/commands-resume.mjs";
 import { clockText, repositoryZone, whenText } from "./lib/clock.mjs";
-import { unusedAfterLabels, waitingWrites } from "./lib/waiting-note.mjs";
+import { afterLabelsOf, unusedAfterLabels, waitingWrites } from "./lib/waiting-note.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
 import { WAKE_EVENT, crossWakes, branchIssue, resumeReason, DAILY_CAP, UNDECIDED, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, closedCardTidies, DONE_WINDOW_HOURS, doneRecord, doneTidies, launchedSince, marker, missedAnswer, noBlockersCounted, openBlockersOf, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, rateLimitDeadlines, rateLimitRetryAt, wakeKindText, sandboxRecord, isSelf, selectReady, selfLogin, trustedAuthor, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
@@ -513,40 +513,87 @@ export const waitingOrder = (draws) => {
   return [...draws.filter(labelWrong), ...draws.filter((d) => !labelWrong(d))];
 };
 
+/** Whose comment is Pendulum's to edit, as upsertComment (github.mjs) has it. */
+const ownComment = (c) => (selfLogin() ? isSelf(c) : trustedAuthor(c));
+/** An after-label delete that failed, retried by this process's next tick (unusedAfterLabels reads them all again). */
+let afterDeletePending = false;
+
+/**
+ * Write what waitingWrites (waiting-note.mjs) decided for Objective `n`: its after-labels, then its comment, each on
+ * its own, so a refused label never keeps the comment from being written. A failed write is logged; the next tick
+ * tries again. Returns whether any label was taken off.
+ */
+async function applyWaitingWrites(repo, n, w, opts) {
+  let removed = false;
+  try {
+    if (w.add.length) await addLabels(repo, n, w.add, opts);
+    for (const l of w.remove) {
+      await removeLabel(repo, n, l, opts);
+      removed = true;
+    }
+  } catch (e) {
+    log(`  #${n}: its after-labels: ${String(e?.message || e).slice(0, 120)}`);
+  }
+  try {
+    if (w.note?.id) await rest(`repos/${repo.full}/issues/comments/${w.note.id}`, { ...opts, method: "PATCH", body: { body: w.note.body } });
+    else if (w.note) await rest(`repos/${repo.full}/issues/${n}/comments`, { ...opts, method: "POST", body: { body: w.note.body } });
+  } catch (e) {
+    log(`  #${n}: what it waits on: ${String(e?.message || e).slice(0, 120)}`);
+  }
+  return removed;
+}
+
 /**
  * What each Objective of this tick waits on, where a phone shows it (#1550, waiting-note.mjs): its after-labels and its
- * comment, from the relations already read for the starts, written only where they differ, for at most WAITING_DRAWS
- * Objectives a tick (the rest on a later one). An after-label no open Objective carries any more is deleted. `statuses`:
- * each one's state this tick (Running once picked). A failed write is logged; the next tick tries again.
+ * comment, from the relations already read for the starts, written only where they differ. `statuses`: each one's
+ * state this tick; `started`: the ones this tick picked, Running from now. Returns whether any label was taken off.
  */
-async function tendWaitingNotes(repo, { wanted, recon, statuses, listed, objectiveLabel, tends }, opts) {
+async function tendWaitingNotes(repo, { wanted, recon, statuses, started, objectiveLabel, tends }, opts) {
   const zone = repositoryZone();
-  const own = (c) => (selfLogin() ? recordAuthor(c) : trustedAuthor(c));
-  const removed = [];
-  let written = 0;
+  let removed = false;
   for (const issue of wanted) {
     const r = recon[issue.number];
     if (!r || r.decision.stops || !tends(issue)) continue;
-    const state = statuses[issue.number] === "Queued" ? shownState(r.decision, issue, r.facts.labels) : statuses[issue.number];
+    const state = started.includes(issue.number) ? "Running" : statuses[issue.number] === "Queued" ? shownState(r.decision, issue, r.facts.labels) : statuses[issue.number];
     const blockedBy = Array.isArray(issue.blockedBy) ? issue.blockedBy : noBlockersCounted(issue) ? [] : undefined;
-    const w = waitingWrites({ number: issue.number, here: repo.full, state, labels: labelNames(issue), blockedBy, total: issue.issue_dependencies_summary?.total_blocked_by ?? null, comments: r.facts.read?.comments ?? [], own, objectiveLabel, zone });
+    const w = waitingWrites({ number: issue.number, here: repo.full, state, labels: labelNames(issue), blockedBy, total: issue.issue_dependencies_summary?.total_blocked_by ?? null, comments: r.facts.read?.comments ?? [], own: ownComment, objectiveLabel, zone });
     if (!w.add.length && !w.remove.length && !w.note) continue;
-    if (++written > WAITING_DRAWS) continue;
-    try {
-      if (w.add.length) await addLabels(repo, issue.number, w.add, opts);
-      for (const l of w.remove) await removeLabel(repo, issue.number, l, opts);
-      const now = labelNames(issue).filter((l) => !w.remove.includes(l)).concat(w.add);
-      issue.labels = now.map((name) => ({ name }));
-      removed.push(...w.remove);
-      if (w.note?.id) await rest(`repos/${repo.full}/issues/comments/${w.note.id}`, { ...opts, method: "PATCH", body: { body: w.note.body } });
-      else if (w.note) await rest(`repos/${repo.full}/issues/${issue.number}/comments`, { ...opts, method: "POST", body: { body: w.note.body } });
-    } catch (e) {
-      log(`  #${issue.number}: what it waits on: ${String(e?.message || e).slice(0, 120)}`);
-    }
+    removed = (await applyWaitingWrites(repo, issue.number, w, opts)) || removed;
+    issue.labels = labelNames(issue).filter((l) => !w.remove.includes(l)).concat(w.add).map((name) => ({ name }));
   }
-  if (written > WAITING_DRAWS) log(`${written - WAITING_DRAWS} waiting note change(s) left for a later tick (at most ${WAITING_DRAWS} a tick)`);
-  for (const l of unusedAfterLabels(removed, listed)) {
-    await rest(`repos/${repo.full}/labels/${encodeURIComponent(l)}`, { ...opts, method: "DELETE" }).catch((e) => e.status === 404 || log(`  label ${l}: not deleted (${String(e?.message || e).slice(0, 120)})`));
+  return removed;
+}
+
+/**
+ * A stopped, drafted, unlabelled or closed Objective's after-labels taken off and its comment ended (waitingWrites'
+ * `stopped`). `comments`: its comments as read, else read here, and only for one still carrying an after-label.
+ * Returns whether any label was taken off.
+ */
+async function endWaitingNote(repo, issue, comments, opts) {
+  if (!comments && !afterLabelsOf(issue.labels).length) return false;
+  comments ??= await listComments(repo, issue.number, opts).catch(() => null);
+  if (!comments) return false;
+  const w = waitingWrites({ number: issue.number, here: repo.full, state: "stopped", labels: labelNames(issue), comments, own: ownComment });
+  if (!w.remove.length && !w.note) return false;
+  const removed = await applyWaitingWrites(repo, issue.number, w, opts);
+  issue.labels = labelNames(issue).filter((l) => !w.remove.includes(l)).map((name) => ({ name }));
+  return removed;
+}
+
+/**
+ * Delete the repository's after-labels no open Objective (`listed`) carries (unusedAfterLabels): one read of its
+ * labels, made only when this tick took one off or an earlier delete failed.
+ */
+async function deleteUnusedAfter(repo, listed, opts) {
+  const labels = await rest(`repos/${repo.full}/labels?per_page=100`, { ...opts, paginate: true }).catch((e) => (log(`after-labels not listed (${String(e?.message || e).slice(0, 120)})`), null));
+  if (!Array.isArray(labels)) return void (afterDeletePending = true);
+  afterDeletePending = false;
+  for (const l of unusedAfterLabels(labels, listed)) {
+    await rest(`repos/${repo.full}/labels/${encodeURIComponent(l)}`, { ...opts, method: "DELETE" }).catch((e) => {
+      if (e.status === 404) return;
+      afterDeletePending = true;
+      log(`  label ${l}: not deleted (${String(e?.message || e).slice(0, 120)})`);
+    });
   }
 }
 
@@ -2478,7 +2525,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     await redraw(issue, r, state);
   }
   if (waitingNext.length > WAITING_DRAWS) log(`${waitingNext.length - WAITING_DRAWS} Waiting label change(s) left for a later tick (at most ${WAITING_DRAWS} a tick)`);
-  if (!dryRun) await tendWaitingNotes(repo, { wanted, recon, statuses, listed, objectiveLabel: inputs.objectiveLabel, tends: backend().trigger.tends }, opts);
+  // Labels taken off this tick: the after-labels nothing carries are deleted once the tidies below are done.
+  let afterRemoved = !dryRun && (await tendWaitingNotes(repo, { wanted, recon, statuses, started: picked.ready, objectiveLabel: inputs.objectiveLabel, tends: backend().trigger.tends }, opts));
   // The Done and stopped tidies come after the picks are marked Running (#911): a finish card waits for no start. A
   // tidy that throws is retried on a wake and the tick still returns its picks: thrown, the picks marked Running would
   // start nothing (the Action writes its matrix only from what dispatch returns).
@@ -2559,6 +2607,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         if (r.done) done.push(number);
         if (r.done && (due || labels.length)) closed.push(number);
       }
+      // A closed Objective waits on nothing (#1550): its after-labels come off and its comment ends.
+      for (const c of recent) if (tends(c)) afterRemoved = (await endWaitingNote(repo, c, closedComments.get(c.number) ?? null, opts)) || afterRemoved;
     } catch (e) {
       retry(`the Done tidies (${String(e?.message || e).slice(0, 120)})`);
     }
@@ -2655,6 +2705,10 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       for (const issue of waitingStops(waiting, inputs.objectiveLabel, tends)) {
         await project_(repo, issue.number, "Queued", opts, { labels: labelNames(issue), board: project, note: log });
         unwaited.push(issue.number);
+        // Its after-labels and its comment too (#1550); the listing's copy shows what is left, for the deletes below.
+        afterRemoved = (await endWaitingNote(repo, issue, null, opts)) || afterRemoved;
+        const mine = listed.find((i) => i.number === issue.number);
+        if (mine) mine.labels = issue.labels;
       }
       if (unwaited.length) log(`stopped while waiting on a dependency, ${waitingLabel} taken off: ${unwaited.map((n) => `#${n}`).join(", ")}`);
     } catch (e) {
@@ -2662,6 +2716,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     }
   }
 
+  if (!dryRun && (afterRemoved || afterDeletePending)) await deleteUnusedAfter(repo, listed, opts);
   watch.mark("stopped");
   // The Queued Objectives this route leaves to the other one: a local loop says how many once (#455).
   const unrouted = inputs.issue ? [] : issues.filter((i) => !wanted.includes(i) && statuses[i.number] === "Queued").map((i) => i.number);
