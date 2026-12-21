@@ -3442,6 +3442,7 @@ async function main() {
       const { probeHere } = await import("./local.mjs");
       probe = await probeHere({ checkout, repo: repo.full });
       results.push(...probeRows(probe));
+      results.push(...codexExecutorRows((process.env.PENDULUM_HARNESS || wf.PENDULUM_HARNESS || "claude").toLowerCase()));
     } catch (e) {
       results.push(FAIL("probe", `the sandbox probe could not run: ${String(e?.message || e).slice(0, 300)}`, "fix what it names (the sandbox rows above say whether srt starts here), then run doctor --probe again"));
     }
@@ -3453,6 +3454,16 @@ async function main() {
     process.stdout.write(doctorFooter(results, repo));
   }
   process.exit(fails ? 1 : 0);
+}
+
+/**
+ * doctor --probe, a Codex loop on Linux (#1524): a WARN where Codex runs in the outer sandbox and its executor does not
+ * start there (lib/local.mjs outerProbe, lib/codex-executor.mjs). Its stages run as confined, and every pass starts slowly.
+ */
+export function codexExecutorRows(harness, { outer = outerProbe, env = process.env } = {}) {
+  if (harness !== "codex") return [];
+  const o = outer("codex", { env });
+  return o.on && o.executor === false ? [WARN("codex start", `Codex's executor does not start inside the outer sandbox here (${o.executorWhy}), so Codex reads every file through a sandbox process of its own and each pass waits on them before its first turn (measured: about 90 s with 20 skills in the repository)`, "check that `codex exec-server --help` runs (Codex 0.177 or later) and that bubblewrap is on PATH, then run doctor --probe again")] : [];
 }
 
 /**

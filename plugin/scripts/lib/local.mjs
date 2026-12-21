@@ -22,6 +22,7 @@ import { sdkCacheDir } from "./adapters/vercel-sdk.mjs";
 import { lfsStoreRoot } from "./lfs-store.mjs";
 import { declaredLogins } from "./accounts.mjs";
 import { holdsDir } from "./holds.mjs";
+import { codexExecutorHosts, codexExecutorLaunch } from "./codex-executor.mjs";
 import { machineFile, machineRead } from "./machine.mjs";
 
 /**
@@ -1449,9 +1450,22 @@ export function harnessLinks(harness, dir, { env = process.env, home = homedir()
   return { dir, reads: [...new Set([...toolReads.cli(real, clear), ...(links.length > 1 ? toolReads.node(execPath, clear) : [])])] };
 }
 
+/** A Codex home's login files, as its profile's glob. */
+const CODEX_LOGIN_GLOB = "auth.json*";
+/** And a login on its way there: Codex writes a new one to `.auth-<random>` and renames it over `auth.json` (0.177.3). */
+const CODEX_LOGIN_TEMP_GLOB = ".auth-*";
+/**
+ * What Codex's executor has of a Codex home (codexExecutorMasks), an allow-list: the skills Codex discovers there, and
+ * its plugins' for a stage that loads them. Everything else is absent from the executor and so from every command: the
+ * login under any name, `.credentials.json` (MCP logins), config.toml, the sessions, their indexes, histories and
+ * databases, and the memories. Measured on 0.177.3: with these two a stage loads the same skill roots and the
+ * developer's AGENTS.md (the harness process reads that one), and its commands run.
+ */
+export const CODEX_EXECUTOR_HOME = Object.freeze(["skills", "plugins"]);
+
 /**
  * Codex's own sandbox, for each path in `paths`: the stage's own Codex home (`dir`) by what bears its login (`auth.json*`,
- * `sessions`), since Codex starts a helper kept there; a path holding the release Codex runs from (`release`,
+ * `.auth-*`, `sessions`), since Codex starts a helper kept there; a path holding the release Codex runs from (`release`,
  * codexRelease: its installer puts it in `~/.codex`, and its sandbox execs that binary) by everything in it but that
  * release (codexHomeBut); any other path whole.
  */
@@ -1459,7 +1473,7 @@ export const codexLoginFiles = (paths, dir, release = null) => [
   // A home and its real path give the same list once: the profile is a TOML table, which takes each key once.
   ...new Set(
     paths.flatMap((p) => {
-      if (sameDir(p, dir)) return [join(p, "auth.json*"), join(p, "sessions")];
+      if (sameDir(p, dir)) return [join(p, CODEX_LOGIN_GLOB), join(p, CODEX_LOGIN_TEMP_GLOB), join(p, "sessions")];
       const real = realish(p);
       const keep = release?.find((k) => k.startsWith(`${real}/`));
       return keep ? codexHomeBut(real, keep) : [p];
@@ -2030,20 +2044,19 @@ const tq = JSON.stringify;
  * (homeBut: Codex binds no `read` rule back under a `deny`). `commandPath`: the PATH its commands get, led by the stage's
  * resolved tools, since a version manager's shim is hidden with the home.
  */
-export function codexLocalConfig({ domains = LOCAL_DOMAINS, clone = null, addDirs = [], home = homedir(), env = process.env, credentials = null, readOnly = [], secretEnv = [], homeRead = null, commandPath = null, platform = osPlatform(), secrets = codexLoginFiles(credentials ?? credentialPaths(home, env, { own: stageLogin("codex", env, home) }), stageLogin("codex", env, home).dir, codexRelease(whichPath("codex", env))), exists = (p) => !!lstatSync(p, { throwIfNoEntry: false }), commandEnv = null, denyProc = true, drives = platform === "linux" ? windowsDrives() : [] } = {}) {
+export function codexLocalConfig({ domains = LOCAL_DOMAINS, clone = null, addDirs = [], home = homedir(), env = process.env, credentials = null, readOnly = [], secretEnv = [], homeRead = null, commandPath = null, platform = osPlatform(), secrets = codexLoginFiles(credentials ?? credentialPaths(home, env, { own: stageLogin("codex", env, home) }), stageLogin("codex", env, home).dir, codexRelease(whichPath("codex", env))), exists = (p) => !!lstatSync(p, { throwIfNoEntry: false }), commandEnv = null, denyProc = true, drives = platform === "linux" ? windowsDrives() : [], executor = false } = {}) {
   // /proc: no command reads a process outside Codex's sandbox: each runs in a user namespace of its own without
   // CAP_SYS_PTRACE, so the kernel refuses the read, and where bubblewrap can mount a fresh /proc it has its own PID
   // namespace too. Locally the profile denies /proc as well. On a runner it does not (`denyProc` false): under a systemd
   // unit that deny holds and takes /dev/fd with it (bash's process substitution, /dev/stdin); the runner's confinement
   // probe checks the read refusal with a decoy before every start (codex-runner.mjs).
   // The hidden home, one rule per tree: an entry under a denied one adds nothing, and a path names one rule (a TOML key).
-  const keeps = [clone, ...addDirs, ...readOnly, stageLogin("codex", env, home).dir, codexRelease(whichPath("codex", env))?.[0], ...(homeRead || [])];
-  const others = homeRead ? homeBut(home, keeps).map(codexDenyPath) : [];
-  // The Windows drives with it (windowsDrives): each whole, or entry by entry down to what is kept on it.
-  const onDrive = (d) => keeps.filter(Boolean).some((k) => within(resolve(k), d) || within(realish(k), d));
-  const windows = homeRead ? drives.flatMap((d) => (onDrive(d) ? homeBut(d, keeps) : [d])).map(codexDenyPath) : [];
-  const denied = [...new Set([...secrets, ...others, ...windows])].filter((p, _, all) => !all.some((q) => q !== p && p.startsWith(`${q}/`)));
-  const deny = [...denied.map((p) => `${tq(p)}="deny"`), ...(denyProc ? [`${tq("/proc")}="deny"`] : [])];
+  const denied = codexDenied({ clone, addDirs, home, env, readOnly, homeRead, secrets, drives });
+  // `executor` (#1524): no read is denied here. Codex reads every file through a sandbox process of its own, one per
+  // operation, once its profile denies any read (0.177.3 and 0.179.0: about six per skill it discovers, so a stage's
+  // first turn waited on hundreds). Its commands and file tools run in its executor then, in a namespace that has none
+  // of these paths (codexExecutorMasks, codex-executor.mjs).
+  const deny = executor ? [] : [...denied.map((p) => `${tq(p)}="deny"`), ...(denyProc ? [`${tq("/proc")}="deny"`] : [])];
   // The clone's harness configuration by absolute path, where present: a path relative to the workspace roots applies to
   // every root, and Codex's sandbox fails to start on an absent one (a stage's temp directory has no .github). Pendulum makes
   // them all before a harness starts (prepareClone).
@@ -2064,7 +2077,7 @@ export function codexLocalConfig({ domains = LOCAL_DOMAINS, clone = null, addDir
   // splits a path at its dots (both checked with Codex 0.177.3). The hidden home's list has one entry per neighbour of
   // each folder on the way to what the stage reads: 371 entries, 12 KB, on the machine it was measured on. One that
   // would pass the limit is refused here by name, not by the kernel's E2BIG when Codex starts.
-  if (platform === "linux" && Buffer.byteLength(profile) + CODEX_PROFILE_KEY.length >= LINUX_ARG_BYTES) throw new Error(`Codex's sandbox profile is ${Buffer.byteLength(profile)} bytes with the home directory hidden entry by entry (${others.length} entries), over what Linux passes as one argument (${LINUX_ARG_BYTES}); fewer entries beside the folders on the way to the clone and the toolchains would fit`);
+  if (platform === "linux" && Buffer.byteLength(profile) + CODEX_PROFILE_KEY.length >= LINUX_ARG_BYTES) throw new Error(`Codex's sandbox profile is ${Buffer.byteLength(profile)} bytes with the home directory hidden entry by entry (${denied.length} entries), over what Linux passes as one argument (${LINUX_ARG_BYTES}); fewer entries beside the folders on the way to the clone and the toolchains would fit`);
   // allow_local_binding: the repository's own test servers on 127.0.0.1 (a loopback Postgres). Codex's sandbox has its own
   // network namespace, so the host's loopback services stay out of reach (checked: a host server refused).
   return [
@@ -2078,11 +2091,57 @@ export function codexLocalConfig({ domains = LOCAL_DOMAINS, clone = null, addDir
     // A trusted project's .codex/config.toml merges into this profile, and the model writes the clone: never trust it.
     ...(clone ? [`projects={${tq(clone)}={trust_level="untrusted"}}`] : []),
     `approvals_reviewer="user"`,
-    codexShellExclude(secretEnv),
+    // In its executor, the executor's own CODEX_HOME too: a command has none, as without one.
+    codexShellExclude(executor ? [...secretEnv, "CODEX_HOME"] : secretEnv),
     // `commandEnv`: variables every command gets (on a runner the agent's HOME and TMPDIR back, codex-runner.mjs).
     // macOS with the home hidden: git stops on a global config it may not read, so its commands' git reads none.
     ...(Object.keys(set).length ? [`shell_environment_policy.set={${Object.entries(set).map(([k, v]) => `${k}=${tq(v)}`).join(",")}}`] : []),
   ].flatMap((c) => ["-c", c]);
+}
+
+/** The paths codexLocalConfig's profile denies reading, as the profile takes them (codexDenyPath), one rule per tree. */
+function codexDenied({ clone = null, addDirs = [], home = homedir(), env = process.env, readOnly = [], homeRead = null, secrets, drives = [] }) {
+  const keeps = [clone, ...addDirs, ...readOnly, stageLogin("codex", env, home).dir, codexRelease(whichPath("codex", env))?.[0], ...(homeRead || [])];
+  const others = homeRead ? homeBut(home, keeps).map(codexDenyPath) : [];
+  // The Windows drives with it (windowsDrives): each whole, or entry by entry down to what is kept on it.
+  const onDrive = (d) => keeps.filter(Boolean).some((k) => within(resolve(k), d) || within(realish(k), d));
+  const windows = homeRead ? drives.flatMap((d) => (onDrive(d) ? homeBut(d, keeps) : [d])).map(codexDenyPath) : [];
+  return [...new Set([...secrets, ...others, ...windows])].filter((p, _, all) => !all.some((q) => q !== p && p.startsWith(`${q}/`)));
+}
+
+/**
+ * What Codex's executor has in place of the reads codexLocalConfig's profile denies for the same stage (#1524):
+ * `{ homes, shown, paths }`. `homes`: each folder that holds a Codex login the executor needs something from: the
+ * stage's own Codex home, and a folder holding the release Codex runs from. Each is empty there but for `shown`:
+ * CODEX_EXECUTOR_HOME of the stage's home, and that release. `paths`: every other denied path, hidden whole, literal.
+ * Null when one cannot be named literally (a control character in a path, which the profile matches with `?`): that
+ * stage keeps the profile's denies.
+ */
+export function codexExecutorMasks({ clone = null, addDirs = [], home = homedir(), env = process.env, credentials = null, readOnly = [], homeRead = null, drives = osPlatform() === "linux" ? windowsDrives() : [] } = {}) {
+  const dir = stageLogin("codex", env, home).dir;
+  const release = codexRelease(whichPath("codex", env));
+  const homes = [];
+  const shown = [];
+  const paths = [];
+  for (const p of credentials ?? credentialPaths(home, env, { own: stageLogin("codex", env, home) })) {
+    const real = realish(p);
+    const keep = release?.find((k) => k.startsWith(`${real}/`));
+    const own = sameDir(p, dir);
+    if (!own && !keep) paths.push(p);
+    else {
+      homes.push(real);
+      if (own) shown.push(...CODEX_EXECUTOR_HOME.map((n) => join(real, n)));
+      if (keep) shown.push(keep);
+    }
+  }
+  for (const p of codexDenied({ clone, addDirs, home, env, readOnly, homeRead, secrets: [], drives })) {
+    // codexDenyPath's escapes undone: the path is literal when escaping it again gives the profile's entry (a control
+    // character, which the profile matches with `?`, does not).
+    const literal = p.replace(/\\([\\*?[\]{}])/g, "$1");
+    if (codexDenyPath(literal) !== p) return null;
+    paths.push(literal);
+  }
+  return { homes: [...new Set(homes)], shown: [...new Set(shown)], paths: [...new Set(paths)].filter((p) => !homes.some((h) => p === h || p.startsWith(`${h}/`))) };
 }
 
 const CODEX_PROFILE_KEY = "permissions.pendulum=";
@@ -2276,6 +2335,24 @@ export function writeBwrapSockets(dir, bwrap = whichPath("bwrap", process.env), 
 }
 
 /**
+ * What Codex's executor starts from (codex-executor.mjs codexExecutorLaunch, #1524), written in `dir`, one no sandbox may
+ * write: its /etc/hosts and the closed, empty file it shows in place of a hidden one. `home`: its own CODEX_HOME, made
+ * here, which the outer sandbox must let it write (Codex keeps its helper links there) and no command may. `keep`: the
+ * stage's directories, which stay where one is on a Windows drive (`drives`, hidden there otherwise). Null without
+ * bubblewrap.
+ */
+export function writeCodexExecutor(dir, home, { keep = [], bwrap = whichPath("bwrap", process.env), drives = windowsDrives() } = {}) {
+  if (!bwrap) return null;
+  for (const d of [dir, home]) mkdirSync(d, { recursive: true, mode: 0o700 });
+  const hosts = join(dir, "hosts");
+  writeFileSync(hosts, codexExecutorHosts(), { mode: 0o644 });
+  const empty = join(dir, "empty");
+  rmSync(empty, { force: true });
+  writeFileSync(empty, "", { mode: 0o000 });
+  return { bwrap: realpathSync(bwrap), codex: "codex", home, hosts, empty, drives, keep: [...new Set([dir, home, ...keep])] };
+}
+
+/**
  * Local mode's outer sandbox's bubblewrap (harnessOuterSettings `bwrapPath`), written in `dir` (writeBwrapSockets). The
  * harness's own sandbox needs unix sockets, so srt's filter is off there (allowAllUnixSockets); this one refuses AF_VSOCK
  * and io_uring in its stead. Copilot's also adds the TUN device its sandbox's network needs: srt gives its sandbox a
@@ -2393,7 +2470,7 @@ kill "$sl" "$ns" 2>/dev/null
 [ -n "$ok" ] || { echo "slirp4netns did not configure its interface: $(tail -1 "$TMPDIR/slirp.err" 2>/dev/null)" >&2; exit 4; }
 echo ok
 `;
-const OUTER_PROFILE = "profile-8";
+const OUTER_PROFILE = "profile-9";
 
 const versionOf = (cmd) => {
   const r = spawnSync(cmd, ["--version"], { encoding: "utf8", timeout: 30_000 });
@@ -2432,7 +2509,8 @@ export function sandboxedVersion(harness, settingsDir, { env = process.env, home
 }
 
 /**
- * Linux: whether `harness` runs in the outer sandbox on this host ({on, why, cached, cacheFile}). Claude Code: yes. A
+ * Linux: whether `harness` runs in the outer sandbox on this host ({on, why, cached, cacheFile}; Codex's also `executor`
+ * and `executorWhy`: whether its executor starts there, codex-executor.mjs, #1524). Claude Code: yes. A
  * probed harness (Codex, Copilot): its own sandbox, or what it needs, is started once inside the outer sandbox's profile
  * on a throwaway directory. Only a yes is kept, in ~/.cache/pendulum/outer-probe.json by harness, bubblewrap and srt
  * version and by the account it was made on (`account`, lib/accounts.mjs: its name and its login folder or token file;
@@ -2452,7 +2530,8 @@ export function outerProbe(harness, { domains = LOCAL_DOMAINS, env = process.env
   }
   if (cache[key]?.on === true) return { ...cache[key], cached: true, cacheFile };
   const result = probe(harness, { domains, env, home });
-  if (result.on) {
+  // Codex without its executor is a no for the cache too (#1524): the next stage probes it again.
+  if (result.on && result.executor !== false) {
     try {
       mkdirSync(dirname(cacheFile), { recursive: true, mode: 0o700 });
       writeFileSync(cacheFile, `${JSON.stringify({ ...cache, [key]: { ...result, at: new Date().toISOString() } }, null, 2)}\n`, { mode: 0o600 });
@@ -2496,11 +2575,23 @@ export function runOuterProbe(harness, { domains = LOCAL_DOMAINS, env = process.
     // where no outer sandbox does, local.mjs stageEnv).
     const links = harnessLinks(harness, join(dir, "links"), { env, home });
     const readable = [dir, ...(links?.reads || []), ...stageReads({ home, env, off: [dir] }).all];
-    writeFileSync(settings, JSON.stringify(harnessOuterSettings({ harness, domains, writable: [work, tmp], clone: work, env, home, install: harnessInstall(whichPath(harness, env) || harness, home), bwrapPath, readable })));
+    // Codex's executor's own home (writeCodexExecutor), outside the temp directory as a stage's is.
+    const xhome = join(dir, "x");
+    mkdirSync(xhome);
+    writeFileSync(settings, JSON.stringify(harnessOuterSettings({ harness, domains, writable: [work, tmp, xhome], clone: work, env, home, install: harnessInstall(whichPath(harness, env) || harness, home), bwrapPath, readable })));
     const inner = harness === "copilot" ? ["sh", "-c", COPILOT_OUTER_PROBE] : ["codex", "sandbox", ...codexLocalConfig({ domains, clone: work, addDirs: [tmp], home, env }), "--", "sh", "-c", `echo ok > ${JSON.stringify(join(work, "probe"))}`];
     const r = spawnSync("srt", ["-s", settings, "--", "env", `TMPDIR=${tmp}`, ...(links ? [`PATH=${links.dir}:${env.PATH || ""}`] : []), ...inner], { cwd: work, env: { ...env, TMPDIR: tmp }, encoding: "utf8", timeout: 120_000 });
     const ok = r.status === 0 && (harness === "copilot" ? /^ok$/m.test(r.stdout || "") : existsSync(join(work, "probe")));
-    return { on: ok, why: ok ? "" : `its own sandbox does not start inside it here (${String(r.stderr || r.error?.message || `exit ${r.status}`).trim().split("\n").at(-1)?.slice(0, 200)})` };
+    const last = (x) => String(x.stderr || x.error?.message || `exit ${x.status}`).trim().split("\n").at(-1)?.slice(0, 200);
+    // Codex's executor (#1524), started as a stage starts it: the launch ends 0 only once the executor listens.
+    let executor = null;
+    if (ok && harness === "codex") {
+      const files = writeCodexExecutor(join(dir, "executor"), xhome, { keep: [work, tmp] });
+      const masks = codexExecutorMasks({ clone: work, addDirs: [tmp], home, env });
+      const x = files && masks ? spawnSync("srt", ["-s", settings, "--", "env", `TMPDIR=${tmp}`, ...(links ? [`PATH=${links.dir}:${env.PATH || ""}`] : []), ...codexExecutorLaunch(files, masks, [], "true", []).flat()], { cwd: work, env: { ...env, TMPDIR: tmp }, encoding: "utf8", timeout: 120_000 }) : null;
+      executor = { executor: x?.status === 0, executorWhy: x?.status === 0 ? "" : !files ? "bubblewrap is not on PATH" : !masks ? "a path its sandbox denies has no literal name" : last(x) };
+    }
+    return { on: ok, why: ok ? "" : `its own sandbox does not start inside it here (${last(r)})`, ...executor };
   } finally {
     dropOwned(dir);
   }
@@ -2973,6 +3064,7 @@ export function harnessOuterSettings({ harness, domains = LOCAL_DOMAINS, writabl
  * Actions. A local child without them refuses: it must never fall back to a runner's skipped permissions.
  * `transcript`: where Claude Code's transcript goes in its outer sandbox (claudeTranscript), which the launch links and
  * checks (transcriptLaunch); dropped here, no link is made and every session of the stage is lost unsaid (#1425).
+ * `executor`: Codex's executor for the stage (writeCodexExecutor, #1524), where its outer sandbox starts one.
  */
 export function localSandbox(env = {}) {
   if (!env.PENDULUM_LOCAL_SANDBOX) {
@@ -2991,7 +3083,7 @@ export function localSandbox(env = {}) {
     }
     if (real !== null && real !== d) throw new Error(`local sandbox directory ${d} now resolves to ${real}; refusing to run`);
   }
-  return { gitId: s.gitId || null, gitPin: s.gitPin || null, gitBin: s.gitBin || null, bwrapBin: s.bwrapBin || null, copilotTmp: s.copilotTmp || null, toolchain: s.toolchain || null, claudeEnv: s.claudeEnv || null, transcript: s.transcript && typeof s.transcript === "object" ? s.transcript : null, ripgrep: s.ripgrep || null, readable: s.readable || [], homeRead: Array.isArray(s.homeRead) ? s.homeRead : null, lead: Array.isArray(s.lead) ? s.lead : [], codexPath: s.codexPath || null, addDirs: s.addDirs || [], cacheDirs: s.cacheDirs || [], readDirs: s.readDirs || [], domains: s.domains || LOCAL_DOMAINS, clone: s.clone || null, readOnly: s.readOnly || [], claudeDir: s.claudeDir || null, codexDir: s.codexDir || null, credentials: Array.isArray(s.credentials) ? s.credentials : null, claudePrivate: Array.isArray(s.claudePrivate) ? s.claudePrivate : null };
+  return { gitId: s.gitId || null, gitPin: s.gitPin || null, gitBin: s.gitBin || null, bwrapBin: s.bwrapBin || null, copilotTmp: s.copilotTmp || null, executor: s.executor && typeof s.executor === "object" ? s.executor : null, toolchain: s.toolchain || null, claudeEnv: s.claudeEnv || null, transcript: s.transcript && typeof s.transcript === "object" ? s.transcript : null, ripgrep: s.ripgrep || null, readable: s.readable || [], homeRead: Array.isArray(s.homeRead) ? s.homeRead : null, lead: Array.isArray(s.lead) ? s.lead : [], codexPath: s.codexPath || null, addDirs: s.addDirs || [], cacheDirs: s.cacheDirs || [], readDirs: s.readDirs || [], domains: s.domains || LOCAL_DOMAINS, clone: s.clone || null, readOnly: s.readOnly || [], claudeDir: s.claudeDir || null, codexDir: s.codexDir || null, credentials: Array.isArray(s.credentials) ? s.credentials : null, claudePrivate: Array.isArray(s.claudePrivate) ? s.claudePrivate : null };
 }
 
 /**

@@ -8,7 +8,8 @@ import { test } from "node:test";
 import { SHELL_SECRET_KEYS, codexRunner, codexSandboxCheck, harnessCommand } from "../scripts/lib/harness.mjs";
 import { captureSession, dropSessions, holdSession, preparePendulumHome, realRoots, runnerLaunch } from "../scripts/lib/claude-runner.mjs";
 import { CODEX_RUNNER_HOME, CODEX_RUNNER_SESSION_ROOT, CONFINEMENT_PROBE, DECOY_LAUNCH, PROBE_MARKER, codexRunnerLayout, presentPaths, resetCodexState } from "../scripts/lib/codex-runner.mjs";
-import { GitRefusal, LOCAL_DOMAINS, codexLocalConfig, gitRefusalReason } from "../scripts/lib/local.mjs";
+import { GitRefusal, LOCAL_DOMAINS, codexExecutorMasks, codexLocalConfig, gitRefusalReason } from "../scripts/lib/local.mjs";
+import { codexExecutorLaunch } from "../scripts/lib/codex-executor.mjs";
 
 const AGENT = { user: "pendulum-agent", uid: 1002, home: "/home/pendulum-agent", tmp: "/home/pendulum-agent/tmp", allow: new Set() };
 const CLONE = "/home/pendulum-agent/repo";
@@ -64,6 +65,24 @@ test("local mode's Codex profile is unchanged: credential stores denied under th
   assert.ok(c["permissions.pendulum"].includes('"/h/.ssh"="deny"') && c["permissions.pendulum"].includes('"/h/.codex/auth.json*"="deny"'));
   assert.ok(!c["permissions.pendulum"].includes("/nope-clone/.codex"), "absent here");
   assert.equal(c["shell_environment_policy.set"], undefined);
+});
+
+test("in its executor Codex's profile denies no read, and the launch hides each path the profile would deny (#1524)", () => {
+  const opts = { clone: "/nope-clone", home: "/h", addDirs: ["/d"], env: {} };
+  const denied = [...configOf(codexLocalConfig(opts))["permissions.pendulum"].matchAll(/"([^"]+)"="deny"/g)].map((m) => m[1]);
+  assert.deepEqual([...configOf(codexLocalConfig({ ...opts, executor: true }))["permissions.pendulum"].matchAll(/"([^"]+)"="deny"/g)], [], "any denied read sends every file Codex reads through a sandbox process of its own");
+  const masks = codexExecutorMasks({ ...opts, drives: [] });
+  // An allow-list: whatever else a Codex home holds or gains is absent, a login Codex is renaming into place (`.auth-*`) too.
+  assert.deepEqual(masks.homes, ["/h/.codex"]);
+  assert.deepEqual(masks.shown, ["/h/.codex/skills", "/h/.codex/plugins"], "of the stage's Codex home, the skills alone");
+  assert.ok(denied.some((p) => p === "/h/.codex/.auth-*"), "without an executor the profile denies that login too");
+  assert.deepEqual([...masks.paths, "/proc"].sort(), denied.filter((p) => !p.startsWith("/h/.codex/")).sort(), "nothing else the profile denied is left readable: /proc is the executor's own");
+  const [cmd, args] = codexExecutorLaunch({ bwrap: "/usr/bin/bwrap", codex: "codex", home: "/u/x", hosts: "/u/hosts", empty: "/u/empty", drives: ["/mnt/c"], keep: ["/mnt/c/w/repo", "/d"] }, masks, ["CODEX_API_KEY"], "codex", ["exec", "-"]);
+  assert.equal(cmd, "/bin/bash");
+  assert.deepEqual(args.slice(3), ["bash", "/usr/bin/bwrap", "codex", "/u/x", "/u/hosts", "/u/empty", "1", "/mnt/c", "1", "/mnt/c/w/repo", "1", "/h/.codex", "2", ...masks.shown, String(masks.paths.length), ...masks.paths, "1", "CODEX_API_KEY", "codex", "exec", "-"]);
+  const odd = mkdtempSync(join(tmpdir(), "odd-"));
+  writeFileSync(join(odd, "a\nb"), "");
+  assert.equal(codexExecutorMasks({ ...opts, home: odd, homeRead: [], drives: [] }), null, "a path the profile matches with a wildcard has no literal name: the stage keeps the profile's denies");
 });
 
 test("Codex's .git rules name the clone's .git only; no rule is relative to every workspace root (#1098)", () => {
