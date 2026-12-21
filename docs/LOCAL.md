@@ -603,8 +603,7 @@ Reviews never wait; resumed work meets a found gap too.
 
 ### No harness loads code-running configuration from the clone
 
-- Claude Code runs with Pendulum's settings only, hooks off; the repository's `CLAUDE.md` still loads.
-  A committed `CLAUDE.md` in a subfolder is named to the worker in a rule, and it reads that file before working under the folder. `CLAUDE.local.md` is not loaded: it is uncommitted and per-developer.
+- Claude Code runs with Pendulum's settings only, hooks off; the repository's `CLAUDE.md` files still load.
 - Codex and Copilot treat the clone as untrusted, skipping its config, hooks and MCP servers.
 - Before every harness start Pendulum restores the clone's harness settings and hooks to the commit.
 
