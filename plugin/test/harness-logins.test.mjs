@@ -198,6 +198,9 @@ test("#260: a second Claude Code account sharing the default folder's state thro
   const credentials = credentialPaths(h, env, { own: stageLogin("claude", env, h) });
   const inner = claudeLocalSettings({ home: h, env, credentials }).sandbox.filesystem.denyRead;
   for (const p of [...denied, join(mine, ".credentials.json"), join(mine, ".claude.json")]) assert.ok(inner.includes(p), `inner denies ${p}`);
-  for (const p of shared) assert.ok(!inner.includes(p), `inner keeps ${p}`);
+  // #1534: the developer's own skills are no stage's to read, by the link's name and where it leads.
+  const skills = [join(def, "skills"), join(mine, "skills")];
+  for (const p of skills) assert.ok(inner.includes(p), `inner denies ${p}`);
+  for (const p of shared.filter((p) => !skills.includes(p))) assert.ok(!inner.includes(p), `inner keeps ${p}`);
   assert.ok(srtSettings({ home: h, env, credentials }).filesystem.denyRead.includes(join(mine, "cred")));
 });

@@ -1780,6 +1780,31 @@ export function writeNestedGitScan(dir, rg = ripgrepOnPath(), { node = process.e
   return p;
 }
 
+/**
+ * The Windows drive mounts on this machine (WSL: `/mnt/c` and the like), from /proc/mounts: a `drvfs` mount, or a 9p one
+ * that serves drvfs (WSL2). A Windows profile holds its own logins and keys, outside the home directory every sandbox
+ * hides, so no sandbox reads a drive: srt binds back only what a stage is given there (its clone, the paths it names).
+ * WSL's other 9p mounts (its GPU drivers) are no drive and stay.
+ */
+export const windowsDrives = (mounts = readOr("/proc/mounts")) => [
+  ...new Set(
+    String(mounts || "")
+      .split("\n")
+      .map((l) => l.split(" "))
+      .filter(([, at, type, options = ""]) => at && (type === "drvfs" || (type === "9p" && options.split(",").flatMap((o) => o.split(";")).includes("aname=drvfs"))))
+      .map(([, at]) => at.replace(/\\([0-7]{3})/g, (_, o) => String.fromCharCode(parseInt(o, 8)))),
+  ),
+];
+
+/**
+ * What the developer keeps in the Claude Code folder a stage runs on that a stage loads none of (harness.mjs: no user
+ * settings, and skills from Pendulum's copy alone): plugins (their MCP settings with them), skills, agents, commands,
+ * rules, the session environments and shell snapshots, and the user CLAUDE.md.
+ */
+export const CLAUDE_CONFIG_PRIVATE = ["plugins", "skills", "agents", "commands", "rules", "session-env", "shell-snapshots", "CLAUDE.md"];
+/** CLAUDE_CONFIG_PRIVATE in the folder a Claude Code stage runs on (stageLogin), each by its name and by where it really is. */
+export const claudeConfigPrivate = (env = process.env, home = homedir()) => [...new Set(CLAUDE_CONFIG_PRIVATE.map((n) => join(stageLogin("claude", env, home).dir, n)).flatMap((p) => [p, realish(p)]))];
+
 /** The model credentials Claude Code's sandbox unsets before every command it runs, on every route (harness.mjs passes all of SHELL_SECRET_KEYS). */
 export const CLAUDE_SECRET_ENV = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"];
 
@@ -1792,7 +1817,10 @@ export const CLAUDE_SECRET_ENV = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"
  * directory and `addDirs` (acceptEdits). Local mode, the Actions runner and the cloud sandbox VM
  * use it alike (claudeRunnerSettings).
  */
-export function claudeLocalSettings({ domains = LOCAL_DOMAINS, clone = null, home = homedir(), env = process.env, credentials = null, readOnly = [], writable = [], readable = [], secrets = credentials ?? credentialPaths(home, env, { own: stageLogin("claude", env, home) }), secretEnv = CLAUDE_SECRET_ENV, ripgrep = null, proxyPort = null } = {}) {
+export function claudeLocalSettings({ domains = LOCAL_DOMAINS, clone = null, home = homedir(), env = process.env, credentials = null, readOnly = [], writable = [], readable = [], secrets = credentials ?? credentialPaths(home, env, { own: stageLogin("claude", env, home) }), secretEnv = CLAUDE_SECRET_ENV, ripgrep = null, proxyPort = null, ownConfig = claudeConfigPrivate(env, home) } = {}) {
+  // The login files, and what else of the developer's own the stage's Claude Code folder holds (claudeConfigPrivate):
+  // unreadable to commands and file tools alike.
+  secrets = [...new Set([...secrets, ...ownConfig])];
   // readOnly: Pendulum's own helpers inside a writable directory (pendulum-db in the usage dir): no write, no edit.
   const guards = [...(clone ? [...gitGuards(clone), ...harnessConfigPaths(clone)] : []), ...readOnly];
   return {
@@ -1837,7 +1865,7 @@ export function claudeLocalSettings({ domains = LOCAL_DOMAINS, clone = null, hom
  * No credential store is hidden: the agent's home holds only its read-only GitHub token, which is for its commands.
  */
 export function claudeRunnerSettings({ domains = LOCAL_DOMAINS, clone, writable, readOnly = [], secretEnv = CLAUDE_SECRET_ENV, proxyPort = null }) {
-  return claudeLocalSettings({ domains, clone, writable, readOnly, secrets: [], secretEnv, proxyPort });
+  return claudeLocalSettings({ domains, clone, writable, readOnly, secrets: [], ownConfig: [], secretEnv, proxyPort });
 }
 
 /**
@@ -2141,7 +2169,7 @@ export function copilotTmpdir(local, env = {}) {
  * stageReads' list) and nothing else, the credential stores and `denied` (the stage's node's own npmrc folder) not even
  * there (homeAllow). srt binds an allowed path back over the hidden home, and a deeper denied one over that.
  */
-export function srtSettings({ domains = LOCAL_DOMAINS, writable = [], clone = null, home = homedir(), env = process.env, credentials = credentialPaths(home, env), readOnly = [], readable = [], denied = [], ripgrep = null, sockets = [], bwrapPath = null, hide = [], platform = osPlatform() } = {}) {
+export function srtSettings({ domains = LOCAL_DOMAINS, writable = [], clone = null, home = homedir(), env = process.env, credentials = credentialPaths(home, env), readOnly = [], readable = [], denied = [], ripgrep = null, sockets = [], bwrapPath = null, hide = [], platform = osPlatform(), drives = platform === "linux" ? windowsDrives() : [] } = {}) {
   const mac = sockets.length > 0 && platform === "darwin";
   const linux = sockets.length > 0 && platform === "linux" && !!bwrapPath;
   const hid = hiddenHome({ home, allow: [...readable, ...(linux ? sockets : [])], writable, denied: [...credentials, ...denied], platform });
@@ -2149,7 +2177,8 @@ export function srtSettings({ domains = LOCAL_DOMAINS, writable = [], clone = nu
     network: { allowedDomains: [...new Set(domains)], deniedDomains: [], ...(mac ? { allowUnixSockets: sockets } : {}), ...(linux ? { allowAllUnixSockets: true } : {}) },
     // The clone's whole .git, not only its guards (gitGuards): Pendulum's commands commit nothing (its git profile, which
     // names no clone, does), so none of them needs to write there (#1376).
-    filesystem: { denyRead: [...hid.denyRead, ...credentials, ...denied, "/proc", ...(linux ? [...hostSockets(env, undefined, { keep: writable, home }), ...hide] : [])], allowRead: hid.allowRead, allowWrite: writable, denyWrite: [...(clone ? [join(clone, ".git"), ...gitGuards(clone), ...harnessConfigPaths(clone)] : []), ...readOnly, ...SHARED_TMP, ...pendulumCodeDirs(home)] },
+    // drives: the Windows drives (windowsDrives), hidden but for what is allowed there.
+    filesystem: { denyRead: [...hid.denyRead, ...credentials, ...denied, ...drives, "/proc", ...(linux ? [...hostSockets(env, undefined, { keep: writable, home }), ...hide] : [])], allowRead: hid.allowRead, allowWrite: writable, denyWrite: [...(clone ? [join(clone, ".git"), ...gitGuards(clone), ...harnessConfigPaths(clone)] : []), ...readOnly, ...SHARED_TMP, ...pendulumCodeDirs(home)] },
     ...(linux ? { bwrapPath } : {}),
     // Linux: the scan that leaves a nested checkout's .git writable (nestedGitScanScript).
     ...(ripgrep ? { ripgrep: { command: ripgrep } } : {}),
@@ -2894,7 +2923,7 @@ export function hostSockets(env = {}, uid = process.getuid?.() ?? 0, { roots = S
  * never a credential store nor `denied` inside those (homeAllow), `install` apart; and no link's target that none of
  * those covers (harnessHiddenLinks).
  */
-export function harnessOuterSettings({ harness, domains = LOCAL_DOMAINS, writable = [], clone = null, home = homedir(), env = {}, credentials = null, readOnly = [], install = [], projectDir = null, bwrapPath = null, relaySocketDir = null, ripgrep = null, readable = [], denied = [] } = {}) {
+export function harnessOuterSettings({ harness, domains = LOCAL_DOMAINS, writable = [], clone = null, home = homedir(), env = {}, credentials = null, readOnly = [], install = [], projectDir = null, bwrapPath = null, relaySocketDir = null, ripgrep = null, readable = [], denied = [], drives = windowsDrives() } = {}) {
   const own = harnessHomes(harness, env, home);
   // Every login on the machine is denied but the one this stage runs on (ownLogin), which its harness reads and refreshes.
   const isOwn = ownLoginTest(harness, env, home);
@@ -2910,7 +2939,8 @@ export function harnessOuterSettings({ harness, domains = LOCAL_DOMAINS, writabl
     // install: the harness's own release directory, readable where a credential store holds it (Codex's installer puts
     // it in ~/.codex, denied when CODEX_HOME is elsewhere).
     filesystem: {
-      denyRead: [...hid.denyRead, ...hidden, ...new Set([...stageRoots(home).map(realish), ...hostSockets(env, undefined, { keep: [...writable, ...(relaySocketDir ? [relaySocketDir] : [])], home })])],
+      // drives: the Windows drives (windowsDrives), hidden but for what is allowed there.
+      denyRead: [...hid.denyRead, ...hidden, ...drives, ...new Set([...stageRoots(home).map(realish), ...hostSockets(env, undefined, { keep: [...writable, ...(relaySocketDir ? [relaySocketDir] : [])], home })])],
       // Pendulum's per-stage roots are denied whole, socket or not (stageRoots: other stages' temp directories and
       // relays, and what they make after this one starts; srt leaves out a root that is not there). srt binds what this
       // stage may write or read (hiddenHome's list) back inside them, and its relay's socket directory stays readable.
@@ -2950,7 +2980,7 @@ export function localSandbox(env = {}) {
     }
     if (real !== null && real !== d) throw new Error(`local sandbox directory ${d} now resolves to ${real}; refusing to run`);
   }
-  return { gitId: s.gitId || null, gitPin: s.gitPin || null, gitBin: s.gitBin || null, bwrapBin: s.bwrapBin || null, copilotTmp: s.copilotTmp || null, toolchain: s.toolchain || null, claudeEnv: s.claudeEnv || null, transcript: s.transcript && typeof s.transcript === "object" ? s.transcript : null, ripgrep: s.ripgrep || null, readable: s.readable || [], homeRead: Array.isArray(s.homeRead) ? s.homeRead : null, lead: Array.isArray(s.lead) ? s.lead : [], codexPath: s.codexPath || null, addDirs: s.addDirs || [], cacheDirs: s.cacheDirs || [], readDirs: s.readDirs || [], domains: s.domains || LOCAL_DOMAINS, clone: s.clone || null, readOnly: s.readOnly || [], claudeDir: s.claudeDir || null, codexDir: s.codexDir || null, credentials: Array.isArray(s.credentials) ? s.credentials : null };
+  return { gitId: s.gitId || null, gitPin: s.gitPin || null, gitBin: s.gitBin || null, bwrapBin: s.bwrapBin || null, copilotTmp: s.copilotTmp || null, toolchain: s.toolchain || null, claudeEnv: s.claudeEnv || null, transcript: s.transcript && typeof s.transcript === "object" ? s.transcript : null, ripgrep: s.ripgrep || null, readable: s.readable || [], homeRead: Array.isArray(s.homeRead) ? s.homeRead : null, lead: Array.isArray(s.lead) ? s.lead : [], codexPath: s.codexPath || null, addDirs: s.addDirs || [], cacheDirs: s.cacheDirs || [], readDirs: s.readDirs || [], domains: s.domains || LOCAL_DOMAINS, clone: s.clone || null, readOnly: s.readOnly || [], claudeDir: s.claudeDir || null, codexDir: s.codexDir || null, credentials: Array.isArray(s.credentials) ? s.credentials : null, claudePrivate: Array.isArray(s.claudePrivate) ? s.claudePrivate : null };
 }
 
 /**

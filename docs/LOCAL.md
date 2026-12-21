@@ -562,6 +562,10 @@ A login stored elsewhere under another name is not found.
 On macOS, Claude Code's Keychain login is not covered.
 `pendulum doctor` lists the logins found and warns of any a harness could write.
 
+Two more places are hidden the same way:
+- **Windows drives (WSL):** every drive mount (`/mnt/c` and the like, found by type in `/proc/mounts`). A stage reads on a drive only its clone and the paths it is given there.
+- **The stage's Claude Code folder:** its `plugins`, `skills`, `agents`, `commands`, `rules`, `session-env`, `shell-snapshots` and user `CLAUDE.md`. A stage loads none of them, and its commands and file tools read none.
+
 ### Credentials are not in a command's environment
 
 Claude Code's sandbox unsets every model, runner and Pendulum credential variable (`sandbox.credentials.envVars`); Codex's and Copilot's flags do the same.
