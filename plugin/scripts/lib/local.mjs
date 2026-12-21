@@ -2937,8 +2937,9 @@ function codexSessionGuards(root, now = Date.now()) {
  * staticOnly the files ensureHarnessHomes seeds), every other name there HOME_WRITABLE does not list, and the developer's
  * own projects and sessions. With `clone`, Claude Code's whole `projects` (the clone's own project is a link out of it:
  * claudeProjectLink); for a clone whose project name Claude Code shortens, every project there but that one.
- * `ownSessions`: Codex's `sessions` is the Objective's own directory in this sandbox (codexStageSessions), so none of the
- * developer's sessions is there to keep read-only.
+ * `ownSessions`: Codex's `sessions` is the Objective's own directory in this sandbox (codexStageSessions), mounted over
+ * it after these: the developer's `sessions` is read-only whole, one mount, so a launch whose sandbox lacks that mount
+ * (a decision call's too) fails to write a rollout instead of writing the developer's history.
  */
 export function harnessHomeGuards(harness, env = {}, home = homedir(), { dirsOnly = false, staticOnly = false, clone = null, now = Date.now(), ownSessions = false } = {}) {
   const g = HOME_GUARDS[harness];
@@ -2951,7 +2952,7 @@ export function harnessHomeGuards(harness, env = {}, home = homedir(), { dirsOnl
   const others = entries(d).filter((n) => !named.has(n) && !writableName(harness, n)).map((n) => join(d, n)).filter((p) => !fixed.includes(p));
   if (harness === "claude" && clone && linkableProject(clone)) return [...fixed, ...others, join(d, "projects")];
   const mine = clone ? claudeProject(clone) : null;
-  const own = harness === "claude" ? entries(join(d, "projects")).filter((n) => n !== mine && !(mine?.length > 200 && n.startsWith(mine.slice(0, 200)))).map((n) => join(d, "projects", n)) : harness === "codex" && !ownSessions ? codexSessionGuards(join(d, "sessions"), now) : [];
+  const own = harness === "claude" ? entries(join(d, "projects")).filter((n) => n !== mine && !(mine?.length > 200 && n.startsWith(mine.slice(0, 200)))).map((n) => join(d, "projects", n)) : harness === "codex" ? (ownSessions ? [join(d, "sessions")] : codexSessionGuards(join(d, "sessions"), now)) : [];
   return [...fixed, ...others, ...own];
 }
 

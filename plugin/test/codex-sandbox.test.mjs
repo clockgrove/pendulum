@@ -92,9 +92,9 @@ test("a local Codex stage's sessions are the Objective's own directory: one moun
   const real = join(home, ".codex", "sessions");
   mkdirSync(join(real, "2026", "12", "20"), { recursive: true });
   writeFileSync(join(real, "2026", "12", "20", "rollout-a.jsonl"), "");
-  const guarded = (ownSessions) => harnessHomeGuards("codex", {}, home, { now: Date.UTC(2026, 11, 20, 12), ownSessions }).filter((p) => p.startsWith(`${real}/`));
+  const guarded = (ownSessions) => harnessHomeGuards("codex", {}, home, { now: Date.UTC(2026, 11, 20, 12), ownSessions }).filter((p) => p === real || p.startsWith(`${real}/`));
   assert.deepEqual(guarded(false), [join(real, "2026", "12", "20", "rollout-a.jsonl")], "without it: one read-only path per rollout");
-  assert.deepEqual(guarded(true), []);
+  assert.deepEqual(guarded(true), [real], "with it: the developer's sessions read-only whole, one mount, under the Objective's");
   const own = codexStageSessions(join(root, "ws", "codex-sessions"), {}, home);
   assert.deepEqual(own.bind, [own.dir, real]);
   assert.equal(own.mark, join(real, CODEX_SESSIONS_MARK));

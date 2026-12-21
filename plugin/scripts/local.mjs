@@ -4278,7 +4278,7 @@ export class Local {
         log(`${liveStageLine(issue, live)}; the closed Objective's directory stays until then`);
         continue;
       }
-      // Of .pendulum only <issue>/claude-project is writable from a sandbox (claudeProjectLink); rmSync removes a link, never its target, so nothing planted there is followed.
+      // Of .pendulum only <issue>/claude-project (claudeProjectLink) and <issue>/codex-sessions (codexStageSessions) are writable from a sandbox; rmSync removes a link, never its target, so nothing planted there is followed.
       rmSync(join(root, name), { recursive: true, force: true });
       // And the link to its Claude Code project, if a stage made one (lib/local.mjs claudeProjectLink).
       // In every Claude Code folder on the machine: a stage may have run on any of them.
