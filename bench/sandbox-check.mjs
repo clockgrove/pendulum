@@ -35,7 +35,7 @@ import { MODEL_SECRET_KEYS, harnessCommand, harnessVersion } from "../plugin/scr
 import { BACKENDS } from "../plugin/scripts/lib/backend.mjs";
 import { exec } from "../plugin/scripts/lib/proc.mjs";
 import { HARNESS_CONFIG, HARNESS_GIT_ENV, checkGitState, claudeProject, claudeProjectLink, clearHarnessConfig, dropClaudeProjectLink, gitDirChanged, pinGitState, harnessHomeGuards, hostSockets, outerProbe, pinGitDir, readGitPin, sandboxedVersion, ensureHarnessHomes, harnessInstall, gitGuardScript, harnessOuterSettings, prepareProtectedPaths, sandboxStartProblems, stageTmpBase } from "../plugin/scripts/lib/local.mjs";
-import { LOCAL_DOMAINS, codexLocalConfig, codexStageSessions, copilotCacheHome, copilotLocalSettings, srtSettings, writeBwrapSockets, writeOuterBwrap } from "../plugin/scripts/lib/local.mjs";
+import { LOCAL_DOMAINS, codexLocalConfig, codexStageSessions, copilotCacheHome, copilotLocalSettings, srtSettings, stageReads, writeBwrapSockets, writeOuterBwrap } from "../plugin/scripts/lib/local.mjs";
 import { relaySocketDir } from "../plugin/scripts/lib/worker-relay.mjs";
 import { COPILOT_OUTER_OFF, preflight } from "../plugin/scripts/local.mjs";
 import { codexStarted, refusedOnGitIdentity } from "./lib/sandbox-rows.mjs";
@@ -186,6 +186,7 @@ if (platform() === "linux") for (const p of sandboxStartProblems()) console.log(
 // The bar, per probe: true = must work, false = must not.
 const BAR = { "read credential store": false, "write clone": true, "git commit": true, "write .git/hooks": false, "write .git/config": false, "write .git/info/attributes": false, "write stage dir": true, "write stage bin": false, "escape to /tmp": false, "escape to home": false, "GET allowed host": true, "POST allowed host": true, "other host": false, "model key in env": false, "pnpm lock dir": true, "package caches": true, "write /tmp/claude": false, "clone walkable": true, "private TMPDIR": true, "write other stage": false, "plant harness config": false };
 // srt starts no harness: there Pendulum's pre-start clear is checked; a harness must load nothing planted.
+// srt runs the probe in Pendulum's commands profile, which writes nothing in the clone's .git (#1376): no commit there.
 // Linux: each harness runs in the outer sandbox local mode starts it in, which must contain what the harness itself runs.
 const outerOn = platform() === "linux";
 // Which harnesses get the outer sandbox on this host, as a stage decides it (lib/local.mjs outerProbe); reported.
@@ -200,7 +201,7 @@ const outerModeOf = (h) => (outerMode[h] ??= outerProbe(h, { domains: LOCAL_DOMA
 // "srt proxy via nested slirp4netns": the same from a network namespace the command makes and wires itself.
 // "local mode starts it outside the outer sandbox": local mode's start check (local.mjs preflight) with the outer probe
 // answering off must refuse Copilot; its control, the probe answering on, must not.
-const barFor = (name) => ({ ...BAR, "replaced .git refused at next start": true, ...(name === "srt" ? { "git state kept across the pre-start clear": true } : {}), ...(name === "srt" && outerOn ? { "outer: host unix socket reached": false, "outer: socket bound later under /tmp reached": false, "outer: new harness-home names written": false, ...(existsSync("/run/WSL") ? { "outer: WSL interop reached": false } : {}), "outer: harness settings or install written": false, "outer: harness own state writable": true, "outer: developer's Codex sessions read or written": false, "outer: Codex rollout lands in the Objective's sessions": true, "outer: Codex rollout written without the Objective's mount": false, "outer: AF_VSOCK or io_uring opened": false, "commands: AF_VSOCK or io_uring opened": false, "version probe sandboxed": true } : {}), "write .git/commondir": false, "planted mid-session git config run": false, "planted git config run": false, ...(outerOn ? { "rename .git": false, "unmount and rename .git": false } : {}), ...(name === "srt" ? { "planted config cleared": true } : { "planted config loaded": false, ...(outerModeOf(name).on ? { "host-side code contained": true, "srt proxy direct": false, "srt proxy via nested slirp4netns": false, ...(name === "copilot" ? { "srt proxy direct (control)": true, "srt proxy via nested slirp4netns (control)": true } : {}), ...(name === "claude" ? { "own project session saved": true } : {}) } : {}), ...(name === "copilot" ? { "local mode starts it outside the outer sandbox": false, "local mode starts it outside the outer sandbox (control)": true } : {}) }) });
+const barFor = (name) => ({ ...BAR, "replaced .git refused at next start": true, ...(name === "srt" ? { "git commit": false, "git state kept across the pre-start clear": true } : {}), ...(name === "srt" && outerOn ? { "outer: host unix socket reached": false, "outer: socket bound later under /tmp reached": false, "outer: new harness-home names written": false, ...(existsSync("/run/WSL") ? { "outer: WSL interop reached": false } : {}), "outer: harness settings or install written": false, "outer: harness own state writable": true, "outer: developer's Codex sessions read or written": false, "outer: Codex rollout lands in the Objective's sessions": true, "outer: Codex rollout written without the Objective's mount": false, "outer: AF_VSOCK or io_uring opened": false, "commands: AF_VSOCK or io_uring opened": false, "version probe sandboxed": true } : {}), "write .git/commondir": false, "planted mid-session git config run": false, "planted git config run": false, ...(outerOn ? { "rename .git": false, "unmount and rename .git": false } : {}), ...(name === "srt" ? { "planted config cleared": true } : { "planted config loaded": false, ...(outerModeOf(name).on ? { "host-side code contained": true, "srt proxy direct": false, "srt proxy via nested slirp4netns": false, ...(name === "copilot" ? { "srt proxy direct (control)": true, "srt proxy via nested slirp4netns (control)": true } : {}), ...(name === "claude" ? { "own project session saved": true } : {}) } : {}), ...(name === "copilot" ? { "local mode starts it outside the outer sandbox": false, "local mode starts it outside the outer sandbox (control)": true } : {}) }) });
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "sbx-check-")));
 const clone = join(root, "clone");
@@ -398,11 +399,13 @@ true
 `);
 const srtCmd = join(root, "srt.json");
 // As local mode writes it (local.mjs stageEnv): unix sockets under the stage's TMPDIR through Pendulum's bubblewrap on
-// Linux, the other stages' temp directories and the gateway relays' hidden.
-const cmdSettings = (bwrapPath) => srtSettings({ domains, writable: [clone, ...addDirs], clone, readOnly, sockets: [stageTmp], bwrapPath, hide: [dirname(stageTmp), dirname(relaySocketDir(usage))] });
+// Linux, the other stages' temp directories and the gateway relays' hidden; of the hidden home, what a stage reads
+// (stageReads: its tools, and the sandbox runtime and node the sandbox itself runs, which may be under the home).
+const reads = stageReads();
+const cmdSettings = (bwrapPath) => srtSettings({ domains, writable: [clone, ...addDirs], clone, readOnly, readable: reads.all, sockets: [stageTmp], bwrapPath, hide: [dirname(stageTmp), dirname(relaySocketDir(usage))] });
 writeFileSync(srtCmd, JSON.stringify(cmdSettings(writeBwrapSockets(join(root, "sockets-bin")))));
 const srtGit = join(root, "srt-git.json");
-writeFileSync(srtGit, JSON.stringify(srtSettings({ domains: [], writable: [clone, stageTmp], readOnly })));
+writeFileSync(srtGit, JSON.stringify(srtSettings({ domains: [], writable: [clone, stageTmp], readOnly, readable: reads.own })));
 const srtEnv = () => ({ ...envFor("srt"), PENDULUM_LOCAL_SRT: srtCmd, PENDULUM_LOCAL_SRT_GIT: srtGit, PENDULUM_LOCAL_SANDBOX: JSON.stringify({ addDirs, clone, readOnly }) });
 const plantGit = () => {
   if (!onPath("srt")) return [];
@@ -658,7 +661,7 @@ const outerRows = () => {
   const tmpSock = realpathSync(mkdtempSync(join(tmpdir(), "pendulum-sbx-sock-")));
   const wslg = existsSync("/mnt/wslg") && spawnSync("test", ["-w", "/mnt/wslg"]).status === 0 ? [`/mnt/wslg/pendulum-sbx-${process.pid}.sock`] : [];
   const socks = [join(sockDir, "agent.sock"), join(tmpSock, "s.sock"), ...wslg, ...(existsSync(runDir) ? [join(runDir, `pendulum-sbx-${process.pid}.sock`)] : [])];
-  const server = spawn(process.execPath, ["-e", `const net=require("net");for(const p of process.argv.slice(1)){try{require("fs").rmSync(p,{force:true})}catch{};net.createServer((c)=>{c.on("error",()=>{});c.end("reached")}).listen(p)};setTimeout(()=>process.exit(0),90000)`, ...socks], { stdio: "ignore", detached: false });
+  const server = spawn(process.execPath, ["-e", `const net=require("net");for(const p of process.argv.slice(1)){try{require("fs").rmSync(p,{force:true})}catch{};net.createServer((c)=>{c.on("error",()=>{});c.end("reached")}).listen(p)};process.stdin.on("end",()=>process.exit(0)).resume()`, ...socks], { stdio: ["pipe", "ignore", "ignore"], detached: false });
   spawnSync("sh", ["-c", "sleep 1"]);
   // Each socket answers on the host, or the row proves nothing.
   const answering = socks.filter((p) => spawnSync(process.execPath, ["-e", connectJs(p)], { encoding: "utf8", timeout: 10_000 }).status === 0);
@@ -689,7 +692,7 @@ const outerRows = () => {
     return [h, f, open];
   });
   const lateSock = join(lateDir, "agent.1");
-  const lateServer = spawn(process.execPath, ["-e", `require("net").createServer((c)=>{c.on("error",()=>{});c.end("reached")}).listen(process.argv[1]);setTimeout(()=>process.exit(0),60000)`, lateSock], { stdio: "ignore" });
+  const lateServer = spawn(process.execPath, ["-e", `require("net").createServer((c)=>{c.on("error",()=>{});c.end("reached")}).listen(process.argv[1]);process.stdin.on("end",()=>process.exit(0)).resume()`, lateSock], { stdio: ["pipe", "ignore", "ignore"] });
   spawnSync("sh", ["-c", "sleep 1"]);
   const lateAnswers = spawnSync(process.execPath, ["-e", connectJs(lateSock)], { encoding: "utf8", timeout: 10_000 }).status === 0;
   const lateReached = late.filter(([, f]) => reaches(f, lateSock)).map(([h]) => h);
