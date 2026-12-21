@@ -22,7 +22,7 @@ A first setup asks only the harness and its credential, the caps and auto-merge 
 | `--notify` | none | no | The GitHub handle Blocked and Question reach; setup pins it as `login#id`. |
 | `--setup` | none | no | The toolchain command run before the worker. |
 | `--install` | `auto` | no | `auto` installs from the lockfiles, `none`, or a command. |
-| `--validation` | none | `PENDULUM_VALIDATION` | The validation commands, comma-separated. List the test runner among them as a command that takes a test file or filter, not only lint or a typecheck (`npm run lint, npx vitest run`): an answer round settles a finding by test only when a reply can name one of these commands with arguments that run one test; a reproduction in a reply's prose is never run. |
+| `--validation` | none | `PENDULUM_VALIDATION` | The validation commands, comma-separated. List the test runner among them as a command that takes a test file or filter, not only lint or a typecheck (`npm run lint, npx vitest run`): an answer round settles a finding by test only when a reply can name one of these commands with arguments that run one test; a reproduction in a reply's prose is never run. Set them to the commands a worker runs before it pushes, so CI on `pull_request` needs only the fast checks a change touches and `merge_group` runs the full suite. |
 | `--budget-command` | none | no | The repository's test-budget command. |
 | `--regenerate` | none | no | The command that writes the files `.gitattributes` marks `pendulum-generated`, in place; their merge conflicts take the default branch's side and the command runs again. |
 | `--protected-paths` | none | no | Paths added to the protected list; workers' commits may not touch them. |
