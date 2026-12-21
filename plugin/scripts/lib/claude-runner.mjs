@@ -26,6 +26,9 @@ import { log } from "./inputs.mjs";
 /** Claude Code's HOME on a runner: Pendulum's own, outside every home the agent can write. */
 export const CLAUDE_HOME = "/var/lib/pendulum-claude";
 
+/** Where the rule naming a repository's nested CLAUDE.md files sits under its added directory (checkout.mjs nestedInstructions). */
+export const NESTED_RULE = join(".claude", "rules", "pendulum-nested-instructions.md");
+
 /** The package caches in the agent's home that Claude Code's sandboxed commands may write. */
 export const RUNNER_CACHES = [".npm", ".cache", ".local/share/pnpm", ".bun", ".yarn"];
 
@@ -53,6 +56,8 @@ export function runnerLayout(agent, claudeHome = CLAUDE_HOME) {
     home: claudeHome,
     envFile: join(claudeHome, "env.sh"),
     pluginDir: join(claudeHome, "claude"),
+    // An added directory that holds only the rule naming the repository's nested CLAUDE.md files (checkout.mjs nestedInstructions).
+    rulesDir: join(claudeHome, "nested"),
     agentHome: agent.home,
     agentTmp: agent.tmp,
     state,
