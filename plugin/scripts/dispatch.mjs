@@ -398,7 +398,7 @@ const twoAccounts = (issue) => twoAccountsHold(issue.labels, { accounts: process
  */
 export const prefetched = (pre, n, landed) => (landed.length ? null : (pre.get(n) ?? null));
 
-const nothingDispatched = () => ({ ready: [], skipped: [], running: 0, spentToday: 0, unknownToday: 0, relaunch: [], relaunched: [], relaunchesUsed: [], reset: [], answered: [], released: [], done: [], finished: [], stopped: [], restarted: [], vanished: [], paused: [], unclaimed: [], sentBack: [], sendBacks: {}, orderHeld: [], thirdPartyResumed: [], accountResumed: [], nextParts: [], merged: [], updated: [], queueWatch: [], deadlines: [], unrouted: [], unmarked: [], relationSource: null, project: null, queue: null });
+const nothingDispatched = () => ({ ready: [], skipped: [], running: 0, spentToday: 0, unknownToday: 0, relaunch: [], relaunched: [], relaunchesUsed: [], reset: [], answered: [], released: [], done: [], finished: [], stopped: [], restarted: [], vanished: [], paused: [], unclaimed: [], sentBack: [], sendBacks: {}, orderHeld: [], thirdPartyResumed: [], accountResumed: [], checksResumed: [], landed: [], nextParts: [], merged: [], updated: [], queueWatch: [], deadlines: [], unrouted: [], unmarked: [], relationSource: null, project: null, queue: null });
 
 /**
  * Whether a stale PR's send-back decision (logic.mjs staleDecision) is held this tick: "accounts" when it would go back
@@ -1655,6 +1655,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const queueWatch = [];
   // PRs whose third-party wait ended this tick: their review label went back on.
   const thirdPartyResumed = [];
+  // The Objectives whose review label this tick put back once their required checks ended (#1526).
+  const checksResumed = [];
   // A review stage lost the same way (#730): its lease expired with no exit record since, on the runners or a sandbox,
   // with its PR still open and ready. No review job of it alive (its sandbox record holding nothing), it is relaunched
   // by the rule a lost work stage has (relaunch.mjs relaunchDecision: RELAUNCH_MAX since a person last started the
@@ -1924,6 +1926,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           if (dryRun) continue;
           try {
             await addLabels(repo, open.number, [REVIEW_LABEL], opts);
+            checksResumed.push(issue.number);
             log(`  #${issue.number}: PR #${open.number}: ${{ head: `its head moved from ${checksWait.sha.slice(0, 7)}`, conflict: "it conflicts with the default branch", hung: "a required check made no progress", missing: "a required check never started", done: `the required checks on ${checksWait.sha.slice(0, 7)} ended`, deadline: `the wait for the required checks on ${checksWait.sha.slice(0, 7)} reached its stage's deadline` }[resume]}; the review label is back on`);
           } catch (e) {
             log(`  #${issue.number}: the review label could not be put back (${String(e.message).slice(0, 120)}); the next tick tries again`);
@@ -2622,7 +2625,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // A quota that refused this tick with a rate limit (lib/github.mjs records each with the time GitHub gave): every read
   // again waits for the earliest (rateLimitDeadlines), not for the cron.
   const limit = tickLimit(spentFrom, [token, jobToken]);
-  return { ...picked, unrouted, unmarked, skipped: [...draftSkips, ...picked.skipped], deadlines: rateLimitDeadlines(deadlines, limit?.at ?? null, Date.now(), { untimed: limit?.asked === false }), relaunch: relaunch.filter((n) => !picked.ready.includes(n)), relaunched, relaunchesUsed, updated, nextParts, merged, running, ...spendFields(spendRead), relationSource, project: project?.title ?? null, reset, answered, released, done, carded, finished, stopped, restarted, vanished, paused, sentBack, sendBacks, orderHeld, thirdPartyResumed, accountResumed, queue, queueWatch, narrowed, ms: watch.ms };
+  return { ...picked, unrouted, unmarked, skipped: [...draftSkips, ...picked.skipped], deadlines: rateLimitDeadlines(deadlines, limit?.at ?? null, Date.now(), { untimed: limit?.asked === false }), relaunch: relaunch.filter((n) => !picked.ready.includes(n)), relaunched, relaunchesUsed, updated, nextParts, merged, running, ...spendFields(spendRead), relationSource, project: project?.title ?? null, reset, answered, released, done, carded, finished, stopped, restarted, vanished, paused, sentBack, sendBacks, orderHeld, thirdPartyResumed, accountResumed, checksResumed, landed, queue, queueWatch, narrowed, ms: watch.ms };
 }
 
 /**

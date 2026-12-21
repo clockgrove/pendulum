@@ -7,7 +7,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Local, deadHereHolder, holderId, inheritedHolder, liveStage, localServeStatus, localServeText, machineIdentity, repoServe, serveRecordFile, servesDir, settingsAgeText, settingsReadStep, switchStep } from "../scripts/local.mjs";
+import { Local, tickAgain, deadHereHolder, holderId, inheritedHolder, liveStage, localServeStatus, localServeText, machineIdentity, repoServe, serveRecordFile, servesDir, settingsAgeText, settingsReadStep, switchStep } from "../scripts/local.mjs";
 import { resumeNext } from "../scripts/lib/resume.mjs";
 import { processRecord, sameProcess } from "../scripts/lib/proc.mjs";
 import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, hostAfterFailedLaunch, launchStage } from "../scripts/stage-host.mjs";
@@ -965,4 +965,9 @@ test("refreshSettings: the default branch is fetched every few minutes, and neve
   assert.deepEqual(config.slice(1, 3), ['credential.https://github.com.helper=!f() { echo username=x-access-token; echo "password=$PENDULUM_LOCAL_TOKEN"; }; f', "core.fsmonitor="]);
   assert.ok(config.includes("core.hooksPath=/dev/null"));
   assert.match(readFileSync(fileURLToPath(new URL("../scripts/lib/local.mjs", import.meta.url)), "utf8"), /git = \(args\) => exec\("git", \["-C", dir, \.\.\.args\], \{ env: \{ \.\.\.localBaseEnv\(process\.env\), PENDULUM_LOCAL_TOKEN: token, GIT_TERMINAL_PROMPT: "0" \}/);
+});
+
+test("tickAgain: a tick that closed, merged or put a review label back runs the next at once; picks and queued merges alone do not (#1526)", () => {
+  assert.deepEqual(tickAgain({ ready: [5], merged: [7], done: [13], landed: [9], checksResumed: [18], thirdPartyResumed: [], accountResumed: [13] }), [9, 13, 18]);
+  assert.deepEqual(tickAgain({ ready: [5], merged: [7], done: [], landed: [] }), []);
 });
