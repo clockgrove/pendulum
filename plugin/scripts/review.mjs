@@ -64,7 +64,7 @@ import { decidedEntries } from "./lib/proofs.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
 import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { openProgressCheck } from "./lib/fix-progress.mjs";
-import { RECHECK_VERDICTS, answerFedHandled, checkAnswers, listedFindings, namedTestRunner, openFindingCheck } from "./lib/finding-check.mjs";
+import { RECHECK_VERDICTS, answerFedHandled, checkAnswers, judgedOnly, listedFindings, namedTestRunner, openFindingCheck } from "./lib/finding-check.mjs";
 import {
   TASK_CARD_TEMPLATE,
   applyExit as applyExitNow,
@@ -551,6 +551,52 @@ export async function reviewChecksProof({ inputs, sha, read }) {
  * (`paths`), which only the wait's end covers (#1106).
  */
 export const besideGreen = async ({ end, paths, checks }) => (end ? !!end.green && !end.owed : !paths && !!(await checks())?.green);
+
+/**
+ * The review stage's validation after an answer pass with the finding check's judging beside its wait for the required
+ * checks (#1525), as the reviewer runs beside the first wait (reviewOverlap). `validate(more, opts, earlier)`: the
+ * stage's validation (reviewValidation) with `more` in its args and `earlier`, usage its spend counts that the stage's
+ * records do not hold yet. `judge(headGreen)`: the judging on the head as it stands, no settling ({head, handover,
+ * judged}); `headGreen()` answers, once the wait has ended, whether it read that head green. `now()`: {head, handover}.
+ * The wait holds every red (`holdRed`): no fix pass runs beside the judging, whose named tests share the checkout, and
+ * none spends before the judging's spend is counted. A held red, or rounds of commands owed (path checks, a hand-over's
+ * validation), are validated once the judging ends, with nothing beside them. Returns {validation, judged}: the
+ * validation's end, the wait's usage, `given` and passes (none of a held red's, which the validation after it counts)
+ * with it; `judged`, the judging's result, or null when the caller judges again: it failed, the head or hand-over it
+ * judged is not the one the validation left (a fix pass's commits), or it asked whether the head was green and the
+ * validation's end says otherwise (rounds still owed on it, or a held red green on its rerun).
+ */
+export async function judgeBesideValidation({ validate, judge, now }) {
+  let ended;
+  const waited = new Promise((r) => (ended = r));
+  // What headGreen answered, when the judging asked: the wait's read, which the validation's end may not bear out.
+  let read = null;
+  const headGreen = async () => {
+    const w = await waited;
+    read = !!w?.green && !w.owed;
+    return read;
+  };
+  const judging = Promise.resolve()
+    .then(() => judge(headGreen))
+    .catch((e) => {
+      log(`finding check beside the validation: ${String(e?.message || e).slice(0, 160)}; judged once the validation ends`);
+      return null;
+    });
+  let wait = null;
+  try {
+    wait = await validate({ holdRed: () => "left to the validation after the finding check" }, { beside: true });
+  } finally {
+    ended(wait);
+    // A wait that threw ends the stage: the judging beside it ends first, its spend recorded.
+    if (!wait) await judging;
+  }
+  const first = await judging;
+  const after = wait.held || wait.owed ? await validate({}, wait.owed ? { owed: wait.owed } : {}, wait.usage ?? []) : null;
+  const validation = after ? { ...after, usage: [...(wait.usage ?? []), ...(after.usage ?? [])], given: [...(wait.given ?? []), ...(after.given ?? [])], passes: (wait.held ? 0 : (wait.passes ?? 0)) + (after.passes ?? 0) } : wait;
+  const at = await now();
+  const stale = !first || at.head !== first.head || at.handover !== first.handover || (read !== null && read !== !!validation.green);
+  return { validation, judged: stale ? null : first };
+}
 
 /**
  * The pre-review pass beside the reviewer and the answer pass (#700): `run(more)` starts validationLoop on the head with
@@ -2392,6 +2438,8 @@ async function main() {
     }
     if (pre.held) {
       heldRed = pre.held;
+      // Handed to the answer pass: one of the stage's seen reds from here (validationLoop `held.shape`).
+      if (pre.held.shape) stageProgress.seen.push(pre.held.shape);
       log(`required checks red on ${String(pre.held.sha || "").slice(0, 7)}: the answer pass fixes it with the review's comments`);
       return true;
     }
@@ -2998,16 +3046,24 @@ async function main() {
   // through the stage's own validation path (runValidation, its sandbox and env), before any answer round is spent (#516).
   // The head this stage's validation after the answer pass ended green on, once it has.
   let validatedHead = null;
-  const judgeAnswers = async (findings, repliesText) => {
+  // The finding check's options on the head as it stands now ({head, handover, args}). `headGreen()`, while the
+  // validation of that head still waits beside the judging (#1525, judgeBesideValidation): whether that wait read it green.
+  const answerCheck = async (findings, repliesText, headGreen = null) => {
     await installed();
     const head = outbox.expected() || pr.head.sha;
     // A commit is known green when Pendulum's validated marker is on it, or this stage's validation after the answer pass
-    // ended green on it (validatedHead), and it is no red the stage held (heldRed), which the answer pass may have fixed
-    // beside the finding. The finding's commit counts as the code without the fix only then; a red of the named test on a
-    // head known green is its arguments', not a failed fix (#927).
-    const knownGreen = async (sha) => sha !== heldRed?.sha && (sha === validatedHead || (await isValidated(repo, pr.number, issue, sha, token)));
+    // ended green on it (validatedHead, or the wait beside the judging: headGreen), and it is no red the stage held
+    // (heldRed), which the answer pass may have fixed beside the finding. The finding's commit counts as the code without
+    // the fix only then; a red of the named test on a head known green is its arguments', not a failed fix (#927).
+    const knownGreen = async (sha) => sha !== heldRed?.sha && (sha === validatedHead || (!!headGreen && sha === head && (await headGreen())) || (await isValidated(repo, pr.number, issue, sha, token)));
     const runTest = namedTestRunner({ checkout, commands: inputs.validation, env: passEnv, head, knownGreen, timeoutMs: () => remainingMs(deadlineAt) });
-    const r = await checkAnswers({ repo, issue, prNumber: pr.number, findings, repliesText, check: findingCheck, runTest, ...findingReads({ git: outbox.git, base: outbox.base, head, repo, prNumber: pr.number, token }), since: reviewedAt, handover: await handoverNow(), issueBody: issueData.body || "", rules: findingRules(), decisions, part, thirdParty, opts: token, progress }).catch((e) => (log(`finding check: ${String(e?.message || e).slice(0, 160)}; the findings stay open`), { unjudged: [], found: [] }));
+    const handoverText = await handoverNow();
+    return { head, handover: handoverText, args: { repo, issue, prNumber: pr.number, findings, repliesText, check: findingCheck, runTest, ...findingReads({ git: outbox.git, base: outbox.base, head, repo, prNumber: pr.number, token }), since: reviewedAt, handover: handoverText, issueBody: issueData.body || "", rules: findingRules(), decisions, part, thirdParty, opts: token, progress } };
+  };
+  // `pre`: answerCheck's options with their judging done (judgeBesideValidation): only its settling runs here.
+  const judgeAnswers = async (findings, repliesText, pre = null) => {
+    const { args } = pre ?? (await answerCheck(findings, repliesText));
+    const r = await checkAnswers({ ...args, judged: pre?.judged ?? null }).catch((e) => (log(`finding check: ${String(e?.message || e).slice(0, 160)}; the findings stay open`), { unjudged: [], found: [] }));
     unjudged.push(...r.unjudged);
     checkFound.push(...(r.found || []));
     checkVerdicts.push(...(r.verdicts || []));
@@ -3349,6 +3405,8 @@ async function main() {
     }
     await endBeside();
     if (besideError) throw besideError;
+    // The finding check's judging done beside the validation (#1525), for checkFindings to settle; null: it judges then.
+    let prejudged = null;
     const besideMarker = async () => {
       if (!besideAt) return;
       const sha = besideAt;
@@ -3375,9 +3433,31 @@ async function main() {
     // waits for its checks, or with review_validation `local` is validated as the work stage does.
     const leftHead = outbox.expected() || pr.head.sha;
     const left = validating || owing ? await reviewChecksProof({ inputs, sha: leftHead, read: (sha) => checksOn(repo, sha, inputs.ciChecks, token) }) : { proven: null, checksAlone: false };
-    const validation = validating || owing
-      ? await validate({ usageDir, regeneration, baseRuns, sharedReds, onPhase: progress, progress, checks: inputs.ciChecks.length ? { repo, issue, prNumber: pr.number, names: inputs.ciChecks, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall } : null, outbox, checkout, commands: inputs.validationRun, harness: inputs.harness, model: inputs.model, effort: inputs.effort, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard, env: passEnv, deadlineAt, eventsFile, label: "review-validation", io, triage: openTriage({ inputs, repo, issue, prNumber: pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress, stage: decisionStage, goal: triageGoal(issueData) }), drift, progressCheck: stageProgress, handoverLeg: handover, scratch, ...left }, validating ? {} : owedNow)
-      : { green: true, passes: 0, usage: [] };
+    const validationArgs = !(validating || owing) ? null : { usageDir, regeneration, baseRuns, sharedReds, onPhase: progress, progress, checks: inputs.ciChecks.length ? { repo, issue, prNumber: pr.number, names: inputs.ciChecks, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall } : null, outbox, checkout, commands: inputs.validationRun, harness: inputs.harness, model: inputs.model, effort: inputs.effort, maxUsd: passCap(), session, taskCard, env: passEnv, deadlineAt, eventsFile, label: "review-validation", io, triage: openTriage({ inputs, repo, issue, prNumber: pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress, stage: decisionStage, goal: triageGoal(issueData) }), drift, progressCheck: stageProgress, handoverLeg: handover, scratch, ...left };
+    const validateNow = (more = {}, opts = {}, earlier = []) => validate({ ...validationArgs, spentUsd: sumSpend([...records, ...earlier]).usd, ...more }, opts);
+    // The finding check's judging runs beside the wait for the required checks on the answered head (#1525,
+    // judgeBesideValidation), as the reviewer runs beside the first one: only where that wait is all the validation runs
+    // on the machine (review_validation `checks`, no regeneration check), since the named tests share the checkout. Its
+    // verdicts are settled once the validation ends, or judged again on the head a fix pass's commits left.
+    const besideJudge = validating && !!repliesPosted && !outbox.failed && left.checksAlone && !regeneration;
+    let validation;
+    if (besideJudge) {
+      await besideMarker();
+      // The checkout's HEAD too: a fix pass's commit not pushed yet is a head the judging did not read.
+      const local = async () => {
+        const r = await outbox.agentGit(["rev-parse", "--verify", "HEAD^{commit}"]).catch(() => null);
+        return r?.code === 0 ? String(r.stdout).trim() : null;
+      };
+      ({ validation, judged: prejudged } = await judgeBesideValidation({
+        validate: validateNow,
+        judge: async (headGreen) => {
+          const at = await local();
+          const c = await answerCheck(toAnswer, repliesPosted, headGreen);
+          return { ...c, head: `${c.head} ${at}`, judged: await judgedOnly(c.args) };
+        },
+        now: async () => ({ head: `${outbox.expected() || pr.head.sha} ${await local()}`, handover: await handoverNow() }),
+      }));
+    } else validation = validating || owing ? await validateNow({}, validating ? {} : owedNow) : { green: true, passes: 0, usage: [] };
     if (validating || owing) owedRounds = null;
     records.push(...validation.usage);
     passes += validation.passes;
@@ -3406,7 +3486,7 @@ async function main() {
     // the answer pass raised, it runs once the Question is up (#700): the Question carries the findings still open.
     const checkFindings = async () => {
       await besideMarker();
-      if (repliesPosted && !outbox.failed) await judgeAnswers(toAnswer, repliesPosted);
+      if (repliesPosted && !outbox.failed) await judgeAnswers(toAnswer, repliesPosted, prejudged);
       // A writer's line comment the answer pass was fed as a decision and applied gets the handled reply in its own thread
       // (#780), after the finding check, whose reply for it (a reviewer's finding that carried it out) goes first.
       if (!outbox.failed && Object.keys(jobRead).length) await answerFedHandled({ repo, issue, prNumber: pr.number, read: jobRead, decisions, commit: answerTo !== answerFrom ? answerTo : null, answered: toAnswer.map((c) => c.id), thirdParty, opts: token }).catch((e) => log(`handled reply: ${String(e?.message || e).slice(0, 160)}`));

@@ -4,10 +4,14 @@
 // gets its fix passes first, as before.
 import "./temp.mjs";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { setSelf } from "../scripts/lib/logic.mjs";
-import { handedOffMarker, headMarksOf, redLines, validatedMarker } from "../scripts/lib/session.mjs";
-import { answerPrompt, parkOnChecks, reviewOverlap, validatedSteps } from "../scripts/review.mjs";
+import { handedOffMarker, headMarksOf, probeDeferral, redLines, validatedMarker, validationLoop } from "../scripts/lib/session.mjs";
+import { answerPrompt, judgeBesideValidation, parkOnChecks, reviewOverlap, validatedSteps } from "../scripts/review.mjs";
 import { runSteps } from "./fixtures/review-steps.mjs";
 
 const SHA = "a".repeat(40);
@@ -244,4 +248,44 @@ test("#908: reviewOverlap reads as only waiting once its pass waits for the head
 
 test("#908: a review stage with something to answer never ends waiting on its checks, whatever its budget: a spent cap is its Block", () => {
   assert.equal(parkOnChecks({ heldRed: null, answer: true, waiting: true }), false);
+});
+
+test("#1525: the finding check judges beside the wait for the required checks; a held red's fix pass runs after it, and its commits get the judging again", async () => {
+  const order = [];
+  let head = "h1";
+  let release;
+  const checks = new Promise((r) => (release = r));
+  const validate = async (more, opts) => {
+    if (opts.beside) {
+      order.push("wait");
+      assert.equal(typeof more.holdRed(), "string");
+      await checks;
+      return { green: false, held: { sha: head }, passes: 1, usage: [{ usd: 0.1 }] };
+    }
+    order.push("fix");
+    head = "h2";
+    return { green: true, passes: 1, usage: [{ usd: 1 }] };
+  };
+  const judge = async () => {
+    order.push("judge");
+    release();
+    return { head, handover: null, judged: { answered: [] } };
+  };
+  const out = await judgeBesideValidation({ validate, judge, now: async () => ({ head, handover: null }) });
+  assert.deepEqual(order, ["wait", "judge", "fix"]);
+  assert.deepEqual({ green: out.validation.green, passes: out.validation.passes, usage: out.validation.usage.length, judged: out.judged }, { green: true, passes: 1, usage: 2, judged: null });
+  // The real loop: the red the wait held is no red the stage has seen, so the validation after the judging reads it as a
+  // first red, and triage still puts its default branch's probe off past that red's first fix pass (#862).
+  const work = mkdtempSync(join(tmpdir(), "held-red-"));
+  try {
+    execFileSync("git", ["-C", work, "init", "-q"]);
+    execFileSync("git", ["-C", work, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "base"]);
+    const command = "exit 1";
+    const check = { judge: async () => null, seen: [], probes: new Map() };
+    const r = await validationLoop({ checkout: work, commands: [command], harness: "codex", model: "m", maxUsd: 0, session: { id: null, canResume: false }, taskCard: "card", env: process.env, deadlineAt: Date.now() + 60_000, eventsFile: join(work, "events.jsonl"), progressCheck: check, holdRed: () => "left to the validation after the finding check" });
+    const deferred = await probeDeferral({ run: { name: command }, seen: [null, ...check.seen], ask: async () => ({ ok: false, why: "the change's own" }) });
+    assert.deepEqual([r.held?.command, check.seen.length, deferred], [command, 0, "the change's own"]);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
 });
