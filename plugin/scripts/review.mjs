@@ -38,7 +38,7 @@ import { routeInputs, routeStageAccount, stageMoves } from "./lib/accounts.mjs";
 import { harnessLimits, routeLimits } from "./lib/route-holds.mjs";
 import { accountGate, authorGate, choiceGate, planGate } from "./lib/objective-trust.mjs";
 import { stageStart } from "./lib/objective-cap.mjs";
-import { REVIEWER_ACCOUNT_ENV, chosenInputs, ranWith, rebaseEffortOf, reviewerStageEnv, stageAccountName } from "./lib/choice.mjs";
+import { REVIEWER_ACCOUNT_ENV, choiceLabels, chosenInputs, ranWith, rebaseEffortOf, reviewerStageEnv, stageAccountName } from "./lib/choice.mjs";
 import { credentialChecks } from "./doctor.mjs";
 import { EARLIER_FILE, RULE_FILES_FILE, earlierReview, exitFromOut, handoverCarrier, handoverChecker, heldRefusal, handoverPosted, handoverRebase, noReviewReason, openHandoff, postNote, postReplies, publishPr, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewMissed, reviewPost, reviewRerun, reviewRetry, reviewsCover } from "./lib/handoff.mjs";
 import { TRIAGE_MODEL, confidenceFloor, openTriage, pendulumKeys, triageGoal } from "./lib/triage.mjs";
@@ -1296,11 +1296,11 @@ export const roundHere = ({ conflict, cover, overBudget, limited = false, thirdP
  * (coverAfter) whose review pass is the gate's, on the stage's own answer (`cover.answer`): not maintainers' decisions
  * applied, nor a person's push taken (`cover.taken`), nor a Block (`cover.block`, `cover.unrecorded`); not on a PR that
  * conflicts (the send-back reviews after the rebase), nor past its dollar cap, nor when the finding check met the usage
- * limit (`limited`); and only while the time and dollars this review pass took (`passMs`, `passUsd`) are still left
- * (`leftMs`, `leftUsd`).
+ * limit (`limited`); and only after a pass whose reviewer ran (`reviewed`), while the time and dollars it took (`passMs`,
+ * `passUsd`) are still left (`leftMs`, `leftUsd`): an answer-only pass's cost is no measure of a review pass's.
  */
-export const reviewHere = ({ decision, cover, conflict, overBudget, limited = false, leftMs, passMs, leftUsd, passUsd }) =>
-  decision.exit === "delivered" && !decision.rerun && !decision.usageLimit && !conflict && !!cover?.review && !!cover.answer && !cover.taken && !cover.block && !cover.unrecorded && !overBudget && !limited && leftMs >= passMs && leftUsd >= passUsd;
+export const reviewHere = ({ decision, cover, conflict, overBudget, reviewed, limited = false, leftMs, passMs, leftUsd, passUsd }) =>
+  decision.exit === "delivered" && !decision.rerun && !decision.usageLimit && !conflict && !!cover?.review && !!cover.answer && !cover.taken && !cover.block && !cover.unrecorded && !overBudget && reviewed === true && !limited && leftMs >= passMs && leftUsd >= passUsd;
 
 /**
  * How many gate holds in a row the commits a review stage's review read were, counted since the Objective's last
@@ -1641,6 +1641,8 @@ async function main() {
   // The review passes this stage ran (#1527): its first, and each the answer gate asked for that it ran itself
   // (reviewHere). Each is one review round in the report, as a stage started for it was.
   let reviewPasses = 1;
+  // A review pass this stage took itself (reviewHere) whose reviewer has not run yet: it counts once it has.
+  let passOwed = false;
   const rerunRecord = () => (afterBlock ? { afterBlock, repeated: [] } : null);
   // The harness and model labels this Objective runs on (objective-trust.mjs choiceGate), recorded with its usage.
   let chosenLabels = [];
@@ -1961,6 +1963,12 @@ async function main() {
   }
   Object.assign(inputs, chosen.inputs);
   chosenLabels = chosen.labels;
+  // Whether the Objective's choice labels (harness, models, hosts) are still the ones this stage started on (#1527): a
+  // review pass this stage runs itself runs on what it set up; a change, or labels it cannot read, is a new stage's.
+  const choiceUnchanged = async () => {
+    const now = await getIssue(repo, issue, token).then((d) => choiceLabels(d.labels), () => null);
+    return !!now && now.join("\n") === choiceLabels(chosenLabels).join("\n");
+  };
   // A foundation Objective (`pendulum:foundation`, trusted as the choice labels are): its review gets the foundation pass too.
   const foundation = !!chosen.foundation;
   // The hosts its approved `pendulum:host:` labels open, for this stage's sandboxes alone (local.mjs openStageHosts).
@@ -2737,6 +2745,11 @@ async function main() {
     mark(reviewRec, reviewRec);
     records.push(reviewRec);
     release("review");
+    // A review pass this stage runs itself counts once its reviewer has run (#1527).
+    if (passOwed) {
+      reviewPasses += 1;
+      passOwed = false;
+    }
   }
   foundationFailed();
   // The pass beside the reviewer ended the stage: its end, with nothing posted (the next stage reviews the head it works on).
@@ -3590,11 +3603,12 @@ async function main() {
       }
       if (conflict && decision.exit === "delivered") heldFindings = decision.reason;
     }
-    // The review pass the answer gate asks for runs in this stage (#1527) while what this pass took, in time and dollars,
-    // is left, and no maintainer's comment came meanwhile (a stage started for it would apply it): the same reviewer,
+    // The review pass the answer gate asks for runs in this stage (#1527) after a pass whose reviewer ran, while what that
+    // pass took, in time and dollars, is left, no maintainer's comment came meanwhile (a stage started for it would apply
+    // it) and the choice labels are the ones the stage started on (choiceUnchanged): the same reviewer,
     // prompt and limits as a stage started for it, on the commits after the head this stage covers. Any other such pass
     // ends the stage, and the review label starts the next (coverExit).
-    if (reviewHere({ decision, cover, conflict, overBudget, limited: !!findingCheck.limited(), leftMs: remainingMs(deadlineAt), passMs: Date.now() - passAt, leftUsd: Number(passCap()) > 0 ? Number(passCap()) - sumSpend(records).usd : Infinity, passUsd: sumSpend(records).usd - passUsd }) && !(await unreadNow(repo, { issue, prNumber: pr.number, self: await progress.self() }, token, jobRead).then((r) => r?.unread?.length ?? 1, () => 1))) {
+    if (reviewHere({ decision, cover, conflict, overBudget, reviewed: !alreadyReviewed, limited: !!findingCheck.limited(), leftMs: remainingMs(deadlineAt), passMs: Date.now() - passAt, leftUsd: Number(passCap()) > 0 ? Number(passCap()) - sumSpend(records).usd : Infinity, passUsd: sumSpend(records).usd - passUsd }) && !(await unreadNow(repo, { issue, prNumber: pr.number, self: await progress.self() }, token, jobRead).then((r) => r?.unread?.length ?? 1, () => 1)) && (await choiceUnchanged())) {
       // The exit this pass committed to (beforeExit) is not the stage's end: a stop that came meanwhile ended nothing, so
       // the stage stops on it now, as confirmRunning does; a later one fences the next pass as any stop does.
       const stoppedMeanwhile = reopenExit();
@@ -3605,7 +3619,10 @@ async function main() {
       log(`${cover.why}; the review runs again in this stage on ${cover.doubted ? `the changes to ${listed(cover.doubted.paths)} in ` : ""}the commits after ${String(reviewedAt).slice(0, 7)} (pass ${cover.held} of ${HELD_PASSES} on an answer the gate held)`);
       // As a stage started on this head would: the PR and its reviews read again, nothing held or running beside it, no
       // decision unread.
-      reviewPasses += 1;
+      passOwed = true;
+      // The stage's reds and default-branch probes start again, as a new stage's do (fix-progress.mjs openProgressCheck).
+      stageProgress.seen.length = 0;
+      stageProgress.probes.clear();
       heldRed = null;
       overlap = null;
       preOverlap = null;

@@ -551,8 +551,9 @@ test("#911: a review stage takes the next answer round itself only while the tim
 });
 
 test("#1527: the review pass the answer gate asks for runs in the stage that answered while what its pass took is left, and counts as a review round", () => {
-  const pass = { decision: { exit: "delivered" }, cover: { review: true, answer: true, held: 1 }, conflict: false, overBudget: false, leftUsd: Infinity, passUsd: 3, passMs: 600_000 };
-  assert.deepEqual([reviewHere({ ...pass, leftMs: 900_000 }), reviewHere({ ...pass, leftMs: 300_000 }), reviewHere({ ...pass, leftMs: 900_000, cover: { review: true, answer: false } })], [true, false, false]);
+  const pass = { decision: { exit: "delivered" }, cover: { review: true, answer: true, held: 1 }, conflict: false, overBudget: false, reviewed: true, leftUsd: Infinity, passUsd: 3, passMs: 600_000 };
+  // An answer-only pass (its reviewer did not run) is no measure of a review pass: a new stage runs it.
+  assert.deepEqual([reviewHere({ ...pass, leftMs: 900_000 }), reviewHere({ ...pass, leftMs: 300_000 }), reviewHere({ ...pass, leftMs: 900_000, cover: { review: true, answer: false } }), reviewHere({ ...pass, leftMs: 900_000, reviewed: false })], [true, false, false, false]);
   const line = stageSpendLine({ usd: 4, reviewPasses: 2 });
   assert.equal(spendParts(`<!-- pendulum:spend ${JSON.stringify({ usd: line.usd, ...line.parts })} -->`).reviewPasses, 2);
 });
