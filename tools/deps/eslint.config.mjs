@@ -27,6 +27,34 @@ const noShadowedImport = {
   },
 };
 
+// A local that hides an outer collection and is then written to as if it were the collection: `const closed = []` and,
+// inside a loop, `const closed = find(...)`, so a later `closed.push(n)` throws "is not a function".
+const collection = (d) => d?.node?.type === "VariableDeclarator" && (d.node.init?.type === "ArrayExpression" || (d.node.init?.type === "NewExpression" && ["Map", "Set"].includes(d.node.init.callee.name)));
+const noHiddenCollection = {
+  meta: { type: "problem", messages: { hidden: "'{{name}}' here is the local on line {{line}}, not the collection it hides; rename the local." } },
+  create(context) {
+    return {
+      "Program:exit"(node) {
+        const visit = (s, outer) => {
+          const here = new Map(outer);
+          for (const v of s.variables) {
+            const own = v.defs.some(collection);
+            if (!own && outer.get(v.name) && v.defs.some((d) => d.type === "Variable" && d.node.init)) {
+              for (const { identifier: id } of v.references) {
+                const m = id.parent;
+                if (m.type === "MemberExpression" && m.object === id && ["push", "add", "set"].includes(m.property.name) && m.parent.type === "CallExpression" && m.parent.callee === m) context.report({ node: id, messageId: "hidden", data: { name: v.name, line: v.defs[0].name.loc.start.line } });
+              }
+            }
+            here.set(v.name, own);
+          }
+          s.childScopes.forEach((c) => visit(c, here));
+        };
+        visit(context.sourceCode.getScope(node), new Map());
+      },
+    };
+  },
+};
+
 // A test file whose first import is not plugin/test/temp.mjs: the modules it imports first run before the fake home and
 // the test's own temp folder are set, so their top-level code sees the developer's real home, logins and temp folder.
 const tempFirst = resolve(import.meta.dirname, "../../plugin/test/temp.mjs");
@@ -384,9 +412,10 @@ export default [
     languageOptions: { ecmaVersion: "latest", sourceType: "module", globals: globals.node },
     // Directives name rules this config leaves off on purpose; an unused one is no fault.
     linterOptions: { reportUnusedDisableDirectives: "off" },
-    plugins: { pendulum: { rules: { "no-shadowed-import": noShadowedImport, "no-message-decision": noMessageDecision, "no-text-match": noTextMatch } } },
+    plugins: { pendulum: { rules: { "no-shadowed-import": noShadowedImport, "no-hidden-collection": noHiddenCollection, "no-message-decision": noMessageDecision, "no-text-match": noTextMatch } } },
     rules: {
       "pendulum/no-shadowed-import": "error",
+      "pendulum/no-hidden-collection": "error",
       "no-undef": "error",
       // variables: false still reports a read in the binding's own scope before it is set, a parameter default that
       // names itself among them; it skips closures that read a module constant declared further down, which run later.
