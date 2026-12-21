@@ -52,12 +52,13 @@ export function contextRules(harness, { cacheMs = null } = {}) {
  * prefix stays one), and the longer Bash timeout where the cache outlasts it. Copilot has no such channel: its rules
  * travel in the prompt (promptWithRules). A run launched as an agent reads them in its agent file, once.
  */
-export function contextSettings(harness, { model = null, compaction = null, cacheMs = null, agent = null, repository = null } = {}) {
+export function contextSettings(harness, { model = null, compaction = null, cacheMs = null, agent = null, repository = false } = {}) {
   if (harness === "codex") {
     const limit = compaction ? null : codexCompactionDefault(model);
     return {
-      // `repository`: the repository's own instructions after the rules (codexRepositoryInstructions), where Codex loads none.
-      args: ["-c", `developer_instructions=${JSON.stringify([contextRules("codex"), ...(repository ? [repository] : [])].join("\n\n"))}`, ...(limit ? ["-c", `model_auto_compact_token_limit=${limit}`] : [])],
+      // `repository`: the launch puts the stage's file in this argument's place (CODEX_INSTRUCTIONS_SH): the rules, then
+      // the repository's own instructions.
+      args: ["-c", repository ? CODEX_INSTRUCTIONS_ARG : codexInstructionsValue(contextRules("codex")), ...(limit ? ["-c", `model_auto_compact_token_limit=${limit}`] : [])],
       env: {},
     };
   }
@@ -73,28 +74,82 @@ export function contextSettings(harness, { model = null, compaction = null, cach
 
 /** Codex's own bound on the project instructions it loads: its `project_doc_max_bytes` default (0.177.3). */
 export const CODEX_PROJECT_DOC_BYTES = 32 * 1024;
-/** The file of a local Codex stage's role directory that holds codexRepositoryInstructions' text (checkout.mjs codexInstructions). */
-export const CODEX_INSTRUCTIONS_FILE = "repository-instructions.md";
+/** The file of a Codex stage's role directory that holds codexInstructionsArg's argument (checkout.mjs codexInstructions). */
+export const CODEX_INSTRUCTIONS_FILE = "developer-instructions.arg";
+/** The argument a Codex launch carries in that file's place until CODEX_INSTRUCTIONS_SH puts its text there. */
+export const CODEX_INSTRUCTIONS_ARG = "@pendulum-developer-instructions";
 
 /**
- * The repository's AGENTS.md instructions for a local Codex stage, as developer instructions (contextSettings
- * `repository`), or null when it tracks none (#1542). Codex 0.177.3 loads no AGENTS.md of a project marked untrusted
- * (agents_md.rs), and a local stage's clone is marked so, since trust also loads the clone's `.codex/config.toml`, hooks
- * and rules, which the model can write (local.mjs codexLocalConfig). No config key loads them without trust, so
+ * Codex's `-c` value for its developer instructions `text`: a TOML string. JSON's escapes are TOML's; DEL, which JSON
+ * leaves and TOML refuses in a string, is escaped too.
+ */
+export const codexInstructionsValue = (text) => `developer_instructions=${JSON.stringify(text).replace(/\x7f/g, "\\u007f")}`;
+
+/**
+ * A Codex launch whose developer instructions are in a file: `sh -c CODEX_INSTRUCTIONS_SH name <file> <command...>` runs
+ * the command with the file's text in place of CODEX_INSTRUCTIONS_ARG, inside the stage's sandbox. The text never rides
+ * the sandbox's own command line, where srt quotes the whole launch into one argument and every apostrophe grows
+ * fivefold (20 KB of plain English passed Linux's bound on one argument). Exit 72 when the file cannot be read.
+ */
+export const CODEX_INSTRUCTIONS_SH = ['f="$1"; shift', 'v=$(cat "$f") || { echo "pendulum: Codex\'s developer instructions could not be read from $f" >&2; exit 72; }', `for a do shift; if [ "$a" = "${CODEX_INSTRUCTIONS_ARG}" ]; then set -- "$@" "$v"; else set -- "$@" "$a"; fi; done`, 'exec "$@"'].join("\n");
+
+/**
+ * The repository's AGENTS.md instructions for a Codex stage, as text for its developer instructions, or null when it
+ * tracks none (#1542). Codex 0.177.3 loads no AGENTS.md of a project marked untrusted (agents_md.rs), and a stage's
+ * clone is marked so, locally and on a runner (local.mjs codexLocalConfig), since trust also loads the clone's
+ * `.codex/config.toml`, hooks and rules, which the model can write. No config key loads them without trust, so
  * Pendulum carries them: the root file's text as Codex frames it (`root`: the blob the index tracks, to Codex's own
  * bound), and each nested file by name for its folder, which the worker reads with its own tools. `listing`:
  * `git ls-files -s -z` of the AGENTS.md paths. Counted: a regular file the index tracks (never a link, mode 120000, nor
  * an untracked file); a nested path with a backquote or a control character is left out, since the text quotes it.
+ * `nested`: how many of the nested files to name (all by default).
  */
-export function codexRepositoryInstructions(clone, listing, root = "") {
+export function codexRepositoryInstructions(clone, listing, root = "", { nested: count = Infinity } = {}) {
   const rows = agentsFiles(listing);
-  const nested = rows.filter((r) => r.path !== "AGENTS.md" && ![...r.path].some((c) => c === "`" || c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)).sort((a, b) => (a.path < b.path ? -1 : 1));
-  const text = rows.some((r) => r.path === "AGENTS.md") ? Buffer.from(String(root)).subarray(0, CODEX_PROJECT_DOC_BYTES).toString("utf8").trim() : "";
+  const nested = nestedAgents(rows).slice(0, count);
+  const text = rows.some((r) => r.path === "AGENTS.md") ? Buffer.from(root).subarray(0, CODEX_PROJECT_DOC_BYTES).toString("utf8").trim() : "";
   const parts = [];
   if (text) parts.push(`# AGENTS.md instructions for ${clone}\n\n<INSTRUCTIONS>\n${text}\n</INSTRUCTIONS>`);
   if (nested.length) parts.push(["# AGENTS.md files for parts of this repository", "", "These folders have an AGENTS.md of their own. Before you read or change a file under one of them, read that folder's AGENTS.md and follow it there. A deeper folder's file adds to those above it.", "", ...nested.map(({ path }) => `- \`${dirname(path)}/\`: \`${path}\``)].join("\n"));
   return parts.length ? parts.join("\n\n") : null;
 }
+
+/**
+ * The argument that carries a Codex stage's rules and its repository's instructions (codexRepositoryInstructions), for
+ * the stage's file: `{ arg, cut }`, or null for a repository with none. `limit`: the longest argument the system passes
+ * (bytes, with its end). Past it the text is cut to fit, and `cut` says what went: nested files named from the end of
+ * the list first (`nested`: how many are left out), then the root file's end (`rootBytes`: how much of it is kept).
+ */
+export function codexInstructionsArg(clone, listing, root, limit) {
+  const all = nestedAgents(agentsFiles(listing)).length;
+  const build = (rootBytes, nested) => {
+    const text = codexRepositoryInstructions(clone, listing, Buffer.from(String(root)).subarray(0, rootBytes), { nested });
+    return text ? codexInstructionsValue(`${contextRules("codex")}\n\n${text}`) : null;
+  };
+  const fits = (arg) => Buffer.byteLength(arg) < limit;
+  const whole = Buffer.byteLength(String(root));
+  const full = build(whole, Infinity);
+  if (!full) return null;
+  if (fits(full)) return { arg: full, cut: null };
+  // The longest list that fits, then the longest root text: each by halving the range, since an entry's or a byte's
+  // encoded size varies.
+  const most = (hi, ok) => {
+    let lo = 0;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (ok(mid)) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  };
+  const arg = (rootBytes, nested) => build(rootBytes, nested) ?? codexInstructionsValue(contextRules("codex"));
+  const nested = most(all, (n) => fits(arg(whole, n)));
+  const rootBytes = fits(arg(whole, nested)) ? whole : most(whole, (b) => fits(arg(b, 0)));
+  return { arg: arg(rootBytes, nested), cut: { nested: all - nested, rootBytes } };
+}
+
+/** Of agentsFiles' rows, the nested files the text can name, in path order. */
+const nestedAgents = (rows) => rows.filter((r) => r.path !== "AGENTS.md" && ![...r.path].some((c) => c === "`" || c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)).sort((a, b) => (a.path < b.path ? -1 : 1));
 
 /** The AGENTS.md files a `git ls-files -s -z` listing tracks as regular files, merged (stage 0): [{path, oid}]. */
 export function agentsFiles(listing) {

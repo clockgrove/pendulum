@@ -20,10 +20,10 @@ import { failureLines, withFailureLines } from "./failure-lines.mjs";
 import { noteFault } from "./faults.mjs";
 import { noteCommandRun } from "./objective-time.mjs";
 import { NetworkDown, OUTAGE, downFor, githubOrigin, machineDown, machineKey, minutesText, networkBack, pastKeys, stepCutOff, stoppedWaiting, waitingOutages } from "./network.mjs";
-import { WORKFLOW_FILE, isSandboxHost, restoreCwd, workflowEnv, workflowSetsElsewhere } from "./local.mjs";
+import { LINUX_ARG_BYTES, WORKFLOW_FILE, isSandboxHost, restoreCwd, workflowEnv, workflowSetsElsewhere } from "./local.mjs";
 import { NESTED_RULE, noteSetupStart, prepareClaudeHome, preparePendulumHome, runnerLayout } from "./claude-runner.mjs";
 import { CODEX_RUNNER_HOME, codexRunnerRoles } from "./codex-runner.mjs";
-import { CODEX_INSTRUCTIONS_FILE, CODEX_PROJECT_DOC_BYTES, agentsFiles, codexRepositoryInstructions } from "./context.mjs";
+import { CODEX_INSTRUCTIONS_FILE, CODEX_PROJECT_DOC_BYTES, agentsFiles, codexInstructionsArg } from "./context.mjs";
 import { CODEX_ROLES, CODEX_ROLE_SOURCE, codexRoleFields, codexRoleFiles, codexRoleText } from "./codex-roles.mjs";
 import { copilotRunnerLayout, prepareCopilotHome } from "./copilot-runner.mjs";
 
@@ -144,6 +144,19 @@ export async function installPlugin(checkout, pluginRoot = PLUGIN_ROOT, { harnes
     if (w.code !== 0) throw new Error(`info/exclude could not be written in ${checkout}: ${String(w.stderr).trim().slice(0, 200)}`);
   }
   const local = backend(env).sandbox.harness(env);
+  // A Codex stage's repository instructions, beside its roles in `dir` (codexInstructions): Codex loads no AGENTS.md
+  // from a clone marked untrusted, which a stage's is, locally and on a runner. Read from the index in the git sandbox:
+  // the list, then the root file's blob to Codex's own bound (drained past it, so git's own exit is the pipe's).
+  const agentsInstructions = async (dir, options) => {
+    const ls = await inSandbox('cd "$1" && git ls-files -s -z -- AGENTS.md ":(glob)**/AGENTS.md"', [checkout]);
+    if (ls.code !== 0) throw new Error(`git ls-files failed in ${checkout}: ${String(ls.stderr).trim().slice(0, 200)}`);
+    const root = agentsFiles(ls.stdout).find((f) => f.path === "AGENTS.md");
+    const blob = root ? await inSandbox('cd "$1" && exec bash -o pipefail -c \'git cat-file blob "$1" | { head -c "$2"; cat > /dev/null; }\' bash "$2" "$3"', [checkout, root.oid, String(CODEX_PROJECT_DOC_BYTES)]) : null;
+    if (blob && blob.code !== 0) throw new Error(`AGENTS.md could not be read from ${checkout}'s index: ${String(blob.stderr).trim().slice(0, 200)}`);
+    const made = codexInstructionsArg(checkout, ls.stdout, blob?.stdout ?? "", LINUX_ARG_BYTES);
+    if (made?.cut) log(`the repository's AGENTS.md instructions are cut to fit one argument (${LINUX_ARG_BYTES} bytes): ${made.cut.nested} nested file(s) not named, ${made.cut.rootBytes} bytes of the root file kept`);
+    codexInstructions(dir, made?.arg ?? null, options);
+  };
   // The nested CLAUDE.md files the repository tracks, named in a rule of a directory no agent may write (nestedInstructions).
   const nested = async (dir, options) => {
     const ls = await inSandbox('cd "$1" && git ls-files -s -z -- ":(glob)**/CLAUDE.md"', [checkout]);
@@ -157,13 +170,7 @@ export async function installPlugin(checkout, pluginRoot = PLUGIN_ROOT, { harnes
   // Codex's roles for this stage, in the usage directory as well (codexRoles).
   else if (harness === "codex" && local?.codexDir) {
     await codexRoles(checkout, local.codexDir, env);
-    // And the repository's AGENTS.md instructions, which Codex loads from no untrusted clone (codexInstructions).
-    const ls = await inSandbox('cd "$1" && git ls-files -s -z -- AGENTS.md ":(glob)**/AGENTS.md"', [checkout]);
-    if (ls.code !== 0) throw new Error(`git ls-files failed in ${checkout}: ${String(ls.stderr).trim().slice(0, 200)}`);
-    const root = agentsFiles(ls.stdout).find((f) => f.path === "AGENTS.md");
-    const blob = root ? await inSandbox('cd "$1" && git cat-file blob "$2" | head -c "$3"', [checkout, root.oid, String(CODEX_PROJECT_DOC_BYTES)]) : null;
-    if (blob && blob.code !== 0) throw new Error(`AGENTS.md could not be read from ${checkout}'s index: ${String(blob.stderr).trim().slice(0, 200)}`);
-    codexInstructions(local.codexDir, codexRepositoryInstructions(checkout, ls.stdout, blob?.stdout ?? ""));
+    await agentsInstructions(local.codexDir);
   }
   // On a runner and in a cloud sandbox VM the same copy, in Pendulum's own HOME for Claude Code, made afresh first
   // (lib/claude-runner.mjs): the agent reads it and never writes it.
@@ -178,6 +185,7 @@ export async function installPlugin(checkout, pluginRoot = PLUGIN_ROOT, { harnes
   else if (harness === "codex" && agentUser() && backend(env).name !== "local") {
     await preparePendulumHome(CODEX_RUNNER_HOME, "Codex");
     await codexRoles(checkout, codexRunnerRoles(), env, { shared: true });
+    await agentsInstructions(codexRunnerRoles(), { shared: true });
   }
   // Copilot's: Pendulum's own, with its bwrap and the release its binary runs, unpacked by Pendulum (lib/copilot-runner.mjs).
   else if (harness === "copilot" && agentUser() && backend(env).name !== "local") await prepareCopilotHome(copilotRunnerLayout(agentUser()), { env });
@@ -279,15 +287,17 @@ export async function codexRoles(checkout, dir, env = process.env, { shared = fa
 }
 
 /**
- * Write a local Codex stage's repository instructions (context.mjs codexRepositoryInstructions) beside its roles in
- * `dir`, a place no agent can write, or leave none: the launch reads them from there (harness.mjs harnessCommand).
+ * Write a Codex stage's developer-instructions argument (context.mjs codexInstructionsArg) beside its roles in `dir`, a
+ * place no agent can write (the stage's usage directory locally, Pendulum's HOME for Codex on a runner), or leave
+ * none: the launch reads it from there (harness.mjs CODEX_INSTRUCTIONS_SH). `shared`: a runner's agent uid reads it.
  */
-export function codexInstructions(dir, text) {
+export function codexInstructions(dir, arg, { shared = false } = {}) {
   const file = join(dir, CODEX_INSTRUCTIONS_FILE);
   rmSync(file, { force: true });
-  if (!text) return null;
+  if (!arg) return null;
   mkdirSync(dir, { recursive: true });
-  writeFileSync(file, text);
+  writeFileSync(file, arg);
+  if (shared) chmodSync(file, 0o644);
   return file;
 }
 

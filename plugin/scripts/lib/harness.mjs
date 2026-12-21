@@ -29,7 +29,7 @@ import { parked, stageStopSignal, stageStopped, stopping } from "./stop.mjs";
 import { noteFault } from "./faults.mjs";
 import { harnessActivity } from "./logic.mjs";
 import { logTime, whenText } from "./clock.mjs";
-import { CODEX_INSTRUCTIONS_FILE, contextSettings, promptWithRules } from "./context.mjs";
+import { CODEX_INSTRUCTIONS_FILE, CODEX_INSTRUCTIONS_SH, contextSettings, promptWithRules } from "./context.mjs";
 import { codexRoleArgs, gatewayModel } from "./codex-roles.mjs";
 import { codexExecutorLaunch } from "./codex-executor.mjs";
 import { AGENT_SHELL_TELEMETRY_OFF, GitRefusal, TRANSCRIPT_EXIT, TRANSCRIPT_RULE, transcriptLaunch, HARNESS_GIT_ENV, claudeLocalSettings, claudeRunnerSettings, clearHarnessConfig, codexExecutorMasks, codexLocalConfig, codexShellExclude, copilotCacheHome, copilotHomeFiles, copilotTmpdir, harnessGitEnv, isLocal, openedStageHosts, pinnedInode, runnerDomains, sandboxedVersion, srtConfined, SRT_FLOOR, srtAtFloor, srtVersion, stageTemp } from "./local.mjs";
@@ -446,15 +446,6 @@ export const NO_INSTRUCTION_FILES = Object.freeze({
   copilot: { args: ["--no-custom-instructions"] },
 });
 
-/** A file's text, or null without one. */
-const readOr = (file) => {
-  try {
-    return readFileSync(file, "utf8");
-  } catch {
-    return null;
-  }
-};
-
 /**
  * The command line for one run. `resume` is the session id of the run to continue
  * (Claude --resume, Codex exec resume, Copilot --resume); `agent` names a pinned
@@ -469,10 +460,11 @@ export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, 
   // The credentials kept from the model's commands: every one, less the worker secrets opted in to its shell.
   const hidden = hiddenFromShell(shellSecrets);
   // Fewer and smaller model calls (lib/context.mjs): the harness's rules, and the settings that go with them.
-  // A local Codex stage's repository instructions travel with them (checkout.mjs codexInstructions): Codex loads no
-  // AGENTS.md from its untrusted clone. Never a reviewer call's (`instructions` false).
-  const repository = harness === "codex" && instructions && local?.codexDir ? readOr(join(local.codexDir, CODEX_INSTRUCTIONS_FILE)) : null;
-  const context = contextSettings(harness, { model, compaction, cacheMs, agent, repository });
+  // A Codex stage's repository instructions travel with them, from the file beside its roles (checkout.mjs
+  // codexInstructions): Codex loads no AGENTS.md from its untrusted clone. Never a reviewer call's (`instructions` false).
+  const rolesDir = harness === "codex" ? local?.codexDir || runner?.rolesDir || null : null;
+  const instructionsFile = rolesDir && instructions && existsSync(join(rolesDir, CODEX_INSTRUCTIONS_FILE)) ? join(rolesDir, CODEX_INSTRUCTIONS_FILE) : null;
+  const context = contextSettings(harness, { model, compaction, cacheMs, agent, repository: !!instructionsFile });
   // Local mode (a developer's box): each harness runs its model's commands in its own sandbox, configured by
   // lib/local.mjs to one bar. On a runner and in a cloud sandbox VM (`runner`: the agent uid's checkout, home and temp
   // directory), every harness runs its commands in its own sandbox to the same bar (claudeRunnerSettings,
@@ -544,7 +536,7 @@ export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, 
       if (!instructions) args.push(...NO_INSTRUCTION_FILES.codex.args);
       // The session id travels as an extra variable, so a runner's agent uid gets it with the key (runHarness agentExtra).
       const gw = gateway?.session ? { PENDULUM_GATEWAY_SESSION: gateway.session } : {};
-      return { cmd: "codex", args: [...args, "-"], stdin: prompt, canResume: true, structured: !!schemaFile, executor: masks ? { masks, drop: hidden } : null, env: { ...AGENT_SHELL_TELEMETRY_OFF, ...(local ? { ...HARNESS_GIT_ENV, ...gw } : runner ? { ...HARNESS_GIT_ENV, ...codexRunnerEnv(runner), ...gw } : gw) } };
+      return { cmd: "codex", args: [...args, "-"], stdin: prompt, canResume: true, structured: !!schemaFile, executor: masks ? { masks, drop: hidden } : null, instructionsFile, env: { ...AGENT_SHELL_TELEMETRY_OFF, ...(local ? { ...HARNESS_GIT_ENV, ...gw } : runner ? { ...HARNESS_GIT_ENV, ...codexRunnerEnv(runner), ...gw } : gw) } };
     }
     case "copilot": {
       // --allow-all = tools, paths and URLs; required for non-interactive runs. JSONL on stdout; usage to a file.
@@ -1781,7 +1773,9 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   if (built.executor && !(outer && localSandbox?.executor)) throw new Error("refusing to start Codex: its profile was built for an executor, and the stage has none in an outer sandbox");
   if (harness === "codex" && localSandbox?.executor && !built.executor) log(`${label}: Codex starts slowly in this stage: a path its sandbox denies has no literal name (a control character), so it keeps the denies in its profile and reads every file through a sandbox process`);
   // A profile built for an executor starts behind one whatever else wraps the launch: it denies no read of its own.
-  const [inCmd, inArgs] = built.executor ? codexExecutorLaunch(localSandbox.executor, built.executor.masks, built.executor.drop, built.cmd, built.args) : [built.cmd, built.args];
+  // Innermost, Codex's developer instructions from the stage's file (context.mjs CODEX_INSTRUCTIONS_SH).
+  const [ownCmd, ownArgs] = built.instructionsFile ? ["/bin/sh", ["-c", CODEX_INSTRUCTIONS_SH, "pendulum-instructions", built.instructionsFile, built.cmd, ...built.args]] : [built.cmd, built.args];
+  const [inCmd, inArgs] = built.executor ? codexExecutorLaunch(localSandbox.executor, built.executor.masks, built.executor.drop, ownCmd, ownArgs) : [ownCmd, ownArgs];
   const [cmd, args] = answerFile?.env ? ["/bin/sh", ["-c", ANSWER_SCHEMA_SH, "pendulum-answer", inCmd, ...inArgs]] : [inCmd, inArgs];
   if (cleared?.submodules?.length) Object.assign(extraEnv, harnessGitEnv(cleared.submodules));
   // The work lineage's passes: the worker's own state directory (outside the checkout, kept for the stage) and, with the

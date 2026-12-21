@@ -2,10 +2,12 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
+import { codexRunnerLayout } from "../scripts/lib/codex-runner.mjs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { CLAUDE_SUBAGENT_WAIT_MS, CLAUDE_WAIT_MS, CODEX_WAIT_MS, CODEX_WIDE_MODELS, CODEX_PROJECT_DOC_BYTES, agentsFiles, codexCompactionDefault, codexRepositoryInstructions, contextRules, contextSettings, promptWithRules } from "../scripts/lib/context.mjs";
+import { CLAUDE_SUBAGENT_WAIT_MS, CLAUDE_WAIT_MS, CODEX_WAIT_MS, CODEX_WIDE_MODELS, CODEX_INSTRUCTIONS_SH, CODEX_PROJECT_DOC_BYTES, agentsFiles, codexCompactionDefault, codexInstructionsArg, codexRepositoryInstructions, contextRules, contextSettings, promptWithRules } from "../scripts/lib/context.mjs";
 import { HARNESS_IDLE_MS, harnessCommand } from "../scripts/lib/harness.mjs";
 import { codexInstructions } from "../scripts/lib/checkout.mjs";
 
@@ -24,23 +26,34 @@ test("#1061 Codex: the rules are its developer instructions, with the wait they 
   assert.equal(args.at(-1), "-", "the prompt still comes on stdin, last");
 });
 
-test("#1542 a local Codex stage's developer instructions carry the repository's AGENTS.md: the root's text, nested files by name, tracked regular files only", () => {
+test("#1542 a Codex stage's developer instructions carry the repository's AGENTS.md from a file: the root's text, nested files by name, tracked regular files only, within one argument", () => {
   const row = (mode, path, stage = 0) => `${mode} 0123456789abcdef0123456789abcdef01234567 ${stage}\t${path}`;
   const listing = [row("100644", "AGENTS.md"), row("100755", "pkg/api/AGENTS.md"), row("120000", "linked/AGENTS.md"), row("100644", "merge/AGENTS.md", 2), row("100644", "odd`name/AGENTS.md"), row("100644", "docs/NOT-AGENTS.md"), ""].join("\0");
   assert.deepEqual(agentsFiles(listing).map((f) => f.path), ["AGENTS.md", "pkg/api/AGENTS.md", "odd`name/AGENTS.md"]);
-  const text = codexRepositoryInstructions("/c", listing, "Use pnpm.\n");
-  assert.equal(text.split("\n\n")[0], "# AGENTS.md instructions for /c");
+  const text = codexRepositoryInstructions("/c", listing, "Don't use npm.\x7f\n");
   assert.deepEqual(text.split("\n").filter((l) => l.startsWith("- ")), ["- `pkg/api/`: `pkg/api/AGENTS.md`"], "a link, an unmerged entry and a path the text cannot quote are left out");
-  assert.equal(text.split("\n")[3], "Use pnpm.");
+  assert.equal(text.split("\n")[3], "Don't use npm.\x7f");
   assert.equal(codexRepositoryInstructions("/c", row("120000", "AGENTS.md"), "x"), null, "a root AGENTS.md that is a link is not the repository's text");
-  assert.equal(Buffer.byteLength(codexRepositoryInstructions("/c", row("100644", "AGENTS.md"), "a".repeat(CODEX_PROJECT_DOC_BYTES + 9)).split("\n")[3]), CODEX_PROJECT_DOC_BYTES, "Codex's own bound");
+  const { arg, cut } = codexInstructionsArg("/c", listing, "Don't use npm.\x7f\n", 128 * 1024);
+  assert.equal(cut, null);
+  assert.equal(arg, `developer_instructions=${JSON.stringify(`${contextRules("codex")}\n\n${text}`).replace("\x7f", "\\u007f")}`, "a TOML string: DEL escaped");
+  // Every byte a control character, six bytes each once escaped: the list goes first, then the root file's end.
+  const long = codexInstructionsArg("/c", listing, "\x01".repeat(CODEX_PROJECT_DOC_BYTES), 128 * 1024);
+  assert.ok(Buffer.byteLength(long.arg) < 128 * 1024 && long.cut.nested === 1 && long.cut.rootBytes < CODEX_PROJECT_DOC_BYTES && long.cut.rootBytes > 0);
+  // The launch: the file's text in the argument's place, whatever quotes it holds.
   const dir = mkdtempSync(join(tmpdir(), "ci-"));
-  codexInstructions(dir, text);
-  const dev = (o) => JSON.parse(codexConfig(harnessCommand({ harness: "codex", prompt: "P", maxUsd: 1, local: { codexDir: dir, addDirs: [], domains: [] }, ...o }).args, "developer_instructions")[0]);
-  assert.equal(dev({}), `${contextRules("codex")}\n\n${text}`);
-  assert.equal(dev({ instructions: false }), contextRules("codex"), "a reviewer call's rules come from the default branch (#1378)");
+  const file = codexInstructions(dir, arg);
+  const built = (o) => harnessCommand({ harness: "codex", prompt: "P", maxUsd: 1, local: { codexDir: dir, addDirs: [], domains: [] }, ...o });
+  assert.equal(built({}).instructionsFile, file);
+  assert.deepEqual(codexConfig(built({}).args, "developer_instructions"), [], "not on the sandbox's command line");
+  const ran = spawnSync("/bin/sh", ["-c", CODEX_INSTRUCTIONS_SH, "x", file, process.execPath, "-e", "process.stdout.write(JSON.stringify(process.argv.slice(1)))", "--", ...built({}).args], { encoding: "utf8" });
+  assert.deepEqual(codexConfig(JSON.parse(ran.stdout).slice(1), "developer_instructions"), [arg.slice("developer_instructions=".length)]);
+  assert.equal(spawnSync("/bin/sh", ["-c", CODEX_INSTRUCTIONS_SH, "x", join(dir, "none"), "true"]).status, 72, "an unreadable file ends the launch");
+  assert.equal(built({ instructions: false }).instructionsFile, null, "a reviewer call's rules come from the default branch (#1378)");
+  assert.equal(JSON.parse(codexConfig(built({ instructions: false }).args, "developer_instructions")[0]), contextRules("codex"));
+  assert.equal(harnessCommand({ harness: "codex", prompt: "P", maxUsd: 1, runner: { ...codexRunnerLayout({ user: "a", uid: 1, gid: 1, home: "/home/a" }), rolesDir: dir, clone: "/c", domains: [], present: new Set() } }).instructionsFile, file, "on a runner too, from its roles directory");
   codexInstructions(dir, null);
-  assert.equal(dev({}), contextRules("codex"), "a repository with none");
+  assert.equal(built({}).instructionsFile, null, "a repository with none");
 });
 
 test("#1061 Codex: a model with a window wider than the long-context line compacts below it, unless the repository set a window", () => {

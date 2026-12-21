@@ -2146,7 +2146,7 @@ export function codexExecutorMasks({ clone = null, addDirs = [], home = homedir(
 
 const CODEX_PROFILE_KEY = "permissions.pendulum=";
 /** The longest single argument Linux passes to a program, in bytes with its end: MAX_ARG_STRLEN, 32 pages, at the 4 KiB page of x86-64 and most arm64 kernels (a larger page only raises it). */
-const LINUX_ARG_BYTES = 32 * 4096;
+export const LINUX_ARG_BYTES = 32 * 4096;
 
 /**
  * Codex's rules for the clone's .git: writable, its hooks and config read-only. Never relative to the workspace roots
