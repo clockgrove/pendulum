@@ -337,7 +337,7 @@ test("a Copilot quota with no reset reported, another account free, goes on ther
   assert.equal(store.until("copilot", t), null, "a guess, no hold");
   assert.ok(store.avoidUntil("copilot", t) >= t + H, "passed over for an hour");
   const v = limitVerdict({ store, others: ["copilot-2"], pinned: false, noReset: true, t, until, harness: "copilot", account: "copilot" });
-  assert.match(v.move, /^Copilot reached its usage limit or quota on account `copilot` with no reset reported, so automatic account choice passes it over until about \w{3} \d{1,2}, \d{1,2}:\d\d [AP]M \S+$/);
+  assert.match(v.move, /^Copilot reached its usage limit or quota on account `copilot` with no reset reported, so automatic account choice passes it over until about \w{3} \d{1,2}, \d{1,2}:\d\d:\d\d [AP]M \S+$/);
   const { ends } = await exitWith(quotaError(), async () => ({ goOn: `${v.move}; back to Queued, to go on on another account` }));
   assert.equal(ends[0][0], "waiting");
   assert.deepEqual([ends[0][3].reset, ends[0][3].noReset], [null, true]);

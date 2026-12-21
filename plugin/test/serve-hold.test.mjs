@@ -224,7 +224,7 @@ test("#389: a stage paused on GitHub's 5xx waits on while GitHub's status page r
     const page = [statusOf(summary(parts("degraded_performance"))), unread, statusOf(summary({ "API Requests": "operational" }))][i % 3];
     const { verdict, line } = serverVerdictOf(page, off());
     assert.equal(verdict, null, `resume ${i}: no Block while the page says nothing is operational`);
-    assert.match(line, /waiting it out as an incident, up to 12 h from Nov 14, 8:47 AM UTC/);
+    assert.match(line, /waiting it out as an incident, up to 12 h from Nov 14, 8:47:00 AM UTC/);
     assert.equal(outageBlocks(off(), at.t, null), false);
     // The resumed stage runs longer than a network outage's carry-over before it meets the 5xx again.
     at.t += OUTAGE.stageWaitMs + MIN;
@@ -239,7 +239,7 @@ test("#389: a stage paused on GitHub's 5xx waits on while GitHub's status page r
   assert.equal(asksStatusPage(off(), at.t), false);
   assert.equal(outageBlocks(off(), at.t, null), true);
   const end = outageBlock({ off: off(), now: at.t, own: null, back: true });
-  assert.equal(end.reason, `${apiHost} answered HTTP 500 to every try of ${ENDPOINT} from Nov 14, 8:47 AM UTC, through 13 pauses over 12 h, past Pendulum's 12 h bound for ${apiHost} failing. Resume to run it again once ${apiHost} answers that request.`);
+  assert.equal(end.reason, `${apiHost} answered HTTP 500 to every try of ${ENDPOINT} from Nov 14, 8:47:00 AM UTC, through 13 pauses over 12 h, past Pendulum's 12 h bound for ${apiHost} failing. Resume to run it again once ${apiHost} answers that request.`);
   assert.equal(end.cause, "outage");
 });
 
@@ -272,7 +272,7 @@ test("#389: a stage paused on GitHub's 5xx while GitHub's status page reports it
   r = serverVerdictOf(operational, off());
   assert.equal(r.verdict.block, "GitHub's status page reported API Requests operational, Issues operational, Pull Requests operational");
   const end = outageBlock({ off: off(), now: at.t, own: r.verdict.block, back: true });
-  assert.equal(end.reason, `${apiHost} answered HTTP 500 to every try of ${ENDPOINT} from Nov 14, 8:47 AM UTC; GitHub's status page reported API Requests operational, Issues operational, Pull Requests operational, before and after one more try, so the failure is this request's, not a GitHub incident. Resume to run it again once that request is fixed.`);
+  assert.equal(end.reason, `${apiHost} answered HTTP 500 to every try of ${ENDPOINT} from Nov 14, 8:47:00 AM UTC; GitHub's status page reported API Requests operational, Issues operational, Pull Requests operational, before and after one more try, so the failure is this request's, not a GitHub incident. Resume to run it again once that request is fixed.`);
   assert.equal(end.cause, "pendulum");
   assert.equal(outageBlocks(off(), at.t, r.verdict.block), true);
   // A 5xx on another request starts its try and its first failure afresh.

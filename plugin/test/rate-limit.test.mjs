@@ -166,7 +166,7 @@ test("dispatch: a tick that met its token's REST quota spent in a read it went o
     noteSpent(CORE, reset);
     const restOut = { ready: [5], skipped: [], reason: "" };
     const why = quotaHold(restOut, spentUntil(CORE));
-    assert.match(why, /^GitHub's API rate limit asks to wait until Nov 14, 9:07 AM UTC; no new stage starts until then$/);
+    assert.match(why, /^GitHub's API rate limit asks to wait until Nov 14, 9:07:00 AM UTC; no new stage starts until then$/);
     assert.deepEqual(restOut, { ready: [], skipped: [{ number: 5, reason: why }], reason: why });
   });
 });

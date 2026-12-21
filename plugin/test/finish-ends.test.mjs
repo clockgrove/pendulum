@@ -162,7 +162,7 @@ test("finish card (#589 B1): a Block of a split Objective's second part reads as
   assert.deepEqual(d.prs.map((p) => [p.number, p.merged !== null]), [[101, true], [104, false]]);
   assert.deepEqual(d.stages.map((s) => [s.kind, s.part]), [["build", 1], ["review", 1], ["part", 2], ["review", 2]]);
   assert.equal(shown(card(F.partTwoBlocked)), SNAP.partTwoBlocked);
-  assert.ok(card(F.partTwoBlocked).startsWith("### ⛔ Blocked · 2 h working, 21 h 40 min waiting · $17.10 so far\nIssue #98 · PR #104 is a draft · Blocked at Nov 16, 8:53 AM PST · "));
+  assert.ok(card(F.partTwoBlocked).startsWith("### ⛔ Blocked · 2 h working, 21 h 40 min waiting · $17.10 so far\nIssue #98 · PR #104 is a draft · Blocked at Nov 16, 8:53:00 AM PST · "));
   assert.match(card(F.partTwoBlocked), /^Waited 21 h 40 min for you; 23 h 41 min from the label to the Block\.$/m);
   // Through the reads: the branch's newest PR is part 2's draft, part 1's merged; the Block's card, then the merge's.
   const o = F.partTwoBlocked();
@@ -231,14 +231,14 @@ test("finish card (#589): time on hold names what it waited on from the notice's
   assert.equal(withCause(null).holds[0].cause, undefined, "no cause line: none named");
   assert.equal(withCause("max-usd").holds[0].cause, undefined, "a cap: none guessed");
   const md = withEnv(ZONE, () => renderFinishCard(withCause(null)));
-  assert.match(md, /^\| 6:31 PM \| On hold \| 41 min 32 s \| — \|$/m);
+  assert.match(md, /^\| 6:31:08 PM \| On hold \| 41 min 32 s \| — \|$/m);
   assert.match(md, /^Waited 41 min 32 s on hold; 2 h 23 min from the label to the merge\.$/m);
   assert.match(withEnv(ZONE, () => renderFinishCard(withCause("provider-quota"))), /^Waited 41 min 32 s on a usage limit; /m);
   assert.deepEqual([withCause("outage"), withCause("provider-quota"), withCause("setup"), withCause(null)].map((d) => d.holds[0].why), ["outage", "usage-limit", "you", undefined]);
-  assert.match(withEnv(ZONE, () => renderFinishCard(withCause("outage"))), /^\| 6:31 PM \| On hold · waiting for an outage \| /m);
+  assert.match(withEnv(ZONE, () => renderFinishCard(withCause("outage"))), /^\| 6:31:08 PM \| On hold · waiting for an outage \| /m);
   const o = F.questionEnd();
   const zero = withEnv(ZONE, () => renderFinishCard(finishData({ ...o, comments: [F.stage(512, "work", "1", "2026-11-17T22:10:00Z", "2026-11-17T22:19:00Z", "claude-opus-5-5", { usd: 0 }), ...o.comments.slice(1)] })));
-  assert.match(zero, /^\| 2:10 PM \| Build · Opus 5\.5 · ❓ Question \| 9 min \| — \|$/m);
+  assert.match(zero, /^\| 2:10:00 PM \| Build · Opus 5\.5 · ❓ Question \| 9 min \| — \|$/m);
   assert.match(zero, /- — in Took means no time was recorded for that row; in Cost, that no AI dollars were/);
 });
 
@@ -257,13 +257,13 @@ test("finish card (#614): blocked by an issue, then paused on a usage limit (a r
   const [h, min, sec] = [3600_000, 60_000, 1000];
   assert.deepEqual([t.wall, t.waited, t.worked], [21 * h + 45 * min + 49 * sec, 12 * h + 36 * min + 17 * sec + 6 * h + 55 * min + 17 * sec, 2 * h + 14 * min + 15 * sec]);
   const md = card(F.blockedThenPaused);
-  assert.ok(md.startsWith("### ✅ Merged · 2 h 14 min working, 19 h 31 min waiting · $15.33\nIssue #421 → PR #443 · Nov 17, 12:34 PM – Nov 18, 10:20 AM PST · on your subscription; the dollars are what the API would charge\nWaited 12 h 36 min blocked by #420 and 6 h 55 min on a usage limit; 21 h 45 min from the label to the merge.\n\n"), md.slice(0, 400));
+  assert.ok(md.startsWith("### ✅ Merged · 2 h 14 min working, 19 h 31 min waiting · $15.33\nIssue #421 → PR #443 · Nov 17, 12:34:21 PM – Nov 18, 10:20:10 AM PST · on your subscription; the dollars are what the API would charge\nWaited 12 h 36 min blocked by #420 and 6 h 55 min on a usage limit; 21 h 45 min from the label to the merge.\n\n"), md.slice(0, 400));
   assert.doesNotMatch(md, /Merged in /, "never the whole span as the time it took");
   // The timeline: each wait a grey bar; the paused review amber with its word.
   assert.match(md, /section On hold 1\n {4}12h 36m :done, 2026-11-17T12:34:26, 2026-11-18T01:10:43\n {4}section Build\n/);
   assert.match(md, /section Review 1\n {4}21s Paused :active, 2026-11-18T02:12:59, 2026-11-18T02:13:20\n {4}section On hold 2\n {4}6h 55m :done, 2026-11-18T02:13:20, 2026-11-18T09:08:37\n {4}section Review 2\n/);
   // The table: an On hold row for each, with its cause; then the Total's two parts.
-  assert.match(md, /^\| Nov 17, 12:34 PM \| On hold 1 · blocked by #420 \| 12 h 36 min \| — \|\n\| Nov 18, 1:12 AM \| Plan \+ build · Opus 5\.5 \| 1 h \| \$7\.81 \|\n\| Nov 18, 2:12 AM \| Review 1 · Fable 5\.2 · ⏸️ Paused \| 21 s \| — \|\n\| Nov 18, 2:13 AM \| On hold 2 · waiting for a usage limit \| 6 h 55 min \| — \|$/m);
+  assert.match(md, /^\| Nov 17, 12:34:26 PM \| On hold 1 · blocked by #420 \| 12 h 36 min \| — \|\n\| Nov 18, 1:12:03 AM \| Plan \+ build · Opus 5\.5 \| 1 h \| \$7\.81 \|\n\| Nov 18, 2:12:59 AM \| Review 1 · Fable 5\.2 · ⏸️ Paused \| 21 s \| — \|\n\| Nov 18, 2:13:20 AM \| On hold 2 · waiting for a usage limit \| 6 h 55 min \| — \|$/m);
   assert.match(md, /^\| \| Working \| 2 h 14 min \| \|\n\| \| Waiting \| 19 h 31 min \| \|\n\| \| \*\*Total\*\* \| \*\*21 h 45 min\*\* \| \*\*\$15\.33\*\* \|$/m);
   assert.match(md, /^- \*\*Working and waiting:\*\* Waiting is the time on hold in the table, each from a recorded start and end/m);
   assert.match(md, /^- Nov 17, 12:34:26 PM blocked by #420: on hold\n- Nov 18, 1:10:43 AM no longer blocked by #420\n/m);
@@ -329,7 +329,7 @@ test("finish card (#614): a stage's spend line records a pause on a usage limit 
   const d = withEnv(ZONE, () => finishData({ ...o, comments }));
   assert.deepEqual(d.holds[1], { kind: "paused", start: "2026-11-18T10:13:20Z", end: "2026-11-18T17:08:37Z", why: "outage", cause: "an outage" });
   const md = withEnv(ZONE, () => renderFinishCard(d));
-  assert.match(md, /^\| Nov 18, 2:13 AM \| On hold 2 · waiting for an outage \| 6 h 55 min \| — \|$/m);
+  assert.match(md, /^\| Nov 18, 2:13:20 AM \| On hold 2 · waiting for an outage \| 6 h 55 min \| — \|$/m);
   assert.match(md, /^Waited 12 h 36 min blocked by #420 and 6 h 55 min on an outage; /m);
   // A stage with no spend line: its usage record's own pause (an Actions stage that moved to another account).
   const bare = o.comments.map((c) => (/:progress:review:1794996765735 -->/.test(c.body) ? { ...c, body: c.body.split("\n").filter((l) => !l.startsWith("<!-- pendulum:spend") && !l.startsWith("<!-- pendulum:ledger")).join("\n") } : c));
@@ -373,7 +373,7 @@ test("finish card (#614): waits that overlap share no time: each is cut to the p
   assert.equal(t.worked + t.waited, t.wall);
   const md = withEnv(ZONE, () => renderFinishCard(d));
   assert.match(md, /^Waited 12 h 36 min blocked by #420, 1 min 20 s for you and 6 h 55 min on a usage limit; 21 h 45 min from the label to the merge\.$/m);
-  assert.match(md, /^\| Nov 18, 1:10 AM \| On hold 2 · waiting for you \| 1 min 20 s \| — \|$/m);
+  assert.match(md, /^\| Nov 18, 1:10:43 AM \| On hold 2 · waiting for you \| 1 min 20 s \| — \|$/m);
   assert.match(md, /^\| \| Waiting \| 19 h 32 min \| \|$/m);
   assert.deepEqual(finishSummary(d).waits.map((w) => w.start), d.holds.map((x) => x.start));
   // A notice hold wholly inside an earlier wait adds nothing.
@@ -443,8 +443,8 @@ test("finish card: with no merge queue, a review stage that writes its last line
   assert.deepEqual(table, [
     "| Time | Stage | Took | Cost |",
     "| :-- | :-- | --: | --: |",
-    "| 9:54 AM | Plan + build · Opus 5.5 | 11 min 1 s | $1.78 + unknown |",
-    "| 10:05 AM | Review · Fable 5.2 | 14 min 12 s | $1.89 + unknown |",
+    "| 9:54:33 AM | Plan + build · Opus 5.5 | 11 min 1 s | $1.78 + unknown |",
+    "| 10:05:50 AM | Review · Fable 5.2 | 14 min 12 s | $1.89 + unknown |",
     "| | No stage running, no wait recorded | 1 min 8 s | — |",
     "| | **Total** | **26 min 21 s** | **$3.67 + unknown** |",
   ]);

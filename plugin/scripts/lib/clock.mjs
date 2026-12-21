@@ -77,12 +77,12 @@ function formatter(zone, options) {
 const msOf = (t) => (t instanceof Date ? t.getTime() : typeof t === "number" ? t : Date.parse(t));
 
 /**
- * `t` as a person reads it in the zone (`zone`, else timeZone(env)'s): "9:00 AM PST", the zone's short name as Intl
- * gives it (an offset, "GMT+1", where Intl has no abbreviation). `seconds` adds them ("9:00:05 AM PST"), `date` the month
- * and day ("Nov 17, 9:00 AM PST"), and `abbr: false` leaves out the zone's name (for rows under a heading that names
+ * `t` as a person reads it in the zone (`zone`, else timeZone(env)'s), to the second: "9:00:05 AM PST", the zone's
+ * short name as Intl gives it (an offset, "GMT+1", where Intl has no abbreviation). `seconds: false` leaves them out
+ * ("9:00 AM PST"), `date` adds the month and day ("Nov 17, 9:00:05 AM PST"), and `abbr: false` leaves out the zone's name (for rows under a heading that names
  * the zone). Intl's narrow spaces are written as plain ones. "?" for no time.
  */
-export function clockText(t, { env = process.env, zone = timeZone(env).zone, seconds = false, date = false, abbr = true } = {}) {
+export function clockText(t, { env = process.env, zone = timeZone(env).zone, seconds = true, date = false, abbr = true } = {}) {
   const at = msOf(t);
   if (!Number.isFinite(at)) return "?";
   const f = formatter(zone, { ...(date ? { month: "short", day: "numeric" } : {}), hour: "numeric", minute: "2-digit", ...(seconds ? { second: "2-digit" } : {}), ...(abbr ? { timeZoneName: "short" } : {}) });

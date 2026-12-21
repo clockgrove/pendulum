@@ -123,18 +123,18 @@ const review435 = (stop = null) =>
 
 /** The comment this stage wrote before the card (#586's lines), key removed: what every reader read, byte for byte. */
 const OLD_LOG = [
-  "Pendulum review run 1794976879130 · [PR #435](https://github.com/acme/app/pull/435): started 8:41 PM PST<!-- 04:41Z -->, 26 min at the last line.",
-  "- 8:41 PM PST<!-- 04:41Z --> install",
-  "- 8:41 PM PST<!-- 04:41Z --> re-entry: fresh (resume policy is fresh)",
-  "- 8:41 PM PST<!-- 04:41Z --> pre-review-validation pass 1 (required checks)",
-  "- 8:41 PM PST<!-- 04:41Z --> waiting for required checks (ci) on 95d326b",
-  "- 8:41 PM PST<!-- 04:41Z --> reviewer claude-fable-5-2",
-  "- 8:47 PM PST<!-- 04:47Z --> answer pass: 3 comment(s) (1 from third-party reviewers)",
-  "- 8:59 PM PST<!-- 04:59Z --> review-validation pass 1 (required checks)",
-  "- 9:05 PM PST<!-- 05:05Z --> waiting for required checks (ci) on e755fde",
-  "- 9:07 PM PST<!-- 05:07Z --> finding check: 2 of 2 named test(s) fail without the fix and pass with it",
-  "- 9:07 PM PST<!-- 05:07Z --> finding check, the reviewer's re-check (claude-fable-5-2): 1 of 1 answer(s) resolve their findings",
-  "- 9:07 PM PST<!-- 05:07Z --> exit: delivered; usd 3.10318 (review 1.59, answer 1.51)",
+  "Pendulum review run 1794976879130 · [PR #435](https://github.com/acme/app/pull/435): started 8:41:10 PM PST<!-- 04:41Z -->, 26 min at the last line.",
+  "- 8:41:10 PM PST<!-- 04:41Z --> install",
+  "- 8:41:10 PM PST<!-- 04:41Z --> re-entry: fresh (resume policy is fresh)",
+  "- 8:41:10 PM PST<!-- 04:41Z --> pre-review-validation pass 1 (required checks)",
+  "- 8:41:10 PM PST<!-- 04:41Z --> waiting for required checks (ci) on 95d326b",
+  "- 8:41:10 PM PST<!-- 04:41Z --> reviewer claude-fable-5-2",
+  "- 8:47:30 PM PST<!-- 04:47Z --> answer pass: 3 comment(s) (1 from third-party reviewers)",
+  "- 8:59:30 PM PST<!-- 04:59Z --> review-validation pass 1 (required checks)",
+  "- 9:05:30 PM PST<!-- 05:05Z --> waiting for required checks (ci) on e755fde",
+  "- 9:07:30 PM PST<!-- 05:07Z --> finding check: 2 of 2 named test(s) fail without the fix and pass with it",
+  "- 9:07:30 PM PST<!-- 05:07Z --> finding check, the reviewer's re-check (claude-fable-5-2): 1 of 1 answer(s) resolve their findings",
+  "- 9:07:30 PM PST<!-- 05:07Z --> exit: delivered; usd 3.10318 (review 1.59, answer 1.51)",
 ].join("\n");
 /** Its marker lines, after the Full log, unchanged, then the steps line the stage now writes last. */
 const OLD_TAIL = [
@@ -211,17 +211,17 @@ test("render (spec 4.3): delivered, each step's Took and cents on its row, AI ju
     [
       KEY,
       "**✅ Review delivered** · PR #435 · 26 min · **$3.10 + unknown**",
-      "8:41 PM – 9:07 PM PST · on your subscription; the dollars are what the API would charge · plus 7 AI runs of unknown cost (AI judge calls)",
+      "8:41:10 PM – 9:07:30 PM PST · on your subscription; the dollars are what the API would charge · plus 7 AI runs of unknown cost (AI judge calls)",
       "",
       "| Time | Step | Took | Cost |",
       "| :-- | :-- | --: | --: |",
-      "| 8:41 PM | Set up | 20 s | — |",
-      "| 8:41 PM | Waited for CI · passed on `95d326b` | 6 min 10 s | — |",
-      "| 8:41 PM | Reviewed the change · Fable 5.2 | 5 min 52 s | $1.59 |",
-      "| 8:47 PM | Answered 3 review comments (1 from an outside reviewer) · Opus 5.5 | 11 min 14 s | $1.51 |",
-      "| 8:49 PM | AI judge calls ×7 | — | unknown |",
-      "| 8:59 PM | Waited for CI · passed on `e755fde` | 7 min 30 s | — |",
-      "| 9:07 PM | Checked the answers · 2 of 2 fixes proven by tests, 1 of 1 judged resolved | 25 s | — |",
+      "| 8:41:10 PM | Set up | 20 s | — |",
+      "| 8:41:10 PM | Waited for CI · passed on `95d326b` | 6 min 10 s | — |",
+      "| 8:41:10 PM | Reviewed the change · Fable 5.2 | 5 min 52 s | $1.59 |",
+      "| 8:47:30 PM | Answered 3 review comments (1 from an outside reviewer) · Opus 5.5 | 11 min 14 s | $1.51 |",
+      "| 8:49:46 PM | AI judge calls ×7 | — | unknown |",
+      "| 8:59:30 PM | Waited for CI · passed on `e755fde` | 7 min 30 s | — |",
+      "| 9:07:30 PM | Checked the answers · 2 of 2 fixes proven by tests, 1 of 1 judged resolved | 25 s | — |",
       // The time no step's own span covers has its own row; the CI waits overlap the review and the answers.
       "| | Other time · start-up and steps with no Took | 44 s | — |",
       "| | **Total** | **26 min 20 s** | **$3.10 + unknown** |",
@@ -343,10 +343,10 @@ test("#617: one CI wait is one row: the Now row while it runs, its finished row 
   const passes = [{ label: "work-1", model: "claude-sonnet-5.5", usd: 0.085139, started: iso(t0 + 5_000), ended: iso(t0 + 21_000) }];
   const ci = (c) => c.card.split("\n").filter((l) => /\bCI\b/.test(l));
   const args = { stage: "work", issue: 38, started: t0, lines, passes, spend: 0.085139, parts: { usdByBilling: { credits: 0.085139 }, running: true } };
-  assert.deepEqual(ci(render({ ...args, now: t0 + 104_000 })), ["| 11:32 AM | **Now:** waiting for CI on `21ae7e1` · 1 min | running | — |"]);
+  assert.deepEqual(ci(render({ ...args, now: t0 + 104_000 })), ["| 11:32:20 AM | **Now:** waiting for CI on `21ae7e1` · 1 min | running | — |"]);
   // The wait over (its step's end and outcome set, as the stage sets them), the stage still running: its finished row alone.
   Object.assign(wait, { end: t0 + 106_000, outcome: "passed" });
-  assert.deepEqual(ci(render({ ...args, now: t0 + 107_000 })), ["| 11:32 AM | Waited for CI · passed on `21ae7e1` | 1 min 2 s | — |"]);
+  assert.deepEqual(ci(render({ ...args, now: t0 + 107_000 })), ["| 11:32:20 AM | Waited for CI · passed on `21ae7e1` | 1 min 2 s | — |"]);
 
   // A second round is a second wait: the first one's finished row, and the Now row for the one in progress, whose own
   // first line is not counted into the finished row.
@@ -355,13 +355,13 @@ test("#617: one CI wait is one row: the Now row while it runs, its finished row 
   const two = [...lines, [t0 + 108_000, "validation pass 1 red: test; fix run", { step: "fix", check: "test" }], [t0 + 200_000, "validation pass 2 (required checks)", { step: "ci", begin: true }], [t0 + 260_000, "waiting for required checks (test) on 0c0ffee", again]];
   const fixed = [...passes, { label: "validation-fix-1", model: "claude-sonnet-5.5", usd: 0.05, started: iso(t0 + 109_000), ended: iso(t0 + 199_000) }];
   const second = render({ ...args, lines: two, passes: fixed, now: t0 + 300_000 });
-  assert.deepEqual(ci(second), ["| 11:32 AM | Waited for CI · failed: `test` | 1 min 2 s | — |", "| 11:33 AM | Fixed CI · last failure: `test` | 1 min 30 s | $0.05 |", "| 11:34 AM | **Now:** waiting for CI on `0c0ffee` · 2 min | running | — |"]);
+  assert.deepEqual(ci(second), ["| 11:32:20 AM | Waited for CI · failed: `test` | 1 min 2 s | — |", "| 11:33:24 AM | Fixed CI · last failure: `test` | 1 min 30 s | $0.05 |", "| 11:34:56 AM | **Now:** waiting for CI on `0c0ffee` · 2 min | running | — |"]);
   // Both over: the wait after the fix is a row of its own, from its round's first line.
   Object.assign(again, { end: t0 + 290_000, outcome: "passed" });
-  assert.match(render({ ...args, lines: two, passes: fixed, now: t0 + 300_000 }).card, /^\| 11:34 AM \| Waited for CI · passed on `0c0ffee` \| 1 min 30 s \| — \|$/m);
+  assert.match(render({ ...args, lines: two, passes: fixed, now: t0 + 300_000 }).card, /^\| 11:34:56 AM \| Waited for CI · passed on `0c0ffee` \| 1 min 30 s \| — \|$/m);
   // A cross-OS round's first line is its own wait's too.
   const cross = [[t0, "cross-os-validation pass 1 (cross-OS legs)", { step: "ci", begin: true, crossOs: true }], [t0 + 1_000, "waiting for cross-OS legs", { step: "ci", sha: "21ae7e1", wait: true, crossOs: true }]];
-  assert.deepEqual(ci(render({ stage: "work", issue: 38, started: t0, now: t0 + 61_000, lines: cross })), ["| 11:31 AM | **Now:** waiting for cross-OS CI on `21ae7e1` · 1 min | running | — |"]);
+  assert.deepEqual(ci(render({ stage: "work", issue: 38, started: t0, now: t0 + 61_000, lines: cross })), ["| 11:31:36 AM | **Now:** waiting for cross-OS CI on `21ae7e1` · 1 min | running | — |"]);
 });
 
 // assetgrove#432's review stage (PR #455): a wait, the merge queue's fix, a wait again.
@@ -472,7 +472,7 @@ test("#617: a send-back's rebase stage names itself from its first write; a line
   assert.equal(posted.length, 2, "the note made no write");
   assert.deepEqual(posted.map((b) => /^\*\*⏳ (\w+) running\*\*/.exec(head(b))?.[1]), ["Rebase", "Rebase"]);
   // The first write carries the noted line, in the Full log and in Run details, in the order written.
-  assert.match(posted[0], /\n- 8:41 PM PST<!-- 04:41Z --> `pendulum:account:beta` does nothing on this route\n- 8:41 PM PST<!-- 04:41Z --> re-entry: fresh \(resume policy is fresh\)\n/);
+  assert.match(posted[0], /\n- 8:41:10 PM PST<!-- 04:41Z --> `pendulum:account:beta` does nothing on this route\n- 8:41:20 PM PST<!-- 04:41Z --> re-entry: fresh \(resume policy is fresh\)\n/);
   assert.match(posted[0], /^- \*\*Account:\*\* /m);
   // A work stage that is no rebase is Work, as before.
   const work = await reporter("work", async (p) => p("re-entry: fresh (resume policy is fresh)", { step: "setup", session: "fresh (resume policy is fresh)" }));

@@ -168,7 +168,7 @@ test("outageExit: locally the stage ends paused with the outage and writes nothi
     assert.equal(ends.length, 1);
     const [exit, reason, outage] = ends[0];
     assert.deepEqual(outage, { host: "api.github.test", code: "EAI_AGAIN", since: "2026-11-14T08:47:00.000Z", origin: "https://api.github.test" });
-    assert.match(reason, /^this machine could not reach api\.github\.test \(EAI_AGAIN\) from Nov 14, 8:47 AM UTC/);
+    assert.match(reason, /^this machine could not reach api\.github\.test \(EAI_AGAIN\) from Nov 14, 8:47:00 AM UTC/);
     assert.deepEqual(records, [{ usd: 1.5 }], "no pass ran here: the caller's records stand");
     if (local) {
       assert.equal(exit, "paused");
@@ -176,7 +176,7 @@ test("outageExit: locally the stage ends paused with the outage and writes nothi
     } else {
       assert.equal(exit, "blocked");
       assert.equal(blocks.length, 1);
-      assert.match(blocks[0], /could not reach api\.github\.test \(EAI_AGAIN\) from Nov 14, 8:47 AM UTC.*the stage waited for the network until its time ran out/);
+      assert.match(blocks[0], /could not reach api\.github\.test \(EAI_AGAIN\) from Nov 14, 8:47:00 AM UTC.*the stage waited for the network until its time ran out/);
     }
   }
   // GitHub's core rate limit spent past the stage's wait: paused with the reset, which serve resumes it after.
@@ -190,7 +190,7 @@ test("outageExit: locally the stage ends paused with the outage and writes nothi
   }
   const [exit, reason, outage] = ends[0];
   assert.equal(exit, "paused");
-  assert.match(reason, /^GitHub's core API rate limit on api\.github\.test is spent until Nov 14, 9:07 AM UTC/);
+  assert.match(reason, /^GitHub's core API rate limit on api\.github\.test is spent until Nov 14, 9:07:00 AM UTC/);
   assert.deepEqual({ code: outage.code, reset: outage.reset, quota: outage.quota }, { code: RATE_LIMIT_SPENT, reset: "2026-11-14T09:07:00.000Z", quota: "core" });
 });
 
@@ -434,7 +434,7 @@ test("#353: a label write GitHub answers 500 on every try ends the stage on GitH
       const blocks = [];
       await outageExit(end, { local: true, records: [], finish: async (...a) => ends.push(a), block: async (...a) => blocks.push(a) });
       assert.equal(ends[0][0], "paused");
-      assert.match(ends[0][1], /^api\.github\.test answered HTTP 500 to every try of POST repos\/o\/r\/issues\/70\/labels from Nov 14, 8:47 AM UTC/);
+      assert.match(ends[0][1], /^api\.github\.test answered HTTP 500 to every try of POST repos\/o\/r\/issues\/70\/labels from Nov 14, 8:47:00 AM UTC/);
       assert.deepEqual(ends[0][2], { host: "api.github.test", code: "HTTP 500", since: new Date(first).toISOString(), origin: ORIGIN, endpoint: what });
       assert.deepEqual(blocks, [], "nothing written to GitHub");
       await outageExit(end, { local: false, records: [], finish: async (...a) => ends.push(a), block: async (...a) => blocks.push(a) });
