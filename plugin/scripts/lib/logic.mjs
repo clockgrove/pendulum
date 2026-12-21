@@ -1147,7 +1147,7 @@ export const STATE_LABELS = {
  * The Done pass's work (dispatch.mjs): each recently closed Objective this process tends (its backend's `tends`) whose
  * finish is due by its records (`ran[number]`: `{ran, finished}`, whether a stage of it left an exit record and
  * whether its newest one is `finished`: reconcile's finish for a closed issue), or whose projection still shows it (a
- * state label on it, a card not in Done: the projection clearing up after itself), with the state labels it removes
+ * state label on it, a card not in Done, its name matched in any case as moveCard matches it, #1526: the projection clearing up after itself), with the state labels it removes
  * and `due`, whether its finish card is. A local loop tends only the Objectives it routes: another route's are that
  * route's to tidy (#2668).
  */
@@ -1158,7 +1158,7 @@ export function doneTidies(closed, { cards = {}, project = false, tends = () => 
     const labels = (issue.labels || []).map((l) => (typeof l === "string" ? l : l.name)).filter((n) => STATE_LABELS[n]);
     const card = project ? (cards[issue.number] ?? null) : null;
     const due = !!ran[issue.number]?.ran && !ran[issue.number].finished;
-    if (!due && !labels.length && (!card || card === "Done")) continue;
+    if (!due && !labels.length && (!card || String(card).toLowerCase() === "done")) continue;
     out.push({ number: issue.number, labels, due });
   }
   return out;
@@ -4173,6 +4173,8 @@ export const ROUTES = Object.freeze(["actions", "local", "sandbox"]);
 const routeCode = (v) => (ROUTES.includes(v) ? v : null);
 /** A stage's exit as its usage record names it (`delivered`, `blocked`, `question`, ...): a code, never words; null for none. */
 const exitCode = (v) => (typeof v === "string" && /^[a-z][a-z-]{0,30}$/.test(v) ? v : null);
+/** A review stage's review passes when it ran more than one (#1527, review.mjs reviewHere), else null: one is the rule. */
+export const reviewPassesRead = (v) => (Number.isInteger(v) && v > 1 ? v : null);
 /**
  * The spend line a stage writes at its end, from its usage record (session.mjs writeUsage): `{usd, parts}` for
  * progress.spend. Every stage gets one: `usd` its known dollars (0 when no harness pass ran, or none reported), and its
@@ -4181,7 +4183,8 @@ const exitCode = (v) => (typeof v === "string" && /^[a-z][a-z-]{0,30}$/.test(v) 
  * BILLING), and `billing`, the kind its harness passes share, so the daily sum and the scorecard say how they are billed.
  * `usdByPass`: its known dollars by pass kind (usage.mjs usdByPass), which the finish card breaks the stage down by;
  * `rerun` (usage.mjs rerunRead) and `judgeOnly`: what the stage records it ran again, the card's churn. `noPass`: it ran
- * no pass of a kind (writeUsage's), so no round. `limitPaused`: the stage ended paused on its harness's
+ * no pass of a kind (writeUsage's), so no round. `reviewPasses`: a review stage's review passes when more than one ran in
+ * it (#1527), each a review round. `limitPaused`: the stage ended paused on its harness's
  * usage limit (local mode), or waiting to go on on another account (GitHub Actions and the cloud sandbox, #268), which
  * the scorecard counts per account (#266) and the finish card shows as time on hold (#614). `outagePaused`: the stage
  * ended paused on an outage (local mode, session.mjs outageExit), which the finish card shows the same way. `exit`: how the stage ended (its record's exit code), which the report's
@@ -4194,7 +4197,7 @@ export function stageSpendLine(usage) {
   const num = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
   const byPass = passRead(usage?.usdByPass);
   const rerun = rerunRead(usage?.rerun);
-  return { usd: num(usage?.usd) ?? 0, ...(Array.isArray(usage?.ledger) ? { ledger: ledgerMarker(usage.ledger, { model: usage.model, version: usage.ran?.pendulum, published: usage.byok === true ? null : publishedModels(usage.ran) }) } : {}), parts: { ...(num(usage?.workerKeyUsd) > 0 ? { workerKeyUsd: usage.workerKeyUsd } : {}), ...billingParts(usage), ...unknownParts(usage), ...(Object.keys(byPass).length ? { usdByPass: byPass } : {}), ...(rerun ? { rerun } : {}), ...(usage?.judgeOnly === true ? { judgeOnly: true } : {}), ...(usage?.noPass === true ? { noPass: true } : {}), ...((usage?.exit === "paused" || usage?.exit === "waiting") && usage.usageLimit ? { limitPaused: true } : {}), ...(usage?.exit === "paused" && usage.outage && typeof usage.outage === "object" && !Array.isArray(usage.outage) ? { outagePaused: true } : {}), ...(exitCode(usage?.exit) ? { exit: usage.exit } : {}), ...(routeCode(usage?.route) ? { route: usage.route } : {}), ...(timeRead(usage?.time) ? { time: timeRead(usage.time) } : {}) } };
+  return { usd: num(usage?.usd) ?? 0, ...(Array.isArray(usage?.ledger) ? { ledger: ledgerMarker(usage.ledger, { model: usage.model, version: usage.ran?.pendulum, published: usage.byok === true ? null : publishedModels(usage.ran) }) } : {}), parts: { ...(num(usage?.workerKeyUsd) > 0 ? { workerKeyUsd: usage.workerKeyUsd } : {}), ...billingParts(usage), ...unknownParts(usage), ...(Object.keys(byPass).length ? { usdByPass: byPass } : {}), ...(rerun ? { rerun } : {}), ...(usage?.judgeOnly === true ? { judgeOnly: true } : {}), ...(usage?.noPass === true ? { noPass: true } : {}), ...(reviewPassesRead(usage?.reviewPasses) ? { reviewPasses: usage.reviewPasses } : {}), ...((usage?.exit === "paused" || usage?.exit === "waiting") && usage.usageLimit ? { limitPaused: true } : {}), ...(usage?.exit === "paused" && usage.outage && typeof usage.outage === "object" && !Array.isArray(usage.outage) ? { outagePaused: true } : {}), ...(exitCode(usage?.exit) ? { exit: usage.exit } : {}), ...(routeCode(usage?.route) ? { route: usage.route } : {}), ...(timeRead(usage?.time) ? { time: timeRead(usage.time) } : {}) } };
 }
 /**
  * The harness a stage runs, written into its progress comment from the stage's start: structured, so the bench scorer
@@ -4231,7 +4234,8 @@ export function spendOf(body) {
  * started only to judge answers already made). `running`: the line was written while its stage ran (not its final
  * figure), with `usdRunning` of its unknown runs still open then (in flight, not unreported). Both are as of that write,
  * never "running now": a stage killed after it (SIGKILL, a machine restart) leaves the line as it was. `noPass`: the stage ran no pass of
- * a kind (usage.mjs PASS_KINDS): no work, review, answer, fix or conflict pass, so it is no round of any. `limitPaused`,
+ * a kind (usage.mjs PASS_KINDS): no work, review, answer, fix or conflict pass, so it is no round of any. `reviewPasses`:
+ * a review stage's review passes when more than one ran in it (#1527), each a review round. `limitPaused`,
  * `outagePaused`: the stage ended paused on a usage limit, or on an outage (stageSpendLine). `exit`: how
  * the stage ended (`blocked`, ...), a code, and `route`, the route it ran on (`actions`, `local`, `sandbox`; a vendor
  * comment's is `sandbox`), each absent on a line that records none. `time`: the stage's wall time in
@@ -4247,7 +4251,7 @@ export function spendParts(body) {
     const rerun = rerunRead(r?.rerun);
     const unknown = unknownRead(r);
     const open = unknown.usdUnknown && Number.isInteger(r?.usdRunning) && r.usdRunning > 0 ? Math.min(r.usdRunning, unknown.usdUnknown) : 0;
-    return { usd: n(r?.usd) ?? 0, modelUsd: n(r?.modelUsd), vendorUsd: n(r?.vendorUsd), ...unknown, ...billingParts(r), ...(Object.keys(byPass).length ? { usdByPass: byPass } : {}), ...(rerun ? { rerun } : {}), ...(r?.judgeOnly === true ? { judgeOnly: true } : {}), ...(r?.running === true ? { running: true, ...(open ? { usdRunning: open } : {}) } : {}), ...(r?.noPass === true ? { noPass: true } : {}), ...(r?.limitPaused === true ? { limitPaused: true } : {}), ...(r?.outagePaused === true ? { outagePaused: true } : {}), ...(exitCode(r?.exit) ? { exit: r.exit } : {}), ...(routeCode(r?.route) ? { route: r.route } : {}), ...(timeRead(r?.time) ? { time: timeRead(r.time) } : {}) };
+    return { usd: n(r?.usd) ?? 0, modelUsd: n(r?.modelUsd), vendorUsd: n(r?.vendorUsd), ...unknown, ...billingParts(r), ...(Object.keys(byPass).length ? { usdByPass: byPass } : {}), ...(rerun ? { rerun } : {}), ...(r?.judgeOnly === true ? { judgeOnly: true } : {}), ...(r?.running === true ? { running: true, ...(open ? { usdRunning: open } : {}) } : {}), ...(r?.noPass === true ? { noPass: true } : {}), ...(reviewPassesRead(r?.reviewPasses) ? { reviewPasses: r.reviewPasses } : {}), ...(r?.limitPaused === true ? { limitPaused: true } : {}), ...(r?.outagePaused === true ? { outagePaused: true } : {}), ...(exitCode(r?.exit) ? { exit: r.exit } : {}), ...(routeCode(r?.route) ? { route: r.route } : {}), ...(timeRead(r?.time) ? { time: timeRead(r.time) } : {}) };
   } catch {
     return null;
   }

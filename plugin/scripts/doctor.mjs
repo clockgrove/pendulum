@@ -1163,6 +1163,8 @@ export async function githubChecks({ inputs, repo, token, ownToken = null, app, 
   // The CI workflow is the one whose jobs make the required checks; with none required, the one on pull_request.
   const ci = await ciWorkflowTriggers(repo, { token: inputs.githubToken || token }, { checks, memo: workflowReads });
   out.push(ciWorkflowCheck(ci, { queue }));
+  const split = ciSplitCheck(ci, { queue });
+  if (split) out.push(split);
   const runner = text !== null ? runnerMatchCheck(text, ci, { commands: [inputs.setup, ...validationRun(inputs.validation, inputs.budgetCommand)], checks: [...checks, ...inputs.ciChecks] }) : null;
   if (runner) out.push(runner);
   // Cross-OS CI (lib/cross-os.mjs): its workflow's dispatch trigger, the route's token, and the runner minutes' cost.
@@ -1447,6 +1449,38 @@ function jobsOf(doc) {
 }
 
 /**
+ * The ids of a workflow's jobs when nothing in it can split by event, so each pull request runs what the merge queue
+ * runs: the workflow listens on pull_request and merge_group, its pull_request trigger filters no paths (merge_group
+ * cannot), and no job or step carries an `if:`, no job calls a reusable workflow, and no job's `runs-on` or
+ * `strategy.matrix` is an expression. Else empty. Still missed: a split inside a script (one reading GITHUB_EVENT_NAME
+ * warns), and a workflow whose only `if:` is unrelated (a step's `if: failure()`) does not warn.
+ */
+export function sameOnPrAndQueue(doc) {
+  const events = workflowEvents(doc);
+  if (!events.includes("pull_request") || !events.includes("merge_group")) return [];
+  const pr = (doc?.on ?? doc?.true)?.pull_request;
+  if (pr && typeof pr === "object" && (pr.paths || pr["paths-ignore"])) return [];
+  const jobs = Object.entries(doc?.jobs || {}).filter(([, job]) => job && typeof job === "object");
+  const splits = (job) =>
+    job.if !== undefined ||
+    job.uses !== undefined ||
+    (job["runs-on"] !== undefined && runnerLabel(job["runs-on"]) === null) ||
+    typeof job.strategy?.matrix === "string" ||
+    (Array.isArray(job.steps) && job.steps.some((st) => st && typeof st === "object" && st.if !== undefined));
+  return jobs.some(([, job]) => splits(job)) ? [] : jobs.map(([id]) => id);
+}
+
+/**
+ * The ci split row, with a merge queue on (`queue`): each workflow doctor read in which nothing splits by event
+ * (sameOnPrAndQueue), so every pull request pays the queue's whole suite. Null without a queue or when none does.
+ */
+export function ciSplitCheck(ci, { queue = false } = {}) {
+  const same = ci?.same || [];
+  if (!queue || !same.length) return null;
+  return WARN("ci split", `nothing splits by event in ${same.map((w) => `${w.path} (${w.jobs.join(", ")})`).join("; ")}, so each pull request runs what the merge queue runs`, "on pull_request run only the fast checks the change touches; keep the full suite on merge_group (an if: on github.event_name on the heavy job, or separate workflows); set validation: to the commands a worker runs before it pushes");
+}
+
+/**
  * The CI runner Pendulum's work and review jobs should use: among the CI workflow's Linux jobs, the one that runs the
  * setup command or a validation command, else a required check's job, else (when the Linux runners differ) one pinned
  * to an image version rather than a `-latest` alias, else the first. Container-only runners and labels that cannot
@@ -1539,7 +1573,8 @@ export async function ciWorkflowTriggers(repo, opts, { name = "", checks = [], m
     const events = workflowEvents(doc);
     const mg = events.includes("merge_group");
     if (events.includes("pull_request") || named) {
-      found = { found: true, name: w.name, path: w.path, mergeGroup: mg, jobs: doc ? jobsOf(doc) : [], pendulumParses };
+      const jobs = sameOnPrAndQueue(doc);
+      found = { found: true, name: w.name, path: w.path, mergeGroup: mg, jobs: doc ? jobsOf(doc) : [], pendulumParses, same: jobs.length ? [{ path: w.path, jobs }] : [] };
       if (mg || named) return { ...found, unread };
     }
   }
@@ -1567,6 +1602,7 @@ async function checkWorkflows(repo, opts, list, checks, memo = null) {
   const unread = [];
   const byCheck = checks.map((check) => ({ check, pr: [], mg: [], other: [] }));
   const prMakers = [];
+  const same = [];
   for (const w of list) {
     if (byCheck.every((c) => c.pr.length && c.mg.length)) break;
     if (/pendulum\.ya?ml$/.test(w.path) || w.state !== "active") continue;
@@ -1594,8 +1630,10 @@ async function checkWorkflows(repo, opts, list, checks, memo = null) {
       if (!onPr && !onMg) c.other.push({ ...me, events });
     }
     if (makes && onPr) prMakers.push({ ...me, jobs });
+    const twice = makes ? sameOnPrAndQueue(doc) : [];
+    if (twice.length) same.push({ path: w.path, jobs: twice });
   }
-  return { found: prMakers.length > 0, name: prMakers.map((w) => w.name).join(", "), path: prMakers.map((w) => w.path).join(", "), paths: prMakers.map((w) => w.path), jobs: prMakers.flatMap((w) => w.jobs), pendulumParses, unread, checks, byCheck };
+  return { same, found: prMakers.length > 0, name: prMakers.map((w) => w.name).join(", "), path: prMakers.map((w) => w.path).join(", "), paths: prMakers.map((w) => w.path), jobs: prMakers.flatMap((w) => w.jobs), pendulumParses, unread, checks, byCheck };
 }
 
 /**

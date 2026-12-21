@@ -15,16 +15,17 @@ import { readFileSync } from "node:fs";
 import { hostname } from "node:os";
 
 /**
- * The launch wrapper: `bash -p -c CODEX_EXECUTOR_LAUNCH bash <bwrap> <codex> <home> <hosts> <empty>`, then five lists,
- * each led by its length (`drives`, `keep`, `homes`, `paths`, `names`), then the command. It starts the executor and
+ * The launch wrapper: `bash -p -c CODEX_EXECUTOR_LAUNCH bash <bwrap> <codex> <home> <hosts> <empty>`, then six lists,
+ * each led by its length (`drives`, `keep`, `homes`, `shown`, `paths`, `names`), then the command. It starts the executor and
  * then the command with CODEX_EXEC_SERVER_URL set to the address the executor printed once it listened: the wait is on
  * that line, and an executor that exits without one ends the launch (exit 70) with its last words.
  *
  * - `home`: the executor's CODEX_HOME, which only it writes. `hosts`: its /etc/hosts (codexExecutorHosts).
  * - `drives`: each Windows drive mounted on this machine (windowsDrives), empty there but for `keep`, the stage's own
  *   directories on one. No profile names a drive, and a Windows login on it (C:\\Users\\<name>\\.codex) is one more.
- * - `homes`: each Codex home shown without its login: a fresh directory there with every entry bound back read-only but
- *   `auth.json*` and `sessions`. Nothing made in the real one later appears, so a login Codex rewrites stays out.
+ * - `homes`: each Codex home, a fresh empty directory there, and `shown`: the entries of one bound back read-only, an
+ *   allow-list (local.mjs CODEX_EXECUTOR_HOME). Nothing else of a home is there, whatever its name, and nothing made in
+ *   the real one later appears: Codex writes a new login to `.auth-<random>` and renames it over `auth.json`.
  * - `paths`: each hidden where it is there: a directory empty and closed, a file as `empty` (a closed, empty file); a
  *   link by where it leads.
  * - `names`: variables the executor starts without.
@@ -37,15 +38,9 @@ for ((; n > 0; n--)); do m+=(--tmpfs "$1"); shift; done
 n="$1"; shift
 for ((; n > 0; n--)); do [ -e "$1" ] && m+=(--bind "$1" "$1"); shift; done
 n="$1"; shift
-for ((; n > 0; n--)); do
-  o="$1"; shift
-  [ -d "$o" ] || continue
-  m+=(--tmpfs "$o")
-  for f in "$o"/* "$o"/.[!.]* "$o"/..?*; do
-    case "\${f##*/}" in auth.json*|sessions) continue ;; esac
-    if [ -L "$f" ]; then m+=(--symlink "$(readlink "$f")" "$f"); elif [ -e "$f" ]; then m+=(--ro-bind "$f" "$f"); fi
-  done
-done
+for ((; n > 0; n--)); do [ -d "$1" ] && m+=(--tmpfs "$1"); shift; done
+n="$1"; shift
+for ((; n > 0; n--)); do [ -e "$1" ] && m+=(--ro-bind "$1" "$1"); shift; done
 n="$1"; shift
 for ((; n > 0; n--)); do
   p="$1"; shift
@@ -71,8 +66,8 @@ exec "$@"
  * (absolute paths; `codex` the CLI as the stage starts it; of `keep`, what the stage reads or writes, those on a drive
  * stay). `masks`: codexExecutorMasks' answer. `drop`: the variable names Codex keeps from its commands.
  */
-export function codexExecutorLaunch({ bwrap, codex, home, hosts, empty, drives = [], keep = [] }, { homes, paths }, drop, cmd, args) {
-  const lists = [drives, keep.filter((k) => drives.some((d) => k === d || k.startsWith(`${d}/`))), homes, paths, drop];
+export function codexExecutorLaunch({ bwrap, codex, home, hosts, empty, drives = [], keep = [] }, { homes, shown, paths }, drop, cmd, args) {
+  const lists = [drives, keep.filter((k) => drives.some((d) => k === d || k.startsWith(`${d}/`))), homes, shown, paths, drop];
   return ["/bin/bash", ["-p", "-c", CODEX_EXECUTOR_LAUNCH, "bash", bwrap, codex, home, hosts, empty, ...lists.flatMap((l) => [String(l.length), ...l]), cmd, ...args]];
 }
 
@@ -89,23 +84,4 @@ export function codexExecutorHosts({ read = () => readFileSync("/etc/hosts", "ut
     // unreadable: loopback's own line
   }
   return `${own.trimEnd()}\n127.0.0.1 ${name.toLowerCase()}\n`;
-}
-
-/**
- * Where this machine mounts Windows drives (WSL: /mnt/c and its like), from the mount table: drvfs, or 9p serving it. A
- * path there is written as the table escapes it (octal). None off WSL, or with the table unread.
- */
-export function windowsDrives({ read = () => readFileSync("/proc/mounts", "utf8") } = {}) {
-  let table = "";
-  try {
-    table = read();
-  } catch {
-    return [];
-  }
-  const out = [];
-  for (const line of table.split("\n")) {
-    const [, at, type, opts = ""] = line.split(" ");
-    if (type === "drvfs" || (type === "9p" && opts.split(/[,;]/).some((o) => o === "aname=drvfs"))) out.push(at.replace(/\\([0-7]{3})/g, (_, o) => String.fromCharCode(parseInt(o, 8))));
-  }
-  return [...new Set(out)];
 }

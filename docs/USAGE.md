@@ -10,7 +10,7 @@ How to write an Objective, follow it, and act on a Block or Question. [INSTALL.m
 - **Stage:** one job of a run. The work stage plans, builds and delivers the PR. The review stage runs the reviewer, then the worker answers its comments. `max_usd` caps each stage's reported spend; a run that never reported its cost is a run of unknown cost, outside the cap.
 - **Route:** where a stage runs: GitHub Actions (the default), local mode, or a cloud sandbox. Every route keeps state in GitHub.
 - **Dispatcher:** starts ready Objectives in priority order up to `max_concurrent`, follows running ones and tends merges. On Actions it is the `dispatch` job; locally, `pendulum serve`.
-- **Tick:** one dispatcher pass. On Actions, ticks run on events, with a ten-minute schedule as backstop. `pendulum serve` ticks every 30 seconds, every two minutes when idle.
+- **Tick:** one dispatcher pass. Actions ticks on events, with a ten-minute backstop. `pendulum serve` ticks every 30 seconds, two minutes idle, and at once after a tick that frees work.
 - **Local loop:** `pendulum serve` in your clone, running Objectives labelled `pendulum:local` (all with `--all`) on your machine ([LOCAL.md](LOCAL.md)).
 - **Task card:** the worker's brief: the issue, budget, skills in order, validation commands and protected paths.
 - **Decider:** a model Pendulum asks one structured question, such as whether a red check is flaky. `decision_route` picks it: the Vercel AI Gateway or OpenRouter, the stage's own harness, or none ([ADAPTERS.md](ADAPTERS.md), Decision model).
@@ -194,7 +194,7 @@ Code lands with no human read. The gate is your CI's checks on the reviewed head
 
 ### Review policy
 
-`PENDULUM_REVIEW_POLICY: all` (the default): every finding holds the merge until settled, within two more answer rounds, each within the stage's time and dollars. Settled means fixed, declined with a reason the reviewer's re-check accepts (the finding is not real, or only a preference), answered by an acceptance entry, rule, maintainer's decision or open later plan item, or resolved by a person. One still unsettled after the last round, or a thread opened while the PR waits to merge and open after its round, holds the merge with a Question on the PR: answer in a comment, then mark the PR ready, which gives the rounds back. A decider then reads the answer's commits with each finding's re-check verdict; only files it doubts (beyond the findings, or under its confidence floor) get a second review.
+`PENDULUM_REVIEW_POLICY: all` (the default): every finding holds the merge until settled, within two more answer rounds in the stage's time and dollars. Settled means fixed, declined with a reason the re-check accepts (not real, or a preference), answered by an acceptance entry, rule, maintainer's decision or open later plan item, or resolved by a person. One unsettled after the last round, or a thread opened while the PR waits to merge and open after its round, holds the merge with a Question on the PR: answer in a comment and mark the PR ready to get the rounds back. A decider reads the answer's commits with its re-check verdicts; only files it doubts (beyond the findings, or under its confidence floor) get a second review, in-stage while time and dollars allow.
 
 `PENDULUM_REVIEW_POLICY: safety-only` gives one review round and one answer round. Set it in the workflow's `env:` block or as `review_policy` under `with:`, never as a repository variable: it gates a merge.
 

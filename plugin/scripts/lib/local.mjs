@@ -22,7 +22,7 @@ import { sdkCacheDir } from "./adapters/vercel-sdk.mjs";
 import { lfsStoreRoot } from "./lfs-store.mjs";
 import { declaredLogins } from "./accounts.mjs";
 import { holdsDir } from "./holds.mjs";
-import { codexExecutorHosts, codexExecutorLaunch, windowsDrives } from "./codex-executor.mjs";
+import { codexExecutorHosts, codexExecutorLaunch } from "./codex-executor.mjs";
 import { machineFile, machineRead } from "./machine.mjs";
 
 /**
@@ -1452,10 +1452,20 @@ export function harnessLinks(harness, dir, { env = process.env, home = homedir()
 
 /** A Codex home's login files, as its profile's glob. */
 const CODEX_LOGIN_GLOB = "auth.json*";
+/** And a login on its way there: Codex writes a new one to `.auth-<random>` and renames it over `auth.json` (0.177.3). */
+const CODEX_LOGIN_TEMP_GLOB = ".auth-*";
+/**
+ * What Codex's executor has of a Codex home (codexExecutorMasks), an allow-list: the skills Codex discovers there, and
+ * its plugins' for a stage that loads them. Everything else is absent from the executor and so from every command: the
+ * login under any name, `.credentials.json` (MCP logins), config.toml, the sessions, their indexes, histories and
+ * databases, and the memories. Measured on 0.177.3: with these two a stage loads the same skill roots and the
+ * developer's AGENTS.md (the harness process reads that one), and its commands run.
+ */
+export const CODEX_EXECUTOR_HOME = Object.freeze(["skills", "plugins"]);
 
 /**
  * Codex's own sandbox, for each path in `paths`: the stage's own Codex home (`dir`) by what bears its login (`auth.json*`,
- * `sessions`), since Codex starts a helper kept there; a path holding the release Codex runs from (`release`,
+ * `.auth-*`, `sessions`), since Codex starts a helper kept there; a path holding the release Codex runs from (`release`,
  * codexRelease: its installer puts it in `~/.codex`, and its sandbox execs that binary) by everything in it but that
  * release (codexHomeBut); any other path whole.
  */
@@ -1463,7 +1473,7 @@ export const codexLoginFiles = (paths, dir, release = null) => [
   // A home and its real path give the same list once: the profile is a TOML table, which takes each key once.
   ...new Set(
     paths.flatMap((p) => {
-      if (sameDir(p, dir)) return [join(p, CODEX_LOGIN_GLOB), join(p, "sessions")];
+      if (sameDir(p, dir)) return [join(p, CODEX_LOGIN_GLOB), join(p, CODEX_LOGIN_TEMP_GLOB), join(p, "sessions")];
       const real = realish(p);
       const keep = release?.find((k) => k.startsWith(`${real}/`));
       return keep ? codexHomeBut(real, keep) : [p];
@@ -1784,6 +1794,38 @@ export function writeNestedGitScan(dir, rg = ripgrepOnPath(), { node = process.e
   return p;
 }
 
+/**
+ * The Windows drive mounts on this machine (WSL: `/mnt/c` and the like), from /proc/mounts: a `drvfs` mount, or a 9p one
+ * that serves drvfs (WSL2). A Windows profile holds its own logins and keys, outside the home directory every sandbox
+ * hides. Hidden from: Pendulum's command sandbox and the harness's outer sandbox (srtSettings, harnessOuterSettings),
+ * where srt binds back what a stage is given there (its clone, the paths it names); and Codex's own sandbox when it
+ * hides the home (codexLocalConfig), which covers a Codex stage that runs without the outer sandbox. WSL's other 9p
+ * mounts (its GPU drivers) are no drive and stay. Not found: a drive WSL serves another way (virtiofs), whose
+ * /proc/mounts form is not confirmed here.
+ */
+export const windowsDrives = (mounts = readOr("/proc/mounts")) => [
+  ...new Set(
+    String(mounts || "")
+      .split("\n")
+      .map((l) => l.split(" "))
+      .filter(([, at, type, options = ""]) => at && (type === "drvfs" || (type === "9p" && options.split(",").flatMap((o) => o.split(";")).includes("aname=drvfs"))))
+      .map(([, at]) => at.replace(/\\([0-7]{3})/g, (_, o) => String.fromCharCode(parseInt(o, 8)))),
+  ),
+];
+
+/**
+ * What the developer keeps in the Claude Code folder a stage runs on that a stage loads none of (harness.mjs: no user
+ * settings, and skills from Pendulum's copy alone): plugins (their MCP settings with them), skills, agents, commands,
+ * rules, the session environments and shell snapshots, and the user CLAUDE.md. Shell snapshots: Claude Code writes its
+ * session's snapshot there and sources it ahead of each command. In the outer sandbox that folder is read-only
+ * (HOME_GUARDS), so a stage's session has none and its commands run on Claude Code's own environment; outside it
+ * (macOS) the snapshot is made, hidden here with every other session's, and commands run the same way (checked with
+ * Claude Code 2.1.353).
+ */
+export const CLAUDE_CONFIG_PRIVATE = ["plugins", "skills", "agents", "commands", "rules", "session-env", "shell-snapshots", "CLAUDE.md"];
+/** CLAUDE_CONFIG_PRIVATE in the folder a Claude Code stage runs on (stageLogin), each by its name and by where it really is. */
+export const claudeConfigPrivate = (env = process.env, home = homedir()) => [...new Set(CLAUDE_CONFIG_PRIVATE.map((n) => join(stageLogin("claude", env, home).dir, n)).flatMap((p) => [p, realish(p)]))];
+
 /** The model credentials Claude Code's sandbox unsets before every command it runs, on every route (harness.mjs passes all of SHELL_SECRET_KEYS). */
 export const CLAUDE_SECRET_ENV = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"];
 
@@ -1796,7 +1838,10 @@ export const CLAUDE_SECRET_ENV = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"
  * directory and `addDirs` (acceptEdits). Local mode, the Actions runner and the cloud sandbox VM
  * use it alike (claudeRunnerSettings).
  */
-export function claudeLocalSettings({ domains = LOCAL_DOMAINS, clone = null, home = homedir(), env = process.env, credentials = null, readOnly = [], writable = [], readable = [], secrets = credentials ?? credentialPaths(home, env, { own: stageLogin("claude", env, home) }), secretEnv = CLAUDE_SECRET_ENV, ripgrep = null, proxyPort = null } = {}) {
+export function claudeLocalSettings({ domains = LOCAL_DOMAINS, clone = null, home = homedir(), env = process.env, credentials = null, readOnly = [], writable = [], readable = [], secrets = credentials ?? credentialPaths(home, env, { own: stageLogin("claude", env, home) }), secretEnv = CLAUDE_SECRET_ENV, ripgrep = null, proxyPort = null, ownConfig = claudeConfigPrivate(env, home) } = {}) {
+  // The login files, and what else of the developer's own the stage's Claude Code folder holds (claudeConfigPrivate):
+  // unreadable to commands and file tools alike.
+  secrets = [...new Set([...secrets, ...ownConfig])];
   // readOnly: Pendulum's own helpers inside a writable directory (pendulum-db in the usage dir): no write, no edit.
   const guards = [...(clone ? [...gitGuards(clone), ...harnessConfigPaths(clone)] : []), ...readOnly];
   return {
@@ -1841,7 +1886,7 @@ export function claudeLocalSettings({ domains = LOCAL_DOMAINS, clone = null, hom
  * No credential store is hidden: the agent's home holds only its read-only GitHub token, which is for its commands.
  */
 export function claudeRunnerSettings({ domains = LOCAL_DOMAINS, clone, writable, readOnly = [], secretEnv = CLAUDE_SECRET_ENV, proxyPort = null }) {
-  return claudeLocalSettings({ domains, clone, writable, readOnly, secrets: [], secretEnv, proxyPort });
+  return claudeLocalSettings({ domains, clone, writable, readOnly, secrets: [], ownConfig: [], secretEnv, proxyPort });
 }
 
 /**
@@ -1999,14 +2044,14 @@ const tq = JSON.stringify;
  * (homeBut: Codex binds no `read` rule back under a `deny`). `commandPath`: the PATH its commands get, led by the stage's
  * resolved tools, since a version manager's shim is hidden with the home.
  */
-export function codexLocalConfig({ domains = LOCAL_DOMAINS, clone = null, addDirs = [], home = homedir(), env = process.env, credentials = null, readOnly = [], secretEnv = [], homeRead = null, commandPath = null, platform = osPlatform(), secrets = codexLoginFiles(credentials ?? credentialPaths(home, env, { own: stageLogin("codex", env, home) }), stageLogin("codex", env, home).dir, codexRelease(whichPath("codex", env))), exists = (p) => !!lstatSync(p, { throwIfNoEntry: false }), commandEnv = null, denyProc = true, executor = false } = {}) {
+export function codexLocalConfig({ domains = LOCAL_DOMAINS, clone = null, addDirs = [], home = homedir(), env = process.env, credentials = null, readOnly = [], secretEnv = [], homeRead = null, commandPath = null, platform = osPlatform(), secrets = codexLoginFiles(credentials ?? credentialPaths(home, env, { own: stageLogin("codex", env, home) }), stageLogin("codex", env, home).dir, codexRelease(whichPath("codex", env))), exists = (p) => !!lstatSync(p, { throwIfNoEntry: false }), commandEnv = null, denyProc = true, drives = platform === "linux" ? windowsDrives() : [], executor = false } = {}) {
   // /proc: no command reads a process outside Codex's sandbox: each runs in a user namespace of its own without
   // CAP_SYS_PTRACE, so the kernel refuses the read, and where bubblewrap can mount a fresh /proc it has its own PID
   // namespace too. Locally the profile denies /proc as well. On a runner it does not (`denyProc` false): under a systemd
   // unit that deny holds and takes /dev/fd with it (bash's process substitution, /dev/stdin); the runner's confinement
   // probe checks the read refusal with a decoy before every start (codex-runner.mjs).
   // The hidden home, one rule per tree: an entry under a denied one adds nothing, and a path names one rule (a TOML key).
-  const denied = codexDenied({ clone, addDirs, home, env, readOnly, homeRead, secrets });
+  const denied = codexDenied({ clone, addDirs, home, env, readOnly, homeRead, secrets, drives });
   // `executor` (#1524): no read is denied here. Codex reads every file through a sandbox process of its own, one per
   // operation, once its profile denies any read (0.177.3 and 0.179.0: about six per skill it discovers, so a stage's
   // first turn waited on hundreds). Its commands and file tools run in its executor then, in a namespace that has none
@@ -2058,33 +2103,48 @@ export function codexLocalConfig({ domains = LOCAL_DOMAINS, clone = null, addDir
 }
 
 /** The paths codexLocalConfig's profile denies reading, as the profile takes them (codexDenyPath), one rule per tree. */
-function codexDenied({ clone = null, addDirs = [], home = homedir(), env = process.env, readOnly = [], homeRead = null, secrets }) {
-  const others = homeRead ? homeBut(home, [clone, ...addDirs, ...readOnly, stageLogin("codex", env, home).dir, codexRelease(whichPath("codex", env))?.[0], ...homeRead]).map(codexDenyPath) : [];
-  return [...new Set([...secrets, ...others])].filter((p, _, all) => !all.some((q) => q !== p && p.startsWith(`${q}/`)));
+function codexDenied({ clone = null, addDirs = [], home = homedir(), env = process.env, readOnly = [], homeRead = null, secrets, drives = [] }) {
+  const keeps = [clone, ...addDirs, ...readOnly, stageLogin("codex", env, home).dir, codexRelease(whichPath("codex", env))?.[0], ...(homeRead || [])];
+  const others = homeRead ? homeBut(home, keeps).map(codexDenyPath) : [];
+  // The Windows drives with it (windowsDrives): each whole, or entry by entry down to what is kept on it.
+  const onDrive = (d) => keeps.filter(Boolean).some((k) => within(resolve(k), d) || within(realish(k), d));
+  const windows = homeRead ? drives.flatMap((d) => (onDrive(d) ? homeBut(d, keeps) : [d])).map(codexDenyPath) : [];
+  return [...new Set([...secrets, ...others, ...windows])].filter((p, _, all) => !all.some((q) => q !== p && p.startsWith(`${q}/`)));
 }
 
 /**
- * What Codex's executor must not have, from the reads codexLocalConfig's profile denies for the same stage (#1524):
- * `{ homes, paths }`. `homes`: each Codex home denied by its login (`auth.json*` and `sessions`, codexLoginFiles), which
- * the executor gets without those two. `paths`: every other denied path, literal. Null when an entry cannot be named
- * literally (a control character in a path, which the profile matches with `?`): that stage keeps the profile's denies.
+ * What Codex's executor has in place of the reads codexLocalConfig's profile denies for the same stage (#1524):
+ * `{ homes, shown, paths }`. `homes`: each folder that holds a Codex login the executor needs something from: the
+ * stage's own Codex home, and a folder holding the release Codex runs from. Each is empty there but for `shown`:
+ * CODEX_EXECUTOR_HOME of the stage's home, and that release. `paths`: every other denied path, hidden whole, literal.
+ * Null when one cannot be named literally (a control character in a path, which the profile matches with `?`): that
+ * stage keeps the profile's denies.
  */
-export function codexExecutorMasks({ clone = null, addDirs = [], home = homedir(), env = process.env, credentials = null, readOnly = [], homeRead = null, secrets = codexLoginFiles(credentials ?? credentialPaths(home, env, { own: stageLogin("codex", env, home) }), stageLogin("codex", env, home).dir, codexRelease(whichPath("codex", env))) } = {}) {
-  const denied = codexDenied({ clone, addDirs, home, env, readOnly, homeRead, secrets });
-  const login = `/${CODEX_LOGIN_GLOB}`;
-  const homes = denied.filter((p) => p.endsWith(login)).map((p) => p.slice(0, -login.length));
+export function codexExecutorMasks({ clone = null, addDirs = [], home = homedir(), env = process.env, credentials = null, readOnly = [], homeRead = null, drives = osPlatform() === "linux" ? windowsDrives() : [] } = {}) {
+  const dir = stageLogin("codex", env, home).dir;
+  const release = codexRelease(whichPath("codex", env));
+  const homes = [];
+  const shown = [];
   const paths = [];
-  for (const p of denied) {
-    if (homes.some((h) => p === `${h}${login}` || p === join(h, "sessions"))) continue;
+  for (const p of credentials ?? credentialPaths(home, env, { own: stageLogin("codex", env, home) })) {
+    const real = realish(p);
+    const keep = release?.find((k) => k.startsWith(`${real}/`));
+    const own = sameDir(p, dir);
+    if (!own && !keep) paths.push(p);
+    else {
+      homes.push(real);
+      if (own) shown.push(...CODEX_EXECUTOR_HOME.map((n) => join(real, n)));
+      if (keep) shown.push(keep);
+    }
+  }
+  for (const p of codexDenied({ clone, addDirs, home, env, readOnly, homeRead, secrets: [], drives })) {
     // codexDenyPath's escapes undone: the path is literal when escaping it again gives the profile's entry (a control
     // character, which the profile matches with `?`, does not).
     const literal = p.replace(/\\([\\*?[\]{}])/g, "$1");
     if (codexDenyPath(literal) !== p) return null;
     paths.push(literal);
   }
-  // A home the profile names with an escape has no literal form here either.
-  if (homes.some((h) => codexDenyPath(h) !== h)) return null;
-  return { homes, paths };
+  return { homes: [...new Set(homes)], shown: [...new Set(shown)], paths: [...new Set(paths)].filter((p) => !homes.some((h) => p === h || p.startsWith(`${h}/`))) };
 }
 
 const CODEX_PROFILE_KEY = "permissions.pendulum=";
@@ -2182,7 +2242,7 @@ export function copilotTmpdir(local, env = {}) {
  * stageReads' list) and nothing else, the credential stores and `denied` (the stage's node's own npmrc folder) not even
  * there (homeAllow). srt binds an allowed path back over the hidden home, and a deeper denied one over that.
  */
-export function srtSettings({ domains = LOCAL_DOMAINS, writable = [], clone = null, home = homedir(), env = process.env, credentials = credentialPaths(home, env), readOnly = [], readable = [], denied = [], ripgrep = null, sockets = [], bwrapPath = null, hide = [], platform = osPlatform() } = {}) {
+export function srtSettings({ domains = LOCAL_DOMAINS, writable = [], clone = null, home = homedir(), env = process.env, credentials = credentialPaths(home, env), readOnly = [], readable = [], denied = [], ripgrep = null, sockets = [], bwrapPath = null, hide = [], platform = osPlatform(), drives = platform === "linux" ? windowsDrives() : [] } = {}) {
   const mac = sockets.length > 0 && platform === "darwin";
   const linux = sockets.length > 0 && platform === "linux" && !!bwrapPath;
   const hid = hiddenHome({ home, allow: [...readable, ...(linux ? sockets : [])], writable, denied: [...credentials, ...denied], platform });
@@ -2190,7 +2250,8 @@ export function srtSettings({ domains = LOCAL_DOMAINS, writable = [], clone = nu
     network: { allowedDomains: [...new Set(domains)], deniedDomains: [], ...(mac ? { allowUnixSockets: sockets } : {}), ...(linux ? { allowAllUnixSockets: true } : {}) },
     // The clone's whole .git, not only its guards (gitGuards): Pendulum's commands commit nothing (its git profile, which
     // names no clone, does), so none of them needs to write there (#1376).
-    filesystem: { denyRead: [...hid.denyRead, ...credentials, ...denied, "/proc", ...(linux ? [...hostSockets(env, undefined, { keep: writable, home }), ...hide] : [])], allowRead: hid.allowRead, allowWrite: writable, denyWrite: [...(clone ? [join(clone, ".git"), ...gitGuards(clone), ...harnessConfigPaths(clone)] : []), ...readOnly, ...SHARED_TMP, ...pendulumCodeDirs(home)] },
+    // drives: the Windows drives (windowsDrives), hidden but for what is allowed there.
+    filesystem: { denyRead: [...hid.denyRead, ...credentials, ...denied, ...drives, "/proc", ...(linux ? [...hostSockets(env, undefined, { keep: writable, home }), ...hide] : [])], allowRead: hid.allowRead, allowWrite: writable, denyWrite: [...(clone ? [join(clone, ".git"), ...gitGuards(clone), ...harnessConfigPaths(clone)] : []), ...readOnly, ...SHARED_TMP, ...pendulumCodeDirs(home)] },
     ...(linux ? { bwrapPath } : {}),
     // Linux: the scan that leaves a nested checkout's .git writable (nestedGitScanScript).
     ...(ripgrep ? { ripgrep: { command: ripgrep } } : {}),
@@ -2967,7 +3028,7 @@ export function hostSockets(env = {}, uid = process.getuid?.() ?? 0, { roots = S
  * never a credential store nor `denied` inside those (homeAllow), `install` apart; and no link's target that none of
  * those covers (harnessHiddenLinks).
  */
-export function harnessOuterSettings({ harness, domains = LOCAL_DOMAINS, writable = [], clone = null, home = homedir(), env = {}, credentials = null, readOnly = [], install = [], projectDir = null, bwrapPath = null, relaySocketDir = null, ripgrep = null, readable = [], denied = [] } = {}) {
+export function harnessOuterSettings({ harness, domains = LOCAL_DOMAINS, writable = [], clone = null, home = homedir(), env = {}, credentials = null, readOnly = [], install = [], projectDir = null, bwrapPath = null, relaySocketDir = null, ripgrep = null, readable = [], denied = [], drives = windowsDrives() } = {}) {
   const own = harnessHomes(harness, env, home);
   // Every login on the machine is denied but the one this stage runs on (ownLogin), which its harness reads and refreshes.
   const isOwn = ownLoginTest(harness, env, home);
@@ -2983,7 +3044,8 @@ export function harnessOuterSettings({ harness, domains = LOCAL_DOMAINS, writabl
     // install: the harness's own release directory, readable where a credential store holds it (Codex's installer puts
     // it in ~/.codex, denied when CODEX_HOME is elsewhere).
     filesystem: {
-      denyRead: [...hid.denyRead, ...hidden, ...new Set([...stageRoots(home).map(realish), ...hostSockets(env, undefined, { keep: [...writable, ...(relaySocketDir ? [relaySocketDir] : [])], home })])],
+      // drives: the Windows drives (windowsDrives), hidden but for what is allowed there.
+      denyRead: [...hid.denyRead, ...hidden, ...drives, ...new Set([...stageRoots(home).map(realish), ...hostSockets(env, undefined, { keep: [...writable, ...(relaySocketDir ? [relaySocketDir] : [])], home })])],
       // Pendulum's per-stage roots are denied whole, socket or not (stageRoots: other stages' temp directories and
       // relays, and what they make after this one starts; srt leaves out a root that is not there). srt binds what this
       // stage may write or read (hiddenHome's list) back inside them, and its relay's socket directory stays readable.
@@ -3024,7 +3086,7 @@ export function localSandbox(env = {}) {
     }
     if (real !== null && real !== d) throw new Error(`local sandbox directory ${d} now resolves to ${real}; refusing to run`);
   }
-  return { gitId: s.gitId || null, gitPin: s.gitPin || null, gitBin: s.gitBin || null, bwrapBin: s.bwrapBin || null, copilotTmp: s.copilotTmp || null, executor: s.executor && typeof s.executor === "object" ? s.executor : null, toolchain: s.toolchain || null, claudeEnv: s.claudeEnv || null, transcript: s.transcript && typeof s.transcript === "object" ? s.transcript : null, ripgrep: s.ripgrep || null, readable: s.readable || [], homeRead: Array.isArray(s.homeRead) ? s.homeRead : null, lead: Array.isArray(s.lead) ? s.lead : [], codexPath: s.codexPath || null, addDirs: s.addDirs || [], cacheDirs: s.cacheDirs || [], readDirs: s.readDirs || [], domains: s.domains || LOCAL_DOMAINS, clone: s.clone || null, readOnly: s.readOnly || [], claudeDir: s.claudeDir || null, codexDir: s.codexDir || null, credentials: Array.isArray(s.credentials) ? s.credentials : null };
+  return { gitId: s.gitId || null, gitPin: s.gitPin || null, gitBin: s.gitBin || null, bwrapBin: s.bwrapBin || null, copilotTmp: s.copilotTmp || null, executor: s.executor && typeof s.executor === "object" ? s.executor : null, toolchain: s.toolchain || null, claudeEnv: s.claudeEnv || null, transcript: s.transcript && typeof s.transcript === "object" ? s.transcript : null, ripgrep: s.ripgrep || null, readable: s.readable || [], homeRead: Array.isArray(s.homeRead) ? s.homeRead : null, lead: Array.isArray(s.lead) ? s.lead : [], codexPath: s.codexPath || null, addDirs: s.addDirs || [], cacheDirs: s.cacheDirs || [], readDirs: s.readDirs || [], domains: s.domains || LOCAL_DOMAINS, clone: s.clone || null, readOnly: s.readOnly || [], claudeDir: s.claudeDir || null, codexDir: s.codexDir || null, credentials: Array.isArray(s.credentials) ? s.credentials : null, claudePrivate: Array.isArray(s.claudePrivate) ? s.claudePrivate : null };
 }
 
 /**
