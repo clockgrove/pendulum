@@ -1115,8 +1115,7 @@ test("#546: the real finding check writes each finding's outcome into the review
   const listedAt = reviewSrc.indexOf("await progress.findings({ pr: pr.number, items: listedFindings(listedOpen), listed: true });");
   assert.ok(listedAt > reviewSrc.indexOf("const listedOpen = await unaddressedReviewComments(") && listedAt < reviewSrc.indexOf("await judgeAnswers(again,"), "the listed findings are recorded before any check");
   assert.match(reviewSrc, /if \(again\.length\) await progress\.findings\(\{ items: listedFindings\(toAnswer\), listed: true \}\);/);
-  assert.match(reviewSrc, /args: \{[^\n]*opts: token, progress \} \};/);
-  assert.match(reviewSrc, /const r = await checkAnswers\(\{ \.\.\.args, judged: pre\?\.judged \?\? null \}\)/);
+  assert.match(reviewSrc, /args: \{[^\n]*opts: token, progress \} \};[\s\S]*?const r = await checkAnswers\(\{ \.\.\.args, judged: pre\?\.judged \?\? null \}\)/);
 });
 
 /** What readReport would hand buildReport for Objective 7 with `comments` read: no PRs, artifacts or local records. */

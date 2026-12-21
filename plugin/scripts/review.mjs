@@ -2438,6 +2438,8 @@ async function main() {
     }
     if (pre.held) {
       heldRed = pre.held;
+      // Handed to the answer pass: one of the stage's seen reds from here (validationLoop `held.shape`).
+      if (pre.held.shape) stageProgress.seen.push(pre.held.shape);
       log(`required checks red on ${String(pre.held.sha || "").slice(0, 7)}: the answer pass fixes it with the review's comments`);
       return true;
     }
