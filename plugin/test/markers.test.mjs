@@ -48,6 +48,7 @@ const OWNERS = {
   triage: ["lib/triage.mjs"],
   tz: ["lib/clock.mjs", "local.mjs"],
   updated: ["lib/updates.mjs"],
+  waiting: ["lib/waiting-note.mjs"],
 };
 
 test("every fixed hidden marker is used only by its owners", () => {
