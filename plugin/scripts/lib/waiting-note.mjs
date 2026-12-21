@@ -1,0 +1,101 @@
+// What a waiting Objective waits on, where a phone shows it (#1550). GitHub's mobile app shows no issue relationships,
+// and its issue list only titles and labels, so a Waiting Objective (pendulum:waiting) carries one label per open
+// Blocked-by issue (afterLabel), shared by all of that blocker's dependents and taken off as it closes; a label no open
+// Objective carries is deleted. One comment of Pendulum's names each blocker with its title and state, is edited as
+// blockers clear, and says so once it starts, or once it is stopped or closed first. Both are drawn by the dispatcher's
+// tick from the relations it already read for the starts, on every route, and written only when they change.
+import { createHash } from "node:crypto";
+import { blockerName, lastRecord, marker, recordLine, STATE_LABELS as LABEL_STATES } from "./logic.mjs";
+import { whenText } from "./clock.mjs";
+
+export const AFTER_PREFIX = "pendulum:after:";
+/** GitHub's longest label name. */
+const LABEL_MAX = 50;
+
+const sameRepo = (b, here) => !b.repo || String(b.repo).toLowerCase() === String(here ?? "").toLowerCase();
+
+/**
+ * The label a dependent of blocker `b` ({number, repo}) carries: `pendulum:after:<N>` for one of `here`, else
+ * `pendulum:after:<owner>-<repo>-<N>`, or, where that passes GitHub's 50 characters, `pendulum:after:<hash>-<N>`, the
+ * hash the first 8 hex digits of the SHA-256 of its `owner/repo` (lower case), so every name fits and none collides.
+ */
+export const afterLabel = (b, here) => {
+  if (sameRepo(b, here)) return `${AFTER_PREFIX}${b.number}`;
+  const full = String(b.repo).toLowerCase();
+  const named = `${AFTER_PREFIX}${full.replace("/", "-")}-${b.number}`;
+  return named.length <= LABEL_MAX ? named : `${AFTER_PREFIX}${createHash("sha256").update(full).digest("hex").slice(0, 8)}-${b.number}`;
+};
+
+const labelOf = (l) => (typeof l === "string" ? l : l?.name);
+export const afterLabelsOf = (labels) => (labels || []).map(labelOf).filter((l) => l?.startsWith(AFTER_PREFIX));
+
+/** One blocker's state as the comment says it: its Pendulum state, else open; merged (an Objective done) or closed, at its time. */
+export function blockerState(b, { objectiveLabel = "pendulum:objective", zone } = {}) {
+  if (b.state === "open") return (b.labels || []).map(labelOf).map((l) => LABEL_STATES[l]).find(Boolean) ?? "open";
+  const how = b.stateReason === "completed" && (b.labels || []).map(labelOf).includes(objectiveLabel) ? "merged" : "closed";
+  return b.closedAt ? `${how} ${whenText(b.closedAt, { zone })}` : how;
+}
+
+/** Where the comment stands: waiting, cleared (no blocker open, not started), started, or stopped (stopped or closed before it started). */
+export const PHASES = Object.freeze(["waiting", "cleared", "started", "stopped"]);
+const HEADS = {
+  waiting: "Pendulum: this Objective waits on its Blocked-by issues and starts by itself once each has closed.",
+  cleared: "Pendulum: every Blocked-by issue of this Objective has closed; it no longer waits on them.",
+  started: "Pendulum: this Objective has started after waiting on its Blocked-by issues.",
+  stopped: "Pendulum: this Objective was stopped or closed while it waited on its Blocked-by issues; it waits no more.",
+};
+
+/** The phase a comment of Pendulum's records (its `waiting` record line), or null. */
+export const phaseOf = (body) => (PHASES.includes(lastRecord(body, "waiting")?.phase) ? lastRecord(body, "waiting").phase : null);
+
+/** The comment's body: its marker, the head for `phase`, each blocker, `unseen` the ones counted the token cannot read, and the record of its phase. */
+export function waitingNoteBody(issue, { blockers, unseen = 0, here, phase, objectiveLabel, zone }) {
+  const lines = blockers.map((b) => `- ${blockerName(b, here)}${b.title ? ` ${b.title}` : ""}: ${blockerState(b, { objectiveLabel, zone })}`);
+  if (unseen > 0) lines.push(`- ${unseen} more that Pendulum's token cannot read: open`);
+  return `${marker(issue, "waiting")}\n${HEADS[phase]}\n\n${lines.join("\n")}\n${recordLine("waiting", { phase })}`;
+}
+
+/** An existing comment's body moved to `phase`, its blocker list as it last stood (no relations are read for that). */
+const rephased = (body, phase) => {
+  const lines = String(body).split("\n").filter((l) => !lastRecord(l, "waiting"));
+  lines[1] = HEADS[phase];
+  return [...lines, recordLine("waiting", { phase })].join("\n");
+};
+
+/**
+ * The writes that make Objective `number` show what it waits on (pure): `{add, remove, note}`, `add`/`remove` the
+ * after-labels to put on and take off, `note` `{id, body}` the comment to write (id null: post it), or null.
+ * `state` the state it shows now (Waiting, Queued, Running...), or `stopped` for one stopped, drafted, unlabelled or
+ * closed, which takes every after-label off and ends the comment. `labels` its labels, `blockedBy` its relations as read
+ * (each {number, repo, state, title, labels, closedAt, stateReason}), `total` its listing's `total_blocked_by`,
+ * `comments` its comments and `own(c)` whether one is Pendulum's. A comment that says it started keeps saying so.
+ * Relations not read write nothing on a live Objective: unknown, never none.
+ */
+export function waitingWrites({ number, here, state, labels = [], blockedBy, total = null, comments = [], own, objectiveLabel, zone }) {
+  const have = afterLabelsOf(labels);
+  const mark = marker(number, "waiting");
+  const existing = (comments || []).find((c) => own(c) && String(c.body || "").startsWith(mark)) ?? null;
+  const was = existing ? phaseOf(existing.body) : null;
+  if (state === "stopped") {
+    const phase = was === "started" ? "started" : "stopped";
+    const body = existing && was !== phase ? rephased(existing.body, phase) : null;
+    return { add: [], remove: have, note: body ? { id: existing.id, body } : null };
+  }
+  if (!Array.isArray(blockedBy)) return { add: [], remove: [], note: null };
+  const waiting = state === "Waiting";
+  const want = waiting ? [...new Set(blockedBy.filter((b) => b.state === "open").map((b) => afterLabel(b, here)))] : [];
+  let note = null;
+  if (waiting || existing) {
+    const phase = was === "started" ? "started" : waiting ? "waiting" : state === "Running" || state === "In review" ? "started" : "cleared";
+    const unseen = Number.isInteger(total) ? Math.max(0, total - blockedBy.length) : 0;
+    const body = waitingNoteBody(number, { blockers: blockedBy, unseen, here, phase, objectiveLabel, zone });
+    if (existing?.body !== body) note = { id: existing?.id ?? null, body };
+  }
+  return { add: want.filter((l) => !have.includes(l)), remove: have.filter((l) => !want.includes(l)), note };
+}
+
+/** The repository's after-labels (`repoLabels`, names or label objects) no issue of `issues` (each with its `labels`) carries: the ones to delete. */
+export const unusedAfterLabels = (repoLabels, issues) => {
+  const carried = new Set((issues || []).flatMap((i) => afterLabelsOf(i.labels)));
+  return [...new Set(afterLabelsOf(repoLabels))].filter((l) => !carried.has(l));
+};

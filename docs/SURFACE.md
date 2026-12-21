@@ -153,6 +153,7 @@ A person applies a family label, its value after the prefix ([USAGE.md](USAGE.md
 | Family | Names |
 | --- | --- |
 | `pendulum:account:<name>` | the account its stages run on |
+| `pendulum:after:<N>` | an open Blocked-by issue a waiting Objective waits on (`<owner>-<repo>-<N>`, or a hash for `<owner>-<repo>` past 50 characters, in another repository); Pendulum sets it |
 | `pendulum:experiment:<name>` | its arm of an experiment, for `pendulum report --compare` |
 | `pendulum:harness:<name>` | the Objective's harness |
 | `pendulum:host:<host>` | one more network host its stages may reach |
@@ -197,8 +198,8 @@ pendulum --version
 
 Pendulum writes hidden HTML comments into issue and PR comments and reads them back.
 
-- **Record lines,** `<!-- pendulum:NAME {…} -->`: `account-hold`, `asked-again`, `block`, `decision-spend`, `decisions-read`, `exits`, `faults`, `finding`, `findings`, `harness`, `held`, `image`, `lease`, `ledger`, `moved`, `now`, `placeholder`, `plan-asked`, `plan-decided`, `plan-files`, `plan-ledger`, `plan-text`, `posted`, `question`, `queue-conflict`, `quota`, `rebase-cost`, `relaunch`, `release`, `restart`, `review-finding`, `sandbox`, `sendback`, `spend`, `stage`, `steps`, `triage`, `tz`, `updated`.
-- **An Objective's markers,** `<!-- pendulum:<issue>:KIND[:<id>] -->`: `account-limit`, `account-wait`, `answer-rounds`, `answer-rounds-record`, `answered`, `base-check`, `base-wait`, `blocked`, `covered`, `decisions`, `deferred`, `done`, `exits`, `finish`, `finish-end`, `finish-pr`, `foundation`, `handed-off`, `handled`, `handover`, `handover-line`, `image`, `judged`, `lease`, `local-route`, `mergeable`, `no-progress`, `note`, `onto`, `outside-red`, `overlap`, `path-checks-line`, `plan`, `progress`, `question`, `question-part`, `queue-conflict`, `queue-red`, `queue-red-record`, `quota`, `rebase`, `records`, `relabel-refused`, `relaunch`, `reply`, `requeue`, `requeue-drop`, `resolution`, `resolved`, `restart`, `restart-refused`, `restart-undone`, `restarted`, `restarted-exits`, `restarted-plan`, `review`, `sandbox`, `shared-red`, `stage`, `summary`, `third-party`, `unanswered`, `updated`, `validated`, `vendor`.
+- **Record lines,** `<!-- pendulum:NAME {…} -->`: `account-hold`, `asked-again`, `block`, `decision-spend`, `decisions-read`, `exits`, `faults`, `finding`, `findings`, `harness`, `held`, `image`, `lease`, `ledger`, `moved`, `now`, `placeholder`, `plan-asked`, `plan-decided`, `plan-files`, `plan-ledger`, `plan-text`, `posted`, `question`, `queue-conflict`, `quota`, `rebase-cost`, `relaunch`, `release`, `restart`, `review-finding`, `sandbox`, `sendback`, `spend`, `stage`, `steps`, `triage`, `tz`, `updated`, `waiting`.
+- **An Objective's markers,** `<!-- pendulum:<issue>:KIND[:<id>] -->`: `account-limit`, `account-wait`, `answer-rounds`, `answer-rounds-record`, `answered`, `base-check`, `base-wait`, `blocked`, `covered`, `decisions`, `deferred`, `done`, `exits`, `finish`, `finish-end`, `finish-pr`, `foundation`, `handed-off`, `handled`, `handover`, `handover-line`, `image`, `judged`, `lease`, `local-route`, `mergeable`, `no-progress`, `note`, `onto`, `outside-red`, `overlap`, `path-checks-line`, `plan`, `progress`, `question`, `question-part`, `queue-conflict`, `queue-red`, `queue-red-record`, `quota`, `rebase`, `records`, `relabel-refused`, `relaunch`, `reply`, `requeue`, `requeue-drop`, `resolution`, `resolved`, `restart`, `restart-refused`, `restart-undone`, `restarted`, `restarted-exits`, `restarted-plan`, `review`, `sandbox`, `shared-red`, `stage`, `summary`, `third-party`, `unanswered`, `updated`, `validated`, `vendor`, `waiting`.
 
 ## Block causes
 

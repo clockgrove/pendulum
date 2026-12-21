@@ -38,6 +38,7 @@ const FAMILY_NOTES = {
   "pendulum:account:": ["name", "the account its stages run on"],
   "pendulum:host:": ["host", "one more network host its stages may reach"],
   "pendulum:experiment:": ["name", "its arm of an experiment, for `pendulum report --compare`"],
+  "pendulum:after:": ["N", "an open Blocked-by issue a waiting Objective waits on (`<owner>-<repo>-<N>`, or a hash for `<owner>-<repo>` past 50 characters, in another repository); Pendulum sets it"],
 };
 /** The command that prints each JSON schema. */
 const SCHEMA_NOTES = {
