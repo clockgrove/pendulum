@@ -557,10 +557,10 @@ So is every harness login:
 - every declared account.
 
 Each path is judged by its real target.
-The stage's own login files are denied to every command; only the harness reads them.
+Commands never read the stage's own login files; only the harness does.
 A login stored elsewhere under another name is not found.
 On macOS, Claude Code's Keychain login is not covered.
-`pendulum doctor` lists the logins found and warns of any a harness could write.
+`pendulum doctor` lists the logins found, warning of any a harness could write.
 
 ### Credentials are not in a command's environment
 
@@ -620,7 +620,7 @@ Each harness runs git on the host, outside its command sandbox.
 ### The outer sandbox on Linux
 
 On Linux the whole harness runs in `srt`, so what it runs on the host cannot:
-- read your home beyond its state, install and the stage's allow-list;
+- read your home or a Windows drive beyond its state, install and the stage's allow-list;
 - write outside the clone, the stage's directories and the harness's own state;
 - reach hosts beyond the sandboxes' list and the harness's API hosts;
 - reach the host's unix sockets (buses, container daemons, X and WSL sockets, ssh and gpg agents) or a VM's host (AF_VSOCK).
