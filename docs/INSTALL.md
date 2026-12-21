@@ -74,7 +74,7 @@ In your clone, ask a session to set up Pendulum (`/pendulum:pendulum-setup`). It
 
 `validation` (`PENDULUM_VALIDATION`, setup's `--validation`) lists the validation commands, comma- or newline-separated. The task card names them; the agent runs only the tests its change touches. Without `ci_checks`, and in local mode, Pendulum runs them itself, all at once. A review round takes green or pending `ci_checks` as validation (`review_validation: checks`, default); `local` also runs the commands; doctor names which. Mark a command `serial:` to run it alone, after those before it (`'pnpm build, serial: pnpm test'`, YAML-quoted). Local mode prefers `PENDULUM_LOCAL_VALIDATION`.
 
-Keep PR CI light: `pull_request` runs the fast checks a change touches, `merge_group` the full suite, and `validation` what a worker runs before pushing. Doctor warns (`ci split`) on a job alike on both.
+Keep PR CI light: `pull_request` runs fast checks a change touches, `merge_group` the full suite, and `validation` what workers run before pushing. With a queue, doctor warns (`ci split`) on a workflow with no `if:`.
 
 `budget_command` (`PENDULUM_BUDGET_COMMAND`): the test-budget command, run after the validation commands; a red goes to the fix pass.
 

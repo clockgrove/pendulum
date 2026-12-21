@@ -1163,7 +1163,7 @@ export async function githubChecks({ inputs, repo, token, ownToken = null, app, 
   // The CI workflow is the one whose jobs make the required checks; with none required, the one on pull_request.
   const ci = await ciWorkflowTriggers(repo, { token: inputs.githubToken || token }, { checks, memo: workflowReads });
   out.push(ciWorkflowCheck(ci, { queue }));
-  const split = ciSplitCheck(ci);
+  const split = ciSplitCheck(ci, { queue });
   if (split) out.push(split);
   const runner = text !== null ? runnerMatchCheck(text, ci, { commands: [inputs.setup, ...validationRun(inputs.validation, inputs.budgetCommand)], checks: [...checks, ...inputs.ciChecks] }) : null;
   if (runner) out.push(runner);
@@ -1449,26 +1449,35 @@ function jobsOf(doc) {
 }
 
 /**
- * The ids of a workflow's jobs that run on both pull_request and merge_group: the workflow listens on both, its
- * pull_request trigger filters no paths (merge_group cannot), and the job has no job-level `if:` and calls no reusable
- * workflow. A job split by event carries the `if:` (github.event_name), so its absence is the signal.
+ * The ids of a workflow's jobs when nothing in it can split by event, so each pull request runs what the merge queue
+ * runs: the workflow listens on pull_request and merge_group, its pull_request trigger filters no paths (merge_group
+ * cannot), and no job or step carries an `if:`, no job calls a reusable workflow, and no job's `runs-on` or
+ * `strategy.matrix` is an expression. Else empty. Still missed: a split inside a script (one reading GITHUB_EVENT_NAME
+ * warns), and a workflow whose only `if:` is unrelated (a step's `if: failure()`) does not warn.
  */
 export function sameOnPrAndQueue(doc) {
   const events = workflowEvents(doc);
   if (!events.includes("pull_request") || !events.includes("merge_group")) return [];
   const pr = (doc?.on ?? doc?.true)?.pull_request;
   if (pr && typeof pr === "object" && (pr.paths || pr["paths-ignore"])) return [];
-  return Object.entries(doc?.jobs || {}).filter(([, job]) => job && job.if === undefined && !job.uses).map(([id]) => id);
+  const jobs = Object.entries(doc?.jobs || {}).filter(([, job]) => job && typeof job === "object");
+  const splits = (job) =>
+    job.if !== undefined ||
+    job.uses !== undefined ||
+    (job["runs-on"] !== undefined && runnerLabel(job["runs-on"]) === null) ||
+    typeof job.strategy?.matrix === "string" ||
+    (Array.isArray(job.steps) && job.steps.some((st) => st && typeof st === "object" && st.if !== undefined));
+  return jobs.some(([, job]) => splits(job)) ? [] : jobs.map(([id]) => id);
 }
 
 /**
- * The ci split row: each workflow doctor read whose jobs run the same work on pull_request and merge_group
- * (sameOnPrAndQueue), so every pull request pays the queue's whole suite again. Null when none does.
+ * The ci split row, with a merge queue on (`queue`): each workflow doctor read in which nothing splits by event
+ * (sameOnPrAndQueue), so every pull request pays the queue's whole suite. Null without a queue or when none does.
  */
-export function ciSplitCheck(ci) {
+export function ciSplitCheck(ci, { queue = false } = {}) {
   const same = ci?.same || [];
-  if (!same.length) return null;
-  return WARN("ci split", `the same jobs run on pull_request and merge_group: ${same.map((w) => `${w.path} (${w.jobs.join(", ")})`).join("; ")}`, "on pull_request run only the fast checks the change touches; keep the full suite on merge_group (an if: on github.event_name on the heavy job, or separate workflows); set validation: to the commands a worker runs before it pushes");
+  if (!queue || !same.length) return null;
+  return WARN("ci split", `nothing splits by event in ${same.map((w) => `${w.path} (${w.jobs.join(", ")})`).join("; ")}, so each pull request runs what the merge queue runs`, "on pull_request run only the fast checks the change touches; keep the full suite on merge_group (an if: on github.event_name on the heavy job, or separate workflows); set validation: to the commands a worker runs before it pushes");
 }
 
 /**

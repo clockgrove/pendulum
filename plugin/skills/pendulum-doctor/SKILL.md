@@ -26,7 +26,7 @@ The GitHub checks need the App's token: the user exports `PENDULUM_APP_TOKEN`, o
 - The workflow checks read the default branch's `.github/workflows/pendulum.yml` on GitHub, as runs do; a differing local copy is a warning. Fix: pull the default branch.
 - The job token is read-only on code (`permissions: contents: read`, plus `actions: read` for the usage artifacts). Fix: edit the workflow's `permissions:`.
 - No `secrets[...]` lookup, which sends the runner every secret. Fix: re-render.
-- The default branch requires checks (none FAILs). Its merge queue: off is a warning while required checks gate merges (concurrent Objectives are then not re-tested on the integrated head; GitHub offers no queue on a repository a user owns), a FAIL with none. Workflows on `pull_request` and, with the queue on, `merge_group` make each required check (unread, unmade, or a job alike on both: a warning). Fix: setup's protection step; add the missing event to its `on:`.
+- The default branch requires checks (none FAILs). Its merge queue: off is a warning while required checks gate merges ([reference.md](reference.md)), a FAIL with none. Workflows on `pull_request` and, with the queue on, `merge_group` make each required check (unread, or unmade: a warning). Fix: setup's protection step; add the missing event to its `on:`. With the queue on, a CI workflow on both with no `if:` warns. Fix: fast checks on `pull_request`, the full suite on `merge_group`.
 - Labels `pendulum:objective` and `pendulum:waiting` exist; the board has Queued, Waiting, Running, In review, Blocked and Done (Waiting's absence warns); `notify` is a collaborator. Fix: setup.
 
 ## Repository

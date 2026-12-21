@@ -19,14 +19,14 @@
       }
     },
     "pendulum-doctor": {
-      "sha256": "cae5586b4f0694ef9b29a6e0a7aa0b45bb315e3b46030918b20d6e7f163e882b",
+      "sha256": "4a6bd99364e1019cbfe55271dcd375a45a52f22fc2dc037bec8254d4e2939d1a",
       "lines": 43,
-      "words": 700,
+      "words": 699,
       "files": {
         "reference.md": {
-          "sha256": "ee53047df33432d22566da1279d666b28796fbb06b46a843d8b64bbd40a368eb",
-          "lines": 4,
-          "words": 116
+          "sha256": "79b9bef85c3fb59faff22f011ce8fd44ce6bf05d80043d16b1bef1f79f92d719",
+          "lines": 10,
+          "words": 237
         }
       }
     },

@@ -331,18 +331,26 @@ test("#1372 doctor: a name server on the loopback addresses the install and vali
   assert.deepEqual(loopbackResolvers("# local\nnameserver 127.0.0.53\nnameserver 127.0.0.1\noptions edns0\nnameserver ::1\nnameserver 10.0.0.2\n"), ["127.0.0.1", "::1"]);
 });
 
-test("ci split warns on a job that runs the same on pull_request and merge_group, not one split by an if: (#1528)", () => {
-  const doc = parseYaml(`on: [pull_request, merge_group]
+test("ci split warns on a workflow nothing splits by event, not on a fast job beside a gated heavy one (#1528)", () => {
+  const split = parseYaml(`on: [pull_request, merge_group]
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps: [{ run: npm run lint }]
+  full:
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-latest
+    steps: [{ run: npm test }]
+`);
+  const unsplit = parseYaml(`on: [pull_request, merge_group]
 jobs:
   suite:
     runs-on: ubuntu-latest
     steps: [{ run: npm test }]
-  full:
-    if: github.event_name == 'merge_group'
-    runs-on: ubuntu-latest
-    steps: [{ run: npm run test:all }]
 `);
-  assert.deepEqual(sameOnPrAndQueue(doc), ["suite"]);
-  assert.equal(ciSplitCheck({ same: [{ path: ".github/workflows/ci.yml", jobs: ["suite"] }] }).status, "WARN");
-  assert.equal(ciSplitCheck({ same: [] }), null);
+  assert.deepEqual(sameOnPrAndQueue(split), []);
+  assert.deepEqual(sameOnPrAndQueue(unsplit), ["suite"]);
+  const ci = { same: [{ path: ".github/workflows/ci.yml", jobs: ["suite"] }] };
+  assert.equal(ciSplitCheck(ci, { queue: true }).status, "WARN");
+  assert.equal(ciSplitCheck(ci, { queue: false }), null);
 });
