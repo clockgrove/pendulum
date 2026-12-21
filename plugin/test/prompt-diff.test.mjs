@@ -32,7 +32,7 @@ test("diffPaths: each file's new-side path", () => {
 });
 
 test("ruleFileCandidates: the instruction files at the root and in each directory above a changed file, never a sibling's (#1378)", () => {
-  assert.deepEqual(ruleFileCandidates(["src/api/a.ts", "README.md"]), ["AGENTS.md", "CLAUDE.md", "src/AGENTS.md", "src/CLAUDE.md", "src/api/AGENTS.md", "src/api/CLAUDE.md", ".github/copilot-instructions.md"]);
+  assert.deepEqual(ruleFileCandidates(["src/api/a.ts", "README.md"]), ["AGENTS.md", "CLAUDE.md", "src/AGENTS.md", "src/CLAUDE.md", "src/api/AGENTS.md", "src/api/CLAUDE.md", ".github/copilot-instructions.md", "REVIEW.md"]);
 });
 
 test("ruleFilesAt: the rule files are the default branch's, so one the PR adds is not named and one it deletes still is (#1378)", async () => {

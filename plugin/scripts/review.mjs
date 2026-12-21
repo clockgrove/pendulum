@@ -3063,10 +3063,10 @@ async function main() {
   // What the check found on each finding it left open (a failed test, a no, a test it could not run), for the exit (#516).
   const checkFound = [];
   // The finding check judges answers by the rule files the reviewer got (ruleFiles: the default branch's, never the PR's),
-  // each to its first 64 KiB, the bound this prompt's one AGENTS.md read had.
+  // each to its first 64 KiB, the bound this prompt's one AGENTS.md read had; last, so a long one never cuts the rest.
   const findingRules = () => {
     const cut = (text) => Buffer.from(text).subarray(0, 64 * 1024).toString();
-    return [...(ruleFiles || []).map((f) => `${f.path} (as the default branch holds it):\n${cut(f.text)}`), `Protected paths (never committed: a change to one is handed over, made in the hand-over directory): ${protectedList.join(", ")}`, inputs.validation.length ? `Validation commands: ${inputs.validation.join("; ")}` : ""].filter(Boolean).join("\n\n");
+    return [`Protected paths (never committed: a change to one is handed over, made in the hand-over directory): ${protectedList.join(", ")}`, inputs.validation.length ? `Validation commands: ${inputs.validation.join("; ")}` : "", ...(ruleFiles || []).map((f) => `${f.path} (as the default branch holds it):\n${cut(f.text)}`)].filter(Boolean).join("\n\n");
   };
   // The hand-over as the answer pass left it (#705): the one its hand-over directory holds (handoverChecker), else the one Pendulum's
   // comment on the issue carries (handoverPosted); null for none. A fix to a protected file is only there.
