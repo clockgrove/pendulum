@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setSelf } from "../scripts/lib/logic.mjs";
 import { handedOffMarker, headMarksOf, redLines, validatedMarker } from "../scripts/lib/session.mjs";
-import { answerPrompt, parkOnChecks, reviewOverlap, validatedSteps } from "../scripts/review.mjs";
+import { answerPrompt, judgeBesideValidation, parkOnChecks, reviewOverlap, validatedSteps } from "../scripts/review.mjs";
 import { runSteps } from "./fixtures/review-steps.mjs";
 
 const SHA = "a".repeat(40);
@@ -244,4 +244,30 @@ test("#908: reviewOverlap reads as only waiting once its pass waits for the head
 
 test("#908: a review stage with something to answer never ends waiting on its checks, whatever its budget: a spent cap is its Block", () => {
   assert.equal(parkOnChecks({ heldRed: null, answer: true, waiting: true }), false);
+});
+
+test("#1525: the finding check judges beside the wait for the required checks; a held red's fix pass runs after it, and its commits get the judging again", async () => {
+  const order = [];
+  let head = "h1";
+  let release;
+  const checks = new Promise((r) => (release = r));
+  const validate = async (more, opts) => {
+    if (opts.beside) {
+      order.push("wait");
+      assert.equal(typeof more.holdRed(), "string");
+      await checks;
+      return { green: false, held: { sha: head }, passes: 1, usage: [{ usd: 0.1 }] };
+    }
+    order.push("fix");
+    head = "h2";
+    return { green: true, passes: 1, usage: [{ usd: 1 }] };
+  };
+  const judge = async () => {
+    order.push("judge");
+    release();
+    return { head, handover: null, judged: { answered: [] } };
+  };
+  const out = await judgeBesideValidation({ validate, judge, now: async () => ({ head, handover: null }) });
+  assert.deepEqual(order, ["wait", "judge", "fix"]);
+  assert.deepEqual({ green: out.validation.green, passes: out.validation.passes, usage: out.validation.usage.length, judged: out.judged }, { green: true, passes: 1, usage: 2, judged: null });
 });

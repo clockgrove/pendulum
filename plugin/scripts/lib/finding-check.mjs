@@ -774,18 +774,27 @@ export const FOUND = Object.freeze({ testFailed: "test-failed", notFixed: "not-f
  * and whether it ended settled (its evidence posted and its thread resolved, or judged for a person's thread, or a
  * thread already resolved, which gets no evidence post), never from a note. The stage's progress reporter, when it keeps a findings record
  * (`progress.findings`), gets them in it, written at once.
+ * `judged`: judgeAnswers' result for these very options (judgedOnly), judged already, so only its settling runs (#1525).
  */
-export async function checkAnswers({ repo, issue, prNumber, findings = [], repliesText, check, runTest = null, diffOf = async () => null, bodyDiffOf = null, fileAt = null, movesOf = null, head = null, since = null, handover = null, issueBody = "", rules = "", decisions = [], part = null, thirdParty = [], opts, progress = null }) {
-  return drive(checkSteps({ issue, prNumber, repoFull: repo.full, findings, repliesText, check, runTest, diffOf, bodyDiffOf, fileAt, movesOf, head, since, handover, issueBody, rules, decisions, part, progress }), settleStep({ repo, issue, prNumber, thirdParty, opts, progress }));
+export async function checkAnswers({ repo, issue, prNumber, findings = [], repliesText, check, runTest = null, diffOf = async () => null, bodyDiffOf = null, fileAt = null, movesOf = null, head = null, since = null, handover = null, issueBody = "", rules = "", decisions = [], part = null, thirdParty = [], opts, progress = null, judged = null }) {
+  return drive(checkSteps({ issue, prNumber, repoFull: repo.full, findings, repliesText, check, runTest, diffOf, bodyDiffOf, fileAt, movesOf, head, since, handover, issueBody, rules, decisions, part, progress, judged }), settleStep({ repo, issue, prNumber, thirdParty, opts, progress }));
 }
 
 /**
- * checkAnswers as steps (steps.mjs): `{await}` the judging (judgeAnswers, with checkAnswers' options), then, with an
+ * checkAnswers' judging alone (judgeAnswers), with checkAnswers' options: no GitHub write but the progress lines. Its
+ * result, given back to checkAnswers as `judged`, is settled there (#1525: the judging runs beside the review stage's
+ * wait for the required checks, the settling once that wait ends).
+ */
+export const judgedOnly = ({ repo, issue, thirdParty, opts, judged, ...judging }) => judgeAnswers({ repoFull: repo.full, ...judging });
+
+/**
+ * checkAnswers as steps (steps.mjs): `{await}` the judging (judgeAnswers, with checkAnswers' options; none when it is
+ * `judged` already), then, with an
  * answer to settle, settleSteps' reads and writes (the findings record only when `progress` keeps one), and the
  * judging's `verdicts`.
  */
-export function* checkSteps({ issue, prNumber, repoFull, decisions = [], head = null, progress = null, ...judging }) {
-  const judged = yield { await: judgeAnswers({ repoFull, prNumber, decisions, head, progress, ...judging }) };
+export function* checkSteps({ issue, prNumber, repoFull, decisions = [], head = null, progress = null, judged: given = null, ...judging }) {
+  const judged = given ?? (yield { await: judgeAnswers({ repoFull, prNumber, decisions, head, progress, ...judging }) });
   if (!judged.answered.length) return { resolved: [], open: [], unjudged: [], found: [], verdicts: [], outcomes: [] };
   return { ...(yield* settleSteps({ issue, prNumber, repoFull, ...judged, decisions, head, record: typeof progress?.findings === "function" })), verdicts: judged.verdicts };
 }

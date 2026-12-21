@@ -796,7 +796,7 @@ test("#516: a named test that fails without the fix and passes with it resolves 
   });
   // The review stage runs it in its own validation path: the stage's checkout, validation commands, env and wall clock;
   // and offers `test` to the answer pass only when there are validation commands.
-  assert.match(reviewSrc, /const runTest = namedTestRunner\(\{ checkout, commands: inputs\.validation, env: passEnv, head, knownGreen, timeoutMs: \(\) => remainingMs\(deadlineAt\) \}\);\n\s+const r = await checkAnswers\(\{[^\n]*check: findingCheck, runTest,/);
+  assert.match(reviewSrc, /const runTest = namedTestRunner\(\{ checkout, commands: inputs\.validation, env: passEnv, head, knownGreen, timeoutMs: \(\) => remainingMs\(deadlineAt\) \}\);\n(\s+[^\n]*\n)?\s+return \{ head, handover: handoverText, args: \{[^\n]*check: findingCheck, runTest,/);
   assert.equal((reviewSrc.match(/namedTests: inputs\.validation\.length > 0/g) || []).length, 2);
   const comments = [{ id: 1, path: "a", line: 1, body: "b" }];
   assert.match(answerPrompt({ taskCard: "", prNumber: 12, comments, namedTests: true }), /when a test fails without the fix and passes with it, "test": \{"command"/);
@@ -1036,7 +1036,7 @@ test("#516: a command that ignores its arguments fails on a before that was red 
     atHeadClean(repo);
   });
   // The review stage counts a before as green only with its validated marker and when it is no held red.
-  assert.match(reviewSrc, /const knownGreen = async \(sha\) => sha !== heldRed\?\.sha && \(sha === validatedHead \|\| \(await isValidated\(repo, pr\.number, issue, sha, token\)\)\);\n\s+const runTest = namedTestRunner\(\{ checkout, commands: inputs\.validation, env: passEnv, head, knownGreen,/);
+  assert.match(reviewSrc, /const knownGreen = async \(sha\) => sha !== heldRed\?\.sha && \(sha === validatedHead \|\| \(!!headGreen && sha === head && \(await headGreen\(\)\)\) \|\| \(await isValidated\(repo, pr\.number, issue, sha, token\)\)\);\n\s+const runTest = namedTestRunner\(\{ checkout, commands: inputs\.validation, env: passEnv, head, knownGreen,/);
 });
 
 // ------------------------------------------------------------------ #546: each finding's outcome as data
@@ -1115,7 +1115,8 @@ test("#546: the real finding check writes each finding's outcome into the review
   const listedAt = reviewSrc.indexOf("await progress.findings({ pr: pr.number, items: listedFindings(listedOpen), listed: true });");
   assert.ok(listedAt > reviewSrc.indexOf("const listedOpen = await unaddressedReviewComments(") && listedAt < reviewSrc.indexOf("await judgeAnswers(again,"), "the listed findings are recorded before any check");
   assert.match(reviewSrc, /if \(again\.length\) await progress\.findings\(\{ items: listedFindings\(toAnswer\), listed: true \}\);/);
-  assert.match(reviewSrc, /const r = await checkAnswers\(\{[^\n]*opts: token, progress \}\)/);
+  assert.match(reviewSrc, /args: \{[^\n]*opts: token, progress \} \};/);
+  assert.match(reviewSrc, /const r = await checkAnswers\(\{ \.\.\.args, judged: pre\?\.judged \?\? null \}\)/);
 });
 
 /** What readReport would hand buildReport for Objective 7 with `comments` read: no PRs, artifacts or local records. */
