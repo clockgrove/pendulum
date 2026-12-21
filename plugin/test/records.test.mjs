@@ -91,7 +91,8 @@ test("claim comment: the oldest of Pendulum's own, read back until the list show
   assert.equal(unreleased.value.ok, true, "a release that fails is logged: the lock is taken over once stale");
 });
 
-test("vendor booking: one booker writes the stage's vendor comment, keyed by its progress comment, never the progress comment; the daily sum counts each once", async () => {
+test("vendor booking: one booker writes the stage's vendor comment, keyed by its progress comment, never the progress comment; the daily sum counts each once", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() }); // the bodies compared below name the time they were written
   const claim = "0123456789ab";
   const progress = { id: 50, user: BOT, body: `${marker(N, "progress", `work:9-${claim}`)}\nPendulum work run 9-${claim}.\n- 03:00Z setup\n<!-- pendulum:spend {"usd":0.5} -->` };
   // A record whose own run is unknown: the vendor comment still keys as the stage's progress comment.
