@@ -183,7 +183,7 @@ A comment counts only when its author has write access or is a maintainer the wo
 
 ## Pendulum merges on its own
 
-Code lands with no human read. The gate is your CI's checks on the reviewed head and the integrated commit, the comment-only reviewer pass (acceptance, `AGENTS.md` and `CLAUDE.md` rules, engineering defects), and any merge queue's re-run. With no required check, a reviewed PR Blocks instead of merging. `PENDULUM_AUTO_MERGE: false` leaves ready PRs for a person to merge.
+Code lands with no human read. The gate is your CI's checks on the reviewed head and the integrated commit, the comment-only reviewer pass (acceptance, `AGENTS.md`, `CLAUDE.md` and `REVIEW.md` rules, engineering defects), and any merge queue's re-run. With no required check, a reviewed PR Blocks instead of merging. `PENDULUM_AUTO_MERGE: false` leaves ready PRs for a person.
 
 - **The reviewer runs beside the first CI run;** the answer pass starts when the review is posted. A red found by then is the answer pass's; a later one gets a fix pass.
 - **A red merge-queue run caused by the PR** gets a fix pass before any Block, and more while each makes progress, so CI can run the full suite only in the queue. Without a decider, a queue failure neither GitHub's nor the default branch's gets the fix pass too.
