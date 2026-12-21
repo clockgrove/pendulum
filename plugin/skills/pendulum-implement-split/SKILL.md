@@ -1,39 +1,33 @@
 ---
 name: pendulum-implement-split
-description: "Internal: the second stage of a Pendulum worker run, loaded only when a Pendulum task card names it. Implements the plan's checklist with implementer sub-agents, runs disjoint-file items concurrently, integrates once, and delivers the plan's lowest open part as one PR."
+description: "Internal: the second stage of a Pendulum worker run, loaded only when a Pendulum task card names it. Implements the plan's lowest open part, with implementer sub-agents where they help, and leaves one integrated, validated tree."
 user-invocable: false
 ---
 
-# Implement the checklist
+# Implement the plan
 
-You are the worker session on the strong model: you plan, integrate and deliver. You write no checklist item's code: every item that changes a file goes to an implementer sub-agent, small and dependent items too. Your context holds the Objective, the plan and the implementers' reports.
+Build the plan's lowest open part, and end with one integrated tree that does what its items say.
 
-## Implementer sub-agents
+## When to use sub-agents
 
-Spawn the job's `implementer` agent: sub-agent type `implementer` in Claude Code and Codex, `.github/agents/implementer.agent.md` in Copilot; where that type is unknown, an untyped sub-agent given its definition's instructions (`.claude/agents/implementer.md`, `.codex/agents/implementer.toml`). Never pass a model when spawning or edit its definition: the model is pinned there, and it is a protected path.
+You may write the code yourself or hand items to the job's `implementer` sub-agent. Delegate for what it gives you:
 
-Give each implementer one checklist item and nothing more: the item's text, the files it owns, its consumers and the design-note answers that bear on it, the acceptance entries it serves, the relevant issue and repository-instruction lines, and the one command that proves the item (a focused test, not the whole suite) and runs each consumer's own test. A brief adds no bound, authority or pattern the design note lacks; put a missing one there first. Tell it the files it may not touch. Ask for a short report (files changed, command, result, assumptions); read its diff before accepting it.
+- **A small context.** Every call you make re-reads your whole conversation, so long reading, editing and test output is cheaper and clearer in a sub-agent that reports back in a few lines.
+- **Work side by side.** Items that share no file can run at the same time.
 
-Where an item speaks a protocol, file format, codec or provider's API, use the official SDK or a maintained library whose licence the repository can take; write it by hand only when none fits (no library, an unfit licence, an unwanted install script or native binary, byte-for-byte deterministic output). Name the choice, or what did not fit and why, under Assumptions in plan.md.
+A small change you already understand is usually quicker to make yourself.
 
-An implementer that fails twice on the same item is a planning fault: re-read the item, split or re-scope it in `$PENDULUM_OUT/plan.md`, and give it to a new implementer.
+An implementer sees only its brief: give it the item, the files it owns, the consumers and design-note answers that matter, the entries it serves, and one focused command that proves it. Read its diff before you accept it. If it fails twice, the item is wrong: re-scope it in the plan. Its model is pinned in its definition, a protected path, so pass none and do not edit it. Where the harness does not know the type, start an untyped sub-agent with that definition's instructions (`.claude/agents/implementer.md`, `.codex/agents/implementer.toml`, `.github/agents/implementer.agent.md`). Collect every report before you integrate.
 
-## Order
+## What the change should be
 
-Independent items with disjoint owned files run concurrently, up to the sub-agent limit; wait for every report before integrating or moving on (Claude Code runs implementers in the background: end your turn; each report wakes you). An item needing an earlier item's file or export starts once that one lands. An item that changes no file (a live run, a measurement) you run yourself.
-
-## Integrate once
-
-Once every item lands, integrate once: resolve overlaps, reconcile names, remove scaffolding the implementers left (temporary unit tests, debug output, TODOs the plan answers), and run the repository's formatter. Then run what the task card's validation note asks for over the integrated tree: per item, only its focused command.
-
-Commit as you go on `pendulum/<issue>`, each message naming its checklist item.
+- Use the official SDK or a maintained library for a protocol, file format, codec or provider's API, because hand-written ones miss cases. Write it by hand only when none fits, and say why under Assumptions.
+- Leave out scaffolding: temporary tests, debug output, answered TODOs.
+- Run the repository's formatter on the integrated tree, then what the task card's validation note asks for.
+- Commit as you go on `pendulum/<issue>`, naming the checklist item.
 
 ## Parts
 
-Build only the plan's lowest open part (pendulum-objective-plan, Parts) and deliver it through pendulum-prove-acceptance and pendulum-deliver-pr, claiming exactly its items in your exit record's `delivers`. Its merge books them; while plan items stay open, Pendulum starts the next part from the default branch, with `$PENDULUM_IN/plan.md`, `plan.json` and the merged parts in `parts.md`; that part fixes each finding the design note records in its code and the merged parts'. Each PR stands alone: validation green, the acceptance entries it proves named in its body, nothing the next part needs left broken. The part whose claim leaves no item open closes the issue. When the part cannot finish within the task card's hour and dollar budget, move its unfinished items to a later part in plan.json.
+Your PR delivers exactly the lowest open part's items, and stands alone: green, with nothing left broken for the next part. `$PENDULUM_IN/parts.md` describes the merged parts; fix what the design note records against them. Pendulum starts the next part once this one merges. If this part cannot finish within the task card's budget, move its unfinished items to a later part in plan.json, within `max_parts`.
 
-The task card caps the parts (`max_parts`). Pendulum counts the merged parts and the plan's open parts; past the cap, before your part has a commit, it stops you at the plan and Blocks, so the owner raises the cap or narrows the issue.
-
-## Before leaving
-
-Every checklist item is marked done and claimed, or left open for a later part, and the integrated tree is formatted and validated. Then load pendulum-prove-acceptance.
+Next: pendulum-prove-acceptance.

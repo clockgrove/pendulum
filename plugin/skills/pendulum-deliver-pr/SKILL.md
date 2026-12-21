@@ -38,6 +38,6 @@ If Pendulum's validation is red after its push, it sends you the failure; fix it
 
 ## Stop
 
-Write your exit record last, after all commands have finished, as one JSON object in `$PENDULUM_OUT/exit.json`: {"exit": "delivered" | "question" | "blocked", "questions": [{"question": "verbatim", "test": "contract" | "decision" | "access", "existing": "the existing contract it changes or removes, the decision it contradicts, or the access it grants"}], "reason": "why you are blocked, else empty", "delivers": ["i1"]}, "delivers" naming the plan.json items this PR delivers (naming none Blocks), with "deniedHosts": ["host.example.com"] only when you are blocked because the sandbox denied those hosts (bare host names; the operator decides whether to allow them), and "unproven" as pendulum-prove-acceptance says.
+Write `$PENDULUM_OUT/exit.json` last, after every command has finished, in the task card's format. `delivers` names the plan.json items this PR delivers; naming none Blocks.
 
 Your outputs are the commits on `pendulum/<issue>` and the files in `$PENDULUM_OUT`. Anything else is noise that a human has to read.

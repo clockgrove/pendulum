@@ -6,43 +6,39 @@ user-invocable: false
 
 # Plan the Objective
 
-Read the whole issue (`$PENDULUM_IN/issue.md`), the recorded decisions (`$PENDULUM_IN/decisions.md`), the repository instructions (AGENTS.md or CLAUDE.md), any repository skill naming Objectives, the runbooks they point to, and only the contract documents for the code you touch.
+Decide what will be built and how each acceptance entry will be proved, before any code. The plan is what a person and the reviewer read to see your choices, and what Pendulum checks your delivery against.
+
+Read the issue (`$PENDULUM_IN/issue.md`), the recorded decisions (`$PENDULUM_IN/decisions.md`), the repository's instructions and any skill of its own that fits the work. On a rerun, start from `$PENDULUM_IN/plan.md` and `plan.json`.
 
 ## The plan
 
-Write the plan to `$PENDULUM_OUT/plan.md` before code and keep it current. On a rerun, start from `$PENDULUM_IN/plan.md` and `plan.json`. plan.md holds, in order:
+Write `$PENDULUM_OUT/plan.md` and `plan.json` (the task card gives its format), and keep both current as the work changes them. plan.md holds, in order:
 
-1. **Goal in your own words.** Two or three sentences; the issue wins any disagreement.
-2. **Checklist.** Ordered items, each with an id (`i1`), small enough for one implementer sub-agent, its plan.json item listing the files it owns in `files`, `[]` for none. Items touching the same file are one item or run in sequence. Mark each item done as it lands.
-3. **Assumptions.** Every one, numbered: a default you chose, a behaviour left unsaid, a library, an invented name.
-4. **Design note.** Answer the repository's design checklist, if any. Search the repository, not memory, for the consumers of each contract, invariant, error code, schema or shared test fixture the plan changes; list each in an item's `files`. For each new stored record, loop, retry or job, answer: who may write it; its bound or deadline, and what happens there (does a retry reschedule itself?); the sibling module that already does that job (`path:line`), and whether the plan follows it. A gap the issue leaves is an Assumption; the Question rule applies.
+1. **Goal**, in two or three sentences of your own. Where it and the issue differ, the issue wins.
+2. **Checklist.** Items with an id (`i1`), each serving an acceptance entry and listing in plan.json the files it changes.
+3. **Assumptions.** Each default, reading, library or name you chose that the issue leaves open, numbered, so a person can overrule it.
+4. **Design note.** The repository's design checklist, if it has one. Who else uses each contract, schema or shared fixture you change: search for them, since a missed consumer is the commonest way a correct change breaks something. For new stored state, loops, retries or jobs: who writes it, what bounds it, and which existing module already does this.
+
+A mechanism an entry needs and the repository lacks is part of this Objective: plan it as an item, and never fake it.
 
 ## Parts
 
-Decide each item's `part` from the plan's facts, never size or budget: start a later part for an entry whose items change only another package or adopter, or whose proof needs another runner (an engine, device or live service).
+One PR is the default. Give an item a later `part` only when its change belongs to another package or adopter, or its proof needs another runner (an engine, device or live service); size and budget are no reason.
 
-## The simplest-reading rule
+## Choose or ask
 
-Where the issue admits several readings, take the simplest that satisfies every acceptance entry and recorded decision, and record which under Assumptions. Do not build for a reading nobody asked for. Do not ask.
+No one is there to answer, so choose the simplest reading that meets every entry and decision, and record it under Assumptions.
 
-## The Question rule
+Some choices are the owner's, because undoing them costs other people: one that breaks or changes an existing use of a public contract (an exported type, HTTP or CLI surface, schema, wire format, documented behaviour), contradicts a recorded decision, or grants new access (a permission, a credential, a service newly reachable from outside). Start that item under Assumptions with `QUESTION:` as its first word, take the simplest reading, and finish the rest. An addition that leaves every existing use working is an assumption, never a Question.
 
-An assumption is not yours to make silently when it changes or removes an existing public contract (an exported type, an HTTP or CLI surface, a schema, a documented behaviour, a wire format) so that a use that works on the base commit breaks or behaves differently, contradicts a recorded decision, or grants new access (a permission, a credential, a service newly reachable from outside). Start that item with `QUESTION:` under Assumptions (it counts only as the item's first word), take the simplest reading anyway, and finish everything else. pendulum-deliver-pr asks it in the PR, which stays a draft until a human answers. Any other addition that leaves every existing use working (a new command, endpoint, export, file or optional field) is an assumption, never a Question, and so is a reversible choice the issue leaves open. Raise one only when a test is met.
+## Needs from outside
 
-## Beyond this stage
-
-Name each outside need on a line, then why; never work around one. Delete a line once a recorded decision drops its need.
+Put each on its own line in plan.md, then why; Pendulum reads these lines. Delete one once a decision drops its need.
 
 - `Needs-Repository: OWNER/NAME`: a change in another repository.
-- `Needs-Handover: <path>`: each protected file the plan changes; hand it over (pendulum-deliver-pr), which proves what it shows.
-- `Needs-Host: <host>`: each host its commands (install, downloads, tests) reach beyond GitHub and npm and Yarn registries.
+- `Needs-Handover: <path>`: a protected file the plan changes.
+- `Needs-Host: <host>`: a host your commands reach beyond GitHub and the npm and Yarn registries.
 
-A proof you cannot run (`unrun`) or another repository's change is a plan-time Question: write a `question` exit record and stop before code.
+Another repository's change, or a proof you cannot run (`unrun`), is a Question to ask now: write a `question` exit record and stop before code, since work built on it may be thrown away.
 
-## Mechanism the base lacks
-
-A mechanism an acceptance entry needs and the base commit lacks (a table, a port, a test harness, a command, a permission) is part of this Objective: give it a checklist item before the items that need it. Never fake it in a test or defer it unless the issue says so. The Question rule applies to building it.
-
-## Before leaving
-
-Confirm every acceptance entry id maps to an item and proof, every item lists its `files`, consumers included, every assumption is listed, and plan.md and plan.json are written. Then load pendulum-implement-split.
+Next: pendulum-implement-split.
