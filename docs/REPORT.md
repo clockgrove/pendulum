@@ -79,7 +79,7 @@ Each `objectives` row holds:
 
 - `issue`, `title`, `url`.
 - `outcome`: `blocked` or `question` by state label; `open` while the issue is open; `merged` when the newest PR on `pendulum/<n>` from the repository merged; else `closed-unmerged`; null unread.
-- `stages` (`work`, `rebase`, `review` counts) and `reviewRounds` (review stages that ran a pass).
+- `stages` (`work`, `rebase`, `review` counts) and `reviewRounds` (review stages that ran a pass, each counted once per review pass it ran).
 - `passes` (`total`, `answer`, `fix`) and `decisionRecords`, null unless every stage has a ledger.
 - `cost` and `tokens`.
 - `modelMinutes`: to a hundredth; null unless every stage has its ledger, none is unattributed, and every harness pass has its times.
@@ -154,7 +154,7 @@ Each finish card ([USAGE.md](USAGE.md#the-finish-card)) carries one hidden line 
 | `labelled`, `labelledWallMs` | The scorer's first activation and the wall time from it to the merge |
 | `cost` | `{usd, cents, unknown, why, byBilling}`, sandbox included |
 | `sandbox` | The cloud sandbox's own `{usd, cents, unknown, why, foreign}`, or null |
-| `stages` | In time order: `kind` (`build`, `part`, `work`, `rebase`, `review`), `key`, `part`, `model`, `harness`, `version`, `ms`, `usd`, `cents`, `unknown`, `why`, `byBilling`, `sandbox`, `churn`, `tokens`, `passes`, `noPass` (ran no review round), `time`, `unattributed` |
+| `stages` | In time order: `kind` (`build`, `part`, `work`, `rebase`, `review`), `key`, `part`, `model`, `harness`, `version`, `ms`, `usd`, `cents`, `unknown`, `why`, `byBilling`, `sandbox`, `churn`, `tokens`, `passes`, `noPass` (ran no review round), `reviewPasses` (a review stage's review passes, when more than one), `time`, `unattributed` |
 | `stages[].passes` | Null with no ledger; else per pass kind, in order of first pass: `kind`, `passes`, `cost`, `tokens`, `minutes`, `harnessMinutes` (without decision records; omitted when equal), `untimed`, `cache` (`{passes, written, input}`), `priced` (`{minutes, passes, cost}`) and `unpriced`. Empty fields are omitted |
 | `asked` | `{part, what, usd, cents, unknown, byBilling}` |
 | `churn` | `{row, stages, usd, cents, unknown, byBilling}` |

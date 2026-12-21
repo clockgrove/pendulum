@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { PLACEHOLDER_MARKER, setSelf } from "../scripts/lib/logic.mjs";
+import { PLACEHOLDER_MARKER, setSelf, spendParts, stageSpendLine } from "../scripts/lib/logic.mjs";
 import { openOutbox } from "../scripts/lib/outbox.mjs";
 import { findingsOf, runSteps } from "./fixtures/review-steps.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
@@ -18,7 +18,7 @@ import { earlierReview } from "../scripts/lib/handoff.mjs";
 import { readRecoveryEpoch } from "../scripts/lib/stop.mjs";
 import { exitsBody } from "../scripts/lib/reconcile.mjs";
 import { judgeAnswers } from "../scripts/lib/finding-check.mjs";
-import { ANSWER_INPUT_BYTES, ANSWER_QUESTION, ANSWER_SECOND_MARGIN_MS, HELD_PASSES, answerCovered, answerDecider, answerGate, answerGateLine, answerInput, answerList, coverAfter, coverExit, headMovedSteps, heldSince, reviewRead, roundHere, writeCovered } from "../scripts/review.mjs";
+import { ANSWER_INPUT_BYTES, ANSWER_QUESTION, ANSWER_SECOND_MARGIN_MS, HELD_PASSES, answerCovered, answerDecider, answerGate, answerGateLine, answerInput, answerList, coverAfter, coverExit, headMovedSteps, heldSince, reviewHere, reviewRead, roundHere, writeCovered } from "../scripts/review.mjs";
 
 const ROOT = join(import.meta.dirname, "..", "..");
 const quiet = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
@@ -548,6 +548,14 @@ test("#911: a review stage takes the next answer round itself only while the tim
   const round = { conflict: false, cover: { review: false, block: false }, overBudget: false, leftUsd: Infinity, roundUsd: 2, roundMs: 600_000 };
   assert.equal(roundHere({ ...round, leftMs: 900_000 }), true);
   assert.equal(roundHere({ ...round, leftMs: 300_000 }), false);
+});
+
+test("#1527: the review pass the answer gate asks for runs in the stage that answered while what its pass took is left, and counts as a review round", () => {
+  const pass = { decision: { exit: "delivered" }, cover: { review: true, answer: true, held: 1 }, conflict: false, overBudget: false, reviewed: true, leftUsd: Infinity, passUsd: 3, passMs: 600_000 };
+  // An answer-only pass (its reviewer did not run) is no measure of a review pass: a new stage runs it.
+  assert.deepEqual([reviewHere({ ...pass, leftMs: 900_000 }), reviewHere({ ...pass, leftMs: 300_000 }), reviewHere({ ...pass, leftMs: 900_000, cover: { review: true, answer: false } }), reviewHere({ ...pass, leftMs: 900_000, reviewed: false })], [true, false, false, false]);
+  const line = stageSpendLine({ usd: 4, reviewPasses: 2 });
+  assert.equal(spendParts(`<!-- pendulum:spend ${JSON.stringify({ usd: line.usd, ...line.parts })} -->`).reviewPasses, 2);
 });
 
 test("#909: the stage's mirror borrows a full seed clone's objects and fetches none of what the seed holds", async () => {
