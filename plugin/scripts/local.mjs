@@ -65,7 +65,7 @@ import { RELAYED_NAMES } from "./lib/gateway-relay.mjs";
 import { passMaxUsd } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, procRows, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
-import { SRT_FIX, LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, claudeTranscript, codexLocalConfig, credentialPaths, writeCodexExecutor, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessHiddenLinks, harnessLinks, startMarkDir, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, fineGrainedToken, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
+import { SRT_FIX, LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, claudeTranscript, codexLocalConfig, credentialPaths, writeCodexExecutor, codexStageSessions, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, harnessHiddenLinks, harnessLinks, startMarkDir, stageReads, toolchainMoved, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, localEnvNames, localEnvRefusedLine, localEnvFix, workerSecretSources, LOCAL_TOKEN_PERMISSIONS, NOT_FINE_GRAINED, fineGrainedToken, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, writeBwrapSockets, workflowEnv, writeOuterBwrap, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
 import { JOB_TOKEN_LOGIN, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, openQuestion, unprovenBlocked, planAskedOf, planDecidedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp, STATE_LABELS } from "./lib/logic.mjs";
 import { HANDOVER_GONE, HANDOVER_HELD, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, partsBlock, planExit, planIn, planRefusal, planProofsIn } from "./lib/ledger.mjs";
@@ -2601,6 +2601,7 @@ export class Local {
     // Claude Code in the outer sandbox: where its transcript goes there, which the launch checks before it starts
     // (lib/local.mjs claudeTranscript; lib/harness.mjs runHarness and claudeLocalCheck).
     let transcript = null;
+    let sessions = null;
     // Codex in the outer sandbox runs its commands and file tools in an executor that has no login to read, so its
     // profile denies no read and its first turn starts at once (#1524, lib/codex-executor.mjs). Its files in the usage
     // directory, which no sandbox may write; its own home in the `harness` folder, which only the outer sandbox writes.
@@ -2622,7 +2623,10 @@ export class Local {
       // The outer sandbox runs bwrap through Pendulum's wrapper (lib/local.mjs writeOuterBwrap: its socket filter, and
       // Copilot's TUN device), in the usage directory, which no sandbox may write: srt runs it on the host. One per role, so a
       // reviewer on another harness never swaps the stage's wrapper for its own.
-      const bwrapPath = writeOuterBwrap(harness, join(usageDir, `outer${tag}`));
+      // Codex's sessions there are the Objective's own directory, mounted by that wrapper (lib/local.mjs
+      // codexStageSessions): a later stage resumes an earlier one's session in it, and the developer's are out of reach.
+      if (harness === "codex" && writeOuterBwrap(harness, join(usageDir, `outer${tag}`))) sessions = codexStageSessions(join(ws, "codex-sessions"), { ...host, ...extra });
+      const bwrapPath = writeOuterBwrap(harness, join(usageDir, `outer${tag}`), undefined, sessions ? [sessions.bind] : []);
       // The harness through its link in the usage directory, which leads the stage's PATH: the folder its own PATH entry
       // is in is hidden with the rest of the home (lib/local.mjs harnessLinks). Of the home it reads its own state, the
       // stage's directories, Pendulum's scripts (its probes run inside) and `reads`.
@@ -2630,7 +2634,7 @@ export class Local {
       // harness.mjs hands this settings file to backend.mjs markStart, whose directory is startMarkDir, the same one).
       const links = harnessLinks(harness, join(usageDir, `harnessbin${tag}`), { env: host, credentials, off: fence });
       if (links) base.PATH = `${links.dir}:${base.PATH || ""}`;
-      writeFileSync(outerFile, JSON.stringify(harnessOuterSettings({ harness, domains, writable: [clone, ...addDirs, join(usageDir, "harness")], clone, env: { ...host, ...extra }, credentials, install: harnessInstall(whichSync(harness)), projectDir, bwrapPath, relaySocketDir: socketDir, ripgrep, readable: [usageDir, this.stageRoot(), starts, ...(links?.reads || []), ...reads.all], denied: tools.denied }), null, 2));
+      writeFileSync(outerFile, JSON.stringify(harnessOuterSettings({ harness, domains, writable: [clone, ...addDirs, join(usageDir, "harness")], clone, env: { ...host, ...extra }, credentials, install: harnessInstall(whichSync(harness)), projectDir, bwrapPath, ownSessions: !!sessions, relaySocketDir: socketDir, ripgrep, readable: [usageDir, this.stageRoot(), starts, ...(links?.reads || []), ...reads.all], denied: tools.denied }), null, 2));
       // No link at the top of the harness's own folder is followed by itself (a stage could have made it), and a
       // headless stage loads nothing through one: said once per loop, by name.
       const unread = harnessHiddenLinks(harness, { ...host, ...extra }, undefined, { reads: [clone, ...reads.all], credentials }).map((l) => basename(l.link));
@@ -2703,7 +2707,7 @@ export class Local {
       // no sandbox may write (checkout.mjs claudePlugin). codexDir: Codex's agent roles, likewise (checkout.mjs codexRoles).
       // cacheDirs: writable to commands, but no harness's added directory (Claude Code would read a CLAUDE.md there,
       // Copilot .github/agents and skills).
-      PENDULUM_LOCAL_SANDBOX: JSON.stringify({ gitId: readGitPin(gitPinFile(ws)), gitPin: gitPinFile(ws), gitBin, ...(bwrapBin ? { bwrapBin, copilotTmp: copilotPrivateTmp(usageDir) } : {}), ...(tools.probe ? { toolchain: tools.probe } : {}), ...(claudeEnv ? { claudeEnv } : {}), ...(transcript ? { transcript } : {}), ...(executor ? { executor } : {}), ...(shown.length ? { readable: shown } : {}), ...(outerOn ? {} : { homeRead: reads.all }), ...(lead.length ? { lead, codexPath: [gitBin, ...lead, base.PATH].join(":") } : {}), ...(ripgrep ? { ripgrep } : {}), addDirs, cacheDirs: caches, readDirs: [usageDir], domains, clone, readOnly: [usageDir], claudeDir: join(usageDir, "claude"), codexDir: join(usageDir, "codex"), credentials }),
+      PENDULUM_LOCAL_SANDBOX: JSON.stringify({ gitId: readGitPin(gitPinFile(ws)), gitPin: gitPinFile(ws), gitBin, ...(bwrapBin ? { bwrapBin, copilotTmp: copilotPrivateTmp(usageDir) } : {}), ...(tools.probe ? { toolchain: tools.probe } : {}), ...(claudeEnv ? { claudeEnv } : {}), ...(transcript ? { transcript } : {}), ...(executor ? { executor } : {}), ...(sessions ? { codexSessions: sessions.dir, codexSessionsMark: sessions.mark } : {}), ...(shown.length ? { readable: shown } : {}), ...(outerOn ? {} : { homeRead: reads.all }), ...(lead.length ? { lead, codexPath: [gitBin, ...lead, base.PATH].join(":") } : {}), ...(ripgrep ? { ripgrep } : {}), addDirs, cacheDirs: caches, readDirs: [usageDir], domains, clone, readOnly: [usageDir], claudeDir: join(usageDir, "claude"), codexDir: join(usageDir, "codex"), credentials }),
       // Every git-lfs transfer of Pendulum's own host-side git (lfs pull, checkout, rebase, push) goes to the repository's
       // own endpoint, whatever .lfsconfig the model wrote (env config outranks that file), over the real history (no
       // refs/replace). scrubbedEnv drops both (with PENDULUM_LFS_PIN) from every child: the harness and the repository's

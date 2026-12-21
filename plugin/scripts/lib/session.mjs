@@ -111,7 +111,7 @@ import { CODEX_RUNNER_SESSION_ROOT } from "./codex-runner.mjs";
 import { tarAsAgent, untarAsAgent } from "./untar.mjs";
 import { artifactRunProblem, artifactStage, markMasked, openSealed } from "./seal.mjs";
 import { COPILOT_RUNNER_SESSION_ROOT } from "./copilot-runner.mjs";
-import { codexRolloutFiles, plainThread } from "./codex-threads.mjs";
+import { codexRolloutFiles, codexSessionRoot, plainThread } from "./codex-threads.mjs";
 import { ranModels, stageAccountName } from "./choice.mjs";
 import { cacheSummary, clampTotal, copilotSessionTotal, cutOffStands, markUnknown, mergeUsage, noResetLimit, passLedger, passMillionths, modelLimited, refusalFields, runningTokens, transcriptTotal, unknownOf, usdByBilling, usdByPass, rerunRead, BILLING, addBilling, stageBilling, passKind, copilotRan, reviewerRuns, decisionRuns } from "./usage.mjs";
 import { CANCELLED, ENDED_EARLY, cachedAnnotations, cachedJob, checkCancel, checkSources, checksNotStarted, failedWorkflows, failureSignature, mergeTriage, notStartedJobs, notStartedReason, redCancels, unplacedCancelReason, refusedRerunCause, refusedRerunText, triageMarker } from "./triage.mjs";
@@ -256,7 +256,7 @@ export function maskMarked(usageDir, name, secrets) {
 /** Where a harness keeps its sessions: Claude Code's projects, Codex's sessions, Copilot's session-state. */
 export function sessionRoot(harness, env = process.env) {
   if (harness === "claude") return join(env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "projects");
-  if (harness === "codex") return join(env.CODEX_HOME || join(homedir(), ".codex"), "sessions");
+  if (harness === "codex") return codexSessionRoot(env);
   if (harness === "copilot") return join(env.COPILOT_HOME || join(homedir(), ".copilot"), "session-state");
   return null;
 }

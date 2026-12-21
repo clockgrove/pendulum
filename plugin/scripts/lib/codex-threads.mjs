@@ -27,8 +27,21 @@ export const MAX_ROLLOUT_BYTES = 64 * 1024 * 1024;
 /** The most rollouts read for one run (its own, then each thread named): a thread past it is spend of unknown cost. */
 export const MAX_THREAD_READS = 256;
 
-/** Codex's sessions directory for a process started with `env` (local mode, a developer's own run). */
-export const codexSessionRoot = (env = process.env) => join(env.CODEX_HOME || join(homedir(), ".codex"), "sessions");
+/**
+ * Codex's sessions directory for a process started with `env` (local mode, a developer's own run). A local stage in the
+ * outer sandbox has the Objective's own (`codexSessions` in the stage's PENDULUM_LOCAL_SANDBOX, local.mjs stageEnv): the
+ * sandbox shows Codex that directory as its home's `sessions`, so the rollouts are read where they are on this machine (#1540).
+ */
+export const codexSessionRoot = (env = process.env) => stageSessions(env) || join(env.CODEX_HOME || join(homedir(), ".codex"), "sessions");
+
+const stageSessions = (env) => {
+  try {
+    const dir = env.PENDULUM_LOCAL_SANDBOX ? JSON.parse(env.PENDULUM_LOCAL_SANDBOX).codexSessions : null;
+    return typeof dir === "string" && dir ? dir : null;
+  } catch {
+    return null;
+  }
+};
 
 /** A thread's rollout files under `root`, relative to it: `YYYY/MM/DD/rollout-<time>-<id>.jsonl`. */
 export function codexRolloutFiles(root, id) {
