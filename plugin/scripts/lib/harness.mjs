@@ -31,7 +31,8 @@ import { harnessActivity } from "./logic.mjs";
 import { logTime, whenText } from "./clock.mjs";
 import { contextSettings, promptWithRules } from "./context.mjs";
 import { codexRoleArgs, gatewayModel } from "./codex-roles.mjs";
-import { AGENT_SHELL_TELEMETRY_OFF, GitRefusal, TRANSCRIPT_EXIT, TRANSCRIPT_RULE, transcriptLaunch, HARNESS_GIT_ENV, claudeLocalSettings, claudeRunnerSettings, clearHarnessConfig, codexLocalConfig, codexShellExclude, copilotCacheHome, copilotHomeFiles, copilotTmpdir, harnessGitEnv, isLocal, openedStageHosts, pinnedInode, runnerDomains, sandboxedVersion, srtConfined, SRT_FLOOR, srtAtFloor, srtVersion, stageTemp } from "./local.mjs";
+import { codexExecutorLaunch } from "./codex-executor.mjs";
+import { AGENT_SHELL_TELEMETRY_OFF, GitRefusal, TRANSCRIPT_EXIT, TRANSCRIPT_RULE, transcriptLaunch, HARNESS_GIT_ENV, claudeLocalSettings, claudeRunnerSettings, clearHarnessConfig, codexExecutorMasks, codexLocalConfig, codexShellExclude, copilotCacheHome, copilotHomeFiles, copilotTmpdir, harnessGitEnv, isLocal, openedStageHosts, pinnedInode, runnerDomains, sandboxedVersion, srtConfined, SRT_FLOOR, srtAtFloor, srtVersion, stageTemp } from "./local.mjs";
 
 export const CLI = {
   claude: { bin: "claude", pkg: "@anthropic-ai/claude-code" },
@@ -506,7 +507,10 @@ export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, 
       // on a runner its CODEX_HOME is made afresh before every start (codex-runner.mjs), and stays out as well.
       // Every route: the model's commands never see the credentials (SHELL_SECRET_KEYS), CODEX_API_KEY included. Only
       // where there is no agent uid and no local sandbox (a developer's /pendulum:pendulum-run --here) are permissions skipped.
-      const perms = local ? ["--ignore-user-config", ...codexLocalConfig({ domains: local.domains, clone: local.clone, addDirs: local.addDirs, credentials: local.credentials, readOnly: local.readOnly, secretEnv: hidden, homeRead: local.homeRead ?? null, commandPath: local.codexPath || null })] : runner ? ["--ignore-user-config", ...codexRunnerConfig({ runner, secretEnv: hidden })] : ["--dangerously-bypass-approvals-and-sandbox", "-c", codexShellExclude(hidden)];
+      // In its executor where the stage has one (#1524, codex-executor.mjs): what the profile would deny reading is
+      // absent there (`masks`), so the profile denies no read. Null where a denied path has no literal form.
+      const masks = local?.executor ? codexExecutorMasks({ clone: local.clone, addDirs: local.addDirs, credentials: local.credentials, readOnly: local.readOnly, homeRead: local.homeRead ?? null }) : null;
+      const perms = local ? ["--ignore-user-config", ...codexLocalConfig({ domains: local.domains, clone: local.clone, addDirs: local.addDirs, credentials: local.credentials, readOnly: local.readOnly, secretEnv: hidden, homeRead: local.homeRead ?? null, commandPath: local.codexPath || null, executor: !!masks })] : runner ? ["--ignore-user-config", ...codexRunnerConfig({ runner, secretEnv: hidden })] : ["--dangerously-bypass-approvals-and-sandbox", "-c", codexShellExclude(hidden)];
       args.push("--json", ...perms, ...VENDOR_TELEMETRY_OFF.codex.args, "--skip-git-repo-check");
       // Through the Vercel AI Gateway (`gateway`, codexGatewayOf): its provider, and the model as `openai/<id>`.
       // The model is named on a resume too: `codex exec resume` without `-m` runs the turn on the CLI's default model,
@@ -526,7 +530,7 @@ export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, 
       if (!instructions) args.push(...NO_INSTRUCTION_FILES.codex.args);
       // The session id travels as an extra variable, so a runner's agent uid gets it with the key (runHarness agentExtra).
       const gw = gateway?.session ? { PENDULUM_GATEWAY_SESSION: gateway.session } : {};
-      return { cmd: "codex", args: [...args, "-"], stdin: prompt, canResume: true, structured: !!schemaFile, env: { ...AGENT_SHELL_TELEMETRY_OFF, ...(local ? { ...HARNESS_GIT_ENV, ...gw } : runner ? { ...HARNESS_GIT_ENV, ...codexRunnerEnv(runner), ...gw } : gw) } };
+      return { cmd: "codex", args: [...args, "-"], stdin: prompt, canResume: true, structured: !!schemaFile, executor: masks ? { masks, drop: hidden } : null, env: { ...AGENT_SHELL_TELEMETRY_OFF, ...(local ? { ...HARNESS_GIT_ENV, ...gw } : runner ? { ...HARNESS_GIT_ENV, ...codexRunnerEnv(runner), ...gw } : gw) } };
     }
     case "copilot": {
       // --allow-all = tools, paths and URLs; required for non-interactive runs. JSONL on stdout; usage to a file.
@@ -1758,7 +1762,11 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   const built = harnessCommand({ harness, instructions: !reviewer, model, prompt: withAnswerDelivery(harness, resume ? prompt : promptWithRules(harness, prompt, { agent }), schema), maxUsd, resume, agent, usageFile, effort, compaction, cacheTtl, cacheMs: cacheLifetimeMs(harness, env), creditUsd, local: localSandbox, runner, shellSecrets, gateway: codexGatewayOf(harness, env), proxyPort: proxied?.proxyPort ?? null, schema, schemaFile: answerFile?.path ?? null, timeoutMs });
   const { stdin, env: extraEnv } = built;
   if (answerFile?.env) Object.assign(extraEnv, answerFile.env);
-  const [cmd, args] = answerFile?.env ? ["/bin/sh", ["-c", ANSWER_SCHEMA_SH, "pendulum-answer", built.cmd, ...built.args]] : [built.cmd, built.args];
+  // Codex behind its executor (#1524): its profile denies no read then, so it never starts without one, and only in the
+  // outer sandbox, where the executor's namespace is made.
+  if (built.executor && !(outer && localSandbox?.executor)) throw new Error("refusing to start Codex: its profile was built for an executor, and the stage has none in an outer sandbox");
+  if (harness === "codex" && localSandbox?.executor && !built.executor) log(`${label}: Codex starts slowly in this stage: a path its sandbox denies has no literal name (a control character), so it keeps the denies in its profile and reads every file through a sandbox process`);
+  const [cmd, args] = answerFile?.env ? ["/bin/sh", ["-c", ANSWER_SCHEMA_SH, "pendulum-answer", built.cmd, ...built.args]] : built.executor ? codexExecutorLaunch(localSandbox.executor, built.executor.masks, built.executor.drop, built.cmd, built.args) : [built.cmd, built.args];
   if (cleared?.submodules?.length) Object.assign(extraEnv, harnessGitEnv(cleared.submodules));
   // The work lineage's passes: the worker's own state directory (outside the checkout, kept for the stage) and, with the
   // relay, its address. In the harness's own env, so they pass the runner's agent filter and reach its commands.

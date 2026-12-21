@@ -619,7 +619,7 @@ Each harness runs git on the host, outside its command sandbox.
 
 ### The outer sandbox on Linux
 
-On Linux the whole harness runs in `srt`, so what it runs on the host cannot:
+On Linux the whole harness runs in `srt`, so on the host it cannot:
 - read your home beyond its state, install and the stage's allow-list;
 - write outside the clone, the stage's directories and the harness's own state;
 - reach hosts beyond the sandboxes' list and the harness's API hosts;
@@ -627,13 +627,14 @@ On Linux the whole harness runs in `srt`, so what it runs on the host cannot:
 
 macOS has none: Seatbelt cannot nest.
 In the harness's own state, only what a run needs is writable; settings, hooks, MCP servers, plugins, skills and other projects are read-only.
-If `srt` leaves PATH mid-stage, the stage waits up to `PENDULUM_LOCAL_WAIT_MINUTES`, then Blocks naming `npm i -g @anthropic-ai/sandbox-runtime@~0.0.83`.
+If `srt` leaves PATH mid-stage, it waits up to `PENDULUM_LOCAL_WAIT_MINUTES`, then Blocks naming `npm i -g @anthropic-ai/sandbox-runtime@~0.0.83`.
 
-Codex runs in the outer sandbox only where its own sandbox starts inside it, checked once per machine, account and version set.
-Elsewhere `serve` says so once and Codex runs with the other guards.
+Codex runs in it only where its own sandbox starts inside, checked once per machine, account and version set.
+Elsewhere `serve` says so once and the other guards apply.
+Commands and file tools run in a login-free executor; `doctor --probe` warns where none starts.
 
-Copilot needs `/dev/net/tun`, `slirp4netns`, `iptables` and related tools inside the outer sandbox, checked once per machine.
-Where that fails, `serve` refuses `PENDULUM_HARNESS=copilot`.
+Copilot needs `/dev/net/tun`, `slirp4netns`, `iptables` and related tools inside it, checked once per machine.
+Failing that, `serve` refuses `PENDULUM_HARNESS=copilot`.
 On Linux Copilot gets a private `TMPDIR`, denied to its commands, and writes no logs: it would open both to every command.
 
 ### The GitHub token
@@ -641,7 +642,7 @@ On Linux Copilot gets a private `TMPDIR`, denied to its commands, and writes no 
 The harness holds no GitHub token; what it needs from GitHub is in `$PENDULUM_IN`.
 CI results come on request (`$PENDULUM_CI/pendulum-ci`) with the token's Actions read, only from jobs on the branch's commits or the default branch's head.
 Pendulum's own calls use this repository's fine-grained token, never your `gh` login.
-Each stage reads the token once from a pipe, never from its environment or a file, and no sandbox can read `/proc`.
+Each stage reads the token once from a pipe, never its environment or a file, and no sandbox can read `/proc`.
 
 ### What a stage reads under your home
 
@@ -662,7 +663,7 @@ Without the outer sandbox, Codex's commands list your home and read files made m
 
 ### The sandbox probes
 
-Before every Copilot start, and every Claude Code start on Linux, a probe runs one sandboxed command against a local stand-in model (no network or bill).
+Before every Copilot start, and Claude Code's on Linux, a probe runs one sandboxed command against a local stand-in model (no network or bill).
 The command must not see secrets or write your home.
 It must find `.git/config` read-only, an off-list host refused, and node and toolchain running.
 A broken rule Blocks the stage (`sandbox`).
