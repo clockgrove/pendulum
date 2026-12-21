@@ -38,7 +38,7 @@ import { routeInputs, routeStageAccount, stageMoves } from "./lib/accounts.mjs";
 import { harnessLimits, routeLimits } from "./lib/route-holds.mjs";
 import { accountGate, authorGate, choiceGate, planGate } from "./lib/objective-trust.mjs";
 import { stageStart } from "./lib/objective-cap.mjs";
-import { REVIEWER_ACCOUNT_ENV, chosenInputs, ranWith, rebaseEffortOf, reviewerStageEnv, stageAccountName } from "./lib/choice.mjs";
+import { REVIEWER_ACCOUNT_ENV, choiceLabels, chosenInputs, ranWith, rebaseEffortOf, reviewerStageEnv, stageAccountName } from "./lib/choice.mjs";
 import { credentialChecks } from "./doctor.mjs";
 import { EARLIER_FILE, RULE_FILES_FILE, earlierReview, exitFromOut, handoverCarrier, handoverChecker, heldRefusal, handoverPosted, handoverRebase, noReviewReason, openHandoff, postNote, postReplies, publishPr, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewMissed, reviewPost, reviewRerun, reviewRetry, reviewsCover } from "./lib/handoff.mjs";
 import { TRIAGE_MODEL, confidenceFloor, openTriage, pendulumKeys, triageGoal } from "./lib/triage.mjs";
@@ -1337,6 +1337,18 @@ export const roundHere = ({ conflict, cover, overBudget, limited = false, thirdP
   !conflict && !!cover && !cover.review && !cover.block && !overBudget && !limited && !thirdParty && leftMs >= roundMs && leftUsd >= roundUsd;
 
 /**
+ * Whether a review stage runs the review pass the answer gate asks for itself (#1527) rather than end for a new stage to
+ * run it: a delivered exit (`decision`) not already sent again, and not met by the harness's usage limit; a cover
+ * (coverAfter) whose review pass is the gate's, on the stage's own answer (`cover.answer`): not maintainers' decisions
+ * applied, nor a person's push taken (`cover.taken`), nor a Block (`cover.block`, `cover.unrecorded`); not on a PR that
+ * conflicts (the send-back reviews after the rebase), nor past its dollar cap, nor when the finding check met the usage
+ * limit (`limited`); and only after a pass whose reviewer ran (`reviewed`), while the time and dollars it took (`passMs`,
+ * `passUsd`) are still left (`leftMs`, `leftUsd`): an answer-only pass's cost is no measure of a review pass's.
+ */
+export const reviewHere = ({ decision, cover, conflict, overBudget, reviewed, limited = false, leftMs, passMs, leftUsd, passUsd }) =>
+  decision.exit === "delivered" && !decision.rerun && !decision.usageLimit && !conflict && !!cover?.review && !!cover.answer && !cover.taken && !cover.block && !cover.unrecorded && !overBudget && reviewed === true && !limited && leftMs >= passMs && leftUsd >= passUsd;
+
+/**
  * How many gate holds in a row the commits a review stage's review read were, counted since the Objective's last
  * activation, restart, Block or PR Question (`read()`: stop.mjs readRecoveryEpoch, as readAnswerRounds counts the
  * answer rounds), so a person's resume gives them back (session.mjs coveredHead `since`). A read that fails keeps
@@ -1672,6 +1684,11 @@ async function main() {
   // only to judge answers already made (checkState judgeOnly on the PR's answer-rounds record since the last re-entry).
   let afterBlock = null;
   let judgeOnly = false;
+  // The review passes this stage ran (#1527): its first, and each the answer gate asked for that it ran itself
+  // (reviewHere). Each is one review round in the report, as a stage started for it was.
+  let reviewPasses = 1;
+  // A review pass this stage took itself (reviewHere) whose reviewer has not run yet: it counts once it has.
+  let passOwed = false;
   const rerunRecord = () => (afterBlock ? { afterBlock, repeated: [] } : null);
   // The harness and model labels this Objective runs on (objective-trust.mjs choiceGate), recorded with its usage.
   let chosenLabels = [];
@@ -1690,7 +1707,7 @@ async function main() {
       usageDir,
       mask: [eventsFile, join(usageDir, CALL_LOG)],
       secrets: stageSecrets(),
-      fields: () => ({ progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), account: process.env.PENDULUM_STAGE_ACCOUNT ?? null, spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, passes, credentialBasis: "see worker", billing: credentialBilling, reentry, rerun: rerunRecord(), judgeOnly, workerKey: relay ? relay.totals() : null, reviewer: reviewerUsage() }),
+      fields: () => ({ progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), account: process.env.PENDULUM_STAGE_ACCOUNT ?? null, spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, passes, credentialBasis: "see worker", billing: credentialBilling, reentry, rerun: rerunRecord(), judgeOnly, reviewPasses, workerKey: relay ? relay.totals() : null, reviewer: reviewerUsage() }),
       sessionOf: (recs) => sessionsOf(recs),
     }),
   );
@@ -1745,7 +1762,7 @@ async function main() {
       // decision call asked outside the stage's decider (the edit check when the harness's credential could not be read) is written now.
       await settleDecisionCosts();
       await flushDecisionSpend(repo, token, { role: "review" });
-      usage = writeUsage(usageDir, { lfsRequests: lfsAsked?.records() ?? [], progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, records, passes, exit, reason, outage, usageLimit, reentry, rerun: rerunRecord(), judgeOnly, workerKey, credentialBasis: "see worker", billing: credentialBilling, harnessVersion: harnessVersion(inputs.harness), reviewer: reviewerUsage(), session, faults });
+      usage = writeUsage(usageDir, { lfsRequests: lfsAsked?.records() ?? [], progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, records, passes, exit, reason, outage, usageLimit, reentry, rerun: rerunRecord(), judgeOnly, reviewPasses, workerKey, credentialBasis: "see worker", billing: credentialBilling, harnessVersion: harnessVersion(inputs.harness), reviewer: reviewerUsage(), session, faults });
     } finally {
       // Only now, and whatever happened: the transcript's archive above is made in Pendulum's temp directory (its TMPDIR).
       dropOwned(tmp.pendulum);
@@ -1948,7 +1965,7 @@ async function main() {
     const secrets = [...Object.values(cred.env), ...Object.values(reviewerCred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey];
     maskMarked(usageDir, "events.jsonl", secrets);
     maskMarked(usageDir, CALL_LOG, secrets);
-    if (!existsSync(join(usageDir, "result.json"))) writeUsage(usageDir, { progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, records: recs, passes, exit: "stopped", reason: why, credentialBasis: "see worker", billing: credentialBilling, reentry, rerun: rerunRecord(), judgeOnly, workerKey: relay ? relay.totals() : null, reviewer: reviewerUsage() });
+    if (!existsSync(join(usageDir, "result.json"))) writeUsage(usageDir, { progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, records: recs, passes, exit: "stopped", reason: why, credentialBasis: "see worker", billing: credentialBilling, reentry, rerun: rerunRecord(), judgeOnly, reviewPasses, workerKey: relay ? relay.totals() : null, reviewer: reviewerUsage() });
     progress.flushNow();
   };
   const stopNow = async (cause) => {
@@ -1992,6 +2009,12 @@ async function main() {
   }
   Object.assign(inputs, chosen.inputs);
   chosenLabels = chosen.labels;
+  // Whether the Objective's choice labels (harness, models, hosts) are still the ones this stage started on (#1527): a
+  // review pass this stage runs itself runs on what it set up; a change, or labels it cannot read, is a new stage's.
+  const choiceUnchanged = async () => {
+    const now = await getIssue(repo, issue, token).then((d) => choiceLabels(d.labels), () => null);
+    return !!now && now.join("\n") === choiceLabels(chosenLabels).join("\n");
+  };
   // A foundation Objective (`pendulum:foundation`, trusted as the choice labels are): its review gets the foundation pass too.
   const foundation = !!chosen.foundation;
   // The hosts its approved `pendulum:host:` labels open, for this stage's sandboxes alone (local.mjs openStageHosts).
@@ -2122,8 +2145,9 @@ async function main() {
   }
   // What Pendulum's reviews on the PR cover (handoff.mjs reviewsCover): the first pass, and the foundation pass. Whether
   // the head still needs a pass is decided once the branch is in Pendulum's mirror (reviewScope, below).
-  const reviews = await listReviews(repo, pr.number, token);
-  const covered = reviewsCover(reviews, issue);
+  // Read again for a review pass this stage runs itself (#1527, reviewHere).
+  let reviews = await listReviews(repo, pr.number, token);
+  let covered = reviewsCover(reviews, issue);
 
   // Pendulum's git runs only in its own mirror (lib/outbox.mjs): the branch reaches the agent's checkout as a bundle, and
   // every git command there runs in the agent's sandbox (on Actions, as the agent uid). What this stage answers for
@@ -2486,6 +2510,11 @@ async function main() {
   // validation's after it (#700). A head known red before the reviewer starts gets its fix passes first, as does any
   // head when no reviewer or answer pass runs beside the wait, or the validation is the commands alone; a red there that
   // stays red is Blocked before any review.
+  // Each review pass of this stage (#1527): the first, and each one the answer gate asks for that this stage runs itself
+  // (reviewHere) rather than end for a new stage to run it. From here a pass runs as a stage started on its head would.
+  pass: for (;;) {
+  const passAt = Date.now();
+  const passUsd = sumSpend(records).usd;
   const marks = await headMarks(repo, pr.number, issue, pr.head.sha, token);
   // One review pass per chunk of work (#350). A head Pendulum's review covers (the head it read, with that stage's own
   // answer and fix passes after it: session.mjs coveredHead), or only a rebase of it, gets no second pass: it is
@@ -2764,6 +2793,11 @@ async function main() {
     mark(reviewRec, reviewRec);
     records.push(reviewRec);
     release("review");
+    // A review pass this stage runs itself counts once its reviewer has run (#1527).
+    if (passOwed) {
+      reviewPasses += 1;
+      passOwed = false;
+    }
   }
   foundationFailed();
   // The pass beside the reviewer ended the stage: its end, with nothing posted (the next stage reviews the head it works on).
@@ -3649,6 +3683,40 @@ async function main() {
       }
       if (conflict && decision.exit === "delivered") heldFindings = decision.reason;
     }
+    // The review pass the answer gate asks for runs in this stage (#1527) after a pass whose reviewer ran, while what that
+    // pass took, in time and dollars, is left, no maintainer's comment came meanwhile (a stage started for it would apply
+    // it) and the choice labels are the ones the stage started on (choiceUnchanged): the same reviewer,
+    // prompt and limits as a stage started for it, on the commits after the head this stage covers. Any other such pass
+    // ends the stage, and the review label starts the next (coverExit).
+    if (reviewHere({ decision, cover, conflict, overBudget, reviewed: !alreadyReviewed, limited: !!findingCheck.limited(), leftMs: remainingMs(deadlineAt), passMs: Date.now() - passAt, leftUsd: Number(passCap()) > 0 ? Number(passCap()) - sumSpend(records).usd : Infinity, passUsd: sumSpend(records).usd - passUsd }) && !(await unreadNow(repo, { issue, prNumber: pr.number, self: await progress.self() }, token, jobRead).then((r) => r?.unread?.length ?? 1, () => 1)) && (await choiceUnchanged())) {
+      // The exit this pass committed to (beforeExit) is not the stage's end: a stop that came meanwhile ended nothing, so
+      // the stage stops on it now, as confirmRunning does; a later one fences the next pass as any stop does.
+      const stoppedMeanwhile = reopenExit();
+      if (stoppedMeanwhile) {
+        void stopNow(stoppedMeanwhile);
+        await holdIfStopped();
+      }
+      log(`${cover.why}; the review runs again in this stage on ${cover.doubted ? `the changes to ${listed(cover.doubted.paths)} in ` : ""}the commits after ${String(reviewedAt).slice(0, 7)} (pass ${cover.held} of ${HELD_PASSES} on an answer the gate held)`);
+      // As a stage started on this head would: the PR and its reviews read again, nothing held or running beside it, no
+      // decision unread.
+      passOwed = true;
+      // The stage's reds and default-branch probes start again, as a new stage's do (fix-progress.mjs openProgressCheck).
+      stageProgress.seen.length = 0;
+      stageProgress.probes.clear();
+      heldRed = null;
+      overlap = null;
+      preOverlap = null;
+      stopOverlap = null;
+      owedRounds = null;
+      fixTexts.length = 0;
+      newDecisions = [];
+      afterPush = [];
+      pr = await getPr(repo, pr.number, token);
+      reviews = await listReviews(repo, pr.number, token);
+      covered = reviewsCover(reviews, issue);
+      await progress(`review pass ${reviewPasses} in this stage, on ${String(outbox.expected() || pr.head.sha).slice(0, 7)}`);
+      continue pass;
+    }
     await dropOnce();
     // The finding check met the stage harness's usage limit with nothing else to answer: the stage ends as a pass meeting
     // it does (paused locally until the reset, held or Blocked `provider-quota` elsewhere), never the check's own Block.
@@ -3746,6 +3814,7 @@ async function main() {
     const applied = asked ?? (ended?.exit === decision.exit ? ended : null) ?? (await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: decision.exit, reason: decision.reason, question: decision.question ?? "", detail: decision.exit === "blocked" ? (decision.detail ?? validation.lastOutput) : "", notify: inputs.notify, stage: "review", fix, cause: decision.cause, commands: blockCommands(decision, inputs), unjudged: decision.unjudged === true }, token));
     await finish(applied?.exit ?? decision.exit, applied?.exit === decision.exit ? decision.reason : (applied?.reason ?? decision.reason));
     return;
+  }
   }
   }
 }
