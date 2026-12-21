@@ -8,7 +8,8 @@ import { test } from "node:test";
 import { SHELL_SECRET_KEYS, codexRunner, codexSandboxCheck, harnessCommand } from "../scripts/lib/harness.mjs";
 import { captureSession, dropSessions, holdSession, preparePendulumHome, realRoots, runnerLaunch } from "../scripts/lib/claude-runner.mjs";
 import { CODEX_RUNNER_HOME, CODEX_RUNNER_SESSION_ROOT, CONFINEMENT_PROBE, DECOY_LAUNCH, PROBE_MARKER, codexRunnerLayout, presentPaths, resetCodexState } from "../scripts/lib/codex-runner.mjs";
-import { GitRefusal, LOCAL_DOMAINS, codexExecutorMasks, codexLocalConfig, gitRefusalReason } from "../scripts/lib/local.mjs";
+import { CODEX_SESSIONS_MARK, GitRefusal, LOCAL_DOMAINS, bwrapSocketsScript, codexExecutorMasks, codexLocalConfig, codexStageSessions, gitRefusalReason, harnessHomeGuards } from "../scripts/lib/local.mjs";
+import { codexSessionRoot } from "../scripts/lib/codex-threads.mjs";
 import { codexExecutorLaunch } from "../scripts/lib/codex-executor.mjs";
 
 const AGENT = { user: "pendulum-agent", uid: 1002, home: "/home/pendulum-agent", tmp: "/home/pendulum-agent/tmp", allow: new Set() };
@@ -36,6 +37,7 @@ test("Codex on a runner: its own sandbox with local mode's profile fitted to the
   assert.equal(c.default_permissions, '"pendulum"');
   assert.equal(c.approval_policy, '"never"');
   assert.equal(c["features.network_proxy"], "true", "the domain list holds only with Codex's proxy");
+  assert.equal(c["features.plugins"], "false", "no skill from a plugin installed in the Codex home: a stage loads the repository's");
   const profile = c["permissions.pendulum"];
   for (const root of [CLONE, AGENT.tmp, ...["/.npm", "/.cache", "/.local/share/pnpm", "/.bun", "/.yarn"].map((p) => AGENT.home + p)]) assert.ok(profile.includes(`"${root}"=true`), `${root}: a writable root`);
   assert.ok(!profile.includes(`"${AGENT.home}"=true`), "never the agent's home: its start-up files and Codex's own state stay unwritable");
@@ -74,15 +76,33 @@ test("in its executor Codex's profile denies no read, and the launch hides each 
   const masks = codexExecutorMasks({ ...opts, drives: [] });
   // An allow-list: whatever else a Codex home holds or gains is absent, a login Codex is renaming into place (`.auth-*`) too.
   assert.deepEqual(masks.homes, ["/h/.codex"]);
-  assert.deepEqual(masks.shown, ["/h/.codex/skills", "/h/.codex/plugins"], "of the stage's Codex home, the skills alone");
+  assert.deepEqual(masks.shown, ["/h/.codex/skills/.system"], "of the stage's Codex home, its built-in skills alone");
   assert.ok(denied.some((p) => p === "/h/.codex/.auth-*"), "without an executor the profile denies that login too");
   assert.deepEqual([...masks.paths, "/proc"].sort(), denied.filter((p) => !p.startsWith("/h/.codex/")).sort(), "nothing else the profile denied is left readable: /proc is the executor's own");
   const [cmd, args] = codexExecutorLaunch({ bwrap: "/usr/bin/bwrap", codex: "codex", home: "/u/x", hosts: "/u/hosts", empty: "/u/empty", drives: ["/mnt/c"], keep: ["/mnt/c/w/repo", "/d"] }, masks, ["CODEX_API_KEY"], "codex", ["exec", "-"]);
   assert.equal(cmd, "/bin/bash");
-  assert.deepEqual(args.slice(3), ["bash", "/usr/bin/bwrap", "codex", "/u/x", "/u/hosts", "/u/empty", "1", "/mnt/c", "1", "/mnt/c/w/repo", "1", "/h/.codex", "2", ...masks.shown, String(masks.paths.length), ...masks.paths, "1", "CODEX_API_KEY", "codex", "exec", "-"]);
+  assert.deepEqual(args.slice(3), ["bash", "/usr/bin/bwrap", "codex", "/u/x", "/u/hosts", "/u/empty", "1", "/mnt/c", "1", "/mnt/c/w/repo", "1", "/h/.codex", "1", ...masks.shown, String(masks.paths.length), ...masks.paths, "1", "CODEX_API_KEY", "codex", "exec", "-"]);
   const odd = mkdtempSync(join(tmpdir(), "odd-"));
   writeFileSync(join(odd, "a\nb"), "");
   assert.equal(codexExecutorMasks({ ...opts, home: odd, homeRead: [], drives: [] }), null, "a path the profile matches with a wildcard has no literal name: the stage keeps the profile's denies");
+});
+
+test("a local Codex stage's sessions are the Objective's own directory: one mount, read where it is, no rollout kept read-only one by one (#1540)", () => {
+  const root = mkdtempSync(join(tmpdir(), "cs-"));
+  const home = join(root, "home");
+  const real = join(home, ".codex", "sessions");
+  mkdirSync(join(real, "2026", "12", "20"), { recursive: true });
+  writeFileSync(join(real, "2026", "12", "20", "rollout-a.jsonl"), "");
+  const guarded = (ownSessions) => harnessHomeGuards("codex", {}, home, { now: Date.UTC(2026, 11, 20, 12), ownSessions }).filter((p) => p === real || p.startsWith(`${real}/`));
+  assert.deepEqual(guarded(false), [join(real, "2026", "12", "20", "rollout-a.jsonl")], "without it: one read-only path per rollout");
+  assert.deepEqual(guarded(true), [real], "with it: the developer's sessions read-only whole, one mount, under the Objective's");
+  const own = codexStageSessions(join(root, "ws", "codex-sessions"), {}, home);
+  assert.deepEqual(own.bind, [own.dir, real]);
+  assert.equal(own.mark, join(real, CODEX_SESSIONS_MARK));
+  assert.ok(existsSync(join(own.dir, CODEX_SESSIONS_MARK)), "the mark Codex's launch checks is in the Objective's directory only");
+  assert.equal(codexSessionRoot({ CODEX_HOME: join(home, ".codex"), PENDULUM_LOCAL_SANDBOX: JSON.stringify({ codexSessions: own.dir }) }), own.dir, "its rollouts are read there");
+  assert.equal(codexSessionRoot({ CODEX_HOME: join(home, ".codex") }), real);
+  assert.ok(bwrapSocketsScript("/usr/bin/bwrap", null, null, [own.bind]).includes(` --bind '${own.dir}' '${real}'`), "mounted by the outer sandbox's bubblewrap");
 });
 
 test("Codex's .git rules name the clone's .git only; no rule is relative to every workspace root (#1098)", () => {

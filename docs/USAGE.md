@@ -274,7 +274,7 @@ Pendulum never pushes to a protected path: `.github/`, `CODEOWNERS`, `.agents/sk
 
 ## Commands
 
-Pendulum's skills ([Agent Skills](https://agentskills.io)) load the same way in Claude Code, Codex and GitHub Copilot CLI. Ask in plain words, or use the command if your session picks the wrong skill. Claude Code names each `/pendulum:<skill>`; Codex and Copilot list them among their skills.
+Pendulum's skills ([Agent Skills](https://agentskills.io)) load alike in Claude Code, Codex and Copilot CLI. Ask in plain words; use the command if your session picks wrongly. Claude Code names each `/pendulum:<skill>`; Codex and Copilot list them as skills.
 
 | Say | Command | What it does |
 | --- | --- | --- |
@@ -292,9 +292,9 @@ Pendulum's skills ([Agent Skills](https://agentskills.io)) load the same way in 
 | "Show the Pendulum scorecard." | [`/pendulum:pendulum-score`](../plugin/skills/pendulum-score/SKILL.md) | Prints walk-away, quality, operator minutes and cost per Objective |
 | "What did Pendulum cost this month?" | [`/pendulum:pendulum-report`](../plugin/skills/pendulum-report/SKILL.md) `[scope]` | Presents `pendulum report --json` as you ask ([REPORT.md](REPORT.md)) |
 
-The worker follows [`pendulum-objective-plan`](../plugin/skills/pendulum-objective-plan/SKILL.md), [`pendulum-implement-split`](../plugin/skills/pendulum-implement-split/SKILL.md), [`pendulum-prove-acceptance`](../plugin/skills/pendulum-prove-acceptance/SKILL.md) and [`pendulum-deliver-pr`](../plugin/skills/pendulum-deliver-pr/SKILL.md), in that order. The reviewer follows [`pendulum-review-pr`](../plugin/skills/pendulum-review-pr/SKILL.md).
+The worker follows [`pendulum-objective-plan`](../plugin/skills/pendulum-objective-plan/SKILL.md), [`pendulum-implement-split`](../plugin/skills/pendulum-implement-split/SKILL.md), [`pendulum-prove-acceptance`](../plugin/skills/pendulum-prove-acceptance/SKILL.md) and [`pendulum-deliver-pr`](../plugin/skills/pendulum-deliver-pr/SKILL.md), in order. The reviewer follows [`pendulum-review-pr`](../plugin/skills/pendulum-review-pr/SKILL.md). Stages skip your plugins' skills: commit what they need.
 
-Install Pendulum as a plugin ([Quick start](../README.md#quick-start)): skill-only installers (`npx skills add`, `gh skill install`) copy the skills without their scripts.
+Install Pendulum as a plugin ([Quick start](../README.md#quick-start)): skill-only installers (`npx skills add`, `gh skill install`) copy skills without their scripts.
 
 `/pendulum:pendulum-run --here` and, by default, `/pendulum:pendulum-review-here` run in your own session, unsandboxed, as you, outside Pendulum's spending caps.
 

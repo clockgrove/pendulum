@@ -1776,7 +1776,10 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   // Innermost, Codex's developer instructions from the stage's file (context.mjs CODEX_INSTRUCTIONS_SH).
   const [ownCmd, ownArgs] = built.instructionsFile ? ["/bin/sh", ["-c", CODEX_INSTRUCTIONS_SH, "pendulum-instructions", built.instructionsFile, built.cmd, ...built.args]] : [built.cmd, built.args];
   const [inCmd, inArgs] = built.executor ? codexExecutorLaunch(localSandbox.executor, built.executor.masks, built.executor.drop, ownCmd, ownArgs) : [ownCmd, ownArgs];
-  const [cmd, args] = answerFile?.env ? ["/bin/sh", ["-c", ANSWER_SCHEMA_SH, "pendulum-answer", inCmd, ...inArgs]] : [inCmd, inArgs];
+  const [xCmd, xArgs] = answerFile?.env ? ["/bin/sh", ["-c", ANSWER_SCHEMA_SH, "pendulum-answer", inCmd, ...inArgs]] : [inCmd, inArgs];
+  // Codex's sessions in the outer sandbox are the Objective's own directory (local.mjs codexStageSessions), by its mark:
+  // without that mount Codex would write the developer's sessions, which nothing there keeps read-only then.
+  const [cmd, args] = harness === "codex" && outer && localSandbox?.codexSessionsMark ? ["/bin/sh", ["-c", CODEX_SESSIONS_CHECK, "pendulum-sessions", localSandbox.codexSessionsMark, xCmd, ...xArgs]] : [xCmd, xArgs];
   if (cleared?.submodules?.length) Object.assign(extraEnv, harnessGitEnv(cleared.submodules));
   // The work lineage's passes: the worker's own state directory (outside the checkout, kept for the stage) and, with the
   // relay, its address. In the harness's own env, so they pass the runner's agent filter and reach its commands.
@@ -2456,6 +2459,9 @@ export function callDir(prefix, env = process.env) {
 
 /** Whether a refusal is the provider rejecting the reasoning effort Pendulum set (Codex's `param`, structure only). */
 export const effortRefused = (r) => !!r && r.status === 400 && r.param === "reasoning.effort";
+
+/** Codex's launch in a stage with its own sessions directory: `sh -c CODEX_SESSIONS_CHECK name <mark> <command...>`; exit 71 without the mark. */
+export const CODEX_SESSIONS_CHECK = 'm="$1"; shift; [ -e "$m" ] || { echo "pendulum: the Objective\'s Codex sessions directory is not mounted; refusing to start Codex on the developer\'s sessions" >&2; exit 71; }; exec "$@"';
 
 /**
  * One decision call on the stage's own harness and login (adapters/decider-harness.mjs): decisionLaunch's command with
