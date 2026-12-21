@@ -29,7 +29,7 @@ import { parked, stageStopSignal, stageStopped, stopping } from "./stop.mjs";
 import { noteFault } from "./faults.mjs";
 import { harnessActivity } from "./logic.mjs";
 import { logTime, whenText } from "./clock.mjs";
-import { contextSettings, promptWithRules } from "./context.mjs";
+import { CODEX_INSTRUCTIONS_FILE, contextSettings, promptWithRules } from "./context.mjs";
 import { codexRoleArgs, gatewayModel } from "./codex-roles.mjs";
 import { codexExecutorLaunch } from "./codex-executor.mjs";
 import { AGENT_SHELL_TELEMETRY_OFF, GitRefusal, TRANSCRIPT_EXIT, TRANSCRIPT_RULE, transcriptLaunch, HARNESS_GIT_ENV, claudeLocalSettings, claudeRunnerSettings, clearHarnessConfig, codexExecutorMasks, codexLocalConfig, codexShellExclude, copilotCacheHome, copilotHomeFiles, copilotTmpdir, harnessGitEnv, isLocal, openedStageHosts, pinnedInode, runnerDomains, sandboxedVersion, srtConfined, SRT_FLOOR, srtAtFloor, srtVersion, stageTemp } from "./local.mjs";
@@ -446,6 +446,15 @@ export const NO_INSTRUCTION_FILES = Object.freeze({
   copilot: { args: ["--no-custom-instructions"] },
 });
 
+/** A file's text, or null without one. */
+const readOr = (file) => {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+};
+
 /**
  * The command line for one run. `resume` is the session id of the run to continue
  * (Claude --resume, Codex exec resume, Copilot --resume); `agent` names a pinned
@@ -460,7 +469,10 @@ export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, 
   // The credentials kept from the model's commands: every one, less the worker secrets opted in to its shell.
   const hidden = hiddenFromShell(shellSecrets);
   // Fewer and smaller model calls (lib/context.mjs): the harness's rules, and the settings that go with them.
-  const context = contextSettings(harness, { model, compaction, cacheMs, agent });
+  // A local Codex stage's repository instructions travel with them (checkout.mjs codexInstructions): Codex loads no
+  // AGENTS.md from its untrusted clone. Never a reviewer call's (`instructions` false).
+  const repository = harness === "codex" && instructions && local?.codexDir ? readOr(join(local.codexDir, CODEX_INSTRUCTIONS_FILE)) : null;
+  const context = contextSettings(harness, { model, compaction, cacheMs, agent, repository });
   // Local mode (a developer's box): each harness runs its model's commands in its own sandbox, configured by
   // lib/local.mjs to one bar. On a runner and in a cloud sandbox VM (`runner`: the agent uid's checkout, home and temp
   // directory), every harness runs its commands in its own sandbox to the same bar (claudeRunnerSettings,

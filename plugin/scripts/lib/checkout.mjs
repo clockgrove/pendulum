@@ -23,6 +23,7 @@ import { NetworkDown, OUTAGE, downFor, githubOrigin, machineDown, machineKey, mi
 import { WORKFLOW_FILE, isSandboxHost, restoreCwd, workflowEnv, workflowSetsElsewhere } from "./local.mjs";
 import { noteSetupStart, prepareClaudeHome, preparePendulumHome, runnerLayout } from "./claude-runner.mjs";
 import { CODEX_RUNNER_HOME, codexRunnerRoles } from "./codex-runner.mjs";
+import { CODEX_INSTRUCTIONS_FILE, CODEX_PROJECT_DOC_BYTES, agentsFiles, codexRepositoryInstructions } from "./context.mjs";
 import { CODEX_ROLES, CODEX_ROLE_SOURCE, codexRoleFields, codexRoleFiles, codexRoleText } from "./codex-roles.mjs";
 import { copilotRunnerLayout, prepareCopilotHome } from "./copilot-runner.mjs";
 
@@ -145,7 +146,16 @@ export async function installPlugin(checkout, pluginRoot = PLUGIN_ROOT, { harnes
   const local = backend(env).sandbox.harness(env);
   if (harness === "claude" && local?.claudeDir) await claudePlugin(checkout, local.claudeDir, env);
   // Codex's roles for this stage, in the usage directory as well (codexRoles).
-  else if (harness === "codex" && local?.codexDir) await codexRoles(checkout, local.codexDir, env);
+  else if (harness === "codex" && local?.codexDir) {
+    await codexRoles(checkout, local.codexDir, env);
+    // And the repository's AGENTS.md instructions, which Codex loads from no untrusted clone (codexInstructions).
+    const ls = await inSandbox('cd "$1" && git ls-files -s -z -- AGENTS.md ":(glob)**/AGENTS.md"', [checkout]);
+    if (ls.code !== 0) throw new Error(`git ls-files failed in ${checkout}: ${String(ls.stderr).trim().slice(0, 200)}`);
+    const root = agentsFiles(ls.stdout).find((f) => f.path === "AGENTS.md");
+    const blob = root ? await inSandbox('cd "$1" && git cat-file blob "$2" | head -c "$3"', [checkout, root.oid, String(CODEX_PROJECT_DOC_BYTES)]) : null;
+    if (blob && blob.code !== 0) throw new Error(`AGENTS.md could not be read from ${checkout}'s index: ${String(blob.stderr).trim().slice(0, 200)}`);
+    codexInstructions(local.codexDir, codexRepositoryInstructions(checkout, ls.stdout, blob?.stdout ?? ""));
+  }
   // On a runner and in a cloud sandbox VM the same copy, in Pendulum's own HOME for Claude Code, made afresh first
   // (lib/claude-runner.mjs): the agent reads it and never writes it.
   else if (harness === "claude" && agentUser() && backend(env).name !== "local") {
@@ -212,6 +222,19 @@ export async function codexRoles(checkout, dir, env = process.env, { shared = fa
     };
     open(dir);
   }
+}
+
+/**
+ * Write a local Codex stage's repository instructions (context.mjs codexRepositoryInstructions) beside its roles in
+ * `dir`, a place no agent can write, or leave none: the launch reads them from there (harness.mjs harnessCommand).
+ */
+export function codexInstructions(dir, text) {
+  const file = join(dir, CODEX_INSTRUCTIONS_FILE);
+  rmSync(file, { force: true });
+  if (!text) return null;
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(file, text);
+  return file;
 }
 
 /** claudePlugin's files, by path under its directory: the plugin's manifest and skills, and agents.json. */

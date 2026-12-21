@@ -52,11 +52,12 @@ export function contextRules(harness, { cacheMs = null } = {}) {
  * prefix stays one), and the longer Bash timeout where the cache outlasts it. Copilot has no such channel: its rules
  * travel in the prompt (promptWithRules). A run launched as an agent reads them in its agent file, once.
  */
-export function contextSettings(harness, { model = null, compaction = null, cacheMs = null, agent = null } = {}) {
+export function contextSettings(harness, { model = null, compaction = null, cacheMs = null, agent = null, repository = null } = {}) {
   if (harness === "codex") {
     const limit = compaction ? null : codexCompactionDefault(model);
     return {
-      args: ["-c", `developer_instructions=${JSON.stringify(contextRules("codex"))}`, ...(limit ? ["-c", `model_auto_compact_token_limit=${limit}`] : [])],
+      // `repository`: the repository's own instructions after the rules (codexRepositoryInstructions), where Codex loads none.
+      args: ["-c", `developer_instructions=${JSON.stringify([contextRules("codex"), ...(repository ? [repository] : [])].join("\n\n"))}`, ...(limit ? ["-c", `model_auto_compact_token_limit=${limit}`] : [])],
       env: {},
     };
   }
@@ -68,6 +69,43 @@ export function contextSettings(harness, { model = null, compaction = null, cach
     return { args: ["--append-system-prompt", contextRules("claude", { cacheMs })], env: hour ? { BASH_MAX_TIMEOUT_MS: String(CLAUDE_WAIT_MS.hour) } : {} };
   }
   return { args: [], env: {} };
+}
+
+/** Codex's own bound on the project instructions it loads: its `project_doc_max_bytes` default (0.177.3). */
+export const CODEX_PROJECT_DOC_BYTES = 32 * 1024;
+/** The file of a local Codex stage's role directory that holds codexRepositoryInstructions' text (checkout.mjs codexInstructions). */
+export const CODEX_INSTRUCTIONS_FILE = "repository-instructions.md";
+
+/**
+ * The repository's AGENTS.md instructions for a local Codex stage, as developer instructions (contextSettings
+ * `repository`), or null when it tracks none (#1542). Codex 0.177.3 loads no AGENTS.md of a project marked untrusted
+ * (agents_md.rs), and a local stage's clone is marked so, since trust also loads the clone's `.codex/config.toml`, hooks
+ * and rules, which the model can write (local.mjs codexLocalConfig). No config key loads them without trust, so
+ * Pendulum carries them: the root file's text as Codex frames it (`root`: the blob the index tracks, to Codex's own
+ * bound), and each nested file by name for its folder, which the worker reads with its own tools. `listing`:
+ * `git ls-files -s -z` of the AGENTS.md paths. Counted: a regular file the index tracks (never a link, mode 120000, nor
+ * an untracked file); a nested path with a backquote or a control character is left out, since the text quotes it.
+ */
+export function codexRepositoryInstructions(clone, listing, root = "") {
+  const rows = agentsFiles(listing);
+  const nested = rows.filter((r) => r.path !== "AGENTS.md" && ![...r.path].some((c) => c === "`" || c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)).sort((a, b) => (a.path < b.path ? -1 : 1));
+  const text = rows.some((r) => r.path === "AGENTS.md") ? Buffer.from(String(root)).subarray(0, CODEX_PROJECT_DOC_BYTES).toString("utf8").trim() : "";
+  const parts = [];
+  if (text) parts.push(`# AGENTS.md instructions for ${clone}\n\n<INSTRUCTIONS>\n${text}\n</INSTRUCTIONS>`);
+  if (nested.length) parts.push(["# AGENTS.md files for parts of this repository", "", "These folders have an AGENTS.md of their own. Before you read or change a file under one of them, read that folder's AGENTS.md and follow it there. A deeper folder's file adds to those above it.", "", ...nested.map(({ path }) => `- \`${dirname(path)}/\`: \`${path}\``)].join("\n"));
+  return parts.length ? parts.join("\n\n") : null;
+}
+
+/** The AGENTS.md files a `git ls-files -s -z` listing tracks as regular files, merged (stage 0): [{path, oid}]. */
+export function agentsFiles(listing) {
+  return String(listing || "")
+    .split("\0")
+    .map((l) => l.split("\t"))
+    // A path with a tab in it splits further and is left out whole.
+    .filter((cols) => cols.length === 2)
+    .map(([meta, path]) => ({ meta: meta.split(" "), path }))
+    .filter(({ meta, path }) => (meta[0] === "100644" || meta[0] === "100755") && meta[2] === "0" && (path === "AGENTS.md" || path.endsWith("/AGENTS.md")))
+    .map(({ meta, path }) => ({ path, oid: meta[1] }));
 }
 
 /** A prompt with the harness's rules ahead of it, for a harness with no instruction channel (Copilot). */
