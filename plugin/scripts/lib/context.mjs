@@ -6,7 +6,7 @@
 // of a running command or sleeps, 34% single reads; a call whose previous call was under a minute ago missed the
 // prompt cache 0% of the time, one to three minutes 6%, three to five 36%, ten to thirty 70%.
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -104,7 +104,7 @@ export function agentsFiles(listing) {
     // A path with a tab in it splits further and is left out whole.
     .filter((cols) => cols.length === 2)
     .map(([meta, path]) => ({ meta: meta.split(" "), path }))
-    .filter(({ meta, path }) => (meta[0] === "100644" || meta[0] === "100755") && meta[2] === "0" && (path === "AGENTS.md" || path.endsWith("/AGENTS.md")))
+    .filter(({ meta, path }) => (meta[0] === "100644" || meta[0] === "100755") && meta[2] === "0" && basename(path) === "AGENTS.md")
     .map(({ meta, path }) => ({ path, oid: meta[1] }));
 }
 
