@@ -1147,7 +1147,7 @@ export const STATE_LABELS = {
  * The Done pass's work (dispatch.mjs): each recently closed Objective this process tends (its backend's `tends`) whose
  * finish is due by its records (`ran[number]`: `{ran, finished}`, whether a stage of it left an exit record and
  * whether its newest one is `finished`: reconcile's finish for a closed issue), or whose projection still shows it (a
- * state label on it, a card not in Done: the projection clearing up after itself), with the state labels it removes
+ * state label on it, a card not in Done, its name matched in any case as moveCard matches it, #1526: the projection clearing up after itself), with the state labels it removes
  * and `due`, whether its finish card is. A local loop tends only the Objectives it routes: another route's are that
  * route's to tidy (#2668).
  */
@@ -1158,7 +1158,7 @@ export function doneTidies(closed, { cards = {}, project = false, tends = () => 
     const labels = (issue.labels || []).map((l) => (typeof l === "string" ? l : l.name)).filter((n) => STATE_LABELS[n]);
     const card = project ? (cards[issue.number] ?? null) : null;
     const due = !!ran[issue.number]?.ran && !ran[issue.number].finished;
-    if (!due && !labels.length && (!card || card === "Done")) continue;
+    if (!due && !labels.length && (!card || String(card).toLowerCase() === "done")) continue;
     out.push({ number: issue.number, labels, due });
   }
   return out;
